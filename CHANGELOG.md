@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- iOS runtime: the cross-compiled PHP 8.5 slices had OPcache linked but no
+  shared memory model (Autoconf cannot run the SHM probes in a cross build), so
+  OPcache refused to start on devices and the Simulator. The builder now
+  declares `mmap(MAP_ANON)` (supported by iOS) and verifies every slice has
+  OPcache SHM and the file cache and no JIT.
 - Nimbus 0.8, lean core: `pushinbr/nimbus` keeps the base framework and extension points; the
   optional integrations moved to twelve packages with the same namespaces
   (`pushinbr/nimbus-admin`, `-broadcasting`, `-notifications-push`, `-notifications-webhook`,
