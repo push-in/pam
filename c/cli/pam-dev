@@ -1,4 +1,0 @@
-#!/bin/sh
-# Test scaffolding (replaced by part A): runs the C binary with the part B runner.
-here=$(cd "$(dirname "$0")" && pwd -P)
-PAM_CLI_ENTRY="$here/run.php" PAM_E2E_SELF="$here/pam-dev" exec "${PAM_C_BIN:-$here/../build/bin/pam}" "$here/run.php" "$@"
