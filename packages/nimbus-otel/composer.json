@@ -1,0 +1,58 @@
+{
+    "name": "pushinbr/nimbus-otel",
+    "description": "OpenTelemetry traces and metrics for Nimbus requests, queries, jobs and HTTP calls.",
+    "type": "library",
+    "license": "Apache-2.0",
+    "keywords": [
+        "metrics",
+        "nimbus",
+        "opentelemetry",
+        "pam",
+        "tracing"
+    ],
+    "homepage": "https://github.com/push-in/nimbus-otel",
+    "support": {
+        "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md",
+        "issues": "https://github.com/push-in/pam/issues",
+        "source": "https://github.com/push-in/nimbus-otel"
+    },
+    "require": {
+        "php": "^8.4",
+        "pushinbr/nimbus": "^0.8"
+    },
+    "suggest": {
+        "open-telemetry/exporter-otlp": "OTLP exporter of the OpenTelemetry SDK.",
+        "open-telemetry/sdk": "OpenTelemetry traces and metrics; add open-telemetry/exporter-otlp to export them over OTLP."
+    },
+    "require-dev": {
+        "open-telemetry/sdk": "^1.0",
+        "phpunit/phpunit": "^11.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Nimbus\\Telemetry\\": "src/Telemetry/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Nimbus\\Tests\\": [
+                "tests/",
+                "../nimbus/tests/"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "phpunit --configuration=phpunit.xml"
+    },
+    "archive": {
+        "exclude": [
+            "/.github",
+            "/phpunit.xml",
+            "/tests",
+            "/vendor"
+        ]
+    }
+}

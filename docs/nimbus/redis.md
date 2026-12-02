@@ -1,5 +1,7 @@
 # Redis, cache de resposta, rate limit e idempotência
 
+> Pacote `pushinbr/nimbus-redis` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-redis`. Namespaces e classes não mudaram.
+
 ## Conexão
 
 `Nimbus\Redis\RedisPool` usa o cliente Redis não bloqueante do PAM. Cada comando pega uma conexão ociosa do pool, então Fibers de requisições diferentes nunca dividem um socket no meio de um comando. No máximo `maxIdle` conexões (16 por padrão) ficam abertas entre requisições.

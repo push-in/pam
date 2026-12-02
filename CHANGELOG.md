@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Nimbus 0.8, lean core: `pushinbr/nimbus` keeps the base framework and extension points; the
+  optional integrations moved to twelve packages with the same namespaces
+  (`pushinbr/nimbus-admin`, `-broadcasting`, `-notifications-push`, `-notifications-webhook`,
+  `-openapi`, `-otel`, `-profiler`, `-redis`, `-sentry`, `-socialite`, `-tenancy`, `-view`, all
+  0.8.0) plus the metapackage `pushinbr/nimbus-full`. See `docs/nimbus/core-enxuto.md` and
+  `packages/nimbus/UPGRADE.md`.
+- `pam init` requires `pushinbr/nimbus` `^0.8`; the web template also requires
+  `pushinbr/nimbus-view` `^0.8`. The local path repository offers every Nimbus package.
+- `pam views:check` runs `vendor/pushinbr/nimbus-view/bin/nimbus-views` (Nimbus 0.8) and falls back
+  to the checker of `pushinbr/nimbus` 0.3 to 0.7.
+- `pushinbr/nimbus-rector` 0.2.0: `vendor/bin/nimbus-packages` lists and adds the Nimbus packages
+  an application uses, and `NimbusSetList::NIMBUS_08` rewrites the calls that moved.
+- `pushinbr/nimbus-skeleton` 0.5.0 requires `pushinbr/nimbus` `^0.8`, `pushinbr/nimbus-otel` and
+  `pushinbr/nimbus-sentry`.
+- CI: `scripts/nimbus-boundary-check.php` fails when the Nimbus core references a package or a
+  package references one it does not require or suggest; every `nimbus-*` package is tested,
+  analysed at PHPStan max and audited in `PHP packages`.
+
 ## 2.2.27 - 2026-11-24
 
 - `pam init` requires `pushinbr/arcano` `^0.2.9` and `pushinbr/nimbus` `^0.7`.

@@ -154,6 +154,8 @@ Cada chave fica presa ao seu algoritmo, e o token precisa ter `kid`, `iss`, `aud
 
 ## Login social (OAuth)
 
+> Pacote `pushinbr/nimbus-socialite` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-socialite`. Namespaces e classes não mudaram.
+
 `Nimbus\Auth\OAuth\SocialLogin` executa o fluxo authorization code de qualquer provider do `league/oauth2-client` para clientes de API. O estado e o verificador PKCE ficam no servidor.
 
 ```php

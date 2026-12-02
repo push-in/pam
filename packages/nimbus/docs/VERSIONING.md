@@ -24,8 +24,7 @@ The public API is every class, interface, enum and member in `src/` that is
 not marked `@internal`, plus the functions of `src/helpers.php`. The inventory
 is generated, not maintained by hand:
 
-- `api-surface.json`: the reflection snapshot (333 symbols at the time of
-  writing) that `composer api:compat` compares on every pull request;
+- `api-surface.json`: the reflection snapshot (294 symbols in 0.8.0) that `composer api:compat` compares on every pull request;
 - [`PUBLIC-API.md`](PUBLIC-API.md): the same snapshot as a readable reference
   (`composer docs:generate`).
 
@@ -38,8 +37,8 @@ environment variables the documentation lists.
 
 Not covered:
 
-- anything marked `@internal` and every trait (37 symbols today: pipeline plumbing, template
-  compiler, codecs, profiler recorders, admin internals), traits, `private`
+- anything marked `@internal` and every trait (36 symbols in 0.8.0: pipeline plumbing,
+  codecs, console commands, Postgres driver internals), traits, `private`
   members and `protected` members of `final` classes;
 - the exact text of exception and log messages;
 - the format of files under `var/cache` and of internal job payloads written
@@ -52,34 +51,36 @@ Interfaces meant to be implemented by applications (for example
 get a new method only in a major release, or in a minor release together with
 a default implementation in an abstract base class or a separate interface.
 
-Inventory by namespace (public symbols in `api-surface.json` / `@internal` or trait):
+Inventory of the core by namespace (public symbols in `api-surface.json` / `@internal` or trait). The packages extracted in 0.8 carry the namespaces that are no longer listed (`Admin`, `Broadcasting`, `OpenApi`, `Profiler`, `Redis`, `Sentry`, `Telemetry`, `Tenancy`, `View`, `Auth\OAuth`, `Notifications\Push`, `Notifications\Webhook`):
 
 | Namespace | Public | Internal |
 | --- | ---: | ---: |
 | `Nimbus` | 8 | 7 |
-| `Nimbus\Admin` | 5 | 3 |
-| `Nimbus\Auth` | 45 | 3 |
-| `Nimbus\Broadcasting` | 12 | 0 |
-| `Nimbus\Cache` | 9 | 0 |
+| `Nimbus\Auth` | 41 | 2 |
+| `Nimbus\Cache` | 13 | 0 |
 | `Nimbus\Config` | 4 | 0 |
-| `Nimbus\Console` | 1 | 0 |
+| `Nimbus\Console` | 3 | 1 |
+| `Nimbus\Console\Commands` | 0 | 10 |
 | `Nimbus\Container` | 4 | 1 |
-| `Nimbus\Database` | 18 | 5 |
-| `Nimbus\Events` | 5 | 1 |
-| `Nimbus\Health` | 4 | 0 |
-| `Nimbus\Http` | 27 | 0 |
+| `Nimbus\Database` | 15 | 3 |
+| `Nimbus\Database\Pgsql` | 3 | 4 |
+| `Nimbus\Events` | 7 | 1 |
+| `Nimbus\Health` | 6 | 0 |
+| `Nimbus\Http` | 19 | 0 |
+| `Nimbus\Http\Client` | 13 | 0 |
 | `Nimbus\Idempotency` | 3 | 0 |
-| `Nimbus\Jobs` | 20 | 0 |
+| `Nimbus\Jobs` | 19 | 0 |
 | `Nimbus\Lifecycle` | 1 | 0 |
 | `Nimbus\Mail` | 3 | 0 |
+| `Nimbus\Metrics` | 10 | 0 |
 | `Nimbus\Middleware` | 18 | 0 |
-| `Nimbus\Notifications` | 36 | 1 |
+| `Nimbus\Notifications` | 11 | 1 |
+| `Nimbus\Notifications\Database` | 3 | 0 |
+| `Nimbus\Notifications\Http` | 8 | 0 |
+| `Nimbus\Notifications\Mail` | 2 | 0 |
 | `Nimbus\Observability` | 2 | 0 |
-| `Nimbus\OpenApi` | 6 | 0 |
 | `Nimbus\Pagination` | 2 | 0 |
-| `Nimbus\Profiler` | 7 | 6 |
-| `Nimbus\RateLimit` | 3 | 0 |
-| `Nimbus\Redis` | 10 | 2 |
+| `Nimbus\RateLimit` | 6 | 0 |
 | `Nimbus\Resilience` | 4 | 0 |
 | `Nimbus\Routing` | 1 | 0 |
 | `Nimbus\Runtime` | 2 | 0 |
@@ -87,15 +88,40 @@ Inventory by namespace (public symbols in `api-surface.json` / `@internal` or tr
 | `Nimbus\Security` | 5 | 0 |
 | `Nimbus\Session` | 9 | 1 |
 | `Nimbus\Storage` | 8 | 0 |
-| `Nimbus\Tenancy` | 3 | 0 |
-| `Nimbus\Testing` | 10 | 1 |
+| `Nimbus\Testing` | 9 | 1 |
 | `Nimbus\Transactions` | 1 | 0 |
 | `Nimbus\Translation` | 5 | 0 |
-| `Nimbus\Validation` (with `Attributes`) | 14 | 3 |
-| `Nimbus\View` | 11 | 3 |
+| `Nimbus\Validation` (with `Attributes`) | 19 | 4 |
 
 Marking a public symbol `@internal` is itself a breaking change after 1.0 and
 follows the deprecation cycle below.
+
+## Packages
+
+Since 0.8 the optional integrations are separate Composer packages
+(`pushinbr/nimbus-admin`, `-broadcasting`, `-notifications-push`,
+`-notifications-webhook`, `-openapi`, `-otel`, `-profiler`, `-redis`, `-sentry`,
+`-socialite`, `-tenancy`, `-view`) plus the metapackage `pushinbr/nimbus-full`.
+They follow these rules:
+
+- **Aligned minor.** A package's `MAJOR.MINOR` is the `MAJOR.MINOR` of the core it
+  is built for: `pushinbr/nimbus-redis` 0.8.x requires `pushinbr/nimbus` ^0.8.
+  The packages started at 0.8.0, not 0.1.0, because their code already shipped in
+  `pushinbr/nimbus` up to 0.7.0 and the aligned number tells which core they go
+  with. A new core minor releases every package at that minor (unchanged packages
+  get a release that only widens the constraint).
+- **Independent patches.** A package fixes bugs in its own `0.8.x` without a core
+  release, through the Independent Composer package release workflow.
+- **Same namespaces.** A package keeps the `Nimbus\...` namespaces it had in the
+  core; moving code between the core and a package is a breaking change of the core
+  and follows this policy (allowed in a 0.x minor, otherwise a major).
+- **Boundaries.** The core never references a package's symbols; it offers
+  extension points (`Events\EventHook`, `Auth\AuthRouteExtension`,
+  `Metrics\DurationRecorder`, `ArcanoManager::scopeRole()`, `App::router()`,
+  package discovery through `extra.pam.providers`). A package references another one
+  only when it requires or suggests it. `scripts/nimbus-boundary-check.php` checks
+  both on every pull request.
+- The public API rules above apply to each package from its 1.0 on.
 
 ## Deprecation cycle
 

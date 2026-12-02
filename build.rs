@@ -76,6 +76,25 @@ const LOCAL_PACKAGES: &[(&str, &str)] = &[
     ("pushinbr/pam-http-psr", "http-psr"),
     ("pushinbr/pam-socket", "socket"),
     ("pushinbr/pam-http-testing", "http-testing"),
+    ("pushinbr/nimbus-admin", "nimbus-admin"),
+    ("pushinbr/nimbus-broadcasting", "nimbus-broadcasting"),
+    (
+        "pushinbr/nimbus-notifications-push",
+        "nimbus-notifications-push",
+    ),
+    (
+        "pushinbr/nimbus-notifications-webhook",
+        "nimbus-notifications-webhook",
+    ),
+    ("pushinbr/nimbus-openapi", "nimbus-openapi"),
+    ("pushinbr/nimbus-otel", "nimbus-otel"),
+    ("pushinbr/nimbus-profiler", "nimbus-profiler"),
+    ("pushinbr/nimbus-redis", "nimbus-redis"),
+    ("pushinbr/nimbus-sentry", "nimbus-sentry"),
+    ("pushinbr/nimbus-socialite", "nimbus-socialite"),
+    ("pushinbr/nimbus-tenancy", "nimbus-tenancy"),
+    ("pushinbr/nimbus-view", "nimbus-view"),
+    ("pushinbr/nimbus-full", "nimbus-full"),
 ];
 
 /// Writes `local_package_versions.rs`: the version the local path repository

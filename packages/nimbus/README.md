@@ -46,6 +46,33 @@ $app->routes(__DIR__ . '/routes.php');
 $app->listen(3000);
 ```
 
+## Core and packages
+
+`pushinbr/nimbus` is the core: HTTP, routing, container, configuration,
+validation, authentication and authorization, the Arcano integration, cache,
+jobs and scheduler, events, mail and database notifications, sessions,
+storage, translation and testing. Since 0.8 the optional integrations are
+separate packages with the same namespaces; add the ones the application uses:
+
+| Package | Contents |
+| --- | --- |
+| `pushinbr/nimbus-admin` | `Nimbus\Admin`: admin panel over Arcano entities |
+| `pushinbr/nimbus-broadcasting` | `Nimbus\Broadcasting`: PAM socket, Pusher and Redis broadcasting |
+| `pushinbr/nimbus-notifications-push` | `Nimbus\Notifications\Push`: APNs and FCM channel |
+| `pushinbr/nimbus-notifications-webhook` | `Nimbus\Notifications\Webhook`: signed webhook channel |
+| `pushinbr/nimbus-openapi` | `Nimbus\OpenApi`: OpenAPI document, `/docs`, typed clients |
+| `pushinbr/nimbus-otel` | `Nimbus\Telemetry`: metrics and OpenTelemetry |
+| `pushinbr/nimbus-profiler` | `Nimbus\Profiler`: profiler and debug panel |
+| `pushinbr/nimbus-redis` | `Nimbus\Redis` and the Redis cache, session, lock, queue and rate limit drivers |
+| `pushinbr/nimbus-sentry` | `Nimbus\Sentry`: exception reporting |
+| `pushinbr/nimbus-socialite` | `Nimbus\Auth\OAuth`: social login |
+| `pushinbr/nimbus-tenancy` | `Nimbus\Tenancy`: tenant resolution and Arcano tenant scopes |
+| `pushinbr/nimbus-view` | `Nimbus\View`: `*.nim.php` templates and `view()` |
+| `pushinbr/nimbus-full` | the core and every package above |
+
+`vendor/bin/nimbus-packages` (from `pushinbr/nimbus-rector`) lists the packages an
+application's code needs; see [UPGRADE.md](UPGRADE.md).
+
 Standalone routes keep `[Controller::class, 'method']`; `where()`, `name()` and
 `middleware()` chain on any route.
 
@@ -150,7 +177,7 @@ migration to have run, so the database reflects them.
 `ArcanoManager` is the `TransactionManager` of the application, and
 `DatabaseHealthCheck` and `QueryMonitor` budgets read its connections.
 Tenant-owned roles are protected once during boot with
-`$arcano->protectTenant(Order::class)`: selects are limited to the current
+`ArcanoTenancy::protect($arcano, Order::class)` (`pushinbr/nimbus-tenancy`): selects are limited to the current
 tenant, new entities get its key, and both fail closed without a `TenantContext`.
 
 ### Connections, health and query budgets
@@ -1030,7 +1057,7 @@ $app->post('/users', [UserController::class, 'store'])
     ->input(StoreUserRequest::class)
     ->output(UserResource::class);
 
-$contract = $app->openApi('My API', '1.0.0');
+$contract = OpenApiGenerator::forApp($app, 'My API', '1.0.0'); // pushinbr/nimbus-openapi
 $openapi = $contract->toJson();
 $typescript = $contract->client(ClientLanguage::TypeScript);
 $kotlin = $contract->client(ClientLanguage::Kotlin);
@@ -1112,7 +1139,8 @@ Without the base class, `TestClient` offers the same requests over any `App`:
 
 The `Nimbus\Testing` facades bind recording fakes into the test's application (fake before the
 services that receive them are resolved); `TestCase` also offers them as `fakeQueue()`,
-`fakeEvents()`, `fakeMail()`, `fakeStorage()`, `fakeBroadcasts()` and `fakeHttp()`.
+`fakeEvents()`, `fakeMail()`, `fakeStorage()` and `fakeHttp()` (`fakeBroadcasts()` comes
+with the `FakesBroadcasts` trait of `pushinbr/nimbus-broadcasting`).
 
 ```php
 use Nimbus\Http\Client\Http;

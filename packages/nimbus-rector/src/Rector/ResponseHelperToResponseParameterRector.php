@@ -31,7 +31,7 @@ use Symplify\RuleDocGenerator\ValueObject\RuleDefinition;
  */
 final class ResponseHelperToResponseParameterRector extends AbstractRector
 {
-    private const string RESPONSE = 'Pam\Http\Response';
+    private const RESPONSE = 'Pam\Http\Response';
 
     public function getRuleDefinition(): RuleDefinition
     {

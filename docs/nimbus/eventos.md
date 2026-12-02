@@ -136,6 +136,8 @@ Um evento com um objeto numa propriedade pública lança `LogicException` no `di
 
 ## Broadcasting
 
+> Pacote `pushinbr/nimbus-broadcasting` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-broadcasting`. Namespaces e classes não mudaram.
+
 Um evento que implementa `Nimbus\Broadcasting\ShouldBroadcast` é enviado para canais quando passa pelo `SyncEventDispatcher`:
 
 ```php
@@ -193,11 +195,9 @@ use Nimbus\Broadcasting\PamSocketBroadcaster;
 use Nimbus\Broadcasting\PusherBroadcaster;
 use Nimbus\Broadcasting\RedisBroadcaster;
 
-$broadcasts = new BroadcastManager(new PamSocketBroadcaster());
-// ou: new BroadcastManager(PusherBroadcaster::fromEnvironment());
-// ou: new BroadcastManager(new RedisBroadcaster($redis, prefix: 'app:'));
-
-$app->container()->instance(BroadcastManager::class, $broadcasts);
+$broadcasts = BroadcastManager::install($app, new PamSocketBroadcaster());
+// ou: BroadcastManager::install($app, PusherBroadcaster::fromEnvironment());
+// ou: BroadcastManager::install($app, new RedisBroadcaster($redis, prefix: 'app:'));  // com pushinbr/nimbus-redis
 ```
 
 | Driver | Como entrega | Clientes |
@@ -286,4 +286,6 @@ public function test_status_is_broadcast(): void
 - `Broadcast::fake()` troca o driver do `BroadcastManager` por um `BroadcastFake` (e registra um manager quando o app não tem). Asserções: `assertBroadcast($nome, $canal, $callback)`, `assertNotBroadcast`, `assertNothingBroadcast`. O nome é o de `broadcastAs()` ou a classe.
 - Com `Queue::fake()`, um evento `ShouldBroadcast` vira um job `BroadcastEvent` na fila falsa e não chega ao `BroadcastFake`; use `ShouldBroadcastNow` ou não falsifique a fila nesse teste.
 
-Os métodos `fakeEvents()`, `fakeQueue()` e `fakeBroadcasts()` do `TestCase` fazem o mesmo que as fachadas.
+Os métodos `fakeEvents()` e `fakeQueue()` do `TestCase` fazem o mesmo que as fachadas; `fakeBroadcasts()` vem do trait `Nimbus\Testing\FakesBroadcasts` do `pushinbr/nimbus-broadcasting`.
+
+`BroadcastManager::install()` liga o manager ao container e registra o `BroadcastEventHook`, um `Nimbus\Events\EventHook` que o `SyncEventDispatcher` chama depois dos listeners de cada evento. Com a descoberta de pacotes ligada (`new App()`), o `BroadcastingServiceProvider` registra o hook sozinho e basta `$app->container()->instance(BroadcastManager::class, $broadcasts)`.

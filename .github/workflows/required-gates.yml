@@ -74,9 +74,24 @@ jobs:
         run: composer install --no-interaction --prefer-dist
       - name: Verify PAM HTTP including its public API baseline
         run: composer verify
+      - name: Verify the Nimbus package boundaries
+        working-directory: ${{ github.workspace }}
+        # The core never references a package; a package references only what it
+        # requires or suggests. The core suite above ran with the core alone.
+        run: php scripts/nimbus-boundary-check.php
       - name: Verify the generated Arcano starter
         run: |
-          vendor/bin/phpstan analyse --configuration=phpstan.neon --level=9 \
+          # The skeleton also uses pushinbr/nimbus-otel and pushinbr/nimbus-sentry:
+          # PHPStan reads their classes from the monorepo.
+          cat > "${RUNNER_TEMP}/skeleton.neon" <<EOF
+          includes:
+            - ${PWD}/phpstan.neon
+          parameters:
+            scanDirectories:
+              - ${PWD}/../nimbus-otel/src
+              - ${PWD}/../nimbus-sentry/src
+          EOF
+          vendor/bin/phpstan analyse --configuration="${RUNNER_TEMP}/skeleton.neon" --level=9 \
             ../skeleton/app ../skeleton/routes.php ../skeleton/tests ../skeleton/database \
             ../skeleton/bin ../skeleton/bootstrap ../skeleton/index.php --memory-limit=1G
           vendor/bin/phpunit --configuration=../skeleton/phpunit.xml
@@ -103,6 +118,8 @@ jobs:
           scripts/package-release.sh validate-package-tag pushinbr/nimbus v0.1.0
           scripts/package-release.sh validate-package-tag pushinbr/nimbus-skeleton v0.1.0
           scripts/package-release.sh validate-package-tag pushinbr/nimbus-rector v0.1.0
+          scripts/package-release.sh validate-package-tag pushinbr/nimbus v0.8.0
+          scripts/package-release.sh validate-package-tag pushinbr/nimbus-full v0.8.0
           test "$(scripts/package-release.sh package-matrix pushinbr/nimbus | jq 'length')" -eq 1
           ! scripts/package-release.sh package-matrix pushinbr/not-a-package
       - name: Remove regenerable build artifacts
