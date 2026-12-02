@@ -1,0 +1,3 @@
+× ERROR [PAM-E008] invalid server configuration: websocketResumeSecret must contain at least 32 bytes
+  Fix: inspect the server configuration and retry after `pam doctor`
+  Verify: pam doctor --json
