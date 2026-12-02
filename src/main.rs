@@ -1105,7 +1105,7 @@ fn run() -> Result<u8, CliError> {
             }
         }
         if paths.is_empty() {
-            paths.push(OsString::from("src"));
+            paths = quality::default_sources(&context.root);
         }
         return quality::format(&executable, &context.root, check, paths)
             .map_err(CliError::Commands);

@@ -2233,7 +2233,7 @@ fn startup(executable: &OsStr, arguments: Vec<OsString>) -> Result<u8, String> {
     };
     let executable = fs::canonicalize(executable)
         .map_err(|error| format!("cannot resolve PAM executable: {error}"))?;
-    let unit = systemd_unit(&executable)?;
+    let unit = systemd_unit(&service_launcher(&executable))?;
     if !install {
         print!("{unit}");
         return Ok(0);
@@ -4855,6 +4855,18 @@ fn set_command_options(command: &mut Vec<String>, option: &str, values: &[String
     command.extend(suffix);
 }
 
+/// systemd starts the service with a bare environment. A PAM distribution
+/// keeps `bin/pam-run` next to `bin/pam` to export its PHP configuration
+/// (`PHPRC`, `PHP_INI_SCAN_DIR`, `PAM_EXTENSION_DIR`), so the unit runs the
+/// launcher, as the installed `pam` command does, whenever it exists.
+fn service_launcher(executable: &Path) -> PathBuf {
+    executable
+        .parent()
+        .map(|directory| directory.join("pam-run"))
+        .filter(|launcher| launcher.is_file())
+        .unwrap_or_else(|| executable.to_path_buf())
+}
+
 fn systemd_unit(executable: &Path) -> Result<String, String> {
     let executable = executable
         .to_str()
@@ -5633,6 +5645,35 @@ mod tests {
         assert!(unit.contains("ExecStart=/opt/PAM\\x20Runtime/pam __pamd"));
         assert!(unit.contains("NoNewPrivileges=true"));
         assert!(!unit.contains("ProtectHome="));
+    }
+
+    #[test]
+    fn systemd_unit_uses_the_distribution_launcher() {
+        let root = std::env::temp_dir().join(format!(
+            "pam-service-launcher-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let binary = root.join("bin/pam");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(&binary, b"").unwrap();
+        assert_eq!(service_launcher(&binary), binary);
+
+        fs::write(root.join("bin/pam-run"), b"#!/bin/sh\n").unwrap();
+        let unit = systemd_unit(&service_launcher(&binary)).unwrap();
+        let launcher = root.join("bin/pam-run");
+        assert!(
+            unit.contains(&format!("ExecStart={} __pamd\n", launcher.display())),
+            "{unit}"
+        );
+        assert!(
+            unit.contains(&format!("ExecStop={} daemon stop\n", launcher.display())),
+            "{unit}"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

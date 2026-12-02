@@ -379,7 +379,9 @@ O control plane do master não chama PHP:
 
 - `/live`: o supervisor está vivo;
 - `/startup`: a geração inicial terminou o boot;
-- `/ready`: todos os workers desejados estão Ready/Busy e dentro do deadline;
+- `/ready`: todos os workers desejados estão Ready/Busy e dentro do deadline. Os
+  desejados são os workers HTTP mais os task workers (`--task-workers`): o boot e
+  o reload já esperam os dois, e `desiredWorkers` no JSON soma ambos;
 - `/metrics`: agrega métricas dos workers e identifica PID/geração/estado.
 - `/diagnostics`: snapshot JSON versionado e limitado por worker.
 
@@ -663,6 +665,11 @@ segurança e o que configurar antes de expor a aplicação.
 - Rate limiting usa token bucket local por worker; para política global, aplique-a
   no edge ou em um middleware com storage distribuído.
 - CORS não substitui autenticação e autorização.
+- Preflight CORS (`OPTIONS` com `Origin` e `Access-Control-Request-Method`): com
+  `corsOrigins` configurado, o transporte responde `204` com os headers da política
+  do runtime, como antes. Sem `corsOrigins`, o preflight chega à aplicação, e o
+  middleware de CORS dela (por exemplo o `CorsMiddleware` do Nimbus) decide métodos,
+  headers, credenciais e max age. Use um dos dois, não ambos.
 - Use autenticação WebSocket antes de registrar handlers e um adapter Redis/NATS
   quando houver mais de um worker/nó.
 - Configure `websocketResumeSecret` por secret manager, com pelo menos 32 bytes;
@@ -764,11 +771,16 @@ Use `127.0.0.1:3010/ready` diretamente no supervisor/orquestrador. Não encaminh
 `/live`, `/ready`, `/startup` ou `/metrics` pelo virtual host público.
 
 Para um diretório autocontido, execute
-`pam build --entry index.php --output dist`. O launcher do bundle carrega a
-`libphp` empacotada e o manifesto registra SHA-256 de todos os arquivos. O host
-ainda precisa ter ABI Linux compatível e as dependências nativas da PHP/extensões;
-para eliminar também essa variação, prefira a imagem. Execute `pam doctor`
-dentro do artefato final.
+`pam build --entry index.php --output dist`. O bundle leva a configuração PHP do
+PAM que gerou o build: `etc/php.ini`, `etc/conf.d/` (os `.ini` que carregam as
+extensões compartilhadas), `lib/php/extensions/` e, numa distribuição instalada,
+as bibliotecas privadas de `lib/`. O `bin/pam-run` do bundle exporta `PHPRC`,
+`PHP_INI_SCAN_DIR` e `PAM_EXTENSION_DIR` apontando para essas cópias (como o
+launcher da distribuição; `PAM_PHP_INI_SCAN_DIR` acrescenta diretórios), e o
+manifesto registra `phpIni`, `phpIniScanDirs`, `phpExtensionDir` e o SHA-256 de
+todos os arquivos. O host ainda precisa ter ABI Linux compatível; para eliminar
+também essa variação, prefira a imagem. Execute `pam doctor` dentro do artefato
+final.
 
 ## Diagnóstico operacional
 
