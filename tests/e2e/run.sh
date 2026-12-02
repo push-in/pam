@@ -220,7 +220,16 @@ free_port() {
     return 1
 }
 
-# start_server DIR BIN [NICE] -> sets SERVER_PID, SERVER_PORT; returns 1 if not ready.
+# A case with a `tls` file is served over TLS: a self-signed certificate is
+# generated into the case dir (cert.pem, key.pem) for every run.
+make_certificate() {
+    local dir=$1
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+        -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
+        -keyout "$dir/key.pem" -out "$dir/cert.pem" > /dev/null 2>&1
+}
+
+# start_server DIR BIN [NICE] -> sets SERVER_PID, SERVER_PORT, SERVER_SCHEME; returns 1 if not ready.
 # A port can be taken between the check and the bind (other test runs on the
 # same machine): a server that exits early is retried on a new port.
 # An optional `args` file replaces the default `server.php` argument list.
@@ -240,6 +249,11 @@ start_server_once() {
     local dir=$1 bin=$2 niceness=${3:-}
     local -a args=(server.php)
     [ -f "$dir/args" ] && read -r -a args < "$dir/args"
+    SERVER_SCHEME=http
+    if [ -f "$dir/tls" ]; then
+        SERVER_SCHEME=https
+        make_certificate "$dir" || { echo "openssl could not create a certificate" > "$dir/server.log"; return 1; }
+    fi
     SERVER_PORT=$(free_port) || { echo "no free port" > "$dir/server.log"; return 1; }
     # optional `env` file: KEY=VALUE lines; @DIR@ expands to the case work dir
     local -a case_env=()
@@ -259,7 +273,7 @@ start_server_once() {
     local i
     for i in $(seq 1 50); do
         kill -0 "$SERVER_PID" 2>/dev/null || return 1
-        if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$SERVER_PORT/" 2>/dev/null; then
+        if curl -sk -o /dev/null --max-time 1 "$SERVER_SCHEME://127.0.0.1:$SERVER_PORT/" 2>/dev/null; then
             return 0
         fi
         sleep 0.2
@@ -333,7 +347,7 @@ check_response() {
                         <(sed -E 's/[0-9]+(\.[0-9]+)?(e-?[0-9]+)?/N/g' "$shape_file") | head -n 6 | tr '\n' '~')"
                 fi
                 ;;
-            request-header | data | data-size | max-total-ms | form | form-file) ;;
+            request-header | data | data-size | max-total-ms | form | form-file | curl-arg | max-connects | protocol) ;;
             *) http_fail "unknown directive '$key'" ;;
         esac
     done
@@ -350,12 +364,33 @@ block_value() {
     return 1
 }
 
+# check_protocol VERSION -- `protocol` directive against curl's %{http_version}
+check_protocol() {
+    local expected
+    if expected=$(block_value protocol); then
+        [ "$1" = "$expected" ] || http_fail "protocol $1 != $expected"
+    fi
+}
+
 run_request_block() {
-    local base="http://127.0.0.1:$SERVER_PORT" rdir=$1
+    local base="$SERVER_SCHEME://127.0.0.1:$SERVER_PORT" rdir=$1
     local -a first
     read -r -a first <<< "${BLOCK[0]}"
     REQ_LABEL=${BLOCK[0]}
     local -a curl_base=(curl -sS --max-time 15)
+    # TLS cases use a throwaway self-signed certificate
+    [ "$SERVER_SCHEME" = https ] && curl_base+=(-k)
+    # curl options: the case's `curl-args` file, then the block's `curl-arg` lines
+    local line
+    if [ -f "$HTTP_DIR/$CASE_NAME/curl-args" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            case $line in '' | '#'*) continue ;; esac
+            curl_base+=("$line")
+        done < "$HTTP_DIR/$CASE_NAME/curl-args"
+    fi
+    for line in "${BLOCK[@]:1}"; do
+        [ "${line%% *}" = curl-arg ] && curl_base+=("${line#* }")
+    done
 
     case ${first[0]} in
         SCRIPT)
@@ -413,26 +448,51 @@ run_request_block() {
                 args+=(-o "$rdir/par-$i.body" "$base$path")
             done
             local start end statuses max
+            local report
             start=$(date +%s%N)
-            statuses=$("${curl_base[@]}" "${args[@]}" -w '%{http_code}\n' 2>&1)
+            report=$("${curl_base[@]}" "${args[@]}" -w '%{http_code} %{num_connects} %{http_version}\n' 2>&1)
             end=$(date +%s%N)
             local elapsed=$(((end - start) / 1000000))
+            statuses=$(printf '%s\n' "$report" | awk '/^[0-9][0-9][0-9] [0-9]+ / { print $1 }')
             local count
             count=$(printf '%s\n' "$statuses" | grep -c '^[0-9][0-9][0-9]$')
-            [ "$count" = "$n" ] || http_fail "only $count/$n responses: $(printf '%s' "$statuses" | tr '\n' ' ')"
+            [ "$count" = "$n" ] || http_fail "only $count/$n responses: $(printf '%s' "$report" | tr '\n' ' ')"
             for i in $(seq 1 "$n"); do
                 local st
                 st=$(printf '%s\n' "$statuses" | sed -n "${i}p")
                 [ -f "$rdir/par-$i.body" ] || : > "$rdir/par-$i.body"
                 check_response "$rdir/par-$i.body" "" "$st"
             done
+            local version
+            for version in $(printf '%s\n' "$report" | awk '/^[0-9][0-9][0-9] [0-9]+ / { print $3 }' | sort -u); do
+                check_protocol "$version"
+            done
+            if max=$(block_value max-connects); then
+                local connects
+                connects=$(printf '%s\n' "$report" | awk '/^[0-9][0-9][0-9] [0-9]+ / { n += $2 } END { print n + 0 }')
+                [ "$connects" -le "$max" ] || http_fail "$connects connections > $max (not multiplexed)"
+            fi
             if max=$(block_value max-total-ms); then
                 [ "$elapsed" -le "$max" ] || http_fail "took ${elapsed}ms > ${max}ms"
             fi
             ;;
+        RAW)
+            # Raw bytes to the port (no TLS), then close: the server must survive.
+            local text=${BLOCK[0]#RAW}
+            text=${text# }
+            (
+                exec 3<> "/dev/tcp/127.0.0.1/$SERVER_PORT" || exit 0
+                printf '%b' "$text" >&3
+                timeout 2 cat <&3 > "$rdir/raw.out" 2>/dev/null
+                exec 3>&-
+            ) 2>/dev/null
+            [ -f "$rdir/raw.out" ] || : > "$rdir/raw.out"
+            kill -0 "$SERVER_PID" 2>/dev/null || http_fail "server exited after raw bytes"
+            check_response "$rdir/raw.out" "" ""
+            ;;
         *)
             local method=${first[0]} path=${first[1]} status line has_ctype=0
-            local -a args=(-o "$rdir/body" -D "$rdir/headers" -w '%{http_code}')
+            local -a args=(-o "$rdir/body" -D "$rdir/headers" -w '%{http_code} %{http_version}')
             if [ "$method" = HEAD ]; then
                 args+=(--head)
             else
@@ -473,7 +533,9 @@ run_request_block() {
                 args+=(-H 'Content-Type: application/octet-stream')
             fi
             rm -f "$rdir/body" "$rdir/headers"
-            status=$("${curl_base[@]}" "${args[@]}" "$base$path" 2>"$rdir/curl.err")
+            local version
+            read -r status version < <("${curl_base[@]}" "${args[@]}" "$base$path" 2>"$rdir/curl.err")
+            check_protocol "${version:-}"
             [ -f "$rdir/body" ] || : > "$rdir/body"
             [ -f "$rdir/headers" ] || : > "$rdir/headers"
             if [ "$method" = HEAD ]; then
@@ -488,6 +550,7 @@ run_request_block() {
 
 http_case() {
     local name=$1 src="$HTTP_DIR/$1" label="http:$1"
+    CASE_NAME=$name
     local dir="$WORK/http/$name"
     rm -rf "$dir"
     mkdir -p "$dir"

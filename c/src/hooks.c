@@ -56,6 +56,18 @@ bool pamc_hook_accept(int fd, const struct sockaddr *address, socklen_t address_
     return false;
 }
 
+size_t pamc_hook_connections(void)
+{
+    size_t total = 0;
+    EACH(connections) total += M->connections();
+    return total;
+}
+
+void pamc_hook_drain(void)
+{
+    EACH(drain) M->drain();
+}
+
 bool pamc_hook_upgrade(const pamc_upgrade *upgrade)
 {
     EACH(upgrade) if (M->upgrade(upgrade)) return true;

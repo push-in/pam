@@ -509,10 +509,13 @@ static void send_stream_data(pamc_request *r, grow_buffer *data)
         fail(r, 500, "response exceeds the configured size limit");
         return;
     }
-    if (r->transport == NULL || !r->responder->stream_data(r->transport, data->data, data->length)) {
-        if (r->transport == NULL) {
-            free(data->data);
-        }
+    if (r->transport == NULL) {
+        free(data->data);
+        fail(r, 500, "streaming response could not be written");
+        return;
+    }
+    /* stream_data() owns the bytes even when it fails (it may abandon the request while writing) */
+    if (!r->responder->stream_data(r->transport, data->data, data->length)) {
         fail(r, 500, "streaming response could not be written");
     }
 }

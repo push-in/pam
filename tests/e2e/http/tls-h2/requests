@@ -1,0 +1,76 @@
+# HTTP/2 over TLS (ALPN h2).
+GET /
+status 200
+protocol 2
+body ok
+
+POST /echo
+data hello h2
+request-header X-Test: yes
+request-header Cookie: a=1
+status 200
+protocol 2
+body {"method":"POST","body":"hello h2","cookie":"a=1","x-test":"yes"}
+
+HEAD /
+status 200
+protocol 2
+
+GET /missing
+status 404
+body not found
+
+GET /created
+status 201
+body made
+header x-mixed-case: Yes
+
+GET /empty
+status 204
+size 0
+
+# Large bodies both ways (64 KiB stream window: WINDOW_UPDATE round trips).
+GET /large
+status 200
+size 1048576
+contains END-OK
+header content-length: 1048576
+
+POST /upload-size
+data-size 3145728
+status 200
+body {"bytes":3145728,"md5":"6a11a8872b36343799a15617bea78cef"}
+
+# Streamed responses (data providers, deferred until PHP yields).
+GET /chunks
+status 200
+protocol 2
+body chunk-0\nchunk-1\nchunk-2\n
+header content-type: text/plain
+
+GET /chunks-delayed
+status 200
+body tick-0\ntick-1\ntick-2\n
+
+GET /sse
+status 200
+body data: first\n\ndata: {"n":2}\n\n
+header content-type: text/event-stream
+
+GET /big-stream
+status 200
+size 2097158
+contains END-OK
+
+# 20 concurrent streams multiplexed on one connection; each suspends for 300 ms.
+PARALLEL 20 /slow
+status 200
+body slow-done
+protocol 2
+max-connects 1
+max-total-ms 2500
+
+PARALLEL 20 /large
+status 200
+size 1048576
+max-connects 1

@@ -112,7 +112,7 @@ static void on_accept(pamc_watch *watch, uint32_t events)
             }
             return; /* EAGAIN, EMFILE...: next readiness event */
         }
-        if (pamc_http1_connections() >= cfg.max_connections) {
+        if (pamc_http1_connections() + pamc_hook_connections() >= cfg.max_connections) {
             close(fd);
             continue;
         }
@@ -142,6 +142,7 @@ static void begin_drain(void)
     }
     pam_php_set_draining(1);
     pamc_http1_drain();
+    pamc_hook_drain();
     drain_deadline = pamc_now_ms() + cfg.request_timeout_ms + 1000;
 }
 
@@ -165,7 +166,7 @@ static void on_tick(pamc_timer *timer)
         begin_drain();
     }
     if (drain_deadline != 0
-        && ((pamc_request_live() == 0 && pamc_http1_connections() == 0) || pamc_now_ms() >= drain_deadline)) {
+        && ((pamc_request_live() == 0 && pamc_http1_connections() + pamc_hook_connections() == 0) || pamc_now_ms() >= drain_deadline)) {
         stop_loop = 1;
         return;
     }

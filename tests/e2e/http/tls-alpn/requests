@@ -1,0 +1,70 @@
+# TLS listener: ALPN picks the transport (h2 when offered, else HTTP/1.1).
+GET /info
+curl-arg --http1.1
+status 200
+protocol 1.1
+body GET HTTP/1.1 https=on scheme=https
+
+GET /info
+curl-arg --http2
+status 200
+protocol 2
+body GET HTTP/2 https=on scheme=https
+
+# No ALPN at all: HTTP/1.1.
+GET /info
+curl-arg --http1.1
+curl-arg --no-alpn
+status 200
+protocol 1.1
+
+# Keep-alive over TLS.
+KEEPALIVE /info /info
+curl-arg --http1.1
+
+HEAD /info
+curl-arg --http1.1
+status 200
+
+GET /missing
+curl-arg --http2
+status 404
+body not found
+
+# 1 MiB both ways over TLS HTTP/1.1.
+GET /large
+curl-arg --http1.1
+status 200
+size 1048576
+contains END-OK
+header content-length: 1048576
+
+POST /upload-size
+curl-arg --http1.1
+data-size 1048576
+status 200
+body {"bytes":1048576,"md5":"7202826a7791073fe2787f0c94603278"}
+
+# Bad handshakes must not take the worker down.
+RAW GET / HTTP/1.1\r\nHost: x\r\n\r\n
+
+RAW \x16\x03\x01\x00\x05garbage-that-is-not-a-client-hello
+
+RAW \x16\x03\x01
+
+GET /info
+curl-arg --http2
+status 200
+protocol 2
+
+# An unsupported protocol version is refused, the next client is served.
+GET /info
+curl-arg --http1.1
+curl-arg --tls-max
+curl-arg 1.1
+status 000
+
+GET /
+curl-arg --http1.1
+status 200
+body ok
