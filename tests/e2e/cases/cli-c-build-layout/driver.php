@@ -92,14 +92,21 @@ echo "\napp tree:\n  ", implode("\n  ", $files), "\n";
 echo "\nbin: ", implode(' ', array_values(array_diff(scandir("{$output}/bin"), ['.', '..']))), "\n";
 echo 'bin/pam executable: ', is_executable("{$output}/bin/pam") ? 'yes' : 'no', "\n";
 echo 'bin/pam-run executable: ', is_executable("{$output}/bin/pam-run") ? 'yes' : 'no', "\n";
-echo 'lib/libphp.so: ', is_file("{$output}/lib/libphp.so") ? 'present' : 'missing', "\n";
+// libphp ships as lib/libphp.so next to a shared pam; a static pam embeds it
+// (manifest phpLibrary "embedded", as Rust's static builds; tests/cli.rs
+// accepts both).
+$phpLibrary = json_decode(file_get_contents("{$output}/manifest.json"), true)['phpLibrary'] ?? null;
+$phpLibraryShipped = $phpLibrary === 'embedded'
+    ? !is_file("{$output}/lib/libphp.so")
+    : $phpLibrary === 'lib/libphp.so' && is_file("{$output}/lib/libphp.so");
+echo 'PHP library: ', $phpLibraryShipped ? 'shipped' : 'missing', "\n";
 echo "\nlauncher:\n", file_get_contents("{$output}/bin/pam-run");
 
 $manifest = json_decode(file_get_contents("{$output}/manifest.json"), true);
 echo "\nmanifest:\n";
 echo '  keys: ', implode(', ', array_keys($manifest)), "\n";
 echo '  pamVersion: ', preg_match('/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/', $manifest['pamVersion']) ? '<VERSION>' : $manifest['pamVersion'], "\n";
-echo "  target: {$manifest['target']}\n  entry: {$manifest['entry']}\n  phpLibrary: {$manifest['phpLibrary']}\n";
+echo "  target: {$manifest['target']}\n  entry: {$manifest['entry']}\n  phpLibrary: " . ($phpLibraryShipped ? '<PHP_LIBRARY>' : $manifest['phpLibrary']) . "\n";
 $paths = array_column($manifest['files'], 'path');
 $sorted = $paths;
 sort($sorted, SORT_STRING);

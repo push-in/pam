@@ -20,6 +20,7 @@ use Pam\Cli\Io;
  *     bin/pam                   the C binary
  *     bin/pam-run               launcher: bin/pam app/<entry>
  *     lib/                      libphp and the libraries/extensions next to it
+ *                               (a static pam: only the libraries left shared)
  *     etc/php.ini, etc/conf.d/  the runtime ini and extension list
  *     share/pam/runtime/*.php   the PAM runtime prelude
  *     manifest.json             pamVersion, target, entry, phpLibrary, files (sha256)
@@ -69,9 +70,11 @@ final class Bundle
             self::copyTree(dirname($phpLibrary), $libraries);
             $phpLibraryManifest = 'lib/' . basename($phpLibrary);
         } else {
-            $extensions = $installRoot . '/lib/php/extensions';
-            if (is_dir($extensions)) {
-                self::copyTree($extensions, $libraries . '/php/extensions');
+            // PHP is linked in: lib/ holds only the libraries left shared
+            // (bin/pam finds them through its $ORIGIN/../lib rpath) and any
+            // third-party extensions; the SDK's empty libphp.a link stub stays out.
+            if (is_dir($installRoot . '/lib')) {
+                self::copyTree($installRoot . '/lib', $libraries, ['libphp.a']);
             }
             $phpLibraryManifest = 'embedded';
         }
@@ -199,7 +202,8 @@ final class Bundle
     }
 
     /** Copies a runtime directory, following symlinks (the build layout links lib/ and etc/). */
-    private static function copyTree(string $source, string $destination): void
+    /** @param list<string> $skipped top-level names left out */
+    private static function copyTree(string $source, string $destination, array $skipped = []): void
     {
         if (!is_dir($destination) && !@mkdir($destination, 0755, true)) {
             throw Runtime::fail("cannot create {$destination}: " . Runtime::osError(dirname($destination)));
@@ -209,7 +213,7 @@ final class Bundle
             throw Runtime::fail("cannot read {$source}: " . Runtime::osError($source));
         }
         foreach ($entries as $name) {
-            if ($name === '.' || $name === '..') {
+            if ($name === '.' || $name === '..' || in_array($name, $skipped, true)) {
                 continue;
             }
             $path = $source . '/' . $name;

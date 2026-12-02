@@ -15,7 +15,7 @@ app tree:
 bin: pam pam-run
 bin/pam executable: yes
 bin/pam-run executable: yes
-lib/libphp.so: present
+PHP library: shipped
 
 launcher:
 #!/bin/sh
@@ -29,7 +29,7 @@ manifest:
   pamVersion: <VERSION>
   target: x86_64-linux
   entry: public/index.php
-  phpLibrary: lib/libphp.so
+  phpLibrary: <PHP_LIBRARY>
   files sorted: yes
   manifest.json listed: no
   app/index.php 55e2ba28f4389d966e82bc449256462cc2453022b261c3f67dcb277d6887c0de
