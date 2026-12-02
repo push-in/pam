@@ -37,7 +37,7 @@ PHP_CFLAGS := -I$(PHP_INCLUDE) -I$(PHP_INCLUDE)/main -I$(PHP_INCLUDE)/Zend -I$(P
 PHP_DIST := $(STATIC_PHP)/dist
 
 SOURCES += static_lazy.c
-$(OBJ)/static_extensions.o: override CFLAGS += -DPAMC_STATIC_PHP=1
+$(OBJ)/static_extensions.o: override CFLAGS += -DPAMC_STATIC_PHP=1 $(PHP_CFLAGS)
 
 # Everything goes into EXTRA_LIBS (not LDFLAGS), so a command-line LDFLAGS
 # such as the ASan build's keeps the static link intact. The Makefile's own

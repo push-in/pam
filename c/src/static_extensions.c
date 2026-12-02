@@ -10,12 +10,23 @@
  *   - `pam extensions` reports them as a dynamic selection, not as built into
  *     PHP (pam_cli_static_extensions()).
  *
+ * Tooling commands (pamc_tooling_lean) start PHP with only the extensions
+ * the c/cli sources use: pamc_register_tooling_extensions() replaces the
+ * full module list of the static build (the shared build drops conf.d
+ * instead, runtime.c).
+ *
  * Loader names (`extension=` / `--php-extension` spelling), in the v2.2.27
  * bundle's conf.d order (c/tools/static-module-order.py). Empty in the shared
  * build, where these really are shared libraries.
  */
+#define _GNU_SOURCE
 #include <stddef.h>
 #include <strings.h>
+
+#ifdef PAMC_STATIC_PHP
+#include "php.h"
+#include "php_main.h"
+#endif
 
 #include "pamc.h"
 
@@ -39,3 +50,29 @@ bool pamc_static_extension(const char *name)
     }
     return false;
 }
+
+#ifdef PAMC_STATIC_PHP
+/* Core comes from the engine itself. Keep in step with the functions and
+ * classes c/cli uses (lean tooling commands never run project code). */
+extern zend_module_entry date_module_entry, pcre_module_entry, hash_module_entry, json_module_entry,
+    random_module_entry, reflection_module_entry, spl_module_entry, basic_functions_module, ctype_module_entry,
+    filter_module_entry, mbstring_module_entry, pcntl_module_entry, posix_module_entry, sodium_module_entry,
+    opcache_module_entry, lexbor_module_entry, uri_module_entry;
+
+int pamc_register_tooling_extensions(void)
+{
+    static zend_module_entry *const modules[] = {
+        &date_module_entry,  &lexbor_module_entry,    &pcre_module_entry,    &opcache_module_entry,
+        &hash_module_entry,  &uri_module_entry,
+        &json_module_entry,  &pcntl_module_entry,     &random_module_entry,  &reflection_module_entry,
+        &spl_module_entry,   &basic_functions_module, &sodium_module_entry,  &ctype_module_entry,
+        &filter_module_entry, &mbstring_module_entry, &posix_module_entry,
+    };
+    return php_register_extensions(modules, (int) (sizeof modules / sizeof modules[0])) == SUCCESS ? 0 : -1;
+}
+#else
+int pamc_register_tooling_extensions(void)
+{
+    return 1; /* shared build: every module of libphp, conf.d skipped by runtime.c */
+}
+#endif

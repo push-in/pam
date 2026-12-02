@@ -131,6 +131,59 @@ static void prepare_opcache(void)
     free(entries);
 }
 
+/*
+ * Lean tooling PHP in the shared build: no conf.d scan (one dlopen per
+ * extension), only the shared extensions c/cli needs; the rest it uses is
+ * built into libphp. Static builds register their lean module list instead
+ * (static_extensions.c). PHP_INI_SCAN_DIR is restored once PHP has read it,
+ * so the processes the tooling starts load every extension.
+ */
+static char *lean_scan_dir;
+static bool lean_scan_dir_set;
+
+static void prepare_lean_tooling(void)
+{
+    static const char *const extensions[] = { "ctype", "mbstring", "posix", NULL };
+    const char *scan_dir = getenv("PHP_INI_SCAN_DIR");
+    free(lean_scan_dir);
+    lean_scan_dir = scan_dir != NULL ? strdup(scan_dir) : NULL;
+    lean_scan_dir_set = true;
+    setenv("PHP_INI_SCAN_DIR", "", 1);
+    const char *directory = getenv("PAM_EXTENSION_DIR");
+    const char *current = getenv("PAM_INI_ENTRIES");
+    size_t length = (current == NULL ? 0 : strlen(current)) + 1;
+    char *entries = malloc(length + 3 * (PATH_MAX + 32));
+    if (directory == NULL || entries == NULL) {
+        free(entries);
+        return;
+    }
+    size_t used = (size_t) snprintf(entries, length + 1, "%s", current == NULL ? "" : current);
+    for (size_t i = 0; extensions[i] != NULL; i++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s/%s.so", directory, extensions[i]);
+        if (is_file(path)) {
+            used += (size_t) snprintf(entries + used, PATH_MAX + 32, "\nextension=%s\n", path);
+        }
+    }
+    setenv("PAM_INI_ENTRIES", entries, 1);
+    free(entries);
+}
+
+static void restore_lean_tooling(void)
+{
+    if (!lean_scan_dir_set) {
+        return;
+    }
+    if (lean_scan_dir != NULL) {
+        setenv("PHP_INI_SCAN_DIR", lean_scan_dir, 1);
+    } else {
+        unsetenv("PHP_INI_SCAN_DIR");
+    }
+    free(lean_scan_dir);
+    lean_scan_dir = NULL;
+    lean_scan_dir_set = false;
+}
+
 /* The variables bin/pam-run exported for the Rust binary. */
 static void prepare_environment(bool shared_opcache)
 {
@@ -156,6 +209,9 @@ static void prepare_environment(bool shared_opcache)
             snprintf(path, sizeof path, "%s/etc/conf.d", root);
             setenv("PHP_INI_SCAN_DIR", path, 1);
         }
+    }
+    if (pamc_tooling_lean && pamc_static_extensions[0] == NULL) {
+        prepare_lean_tooling();
     }
 }
 
@@ -257,6 +313,7 @@ int pamc_runtime_start_engine(const pamc_runtime_options *options)
     } else {
         unsetenv("PAM_INI_ENTRIES");
     }
+    restore_lean_tooling();
     if (status != 0) {
         pam_php_shutdown();
         return status;
@@ -337,6 +394,21 @@ char *pamc_runtime_server_config(size_t *length)
     }
     *length = output_length;
     return output;
+}
+
+void php_request_shutdown(void *dummy);
+
+void pamc_runtime_finish(void)
+{
+#if defined(__SANITIZE_ADDRESS__)
+    pamc_runtime_stop(); /* full teardown, so LeakSanitizer sees what is really lost */
+#else
+    if (started) {
+        php_request_shutdown(NULL);
+        started = false;
+        loaded = false;
+    }
+#endif
 }
 
 void pamc_runtime_stop(void)

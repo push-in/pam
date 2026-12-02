@@ -47,6 +47,9 @@ int pamc_runtime_eval(const char *code, size_t length);
 /* JSON server configuration registered by the script, or NULL (caller frees). */
 char *pamc_runtime_server_config(size_t *length);
 void pamc_runtime_stop(void);
+/* Ends the request (output, shutdown functions, destructors) without the
+ * module shutdown, for a process that exits next: tooling commands. */
+void pamc_runtime_finish(void);
 /* Root of the installation (directory that holds bin/, lib/, share/). */
 const char *pamc_install_root(void);
 
@@ -112,5 +115,9 @@ extern bool pamc_cli_helpers;
 /* Shared-bundle extensions linked into a static `pam` (NULL-terminated; empty in the shared build). */
 extern const char *const pamc_static_extensions[];
 bool pamc_static_extension(const char *name);
+/* Lean PHP for the tooling CLI: only the extensions c/cli uses, no runtime prelude. */
+extern bool pamc_tooling_lean;
+/* Static build: registers the lean module list (0, or -1 on failure); 1 when not applicable. */
+int pamc_register_tooling_extensions(void);
 
 #endif

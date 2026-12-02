@@ -221,9 +221,15 @@ static int (*previous_register_internal_extensions)(void);
 
 bool pamc_cli_helpers = false;
 
+bool pamc_tooling_lean = false;
+
 static int pam_cli_register_internal_extensions(void)
 {
-    if (previous_register_internal_extensions != NULL && previous_register_internal_extensions() != SUCCESS) {
+    int lean = pamc_tooling_lean ? pamc_register_tooling_extensions() : 1;
+    if (lean < 0) {
+        return FAILURE;
+    }
+    if (lean > 0 && previous_register_internal_extensions != NULL && previous_register_internal_extensions() != SUCCESS) {
         return FAILURE;
     }
     if (!pamc_cli_helpers) {

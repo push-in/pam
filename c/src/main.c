@@ -408,6 +408,25 @@ static bool inside_project(void)
     }
 }
 
+/*
+ * Tooling commands that run project code inside the tooling PHP (the observe
+ * commands boot the app script; doctor loads its Composer autoloader): they
+ * get every extension and the runtime prelude. The others start a lean PHP
+ * (pamc_tooling_lean): about half the startup of a full one.
+ */
+static bool tooling_runs_project_code(const char *name)
+{
+    static const char *const commands[] = {
+        "inspect", "routes", "diagnostics", "heap", "fibers", "connections", "profile", "trace", "doctor", NULL,
+    };
+    for (size_t i = 0; commands[i] != NULL; i++) {
+        if (strcmp(name, commands[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Runs share/pam/cli/bin/pam-cli.php with argv = [command, args...] (no Composer preload). */
 static int run_tooling(char **arguments, int argument_count)
 {
@@ -424,13 +443,18 @@ static int run_tooling(char **arguments, int argument_count)
         .preload_composer = false,
     };
     pamc_cli_helpers = true;
-    int status = pamc_runtime_start(&options);
+    pamc_tooling_lean = !tooling_runs_project_code(arguments[0]);
+    int status = pamc_tooling_lean ? pamc_runtime_start_engine(&options) : pamc_runtime_start(&options);
     if (status != 0) {
         pamc_runtime_stop();
         return pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
     }
     status = pamc_runtime_execute(script);
-    pamc_runtime_stop();
+    if (pamc_tooling_lean) {
+        pamc_runtime_finish();
+    } else {
+        pamc_runtime_stop();
+    }
     return status;
 }
 
