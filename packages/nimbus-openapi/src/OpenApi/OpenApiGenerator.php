@@ -138,7 +138,7 @@ final readonly class OpenApiGenerator
         $handler = $route->sourceHandler;
         try {
             $function = match (true) {
-                is_array($handler) && is_string($handler[0]) => new \ReflectionMethod($handler[0], $handler[1]),
+                is_array($handler) && is_string($handler[0]) && is_string($handler[1] ?? null) => new \ReflectionMethod($handler[0], $handler[1]),
                 is_string($handler) && method_exists($handler, '__invoke') => new \ReflectionMethod($handler, '__invoke'),
                 $handler instanceof \Closure => new \ReflectionFunction($handler),
                 default => null,

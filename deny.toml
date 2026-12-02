@@ -8,7 +8,12 @@ all-features = true
 # Unmaintained crates are reported; only vulnerabilities and yanked versions fail.
 unmaintained = "none"
 yanked = "deny"
-ignore = []
+ignore = [
+    # curve25519-dalek 4.1.3 (via rustls/quinn crypto): the bug is in the AVX-512 backend, which
+    # 4.x only enables with --cfg curve25519_dalek_backend="unstable_avx512" on nightly. PAM builds
+    # on stable without that cfg, so the serial/AVX2 backends are used.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend not enabled in PAM builds (stable, no unstable_avx512 cfg)" },
+]
 
 [licenses]
 confidence-threshold = 0.9
