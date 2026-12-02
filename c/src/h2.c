@@ -144,6 +144,8 @@ static h2_conn *free_conns;
 static size_t free_conn_count;
 static char *free_outs[64];
 static size_t free_out_count;
+/* after pamc_h2_release_pools(): late releases (loop teardown) free directly */
+static bool pools_closed;
 
 static const char preface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 #define PREFACE_LENGTH (sizeof preface - 1)
@@ -214,7 +216,7 @@ static h2_stream *stream_take(void)
 
 static void stream_give(h2_stream *s)
 {
-    if (free_stream_count >= 256) {
+    if (pools_closed || free_stream_count >= 256) {
         free(s);
         return;
     }
@@ -233,7 +235,7 @@ static void out_give(char *buffer)
     if (buffer == NULL) {
         return;
     }
-    if (free_out_count < sizeof free_outs / sizeof free_outs[0]) {
+    if (!pools_closed && free_out_count < sizeof free_outs / sizeof free_outs[0]) {
         free_outs[free_out_count++] = buffer;
     } else {
         free(buffer);
@@ -246,7 +248,7 @@ static void conn_unref(void *data)
     if (--c->refs > 0) {
         return;
     }
-    if (free_conn_count >= 64) {
+    if (pools_closed || free_conn_count >= 64) {
         free(c);
         return;
     }
@@ -257,6 +259,7 @@ static void conn_unref(void *data)
 
 void pamc_h2_release_pools(void)
 {
+    pools_closed = true;
     while (free_streams != NULL) {
         h2_stream *next = free_streams->next;
         free(free_streams);
