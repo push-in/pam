@@ -1,0 +1,8 @@
+{
+  "errorCode": 4,
+  "exitCode": 70,
+  "message": "--graceful-timeout requires a positive integer",
+  "remediation": "run `pam doctor`, inspect worker logs, then retry the command",
+  "schema": 1,
+  "verificationCommand": "pam doctor --json"
+}

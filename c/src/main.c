@@ -344,7 +344,7 @@ static int run_code(const char *code, char **arguments, int argument_count)
 static bool is_unported_command(const char *name)
 {
     static const char *const commands[] = {
-        "dev", "start", "composer", "extensions", "test", "up", "plan", "apply", "ps", "logs", "monit",
+        "dev", "composer", "extensions", "test", "up", "plan", "apply", "ps", "logs", "monit",
         "doctor", "inspect", "routes", "diagnostics", "support", "heap", "fibers", "connections",
         "profile", "trace", "top", "dashboard", "benchmark", "new", "init", "info", "packages", "add",
         "remove", "format", "lint", "outdated", "commands", "editor:install", "build", "package", "sign",
@@ -462,6 +462,9 @@ int main(int argc, char **argv)
             return pamc_fail(PAMC_E_COMMAND, "-r requires PHP code");
         }
         return run_code(argv[index + 1], argv + index + 2, argc - index - 2);
+    }
+    if (strcmp(command, "start") == 0) {
+        return pamc_start_main(argc - index - 1, argv + index + 1);
     }
     if (strcmp(command, "exec") == 0) {
         if (index + 1 >= argc) {

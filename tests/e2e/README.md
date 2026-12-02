@@ -59,6 +59,12 @@ Create `http/<name>/server.php` (it must listen on `getenv('PAM_PORT')`) and
 polls it with curl for up to 10 s, runs the requests, then stops only the PID it
 started (TERM, then KILL after 5 s).
 
+Optional files: `args` replaces the `server.php` argument list (for example
+`start server.php --workers 2`), and `check.sh` runs after the requests from
+the case directory with `SERVER_PID` and `SERVER_PORT` set, for scenarios the
+request blocks cannot express (signals, reloads). A non-zero exit fails the
+case; the script may stop the server itself.
+
 `requests` holds blocks separated by blank lines; `#` lines are comments. The
 first line of a block selects the request:
 

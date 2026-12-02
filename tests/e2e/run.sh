@@ -219,13 +219,16 @@ free_port() {
 }
 
 # start_server DIR BIN [NICE] -> sets SERVER_PID, SERVER_PORT; returns 1 if not ready
+# An optional `args` file replaces the default `server.php` argument list.
 start_server() {
     local dir=$1 bin=$2 niceness=${3:-}
+    local -a args=(server.php)
+    [ -f "$dir/args" ] && read -r -a args < "$dir/args"
     SERVER_PORT=$(free_port) || { echo "no free port" > "$dir/server.log"; return 1; }
     if [ -n "$niceness" ]; then
-        (cd "$dir" && PAM_PORT=$SERVER_PORT exec nice -n "$niceness" "$bin" server.php > server.log 2>&1 < /dev/null) &
+        (cd "$dir" && PAM_PORT=$SERVER_PORT exec nice -n "$niceness" "$bin" "${args[@]}" > server.log 2>&1 < /dev/null) &
     else
-        (cd "$dir" && PAM_PORT=$SERVER_PORT exec "$bin" server.php > server.log 2>&1 < /dev/null) &
+        (cd "$dir" && PAM_PORT=$SERVER_PORT exec "$bin" "${args[@]}" > server.log 2>&1 < /dev/null) &
     fi
     SERVER_PID=$!
     local i
@@ -426,6 +429,15 @@ http_case() {
     fi
 
     kill -0 "$SERVER_PID" 2>/dev/null || HTTP_ERRORS+=("server exited during the case")
+    # An optional `check.sh` drives scenarios the request blocks cannot
+    # (signals, reloads); it gets SERVER_PID/SERVER_PORT and may stop the server.
+    if [ -f "$src/check.sh" ] && [ ${#HTTP_ERRORS[@]} -eq 0 ]; then
+        local check_output
+        if ! check_output=$(cd "$dir" && SERVER_PID=$SERVER_PID SERVER_PORT=$SERVER_PORT bash "$src/check.sh" 2>&1); then
+            HTTP_ERRORS+=("check.sh: $(printf '%s' "$check_output" | tail -n 5 | tr '\n' '|')")
+        fi
+        requests=$((requests + 1))
+    fi
     stop_server
 
     if [ ${#HTTP_ERRORS[@]} -eq 0 ]; then

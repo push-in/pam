@@ -1,0 +1,943 @@
+/*
+ * Prefork zygote and cluster workers of `pam start` (see cluster.h).
+ *
+ * The zygote starts the Zend engine (and its OPcache/JIT shared memory) once
+ * per generation and forks the workers the master asks for. In the post-boot
+ * mode it also boots the application (Composer, the PAM runtime and the
+ * script up to the point where it registered its HTTP server) and forks from
+ * that warm state; process-bound state is made safe around the fork
+ * (sockets disconnected in the zygote, files reopened and `Pam\Fork` hooks in
+ * each worker). A zygote that cannot fork its booted state safely tells the
+ * master, which starts a pre-boot (engine) zygote instead, as the Rust
+ * `run_zygote` did with its re-exec.
+ */
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "cluster.h"
+#include "hooks.h"
+#include "request.h"
+
+#define WORKER_OOM_SCORE_BONUS 300
+#define ZYGOTE_MAX_LIVE (2u * (PAMC_CLUSTER_MAX_WORKERS + PAMC_CLUSTER_MAX_TASK_WORKERS) + 16u)
+#define TASK_MIN_BODY_BYTES (64u * 1024u * 1024u)
+
+/* ---- worker state (this process is a cluster worker) ------------------ */
+
+static pamc_worker_slot *worker_slot;
+static int master_channel = -1;
+static uint64_t max_requests; /* 0 = unlimited */
+static bool max_requests_known;
+static uint64_t served_requests;
+static bool recycle_requested;
+
+/* ---- zygote state ------------------------------------------------------- */
+
+static const pamc_boot_plan *boot_plan;
+static char *boot_config_json; /* post-boot: the server configuration */
+static size_t boot_config_length;
+
+uint64_t pamc_cluster_monotonic_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t) now.tv_sec * 1000u + (uint64_t) now.tv_nsec / 1000000u;
+}
+
+uint64_t pamc_cluster_epoch_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    return (uint64_t) now.tv_sec * 1000u + (uint64_t) now.tv_nsec / 1000000u;
+}
+
+bool pamc_cluster_color(void)
+{
+    if (isatty(STDERR_FILENO) != 1 || getenv("NO_COLOR") != NULL) {
+        return false;
+    }
+    const char *term = getenv("TERM");
+    const char *mode = getenv("PAM_COLOR");
+    return !(term != NULL && strcmp(term, "dumb") == 0) && !(mode != NULL && strcmp(mode, "never") == 0);
+}
+
+void pamc_cluster_describe_status(int status, char *out, size_t size)
+{
+    if (WIFEXITED(status)) {
+        snprintf(out, size, "exit status: %d", WEXITSTATUS(status));
+    } else if (WIFSIGNALED(status)) {
+        const char *name = sigabbrev_np(WTERMSIG(status));
+        if (name != NULL) {
+            snprintf(out, size, "signal: %d (SIG%s)%s", WTERMSIG(status), name, WCOREDUMP(status) ? " (core dumped)" : "");
+        } else {
+            snprintf(out, size, "signal: %d%s", WTERMSIG(status), WCOREDUMP(status) ? " (core dumped)" : "");
+        }
+    } else {
+        snprintf(out, size, "unix_wait_status(%d)", status);
+    }
+}
+
+int pamc_cluster_send(int socket, const void *message, size_t length, int fd)
+{
+    struct iovec part = {.iov_base = (void *) message, .iov_len = length};
+    union {
+        char buffer[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } control;
+    struct msghdr header = {.msg_iov = &part, .msg_iovlen = 1};
+    if (fd >= 0) {
+        memset(&control, 0, sizeof control);
+        header.msg_control = control.buffer;
+        header.msg_controllen = sizeof control.buffer;
+        struct cmsghdr *cmsg = CMSG_FIRSTHDR(&header);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(cmsg), &fd, sizeof fd);
+    }
+    for (;;) {
+        ssize_t sent = sendmsg(socket, &header, MSG_NOSIGNAL);
+        if (sent == (ssize_t) length) {
+            return 0;
+        }
+        if (sent < 0 && errno == EINTR) {
+            continue;
+        }
+        if (sent >= 0) {
+            errno = EMSGSIZE;
+        }
+        return -1;
+    }
+}
+
+ssize_t pamc_cluster_receive(int socket, void *message, size_t length, int *fd, int flags)
+{
+    struct iovec part = {.iov_base = message, .iov_len = length};
+    union {
+        char buffer[CMSG_SPACE(sizeof(int) * 4)];
+        struct cmsghdr align;
+    } control;
+    struct msghdr header = {
+        .msg_iov = &part, .msg_iovlen = 1, .msg_control = control.buffer, .msg_controllen = sizeof control.buffer};
+    *fd = -1;
+    ssize_t got;
+    do {
+        got = recvmsg(socket, &header, flags | MSG_CMSG_CLOEXEC);
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) {
+        return -1;
+    }
+    for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&header); cmsg != NULL; cmsg = CMSG_NXTHDR(&header, cmsg)) {
+        if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) {
+            continue;
+        }
+        size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (size_t i = 0; i < count; i++) {
+            int received;
+            memcpy(&received, CMSG_DATA(cmsg) + i * sizeof(int), sizeof received);
+            if (*fd < 0) {
+                *fd = received;
+            } else {
+                close(received); /* one descriptor per message */
+            }
+        }
+    }
+    if ((header.msg_flags & MSG_TRUNC) != 0) {
+        if (*fd >= 0) {
+            close(*fd);
+            *fd = -1;
+        }
+        errno = EMSGSIZE;
+        return -1;
+    }
+    return got;
+}
+
+static bool is_kept(int fd, const int *keep, int count)
+{
+    for (int i = 0; i < count; i++) {
+        if (keep[i] == fd) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Descriptors above 2, sorted; returns how many fit in `out`. */
+static size_t open_descriptors(int *out, size_t capacity)
+{
+    DIR *directory = opendir("/proc/self/fd");
+    if (directory == NULL) {
+        return 0;
+    }
+    size_t count = 0;
+    int own = dirfd(directory);
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL && count < capacity) {
+        char *end;
+        long fd = strtol(entry->d_name, &end, 10);
+        if (*end != '\0' || end == entry->d_name || fd <= 2 || fd == own) {
+            continue;
+        }
+        out[count++] = (int) fd;
+    }
+    closedir(directory);
+    /* insertion sort: a few dozen entries */
+    for (size_t i = 1; i < count; i++) {
+        int value = out[i];
+        size_t j = i;
+        for (; j > 0 && out[j - 1] > value; j--) {
+            out[j] = out[j - 1];
+        }
+        out[j] = value;
+    }
+    return count;
+}
+
+void pamc_cluster_close_descriptors(const int *keep, int count)
+{
+    int fds[1024];
+    for (int pass = 0; pass < 64; pass++) {
+        size_t found = open_descriptors(fds, sizeof fds / sizeof fds[0]);
+        size_t closed = 0;
+        for (size_t i = 0; i < found; i++) {
+            if (!is_kept(fds[i], keep, count)) {
+                close(fds[i]);
+                closed++;
+            }
+        }
+        if (closed == 0) {
+            return;
+        }
+    }
+}
+
+/* ---- worker hooks --------------------------------------------------------- */
+
+void pamc_cluster_heartbeat(void)
+{
+    if (worker_slot != NULL) {
+        atomic_store_explicit(&worker_slot->heartbeat_ms, pamc_cluster_monotonic_ms(), memory_order_relaxed);
+    }
+}
+
+/*
+ * --max-requests: a cluster worker asks the master for a replacement and keeps
+ * serving until the replacement is ready (the master then sends SIGTERM, which
+ * drains this worker). Without a master (PAM_MAX_REQUESTS on a plain server)
+ * the worker drains itself.
+ */
+void pamc_hook_request_finished(void)
+{
+    if (!max_requests_known) {
+        max_requests_known = true;
+        const char *value = getenv("PAM_MAX_REQUESTS");
+        if (value != NULL && value[0] >= '0' && value[0] <= '9') {
+            max_requests = strtoull(value, NULL, 10);
+        }
+    }
+    if (max_requests == 0 || recycle_requested) {
+        return;
+    }
+    if (++served_requests < max_requests) {
+        return;
+    }
+    recycle_requested = true;
+    if (master_channel >= 0) {
+        pamc_worker_message message = {.type = PAMC_W_RECYCLE};
+        if (send(master_channel, &message, sizeof message, MSG_DONTWAIT | MSG_NOSIGNAL) == (ssize_t) sizeof message) {
+            return;
+        }
+    }
+    pamc_server_request_drain();
+}
+
+/* ---- fork hygiene --------------------------------------------------------- */
+
+static void format_address(const struct sockaddr_storage *storage, socklen_t length, char *out, size_t size)
+{
+    char ip[INET6_ADDRSTRLEN];
+    if (storage->ss_family == AF_INET) {
+        const struct sockaddr_in *v4 = (const struct sockaddr_in *) storage;
+        inet_ntop(AF_INET, &v4->sin_addr, ip, sizeof ip);
+        snprintf(out, size, "%s:%u", ip, ntohs(v4->sin_port));
+    } else if (storage->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *) storage;
+        inet_ntop(AF_INET6, &v6->sin6_addr, ip, sizeof ip);
+        snprintf(out, size, "[%s]:%u", ip, ntohs(v6->sin6_port));
+    } else if (storage->ss_family == AF_UNIX) {
+        const struct sockaddr_un *un = (const struct sockaddr_un *) storage;
+        size_t path_length = length > offsetof(struct sockaddr_un, sun_path)
+            ? strnlen(un->sun_path, length - offsetof(struct sockaddr_un, sun_path))
+            : 0;
+        snprintf(out, size, "unix:%.*s", (int) path_length, un->sun_path);
+    } else {
+        snprintf(out, size, "family %d", storage->ss_family);
+    }
+}
+
+static bool socket_address(int fd, bool peer, char *out, size_t size)
+{
+    struct sockaddr_storage storage;
+    socklen_t length = sizeof storage;
+    memset(&storage, 0, sizeof storage);
+    int rc = peer ? getpeername(fd, (struct sockaddr *) &storage, &length)
+                  : getsockname(fd, (struct sockaddr *) &storage, &length);
+    if (rc != 0) {
+        return false;
+    }
+    format_address(&storage, length, out, size);
+    return true;
+}
+
+static int socket_option(int fd, int option)
+{
+    int value = 0;
+    socklen_t length = sizeof value;
+    return getsockopt(fd, SOL_SOCKET, option, &value, &length) == 0 ? value : -1;
+}
+
+static void describe_socket(int fd, char *out, size_t size)
+{
+    char address[200];
+    if (socket_option(fd, SO_ACCEPTCONN) == 1) {
+        snprintf(out, size, "listener %s", socket_address(fd, false, address, sizeof address) ? address : "unknown");
+    } else if (socket_address(fd, true, address, sizeof address)) {
+        snprintf(out, size, "connection to %s", address);
+    } else {
+        snprintf(out, size, "unconnected socket %s", socket_address(fd, false, address, sizeof address) ? address : "unknown");
+    }
+}
+
+/*
+ * Replaces every socket the booted application left open (except `keep`) by
+ * a fresh unconnected socket of the same family and type, in place: the
+ * descriptor stays valid for the PHP object that owns it, the connection is
+ * closed once (here, before any worker exists) and a worker that uses it gets
+ * "not connected" and reconnects instead of sharing one connection.
+ */
+static void disconnect_inherited_sockets(int keep)
+{
+    int fds[1024];
+    size_t found = open_descriptors(fds, sizeof fds / sizeof fds[0]);
+    for (size_t i = 0; i < found; i++) {
+        int fd = fds[i];
+        struct stat info;
+        if (fd == keep || fstat(fd, &info) != 0 || !S_ISSOCK(info.st_mode)) {
+            continue;
+        }
+        char description[256];
+        describe_socket(fd, description, sizeof description);
+        int type = socket_option(fd, SO_TYPE);
+        int family = socket_option(fd, SO_DOMAIN);
+        int descriptor_flags = fcntl(fd, F_GETFD);
+        int replacement = type < 0 || family < 0 ? -1 : socket(family, type | SOCK_CLOEXEC, 0);
+        if (replacement < 0) {
+            fprintf(stderr, "pam: cannot disconnect inherited socket %d (%s): %s\n", fd, description, strerror(errno));
+            continue;
+        }
+        int flags = descriptor_flags > 0 && (descriptor_flags & FD_CLOEXEC) != 0 ? O_CLOEXEC : 0;
+        int rc = dup3(replacement, fd, flags);
+        int error = errno;
+        close(replacement);
+        if (rc < 0) {
+            fprintf(stderr, "pam: cannot disconnect inherited socket %d (%s): %s\n", fd, description, strerror(error));
+            continue;
+        }
+        fprintf(stderr, "pam: post-boot zygote closed a %s left open after boot (fd %d); workers reconnect on first use\n",
+                description, fd);
+    }
+}
+
+/* Gives a forked worker its own open file description for every inherited
+ * regular file (no shared offsets or flocks with siblings and the zygote). */
+static size_t reopen_regular_files(void)
+{
+    int fds[1024];
+    size_t found = open_descriptors(fds, sizeof fds / sizeof fds[0]);
+    size_t reopened = 0;
+    for (size_t i = 0; i < found; i++) {
+        int fd = fds[i];
+        struct stat info;
+        if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+            continue;
+        }
+        int status_flags = fcntl(fd, F_GETFL);
+        int descriptor_flags = fcntl(fd, F_GETFD);
+        if (status_flags < 0 || descriptor_flags < 0 || (status_flags & O_PATH) != 0) {
+            continue;
+        }
+        off_t offset = lseek(fd, 0, SEEK_CUR);
+        int keep = O_ACCMODE | O_APPEND | O_NONBLOCK | O_SYNC | O_DSYNC | O_DIRECT | O_NOATIME | O_LARGEFILE;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+        int fresh = open(path, (status_flags & keep) | O_CLOEXEC);
+        if (fresh < 0) {
+            continue;
+        }
+        if (offset >= 0 && lseek(fresh, offset, SEEK_SET) < 0) {
+            close(fresh);
+            continue;
+        }
+        int rc = dup3(fresh, fd, (descriptor_flags & FD_CLOEXEC) != 0 ? O_CLOEXEC : 0);
+        close(fresh);
+        if (rc >= 0) {
+            reopened++;
+        }
+    }
+    return reopened;
+}
+
+/* fork(2) copies only the calling thread: refuse unless the kernel reports one. */
+static bool ensure_single_threaded(char *error, size_t size)
+{
+    FILE *file = fopen("/proc/self/status", "re");
+    if (file == NULL) {
+        snprintf(error, size, "cannot verify the zygote thread count: %s", strerror(errno));
+        return false;
+    }
+    char line[256];
+    long threads = -1;
+    while (fgets(line, sizeof line, file) != NULL) {
+        if (strncmp(line, "Threads:", 8) == 0) {
+            threads = strtol(line + 8, NULL, 10);
+            break;
+        }
+    }
+    fclose(file);
+    if (threads == 1) {
+        return true;
+    }
+    if (threads < 0) {
+        snprintf(error, size, "cannot verify the zygote thread count");
+    } else {
+        snprintf(error, size, "the PHP zygote has %ld threads; it must be single-threaded to fork workers", threads);
+    }
+    return false;
+}
+
+/* The OOM killer should pick the growing worker, not its zygote (which would
+ * take every sibling with it). Raising one's own score needs no privilege. */
+static void prefer_worker_for_oom_kill(void)
+{
+    int fd = open("/proc/self/oom_score_adj", O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    char buffer[32];
+    ssize_t got = read(fd, buffer, sizeof buffer - 1);
+    if (got > 0) {
+        buffer[got] = '\0';
+        long value = strtol(buffer, NULL, 10) + WORKER_OOM_SCORE_BONUS;
+        value = value > 1000 ? 1000 : value < -1000 ? -1000 : value;
+        int length = snprintf(buffer, sizeof buffer, "%ld", value);
+        if (lseek(fd, 0, SEEK_SET) == 0 && write(fd, buffer, (size_t) length) < 0) {
+            /* best effort */
+        }
+    }
+    close(fd);
+}
+
+/* Runs the application's Pam\Fork callbacks (prepare / forked); 0 on success. */
+static int run_fork_phase(const char *method, const char *label)
+{
+    char source[512];
+    int length = snprintf(source, sizeof source,
+                          "if (class_exists('Pam\\Fork', false)) { try { \\Pam\\Fork::%s(); } "
+                          "catch (\\Throwable $error) { fwrite(STDERR, 'pam: %s hook failed: ' "
+                          ". get_class($error) . ': ' . $error->getMessage() . \"\\n\"); exit(70); } }",
+                          method, label);
+    return pamc_runtime_eval(source, (size_t) length);
+}
+
+/* Common setup of a process forked by the master (zygote or direct worker). */
+static void adopt_master(pid_t master_pid)
+{
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
+    signal(SIGCHLD, SIG_DFL);
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != master_pid) {
+        _exit(PAMC_EX_SOFTWARE);
+    }
+    /* Ctrl-C reaches the master only; it drains the workers itself. */
+    setpgid(0, 0);
+    int null = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (null >= 0) {
+        dup2(null, STDIN_FILENO);
+        close(null);
+    }
+}
+
+/* ---- worker ------------------------------------------------------------------ */
+
+static void set_env_u64(const char *name, uint64_t value)
+{
+    char text[32];
+    snprintf(text, sizeof text, "%llu", (unsigned long long) value);
+    setenv(name, text, 1);
+}
+
+/* The listener of this worker id: the one the master holds (a previous
+ * incarnation bound it) or a new one handed to the master. */
+static int acquire_listener(const pamc_server_config *config, int channel)
+{
+    pamc_worker_message message = {.type = PAMC_W_CLAIM};
+    snprintf(message.address, sizeof message.address, "%s:%u", config->host, config->port);
+    char address[PAMC_CLUSTER_ADDRESS_MAX];
+    snprintf(address, sizeof address, "%s", message.address);
+    struct timeval timeout = {.tv_sec = 5};
+    setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+    pamc_worker_message reply;
+    int fd = -1;
+    if (pamc_cluster_send(channel, &message, sizeof message, -1) != 0
+        || pamc_cluster_receive(channel, &reply, sizeof reply, &fd, 0) != (ssize_t) sizeof reply) {
+        fprintf(stderr, "pam: cannot adopt a listener for %s: %s\n", address, strerror(errno));
+        if (fd >= 0) {
+            close(fd);
+        }
+        return pamc_server_listen_socket(config);
+    }
+    if (reply.ok && fd >= 0) {
+        int flags = fcntl(fd, F_GETFL);
+        if (flags >= 0) {
+            fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+        return fd;
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    fd = pamc_server_listen_socket(config);
+    if (fd < 0) {
+        return -1;
+    }
+    message.type = PAMC_W_REGISTER;
+    int ignored = -1;
+    if (pamc_cluster_send(channel, &message, sizeof message, fd) != 0
+        || pamc_cluster_receive(channel, &reply, sizeof reply, &ignored, 0) != (ssize_t) sizeof reply || !reply.ok) {
+        fprintf(stderr, "pam: cannot hand the listener for %s to the master: %s\n", address,
+                errno != 0 ? strerror(errno) : "refused");
+    }
+    if (ignored >= 0) {
+        close(ignored);
+    }
+    return fd;
+}
+
+static void print_ready(int fd, unsigned id)
+{
+    char address[200];
+    if (!socket_address(fd, false, address, sizeof address)) {
+        snprintf(address, sizeof address, "unknown");
+    }
+    char worker[32];
+    snprintf(worker, sizeof worker, " worker=%u", id);
+    if (pamc_cluster_color()) {
+        fprintf(stderr, "\x1b[1;92m● READY\x1b[0m \x1b[1;97mPam listening on\x1b[0m \x1b[1;96mhttp://%s\x1b[0m"
+                        "\x1b[2;37m%s\x1b[0m\x1b[2;37m\x1b[0m\n",
+                address, worker);
+    } else {
+        fprintf(stderr, "● READY Pam listening on http://%s%s\n", address, worker);
+    }
+}
+
+/* Task pool workers listen on the private loopback address of the pool. */
+static void apply_task_role(pamc_server_config *config)
+{
+    const char *address = getenv("PAM_INTERNAL_LISTEN_ADDRESS");
+    if (address != NULL) {
+        const char *colon = strrchr(address, ':');
+        if (colon != NULL && (size_t) (colon - address) < sizeof config->host) {
+            unsigned long port = strtoul(colon + 1, NULL, 10);
+            if (port > 0 && port <= 65535) {
+                snprintf(config->host, sizeof config->host, "%.*s", (int) (colon - address), address);
+                config->port = (uint16_t) port;
+            }
+        }
+    }
+    if (config->max_body_bytes < TASK_MIN_BODY_BYTES) {
+        config->max_body_bytes = TASK_MIN_BODY_BYTES;
+    }
+}
+
+static void worker_exit(int status) __attribute__((noreturn));
+static void worker_exit(int status)
+{
+    worker_slot = NULL;
+    master_channel = -1;
+    pamc_runtime_stop();
+    fflush(NULL);
+    exit(status);
+}
+
+/*
+ * Body of every cluster worker. `booted`: forked from a post-boot zygote (the
+ * application is loaded). `need_engine`: forked from the PHP-free master.
+ */
+static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, bool need_engine) __attribute__((noreturn));
+static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, bool need_engine)
+{
+    master_channel = channel;
+    set_env_u64("PAM_WORKER_ID", spec->id);
+    set_env_u64("PAM_WORKER_GENERATION", spec->generation);
+    set_env_u64("PAM_MAX_REQUESTS", spec->max_requests);
+    set_env_u64("PAM_WORKER_SPAWNED_AT_MILLIS", spec->spawned_at_millis);
+    if (spec->task) {
+        setenv("PAM_TASK_WORKER", "1", 1);
+        setenv("PAM_WORKER_POOL", "tasks", 1);
+        const char *address = getenv("PAM_TASK_ADDRESS");
+        if (address != NULL) {
+            setenv("PAM_INTERNAL_LISTEN_ADDRESS", address, 1);
+        }
+    }
+    max_requests = spec->max_requests;
+    max_requests_known = true;
+
+    char *json = NULL;
+    size_t length = 0;
+    if (booted) {
+        size_t reopened = reopen_regular_files();
+        if (reopened > 0 && getenv("PAM_PREFORK_DEBUG") != NULL) {
+            fprintf(stderr, "pam: worker reopened %zu inherited file(s)\n", reopened);
+        }
+        pam_php_after_fork();
+        int status = run_fork_phase("forked", "after-fork");
+        if (status != 0) {
+            fprintf(stderr, "pam: worker initialization after fork failed: after-fork hooks failed with status %d\n", status);
+            fflush(NULL);
+            _exit(PAMC_EX_SOFTWARE);
+        }
+        json = boot_config_json;
+        length = boot_config_length;
+        boot_config_json = NULL;
+    } else {
+        if (need_engine) {
+            pamc_runtime_options options = {
+                .script = boot_plan->script,
+                .arguments = boot_plan->arguments,
+                .argument_count = boot_plan->argument_count,
+                .preload_composer = true,
+                .shared_opcache = true,
+            };
+            int status = pamc_runtime_start_engine(&options);
+            if (status != 0) {
+                worker_exit(pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status));
+            }
+        }
+        int status = pamc_runtime_load();
+        if (status != 0) {
+            worker_exit(pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status));
+        }
+        status = pamc_runtime_execute(boot_plan->script);
+        if (status != 0) {
+            worker_exit(status);
+        }
+        json = pamc_runtime_server_config(&length);
+        if (json == NULL) {
+            worker_exit(0); /* the script did not start a server */
+        }
+    }
+
+    pamc_server_config config;
+    if (pamc_server_config_parse(json, length, &config) != 0) {
+        pam_php_string_free(json);
+        worker_exit(pamc_fail(PAMC_E_SERVER, "invalid server configuration from PHP"));
+    }
+    config.workers = 0;
+    if (spec->task) {
+        apply_task_role(&config);
+    }
+    pamc_hook_configure(json, length, &config);
+    pam_php_string_free(json);
+
+    int fd = acquire_listener(&config, channel);
+    if (fd < 0) {
+        worker_exit(PAMC_EX_SOFTWARE);
+    }
+    if (boot_plan->slots != NULL) {
+        worker_slot = &boot_plan->slots[spec->slot];
+        atomic_store_explicit(&worker_slot->timeout_ms, config.request_timeout_ms, memory_order_relaxed);
+        pamc_cluster_heartbeat();
+    }
+    print_ready(fd, spec->id);
+    pamc_worker_message ready = {.type = PAMC_W_READY};
+    pamc_cluster_send(channel, &ready, sizeof ready, -1);
+
+    pamc_worker_index = spec->id - 1;
+    int status = pamc_server_serve(&config, fd);
+    /* A fatal error left the engine unusable: a deliberate recycle, as in Rust. */
+    if (pamc_request_engine_failed()) {
+        status = 0;
+    }
+    close(channel);
+    worker_exit(status);
+}
+
+void pamc_direct_worker_main(const pamc_boot_plan *plan, const pamc_worker_spec *spec, int channel)
+{
+    boot_plan = plan;
+    adopt_master(plan->master_pid);
+    int keep[1] = {channel};
+    pamc_cluster_close_descriptors(keep, 1);
+    worker_run(spec, channel, false, true);
+}
+
+/* ---- zygote ------------------------------------------------------------------ */
+
+static void zygote_emit(int channel, uint32_t type, pid_t pid, int value, const char *text)
+{
+    pamc_zygote_message message;
+    memset(&message, 0, sizeof message);
+    message.type = type;
+    message.pid = (int32_t) pid;
+    message.value = value;
+    if (text != NULL) {
+        snprintf(message.text, sizeof message.text, "%s", text);
+    }
+    if (pamc_cluster_send(channel, &message, sizeof message, -1) != 0 && errno == EPIPE) {
+        _exit(0); /* the master is gone */
+    }
+}
+
+/* Boots the application in the zygote; false (with the reason) to fall back. */
+static bool boot_application(int channel, char *reason, size_t size)
+{
+    int status = pamc_runtime_load();
+    if (status != 0) {
+        snprintf(reason, size, "the runtime failed to start: PHP initialization failed with status %d", status);
+        return false;
+    }
+    status = pamc_runtime_execute(boot_plan->script);
+    if (status != 0) {
+        snprintf(reason, size, "the application boot exited with status %d", status);
+        return false;
+    }
+    size_t length = 0;
+    char *json = pamc_runtime_server_config(&length);
+    if (json == NULL) {
+        snprintf(reason, size, "the script did not start an HTTP server");
+        return false;
+    }
+    pamc_server_config config;
+    if (pamc_server_config_parse(json, length, &config) != 0) {
+        pam_php_string_free(json);
+        snprintf(reason, size, "cannot read the server configuration: invalid server configuration from PHP");
+        return false;
+    }
+    boot_config_json = json;
+    boot_config_length = length;
+    status = run_fork_phase("prepare", "before-fork");
+    if (status != 0) {
+        snprintf(reason, size, "before-fork hooks failed with status %d", status);
+        return false;
+    }
+    if (!ensure_single_threaded(reason, size)) {
+        return false;
+    }
+    disconnect_inherited_sockets(channel);
+    return true;
+}
+
+static pid_t zygote_live[ZYGOTE_MAX_LIVE];
+static size_t zygote_live_count;
+
+static bool zygote_is_live(pid_t pid)
+{
+    for (size_t i = 0; i < zygote_live_count; i++) {
+        if (zygote_live[i] == pid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void zygote_forget(pid_t pid)
+{
+    for (size_t i = 0; i < zygote_live_count; i++) {
+        if (zygote_live[i] == pid) {
+            zygote_live[i] = zygote_live[--zygote_live_count];
+            return;
+        }
+    }
+}
+
+static void zygote_reap(int channel)
+{
+    for (;;) {
+        int status = 0;
+        pid_t pid = waitpid(-1, &status, WNOHANG);
+        if (pid <= 0) {
+            return;
+        }
+        zygote_forget(pid);
+        zygote_emit(channel, PAMC_Z_EXITED, pid, status, NULL);
+    }
+}
+
+void pamc_zygote_main(const pamc_boot_plan *plan, int channel, uint64_t generation)
+{
+    boot_plan = plan;
+    adopt_master(plan->master_pid);
+    int keep[1] = {channel};
+    pamc_cluster_close_descriptors(keep, 1);
+    setenv("PAM_PREFORK_BOOT", plan->application ? "app" : "engine", 1);
+    if (plan->application) {
+        set_env_u64("PAM_WORKER_GENERATION", generation);
+    }
+
+    uint64_t started = pamc_cluster_monotonic_ms();
+    pamc_runtime_options options = {
+        .script = plan->script,
+        .arguments = plan->arguments,
+        .argument_count = plan->argument_count,
+        .preload_composer = true,
+        .shared_opcache = true,
+    };
+    int status = pamc_runtime_start_engine(&options);
+    if (status != 0) {
+        pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
+        fflush(NULL);
+        _exit(PAMC_EX_SOFTWARE);
+    }
+    bool application = plan->application;
+    if (application) {
+        char reason[512];
+        if (!boot_application(channel, reason, sizeof reason)) {
+            fprintf(stderr, "pam: post-boot zygote disabled (%s); falling back to pre-boot forking\n", reason);
+            fflush(NULL);
+            zygote_emit(channel, PAMC_Z_FALLBACK, 0, 0, reason);
+            _exit(0); /* never run the half-booted application's shutdown */
+        }
+        fprintf(stderr, "pam: post-boot zygote ready in %llu ms; forking workers from the booted application\n",
+                (unsigned long long) (pamc_cluster_monotonic_ms() - started));
+    }
+    fflush(NULL);
+
+    sigset_t child_signal, previous;
+    sigemptyset(&child_signal);
+    sigaddset(&child_signal, SIGCHLD);
+    if (sigprocmask(SIG_BLOCK, &child_signal, &previous) != 0) {
+        _exit(PAMC_EX_SOFTWARE);
+    }
+    int signals = signalfd(-1, &child_signal, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (signals < 0) {
+        fprintf(stderr, "pam: cannot create the zygote signalfd: %s\n", strerror(errno));
+        _exit(PAMC_EX_SOFTWARE);
+    }
+    char error[256];
+    if (!ensure_single_threaded(error, sizeof error)) {
+        fprintf(stderr, "pam: %s\n", error);
+        _exit(PAMC_EX_SOFTWARE);
+    }
+    zygote_emit(channel, PAMC_Z_BOOTED, 0, application ? 1 : 0, NULL);
+    pid_t zygote_pid = getpid();
+
+    for (;;) {
+        struct pollfd descriptors[2] = {{.fd = channel, .events = POLLIN}, {.fd = signals, .events = POLLIN}};
+        if (poll(descriptors, 2, -1) < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            _exit(PAMC_EX_SOFTWARE);
+        }
+        if (descriptors[1].revents != 0) {
+            struct signalfd_siginfo info[8];
+            while (read(signals, info, sizeof info) > 0) {
+            }
+            zygote_reap(channel);
+        }
+        if (descriptors[0].revents == 0) {
+            continue;
+        }
+        pamc_zygote_message command;
+        int fd = -1;
+        ssize_t got = pamc_cluster_receive(channel, &command, sizeof command, &fd, MSG_DONTWAIT);
+        if (got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+            /* The master closed the channel: the generation is over. The
+             * zygote's copy of the application never served; skip its shutdown. */
+            _exit(0);
+        }
+        if (got != (ssize_t) sizeof command) {
+            if (fd >= 0) {
+                close(fd);
+            }
+            continue;
+        }
+        if (command.type == PAMC_Z_SIGNAL) {
+            /* Only an unreaped child: its PID cannot have been recycled. */
+            if (fd >= 0) {
+                close(fd);
+            }
+            zygote_reap(channel);
+            if (zygote_is_live(command.pid)) {
+                kill(command.pid, command.value);
+            }
+            continue;
+        }
+        if (command.type != PAMC_Z_SPAWN) {
+            if (fd >= 0) {
+                close(fd);
+            }
+            zygote_emit(channel, PAMC_Z_FAILED, 0, 0, "invalid zygote command");
+            continue;
+        }
+        if (fd < 0) {
+            zygote_emit(channel, PAMC_Z_FAILED, 0, 0, "spawn without a worker channel");
+            continue;
+        }
+        if (zygote_live_count >= ZYGOTE_MAX_LIVE) {
+            close(fd);
+            zygote_emit(channel, PAMC_Z_FAILED, 0, 0, "too many live workers");
+            continue;
+        }
+        if (!ensure_single_threaded(error, sizeof error)) {
+            close(fd);
+            zygote_emit(channel, PAMC_Z_FAILED, 0, 0, error);
+            continue;
+        }
+        fflush(NULL);
+        pid_t pid = fork();
+        if (pid < 0) {
+            char message[200];
+            snprintf(message, sizeof message, "fork failed: %s", strerror(errno));
+            close(fd);
+            zygote_emit(channel, PAMC_Z_FAILED, 0, 0, message);
+            continue;
+        }
+        if (pid == 0) {
+            sigprocmask(SIG_SETMASK, &previous, NULL);
+            if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != zygote_pid) {
+                _exit(PAMC_EX_SOFTWARE);
+            }
+            close(signals);
+            close(channel);
+            prefer_worker_for_oom_kill();
+            pamc_worker_spec spec = command.spec;
+            worker_run(&spec, fd, application, false);
+        }
+        close(fd);
+        zygote_live[zygote_live_count++] = pid;
+        zygote_emit(channel, PAMC_Z_SPAWNED, pid, 0, NULL);
+    }
+}

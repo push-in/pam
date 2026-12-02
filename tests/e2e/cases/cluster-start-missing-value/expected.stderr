@@ -1,0 +1,3 @@
+× ERROR [PAM-E004] --max-requests requires a value
+  Fix: run `pam doctor`, inspect worker logs, then retry the command
+  Verify: pam doctor --json

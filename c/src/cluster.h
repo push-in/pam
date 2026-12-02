@@ -1,0 +1,114 @@
+/*
+ * `pam start`: cluster master, prefork zygote and cluster workers.
+ *
+ * Process tree (Linux):
+ *
+ *   master (start.c)          no PHP; supervises, holds the listeners
+ *    └─ zygote (prefork.c)    one per generation: boots PHP once, forks workers
+ *        └─ worker ...        serves HTTP (server.c) on a listener of the master
+ *
+ * The master forks the zygote without exec (it never initialized PHP, so the
+ * zygote starts from a pristine engine). Every worker of a generation shares
+ * the zygote's OPcache/JIT shared memory segment and, in the post-boot mode,
+ * the booted application copy-on-write.
+ *
+ * Channels are SOCK_SEQPACKET socket pairs: one message per record, file
+ * descriptors travel with SCM_RIGHTS.
+ *   master <-> zygote: struct pamc_zygote_message (spawn, signal / booted,
+ *                      fallback, spawned, failed, exited)
+ *   master <-> worker: struct pamc_worker_message (listener claim/register,
+ *                      ready, recycle)
+ * Liveness: a shared memory slot per worker incarnation (heartbeat).
+ */
+#ifndef PAMC_CLUSTER_H
+#define PAMC_CLUSTER_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#include "pamc.h"
+
+#define PAMC_CLUSTER_MAX_WORKERS 256u
+#define PAMC_CLUSTER_MAX_TASK_WORKERS 64u
+#define PAMC_CLUSTER_ADDRESS_MAX 280u
+
+/* Shared memory status of one worker incarnation (index = master slot). */
+typedef struct pamc_worker_slot {
+    _Atomic uint64_t heartbeat_ms; /* CLOCK_MONOTONIC ms, written every worker tick */
+    _Atomic uint64_t timeout_ms;   /* the worker's request timeout (0 = unknown) */
+} pamc_worker_slot;
+
+/* Identity of one worker, sent by the master with each spawn. */
+typedef struct pamc_worker_spec {
+    uint32_t id;           /* 1-based, PAM_WORKER_ID */
+    uint32_t slot;         /* index in the shared slot array */
+    uint64_t generation;
+    uint64_t max_requests; /* staggered --max-requests */
+    uint64_t spawned_at_millis;
+    uint8_t task;          /* member of the task worker pool */
+} pamc_worker_spec;
+
+enum pamc_zygote_message_type {
+    PAMC_Z_SPAWN = 1,  /* master -> zygote: spec + worker channel (SCM_RIGHTS) */
+    PAMC_Z_SIGNAL,     /* master -> zygote: pid, value = signal */
+    PAMC_Z_BOOTED,     /* zygote -> master: ready to fork */
+    PAMC_Z_FALLBACK,   /* zygote -> master: post-boot impossible, start an engine zygote */
+    PAMC_Z_SPAWNED,    /* zygote -> master: pid */
+    PAMC_Z_FAILED,     /* zygote -> master: text */
+    PAMC_Z_EXITED,     /* zygote -> master: pid, value = wait status */
+};
+
+typedef struct pamc_zygote_message {
+    uint32_t type;
+    int32_t pid;
+    int32_t value;
+    pamc_worker_spec spec;
+    char text[240];
+} pamc_zygote_message;
+
+enum pamc_worker_message_type {
+    PAMC_W_CLAIM = 'C',    /* worker -> master: address; reply ok + listener */
+    PAMC_W_REGISTER = 'G', /* worker -> master: address + listener; reply ok */
+    PAMC_W_READY = 'R',
+    PAMC_W_RECYCLE = 'X',  /* --max-requests reached: replace me */
+};
+
+typedef struct pamc_worker_message {
+    uint8_t type;
+    uint8_t ok;
+    char address[PAMC_CLUSTER_ADDRESS_MAX];
+} pamc_worker_message;
+
+/* What the zygote and the workers it forks boot (filled by the master). */
+typedef struct pamc_boot_plan {
+    const char *script;   /* resolved absolute path */
+    char **arguments;
+    int argument_count;
+    bool application;     /* post-boot: the zygote boots the application */
+    pid_t master_pid;
+    pamc_worker_slot *slots;
+} pamc_boot_plan;
+
+/* prefork.c: never return. */
+void pamc_zygote_main(const pamc_boot_plan *plan, int channel, uint64_t generation) __attribute__((noreturn));
+/* A worker forked straight from the master (no zygote): boots everything itself. */
+void pamc_direct_worker_main(const pamc_boot_plan *plan, const pamc_worker_spec *spec, int channel)
+    __attribute__((noreturn));
+
+/* Shared helpers (prefork.c). */
+uint64_t pamc_cluster_monotonic_ms(void);
+uint64_t pamc_cluster_epoch_ms(void);
+/* Sends one SEQPACKET message with an optional descriptor; 0 on success. */
+int pamc_cluster_send(int socket, const void *message, size_t length, int fd);
+/* Receives one message; *fd gets a descriptor when one came (else -1).
+ * Returns the message length, 0 on EOF, -1 on error (errno). */
+ssize_t pamc_cluster_receive(int socket, void *message, size_t length, int *fd, int flags);
+/* Closes every descriptor above 2 except `keep` (count entries). */
+void pamc_cluster_close_descriptors(const int *keep, int count);
+/* "exit status: N" / "signal: N (SIGNAME)" like Rust's ExitStatus. */
+void pamc_cluster_describe_status(int status, char *out, size_t size);
+bool pamc_cluster_color(void);
+
+#endif

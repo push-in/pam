@@ -29,10 +29,17 @@ typedef struct pamc_runtime_options {
     char **arguments;         /* script arguments (argv after the script) */
     int argument_count;
     bool preload_composer;
+    /* Servers that fork workers: OPcache in shared memory (one segment for
+     * every forked worker), no one-shot file cache. */
+    bool shared_opcache;
 } pamc_runtime_options;
 
 /* Starts PHP, loads Composer autoload (when found) and the PAM runtime. */
 int pamc_runtime_start(const pamc_runtime_options *options);
+/* The two halves of pamc_runtime_start: the bare engine (a prefork zygote
+ * forks from here), then Composer autoload and the PAM runtime prelude. */
+int pamc_runtime_start_engine(const pamc_runtime_options *options);
+int pamc_runtime_load(void);
 /* Runs the main script; returns its exit status. */
 int pamc_runtime_execute(const char *script);
 /* Runs inline code (`pam -r`); returns its exit status. */
@@ -74,6 +81,10 @@ extern unsigned pamc_worker_index;
 
 /* Forks config->workers workers from this booted process and supervises them. */
 int pamc_cluster_run_workers(const pamc_server_config *config);
+/* `pam start`: the multi-worker cluster master (start.c). */
+int pamc_start_main(int argc, char **argv);
+/* Called by the worker loop every tick: liveness for the master's watchdog. */
+void pamc_cluster_heartbeat(void);
 
 /* ---- json.c: tiny reader for flat configuration objects --------------- */
 
