@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "sourceSurfaceCode": 1,
+  "capturedAtUnixMs": 100,
+  "displayTimeUnit": "ms",
+  "traceEvents": [
+    {
+      "name": "request.start",
+      "cat": "pam.server.request",
+      "ph": "i",
+      "ts": 0,
+      "pid": 1,
+      "tid": 1,
+      "s": "t"
+    },
+    {
+      "name": "io.start",
+      "cat": "pam.server.io",
+      "ph": "i",
+      "ts": 2,
+      "pid": 1,
+      "tid": 1,
+      "s": "t"
+    },
+    {
+      "name": "io.end",
+      "cat": "pam.server.io",
+      "ph": "i",
+      "ts": 30,
+      "pid": 1,
+      "tid": 1,
+      "s": "t"
+    },
+    {
+      "name": "request.end",
+      "cat": "pam.server.request",
+      "ph": "i",
+      "ts": 89,
+      "pid": 1,
+      "tid": 1,
+      "s": "t"
+    }
+  ]
+}

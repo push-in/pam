@@ -70,6 +70,12 @@ final class Proc
         return $pid;
     }
 
+    /** Drops a child that was reaped elsewhere (pcntl_waitpid(-1) in pamd). */
+    public static function forget(int $pid): void
+    {
+        unset(self::$children[$pid], self::$handles[$pid]);
+    }
+
     public static function owns(int $pid): bool
     {
         return isset(self::$children[$pid]);
@@ -81,6 +87,13 @@ final class Proc
      */
     public static function wait(int $pid, bool $block = false): ?int
     {
+        $status = self::waitStatus($pid, $block);
+        return $status === null ? null : self::exitCode($status);
+    }
+
+    /** Like wait(), but returns the raw wait status (pcntl_wifexited() & co). */
+    public static function waitStatus(int $pid, bool $block = false): ?int
+    {
         if (!isset(self::$children[$pid])) {
             return null;
         }
@@ -91,10 +104,19 @@ final class Proc
             return null;
         }
         unset(self::$children[$pid], self::$handles[$pid]);
-        if ($result === -1) {
-            return 1;
+        return $result === -1 ? 256 : $status;
+    }
+
+    /** Rust ExitStatus Display for a raw wait status: "exit status: N" or "signal: N (SIGNAME)". */
+    public static function describeWaitStatus(int $status): string
+    {
+        if (pcntl_wifsignaled($status)) {
+            $signal = pcntl_wtermsig($status);
+            $name = self::signalName($signal);
+            $text = $name === null ? "signal: {$signal}" : "signal: {$signal} ({$name})";
+            return ($status & 0x80) !== 0 ? "{$text} (core dumped)" : $text;
         }
-        return self::exitCode($status);
+        return 'exit status: ' . (pcntl_wifexited($status) ? pcntl_wexitstatus($status) : 1);
     }
 
     public static function exitCode(int $status): int
@@ -158,6 +180,35 @@ final class Proc
         }
         posix_kill($pid, SIGKILL);
         return self::wait($pid, true);
+    }
+
+    /**
+     * Runs a child in the foreground with inherited stdio and returns its exit
+     * code. SIGINT/SIGTERM/SIGHUP received meanwhile are forwarded to that
+     * child only (a terminal Ctrl+C reaches it directly as well).
+     *
+     * @param list<string> $argv
+     * @param array<string, string>|null $env
+     */
+    public static function foreground(array $argv, ?array $env = null, ?string $cwd = null): int
+    {
+        $pid = self::spawn($argv, $env, $cwd);
+        $async = pcntl_async_signals(true);
+        $previous = [];
+        foreach ([SIGINT, SIGTERM, SIGHUP] as $signal) {
+            $previous[$signal] = pcntl_signal_get_handler($signal);
+            pcntl_signal($signal, static function (int $received) use ($pid): void {
+                self::signal($pid, $received);
+            });
+        }
+        try {
+            return self::wait($pid, true) ?? 1;
+        } finally {
+            foreach ($previous as $signal => $handler) {
+                pcntl_signal($signal, $handler);
+            }
+            pcntl_async_signals($async);
+        }
     }
 
     /**
