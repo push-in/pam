@@ -37,7 +37,9 @@
 
 ZEND_FUNCTION(pam_cli_spawn);
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_inotify_init, 0, 0, MAY_BE_RESOURCE | MAY_BE_FALSE)
+/* resource|false: like fopen(), no declared return type (a zend_type must not
+ * contain IS_RESOURCE; PHP assumes so and the optimizer may act on it) */
+ZEND_BEGIN_ARG_INFO_EX(arginfo_pam_cli_inotify_init, 0, 0, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_inotify_add_watch, 0, 3, MAY_BE_LONG | MAY_BE_FALSE)
