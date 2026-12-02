@@ -1,0 +1,4 @@
+public function add(): void
+    {
+        $this->cart++;
+    }

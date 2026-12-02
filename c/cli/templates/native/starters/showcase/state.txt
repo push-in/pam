@@ -1,0 +1,11 @@
+#[State]
+    public string $name = '';
+
+    #[State]
+    public bool $notifications = true;
+
+    #[State]
+    public ?string $plan = 'pro';
+
+    #[State]
+    public float $volume = 40;

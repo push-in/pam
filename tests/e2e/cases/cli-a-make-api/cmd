@@ -1,0 +1,1 @@
+exec tree.php init app --template api --no-install :: make:controller UserProfile :: make:model UserProfile :: make:job SendMail :: make:admin ProductAdmin :: make:factory UserFactory :: make:migration CreateUsersTable :: make:view products.index :: make:controller UserProfile :: make:view Bad :: make:widget Foo :: make:model

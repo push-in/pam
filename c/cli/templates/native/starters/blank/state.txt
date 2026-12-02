@@ -1,0 +1,5 @@
+#[State]
+    public int $count = 0;
+
+    #[State]
+    public string $name = '';

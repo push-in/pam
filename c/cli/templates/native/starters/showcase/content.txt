@@ -1,0 +1,8 @@
+
+    <p-screen title="Component showcase" subtitle="PAM Native UI 2">
+        <p-text-field p-model="$name" label="Name" />
+        <p-switch p-model="$notifications" label="Notifications" />
+        <p-radio-group p-model="$plan" label="Plan" :options="['free' => 'Free', 'pro' => 'Pro']" />
+        <p-slider p-model="$volume" label="Volume" :step="5" showValue="true" unit="%" />
+        <p-card title="PHP state"><Text>{{ summary() }}</Text></p-card>
+    </p-screen>

@@ -1,0 +1,14 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://pam.dev/schemas/product-mutation-receipt-v1.json",
+    "title": "PAM Product Mutation Receipt v1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["versionCode", "mutationKindCode", "mutationStateCode", "idempotencyKey"],
+    "properties": {
+        "versionCode": {"type": "integer", "const": 1},
+        "mutationKindCode": {"type": "integer", "const": 1},
+        "mutationStateCode": {"type": "integer", "const": 1},
+        "idempotencyKey": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}
+    }
+}

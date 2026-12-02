@@ -68,6 +68,11 @@ final class Application
             return $generator->run([$name, ...$args], $this->io);
         }
 
+        // A script whose name matches a catalog entry this core does not route
+        // (e.g. `run`): the reference CLI ran it as a script.
+        if (is_file($name)) {
+            return Process::replace(Paths::binary(), ['exec', $name, ...$args], Process::environment());
+        }
         if (self::isTooling($name)) {
             throw new Fail("`{$name}` is not available in the C core yet");
         }

@@ -1,0 +1,88 @@
+$ pam init app --template product --no-install --no-interaction
+
+● PROJECT ONLINE
+────────────────────────────────────────────────────────────
+  Preset       Product · Server + Native + Desktop
+  Directory    app
+  Next         cd app && read README.md
+exit 0
+app/.gitignore - eff765347277cf4126accd1af1919924
+app/README.md - d07c8e68d96d2660d5ab8c7f1718a310
+app/apps/
+app/apps/desktop/
+app/apps/desktop/composer.json - dc5f4a30be51fabfb0e50e59f2a5b6c3
+app/apps/desktop/index.php - f131297f2890ef1735c645d2241469cf
+app/apps/desktop/pam.json - a0af83457057795178d9310caa51b626
+app/apps/desktop/src/
+app/apps/desktop/src/Navigation/
+app/apps/desktop/src/Navigation/AppRoute.php - 2d4c7a31ed5f5ca10ee9f9e35bd5c35d
+app/apps/desktop/src/Navigation/AppRouter.php - 5391d7135bd6e7fcda9550461e7fd62b
+app/apps/desktop/src/Screens/
+app/apps/desktop/src/Screens/Home/
+app/apps/desktop/src/Screens/Home/HomeScreen.pam.php - 485b56bdee1fa277ee99ac4cd4008610
+app/apps/desktop/src/Services/
+app/apps/desktop/src/Services/ProductServer.php - 96ef4d091d20778d7fdc475663745af2
+app/apps/desktop/src/app.css - afc53f0207da98c29e2a0c5368677c22
+app/apps/desktop/tests/
+app/apps/desktop/tests/HomeScreenTest.php - f94cc80a4e42349c04a36ce3d01e23d4
+app/apps/native/
+app/apps/native/.gitignore - 55782d776723780259c652bb0b219646
+app/apps/native/.vscode/
+app/apps/native/.vscode/settings.json - abe5f051fb808508de1c431317343c81
+app/apps/native/composer.json - 33e958cb784e9661dd47e8ffaf8b67b9
+app/apps/native/index.php - 0b403b9628c04bb65fe690c64d14c3cb
+app/apps/native/pam-native.json - dd49fc6d4818a21a65553954f5664bac
+app/apps/native/pam.json - 9a5cba5b395dad8fdb0267d9441d6d6b
+app/apps/native/phpunit.xml - c87b5ddad51060a2c6070ef312f05993
+app/apps/native/src/
+app/apps/native/src/Hello.pam - be1d31ceb27332599399557a2fad81fc
+app/apps/native/src/theme.css - 3b1bc241ef9fd5aedc2458abb7631de4
+app/apps/native/tests/
+app/apps/native/tests/ApplicationTest.php - 67be8b546979777eb206c5a1e4da10de
+app/apps/native/tests/HelloTest.php - b17ec9cbcff2730ba645729cc4e7d69a
+app/apps/server/
+app/apps/server/.env.example - 93ff01eb1078f1068c69a163476b872b
+app/apps/server/.gitignore - 6097930c2a1b53439111e8c1a70a5fb9
+app/apps/server/app/
+app/apps/server/app/Controllers/
+app/apps/server/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
+app/apps/server/bin/
+app/apps/server/bin/nimbus x 19eb4a137a26ffb1180b56f1023ef195
+app/apps/server/bootstrap/
+app/apps/server/bootstrap/app.php - f6b20d58dbaeddf708da355564cf2507
+app/apps/server/composer.json - 839d07e4d0c29e325c3b7c213ec968fc
+app/apps/server/database/
+app/apps/server/database/factories/
+app/apps/server/database/migrations/
+app/apps/server/database/seeders/
+app/apps/server/index.php - 34d708cee99d3187b41994ebacc810ba
+app/apps/server/pam.json - 0839b0d9cfe9073e8b05ff5aa889b266
+app/apps/server/phpunit.xml - c4e72c77919753d64dabdb9611d1e97c
+app/apps/server/routes.php - 53f5fce1d28e92e277e821686492f5f9
+app/apps/server/tests/
+app/apps/server/tests/ApplicationTest.php - ab1f33e08b6ae5846781c762e1910c09
+app/apps/server/tests/TestCase.php - ed639e8e9e7b223a495c0ab832e5d145
+app/packages/
+app/packages/contracts/
+app/packages/contracts/bin/
+app/packages/contracts/bin/theme-css.php - 1fd13d49a932a88d61b34e61770281e0
+app/packages/contracts/composer.json - b41e1ffe0f3b419001efebf74e45573c
+app/packages/contracts/design-tokens.json - 74aa524400eef9ed8bafec8423caa1d1
+app/packages/contracts/schema/
+app/packages/contracts/schema/product-design-tokens.schema.json - 86070935036a46cf876ed00bce2814d8
+app/packages/contracts/schema/product-mutation-receipt.schema.json - c333e405dcb30bf240eaa94e3a421cda
+app/packages/contracts/schema/product-mutation.schema.json - 75b0034bf94c751bd1d31378572bcbfa
+app/packages/contracts/schema/product-snapshot.schema.json - b068188bd236e95c024c09cc8de775af
+app/packages/contracts/src/
+app/packages/contracts/src/ContractVersion.php - 594e87a4171c0be14784f371650282b6
+app/packages/contracts/src/MutationDeliveryState.php - 7a3d10673654c887932bc90f61570f2f
+app/packages/contracts/src/MutationResultState.php - b1b8dead5c4da8c01644b5f3720f11ef
+app/packages/contracts/src/ProductMutation.php - 764a11671dbc255ee4c2200b271cb180
+app/packages/contracts/src/ProductMutationKind.php - bfdc33513c15f27b642b188e92218f7a
+app/packages/contracts/src/ProductMutationReceipt.php - dab6d9a100b51a511bf547fad291acd3
+app/packages/contracts/src/ProductSnapshot.php - 3883a1d63310cb20b722fe11b7770b1b
+app/packages/contracts/src/ProductSurface.php - 001cd5f235130bc429c717e182182273
+app/packages/contracts/src/ReadinessState.php - 0aca12f178b611c4d4dc2d6955102d6d
+app/packages/contracts/tests/
+app/packages/contracts/tests/contract.php - 587328e31a4401ce2d07d71485bba8df
+app/pam.json - c1d9144f5f85cc8ef28a8c3703200dec

@@ -346,13 +346,17 @@ static int run_code(const char *code, char **arguments, int argument_count)
 /* Tooling commands: implemented in PHP under share/pam/cli (c/cli). */
 static bool is_tooling_command(const char *name)
 {
+    /* every catalog command except exec (src/catalog.rs), plus the hidden ones */
     static const char *const commands[] = {
-        "dev", "start", "composer", "extensions", "test", "up", "plan", "apply", "ps", "logs", "monit",
-        "doctor", "inspect", "routes", "diagnostics", "support", "heap", "fibers", "connections",
-        "profile", "trace", "top", "dashboard", "benchmark", "new", "init", "info", "packages", "add",
-        "remove", "format", "lint", "outdated", "commands", "editor:install", "build", "package", "sign",
-        "release", "production", "desktop", "mobile", "self-update", "completion", "catalog", "clean",
-        "serve", NULL,
+        "new", "init", "info", "doctor", "support", "clean", "dev", "run", "logs", "daemon", "scale", "save",
+        "resurrect", "startup", "monit", "dashboard", "apply", "plan", "config:check", "deploy", "deploy:history",
+        "deploy:remote", "rollback", "traffic:start", "traffic:set", "traffic:promote", "traffic:abort",
+        "traffic:status", "traffic:evaluate", "traffic:stop", "commands", "packages", "add", "remove", "outdated",
+        "composer", "extensions", "format", "lint", "test", "views:check", "benchmark", "profile", "build",
+        "package", "release", "release:verify", "start", "up", "ps", "status", "describe", "reload", "restart",
+        "stop", "delete", "inspect", "routes", "diagnostics", "timeline", "top", "cache:purge", "catalog",
+        "completion", "editor:install", "self-update", "docs:generate", "serve", "heap", "fibers", "connections",
+        "trace", "production", "desktop", "mobile", "sign", NULL,
     };
     for (size_t i = 0; commands[i] != NULL; i++) {
         if (strcmp(name, commands[i]) == 0) {

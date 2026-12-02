@@ -22,6 +22,7 @@ final class Process
      */
     public static function run(array $argv, ?string $cwd = null, ?array $environment = null, ?string $failure = null): int
     {
+        [$argv, $environment] = self::preserveEmpty($argv, $environment);
         $process = @proc_open(
             $argv,
             [0 => STDIN, 1 => STDOUT, 2 => STDERR],
@@ -44,6 +45,7 @@ final class Process
      */
     public static function capture(array $argv, ?string $cwd = null, ?array $environment = null, ?string $stdin = null, int $limit = 16 * 1024 * 1024): array
     {
+        [$argv, $environment] = self::preserveEmpty($argv, $environment);
         $process = @proc_open(
             $argv,
             [0 => $stdin === null ? ['file', '/dev/null', 'r'] : ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
@@ -98,6 +100,30 @@ final class Process
             throw new Fail(($failure ?? "cannot execute {$program}") . ': ' . (function_exists('pcntl_strerror') ? pcntl_strerror(pcntl_get_last_error()) . ' (os error ' . pcntl_get_last_error() . ')' : 'exec failed'));
         }
         return self::run([$program, ...$arguments], null, $environment, $failure);
+    }
+
+    /**
+     * proc_open() silently drops variables whose value is empty (PHP_INI_SCAN_DIR=''
+     * matters), so those are set through env(1) in front of the command.
+     *
+     * @return array{0: list<string>, 1: array<string, string>|null}
+     */
+    private static function preserveEmpty(array $argv, ?array $environment): array
+    {
+        if ($environment === null) {
+            return [$argv, null];
+        }
+        $empty = [];
+        foreach ($environment as $key => $value) {
+            if ((string) $value === '') {
+                $empty[] = "{$key}=";
+                unset($environment[$key]);
+            }
+        }
+        if ($empty === [] || !is_executable('/usr/bin/env')) {
+            return [$argv, $environment];
+        }
+        return [['/usr/bin/env', ...$empty, ...$argv], $environment];
     }
 
     private static function exitCode(int $status): int
