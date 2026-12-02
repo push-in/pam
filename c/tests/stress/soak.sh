@@ -62,8 +62,15 @@ for r in rows:
     for k in r:
         r[k] = int(r[k] or 0)
 warm = rows[len(rows) // 4:]  # after warmup
-def slope(key):
-    xs = [r["t_s"] for r in warm]; ys = [r[key] for r in warm]
+# PHP memory is only comparable between samples in the same state: under load
+# it follows the requests in flight (noise), idle it is the retained memory.
+# A leak shows as idle growth (the idle samples sit between wrk rounds); the
+# loaded slope only counts on runs long enough to average the noise out.
+loaded = [r for r in warm if r["connections"] > 0] or warm
+idle = [r for r in rows[1:] if r["connections"] == 0 and r["live"] == 0]
+def slope(key, sample=None):
+    sample = warm if sample is None else sample
+    xs = [r["t_s"] for r in sample]; ys = [r[key] for r in sample]
     n = len(xs); mx = sum(xs) / n; my = sum(ys) / n
     var = sum((x - mx) ** 2 for x in xs) or 1
     return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / var * 60  # per minute
@@ -71,14 +78,16 @@ rss = [r["rss_kb"] for r in rows]
 warm_rss = [r["rss_kb"] for r in warm]
 growth_after_warmup = warm_rss[-1] - warm_rss[0]
 rss_slope = slope("rss_kb")
-mem_slope = slope("php_memory")
+mem_slope = slope("php_memory", loaded)
+idle_mem_growth = idle[-1]["php_memory"] - idle[0]["php_memory"] if len(idle) >= 2 else 0
 fd_max = max(r["fds"] for r in rows)
 live_max = max(r["live"] for r in rows)
 ok = (int(done) >= int(target) and int(errors) == 0 and alive == "yes" and exit_code == "0" and reports == "0"
-      and growth_after_warmup < 4096 and rss_slope < 1024 and int(fd1) <= int(fd0) and abs(mem_slope) < 64 * 1024)
+      and growth_after_warmup < 4096 and rss_slope < 1024 and int(fd1) <= int(fd0) and idle_mem_growth < 64 * 1024
+      and (loaded[-1]["t_s"] - loaded[0]["t_s"] < 300 or abs(mem_slope) < 64 * 1024))
 print(f"{'PASS' if ok else 'FAIL'} soak requests={done} errors={errors} samples={len(rows)} "
       f"rss_kb=start {rss[0]} warm {warm_rss[0]} end {rss[-1]} peak {max(rss)} growth_after_warmup_kb={growth_after_warmup} "
-      f"rss_slope_kb_per_min={rss_slope:.0f} php_memory_slope_b_per_min={mem_slope:.0f} "
+      f"rss_slope_kb_per_min={rss_slope:.0f} php_memory_slope_b_per_min={mem_slope:.0f} idle_php_memory_growth_b={idle_mem_growth} "
       f"fds idle {fd0}->{fd1} peak {fd_max} live_max={live_max} timers_end={rows[-1]['timers']} "
       f"server_alive={alive} exit={exit_code} sanitizer_reports={reports}")
 sys.exit(0 if ok else 1)

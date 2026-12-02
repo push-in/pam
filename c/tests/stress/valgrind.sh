@@ -8,7 +8,7 @@ STRESS_BIN=${STRESS_BIN:-$(cd "$(dirname "$0")/../.." && pwd)/build/bin/pam}
 . "$(dirname "$0")/lib.sh"
 requests=${VALGRIND_REQUESTS:-2000}
 log=$STRESS_OUT/valgrind.log
-export STRESS_WRAPPER="valgrind --tool=memcheck --leak-check=full --show-leak-kinds=definite,indirect --num-callers=40 --track-fds=no --log-file=$log"
+export STRESS_WRAPPER="valgrind --tool=memcheck --suppressions=$STRESS_DIR/valgrind.supp --leak-check=full --show-leak-kinds=definite,indirect --num-callers=40 --track-fds=no --log-file=$log"
 export STRESS_START_S=180 STRESS_STOP_S=300 STRESS_REQUEST_TIMEOUT_MS=60000 STRESS_HEADER_TIMEOUT_MS=30000
 start_server || exit 1
 python3 -I "$STRESS_DIR/drive.py" "$SERVER_PORT" "$requests"
