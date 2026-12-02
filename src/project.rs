@@ -784,7 +784,7 @@ pub fn ensure_manifest(context: &ProjectContext) -> Result<bool, String> {
         .filter(|name| !name.is_empty())
         .unwrap_or("pam-project");
     let source = serde_json::to_string_pretty(&serde_json::json!({
-        "$schema": "https://push-in.github.io/pam-docs/schemas/pam.schema.json",
+        "$schema": "https://pamphp.com/schemas/pam.schema.json",
         "schema": 1,
         "type": context.kind as u8,
         "name": name,
