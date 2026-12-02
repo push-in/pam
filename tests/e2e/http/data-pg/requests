@@ -1,0 +1,3 @@
+# pam-pg against a local fake Postgres (fake_pg.py): trust, cleartext, MD5 and
+# SCRAM-SHA-256, the extended protocol, the statement cache, transactions and errors.
+SCRIPT pg.sh

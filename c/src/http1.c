@@ -24,6 +24,7 @@
 #include "loop.h"
 #include "request.h"
 #include "hooks.h"
+#include "upload.h"
 
 #define READ_BUFFER_SIZE (16 * 1024)
 #define MAX_REQUEST_HEADERS 256
@@ -51,6 +52,7 @@ typedef struct connection {
     size_t active_consumed;   /* bytes of `in` the active request occupies */
     pamc_header_view headers[MAX_REQUEST_HEADERS];
     char *body_copy;          /* decoded chunked body, when chunked */
+    pamc_upload *upload;      /* multipart body being streamed to disk (upload.c) */
     pamc_request_input input; /* views of the active request (valid until it ends) */
     uint64_t started_us;
     bool keep_alive;
@@ -85,6 +87,7 @@ static bool connection_flush(connection *c);
 static void connection_close(connection *c);
 static void connection_readable_events(connection *c, uint32_t events_hint);
 #define connection_readable(c) connection_readable_events((c), PAMC_HANGUP)
+static bool connection_upload_step(connection *c);
 
 /* ---- plain I/O ---- */
 
@@ -345,6 +348,8 @@ static void request_ended(connection *c)
     c->active_consumed = 0;
     c->streaming = false;
     c->waiting_drain = false;
+    pamc_upload_end(c->upload); /* deletes the files PHP did not move */
+    c->upload = NULL;
 }
 
 /* After a response finished asynchronously, continue with the next request. */
@@ -601,6 +606,8 @@ static void connection_close(connection *c)
         c->active = NULL;
         pamc_request_abandon(r);
     }
+    pamc_upload_end(c->upload); /* also a client gone mid-upload: no temp file survives */
+    c->upload = NULL;
     pamc_watch_stop(&c->watch);
     if (c->io->destroy != NULL) {
         c->io->destroy(c->io_ctx);
@@ -667,6 +674,13 @@ static void connection_readable_events(connection *c, uint32_t events_hint)
                 c->read_paused = true; /* resume after the request ends */
                 return;
             }
+            if (c->upload != NULL) {
+                connection_try_parse(c); /* the upload drains the buffer to disk */
+                if (c->closed) {
+                    return;
+                }
+                continue;
+            }
             break; /* full: the parser decides (431, 413 or grow) */
         }
         size_t room = c->in_capacity - c->in_length;
@@ -681,6 +695,16 @@ static void connection_readable_events(connection *c, uint32_t events_hint)
             continue; /* edge triggered: read until EAGAIN */
         }
         if (got == 0) {
+            if (c->upload != NULL) {
+                connection_try_parse(c);
+                if (c->closed) {
+                    return;
+                }
+                if (c->upload != NULL) {
+                    connection_close(c); /* the client aborted mid-upload */
+                    return;
+                }
+            }
             /* peer closed its side: finish what we owe, then close */
             if (c->active != NULL) {
                 connection_close(c); /* nobody will read the answer */
@@ -847,6 +871,56 @@ static void connection_detach(connection *c)
     pamc_release_later(release_connection, c);
 }
 
+/*
+ * Feeds buffered bytes to the upload in progress. Returns true when the
+ * upload's request was dispatched (or answered), false when more bytes are
+ * needed or the connection is answering an error.
+ */
+static bool connection_upload_step(connection *c)
+{
+    size_t consumed = 0;
+    pamc_upload_state state = pamc_upload_feed(c->upload, c->in + c->in_offset, c->in_length - c->in_offset, &consumed);
+    c->in_offset += consumed;
+    if (state == PAMC_UPLOAD_MORE) {
+        pamc_timer_start(&c->timer, pamc_now_ms() + cfg.request_timeout_ms);
+        return false;
+    }
+    if (state == PAMC_UPLOAD_ERROR || !pamc_upload_register(c->upload)) {
+        const char *message = "PHP refused a temporary upload";
+        int status = state == PAMC_UPLOAD_ERROR ? pamc_upload_error(c->upload, &message) : 500;
+        char text[160];
+        snprintf(text, sizeof text, "%s", message);
+        pamc_upload_end(c->upload);
+        c->upload = NULL;
+        simple_response(c, status, text, true);
+        return false;
+    }
+    pamc_timer_stop(&c->timer);
+    if (pamc_upload_must_close(c->upload)) {
+        c->keep_alive = false; /* part of an oversized body is still unread */
+        c->close_after_write = true;
+    }
+    c->input = *pamc_upload_input(c->upload);
+    c->active_consumed = 0;
+    c->body_copy = NULL;
+    c->streaming = false;
+    c->chunked = false;
+    c->discard_body = false;
+    c->waiting_drain = false;
+    c->started_us = monotonic_us();
+    if (pamc_hook_before_dispatch(&c->input, &responder, c)) {
+        return true;
+    }
+    pamc_request_dispatch(&c->input, &responder, c, &c->active);
+    if (c->active == NULL && c->upload != NULL) {
+        request_ended(c); /* allocation failure before any callback */
+    }
+    if (pamc_request_engine_failed()) {
+        c->close_after_write = true;
+    }
+    return true;
+}
+
 static void connection_try_parse(connection *c)
 {
     if (c->parsing) {
@@ -856,6 +930,12 @@ static void connection_try_parse(connection *c)
     while (!c->closed && c->active == NULL && c->out_count == 0) {
         if (draining && !c->close_after_write) {
             c->close_after_write = true;
+        }
+        if (c->upload != NULL) {
+            if (!connection_upload_step(c)) {
+                break;
+            }
+            continue;
         }
         /* skip CRLF between pipelined requests */
         while (c->in_length - c->in_offset >= 2 && c->in[c->in_offset] == '\r' && c->in[c->in_offset + 1] == '\n') {
@@ -1005,6 +1085,27 @@ static void connection_try_parse(connection *c)
         if (minor == 0 && chunked) {
             simple_response(c, 400, "chunked requests need HTTP/1.1", true);
             break;
+        }
+        {
+            /* multipart uploads stream to temporary files (upload.c), bounded by post_max_size */
+            pamc_request_input head = {.method = start, .method_length = method_length, .target = target,
+                                       .target_length = (size_t) (space2 - target), .headers = c->headers,
+                                       .header_count = header_count, .protocol_version = minor == 0 ? "1.0" : "1.1",
+                                       .scheme = c->scheme, .remote_address = c->remote, .remote_port = c->remote_port};
+            if (pamc_upload_applies(&head)) {
+                c->upload = pamc_upload_begin(&head, has_length, content_length, chunked);
+                if (c->upload == NULL) {
+                    simple_response(c, 503, "server is out of memory", true);
+                    break;
+                }
+                c->keep_alive = keep_alive;
+                c->head_only = false;
+                c->in_offset += head_length;
+                if (expect && available == head_length) {
+                    send_continue(c);
+                }
+                continue;
+            }
         }
         if (content_length > cfg.max_body_bytes) {
             simple_response(c, 413, "request body exceeds the configured limit", true);

@@ -1,0 +1,7 @@
+# Row operations on a named table.
+GET /basics
+status 200
+body [{"n":7,"f":2.5,"s":"seven"},true,true,false,false]
+
+# Counters stay exact across workers (PAM_WORKERS=2 on the C core).
+SCRIPT counters.sh

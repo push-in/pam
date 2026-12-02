@@ -55,7 +55,8 @@ normalize. The environment always has `NO_COLOR=1 PAM_COLOR=never`.
 ## Add an HTTP case
 
 Create `http/<name>/server.php` (it must listen on `getenv('PAM_PORT')`) and
-`http/<name>/requests`. The runner starts `<binary> server.php` on a free port,
+`http/<name>/requests`. An optional `http/<name>/env` holds `KEY=VALUE` lines
+for the server (`@DIR@` expands to the case work dir), e.g. `PAM_WORKERS=2`. The runner starts `<binary> server.php` on a free port,
 polls it with curl for up to 10 s, runs the requests, then stops only the PID it
 started (TERM, then KILL after 5 s).
 
@@ -67,6 +68,7 @@ first line of a block selects the request:
 | `METHOD /path?query` | One request (`HEAD` uses `curl --head`). |
 | `KEEPALIVE /a /b` | Both URLs in one curl call; passes if the second reuses the connection. |
 | `PARALLEL N /path` | N concurrent requests (`curl -Z`); checks apply to every response. |
+| `SCRIPT file.sh` | Runs `bash file.sh` from the case dir with `BASE`, `PORT` and `CASE_DIR`; passes on exit 0. |
 
 Directives (values understand `\n` escapes):
 
@@ -75,6 +77,8 @@ Directives (values understand `\n` escapes):
 | `request-header Name: value` | Send a header. |
 | `data TEXT` | Request body (default `Content-Type: application/octet-stream`). |
 | `data-size N` | Request body of N `a` bytes. |
+| `form NAME=VALUE` | A `multipart/form-data` text field (`curl --form-string`). |
+| `form-file FIELD SIZE NAME` | A `multipart/form-data` file part of SIZE `b` bytes named NAME. |
 | `status N` | Expected status code. |
 | `body TEXT` | Exact expected body. |
 | `contains TEXT` | Body substring (single line). |
