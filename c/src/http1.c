@@ -404,13 +404,39 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
         simple_response(c, 500, "response headers too large", true);
         return;
     }
+    struct iovec joined_part;
+    if (!head_only && !no_body && part_count > OUT_SLOTS - 2) {
+        /* more parts than iovec slots: join them (the head is already copied,
+         * so nothing points into `owned` any more) */
+        char *joined = malloc(body_length > 0 ? body_length : 1);
+        if (joined == NULL) {
+            free(owned);
+            connection_close(c);
+            return;
+        }
+        size_t at = 0;
+        for (int i = 0; i < part_count && at + parts[i].iov_len <= body_length; i++) {
+            memcpy(joined + at, parts[i].iov_base, parts[i].iov_len);
+            at += parts[i].iov_len;
+        }
+        free(owned);
+        owned = joined;
+        joined_part = (struct iovec) {joined, at};
+        parts = &joined_part;
+        part_count = 1;
+    }
     bool queued = true;
     if (!head_only && !no_body) {
         for (int i = 0; i < part_count && queued; i++) {
             queued = queue(c, parts[i].iov_base, parts[i].iov_len, NULL);
         }
     }
-    if (!queued || !queue(c, NULL, 0, owned)) {
+    if (!queued) {
+        free(owned);
+        connection_close(c);
+        return;
+    }
+    if (!queue(c, NULL, 0, owned)) {
         connection_close(c);
         return;
     }
@@ -464,6 +490,10 @@ static bool responder_stream_data(void *transport, char *owned, size_t length)
     if (c->discard_body) {
         free(owned);
     } else if (c->chunked) {
+        if (c->out_count + 3 > OUT_SLOTS || c->owned_count >= OUT_SLOTS) {
+            free(owned); /* the transport owns the chunk even when it refuses it */
+            return false;
+        }
         int n = snprintf(c->chunk_prefix, sizeof c->chunk_prefix, "%zx\r\n", length);
         if (!queue(c, c->chunk_prefix, (size_t) n, NULL) || !queue(c, owned, length, owned) || !queue(c, "\r\n", 2, NULL)) {
             return false;
