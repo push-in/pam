@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 2.2.28 - 2026-12-02
+
+Runtime fixes found while documenting PAM 2.2.27.
+
+- `pam build` bundles the PHP configuration of the PAM that runs it: `etc/php.ini`, the
+  `conf.d` files that load the shared extensions, `lib/php/extensions/` and, in an installed
+  distribution, its private libraries. The bundle's `bin/pam-run` exports `PHPRC`,
+  `PHP_INI_SCAN_DIR` and `PAM_EXTENSION_DIR` for those copies, and `manifest.json` records
+  `phpIni`, `phpIniScanDirs` and `phpExtensionDir`. A bundle of the `api` template used to stop
+  at Composer's platform check (`PAM-E007`) because `pdo` and `tokenizer` were missing.
+- `pam extensions` and `pam doctor` work inside a project directory. Their PHP probes run
+  without the project's extensions, and `pam -r` from the project preloaded its autoloader,
+  whose platform check aborted them (`PAM-E005` for `pam extensions`, a failed PHP CLI
+  comparison in `pam doctor`). The probes now run from `/`.
+- `pam format` and `pam lint` check the project's own sources: `sources` in `pam.json` (new,
+  optional), else the existing PSR-4 directories of `composer.json`, else `src/` or `app/`.
+  They used to pass `src/`, which the API and web templates do not have.
+- `pam dev` stops its PHP runtime on `SIGTERM` and `SIGHUP` as it does on Ctrl+C, and on Linux
+  the runtime gets `SIGTERM` when the supervisor dies without stopping it. A `SIGTERM` used to
+  leave the runtime orphaned on its port.
+- The cluster control plane counts task workers in `desiredWorkers`, so `/ready` answers 200
+  once the HTTP and task workers are up. With `--task-workers` it used to answer 503 forever.
+- `pam startup --print` and `--install` write a unit that runs the distribution's `bin/pam-run`
+  launcher instead of `bin/pam`, so the daemon loads the distribution's `php.ini` and shared
+  extensions under systemd.
+- **Behaviour change:** a CORS preflight (`OPTIONS` with `Origin` and
+  `Access-Control-Request-Method`) reaches the application unless `corsOrigins` is configured,
+  so application middleware such as Nimbus `CorsMiddleware` answers it. With `corsOrigins` the
+  transport still answers it with `204` as before. It used to answer every preflight, without
+  CORS headers when `corsOrigins` was empty.
 - iOS runtime: the cross-compiled PHP 8.5 slices had OPcache linked but no
   shared memory model (Autoconf cannot run the SHM probes in a cross build), so
   OPcache refused to start on devices and the Simulator. The builder now
@@ -9,6 +39,8 @@
   OPcache SHM and the file cache and no JIT.
 - `pam init` writes `pam.json` with `"$schema": "https://pamphp.com/schemas/pam.schema.json"`
   (was the old `push-in.github.io/pam-docs` URL); the schema `$id` matches.
+- pam-contracts 1.2.0 is recorded in `packages/contracts/CHANGELOG.md` (transport contracts,
+  published from the `push-in/pam-contracts` mirror).
 - Nimbus 0.8, lean core: `pushinbr/nimbus` keeps the base framework and extension points; the
   optional integrations moved to twelve packages with the same namespaces
   (`pushinbr/nimbus-admin`, `-broadcasting`, `-notifications-push`, `-notifications-webhook`,

@@ -137,10 +137,16 @@ fn discover_root(target: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no composer.json found from {}", start.display()))
 }
 
+/// `pam -r` preloads the Composer autoloader of the project around its working
+/// directory. The probes below run PHP without the project's extensions on
+/// purpose, so inside a project Composer's platform check would abort them.
+const NEUTRAL_DIRECTORY: &str = "/";
+
 fn loaded_extensions(executable: &OsStr, isolated: bool) -> Result<Vec<String>, String> {
     let mut command = Command::new(executable);
     command.args(["-r", MODULE_INVENTORY_SCRIPT]);
     command.env_remove("PAM_INI_ENTRIES");
+    command.current_dir(NEUTRAL_DIRECTORY);
     if isolated {
         command.env("PHP_INI_SCAN_DIR", "");
     }
@@ -193,6 +199,7 @@ fn verify_lock_freshness(executable: &OsStr, root: &Path) -> Result<String, Stri
         .args(["-r", COMPOSER_CONTENT_HASH_SCRIPT])
         .arg(&manifest_path)
         .env_remove("PAM_INI_ENTRIES")
+        .current_dir(NEUTRAL_DIRECTORY)
         .output()
         .map_err(|error| format!("cannot verify Composer content-hash: {error}"))?;
     if !output.status.success() || output.stdout.len() > 64 {

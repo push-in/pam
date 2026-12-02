@@ -34,7 +34,7 @@ pub fn run(script: &Path, arguments: &[OsString]) -> Result<u8, String> {
     let watch_root = script
         .parent()
         .ok_or_else(|| "the PHP script has no parent directory".to_owned())?;
-    let stopped = install_ctrl_c_listener()?;
+    let stopped = install_stop_signal_listener()?;
     let mut files = snapshot(watch_root)?;
     dev_event::emit(
         EventCode::SessionStarting,
@@ -138,10 +138,33 @@ pub fn run(script: &Path, arguments: &[OsString]) -> Result<u8, String> {
 }
 
 fn spawn_child(executable: &Path, script: &Path, arguments: &[OsString]) -> Result<Child, String> {
-    Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .arg(script)
         .args(arguments)
-        .env("PAM_DEV_CHILD", "1")
+        .env("PAM_DEV_CHILD", "1");
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: getpid is async-signal-safe; it runs before fork.
+        let supervisor = unsafe { libc::getpid() };
+        // SAFETY: prctl and getppid are async-signal-safe and touch no memory
+        // shared with the parent. If the supervisor dies without stopping its
+        // runtime (SIGKILL, crash), the kernel sends SIGTERM to the runtime so
+        // it never keeps the port as an orphan.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != supervisor {
+                    return Err(std::io::Error::other("the pam dev supervisor exited"));
+                }
+                Ok(())
+            });
+        }
+    }
+    command
         .spawn()
         .map_err(|error| format!("cannot start the Pam development process: {error}"))
 }
@@ -168,7 +191,7 @@ fn stop_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn install_ctrl_c_listener() -> Result<Arc<AtomicBool>, String> {
+fn install_stop_signal_listener() -> Result<Arc<AtomicBool>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -176,8 +199,40 @@ fn install_ctrl_c_listener() -> Result<Arc<AtomicBool>, String> {
     let stopped = Arc::new(AtomicBool::new(false));
     let signal_stopped = Arc::clone(&stopped);
 
+    // SIGTERM (systemd, `kill`, container runtimes) and SIGHUP (closed
+    // terminal) stop the runtime like Ctrl+C. Their default action would end
+    // the supervisor alone and leave the runtime orphaned on its port.
+    #[cfg(unix)]
+    let mut signals = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let _guard = runtime.enter();
+        [
+            SignalKind::interrupt(),
+            SignalKind::terminate(),
+            SignalKind::hangup(),
+        ]
+        .map(|kind| {
+            signal(kind)
+                .map_err(|error| format!("cannot install the development signal handler: {error}"))
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, String>>()?
+    };
+
     thread::spawn(move || {
         runtime.block_on(async move {
+            #[cfg(unix)]
+            {
+                let [interrupt, terminate, hangup] = &mut signals[..] else {
+                    unreachable!("three development signals are installed");
+                };
+                tokio::select! {
+                    _ = interrupt.recv() => {}
+                    _ = terminate.recv() => {}
+                    _ = hangup.recv() => {}
+                }
+            }
+            #[cfg(not(unix))]
             if let Err(error) = tokio::signal::ctrl_c().await {
                 eprintln!("pam: failed to install Ctrl-C handler: {error}");
             }

@@ -219,6 +219,10 @@ echo json_encode([
         // different PHP module ABI.
         .env_remove("PHPRC")
         .env("PHP_INI_SCAN_DIR", "")
+        // Away from the project: when `php` is PAM's own launcher, `-r` preloads
+        // the Composer autoloader of the working directory, and its platform
+        // check fails with `-n`.
+        .current_dir("/")
         .arg("-n")
         .arg("-r")
         .arg(source)

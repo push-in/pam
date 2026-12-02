@@ -6,7 +6,10 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
+const SIGKILL: i32 = 9;
+const SIGTERM: i32 = 15;
 
 unsafe extern "C" {
     fn kill(process_id: i32, signal: i32) -> i32;
@@ -74,13 +77,17 @@ impl DevProcess {
     }
 
     fn stop(&mut self) {
+        self.stop_with(SIGINT);
+    }
+
+    fn stop_with(&mut self, signal: i32) {
         if self.child.try_wait().unwrap().is_some() {
             return;
         }
 
         // SAFETY: This PID belongs to the development supervisor created above.
         unsafe {
-            kill(self.child.id() as i32, SIGINT);
+            kill(self.child.id() as i32, signal);
         }
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -91,7 +98,7 @@ impl DevProcess {
             thread::sleep(Duration::from_millis(25));
         }
 
-        panic!("Pam dev did not stop after SIGINT");
+        panic!("Pam dev did not stop after signal {signal}");
     }
 
     fn events(&mut self) -> Vec<serde_json::Value> {
@@ -140,6 +147,46 @@ fn reloads_the_php_process_after_a_file_change() {
     assert!(events.windows(2).all(|pair| {
         pair[0]["sequence"].as_u64().unwrap() < pair[1]["sequence"].as_u64().unwrap()
     }));
+}
+
+fn wait_until_port_is_released(port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    panic!("the PHP runtime of pam dev still holds port {port}");
+}
+
+#[test]
+fn termination_signals_stop_the_php_runtime_like_ctrl_c() {
+    for signal in [SIGTERM, SIGHUP] {
+        let mut dev = DevProcess::start();
+        dev.wait_for_response("before-reload");
+        dev.stop_with(signal);
+        assert!(
+            dev.child.wait().unwrap().success(),
+            "signal {signal} should stop pam dev cleanly"
+        );
+        wait_until_port_is_released(dev.port);
+        let codes = dev
+            .events()
+            .iter()
+            .map(|event| event["eventCode"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(codes.last(), Some(&8), "signal {signal}: {codes:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_php_runtime_does_not_outlive_a_killed_supervisor() {
+    let mut dev = DevProcess::start();
+    dev.wait_for_response("before-reload");
+    dev.stop_with(SIGKILL);
+    wait_until_port_is_released(dev.port);
 }
 
 fn http_get(port: u16) -> std::io::Result<String> {

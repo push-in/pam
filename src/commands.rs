@@ -778,6 +778,9 @@ struct BuildManifest {
     target: String,
     entry: String,
     php_library: String,
+    php_ini: Option<String>,
+    php_ini_scan_dirs: Vec<String>,
+    php_extension_dir: Option<String>,
     files: Vec<BuildFile>,
 }
 
@@ -841,29 +844,36 @@ pub fn build(project: &Path, output: &Path, entry: &Path) -> Result<u8, String> 
     let bundled_executable = binary_directory.join("pam");
     fs::copy(&executable, &bundled_executable)
         .map_err(|error| format!("cannot copy {}: {error}", executable.display()))?;
+    let runtime = BuildRuntime::discover(&executable);
     let php_library_manifest = if let Some(php_library) = php_library {
         let php_library_name = php_library
             .file_name()
             .ok_or_else(|| "linked PHP library has no filename".to_owned())?;
+        // A PAM distribution keeps libphp next to the private libraries it and
+        // the shared extensions link against; ship them all so the bundle does
+        // not depend on the build host's copies. A system libphp is copied alone.
+        if let Some(private_libraries) = runtime
+            .library_dir
+            .as_deref()
+            .filter(|directory| php_library.parent() == Some(*directory))
+        {
+            copy_shared_libraries(private_libraries, &library_directory)?;
+        }
         fs::copy(&php_library, library_directory.join(php_library_name))
             .map_err(|error| format!("cannot copy {}: {error}", php_library.display()))?;
         format!("lib/{}", php_library_name.to_string_lossy())
     } else {
         "embedded".to_owned()
     };
+    let bundled_runtime = runtime.bundle(output)?;
 
     let entry = entry.to_string_lossy();
     if entry.contains('\'') {
         return Err("build entry cannot contain a single quote".to_owned());
     }
     let launcher = binary_directory.join("pam-run");
-    fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\nset -eu\nPAM_BUNDLE=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nexport LD_LIBRARY_PATH=\"$PAM_BUNDLE/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"\nexec \"$PAM_BUNDLE/bin/pam\" \"$PAM_BUNDLE/app/{entry}\" \"$@\"\n"
-        ),
-    )
-    .map_err(|error| format!("cannot write {}: {error}", launcher.display()))?;
+    fs::write(&launcher, bundled_runtime.launcher(&entry))
+        .map_err(|error| format!("cannot write {}: {error}", launcher.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -876,6 +886,9 @@ pub fn build(project: &Path, output: &Path, entry: &Path) -> Result<u8, String> 
         target: std::env::consts::ARCH.to_owned() + "-" + std::env::consts::OS,
         entry: entry.into_owned(),
         php_library: php_library_manifest,
+        php_ini: bundled_runtime.php_ini.clone(),
+        php_ini_scan_dirs: bundled_runtime.scan_dirs.clone(),
+        php_extension_dir: bundled_runtime.extension_dir.clone(),
         files: build_files(output)?,
     };
     fs::write(
@@ -899,6 +912,190 @@ pub fn build(project: &Path, output: &Path, entry: &Path) -> Result<u8, String> 
         output.display()
     );
     Ok(0)
+}
+
+/// The PHP configuration the running PAM uses: the `pam-run` launcher of a
+/// distribution exports `PHPRC`, `PHP_INI_SCAN_DIR` and `PAM_EXTENSION_DIR`,
+/// and the distribution layout (`bin/`, `etc/`, `lib/php/extensions`) is the
+/// fallback when PAM is started without its launcher.
+#[derive(Debug, Default)]
+struct BuildRuntime {
+    php_ini: Option<PathBuf>,
+    scan_dirs: Vec<PathBuf>,
+    extension_dir: Option<PathBuf>,
+    library_dir: Option<PathBuf>,
+}
+
+/// Bundle-relative paths of the PHP configuration copied into a build.
+#[derive(Debug, Default)]
+struct BundledRuntime {
+    php_ini: Option<String>,
+    scan_dirs: Vec<String>,
+    extension_dir: Option<String>,
+}
+
+impl BuildRuntime {
+    fn discover(executable: &Path) -> Self {
+        let install_root = fs::canonicalize(executable)
+            .ok()
+            .and_then(|path| path.parent()?.parent().map(Path::to_path_buf));
+        Self::from_sources(
+            install_root.as_deref(),
+            std::env::var_os("PHPRC"),
+            std::env::var_os("PHP_INI_SCAN_DIR"),
+            std::env::var_os("PAM_EXTENSION_DIR"),
+        )
+    }
+
+    fn from_sources(
+        install_root: Option<&Path>,
+        phprc: Option<OsString>,
+        scan_dir: Option<OsString>,
+        extension_dir: Option<OsString>,
+    ) -> Self {
+        let php_ini = match phprc.filter(|value| !value.is_empty()) {
+            Some(value) => {
+                let path = PathBuf::from(value);
+                Some(if path.is_dir() {
+                    path.join("php.ini")
+                } else {
+                    path
+                })
+            }
+            None => install_root.map(|root| root.join("etc/php.ini")),
+        }
+        .filter(|path| path.is_file());
+        let scan_dirs: Vec<PathBuf> = match scan_dir {
+            // An empty PHP_INI_SCAN_DIR disables scanning on purpose.
+            Some(value) => std::env::split_paths(&value).collect::<Vec<_>>(),
+            None => install_root
+                .map(|root| root.join("etc/conf.d"))
+                .into_iter()
+                .collect(),
+        }
+        .into_iter()
+        .filter(|path| !path.as_os_str().is_empty() && path.is_dir())
+        .collect();
+        let extension_dir = extension_dir
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| install_root.map(|root| root.join("lib/php/extensions")))
+            .filter(|path| path.is_dir());
+        let library_dir = install_root
+            .map(|root| root.join("lib"))
+            .filter(|path| path.is_dir());
+        Self {
+            php_ini,
+            scan_dirs,
+            extension_dir,
+            library_dir,
+        }
+    }
+
+    fn bundle(&self, output: &Path) -> Result<BundledRuntime, String> {
+        let mut bundled = BundledRuntime::default();
+        if let Some(extension_dir) = &self.extension_dir {
+            let relative = "lib/php/extensions";
+            copy_runtime_tree(extension_dir, &output.join(relative), 0)?;
+            bundled.extension_dir = Some(relative.to_owned());
+        }
+        if let Some(php_ini) = &self.php_ini {
+            let relative = "etc/php.ini";
+            let target = output.join(relative);
+            fs::create_dir_all(output.join("etc"))
+                .and_then(|()| fs::copy(php_ini, &target).map(|_| ()))
+                .map_err(|error| format!("cannot copy {}: {error}", php_ini.display()))?;
+            bundled.php_ini = Some(relative.to_owned());
+        }
+        for (index, scan_dir) in self.scan_dirs.iter().enumerate() {
+            let relative = if index == 0 {
+                "etc/conf.d".to_owned()
+            } else {
+                format!("etc/conf.d-{}", index + 1)
+            };
+            copy_runtime_tree(scan_dir, &output.join(&relative), 0)?;
+            bundled.scan_dirs.push(relative);
+        }
+        Ok(bundled)
+    }
+}
+
+impl BundledRuntime {
+    fn launcher(&self, entry: &str) -> String {
+        let mut script = String::from(
+            "#!/bin/sh\nset -eu\nPAM_BUNDLE=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nexport LD_LIBRARY_PATH=\"$PAM_BUNDLE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n",
+        );
+        if let Some(extension_dir) = &self.extension_dir {
+            script.push_str(&format!(
+                "export PAM_EXTENSION_DIR=\"$PAM_BUNDLE/{extension_dir}\"\n"
+            ));
+        }
+        if let Some(php_ini) = &self.php_ini {
+            script.push_str(&format!("export PHPRC=\"$PAM_BUNDLE/{php_ini}\"\n"));
+        }
+        if self.php_ini.is_some() || !self.scan_dirs.is_empty() {
+            let directories = self
+                .scan_dirs
+                .iter()
+                .map(|directory| format!("$PAM_BUNDLE/{directory}"))
+                .collect::<Vec<_>>()
+                .join(":");
+            // Same extension point as the distribution launcher.
+            script.push_str(&format!(
+                "export PHP_INI_SCAN_DIR=\"{directories}${{PAM_PHP_INI_SCAN_DIR:+:$PAM_PHP_INI_SCAN_DIR}}\"\n"
+            ));
+        }
+        script.push_str(&format!(
+            "exec \"$PAM_BUNDLE/bin/pam\" \"$PAM_BUNDLE/app/{entry}\" \"$@\"\n"
+        ));
+        script
+    }
+}
+
+/// Copies the shared libraries of a PAM distribution (`lib/*.so*`), not its
+/// subdirectories: `lib/php/extensions` is bundled on its own.
+fn copy_shared_libraries(source: &Path, destination: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(source)
+        .map_err(|error| format!("cannot read {}: {error}", source.display()))?
+    {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let shared = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.contains(".so") || name.ends_with(".dylib"));
+        if shared && path.is_file() {
+            fs::copy(
+                &path,
+                destination.join(path.file_name().unwrap_or_default()),
+            )
+            .map_err(|error| format!("cannot copy {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies a runtime configuration or extension directory, following symlinks
+/// (distribution packages often link `*.so` names), with a bounded depth.
+fn copy_runtime_tree(source: &Path, destination: &Path, depth: usize) -> Result<(), String> {
+    if depth > 8 {
+        return Err(format!("{} is nested too deeply", source.display()));
+    }
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
+    for entry in fs::read_dir(source)
+        .map_err(|error| format!("cannot read {}: {error}", source.display()))?
+    {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let target = destination.join(entry.file_name());
+        if path.is_dir() {
+            copy_runtime_tree(&path, &target, depth + 1)?;
+        } else if path.is_file() {
+            fs::copy(&path, &target)
+                .map_err(|error| format!("cannot copy {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn linked_php_library(executable: &Path) -> Result<Option<PathBuf>, String> {
