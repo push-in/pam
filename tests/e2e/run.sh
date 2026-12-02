@@ -314,6 +314,25 @@ check_response() {
                     http_fail "missing header '$value'"
                 fi
                 ;;
+            no-header)
+                [ -n "$headers" ] || continue
+                if tr -d '\r' < "$headers" | awk -v n="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" '
+                    { i = index($0, ":"); if (i > 0 && tolower(substr($0, 1, i - 1)) == n) found = 1 }
+                    END { exit found ? 0 : 1 }'; then
+                    http_fail "unexpected header '$value'"
+                fi
+                ;;
+            shape)
+                # body with every number replaced by N must equal the file (case dir)
+                local shape_file="$rdir/../$value"
+                if [ ! -f "$shape_file" ]; then
+                    http_fail "missing shape file '$value'"
+                elif ! diff -q <(sed -E 's/[0-9]+(\.[0-9]+)?(e-?[0-9]+)?/N/g' "$body") \
+                    <(sed -E 's/[0-9]+(\.[0-9]+)?(e-?[0-9]+)?/N/g' "$shape_file") > /dev/null; then
+                    http_fail "body shape differs from $value: $(diff <(sed -E 's/[0-9]+(\.[0-9]+)?(e-?[0-9]+)?/N/g' "$body") \
+                        <(sed -E 's/[0-9]+(\.[0-9]+)?(e-?[0-9]+)?/N/g' "$shape_file") | head -n 6 | tr '\n' '~')"
+                fi
+                ;;
             request-header | data | data-size | max-total-ms | form | form-file) ;;
             *) http_fail "unknown directive '$key'" ;;
         esac
@@ -354,6 +373,29 @@ run_request_block() {
                     timeout 60 bash "$script" "${first[@]:2}" 2>&1) \
                     || http_fail "script failed: $(printf '%s' "$out" | tail -n 5 | tr '\n' '|')"
             fi
+            ;;
+        SLEEP)
+            sleep "$(LC_ALL=C awk -v ms="${first[1]}" 'BEGIN { printf "%.3f", ms / 1000 }')"
+            ;;
+        LOG)
+            # server.log checks: `contains TEXT` (substring) and `matches REGEX` (grep -E, one line)
+            local log="$rdir/../server.log" line i
+            for line in "${BLOCK[@]:1}"; do
+                local key=${line%% *} value=${line#* }
+                for i in $(seq 1 20); do
+                    case $key in
+                        contains) grep -Fq -- "$value" "$log" && break ;;
+                        matches) grep -Eq -- "$value" "$log" && break ;;
+                        *) break ;;
+                    esac
+                    sleep 0.1
+                done
+                case $key in
+                    contains) grep -Fq -- "$value" "$log" || http_fail "server.log lacks '$value'" ;;
+                    matches) grep -Eq -- "$value" "$log" || http_fail "server.log has no line matching '$value'" ;;
+                    *) http_fail "unknown LOG directive '$key'" ;;
+                esac
+            done
             ;;
         KEEPALIVE)
             local out expected_status

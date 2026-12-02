@@ -62,7 +62,7 @@ bool pamc_hook_upgrade(const pamc_upgrade *upgrade)
     return false;
 }
 
-bool pamc_hook_before_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport)
+bool pamc_hook_before_dispatch(pamc_request_input *input, const pamc_responder *responder, void *transport)
 {
     EACH(before_dispatch) if (M->before_dispatch(input, responder, transport)) return true;
     return false;
@@ -72,6 +72,19 @@ void pamc_hook_after_response(const pamc_request_input *input, const pamc_respon
                               int part_count, size_t body_length, uint64_t duration_us)
 {
     EACH(after_response) M->after_response(input, head, parts, part_count, body_length, duration_us);
+}
+
+const pamc_response_head *pamc_hook_response_head(const pamc_request_input *input, const pamc_response_head *head,
+                                                  bool streamed, uint64_t duration_us)
+{
+    /* each module may rewrite the head the previous one returned */
+    EACH(response_head) head = M->response_head(input, head, streamed, duration_us);
+    return head;
+}
+
+void pamc_hook_response_failed(const pamc_request_input *input, int status, uint64_t duration_us)
+{
+    EACH(response_failed) M->response_failed(input, status, duration_us);
 }
 
 void pamc_hook_request_finished(void)

@@ -76,6 +76,8 @@ first line of a block selects the request:
 | `PARALLEL N /path` | N concurrent requests (`curl -Z`); checks apply to every response. |
 | `SCRIPT file.sh` | Runs `bash file.sh` from the case dir with `BASE`, `PORT` and `CASE_DIR`; passes on exit 0. |
 | `SCRIPT file.py [args]` | Runs `python3 -I -B file.py 127.0.0.1 PORT [args]` from the case dir (never through bash); passes on exit 0. |
+| `SLEEP MS` | Waits MS milliseconds (cache freshness, rate limit refill). |
+| `LOG` | Checks the server log: `contains TEXT` / `matches REGEX` lines (waits up to 2 s). |
 
 Directives (values understand `\n` escapes):
 
@@ -91,6 +93,8 @@ Directives (values understand `\n` escapes):
 | `contains TEXT` | Body substring (single line). |
 | `size N` | Exact body size in bytes. |
 | `header name` / `header name: part` | Response header present (value contains `part`). |
+| `no-header name` | Response header absent. |
+| `shape FILE` | Body equals FILE (in the case dir) once every number becomes `N`. |
 | `max-total-ms N` | `PARALLEL` only: whole batch must finish within N ms. |
 
 ## Bench
