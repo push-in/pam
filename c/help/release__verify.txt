@@ -1,0 +1,8 @@
+PAM / RELEASE:VERIFY  Verify a Product release offline
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam release:verify [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.

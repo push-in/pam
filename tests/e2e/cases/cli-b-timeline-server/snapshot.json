@@ -1,0 +1,1 @@
+{"schemaVersion": 1, "surfaceCode": 1, "capturedAtUnixMs": 100, "events": [{"kind": 1, "timestampNanoseconds": 10000, "requestId": "secret-id", "context": {"authorization": "secret"}}, {"kind": 5, "timestampNanoseconds": 12500}, {"kind": 6, "timestampNanoseconds": 40000}, {"kind": 2, "timestampNanoseconds": 99999}]}

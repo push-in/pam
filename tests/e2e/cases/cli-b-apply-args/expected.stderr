@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] apply accepts a pam.toml path and optional --json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

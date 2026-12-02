@@ -1,0 +1,19 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App;
+
+use Pam\Native\Attributes\State;
+use Pam\Native\Component;
+
+final class Hello extends Component
+{
+    __STATE__
+
+    __METHODS__
+}
+?>
+
+<template>__CONTENT__
+</template>

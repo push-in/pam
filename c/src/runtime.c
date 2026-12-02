@@ -93,8 +93,17 @@ static void make_directories(char *path)
  * Entries go first in PAM_INI_ENTRIES so the user's -d flags still win.
  * PAM_OPCACHE_FILE_CACHE=0 disables it.
  */
+/* PAM_INI_ENTRIES as the user set it (-d flags): restored after PHP read it,
+ * so child processes never inherit the core's own OPcache settings. */
+static char *user_ini_entries;
+static bool user_ini_entries_set;
+
 static void prepare_opcache(void)
 {
+    const char *original = getenv("PAM_INI_ENTRIES");
+    user_ini_entries_set = original != NULL;
+    free(user_ini_entries);
+    user_ini_entries = original != NULL ? strdup(original) : NULL;
     const char *disabled = getenv("PAM_OPCACHE_FILE_CACHE");
     if (disabled != NULL && strcmp(disabled, "0") == 0) {
         return;
@@ -242,6 +251,12 @@ int pamc_runtime_start_engine(const pamc_runtime_options *options)
 
     pamc_hook_before_php_init();
     int status = pam_php_init(argc, native_argv);
+    /* PHP copied the ini entries: children see only the user's -d flags */
+    if (user_ini_entries_set && user_ini_entries != NULL) {
+        setenv("PAM_INI_ENTRIES", user_ini_entries, 1);
+    } else {
+        unsetenv("PAM_INI_ENTRIES");
+    }
     if (status != 0) {
         pam_php_shutdown();
         return status;

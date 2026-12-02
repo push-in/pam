@@ -1,0 +1,66 @@
+$ pam self-update --bogus
+× ERROR [PAM-E005] unknown self-update option: --bogus
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update 1.2.3
+× ERROR [PAM-E005] release version must use vMAJOR.MINOR.PATCH
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update v1.2
+× ERROR [PAM-E005] release version must use vMAJOR.MINOR.PATCH
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update v01.2.3
+× ERROR [PAM-E005] release version must use vMAJOR.MINOR.PATCH
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update v1.2.3+build
+× ERROR [PAM-E005] release version must use vMAJOR.MINOR.PATCH
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update v1.2.3-rc..1
+× ERROR [PAM-E005] release version must use vMAJOR.MINOR.PATCH
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update v1.2.3 v1.2.4
+× ERROR [PAM-E005] self-update accepts at most one release version
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update --allow-downgrade
+× ERROR [PAM-E005] --allow-downgrade requires one explicit release version
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update --check --allow-downgrade v1.0.0
+× ERROR [PAM-E005] --allow-downgrade requires one explicit release version
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update v0.0.1
+× ERROR [PAM-E005] refusing to replace PAM v<VERSION> with older release v0.0.1; pass --allow-downgrade with that explicit version
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam self-update --check v0.0.1
+× ERROR [PAM-E005] refusing to replace PAM v<VERSION> with older release v0.0.1; pass --allow-downgrade with that explicit version
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+

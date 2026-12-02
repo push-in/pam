@@ -1,0 +1,11 @@
+
+    <p-screen title="Welcome back" subtitle="Sign in to continue.">
+        <p-alert p-if="$signedIn" tone="success" :text="'Signed in as '.$email" />
+        <p-form :error="$error">
+            <p-text-field p-model="$email" label="Email" type="email" required="true" />
+            <p-text-field p-model="$password" label="Password" type="password" required="true" @submit="submit" />
+        </p-form>
+        <template #footer>
+            <p-btn label="Sign in" block="true" size="lg" @press="submit" />
+        </template>
+    </p-screen>

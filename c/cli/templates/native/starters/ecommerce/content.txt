@@ -1,0 +1,8 @@
+
+    <p-screen title="__APP_NAME__" subtitle="Native commerce starter">
+        <p-text-field p-model="$query" placeholder="Search products" type="search" clearable="true" />
+        <p-card title="Featured" :subtitle="$query === '' ? 'Catalog, cart and checkout foundations.' : 'Searching for '.$query">
+            <p-badge label="New" />
+            <p-btn label="Add to cart · {{ $cart }}" @press="add" />
+        </p-card>
+    </p-screen>

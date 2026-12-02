@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "sourceSurfaceCode": 2,
+  "capturedAtUnixMs": 101,
+  "displayTimeUnit": "ms",
+  "traceEvents": [
+    {
+      "name": "native.network",
+      "cat": "pam.native",
+      "ph": "X",
+      "ts": 0,
+      "pid": 2,
+      "tid": 1,
+      "dur": 42,
+      "args": {
+        "failed": false,
+        "method_code": 2,
+        "request_bytes": 12,
+        "response_bytes": 34,
+        "status_code": 201
+      }
+    },
+    {
+      "name": "native.module_call",
+      "cat": "pam.native",
+      "ph": "X",
+      "ts": 42,
+      "pid": 2,
+      "tid": 1,
+      "dur": 0,
+      "args": {
+        "failed": false
+      }
+    },
+    {
+      "name": "native.error",
+      "cat": "pam.native",
+      "ph": "X",
+      "ts": 43,
+      "pid": 2,
+      "tid": 1,
+      "dur": 7,
+      "args": {
+        "failed": true
+      }
+    }
+  ]
+}

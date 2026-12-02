@@ -1,0 +1,126 @@
+$ pam distribution:sign
+× ERROR [PAM-E005] distribution:sign requires a draft manifest
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json
+× ERROR [PAM-E005] distribution:sign requires --key <private-key>
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key
+× ERROR [PAM-E005] --key requires a path
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key a --key b
+× ERROR [PAM-E005] --key may be provided only once
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --bogus x
+× ERROR [PAM-E005] unknown distribution:sign option: --bogus
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key k
+× ERROR [PAM-E005] distribution:sign requires --output <manifest>
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --output o
+× ERROR [PAM-E005] distribution:sign requires --key <private-key>
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key k --output draft.json
+× ERROR [PAM-E005] distribution:sign output must differ from its draft and private key
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key k --output k
+× ERROR [PAM-E005] distribution:sign output must differ from its draft and private key
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign missing.json --key k --output out.json
+× ERROR [PAM-E005] cannot inspect draft manifest missing.json: No such file or directory (os error 2)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify
+× ERROR [PAM-E005] distribution:verify requires a manifest path
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify a.json b.json
+× ERROR [PAM-E005] distribution:verify accepts exactly one manifest path
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify --bogus
+× ERROR [PAM-E005] unknown distribution:verify option: --bogus
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify missing.json --json
+× ERROR [PAM-E005] cannot inspect manifest missing.json: No such file or directory (os error 2)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify .
+× ERROR [PAM-E005] manifest must be a regular, non-symlink file
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report
+× ERROR [PAM-E005] desktop-report requires --output
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report --output
+× ERROR [PAM-E005] --output requires a value
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report --bogus x
+× ERROR [PAM-E005] unknown desktop-report option: --bogus
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report --platform-code 300
+× ERROR [PAM-E005] --platform-code requires an integer between 1 and 255
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report --output r.json --output r.json
+× ERROR [PAM-E005] --output may be provided only once
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report --output r.json
+× ERROR [PAM-E005] desktop-report requires --artifact
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+

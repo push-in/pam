@@ -1,0 +1,8 @@
+{
+  "errorCode": 5,
+  "exitCode": 70,
+  "message": "unknown info option: --bogus",
+  "remediation": "run `pam --help` or `pam help <command>` for valid usage",
+  "schema": 1,
+  "verificationCommand": "pam --help"
+}

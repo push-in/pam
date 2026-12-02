@@ -1,0 +1,7 @@
+/.pam/
+/dist/
+/apps/*/.pam/
+/apps/*/vendor/
+/apps/*/target/
+/apps/native/android/.gradle/
+/apps/native/android/**/build/

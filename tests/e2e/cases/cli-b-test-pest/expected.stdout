@@ -1,0 +1,3 @@
+runner=pest
+arguments=["--fail-on-empty-test-suite"]
+Pest completed successfully inside the Pam Embed SAPI.

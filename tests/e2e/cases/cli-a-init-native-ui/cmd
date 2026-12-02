@@ -1,0 +1,1 @@
+exec tree.php init app --template native-ui --application-id com.acme.shop --name 'Acme Shop' --starter chat --platform android,android-tv --no-install

@@ -1,0 +1,9 @@
+PAM / DEV  Watch PHP, Composer, and environment files; restart on change.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam dev [script.php] [arguments...]
+
+EXAMPLES
+  $ pam dev
+  $ pam dev public/index.php

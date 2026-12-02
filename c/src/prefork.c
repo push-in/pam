@@ -244,7 +244,7 @@ void pamc_cluster_heartbeat(void)
  * drains this worker). Without a master (PAM_MAX_REQUESTS on a plain server)
  * the worker drains itself.
  */
-void pamc_hook_request_finished(void)
+static void cluster_request_finished(void)
 {
     if (!max_requests_known) {
         max_requests_known = true;
@@ -268,6 +268,14 @@ void pamc_hook_request_finished(void)
     }
     pamc_server_request_drain();
 }
+
+static const pamc_module cluster_module = {
+    .name = "cluster",
+    .order = 300, /* an observer: counts requests for --max-requests */
+    .request_finished = cluster_request_finished,
+};
+
+PAMC_MODULE(cluster_module)
 
 /* ---- fork hygiene --------------------------------------------------------- */
 

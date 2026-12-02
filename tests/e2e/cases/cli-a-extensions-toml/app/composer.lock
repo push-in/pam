@@ -1,0 +1,1 @@
+{"content-hash": "694028ed41d60e3ad5cec9886e70e86c", "packages": [{"name": "acme/lib", "require": {"ext-zip": "^1", "ext-ctype": "*"}, "provide": {"ext-polyfill": "*"}}, {"name": "acme/two", "require": {"ext-zip": "*", "ext-gd": "*"}}], "packages-dev": [{"name": "acme/dev", "require": {"ext-xdebug": "*"}}]}

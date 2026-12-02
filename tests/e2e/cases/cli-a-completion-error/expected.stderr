@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] completion requires bash, zsh, fish, or powershell
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

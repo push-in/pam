@@ -240,6 +240,9 @@ static char *read_stdin(size_t *length)
     return buffer;
 }
 
+/* Set by the tooling CLI (PAM_EXEC_ISOLATED=1) for Composer bin proxies and PHARs. */
+static bool skip_composer_preload;
+
 /* Runs a script file and, when it registered an HTTP server, serves it. */
 static int run_script(const char *script, char **arguments, int argument_count)
 {
@@ -247,7 +250,7 @@ static int run_script(const char *script, char **arguments, int argument_count)
         .script = script,
         .arguments = arguments,
         .argument_count = argument_count,
-        .preload_composer = true,
+        .preload_composer = !skip_composer_preload,
     };
     int status = pamc_runtime_start(&options);
     if (status != 0) {
@@ -340,16 +343,22 @@ static int run_code(const char *code, char **arguments, int argument_count)
     return status;
 }
 
-/* Commands of the Rust CLI that this build does not implement yet. */
-static bool is_unported_command(const char *name)
+/* Tooling commands: implemented in PHP under share/pam/cli (c/cli). */
+static bool is_tooling_command(const char *name)
 {
+    /* every catalog command except exec (src/catalog.rs), plus the hidden ones */
     static const char *const commands[] = {
-        "dev", "composer", "extensions", "test", "up", "plan", "apply", "ps", "logs", "monit",
-        "doctor", "inspect", "routes", "diagnostics", "support", "heap", "fibers", "connections",
-        "profile", "trace", "top", "dashboard", "benchmark", "new", "init", "info", "packages", "add",
-        "remove", "format", "lint", "outdated", "commands", "editor:install", "build", "package", "sign",
-        "release", "production", "desktop", "mobile", "self-update", "completion", "catalog", "clean",
-        "serve", NULL,
+        "new", "init", "info", "doctor", "support", "clean", "dev", "run", "logs", "daemon", "scale", "save",
+        "resurrect", "startup", "monit", "dashboard", "apply", "plan", "config:check", "deploy", "deploy:history",
+        "deploy:remote", "rollback", "traffic:start", "traffic:set", "traffic:promote", "traffic:abort",
+        "traffic:status", "traffic:evaluate", "traffic:stop", "commands", "packages", "add", "remove", "outdated",
+        "composer", "extensions", "format", "lint", "test", "views:check", "benchmark", "profile", "build",
+        "package", "release", "release:verify", "up", "ps", "status", "describe", "reload", "restart",
+        "stop", "delete", "inspect", "routes", "diagnostics", "timeline", "top", "cache:purge", "catalog",
+        "completion", "editor:install", "self-update", "docs:generate", "serve", "heap", "fibers", "connections",
+        "trace", "production", "desktop", "mobile", "sign",
+        /* hidden: part B process manager and dashboard (pamd, its local runner, the live dashboard) */
+        "__pamd", "__manager_local", "__manager_dashboard_server", NULL,
     };
     for (size_t i = 0; commands[i] != NULL; i++) {
         if (strcmp(name, commands[i]) == 0) {
@@ -358,6 +367,70 @@ static bool is_unported_command(const char *name)
     }
     return strncmp(name, "make:", 5) == 0 || strncmp(name, "dashboard:", 10) == 0
         || strncmp(name, "monit:", 6) == 0 || strncmp(name, "distribution:", 13) == 0;
+}
+
+/* A name a project could register (pam.json or package `extra.pam.commands`). */
+static bool is_command_name(const char *name)
+{
+    if (name[0] == '\0' || strlen(name) > 96) {
+        return false;
+    }
+    for (const char *p = name; *p != '\0'; p++) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == ':' || *p == '-' || *p == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* True when the current directory is inside something project discovery recognizes. */
+static bool inside_project(void)
+{
+    static const char *const markers[] = { "pam.json", "pam-native.json", "artisan", "composer.json", NULL };
+    char directory[PATH_MAX];
+    if (getcwd(directory, sizeof directory) == NULL) {
+        return false;
+    }
+    for (;;) {
+        for (size_t i = 0; markers[i] != NULL; i++) {
+            char path[PATH_MAX + 32];
+            struct stat info;
+            snprintf(path, sizeof path, "%s/%s", strcmp(directory, "/") == 0 ? "" : directory, markers[i]);
+            if (stat(path, &info) == 0 && S_ISREG(info.st_mode)) {
+                return true;
+            }
+        }
+        char *slash = strrchr(directory, '/');
+        if (slash == NULL || strcmp(directory, "/") == 0) {
+            return false;
+        }
+        slash[slash == directory ? 1 : 0] = '\0';
+    }
+}
+
+/* Runs share/pam/cli/bin/pam-cli.php with argv = [command, args...] (no Composer preload). */
+static int run_tooling(char **arguments, int argument_count)
+{
+    const char *root = pamc_install_root();
+    char script[PATH_MAX];
+    snprintf(script, sizeof script, "%s/share/pam/cli/bin/pam-cli.php", root == NULL ? "." : root);
+    if (pamc_json_errors) {
+        setenv("PAM_CLI_JSON_ERRORS", "1", 1);
+    }
+    pamc_runtime_options options = {
+        .script = script,
+        .arguments = arguments,
+        .argument_count = argument_count,
+        .preload_composer = false,
+    };
+    int status = pamc_runtime_start(&options);
+    if (status != 0) {
+        pamc_runtime_stop();
+        return pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
+    }
+    status = pamc_runtime_execute(script);
+    pamc_runtime_stop();
+    return status;
 }
 
 int main(int argc, char **argv)
@@ -467,12 +540,18 @@ int main(int argc, char **argv)
         return pamc_start_main(argc - index - 1, argv + index + 1);
     }
     if (strcmp(command, "exec") == 0) {
+        const char *isolated = getenv("PAM_EXEC_ISOLATED");
+        skip_composer_preload = isolated != NULL && strcmp(isolated, "1") == 0;
+        unsetenv("PAM_EXEC_ISOLATED");
         if (index + 1 >= argc) {
             return pamc_fail(PAMC_E_COMMAND, "exec requires a PHP script");
         }
         command = argv[++index];
-    } else if (is_unported_command(command)) {
-        return pamc_fail(PAMC_E_COMMAND, "`%s` is not available in the C core yet", command);
+    } else if (is_tooling_command(command)) {
+        return run_tooling(argv + index, argc - index);
+    } else if (is_command_name(command) && access(command, F_OK) != 0 && inside_project()) {
+        /* maybe a command registered by the project or one of its packages */
+        return run_tooling(argv + index, argc - index);
     }
 
     char script[PATH_MAX];

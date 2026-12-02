@@ -1,0 +1,175 @@
+$ pam distribution:sign draft.json --key signing.key --output evidence.json
+Signed distribution evidence: evidence.json
+[exit 0]
+
+{
+  "architectureCode": 1,
+  "artifact": {
+    "bytes": 18,
+    "path": "files/candidate.tar.gz",
+    "sha256": "8578e47382642c95325b05da3fed936c720ddc534b0f7c3f255f793a1b957c93"
+  },
+  "baselineArtifact": {
+    "bytes": 17,
+    "path": "files/baseline.tar.gz",
+    "sha256": "d6fb52bef71276bee064aa6c0fa182a87a2de62f41ca635b46018e0459dfcb86"
+  },
+  "baselineRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "checks": [
+    {
+      "checkCode": 3,
+      "durationMillis": 103,
+      "resultCode": 1
+    },
+    {
+      "checkCode": 1,
+      "durationMillis": 101,
+      "resultCode": 1
+    },
+    {
+      "checkCode": 2,
+      "durationMillis": 102,
+      "resultCode": 1
+    },
+    {
+      "checkCode": 4,
+      "durationMillis": 104,
+      "resultCode": 1
+    },
+    {
+      "checkCode": 5,
+      "durationMillis": 105,
+      "resultCode": 1
+    },
+    {
+      "checkCode": 7,
+      "durationMillis": 107,
+      "resultCode": 1
+    },
+    {
+      "checkCode": 6,
+      "durationMillis": 106,
+      "resultCode": 1
+    }
+  ],
+  "dependencyInventory": {
+    "bytes": 24,
+    "path": "files/dependencies.txt",
+    "sha256": "e1e1bad81589d3ccfb28fc4526af8d341e393a9dfbde04720915e233bba2e0f2"
+  },
+  "firstSuccessMillis": 34,
+  "generatedAtUnixMs": 1700000000123,
+  "hostImage": "ubuntu-24.04 \"clean\" host/é",
+  "installedBytes": 4096,
+  "launchMillis": 12,
+  "manifestSignature": "PuktGvodMxo0w/p4PUQ1lTPTGaASewxS8aqq2t+VKXgbX2ti1wMav//lEhkcNykQAQhEzgqwcvy+gI86SU/tDA==",
+  "packageCode": 1,
+  "platformCode": 1,
+  "provenanceInventory": {
+    "bytes": 82,
+    "path": "files/provenance.sha256",
+    "sha256": "e65f99806fa1c5481da05c05909e17376d56abd809b818081b2a52bc2d9ab005"
+  },
+  "releaseVersion": "v9.9.9",
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "schemaVersion": 1,
+  "signingIdentitySha256": "29e301db93e68f604b11f03443d8a63d18c61ef8b362830dfba8de7f93e6a4f7",
+  "signingPublicKey": "Dvxwxb5aEG1asaw/Sg+H+HM7YykJccC7ytzedvZFn0k=",
+  "surfaceCode": 1
+}
+
+$ pam distribution:verify evidence.json
+Distribution evidence valid (surface 1, platform 1, package 1): evidence.json
+[exit 0]
+
+$ pam distribution:verify evidence.json --json
+{
+  "architectureCode": 1,
+  "artifactSha256": "8578e47382642c95325b05da3fed936c720ddc534b0f7c3f255f793a1b957c93",
+  "baselineArtifactSha256": "d6fb52bef71276bee064aa6c0fa182a87a2de62f41ca635b46018e0459dfcb86",
+  "dependencyInventorySha256": "e1e1bad81589d3ccfb28fc4526af8d341e393a9dfbde04720915e233bba2e0f2",
+  "manifestSha256": "0448a70e8cd8c7535ac9fcf59bf748117cd7eedd6ea72fea544cd7a86b3982a8",
+  "packageCode": 1,
+  "platformCode": 1,
+  "platformVerificationSha256": null,
+  "provenanceInventorySha256": "e65f99806fa1c5481da05c05909e17376d56abd809b818081b2a52bc2d9ab005",
+  "resultCode": 1,
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "schemaVersion": 1,
+  "signingIdentitySha256": "29e301db93e68f604b11f03443d8a63d18c61ef8b362830dfba8de7f93e6a4f7",
+  "surfaceCode": 1
+}
+[exit 0]
+
+$ pam distribution:sign draft.json --key signing.key --output evidence.json
+× ERROR [PAM-E005] refusing to overwrite distribution evidence: evidence.json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key signing.key --output ./draft.json
+× ERROR [PAM-E005] refusing to overwrite distribution evidence: ./draft.json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign signed-draft.json --key signing.key --output other.json
+× ERROR [PAM-E005] distribution draft must not contain signingIdentitySha256
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key signing.key --output other.json
+× ERROR [PAM-E005] evidence private key permissions must not grant group or other access
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key short.key --output other.json
+× ERROR [PAM-E005] evidence private key must be canonical padded base64
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key bad.key --output other.json
+× ERROR [PAM-E005] evidence private key must be canonical base64
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify evidence.json
+× ERROR [PAM-E005] artifact byte size does not match the manifest
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify evidence.json
+× ERROR [PAM-E005] artifact SHA-256 does not match the manifest
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify evidence.json
+× ERROR [PAM-E005] provenance entry SHA-256 mismatch: files/sbom.json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify forged.json
+× ERROR [PAM-E005] manifestSignature did not verify against the canonical evidence
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify forged.json
+× ERROR [PAM-E005] signingIdentitySha256 does not match signingPublicKey
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:verify missing.json
+× ERROR [PAM-E005] cannot inspect manifest missing.json: No such file or directory (os error 2)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+

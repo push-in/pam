@@ -1,0 +1,7 @@
+public function submit(): void
+    {
+        $this->error = filter_var($this->email, FILTER_VALIDATE_EMAIL) === false
+            ? 'Enter a valid email address.'
+            : (strlen($this->password) < 8 ? 'Use at least 8 characters.' : null);
+        $this->signedIn = $this->error === null;
+    }
