@@ -107,5 +107,7 @@ typedef enum pamc_error_kind {
 /* Prints the CLI error envelope (text or JSON) and returns the exit code. */
 int pamc_fail(pamc_error_kind kind, const char *format, ...) __attribute__((format(printf, 2, 3)));
 extern bool pamc_json_errors;
+/* Loads the pam_cli helper extension (inotify, spawn, ...) into the next PHP startup; tooling only. */
+extern bool pamc_cli_helpers;
 
 #endif

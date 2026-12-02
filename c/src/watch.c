@@ -18,7 +18,9 @@
  *
  * The module registers itself without touching the core: a constructor
  * chains php_register_internal_extensions_func, which php_module_startup()
- * calls before any script runs.
+ * calls before any script runs. It is loaded only for the tooling commands
+ * (pamc_cli_helpers, set by run_tooling), so user scripts see the same
+ * extension list as the reference build.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -199,10 +201,15 @@ static zend_module_entry pam_cli_module_entry = {
 
 static int (*previous_register_internal_extensions)(void);
 
+bool pamc_cli_helpers = false;
+
 static int pam_cli_register_internal_extensions(void)
 {
     if (previous_register_internal_extensions != NULL && previous_register_internal_extensions() != SUCCESS) {
         return FAILURE;
+    }
+    if (!pamc_cli_helpers) {
+        return SUCCESS;
     }
     return zend_register_internal_module(&pam_cli_module_entry) != NULL ? SUCCESS : FAILURE;
 }

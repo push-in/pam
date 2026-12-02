@@ -423,6 +423,7 @@ static int run_tooling(char **arguments, int argument_count)
         .argument_count = argument_count,
         .preload_composer = false,
     };
+    pamc_cli_helpers = true;
     int status = pamc_runtime_start(&options);
     if (status != 0) {
         pamc_runtime_stop();

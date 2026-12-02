@@ -75,6 +75,7 @@ first line of a block selects the request:
 | `KEEPALIVE /a /b` | Both URLs in one curl call; passes if the second reuses the connection. |
 | `PARALLEL N /path` | N concurrent requests (`curl -Z`); checks apply to every response. |
 | `SCRIPT file.sh` | Runs `bash file.sh` from the case dir with `BASE`, `PORT` and `CASE_DIR`; passes on exit 0. |
+| `SCRIPT file.py [args]` | Runs `python3 -I -B file.py 127.0.0.1 PORT [args]` from the case dir (never through bash); passes on exit 0. |
 
 Directives (values understand `\n` escapes):
 

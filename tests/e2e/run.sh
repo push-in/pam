@@ -340,10 +340,19 @@ run_request_block() {
 
     case ${first[0]} in
         SCRIPT)
-            # SCRIPT file: runs the case's script with BASE, PORT and CASE_DIR; passes on exit 0
-            local out
-            if ! out=$(cd "$rdir/.." && BASE="$base" PORT="$SERVER_PORT" CASE_DIR="$rdir/.." timeout 60 bash "${first[1]}" 2>&1); then
-                http_fail "script failed: $(printf '%s' "$out" | tail -n 5 | tr '\n' '|')"
+            # SCRIPT file.py [args]: a python3 (stdlib) client run as
+            # `file.py 127.0.0.1 PORT [args]`; never through bash.
+            # SCRIPT file.sh: runs `bash file.sh` with BASE, PORT and CASE_DIR.
+            # Both run from the case dir; exit 0 passes, output explains a failure.
+            local script=${first[1]} out
+            if [[ $script == *.py ]]; then
+                out=$(cd "$rdir/.." && PAM_E2E_REFERENCE=$([ "$BIN" = "$REF_BIN" ] && echo 1 || echo 0) \
+                    timeout 120 python3 -I -B "$script" 127.0.0.1 "$SERVER_PORT" "${first[@]:2}" 2>&1) \
+                    || http_fail "$(printf '%s' "$out" | tail -n 5 | tr '\n' '|')"
+            else
+                out=$(cd "$rdir/.." && BASE="$base" PORT="$SERVER_PORT" CASE_DIR="$rdir/.." \
+                    timeout 60 bash "$script" "${first[@]:2}" 2>&1) \
+                    || http_fail "script failed: $(printf '%s' "$out" | tail -n 5 | tr '\n' '|')"
             fi
             ;;
         KEEPALIVE)
@@ -378,14 +387,6 @@ run_request_block() {
             if max=$(block_value max-total-ms); then
                 [ "$elapsed" -le "$max" ] || http_fail "took ${elapsed}ms > ${max}ms"
             fi
-            ;;
-        SCRIPT)
-            # SCRIPT file.py [args]: a python3 (stdlib) client run as
-            # `file.py 127.0.0.1 PORT [args]`; exit 0 passes, stderr explains a failure.
-            local script=${first[1]} out
-            out=$(cd "$rdir/.." && PAM_E2E_REFERENCE=$([ "$BIN" = "$REF_BIN" ] && echo 1 || echo 0) \
-                timeout 120 python3 -I -B "$script" 127.0.0.1 "$SERVER_PORT" "${first[@]:2}" 2>&1) \
-                || http_fail "$(printf '%s' "$out" | tail -n 5 | tr '\n' '|')"
             ;;
         *)
             local method=${first[0]} path=${first[1]} status line has_ctype=0
