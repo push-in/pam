@@ -156,6 +156,7 @@ void pamc_server_request_drain(void)
 /* Every 50 ms: signals, engine failure and drain progress. */
 static void on_tick(pamc_timer *timer)
 {
+    pamc_cluster_heartbeat();
     if (signals_received >= 2) {
         stop_loop = 1;
         return;

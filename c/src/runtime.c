@@ -25,6 +25,8 @@ void pam_php_shutdown(void);
 static char install_root[PATH_MAX];
 static char **native_argv;
 static bool started;
+static bool loaded;
+static bool load_composer;
 
 /* Order matters: later files use classes of earlier ones (same as src/php.rs). */
 static const char *const runtime_files[] = {
@@ -130,9 +132,11 @@ static void prepare_opcache(void)
 }
 
 /* The variables bin/pam-run exported for the Rust binary. */
-static void prepare_environment(void)
+static void prepare_environment(bool shared_opcache)
 {
-    prepare_opcache();
+    if (!shared_opcache) {
+        prepare_opcache();
+    }
     const char *root = pamc_install_root();
     if (root == NULL) {
         return;
@@ -217,7 +221,7 @@ static int require_file(const char *path, const char *label)
     return pam_php_eval(source, length, label);
 }
 
-int pamc_runtime_start(const pamc_runtime_options *options)
+int pamc_runtime_start_engine(const pamc_runtime_options *options)
 {
     if (started) {
         return PAMC_EX_SOFTWARE;
@@ -225,7 +229,7 @@ int pamc_runtime_start(const pamc_runtime_options *options)
     if (pam_native_abi_version() != PAM_NATIVE_ABI_VERSION) {
         return PAMC_EX_SOFTWARE;
     }
-    prepare_environment();
+    prepare_environment(options->shared_opcache);
 
     char executable[PATH_MAX];
     ssize_t length = readlink("/proc/self/exe", executable, sizeof executable - 1);
@@ -258,10 +262,20 @@ int pamc_runtime_start(const pamc_runtime_options *options)
         return status;
     }
     started = true;
+    load_composer = options->preload_composer;
+    return 0;
+}
 
-    if (options->preload_composer) {
+int pamc_runtime_load(void)
+{
+    if (!started || loaded) {
+        return PAMC_EX_SOFTWARE;
+    }
+    loaded = true;
+    int status;
+    if (load_composer) {
         char autoload[PATH_MAX];
-        if (find_composer_autoload(options->script, autoload, sizeof autoload)) {
+        if (find_composer_autoload(native_argv[1], autoload, sizeof autoload)) {
             status = require_file(autoload, "Composer autoload");
             if (status != 0) {
                 fprintf(stderr, "pam: Composer autoload failed with status %d: %s\n", status, autoload);
@@ -287,6 +301,12 @@ int pamc_runtime_start(const pamc_runtime_options *options)
         }
     }
     return 0;
+}
+
+int pamc_runtime_start(const pamc_runtime_options *options)
+{
+    int status = pamc_runtime_start_engine(options);
+    return status != 0 ? status : pamc_runtime_load();
 }
 
 static int normalize_status(int status)
@@ -324,5 +344,6 @@ void pamc_runtime_stop(void)
     if (started) {
         pam_php_shutdown();
         started = false;
+        loaded = false;
     }
 }

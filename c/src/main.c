@@ -353,7 +353,7 @@ static bool is_tooling_command(const char *name)
         "deploy:remote", "rollback", "traffic:start", "traffic:set", "traffic:promote", "traffic:abort",
         "traffic:status", "traffic:evaluate", "traffic:stop", "commands", "packages", "add", "remove", "outdated",
         "composer", "extensions", "format", "lint", "test", "views:check", "benchmark", "profile", "build",
-        "package", "release", "release:verify", "start", "up", "ps", "status", "describe", "reload", "restart",
+        "package", "release", "release:verify", "up", "ps", "status", "describe", "reload", "restart",
         "stop", "delete", "inspect", "routes", "diagnostics", "timeline", "top", "cache:purge", "catalog",
         "completion", "editor:install", "self-update", "docs:generate", "serve", "heap", "fibers", "connections",
         "trace", "production", "desktop", "mobile", "sign",
@@ -535,6 +535,9 @@ int main(int argc, char **argv)
             return pamc_fail(PAMC_E_COMMAND, "-r requires PHP code");
         }
         return run_code(argv[index + 1], argv + index + 2, argc - index - 2);
+    }
+    if (strcmp(command, "start") == 0) {
+        return pamc_start_main(argc - index - 1, argv + index + 1);
     }
     if (strcmp(command, "exec") == 0) {
         const char *isolated = getenv("PAM_EXEC_ISOLATED");

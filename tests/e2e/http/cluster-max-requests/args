@@ -1,0 +1,1 @@
+start server.php --workers 2 --max-requests 3
