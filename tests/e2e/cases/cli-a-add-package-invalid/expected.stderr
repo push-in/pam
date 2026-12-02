@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] "Not_Valid" is not a Composer package; use vendor/package (for example pushinbr/pam-native-auth)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

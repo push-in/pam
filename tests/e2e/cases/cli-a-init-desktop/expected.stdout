@@ -1,0 +1,10 @@
+$ pam init app --template desktop --name Pushin One --no-install
+
+● PROJECT ONLINE
+────────────────────────────────────────────────────────────
+  Preset       Desktop
+  Directory    app
+  Next         cd app && pam composer install && pam desktop init && pam desktop dev
+exit 0
+app/composer.json - 9bc6b88f19e2ede6ce7bddb3ebed3f4f
+app/pam.json - 005a11c74eee6ac308eeef298da4cd0e

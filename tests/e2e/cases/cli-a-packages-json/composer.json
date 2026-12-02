@@ -1,0 +1,1 @@
+{"require":{"php":">=8.2","pushinbr/pam-socket":"^1"},"require-dev":{"pestphp/pest":"^3"}}

@@ -1,0 +1,2 @@
+Added target android-tv in pam-native.json
+`pam mobile run` now installs the TV launcher entry; see docs/tv.md in PAM Native

@@ -1,0 +1,20 @@
+{
+  "baselineCommandCount": 75,
+  "candidateCommandCount": 74,
+  "changes": [
+    {
+      "changeCode": 2,
+      "command": "info"
+    },
+    {
+      "changeCode": 3,
+      "command": "doctor"
+    },
+    {
+      "changeCode": 1,
+      "command": "dev"
+    }
+  ],
+  "compatible": false,
+  "schemaVersion": 1
+}

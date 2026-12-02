@@ -218,8 +218,22 @@ free_port() {
     return 1
 }
 
-# start_server DIR BIN [NICE] -> sets SERVER_PID, SERVER_PORT; returns 1 if not ready
+# start_server DIR BIN [NICE] -> sets SERVER_PID, SERVER_PORT; returns 1 if not ready.
+# A port can be taken between the check and the bind (other test runs on the
+# same machine): a server that exits early is retried on a new port.
 start_server() {
+    local attempt
+    for attempt in 1 2 3; do
+        start_server_once "$@" && return 0
+        if kill -0 "$SERVER_PID" 2>/dev/null; then
+            return 1 # alive but not ready: a real failure
+        fi
+        wait "$SERVER_PID" 2>/dev/null
+    done
+    return 1
+}
+
+start_server_once() {
     local dir=$1 bin=$2 niceness=${3:-}
     SERVER_PORT=$(free_port) || { echo "no free port" > "$dir/server.log"; return 1; }
     if [ -n "$niceness" ]; then

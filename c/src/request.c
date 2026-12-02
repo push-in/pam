@@ -322,7 +322,7 @@ static void on_park_timer(pamc_timer *timer)
         pamc_request_resume_json(r, "{\"timedOut\":true}");
         break;
     case PARK_OPERATION:
-        pamc_request_resume_json(r, "{\"error\":\"operation timed out\"}");
+        pamc_request_resume_json(r, "{\"error\":\"native operation timed out\"}");
         break;
     default:
         break;
@@ -655,7 +655,8 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
     case 3: case 4: case 5: case 6: case 7: {
         r->park = PARK_OPERATION;
         uint64_t remaining = r->deadline > pamc_now_ms() ? r->deadline - pamc_now_ms() : 0;
-        arm_timer(r, delay);
+        /* a process reports its own timeout (kind 2) after SIGTERM/SIGKILL: 250 ms of slack, like Rust */
+        arm_timer(r, kind == 6 ? delay + 250000 : delay);
         pamc_ops_start(r, kind, operation, remaining);
         break;
     }

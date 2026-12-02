@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] unknown init template "nope"; expected raw, api, web, laravel, desktop, native, native-ui, or product
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://pam.dev/schemas/product-mutation-v1.json",
+    "title": "PAM Product Mutation v1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["versionCode", "mutationKindCode", "idempotencyKey"],
+    "properties": {
+        "versionCode": {"type": "integer", "const": 1},
+        "mutationKindCode": {"type": "integer", "const": 1},
+        "idempotencyKey": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}
+    }
+}
