@@ -121,6 +121,9 @@ bool pamc_print_command_help(const char *command);
 int pamc_cli_text(char **arguments, int argument_count);
 /* Lean PHP for the tooling CLI: only the extensions c/cli uses, no runtime prelude. */
 extern bool pamc_tooling_lean;
+/* Undoes the environment the static build's constructors set for linked-in
+ * libraries (static_extensions.c); main() calls it first. */
+void pamc_restore_environment(void);
 /* Static build: registers the lean module list (0, or -1 on failure); 1 when not applicable. */
 int pamc_register_tooling_extensions(void);
 
