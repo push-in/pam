@@ -15,7 +15,7 @@ lifecycle and diagnostics. Composer owns every optional application feature.
 | `pushinbr/pam-http-testing` | In-memory HTTP client and fluent response assertions |
 | `pushinbr/nimbus-skeleton` | Starter API application for Nimbus |
 | `pushinbr/nimbus-rector` | Rector rules that port the mechanical parts of a Laravel app to Nimbus, and the Nimbus 0.8 upgrade check `nimbus-packages` |
-| `pushinbr/nimbus-admin` | Server-rendered admin panel over Arcano entities for Nimbus. |
+| `pushinbr/nimbus-admin` | Admin panel for Nimbus: a JSON API over Arcano entities and a pre-built Vue 3 interface. |
 | `pushinbr/nimbus-broadcasting` | Event broadcasting for Nimbus: PAM sockets, Pusher protocol (Pusher, Soketi, Reverb) and Redis drivers. |
 | `pushinbr/nimbus-notifications-push` | APNs and FCM push notification channel for Nimbus notifications. |
 | `pushinbr/nimbus-notifications-webhook` | Signed webhook notification channel for Nimbus notifications. |
@@ -23,6 +23,7 @@ lifecycle and diagnostics. Composer owns every optional application feature.
 | `pushinbr/nimbus-otel` | OpenTelemetry traces and metrics for Nimbus requests, queries, jobs and HTTP calls. |
 | `pushinbr/nimbus-profiler` | Request profiler and development debug panel for Nimbus. |
 | `pushinbr/nimbus-redis` | Redis connections and the Redis drivers of Nimbus: cache, locks, sessions, rate limits, idempotency, queue and scheduler lock. |
+| `pushinbr/nimbus-queue-dashboard` | Queue dashboard for Nimbus: pending, running and failed jobs, retries, throughput and Prometheus gauges. |
 | `pushinbr/nimbus-sentry` | Sentry exception reporting with worker-safe scopes for Nimbus. |
 | `pushinbr/nimbus-socialite` | OAuth 2 social login for Nimbus account routes, over league/oauth2-client. |
 | `pushinbr/nimbus-tenancy` | Tenant resolution middleware and Arcano tenant scopes for Nimbus. |
@@ -121,6 +122,7 @@ distribution mirrors place each package's `composer.json` at the repository root
 | `pushinbr/nimbus-otel` | `push-in/nimbus-otel` |
 | `pushinbr/nimbus-profiler` | `push-in/nimbus-profiler` |
 | `pushinbr/nimbus-redis` | `push-in/nimbus-redis` |
+| `pushinbr/nimbus-queue-dashboard` | `push-in/nimbus-queue-dashboard` |
 | `pushinbr/nimbus-sentry` | `push-in/nimbus-sentry` |
 | `pushinbr/nimbus-socialite` | `push-in/nimbus-socialite` |
 | `pushinbr/nimbus-tenancy` | `push-in/nimbus-tenancy` |

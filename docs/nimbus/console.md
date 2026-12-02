@@ -15,6 +15,8 @@ Com `symfony/console` instalado (`pam composer require symfony/console`), o `bin
 | `schema:cache` | recompila o cache do schema Arcano (`var/cache/arcano-schema.php`) que produção lê sem varrer as entidades |
 | `schema:clear` | apaga esse cache |
 | `schedule:list` | lista as tarefas do `Schedule` registrado no container |
+| `down [--secret=] [--retry=] [--allow=*] [--status=503] [--message=]` | põe a aplicação em manutenção ([Modo de manutenção](manutencao.md)) |
+| `up` | tira a aplicação da manutenção |
 | `tinker` | o shell PsySH descrito abaixo |
 | `list`, `help <comando>` | os comandos e as opções |
 

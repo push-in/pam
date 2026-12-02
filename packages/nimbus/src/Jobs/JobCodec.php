@@ -50,6 +50,18 @@ final readonly class JobCodec
         return $json;
     }
 
+    /**
+     * The job name of an encoded job, read from the start of the envelope without
+     * decoding the payload or loading the job class; null when it is not an envelope
+     * written by `encode()`. For listings (InspectableQueue), never for dispatch.
+     */
+    public static function nameOf(string $encoded): ?string
+    {
+        return preg_match('/^\{"schema":' . self::SCHEMA_VERSION . ',"name":"([a-z][a-z0-9._-]{0,127})"/', $encoded, $match) === 1
+            ? $match[1]
+            : null;
+    }
+
     public function decode(string $json): SerializableJob
     {
         if ($json === '' || strlen($json) > self::MAXIMUM_BYTES) {

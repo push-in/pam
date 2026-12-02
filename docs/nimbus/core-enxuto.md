@@ -26,6 +26,8 @@ HTTP, rotas, container, configuração, validação, autenticação (tokens, JWT
 
 Pacotes novos do 0.8.1, que não saíram do núcleo e usam os ganchos abaixo: `pushinbr/nimbus-permission` ([Papéis e permissões](./permissoes.md)), `pushinbr/nimbus-2fa` ([Dois fatores e passkeys](./dois-fatores.md)) e `pushinbr/nimbus-audit` ([Auditoria](./auditoria.md)).
 
+Pacote novo do 0.8.2: `pushinbr/nimbus-queue-dashboard` ([Painel de filas](./painel-filas.md)), sobre o gancho `Jobs\InspectableQueue`. No 0.8.2 o núcleo ganhou o [modo manutenção](./manutencao.md) (`down`/`up`), pequeno e usado por todo app em produção.
+
 As notificações ficaram divididas: o núcleo mantém `Notifier`, a fila de envio e os canais `mail` e `database`, que não puxam dependência; os canais `push` e `webhook` saíram porque trazem provedores, assinatura de tokens e transporte HTTP/2 que a maioria dos apps não usa.
 
 ## Pontos de extensão do núcleo
@@ -41,6 +43,7 @@ O núcleo não referencia nenhuma classe dos pacotes. Onde havia acoplamento, en
 | `Metrics\DurationRecorder` (segundo destino das durações do `RequestMetrics`) | otel (`OtelHistogramRecorder`) | pulse |
 | `ArcanoManager::scopeRole()` e `ArcanoManager::container()` | tenancy (`ArcanoTenancy::protect()`) | soft delete, regras por linha |
 | `App::router()` (leitura da tabela de rotas) | openapi (`OpenApiGenerator::forApp()`) | admin, listagem de rotas |
+| `Jobs\InspectableQueue` (0.8.2: contagens e listagem de uma fila durável; `DatabaseJobQueue` e `RedisJobQueue` implementam) | queue-dashboard (`QueueDashboard`) | métricas de fila, autoscaling |
 | `Notification::notRenderable()` público | canais push e webhook | canais de outros pacotes |
 | `extra.pam.providers` no `composer.json` (descoberta que já existia em `PackageDiscovery`) | broadcasting (`BroadcastingServiceProvider`) | todo pacote com service provider |
 

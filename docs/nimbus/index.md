@@ -46,6 +46,7 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 **Segundo plano**
 
 - [Filas e agendador](./filas.md)
+- [Painel de filas](./painel-filas.md) (`pushinbr/nimbus-queue-dashboard`): pendentes, em execução, falhas, retry e vazão, com tela no admin e métricas Prometheus.
 - [Eventos e broadcasting](./eventos.md): listeners, listeners na fila, canais WebSocket.
 - [Notificações](./notificacoes.md): e-mail, push, banco e webhook.
 - [E-mail com `Mailer`](./email.md)
@@ -55,7 +56,7 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 - [Sessão, cookies e CSRF](./sessao.md)
 - [Views `.nim.php`](./views.md)
 - [Tradução](./traducao.md)
-- [Painel administrativo sobre o Arcano](./admin.md)
+- [Painel administrativo sobre o Arcano](./admin.md) (`pushinbr/nimbus-admin`): API JSON e interface Vue 3 pré-compilada.
 
 **Operação**
 
@@ -64,6 +65,8 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 - [Retentativas, circuit breaker, transações e prazos](./resiliencia.md)
 - [Deploy com `pam deploy:remote`](./deploy.md)
 - [Operação em produção](./operacao.md): reload sem downtime, `/health` e `/ready`, dimensionamento, proxy, métricas, OpenTelemetry, Sentry, Docker, Helm, backups e runbooks.
+- [Modo manutenção](./manutencao.md): `bin/nimbus down` e `up`, segredo de bypass, `Retry-After` e rotas liberadas.
+- [Dashboards Grafana](./grafana.md) (`pushinbr/nimbus-otel`): HTTP por rota, jobs e filas, cache e banco, com Prometheus e Tempo.
 - [Desempenho: números do benchmark](./desempenho.md)
 - [Migração do Laravel](./migracao-laravel.md)
 

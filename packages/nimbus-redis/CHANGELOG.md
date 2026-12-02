@@ -4,7 +4,15 @@ All notable changes to `pushinbr/nimbus-redis` are documented here. The package 
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
-## Unreleased
+## 0.8.2 - 2026-12-02
+
+### Added
+
+- `RedisJobQueue` implements `Nimbus\Jobs\InspectableQueue`.
+
+### Changed
+
+- Requires `pushinbr/nimbus` ^0.8.2.
 
 ## 0.8.0 - 2026-12-02
 

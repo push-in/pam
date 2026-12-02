@@ -81,6 +81,9 @@ jobs:
           - package: nimbus-profiler
             php: '8.4'
             analyse: true
+          - package: nimbus-queue-dashboard
+            php: '8.4'
+            analyse: true
           - package: nimbus-redis
             php: '8.4'
             analyse: true

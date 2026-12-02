@@ -1,4 +1,7 @@
-# Kept out of the Composer dist archive.
+# Kept out of the Composer dist archive. resources/dist (the built Vue app) stays in.
 /.gitattributes export-ignore
 /phpunit.xml    export-ignore
 /tests          export-ignore
+/ui             export-ignore
+# Built Vue app: collapsed in pull request diffs.
+/resources/dist/** linguist-generated=true

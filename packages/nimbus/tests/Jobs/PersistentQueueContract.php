@@ -6,6 +6,7 @@ namespace Nimbus\Tests\Jobs;
 
 use Nimbus\Jobs\ExponentialBackoff;
 use Nimbus\Jobs\FailedJobRepository;
+use Nimbus\Jobs\InspectableQueue;
 use Nimbus\Jobs\JobCodec;
 use Nimbus\Jobs\JobEnvelope;
 use Nimbus\Jobs\JobOutcome;
@@ -13,6 +14,8 @@ use Nimbus\Jobs\JobQueue;
 use Nimbus\Jobs\JobRunResult;
 use Nimbus\Jobs\JobState;
 use Nimbus\Jobs\JobWorker;
+use Nimbus\Jobs\QueueCounts;
+use Nimbus\Jobs\QueuedJobState;
 
 /** Behaviour every persistent queue driver shares, against a fake clock. */
 trait PersistentQueueContract
@@ -24,6 +27,14 @@ trait PersistentQueueContract
     private function clock(): \Closure
     {
         return fn (): int => $this->now;
+    }
+
+    private static function inspectable(JobQueue $queue): JobQueue&InspectableQueue
+    {
+        if (!$queue instanceof InspectableQueue) {
+            self::fail('Persistent queues are inspectable.');
+        }
+        return $queue;
     }
 
     private static function codec(): JobCodec
@@ -146,6 +157,51 @@ trait PersistentQueueContract
 
         self::assertNull($queue->reserve($this->now, 10));
         self::assertSame(\UnexpectedValueException::class, $queue->failed()[0]->failureClass);
+    }
+
+    public function testQueuesCanBeInspectedWithoutChangingThem(): void
+    {
+        $start = $this->now;
+        $queue = self::inspectable($this->queue('reports'));
+        self::assertSame('reports', $queue->name());
+
+        $queue->dispatch(new ReportJob(1), maximumAttempts: 1);
+        $dead = $queue->reserve($start, 30);
+        self::assertNotNull($dead);
+        $queue->deadLetter($dead);
+        $this->now = $start + 1;
+        $running = $queue->dispatch(new ReportJob(2))->id;
+        self::assertNotNull($queue->reserve($start + 1, 30));
+        $this->now = $start + 2;
+        $pending = $queue->dispatch(new ReportJob(3))->id;
+        $this->now = $start + 3;
+        $delayed = $queue->dispatch(new ReportJob(4), delaySeconds: 60)->id;
+
+        self::assertEquals(new QueueCounts(1, 1, 1, 1), $queue->counts($start + 3));
+
+        [$job] = $queue->jobs(QueuedJobState::Pending, $start + 3);
+        self::assertSame([$pending, 'reports', 'reports.send', QueuedJobState::Pending, 0, 3, $start + 2, null, null], [
+            $job->id, $job->queue, $job->name, $job->state, $job->attempts, $job->maximumAttempts, $job->availableAt, $job->leaseUntil, $job->lastFailureClass,
+        ]);
+        $delayedJobs = $queue->jobs(QueuedJobState::Delayed, $start + 3);
+        self::assertCount(1, $delayedJobs);
+        self::assertSame($delayed, $delayedJobs[0]->id);
+        self::assertSame($start + 63, $delayedJobs[0]->availableAt);
+        $runningJobs = $queue->jobs(QueuedJobState::Running, $start + 3);
+        self::assertCount(1, $runningJobs);
+        self::assertSame([$running, 1, $start + 31], [$runningJobs[0]->id, $runningJobs[0]->attempts, $runningJobs[0]->leaseUntil]);
+
+        // An expired lease is pending again, ahead of the jobs dispatched after it.
+        self::assertEquals(new QueueCounts(2, 1, 0, 1), $queue->counts($start + 31));
+        $oldest = $queue->jobs(QueuedJobState::Pending, $start + 31, 1);
+        self::assertCount(1, $oldest);
+        self::assertSame([$running, 1, null], [$oldest[0]->id, $oldest[0]->attempts, $oldest[0]->leaseUntil]);
+        self::assertCount(2, $queue->jobs(QueuedJobState::Pending, $start + 31));
+        self::assertEquals(new QueueCounts(0, 0, 0, 0), self::inspectable($this->queue('other'))->counts($start + 31));
+        self::assertEquals(new QueueCounts(2, 1, 0, 1), $queue->counts($start + 31), 'Inspection reserves nothing.');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $queue->jobs(QueuedJobState::Pending, $start, 1_001);
     }
 
     public function testQueuesAreIsolated(): void

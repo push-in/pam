@@ -19,7 +19,7 @@ use Nimbus\Redis\LuaScript;
  * whose lease expired cannot touch the job of the worker that took it over.
  * All keys share one hash tag and live in the same Redis Cluster slot.
  */
-final class RedisJobQueue implements JobQueue, FailedJobRepository
+final class RedisJobQueue implements JobQueue, InspectableQueue
 {
     private const int MAXIMUM_DELAY_SECONDS = 604_800;
     private const int MAXIMUM_LEASE_SECONDS = 3_600;
@@ -132,12 +132,34 @@ final class RedisJobQueue implements JobQueue, FailedJobRepository
         return 1
         LUA;
 
+    /**
+     * Up to ARGV[3] members of one sorted set between two scores, each with its
+     * score, the first 192 bytes of the payload, the attempts, the maximum and
+     * the last failure: one round trip, no payload larger than the head.
+     */
+    private const string INSPECT = <<<'LUA'
+        local rows = redis.call('ZRANGEBYSCORE', KEYS[1], ARGV[1], ARGV[2], 'WITHSCORES', 'LIMIT', 0, tonumber(ARGV[3]))
+        local result = {}
+        for index = 1, #rows, 2 do
+            local id = rows[index]
+            local payload = redis.call('HGET', KEYS[2], id) or ''
+            result[#result + 1] = id
+            result[#result + 1] = rows[index + 1]
+            result[#result + 1] = string.sub(payload, 1, 192)
+            result[#result + 1] = redis.call('HGET', KEYS[3], id) or '0'
+            result[#result + 1] = redis.call('HGET', KEYS[4], id) or '1'
+            result[#result + 1] = redis.call('HGET', KEYS[5], id) or ''
+        end
+        return result
+        LUA;
+
     private readonly LuaScript $dispatchScript;
     private readonly LuaScript $reserveScript;
     private readonly LuaScript $completeScript;
     private readonly LuaScript $releaseScript;
     private readonly LuaScript $deadLetterScript;
     private readonly LuaScript $retryFailedScript;
+    private readonly LuaScript $inspectScript;
 
     /** @var \Closure(): int */
     private readonly \Closure $clock;
@@ -164,6 +186,7 @@ final class RedisJobQueue implements JobQueue, FailedJobRepository
         $this->releaseScript = new LuaScript(self::RELEASE);
         $this->deadLetterScript = new LuaScript(self::DEAD_LETTER);
         $this->retryFailedScript = new LuaScript(self::RETRY_FAILED);
+        $this->inspectScript = new LuaScript(self::INSPECT);
     }
 
     public function dispatch(object $job, int $maximumAttempts = 3, int $delaySeconds = 0): JobEnvelope
@@ -281,6 +304,50 @@ final class RedisJobQueue implements JobQueue, FailedJobRepository
         unset($this->reserved[$envelope]);
     }
 
+    public function name(): string
+    {
+        return $this->queue;
+    }
+
+    /**
+     * ZCOUNT by score on the pending and reserved sets and ZCARD of the failed
+     * index. A reservation whose lease expired counts as pending: the next
+     * reservation takes it back.
+     */
+    public function counts(int $now): QueueCounts
+    {
+        $pending = $this->key('pending');
+        $reserved = $this->key('reserved');
+        return new QueueCounts(
+            $this->integer(['ZCOUNT', $pending, '-inf', $now]) + $this->integer(['ZCOUNT', $reserved, '-inf', $now]),
+            $this->integer(['ZCOUNT', $pending, '(' . $now, '+inf']),
+            $this->integer(['ZCOUNT', $reserved, '(' . $now, '+inf']),
+            $this->integer(['ZCARD', $this->key('failed-index')]),
+        );
+    }
+
+    /**
+     * Redis does not keep the availability time of a reserved job: running jobs
+     * report `availableAt` 0, and expired reservations listed as pending report
+     * the end of their lease.
+     */
+    public function jobs(QueuedJobState $state, int $now, int $limit = 50): array
+    {
+        if ($limit < 1 || $limit > 1_000) {
+            throw new \InvalidArgumentException('Queued jobs are listed 1 to 1,000 at a time.');
+        }
+        $jobs = match ($state) {
+            QueuedJobState::Running => $this->inspect('reserved', '(' . $now, '+inf', $limit, $state, true),
+            QueuedJobState::Delayed => $this->inspect('pending', '(' . $now, '+inf', $limit, $state, false),
+            // Expired leases were available before anything still pending in the set.
+            QueuedJobState::Pending => $this->inspect('reserved', '-inf', (string) $now, $limit, $state, false),
+        };
+        if ($state === QueuedJobState::Pending && count($jobs) < $limit) {
+            $jobs = [...$jobs, ...$this->inspect('pending', '-inf', (string) $now, $limit - count($jobs), $state, false)];
+        }
+        return $jobs;
+    }
+
     /** Jobs waiting or reserved on this queue. */
     public function size(): int
     {
@@ -360,6 +427,46 @@ final class RedisJobQueue implements JobQueue, FailedJobRepository
             $this->key('failed'),
             $this->key('failed-index'),
         ], [$id, $attempts, $failureClass, $now, $this->queue]);
+    }
+
+    /** @return list<QueuedJob> */
+    private function inspect(string $set, string $minimum, string $maximum, int $limit, QueuedJobState $state, bool $leased): array
+    {
+        $reply = $this->inspectScript->run($this->redis, [
+            $this->key($set),
+            $this->key('payloads'),
+            $this->key('attempts'),
+            $this->key('maximum'),
+            $this->key('failures'),
+        ], [$minimum, $maximum, $limit]);
+        if (!is_array($reply)) {
+            throw new \UnexpectedValueException('Unexpected Redis queue reply.');
+        }
+        $reply = array_values($reply);
+        $jobs = [];
+        for ($index = 0; $index + 5 < count($reply); $index += 6) {
+            $score = is_numeric($reply[$index + 1]) ? (int) $reply[$index + 1] : 0;
+            $failure = $reply[$index + 5];
+            $jobs[] = new QueuedJob(
+                is_string($reply[$index]) ? $reply[$index] : '',
+                $this->queue,
+                is_string($reply[$index + 2]) ? JobCodec::nameOf($reply[$index + 2]) : null,
+                $state,
+                is_numeric($reply[$index + 3]) ? (int) $reply[$index + 3] : 0,
+                is_numeric($reply[$index + 4]) ? max(1, (int) $reply[$index + 4]) : 1,
+                $leased ? 0 : $score,
+                $leased ? $score : null,
+                is_string($failure) && $failure !== '' ? $failure : null,
+            );
+        }
+        return $jobs;
+    }
+
+    /** @param list<string|int> $command */
+    private function integer(array $command): int
+    {
+        $reply = $this->redis->command($command);
+        return is_numeric($reply) ? (int) $reply : 0;
     }
 
     private function assertReserved(JobEnvelope $envelope): void

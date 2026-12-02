@@ -23,6 +23,44 @@ Telemetry::fromEnvironment()->install($app);
 
 Documentation: [docs/nimbus/observabilidade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md).
 
+## Metrics
+
+With `NIMBUS_METRICS=1`, `/metrics/app` serves request latency by route, worker
+memory, database query durations by operation, job counters and queue sizes. Cache
+reads are counted for the stores you wrap:
+
+```php
+$cache = new Repository($telemetry->cacheStore($redisStore, 'redis')); // nimbus_cache_lookups_total
+```
+
+## Grafana dashboards
+
+`resources/grafana/` ships three dashboards (Grafana 10.4 or newer):
+
+| File | UID | Shows |
+| --- | --- | --- |
+| `nimbus-http.json` | `nimbus-http` | Rate, 5xx ratio and p50/p95/p99 by route, slowest routes, status codes, workers, RSS per worker, draining workers |
+| `nimbus-jobs.json` | `nimbus-jobs` | Runs by job and outcome, failure ratio, p95 duration by job, queue depth and pending/delayed/running/failed per queue |
+| `nimbus-cache-db.json` | `nimbus-cache-db` | Cache hit ratio by store, queries and p95 by operation, slowest database and HTTP spans (Tempo) |
+
+Import them in *Dashboards > New > Import* and pick the Prometheus (and Tempo)
+datasource, or mount the directory in a file provider:
+
+```yaml
+# /etc/grafana/provisioning/dashboards/nimbus.yaml
+apiVersion: 1
+providers:
+  - name: nimbus
+    folder: Nimbus
+    type: file
+    options: { path: /var/lib/grafana/dashboards/nimbus }
+```
+
+Prometheus renames the `job` label of the job metrics to `exported_job`, because it
+clashes with the scrape `job`; the dashboards read `exported_job`. Recipe with
+Prometheus, Tempo and the collector:
+[docs/nimbus/grafana.md](https://github.com/push-in/pam/blob/main/docs/nimbus/grafana.md).
+
 ## Development
 
 The package is developed in the [push-in/pam](https://github.com/push-in/pam)

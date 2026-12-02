@@ -22,6 +22,17 @@ final class JobCodecTest extends TestCase
         self::assertEquals(new SerializableInvoiceJob(42), $codec->decode($encoded));
     }
 
+    public function testTheJobNameIsReadFromTheEnvelopeHead(): void
+    {
+        $encoded = (new JobCodec([SerializableInvoiceJob::class]))->encode(new SerializableInvoiceJob(42));
+
+        self::assertSame('billing.send-invoice', JobCodec::nameOf($encoded));
+        self::assertSame('billing.send-invoice', JobCodec::nameOf(substr($encoded, 0, 41)));
+        self::assertNull(JobCodec::nameOf('{"schema":2,"name":"billing.send-invoice","payload":{}}'));
+        self::assertNull(JobCodec::nameOf('O:8:"stdClass":0:{}'));
+        self::assertNull(JobCodec::nameOf(''));
+    }
+
     public function testUnknownTypesFailClosedBeforeHydration(): void
     {
         $codec = new JobCodec([SerializableInvoiceJob::class]);

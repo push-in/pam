@@ -143,6 +143,7 @@ jobs:
             || matrix.deploySecret == 'NIMBUS_OPENAPI_DEPLOY_KEY' && secrets.NIMBUS_OPENAPI_DEPLOY_KEY
             || matrix.deploySecret == 'NIMBUS_OTEL_DEPLOY_KEY' && secrets.NIMBUS_OTEL_DEPLOY_KEY
             || matrix.deploySecret == 'NIMBUS_PROFILER_DEPLOY_KEY' && secrets.NIMBUS_PROFILER_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_QUEUE_DASHBOARD_DEPLOY_KEY' && secrets.NIMBUS_QUEUE_DASHBOARD_DEPLOY_KEY
             || matrix.deploySecret == 'NIMBUS_REDIS_DEPLOY_KEY' && secrets.NIMBUS_REDIS_DEPLOY_KEY
             || matrix.deploySecret == 'NIMBUS_SENTRY_DEPLOY_KEY' && secrets.NIMBUS_SENTRY_DEPLOY_KEY
             || matrix.deploySecret == 'NIMBUS_SOCIALITE_DEPLOY_KEY' && secrets.NIMBUS_SOCIALITE_DEPLOY_KEY

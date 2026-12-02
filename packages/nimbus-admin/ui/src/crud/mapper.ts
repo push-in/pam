@@ -1,0 +1,288 @@
+/**
+ * Turns the resource description of `GET {api}/meta` into fast-crud `crudOptions`, with a
+ * generic REST data provider behind `request.*`. The list shows the server's display strings;
+ * forms edit the raw values and the server validates (422 errors appear under each field).
+ */
+import { h, reactive, ref, type Ref } from 'vue';
+import { compute, dict, type CreateCrudOptionsRet } from '@fast-crud/fast-crud';
+import { api, ApiError, type FieldMeta, type Item, type ResourceMeta } from '../api';
+import { t } from '../i18n';
+
+/** A list row: the raw values flattened, plus the item's id, title, display texts and rights. */
+export type Row = Record<string, unknown> & {
+    __id: string;
+    __title: string;
+    __display: Record<string, string>;
+    __can: Item['can'];
+};
+
+export interface CrudState {
+    /** Field => messages of the last rejected save. */
+    errors: Record<string, string[]>;
+    /** Ids checked in the table. */
+    selected: Ref<string[]>;
+    /** Shows an error message (set by the view). */
+    report: (text: string) => void;
+}
+
+const pad = (value: number) => String(value).padStart(2, '0');
+
+function toRow(item: Item): Row {
+    return { ...item.values, __id: item.id, __title: item.title, __display: item.display, __can: item.can };
+}
+
+/** `2026-12-02`, `2026-12-02T10:30:00` or `10:30` to a timestamp in local time (Naive pickers). */
+function toTimestamp(type: string, value: unknown): number | null {
+    if (typeof value !== 'string' || value === '') {
+        return null;
+    }
+    if (type === 'time') {
+        const [hours = 0, minutes = 0, seconds = 0] = value.split(':').map(Number);
+        return new Date(1970, 0, 1, hours, minutes, seconds).getTime();
+    }
+    const [date = '', time = '00:00:00'] = value.split('T');
+    const [year = 1970, month = 1, day = 1] = date.split('-').map(Number);
+    const [hours = 0, minutes = 0, seconds = 0] = time.split(':').map(Number);
+    const stamp = new Date(year, month - 1, day, hours, minutes, seconds).getTime();
+    return Number.isNaN(stamp) ? null : stamp;
+}
+
+function fromTimestamp(type: string, value: unknown): string | null {
+    if (typeof value !== 'number') {
+        return null;
+    }
+    const date = new Date(value);
+    const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    return type === 'date' ? day : type === 'time' ? time : `${day}T${time}:${pad(date.getSeconds())}`;
+}
+
+const TYPES: Record<string, string> = {
+    id: 'text',
+    text: 'text',
+    email: 'text',
+    url: 'text',
+    password: 'password',
+    textarea: 'textarea',
+    json: 'textarea',
+    number: 'number',
+    decimal: 'number',
+    boolean: 'dict-switch',
+    date: 'date',
+    datetime: 'datetime',
+    time: 'time',
+    select: 'dict-select',
+    belongsTo: 'dict-select',
+};
+
+function fieldDict(resource: ResourceMeta, field: FieldMeta) {
+    if (field.type === 'boolean') {
+        return dict({ data: [{ value: true, label: t('yes') }, { value: false, label: t('no') }] });
+    }
+    if (field.type === 'belongsTo') {
+        return dict({ getData: async () => (await api.options(resource.slug, field.name)).data });
+    }
+    if (field.type === 'select') {
+        return dict({ data: field.options ?? [] });
+    }
+    return undefined;
+}
+
+function column(resource: ResourceMeta, field: FieldMeta, state: CrudState) {
+    const temporal = ['date', 'datetime', 'time'].includes(field.type);
+    const editable = field.form && !field.readonly;
+    const component: Record<string, unknown> = {};
+    if (field.maxLength !== null) {
+        component.maxlength = field.maxLength;
+    }
+    if (field.type === 'json' || field.type === 'textarea') {
+        component.autosize = { minRows: 3, maxRows: 12 };
+    }
+    if (field.type === 'decimal') {
+        component.step = 0.01;
+    }
+    if (field.type === 'belongsTo' || field.type === 'select') {
+        component.clearable = field.nullable;
+        component.filterable = true;
+    }
+    if (field.readonly) {
+        component.disabled = true;
+    }
+    component.placeholder = ['belongsTo', 'select'].includes(field.type) ? t('choose') : '';
+    return {
+        title: field.label,
+        type: TYPES[field.type] ?? 'text',
+        dict: fieldDict(resource, field),
+        search: { show: field.filterable, component: { clearable: true, placeholder: t('all') } },
+        column: {
+            show: field.list,
+            sorter: field.sortable && field.list ? 'custom' : false,
+            ellipsis: { tooltip: true },
+            minWidth: field.type === 'id' ? 80 : 140,
+            cellRender: ({ row }: { row: Row }) => row.__display[field.name] ?? '',
+        },
+        form: {
+            show: field.form,
+            component,
+            helper: compute(() => {
+                const errors = state.errors[field.name];
+                if (errors !== undefined && errors.length > 0) {
+                    return { render: () => h('span', { class: 'na-field-error', role: 'alert' }, errors.join(' ')) };
+                }
+                return field.help === '' ? undefined : field.help;
+            }),
+            rules: field.required && editable ? [{ required: true, message: t('required', { field: field.label }) }] : undefined,
+        },
+        addForm: { show: editable },
+        editForm: { show: field.form },
+        valueBuilder: ({ form, key }: { form: Record<string, unknown>; key: string }) => {
+            if (temporal) {
+                form[key] = toTimestamp(field.type, form[key]);
+            } else if (field.type === 'json' && form[key] !== null && form[key] !== undefined && typeof form[key] !== 'string') {
+                form[key] = JSON.stringify(form[key], null, 2);
+            }
+        },
+        valueResolve: ({ form, key }: { form: Record<string, unknown>; key: string }) => {
+            if (temporal) {
+                form[key] = fromTimestamp(field.type, form[key]);
+            }
+        },
+    };
+}
+
+/** The writable values of a submitted form. */
+function payload(resource: ResourceMeta, form: Record<string, unknown>): Record<string, unknown> {
+    const values: Record<string, unknown> = {};
+    for (const field of resource.fields) {
+        if (field.form && !field.readonly && field.name in form) {
+            values[field.name] = form[field.name] ?? null;
+        }
+    }
+    return values;
+}
+
+async function save(state: CrudState, write: () => Promise<unknown>): Promise<unknown> {
+    for (const key of Object.keys(state.errors)) {
+        delete state.errors[key];
+    }
+    try {
+        return await write();
+    } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 422) {
+            Object.assign(state.errors, failure.errors);
+            state.report(t('fix_errors'));
+        } else {
+            state.report(failure instanceof Error ? failure.message : String(failure));
+        }
+        throw failure;
+    }
+}
+
+export function crudState(): CrudState {
+    return { errors: reactive<Record<string, string[]>>({}), selected: ref<string[]>([]), report: () => undefined };
+}
+
+export function crudOptions(resource: ResourceMeta, state: CrudState): CreateCrudOptionsRet {
+    const columns: Record<string, unknown> = {};
+    const hasBulk = resource.can.delete || resource.actions.length > 0;
+    if (hasBulk) {
+        columns.__checked = {
+            title: '',
+            form: { show: false },
+            column: { type: 'selection', align: 'center', width: 48, columnSetDisabled: true },
+        };
+    }
+    if (resource.searchable) {
+        columns.q = {
+            title: t('search'),
+            type: 'text',
+            search: { show: true, component: { clearable: true, placeholder: '' } },
+            column: { show: false, columnSetDisabled: true },
+            form: { show: false },
+        };
+    }
+    for (const field of resource.fields) {
+        columns[field.name] = column(resource, field, state);
+    }
+
+    return {
+        crudOptions: {
+            request: {
+                pageRequest: async (query: { page?: { currentPage?: number; pageSize?: number }; form?: Record<string, unknown>; sort?: { prop?: string; asc?: boolean } }) => {
+                    const params = new URLSearchParams();
+                    params.set('page', String(query.page?.currentPage ?? 1));
+                    params.set('perPage', String(query.page?.pageSize ?? resource.perPage));
+                    for (const [name, value] of Object.entries(query.form ?? {})) {
+                        if (value === null || value === undefined || value === '') {
+                            continue;
+                        }
+                        if (name === 'q') {
+                            params.set('q', String(value));
+                        } else {
+                            params.set(`filter[${name}]`, typeof value === 'boolean' ? (value ? '1' : '0') : String(value));
+                        }
+                    }
+                    if (query.sort?.prop) {
+                        params.set('sort', query.sort.prop);
+                        params.set('dir', query.sort.asc ? 'asc' : 'desc');
+                    }
+                    const page = await api.list(resource.slug, params);
+                    state.selected.value = [];
+                    return {
+                        currentPage: page.meta.page,
+                        pageSize: page.meta.perPage,
+                        total: page.meta.total,
+                        records: page.data.map(toRow),
+                    };
+                },
+                addRequest: ({ form }: { form: Record<string, unknown> }) => save(state, () => api.create(resource.slug, payload(resource, form))),
+                editRequest: ({ form, row }: { form: Record<string, unknown>; row: Row }) =>
+                    save(state, () => api.update(resource.slug, row.__id, payload(resource, form))),
+                delRequest: async ({ row }: { row: Row }) => {
+                    try {
+                        await api.remove(resource.slug, row.__id);
+                    } catch (failure) {
+                        state.report(failure instanceof Error ? failure.message : String(failure));
+                        throw failure;
+                    }
+                },
+            },
+            table: {
+                rowKey: (row: Row) => row.__id,
+                checkedRowKeys: [],
+                'onUpdate:checkedRowKeys': (keys: string[]) => {
+                    state.selected.value = keys;
+                },
+                remote: true,
+            },
+            columns,
+            search: { show: resource.searchable || resource.fields.some((field) => field.filterable), initialForm: {} },
+            actionbar: { buttons: { add: { show: resource.can.create, text: t('new', { resource: resource.singular }) } } },
+            toolbar: { buttons: { export: { show: false }, columns: { show: false }, compact: { show: false } } },
+            rowHandle: {
+                width: 180,
+                fixed: 'right',
+                buttons: {
+                    view: { show: false },
+                    copy: { show: false },
+                    edit: { size: 'small', type: 'primary', secondary: true, show: compute(({ row }: { row: Row }) => row.__can.update) },
+                    remove: { size: 'small', type: 'error', secondary: true, show: compute(({ row }: { row: Row }) => row.__can.delete) },
+                },
+            },
+            pagination: { pageSize: resource.perPage, showSizePicker: false, showQuickJumper: false },
+            form: {
+                wrapper: {
+                    width: '640px',
+                    dragenabled: false,
+                    buttons: { copy: { show: false }, paste: { show: false }, reset: { show: false } },
+                },
+                col: { span: 24 },
+                labelPlacement: 'top',
+                labelAlign: 'left',
+            },
+            addForm: { wrapper: { title: t('new', { resource: resource.singular }) } },
+            editForm: { wrapper: { title: t('edit_link') } },
+            settings: { viewFormUseCellComponent: false },
+        },
+    } as unknown as CreateCrudOptionsRet;
+}

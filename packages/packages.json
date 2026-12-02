@@ -69,7 +69,7 @@
             "path": "packages/nimbus-admin",
             "repository": "nimbus-admin",
             "deploySecret": "NIMBUS_ADMIN_DEPLOY_KEY",
-            "description": "Server-rendered admin panel over Arcano entities for Nimbus."
+            "description": "Admin panel for Nimbus: a JSON API over Arcano entities and a pre-built Vue 3 interface."
         },
         {
             "name": "pushinbr/nimbus-broadcasting",
@@ -112,6 +112,13 @@
             "repository": "nimbus-profiler",
             "deploySecret": "NIMBUS_PROFILER_DEPLOY_KEY",
             "description": "Request profiler and development debug panel for Nimbus."
+        },
+        {
+            "name": "pushinbr/nimbus-queue-dashboard",
+            "path": "packages/nimbus-queue-dashboard",
+            "repository": "nimbus-queue-dashboard",
+            "deploySecret": "NIMBUS_QUEUE_DASHBOARD_DEPLOY_KEY",
+            "description": "Queue dashboard for Nimbus: pending, running and failed jobs, retries, throughput and Prometheus gauges for database and Redis queues."
         },
         {
             "name": "pushinbr/nimbus-redis",

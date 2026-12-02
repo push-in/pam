@@ -1,0 +1,239 @@
+/*
+ * Layout rules adapted from soybean-admin (packages/materials/src/libs/admin-layout/index.module.css),
+ * MIT License, Copyright (c) 2021 Soybean. Solid backgrounds from the theme tokens only.
+ */
+html,
+body,
+#app {
+    height: 100%;
+    margin: 0;
+}
+
+body {
+    background: var(--na-layout);
+    color: var(--na-text);
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    font-size: 14px;
+}
+
+.soy-layout {
+    position: relative;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.soy-layout-header,
+.soy-layout-header-placement {
+    height: var(--soy-header-height);
+    flex-shrink: 0;
+}
+
+.soy-layout-header {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    box-sizing: border-box;
+    z-index: var(--soy-header-z-index);
+    transition: padding-left 0.2s ease;
+}
+
+.soy-layout-sider {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    width: var(--soy-sider-width);
+    z-index: var(--soy-sider-z-index);
+    overflow: hidden;
+    transition: width 0.2s ease;
+}
+
+.soy-layout-sider_collapsed {
+    width: var(--soy-sider-collapsed-width);
+}
+
+.soy-layout-mobile-sider_hidden {
+    width: 0;
+}
+
+.soy-layout-mobile-sider-mask {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.2);
+    z-index: var(--soy-mobile-sider-z-index);
+}
+
+.soy-layout-main {
+    flex-grow: 1;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    box-sizing: border-box;
+    transition: padding-left 0.2s ease;
+}
+
+.soy-left-gap {
+    padding-left: var(--soy-sider-width);
+}
+
+.soy-left-gap_collapsed {
+    padding-left: var(--soy-sider-collapsed-width);
+}
+
+/* Admin chrome */
+.na-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+}
+
+.na-header {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    background: var(--na-container);
+    border-bottom: 1px solid var(--na-border);
+    box-sizing: border-box;
+}
+
+.na-header-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 16px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.na-header-user {
+    color: var(--na-muted);
+    white-space: nowrap;
+}
+
+.na-sider {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--na-container);
+    border-right: 1px solid var(--na-border);
+    box-sizing: border-box;
+}
+
+.na-logo {
+    height: var(--soy-header-height);
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 20px;
+    font-weight: 700;
+    font-size: 16px;
+    color: var(--na-text);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.na-logo-mark {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: var(--na-primary);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+}
+
+.na-menu {
+    flex: 1;
+    overflow-y: auto;
+}
+
+.na-page {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    flex: 1;
+    min-height: 0;
+}
+
+.na-page-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.na-muted {
+    color: var(--na-muted);
+}
+
+.na-crud {
+    flex: 1;
+    min-height: 420px;
+    display: flex;
+    flex-direction: column;
+    background: var(--na-container);
+    border: 1px solid var(--na-border);
+    border-radius: 6px;
+    padding: 12px;
+}
+
+.na-bulk {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: 12px;
+}
+
+.na-bars {
+    display: block;
+    width: 100%;
+    height: 48px;
+}
+
+.na-bars .ok {
+    fill: var(--na-primary);
+}
+
+.na-bars .ko {
+    fill: #f5222d;
+}
+
+.na-counts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.na-count {
+    border: 1px solid var(--na-border);
+    border-radius: 6px;
+    padding: 8px 12px;
+}
+
+.na-count strong {
+    display: block;
+    font-size: 20px;
+    font-variant-numeric: tabular-nums;
+}
+
+.na-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+}
+
+@media (max-width: 720px) {
+    .na-counts {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}

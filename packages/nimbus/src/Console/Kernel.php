@@ -14,7 +14,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * The `bin/nimbus` console: built-in commands (`migrate`, `migrate:status`, `migrate:rollback`,
- * `db:seed`, `schema:cache`, `schema:clear`, `schedule:list`, `tinker`) and the application's
+ * `db:seed`, `schema:cache`, `schema:clear`, `schedule:list`, `down`, `up`, `tinker`) and the application's
  * commands from `app/Console/Commands` (namespace `App\Console\Commands`) and `App::commands()`.
  *
  * The application comes from `bootstrap/app.php` (or `--bootstrap=path`); commands that do not
@@ -86,6 +86,8 @@ final class Kernel
             new Commands\SchemaCacheCommand(),
             new Commands\SchemaClearCommand(),
             new Commands\ScheduleListCommand(),
+            new Commands\DownCommand($this->root),
+            new Commands\UpCommand($this->root),
             new Commands\TinkerCommand(),
         ];
         foreach ($this->applicationCommands() as $class) {

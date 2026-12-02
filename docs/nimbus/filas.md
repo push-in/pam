@@ -97,6 +97,27 @@ $queue->retryFailed($failed->id);    // volta para a fila
 $queue->forgetFailed($failed->id);   // apaga
 ```
 
+### Inspecionar uma fila
+
+`DatabaseJobQueue` e `RedisJobQueue` (a partir do 0.8.2) implementam `Jobs\InspectableQueue`, que lê a fila sem reservar nem alterar nada. Serve para painéis e métricas:
+
+```php
+use Nimbus\Jobs\QueuedJobState;
+
+$counts = $queue->counts(time());   // pending, delayed, running, failed
+foreach ($queue->jobs(QueuedJobState::Pending, time(), limit: 50) as $job) {
+    // $job->id, $job->name, $job->attempts, $job->maximumAttempts, $job->availableAt, $job->leaseUntil
+}
+```
+
+| Estado | Significado |
+| --- | --- |
+| `Pending` | disponível agora, esperando um worker; inclui reservas com lease vencido |
+| `Delayed` | agendado para depois (atraso ou backoff de retry) |
+| `Running` | reservado por um worker com lease ainda válido |
+
+As contagens são `COUNT` limitados pelos índices `(queue, available_at)` e `(queue, reserved_until)` no banco e `ZCOUNT`/`ZCARD` no Redis. `jobs()` devolve no máximo `$limit` (1 a 1.000), os mais antigos primeiro. `name` vem do início do envelope (`JobCodec::nameOf()`), sem carregar a classe do job, e é `null` quando o payload não é legível. No Redis, um job em `Running` traz `availableAt` 0, porque o Redis não guarda esse horário depois da reserva.
+
 ### Fila em memória
 
 `MemoryJobDispatcher` tem o mesmo ciclo de vida, com tamanho limitado, para testes:

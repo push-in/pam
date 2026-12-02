@@ -1,6 +1,6 @@
 {
     "name": "pushinbr/nimbus-admin",
-    "description": "Server-rendered admin panel over Arcano entities for Nimbus.",
+    "description": "Admin panel over Arcano entities for Nimbus: a JSON API and a pre-built Vue 3 app (no Node needed in the application).",
     "type": "library",
     "license": "Apache-2.0",
     "keywords": [
@@ -19,8 +19,7 @@
     "require": {
         "php": "^8.4",
         "pushinbr/arcano": "^0.2.9",
-        "pushinbr/nimbus": "^0.8",
-        "pushinbr/nimbus-view": "^0.8"
+        "pushinbr/nimbus": "^0.8"
     },
     "require-dev": {
         "phpunit/phpunit": "^11.5"
@@ -49,6 +48,7 @@
             "/.github",
             "/phpunit.xml",
             "/tests",
+            "/ui",
             "/vendor"
         ]
     }

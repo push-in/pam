@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Nimbus 0.8.2 adds maintenance mode to the core (`bin/nimbus down`/`up` with a bypass secret,
+  `Retry-After` and allowed paths, a state file checked with a cached `stat()` by every worker)
+  and `Jobs\InspectableQueue` (counts and listings of a durable queue), implemented by
+  `DatabaseJobQueue` and `RedisJobQueue` (`pushinbr/nimbus-redis` 0.8.2). New package
+  `pushinbr/nimbus-queue-dashboard` 0.8.2: pending, delayed, running and failed jobs, retry and
+  forget (single and bulk), throughput and time per job, JSON endpoints, Prometheus gauges.
+  `pushinbr/nimbus-admin` 0.8.2 replaces the server-rendered pages with a JSON API and a
+  pre-built Vue 3 interface (Naive UI, fast-crud) served by the package, plus `AdminPanel::tool()`
+  for screens from other packages. `pushinbr/nimbus-otel` 0.8.2 adds cache and query metrics and
+  ships Grafana dashboards (`resources/grafana`). See `docs/nimbus/admin.md`, `painel-filas.md`,
+  `manutencao.md` and `grafana.md`.
 - Nimbus 0.8.1 adds generic extension points: `App::aliasMiddleware()` (route middleware
   `name:a,b`), `ArcanoManager::observe()` with `Database\EntityObserver` (entities written by
   `entityManager()`), and `AuthRoutes(extensions: [...])`. New packages on top of them, all 0.8.0:

@@ -201,7 +201,7 @@ final class KernelTest extends TestCase
         );
         self::assertSame(0, $status, implode("\n", $output));
         $listing = implode("\n", $output);
-        foreach (['migrate', 'migrate:status', 'db:seed', 'schema:cache', 'schema:clear', 'schedule:list', 'tinker'] as $command) {
+        foreach (['migrate', 'migrate:status', 'db:seed', 'schema:cache', 'schema:clear', 'schedule:list', 'down', 'up', 'tinker'] as $command) {
             self::assertStringContainsString($command, $listing);
         }
     }

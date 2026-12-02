@@ -17,7 +17,7 @@ use Nimbus\Database\ArcanoDatabaseProvider;
  * attempt count, which is what keeps SQLite (no row locks) and a worker whose
  * lease expired from taking or touching a job that another worker now owns.
  */
-final class DatabaseJobQueue implements JobQueue, FailedJobRepository
+final class DatabaseJobQueue implements JobQueue, InspectableQueue
 {
     private const int MAXIMUM_DELAY_SECONDS = 604_800;
     private const int MAXIMUM_LEASE_SECONDS = 3_600;
@@ -143,6 +143,66 @@ final class DatabaseJobQueue implements JobQueue, FailedJobRepository
         $envelope->leaseUntil = null;
         $envelope->lastFailureClass = $failureClass;
         unset($this->reserved[$envelope]);
+    }
+
+    public function name(): string
+    {
+        return $this->queue;
+    }
+
+    /** Four COUNT queries on the (queue, available_at), (queue, reserved_until) and (queue, failed_at) indexes. */
+    public function counts(int $now): QueueCounts
+    {
+        $db = $this->db();
+        $jobs = fn () => $db->select()->from(self::JOBS)->where('queue', $this->queue);
+        return new QueueCounts(
+            $jobs()->where(static function ($query) use ($now): void {
+                $query->where(static function ($available) use ($now): void {
+                    $available->where('reserved_until', null)->where('available_at', '<=', $now);
+                })->orWhere('reserved_until', '<=', $now);
+            })->count(),
+            $jobs()->where('reserved_until', null)->where('available_at', '>', $now)->count(),
+            $jobs()->where('reserved_until', '>', $now)->count(),
+            $db->select()->from(self::FAILED)->where('queue', $this->queue)->count(),
+        );
+    }
+
+    public function jobs(QueuedJobState $state, int $now, int $limit = 50): array
+    {
+        if ($limit < 1 || $limit > 1_000) {
+            throw new \InvalidArgumentException('Queued jobs are listed 1 to 1,000 at a time.');
+        }
+        $db = $this->db();
+        $condition = match ($state) {
+            QueuedJobState::Pending => '((reserved_until IS NULL AND available_at <= ?) OR reserved_until <= ?)',
+            QueuedJobState::Delayed => 'reserved_until IS NULL AND available_at > ?',
+            QueuedJobState::Running => 'reserved_until > ?',
+        };
+        $parameters = $state === QueuedJobState::Pending ? [$this->queue, $now, $now] : [$this->queue, $now];
+        // Only the head of the payload is read: enough for the job name, never the whole 64 KiB.
+        $statement = $db->query(
+            'SELECT id, SUBSTR(payload, 1, 192) AS head, attempts, max_attempts, available_at, reserved_until, last_failure'
+            . " FROM {$db->getPrefix()}" . self::JOBS . " WHERE queue = ? AND {$condition}"
+            . " ORDER BY available_at, id LIMIT {$limit}",
+            $parameters,
+        );
+        $jobs = [];
+        while (is_array($row = $statement->fetch())) {
+            $reservedUntil = $row['reserved_until'] ?? null;
+            $failure = $row['last_failure'] ?? null;
+            $jobs[] = new QueuedJob(
+                self::string($row['id'] ?? ''),
+                $this->queue,
+                JobCodec::nameOf(self::string($row['head'] ?? '')),
+                $state,
+                self::int($row['attempts'] ?? 0),
+                max(1, self::int($row['max_attempts'] ?? 1)),
+                self::int($row['available_at'] ?? 0),
+                $state === QueuedJobState::Running && $reservedUntil !== null ? self::int($reservedUntil) : null,
+                is_string($failure) && $failure !== '' ? $failure : null,
+            );
+        }
+        return $jobs;
     }
 
     /** Jobs waiting or reserved on this queue. */
