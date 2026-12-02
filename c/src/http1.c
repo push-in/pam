@@ -67,8 +67,14 @@ typedef struct connection {
     bool close_after_write;
     bool closed;
     bool want_write;
+    bool peer_eof; /* the client sent FIN: no more input will arrive */
     char remote[64];
     uint16_t remote_port;
+    /* absolute deadlines of the request being read (0 = not started): a
+     * client trickling bytes must not push them back */
+    uint64_t header_deadline;
+    uint64_t body_deadline;
+    size_t chunk_scan_at, chunk_scan_total; /* see decode_chunked() */
     struct connection *next_free;
 } connection;
 
@@ -412,13 +418,39 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
         simple_response(c, 500, "response headers too large", true);
         return;
     }
+    struct iovec joined_part;
+    if (!head_only && !no_body && part_count > OUT_SLOTS - 2) {
+        /* more parts than iovec slots: join them (the head is already copied,
+         * so nothing points into `owned` any more) */
+        char *joined = malloc(body_length > 0 ? body_length : 1);
+        if (joined == NULL) {
+            free(owned);
+            connection_close(c);
+            return;
+        }
+        size_t at = 0;
+        for (int i = 0; i < part_count && at + parts[i].iov_len <= body_length; i++) {
+            memcpy(joined + at, parts[i].iov_base, parts[i].iov_len);
+            at += parts[i].iov_len;
+        }
+        free(owned);
+        owned = joined;
+        joined_part = (struct iovec) {joined, at};
+        parts = &joined_part;
+        part_count = 1;
+    }
     bool queued = true;
     if (!head_only && !no_body) {
         for (int i = 0; i < part_count && queued; i++) {
             queued = queue(c, parts[i].iov_base, parts[i].iov_len, NULL);
         }
     }
-    if (!queued || !queue(c, NULL, 0, owned)) {
+    if (!queued) {
+        free(owned);
+        connection_close(c);
+        return;
+    }
+    if (!queue(c, NULL, 0, owned)) {
         connection_close(c);
         return;
     }
@@ -473,6 +505,10 @@ static bool responder_stream_data(void *transport, char *owned, size_t length)
     if (c->discard_body) {
         free(owned);
     } else if (c->chunked) {
+        if (c->out_count + 3 > OUT_SLOTS || c->owned_count >= OUT_SLOTS) {
+            free(owned); /* the transport owns the chunk even when it refuses it */
+            return false;
+        }
         int n = snprintf(c->chunk_prefix, sizeof c->chunk_prefix, "%zx\r\n", length);
         if (!queue(c, c->chunk_prefix, (size_t) n, NULL) || !queue(c, owned, length, owned) || !queue(c, "\r\n", 2, NULL)) {
             return false;
@@ -551,6 +587,12 @@ static bool connection_flush(connection *c)
                 continue;
             }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (c->active == NULL) {
+                    /* write stall: on_timer() closes the connection if the
+                     * client reads nothing for a whole request timeout (a
+                     * stream is bounded by its request's deadline instead) */
+                    pamc_timer_start(&c->timer, pamc_now_ms() + cfg.request_timeout_ms);
+                }
                 update_interest(c);
                 return true;
             }
@@ -663,81 +705,99 @@ static void on_io(pamc_watch *watch, uint32_t events)
 static void connection_readable_events(connection *c, uint32_t events_hint)
 {
     for (;;) {
-        if (c->closed) {
-            return;
-        }
-        if (c->active == NULL && c->in_offset > 0) {
-            /* compact (safe: nothing points into the buffer) */
-            size_t remaining = c->in_length - c->in_offset;
-            if (remaining > 0) {
-                memmove(c->in, c->in + c->in_offset, remaining);
-            }
-            c->in_length = remaining;
-            c->in_offset = 0;
-        }
-        if (c->in_length == c->in_capacity) {
-            if (c->active != NULL) {
-                c->read_paused = true; /* resume after the request ends */
+        bool full = false;
+        for (;;) {
+            if (c->closed) {
                 return;
             }
-            if (c->upload != NULL) {
-                connection_try_parse(c); /* the upload drains the buffer to disk */
-                if (c->closed) {
-                    return;
+            if (c->active == NULL && c->in_offset > 0) {
+                /* compact (safe: nothing points into the buffer) */
+                size_t remaining = c->in_length - c->in_offset;
+                if (remaining > 0) {
+                    memmove(c->in, c->in + c->in_offset, remaining);
                 }
-                continue;
+                c->in_length = remaining;
+                c->in_offset = 0;
             }
-            break; /* full: the parser decides (431, 413 or grow) */
-        }
-        size_t room = c->in_capacity - c->in_length;
-        ssize_t got = c->io->recv(c->io_ctx, c->fd, c->in + c->in_length, room);
-        if (got > 0) {
-            c->in_length += (size_t) got;
-            if (c->io == &plain_io && (size_t) got < room && !(events_hint & PAMC_HANGUP)) {
-                /* a short read drained the socket: skip the recv that would
-                 * only return EAGAIN (edge triggered: new data re-arms) */
-                break;
-            }
-            continue; /* edge triggered: read until EAGAIN */
-        }
-        if (got == 0) {
-            if (c->upload != NULL) {
-                connection_try_parse(c);
-                if (c->closed) {
+            if (c->in_length == c->in_capacity) {
+                if (c->active != NULL) {
+                    c->read_paused = true; /* resume after the request ends */
                     return;
                 }
                 if (c->upload != NULL) {
-                    connection_close(c); /* the client aborted mid-upload */
+                    connection_try_parse(c); /* the upload drains the buffer to disk */
+                    if (c->closed) {
+                        return;
+                    }
+                    continue;
+                }
+                full = true;
+                break; /* full: the parser decides (431, 413 or grow) */
+            }
+            size_t room = c->in_capacity - c->in_length;
+            ssize_t got = c->io->recv(c->io_ctx, c->fd, c->in + c->in_length, room);
+            if (got > 0) {
+                c->in_length += (size_t) got;
+                if (c->io == &plain_io && (size_t) got < room && !(events_hint & PAMC_HANGUP)) {
+                    /* a short read drained the socket: skip the recv that would
+                     * only return EAGAIN (edge triggered: new data re-arms) */
+                    break;
+                }
+                continue; /* edge triggered: read until EAGAIN */
+            }
+            if (got == 0) {
+                if (c->upload != NULL) {
+                    connection_try_parse(c);
+                    if (c->closed) {
+                        return;
+                    }
+                    if (c->upload != NULL) {
+                        connection_close(c); /* the client aborted mid-upload */
+                        return;
+                    }
+                }
+                /* peer closed its side: finish what we owe, then close */
+                if (c->active != NULL) {
+                    connection_close(c); /* nobody will read the answer */
                     return;
                 }
+                c->peer_eof = true; /* answer what is complete, then close */
+                if (c->in_length == c->in_offset && c->out_count == 0) {
+                    connection_close(c);
+                    return;
+                }
+                break;
             }
-            /* peer closed its side: finish what we owe, then close */
-            if (c->active != NULL) {
-                connection_close(c); /* nobody will read the answer */
-                return;
+            if (errno == EINTR) {
+                continue;
             }
-            c->close_after_write = true;
-            if (c->in_length == c->in_offset && c->out_count == 0) {
-                connection_close(c);
-                return;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
             }
+            connection_close(c);
+            return;
+        }
+        if (c->active == NULL) {
+            connection_try_parse(c);
+        }
+        if (c->closed) {
+            return;
+        }
+        if (!full) {
             break;
         }
-        if (errno == EINTR) {
-            continue;
-        }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        /* The read stopped on a full buffer, not on EAGAIN: edge-triggered
+         * epoll reports no new event for bytes already queued in the kernel,
+         * so read again as soon as the parser made room. */
+        if (c->active != NULL || c->out_count > 0) {
+            c->read_paused = true; /* continue_connection() reads again */
             break;
         }
-        connection_close(c);
-        return;
+        if (c->in_offset == 0 && c->in_length == c->in_capacity) {
+            break; /* no room was made (the parser answered): do not spin */
+        }
     }
-    if (c->active == NULL) {
-        connection_try_parse(c);
-    }
-    if (!c->closed) {
-        update_interest(c);
-    }
+    update_interest(c);
 }
 
 /* ---- parsing ---- */
@@ -756,12 +816,20 @@ static bool token_char(unsigned char ch)
     return ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
 }
 
-/* Decodes a chunked body into a new buffer. 1 done, 0 incomplete, -1 invalid. */
-static int decode_chunked(const char *data, size_t length, size_t limit, char **out, size_t *out_length, size_t *consumed)
+/*
+ * Decodes a chunked body into a new buffer. 1 done, 0 incomplete, -1 invalid.
+ * *scan_at / *scan_total carry the validated prefix (a chunk boundary and the
+ * body bytes before it) between calls, so a body trickled in small reads is
+ * validated once instead of from the start on every read.
+ */
+static int decode_chunked(const char *data, size_t length, size_t limit, char **out, size_t *out_length, size_t *consumed,
+                          size_t *scan_at, size_t *scan_total)
 {
-    size_t read_at = 0, total = 0;
+    size_t read_at = *scan_at, total = *scan_total;
     /* first pass: validate and size */
     for (;;) {
+        *scan_at = read_at; /* chunk boundary: everything before is valid */
+        *scan_total = total;
         const char *line_end = memmem(data + read_at, length - read_at, "\r\n", 2);
         if (line_end == NULL) {
             return length - read_at > 64 ? -1 : 0;
@@ -950,7 +1018,9 @@ static void connection_try_parse(connection *c)
         char *start = c->in + c->in_offset;
         size_t available = c->in_length - c->in_offset;
         if (available == 0) {
-            if (c->close_after_write) {
+            c->header_deadline = 0;
+            c->body_deadline = 0;
+            if (c->close_after_write || c->peer_eof) {
                 connection_close(c);
             } else {
                 pamc_timer_start(&c->timer, pamc_now_ms() + KEEP_ALIVE_IDLE_MS);
@@ -972,7 +1042,10 @@ static void connection_try_parse(connection *c)
                         break;
                     }
                 }
-                pamc_timer_start(&c->timer, pamc_now_ms() + cfg.header_read_timeout_ms);
+                if (c->header_deadline == 0) {
+                    c->header_deadline = pamc_now_ms() + cfg.header_read_timeout_ms;
+                }
+                pamc_timer_start(&c->timer, c->header_deadline);
             }
             break;
         }
@@ -1048,7 +1121,11 @@ static void connection_try_parse(connection *c)
                 value_end--;
             }
             for (char *v = value; v < value_end && !bad; v++) {
-                bad = *v == '\0';
+                /* CTLs (NUL, bare CR or LF, ...) and DEL are invalid in a field
+                 * value; a bare LF would hide a header from this parser that a
+                 * proxy splitting on LF sees (request smuggling) */
+                unsigned char ch = (unsigned char) *v;
+                bad = (ch < 0x20 && ch != '\t') || ch == 0x7f;
             }
             lowercase(p, name_length);
             pamc_header_view *h = &c->headers[header_count++];
@@ -1122,7 +1199,8 @@ static void connection_try_parse(connection *c)
         size_t body_length = 0, consumed = 0;
         char *body_copy = NULL;
         if (chunked) {
-            int state = decode_chunked(body, body_available, cfg.max_body_bytes, &body_copy, &body_length, &consumed);
+            int state = decode_chunked(body, body_available, cfg.max_body_bytes, &body_copy, &body_length, &consumed,
+                                       &c->chunk_scan_at, &c->chunk_scan_total);
             if (state < 0) {
                 simple_response(c, body_available > cfg.max_body_bytes ? 413 : 400, "invalid chunked body", true);
                 break;
@@ -1143,7 +1221,10 @@ static void connection_try_parse(connection *c)
                     simple_response(c, 503, "server is out of memory", true);
                     break;
                 }
-                pamc_timer_start(&c->timer, pamc_now_ms() + cfg.request_timeout_ms);
+                if (c->body_deadline == 0) {
+                    c->body_deadline = pamc_now_ms() + cfg.request_timeout_ms;
+                }
+                pamc_timer_start(&c->timer, c->body_deadline);
                 break;
             }
             body = body_copy;
@@ -1160,13 +1241,20 @@ static void connection_try_parse(connection *c)
                     simple_response(c, 503, "server is out of memory", true);
                     break;
                 }
-                pamc_timer_start(&c->timer, pamc_now_ms() + cfg.request_timeout_ms);
+                if (c->body_deadline == 0) {
+                    c->body_deadline = pamc_now_ms() + cfg.request_timeout_ms;
+                }
+                pamc_timer_start(&c->timer, c->body_deadline);
                 break;
             }
             body_length = content_length;
             consumed = head_length + content_length;
         }
         pamc_timer_stop(&c->timer);
+        c->header_deadline = 0;
+        c->body_deadline = 0;
+        c->chunk_scan_at = 0;
+        c->chunk_scan_total = 0;
         /* method and target end in spaces: terminate copies are not needed (lengths are passed) */
         c->active_consumed = consumed;
         c->body_copy = body_copy;
@@ -1231,6 +1319,11 @@ static void connection_try_parse(connection *c)
     }
 done:
     c->parsing = false;
+    if (c->peer_eof && !c->closed && c->active == NULL && c->out_count == 0) {
+        /* every complete request was answered; the rest (half a head or a
+         * body before the FIN) can never complete */
+        connection_close(c);
+    }
 }
 
 bool pamc_http1_accept(int fd, const struct sockaddr *address, socklen_t address_length, const pamc_io *io, void *io_ctx,
