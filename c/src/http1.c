@@ -71,6 +71,7 @@ typedef struct connection {
      * client trickling bytes must not push them back */
     uint64_t header_deadline;
     uint64_t body_deadline;
+    size_t chunk_scan_at, chunk_scan_total; /* see decode_chunked() */
     struct connection *next_free;
 } connection;
 
@@ -777,12 +778,20 @@ static bool token_char(unsigned char ch)
     return ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
 }
 
-/* Decodes a chunked body into a new buffer. 1 done, 0 incomplete, -1 invalid. */
-static int decode_chunked(const char *data, size_t length, size_t limit, char **out, size_t *out_length, size_t *consumed)
+/*
+ * Decodes a chunked body into a new buffer. 1 done, 0 incomplete, -1 invalid.
+ * *scan_at / *scan_total carry the validated prefix (a chunk boundary and the
+ * body bytes before it) between calls, so a body trickled in small reads is
+ * validated once instead of from the start on every read.
+ */
+static int decode_chunked(const char *data, size_t length, size_t limit, char **out, size_t *out_length, size_t *consumed,
+                          size_t *scan_at, size_t *scan_total)
 {
-    size_t read_at = 0, total = 0;
+    size_t read_at = *scan_at, total = *scan_total;
     /* first pass: validate and size */
     for (;;) {
+        *scan_at = read_at; /* chunk boundary: everything before is valid */
+        *scan_total = total;
         const char *line_end = memmem(data + read_at, length - read_at, "\r\n", 2);
         if (line_end == NULL) {
             return length - read_at > 64 ? -1 : 0;
@@ -1075,7 +1084,8 @@ static void connection_try_parse(connection *c)
         size_t body_length = 0, consumed = 0;
         char *body_copy = NULL;
         if (chunked) {
-            int state = decode_chunked(body, body_available, cfg.max_body_bytes, &body_copy, &body_length, &consumed);
+            int state = decode_chunked(body, body_available, cfg.max_body_bytes, &body_copy, &body_length, &consumed,
+                                       &c->chunk_scan_at, &c->chunk_scan_total);
             if (state < 0) {
                 simple_response(c, body_available > cfg.max_body_bytes ? 413 : 400, "invalid chunked body", true);
                 break;
@@ -1128,6 +1138,8 @@ static void connection_try_parse(connection *c)
         pamc_timer_stop(&c->timer);
         c->header_deadline = 0;
         c->body_deadline = 0;
+        c->chunk_scan_at = 0;
+        c->chunk_scan_total = 0;
         /* method and target end in spaces: terminate copies are not needed (lengths are passed) */
         c->active_consumed = consumed;
         c->body_copy = body_copy;
