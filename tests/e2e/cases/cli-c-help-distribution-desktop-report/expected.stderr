@@ -1,0 +1,8 @@
+PAM / DISTRIBUTION:DESKTOP-REPORT  Bind native Desktop trust proofs to an installer
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam distribution:desktop-report [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.

@@ -1,0 +1,294 @@
+$ pam build --nope
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] unknown build option: --nope
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam build a b
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] build accepts at most one project directory
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam build --output
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] --output requires a directory
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam build --entry
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] --entry requires a PHP file
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam build missing-dir
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open missing-dir: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam build .
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] build entry <CASE>/plain/index.php is not a file
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam build . --entry ../x.php
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] build entry must be a relative path inside the project
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam build . --entry /x.php
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] build entry must be a relative path inside the project
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam package
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] `pam package` must run inside a PAM project
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam package --nope
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] `pam package` must run inside a PAM project
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release --x
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] unknown release option: --x
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release --check extra
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] release accepts only --check
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] `pam release` must run inside a PAM project
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release --check
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] `pam release` must run inside a PAM project
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release:verify
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] `pam release:verify` must run inside a PAM project
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam production
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] usage: pam production certify [options]
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam production nope
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] unknown production action: nope; expected certify
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam production certify
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] `pam production certify` must run inside a PAM project
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam sign
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open sign: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam desktop dev
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open desktop: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam mobile --help
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open mobile: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam octane:start --workers=2
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open octane:start: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam octane:stop
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open octane:stop: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam octane:status
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open octane:status: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam octane:reload
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open octane:reload: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam deploy:remote
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] deploy:remote requires a host (user@server) or deploy.host in pam.json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote -oProxyCommand=x
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] unknown deploy:remote option: -oProxyCommand=x
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --bogus
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] unknown deploy:remote option: --bogus
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host other
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] deploy:remote accepts one host
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote bad host!
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] invalid deploy host "bad host!"
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --keep 0
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] --keep must be between 1 and 100
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --keep x
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] --keep requires a number
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --workers 0
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] --workers must be positive
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --workers 70000
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] --workers requires a number from 1 to 65535
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --path ../etc
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] invalid deploy path "../etc"; use letters, digits, '/', '.', '_', '-', '+' and '@'
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --path a b
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] invalid deploy path "a b"; use letters, digits, '/', '.', '_', '-', '+' and '@'
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --name a;b
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] invalid application name "a;b"; use letters, digits, '.', '_' and '-'
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --pam
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] --pam requires a value
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote host --health-check-url https://example.test/
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] --health-check-url must be an http:// URL of the application
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam deploy:remote ops@example.test
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] <CASE>/plain has no composer.json; deploy:remote ships Composer applications
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam views:check
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] no composer.json found from .
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam views:check src
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] no composer.json found from .
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
