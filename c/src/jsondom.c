@@ -77,11 +77,15 @@ static bool read_hex4(parser *ps, unsigned *out)
 
 static bool parse_string(parser *ps, const char **out, size_t *out_length)
 {
-    /* ps->p is after the opening quote. Fast path: no escapes. */
+    /* ps->p is after the opening quote. Fast path: no escapes (memchr scans
+     * long values, such as base64 response chunks, many bytes at a time). */
     const char *start = ps->p;
-    const char *q = start;
-    while (q < ps->end && *q != '"' && *q != '\\') {
-        q++;
+    const char *q = memchr(start, '"', (size_t) (ps->end - start));
+    const char *escape = memchr(start, '\\', (size_t) ((q != NULL ? q : ps->end) - start));
+    if (escape != NULL) {
+        q = escape;
+    } else if (q == NULL) {
+        q = ps->end;
     }
     size_t max = (size_t) (ps->end - start);
     char *buffer = arena_alloc(ps, (q < ps->end && *q == '"' ? (size_t) (q - start) : max) + 1);
@@ -366,9 +370,28 @@ bool base64_decode(const char *in, size_t length, unsigned char *out, size_t *ou
         ready = true;
     }
     size_t used = 0;
+    size_t i = 0;
+    /* Whole groups of four symbols first (3 bytes each): streamed response
+     * chunks arrive base64-encoded, so this runs over every byte they carry.
+     * A group with '=' or an invalid symbol ends it; the loop below then
+     * decides from that group on, exactly as it would have from the start
+     * (a finished group leaves no pending bits). */
+    while (i + 4 <= length) {
+        int a = table[(unsigned char) in[i]], b = table[(unsigned char) in[i + 1]];
+        int c = table[(unsigned char) in[i + 2]], d = table[(unsigned char) in[i + 3]];
+        if ((a | b | c | d) < 0) {
+            break;
+        }
+        uint32_t value = (uint32_t) a << 18 | (uint32_t) b << 12 | (uint32_t) c << 6 | (uint32_t) d;
+        out[used] = (unsigned char) (value >> 16);
+        out[used + 1] = (unsigned char) (value >> 8);
+        out[used + 2] = (unsigned char) value;
+        used += 3;
+        i += 4;
+    }
     uint32_t accumulator = 0;
     int bits = 0;
-    for (size_t i = 0; i < length; i++) {
+    for (; i < length; i++) {
         unsigned char c = (unsigned char) in[i];
         if (c == '=') {
             break;
