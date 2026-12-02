@@ -292,7 +292,14 @@ static jnode *parse_value(parser *ps)
         }
         node->number = strtod(number, NULL);
         node->is_integer = integer;
-        node->integer = integer ? strtoll(number, NULL, 10) : (int64_t) node->number;
+        if (integer) {
+            node->integer = strtoll(number, NULL, 10);
+        } else if (node->number >= -9223372036854775808.0 && node->number < 9223372036854775808.0) {
+            node->integer = (int64_t) node->number;
+        } else {
+            /* out of range (1e999 is inf): converting would be undefined */
+            node->integer = node->number > 0 ? INT64_MAX : node->number < 0 ? INT64_MIN : 0;
+        }
         return node;
     }
     return NULL;
