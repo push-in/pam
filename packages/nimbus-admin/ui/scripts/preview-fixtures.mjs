@@ -27,7 +27,7 @@ const products = [
 const productItems = products.map(([name, sku, price, active, category, created], index) => ({
     id: String(index + 1),
     title: name,
-    values: { id: index + 1, name, sku, price, active, category, notes: '', created_at: created },
+    values: { id: index + 1, name, sku, price: price / 100, active, category, notes: '', created_at: created },
     display: {
         id: String(index + 1), name, sku, price: (price / 100).toFixed(2), active: active ? 'Yes' : 'No',
         category: categories.find(([id]) => id === category)[1], created_at: created.replace('T', ' ').slice(0, 16),

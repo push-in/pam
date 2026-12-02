@@ -9,6 +9,8 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 - Maintenance mode: `down` and `up` console commands and `Nimbus\Maintenance\MaintenanceMiddleware`.
 - `Nimbus\Jobs\InspectableQueue` (with `QueueCounts`, `QueuedJob`, `QueuedJobState`), implemented by `DatabaseJobQueue`.
+- `Http\ProblemCode::ServiceUnavailable`, the code of the 503 answered during maintenance. Code that
+  matches `ProblemCode` exhaustively needs the new case (accepted in the BC baseline, as allowed in 0.x).
 
 ## 0.8.1 - 2026-12-02
 

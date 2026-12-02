@@ -40,8 +40,8 @@ export default defineConfig({
     plugins: [vue(), stubFastCrudExport()],
     resolve: {
         alias: {
-            '@ant-design/icons-vue': here('./src/vendor/icons.ts'),
-            '@iconify/vue': here('./src/vendor/iconify.ts'),
+            '@ant-design/icons-vue': here('./src/upstream/icons.ts'),
+            '@iconify/vue': here('./src/upstream/iconify.ts'),
         },
     },
     define: {

@@ -8,7 +8,10 @@ retry and forget, and Prometheus gauges. It works with any `Nimbus\Jobs\Inspecta
 Nothing runs in the background: counts are read when the API or a Prometheus scrape asks for them,
 every read is bounded, and throughput is written by the workers in small batches.
 
-## Install
+## Start here
+
+Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then add the package to a
+Nimbus application:
 
 ```bash
 pam composer require pushinbr/nimbus-queue-dashboard

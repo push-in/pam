@@ -23,5 +23,7 @@
         <ignored-regex>#\#(toPush|toWebhook)\(\)( \(inherited from Nimbus\\Notifications\\Notification\))? was removed#</ignored-regex>
         <ignored-regex>#Nimbus\\Metrics\\RequestMetrics\#__construct\(\)#</ignored-regex>
         <ignored-regex>#Nimbus\\Auth\\AuthRoutes\#__construct\(\)#</ignored-regex>
+        <!-- 0.8.2: ProblemCode gains ServiceUnavailable for maintenance mode (CHANGELOG 0.8.2). -->
+        <ignored-regex>#Case Nimbus\\Http\\ProblemCode::ServiceUnavailable was added#</ignored-regex>
     </baseline>
 </roave-bc-check>
