@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] doctor --json cannot be combined with --fix; repair first, then audit
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

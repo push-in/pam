@@ -1,0 +1,52 @@
+[exit 0]
+● PRODUCTION BUNDLE READY
+────────────────────────────────────────────────────────────
+  Output       <OUTPUT>
+  Launch       <OUTPUT>/bin/pam-run
+
+app tree:
+  app/index.php
+  app/linked.php
+  app/public/
+  app/public/index.php
+  app/src/
+  app/src/greeting.php
+
+bin: pam pam-run
+bin/pam executable: yes
+bin/pam-run executable: yes
+lib/libphp.so: present
+
+launcher:
+#!/bin/sh
+set -eu
+PAM_BUNDLE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export LD_LIBRARY_PATH="$PAM_BUNDLE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$PAM_BUNDLE/bin/pam" "$PAM_BUNDLE/app/public/index.php" "$@"
+
+manifest:
+  keys: pamVersion, target, entry, phpLibrary, files
+  pamVersion: <VERSION>
+  target: x86_64-linux
+  entry: public/index.php
+  phpLibrary: lib/libphp.so
+  files sorted: yes
+  manifest.json listed: no
+  app/index.php 55e2ba28f4389d966e82bc449256462cc2453022b261c3f67dcb277d6887c0de
+  app/linked.php e93e89d1e8131a0bd31e5a37bf9bd8ab138ca194422dbb01f4f81ee499885572
+  app/public/index.php 103e09a77df510d7445bc7bf205337874b4bf1690fb05c2b2f9173c555723e19
+  app/src/greeting.php e93e89d1e8131a0bd31e5a37bf9bd8ab138ca194422dbb01f4f81ee499885572
+  bin/pam <BINARY>
+  bin/pam-run 8a4c41f4c10f898cdd68d667f1ff62faff7dfc20c0bfabcea0e332bee246c035
+  every listed file matches: yes
+  bin/pam matches the running binary: yes
+  manifest ends with newline: no
+
+launch (clean environment): exit 0
+bundle a,b
+hello from the bundle
+
+rebuild into the same output: exit 70
+× ERROR [PAM-E005] refusing to overwrite build output <OUTPUT>; choose a new --output directory
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

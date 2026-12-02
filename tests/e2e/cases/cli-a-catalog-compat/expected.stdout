@@ -1,0 +1,4 @@
+CLI catalogs incompatible:
+  changeCode=2 command=info
+  changeCode=3 command=doctor
+  changeCode=1 command=dev

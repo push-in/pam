@@ -1,0 +1,222 @@
+$ pam help build
+[exit 0]
+[stderr]
+PAM / BUILD  Create a self-contained production bundle with integrity manifest.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam build [directory] [options]
+
+OPTIONS
+  --entry FILE                    Application entry point; default: index.php
+  --output DIR                    New bundle directory; default: dist
+
+EXAMPLES
+  $ pam build .
+  $ pam build . --entry public/index.php --output release
+
+$ pam help package
+[exit 0]
+[stderr]
+PAM / PACKAGE  Create a versioned platform distributable and SHA-256 checksum.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam package [options]
+
+OPTIONS
+  --entry FILE                    Server entry point; inferred by project type
+  --output DIR                    Artifact directory; default: dist
+
+EXAMPLES
+  $ pam package
+  $ pam package --entry public/index.php --output artifacts
+
+$ pam help release
+[exit 0]
+[stderr]
+PAM / RELEASE  Validate and publish a release candidate
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam release [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+
+$ pam help release:verify
+[exit 0]
+[stderr]
+PAM / RELEASE:VERIFY  Verify a Product release offline
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam release:verify [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+
+$ pam help production
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] no focused help is available for "production"
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam help sign
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] no focused help is available for "sign"
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam help desktop
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] no focused help is available for "desktop"
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam help mobile
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] no focused help is available for "mobile"
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam help deploy:remote
+[exit 0]
+[stderr]
+PAM / DEPLOY:REMOTE  Ship the app over ssh/rsync, install, migrate and activate it with pam deploy.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam deploy:remote [user@host] [options]
+
+OPTIONS
+  --init                          Create shared/.env and install pam-<name>.service
+  --path DIR                      Release root on the server (default pam-apps/<name>)
+  --name NAME                     Process-manager name (default: pam.json name)
+  --workers N                     Workers of the first pam up
+  --health-check-url URL          Readiness URL of the first pam up
+  --keep N                        Releases kept on the server (default 5)
+  --pam PATH                      The pam executable on the server
+  --dry-run                       Print the ssh and rsync commands only
+
+EXAMPLES
+  $ pam deploy:remote deploy@app.example.com --init
+  $ pam deploy:remote deploy@app.example.com --workers 4
+  $ pam deploy:remote --dry-run
+
+$ pam help views:check
+[exit 0]
+[stderr]
+PAM / VIEWS:CHECK  Compile every Nimbus *.nim.php view; exits 1 and prints file:line on errors.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam views:check [views directory] [component namespace]
+
+EXAMPLES
+  $ pam views:check
+  $ pam views:check resources/views 'App\Views'
+
+$ pam help octane:start
+[exit 0]
+[stderr]
+PAM / OCTANE:START  Start Laravel Octane on PAM's Rust and Tokio runtime.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam octane:start [--workers N | --pool SPEC...] [--php-extension NAME...] [--host ADDRESS] [--port PORT]
+
+OPTIONS
+  --workers N                     Number of isolated Laravel workers
+  --max-requests N                Recycle workers after N requests
+  --task-workers N|auto           Workers for Octane::concurrently(), tasks and ticks
+  --php-extension NAME            Repeatable isolated PHP extension allowlist
+  --isolate-php-extensions        Isolate even when the explicit allowlist is empty
+  --admin-address IP:PORT         Control-plane address
+  --ingress-address IP:PORT       Public address for worker pools
+  --pool NAME=N@PREFIXES          Isolated route worker pool
+  --host ADDRESS                  Address to bind
+  --port PORT                     HTTP port
+
+EXAMPLES
+  $ pam octane:start --workers=8
+  $ pam octane:start --workers=8 --host=0.0.0.0 --port=8080
+  $ pam octane:start --ingress-address=0.0.0.0:8000 --pool=api=8@/api --pool=web=4@*
+
+$ pam help octane:stop
+[exit 0]
+[stderr]
+PAM / OCTANE:STOP  Gracefully drain and stop PAM Octane.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam octane:stop
+
+EXAMPLES
+  $ pam octane:stop
+
+$ pam help octane:status
+[exit 0]
+[stderr]
+PAM / OCTANE:STATUS  Inspect the supervised PAM Octane process.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam octane:status
+
+EXAMPLES
+  $ pam octane:status
+
+$ pam help octane:reload
+[exit 0]
+[stderr]
+PAM / OCTANE:RELOAD  Start a new PAM Octane generation and drain the old workers.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam octane:reload
+
+EXAMPLES
+  $ pam octane:reload
+
+$ pam deploy:remote --help
+[exit 0]
+[stderr]
+PAM / DEPLOY:REMOTE  Ship the app over ssh/rsync, install, migrate and activate it with pam deploy.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam deploy:remote [user@host] [options]
+
+OPTIONS
+  --init                          Create shared/.env and install pam-<name>.service
+  --path DIR                      Release root on the server (default pam-apps/<name>)
+  --name NAME                     Process-manager name (default: pam.json name)
+  --workers N                     Workers of the first pam up
+  --health-check-url URL          Readiness URL of the first pam up
+  --keep N                        Releases kept on the server (default 5)
+  --pam PATH                      The pam executable on the server
+  --dry-run                       Print the ssh and rsync commands only
+
+EXAMPLES
+  $ pam deploy:remote deploy@app.example.com --init
+  $ pam deploy:remote deploy@app.example.com --workers 4
+  $ pam deploy:remote --dry-run
+
+$ pam views:check -h
+[exit 0]
+[stderr]
+PAM / VIEWS:CHECK  Compile every Nimbus *.nim.php view; exits 1 and prints file:line on errors.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam views:check [views directory] [component namespace]
+
+EXAMPLES
+  $ pam views:check
+  $ pam views:check resources/views 'App\Views'
+

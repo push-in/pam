@@ -1,0 +1,14 @@
+# Dns::resolve suspends the request fiber on a native DNS operation.
+GET /localhost
+status 200
+contains "127.0.0.1"
+
+# IP literals resolve to themselves.
+GET /literal
+status 200
+body {"addresses":["127.0.0.1"]}
+
+# Unknown names report the resolver error.
+GET /missing
+status 200
+contains {"error":"DNS resolution failed: failed to lookup address information:

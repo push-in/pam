@@ -1,0 +1,102 @@
+$ pam package
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] server artifacts are missing at <CASE>/product/apps/server/dist: No such file or directory (os error 2); run `pam package` inside apps/server first
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam package
+[exit 0]
+Product release manifest <CASE>/product/dist/product-release.json
+Checksum <CASE>/product/dist/product-release.json.sha256
+
+{
+  "artifacts": [
+    {
+      "path": "apps/desktop/dist/Shop-1.4.0.AppImage",
+      "sha256": "850ca09b6e0670e2445461c16b20036951b7b1ba1f34adef8f5c769265f8d1e0",
+      "sizeBytes": 37,
+      "surfaceCode": 3
+    },
+    {
+      "path": "apps/desktop/dist/shop_1.4.0_amd64.deb",
+      "sha256": "b699b4f0b47da4622297b6437b43f37e6ceebb0dd45764d4c61dd3495ff06b46",
+      "sizeBytes": 38,
+      "surfaceCode": 3
+    },
+    {
+      "path": "apps/native/dist/shop-1.4.0.aab",
+      "sha256": "bd351cd74cabfceae2bf3e10b1f4006058cae42812299dfc455154fdb16773e7",
+      "sizeBytes": 31,
+      "surfaceCode": 2
+    },
+    {
+      "path": "apps/server/dist/shop-1.4.0-linux-x86_64.tar.gz",
+      "sha256": "7a251be9371e7bb8ed89adaf765f35e5a19dd9d57be28ecc5e10273a9594dc0a",
+      "sizeBytes": 47,
+      "surfaceCode": 1
+    }
+  ],
+  "name": "shop-suite",
+  "schemaVersionCode": 1,
+  "version": "1.4.0"
+}
+67f4bc8c6d8ddbc2a8121ec0387d286c3834118ca22e031aaa93b814e8a79db6  product-release.json
+
+$ pam package
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] refusing to overwrite <CASE>/product/dist/product-release.json: File exists (os error 17)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release:verify
+[exit 0]
+Verified Product release shop-suite 1.4.0 (4 artifacts, 0 visual modes)
+
+$ pam release:verify dist/product-release.json
+[exit 0]
+Verified Product release shop-suite 1.4.0 (4 artifacts, 0 visual modes)
+
+$ pam release:verify a b
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] release:verify accepts at most one manifest path
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release:verify
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] artifact size mismatch: apps/native/dist/shop-1.4.0.aab
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release:verify
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] Product release manifest checksum mismatch
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam package --bogus
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] unknown product package option: --bogus
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam package --output elsewhere
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] product release artifact cannot be a symbolic link: <CASE>/product/apps/desktop/dist/link.tar.gz
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam package --output elsewhere
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] product release artifact name is not portable: <CASE>/product/apps/desktop/dist/bad name.zip
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+

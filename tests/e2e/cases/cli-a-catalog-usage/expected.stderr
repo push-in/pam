@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] catalog requires `--json`, `--schema`, `--compat-schema`, `--validate FILE [--json]`, or `--compat BASELINE CANDIDATE [--json]`
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

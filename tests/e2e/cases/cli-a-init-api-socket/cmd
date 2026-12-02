@@ -1,0 +1,1 @@
+exec tree.php new app --template http --socket --no-install

@@ -1094,12 +1094,15 @@ int pam_php_execute_file(const char *filename, int primary)
         return PAM_INITIALIZATION_FAILURE;
     }
 
+    /* Declared before the try block (its address escapes, so a bailout cannot
+     * clobber it): the handle and its stream are destroyed even after exit(). */
+    zend_file_handle script;
+    zend_stream_init_filename(&script, filename);
+
     zend_first_try {
-        zend_file_handle script;
         if (primary) {
             pam_list_primary_script_first(filename);
         }
-        zend_stream_init_filename(&script, filename);
         CG(skip_shebang) = 1;
         pam_reset_sapi_response(200);
 
@@ -1114,6 +1117,7 @@ int pam_php_execute_file(const char *filename, int primary)
     } zend_catch {
         exit_code = EG(exit_status);
     } zend_end_try();
+    zend_destroy_file_handle(&script);
 
     return exit_code;
 }

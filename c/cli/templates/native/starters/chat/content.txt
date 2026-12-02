@@ -1,0 +1,9 @@
+
+    <p-screen title="Team chat" subtitle="Messages stay above the keyboard.">
+        <p-list-item p-for="$item in $messages" :key="$item['id']" :title="$item['text']" avatar="You" />
+        <p-empty-state p-if="$messages === []" icon="info" title="No messages yet" text="Say hello below." />
+        <template #footer>
+            <p-text-field p-model="$message" placeholder="Message" returnKey="send" @submit="send" />
+            <p-btn label="Send" block="true" @press="send" />
+        </template>
+    </p-screen>
