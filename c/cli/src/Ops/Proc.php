@@ -60,6 +60,7 @@ final class Proc
         if ($newSession && is_executable('/usr/bin/setsid')) {
             $argv = ['/usr/bin/setsid', ...$argv];
         }
+        [$argv, $env] = self::preserveEmpty($argv, $env);
         $handle = @proc_open($argv, $descriptors, $pipes, $cwd, $env);
         if ($handle === false) {
             throw new \RuntimeException(Fs::lastError("cannot execute {$argv[0]}"));
@@ -220,6 +221,7 @@ final class Proc
     public static function capture(array $argv, ?string $cwd = null, ?array $env = null, int $maxBytes = 2097152): array
     {
         $pipes = [];
+        [$argv, $env] = self::preserveEmpty($argv, $env);
         $handle = @proc_open($argv, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd, $env);
         if ($handle === false) {
             throw new \RuntimeException(Fs::lastError("cannot execute {$argv[0]}"));
@@ -278,5 +280,28 @@ final class Proc
             return null;
         }
         return ['state' => $fields[0][0] ?? '?', 'start' => (int) $fields[19]];
+    }
+
+    /**
+     * proc_open() drops variables whose value is empty, so those go through
+     * env(1) in front of the command (the same workaround as Pam\Cli\Process).
+     * pam_cli_spawn() needs none: it builds envp itself.
+     */
+    private static function preserveEmpty(array $argv, ?array $env): array
+    {
+        if ($env === null) {
+            return [$argv, null];
+        }
+        $empty = [];
+        foreach ($env as $key => $value) {
+            if ((string) $value === '') {
+                $empty[] = "{$key}=";
+                unset($env[$key]);
+            }
+        }
+        if ($empty === [] || !is_executable('/usr/bin/env')) {
+            return [$argv, $env];
+        }
+        return [['/usr/bin/env', ...$empty, ...$argv], $env];
     }
 }

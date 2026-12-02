@@ -1,0 +1,13 @@
+# Two applications: one created, one disabled (autostart = false).
+schema_version = 1
+
+[applications.web]
+kind_code = 1
+workers = 2
+
+[applications.api]
+kind_code = 1
+cwd = "api"
+script = "main.php"
+arguments = ["--port", "9000"]
+autostart = false
