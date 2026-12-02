@@ -24,6 +24,19 @@ $audit->forSubject($invoice);
 
 Documentation: [docs/nimbus/auditoria.md](https://github.com/push-in/pam/blob/main/docs/nimbus/auditoria.md).
 
+## Evaluated packages
+
+Checked on Packagist on 2026-12-02 before writing the package (downloads: total / last month).
+
+| Package | Downloads | License | Latest | Decision |
+| --- | --- | --- | --- | --- |
+| `damienharper/auditor` | 3.8M / 187k | MIT | 5.0.0 (2026-11-27) | Not used. The core is framework-agnostic, but change capture and storage come from a provider, and the only maintained one is Doctrine's; an Arcano provider would be larger than this package, and its model is one audit table per audited entity instead of a single queryable log. |
+| `owen-it/laravel-auditing` | 46.5M / 2.5M | MIT | 14.0.7 (2026-10-28) | Not usable: requires `illuminate/database` (Eloquent events). Reference for exclusions and masking. |
+| `spatie/laravel-activitylog` | 75.9M / 6.3M | MIT | 5.1.6 (2026-11-30) | Not usable: requires `illuminate/database`. Reference for the `activity_log` table and the `activity()` API. |
+
+Arcano has no model events, so the change capture is the generic `ArcanoManager::observe()`
+hook of the core (Nimbus 0.8.1); this package only formats and stores the entries.
+
 ## Development
 
 The package is developed in the [push-in/pam](https://github.com/push-in/pam)
