@@ -1,0 +1,5 @@
+schema_version = 1
+
+[applications.web]
+kind_code = 1
+workerz = 2

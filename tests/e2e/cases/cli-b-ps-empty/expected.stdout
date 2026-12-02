@@ -1,0 +1,28 @@
+$ pam ps
+No managed PAM applications.
+[exit 0]
+
+$ pam ps --json
+{"applications":[],"schemaVersion":1}
+[exit 0]
+
+$ pam daemon status
+pamd is online (PID <PID>)
+[exit 0]
+
+$ pam save
+Saved 0 applications
+[exit 0]
+
+$ pam resurrect --json
+{"resurrected":[],"schemaVersion":1}
+[exit 0]
+
+$ pam daemon stop
+pamd stopped (PID <PID>)
+[exit 0]
+
+$ pam daemon status
+pamd is stopped
+[exit 1]
+
