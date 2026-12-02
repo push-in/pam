@@ -1,5 +1,7 @@
 # pushinbr/nimbus-redis
 
+[Documentation](https://pamphp.com/basics/routing/)
+
 Redis connections and the Redis drivers of Nimbus: cache, locks, sessions, rate limits, idempotency, queue and scheduler lock.
 
 Up to Nimbus 0.7 this code was part of `pushinbr/nimbus`. From 0.8 the core keeps
@@ -8,7 +10,7 @@ here, with the same namespaces, so an application only adds the package.
 
 ## Start here
 
-Install PAM first (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`), then
+Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application:
 
 ```bash

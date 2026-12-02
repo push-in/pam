@@ -9,8 +9,9 @@
         "php",
         "testing"
     ],
-    "homepage": "https://github.com/push-in/pam-http-testing",
+    "homepage": "https://pamphp.com/packages/testing/",
     "support": {
+        "docs": "https://pamphp.com/packages/testing/",
         "issues": "https://github.com/push-in/pam-http-testing/issues",
         "source": "https://github.com/push-in/pam-http-testing"
     },

@@ -15,9 +15,9 @@
         "router",
         "validation"
     ],
-    "homepage": "https://github.com/push-in/nimbus",
+    "homepage": "https://pamphp.com/basics/routing/",
     "support": {
-        "docs": "https://github.com/push-in/nimbus#readme",
+        "docs": "https://pamphp.com/basics/routing/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/nimbus"
     },

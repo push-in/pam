@@ -9,7 +9,7 @@
         "pam",
         "sentry"
     ],
-    "homepage": "https://github.com/push-in/nimbus-sentry",
+    "homepage": "https://pamphp.com/basics/routing/",
     "support": {
         "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md",
         "issues": "https://github.com/push-in/pam/issues",

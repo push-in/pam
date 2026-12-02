@@ -11,7 +11,7 @@
         "rector",
         "upgrade"
     ],
-    "homepage": "https://github.com/push-in/nimbus-rector",
+    "homepage": "https://pamphp.com/basics/routing/",
     "support": {
         "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/migracao-laravel.md",
         "issues": "https://github.com/push-in/pam/issues",

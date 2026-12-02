@@ -9,7 +9,7 @@
         "pam",
         "tenancy"
     ],
-    "homepage": "https://github.com/push-in/nimbus-tenancy",
+    "homepage": "https://pamphp.com/basics/routing/",
     "support": {
         "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/tenancy.md",
         "issues": "https://github.com/push-in/pam/issues",

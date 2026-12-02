@@ -4,7 +4,7 @@ The API-first PHP framework for the PAM runtime: a Laravel-like application
 structure, one routes file, the Arcano ORM, and persistent PAM workers.
 
 **[Official documentation](https://github.com/push-in/nimbus#readme) ·
-[PAM introduction](https://push-in.github.io/pam-docs/introduction/) ·
+[PAM introduction](https://pamphp.com/introduction/) ·
 [Upgrade guide](UPGRADE.md) · [Changelog](CHANGELOG.md) ·
 [Architecture](docs/ARCHITECTURE.md) ·
 [Report an issue](https://github.com/push-in/pam/issues)**
@@ -12,7 +12,7 @@ structure, one routes file, the Arcano ORM, and persistent PAM workers.
 ## Start here
 
 Nimbus is a Composer package for the PAM runtime; it is not a standalone
-server. [Install PAM](https://push-in.github.io/pam-docs/getting-started/installation/)
+server. [Install PAM](https://pamphp.com/getting-started/installation/)
 first, open your application directory, and let PAM run Composer for you:
 
 ```bash
@@ -1275,9 +1275,9 @@ Route parameters are available through `$request->route()`. A path that exists f
 
 ## Documentation and support
 
-- [PAM introduction](https://push-in.github.io/pam-docs/introduction/)
-- [Package ecosystem](https://push-in.github.io/pam-docs/packages/overview/)
-- [Runtime compatibility](https://push-in.github.io/pam-docs/runtime/compatibility/)
+- [PAM introduction](https://pamphp.com/introduction/)
+- [Package ecosystem](https://pamphp.com/packages/overview/)
+- [Runtime compatibility](https://pamphp.com/runtime/compatibility/)
 - [Report an issue](https://github.com/push-in/pam/issues)
 
 Report security vulnerabilities through GitHub private vulnerability reporting or the PAM security policy, not a public issue.

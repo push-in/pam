@@ -4,7 +4,7 @@ Nimbus é o framework PHP para APIs que roda sobre o runtime PAM. É o pacote Co
 
 A aplicação roda em workers persistentes do PAM: o código de boot (rotas, container, schema do ORM, templates) roda uma vez por worker, e cada requisição roda numa Fiber própria, com conexões de banco, identity map e valores `scoped` isolados.
 
-Requisitos: PAM instalado (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`) e PHP 8.5, que o próprio PAM embute.
+Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8.5, que o próprio PAM embute.
 
 ## Guia
 

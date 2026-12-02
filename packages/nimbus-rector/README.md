@@ -1,5 +1,7 @@
 # pushinbr/nimbus-rector
 
+[Documentation](https://pamphp.com/basics/routing/)
+
 Rector rules that rewrite the mechanical part of a Laravel application for
 [Nimbus](../nimbus/README.md). The rest of the port (Eloquent models to Arcano
 entities, middleware, service providers, config) is manual and described in the
@@ -7,7 +9,7 @@ entities, middleware, service providers, config) is manual and described in the
 
 ## Start here
 
-Install PAM first (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`), then
+Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the rules to the application being ported:
 
 ```bash

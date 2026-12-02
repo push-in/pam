@@ -9,7 +9,7 @@
         "nimbus",
         "pam"
     ],
-    "homepage": "https://github.com/push-in/nimbus-full",
+    "homepage": "https://pamphp.com/basics/routing/",
     "support": {
         "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/index.md",
         "issues": "https://github.com/push-in/pam/issues",

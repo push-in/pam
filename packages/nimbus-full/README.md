@@ -1,5 +1,7 @@
 # pushinbr/nimbus-full
 
+[Documentation](https://pamphp.com/basics/routing/)
+
 Installs `pushinbr/nimbus` together with every first-party Nimbus package, the
 same feature set `pushinbr/nimbus` 0.7 shipped in one package. Use it to upgrade
 an application from 0.7 without listing the packages one by one, then replace it
@@ -7,7 +9,7 @@ with the packages the application uses.
 
 ## Start here
 
-Install PAM first (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`), then:
+Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then:
 
 ```bash
 pam composer require pushinbr/nimbus-full
