@@ -1,0 +1,651 @@
+/*
+ * Deterministic unit fuzzers for the C core parsers (run under ASan+UBSan).
+ *
+ *   fuzz_core jsondom|base64|json ITERATIONS [SEED]
+ *
+ * Every input lives in a heap block of exactly its length (no terminating
+ * NUL), so any over-read is an ASan report. Besides "no crash", each target
+ * checks semantic invariants:
+ *   - jsondom: generated valid documents parse and re-serialize to the same
+ *     canonical form; parsed trees are well formed (child counts, NUL
+ *     terminated strings, keys only inside objects);
+ *   - base64: decode(encode(x)) == x, output never exceeds length*3/4;
+ *   - json.c: string lookups always terminate within out_size.
+ * Prints "PASS <target> iterations=N ..." or "FAIL ..." and exits non-zero.
+ */
+#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "../../src/jsondom.h"
+#include "../../src/pamc.h"
+
+/* ---- deterministic PRNG (xorshift64*) ---- */
+
+static uint64_t rng_state;
+
+static uint64_t rnd(void)
+{
+    rng_state ^= rng_state >> 12;
+    rng_state ^= rng_state << 25;
+    rng_state ^= rng_state >> 27;
+    return rng_state * 2685821657736338717ull;
+}
+
+static size_t below(size_t n)
+{
+    return n == 0 ? 0 : (size_t) (rnd() % n);
+}
+
+static bool chance(unsigned percent)
+{
+    return below(100) < percent;
+}
+
+/* ---- growable byte buffer ---- */
+
+typedef struct buf {
+    char *data;
+    size_t length, capacity;
+} buf;
+
+static void put(buf *b, const void *bytes, size_t length)
+{
+    if (length == 0) {
+        return;
+    }
+    if (b->length + length > b->capacity) {
+        size_t next = (b->length + length) * 2 + 64;
+        char *grown = realloc(b->data, next);
+        if (grown == NULL) {
+            fprintf(stderr, "FAIL out of memory in the harness\n");
+            exit(2);
+        }
+        b->data = grown;
+        b->capacity = next;
+    }
+    memcpy(b->data + b->length, bytes, length);
+    b->length += length;
+}
+
+static void puts_(buf *b, const char *text)
+{
+    put(b, text, strlen(text));
+}
+
+static void putc_(buf *b, char c)
+{
+    put(b, &c, 1);
+}
+
+static void putf(buf *b, const char *format, long long value)
+{
+    char tmp[64];
+    int n = snprintf(tmp, sizeof tmp, format, value);
+    put(b, tmp, (size_t) n);
+}
+
+/* exact-size heap copy (no NUL) so over-reads hit the redzone */
+static char *exact_copy(const char *data, size_t length)
+{
+    char *copy = malloc(length == 0 ? 1 : length);
+    if (copy == NULL) {
+        exit(2);
+    }
+    if (length > 0) {
+        memcpy(copy, data, length);
+    }
+    return copy;
+}
+
+static unsigned long long failures;
+
+#define CHECK(cond, ...)                                                                                              \
+    do {                                                                                                              \
+        if (!(cond)) {                                                                                                \
+            if (failures++ < 10) {                                                                                    \
+                fprintf(stderr, "check failed (%s:%d): ", __FILE__, __LINE__);                                        \
+                fprintf(stderr, __VA_ARGS__);                                                                         \
+                fputc('\n', stderr);                                                                                  \
+            }                                                                                                         \
+        }                                                                                                             \
+    } while (0)
+
+/* ---- JSON generator: JSON text + canonical form of the expected tree ---- */
+
+static void utf8_put(buf *b, unsigned code)
+{
+    if (code < 0x80) {
+        putc_(b, (char) code);
+    } else if (code < 0x800) {
+        putc_(b, (char) (0xC0 | (code >> 6)));
+        putc_(b, (char) (0x80 | (code & 0x3F)));
+    } else if (code < 0x10000) {
+        putc_(b, (char) (0xE0 | (code >> 12)));
+        putc_(b, (char) (0x80 | ((code >> 6) & 0x3F)));
+        putc_(b, (char) (0x80 | (code & 0x3F)));
+    } else {
+        putc_(b, (char) (0xF0 | (code >> 18)));
+        putc_(b, (char) (0x80 | ((code >> 12) & 0x3F)));
+        putc_(b, (char) (0x80 | ((code >> 6) & 0x3F)));
+        putc_(b, (char) (0x80 | (code & 0x3F)));
+    }
+}
+
+static void canon_string(buf *canon, const char *bytes, size_t length)
+{
+    putf(canon, "s%lld:", (long long) length);
+    put(canon, bytes, length);
+}
+
+/* a valid JSON string; `decoded` receives the expected bytes */
+static void gen_string(buf *json, buf *decoded, size_t max_length)
+{
+    size_t length = below(max_length + 1);
+    putc_(json, '"');
+    for (size_t i = 0; i < length; i++) {
+        unsigned pick = (unsigned) below(100);
+        if (pick < 60) {
+            char c = (char) (' ' + below(95));
+            if (c == '"' || c == '\\') {
+                c = 'q';
+            }
+            putc_(json, c);
+            putc_(decoded, c);
+        } else if (pick < 70) {
+            static const char escapes[] = "\"\\/bfnrt";
+            static const char values[] = "\"\\/\b\f\n\r\t";
+            size_t e = below(8);
+            putc_(json, '\\');
+            putc_(json, escapes[e]);
+            putc_(decoded, values[e]);
+        } else if (pick < 85) {
+            unsigned code;
+            do {
+                code = (unsigned) below(0x10000);
+            } while (code >= 0xD800 && code <= 0xDFFF);
+            char tmp[8];
+            snprintf(tmp, sizeof tmp, chance(50) ? "\\u%04x" : "\\u%04X", code);
+            puts_(json, tmp);
+            utf8_put(decoded, code);
+        } else if (pick < 92) {
+            unsigned code = 0x10000 + (unsigned) below(0x100000);
+            unsigned high = 0xD800 + ((code - 0x10000) >> 10), low = 0xDC00 + ((code - 0x10000) & 0x3FF);
+            char tmp[16];
+            snprintf(tmp, sizeof tmp, "\\u%04x\\u%04X", high, low);
+            puts_(json, tmp);
+            utf8_put(decoded, code);
+        } else {
+            /* raw UTF-8 / high bytes pass through untouched */
+            char c = (char) (0x80 + below(0x80));
+            putc_(json, c);
+            putc_(decoded, c);
+        }
+    }
+    putc_(json, '"');
+}
+
+static void gen_value(buf *json, buf *canon, int depth, int max_depth)
+{
+    unsigned pick = (unsigned) below(depth >= max_depth ? 6 : 8);
+    switch (pick) {
+    case 0: puts_(json, "null"); puts_(canon, "n"); return;
+    case 1: puts_(json, "true"); puts_(canon, "t"); return;
+    case 2: puts_(json, "false"); puts_(canon, "f"); return;
+    case 3: {
+        long long value = (long long) (rnd() >> below(64));
+        if (value == INT64_MIN) {
+            value = 0;
+        }
+        if (chance(50)) {
+            value = -value;
+        }
+        putf(json, "%lld", value);
+        putf(canon, "i%lld", value);
+        return;
+    }
+    case 4: {
+        /* k/4 is exact in binary: the parsed double must match bit for bit */
+        long long k = (long long) below(1u << 20) - (1 << 19);
+        char tmp[64];
+        snprintf(tmp, sizeof tmp, "%.2f", (double) k / 4.0);
+        puts_(json, tmp);
+        putf(canon, "d%lld", k);
+        return;
+    }
+    case 5: {
+        buf decoded = {0};
+        gen_string(json, &decoded, chance(5) ? 4096 : 24);
+        canon_string(canon, decoded.data, decoded.length);
+        free(decoded.data);
+        return;
+    }
+    case 6:
+    case 7: {
+        bool object = pick == 7;
+        size_t count = below(chance(10) ? 40 : 6);
+        putc_(json, object ? '{' : '[');
+        puts_(canon, object ? "{" : "[");
+        for (size_t i = 0; i < count; i++) {
+            if (i > 0) {
+                puts_(json, chance(20) ? " ,\n" : ",");
+                putc_(canon, ',');
+            }
+            if (object) {
+                buf key = {0};
+                gen_string(json, &key, 12);
+                canon_string(canon, key.data, key.length);
+                free(key.data);
+                puts_(json, chance(20) ? " : " : ":");
+                putc_(canon, '=');
+            }
+            gen_value(json, canon, depth + 1, max_depth);
+        }
+        putc_(json, object ? '}' : ']');
+        putc_(canon, object ? '}' : ']');
+        return;
+    }
+    }
+}
+
+/* canonical form of a parsed tree; also checks structural invariants */
+static void canon_node(buf *canon, const jnode *node, bool in_object)
+{
+    CHECK(in_object == (node->key != NULL), "key presence does not match the container");
+    if (in_object) {
+        CHECK(node->key[node->key_length] == '\0', "key not NUL terminated");
+        canon_string(canon, node->key, node->key_length);
+        putc_(canon, '=');
+    }
+    switch (node->type) {
+    case J_NULL: puts_(canon, "n"); break;
+    case J_TRUE: puts_(canon, "t"); break;
+    case J_FALSE: puts_(canon, "f"); break;
+    case J_NUMBER:
+        if (node->is_integer) {
+            putf(canon, "i%lld", (long long) node->integer);
+        } else {
+            putf(canon, "d%lld", (long long) (node->number * 4.0));
+        }
+        break;
+    case J_STRING:
+        CHECK(node->string[node->length] == '\0', "string not NUL terminated");
+        canon_string(canon, node->string, node->length);
+        break;
+    case J_ARRAY:
+    case J_OBJECT: {
+        bool object = node->type == J_OBJECT;
+        putc_(canon, object ? '{' : '[');
+        size_t count = 0;
+        for (const jnode *child = node->first; child != NULL; child = child->next) {
+            if (count++ > 0) {
+                putc_(canon, ',');
+            }
+            canon_node(canon, child, object);
+        }
+        CHECK(count == node->length, "child count %zu != length %zu", count, node->length);
+        putc_(canon, object ? '}' : ']');
+        break;
+    }
+    }
+}
+
+/* walk without canonical comparison (mutated inputs) */
+static size_t walk(const jnode *node, int depth)
+{
+    CHECK(depth <= 66, "tree deeper than the parser limit");
+    size_t n = 1;
+    if (node->type == J_STRING) {
+        CHECK(node->string[node->length] == '\0', "string not NUL terminated");
+    }
+    size_t count = 0;
+    for (const jnode *child = node->first; child != NULL; child = child->next) {
+        count++;
+        n += walk(child, depth + 1);
+    }
+    if (node->type == J_ARRAY || node->type == J_OBJECT) {
+        CHECK(count == node->length, "child count mismatch");
+    }
+    return n;
+}
+
+static const char *const dictionary[] = {
+    "\\u", "\\uD800", "\\uDBFF\\uDFFF", "\\uDC00", "\\ud83d\\ude00", "\\uD800\\u0041", "\\uD800\\", "\\x", "\\",
+    "\"", "[", "]", "{", "}", ",", ":", "null", "tru", "1e999", "-1e999", "1e-999", "-", "--1", "1.", ".5", "1e",
+    "99999999999999999999999999", "-9223372036854775809", "9223372036854775808", "1.7976931348623157e309",
+    "\x00", "\x1f", "\xff", "\xc3\x28", "\xed\xa0\x80", "  \n\t\r", "0x10", "NaN", "Infinity", "\"\\u0000\"",
+};
+
+static void mutate(buf *b)
+{
+    int rounds = 1 + (int) below(8);
+    for (int r = 0; r < rounds; r++) {
+        size_t at = below(b->length + 1);
+        switch (below(7)) {
+        case 0: /* flip a byte */
+            if (b->length > 0) {
+                b->data[below(b->length)] = (char) rnd();
+            }
+            break;
+        case 1: { /* insert a dictionary token */
+            const char *token = dictionary[below(sizeof dictionary / sizeof *dictionary)];
+            size_t length = token[0] == '\0' ? 1 : strlen(token);
+            buf next = {0};
+            put(&next, b->data, at);
+            put(&next, token, length);
+            put(&next, b->data + at, b->length - at);
+            free(b->data);
+            *b = next;
+            break;
+        }
+        case 2: /* delete a range */
+            if (b->length > 0) {
+                size_t length = below(b->length - at + 1);
+                memmove(b->data + at, b->data + at + length, b->length - at - length);
+                b->length -= length;
+            }
+            break;
+        case 3: /* truncate */
+            b->length = at;
+            break;
+        case 4: { /* duplicate a range */
+            size_t length = below(b->length - at + 1);
+            if (length > 0 && b->length < (1u << 20)) {
+                buf next = {0};
+                put(&next, b->data, at + length);
+                put(&next, b->data + at, b->length - at);
+                free(b->data);
+                *b = next;
+            }
+            break;
+        }
+        case 5: /* insert random bytes */ {
+            size_t length = 1 + below(8);
+            char tmp[8];
+            for (size_t i = 0; i < length; i++) {
+                tmp[i] = (char) rnd();
+            }
+            buf next = {0};
+            put(&next, b->data, at);
+            put(&next, tmp, length);
+            put(&next, b->data + at, b->length - at);
+            free(b->data);
+            *b = next;
+            break;
+        }
+        default: /* swap two bytes */
+            if (b->length > 1) {
+                size_t x = below(b->length), y = below(b->length);
+                char t = b->data[x];
+                b->data[x] = b->data[y];
+                b->data[y] = t;
+            }
+        }
+    }
+}
+
+static bool parse_exact(const char *data, size_t length, jdoc *doc)
+{
+    char *copy = exact_copy(data, length);
+    bool ok = jdoc_parse(doc, copy, length);
+    free(copy);
+    return ok;
+}
+
+static unsigned long long accepted, rejected;
+
+static void fuzz_jsondom_one(unsigned long long i)
+{
+    buf json = {0}, canon = {0};
+    unsigned mode = (unsigned) (i % 16);
+    if (mode < 6) {
+        /* valid document: must parse and match */
+        gen_value(&json, &canon, 0, 1 + (int) below(10));
+        jdoc doc;
+        bool ok = parse_exact(json.data, json.length, &doc);
+        CHECK(ok, "valid document rejected: %.*s", (int) (json.length > 200 ? 200 : json.length), json.data);
+        if (ok) {
+            buf got = {0};
+            canon_node(&got, doc.root, false);
+            CHECK(got.length == canon.length && memcmp(got.data, canon.data, got.length) == 0,
+                  "canonical mismatch for %.*s", (int) (json.length > 200 ? 200 : json.length), json.data);
+            free(got.data);
+            jdoc_free(&doc);
+            accepted++;
+        }
+    } else if (mode < 12) {
+        /* mutated document: any verdict, never a crash or a malformed tree */
+        gen_value(&json, &canon, 0, 1 + (int) below(8));
+        mutate(&json);
+        jdoc doc;
+        if (parse_exact(json.data, json.length, &doc)) {
+            walk(doc.root, 0);
+            jdoc_free(&doc);
+            accepted++;
+        } else {
+            rejected++;
+        }
+    } else if (mode == 12) {
+        /* deep nesting around the 64 limit */
+        size_t depth = 1 + below(200);
+        bool object = chance(30);
+        for (size_t d = 0; d < depth; d++) {
+            puts_(&json, object ? "{\"k\":" : "[");
+        }
+        puts_(&json, "1");
+        for (size_t d = 0; d < depth && !chance(2); d++) {
+            puts_(&json, object ? "}" : "]");
+        }
+        jdoc doc;
+        if (parse_exact(json.data, json.length, &doc)) {
+            CHECK(depth <= 64, "nesting %zu accepted beyond the limit", depth);
+            walk(doc.root, 0);
+            jdoc_free(&doc);
+            accepted++;
+        } else {
+            rejected++;
+        }
+    } else if (mode == 13) {
+        /* random bytes */
+        size_t length = below(256);
+        for (size_t k = 0; k < length; k++) {
+            putc_(&json, chance(50) ? "[]{}\":,\\u0123456789eE.-+ ntrfals"[below(33)] : (char) rnd());
+        }
+        jdoc doc;
+        if (parse_exact(json.data, json.length, &doc)) {
+            walk(doc.root, 0);
+            jdoc_free(&doc);
+            accepted++;
+        } else {
+            rejected++;
+        }
+    } else if (mode == 14) {
+        /* huge string (rarely), with escapes and truncation at a random point */
+        size_t length = below(1000) < 5 ? (1u << 20) + below(1u << 20) : below(70000);
+        putc_(&json, '"');
+        for (size_t k = 0; k < length; k++) {
+            if (chance(3)) {
+                puts_(&json, chance(50) ? "\\n" : "\\u00e9");
+            } else {
+                putc_(&json, 'a');
+            }
+        }
+        if (!chance(10)) {
+            putc_(&json, '"');
+        }
+        jdoc doc;
+        if (parse_exact(json.data, json.length, &doc)) {
+            CHECK(doc.root->type == J_STRING, "string document parsed as another type");
+            walk(doc.root, 0);
+            jdoc_free(&doc);
+            accepted++;
+        } else {
+            rejected++;
+        }
+    } else {
+        /* invalid escapes and surrogates must be rejected */
+        static const char *const bad[] = {
+            "\"\\uD800\"", "\"\\uDBFF\"", "\"\\uDC00\"", "\"\\uDFFF\"", "\"\\uD800\\u0041\"", "\"\\uD800\\uD800\"",
+            "\"\\uD800x\"", "\"\\uD800\\\"", "\"\\u12\"", "\"\\u12G4\"", "\"\\x41\"", "\"\\", "\"\\u", "\"\\uD83D\\u",
+            "\"\\uD83D\\uDE0",
+        };
+        const char *sample = bad[below(sizeof bad / sizeof *bad)];
+        puts_(&json, sample);
+        jdoc doc;
+        bool ok = parse_exact(json.data, json.length, &doc);
+        CHECK(!ok, "invalid string accepted: %s", sample);
+        if (ok) {
+            jdoc_free(&doc);
+        }
+        rejected++;
+    }
+    free(json.data);
+    free(canon.data);
+}
+
+/* ---- base64 ---- */
+
+static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static void encode64(buf *out, const unsigned char *in, size_t length, bool pad)
+{
+    size_t i = 0;
+    for (; i + 3 <= length; i += 3) {
+        uint32_t v = ((uint32_t) in[i] << 16) | ((uint32_t) in[i + 1] << 8) | in[i + 2];
+        char quad[4] = {b64[v >> 18], b64[(v >> 12) & 63], b64[(v >> 6) & 63], b64[v & 63]};
+        put(out, quad, 4);
+    }
+    if (length - i == 1) {
+        uint32_t v = (uint32_t) in[i] << 16;
+        char quad[4] = {b64[v >> 18], b64[(v >> 12) & 63], '=', '='};
+        put(out, quad, pad ? 4 : 2);
+    } else if (length - i == 2) {
+        uint32_t v = ((uint32_t) in[i] << 16) | ((uint32_t) in[i + 1] << 8);
+        char quad[4] = {b64[v >> 18], b64[(v >> 12) & 63], b64[(v >> 6) & 63], '='};
+        put(out, quad, pad ? 4 : 3);
+    }
+}
+
+static void fuzz_base64_one(unsigned long long i)
+{
+    buf text = {0};
+    unsigned char raw[512];
+    size_t raw_length = below(chance(1) ? sizeof raw : 48);
+    for (size_t k = 0; k < raw_length; k++) {
+        raw[k] = (unsigned char) rnd();
+    }
+    bool roundtrip = i % 3 != 0;
+    if (roundtrip) {
+        encode64(&text, raw, raw_length, chance(70));
+    } else {
+        size_t length = below(80);
+        for (size_t k = 0; k < length; k++) {
+            putc_(&text, chance(80) ? b64[below(64)] : (chance(50) ? '=' : (char) rnd()));
+        }
+    }
+    /* the documented contract: out needs length*3/4 bytes */
+    size_t capacity = text.length * 3 / 4;
+    unsigned char *out = malloc(capacity == 0 ? 1 : capacity);
+    char *in = exact_copy(text.data, text.length);
+    size_t out_length = SIZE_MAX;
+    bool ok = base64_decode(in, text.length, out, &out_length);
+    if (ok) {
+        CHECK(out_length <= capacity, "decoded %zu bytes into %zu", out_length, capacity);
+        accepted++;
+    } else {
+        rejected++;
+    }
+    if (roundtrip) {
+        CHECK(ok && out_length == raw_length && memcmp(out, raw, raw_length) == 0, "base64 roundtrip of %zu bytes",
+              raw_length);
+    }
+    free(in);
+    free(out);
+    free(text.data);
+}
+
+/* ---- json.c (configuration lookups) ---- */
+
+static const char *const config_keys[] = {"host", "port", "maxBodyBytes", "maxHeaderBytes", "requestTimeoutMs", "k", ""};
+
+static void fuzz_json_one(unsigned long long i)
+{
+    buf json = {0};
+    /* a config-like object, then mutated */
+    puts_(&json, "{");
+    size_t members = below(6);
+    for (size_t m = 0; m < members; m++) {
+        if (m > 0) {
+            puts_(&json, chance(20) ? " , " : ",");
+        }
+        const char *key = config_keys[below(sizeof config_keys / sizeof *config_keys)];
+        putc_(&json, '"');
+        puts_(&json, key);
+        putc_(&json, '"');
+        puts_(&json, chance(20) ? " : " : ":");
+        if (chance(50)) {
+            putf(&json, "%lld", (long long) (rnd() >> below(64)));
+        } else {
+            buf decoded = {0};
+            gen_string(&json, &decoded, 40);
+            free(decoded.data);
+        }
+    }
+    puts_(&json, "}");
+    if (i % 2 == 0) {
+        mutate(&json);
+    }
+    char *in = exact_copy(json.data, json.length);
+    const char *key = config_keys[below(sizeof config_keys / sizeof *config_keys)];
+    size_t out_size = below(64);
+    char *out = malloc(out_size == 0 ? 1 : out_size);
+    if (pamc_json_string(in, json.length, key, out, out_size)) {
+        CHECK(out_size > 0 && strnlen(out, out_size) < out_size, "unterminated string lookup");
+        accepted++;
+    } else {
+        rejected++;
+    }
+    uint64_t value;
+    if (pamc_json_u64(in, json.length, key, &value)) {
+        accepted++;
+    }
+    free(out);
+    free(in);
+    free(json.data);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "usage: %s jsondom|base64|json ITERATIONS [SEED]\n", argv[0]);
+        return 2;
+    }
+    const char *target = argv[1];
+    unsigned long long iterations = strtoull(argv[2], NULL, 10);
+    unsigned long long seed = argc > 3 ? strtoull(argv[3], NULL, 10) : 1;
+    rng_state = seed * 0x9E3779B97F4A7C15ull + 1;
+    void (*one)(unsigned long long);
+    if (strcmp(target, "jsondom") == 0) {
+        one = fuzz_jsondom_one;
+    } else if (strcmp(target, "base64") == 0) {
+        one = fuzz_base64_one;
+    } else if (strcmp(target, "json") == 0) {
+        one = fuzz_json_one;
+    } else {
+        fprintf(stderr, "unknown target %s\n", target);
+        return 2;
+    }
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (unsigned long long i = 0; i < iterations; i++) {
+        one(i);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double seconds = (double) (t1.tv_sec - t0.tv_sec) + (double) (t1.tv_nsec - t0.tv_nsec) / 1e9;
+    printf("%s %s iterations=%llu seed=%llu accepted=%llu rejected=%llu failures=%llu seconds=%.1f\n",
+           failures == 0 ? "PASS" : "FAIL", target, iterations, seed, accepted, rejected, failures, seconds);
+    return failures == 0 ? 0 : 1;
+}
