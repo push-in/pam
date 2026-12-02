@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Nimbus 0.8.1 adds generic extension points: `App::aliasMiddleware()` (route middleware
+  `name:a,b`), `ArcanoManager::observe()` with `Database\EntityObserver` (entities written by
+  `entityManager()`), and `AuthRoutes(extensions: [...])`. New packages on top of them, all 0.8.0:
+  `pushinbr/nimbus-permission` (roles, permissions, teams, Gate hook, `role:`/`permission:`
+  middleware), `pushinbr/nimbus-2fa` (TOTP, recovery codes, passkeys, login challenge) and
+  `pushinbr/nimbus-audit` (activity log of entity changes). `pushinbr/nimbus-full` 0.8.1 requires
+  them. See `docs/nimbus/permissoes.md`, `dois-fatores.md` and `auditoria.md`.
+
 ## 2.2.28 - 2026-12-02
 
 Runtime fixes found while documenting PAM 2.2.27.

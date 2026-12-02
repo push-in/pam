@@ -30,6 +30,9 @@ pam composer require pushinbr/nimbus-full
 | `pushinbr/nimbus-view` | Blade-like `*.nim.php` templates, components and the view() helper for Nimbus. |
 | `pushinbr/nimbus-redis` | Redis connections and the Redis drivers of Nimbus: cache, locks, sessions, rate limits, idempotency, queue and scheduler lock. |
 | `pushinbr/nimbus-tenancy` | Tenant resolution middleware and Arcano tenant scopes for Nimbus. |
+| `pushinbr/nimbus-permission` | Roles and permissions with optional teams, Gate integration and route middleware for Nimbus. |
+| `pushinbr/nimbus-2fa` | TOTP, recovery codes and passkeys (WebAuthn) for Nimbus logins. |
+| `pushinbr/nimbus-audit` | Activity and audit log of Arcano entity changes for Nimbus. |
 
 ## License
 

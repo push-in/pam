@@ -36,6 +36,9 @@ final class ArcanoManager implements TransactionManager
 
     private SchemaInterface $schema;
 
+    /** @var list<EntityObserver> */
+    private array $observers = [];
+
     /** @param SchemaInterface|array<array-key, array<int, mixed>> $schema */
     public function __construct(
         private readonly ArcanoDatabaseProvider $databases,
@@ -92,11 +95,36 @@ final class ArcanoManager implements TransactionManager
     }
 
     /**
-     * A new unit of work over the identity map of the current request.
+     * A new unit of work over the identity map of the current request. With observers
+     * registered (`observe()`), they see the entities it writes after each successful run().
      */
     public function entityManager(): EntityManagerInterface
     {
-        return new EntityManager($this->orm());
+        return $this->observers === []
+            ? new EntityManager($this->orm())
+            : new ObservedEntityManager($this->orm(), $this->observers);
+    }
+
+    /**
+     * Reports the entities written through `entityManager()` (and `firstOrCreate()`,
+     * `createOrFirst()`, `updateOrCreate()`) to `$observer` after each successful run: created,
+     * updated (at least one changed field) or deleted, with the values before and after.
+     * An observer class is registered once. Register them at boot, not per request.
+     */
+    public function observe(EntityObserver $observer): void
+    {
+        foreach ($this->observers as $registered) {
+            if ($registered::class === $observer::class) {
+                return;
+            }
+        }
+        $this->observers[] = $observer;
+    }
+
+    /** @return list<EntityObserver> */
+    public function observers(): array
+    {
+        return $this->observers;
     }
 
     /**

@@ -1,0 +1,72 @@
+{
+    "name": "pushinbr/nimbus-2fa",
+    "description": "TOTP, recovery codes and passkeys (WebAuthn) for Nimbus logins.",
+    "type": "library",
+    "license": "Apache-2.0",
+    "keywords": [
+        "2fa",
+        "mfa",
+        "nimbus",
+        "pam",
+        "passkeys",
+        "totp",
+        "webauthn"
+    ],
+    "homepage": "https://github.com/push-in/nimbus-2fa",
+    "support": {
+        "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/dois-fatores.md",
+        "issues": "https://github.com/push-in/pam/issues",
+        "source": "https://github.com/push-in/nimbus-2fa"
+    },
+    "require": {
+        "php": "^8.4",
+        "pushinbr/arcano": "^0.2.9",
+        "pushinbr/nimbus": "^0.8.1",
+        "spomky-labs/otphp": "^11.4"
+    },
+    "suggest": {
+        "bacon/bacon-qr-code": "SVG QR codes of the otpauth:// enrollment URI (TotpEnrollment::qrSvg()).",
+        "symfony/console": "The two-factor:prune console command.",
+        "web-auth/webauthn-lib": "Passkeys (Nimbus\\TwoFactor\\Passkeys)."
+    },
+    "require-dev": {
+        "bacon/bacon-qr-code": "^3.0",
+        "phpunit/phpunit": "^11.5",
+        "symfony/console": "^7.4 || ^8.0",
+        "web-auth/webauthn-lib": "^5.3"
+    },
+    "autoload": {
+        "psr-4": {
+            "Nimbus\\TwoFactor\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Nimbus\\Tests\\": [
+                "tests/",
+                "../nimbus/tests/"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "phpunit --configuration=phpunit.xml"
+    },
+    "archive": {
+        "exclude": [
+            "/.github",
+            "/phpunit.xml",
+            "/tests",
+            "/vendor"
+        ]
+    },
+    "extra": {
+        "pam": {
+            "providers": [
+                "Nimbus\\TwoFactor\\TwoFactorServiceProvider"
+            ]
+        }
+    }
+}

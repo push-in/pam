@@ -38,6 +38,9 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 
 - [Autenticação](./autenticacao.md): bearer HMAC, tokens pessoais, refresh, JWT, OAuth, reset de senha, verificação de e-mail.
 - [Autorização com Gate e policies](./autorizacao.md)
+- [Papéis e permissões](./permissoes.md) (`pushinbr/nimbus-permission`): papéis, permissões, times, middleware `role:`/`permission:`.
+- [Dois fatores e passkeys](./dois-fatores.md) (`pushinbr/nimbus-2fa`): TOTP, códigos de recuperação, passkeys e o desafio no login.
+- [Auditoria](./auditoria.md) (`pushinbr/nimbus-audit`): log de atividade das entidades e entradas manuais.
 - [Hash, Crypt, CORS e cabeçalhos](./seguranca.md)
 
 **Segundo plano**

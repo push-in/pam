@@ -8,8 +8,9 @@ use Nimbus\App;
 use Pam\Contracts\Http\MiddlewareInterface;
 
 /**
- * Routes a package adds under the account routes of `AuthRoutes` (`SocialLogin` of
- * pushinbr/nimbus-socialite registers `/oauth/{provider}` through it).
+ * Routes a package adds under the account routes of `AuthRoutes`: the `$social` extension
+ * receives `{path}/oauth` (`SocialLogin` of pushinbr/nimbus-socialite registers
+ * `/oauth/{provider}` through it), each of `$extensions` the account path itself.
  */
 interface AuthRouteExtension
 {

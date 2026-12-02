@@ -79,6 +79,9 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Database\ArcanoServiceProvider`](#nimbusdatabasearcanoserviceprovider)
 - [`Nimbus\Database\DatabaseConfig`](#nimbusdatabasedatabaseconfig)
 - [`Nimbus\Database\DatabaseHealthCheck`](#nimbusdatabasedatabasehealthcheck)
+- [`Nimbus\Database\EntityChange`](#nimbusdatabaseentitychange)
+- [`Nimbus\Database\EntityChangeType`](#nimbusdatabaseentitychangetype)
+- [`Nimbus\Database\EntityObserver`](#nimbusdatabaseentityobserver)
 - [`Nimbus\Database\Factory`](#nimbusdatabasefactory)
 - [`Nimbus\Database\Pgsql\AsyncPostgresDriver`](#nimbusdatabasepgsqlasyncpostgresdriver)
 - [`Nimbus\Database\Pgsql\NativePostgresDriver`](#nimbusdatabasepgsqlnativepostgresdriver)
@@ -234,6 +237,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Router`](#nimbusrouter)
 - [`Nimbus\RoutingResult`](#nimbusroutingresult)
 - [`Nimbus\RoutingResultType`](#nimbusroutingresulttype)
+- [`Nimbus\Routing\MiddlewareAliases`](#nimbusroutingmiddlewarealiases)
 - [`Nimbus\Routing\RouteBindable`](#nimbusroutingroutebindable)
 - [`Nimbus\Runtime\Background`](#nimbusruntimebackground)
 - [`Nimbus\Runtime\Deadline`](#nimbusruntimedeadline)
@@ -310,6 +314,7 @@ final class Nimbus\App implements Pam\Contracts\Http\ApplicationInterface
 ### Methods
 
 - `public __construct(bool $discoverPackages = true, ?Nimbus\Container\Container $container = null): mixed`
+- `public aliasMiddleware(string $name, Closure $factory): self`
 - `public background(): Nimbus\Runtime\Background`
 - `public boot(): self`
 - `public commandClasses(): array`
@@ -407,7 +412,7 @@ final readonly class Nimbus\Auth\AuthRoutes
 
 ### Methods
 
-- `public __construct(?Nimbus\Auth\PasswordResets $passwords = null, ?Nimbus\Auth\EmailVerification $verification = null, ?Nimbus\Auth\TokenPairIssuer $tokens = null, ?Nimbus\Auth\AuthRouteExtension $social = null, ?Nimbus\RateLimit\RateLimitStore $throttleStore = null, int $throttleBurst = 10, Nimbus\Http\ClientIpResolver $clientIp = {"@object":"Nimbus\\Http\\ClientIpResolver","properties":[]}, int $forgotPasswordMinimumMilliseconds = 250): mixed`
+- `public __construct(?Nimbus\Auth\PasswordResets $passwords = null, ?Nimbus\Auth\EmailVerification $verification = null, ?Nimbus\Auth\TokenPairIssuer $tokens = null, ?Nimbus\Auth\AuthRouteExtension $social = null, ?Nimbus\RateLimit\RateLimitStore $throttleStore = null, int $throttleBurst = 10, Nimbus\Http\ClientIpResolver $clientIp = {"@object":"Nimbus\\Http\\ClientIpResolver","properties":[]}, int $forgotPasswordMinimumMilliseconds = 250, array $extensions = []): mixed`
 - `public static defaultThrottleStore(): Nimbus\RateLimit\RateLimitStore`
 - `public forgotPassword(Pam\Http\Request $request, Pam\Http\Response $response): Pam\Http\Response`
 - `public refresh(Pam\Http\Request $request, Pam\Http\Response $response): Pam\Http\Response`
@@ -1360,6 +1365,8 @@ final class Nimbus\Database\ArcanoManager implements Nimbus\Transactions\Transac
 - `public database(UnitEnum|null|string $name = null): Arcano\Database\DatabaseInterface`
 - `public entityManager(): Arcano\ORM\EntityManagerInterface`
 - `public firstOrCreate(string $role, array $attributes, array $values = []): object`
+- `public observe(Nimbus\Database\EntityObserver $observer): void`
+- `public observers(): array`
 - `public orm(): Arcano\ORM\ORMInterface`
 - `public releaseCurrentRequest(): void`
 - `public repository(string $role): Arcano\ORM\RepositoryInterface`
@@ -1446,6 +1453,65 @@ final readonly class Nimbus\Database\DatabaseHealthCheck implements Nimbus\Healt
 
 - `public __construct(Nimbus\Database\ArcanoManager $arcano, ?string $connection = null): mixed`
 - `public check(): Nimbus\Health\HealthResult`
+
+## `Nimbus\Database\EntityChange`
+
+```php
+final readonly class Nimbus\Database\EntityChange
+```
+
+### Properties
+
+- `public readonly array $after`
+- `public readonly array $before`
+- `public readonly object $entity`
+- `public readonly string $role`
+- `public readonly Nimbus\Database\EntityChangeType $type`
+
+### Methods
+
+- `public __construct(Nimbus\Database\EntityChangeType $type, string $role, object $entity, array $before, array $after): mixed`
+- `public changedFields(): array`
+- `public static normalize(mixed $value): mixed`
+
+## `Nimbus\Database\EntityChangeType`
+
+```php
+final enum Nimbus\Database\EntityChangeType implements BackedEnum, UnitEnum: string
+```
+
+### Enum cases
+
+- `Created = "created"`
+- `Updated = "updated"`
+- `Deleted = "deleted"`
+
+### Constants
+
+- `Created = "created"`
+- `Deleted = "deleted"`
+- `Updated = "updated"`
+
+### Properties
+
+- `public readonly string $name`
+- `public readonly string $value`
+
+### Methods
+
+- `public static cases(): array`
+- `public static from(int|string $value): static`
+- `public static tryFrom(int|string $value): ?static`
+
+## `Nimbus\Database\EntityObserver`
+
+```php
+abstract interface Nimbus\Database\EntityObserver
+```
+
+### Methods
+
+- `public observed(Nimbus\Database\EntityChange $change): void`
 
 ## `Nimbus\Database\Factory`
 
@@ -3863,6 +3929,20 @@ final enum Nimbus\RoutingResultType implements BackedEnum, UnitEnum: int
 - `public static cases(): array`
 - `public static from(int|string $value): static`
 - `public static tryFrom(int|string $value): ?static`
+
+## `Nimbus\Routing\MiddlewareAliases`
+
+```php
+final class Nimbus\Routing\MiddlewareAliases
+```
+
+### Methods
+
+- `public alias(string $name, Closure $factory): self`
+- `public static expand(Nimbus\Container\Container $container, string $middleware): mixed`
+- `public has(string $name): bool`
+- `public static of(Nimbus\Container\Container $container): self`
+- `public resolve(Nimbus\Container\Container $container, string $middleware): mixed`
 
 ## `Nimbus\Routing\RouteBindable`
 

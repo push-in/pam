@@ -4449,6 +4449,9 @@ mod tests {
             ("pushinbr/nimbus-socialite", "nimbus-socialite"),
             ("pushinbr/nimbus-tenancy", "nimbus-tenancy"),
             ("pushinbr/nimbus-view", "nimbus-view"),
+            ("pushinbr/nimbus-permission", "nimbus-permission"),
+            ("pushinbr/nimbus-2fa", "nimbus-2fa"),
+            ("pushinbr/nimbus-audit", "nimbus-audit"),
             ("pushinbr/nimbus-full", "nimbus-full"),
         ] {
             let changelog =
@@ -4470,7 +4473,7 @@ mod tests {
             .unwrap();
             assert_eq!(composer["name"], serde_json::json!(name));
         }
-        assert_eq!(versions.len(), 18);
+        assert_eq!(versions.len(), 21);
     }
 
     #[test]

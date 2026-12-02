@@ -24,7 +24,7 @@ The public API is every class, interface, enum and member in `src/` that is
 not marked `@internal`, plus the functions of `src/helpers.php`. The inventory
 is generated, not maintained by hand:
 
-- `api-surface.json`: the reflection snapshot (294 symbols in 0.8.0) that `composer api:compat` compares on every pull request;
+- `api-surface.json`: the reflection snapshot (298 symbols in 0.8.1) that `composer api:compat` compares on every pull request;
 - [`PUBLIC-API.md`](PUBLIC-API.md): the same snapshot as a readable reference
   (`composer docs:generate`).
 
@@ -37,7 +37,7 @@ environment variables the documentation lists.
 
 Not covered:
 
-- anything marked `@internal` and every trait (36 symbols in 0.8.0: pipeline plumbing,
+- anything marked `@internal` and every trait (37 symbols in 0.8.1: pipeline plumbing,
   codecs, console commands, Postgres driver internals), traits, `private`
   members and `protected` members of `final` classes;
 - the exact text of exception and log messages;
@@ -62,7 +62,7 @@ Inventory of the core by namespace (public symbols in `api-surface.json` / `@int
 | `Nimbus\Console` | 3 | 1 |
 | `Nimbus\Console\Commands` | 0 | 10 |
 | `Nimbus\Container` | 4 | 1 |
-| `Nimbus\Database` | 15 | 3 |
+| `Nimbus\Database` | 18 | 4 |
 | `Nimbus\Database\Pgsql` | 3 | 4 |
 | `Nimbus\Events` | 7 | 1 |
 | `Nimbus\Health` | 6 | 0 |
@@ -82,7 +82,7 @@ Inventory of the core by namespace (public symbols in `api-surface.json` / `@int
 | `Nimbus\Pagination` | 2 | 0 |
 | `Nimbus\RateLimit` | 6 | 0 |
 | `Nimbus\Resilience` | 4 | 0 |
-| `Nimbus\Routing` | 1 | 0 |
+| `Nimbus\Routing` | 2 | 0 |
 | `Nimbus\Runtime` | 2 | 0 |
 | `Nimbus\Scheduling` | 7 | 0 |
 | `Nimbus\Security` | 5 | 0 |

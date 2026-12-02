@@ -66,17 +66,21 @@ final readonly class PendingRoute
 
     /**
      * @param MiddlewareInterface|callable|class-string<MiddlewareInterface>|non-empty-string $middleware
-     *        A middleware, its class, or Laravel's `throttle:name` / `throttle:3,1` alias.
+     *        A middleware, its class, Laravel's `throttle:name` / `throttle:3,1` alias or an
+     *        alias registered with `App::aliasMiddleware()` (`role:admin`).
      */
     public function middleware(object|callable|string $middleware): self
     {
         if (is_string($middleware)) {
             if (str_starts_with($middleware, 'throttle:')) {
                 $middleware = Middleware\ThrottleRequestsMiddleware::fromAlias($this->container(), $middleware);
-            } elseif (is_a($middleware, MiddlewareInterface::class, true)) {
-                $middleware = new ContainerMiddleware($this->container(), $middleware);
-            } elseif (!is_callable($middleware)) {
-                throw new \InvalidArgumentException("Route middleware {$middleware} is not a middleware class or alias.");
+            } else {
+                $middleware = Routing\MiddlewareAliases::expand($this->container(), $middleware);
+                if (is_string($middleware) && is_a($middleware, MiddlewareInterface::class, true)) {
+                    $middleware = new ContainerMiddleware($this->container(), $middleware);
+                } elseif (is_string($middleware) && !is_callable($middleware)) {
+                    throw new \InvalidArgumentException("Route middleware {$middleware} is not a middleware class or alias.");
+                }
             }
         }
         if (is_object($middleware) && !$middleware instanceof MiddlewareInterface && !method_exists($middleware, '__invoke')) {

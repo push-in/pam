@@ -272,6 +272,18 @@ final class App implements ApplicationInterface
         return $this;
     }
 
+    /**
+     * Registers a route middleware alias: `->middleware('name:a,b')` calls `$factory` with the
+     * container and `['a', 'b']` (pushinbr/nimbus-permission registers `role` and `permission`).
+     *
+     * @param \Closure(\Nimbus\Container\Container, list<string>): (MiddlewareInterface|callable) $factory
+     */
+    public function aliasMiddleware(string $name, \Closure $factory): self
+    {
+        \Nimbus\Routing\MiddlewareAliases::of($this->container)->alias($name, $factory);
+        return $this;
+    }
+
     public function handler(object|callable $handler): self
     {
         $this->assertMutable();

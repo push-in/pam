@@ -5,6 +5,18 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-02
+
+Generic extension points for the auth packages (`pushinbr/nimbus-permission`,
+`pushinbr/nimbus-2fa`, `pushinbr/nimbus-audit`). Additive: nothing changes for
+applications that do not use them.
+
+### Added
+
+- `App::aliasMiddleware()` and `Routing\MiddlewareAliases`: route and group middleware written as `name:a,b` strings (`role:admin`), resolved through a factory per alias.
+- `Database\EntityObserver`, `EntityChange` and `EntityChangeType` with `ArcanoManager::observe()`: observers see the entities written through `entityManager()` (created, updated with the changed fields, deleted) after each successful run, inside the caller's transaction.
+- `AuthRoutes(extensions: [...])`: `AuthRouteExtension`s registered under the account path itself, besides the `$social` one under `/oauth`.
+
 ## 0.8.0 - 2026-12-02
 
 Lean core: the optional integrations leave `pushinbr/nimbus` for their own
