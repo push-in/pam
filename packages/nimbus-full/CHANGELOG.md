@@ -4,6 +4,12 @@ All notable changes to `pushinbr/nimbus-full` are documented here.
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-02
+
+### Added
+
+- `pushinbr/nimbus-queue-dashboard` (^0.8): queue dashboard for database and Redis queues.
+
 ## 0.8.1 - 2026-12-02
 
 ### Added

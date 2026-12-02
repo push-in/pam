@@ -89,10 +89,7 @@ const LOCAL_PACKAGES: &[(&str, &str)] = &[
     ("pushinbr/nimbus-openapi", "nimbus-openapi"),
     ("pushinbr/nimbus-otel", "nimbus-otel"),
     ("pushinbr/nimbus-profiler", "nimbus-profiler"),
-    (
-        "pushinbr/nimbus-queue-dashboard",
-        "nimbus-queue-dashboard",
-    ),
+    ("pushinbr/nimbus-queue-dashboard", "nimbus-queue-dashboard"),
     ("pushinbr/nimbus-redis", "nimbus-redis"),
     ("pushinbr/nimbus-sentry", "nimbus-sentry"),
     ("pushinbr/nimbus-socialite", "nimbus-socialite"),

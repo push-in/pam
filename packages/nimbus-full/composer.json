@@ -27,6 +27,7 @@
         "pushinbr/nimbus-otel": "^0.8",
         "pushinbr/nimbus-permission": "^0.8",
         "pushinbr/nimbus-profiler": "^0.8",
+        "pushinbr/nimbus-queue-dashboard": "^0.8",
         "pushinbr/nimbus-redis": "^0.8",
         "pushinbr/nimbus-sentry": "^0.8",
         "pushinbr/nimbus-socialite": "^0.8",

@@ -24,6 +24,7 @@ pam composer require pushinbr/nimbus-full
 | `pushinbr/nimbus-notifications-webhook` | Signed webhook notification channel for Nimbus notifications. |
 | `pushinbr/nimbus-openapi` | OpenAPI 3.1 document, typed clients and compatibility checks generated from Nimbus routes. |
 | `pushinbr/nimbus-profiler` | Request profiler and development debug panel for Nimbus. |
+| `pushinbr/nimbus-queue-dashboard` | Queue dashboard for Nimbus: pending, running and failed jobs, retries, throughput and Prometheus gauges. |
 | `pushinbr/nimbus-sentry` | Sentry exception reporting with worker-safe scopes for Nimbus. |
 | `pushinbr/nimbus-otel` | OpenTelemetry traces and metrics for Nimbus requests, queries, jobs and HTTP calls. |
 | `pushinbr/nimbus-socialite` | OAuth 2 social login for Nimbus account routes, over league/oauth2-client. |

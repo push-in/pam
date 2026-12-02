@@ -47,6 +47,7 @@
         "pushinbr/nimbus-permission": "Roles and permissions with teams, Gate hook and role:/permission: middleware (Nimbus\\Permission).",
         "pushinbr/nimbus-profiler": "Request profiler and debug panel (Nimbus\\Profiler).",
         "pushinbr/nimbus-redis": "Redis connections and the Redis cache, session, lock, queue and rate limit drivers (Nimbus\\Redis).",
+        "pushinbr/nimbus-queue-dashboard": "Queue dashboard: pending, running and failed jobs, retries and throughput (Nimbus\\QueueDashboard).",
         "pushinbr/nimbus-sentry": "Sentry exception reporting (Nimbus\\Sentry).",
         "pushinbr/nimbus-socialite": "OAuth 2 social login (Nimbus\\Auth\\OAuth).",
         "pushinbr/nimbus-tenancy": "Tenant resolution and Arcano tenant scopes (Nimbus\\Tenancy).",
