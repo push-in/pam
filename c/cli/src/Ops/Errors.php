@@ -12,24 +12,24 @@ final class Errors
     /** CliError::Commands: PAM-E005, exit 70. */
     public static function command(string $message): Fail
     {
-        return new Fail(Fail::COMMAND, $message);
+        return new Fail($message, Fail::COMMAND);
     }
 
     /** CliError::Dev: PAM-E003, exit 70. */
     public static function dev(string $message): Fail
     {
-        return new Fail(Fail::DEVELOPMENT, $message);
+        return new Fail($message, Fail::DEVELOPMENT);
     }
 
     /** CliError::ScriptUnavailable: PAM-E001, exit 66. */
     public static function scriptUnavailable(string $message): Fail
     {
-        return new Fail(Fail::SCRIPT_UNAVAILABLE, $message);
+        return new Fail($message, Fail::SCRIPT_UNAVAILABLE);
     }
 
     /** CliError::NotAFile: PAM-E002, exit 66. */
     public static function notAFile(string $message): Fail
     {
-        return new Fail(Fail::NOT_A_FILE, $message);
+        return new Fail($message, Fail::NOT_A_FILE);
     }
 }
