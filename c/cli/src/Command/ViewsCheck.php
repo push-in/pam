@@ -6,7 +6,7 @@ namespace Pam\Cli\Command;
 
 use Pam\Cli\Command;
 use Pam\Cli\Io;
-use Pam\Cli\Ship\Composer;
+use Pam\Cli\Composer;
 use Pam\Cli\Ship\Runtime;
 
 /** `pam views:check [paths...]`: compiles every Nimbus view with pushinbr/nimbus's checker. */
@@ -30,6 +30,6 @@ final class ViewsCheck implements Command
         if (!@chdir($project['root'])) {
             throw Runtime::fail("cannot enter Composer project {$project['root']}: " . Runtime::osError($project['root']));
         }
-        return Runtime::passthru([Runtime::executable(), $checker, 'check', ...$args], $project['root']);
+        return Runtime::passthru([Runtime::binary(), $checker, 'check', ...$args], $project['root']);
     }
 }

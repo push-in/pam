@@ -3,7 +3,7 @@
 // Argument errors of distribution:sign, distribution:verify and
 // distribution:desktop-report.
 
-$bin = getenv('PAM_CLI_TEST_BIN') ?: readlink('/proc/self/exe');
+$bin = readlink('/proc/self/exe');
 
 foreach ([
     ['distribution:sign'],

@@ -5,11 +5,11 @@
 # key that the harness pins; installs go to a temporary PAM_INSTALL_DIR and
 # PAM_BIN_DIR, never to the real installation.
 #
-# Usage: c/cli/tests/self-update-test.sh   (PAM_REF_BIN selects the runtime)
+# Usage: c/cli/tests/self-update-test.sh   (PAM_BIN selects the binary, default c/build/bin/pam)
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-runtime=${PAM_REF_BIN:-pam}
+runtime=${PAM_BIN:-$(dirname -- "$(dirname -- "${here}")")/build/bin/pam}
 work=$(mktemp -d "${TMPDIR:-/tmp}/pam-self-update-test.XXXXXX")
 server_pid=
 cleanup() {
@@ -75,7 +75,7 @@ other_identity=$("${runtime}" -r '$seed = base64_decode(trim(file_get_contents($
         "dependencyInventory" => evidence("files/dependencies.txt"), "provenanceInventory" => evidence("files/provenance.sha256"),
         "installedBytes" => 1, "launchMillis" => 1, "firstSuccessMillis" => 1, "checks" => $checks,
     ], JSON_UNESCAPED_SLASHES);' "${evidence}" "${version}" "${architecture}" > "${evidence}/draft.json"
-(cd "${evidence}" && "${here}/pam-c" distribution:sign draft.json --key signing.key --output update.json >/dev/null)
+(cd "${evidence}" && "${runtime}" distribution:sign draft.json --key signing.key --output update.json >/dev/null)
 cp "${evidence}/update.json" "${work}/mirror/${version}/${root}.update.json"
 
 # --- TLS release server ------------------------------------------------------

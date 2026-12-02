@@ -6,7 +6,7 @@ namespace Pam\Cli\Command;
 
 use Pam\Cli\Command;
 use Pam\Cli\Io;
-use Pam\Cli\Ship\Project;
+use Pam\Cli\Project;
 use Pam\Cli\Ship\Release as Gates;
 use Pam\Cli\Ship\Runtime;
 

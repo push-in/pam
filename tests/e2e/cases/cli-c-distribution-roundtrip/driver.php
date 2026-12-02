@@ -4,7 +4,7 @@
 // signed manifest bytes are printed, so the candidate must produce exactly
 // the reference's Ed25519 signature and JSON.
 
-$bin = getenv('PAM_CLI_TEST_BIN') ?: readlink('/proc/self/exe');
+$bin = readlink('/proc/self/exe');
 
 function run(array $argv): void
 {

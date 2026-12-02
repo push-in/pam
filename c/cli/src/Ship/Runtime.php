@@ -5,79 +5,44 @@ declare(strict_types=1);
 namespace Pam\Cli\Ship;
 
 use Pam\Cli\Fail;
+use Pam\Cli\Paths;
+use Pam\Cli\Process;
+use Pam\Cli\Version;
 
 /**
- * Process-level facts and helpers shared by the ship commands: the running
- * `pam` executable, its version and install root, failures and child
- * processes.
+ * Helpers shared by the ship commands, on top of Pam\Cli\{Paths,Process,Version}.
  */
 final class Runtime
 {
-    /** Test hook: the `pam` executable that child gates run (null = this process). */
-    public static ?string $executable = null;
-
-    private static ?string $version = null;
-
     /** A command failure (PAM-E005, exit 70). */
     public static function fail(string $message): Fail
     {
-        return new Fail(Fail::COMMAND, $message);
+        return new Fail($message);
     }
 
     /** A missing script or path (PAM-E001, exit 66). */
     public static function unavailable(string $message): Fail
     {
-        return new Fail(Fail::SCRIPT_UNAVAILABLE, $message);
+        return new Fail($message, Fail::SCRIPT_UNAVAILABLE);
     }
 
-    /** The `pam` binary running this CLI (the C core in production). */
-    public static function executable(): string
-    {
-        if (self::$executable !== null) {
-            return self::$executable;
-        }
-        $self = @readlink('/proc/self/exe');
-        if (is_string($self) && $self !== '') {
-            return self::$executable = $self;
-        }
-        return self::$executable = PHP_BINARY !== '' ? PHP_BINARY : 'pam';
-    }
-
-    /** The real binary of this process (not a test wrapper). */
+    /** The running `pam` binary (the C core). */
     public static function binary(): string
     {
-        $self = @readlink('/proc/self/exe');
-        if (is_string($self) && $self !== '') {
-            return $self;
-        }
-        if (PHP_BINARY === '') {
-            throw self::fail('cannot locate the Pam executable');
-        }
-        return PHP_BINARY;
+        return Paths::binary();
     }
 
     /** `<root>` of `<root>/bin/pam`. */
     public static function installRoot(): string
     {
-        return dirname(self::binary(), 2);
+        return Paths::installRoot();
     }
 
     /** The running PAM version without the `v` prefix, e.g. `3.0.0`. */
     public static function version(): string
     {
-        if (self::$version !== null) {
-            return self::$version;
-        }
-        if (defined('Pam\\Cli\\VERSION')) {
-            return self::$version = (string) constant('Pam\\Cli\\VERSION');
-        }
-        $output = self::capture([self::binary(), '--version'], null, 1024);
-        if ($output['code'] === 0 && preg_match('/^pam (\S+)\s*$/', $output['stdout'], $match) === 1) {
-            return self::$version = $match[1];
-        }
-        throw self::fail('cannot determine the running PAM version');
+        return Version::current();
     }
-
     /** `x86_64-linux`, as Rust's `ARCH-OS`. */
     public static function target(): string
     {
@@ -107,17 +72,58 @@ final class Runtime
      * Runs a child with the inherited stdio and returns its exit code.
      *
      * @param list<string> $command
-     * @param array<string, string|false>|null $environment changes to apply (false removes)
+     * @param array<string, string|false>|null $changes environment changes (false removes)
      */
-    public static function passthru(array $command, ?string $directory = null, ?array $environment = null): int
+    public static function passthru(array $command, ?string $directory = null, ?array $changes = null): int
     {
-        $process = self::open($command, [STDIN, STDOUT, STDERR], $pipes, $directory, $environment);
-        if (!is_resource($process)) {
-            throw self::fail('cannot run ' . $command[0]);
+        fflush(STDOUT);
+        try {
+            return Process::run($command, $directory, self::environment($changes));
+        } finally {
+            self::resync();
         }
-        $status = proc_close($process);
-        self::resync();
-        return self::exitCode($status);
+    }
+
+    /**
+     * Runs a child, capturing at most $limit bytes of stdout and stderr.
+     *
+     * @param list<string> $command
+     * @return array{code: int, stdout: string, stderr: string, truncated: bool}
+     */
+    public static function capture(array $command, ?string $directory, int $limit, ?array $changes = null): array
+    {
+        try {
+            $result = Process::capture($command, $directory, self::environment($changes), null, $limit + 1);
+        } catch (Fail $error) {
+            return ['code' => -1, 'stdout' => '', 'stderr' => $error->getMessage(), 'truncated' => false];
+        }
+        $truncated = strlen($result['stdout']) > $limit || strlen($result['stderr']) > $limit;
+        return [
+            'code' => $result['code'],
+            'stdout' => substr($result['stdout'], 0, $limit),
+            'stderr' => substr($result['stderr'], 0, $limit),
+            'truncated' => $truncated,
+        ];
+    }
+
+    /**
+     * @param array<string, string|false>|null $changes
+     * @return array<string, string>|null
+     */
+    private static function environment(?array $changes): ?array
+    {
+        if ($changes === null) {
+            return null;
+        }
+        $environment = Process::environment();
+        foreach ($changes as $name => $value) {
+            if ($value === false) {
+                unset($environment[$name]);
+            } else {
+                $environment[$name] = $value;
+            }
+        }
+        return $environment;
     }
 
     /**
@@ -136,96 +142,11 @@ final class Runtime
         }
     }
 
-    /**
-     * Runs a child, capturing at most $limit bytes of stdout and stderr.
-     *
-     * @param list<string> $command
-     * @param array<string, string|false>|null $environment
-     * @return array{code: int, stdout: string, stderr: string, truncated: bool}
-     */
-    public static function capture(array $command, ?string $directory, int $limit, ?array $environment = null): array
-    {
-        $process = self::open(
-            $command,
-            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-            $pipes,
-            $directory,
-            $environment,
-        );
-        if (!is_resource($process)) {
-            return ['code' => -1, 'stdout' => '', 'stderr' => 'cannot start ' . $command[0], 'truncated' => false];
-        }
-        $buffers = [1 => '', 2 => ''];
-        $truncated = false;
-        stream_set_blocking($pipes[1], false);
-        stream_set_blocking($pipes[2], false);
-        $open = [1 => $pipes[1], 2 => $pipes[2]];
-        while ($open !== []) {
-            $read = array_values($open);
-            $write = $except = null;
-            if (@stream_select($read, $write, $except, 30) === false) {
-                break;
-            }
-            foreach ($open as $index => $pipe) {
-                $chunk = fread($pipe, 65536);
-                if ($chunk === false || ($chunk === '' && feof($pipe))) {
-                    fclose($pipe);
-                    unset($open[$index]);
-                    continue;
-                }
-                $room = $limit - strlen($buffers[$index]);
-                if (strlen($chunk) > $room) {
-                    $truncated = true;
-                    $chunk = substr($chunk, 0, max(0, $room));
-                }
-                $buffers[$index] .= $chunk;
-            }
-        }
-        return [
-            'code' => self::exitCode(proc_close($process)),
-            'stdout' => $buffers[1],
-            'stderr' => $buffers[2],
-            'truncated' => $truncated,
-        ];
-    }
-
-    private static function exitCode(int $status): int
-    {
-        return $status < 0 ? 70 : $status;
-    }
-
-    /**
-     * proc_open() with environment changes (false removes a variable).
-     *
-     * The changes are applied to this process and inherited by the child, as
-     * proc_open() drops empty values from an explicit environment array.
-     *
-     * @param list<string> $command
-     * @param array<string, string|false>|null $changes
-     * @return resource|false
-     */
-    public static function open(array $command, array $descriptors, ?array &$pipes, ?string $directory, ?array $changes)
-    {
-        $previous = [];
-        foreach ($changes ?? [] as $name => $value) {
-            $previous[$name] = getenv($name);
-            putenv($value === false ? $name : "{$name}={$value}");
-        }
-        try {
-            return @proc_open($command, $descriptors, $pipes, $directory);
-        } finally {
-            foreach ($previous as $name => $value) {
-                putenv($value === false ? $name : "{$name}={$value}");
-            }
-        }
-    }
-
     /** Prints the focused help of `pam help <command>` (stderr, from the C core). */
     public static function focusedHelp(string $command): int
     {
-        return self::passthru([self::executable(), 'help', $command]);
+        return self::passthru([self::binary(), 'help', $command]);
     }
-
     /** Rust `Path::display` of a path joined to a base, without normalization. */
     public static function join(string $base, string $path): string
     {

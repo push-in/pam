@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Pam\Cli\Ship;
 
+use Pam\Cli\Text;
+
 /**
  * Typed decoding of a JSON document (from Json::decode) that mirrors serde's
  * `deny_unknown_fields` structs: unknown or missing fields and wrong types
@@ -84,7 +86,7 @@ final class Strict
             is_bool($value) => 'boolean `' . ($value ? 'true' : 'false') . '`',
             is_int($value) => "integer `{$value}`",
             is_float($value) => "floating point `{$value}`",
-            is_string($value) => 'string ' . Project::debug($value),
+            is_string($value) => 'string ' . Text::debug($value),
             is_array($value) => 'sequence',
             default => 'map',
         };

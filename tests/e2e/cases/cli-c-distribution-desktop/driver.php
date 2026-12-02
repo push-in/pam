@@ -4,7 +4,7 @@
 // Desktop evidence bound to that report. verifiedAtUnix is the only
 // time-dependent value and is masked.
 
-$bin = getenv('PAM_CLI_TEST_BIN') ?: readlink('/proc/self/exe');
+$bin = readlink('/proc/self/exe');
 
 function run(array $argv): void
 {

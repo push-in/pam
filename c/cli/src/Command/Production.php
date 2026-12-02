@@ -6,7 +6,7 @@ namespace Pam\Cli\Command;
 
 use Pam\Cli\Command;
 use Pam\Cli\Io;
-use Pam\Cli\Ship\Project;
+use Pam\Cli\Project;
 use Pam\Cli\Ship\Runtime;
 
 /** `pam production certify [options]`: the package-provided `production:certify` suite. */
@@ -27,9 +27,9 @@ final class Production implements Command
             throw Runtime::fail("unknown production action: {$action}; expected certify");
         }
         $project = Project::current() ?? throw Runtime::fail('`pam production certify` must run inside a PAM project');
-        $command = $project->command('production:certify') ?? throw Runtime::fail(
+        $command = $project->findCommand('production:certify') ?? throw Runtime::fail(
             'this project does not provide production certification; install pushinbr/pam-native',
         );
-        return $project->run($command, $args);
+        return $command->run($project, $args, $io);
     }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pam\Cli\Ship;
 
 use Pam\Cli\Io;
+use Pam\Cli\Project;
 
 /** `pam release`, `pam package` and `pam release:verify` (port of src/ship.rs). */
 final class Release
@@ -13,7 +14,7 @@ final class Release
 
     public static function release(Project $project, bool $checkOnly, Io $io): int
     {
-        $executable = Runtime::executable();
+        $executable = Runtime::binary();
         $io->out("PAM release gate for {$project->label()}\n");
         if ($project->kind === Project::PRODUCT) {
             foreach (self::productReleaseCommands($checkOnly) as [$directory, $arguments]) {

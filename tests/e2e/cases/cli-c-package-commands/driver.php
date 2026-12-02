@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 // Multi-step e2e driver: runs the binary under test (the Rust reference when
 // recording, the candidate otherwise) and prints normalized results.
-$bin = getenv('PAM_CLI_TEST_BIN') ?: readlink('/proc/self/exe');
+$bin = readlink('/proc/self/exe');
 $case = getcwd();
 
 /** @return array{code: int, stdout: string, stderr: string} */

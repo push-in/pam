@@ -3,7 +3,7 @@
 // self-update argument validation; every case fails before any download (the
 // env file still points the release URLs at a closed local port).
 
-$bin = getenv('PAM_CLI_TEST_BIN') ?: readlink('/proc/self/exe');
+$bin = readlink('/proc/self/exe');
 
 foreach ([
     ['self-update', '--bogus'],

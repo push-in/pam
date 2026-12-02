@@ -7,7 +7,7 @@ namespace Pam\Cli\Command;
 use Pam\Cli\Command;
 use Pam\Cli\Io;
 use Pam\Cli\Ship\Bundle;
-use Pam\Cli\Ship\Project;
+use Pam\Cli\Project;
 use Pam\Cli\Ship\Runtime;
 
 /** `pam build [directory] [--output DIR] [--entry FILE]`. */

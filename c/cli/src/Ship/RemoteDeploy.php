@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Pam\Cli\Ship;
 
 use Pam\Cli\Io;
+use Pam\Cli\Project;
+use Pam\Cli\Text;
 
 /**
  * `pam deploy:remote HOST` (port of src/remote_deploy.rs): ships the project
@@ -423,14 +425,14 @@ final class RemoteDeploy
     {
         if ($host === '' || strlen($host) > 255 || str_starts_with($host, '-')
             || preg_match('/^[A-Za-z0-9@._\-\[\]:]+$/D', $host) !== 1) {
-            throw Runtime::fail('invalid deploy host ' . Project::debug($host));
+            throw Runtime::fail('invalid deploy host ' . Text::debug($host));
         }
     }
 
     private static function validateName(string $name): void
     {
         if ($name === '' || strlen($name) > 64 || preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/D', $name) !== 1) {
-            throw Runtime::fail('invalid application name ' . Project::debug($name) . "; use letters, digits, '.', '_' and '-'");
+            throw Runtime::fail('invalid application name ' . Text::debug($name) . "; use letters, digits, '.', '_' and '-'");
         }
     }
 
@@ -440,7 +442,7 @@ final class RemoteDeploy
         if ($path === '' || strlen($path) > 512 || str_starts_with($path, '-')
             || in_array('..', explode('/', $path), true)
             || preg_match('#^[A-Za-z0-9/._\-+@]+$#D', $path) !== 1) {
-            throw Runtime::fail("invalid {$label} " . Project::debug($path) . "; use letters, digits, '/', '.', '_', '-', '+' and '@'");
+            throw Runtime::fail("invalid {$label} " . Text::debug($path) . "; use letters, digits, '/', '.', '_', '-', '+' and '@'");
         }
     }
 }
