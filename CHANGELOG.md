@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `pam init` writes `pam.json` with `"$schema": "https://pamphp.com/schemas/pam.schema.json"`
+  (was the old `push-in.github.io/pam-docs` URL); the schema `$id` matches.
 - Nimbus 0.8, lean core: `pushinbr/nimbus` keeps the base framework and extension points; the
   optional integrations moved to twelve packages with the same namespaces
   (`pushinbr/nimbus-admin`, `-broadcasting`, `-notifications-push`, `-notifications-webhook`,
