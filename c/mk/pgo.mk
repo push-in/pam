@@ -23,6 +23,12 @@
 # LTO=1 the link prints "does not start with profile prefix" warnings for
 # its temporary files: harmless (the profile was read when compiling).
 
+# Measured 2026-12-02 (Core Ultra 9 185H, gcc 11.4, medians of 5-6 alternated
+# runs, P-cores pinned) PGO+LTO vs the -O2 static build: HTTP hello/JSON
+# +3.5% at 1 worker, +6%/+12% at 4 workers; hello.php -7%, CPU-bound
+# script -4% (an untrained one +2%); idle RSS of one process -10%;
+# stripped binary +2.6%.
+
 PGO ?=
 LTO ?=
 LTO_JOBS ?= 6
