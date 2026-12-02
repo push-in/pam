@@ -43,6 +43,7 @@ Assinatura: `new HttpException(int $status, ProblemCode $problemCode, string $me
 | 11 | `PayloadTooLarge` | 413 |
 | 12 | `UnsupportedMediaType` | 415 |
 | 13 | `CsrfTokenMismatch` | 419, token CSRF ausente ou errado |
+| 14 | `ServiceUnavailable` | 503 (ou o `--status` do `down`), aplicação em [manutenção](manutencao.md) |
 
 ## Validação
 

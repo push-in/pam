@@ -68,6 +68,8 @@ A liveness nunca consulta dependências: se o banco cair, o orquestrador tira os
 
 `NIMBUS_DRAIN_FILE=/tmp/drain` tira a instância do balanceamento manualmente: enquanto o arquivo existir, `/ready` responde 503 e o tráfego atual continua sendo atendido.
 
+Para tirar a aplicação inteira do ar durante uma migração ou troca de banco, use `bin/nimbus down` e `bin/nimbus up` com o `MaintenanceMiddleware`: todas as instâncias respondem 503 com `Retry-After`, e `/health`, `/ready` e `/metrics` continuam respondendo. Detalhes em [Modo de manutenção](manutencao.md).
+
 O control plane do master (`--admin-address`) oferece `/live`, `/ready` e `/startup` sem passar pelo PHP. Use os dois juntos: o control plane prova que os processos estão de pé; o `/ready` da aplicação prova que o banco responde.
 
 ## Dimensionamento
@@ -184,6 +186,8 @@ $telemetry->queueDepth('default', $queue->size(...));                           
 | `nimbus_workers` | gauge: workers que atenderam nos últimos 30 s |
 | `nimbus_queue_depth{queue}` | gauge lido na hora do scrape |
 | `nimbus_jobs_total{job, outcome}`, `nimbus_job_duration_seconds{job}` | contador e histograma |
+| `nimbus_db_query_duration_seconds{operation}` | histograma: duração que o driver mediu, por primeira palavra do SQL (`SELECT`, `INSERT`, ..., `OTHER`) |
+| `nimbus_cache_lookups_total{store, result}` | contador de leituras `hit`/`miss` dos stores passados por `$telemetry->cacheStore($store, 'redis')` |
 
 Dentro de um cluster PAM as séries ficam numa `Pam\Shared\Table` nomeada, de propriedade do master: um scrape de qualquer worker devolve o total da instância, e os contadores sobrevivem a reciclagens e reloads. Fora do PAM, cada processo tem o seu registro. Rotas entram pelo template (`/orders/{id}`), nunca pela URL concreta, e requisições sem rota contam como `unmatched`.
 
@@ -200,6 +204,8 @@ scrape_configs:
     authorization: { credentials_file: /etc/prometheus/pam-admin-token }
     static_configs: [{ targets: ['10.0.0.5:3010'] }]
 ```
+
+No Prometheus, o rótulo `job` das séries de jobs vira `exported_job` (colide com o `job` do scrape). Dashboards prontos do Grafana e a receita com Prometheus e Tempo: [Dashboards no Grafana](./grafana.md).
 
 Alertas sugeridos:
 

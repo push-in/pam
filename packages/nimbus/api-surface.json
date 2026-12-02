@@ -14462,6 +14462,7 @@
                 "NotFound": 4,
                 "PayloadTooLarge": 11,
                 "RateLimited": 6,
+                "ServiceUnavailable": 14,
                 "Timeout": 7,
                 "Unauthenticated": 2,
                 "UnsupportedMediaType": 12,
@@ -14539,7 +14540,8 @@
                 "InvalidSignature": 10,
                 "PayloadTooLarge": 11,
                 "UnsupportedMediaType": 12,
-                "CsrfTokenMismatch": 13
+                "CsrfTokenMismatch": 13,
+                "ServiceUnavailable": 14
             }
         },
         "Nimbus\\Http\\ProblemDetailsRenderer": {
@@ -15649,6 +15651,7 @@
             "parent": null,
             "interfaces": [
                 "Nimbus\\Jobs\\FailedJobRepository",
+                "Nimbus\\Jobs\\InspectableQueue",
                 "Nimbus\\Jobs\\JobDispatcher",
                 "Nimbus\\Jobs\\JobQueue"
             ],
@@ -15719,6 +15722,24 @@
                         {
                             "name": "envelope",
                             "type": "Nimbus\\Jobs\\JobEnvelope",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "counts": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "Nimbus\\Jobs\\QueueCounts",
+                    "parameters": [
+                        {
+                            "name": "now",
+                            "type": "int",
                             "byReference": false,
                             "variadic": false,
                             "optional": false,
@@ -15825,6 +15846,50 @@
                             "hasDefault": false
                         }
                     ]
+                },
+                "jobs": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "array",
+                    "parameters": [
+                        {
+                            "name": "state",
+                            "type": "Nimbus\\Jobs\\QueuedJobState",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "now",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "limit",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": 50,
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "name": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": []
                 },
                 "release": {
                     "static": false,
@@ -16166,6 +16231,82 @@
                 }
             }
         },
+        "Nimbus\\Jobs\\InspectableQueue": {
+            "kind": "interface",
+            "final": false,
+            "readonly": false,
+            "abstract": true,
+            "parent": null,
+            "interfaces": [
+                "Nimbus\\Jobs\\FailedJobRepository"
+            ],
+            "constants": [],
+            "properties": [],
+            "methods": {
+                "counts": {
+                    "static": false,
+                    "final": false,
+                    "abstract": true,
+                    "returnsReference": false,
+                    "return": "Nimbus\\Jobs\\QueueCounts",
+                    "parameters": [
+                        {
+                            "name": "now",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "jobs": {
+                    "static": false,
+                    "final": false,
+                    "abstract": true,
+                    "returnsReference": false,
+                    "return": "array",
+                    "parameters": [
+                        {
+                            "name": "state",
+                            "type": "Nimbus\\Jobs\\QueuedJobState",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "now",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "limit",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": 50,
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "name": {
+                    "static": false,
+                    "final": false,
+                    "abstract": true,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": []
+                }
+            }
+        },
         "Nimbus\\Jobs\\InvokableJobHandler": {
             "kind": "class",
             "final": true,
@@ -16272,6 +16413,24 @@
                         {
                             "name": "job",
                             "type": "Nimbus\\Jobs\\SerializableJob",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "nameOf": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "?string",
+                    "parameters": [
+                        {
+                            "name": "encoded",
+                            "type": "string",
                             "byReference": false,
                             "variadic": false,
                             "optional": false,
@@ -17139,6 +17298,84 @@
                 }
             }
         },
+        "Nimbus\\Jobs\\QueueCounts": {
+            "kind": "class",
+            "final": true,
+            "readonly": true,
+            "abstract": false,
+            "parent": null,
+            "interfaces": [],
+            "constants": [],
+            "properties": {
+                "delayed": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                },
+                "failed": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                },
+                "pending": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                },
+                "running": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                }
+            },
+            "methods": {
+                "__construct": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": null,
+                    "parameters": [
+                        {
+                            "name": "pending",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "delayed",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "running",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "failed",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                }
+            }
+        },
         "Nimbus\\Jobs\\QueueFake": {
             "kind": "class",
             "final": true,
@@ -17368,6 +17605,234 @@
                     "return": "void",
                     "parameters": []
                 }
+            }
+        },
+        "Nimbus\\Jobs\\QueuedJob": {
+            "kind": "class",
+            "final": true,
+            "readonly": true,
+            "abstract": false,
+            "parent": null,
+            "interfaces": [],
+            "constants": [],
+            "properties": {
+                "attempts": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                },
+                "availableAt": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                },
+                "id": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "string"
+                },
+                "lastFailureClass": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "?string"
+                },
+                "leaseUntil": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "?int"
+                },
+                "maximumAttempts": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                },
+                "name": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "?string"
+                },
+                "queue": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "string"
+                },
+                "state": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "Nimbus\\Jobs\\QueuedJobState"
+                }
+            },
+            "methods": {
+                "__construct": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": null,
+                    "parameters": [
+                        {
+                            "name": "id",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "queue",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "name",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "state",
+                            "type": "Nimbus\\Jobs\\QueuedJobState",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "attempts",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "maximumAttempts",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "availableAt",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "leaseUntil",
+                            "type": "?int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "lastFailureClass",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                }
+            }
+        },
+        "Nimbus\\Jobs\\QueuedJobState": {
+            "kind": "enum",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "parent": null,
+            "interfaces": [
+                "BackedEnum",
+                "UnitEnum"
+            ],
+            "constants": {
+                "Delayed": "delayed",
+                "Pending": "pending",
+                "Running": "running"
+            },
+            "properties": {
+                "name": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "string"
+                },
+                "value": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "string"
+                }
+            },
+            "methods": {
+                "cases": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "array",
+                    "parameters": []
+                },
+                "from": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "static",
+                    "parameters": [
+                        {
+                            "name": "value",
+                            "type": "int|string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "tryFrom": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "?static",
+                    "parameters": [
+                        {
+                            "name": "value",
+                            "type": "int|string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                }
+            },
+            "backingType": "string",
+            "cases": {
+                "Pending": "pending",
+                "Delayed": "delayed",
+                "Running": "running"
             }
         },
         "Nimbus\\Jobs\\RetryPolicy": {
@@ -17895,6 +18360,505 @@
                             "hasDefault": false
                         }
                     ]
+                }
+            }
+        },
+        "Nimbus\\Maintenance\\MaintenanceMiddleware": {
+            "kind": "class",
+            "final": true,
+            "readonly": true,
+            "abstract": false,
+            "parent": null,
+            "interfaces": [
+                "Pam\\Contracts\\Http\\MiddlewareInterface"
+            ],
+            "constants": {
+                "BYPASS_COOKIE": "nimbus_maintenance",
+                "BYPASS_HEADER": "x-maintenance-bypass",
+                "DEFAULT_EXCEPT": [
+                    "/health",
+                    "/ready",
+                    "/metrics",
+                    "/metrics/*"
+                ]
+            },
+            "properties": [],
+            "methods": {
+                "__construct": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": null,
+                    "parameters": [
+                        {
+                            "name": "mode",
+                            "type": "Nimbus\\Maintenance\\MaintenanceMode",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "except",
+                            "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": [
+                                "/health",
+                                "/ready",
+                                "/metrics",
+                                "/metrics/*"
+                            ],
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "fromEnvironment": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "self",
+                    "parameters": [
+                        {
+                            "name": "root",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "except",
+                            "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": [
+                                "/health",
+                                "/ready",
+                                "/metrics",
+                                "/metrics/*"
+                            ],
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "process": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "Pam\\Http\\Response",
+                    "parameters": [
+                        {
+                            "name": "request",
+                            "type": "Pam\\Http\\Request",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "response",
+                            "type": "Pam\\Http\\Response",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "next",
+                            "type": "Pam\\Contracts\\Http\\RequestHandlerInterface",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                }
+            }
+        },
+        "Nimbus\\Maintenance\\MaintenanceMode": {
+            "kind": "class",
+            "final": true,
+            "readonly": false,
+            "abstract": false,
+            "parent": null,
+            "interfaces": [],
+            "constants": {
+                "DEFAULT_FILE": "storage/framework/down"
+            },
+            "properties": [],
+            "methods": {
+                "__construct": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": null,
+                    "parameters": [
+                        {
+                            "name": "file",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "recheckSeconds",
+                            "type": "float",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": 1.0,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "clock",
+                            "type": "?Closure",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "active": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": []
+                },
+                "current": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "?Nimbus\\Maintenance\\MaintenanceState",
+                    "parameters": []
+                },
+                "down": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "state",
+                            "type": "Nimbus\\Maintenance\\MaintenanceState",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "file": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": []
+                },
+                "fromEnvironment": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "self",
+                    "parameters": [
+                        {
+                            "name": "root",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "up": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": []
+                }
+            }
+        },
+        "Nimbus\\Maintenance\\MaintenanceState": {
+            "kind": "class",
+            "final": true,
+            "readonly": true,
+            "abstract": false,
+            "parent": null,
+            "interfaces": [],
+            "constants": [],
+            "properties": {
+                "allow": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "array"
+                },
+                "message": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "?string"
+                },
+                "retryAfter": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "?int"
+                },
+                "secretHash": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "?string"
+                },
+                "since": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                },
+                "status": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "int"
+                }
+            },
+            "methods": {
+                "__construct": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": null,
+                    "parameters": [
+                        {
+                            "name": "since",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "status",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": 503,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "retryAfter",
+                            "type": "?int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "allow",
+                            "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": [],
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "message",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "secretHash",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "acceptsCookie": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": [
+                        {
+                            "name": "value",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "now",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "acceptsSecret": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": [
+                        {
+                            "name": "secret",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "allows": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": [
+                        {
+                            "name": "path",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "bypassCookie": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": [
+                        {
+                            "name": "expiresAt",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "fromArray": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "self",
+                    "parameters": [
+                        {
+                            "name": "data",
+                            "type": "mixed",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "hashSecret": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": [
+                        {
+                            "name": "secret",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "matches": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": [
+                        {
+                            "name": "path",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "patterns",
+                            "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "toArray": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "array",
+                    "parameters": []
                 }
             }
         },

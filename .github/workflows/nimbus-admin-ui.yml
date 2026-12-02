@@ -1,0 +1,62 @@
+name: nimbus-admin UI
+
+# pushinbr/nimbus-admin ships its Vue app pre-built in resources/dist, so
+# applications need no Node. This job rebuilds it from packages/nimbus-admin/ui
+# with the lockfile and fails when the committed build differs from the source
+# (run `npm ci && npm run build` in packages/nimbus-admin/ui and commit
+# resources/dist) or when the gzip size of its JS + CSS exceeds the budget in
+# ui/package.json (`sizeBudget.gzipBytes`).
+
+on:
+  pull_request:
+    paths:
+      - 'packages/nimbus-admin/ui/**'
+      - 'packages/nimbus-admin/resources/dist/**'
+      - '.github/workflows/nimbus-admin-ui.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/nimbus-admin/ui/**'
+      - 'packages/nimbus-admin/resources/dist/**'
+      - '.github/workflows/nimbus-admin-ui.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nimbus-admin-ui-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build matches resources/dist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: packages/nimbus-admin/ui
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: packages/nimbus-admin/ui/package-lock.json
+      - name: Install (lockfile only)
+        run: npm ci --no-audit --no-fund
+      - name: Build and check the size budget
+        run: npm run build
+      - name: The committed build matches the source
+        working-directory: .
+        run: |
+          git diff --exit-code --stat -- packages/nimbus-admin/resources/dist
+          untracked=$(git ls-files --others --exclude-standard -- packages/nimbus-admin/resources/dist)
+          if [ -n "$untracked" ]; then
+            echo "Files built but not committed:" >&2
+            echo "$untracked" >&2
+            exit 1
+          fi

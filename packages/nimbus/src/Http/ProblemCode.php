@@ -19,4 +19,5 @@ enum ProblemCode: int
     case PayloadTooLarge = 11;
     case UnsupportedMediaType = 12;
     case CsrfTokenMismatch = 13;
+    case ServiceUnavailable = 14;
 }

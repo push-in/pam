@@ -8,23 +8,28 @@ use Nimbus\Admin\Admin;
 use Nimbus\Admin\AdminAction;
 use Nimbus\Admin\AdminController;
 use Nimbus\Admin\AdminField;
+use Nimbus\Admin\AdminMeta;
 use Nimbus\Admin\AdminMiddleware;
 use Nimbus\Admin\AdminPanel;
 use Nimbus\Admin\AdminResource;
+use Nimbus\Admin\AdminShell;
+use Nimbus\Admin\AdminToolMiddleware;
 use Nimbus\Admin\EntityMetadata;
 use Nimbus\App;
 use Nimbus\Auth\Authenticator;
 use Nimbus\Auth\Principal;
 use Nimbus\Auth\SessionAuthenticator;
 use Nimbus\Database\ArcanoManager;
+use Nimbus\RouteRegistrar;
 use Nimbus\Session\MemorySessionStore;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestClient;
-use Nimbus\Testing\TestResponse;
 use Nimbus\Tests\Fixtures\Arcano\Author;
 use Nimbus\Tests\Fixtures\Arcano\Post;
 use Nimbus\Tests\Testing\ArcanoTestCase;
 use Nimbus\Validation\Attributes\Min;
+use Pam\Http\Request;
+use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
 
 #[CoversClass(Admin::class)]
@@ -33,148 +38,316 @@ use PHPUnit\Framework\Attributes\CoversClass;
 #[CoversClass(AdminField::class)]
 #[CoversClass(AdminAction::class)]
 #[CoversClass(AdminController::class)]
+#[CoversClass(AdminMeta::class)]
 #[CoversClass(AdminMiddleware::class)]
+#[CoversClass(AdminToolMiddleware::class)]
+#[CoversClass(AdminShell::class)]
 #[CoversClass(EntityMetadata::class)]
 final class AdminPanelTest extends ArcanoTestCase
 {
-    public function testGuestsAreSentToTheLoginPageAndNonAdminsGet403(): void
+    public function testGuestsGet401OnTheApiAndTheLoginRedirectOnTheShell(): void
     {
-        $this->client()->get('/admin/posts?q=x')->assertRedirect('/login?redirect=%2Fadmin%2Fposts%3Fq%3Dx');
-        $this->client()->postJson('/admin/posts', [])->assertStatus(419);
+        $this->client()->getJson('/admin/api/meta')->assertUnauthorized();
+        $this->client()->getJson('/admin/api/resources/posts')->assertUnauthorized();
+        $this->client()->get('/admin/resources/posts?q=x')->assertRedirect('/login?redirect=%2Fadmin%2Fresources%2Fposts%3Fq%3Dx');
+        $this->client()->get('/admin')->assertRedirect('/login?redirect=%2Fadmin');
+        $this->client()->postJson('/admin/api/resources/posts', [])->assertStatus(419);
 
         $this->actingAs(new AdminUser('guest', admin: false));
-        $this->client()->get('/admin')->assertForbidden()->assertSee('You are not allowed to do this.');
-        $this->client()->getJson('/admin/posts')->assertForbidden()->assertJsonPath('code', 3);
+        $this->client()->get('/admin')->assertForbidden()
+            ->assertHeader('content-type', 'text/html; charset=utf-8')
+            ->assertSee('You are not allowed to do this.');
+        $this->client()->getJson('/admin/api/meta')->assertForbidden()->assertJsonPath('code', 3);
+        $this->client()->getJson('/admin/api/tools/logs')->assertForbidden();
     }
 
-    public function testDashboardListsResourcesWithCounts(): void
+    public function testMetaDescribesTheResourcesFieldsAndTexts(): void
     {
-        $this->seedPosts();
         $this->actingAs(new AdminUser('root'));
-
-        $this->client()->get('/admin')->assertOk()
-            ->assertSee('<a href="/admin/authors">Authors</a>', false)
-            ->assertSee('3 records')
-            ->assertSee('2 records')
+        $meta = $this->client()->getJson('/admin/api/meta')->assertOk()
             ->assertHeader('cache-control', 'no-store, private')
-            ->assertHeader('x-frame-options', 'DENY');
-        $this->client()->get('/admin/nothing')->assertNotFound();
+            ->assertHeader('x-frame-options', 'DENY')
+            ->assertJsonPath('title', 'Back office')
+            ->assertJsonPath('locale', 'en')
+            ->assertJsonPath('messages.save', 'Store')
+            ->assertJsonPath('messages.queue_retry', 'Retry')
+            ->assertJsonPath('csrf.header', 'X-CSRF-TOKEN')
+            ->assertJsonPath('user.name', 'root')
+            ->assertJsonPath('resources.0.slug', 'authors')
+            ->assertJsonPath('resources.0.perPage', 1)
+            ->assertJsonPath('resources.0.defaultSort', ['field' => 'name', 'dir' => 'desc'])
+            ->assertJsonPath('resources.1.slug', 'posts')
+            ->assertJsonPath('resources.1.singular', 'Post')
+            ->assertJsonPath('resources.1.primaryKey', 'id')
+            ->assertJsonPath('resources.1.searchable', true)
+            ->assertJsonPath('resources.1.defaultSort', ['field' => 'id', 'dir' => 'desc'])
+            ->assertJsonPath('resources.1.actions', [['name' => 'publish', 'label' => 'Publish', 'confirm' => false]])
+            ->assertJsonPath('resources.1.can', ['create' => true, 'update' => true, 'delete' => true]);
+        self::assertMatchesRegularExpression('/^[A-Za-z0-9]{40}$/', (string) $meta->json('csrf.token'));
+
+        $fields = $meta->json('resources.1.fields');
+        self::assertIsArray($fields);
+        self::assertSame(['id', 'title', 'published', 'author'], array_column($fields, 'name'));
+        self::assertSame([
+            'name' => 'title', 'label' => 'Title', 'type' => 'text', 'required' => true, 'nullable' => false,
+            'readonly' => false, 'maxLength' => 255, 'help' => '', 'options' => null, 'relation' => null,
+            'list' => true, 'form' => true, 'sortable' => true, 'filterable' => false,
+        ], $fields[1]);
+        self::assertSame(['resource' => 'authors'], $fields[3]['relation']);
+        self::assertTrue($fields[3]['filterable']);
+        self::assertSame('id', $fields[0]['type']);
+        self::assertTrue($fields[0]['readonly']);
     }
 
     public function testListSearchesFiltersSortsAndPaginates(): void
     {
-        $this->seedPosts();
+        $posts = $this->seedPosts();
         $this->actingAs(new AdminUser('root'));
 
-        $page = $this->client()->get('/admin/posts')->assertOk()
-            ->assertSee('Hello PAM')
-            ->assertSee('Ada')
-            ->assertSee('>Publish</option>', false)
-            ->assertSee('name="f[published]"', false);
-        self::assertLessThan(strpos($page->body(), 'Hello PAM'), strpos($page->body(), 'Draft notes'), 'Newest first by default.');
+        $list = $this->client()->getJson('/admin/api/resources/posts')->assertOk()
+            ->assertJsonPath('meta', ['total' => 3, 'page' => 1, 'perPage' => 25, 'lastPage' => 1])
+            ->assertJsonPath('data.0.title', 'Draft notes')
+            ->assertJsonPath('data.2.title', 'Hello PAM');
+        self::assertSame([
+            'id' => (string) $posts['hello'],
+            'title' => 'Hello PAM',
+            'values' => ['id' => $posts['hello'], 'title' => 'Hello PAM', 'published' => true, 'author' => (string) $posts['ada']],
+            'display' => ['id' => (string) $posts['hello'], 'title' => 'Hello PAM', 'published' => 'Yes', 'author' => 'Ada'],
+            'can' => ['update' => true, 'delete' => true],
+        ], $list->json('data.2'));
 
-        $this->client()->get('/admin/posts?q=pam')->assertSee('Hello PAM')->assertDontSee('Draft notes');
-        $this->client()->get('/admin/posts?f[published]=0')->assertSee('Draft notes')->assertDontSee('Hello PAM');
-        $grace = $this->arcano()->select(Author::class)->where('name', 'Grace')->fetchOne();
-        self::assertInstanceOf(Author::class, $grace);
-        $this->client()->get('/admin/posts?f[author]=' . $grace->id)->assertSee('Release notes')->assertDontSee('Hello PAM');
+        self::assertSame(['Hello PAM'], $this->titles('/admin/api/resources/posts?q=pam'));
+        self::assertSame(['Draft notes', 'Release notes'], $this->titles('/admin/api/resources/posts?filter[published]=0'));
+        self::assertSame(['Release notes'], $this->titles('/admin/api/resources/posts?filter[author]=' . $posts['grace']));
+        self::assertSame(['Draft notes', 'Hello PAM', 'Release notes'], $this->titles('/admin/api/resources/posts?sort=title&dir=asc'));
+        self::assertSame(['Draft notes', 'Release notes', 'Hello PAM'], $this->titles('/admin/api/resources/posts?sort=nope'), 'Unknown sort keeps the default.');
+        self::assertSame(['Hello PAM'], $this->titles('/admin/api/resources/posts?perPage=1&page=2&sort=title&dir=desc'));
 
-        $sorted = $this->client()->get('/admin/posts?sort=title&dir=asc')->assertOk()->body();
-        self::assertLessThan(strpos($sorted, 'Hello PAM'), strpos($sorted, 'Draft notes'));
-        self::assertStringContainsString('aria-sort="ascending"', $sorted);
-
-        $authors = $this->client()->get('/admin/authors')->assertOk()->assertSee('Page 1 of 2')->assertSee('rel="next"', false);
-        self::assertStringNotContainsString('Ada', $authors->body(), 'Authors sort by name descending, one per page.');
-        $this->client()->get('/admin/authors?page=2')->assertSee('Ada');
+        $this->client()->getJson('/admin/api/resources/authors')->assertOk()
+            ->assertJsonPath('meta', ['total' => 2, 'page' => 1, 'perPage' => 1, 'lastPage' => 2])
+            ->assertJsonPath('data.0.title', 'Grace');
+        $this->client()->getJson('/admin/api/resources/authors?page=2')->assertJsonPath('data.0.title', 'Ada');
+        $this->client()->getJson('/admin/api/resources/authors?perPage=5000')->assertJsonPath('meta.perPage', 100);
+        $this->client()->getJson('/admin/api/resources/nothing')->assertNotFound();
+        $this->client()->getJson('/admin/api/resources/posts/' . $posts['hello'])->assertOk()->assertJsonPath('data.title', 'Hello PAM');
+        $this->client()->getJson('/admin/api/resources/posts/9999')->assertNotFound();
     }
 
     public function testCreateValidatesAndStores(): void
     {
-        $this->seedPosts();
+        $posts = $this->seedPosts();
         $this->actingAs(new AdminUser('root'));
-        [$browser, $token] = $this->browser('/admin/posts/create');
+        [$browser, $headers] = $this->browser();
 
-        $invalid = $browser->post('/admin/posts', ['_token' => $token, 'title' => '', 'author' => '999', 'published' => '1'])
-            ->assertRedirect('/admin/posts/create');
-        $browser = $browser->withCookiesFrom($invalid);
-        $browser->get('/admin/posts/create')->assertOk()
-            ->assertSee('The Title field is required.')
-            ->assertSee('The Author field is invalid.')
-            ->assertSee('aria-invalid="true"', false);
+        $browser->postJson('/admin/api/resources/posts', ['title' => '', 'author' => 999, 'published' => true], $headers)
+            ->assertUnprocessableEntity()
+            ->assertHeader('content-type', 'application/problem+json; charset=utf-8')
+            ->assertJsonValidationErrors(['title' => 'The Title field is required.', 'author' => 'The Author field is invalid.']);
+        $browser->postJson('/admin/api/resources/posts', ['title' => str_repeat('x', 256), 'author' => $posts['ada']], $headers)
+            ->assertJsonValidationErrors(['title' => 'at most 255 characters']);
 
-        $author = $this->arcano()->select(Author::class)->where('name', 'Ada')->fetchOne();
-        self::assertInstanceOf(Author::class, $author);
-        $browser->post('/admin/posts', ['_token' => $token, 'title' => 'Fresh', 'author' => (string) $author->id, 'published' => '0'])
-            ->assertRedirect('/admin/posts');
-        $this->assertDatabaseHas('posts', ['title' => 'Fresh', 'author_id' => $author->id, 'published' => false]);
-        $browser->get('/admin/posts')->assertSee('Fresh created.');
+        $created = $browser->postJson('/admin/api/resources/posts', ['title' => 'Fresh', 'author' => (string) $posts['ada'], 'published' => false, 'id' => 77], $headers)
+            ->assertCreated()
+            ->assertJsonPath('data.title', 'Fresh')
+            ->assertJsonPath('data.values.author', (string) $posts['ada'])
+            ->assertJsonPath('data.display.published', 'No');
+        self::assertNotSame('77', $created->json('data.id'), 'The primary key is never written.');
+        $this->assertDatabaseHas('posts', ['title' => 'Fresh', 'author_id' => $posts['ada'], 'published' => false]);
 
-        // An AdminResource Input-less rule: author names need at least 2 characters.
-        $browser->post('/admin/authors', ['_token' => $token, 'name' => 'X'])->assertRedirect('/admin/authors/create');
+        // AuthorAdmin adds a rule: names need at least 2 characters.
+        $browser->postJson('/admin/api/resources/authors', ['name' => 'X'], $headers)->assertUnprocessableEntity()->assertJsonValidationErrors(['name']);
         $this->assertDatabaseMissing('authors', ['name' => 'X']);
     }
 
-    public function testCsrfTokenIsRequired(): void
+    public function testWritesNeedTheCsrfToken(): void
     {
         $this->actingAs(new AdminUser('root'));
-        [$browser] = $this->browser('/admin/authors/create');
+        [$browser] = $this->browser();
 
-        $browser->post('/admin/authors', ['name' => 'No token'])->assertStatus(419);
-        $browser->post('/admin/authors', ['name' => 'Wrong', '_token' => str_repeat('a', 40)])->assertStatus(419);
+        $browser->postJson('/admin/api/resources/authors', ['name' => 'No token'])->assertStatus(419);
+        $browser->postJson('/admin/api/resources/authors', ['name' => 'Wrong'], ['X-CSRF-TOKEN' => str_repeat('a', 40)])->assertStatus(419);
         $this->assertDatabaseCount('authors', 0);
     }
 
-    public function testEditUpdatesAndPoliciesProtectRecords(): void
+    public function testUpdateAndPoliciesProtectRecords(): void
     {
         $posts = $this->seedPosts();
         $this->actingAs(new AdminUser('root'));
-        [$browser, $token] = $this->browser('/admin/posts/' . $posts['draft'] . '/edit');
+        [$browser, $headers] = $this->browser();
 
-        $browser->get('/admin/posts/' . $posts['draft'] . '/edit')->assertOk()
-            ->assertSee('value="Draft notes"', false)
-            ->assertSee('name="_method" value="PUT"', false);
-        $browser->post('/admin/posts/' . $posts['draft'], ['_token' => $token, '_method' => 'PUT', 'title' => 'Edited', 'author' => (string) $posts['ada'], 'published' => '1'])
-            ->assertRedirect('/admin/posts');
-        $this->assertDatabaseHas('posts', ['id' => $posts['draft'], 'title' => 'Edited', 'published' => true]);
+        $browser->putJson('/admin/api/resources/posts/' . $posts['draft'], ['title' => 'Edited', 'author' => $posts['grace'], 'published' => true], $headers)
+            ->assertOk()->assertJsonPath('data.title', 'Edited')->assertJsonPath('data.display.author', 'Grace');
+        $this->assertDatabaseHas('posts', ['id' => $posts['draft'], 'title' => 'Edited', 'published' => true, 'author_id' => $posts['grace']]);
+        $browser->patchJson('/admin/api/resources/posts/' . $posts['draft'], ['title' => 'Patched'], $headers)->assertOk();
+        $this->assertDatabaseHas('posts', ['id' => $posts['draft'], 'title' => 'Patched', 'published' => true, 'author_id' => $posts['grace']]);
+        $browser->putJson('/admin/api/resources/posts/' . $posts['draft'], ['title' => 'No author'], $headers)
+            ->assertUnprocessableEntity()->assertJsonValidationErrors(['author']);
 
-        // PostPolicy: only the owner of the "editor" role may change published posts.
+        // PostPolicy: only root may change published posts.
         $this->actingAs(new AdminUser('editor'));
-        [$editor, $editorToken] = $this->browser('/admin/posts');
-        $editor->get('/admin/posts/' . $posts['hello'] . '/edit')->assertForbidden();
-        $editor->post('/admin/posts/' . $posts['hello'], ['_token' => $editorToken, '_method' => 'PUT', 'title' => 'Nope'])->assertForbidden();
-        $editor->post('/admin/posts/' . $posts['hello'], ['_token' => $editorToken, '_method' => 'DELETE'])->assertForbidden();
+        [$editor, $editorHeaders] = $this->browser();
+        $editor->getJson('/admin/api/resources/posts?sort=title&dir=asc')->assertOk()
+            ->assertJsonPath('data.0.title', 'Hello PAM')
+            ->assertJsonPath('data.0.can', ['update' => false, 'delete' => false])
+            ->assertJsonPath('data.2.title', 'Release notes')
+            ->assertJsonPath('data.2.can', ['update' => true, 'delete' => true]);
+        $editor->putJson('/admin/api/resources/posts/' . $posts['hello'], ['title' => 'Nope'], $editorHeaders)->assertForbidden();
+        $editor->deleteJson('/admin/api/resources/posts/' . $posts['hello'], null, $editorHeaders)->assertForbidden();
         $this->assertDatabaseHas('posts', ['id' => $posts['hello'], 'title' => 'Hello PAM']);
-        $editor->get('/admin/posts/9999/edit')->assertNotFound();
+        $editor->putJson('/admin/api/resources/posts/9999', ['title' => 'Nope'], $editorHeaders)->assertNotFound();
     }
 
     public function testDeleteAndBulkActions(): void
     {
         $posts = $this->seedPosts();
         $this->actingAs(new AdminUser('root'));
-        [$browser, $token] = $this->browser('/admin/posts');
+        [$browser, $headers] = $this->browser();
 
-        $browser->post('/admin/posts/' . $posts['draft'], ['_token' => $token, '_method' => 'DELETE'])->assertRedirect('/admin/posts');
+        $browser->deleteJson('/admin/api/resources/posts/' . $posts['draft'], null, $headers)->assertNoContent();
         $this->assertDatabaseMissing('posts', ['id' => $posts['draft']]);
 
-        $browser->post('/admin/posts/bulk', ['_token' => $token, 'action' => 'publish', 'ids' => [(string) $posts['release']]])
-            ->assertRedirect('/admin/posts');
+        $browser->postJson('/admin/api/resources/posts/bulk', ['action' => 'publish', 'ids' => [$posts['release']]], $headers)
+            ->assertOk()->assertExactJson(['message' => '1 published.', 'count' => 1]);
         $this->assertDatabaseHas('posts', ['id' => $posts['release'], 'published' => true]);
-        $browser->get('/admin/posts')->assertSee('1 published.');
 
-        $browser->post('/admin/posts/bulk', ['_token' => $token, 'action' => 'delete', 'ids' => [(string) $posts['hello'], (string) $posts['release']], '_back' => '?page=1'])
-            ->assertRedirect('/admin/posts?page=1');
+        $browser->postJson('/admin/api/resources/posts/bulk', ['action' => 'delete', 'ids' => [(string) $posts['hello'], (string) $posts['release']]], $headers)
+            ->assertOk()->assertJsonPath('message', '2 records deleted.');
         $this->assertDatabaseCount('posts', 0);
-        $browser->post('/admin/posts/bulk', ['_token' => $token, 'action' => 'explode', 'ids' => ['1']])->assertNotFound();
+        $browser->postJson('/admin/api/resources/posts/bulk', ['action' => 'explode', 'ids' => ['1']], $headers)->assertNotFound();
+        $browser->postJson('/admin/api/resources/posts/bulk', ['action' => 'delete', 'ids' => []], $headers)
+            ->assertJsonValidationErrors(['ids' => 'Select at least one record.']);
+        $browser->postJson('/admin/api/resources/posts/bulk', ['action' => 'delete', 'ids' => array_map('strval', range(1, 1001))], $headers)
+            ->assertJsonValidationErrors(['ids']);
     }
 
-    public function testAssetsAndDefaultFields(): void
+    public function testRelationOptions(): void
     {
-        $this->client()->get('/admin/_assets/admin.css')->assertOk()
-            ->assertHeader('content-type', 'text/css; charset=utf-8')
-            ->assertSee('prefers-color-scheme: dark');
-        $css = (string) file_get_contents(dirname(__DIR__, 2) . '/resources/admin/admin.css');
-        self::assertDoesNotMatchRegularExpression('/radial-gradient|conic-gradient/', $css);
+        $posts = $this->seedPosts();
+        $this->actingAs(new AdminUser('root'));
 
+        $this->client()->getJson('/admin/api/resources/posts/options/author')->assertOk()->assertExactJson(['data' => [
+            ['value' => (string) $posts['ada'], 'label' => 'Ada'],
+            ['value' => (string) $posts['grace'], 'label' => 'Grace'],
+        ]]);
+        $this->client()->getJson('/admin/api/resources/posts/options/author?q=gra')->assertExactJson(['data' => [
+            ['value' => (string) $posts['grace'], 'label' => 'Grace'],
+        ]]);
+        $this->client()->getJson('/admin/api/resources/posts/options/title')->assertNotFound();
+    }
+
+    public function testToolsAreListedAndRoutedByAbility(): void
+    {
+        $this->actingAs(new AdminUser('root'));
+        $this->client()->getJson('/admin/api/meta')->assertJsonPath('tools', [
+            ['name' => 'queues', 'label' => 'Queues', 'endpoint' => '/admin/api/tools/queues'],
+            ['name' => 'logs', 'label' => 'Logs', 'endpoint' => '/admin/api/tools/logs'],
+        ]);
+        $this->client()->getJson('/admin/api/tools/queues')->assertOk()->assertExactJson(['tool' => 'queues', 'user' => 'root']);
+        $this->client()->getJson('/admin/api/tools/queues/default/jobs')->assertOk()->assertExactJson(['queue' => 'default']);
+        $this->client()->getJson('/admin/api/tools/secret')->assertForbidden();
+        $this->client()->postJson('/admin/api/tools/queues/default/retry')->assertStatus(419);
+        [$browser, $headers] = $this->browser();
+        $browser->postJson('/admin/api/tools/queues/default/retry', [], $headers)->assertOk()->assertExactJson(['retried' => 'default']);
+
+        // `viewQueues` is root's only; `viewSecret` has no Gate rule, so the user's can() does not open it.
+        $this->actingAs(new AdminUser('editor'));
+        $this->client()->getJson('/admin/api/meta')->assertJsonPath('tools', [
+            ['name' => 'logs', 'label' => 'Logs', 'endpoint' => '/admin/api/tools/logs'],
+        ]);
+        $this->client()->getJson('/admin/api/tools/queues')->assertForbidden();
+        $this->client()->getJson('/admin/api/tools/logs')->assertOk();
+        $this->client()->getJson('/admin/api/tools/secret')->assertForbidden();
+    }
+
+    public function testToolNamesAreValidated(): void
+    {
+        $panel = Admin::panel(new App(false), '/other');
+        $panel->tool('stats', 'Stats', static function (RouteRegistrar $routes): void {
+        });
+        $this->expectException(\LogicException::class);
+        $panel->tool('stats', 'Stats', static function (RouteRegistrar $routes): void {
+        });
+    }
+
+    public function testToolNamesMustBeSlugs(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        Admin::panel(new App(false), '/other')->tool('../x', 'X', static function (RouteRegistrar $routes): void {
+        });
+    }
+
+    public function testTheShellServesTheVueAppUnderThePrefix(): void
+    {
+        $this->actingAs(new AdminUser('root'));
+        foreach (['/admin', '/admin/', '/admin/resources/posts', '/admin/tools/queues'] as $path) {
+            $page = $this->client()->get($path)->assertOk()
+                ->assertHeader('content-type', 'text/html; charset=utf-8')
+                ->assertHeader('cache-control', 'no-store, private')
+                ->assertHeader('content-security-policy', AdminMiddleware::CSP)
+                ->assertSee('<title>Back office</title>', false)
+                ->assertSee('data-base="/admin"', false)
+                ->assertSee('data-api="/admin/api"', false)
+                ->assertSee('src="/admin/assets/index-', false)
+                ->assertDontSee('"./assets/', false);
+            self::assertStringNotContainsString('<script>', $page->body(), 'No inline script: the CSP allows only same-origin files.');
+        }
+        $this->client()->getJson('/admin/api/nothing')->assertNotFound()->assertHeader('content-type', 'application/problem+json; charset=utf-8');
+    }
+
+    public function testAssetsAreServedImmutableAndSafely(): void
+    {
+        $assets = array_values(array_filter(
+            scandir(AdminShell::DIST . '/assets') ?: [],
+            static fn (string $name): bool => str_starts_with($name, 'index-') && str_ends_with($name, '.js'),
+        ));
+        self::assertNotSame([], $assets, 'resources/dist is built.');
+        $file = $assets[0];
+        $content = (string) file_get_contents(AdminShell::DIST . '/assets/' . $file);
+
+        // Public, like any static file: guests load them too.
+        $plain = $this->client()->get('/admin/assets/' . $file)->assertOk()
+            ->assertHeader('content-type', 'text/javascript; charset=utf-8')
+            ->assertHeader('cache-control', 'public, max-age=31536000, immutable')
+            ->assertHeader('x-content-type-options', 'nosniff')
+            ->assertHeaderMissing('content-encoding');
+        self::assertSame($content, $plain->body());
+        $gzip = $this->client()->get('/admin/assets/' . $file, ['accept-encoding' => 'br, gzip'])->assertOk()
+            ->assertHeader('content-encoding', 'gzip')
+            ->assertHeader('vary', 'accept-encoding');
+        self::assertSame($content, gzdecode($gzip->body()));
+        $this->client()->get('/admin/assets/' . $file, ['accept-encoding' => 'gzip;q=0'])->assertHeaderMissing('content-encoding');
+
+        $css = array_filter(scandir(AdminShell::DIST . '/assets') ?: [], static fn (string $name): bool => str_ends_with($name, '.css'));
+        foreach ($css as $name) {
+            $this->client()->get('/admin/assets/' . $name)->assertOk()->assertHeader('content-type', 'text/css; charset=utf-8');
+            self::assertDoesNotMatchRegularExpression('/radial-gradient|conic-gradient/', (string) file_get_contents(AdminShell::DIST . '/assets/' . $name));
+        }
+
+        foreach (['missing.js', '.hidden.js', '..%2Fcomposer.json', '..%2F..%2Fsrc%2FAdmin%2FAdmin.php', '%2E%2E%2Findex.html', 'index.html', '../index.html', '../../composer.json'] as $attempt) {
+            self::assertSame(404, $this->client()->get('/admin/assets/' . $attempt)->status(), $attempt);
+        }
+    }
+
+    public function testTheViewsArgumentIsDeprecatedAndIgnored(): void
+    {
+        $notices = [];
+        set_error_handler(static function (int $level, string $message) use (&$notices): bool {
+            $notices[] = $message;
+            return true;
+        }, E_USER_DEPRECATED);
+        try {
+            Admin::panel(new App(false), '/legacy', views: __DIR__);
+            Admin::panel(new App(false), '/current');
+        } finally {
+            restore_error_handler();
+        }
+        self::assertCount(1, $notices);
+        self::assertStringContainsString('pushinbr/nimbus-admin 0.8.2', $notices[0]);
+        self::assertStringContainsString('$views argument of Admin::panel() is ignored', $notices[0]);
+    }
+
+    public function testDefaultFields(): void
+    {
         $metadata = EntityMetadata::of($this->arcano()->orm()->getSchema(), Post::class);
         self::assertSame('id', $metadata->primaryKey);
         self::assertSame(['id', 'title', 'published', 'author'], array_keys($metadata->fields));
@@ -207,25 +380,43 @@ final class AdminPanelTest extends ArcanoTestCase
         $container->instance(Authenticator::class, new SessionAuthenticator($container, static fn (string $id): ?Principal => null));
         $app->gate()
             ->define('viewAdmin', static fn (Principal $user): bool => $user instanceof AdminUser && $user->admin)
+            ->define('viewQueues', static fn (Principal $user): bool => $user->identifier() === 'root')
             ->policy(Post::class, PostPolicy::class);
-        Admin::panel($app, '/admin', loginUrl: '/login')
+        Admin::panel($app, '/admin', loginUrl: '/login', title: 'Back office')
+            ->messages(['save' => 'Store'])
             ->resource(AuthorAdmin::class)
-            ->resource(new PostAdmin());
+            ->resource(new PostAdmin())
+            ->tool('queues', 'Queues', static function (RouteRegistrar $routes): void {
+                $routes->get('', static fn (Response $response): Response => $response->json(['tool' => 'queues', 'user' => 'root']));
+                $routes->get('{queue}/jobs', static fn (Request $request, Response $response): Response => $response->json(['queue' => $request->route('queue')]));
+                $routes->post('{queue}/retry', static fn (Request $request, Response $response): Response => $response->json(['retried' => $request->route('queue')]));
+            }, 'viewQueues')
+            ->tool('logs', 'Logs', static function (RouteRegistrar $routes): void {
+                $routes->get('', static fn (Response $response): Response => $response->json(['tool' => 'logs']));
+            })
+            ->tool('secret', 'Secret', static function (RouteRegistrar $routes): void {
+                $routes->get('', static fn (Response $response): Response => $response->json(['tool' => 'secret']));
+            }, 'viewSecret');
         return $app;
     }
 
-    /** @return array{TestClient, string} A client with the session of the page and its CSRF token. */
-    private function browser(string $page): array
+    /** @return array{TestClient, array<string, string>} A client with the session cookie and the CSRF header from meta. */
+    private function browser(): array
     {
-        $response = $this->client()->get($page)->assertOk();
-        return [$this->client()->withCookiesFrom($response), self::token($response)];
+        $meta = $this->client()->getJson('/admin/api/meta')->assertOk();
+        $header = $meta->json('csrf.header');
+        $token = $meta->json('csrf.token');
+        self::assertIsString($header);
+        self::assertIsString($token);
+        return [$this->client()->withCookiesFrom($meta), [$header => $token]];
     }
 
-    private static function token(TestResponse $response): string
+    /** @return list<string> */
+    private function titles(string $url): array
     {
-        preg_match('/name="_token" value="([a-f0-9]{40})"/', $response->body(), $match);
-        self::assertArrayHasKey(1, $match, 'The page has a CSRF field.');
-        return $match[1] ?? '';
+        $data = $this->client()->getJson($url)->assertOk()->json('data');
+        self::assertIsArray($data);
+        return array_map(static fn (mixed $item): string => is_array($item) && is_string($item['title'] ?? null) ? $item['title'] : '', array_values($data));
     }
 
     /** @return array<string, int> */
@@ -330,8 +521,9 @@ final readonly class AdminUser implements Principal
         return $this->id;
     }
 
+    /** Claims `viewSecret`: a tool ability still needs a Gate rule. */
     public function can(string $ability): bool
     {
-        return false;
+        return $ability === 'viewSecret';
     }
 }

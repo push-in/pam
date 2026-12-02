@@ -60,7 +60,7 @@ Inventory of the core by namespace (public symbols in `api-surface.json` / `@int
 | `Nimbus\Cache` | 13 | 0 |
 | `Nimbus\Config` | 4 | 0 |
 | `Nimbus\Console` | 3 | 1 |
-| `Nimbus\Console\Commands` | 0 | 10 |
+| `Nimbus\Console\Commands` | 0 | 12 |
 | `Nimbus\Container` | 4 | 1 |
 | `Nimbus\Database` | 18 | 4 |
 | `Nimbus\Database\Pgsql` | 3 | 4 |
@@ -69,9 +69,10 @@ Inventory of the core by namespace (public symbols in `api-surface.json` / `@int
 | `Nimbus\Http` | 19 | 0 |
 | `Nimbus\Http\Client` | 13 | 0 |
 | `Nimbus\Idempotency` | 3 | 0 |
-| `Nimbus\Jobs` | 19 | 0 |
+| `Nimbus\Jobs` | 23 | 0 |
 | `Nimbus\Lifecycle` | 1 | 0 |
 | `Nimbus\Mail` | 3 | 0 |
+| `Nimbus\Maintenance` | 3 | 0 |
 | `Nimbus\Metrics` | 10 | 0 |
 | `Nimbus\Middleware` | 18 | 0 |
 | `Nimbus\Notifications` | 11 | 1 |

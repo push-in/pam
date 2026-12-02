@@ -1,0 +1,126 @@
+/** JSON client of the nimbus-admin API (`{prefix}/api`) and the shapes it returns. */
+
+export interface FieldMeta {
+    name: string;
+    label: string;
+    type: string;
+    required: boolean;
+    nullable: boolean;
+    readonly: boolean;
+    maxLength: number | null;
+    help: string;
+    options: { value: string | number; label: string }[] | null;
+    relation: { resource: string | null } | null;
+    list: boolean;
+    form: boolean;
+    sortable: boolean;
+    filterable: boolean;
+}
+
+export interface ResourceMeta {
+    slug: string;
+    label: string;
+    singular: string;
+    primaryKey: string;
+    perPage: number;
+    searchable: boolean;
+    defaultSort: { field: string; dir: 'asc' | 'desc' };
+    fields: FieldMeta[];
+    actions: { name: string; label: string; confirm: boolean }[];
+    can: { create: boolean; update: boolean; delete: boolean };
+}
+
+export interface ToolMeta {
+    name: string;
+    label: string;
+    endpoint: string;
+}
+
+export interface Meta {
+    title: string;
+    locale: string;
+    messages: Record<string, string>;
+    csrf: { header: string; token: string } | null;
+    user: { name: string } | null;
+    resources: ResourceMeta[];
+    tools: ToolMeta[];
+}
+
+export interface Item {
+    id: string;
+    title: string;
+    values: Record<string, unknown>;
+    display: Record<string, string>;
+    can: { update: boolean; delete: boolean };
+}
+
+export interface Page {
+    data: Item[];
+    meta: { total: number; page: number; perPage: number; lastPage: number };
+}
+
+/** Error answered by the API; `errors` holds the 422 field messages. */
+export class ApiError extends Error {
+    constructor(
+        public readonly status: number,
+        message: string,
+        public readonly errors: Record<string, string[]> = {},
+    ) {
+        super(message);
+    }
+}
+
+const element = document.querySelector<HTMLMetaElement>('meta[name="nimbus-admin"]');
+
+/** Base path of the SPA (`/admin`) and of its API (`/admin/api`), set by the PHP shell. */
+export const BASE = (element?.dataset.base ?? '/admin').replace(/\/$/, '');
+export const API = (element?.dataset.api ?? `${BASE}/api`).replace(/\/$/, '');
+
+let csrf: Meta['csrf'] = null;
+
+export function useCsrf(token: Meta['csrf']): void {
+    csrf = token;
+}
+
+export async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (body !== undefined) {
+        headers['content-type'] = 'application/json';
+    }
+    if (method !== 'GET' && csrf !== null) {
+        headers[csrf.header] = csrf.token;
+    }
+    const response = await fetch(url, {
+        method,
+        headers,
+        credentials: 'same-origin',
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (response.status === 401) {
+        // The session ended: the shell sends the browser to the login page.
+        window.location.reload();
+        throw new ApiError(401, 'Unauthenticated');
+    }
+    if (response.status === 204) {
+        return undefined as T;
+    }
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok) {
+        const problem = (payload ?? {}) as { detail?: string; title?: string; message?: string; errors?: Record<string, string[]> };
+        throw new ApiError(response.status, problem.detail ?? problem.message ?? problem.title ?? response.statusText, problem.errors ?? {});
+    }
+    return payload as T;
+}
+
+export const api = {
+    meta: () => request<Meta>('GET', `${API}/meta`),
+    list: (slug: string, query: URLSearchParams) => request<Page>('GET', `${API}/resources/${slug}?${query.toString()}`),
+    create: (slug: string, values: Record<string, unknown>) => request<{ data: Item }>('POST', `${API}/resources/${slug}`, values),
+    update: (slug: string, id: string, values: Record<string, unknown>) =>
+        request<{ data: Item }>('PUT', `${API}/resources/${slug}/${encodeURIComponent(id)}`, values),
+    remove: (slug: string, id: string) => request<void>('DELETE', `${API}/resources/${slug}/${encodeURIComponent(id)}`),
+    bulk: (slug: string, action: string, ids: string[]) =>
+        request<{ message: string; count: number }>('POST', `${API}/resources/${slug}/bulk`, { action, ids }),
+    options: (slug: string, field: string, q = '') =>
+        request<{ data: { value: string; label: string }[] }>('GET', `${API}/resources/${slug}/options/${field}?q=${encodeURIComponent(q)}`),
+};

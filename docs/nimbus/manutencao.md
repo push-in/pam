@@ -1,0 +1,67 @@
+# Modo de manutenção
+
+`bin/nimbus down` põe a aplicação em manutenção: toda requisição recebe `503` com `Retry-After`, menos os health checks, as métricas, os caminhos liberados e quem tem o segredo de acesso. `bin/nimbus up` volta ao normal. Os dois comandos fazem parte do núcleo (`pushinbr/nimbus` 0.8.2) e não precisam do `bootstrap/app.php`.
+
+## Ativar no app
+
+Registre o `MaintenanceMiddleware` antes de qualquer outro middleware, para que sessão, banco e autenticação não rodem durante a manutenção:
+
+```php
+use Nimbus\Maintenance\MaintenanceMiddleware;
+
+$app = new Nimbus\App();
+$app->middleware(MaintenanceMiddleware::fromEnvironment());
+// depois: sessão, CSRF, autenticação...
+```
+
+Sem o middleware, `down` só grava o arquivo e nada muda nas respostas.
+
+## Comandos
+
+```bash
+pam exec bin/nimbus down --retry=120 --secret=equipe-2026-12-02-x7k2 --allow=/webhooks/* --message="Volta às 10h."
+pam exec bin/nimbus up
+```
+
+| Opção de `down` | Efeito |
+| --- | --- |
+| `--secret=<token>` | segredo para passar pela manutenção, de 16 a 255 caracteres (letras, dígitos, `.`, `_`, `~`, `-`) |
+| `--retry=<segundos>` | valor do cabeçalho `Retry-After` (1 s a 7 dias) |
+| `--allow=<caminho>` | caminho que continua sendo atendido; repita a opção para mais de um; `*` no fim libera o prefixo (`/webhooks/*`) |
+| `--status=503` | status da resposta, de 400 a 599 |
+| `--message=<texto>` | texto curto, em uma linha, no `title` da resposta |
+
+Cada `down` substitui o estado anterior inteiro. `up` apaga o arquivo e responde `Application was not in maintenance mode.` quando não havia manutenção.
+
+## Resposta
+
+A resposta segue o renderizador de erros do app. Com o padrão (`application/problem+json`):
+
+```json
+{"type":"https://pam.dev/problems/14","title":"Volta às 10h.","status":503,"code":14}
+```
+
+Com `Retry-After` quando `--retry` foi passado e `Cache-Control: no-store`. O código `14` é `ProblemCode::ServiceUnavailable` (veja [Erros](erros.md)).
+
+## O que continua no ar
+
+- `/health`, `/ready`, `/metrics` e `/metrics/*`, para o orquestrador não reiniciar os pods e o Prometheus continuar coletando. Para trocar a lista, passe o segundo argumento: `MaintenanceMiddleware::fromEnvironment(except: ['/health', '/ready'])`.
+- Os caminhos de `--allow`.
+- Requisições com o segredo:
+  - no cabeçalho `X-Maintenance-Bypass: <segredo>`, para scripts e testes de fumaça;
+  - no navegador, abrindo `/<segredo>`: a resposta grava o cookie `nimbus_maintenance` (`HttpOnly`, `SameSite=Lax`, `Secure` em HTTPS, válido por 12 horas) e redireciona para `/`.
+
+O cookie guarda a validade e um HMAC derivado do segredo, nunca o segredo. Um `down` com outro segredo invalida os cookies anteriores. As comparações usam `hash_equals`.
+
+## Arquivo de estado
+
+O estado fica em `storage/framework/down` (JSON), relativo ao diretório de trabalho, ou no caminho de `NIMBUS_MAINTENANCE_FILE`. Use o mesmo valor no processo que roda `bin/nimbus` e nos workers; com vários servidores, aponte para um volume compartilhado ou rode o comando em cada um.
+
+- O arquivo guarda o SHA-256 do segredo, não o segredo. Mesmo assim, quem lê o arquivo consegue montar o cookie de acesso: mantenha `storage/` fora da raiz pública.
+- A gravação é atômica (arquivo temporário e `rename`), então um worker nunca lê um estado pela metade.
+- Cada worker consulta o arquivo no máximo uma vez por segundo (`stat` de um único caminho) e só relê o JSON quando ele muda. Uma mudança chega a todos os workers em até 1 s, sem reload.
+- Um arquivo que existe mas não é JSON válido também conta como manutenção (503 sem segredo). Para sair, rode `up`.
+
+## Manutenção e drenagem
+
+São coisas diferentes. A drenagem (`NIMBUS_DRAIN_FILE` ou `SIGTERM`) tira uma instância do balanceador e deixa as outras atendendo; a manutenção responde `503` em todas as instâncias, com `/ready` ainda `200`, para o balanceador não tentar outra rota. Veja [Operação em produção](operacao.md).

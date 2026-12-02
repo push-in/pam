@@ -23,7 +23,8 @@ final class AdminRequiresViewAdminTest extends ArcanoTestCase
     public function testFullScopeTokensDoNotOpenThePanel(): void
     {
         $this->actingAs(new TokenPrincipal('1', ['*'], 'social-login'));
-        $this->client()->getJson('/admin')->assertForbidden();
+        $this->client()->getJson('/admin/api/meta')->assertForbidden();
+        $this->client()->get('/admin')->assertForbidden();
     }
 
     public function testPrincipalsThatClaimEveryAbilityDoNotOpenThePanel(): void
@@ -39,7 +40,8 @@ final class AdminRequiresViewAdminTest extends ArcanoTestCase
                 return true;
             }
         });
-        $this->client()->getJson('/admin')->assertForbidden();
+        $this->client()->getJson('/admin/api/meta')->assertForbidden();
+        $this->client()->get('/admin/resources/posts')->assertForbidden();
     }
 
     protected function createApplication(): App

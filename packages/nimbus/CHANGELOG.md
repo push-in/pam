@@ -3,7 +3,12 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
-## Unreleased
+## 0.8.2 - 2026-12-02
+
+### Added
+
+- Maintenance mode: `down` and `up` console commands and `Nimbus\Maintenance\MaintenanceMiddleware`.
+- `Nimbus\Jobs\InspectableQueue` (with `QueueCounts`, `QueuedJob`, `QueuedJobState`), implemented by `DatabaseJobQueue`.
 
 ## 0.8.1 - 2026-12-02
 
