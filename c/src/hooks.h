@@ -1,0 +1,71 @@
+/*
+ * Extension points of the C core.
+ *
+ * Each hook has a weak default in hooks.c that does nothing. A feature module
+ * (one .c file + one mk/<module>.mk) provides the strong definition; the core
+ * files never change to add a feature. Hooks run on the loop thread.
+ */
+#ifndef PAMC_HOOKS_H
+#define PAMC_HOOKS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/socket.h>
+
+#include "http1.h"
+#include "pamc.h"
+#include "request.h"
+
+/* ---- process / runtime ---- */
+
+/* Before pam_php_init(): register native callbacks (shared tables, Postgres, tasks). */
+void pamc_hook_before_php_init(void);
+/* In each worker after fork(), before serving. */
+void pamc_hook_worker_started(unsigned worker_index);
+/* Worker shutting down (after the loop stopped). */
+void pamc_hook_worker_stopping(void);
+/* Server configuration JSON is known (full document, for options the core does not parse). */
+void pamc_hook_configure(const char *config_json, size_t length, const pamc_server_config *config);
+
+/* ---- connections ---- */
+
+/*
+ * A new TCP connection. Return true when a module took it (TLS handshake,
+ * ALPN to HTTP/2, ...); it then owns the fd. Return false to serve plain HTTP/1.1.
+ */
+bool pamc_hook_accept(int fd, const struct sockaddr *address, socklen_t address_length);
+
+/*
+ * HTTP/1.1 request carrying `Upgrade:` (WebSocket). Return true when a module
+ * took the connection: the transport hands over the fd, the I/O layer and any
+ * bytes already read after the request head, and forgets the connection.
+ */
+typedef struct pamc_upgrade {
+    int fd;
+    const pamc_io *io;
+    void *io_ctx;
+    const pamc_request_input *request;
+    const char *leftover;
+    size_t leftover_length;
+} pamc_upgrade;
+bool pamc_hook_upgrade(const pamc_upgrade *upgrade);
+
+/* ---- requests ---- */
+
+/*
+ * Before PHP sees a request: page cache hits, CORS preflight, rate limiting,
+ * the metrics endpoint... Return true when the module answered through the
+ * responder (exactly one respond() or fail() call).
+ */
+bool pamc_hook_before_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport);
+
+/* A complete (non-streamed) response is about to be written: access log,
+ * metrics, page cache store. Views are valid only during the call. */
+void pamc_hook_after_response(const pamc_request_input *input, const pamc_response_head *head, const struct iovec *parts,
+                              int part_count, size_t body_length, uint64_t duration_us);
+
+/* A request finished in any way (count for --max-requests). */
+void pamc_hook_request_finished(void);
+
+#endif

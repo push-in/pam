@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "pamc.h"
+#include "hooks.h"
 
 void pam_php_shutdown(void);
 
@@ -235,6 +236,7 @@ int pamc_runtime_start(const pamc_runtime_options *options)
         native_argv[i + 2] = options->arguments[i];
     }
 
+    pamc_hook_before_php_init();
     int status = pam_php_init(argc, native_argv);
     if (status != 0) {
         pam_php_shutdown();

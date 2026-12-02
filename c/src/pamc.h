@@ -65,6 +65,10 @@ int pamc_server_run(const pamc_server_config *config);
 /* Worker body: event loop on a listener (inherited_fd >= 0, or a new SO_REUSEPORT socket). */
 int pamc_server_serve(const pamc_server_config *config, int inherited_fd);
 int pamc_server_listen_socket(const pamc_server_config *config);
+/* Graceful drain of this worker (finish in-flight requests, then exit the loop). */
+void pamc_server_request_drain(void);
+/* 0-based index of this worker (cluster.c sets it before serving). */
+extern unsigned pamc_worker_index;
 
 /* ---- cluster.c: worker supervision ------------------------------------ */
 

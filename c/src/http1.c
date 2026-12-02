@@ -23,6 +23,7 @@
 #include "http1.h"
 #include "loop.h"
 #include "request.h"
+#include "hooks.h"
 
 #define READ_BUFFER_SIZE (16 * 1024)
 #define MAX_REQUEST_HEADERS 256
@@ -50,6 +51,8 @@ typedef struct connection {
     size_t active_consumed;   /* bytes of `in` the active request occupies */
     pamc_header_view headers[MAX_REQUEST_HEADERS];
     char *body_copy;          /* decoded chunked body, when chunked */
+    pamc_request_input input; /* views of the active request (valid until it ends) */
+    uint64_t started_us;
     bool keep_alive;
     bool head_only;
     bool streaming;
@@ -170,6 +173,13 @@ void pamc_http1_configure(const pamc_server_config *config)
 }
 
 /* ---- helpers ---- */
+
+static uint64_t monotonic_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000u + (uint64_t) ts.tv_nsec / 1000u;
+}
 
 static const char *date_header(void)
 {
@@ -360,6 +370,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     connection *c = transport;
     bool keep_alive = c->keep_alive && !draining;
     bool head_only = c->head_only;
+    pamc_hook_after_response(&c->input, head, parts, part_count, body_length, monotonic_us() - c->started_us);
     request_ended(c);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
     char line[64];
@@ -814,6 +825,21 @@ static bool grow_input(connection *c, size_t needed)
     return true;
 }
 
+/* The connection now belongs to another module (WebSocket): forget it without closing the fd. */
+static void connection_detach(connection *c)
+{
+    c->closed = true;
+    pamc_timer_stop(&c->timer);
+    pamc_watch_stop(&c->watch);
+    release_output(c);
+    free(c->body_copy);
+    c->body_copy = NULL;
+    buffer_give(c->in, c->in_capacity);
+    c->in = NULL;
+    open_connections--;
+    pamc_release_later(release_connection, c);
+}
+
 static void connection_try_parse(connection *c)
 {
     if (c->parsing) {
@@ -1036,6 +1062,17 @@ static void connection_try_parse(connection *c)
         c->chunked = false;
         c->discard_body = false;
         c->waiting_drain = false;
+        bool upgrade = false;
+        for (size_t i = 0; i < header_count && !upgrade; i++) {
+            if (c->headers[i].name_length == 7 && memcmp(c->headers[i].name, "upgrade", 7) == 0) {
+                for (size_t j = 0; j < header_count; j++) {
+                    if (c->headers[j].name_length == 10 && memcmp(c->headers[j].name, "connection", 10) == 0
+                        && (memmem(c->headers[j].value, c->headers[j].value_length, "pgrade", 6) != NULL)) {
+                        upgrade = true;
+                    }
+                }
+            }
+        }
         pamc_request_input input = {
             .method = start,
             .method_length = method_length,
@@ -1050,8 +1087,27 @@ static void connection_try_parse(connection *c)
             .remote_address = c->remote,
             .remote_port = c->remote_port,
         };
+        c->input = input;
+        c->started_us = monotonic_us();
+        if (upgrade && !chunked && content_length == 0) {
+            pamc_upgrade up = {
+                .fd = c->fd,
+                .io = c->io,
+                .io_ctx = c->io_ctx,
+                .request = &c->input,
+                .leftover = c->in + c->in_offset + consumed,
+                .leftover_length = c->in_length - c->in_offset - consumed,
+            };
+            if (pamc_hook_upgrade(&up)) {
+                connection_detach(c);
+                break;
+            }
+        }
+        if (pamc_hook_before_dispatch(&c->input, &responder, c)) {
+            continue; /* answered without PHP */
+        }
         /* c->active is set before PHP runs; a callback that ends the request clears it */
-        pamc_request_dispatch(&input, &responder, c, &c->active);
+        pamc_request_dispatch(&c->input, &responder, c, &c->active);
         if (c->active == NULL && c->active_consumed > 0) {
             request_ended(c); /* allocation failure before any callback */
         }

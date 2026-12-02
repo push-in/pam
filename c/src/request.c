@@ -10,6 +10,7 @@
 #include "pamc.h"
 #include "jsondom.h"
 #include "request.h"
+#include "hooks.h"
 
 #define MAX_PARKED_FDS 16
 #define MAX_RESPONSE_HEADERS 256
@@ -92,6 +93,7 @@ static void finish(pamc_request *r)
     r->finished = true;
     unpark(r);
     live_requests--;
+    pamc_hook_request_finished();
     if (r->refs == 0) {
         /* parked watches may still have events in the current batch */
         pamc_release_later(release_request, r);

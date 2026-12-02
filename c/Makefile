@@ -19,7 +19,7 @@ LDFLAGS += -Wl,-O1 -Wl,--as-needed -Wl,-rpath,'$$ORIGIN/../lib'
 
 BUILD := build
 OBJ := $(BUILD)/obj
-SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c
+SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c hooks.c
 # feature modules add themselves here (one file per module, no edits to this Makefile)
 -include mk/*.mk
 OBJECTS := $(SOURCES:%.c=$(OBJ)/%.o) $(OBJ)/usage.o $(OBJ)/help.o $(OBJ)/pam_php.o $(OBJ)/fiber_stack_pool.o

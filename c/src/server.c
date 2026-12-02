@@ -22,6 +22,7 @@
 #include "http1.h"
 #include "loop.h"
 #include "request.h"
+#include "hooks.h"
 
 static pamc_server_config cfg;
 static volatile int stop_loop;
@@ -30,6 +31,7 @@ static int listen_fd = -1;
 static pamc_watch listen_watch;
 static pamc_timer tick_timer;
 static uint64_t drain_deadline;
+unsigned pamc_worker_index;
 
 int pamc_server_config_parse(const char *json, size_t length, pamc_server_config *config)
 {
@@ -116,6 +118,9 @@ static void on_accept(pamc_watch *watch, uint32_t events)
         }
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        if (pamc_hook_accept(fd, (struct sockaddr *) &address, address_length)) {
+            continue;
+        }
         if (!pamc_http1_accept(fd, (struct sockaddr *) &address, address_length, NULL, NULL, "http")) {
             close(fd);
         }
@@ -138,6 +143,14 @@ static void begin_drain(void)
     pam_php_set_draining(1);
     pamc_http1_drain();
     drain_deadline = pamc_now_ms() + cfg.request_timeout_ms + 1000;
+}
+
+/* Asks this worker to drain and exit (used by --max-requests and reloads). */
+void pamc_server_request_drain(void)
+{
+    if (signals_received == 0) {
+        signals_received = 1;
+    }
 }
 
 /* Every 50 ms: signals, engine failure and drain progress. */
@@ -186,8 +199,10 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     pamc_watch_set(&listen_watch, PAMC_READ);
     pamc_timer_init(&tick_timer, on_tick, NULL);
     pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
+    pamc_hook_worker_started(pamc_worker_index);
 
     pamc_loop_run(&stop_loop);
+    pamc_hook_worker_stopping();
 
     pamc_timer_stop(&tick_timer);
     if (listen_fd >= 0) {

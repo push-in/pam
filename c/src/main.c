@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "pamc.h"
+#include "hooks.h"
 
 bool pamc_json_errors = false;
 
@@ -263,6 +264,7 @@ static int run_script(const char *script, char **arguments, int argument_count)
                 pamc_runtime_stop();
                 return pamc_fail(PAMC_E_SERVER, "invalid server configuration from PHP");
             }
+            pamc_hook_configure(json, length, &config);
             pam_php_string_free(json);
             status = pamc_server_run(&config);
         }

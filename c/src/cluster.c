@@ -42,6 +42,7 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
             pid_t pid = fork();
             if (pid == 0) {
                 free(children);
+                pamc_worker_index = i;
                 pam_php_after_fork();
                 int status = pamc_server_serve(config, -1);
                 fflush(NULL);
