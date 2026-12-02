@@ -38,7 +38,7 @@ final class ExtensionProfile
         $root = self::discoverRoot($target);
         $lockContentHash = self::verifyLockFreshness($root);
         $compatible = self::loadedExtensions(false);
-        $baseline = self::loadedExtensions(true);
+        $baseline = self::withoutStaticExtensions(self::loadedExtensions(true));
         return self::buildReport($root, $includeDev, $compatible, $baseline, $lockContentHash);
     }
 
@@ -86,6 +86,27 @@ final class ExtensionProfile
             throw new Fail('PHP extension inventory exceeds safety bounds');
         }
         return $modules;
+    }
+
+    /**
+     * A static `pam` links in the extensions the shared bundle loads from
+     * conf.d, so its isolated inventory lists them too; they stay a dynamic
+     * selection, as in the shared bundle.
+     *
+     * @param list<string> $modules
+     * @return list<string>
+     */
+    private static function withoutStaticExtensions(array $modules): array
+    {
+        $static = function_exists('pam_cli_static_extensions') ? pam_cli_static_extensions() : [];
+        if ($static === []) {
+            return $modules;
+        }
+        $static = array_flip($static);
+        return array_values(array_filter(
+            $modules,
+            static fn (string $module): bool => !isset($static[str_replace(' ', '-', strtolower($module))]),
+        ));
     }
 
     private static function verifyLockFreshness(string $root): string

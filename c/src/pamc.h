@@ -109,5 +109,8 @@ int pamc_fail(pamc_error_kind kind, const char *format, ...) __attribute__((form
 extern bool pamc_json_errors;
 /* Loads the pam_cli helper extension (inotify, spawn, ...) into the next PHP startup; tooling only. */
 extern bool pamc_cli_helpers;
+/* Shared-bundle extensions linked into a static `pam` (NULL-terminated; empty in the shared build). */
+extern const char *const pamc_static_extensions[];
+bool pamc_static_extension(const char *name);
 
 #endif

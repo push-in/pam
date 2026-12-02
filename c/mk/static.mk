@@ -16,7 +16,10 @@
 # the executable image (no ASLR for pam's own code; libraries, heap and stack
 # stay randomized). The default keeps PIE.
 #
-# Without STATIC_PHP nothing here applies and the shared build is unchanged.
+# Without STATIC_PHP nothing here applies and the shared build is unchanged
+# (static_extensions.c then lists no extension).
+SOURCES += static_extensions.c
+
 ifdef STATIC_PHP
 include $(STATIC_PHP)/static-php.mk
 
@@ -34,6 +37,7 @@ PHP_CFLAGS := -I$(PHP_INCLUDE) -I$(PHP_INCLUDE)/main -I$(PHP_INCLUDE)/Zend -I$(P
 PHP_DIST := $(STATIC_PHP)/dist
 
 SOURCES += static_lazy.c
+$(OBJ)/static_extensions.o: override CFLAGS += -DPAMC_STATIC_PHP=1
 
 # Everything goes into EXTRA_LIBS (not LDFLAGS), so a command-line LDFLAGS
 # such as the ASan build's keeps the static link intact. The Makefile's own

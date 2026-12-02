@@ -2066,6 +2066,8 @@ int pamc_start_main(int argc, char **argv)
             char entry[96];
             if (strcmp(opts.extensions[i], "opcache") == 0) {
                 snprintf(entry, sizeof entry, "zend_extension=opcache\n");
+            } else if (pamc_static_extension(opts.extensions[i])) {
+                continue; /* linked into a static pam: already loaded */
             } else {
                 snprintf(entry, sizeof entry, "extension=%s\n", opts.extensions[i]);
             }
