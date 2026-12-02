@@ -1,0 +1,530 @@
+{
+  "commands": [
+    {
+      "groupCode": 1,
+      "groupLabel": "Project",
+      "name": "new",
+      "summary": "Create a project interactively",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 1,
+      "groupLabel": "Project",
+      "name": "init",
+      "summary": "Create a project from a preset",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 1,
+      "groupLabel": "Project",
+      "name": "info",
+      "summary": "Describe the active project",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 1,
+      "groupLabel": "Project",
+      "name": "doctor",
+      "summary": "Validate or repair the active project",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 1,
+      "groupLabel": "Project",
+      "name": "support",
+      "summary": "Create a bounded redacted support report",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 1,
+      "groupLabel": "Project",
+      "name": "clean",
+      "summary": "Remove bounded project development artifacts",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "dev",
+      "summary": "Start the contextual development session",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "run",
+      "summary": "Build and launch the active application",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "logs",
+      "summary": "Query or follow managed application logs",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "daemon",
+      "summary": "Manage the per-user PAM supervisor",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "scale",
+      "summary": "Change a managed application's worker count",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "save",
+      "summary": "Save the desired managed process list",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "resurrect",
+      "summary": "Restore the saved managed process list",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "startup",
+      "summary": "Generate or install the Linux user service",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "monit",
+      "summary": "Show managed process health and capacity",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "monit:history",
+      "summary": "Inspect bounded process resource history",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "dashboard",
+      "summary": "Create a private manager health dashboard",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "dashboard:start",
+      "summary": "Start the authenticated local live dashboard",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "dashboard:status",
+      "summary": "Inspect the local live dashboard service",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "dashboard:stop",
+      "summary": "Stop the local live dashboard service",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "apply",
+      "summary": "Reconcile applications from pam.toml",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "plan",
+      "summary": "Preview pam.toml reconciliation without mutation",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "config:check",
+      "summary": "Validate a pam.toml ecosystem contract",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "deploy",
+      "summary": "Activate a readiness-gated release",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "deploy:history",
+      "summary": "Inspect bounded deployment history",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "deploy:remote",
+      "summary": "Ship the app to a server over ssh and activate it",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "rollback",
+      "summary": "Restore a previous healthy release",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "traffic:start",
+      "summary": "Start a weighted release ingress",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "traffic:set",
+      "summary": "Change candidate traffic atomically",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "traffic:promote",
+      "summary": "Promote candidate to stable",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "traffic:abort",
+      "summary": "Abort candidate traffic",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "traffic:status",
+      "summary": "Inspect release traffic state",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "traffic:evaluate",
+      "summary": "Gate a candidate using live evidence",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "traffic:stop",
+      "summary": "Stop a release traffic ingress",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 2,
+      "groupLabel": "Develop",
+      "name": "commands",
+      "summary": "List application and package commands",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 4,
+      "groupLabel": "Ecosystem",
+      "name": "packages",
+      "summary": "List direct Composer requirements",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 4,
+      "groupLabel": "Ecosystem",
+      "name": "add",
+      "summary": "Legacy alias for Composer require",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 4,
+      "groupLabel": "Ecosystem",
+      "name": "remove",
+      "summary": "Legacy alias for Composer remove",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 4,
+      "groupLabel": "Ecosystem",
+      "name": "outdated",
+      "summary": "Inspect available dependency updates",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 4,
+      "groupLabel": "Ecosystem",
+      "name": "composer",
+      "summary": "Run Composer inside PAM",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 4,
+      "groupLabel": "Ecosystem",
+      "name": "extensions",
+      "summary": "Derive an explainable PHP extension profile from Composer",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 5,
+      "groupLabel": "Quality",
+      "name": "format",
+      "summary": "Format project source",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 5,
+      "groupLabel": "Quality",
+      "name": "lint",
+      "summary": "Run formatting and static-analysis gates",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 5,
+      "groupLabel": "Quality",
+      "name": "test",
+      "summary": "Run Pest or PHPUnit inside PAM",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 5,
+      "groupLabel": "Quality",
+      "name": "views:check",
+      "summary": "Compile every Nimbus view and report file:line errors",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 5,
+      "groupLabel": "Quality",
+      "name": "benchmark",
+      "summary": "Run the contextual benchmark",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 5,
+      "groupLabel": "Quality",
+      "name": "profile",
+      "summary": "Capture contextual performance data",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "build",
+      "summary": "Create a release build",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "package",
+      "summary": "Create a distributable package",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "release",
+      "summary": "Validate and publish a release candidate",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "release:verify",
+      "summary": "Verify a Product release offline",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "distribution:verify",
+      "summary": "Verify signed clean-host distribution evidence",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "distribution:sign",
+      "summary": "Sign verified clean-host distribution evidence",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 6,
+      "groupLabel": "Ship",
+      "name": "distribution:desktop-report",
+      "summary": "Bind native Desktop trust proofs to an installer",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "start",
+      "summary": "Run a supervised server cluster",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "up",
+      "summary": "Start an environment-aware, health-supervised application",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "ps",
+      "summary": "List managed PAM applications",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "status",
+      "summary": "Inspect managed application health",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "describe",
+      "summary": "Describe a managed application",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "reload",
+      "summary": "Reload a managed application without downtime",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "restart",
+      "summary": "Restart a managed application",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "stop",
+      "summary": "Gracefully stop a managed application",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "delete",
+      "summary": "Remove a stopped application from PAM",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "exec",
+      "summary": "Execute a PHP script explicitly",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "inspect",
+      "summary": "Inspect runtime capabilities",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "routes",
+      "summary": "List application routes",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "diagnostics",
+      "summary": "Capture runtime diagnostics",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "timeline",
+      "summary": "Export a bounded performance timeline",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 8,
+      "groupLabel": "Observe",
+      "name": "top",
+      "summary": "Stream live runtime metrics",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 7,
+      "groupLabel": "Runtime",
+      "name": "cache:purge",
+      "summary": "Purge the edge page cache by tag, URL or all",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 9,
+      "groupLabel": "Advanced",
+      "name": "catalog",
+      "summary": "Discover the versioned CLI contract",
+      "supportsJson": true
+    },
+    {
+      "groupCode": 9,
+      "groupLabel": "Advanced",
+      "name": "completion",
+      "summary": "Generate shell completion",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 9,
+      "groupLabel": "Advanced",
+      "name": "editor:install",
+      "summary": "Install PAM language support in an editor",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 9,
+      "groupLabel": "Advanced",
+      "name": "self-update",
+      "summary": "Install a cryptographically authorized PAM release",
+      "supportsJson": false
+    },
+    {
+      "groupCode": 9,
+      "groupLabel": "Advanced",
+      "name": "docs:generate",
+      "summary": "Generate the CLI reference",
+      "supportsJson": false
+    }
+  ],
+  "schemaVersion": 1
+}

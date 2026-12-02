@@ -1,0 +1,1 @@
+exec tree.php init app --template desktop --name 'Pushin One' --no-install

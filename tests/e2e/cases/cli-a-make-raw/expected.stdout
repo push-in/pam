@@ -1,0 +1,17 @@
+$ pam init app --template raw --no-install
+
+● PROJECT ONLINE
+────────────────────────────────────────────────────────────
+  Preset       raw
+  Directory    app
+  Next         cd app && pam dev index.php
+exit 0
+$ pam make:controller Foo
+× ERROR [PAM-E005] PAM Runtime does not provide make:controller; register a namespaced make:* command in pam.json to extend it
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+exit 70
+app/.env.example - 93ff01eb1078f1068c69a163476b872b
+app/.gitignore - 70c019289d6f5c6d5f64de8cd29dfa1d
+app/index.php - 9a539e3b7dc5e04de15f75a16fd9bd2e
+app/pam.json - d607b1141a81436a92292e9f9734056b

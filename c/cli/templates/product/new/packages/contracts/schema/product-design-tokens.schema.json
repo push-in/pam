@@ -1,0 +1,57 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://pam.dev/schemas/product-design-tokens-v1.json",
+    "title": "PAM Product Design Tokens v1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schemaVersion", "themes", "spacing", "radii", "motionMs", "minimumTouchTarget"],
+    "properties": {
+        "schemaVersion": {"type": "integer", "const": 1},
+        "themes": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+                {"$ref": "#/$defs/lightTheme"},
+                {"$ref": "#/$defs/darkTheme"}
+            ],
+            "items": false
+        },
+        "spacing": {"type": "array", "const": [4, 8, 12, 16, 24, 32, 48]},
+        "radii": {"type": "array", "const": [8, 12, 16, 24]},
+        "motionMs": {"type": "array", "const": [150, 240, 360]},
+        "minimumTouchTarget": {"type": "integer", "minimum": 48}
+    },
+    "$defs": {
+        "colors": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["background", "surface", "surfaceRaised", "foreground", "mutedForeground", "border", "primary", "onPrimary", "success", "warning", "danger", "focus"],
+            "properties": {
+                "background": {"$ref": "#/$defs/color"},
+                "surface": {"$ref": "#/$defs/color"},
+                "surfaceRaised": {"$ref": "#/$defs/color"},
+                "foreground": {"$ref": "#/$defs/color"},
+                "mutedForeground": {"$ref": "#/$defs/color"},
+                "border": {"$ref": "#/$defs/color"},
+                "primary": {"$ref": "#/$defs/color"},
+                "onPrimary": {"$ref": "#/$defs/color"},
+                "success": {"$ref": "#/$defs/color"},
+                "warning": {"$ref": "#/$defs/color"},
+                "danger": {"$ref": "#/$defs/color"},
+                "focus": {"$ref": "#/$defs/color"}
+            }
+        },
+        "color": {"type": "string", "pattern": "^#[0-9a-f]{6}$"},
+        "lightTheme": {
+            "type": "object", "additionalProperties": false,
+            "required": ["modeCode", "name", "colors"],
+            "properties": {"modeCode": {"type": "integer", "const": 1}, "name": {"const": "light"}, "colors": {"$ref": "#/$defs/colors"}}
+        },
+        "darkTheme": {
+            "type": "object", "additionalProperties": false,
+            "required": ["modeCode", "name", "colors"],
+            "properties": {"modeCode": {"type": "integer", "const": 2}, "name": {"const": "dark"}, "colors": {"$ref": "#/$defs/colors"}}
+        }
+    }
+}

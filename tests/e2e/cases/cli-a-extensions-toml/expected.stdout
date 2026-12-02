@@ -1,0 +1,6 @@
+[applications.APP.php_extension_profile]
+kind_code = 1
+manifest_sha256 = "ed301412a919cace611fb04a0aad9112252ac7ec79c0ea9b4447169bb9da54b9"
+lock_sha256 = "a1b7916b0c2b033963485dd8498e526f4153da076908c028beb7f1019d29418a"
+lock_content_hash = "694028ed41d60e3ad5cec9886e70e86c"
+extensions = ["ctype", "gd", "intl", "mbstring", "zip"]
