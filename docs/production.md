@@ -272,6 +272,13 @@ corrompida visível: o próximo worker que precisa daquele trecho da tabela assu
 o lock do processo morto, descarta a escrita interrompida (como uma entrada
 expulsa do cache) e recupera as linhas perdidas quando a tabela enche.
 
+### Deploy por symlink
+
+`pam start current/index.php` guarda o caminho sem resolver o symlink. Cada
+geração de workers resolve `current` de novo, então trocar o symlink de forma
+atômica (`ln -s releases/N current.next && mv -T current.next current`) e enviar
+`SIGHUP` ao master sobe a nova release sem downtime.
+
 ### Reciclagem sem perda (make-before-break)
 
 `--max-requests` e `SIGHUP` nunca reduzem a capacidade nem derrubam requisições:

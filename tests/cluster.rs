@@ -166,6 +166,75 @@ fn task_workers_count_towards_cluster_readiness() {
     cluster.stop();
 }
 
+#[cfg(unix)]
+#[test]
+fn reload_follows_a_switched_release_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!(
+        "pam-cluster-symlink-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    for release in ["release-a", "release-b"] {
+        fs::create_dir_all(root.join(release)).unwrap();
+        fs::write(
+            root.join(release).join("index.php"),
+            format!(
+                "<?php\nuse Pam\\Http\\Request;\nuse Pam\\Http\\Response;\nuse Pam\\Http\\Server;\nServer::create(static fn (Request $request, Response $response) => $response->json(['release' => '{release}']))->listen((int) getenv('PAM_TEST_PORT'));\n"
+            ),
+        )
+        .unwrap();
+    }
+    symlink("release-a", root.join("current")).unwrap();
+
+    let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let admin_probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let admin_port = admin_probe.local_addr().unwrap().port();
+    drop(admin_probe);
+    let child = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .current_dir(&root)
+        .args([
+            "start",
+            "current/index.php",
+            "--workers",
+            "1",
+            "--graceful-timeout",
+            "1000",
+            "--startup-timeout",
+            "10000",
+            "--admin-address",
+            &format!("127.0.0.1:{admin_port}"),
+        ])
+        .env("PAM_TEST_PORT", port.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut cluster = ClusterProcess {
+        child,
+        port,
+        admin_port,
+    };
+    // /ready also means the master handles SIGHUP.
+    cluster.wait_for_workers(1);
+    cluster.wait_for_path("/", r#""release":"release-a""#, Duration::from_secs(15));
+
+    // A deploy switches `current` atomically, then reloads.
+    symlink("release-b", root.join("current.next")).unwrap();
+    fs::rename(root.join("current.next"), root.join("current")).unwrap();
+    cluster.signal(SIGHUP);
+    cluster.wait_for_path("/", r#""release":"release-b""#, Duration::from_secs(15));
+    cluster.stop();
+    fs::remove_dir_all(root).unwrap();
+}
+
 struct ClusterProcess {
     child: Child,
     port: u16,
