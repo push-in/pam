@@ -30,10 +30,11 @@ free_port() {
 start_server() {
     local script=${1:-$STRESS_DIR/server.php}
     SERVER_PORT=$(free_port)
-    PAM_PORT=$SERVER_PORT nice -n 10 "$STRESS_BIN" "$script" >"$STRESS_OUT/server.$SERVER_PORT.log" 2>&1 &
+    # STRESS_WRAPPER: e.g. "valgrind --tool=memcheck ..." (execs in the same PID)
+    PAM_PORT=$SERVER_PORT nice -n 10 ${STRESS_WRAPPER:-} "$STRESS_BIN" "$script" >"$STRESS_OUT/server.$SERVER_PORT.log" 2>&1 &
     SERVER_PID=$!
     local i
-    for i in $(seq 1 200); do
+    for i in $(seq 1 $(( ${STRESS_START_S:-20} * 10 ))); do
         if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$SERVER_PORT/text"; then
             return 0
         fi
@@ -50,17 +51,17 @@ start_server() {
 
 server_alive() { kill -0 "$SERVER_PID" 2>/dev/null; }
 
-# stop_server: TERM, wait up to 40 s (drain), then KILL. Prints the exit code.
+# stop_server: TERM, wait up to STRESS_STOP_S (40 s) for the drain, then KILL.
 stop_server() {
     [ -n "$SERVER_PID" ] || return 0
     kill -TERM "$SERVER_PID" 2>/dev/null
     local i
-    for i in $(seq 1 400); do
+    for i in $(seq 1 $(( ${STRESS_STOP_S:-40} * 10 ))); do
         kill -0 "$SERVER_PID" 2>/dev/null || break
         sleep 0.1
     done
     if kill -0 "$SERVER_PID" 2>/dev/null; then
-        echo "server $SERVER_PID ignored TERM for 40 s: KILL" >&2
+        echo "server $SERVER_PID ignored TERM for ${STRESS_STOP_S:-40} s: KILL" >&2
         kill -KILL "$SERVER_PID" 2>/dev/null
     fi
     wait "$SERVER_PID" 2>/dev/null

@@ -270,8 +270,8 @@ def check_stream_reset(port):
 def probe():
     """Loop counters of the server (stress builds with PAMC_PROBE_FILE)."""
     pid, path = os.environ.get("STRESS_PID"), os.environ.get("PAMC_PROBE_FILE")
-    if not pid or not path:
-        return None
+    if not pid or not path or not os.path.exists(path):
+        return None  # no probe in this server: SIGUSR2 would terminate it
     before = os.path.getsize(path) if os.path.exists(path) else 0
     os.kill(int(pid), signal.SIGUSR2)
     for _ in range(50):
@@ -344,6 +344,32 @@ def check_chunked_trickle_cpu(port):
     return ok, f"wire_bytes={len(wire)} server_cpu_s={cpu} wall_s={time.monotonic() - t0:.2f}"
 
 
+def check_half_close_answers(port):
+    """Pipelined requests followed by a FIN (shutdown SHUT_WR) are all
+    answered. (A request suspended in PHP when the FIN arrives is cancelled,
+    like a disconnect: EOF cannot tell a half-close from a close; the Rust
+    reference does the same.)"""
+    s = connect(port)
+    s.sendall(b"GET /text HTTP/1.1\r\nhost: x\r\n\r\n" * 2 + b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\nok")
+    s.shutdown(socket.SHUT_WR)
+    data, closed = read_until_close(s, 5)
+    s.close()
+    count = parse_responses(data)[0]
+    return count == 3 and closed, f"responses={count}/3 closed={closed}"
+
+
+def check_fin_mid_body_closes(port):
+    """Half a body then a FIN: the server closes at once (nothing can complete it)."""
+    s = connect(port)
+    t0 = time.monotonic()
+    s.sendall(b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\nhalf")
+    s.shutdown(socket.SHUT_WR)
+    data, closed = read_until_close(s, 5)
+    s.close()
+    took = time.monotonic() - t0
+    return closed and took < 1.0, f"closed={closed} after={took:.2f}s answer={data[:12]!r}"
+
+
 CHECKS = [
     check_pipeline_burst,
     check_big_post_one_write,
@@ -355,6 +381,8 @@ CHECKS = [
     check_bare_lf_in_header,
     check_ctl_in_header_value,
     check_stream_reset,
+    check_half_close_answers,
+    check_fin_mid_body_closes,
     check_stalled_reader_complete,
     check_stalled_reader_stream,
 ]
