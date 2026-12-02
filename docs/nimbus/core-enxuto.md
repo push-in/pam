@@ -24,6 +24,8 @@ HTTP, rotas, container, configuração, validação, autenticação (tokens, JWT
 | `pushinbr/nimbus-view` | `Nimbus\View`, `view()`, `bin/nimbus-views` | 15 |
 | `pushinbr/nimbus-full` | metapacote: núcleo + todos os acima | 0 |
 
+Pacotes novos do 0.8.1, que não saíram do núcleo e usam os ganchos abaixo: `pushinbr/nimbus-permission` ([Papéis e permissões](./permissoes.md)), `pushinbr/nimbus-2fa` ([Dois fatores e passkeys](./dois-fatores.md)) e `pushinbr/nimbus-audit` ([Auditoria](./auditoria.md)).
+
 As notificações ficaram divididas: o núcleo mantém `Notifier`, a fila de envio e os canais `mail` e `database`, que não puxam dependência; os canais `push` e `webhook` saíram porque trazem provedores, assinatura de tokens e transporte HTTP/2 que a maioria dos apps não usa.
 
 ## Pontos de extensão do núcleo
@@ -33,7 +35,9 @@ O núcleo não referencia nenhuma classe dos pacotes. Onde havia acoplamento, en
 | Gancho | Usado por | Para que mais serve |
 | --- | --- | --- |
 | `Events\EventHook` + `Events\EventHooks` (rodam depois dos listeners de todo evento despachado) | broadcasting (`BroadcastEventHook`) | auditoria, horizon, pulse |
-| `Auth\AuthRouteExtension` (rotas sob `AuthRoutes`, com o throttle das rotas de conta) | socialite (`SocialLogin`) | 2FA, passkeys |
+| `Auth\AuthRouteExtension` (rotas sob `AuthRoutes`, com o throttle das rotas de conta; `$social` em `/oauth`, `extensions:` no caminho da conta desde o 0.8.1) | socialite (`SocialLogin`), 2fa (`TwoFactorRoutes`) | outros fatores de login |
+| `App::aliasMiddleware()` e `Routing\MiddlewareAliases` (0.8.1: middleware escrito como `nome:a,b`) | permission (`role:`, `permission:`, `role_or_permission:`) | qualquer middleware com argumentos |
+| `ArcanoManager::observe()` com `Database\EntityObserver` e `EntityChange` (0.8.1: entidades criadas, alteradas e apagadas pelo `entityManager()`) | audit (`AuditObserver`) | cache por entidade, busca, webhooks de dados |
 | `Metrics\DurationRecorder` (segundo destino das durações do `RequestMetrics`) | otel (`OtelHistogramRecorder`) | pulse |
 | `ArcanoManager::scopeRole()` e `ArcanoManager::container()` | tenancy (`ArcanoTenancy::protect()`) | soft delete, regras por linha |
 | `App::router()` (leitura da tabela de rotas) | openapi (`OpenApiGenerator::forApp()`) | admin, listagem de rotas |

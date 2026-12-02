@@ -54,6 +54,9 @@ export default defineConfig({
         items: [
           { text: 'Autenticação', link: '/autenticacao' },
           { text: 'Autorização (Gate e policies)', link: '/autorizacao' },
+          { text: 'Papéis e permissões', link: '/permissoes' },
+          { text: 'Dois fatores e passkeys', link: '/dois-fatores' },
+          { text: 'Auditoria', link: '/auditoria' },
           { text: 'Hash, Crypt e cabeçalhos', link: '/seguranca' },
         ],
       },

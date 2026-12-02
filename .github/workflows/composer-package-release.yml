@@ -197,6 +197,9 @@ jobs:
             || matrix.deploySecret == 'NIMBUS_SOCIALITE_DEPLOY_KEY' && secrets.NIMBUS_SOCIALITE_DEPLOY_KEY
             || matrix.deploySecret == 'NIMBUS_TENANCY_DEPLOY_KEY' && secrets.NIMBUS_TENANCY_DEPLOY_KEY
             || matrix.deploySecret == 'NIMBUS_VIEW_DEPLOY_KEY' && secrets.NIMBUS_VIEW_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_PERMISSION_DEPLOY_KEY' && secrets.NIMBUS_PERMISSION_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_2FA_DEPLOY_KEY' && secrets.NIMBUS_2FA_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_AUDIT_DEPLOY_KEY' && secrets.NIMBUS_AUDIT_DEPLOY_KEY
             || matrix.deploySecret == 'NIMBUS_FULL_DEPLOY_KEY' && secrets.NIMBUS_FULL_DEPLOY_KEY
             || ''
             }}

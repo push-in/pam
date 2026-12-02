@@ -68,6 +68,9 @@ separate packages with the same namespaces; add the ones the application uses:
 | `pushinbr/nimbus-socialite` | `Nimbus\Auth\OAuth`: social login |
 | `pushinbr/nimbus-tenancy` | `Nimbus\Tenancy`: tenant resolution and Arcano tenant scopes |
 | `pushinbr/nimbus-view` | `Nimbus\View`: `*.nim.php` templates and `view()` |
+| `pushinbr/nimbus-permission` | `Nimbus\Permission`: roles, permissions, teams, `role:`/`permission:` middleware |
+| `pushinbr/nimbus-2fa` | `Nimbus\TwoFactor`: TOTP, recovery codes, passkeys and the login challenge |
+| `pushinbr/nimbus-audit` | `Nimbus\Audit`: activity log of entity changes and manual entries |
 | `pushinbr/nimbus-full` | the core and every package above |
 
 `vendor/bin/nimbus-packages` (from `pushinbr/nimbus-rector`) lists the packages an

@@ -149,6 +149,27 @@
             "description": "Blade-like `*.nim.php` templates, components and the view() helper for Nimbus."
         },
         {
+            "name": "pushinbr/nimbus-permission",
+            "path": "packages/nimbus-permission",
+            "repository": "nimbus-permission",
+            "deploySecret": "NIMBUS_PERMISSION_DEPLOY_KEY",
+            "description": "Roles and permissions with optional teams, Gate integration and route middleware for Nimbus."
+        },
+        {
+            "name": "pushinbr/nimbus-2fa",
+            "path": "packages/nimbus-2fa",
+            "repository": "nimbus-2fa",
+            "deploySecret": "NIMBUS_2FA_DEPLOY_KEY",
+            "description": "TOTP, recovery codes and passkeys (WebAuthn) for Nimbus logins."
+        },
+        {
+            "name": "pushinbr/nimbus-audit",
+            "path": "packages/nimbus-audit",
+            "repository": "nimbus-audit",
+            "deploySecret": "NIMBUS_AUDIT_DEPLOY_KEY",
+            "description": "Activity and audit log of Arcano entity changes for Nimbus."
+        },
+        {
             "name": "pushinbr/nimbus-full",
             "path": "packages/nimbus-full",
             "repository": "nimbus-full",

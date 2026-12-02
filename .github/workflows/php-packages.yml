@@ -96,6 +96,15 @@ jobs:
           - package: nimbus-view
             php: '8.4'
             analyse: true
+          - package: nimbus-permission
+            php: '8.4'
+            analyse: true
+          - package: nimbus-2fa
+            php: '8.4'
+            analyse: true
+          - package: nimbus-audit
+            php: '8.4'
+            analyse: true
           - package: nimbus-full
             php: '8.4'
             analyse: false

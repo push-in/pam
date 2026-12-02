@@ -27,7 +27,10 @@ lifecycle and diagnostics. Composer owns every optional application feature.
 | `pushinbr/nimbus-socialite` | OAuth 2 social login for Nimbus account routes, over league/oauth2-client. |
 | `pushinbr/nimbus-tenancy` | Tenant resolution middleware and Arcano tenant scopes for Nimbus. |
 | `pushinbr/nimbus-view` | Blade-like `*.nim.php` templates, components and the view() helper for Nimbus. |
-| `pushinbr/nimbus-full` | Nimbus with every first-party package: the core plus admin, broadcasting, push and webhook notifications, OpenAPI, profiler, Sentry, OpenTelemetry, social login, views, Redis and tenancy. |
+| `pushinbr/nimbus-permission` | Roles and permissions with optional teams, Gate integration and route middleware for Nimbus. |
+| `pushinbr/nimbus-2fa` | TOTP, recovery codes and passkeys (WebAuthn) for Nimbus logins. |
+| `pushinbr/nimbus-audit` | Activity and audit log of Arcano entity changes for Nimbus. |
+| `pushinbr/nimbus-full` | Nimbus with every first-party package: the core plus admin, broadcasting, push and webhook notifications, OpenAPI, profiler, Sentry, OpenTelemetry, social login, views, Redis, tenancy, permissions, two-factor authentication and audit log. |
 
 Applications should depend on packages directly. There is no hidden dependency
 lockfile or alternative package format. The optional signed PAM catalog
@@ -122,6 +125,9 @@ distribution mirrors place each package's `composer.json` at the repository root
 | `pushinbr/nimbus-socialite` | `push-in/nimbus-socialite` |
 | `pushinbr/nimbus-tenancy` | `push-in/nimbus-tenancy` |
 | `pushinbr/nimbus-view` | `push-in/nimbus-view` |
+| `pushinbr/nimbus-permission` | `push-in/nimbus-permission` |
+| `pushinbr/nimbus-2fa` | `push-in/nimbus-2fa` |
+| `pushinbr/nimbus-audit` | `push-in/nimbus-audit` |
 | `pushinbr/nimbus-full` | `push-in/nimbus-full` |
 
 Do not commit directly to a mirror. Package changes, issues and pull requests

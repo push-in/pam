@@ -22,6 +22,23 @@ every reported break; normal `composer verify` never regenerates it.
 `scripts/nimbus-bc-check.sh` runs `roave/backward-compatibility-check` against
 the last released tag as a second, independent check.
 
+## From 0.8.0 to 0.8.1
+
+Additive release: nothing changes for applications that do not use the new extension
+points. `composer update pushinbr/nimbus` is enough.
+
+- `App::aliasMiddleware('name', fn (Container $c, array $args) => ...)` registers route
+  middleware aliases written as `name:a,b`. A route middleware string that matches a
+  registered alias is now resolved through it; class names and `throttle:` are unchanged.
+- `ArcanoManager::observe(EntityObserver)`: once an observer is registered,
+  `entityManager()` returns a `Database\ObservedEntityManager` (an `Arcano\ORM\EntityManager`
+  subclass) that reports created, updated and deleted entities after each successful `run()`.
+- `new AuthRoutes(extensions: [...])` registers `AuthRouteExtension`s under the account path.
+
+New packages built on them: `pushinbr/nimbus-permission` (roles and permissions),
+`pushinbr/nimbus-2fa` (TOTP, recovery codes, passkeys) and `pushinbr/nimbus-audit`
+(activity log). `pushinbr/nimbus-full` 0.8.1 requires them.
+
 ## From 0.7 to 0.8
 
 Nimbus 0.8 keeps only the base framework in `pushinbr/nimbus`. The optional

@@ -1,0 +1,6 @@
+/vendor/
+/composer.lock
+/.phpunit.cache/
+/.build/
+/composer.local.json
+/composer.local.lock
