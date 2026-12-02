@@ -7,25 +7,14 @@ namespace Pam\Cli\Ops;
 use Pam\Cli\Io;
 
 /**
- * Terminal styling with the Rust `Terminal` semantics (src/terminal.rs):
- * color only on a TTY, never with NO_COLOR, TERM=dumb or PAM_COLOR=never.
- * Every line of output from part B goes through line()/write(), so the
- * Io contract (out()/err() write bytes verbatim) is adapted in one place.
+ * Terminal styling bound to one stream (src/terminal.rs `Terminal`): the
+ * color policy is Io's (per stream); this adds the stream choice so callers
+ * write `$ui->line(...)` for stdout or stderr alike.
  */
 final class Term
 {
-    private bool $color;
-    private bool $interactive;
-
     private function __construct(private readonly Io $io, private readonly bool $stderr)
     {
-        $stream = $stderr ? STDERR : STDOUT;
-        $this->interactive = @stream_isatty($stream);
-        $mode = getenv('PAM_COLOR');
-        $this->color = ($this->interactive || $mode === 'always')
-            && getenv('NO_COLOR') === false
-            && getenv('TERM') !== 'dumb'
-            && $mode !== 'never';
     }
 
     public static function stdout(Io $io): self
@@ -40,7 +29,7 @@ final class Term
 
     public function interactive(): bool
     {
-        return $this->interactive;
+        return function_exists('stream_isatty') && @stream_isatty($this->stderr ? STDERR : STDOUT);
     }
 
     public function write(string $text): void
@@ -55,7 +44,7 @@ final class Term
 
     private function paint(string $value, string $code): string
     {
-        return $this->color ? "\033[{$code}m{$value}\033[0m" : $value;
+        return $this->io->paint($value, $code, $this->stderr);
     }
 
     public function brand(string $value): string { return $this->paint($value, '1;96'); }
@@ -85,7 +74,7 @@ final class Term
 
     public function clearScreen(): void
     {
-        if ($this->interactive) {
+        if ($this->interactive()) {
             $this->write("\033[2J\033[H");
         }
     }

@@ -11,6 +11,10 @@
  *   pam_cli_inotify_rm_watch(resource $inotify, int $descriptor): bool
  *   pam_cli_spawn(array $argv, ?array $env, ?string $cwd, array $stdio, bool $newSession = false): int|false
  *       (spawn.c)
+ *   pam_cli_set_child_subreaper(): bool
+ *       prctl(PR_SET_CHILD_SUBREAPER): pamd adopts the masters it starts.
+ *   pam_cli_peer_uid(resource $socket): int|false
+ *       SO_PEERCRED UID of a connected Unix socket client.
  *
  * The module registers itself without touching the core: a constructor
  * chains php_register_internal_extensions_func, which php_module_startup()
@@ -20,6 +24,8 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include "php.h"
@@ -125,18 +131,56 @@ ZEND_FUNCTION(pam_cli_inotify_rm_watch)
     RETURN_BOOL(watch >= 0 && watch <= INT32_MAX && inotify_rm_watch(fd, (int) watch) == 0);
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_cli_set_child_subreaper, 0, 0, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_peer_uid, 0, 1, MAY_BE_LONG | MAY_BE_FALSE)
+    ZEND_ARG_INFO(0, socket)
+ZEND_END_ARG_INFO()
+
+ZEND_FUNCTION(pam_cli_set_child_subreaper)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_BOOL(prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0);
+}
+
+ZEND_FUNCTION(pam_cli_peer_uid)
+{
+    zval *socket;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_RESOURCE(socket)
+    ZEND_PARSE_PARAMETERS_END();
+    php_stream *stream;
+    php_stream_from_zval_no_verify(stream, socket);
+    int fd = -1;
+    if (stream == NULL || php_stream_cast(stream, PHP_STREAM_AS_FD | PHP_STREAM_CAST_INTERNAL, (void **) &fd, 0) != SUCCESS
+        || fd < 0) {
+        zend_argument_type_error(1, "must be a socket stream");
+        RETURN_THROWS();
+    }
+    struct ucred credentials;
+    socklen_t length = sizeof credentials;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) != 0 || length != sizeof credentials) {
+        php_error_docref(NULL, E_WARNING, "SO_PEERCRED: %s", strerror(errno));
+        RETURN_FALSE;
+    }
+    RETURN_LONG((zend_long) credentials.uid);
+}
+
 static const zend_function_entry pam_cli_functions[] = {
     ZEND_FE(pam_cli_inotify_init, arginfo_pam_cli_inotify_init)
     ZEND_FE(pam_cli_inotify_add_watch, arginfo_pam_cli_inotify_add_watch)
     ZEND_FE(pam_cli_inotify_rm_watch, arginfo_pam_cli_inotify_rm_watch)
     ZEND_FE(pam_cli_spawn, arginfo_pam_cli_spawn)
+    ZEND_FE(pam_cli_set_child_subreaper, arginfo_pam_cli_set_child_subreaper)
+    ZEND_FE(pam_cli_peer_uid, arginfo_pam_cli_peer_uid)
     ZEND_FE_END
 };
 
 static PHP_MINFO_FUNCTION(pam_cli)
 {
     php_info_print_table_start();
-    php_info_print_table_row(2, "PAM CLI helpers", "inotify, spawn");
+    php_info_print_table_row(2, "PAM CLI helpers", "inotify, spawn, subreaper, peer credentials");
     php_info_print_table_end();
 }
 

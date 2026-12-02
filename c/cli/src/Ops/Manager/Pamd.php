@@ -63,6 +63,11 @@ final class Pamd
         if (!@chmod($socket, 0600)) {
             throw new \RuntimeException(Records::osError());
         }
+        // Masters are started through a short-lived `pam start` process; as the
+        // child subreaper pamd adopts them and learns how each one ended.
+        if (function_exists('pam_cli_set_child_subreaper')) {
+            pam_cli_set_child_subreaper();
+        }
         $paths = Paths::load();
         if (file_exists("{$paths->base}/dump.json")) {
             try {
@@ -153,6 +158,15 @@ final class Pamd
     private function handle($client): array
     {
         try {
+            if (function_exists('pam_cli_peer_uid')) {
+                $uid = @pam_cli_peer_uid($client);
+                if ($uid === false) {
+                    throw new \RuntimeException(Records::osError());
+                }
+                if ($uid !== posix_geteuid()) {
+                    throw new \RuntimeException('peer UID does not own this pamd');
+                }
+            }
             stream_set_timeout($client, self::REQUEST_READ_TIMEOUT);
             $bytes = stream_get_contents($client, Daemon::MAX_MESSAGE_BYTES + 1);
             if ($bytes === false) {
