@@ -222,10 +222,19 @@ free_port() {
 start_server() {
     local dir=$1 bin=$2 niceness=${3:-}
     SERVER_PORT=$(free_port) || { echo "no free port" > "$dir/server.log"; return 1; }
+    # optional `env` file: KEY=VALUE lines; @DIR@ expands to the case work dir
+    local -a case_env=()
+    if [ -f "$dir/env" ]; then
+        local env_line
+        while IFS= read -r env_line || [ -n "$env_line" ]; do
+            case $env_line in '' | '#'*) continue ;; esac
+            case_env+=("${env_line//@DIR@/$dir}")
+        done < "$dir/env"
+    fi
     if [ -n "$niceness" ]; then
-        (cd "$dir" && PAM_PORT=$SERVER_PORT exec nice -n "$niceness" "$bin" server.php > server.log 2>&1 < /dev/null) &
+        (cd "$dir" && exec env "${case_env[@]}" PAM_PORT="$SERVER_PORT" nice -n "$niceness" "$bin" server.php > server.log 2>&1 < /dev/null) &
     else
-        (cd "$dir" && PAM_PORT=$SERVER_PORT exec "$bin" server.php > server.log 2>&1 < /dev/null) &
+        (cd "$dir" && exec env "${case_env[@]}" PAM_PORT="$SERVER_PORT" "$bin" server.php > server.log 2>&1 < /dev/null) &
     fi
     SERVER_PID=$!
     local i
@@ -286,7 +295,7 @@ check_response() {
                     http_fail "missing header '$value'"
                 fi
                 ;;
-            request-header | data | data-size | max-total-ms) ;;
+            request-header | data | data-size | max-total-ms | form | form-file) ;;
             *) http_fail "unknown directive '$key'" ;;
         esac
     done
@@ -311,6 +320,13 @@ run_request_block() {
     local -a curl_base=(curl -sS --max-time 15)
 
     case ${first[0]} in
+        SCRIPT)
+            # SCRIPT file: runs the case's script with BASE, PORT and CASE_DIR; passes on exit 0
+            local out
+            if ! out=$(cd "$rdir/.." && BASE="$base" PORT="$SERVER_PORT" CASE_DIR="$rdir/.." timeout 60 bash "${first[1]}" 2>&1); then
+                http_fail "script failed: $(printf '%s' "$out" | tail -n 5 | tr '\n' '|')"
+            fi
+            ;;
         KEEPALIVE)
             local out expected_status
             expected_status=$(block_value status || echo 200)
@@ -368,6 +384,19 @@ run_request_block() {
                         head -c "${line#* }" /dev/zero | tr '\0' a > "$rdir/data"
                         args+=(--data-binary "@$rdir/data")
                         ;;
+                    form)
+                        # form NAME=VALUE: a multipart text field
+                        args+=(--form-string "${line#* }")
+                        has_ctype=1
+                        ;;
+                    form-file)
+                        # form-file FIELD SIZE FILENAME: a multipart file part of SIZE 'b' bytes
+                        local -a spec
+                        read -r -a spec <<< "${line#* }"
+                        head -c "${spec[1]}" /dev/zero | tr '\0' b > "$rdir/file-${#args[@]}"
+                        args+=(-F "${spec[0]}=@$rdir/file-${#args[@]};filename=${spec[2]}")
+                        has_ctype=1
+                        ;;
                 esac
             done
             if [ -f "$rdir/data" ] && [ $has_ctype = 0 ]; then
@@ -382,7 +411,7 @@ run_request_block() {
                 : > "$rdir/body"
             fi
             check_response "$rdir/body" "$rdir/headers" "$status"
-            rm -f "$rdir/data"
+            rm -f "$rdir/data" "$rdir"/file-*
             ;;
     esac
 }
