@@ -3,15 +3,29 @@
 # without a rebuild.
 .DEFAULT_GOAL := all
 
+SOURCES += cli_text.c
+
 layout: cli-layout
+all: cli-text
 
 cli-layout: $(BUILD)/bin/pam
 	mkdir -p $(BUILD)/share/pam
 	ln -sfn $(abspath cli) $(BUILD)/share/pam/cli
 
-# php -l on every tooling source (any PHP >= 8.2 CLI on PATH)
+# Outputs of the pure-text commands, printed without PHP (src/cli_text.c).
+# Sources newer than the texts make the binary fall back to PHP until the
+# next `make`.
+CLI_TEXT_SOURCES := cli/src/Catalog.php cli/src/Command/Completion.php cli/src/Doctor/CatalogDocument.php cli/src/Json.php
+
+cli-text: $(BUILD)/share/pam/cli-text/catalog-json
+
+$(BUILD)/share/pam/cli-text/catalog-json: $(BUILD)/bin/pam $(CLI_TEXT_SOURCES) tools/cli-text.sh | layout
+	sh tools/cli-text.sh $(BUILD)/bin/pam $(BUILD)/share/pam/cli-text
+
+# php -l on every tooling source and the command table check (any PHP >= 8.2 CLI on PATH)
 PHP_LINT ?= php
 cli-lint:
 	@find cli/bin cli/src -name '*.php' -print0 | xargs -0 -n1 $(PHP_LINT) -l >/dev/null
+	@$(PHP_LINT) cli/tests/registry-test.php
 
-.PHONY: cli-layout cli-lint
+.PHONY: cli-layout cli-text cli-lint

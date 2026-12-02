@@ -573,7 +573,8 @@ int main(int argc, char **argv)
         }
         command = argv[++index];
     } else if (is_tooling_command(command)) {
-        return run_tooling(argv + index, argc - index);
+        int status = pamc_cli_text(argv + index, argc - index);
+        return status >= 0 ? status : run_tooling(argv + index, argc - index);
     } else if (is_command_name(command) && access(command, F_OK) != 0 && inside_project()) {
         /* maybe a command registered by the project or one of its packages */
         return run_tooling(argv + index, argc - index);
