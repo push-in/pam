@@ -115,6 +115,8 @@ extern bool pamc_cli_helpers;
 /* Shared-bundle extensions linked into a static `pam` (NULL-terminated; empty in the shared build). */
 extern const char *const pamc_static_extensions[];
 bool pamc_static_extension(const char *name);
+/* Writes the focused `pam help <command>` text to stderr; false when there is none. */
+bool pamc_print_command_help(const char *command);
 /* `pam completion` / `pam catalog` texts without PHP (cli_text.c): exit status, or -1 to run the PHP command. */
 int pamc_cli_text(char **arguments, int argument_count);
 /* Lean PHP for the tooling CLI: only the extensions c/cli uses, no runtime prelude. */

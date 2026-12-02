@@ -37,7 +37,7 @@ final class Init implements Command
             switch ($argument) {
                 case '--help':
                 case '-h':
-                    return Process::run([Paths::binary(), 'help', 'init']);
+                    return Process::printHelp('init') ? 0 : Process::run([Paths::binary(), 'help', 'init']);
                 case '--template':
                     $options->template = Options::parseTemplate($value('--template requires raw, api, web, laravel, desktop, native, native-ui, or product'));
                     break;

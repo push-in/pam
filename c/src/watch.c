@@ -15,6 +15,9 @@
  *       prctl(PR_SET_CHILD_SUBREAPER): pamd adopts the masters it starts.
  *   pam_cli_peer_uid(resource $socket): int|false
  *       SO_PEERCRED UID of a connected Unix socket client.
+ *   pam_cli_help(string $command): bool
+ *       Writes the focused `pam help <command>` text to stderr (false when
+ *       there is none), without starting `pam help` in a child.
  *   pam_cli_static_extensions(): array
  *       Shared-bundle extensions linked into a static pam (static_extensions.c;
  *       [] in the shared build).
@@ -145,6 +148,25 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_peer_uid, 0, 1, MAY_BE_L
     ZEND_ARG_INFO(0, socket)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_cli_help, 0, 1, _IS_BOOL, 0)
+    ZEND_ARG_TYPE_INFO(0, command, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_FUNCTION(pam_cli_help)
+{
+    zend_string *command;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(command)
+    ZEND_PARSE_PARAMETERS_END();
+    if (ZSTR_LEN(command) != strlen(ZSTR_VAL(command))) {
+        RETURN_FALSE;
+    }
+    fflush(stderr);
+    bool found = pamc_print_command_help(ZSTR_VAL(command));
+    fflush(stderr);
+    RETURN_BOOL(found);
+}
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_cli_static_extensions, 0, 0, IS_ARRAY, 0)
 ZEND_END_ARG_INFO()
 
@@ -193,6 +215,7 @@ static const zend_function_entry pam_cli_functions[] = {
     ZEND_FE(pam_cli_spawn, arginfo_pam_cli_spawn)
     ZEND_FE(pam_cli_set_child_subreaper, arginfo_pam_cli_set_child_subreaper)
     ZEND_FE(pam_cli_peer_uid, arginfo_pam_cli_peer_uid)
+    ZEND_FE(pam_cli_help, arginfo_pam_cli_help)
     ZEND_FE(pam_cli_static_extensions, arginfo_pam_cli_static_extensions)
     ZEND_FE_END
 };

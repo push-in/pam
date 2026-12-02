@@ -58,7 +58,7 @@ final class Dev implements Command
     {
         $script = array_shift($args) ?? 'index.php';
         if ($script === '--help' || $script === '-h') {
-            return Proc::foreground([Executable::path(), 'help', 'dev']);
+            return \Pam\Cli\Process::printHelp('dev') ? 0 : Proc::foreground([Executable::path(), 'help', 'dev']);
         }
         $script = Args::resolveScript($script);
         $this->io = $io;

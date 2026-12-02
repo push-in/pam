@@ -7,6 +7,21 @@ namespace Pam\Cli;
 /** Child processes without a shell (argv arrays only). */
 final class Process
 {
+    /**
+     * Prints the focused `pam help <command>` text from this process
+     * (pam_cli_help, C core); false when it is not available, so the caller
+     * runs `pam help <command>` instead.
+     */
+    public static function printHelp(string $command): bool
+    {
+        if (!function_exists('pam_cli_help')) {
+            return false;
+        }
+        fflush(STDOUT);
+        fflush(STDERR);
+        return pam_cli_help($command);
+    }
+
     /** The current environment as a map. */
     public static function environment(): array
     {

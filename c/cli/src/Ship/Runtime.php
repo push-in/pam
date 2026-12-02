@@ -145,7 +145,7 @@ final class Runtime
     /** Prints the focused help of `pam help <command>` (stderr, from the C core). */
     public static function focusedHelp(string $command): int
     {
-        return self::passthru([self::binary(), 'help', $command]);
+        return Process::printHelp($command) ? 0 : self::passthru([self::binary(), 'help', $command]);
     }
     /** Rust `Path::display` of a path joined to a base, without normalization. */
     public static function join(string $base, string $path): string

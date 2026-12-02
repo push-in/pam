@@ -29,7 +29,7 @@ typedef struct { const char *name; const char *text; size_t length; } pamc_help_
 extern const pamc_help_entry pamc_help_entries[];
 
 /* Focused help goes to stderr, as the Rust CLI printed it. */
-static bool print_command_help(const char *command)
+bool pamc_print_command_help(const char *command)
 {
     for (const pamc_help_entry *entry = pamc_help_entries; entry->name != NULL; entry++) {
         if (strcmp(entry->name, command) == 0) {
@@ -543,7 +543,7 @@ int main(int argc, char **argv)
     }
     if (strcmp(command, "help") == 0) {
         if (index + 1 < argc) {
-            if (!print_command_help(argv[index + 1])) {
+            if (!pamc_print_command_help(argv[index + 1])) {
                 return pamc_fail(PAMC_E_COMMAND, "no focused help is available for \"%s\"", argv[index + 1]);
             }
             return 0;
