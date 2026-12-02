@@ -1,0 +1,7 @@
+#!/usr/bin/env php
+<?php
+echo 'runner=', basename($argv[0]), "\n";
+echo 'arguments=', json_encode(array_slice($argv, 1)), "\n";
+echo 'cwd=', basename(getcwd()), "\n";
+echo 'tests=', is_dir('tests') ? 'yes' : 'no', "\n";
+exit(4);

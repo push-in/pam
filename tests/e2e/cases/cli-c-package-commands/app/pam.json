@@ -1,0 +1,15 @@
+{
+    "schema": 1,
+    "type": 2,
+    "name": "native-sample",
+    "commands": {
+        "sign": {"bin": "bin/native", "arguments": ["sign"]},
+        "mobile": {"bin": "bin/native", "environment": {"PAM_SAMPLE_FLAG": "on"}},
+        "desktop": {"script": "bin/desktop.php", "arguments": ["desktop"]},
+        "octane:start": {"bin": "bin/native", "arguments": ["octane", "start"]},
+        "octane:stop": {"bin": "bin/native", "arguments": ["octane", "stop"]},
+        "octane:status": {"bin": "bin/native", "arguments": ["octane", "status"]},
+        "octane:reload": {"bin": "bin/native", "arguments": ["octane", "reload"]},
+        "production:certify": {"bin": "bin/native", "arguments": ["production:certify"]}
+    }
+}

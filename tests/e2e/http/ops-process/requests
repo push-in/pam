@@ -1,0 +1,44 @@
+# Command::run suspends the request fiber on a native process operation.
+GET /echo
+status 200
+body {"kind":"Exited","exitCode":0,"stdout":"hello world\\n","stderr":""}
+
+# stdin is fed to the child.
+GET /cat
+status 200
+body {"kind":"Exited","exitCode":0,"stdout":"line one\\nline two\\n","stderr":""}
+
+# 1 MiB in and out at once (no pipe deadlock).
+GET /cat-large
+status 200
+body {"kind":"Exited","same":true}
+
+GET /stderr
+status 200
+body {"kind":"Exited","exitCode":3,"stdout":"out\\n","stderr":"err\\n"}
+
+GET /signalled
+status 200
+body {"kind":"Signalled","exitCode":-1,"stdout":"","stderr":""}
+
+# The timeout terminates the child and keeps the output read so far.
+GET /timeout
+status 200
+body {"kind":"TimedOut","exitCode":-1,"stdout":"started\\n","stderr":"","fast":true}
+
+GET /timeout-group
+status 200
+body {"kind":"TimedOut","stdout":"","fast":true}
+
+# Output beyond maxOutputBytes is cut; the writer gets EPIPE.
+GET /limit
+status 200
+body {"kind":"Signalled","length":1000}
+
+GET /limit-small
+status 200
+body {"kind":"Exited","stdout":"abcd"}
+
+GET /missing
+status 200
+body {"error":"cannot start pam-e2e-no-such-command: No such file or directory (os error 2)"}

@@ -1,0 +1,1 @@
+{"schema":1,"type":5,"name":"demo","version":"1.2.3","commands":{"hello":"bin/hello.php","tool":{"bin":"bin/tool.sh","description":"A tool","arguments":["--x"],"environment":{"DEMO_FLAG":"on"}}}}

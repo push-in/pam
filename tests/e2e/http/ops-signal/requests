@@ -1,0 +1,17 @@
+# Signal::wait suspends the request fiber until the worker receives the signal.
+GET /wait
+status 200
+body {"signal":28}
+
+# The worker survives a second delivery of the same signal.
+GET /wait
+status 200
+body {"signal":28}
+
+GET /timeout
+status 200
+body {"error":"native operation timed out"}
+
+GET /forbidden
+status 200
+body {"error":"cannot register signal 9: Refusing to register signal 9"}

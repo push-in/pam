@@ -1,0 +1,2 @@
+#!/bin/sh
+printf 'rsync' >> "$FAKE_LOG"; for argument in "$@"; do printf ' [%s]' "$argument" >> "$FAKE_LOG"; done; echo >> "$FAKE_LOG"

@@ -1,0 +1,5 @@
+#!/bin/sh
+echo "native: $*"
+echo "  cwd=$(basename "$PWD") package=${PAM_PACKAGE_COMMAND:-unset} flag=${PAM_SAMPLE_FLAG:-unset}"
+echo "  phprc=${PHPRC:+set} scan_dir=[${PHP_INI_SCAN_DIR-unset}] ld=${LD_LIBRARY_PATH:+set} binary=${PAM_BINARY:+set}"
+case "$*" in *fail*) exit 4 ;; esac

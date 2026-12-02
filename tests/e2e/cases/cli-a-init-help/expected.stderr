@@ -1,0 +1,23 @@
+PAM / INIT  Scaffold a production-ready Pam project.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam init [directory] [options]
+
+OPTIONS
+  --template PRESET               raw, api, web, laravel, desktop, native, native-ui, or product
+  --socket                        Add Pam Socket support
+  --name NAME                     Human-readable mobile application name
+  --application-id ID             Mobile bundle/application identifier
+  --starter PRESET                blank, tabs, auth, ecommerce, chat, or showcase
+  --platform TARGET               android, ios, android-tv, all, or a comma list
+  --no-install                    Create files without installing packages
+  --no-interaction                Use API when no preset is supplied
+
+EXAMPLES
+  $ pam init my-api --template http
+  $ pam init my-app --template web
+  $ pam init my-app --template laravel --socket
+  $ pam init native-app --template native --no-install
+  $ pam init ui-app --template native-ui --no-install
+  $ pam init my-product --template product --no-install

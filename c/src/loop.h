@@ -1,8 +1,8 @@
 /*
  * Event loop of a PAM worker: one per process, single threaded.
  *
- * - fd watches: callback on readiness (epoll today; io_uring backend later
- *   behind the same API);
+ * - fd watches: callback on readiness; epoll or io_uring readiness polls,
+ *   chosen at init (PAM_IO=epoll|uring, see pamc_loop_init);
  * - timers: binary min-heap, millisecond resolution, O(log n) set/cancel;
  * - deferred calls: run once at the start of the next iteration (used to
  *   break recursion, e.g. resume PHP after a chunk was written);
@@ -34,6 +34,7 @@ struct pamc_watch {
     bool oneshot;
     pamc_io_cb callback;
     void *data;
+    uint32_t slot; /* backend private (io_uring request slot) */
 };
 
 typedef struct pamc_timer pamc_timer;
@@ -48,7 +49,14 @@ struct pamc_timer {
 
 typedef void (*pamc_task_cb)(void *data);
 
+/*
+ * PAM_IO selects the readiness backend: "epoll" or "uring". io_uring falls
+ * back to epoll when the ring cannot be created (old kernel, seccomp,
+ * io_uring_disabled).
+ */
 int pamc_loop_init(void);
+/* "epoll" or "io_uring": the backend in use after pamc_loop_init. */
+const char *pamc_loop_backend(void);
 void pamc_loop_destroy(void);
 /* Runs until *stop becomes non-zero. */
 void pamc_loop_run(volatile int *stop);

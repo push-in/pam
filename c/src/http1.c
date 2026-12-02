@@ -83,7 +83,8 @@ static time_t date_second;
 static void connection_try_parse(connection *c);
 static bool connection_flush(connection *c);
 static void connection_close(connection *c);
-static void connection_readable(connection *c);
+static void connection_readable_events(connection *c, uint32_t events_hint);
+#define connection_readable(c) connection_readable_events((c), PAMC_HANGUP)
 
 /* ---- plain I/O ---- */
 
@@ -648,11 +649,11 @@ static void on_io(pamc_watch *watch, uint32_t events)
         }
     }
     if (events & (PAMC_READ | PAMC_HANGUP)) {
-        connection_readable(c);
+        connection_readable_events(c, events);
     }
 }
 
-static void connection_readable(connection *c)
+static void connection_readable_events(connection *c, uint32_t events_hint)
 {
     for (;;) {
         if (c->closed) {
@@ -674,9 +675,15 @@ static void connection_readable(connection *c)
             }
             break; /* full: the parser decides (431, 413 or grow) */
         }
-        ssize_t got = c->io->recv(c->io_ctx, c->fd, c->in + c->in_length, c->in_capacity - c->in_length);
+        size_t room = c->in_capacity - c->in_length;
+        ssize_t got = c->io->recv(c->io_ctx, c->fd, c->in + c->in_length, room);
         if (got > 0) {
             c->in_length += (size_t) got;
+            if (c->io == &plain_io && (size_t) got < room && !(events_hint & PAMC_HANGUP)) {
+                /* a short read drained the socket: skip the recv that would
+                 * only return EAGAIN (edge triggered: new data re-arms) */
+                break;
+            }
             continue; /* edge triggered: read until EAGAIN */
         }
         if (got == 0) {

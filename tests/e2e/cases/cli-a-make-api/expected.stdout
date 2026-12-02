@@ -1,0 +1,83 @@
+$ pam init app --template api --no-install
+
+● PROJECT ONLINE
+────────────────────────────────────────────────────────────
+  Preset       API
+  Directory    app
+  Next         cd app && pam dev index.php
+exit 0
+$ pam make:controller UserProfile
+Created <CASE>/app/app/Controllers/UserProfile.php
+exit 0
+$ pam make:model UserProfile
+Created <CASE>/app/app/Models/UserProfile.php
+exit 0
+$ pam make:job SendMail
+Created <CASE>/app/app/Jobs/SendMail.php
+exit 0
+$ pam make:admin ProductAdmin
+Created <CASE>/app/app/Admin/ProductAdmin.php
+exit 0
+$ pam make:factory UserFactory
+Created <CASE>/app/database/factories/UserFactory.php
+exit 0
+$ pam make:migration CreateUsersTable
+Created <CASE>/app/database/migrations/<DATE>_0_0_default_create_users_table.php
+exit 0
+$ pam make:view products.index
+Created <CASE>/app/resources/views/products/index.nim.php
+exit 0
+$ pam make:controller UserProfile
+× ERROR [PAM-E005] cannot create <CASE>/app/app/Controllers/UserProfile.php without overwriting: File exists (os error 17)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+exit 70
+$ pam make:view Bad
+× ERROR [PAM-E005] view names are lowercase segments separated by dots, such as products.index
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+exit 70
+$ pam make:widget Foo
+× ERROR [PAM-E005] unsupported PAM API generator make:widget
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+exit 70
+$ pam make:model
+× ERROR [PAM-E005] generator commands require a PascalCase name
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+exit 70
+app/.env.example - 93ff01eb1078f1068c69a163476b872b
+app/.gitignore - 6097930c2a1b53439111e8c1a70a5fb9
+app/app/
+app/app/Admin/
+app/app/Admin/ProductAdmin.php - 3470a7dd4b5da2cb8646f7a45612abeb
+app/app/Controllers/
+app/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
+app/app/Controllers/UserProfile.php - 65c902f9382c0489ebb177c6057f4d00
+app/app/Jobs/
+app/app/Jobs/SendMail.php - 388af061a4403979efdf2c09c4a67c69
+app/app/Models/
+app/app/Models/UserProfile.php - 596761fb9c7104cacd753d9965a37361
+app/bin/
+app/bin/nimbus x 19eb4a137a26ffb1180b56f1023ef195
+app/bootstrap/
+app/bootstrap/app.php - f6b20d58dbaeddf708da355564cf2507
+app/composer.json - 28959b905183e2bd722f9a57129f4d97
+app/database/
+app/database/factories/
+app/database/factories/UserFactory.php - 6ece15bf245fce119becd892654b235d
+app/database/migrations/
+app/database/migrations/<DATE>_0_0_default_create_users_table.php - <varies>
+app/database/seeders/
+app/index.php - e925a3dafc42b4d4fd5ce113a220d214
+app/pam.json - 25712fd0684de16423f35691ce80b55c
+app/phpunit.xml - c4e72c77919753d64dabdb9611d1e97c
+app/resources/
+app/resources/views/
+app/resources/views/products/
+app/resources/views/products/index.nim.php - 560bca15940b9936f189902f15594ceb
+app/routes.php - 53f5fce1d28e92e277e821686492f5f9
+app/tests/
+app/tests/ApplicationTest.php - 769d47f3b7abd6d900555e928a3a9a21
+app/tests/TestCase.php - ed639e8e9e7b223a495c0ab832e5d145

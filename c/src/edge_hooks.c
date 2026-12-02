@@ -655,8 +655,10 @@ static void answer_entry(pamc_request_input *in, const pamc_responder *responder
 
 /* ---- hooks ---- */
 
-bool pamc_hook_before_dispatch(pamc_request_input *in, const pamc_responder *responder, void *transport)
+static bool edge_before_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport)
 {
+    /* the transport's input is mutable: hook_words and client_address are module scratch (hooks.h) */
+    pamc_request_input *in = (pamc_request_input *) input;
     uint64_t number = ++edge_stats.requests;
     edge_stats.request_bytes += in->body_length;
     in->hook_words[0] = number << 16;
@@ -726,7 +728,7 @@ bool pamc_hook_before_dispatch(pamc_request_input *in, const pamc_responder *res
     return false;
 }
 
-void pamc_hook_after_response(const pamc_request_input *in, const pamc_response_head *head, const struct iovec *parts,
+static void edge_after_response(const pamc_request_input *in, const pamc_response_head *head, const struct iovec *parts,
                               int part_count, size_t body_length, uint64_t duration_us)
 {
     (void) duration_us;
@@ -837,7 +839,7 @@ static void observe(const pamc_request_input *in, int status, uint64_t duration_
     }
 }
 
-const pamc_response_head *pamc_hook_response_head(const pamc_request_input *in, const pamc_response_head *head,
+static const pamc_response_head *edge_response_head(const pamc_request_input *in, const pamc_response_head *head,
                                                   bool streamed, uint64_t duration_us)
 {
     uint64_t flags = flags_of(in);
@@ -949,7 +951,7 @@ measured:
     return result;
 }
 
-void pamc_hook_response_failed(const pamc_request_input *in, int status, uint64_t duration_us)
+static void edge_response_failed(const pamc_request_input *in, int status, uint64_t duration_us)
 {
     after_input = NULL;
     if (flags_of(in) & F_ANSWERED) {
@@ -965,7 +967,7 @@ static void print_wildcard_warning(void)
                     "ranges instead\"}\n");
 }
 
-void pamc_hook_configure(const char *config_json, size_t length, const pamc_server_config *config)
+static void edge_configure(const char *config_json, size_t length, const pamc_server_config *config)
 {
     (void) config;
     char error[512];
@@ -981,7 +983,7 @@ void pamc_hook_configure(const char *config_json, size_t length, const pamc_serv
     pam_php_set_cache_purge_handler(native_purge);
 }
 
-void pamc_hook_worker_started(unsigned worker_index)
+static void edge_worker_started(unsigned worker_index)
 {
     (void) worker_index;
     edge_worker_cache = edge_cache_new(&edge_cfg.cache);
@@ -991,7 +993,7 @@ void pamc_hook_worker_started(unsigned worker_index)
     }
 }
 
-void pamc_hook_worker_stopping(void)
+static void edge_worker_stopping(void)
 {
     edge_compress_shutdown();
     edge_otlp_stop();
@@ -1011,3 +1013,17 @@ void pamc_hook_worker_stopping(void)
     out_views = NULL;
     out_capacity = 0;
 }
+
+/* Edge band (hooks.h): after the transports (tls, websocket), before observers. */
+static const pamc_module edge_module = {
+    .name = "edge",
+    .order = 100,
+    .worker_started = edge_worker_started,
+    .worker_stopping = edge_worker_stopping,
+    .configure = edge_configure,
+    .before_dispatch = edge_before_dispatch,
+    .after_response = edge_after_response,
+    .response_head = edge_response_head,
+    .response_failed = edge_response_failed,
+};
+PAMC_MODULE(edge_module)

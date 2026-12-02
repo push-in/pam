@@ -1,0 +1,14 @@
+after ignored changes: 1 boot(s)
+after lib.php change: 2 boot(s)
+boot child=1 version=1
+boot child=1 version=2
+dev exit=0
+--- dev stdout
+--- dev stderr
+PAM / DEV MATRIX  hot reload active
+────────────────────────────────────────────────────────────
+● [ok] Watching <CASE>/app
+  Ctrl+C stops the development runtime.
+
+▲ [warn] Change detected · reloading runtime
+◆ [info] Development runtime stopped

@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] composer.lock is stale for composer.json; run `pam composer update --lock` (expected content-hash e2813eb658200e134a8c433ab99a103d)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
