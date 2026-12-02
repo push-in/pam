@@ -573,6 +573,12 @@ static bool connection_flush(connection *c)
                 continue;
             }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (c->active == NULL) {
+                    /* write stall: on_timer() closes the connection if the
+                     * client reads nothing for a whole request timeout (a
+                     * stream is bounded by its request's deadline instead) */
+                    pamc_timer_start(&c->timer, pamc_now_ms() + cfg.request_timeout_ms);
+                }
                 update_interest(c);
                 return true;
             }

@@ -574,6 +574,8 @@ static void handle_chunk(pamc_request *r, const jnode *operation)
         data.length += decoded;
     }
     r->park = PARK_DRAIN;
+    /* a client that stops reading must not hold the Fiber past the deadline */
+    arm_timer(r, UINT64_MAX);
     send_stream_data(r, &data);
     /* the transport calls pamc_request_drained() once the bytes are written */
 }
