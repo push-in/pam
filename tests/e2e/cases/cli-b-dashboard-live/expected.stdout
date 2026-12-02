@@ -1,0 +1,99 @@
+$ pam dashboard:start
+stderr: × ERROR [PAM-E005] dashboard:start requires --token-file
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard:start --token-file token --listen 0.0.0.0:9615
+stderr: × ERROR [PAM-E005] dashboard:start requires an explicit loopback IP and non-zero port
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard:start --token-file token --listen localhost
+stderr: × ERROR [PAM-E005] --listen requires IP:port
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard:start --token-file missing-token
+stderr: × ERROR [PAM-E005] cannot resolve dashboard token file: No such file or directory (os error 2)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard:start --token-file token
+stderr: × ERROR [PAM-E005] dashboard token file must be owner-only (mode 0600 or stricter)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard:start --token-file token --listen 127.0.0.1:PORT --json
+{"listen":"127.0.0.1:PORT","online":true,"pid":<PID>,"schemaVersion":1,"startedAtMillis":<MS>,"stateCode":1}
+stderr: code=0
+
+$ pam dashboard:status
+Live PAM manager dashboard online at http://127.0.0.1:PORT
+stderr: code=0
+
+$ pam dashboard:start --token-file token --listen 127.0.0.1:PORT
+stderr: × ERROR [PAM-E005] live manager dashboard is already online
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+HTTP/1.1 401 Unauthorized
+Content-Type: text/plain; charset=utf-8
+Cache-Control: no-store
+WWW-Authenticate: Basic realm="PAM manager", charset="UTF-8"
+Authentication required. Use HTTP Basic user pam with the dashboard token as password, or a Bearer token.
+
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+{"schemaVersion":1,"stateCode":1,"healthy":true}
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store
+html live=true empty=true
+
+HTTP/1.1 401 Unauthorized
+Content-Type: text/plain; charset=utf-8
+Cache-Control: no-store
+WWW-Authenticate: Basic realm="PAM manager", charset="UTF-8"
+Authentication required. Use HTTP Basic user pam with the dashboard token as password, or a Bearer token.
+
+
+HTTP/1.1 405 Method Not Allowed
+Content-Type: text/plain; charset=utf-8
+Cache-Control: no-store
+Allow: GET
+Only GET is supported.
+
+
+HTTP/1.1 404 Not Found
+Content-Type: text/plain; charset=utf-8
+Cache-Control: no-store
+Not found.
+
+
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+Cache-Control: no-store
+Malformed HTTP request.
+
+
+$ pam dashboard:stop --json
+{"online":false,"schemaVersion":1,"stateCode":2}
+stderr: code=0
+
+$ pam dashboard:status --json
+{"online":false,"schemaVersion":1,"stateCode":2}
+stderr: code=1
+
+$ pam daemon stop
+pamd stopped (PID <PID>)
+stderr: code=0
+

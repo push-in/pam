@@ -87,7 +87,11 @@ final class Fs
         clearstatcache(true, $path);
         $stat = @lstat($path);
         if ($stat === false) {
-            throw new \RuntimeException(self::lastError("cannot read {$path}"));
+            // lstat() fails for a missing entry, or for a directory that cannot be searched.
+            $reason = is_dir(dirname($path)) && !is_executable(dirname($path))
+                ? 'Permission denied (os error 13)'
+                : 'No such file or directory (os error 2)';
+            throw new \RuntimeException("cannot read {$path}: {$reason}");
         }
         if (($stat['mode'] & 0170000) !== 0100000 || $stat['size'] > self::MAX_RECORD_BYTES) {
             throw new \RuntimeException("invalid manager file {$path}");
