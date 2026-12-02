@@ -3800,11 +3800,7 @@ fn local_native_repository() -> Option<LocalComposerRepository> {
             let composer = fs::read(path.join("composer.json")).ok()?;
             let manifest = serde_json::from_slice::<serde_json::Value>(&composer).ok()?;
             let package = manifest.get("name")?.as_str()?.to_owned();
-            let version = cargo_manifest_version(&path.join("Cargo.toml")).or_else(|| {
-                path.parent()?
-                    .parent()
-                    .and_then(|root| cargo_manifest_version(&root.join("Cargo.toml")))
-            })?;
+            let version = native_package_version(&path)?;
             let definition = serde_json::json!({
                 "type": "path",
                 "url": path.to_string_lossy(),
@@ -3822,16 +3818,46 @@ fn local_native_repository() -> Option<LocalComposerRepository> {
         })
 }
 
+/// Version of a local pam-native checkout: `Protocol::SDK_VERSION` of the
+/// repository root or of `packages/native`, then the `Cargo.toml` workspace
+/// version of releases that still carry the Rust crates.
+fn native_package_version(path: &Path) -> Option<String> {
+    sdk_version(&path.join("packages/native/src/Protocol.php"))
+        .or_else(|| sdk_version(&path.join("src/Protocol.php")))
+        .or_else(|| cargo_manifest_version(&path.join("Cargo.toml")))
+        .or_else(|| {
+            path.parent()?
+                .parent()
+                .and_then(|root| cargo_manifest_version(&root.join("Cargo.toml")))
+        })
+}
+
+fn sdk_version(path: &Path) -> Option<String> {
+    let contents = fs::read_to_string(path).ok()?;
+    contents.lines().find_map(|line| {
+        let line = line.trim();
+        let value = line
+            .strip_prefix("public const string SDK_VERSION = ")
+            .or_else(|| line.strip_prefix("public const SDK_VERSION = "))?;
+        let version = value.strip_prefix('\'')?.strip_suffix("';")?;
+        semantic_version(version)
+    })
+}
+
+fn semantic_version(version: &str) -> Option<String> {
+    let parts = version.split('.').collect::<Vec<_>>();
+    if parts.len() != 3 || parts.iter().any(|part| part.parse::<u32>().is_err()) {
+        return None;
+    }
+    Some(version.to_owned())
+}
+
 fn cargo_manifest_version(path: &Path) -> Option<String> {
     let contents = fs::read_to_string(path).ok()?;
     contents.lines().find_map(|line| {
         let value = line.trim().strip_prefix("version = ")?;
         let version = value.strip_prefix('"')?.strip_suffix('"')?;
-        let parts = version.split('.').collect::<Vec<_>>();
-        if parts.len() != 3 || parts.iter().any(|part| part.parse::<u32>().is_err()) {
-            return None;
-        }
-        Some(version.to_owned())
+        semantic_version(version)
     })
 }
 
@@ -4174,6 +4200,43 @@ pub fn default_script(target: Option<OsString>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_package_version_prefers_the_sdk_version_then_cargo_toml() {
+        let root = std::env::temp_dir().join(format!("pam-native-version-{}", std::process::id()));
+        let write = |path: &str, contents: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        let cargo = "[workspace.package]\nversion = \"1.40.2\"\n";
+        let protocol =
+            |declaration: &str| format!("<?php\nfinal class Protocol\n{{\n    {declaration}\n}}\n");
+        let version = |path: &str| super::native_package_version(&root.join(path));
+
+        write(
+            "packages/native/src/Protocol.php",
+            &protocol("public const string SDK_VERSION = '1.55.0';"),
+        );
+        assert_eq!(version("").as_deref(), Some("1.55.0"));
+        assert_eq!(version("packages/native").as_deref(), Some("1.55.0"));
+        write("Cargo.toml", cargo);
+        assert_eq!(version("").as_deref(), Some("1.55.0"));
+        write(
+            "packages/native/src/Protocol.php",
+            &protocol("public const SDK_VERSION = '1.20.3';"),
+        );
+        assert_eq!(version("").as_deref(), Some("1.20.3"));
+        write(
+            "packages/native/src/Protocol.php",
+            &protocol("public const string SDK_VERSION = 'dev';"),
+        );
+        assert_eq!(version("").as_deref(), Some("1.40.2"));
+        assert_eq!(version("packages/native").as_deref(), Some("1.40.2"));
+        std::fs::remove_file(root.join("Cargo.toml")).unwrap();
+        assert_eq!(version(""), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn desktop_package_names_come_from_the_name_then_the_directory() {
         let root = std::env::temp_dir().join(format!("pam-init-slug-{}", std::process::id()));

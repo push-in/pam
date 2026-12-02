@@ -474,7 +474,7 @@ final class Scaffold
         $path = realpath($path) ?: $path;
         $manifest = json_decode((string) @file_get_contents($path . '/composer.json'), true);
         $package = is_array($manifest) && is_string($manifest['name'] ?? null) ? $manifest['name'] : null;
-        $version = self::cargoVersion($path . '/Cargo.toml') ?? self::cargoVersion(dirname($path, 2) . '/Cargo.toml');
+        $version = self::nativePackageVersion($path);
         if ($package === null || $version === null) {
             return null;
         }
@@ -495,6 +495,31 @@ final class Scaffold
             'url' => realpath($path) ?: $path,
             'options' => ['symlink' => false, 'versions' => ['pushinbr/pam-native-ui' => '2.2.0']],
         ];
+    }
+
+    /**
+     * Version of a local pam-native checkout: Protocol::SDK_VERSION of the
+     * repository root or of packages/native, then the Cargo.toml workspace
+     * version of releases that still carry the Rust crates.
+     */
+    private static function nativePackageVersion(string $path): ?string
+    {
+        return self::sdkVersion($path . '/packages/native/src/Protocol.php')
+            ?? self::sdkVersion($path . '/src/Protocol.php')
+            ?? self::cargoVersion($path . '/Cargo.toml')
+            ?? self::cargoVersion(dirname($path, 2) . '/Cargo.toml');
+    }
+
+    private static function sdkVersion(string $path): ?string
+    {
+        $contents = @file_get_contents($path);
+        if ($contents === false) {
+            return null;
+        }
+        if (preg_match("/^\\s*public const (?:string )?SDK_VERSION = '(\\d+)\\.(\\d+)\\.(\\d+)';\\s*$/m", $contents, $match) === 1) {
+            return "{$match[1]}.{$match[2]}.{$match[3]}";
+        }
+        return null;
     }
 
     private static function cargoVersion(string $path): ?string

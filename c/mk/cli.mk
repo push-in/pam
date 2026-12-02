@@ -24,10 +24,12 @@ cli-text: $(BUILD)/share/pam/cli-text/catalog-json
 $(BUILD)/share/pam/cli-text/catalog-json: $(BUILD)/bin/pam $(CLI_TEXT_SOURCES) tools/cli-text.sh | layout
 	sh tools/cli-text.sh $(BUILD)/bin/pam $(BUILD)/share/pam/cli-text
 
-# php -l on every tooling source and the command table check (any PHP >= 8.2 CLI on PATH)
+# php -l on every tooling source, the command table check and the local
+# pam-native version test (any PHP >= 8.2 CLI on PATH)
 PHP_LINT ?= php
 cli-lint:
 	@find cli/bin cli/src -name '*.php' -print0 | xargs -0 -n1 $(PHP_LINT) -l >/dev/null
 	@$(PHP_LINT) cli/tests/registry-test.php
+	@$(PHP_LINT) cli/tests/native-package-version-test.php
 
 .PHONY: cli-layout cli-text cli-lint
