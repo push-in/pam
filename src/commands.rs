@@ -743,7 +743,7 @@ fn write_pam_manifest(
         .filter(|name| !name.is_empty())
         .unwrap_or("pam-project");
     let mut manifest = serde_json::json!({
-        "$schema": "https://push-in.github.io/pam-docs/schemas/pam.schema.json",
+        "$schema": "https://pamphp.com/schemas/pam.schema.json",
         "schema": 1,
         "type": kind as u8,
         "name": name,
