@@ -1,0 +1,17 @@
+{
+  "packages": [
+    {
+      "composer": "pestphp/pest",
+      "installed": true
+    },
+    {
+      "composer": "php",
+      "installed": true
+    },
+    {
+      "composer": "pushinbr/pam-socket",
+      "installed": true
+    }
+  ],
+  "schema": 1
+}

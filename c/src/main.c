@@ -240,6 +240,9 @@ static char *read_stdin(size_t *length)
     return buffer;
 }
 
+/* Set by the tooling CLI (PAM_EXEC_ISOLATED=1) for Composer bin proxies and PHARs. */
+static bool skip_composer_preload;
+
 /* Runs a script file and, when it registered an HTTP server, serves it. */
 static int run_script(const char *script, char **arguments, int argument_count)
 {
@@ -247,7 +250,7 @@ static int run_script(const char *script, char **arguments, int argument_count)
         .script = script,
         .arguments = arguments,
         .argument_count = argument_count,
-        .preload_composer = true,
+        .preload_composer = !skip_composer_preload,
     };
     int status = pamc_runtime_start(&options);
     if (status != 0) {
@@ -528,6 +531,9 @@ int main(int argc, char **argv)
         return run_code(argv[index + 1], argv + index + 2, argc - index - 2);
     }
     if (strcmp(command, "exec") == 0) {
+        const char *isolated = getenv("PAM_EXEC_ISOLATED");
+        skip_composer_preload = isolated != NULL && strcmp(isolated, "1") == 0;
+        unsetenv("PAM_EXEC_ISOLATED");
         if (index + 1 >= argc) {
             return pamc_fail(PAMC_E_COMMAND, "exec requires a PHP script");
         }

@@ -20,7 +20,7 @@ final class Registry
         sort($files, SORT_STRING);
         foreach ($files as $file) {
             $class = 'Pam\\Cli\\Command\\' . basename($file, '.php');
-            if (!class_exists($class) || !is_subclass_of($class, Command::class)) {
+            if (!class_exists($class) || !is_subclass_of($class, Command::class) || !(new \ReflectionClass($class))->isInstantiable()) {
                 continue;
             }
             foreach ($class::names() as $name) {

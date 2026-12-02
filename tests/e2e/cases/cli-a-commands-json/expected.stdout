@@ -1,0 +1,13 @@
+{
+  "commands": [
+    {
+      "description": "Application command",
+      "name": "hello"
+    },
+    {
+      "description": "A tool",
+      "name": "tool"
+    }
+  ],
+  "schema": 1
+}

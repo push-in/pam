@@ -1,0 +1,8 @@
+PAM / CLEAN
+────────────────────────────────────────────────────────────
+
+  Project  <CASE>
+  Reclaimable  7 B across 1 files
+  ·  .pam/cache (7 B)
+
+  Preview only. Run `pam clean` to remove these artifacts.
