@@ -1,27 +1,14 @@
-/*
- * Strong hook definitions of the WebSocket module. They only forward to ws.c
- * so that merging with another module that needs the same hook means chaining
- * calls here, never touching ws.c.
- */
+/* Registers the WebSocket module with the core (hooks.h). */
 #include "hooks.h"
 #include "ws.h"
 
-void pamc_hook_configure(const char *config_json, size_t length, const pamc_server_config *config)
-{
-    pamc_ws_configure(config_json, length, config);
-}
+static const pamc_module ws_module = {
+    .name = "websocket",
+    .order = 10,
+    .configure = pamc_ws_configure,
+    .upgrade = pamc_ws_upgrade,
+    .before_dispatch = pamc_ws_before_dispatch,
+    .worker_stopping = pamc_ws_worker_stopping,
+};
 
-bool pamc_hook_upgrade(const pamc_upgrade *upgrade)
-{
-    return pamc_ws_upgrade(upgrade);
-}
-
-bool pamc_hook_before_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport)
-{
-    return pamc_ws_before_dispatch(input, responder, transport);
-}
-
-void pamc_hook_worker_stopping(void)
-{
-    pamc_ws_worker_stopping();
-}
+PAMC_MODULE(ws_module)
