@@ -1,0 +1,12 @@
+GET /hello?x=1
+request-header X-Request-Id: log-check-1
+status 200
+body logged
+
+GET /fail
+request-header X-Request-Id: log-check-2
+status 503
+
+LOG
+matches ^\{"durationMs":[0-9.e-]+,"event":"http\.request","level":"info","method":"GET","requestId":"log-check-1","status":200,"target":"/hello\?x=1","timestamp":[0-9]{13},"traceparent":"[^"]*","worker":"standalone"\}$
+matches ^\{"durationMs":[0-9.e-]+,"event":"http\.request","level":"error","method":"GET","requestId":"log-check-2","status":503,"target":"/fail","timestamp":[0-9]{13},"traceparent":"[^"]*","worker":"standalone"\}$

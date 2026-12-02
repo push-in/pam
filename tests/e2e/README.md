@@ -67,6 +67,8 @@ first line of a block selects the request:
 | `METHOD /path?query` | One request (`HEAD` uses `curl --head`). |
 | `KEEPALIVE /a /b` | Both URLs in one curl call; passes if the second reuses the connection. |
 | `PARALLEL N /path` | N concurrent requests (`curl -Z`); checks apply to every response. |
+| `SLEEP MS` | Waits MS milliseconds (cache freshness, rate limit refill). |
+| `LOG` | Checks the server log: `contains TEXT` / `matches REGEX` lines (waits up to 2 s). |
 
 Directives (values understand `\n` escapes):
 
@@ -80,6 +82,8 @@ Directives (values understand `\n` escapes):
 | `contains TEXT` | Body substring (single line). |
 | `size N` | Exact body size in bytes. |
 | `header name` / `header name: part` | Response header present (value contains `part`). |
+| `no-header name` | Response header absent. |
+| `shape FILE` | Body equals FILE (in the case dir) once every number becomes `N`. |
 | `max-total-ms N` | `PARALLEL` only: whole batch must finish within N ms. |
 
 ## Bench

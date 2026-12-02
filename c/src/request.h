@@ -69,6 +69,17 @@ typedef struct pamc_request_input {
     uint16_t remote_port;
     const char *multipart_json;   /* uploads (optional) */
     size_t multipart_json_length;
+    /*
+     * Scratch for the request hooks (hooks.h). The transport zeroes it for
+     * each request and never reads it. pamc_request_dispatch() writes the
+     * identity PHP saw (public request id, traceparent) so the hooks can echo
+     * it; a before_dispatch hook may point remote_address at client_address
+     * (client behind trusted proxies).
+     */
+    char request_id[132];
+    char traceparent[64];
+    char client_address[48];
+    uint64_t hook_words[2];
 } pamc_request_input;
 
 typedef struct pamc_request_limits {

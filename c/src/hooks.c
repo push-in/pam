@@ -27,7 +27,7 @@ WEAK bool pamc_hook_upgrade(const pamc_upgrade *upgrade)
     return false;
 }
 
-WEAK bool pamc_hook_before_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport)
+WEAK bool pamc_hook_before_dispatch(pamc_request_input *input, const pamc_responder *responder, void *transport)
 {
     (void) input;
     (void) responder;
@@ -43,6 +43,22 @@ WEAK void pamc_hook_after_response(const pamc_request_input *input, const pamc_r
     (void) parts;
     (void) part_count;
     (void) body_length;
+    (void) duration_us;
+}
+
+WEAK const pamc_response_head *pamc_hook_response_head(const pamc_request_input *input, const pamc_response_head *head,
+                                                       bool streamed, uint64_t duration_us)
+{
+    (void) input;
+    (void) streamed;
+    (void) duration_us;
+    return head;
+}
+
+WEAK void pamc_hook_response_failed(const pamc_request_input *input, int status, uint64_t duration_us)
+{
+    (void) input;
+    (void) status;
     (void) duration_us;
 }
 

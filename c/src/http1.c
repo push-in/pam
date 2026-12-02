@@ -370,7 +370,9 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     connection *c = transport;
     bool keep_alive = c->keep_alive && !draining;
     bool head_only = c->head_only;
-    pamc_hook_after_response(&c->input, head, parts, part_count, body_length, monotonic_us() - c->started_us);
+    uint64_t duration_us = monotonic_us() - c->started_us;
+    pamc_hook_after_response(&c->input, head, parts, part_count, body_length, duration_us);
+    head = pamc_hook_response_head(&c->input, head, false, duration_us);
     request_ended(c);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
     char line[64];
@@ -423,6 +425,7 @@ static bool responder_stream_start(void *transport, const pamc_response_head *he
 {
     connection *c = transport;
     bool keep_alive = c->keep_alive && !draining;
+    head = pamc_hook_response_head(&c->input, head, true, monotonic_us() - c->started_us);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
     char line[64];
     int n = snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\n", head->status, reason_phrase(head->status));
@@ -496,6 +499,9 @@ static void responder_fail(void *transport, int status, const char *message)
 {
     connection *c = transport;
     bool streamed = c->streaming;
+    if (status != 0 && !streamed) {
+        pamc_hook_response_failed(&c->input, status, monotonic_us() - c->started_us);
+    }
     request_ended(c);
     if (status == 0 || streamed) {
         connection_close(c); /* the head is out: the only honest end is an abort */

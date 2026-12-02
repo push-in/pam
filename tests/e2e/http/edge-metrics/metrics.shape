@@ -1,0 +1,102 @@
+# TYPE pam_http_requests_total counter
+pam_http_requests_total 3
+# TYPE pam_http_errors_total counter
+pam_http_errors_total 0
+# TYPE pam_http_client_disconnect_cancellations_total counter
+pam_http_client_disconnect_cancellations_total 0
+# TYPE pam_http_active_requests gauge
+pam_http_active_requests 1
+# TYPE pam_http_request_bytes_total counter
+pam_http_request_bytes_total 0
+# TYPE pam_http_response_bytes_total counter
+pam_http_response_bytes_total 16
+# TYPE pam_http_response_cache_hits_total counter
+pam_http_response_cache_hits_total 0
+# TYPE pam_http_response_cache_misses_total counter
+pam_http_response_cache_misses_total 0
+# TYPE pam_http_response_cache_collapsed_total counter
+pam_http_response_cache_collapsed_total 0
+# TYPE pam_http_response_cache_stale_total counter
+pam_http_response_cache_stale_total 0
+# TYPE pam_http_response_cache_purges_total counter
+pam_http_response_cache_purges_total 0
+# TYPE pam_websocket_connections gauge
+pam_websocket_connections 0
+# TYPE pam_websocket_messages_total counter
+pam_websocket_messages_total 0
+# TYPE pam_websocket_backpressure_total counter
+pam_websocket_backpressure_total 0
+# TYPE pam_event_loop_lag_seconds gauge
+pam_event_loop_lag_seconds 0.000166
+# TYPE pam_event_loop_lag_max_seconds gauge
+pam_event_loop_lag_max_seconds 0.001628
+# TYPE pam_event_loop_lag_average_seconds gauge
+pam_event_loop_lag_average_seconds 0.000897
+# TYPE pam_process_resident_memory_bytes gauge
+pam_process_resident_memory_bytes 50348032
+# TYPE pam_php_memory_bytes gauge
+pam_php_memory_bytes 4194304
+# TYPE pam_php_peak_memory_bytes gauge
+pam_php_peak_memory_bytes 4194304
+# TYPE pam_php_fibers gauge
+pam_php_fibers 0
+# TYPE pam_process_info gauge
+pam_process_info{worker="standalone",generation="1",pid="1116032"} 1
+# TYPE pam_otlp_spans_exported_total counter
+pam_otlp_spans_exported_total 0
+# TYPE pam_otlp_spans_dropped_total counter
+pam_otlp_spans_dropped_total 0
+# TYPE pam_otlp_export_errors_total counter
+pam_otlp_export_errors_total 0
+# TYPE pam_otlp_spans_rejected_total counter
+pam_otlp_spans_rejected_total 0
+# TYPE pam_http_response_cache_entries gauge
+pam_http_response_cache_entries 0
+# TYPE pam_http_response_cache_bytes gauge
+pam_http_response_cache_bytes 0
+# TYPE pam_http_response_cache_stores_total counter
+pam_http_response_cache_stores_total 0
+# TYPE pam_http_response_cache_evictions_total counter
+pam_http_response_cache_evictions_total 0
+# TYPE pam_http_response_cache_not_modified_total counter
+pam_http_response_cache_not_modified_total 0
+# TYPE pam_http_response_cache_revalidations_total counter
+pam_http_response_cache_revalidations_total 0
+# TYPE pam_http_response_cache_bypass_total counter
+pam_http_response_cache_bypass_total 0
+# TYPE pam_http_response_cache_uncacheable_total counter
+pam_http_response_cache_uncacheable_total 0
+# TYPE pam_http_response_cache_purged_entries_total counter
+pam_http_response_cache_purged_entries_total 0
+# TYPE pam_http_request_duration_seconds histogram
+pam_http_request_duration_seconds_bucket{le="0.0001"} 0
+pam_http_request_duration_seconds_bucket{le="0.0005"} 2
+pam_http_request_duration_seconds_bucket{le="0.001"} 2
+pam_http_request_duration_seconds_bucket{le="0.005"} 2
+pam_http_request_duration_seconds_bucket{le="0.01"} 2
+pam_http_request_duration_seconds_bucket{le="0.05"} 2
+pam_http_request_duration_seconds_bucket{le="0.1"} 2
+pam_http_request_duration_seconds_bucket{le="0.5"} 2
+pam_http_request_duration_seconds_bucket{le="1"} 2
+pam_http_request_duration_seconds_bucket{le="5"} 2
+pam_http_request_duration_seconds_bucket{le="+Inf"} 2
+pam_http_request_duration_seconds_sum 0.000542
+pam_http_request_duration_seconds_count 3
+# TYPE pam_http_route_metrics_overflow_total counter
+pam_http_route_metrics_overflow_total 0
+# TYPE pam_http_route_requests_total counter
+# TYPE pam_http_route_request_duration_seconds histogram
+pam_http_route_requests_total{method="GET",route="/users/{id}",status="200"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="0.0001"} 0
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="0.0005"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="0.001"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="0.005"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="0.01"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="0.05"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="0.1"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="0.5"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="1"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="5"} 1
+pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="+Inf"} 1
+pam_http_route_request_duration_seconds_sum{method="GET",route="/users/{id}",status="200"} 0.000236
+pam_http_route_request_duration_seconds_count{method="GET",route="/users/{id}",status="200"} 1

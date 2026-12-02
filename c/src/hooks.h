@@ -56,14 +56,30 @@ bool pamc_hook_upgrade(const pamc_upgrade *upgrade);
 /*
  * Before PHP sees a request: page cache hits, CORS preflight, rate limiting,
  * the metrics endpoint... Return true when the module answered through the
- * responder (exactly one respond() or fail() call).
+ * responder (exactly one respond() or fail() call, made before returning).
+ * The hook may use input->hook_words and may point input->remote_address at
+ * input->client_address (the client address PHP sees as REMOTE_ADDR).
  */
-bool pamc_hook_before_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport);
+bool pamc_hook_before_dispatch(pamc_request_input *input, const pamc_responder *responder, void *transport);
 
 /* A complete (non-streamed) response is about to be written: access log,
  * metrics, page cache store. Views are valid only during the call. */
 void pamc_hook_after_response(const pamc_request_input *input, const pamc_response_head *head, const struct iovec *parts,
                               int part_count, size_t body_length, uint64_t duration_us);
+
+/*
+ * The head of a response is about to be written: a complete response (after
+ * pamc_hook_after_response, streamed = false) or the first bytes of a
+ * streamed one (streamed = true). Returns the head to write: `head` itself,
+ * or one owned by the module (valid until the next call) with headers added,
+ * replaced or removed, or another status (304 drops the body). Telemetry,
+ * CORS and cache status headers are added here.
+ */
+const pamc_response_head *pamc_hook_response_head(const pamc_request_input *input, const pamc_response_head *head,
+                                                  bool streamed, uint64_t duration_us);
+
+/* The transport answered an error instead of a response (PHP failure, timeout). */
+void pamc_hook_response_failed(const pamc_request_input *input, int status, uint64_t duration_us);
 
 /* A request finished in any way (count for --max-requests). */
 void pamc_hook_request_finished(void);

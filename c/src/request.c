@@ -860,6 +860,15 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
     }
     char traceparent[64];
     make_traceparent(traceparent, sizeof traceparent, incoming_trace, incoming_trace_length);
+    {
+        /* identity for the hooks (telemetry headers, access log, OTLP) */
+        pamc_request_input *scratch = (pamc_request_input *) in;
+        const char *id = public_id != NULL ? public_id : r->id;
+        size_t id_length = public_id != NULL ? public_id_length : r->id_length;
+        memcpy(scratch->request_id, id, id_length);
+        scratch->request_id[id_length] = '\0';
+        memcpy(scratch->traceparent, traceparent, sizeof scratch->traceparent);
+    }
     size_t encoded_length = 0;
     char *encoded = encode_headers(in->headers, in->header_count, &encoded_length);
     if (encoded == NULL) {

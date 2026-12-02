@@ -1,0 +1,24 @@
+# The route template header feeds route metrics and never reaches clients.
+GET /users/42
+status 200
+body user
+no-header x-pam-route-template
+
+# Without the token the path is an ordinary request.
+GET /_metrics
+status 404
+body not found: /_metrics
+
+GET /_metrics
+request-header Authorization: Bearer wrong
+status 404
+
+GET /_metrics
+request-header Authorization: Bearer metrics-e2e-token
+status 200
+header content-type: text/plain; version=0.0.4; charset=utf-8
+contains # TYPE pam_http_requests_total counter
+contains pam_http_route_requests_total{method="GET",route="/users/{id}",status="200"} 1
+contains pam_http_route_request_duration_seconds_bucket{method="GET",route="/users/{id}",status="200",le="+Inf"} 1
+contains pam_http_response_cache_entries 0
+shape metrics.shape
