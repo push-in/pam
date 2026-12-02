@@ -27,6 +27,18 @@
 #   KEEP_WORK=1    keep the scratch directory (and resume an interrupted build)
 #   SRC_CACHE=dir  where downloaded sources are kept (default WORK/src)
 #
+# Optional profile-guided and link-time optimization of PHP itself (the
+# libraries keep their plain -O2 builds; the default build is unchanged):
+#   PGO=generate   instrument PHP; the `pam` linked with this SDK writes its
+#                  profile to PGO_PROFILE_DIR/php (see c/tools/pgo-train.sh)
+#   PGO=use        optimize PHP with the profile in PGO_PROFILE_DIR/php
+#   PGO_PROFILE_DIR=dir   profile directory (required with PGO)
+#   LTO=1          compile PHP to LTO objects; `pam` is then linked with
+#                  -flto (c/mk/static.mk reads that from the SDK)
+#   MARCH=name     -march for PHP (default: none, i.e. generic x86-64); with
+#                  PGO, generate and use need the same MARCH (it changes code)
+# A kept WORK rebuilds only PHP when these change. Full recipe: c/mk/pgo.mk.
+#
 # Then: cd c && make STATIC_PHP=$PWD/third_party/php-static
 #
 # Needs Ubuntu 22.04 apt sources plus the ondrej/php PPA (libgd 2.3.3), gcc,
@@ -42,6 +54,18 @@ OUT=${OUT:-$repo/c/third_party/php-static}
 JOBS=${JOBS:-6}
 PHP_DIST=${PHP_DIST:-$(ls -d "$HOME"/.local/share/pam/v*-linux-x86_64 2>/dev/null | sort -V | tail -n 1)}
 KEEP_WORK=${KEEP_WORK:-0}
+PGO=${PGO:-}
+LTO=${LTO:-0}
+MARCH=${MARCH:-}
+case $PGO in
+    "" | generate | use) ;;
+    *) echo "PGO must be generate or use" >&2; exit 2 ;;
+esac
+if [ -n "$PGO" ]; then
+    [ -n "${PGO_PROFILE_DIR:-}" ] || { echo "PGO=$PGO needs PGO_PROFILE_DIR" >&2; exit 2; }
+    mkdir -p "$PGO_PROFILE_DIR/php"
+    PGO_PROFILE_DIR=$(cd "$PGO_PROFILE_DIR" && pwd)
+fi
 if [ -z "${WORK:-}" ]; then
     WORK=$(mktemp -d "${TMPDIR:-/tmp}/pam-static-php.XXXXXX")
 fi
@@ -220,7 +244,35 @@ mark_done libzip
 
 # --- 4. PHP -----------------------------------------------------------------
 PHPSRC=$WORK/php-$PHP_VERSION
-if ! step_done php; then
+# Optimization flags go to PHP's PROF_FLAGS at make time (CFLAGS and
+# CXXFLAGS of every object), not to configure, so the configure checks and
+# config.h stay identical to the plain build. Profiles are keyed by the
+# object path relative to the source tree, so any WORK can reuse them.
+PHP_OPT_FLAGS=""
+PHP_CONFIGURE_TOOLS=()
+case $PGO in
+    generate)
+        PHP_OPT_FLAGS="-fprofile-generate=$PGO_PROFILE_DIR/php -fprofile-prefix-path=$PHPSRC -fprofile-update=atomic"
+        ;;
+    use)
+        ls "$PGO_PROFILE_DIR"/php/*.gcda >/dev/null 2>&1 ||
+            { echo "no profile in $PGO_PROFILE_DIR/php (run c/tools/pgo-train.sh)" >&2; exit 1; }
+        PHP_OPT_FLAGS="-fprofile-use=$PGO_PROFILE_DIR/php -fprofile-prefix-path=$PHPSRC -fprofile-partial-training"
+        PHP_OPT_FLAGS+=" -fprofile-correction -Wno-missing-profile"
+        ;;
+esac
+if [ "$LTO" = "1" ]; then
+    PHP_OPT_FLAGS+=" -flto=auto"
+    PHP_CONFIGURE_TOOLS=(AR=gcc-ar RANLIB=gcc-ranlib NM=gcc-nm)
+fi
+[ -z "$MARCH" ] || PHP_OPT_FLAGS+=" -march=$MARCH"
+PHP_OPT_FLAGS=${PHP_OPT_FLAGS# }
+# A kept WORK rebuilds PHP (only) when the optimization flags change.
+php_step=php
+[ -z "$PHP_OPT_FLAGS" ] || php_step=php-$(printf '%s' "$PHP_OPT_FLAGS" | md5sum | cut -c1-12)
+if ! step_done "$php_step"; then
+rm -f "$WORK"/.done-php*
+rm -rf "$WORK/php-out"
 rm -rf "$PHPSRC"
 log "building PHP $PHP_VERSION"
 tar -xJf "$SRC/php-$PHP_VERSION.tar.xz" -C "$WORK"
@@ -253,16 +305,26 @@ PHP_CONFIGURE=(
 GDLIB_CFLAGS="-I$SYSROOT/usr/include" GDLIB_LIBS="-L$DEV -lgd" \
 EXTENSION_DIR=/usr/lib/php/20250925 PROG_SENDMAIL=/usr/sbin/sendmail PHP_BUILD_PROVIDER="PAM static" \
 CFLAGS="$BASE_CFLAGS -fno-semantic-interposition" CXXFLAGS="$BASE_CFLAGS" \
-    nice -n 10 ./configure "${PHP_CONFIGURE[@]}" >"$WORK/configure.log" 2>&1 ||
+    nice -n 10 ./configure "${PHP_CONFIGURE[@]}" "${PHP_CONFIGURE_TOOLS[@]}" >"$WORK/configure.log" 2>&1 ||
     { tail -n 40 "$WORK/configure.log"; exit 1; }
 # Debian's include_path and PEAR directory defaults.
 sed -i -e 's#^\(\#define PHP_INCLUDE_PATH\s*\).*#\1".:/usr/share/php"#' \
     -e 's#^\(\#define PEAR_INSTALLDIR\s*\).*#\1"/usr/share/php"#' main/build-defs.h
 grep -q 'PEAR_INSTALLDIR\s*"/usr/share/php"' main/build-defs.h
+# GCC cannot stream global register variables (the HYBRID VM's frame and
+# opline registers) through LTO: those two files stay regular objects.
+if [ "$LTO" = "1" ]; then
+    for object in Zend/zend_execute ext/opcache/jit/zend_jit_vm_helpers; do
+        rule="^$object\\.lo: .*/${object##*/}\\.c\$"
+        grep -q "$rule" Makefile
+        sed -i "\\#$rule#{n;s#\$# -fno-lto#}" Makefile
+    done
+    [ "$(grep -c -- ' -fno-lto$' Makefile)" = 2 ]
+fi
 # Register the modules in the shared bundle's order (built-ins, then conf.d),
 # so get_loaded_extensions() lists them identically.
 python3 -I "$here/static-module-order.py" main/internal_functions.c
-nice_make >"$WORK/make.log" 2>&1 || { tail -n 40 "$WORK/make.log"; exit 1; }
+nice_make ${PHP_OPT_FLAGS:+"PROF_FLAGS=$PHP_OPT_FLAGS"} >"$WORK/make.log" 2>&1 || { tail -n 40 "$WORK/make.log"; exit 1; }
 grep -E '^EXTRA_LIBS' Makefile > "$WORK/extra_libs.txt"
 mkdir -p "$WORK/php-out/lib"
 cp libs/libphp.a "$WORK/php-out/lib/"
@@ -271,7 +333,7 @@ mv "$WORK/install/usr/include" "$WORK/php-out/include"
 cd "$WORK"
 rm -rf "$PHPSRC" "$WORK/install"
 fi
-mark_done php
+mark_done "$php_step"
 
 # --- 5. assemble OUT --------------------------------------------------------
 log "assembling $OUT"
@@ -312,6 +374,12 @@ uncovered=$(comm -13 <(echo "$lazy_listed") <(echo "$lazy_needed"))
     echo "STATIC_PHP_SHARED := -l:libgssapi_krb5.so.2 -l:libp11-kit.so.0 -l:libsasl2.so.2"
     echo "STATIC_PHP_SYSTEM := -lresolv -lrt -ldl -lpthread -lm"
     echo "STATIC_PHP_TOOLCHAIN := -l:libstdc++.a -l:libgomp.a"
+    if [ -n "$PHP_OPT_FLAGS" ]; then
+        # how `pam` must be linked against this libphp.a (c/mk/static.mk)
+        echo "STATIC_PHP_PGO := $PGO"
+        echo "STATIC_PHP_LTO := $([ "$LTO" = 1 ] && echo 1)"
+        echo "STATIC_PHP_OPT_FLAGS := $PHP_OPT_FLAGS"
+    fi
     sed 's/^EXTRA_LIBS =/# php EXTRA_LIBS:/' "$WORK/extra_libs.txt"
 } > "$OUT/static-php.mk"
 
@@ -333,5 +401,6 @@ done
 rm -f "$OUT/dist/lib/libphp.a"
 ar rc "$OUT/dist/lib/libphp.a"
 printf '%s\n' "PHP $PHP_VERSION static SDK" "built from: $PHP_DIST" "date: $(date -u +%FT%TZ)" > "$OUT/BUILD-INFO"
+[ -z "$PHP_OPT_FLAGS" ] || echo "PHP optimization flags: $PHP_OPT_FLAGS" >> "$OUT/BUILD-INFO"
 log "done"
 du -sh "$OUT"

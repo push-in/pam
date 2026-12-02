@@ -49,6 +49,11 @@ EXTRA_LIBS += $(if $(filter 0,$(STATIC_PIE)),-no-pie) -Wl,--export-dynamic -Wl,-
               -Wl,--start-group $(addprefix $(STATIC_PHP)/lib/,$(STATIC_PHP_ARCHIVES)) -Wl,--end-group \
               -L$(STATIC_PHP)/dist/lib $(STATIC_PHP_SHARED) $(STATIC_PHP_TOOLCHAIN) $(STATIC_PHP_SYSTEM)
 
+# An SDK built with PGO=generate needs libgcov; one built with LTO=1 holds
+# LTO objects only, so `pam` must be linked with -flto (LTO_JOBS, c/mk/pgo.mk).
+EXTRA_LIBS += $(if $(filter generate,$(STATIC_PHP_PGO)),-fprofile-generate) \
+              $(if $(STATIC_PHP_LTO),-flto=$(or $(LTO_JOBS),6))
+
 # The TLS, HTTP/2, WebSocket, edge and data modules link the bundle's shared
 # OpenSSL, nghttp2 and zlib by name (-l:libssl.so.3 ...). Here those names
 # resolve to empty linker scripts, so their symbols come from the static

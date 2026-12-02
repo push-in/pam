@@ -4,3 +4,5 @@ build-static-nopie/
 third_party/php-static/
 build-asan/
 build-probe/
+build-pgo*/
+third_party/php-static-*/
