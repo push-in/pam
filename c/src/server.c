@@ -30,6 +30,7 @@ static volatile sig_atomic_t signals_received;
 static int listen_fd = -1;
 static pamc_watch listen_watch;
 static pamc_timer tick_timer;
+static pamc_timer accept_timer; /* re-arms the listener after EMFILE & co. */
 static uint64_t drain_deadline;
 unsigned pamc_worker_index;
 
@@ -110,7 +111,14 @@ static void on_accept(pamc_watch *watch, uint32_t events)
             if (errno == EINTR || errno == ECONNABORTED) {
                 continue;
             }
-            return; /* EAGAIN, EMFILE...: next readiness event */
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) {
+                /* the pending connection stays in the backlog, so the
+                 * level-triggered listener would wake the loop again at once
+                 * (100% CPU): pause accepting until some resources are back */
+                pamc_watch_stop(watch);
+                pamc_timer_start(&accept_timer, pamc_now_ms() + 100);
+            }
+            return; /* EAGAIN: next readiness event */
         }
         if (pamc_http1_connections() >= cfg.max_connections) {
             close(fd);
@@ -124,6 +132,14 @@ static void on_accept(pamc_watch *watch, uint32_t events)
         if (!pamc_http1_accept(fd, (struct sockaddr *) &address, address_length, NULL, NULL, "http")) {
             close(fd);
         }
+    }
+}
+
+static void on_accept_timer(pamc_timer *timer)
+{
+    (void) timer;
+    if (listen_fd >= 0) {
+        pamc_watch_set(&listen_watch, PAMC_READ);
     }
 }
 
@@ -198,6 +214,7 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     pamc_watch_init(&listen_watch, listen_fd, on_accept, NULL);
     pamc_watch_set(&listen_watch, PAMC_READ);
     pamc_timer_init(&tick_timer, on_tick, NULL);
+    pamc_timer_init(&accept_timer, on_accept_timer, NULL);
     pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
     pamc_hook_worker_started(pamc_worker_index);
 
@@ -205,6 +222,7 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     pamc_hook_worker_stopping();
 
     pamc_timer_stop(&tick_timer);
+    pamc_timer_stop(&accept_timer);
     if (listen_fd >= 0) {
         pamc_watch_stop(&listen_watch);
         close(listen_fd);
