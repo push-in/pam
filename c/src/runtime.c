@@ -89,16 +89,24 @@ static void make_directories(char *path)
 
 /*
  * OPcache file cache for one-shot runs: the runtime prelude and the app are
- * compiled once and later runs load the opcodes from disk (no SHM segment).
- * Entries go first in PAM_INI_ENTRIES so the user's -d flags still win.
+ * compiled once and later runs load the opcodes from disk. Entries go first
+ * in PAM_INI_ENTRIES so the user's -d flags still win.
  * PAM_OPCACHE_FILE_CACHE=0 disables it.
+ *
+ * Only the lean tooling engine, which runs nothing but c/cli, skips the SHM
+ * segment (opcache.file_cache_only=1, ~1.5 ms less per start). Project code
+ * keeps it: file-cache-only scripts live in request memory, compiled twice
+ * over on a cold cache, so a large app (PHPStan analysing a package) hit
+ * memory_limit where the Rust pam (no OPcache in the CLI) did not. With the
+ * SHM segment, compiled code stays out of memory_limit, and tools that tune
+ * OPcache themselves (PHPStan's restart) still see a setup they can tune.
  */
 /* PAM_INI_ENTRIES as the user set it (-d flags): restored after PHP read it,
  * so child processes never inherit the core's own OPcache settings. */
 static char *user_ini_entries;
 static bool user_ini_entries_set;
 
-static void prepare_opcache(void)
+static void prepare_opcache(bool file_cache_only)
 {
     const char *original = getenv("PAM_INI_ENTRIES");
     user_ini_entries_set = original != NULL;
@@ -125,8 +133,8 @@ static void prepare_opcache(void)
     if (entries == NULL) {
         return;
     }
-    snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=1\n%s", directory,
-             current == NULL ? "" : current);
+    snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=%d\n%s", directory,
+             file_cache_only ? 1 : 0, current == NULL ? "" : current);
     setenv("PAM_INI_ENTRIES", entries, 1);
     free(entries);
 }
@@ -213,7 +221,7 @@ static void prepend_path(const char *root)
 static void prepare_environment(bool shared_opcache)
 {
     if (!shared_opcache) {
-        prepare_opcache();
+        prepare_opcache(pamc_tooling_lean);
     }
     const char *root = pamc_install_root();
     if (root == NULL) {
