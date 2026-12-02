@@ -91,7 +91,10 @@ typedef struct ws_buf {
     unsigned char data[];
 } ws_buf;
 
-enum { OUT_DATA, OUT_CONTROL, OUT_PING, OUT_RAW };
+enum { OUT_DATA, OUT_CONTROL, OUT_PING, OUT_PONG, OUT_RAW };
+
+/* Unsent pongs kept for a client that pings without reading (RFC 6455 5.5.3 lets us skip). */
+#define MAX_PENDING_PONGS 16
 
 typedef struct ws_out {
     struct ws_out *next;
@@ -116,6 +119,7 @@ typedef struct ws_conn {
     bool dirty;
     bool shut_write;
     bool ping_pending;
+    uint8_t pongs_pending;
     bool deflate;
     bool client_no_context;
     bool watching_write;
@@ -455,6 +459,8 @@ static bool push(ws_conn *c, ws_buf *buf, int kind)
         c->out_data++;
     } else if (kind == OUT_PING) {
         c->ping_pending = true;
+    } else if (kind == OUT_PONG) {
+        c->pongs_pending++;
     }
     mark_dirty(c);
     return true;
@@ -536,6 +542,8 @@ static void flush(ws_conn *c)
                 c->out_data--;
             } else if (e->kind == OUT_PING) {
                 c->ping_pending = false;
+            } else if (e->kind == OUT_PONG) {
+                c->pongs_pending--;
             }
             entry_give(e);
         }
@@ -980,8 +988,8 @@ static void handle_frame(ws_conn *c, bool fin, bool rsv1, int opcode, const unsi
             fail(c, 1002, "Reserved bits are not zero");
             return;
         }
-        if (opcode == OP_PING) {
-            send_control(c, frame_new(OP_PONG, payload, length), OUT_CONTROL);
+        if (opcode == OP_PING && c->pongs_pending < MAX_PENDING_PONGS) {
+            send_control(c, frame_new(OP_PONG, payload, length), OUT_PONG);
         } else if (opcode == OP_CLOSE) {
             handle_close(c, payload, length);
         }
