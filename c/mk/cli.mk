@@ -1,6 +1,7 @@
 # Tooling CLI (PHP, c/cli): the binary runs share/pam/cli/bin/pam-cli.php for
 # every tooling command. Linked like the runtime prelude, so edits apply
-# without a rebuild.
+# without a rebuild. bin/php is pam, as in the Rust bundle (runtime.c puts
+# bin/ first on PATH).
 .DEFAULT_GOAL := all
 
 SOURCES += cli_text.c
@@ -11,6 +12,7 @@ all: cli-text
 cli-layout: $(BUILD)/bin/pam
 	mkdir -p $(BUILD)/share/pam
 	ln -sfn $(abspath cli) $(BUILD)/share/pam/cli
+	ln -sfn pam $(BUILD)/bin/php
 
 # Outputs of the pure-text commands, printed without PHP (src/cli_text.c).
 # Sources newer than the texts make the binary fall back to PHP until the

@@ -184,6 +184,31 @@ static void restore_lean_tooling(void)
     lean_scan_dir_set = false;
 }
 
+/* <root>/bin first on PATH, as bin/pam-run did: `php` there is pam, so Composer
+ * scripts and tools that run `php` stay on this runtime. */
+static void prepend_path(const char *root)
+{
+    char directory[PATH_MAX];
+    snprintf(directory, sizeof directory, "%s/bin", root);
+    const char *current = getenv("PATH");
+    size_t length = strlen(directory);
+    if (current != NULL && strncmp(current, directory, length) == 0 && (current[length] == ':' || current[length] == '\0')) {
+        return;
+    }
+    if (current == NULL || current[0] == '\0') {
+        setenv("PATH", directory, 1);
+        return;
+    }
+    size_t size = length + strlen(current) + 2;
+    char *path = malloc(size);
+    if (path == NULL) {
+        return;
+    }
+    snprintf(path, size, "%s:%s", directory, current);
+    setenv("PATH", path, 1);
+    free(path);
+}
+
 /* The variables bin/pam-run exported for the Rust binary. */
 static void prepare_environment(bool shared_opcache)
 {
@@ -195,6 +220,7 @@ static void prepare_environment(bool shared_opcache)
         return;
     }
     char path[PATH_MAX];
+    prepend_path(root);
     snprintf(path, sizeof path, "%s/share/pam", root);
     set_default_env("PAM_HOME", path);
     snprintf(path, sizeof path, "%s/lib/php/extensions", root);
