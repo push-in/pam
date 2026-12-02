@@ -44,6 +44,20 @@ validate_map() {
             and (.description | length > 0)
         )
     ' "${package_map}" >/dev/null || fail "packages/packages.json is invalid"
+
+    # The mirror workflows map each deploy key explicitly instead of indexing
+    # secrets dynamically, so a new package needs its secret listed there.
+    local secret workflow
+    for secret in $(jq -r '.packages[].deploySecret' "${package_map}"); do
+        for workflow in composer-packages.yml composer-package-release.yml; do
+            grep -Fq "matrix.deploySecret == '${secret}' && secrets.${secret}" \
+                "${repository_root}/.github/workflows/${workflow}" ||
+                fail "${workflow} does not map deploy secret ${secret}"
+        done
+    done
+    if grep -Fq 'secrets[' "${repository_root}"/.github/workflows/*.yml; then
+        fail "workflows must reference secrets explicitly, not with secrets[...]"
+    fi
 }
 
 validate_packages() {

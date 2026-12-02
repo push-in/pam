@@ -31,6 +31,13 @@ Runtime fixes found while documenting PAM 2.2.27.
   each generation resolve it again: a `SIGHUP` after a deploy switched a `current` symlink boots
   the new release instead of the one resolved at start.
 - The API template's `tests/TestCase.php` passes `pam lint` (Pint `concat_space`).
+- Code scanning: the system time zone helper copies the zone name with a bounded `memcpy`
+  instead of `strcpy` (CodeQL `cpp/unbounded-write`; the length was already checked); the
+  Composer mirror workflows map each package's deploy key to an explicit `secrets.NAME` instead
+  of `secrets[matrix.deploySecret]`, which exposed every secret to the runner
+  (`actions/excessive-secrets-exposure`), and `scripts/package-release.sh validate` checks the
+  mapping covers `packages/packages.json`; CodeQL skips `tests/` through
+  `.github/codeql/codeql-config.yml` (`rust/log-injection` on test output).
 - **Behaviour change:** a CORS preflight (`OPTIONS` with `Origin` and
   `Access-Control-Request-Method`) reaches the application unless `corsOrigins` is configured,
   so application middleware such as Nimbus `CorsMiddleware` answers it. With `corsOrigins` the
