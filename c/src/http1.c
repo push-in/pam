@@ -67,6 +67,10 @@ typedef struct connection {
     bool want_write;
     char remote[64];
     uint16_t remote_port;
+    /* absolute deadlines of the request being read (0 = not started): a
+     * client trickling bytes must not push them back */
+    uint64_t header_deadline;
+    uint64_t body_deadline;
     struct connection *next_free;
 } connection;
 
@@ -887,6 +891,8 @@ static void connection_try_parse(connection *c)
         char *start = c->in + c->in_offset;
         size_t available = c->in_length - c->in_offset;
         if (available == 0) {
+            c->header_deadline = 0;
+            c->body_deadline = 0;
             if (c->close_after_write) {
                 connection_close(c);
             } else {
@@ -909,7 +915,10 @@ static void connection_try_parse(connection *c)
                         break;
                     }
                 }
-                pamc_timer_start(&c->timer, pamc_now_ms() + cfg.header_read_timeout_ms);
+                if (c->header_deadline == 0) {
+                    c->header_deadline = pamc_now_ms() + cfg.header_read_timeout_ms;
+                }
+                pamc_timer_start(&c->timer, c->header_deadline);
             }
             break;
         }
@@ -1059,7 +1068,10 @@ static void connection_try_parse(connection *c)
                     simple_response(c, 503, "server is out of memory", true);
                     break;
                 }
-                pamc_timer_start(&c->timer, pamc_now_ms() + cfg.request_timeout_ms);
+                if (c->body_deadline == 0) {
+                    c->body_deadline = pamc_now_ms() + cfg.request_timeout_ms;
+                }
+                pamc_timer_start(&c->timer, c->body_deadline);
                 break;
             }
             body = body_copy;
@@ -1076,13 +1088,18 @@ static void connection_try_parse(connection *c)
                     simple_response(c, 503, "server is out of memory", true);
                     break;
                 }
-                pamc_timer_start(&c->timer, pamc_now_ms() + cfg.request_timeout_ms);
+                if (c->body_deadline == 0) {
+                    c->body_deadline = pamc_now_ms() + cfg.request_timeout_ms;
+                }
+                pamc_timer_start(&c->timer, c->body_deadline);
                 break;
             }
             body_length = content_length;
             consumed = head_length + content_length;
         }
         pamc_timer_stop(&c->timer);
+        c->header_deadline = 0;
+        c->body_deadline = 0;
         /* method and target end in spaces: terminate copies are not needed (lengths are passed) */
         c->active_consumed = consumed;
         c->body_copy = body_copy;
