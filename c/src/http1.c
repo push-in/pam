@@ -65,6 +65,7 @@ typedef struct connection {
     bool close_after_write;
     bool closed;
     bool want_write;
+    bool peer_eof; /* the client sent FIN: no more input will arrive */
     char remote[64];
     uint16_t remote_port;
     /* absolute deadlines of the request being read (0 = not started): a
@@ -723,7 +724,7 @@ static void connection_readable(connection *c)
                     connection_close(c); /* nobody will read the answer */
                     return;
                 }
-                c->close_after_write = true;
+                c->peer_eof = true; /* answer what is complete, then close */
                 if (c->in_length == c->in_offset && c->out_count == 0) {
                     connection_close(c);
                     return;
@@ -926,7 +927,7 @@ static void connection_try_parse(connection *c)
         if (available == 0) {
             c->header_deadline = 0;
             c->body_deadline = 0;
-            if (c->close_after_write) {
+            if (c->close_after_write || c->peer_eof) {
                 connection_close(c);
             } else {
                 pamc_timer_start(&c->timer, pamc_now_ms() + KEEP_ALIVE_IDLE_MS);
@@ -1204,6 +1205,11 @@ static void connection_try_parse(connection *c)
     }
 done:
     c->parsing = false;
+    if (c->peer_eof && !c->closed && c->active == NULL && c->out_count == 0) {
+        /* every complete request was answered; the rest (half a head or a
+         * body before the FIN) can never complete */
+        connection_close(c);
+    }
 }
 
 bool pamc_http1_accept(int fd, const struct sockaddr *address, socklen_t address_length, const pamc_io *io, void *io_ctx,
