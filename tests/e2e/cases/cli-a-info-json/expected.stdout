@@ -1,0 +1,197 @@
+{
+  "artifactBudget": {
+    "cleanupCommand": "pam clean --all",
+    "limitBytes": 8589934592,
+    "stateCode": 1
+  },
+  "artifactFootprint": {
+    "bytes": 7,
+    "complete": true,
+    "entries": [
+      {
+        "bytes": 7,
+        "complete": true,
+        "exists": true,
+        "files": 1,
+        "kindCode": 1,
+        "path": ".pam/cache"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": ".pam/phpunit-cache"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": ".pam-native/android"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": ".pam-native/ios"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": "target"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": "android/.gradle"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": "android/.kotlin"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": "android/build"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": "android/app/build"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": "android/plugin-api/build"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": "android/macrobenchmark/build"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": ".build"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 2,
+        "path": "ios/.build"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": "scripts/__pycache__"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": "tests/__pycache__"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": "benchmarks/__pycache__"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": "benchmarks/package/__pycache__"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": ".pytest_cache"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": ".mypy_cache"
+      },
+      {
+        "bytes": 0,
+        "complete": true,
+        "exists": false,
+        "files": 0,
+        "kindCode": 1,
+        "path": ".ruff_cache"
+      }
+    ],
+    "files": 1
+  },
+  "composer": false,
+  "developmentArtifacts": {
+    "bytes": 0,
+    "complete": true,
+    "exists": false,
+    "files": 0,
+    "root": "<CASE>/.pam-native"
+  },
+  "manifest": true,
+  "name": "demo",
+  "native": null,
+  "nativeManifest": false,
+  "nextCommands": [
+    "pam doctor",
+    "pam dev",
+    "pam test",
+    "pam build"
+  ],
+  "pamVersion": "2.2.27",
+  "root": "<CASE>",
+  "type": 5,
+  "typeLabel": "PAM Runtime",
+  "version": "1.2.3"
+}

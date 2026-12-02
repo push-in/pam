@@ -1,0 +1,2 @@
+PAM_RELEASE_API_URL=https://127.0.0.1:9/latest
+PAM_RELEASE_BASE_URL=https://127.0.0.1:9

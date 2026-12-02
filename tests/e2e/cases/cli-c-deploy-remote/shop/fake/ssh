@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fake ssh: records the call; the probe of --init answers like a server would.
+printf 'ssh' >> "$FAKE_LOG"; for argument in "$@"; do printf ' [%s]' "$argument" >> "$FAKE_LOG"; done; echo >> "$FAKE_LOG"
+case "$*" in *"command -v"*) echo /srv/home/deploy/pam-apps/shop; echo /usr/local/bin/pam ;; esac
+case "$*" in *"composer install"*) test -z "${FAKE_FAIL:-}" || exit 9 ;; esac

@@ -42,11 +42,13 @@ static size_t live_requests;
 static uint64_t sequence;
 static char prefix[24];
 static bool engine_failed;
+static pid_t process_id; /* cached: getpid() was a syscall per request */
 
 void pamc_request_configure(const pamc_request_limits *configured)
 {
     limits = *configured;
-    snprintf(prefix, sizeof prefix, "c%d", (int) getpid());
+    process_id = getpid(); /* configured in each worker after fork */
+    snprintf(prefix, sizeof prefix, "c%d", (int) process_id);
 }
 
 size_t pamc_request_live(void)
@@ -322,7 +324,7 @@ static void on_park_timer(pamc_timer *timer)
         pamc_request_resume_json(r, "{\"timedOut\":true}");
         break;
     case PARK_OPERATION:
-        pamc_request_resume_json(r, "{\"error\":\"operation timed out\"}");
+        pamc_request_resume_json(r, "{\"error\":\"native operation timed out\"}");
         break;
     default:
         break;
@@ -658,7 +660,8 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
     case 3: case 4: case 5: case 6: case 7: {
         r->park = PARK_OPERATION;
         uint64_t remaining = r->deadline > pamc_now_ms() ? r->deadline - pamc_now_ms() : 0;
-        arm_timer(r, delay);
+        /* a process reports its own timeout (kind 2) after SIGTERM/SIGKILL: 250 ms of slack, like Rust */
+        arm_timer(r, kind == 6 ? delay + 250000 : delay);
         pamc_ops_start(r, kind, operation, remaining);
         break;
     }
@@ -808,7 +811,7 @@ static void make_traceparent(char *out, size_t size, const char *incoming, size_
         snprintf(out, size, "%.2s-%.32s-%016llx-%.2s", incoming, incoming + 3, (unsigned long long) span, incoming + 53);
         return;
     }
-    uint64_t low = ((uint64_t) getpid() << 32) ^ sequence;
+    uint64_t low = ((uint64_t) process_id << 32) ^ sequence;
     snprintf(out, size, "00-%016llx%016llx-%016llx-01", (unsigned long long) millis, (unsigned long long) low,
              (unsigned long long) span);
 }
@@ -837,7 +840,8 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
         return;
     }
     if (prefix[0] == '\0') {
-        snprintf(prefix, sizeof prefix, "c%d", (int) getpid());
+        process_id = getpid();
+        snprintf(prefix, sizeof prefix, "c%d", (int) process_id);
     }
     r->responder = responder;
     r->transport = transport;

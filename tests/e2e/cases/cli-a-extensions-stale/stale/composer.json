@@ -1,0 +1,5 @@
+{
+    "name": "acme/app2",
+    "require": {"php": ">=8.2", "ext-mbstring": "*", "ext-json": "*", "ext-intl": "*", "acme/lib": "^1.0"},
+    "require-dev": {"ext-sodium": "*", "ext-pdo_sqlite": "*"}
+}

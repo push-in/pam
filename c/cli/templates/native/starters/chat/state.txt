@@ -1,0 +1,6 @@
+#[State]
+    public string $message = '';
+
+    /** @var list<array{id: int, text: string}> */
+    #[State]
+    public array $messages = [];

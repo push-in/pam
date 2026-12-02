@@ -1,0 +1,4 @@
+runner=phpunit
+arguments=["--filter","Example","--colors=never"]
+cwd=cli-b-test-phpunit
+tests=yes

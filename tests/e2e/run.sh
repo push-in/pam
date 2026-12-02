@@ -58,6 +58,8 @@ esac
 
 # Deterministic, colorless environment for every run.
 export NO_COLOR=1 PAM_COLOR=never
+# Shared helpers of HTTP cases (servers and SCRIPT blocks), e.g. the WebSocket client.
+export PAM_E2E_LIB="$E2E_DIR/lib"
 unset PAM_PORT
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pam-e2e.XXXXXX")
@@ -227,8 +229,22 @@ make_certificate() {
         -keyout "$dir/key.pem" -out "$dir/cert.pem" > /dev/null 2>&1
 }
 
-# start_server DIR BIN [NICE] -> sets SERVER_PID, SERVER_PORT, SERVER_SCHEME; returns 1 if not ready
+# start_server DIR BIN [NICE] -> sets SERVER_PID, SERVER_PORT, SERVER_SCHEME; returns 1 if not ready.
+# A port can be taken between the check and the bind (other test runs on the
+# same machine): a server that exits early is retried on a new port.
 start_server() {
+    local attempt
+    for attempt in 1 2 3; do
+        start_server_once "$@" && return 0
+        if kill -0 "$SERVER_PID" 2>/dev/null; then
+            return 1 # alive but not ready: a real failure
+        fi
+        wait "$SERVER_PID" 2>/dev/null
+    done
+    return 1
+}
+
+start_server_once() {
     local dir=$1 bin=$2 niceness=${3:-}
     SERVER_SCHEME=http
     if [ -f "$dir/tls" ]; then
@@ -403,6 +419,14 @@ run_request_block() {
             [ -f "$rdir/raw.out" ] || : > "$rdir/raw.out"
             kill -0 "$SERVER_PID" 2>/dev/null || http_fail "server exited after raw bytes"
             check_response "$rdir/raw.out" "" ""
+            ;;
+        SCRIPT)
+            # SCRIPT file.py [args]: a python3 (stdlib) client run as
+            # `file.py 127.0.0.1 PORT [args]`; exit 0 passes, stderr explains a failure.
+            local script=${first[1]} out
+            out=$(cd "$rdir/.." && PAM_E2E_REFERENCE=$([ "$BIN" = "$REF_BIN" ] && echo 1 || echo 0) \
+                timeout 120 python3 -I -B "$script" 127.0.0.1 "$SERVER_PORT" "${first[@]:2}" 2>&1) \
+                || http_fail "$(printf '%s' "$out" | tail -n 5 | tr '\n' '|')"
             ;;
         *)
             local method=${first[0]} path=${first[1]} status line has_ctype=0

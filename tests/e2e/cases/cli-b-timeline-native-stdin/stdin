@@ -1,0 +1,1 @@
+{"schemaVersion": 1, "surfaceCode": 2, "capturedAtUnixMs": 101, "timeline": [{"kindCode": 5, "durationMicros": 42, "failed": false, "methodCode": 2, "statusCode": 201, "requestBytes": 12, "responseBytes": 34, "url": "https://secret.example/private"}, {"kindCode": 1, "durationMicros": 0}, {"kindCode": 3, "durationMicros": 7, "failed": true}]}

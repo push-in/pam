@@ -1,0 +1,20 @@
+{
+    "schema": 1,
+    "type": 2,
+    "name": "native-sample",
+    "commands": {
+        "doctor": "gates/doctor.php",
+        "lint": "gates/lint.php",
+        "test": {
+            "script": "gates/test.php",
+            "arguments": [
+                "--suite",
+                "unit"
+            ]
+        },
+        "sign": {
+            "bin": "gates/sign.sh",
+            "description": "Validate release signing"
+        }
+    }
+}

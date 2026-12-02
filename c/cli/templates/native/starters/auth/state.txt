@@ -1,0 +1,11 @@
+#[State]
+    public string $email = '';
+
+    #[State]
+    public string $password = '';
+
+    #[State]
+    public ?string $error = null;
+
+    #[State]
+    public bool $signedIn = false;

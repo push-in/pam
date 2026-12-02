@@ -1,0 +1,50 @@
+$ pam top  --iterations 2 --interval-ms 5
+PAM / LIVE TELEMETRY  sample 01/02 · http://127.0.0.1:PORT
+────────────────────────────────────────────────────────────
+▲ [warn] 1 worker(s) at or above <TIME> current lag; inspect worker, generation, PID, and pool
+  pam_cluster_ready                                1
+  pam_cluster_workers                              2
+  pam_http_requests_total                          42
+  pam_worker_event_loop_lag_seconds{worker="1",generation="1",pid="101",pool="default"} 0.000250
+  pam_worker_event_loop_lag_seconds{worker="2",generation="1",pid="102",pool="default"} 0.025 [warn]
+  pam_php_bare_line
+PAM / LIVE TELEMETRY  sample 02/02 · http://127.0.0.1:PORT
+────────────────────────────────────────────────────────────
+▲ [warn] 1 worker(s) at or above <TIME> current lag; inspect worker, generation, PID, and pool
+  pam_cluster_ready                                1
+  pam_cluster_workers                              2
+  pam_http_requests_total                          42
+  pam_worker_event_loop_lag_seconds{worker="1",generation="1",pid="101",pool="default"} 0.000250
+  pam_worker_event_loop_lag_seconds{worker="2",generation="1",pid="102",pool="default"} 0.025 [warn]
+  pam_php_bare_line
+stderr: code=0
+
+$ pam top / --iterations 1 --lag-warn-ms 50
+PAM / LIVE TELEMETRY  sample 01/01 · http://127.0.0.1:PORT/
+────────────────────────────────────────────────────────────
+● [ok] no worker at or above <TIME> current event-loop lag
+  pam_cluster_ready                                1
+  pam_cluster_workers                              2
+  pam_http_requests_total                          42
+  pam_worker_event_loop_lag_seconds{worker="1",generation="1",pid="101",pool="default"} 0.000250
+  pam_worker_event_loop_lag_seconds{worker="2",generation="1",pid="102",pool="default"} 0.025
+  pam_php_bare_line
+stderr: code=0
+
+$ pam top  --json --iterations 2 --interval-ms 5 --lag-warn-ms 20
+{"schemaVersion":1,"sampleIndex":1,"sampleCount":2,"sampledAtUnixMs":<MS>,"resultCode":2,"lagWarningMillis":20,"warnedWorkerCount":1,"diagnostics":{"schemaVersion":1,"surfaceCode":1,"resultCode":1,"generation":3,"desiredWorkers":2,"readyWorkers":2,"workers":[{"workerId":1,"generation":3,"pid":101,"pool":"default","lifecycleCode":2,"resultCode":1,"currentLagMicros":250,"maxLagMicros":900,"averageLagMicros":120,"lagSampleCount":8},{"workerId":2,"generation":3,"pid":102,"pool":"default","lifecycleCode":3,"resultCode":2,"currentLagMicros":25000,"maxLagMicros":30000,"averageLagMicros":0,"lagSampleCount":0}]}}
+{"schemaVersion":1,"sampleIndex":2,"sampleCount":2,"sampledAtUnixMs":<MS>,"resultCode":2,"lagWarningMillis":20,"warnedWorkerCount":1,"diagnostics":{"schemaVersion":1,"surfaceCode":1,"resultCode":1,"generation":3,"desiredWorkers":2,"readyWorkers":2,"workers":[{"workerId":1,"generation":3,"pid":101,"pool":"default","lifecycleCode":2,"resultCode":1,"currentLagMicros":250,"maxLagMicros":900,"averageLagMicros":120,"lagSampleCount":8},{"workerId":2,"generation":3,"pid":102,"pool":"default","lifecycleCode":3,"resultCode":2,"currentLagMicros":25000,"maxLagMicros":30000,"averageLagMicros":0,"lagSampleCount":0}]}}
+stderr: code=0
+
+$ pam top /missing --iterations 1
+stderr: × ERROR [PAM-E005] control plane returned HTTP 404 Not Found
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam top /broken --json --iterations 1
+stderr: × ERROR [PAM-E005] unsupported control-plane diagnostics schema version 2
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+

@@ -1,0 +1,88 @@
+$ pam distribution:desktop-report --artifact files/candidate.dmg --platform-code 2 --package-code 5 --publisher-certificate files/publisher.cer --signature-proof files/codesign.log --sandbox-proof files/sandbox.log --update-recovery-proof files/update-recovery.log --output platform.json
+× ERROR [PAM-E005] desktop-report requires --notarization-proof
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report --artifact files/candidate.dmg --platform-code 2 --package-code 5 --publisher-certificate files/publisher.cer --signature-proof files/codesign.log --sandbox-proof files/sandbox.log --update-recovery-proof files/update-recovery.log --notarization-proof files/notarization.log --output platform.json
+Desktop platform verification: platform.json
+[exit 0]
+
+{
+  "schemaVersion": 1,
+  "surfaceCode": 3,
+  "platformCode": 2,
+  "packageCode": 5,
+  "signatureKindCode": 1,
+  "signatureResultCode": 1,
+  "notarizationResultCode": 1,
+  "sandboxResultCode": 1,
+  "updateRecoveryResultCode": 1,
+  "publisherIdentitySha256": "caf02aaf1053230e83e932ad90e189ccf119658c74868648de9389d2ae90eee0",
+  "publisherCertificate": {
+    "path": "files/publisher.cer",
+    "sha256": "caf02aaf1053230e83e932ad90e189ccf119658c74868648de9389d2ae90eee0",
+    "bytes": 26
+  },
+  "artifactSha256": "ad1c96dbb21357682b26f4e3081f0ce9944723e034b90f067bb14bce63db4178",
+  "verifiedAtUnix": <TIME>,
+  "signatureProof": {
+    "path": "files/codesign.log",
+    "sha256": "2097d8bfb1360c89b0ff73e382d209a3da0e1c6dee1255fcf96a88076f80b839",
+    "bytes": 15
+  },
+  "notarizationProof": {
+    "path": "files/notarization.log",
+    "sha256": "64d49850e37d67cc1d8be2fd11bcc5164df120405012c6aea8a38f950aea72cf",
+    "bytes": 19
+  },
+  "sandboxProof": {
+    "path": "files/sandbox.log",
+    "sha256": "63ae825e76d7b000fee40aefee46b82c18346fb7aecbe7f69b7e04414951ba5c",
+    "bytes": 33
+  },
+  "updateRecoveryProof": {
+    "path": "files/update-recovery.log",
+    "sha256": "626e5ef92221155e5566ce01a092cd3b32c1e0a506b1fbe900508ee5384f5f63",
+    "bytes": 18
+  }
+}
+
+$ pam distribution:desktop-report --artifact files/candidate.dmg --platform-code 2 --package-code 5 --publisher-certificate files/publisher.cer --signature-proof files/codesign.log --sandbox-proof files/sandbox.log --update-recovery-proof files/update-recovery.log --notarization-proof files/notarization.log --output platform.json
+× ERROR [PAM-E005] refusing to overwrite Desktop platform report: platform.json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report --artifact files/candidate.dmg --platform-code 1 --package-code 5 --publisher-certificate files/publisher.cer --signature-proof files/codesign.log --sandbox-proof files/sandbox.log --update-recovery-proof files/update-recovery.log --output files/linux.json
+× ERROR [PAM-E005] desktop-report requires a native installer packageCode
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:desktop-report --artifact ../outside.dmg --output files/x.json
+× ERROR [PAM-E005] Desktop installer must be inside the Desktop report directory
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft.json --key signing.key --output evidence.json
+Signed distribution evidence: evidence.json
+[exit 0]
+
+$ pam distribution:verify evidence.json
+Distribution evidence valid (surface 3, platform 2, package 5): evidence.json
+[exit 0]
+
+$ pam distribution:sign draft-without-report.json --key signing.key --output other.json
+× ERROR [PAM-E005] native Desktop installer certification requires platformVerification
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam distribution:sign draft-rebuilt.json --key signing.key --output other.json
+× ERROR [PAM-E005] Desktop platform verification digest does not match the certified installer
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+

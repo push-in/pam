@@ -1,0 +1,8 @@
+public function title(): string
+    {
+        return match ($this->tab) {
+            'search' => 'Search',
+            'profile' => 'Profile',
+            default => 'Home',
+        };
+    }

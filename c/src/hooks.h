@@ -1,9 +1,14 @@
 /*
  * Extension points of the C core.
  *
- * Each hook has a weak default in hooks.c that does nothing. A feature module
- * (one .c file + one mk/<module>.mk) provides the strong definition; the core
- * files never change to add a feature. Hooks run on the loop thread.
+ * A feature module (its .c files + one mk/<module>.mk) fills a pamc_module
+ * table and registers it with PAMC_MODULE(); the core calls every registered
+ * module, in ascending `order`, through the pamc_hook_* dispatchers below.
+ * Any member may be NULL. The core files never change to add a feature, and
+ * modules never collide on a hook. Hooks run on the loop thread.
+ *
+ * For hooks that "take" something (accept, upgrade, before_dispatch) the
+ * first module returning true wins and the rest are skipped.
  */
 #ifndef PAMC_HOOKS_H
 #define PAMC_HOOKS_H
@@ -74,5 +79,31 @@ void pamc_hook_after_response(const pamc_request_input *input, const pamc_respon
 
 /* A request finished in any way (count for --max-requests). */
 void pamc_hook_request_finished(void);
+
+/* ---- module registry ---- */
+
+typedef struct pamc_module {
+    const char *name;
+    int order; /* lower runs first: 0-99 transport (tls, ws), 100-199 edge (cors, rate limit, cache), 200+ observers */
+    void (*before_php_init)(void);
+    void (*worker_started)(unsigned worker_index);
+    void (*worker_stopping)(void);
+    void (*configure)(const char *config_json, size_t length, const pamc_server_config *config);
+    bool (*accept)(int fd, const struct sockaddr *address, socklen_t address_length);
+    bool (*upgrade)(const pamc_upgrade *upgrade);
+    bool (*before_dispatch)(const pamc_request_input *input, const pamc_responder *responder, void *transport);
+    void (*after_response)(const pamc_request_input *input, const pamc_response_head *head, const struct iovec *parts,
+                           int part_count, size_t body_length, uint64_t duration_us);
+    void (*request_finished)(void);
+    /* open connections served outside http1.c (counted for maxConnections and drain) */
+    size_t (*connections)(void);
+    /* the worker starts draining: GOAWAY, close idle connections */
+    void (*drain)(void);
+} pamc_module;
+
+void pamc_module_register(const pamc_module *module);
+
+#define PAMC_MODULE(variable) \
+    __attribute__((constructor)) static void pamc_register_##variable(void) { pamc_module_register(&(variable)); }
 
 #endif

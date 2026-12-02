@@ -1,0 +1,10 @@
+{
+    "schema": 1,
+    "type": 5,
+    "name": "sample",
+    "commands": {
+        "doctor": "gates/doctor.php",
+        "lint": "gates/lint.php",
+        "test": {"script": "gates/test.php", "arguments": ["--suite", "unit"]}
+    }
+}

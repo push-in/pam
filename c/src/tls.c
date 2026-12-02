@@ -622,7 +622,7 @@ static uint32_t clamp_window(uint64_t bytes)
 
 /* ---- hooks ---- */
 
-void pamc_hook_configure(const char *config_json, size_t length, const pamc_server_config *config)
+static void tls_configure(const char *config_json, size_t length, const pamc_server_config *config)
 {
     cfg = *config;
     uint64_t value;
@@ -665,7 +665,7 @@ void pamc_hook_configure(const char *config_json, size_t length, const pamc_serv
     }
 }
 
-bool pamc_hook_accept(int fd, const struct sockaddr *address, socklen_t address_length)
+static bool tls_accept(int fd, const struct sockaddr *address, socklen_t address_length)
 {
     if (ssl_ctx != NULL) {
         if (tls_start(fd, address, address_length)) {
@@ -677,17 +677,25 @@ bool pamc_hook_accept(int fd, const struct sockaddr *address, socklen_t address_
     return pamc_h2c_sniff(fd, address, address_length);
 }
 
-size_t pamc_hook_connections(void)
+static size_t tls_connections(void)
 {
     return handshakes + pamc_h2_connections();
 }
 
-void pamc_hook_drain(void)
-{
-    pamc_h2_drain();
-}
-
-void pamc_hook_worker_stopping(void)
+static void tls_worker_stopping(void)
 {
     pamc_h2_release_pools();
 }
+
+/* order 0: the accept hook must see every connection first (TLS, h2c preface) */
+static const pamc_module tls_module = {
+    .name = "tls-h2",
+    .order = 0,
+    .configure = tls_configure,
+    .accept = tls_accept,
+    .worker_stopping = tls_worker_stopping,
+    .connections = tls_connections,
+    .drain = pamc_h2_drain,
+};
+
+PAMC_MODULE(tls_module)
