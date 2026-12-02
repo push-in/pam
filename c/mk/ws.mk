@@ -2,7 +2,7 @@
 # tokens (HMAC-SHA256) and the handshake digest (SHA-1) from libcrypto.
 .DEFAULT_GOAL := all
 SOURCES += ws.c ws_util.c ws_hooks.c
-EXTRA_LIBS += $(PHP_DIST)/lib/libcrypto.so.3 -lz
+EXTRA_LIBS += -l:libcrypto.so.3 -lz
 
 # C unit tests of the pure helpers (UTF-8, JSON re-serialization, tokens...).
 ws-test: $(BUILD)/bin/ws_test

@@ -5,6 +5,11 @@
 #   make STATIC_PHP=$PWD/third_party/php-static    # -> build-static/bin/pam
 #   make STATIC_PHP=... STATIC_PIE=0                # -> build-static-nopie, ~1 ms faster
 #
+# Also pass the build directory (BUILD=build-static or build-static-nopie) on
+# the command line: mk files included before this one expand $(BUILD) and
+# $(OBJ) when they are read (cli-b.mk's PHP include flags, cli.mk's layout),
+# so a BUILD chosen here comes too late for them.
+#
 # STATIC_PIE=0 links a position-dependent executable: the ~100k relative
 # relocations of PHP's and ICU's pointer tables disappear (and with them the
 # copy-on-write faults of those pages), at the price of a fixed address for
@@ -44,8 +49,19 @@ EXTRA_LIBS += $(if $(filter 0,$(STATIC_PIE)),-no-pie) -Wl,--export-dynamic -Wl,-
               -Wl,--start-group $(addprefix $(STATIC_PHP)/lib/,$(STATIC_PHP_ARCHIVES)) -Wl,--end-group \
               -L$(STATIC_PHP)/dist/lib $(STATIC_PHP_SHARED) $(STATIC_PHP_TOOLCHAIN) $(STATIC_PHP_SYSTEM)
 
+# The TLS, HTTP/2, WebSocket, edge and data modules link the bundle's shared
+# OpenSSL, nghttp2 and zlib by name (-l:libssl.so.3 ...). Here those names
+# resolve to empty linker scripts, so their symbols come from the static
+# archives above and the process holds a single copy of each library.
+STATIC_PHP_STUBS := libssl.so.3 libcrypto.so.3 libnghttp2.so.14 libz.so.1
+EXTRA_LIBS += -L$(BUILD)/link-stubs
+
+$(BUILD)/link-stubs:
+	mkdir -p $@
+	for lib in $(STATIC_PHP_STUBS); do echo '/* linked statically (c/mk/static.mk) */' > $@/$$lib; done
+
 # Relink when the SDK is rebuilt. Declaring a rule here would make it the
 # default goal, so keep `all` first.
 .DEFAULT_GOAL := all
-$(BUILD)/bin/pam: $(STATIC_PHP)/lib/libphp.a $(STATIC_PHP)/static-php.mk
+$(BUILD)/bin/pam: $(STATIC_PHP)/lib/libphp.a $(STATIC_PHP)/static-php.mk | $(BUILD)/link-stubs
 endif
