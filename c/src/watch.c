@@ -1,0 +1,170 @@
+/*
+ * pam_cli: native helpers for the PHP CLI commands (dev, up, pamd, ...).
+ *
+ * PHP alone has neither inotify nor a way to start a child without leaking
+ * the parent's descriptors, so this tiny internal module provides both:
+ *
+ *   pam_cli_inotify_init(): resource|false
+ *       A non-blocking, close-on-exec inotify descriptor as a PHP stream
+ *       (stream_select() works on it; fread() returns raw inotify events).
+ *   pam_cli_inotify_add_watch(resource $inotify, string $path, int $mask): int|false
+ *   pam_cli_inotify_rm_watch(resource $inotify, int $descriptor): bool
+ *   pam_cli_spawn(array $argv, ?array $env, ?string $cwd, array $stdio, bool $newSession = false): int|false
+ *       (spawn.c)
+ *
+ * The module registers itself without touching the core: a constructor
+ * chains php_register_internal_extensions_func, which php_module_startup()
+ * calls before any script runs.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <unistd.h>
+
+#include "php.h"
+#include "ext/standard/info.h"
+
+#include "pamc.h"
+
+ZEND_FUNCTION(pam_cli_spawn);
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_inotify_init, 0, 0, MAY_BE_RESOURCE | MAY_BE_FALSE)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_inotify_add_watch, 0, 3, MAY_BE_LONG | MAY_BE_FALSE)
+    ZEND_ARG_INFO(0, inotify)
+    ZEND_ARG_TYPE_INFO(0, path, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, mask, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_cli_inotify_rm_watch, 0, 2, _IS_BOOL, 0)
+    ZEND_ARG_INFO(0, inotify)
+    ZEND_ARG_TYPE_INFO(0, descriptor, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_spawn, 0, 4, MAY_BE_LONG | MAY_BE_FALSE)
+    ZEND_ARG_TYPE_INFO(0, argv, IS_ARRAY, 0)
+    ZEND_ARG_TYPE_INFO(0, env, IS_ARRAY, 1)
+    ZEND_ARG_TYPE_INFO(0, cwd, IS_STRING, 1)
+    ZEND_ARG_TYPE_INFO(0, stdio, IS_ARRAY, 0)
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, newSession, _IS_BOOL, 0, "false")
+ZEND_END_ARG_INFO()
+
+/* The inotify descriptor behind a stream argument, or -1 (with a TypeError/warning raised). */
+static int inotify_descriptor(zval *value)
+{
+    php_stream *stream;
+    php_stream_from_zval_no_verify(stream, value);
+    if (stream == NULL) {
+        zend_argument_type_error(1, "must be a stream returned by pam_cli_inotify_init()");
+        return -1;
+    }
+    int fd = -1;
+    if (php_stream_cast(stream, PHP_STREAM_AS_FD, (void **) &fd, 0) != SUCCESS || fd < 0) {
+        zend_argument_value_error(1, "is not a descriptor-backed stream");
+        return -1;
+    }
+    return fd;
+}
+
+ZEND_FUNCTION(pam_cli_inotify_init)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) {
+        php_error_docref(NULL, E_WARNING, "inotify_init1: %s", strerror(errno));
+        RETURN_FALSE;
+    }
+    php_stream *stream = php_stream_fopen_from_fd(fd, "r", NULL);
+    if (stream == NULL) {
+        close(fd);
+        RETURN_FALSE;
+    }
+    php_stream_to_zval(stream, return_value);
+}
+
+ZEND_FUNCTION(pam_cli_inotify_add_watch)
+{
+    zval *inotify;
+    zend_string *path;
+    zend_long mask;
+    ZEND_PARSE_PARAMETERS_START(3, 3)
+        Z_PARAM_RESOURCE(inotify)
+        Z_PARAM_PATH_STR(path)
+        Z_PARAM_LONG(mask)
+    ZEND_PARSE_PARAMETERS_END();
+    int fd = inotify_descriptor(inotify);
+    if (fd < 0) {
+        RETURN_THROWS();
+    }
+    if (mask <= 0 || mask > UINT32_MAX) {
+        zend_argument_value_error(3, "must be a valid inotify event mask");
+        RETURN_THROWS();
+    }
+    int watch = inotify_add_watch(fd, ZSTR_VAL(path), (uint32_t) mask);
+    if (watch < 0) {
+        php_error_docref(NULL, E_WARNING, "inotify_add_watch(%s): %s", ZSTR_VAL(path), strerror(errno));
+        RETURN_FALSE;
+    }
+    RETURN_LONG(watch);
+}
+
+ZEND_FUNCTION(pam_cli_inotify_rm_watch)
+{
+    zval *inotify;
+    zend_long watch;
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_RESOURCE(inotify)
+        Z_PARAM_LONG(watch)
+    ZEND_PARSE_PARAMETERS_END();
+    int fd = inotify_descriptor(inotify);
+    if (fd < 0) {
+        RETURN_THROWS();
+    }
+    RETURN_BOOL(watch >= 0 && watch <= INT32_MAX && inotify_rm_watch(fd, (int) watch) == 0);
+}
+
+static const zend_function_entry pam_cli_functions[] = {
+    ZEND_FE(pam_cli_inotify_init, arginfo_pam_cli_inotify_init)
+    ZEND_FE(pam_cli_inotify_add_watch, arginfo_pam_cli_inotify_add_watch)
+    ZEND_FE(pam_cli_inotify_rm_watch, arginfo_pam_cli_inotify_rm_watch)
+    ZEND_FE(pam_cli_spawn, arginfo_pam_cli_spawn)
+    ZEND_FE_END
+};
+
+static PHP_MINFO_FUNCTION(pam_cli)
+{
+    php_info_print_table_start();
+    php_info_print_table_row(2, "PAM CLI helpers", "inotify, spawn");
+    php_info_print_table_end();
+}
+
+static zend_module_entry pam_cli_module_entry = {
+    STANDARD_MODULE_HEADER,
+    "pam_cli",
+    pam_cli_functions,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    PHP_MINFO(pam_cli),
+    PAMC_VERSION,
+    STANDARD_MODULE_PROPERTIES,
+};
+
+static int (*previous_register_internal_extensions)(void);
+
+static int pam_cli_register_internal_extensions(void)
+{
+    if (previous_register_internal_extensions != NULL && previous_register_internal_extensions() != SUCCESS) {
+        return FAILURE;
+    }
+    return zend_register_internal_module(&pam_cli_module_entry) != NULL ? SUCCESS : FAILURE;
+}
+
+__attribute__((constructor)) static void pam_cli_install(void)
+{
+    previous_register_internal_extensions = php_register_internal_extensions_func;
+    php_register_internal_extensions_func = pam_cli_register_internal_extensions;
+}
