@@ -13,6 +13,7 @@
 #include <netinet/tcp.h>
 #include <signal.h>
 #include <stdio.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -169,9 +170,34 @@ void pamc_server_request_drain(void)
     }
 }
 
-/* Every 50 ms: signals, engine failure and drain progress. */
+/*
+ * After a connection burst ends (10k idle keep-alives, a slowloris wave),
+ * the freed connection structs and read buffers sit in the middle of the
+ * heap and glibc keeps them resident. Once the open count fell 1024 below
+ * its high-water mark, hand the free pages back (checked once a second).
+ */
+static void trim_after_burst(void)
+{
+    static size_t high_water;
+    static unsigned ticks;
+    size_t open = pamc_http1_connections();
+    if (open > high_water) {
+        high_water = open;
+    }
+    if (++ticks < 20) {
+        return;
+    }
+    ticks = 0;
+    if (high_water >= open + 1024) {
+        malloc_trim(0);
+        high_water = open;
+    }
+}
+
+/* Every 50 ms: signals, engine failure, drain progress and heap trimming. */
 static void on_tick(pamc_timer *timer)
 {
+    trim_after_burst();
     if (signals_received >= 2) {
         stop_loop = 1;
         return;
