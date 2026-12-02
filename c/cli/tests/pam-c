@@ -1,0 +1,7 @@
+#!/bin/sh
+# Test scaffolding for part C (replaced by part A's skeleton): runs the part C
+# PHP commands on the reference runtime. Use as PAM_BIN for tests/e2e/run.sh.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+export PAM_CLI_TEST_BIN="$here/pam-c"
+exec "${PAM_REF_BIN:-pam}" "$here/runner.php" "$@"
