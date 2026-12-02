@@ -1,0 +1,212 @@
+/*
+ * Worker process: configuration, listening socket and the event loop that
+ * drives the HTTP transports. Process supervision lives in cluster.c.
+ *
+ * Shutdown: SIGTERM/SIGINT stop accepting, mark PHP as draining
+ * (pam_draining()), let in-flight requests finish (bounded by the request
+ * timeout), then exit. A second signal exits at once.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "pamc.h"
+#include "http1.h"
+#include "loop.h"
+#include "request.h"
+
+static pamc_server_config cfg;
+static volatile int stop_loop;
+static volatile sig_atomic_t signals_received;
+static int listen_fd = -1;
+static pamc_watch listen_watch;
+static pamc_timer tick_timer;
+static uint64_t drain_deadline;
+
+int pamc_server_config_parse(const char *json, size_t length, pamc_server_config *config)
+{
+    memset(config, 0, sizeof *config);
+    uint64_t value;
+    if (!pamc_json_string(json, length, "host", config->host, sizeof config->host)) {
+        snprintf(config->host, sizeof config->host, "127.0.0.1");
+    }
+    if (!pamc_json_u64(json, length, "port", &value) || value == 0 || value > 65535) {
+        return -1;
+    }
+    config->port = (uint16_t) value;
+    config->max_body_bytes = pamc_json_u64(json, length, "maxBodyBytes", &value) ? value : 2u * 1024u * 1024u;
+    config->max_header_bytes = pamc_json_u64(json, length, "maxHeaderBytes", &value) ? value : 32u * 1024u;
+    config->max_headers = pamc_json_u64(json, length, "maxHeaders", &value) ? value : 100;
+    config->request_timeout_ms = pamc_json_u64(json, length, "requestTimeoutMs", &value) ? value : 30000;
+    config->header_read_timeout_ms = pamc_json_u64(json, length, "headerReadTimeoutMs", &value) ? value : 10000;
+    /* 0 means unlimited (bounded by RLIMIT_NOFILE) */
+    config->max_connections = pamc_json_u64(json, length, "maxConnections", &value) && value > 0 ? value : SIZE_MAX;
+    config->max_response_bytes = pamc_json_u64(json, length, "maxResponseBytes", &value) ? value : 256u * 1024u * 1024u;
+    config->max_response_chunk_bytes = pamc_json_u64(json, length, "maxResponseChunkBytes", &value) ? value : 1024u * 1024u;
+    if (config->max_header_bytes < 1024) {
+        config->max_header_bytes = 1024;
+    }
+    const char *workers = getenv("PAM_WORKERS");
+    config->workers = workers != NULL ? (unsigned) strtoul(workers, NULL, 10) : 0;
+    return 0;
+}
+
+int pamc_server_listen_socket(const pamc_server_config *config)
+{
+    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE | AI_NUMERICSERV};
+    struct addrinfo *addresses = NULL;
+    char port[8];
+    snprintf(port, sizeof port, "%u", config->port);
+    const char *host = strcmp(config->host, "localhost") == 0 ? "127.0.0.1" : config->host;
+    int rc = getaddrinfo(host, port, &hints, &addresses);
+    if (rc != 0) {
+        fprintf(stderr, "pam: cannot resolve %s: %s\n", config->host, gai_strerror(rc));
+        return -1;
+    }
+    int fd = -1, error = 0;
+    for (struct addrinfo *a = addresses; a != NULL; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, a->ai_protocol);
+        if (fd < 0) {
+            error = errno;
+            continue;
+        }
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+        int defer = 5;
+        setsockopt(fd, IPPROTO_TCP, TCP_DEFER_ACCEPT, &defer, sizeof defer);
+        if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 4096) == 0) {
+            break;
+        }
+        error = errno;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(addresses);
+    if (fd < 0) {
+        fprintf(stderr, "pam: cannot listen on %s:%u: %s\n", config->host, config->port, strerror(error));
+    }
+    return fd;
+}
+
+static void on_accept(pamc_watch *watch, uint32_t events)
+{
+    (void) events;
+    for (int accepted = 0; accepted < 256; accepted++) {
+        struct sockaddr_storage address;
+        socklen_t address_length = sizeof address;
+        int fd = accept4(watch->fd, (struct sockaddr *) &address, &address_length, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) {
+                continue;
+            }
+            return; /* EAGAIN, EMFILE...: next readiness event */
+        }
+        if (pamc_http1_connections() >= cfg.max_connections) {
+            close(fd);
+            continue;
+        }
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        if (!pamc_http1_accept(fd, (struct sockaddr *) &address, address_length, NULL, NULL, "http")) {
+            close(fd);
+        }
+    }
+}
+
+static void on_signal(int number)
+{
+    (void) number;
+    signals_received++;
+}
+
+static void begin_drain(void)
+{
+    if (listen_fd >= 0) {
+        pamc_watch_stop(&listen_watch);
+        close(listen_fd);
+        listen_fd = -1;
+    }
+    pam_php_set_draining(1);
+    pamc_http1_drain();
+    drain_deadline = pamc_now_ms() + cfg.request_timeout_ms + 1000;
+}
+
+/* Every 50 ms: signals, engine failure and drain progress. */
+static void on_tick(pamc_timer *timer)
+{
+    if (signals_received >= 2) {
+        stop_loop = 1;
+        return;
+    }
+    if ((signals_received == 1 || pamc_request_engine_failed()) && drain_deadline == 0) {
+        begin_drain();
+    }
+    if (drain_deadline != 0
+        && ((pamc_request_live() == 0 && pamc_http1_connections() == 0) || pamc_now_ms() >= drain_deadline)) {
+        stop_loop = 1;
+        return;
+    }
+    pamc_timer_start(timer, pamc_now_ms() + 50);
+}
+
+int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
+{
+    cfg = *config;
+    struct sigaction action = {.sa_handler = on_signal};
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    if (pamc_loop_init() != 0) {
+        return pamc_fail(PAMC_E_SERVER, "cannot create the event loop: %s", strerror(errno));
+    }
+    listen_fd = inherited_fd >= 0 ? inherited_fd : pamc_server_listen_socket(&cfg);
+    if (listen_fd < 0) {
+        pamc_loop_destroy();
+        return PAMC_EX_SOFTWARE;
+    }
+    pamc_request_limits limits = {
+        .timeout_ms = cfg.request_timeout_ms,
+        .max_response_bytes = cfg.max_response_bytes,
+        .max_response_chunk_bytes = cfg.max_response_chunk_bytes,
+    };
+    pamc_request_configure(&limits);
+    pamc_http1_configure(&cfg);
+    pamc_watch_init(&listen_watch, listen_fd, on_accept, NULL);
+    pamc_watch_set(&listen_watch, PAMC_READ);
+    pamc_timer_init(&tick_timer, on_tick, NULL);
+    pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
+
+    pamc_loop_run(&stop_loop);
+
+    pamc_timer_stop(&tick_timer);
+    if (listen_fd >= 0) {
+        pamc_watch_stop(&listen_watch);
+        close(listen_fd);
+        listen_fd = -1;
+    }
+    pamc_loop_destroy();
+    pamc_http1_release_pools();
+    return pamc_request_engine_failed() ? PAMC_EX_SOFTWARE : 0;
+}
+
+int pamc_server_run(const pamc_server_config *config)
+{
+    if (getenv("PAM_QUIET") == NULL) {
+        fprintf(stderr, "pam: serving http://%s:%u\n", config->host, config->port);
+    }
+    if (config->workers > 1) {
+        return pamc_cluster_run_workers(config);
+    }
+    return pamc_server_serve(config, -1);
+}

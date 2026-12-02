@@ -1,0 +1,16 @@
+PAM / EXTENSIONS  Derive explicit PHP extension arguments from bounded, locked Composer requirements without applying them.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam extensions [path] [--no-dev] [--json | --toml]
+
+OPTIONS
+  --no-dev                        Exclude root and locked development requirements
+  --json                          Emit a versioned explainable profile
+  --toml                          Emit a copy-ready pinned pam.toml profile
+
+EXAMPLES
+  $ pam extensions
+  $ pam extensions . --no-dev
+  $ pam extensions . --no-dev --json
+  $ pam extensions . --no-dev --toml

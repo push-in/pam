@@ -1,0 +1,479 @@
+/*
+ * `pam` entry point: argument parsing and command dispatch.
+ *
+ * Fast paths (--version, help) never start PHP. Everything that runs PHP
+ * goes through runtime.c; HTTP servers registered by the script are served by
+ * server.c in the same process.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "pamc.h"
+
+bool pamc_json_errors = false;
+
+extern const char pamc_usage_text[];
+extern const size_t pamc_usage_text_length;
+
+typedef struct { const char *name; const char *text; size_t length; } pamc_help_entry;
+extern const pamc_help_entry pamc_help_entries[];
+
+/* Focused help goes to stderr, as the Rust CLI printed it. */
+static bool print_command_help(const char *command)
+{
+    for (const pamc_help_entry *entry = pamc_help_entries; entry->name != NULL; entry++) {
+        if (strcmp(entry->name, command) == 0) {
+            fwrite(entry->text, 1, entry->length, stderr);
+            return true;
+        }
+    }
+    return false;
+}
+
+static const char *const error_remediation[] = {
+    [PAMC_E_SCRIPT_UNAVAILABLE] = "check that the path exists and points to the intended file",
+    [PAMC_E_NOT_A_FILE] = "check that the path exists and points to the intended file",
+    [PAMC_E_DEVELOPMENT] = "fix the reported development error, then restart `pam dev`",
+    [PAMC_E_CLUSTER] = "run `pam doctor`, inspect worker logs, then retry the command",
+    [PAMC_E_COMMAND] = "run `pam --help` or `pam help <command>` for valid usage",
+    [PAMC_E_DOCTOR] = "run `pam doctor --fix`, then repeat `pam doctor`",
+    [PAMC_E_RUNTIME] = "run `pam doctor` and inspect the PHP runtime diagnostics",
+    [PAMC_E_SERVER] = "inspect the server configuration and retry after `pam doctor`",
+};
+
+static const char *error_verification(pamc_error_kind kind)
+{
+    switch (kind) {
+    case PAMC_E_SCRIPT_UNAVAILABLE:
+    case PAMC_E_NOT_A_FILE:
+        return "pam doctor";
+    case PAMC_E_COMMAND:
+        return "pam --help";
+    default:
+        return "pam doctor --json";
+    }
+}
+
+static int error_exit_code(pamc_error_kind kind)
+{
+    return kind == PAMC_E_SCRIPT_UNAVAILABLE || kind == PAMC_E_NOT_A_FILE ? PAMC_EX_NOINPUT : PAMC_EX_SOFTWARE;
+}
+
+static bool color_enabled(int fd)
+{
+    const char *mode = getenv("PAM_COLOR");
+    if (mode != NULL && strcmp(mode, "never") == 0) {
+        return false;
+    }
+    if (getenv("NO_COLOR") != NULL) {
+        return false;
+    }
+    if (mode != NULL && strcmp(mode, "always") == 0) {
+        return true;
+    }
+    return isatty(fd) == 1;
+}
+
+static void json_write_string(FILE *out, const char *value)
+{
+    fputc('"', out);
+    for (const unsigned char *p = (const unsigned char *) value; *p != '\0'; p++) {
+        switch (*p) {
+        case '"': fputs("\\\"", out); break;
+        case '\\': fputs("\\\\", out); break;
+        case '\n': fputs("\\n", out); break;
+        case '\r': fputs("\\r", out); break;
+        case '\t': fputs("\\t", out); break;
+        default:
+            if (*p < 0x20) {
+                fprintf(out, "\\u%04x", *p);
+            } else {
+                fputc(*p, out);
+            }
+        }
+    }
+    fputc('"', out);
+}
+
+int pamc_fail(pamc_error_kind kind, const char *format, ...)
+{
+    char message[4096];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(message, sizeof message, format, arguments);
+    va_end(arguments);
+    int exit_code = error_exit_code(kind);
+
+    if (pamc_json_errors) {
+        /* keys sorted, as the Rust CLI printed them */
+        printf("{\n  \"errorCode\": %d,\n  \"exitCode\": %d,\n  \"message\": ", (int) kind, exit_code);
+        json_write_string(stdout, message);
+        printf(",\n  \"remediation\": ");
+        json_write_string(stdout, error_remediation[kind]);
+        printf(",\n  \"schema\": 1,\n  \"verificationCommand\": ");
+        json_write_string(stdout, error_verification(kind));
+        printf("\n}\n");
+        fflush(stdout);
+        return exit_code;
+    }
+    bool color = color_enabled(STDERR_FILENO);
+    const char *danger = color ? "\x1b[1;31m" : "";
+    const char *muted = color ? "\x1b[2m" : "";
+    const char *reset = color ? "\x1b[0m" : "";
+    fprintf(stderr, "%s× ERROR%s %s[PAM-E%03d]%s %s\n", danger, reset, muted, (int) kind, reset, message);
+    fprintf(stderr, "%s  Fix: %s%s\n", muted, error_remediation[kind], reset);
+    fprintf(stderr, "%s  Verify: %s%s\n", muted, error_verification(kind), reset);
+    return exit_code;
+}
+
+/* Banner on stderr, command list on stdout (as the Rust CLI printed them). */
+static void print_usage(void)
+{
+    bool color = color_enabled(STDERR_FILENO);
+    const char *accent = color ? "\x1b[1;36m" : "";
+    const char *reset = color ? "\x1b[0m" : "";
+    char version[32];
+    snprintf(version, sizeof version, "v%s", PAMC_VERSION);
+    /* The box is 60 columns wide inside; the version is right aligned. */
+    const char *title = "  PAM  /  PHP ALWAYS IN MEMORY";
+    int padding = 60 - (int) strlen(title) - (int) strlen(version);
+    if (padding < 1) {
+        padding = 1;
+    }
+    fprintf(stderr, "%s╭────────────────────────────────────────────────────────────╮%s\n", accent, reset);
+    fprintf(stderr, "%s│%s%*s%s│%s\n", accent, title, padding, "", version, reset);
+    fprintf(stderr, "%s│  Persistent PHP runtime, powered by C + Embed SAPI        │%s\n", accent, reset);
+    fprintf(stderr, "%s╰────────────────────────────────────────────────────────────╯%s\n", accent, reset);
+    fflush(stderr);
+    fwrite(pamc_usage_text, 1, pamc_usage_text_length, stdout);
+}
+
+/* ---- helpers ----------------------------------------------------------- */
+
+static int resolve_script(const char *argument, char *resolved)
+{
+    struct stat info;
+    if (stat(argument, &info) != 0) {
+        return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(errno), errno);
+    }
+    if (!S_ISREG(info.st_mode)) {
+        return pamc_fail(PAMC_E_NOT_A_FILE, "%s is not a file", argument);
+    }
+    if (realpath(argument, resolved) == NULL) {
+        return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(errno), errno);
+    }
+    return 0;
+}
+
+/* Appends one `name=value` line to PAM_INI_ENTRIES (read by native/pam_php.c). */
+static int add_ini_entry(const char *directive)
+{
+    if (directive[0] == '\0' || strpbrk(directive, "\r\n") != NULL) {
+        return pamc_fail(PAMC_E_COMMAND, "invalid -d directive");
+    }
+    const char *current = getenv("PAM_INI_ENTRIES");
+    size_t current_length = current == NULL ? 0 : strlen(current);
+    size_t length = current_length + strlen(directive) + 2;
+    char *entries = malloc(length);
+    if (entries == NULL) {
+        return pamc_fail(PAMC_E_RUNTIME, "out of memory");
+    }
+    snprintf(entries, length, "%s%s\n", current == NULL ? "" : current, directive);
+    setenv("PAM_INI_ENTRIES", entries, 1);
+    free(entries);
+    return 0;
+}
+
+/* Reads at most 64 MiB of PHP source from stdin. */
+static char *read_stdin(size_t *length)
+{
+    const size_t limit = 64u * 1024u * 1024u;
+    size_t capacity = 64 * 1024, used = 0;
+    char *buffer = malloc(capacity);
+    if (buffer == NULL) {
+        return NULL;
+    }
+    for (;;) {
+        if (used == capacity) {
+            if (capacity > limit) {
+                free(buffer);
+                errno = EFBIG;
+                return NULL;
+            }
+            capacity *= 2;
+            char *grown = realloc(buffer, capacity);
+            if (grown == NULL) {
+                free(buffer);
+                return NULL;
+            }
+            buffer = grown;
+        }
+        ssize_t got = read(STDIN_FILENO, buffer + used, capacity - used);
+        if (got == 0) {
+            break;
+        }
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            free(buffer);
+            return NULL;
+        }
+        used += (size_t) got;
+    }
+    if (used > limit) {
+        free(buffer);
+        errno = EFBIG;
+        return NULL;
+    }
+    *length = used;
+    return buffer;
+}
+
+/* Runs a script file and, when it registered an HTTP server, serves it. */
+static int run_script(const char *script, char **arguments, int argument_count)
+{
+    pamc_runtime_options options = {
+        .script = script,
+        .arguments = arguments,
+        .argument_count = argument_count,
+        .preload_composer = true,
+    };
+    int status = pamc_runtime_start(&options);
+    if (status != 0) {
+        return pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
+    }
+    status = pamc_runtime_execute(script);
+    if (status == 0) {
+        size_t length = 0;
+        char *json = pamc_runtime_server_config(&length);
+        if (json != NULL) {
+            pamc_server_config config;
+            if (pamc_server_config_parse(json, length, &config) != 0) {
+                pam_php_string_free(json);
+                pamc_runtime_stop();
+                return pamc_fail(PAMC_E_SERVER, "invalid server configuration from PHP");
+            }
+            pam_php_string_free(json);
+            status = pamc_server_run(&config);
+        }
+    }
+    pamc_runtime_stop();
+    return status;
+}
+
+/* `php -` semantics: the code is staged in a private temporary file. */
+static int run_stdin_script(char **arguments, int argument_count)
+{
+    size_t length = 0;
+    char *source = read_stdin(&length);
+    if (source == NULL) {
+        return pamc_fail(PAMC_E_COMMAND, "cannot read PHP script from stdin: %s", strerror(errno));
+    }
+    const char *directory = getenv("TMPDIR");
+    char path[PATH_MAX];
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    snprintf(path, sizeof path, "%s/pam-stdin-%d-%lld%09ld.php", directory != NULL && directory[0] != '\0' ? directory : "/tmp",
+             (int) getpid(), (long long) now.tv_sec, now.tv_nsec);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        free(source);
+        return pamc_fail(PAMC_E_COMMAND, "cannot stage PHP script from stdin: %s", strerror(errno));
+    }
+    size_t written = 0;
+    while (written < length) {
+        ssize_t n = write(fd, source + written, length - written);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            close(fd);
+            unlink(path);
+            free(source);
+            return pamc_fail(PAMC_E_COMMAND, "cannot stage PHP script from stdin: %s", strerror(errno));
+        }
+        written += (size_t) n;
+    }
+    close(fd);
+    free(source);
+    int status = run_script(path, arguments, argument_count);
+    unlink(path);
+    return status;
+}
+
+static int run_code(const char *code, char **arguments, int argument_count)
+{
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof cwd) == NULL) {
+        return pamc_fail(PAMC_E_COMMAND, "cannot resolve current directory: %s", strerror(errno));
+    }
+    char logical[PATH_MAX + 32];
+    snprintf(logical, sizeof logical, "%s/Command line code", cwd);
+    pamc_runtime_options options = {
+        .script = logical,
+        .arguments = arguments,
+        .argument_count = argument_count,
+        .preload_composer = true,
+    };
+    int status = pamc_runtime_start(&options);
+    if (status != 0) {
+        return pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
+    }
+    const char *source = code;
+    if (strncmp(source, "<?php", 5) == 0) {
+        source += 5;
+    }
+    status = pamc_runtime_eval(source, strlen(source));
+    pamc_runtime_stop();
+    return status;
+}
+
+/* Commands of the Rust CLI that this build does not implement yet. */
+static bool is_unported_command(const char *name)
+{
+    static const char *const commands[] = {
+        "dev", "start", "composer", "extensions", "test", "up", "plan", "apply", "ps", "logs", "monit",
+        "doctor", "inspect", "routes", "diagnostics", "support", "heap", "fibers", "connections",
+        "profile", "trace", "top", "dashboard", "benchmark", "new", "init", "info", "packages", "add",
+        "remove", "format", "lint", "outdated", "commands", "editor:install", "build", "package", "sign",
+        "release", "production", "desktop", "mobile", "self-update", "completion", "catalog", "clean",
+        "serve", NULL,
+    };
+    for (size_t i = 0; commands[i] != NULL; i++) {
+        if (strcmp(name, commands[i]) == 0) {
+            return true;
+        }
+    }
+    return strncmp(name, "make:", 5) == 0 || strncmp(name, "dashboard:", 10) == 0
+        || strncmp(name, "monit:", 6) == 0 || strncmp(name, "distribution:", 13) == 0;
+}
+
+int main(int argc, char **argv)
+{
+    int index = 1;
+    const char *format = getenv("PAM_ERROR_FORMAT");
+    pamc_json_errors = format != NULL && strcmp(format, "json") == 0;
+
+    if (index >= argc) {
+        if (isatty(STDIN_FILENO) != 1) {
+            return run_stdin_script(NULL, 0);
+        }
+        print_usage();
+        return 0;
+    }
+    if (strcmp(argv[index], "--json-errors") == 0) {
+        pamc_json_errors = true;
+        index++;
+        if (index >= argc) {
+            return pamc_fail(PAMC_E_COMMAND, "--json-errors requires a command or PHP script");
+        }
+    }
+
+    /* php-cli compatible engine flags before the script. */
+    for (;;) {
+        const char *argument = index < argc ? argv[index] : "-";
+        if (strcmp(argument, "-n") == 0) {
+            unsetenv("PHPRC");
+            setenv("PHP_INI_SCAN_DIR", "", 1);
+            setenv("PAM_INI_IGNORE", "1", 1);
+            index++;
+            continue;
+        }
+        if (strcmp(argument, "-c") == 0 || (strncmp(argument, "-c", 2) == 0 && argument[2] != '\0')) {
+            const char *path = argument[2] != '\0' ? argument + 2 : (index + 1 < argc ? argv[index + 1] : NULL);
+            if (path == NULL) {
+                return pamc_fail(PAMC_E_COMMAND, "-c requires a php.ini path");
+            }
+            if (path[0] == '\0' || strpbrk(path, "\r\n") != NULL) {
+                return pamc_fail(PAMC_E_COMMAND, "invalid -c php.ini path");
+            }
+            setenv("PHPRC", path, 1);
+            index += argument[2] != '\0' ? 1 : 2;
+            continue;
+        }
+        if (strcmp(argument, "-d") == 0 || strcmp(argument, "--define") == 0
+            || (strncmp(argument, "-d", 2) == 0 && argument[2] != '\0')) {
+            const char *directive = strncmp(argument, "-d", 2) == 0 && argument[2] != '\0'
+                ? argument + 2
+                : (index + 1 < argc ? argv[index + 1] : NULL);
+            if (directive == NULL) {
+                return pamc_fail(PAMC_E_COMMAND, "-d requires name=value");
+            }
+            int failed = add_ini_entry(directive);
+            if (failed != 0) {
+                return failed;
+            }
+            index += (strncmp(argument, "-d", 2) == 0 && argument[2] != '\0') ? 1 : 2;
+            continue;
+        }
+        break;
+    }
+    if (index >= argc) {
+        return run_stdin_script(NULL, 0);
+    }
+
+    const char *command = argv[index];
+    if (strcmp(command, "-f") == 0) {
+        index++;
+        if (index >= argc) {
+            return pamc_fail(PAMC_E_COMMAND, "-f requires a PHP script");
+        }
+        command = argv[index];
+    }
+    if (strcmp(command, "-") == 0) {
+        index++;
+        if (index < argc && strcmp(argv[index], "--") == 0) {
+            index++;
+        }
+        return run_stdin_script(argv + index, argc - index);
+    }
+    if (strcmp(command, "--help") == 0 || strcmp(command, "-h") == 0) {
+        print_usage();
+        return 0;
+    }
+    if (strcmp(command, "help") == 0) {
+        if (index + 1 < argc) {
+            if (!print_command_help(argv[index + 1])) {
+                return pamc_fail(PAMC_E_COMMAND, "no focused help is available for \"%s\"", argv[index + 1]);
+            }
+            return 0;
+        }
+        print_usage();
+        return 0;
+    }
+    if (strcmp(command, "--version") == 0 || strcmp(command, "-V") == 0) {
+        printf("pam %s\n", PAMC_VERSION);
+        return 0;
+    }
+    if (strcmp(command, "-r") == 0) {
+        if (index + 1 >= argc) {
+            return pamc_fail(PAMC_E_COMMAND, "-r requires PHP code");
+        }
+        return run_code(argv[index + 1], argv + index + 2, argc - index - 2);
+    }
+    if (strcmp(command, "exec") == 0) {
+        if (index + 1 >= argc) {
+            return pamc_fail(PAMC_E_COMMAND, "exec requires a PHP script");
+        }
+        command = argv[++index];
+    } else if (is_unported_command(command)) {
+        return pamc_fail(PAMC_E_COMMAND, "`%s` is not available in the C core yet", command);
+    }
+
+    char script[PATH_MAX];
+    int failed = resolve_script(command, script);
+    if (failed != 0) {
+        return failed;
+    }
+    return run_script(script, argv + index + 1, argc - index - 1);
+}

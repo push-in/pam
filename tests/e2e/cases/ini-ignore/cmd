@@ -1,0 +1,1 @@
+-n -r 'var_export([php_ini_loaded_file(), ini_get("zend.assertions")]); echo "\n";'

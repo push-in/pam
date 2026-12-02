@@ -1,0 +1,12 @@
+PAM / SUPPORT  Create a bounded redacted report for support without collecting file contents, environment variables, or network data.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam support [path] [options]
+
+OPTIONS
+  --output FILE.json              Write once with private permissions instead of standard output
+
+EXAMPLES
+  $ pam support
+  $ pam support . --output pam-support.json

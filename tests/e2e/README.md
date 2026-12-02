@@ -1,0 +1,105 @@
+# PAM CLI end-to-end conformance suite
+
+Black-box tests for the `pam` binary. Every case runs against a binary and is
+compared with output recorded from the reference build, so the Rust-free
+candidate (`c/build/pam-run`) can be checked against the Rust `pam`.
+
+- Reference: `pam` on `PATH` (override with `PAM_REF_BIN`).
+- Candidate: `$PAM_BIN` (defaults to the reference, so the suite is green today).
+
+Requirements: bash, coreutils, curl. `--bench` also needs `hyperfine` and `wrk`.
+
+## Run
+
+```sh
+tests/e2e/run.sh                                   # check the reference against itself
+PAM_BIN=c/build/pam-run tests/e2e/run.sh           # check the candidate
+PAM_BIN=c/build/pam-run tests/e2e/run.sh --filter '^script-|^http:basic$'
+```
+
+`--filter` is an extended regex matched against case names (HTTP cases are
+named `http:<dir>`). The runner prints one `PASS`/`FAIL` line per case, then
+diffs and server logs for failures, and exits non-zero on any failure.
+
+## Record
+
+```sh
+tests/e2e/run.sh --record [--filter PATTERN]
+```
+
+Runs the CLI cases with the reference binary and rewrites `expected.stdout`,
+`expected.code` and (only where it already exists) `expected.stderr`. HTTP
+expectations live in the `requests` files; `--record` just runs them against
+the reference as a sanity check.
+
+## Add a CLI case
+
+Create `cases/<name>/` with:
+
+| File | Purpose |
+|---|---|
+| `cmd` | One shell-quoted line: the argv after the binary (may be empty). |
+| `stdin` | Optional. Fed to the binary's stdin (default `/dev/null`). |
+| `env` | Optional. `KEY=VALUE` lines exported for the run (no quoting). |
+| `*.php`, dirs | Any files the case needs. |
+| `expected.stderr` | Optional. Create it empty to opt in to stderr comparison. |
+
+The case directory is copied to a temp dir and the binary runs from there. Then
+run `tests/e2e/run.sh --record --filter '^<name>$'` and review the expected files.
+
+Before comparison stdout and stderr are normalized: the case temp dir becomes
+`<CASE>`, the temp root `<TMP>`, `pid=123` becomes `pid=<PID>` and durations
+like `12.5ms` become `<TIME>`. Print paths with `JSON_UNESCAPED_SLASHES` so they
+normalize. The environment always has `NO_COLOR=1 PAM_COLOR=never`.
+
+## Add an HTTP case
+
+Create `http/<name>/server.php` (it must listen on `getenv('PAM_PORT')`) and
+`http/<name>/requests`. The runner starts `<binary> server.php` on a free port,
+polls it with curl for up to 10 s, runs the requests, then stops only the PID it
+started (TERM, then KILL after 5 s).
+
+`requests` holds blocks separated by blank lines; `#` lines are comments. The
+first line of a block selects the request:
+
+| First line | Meaning |
+|---|---|
+| `METHOD /path?query` | One request (`HEAD` uses `curl --head`). |
+| `KEEPALIVE /a /b` | Both URLs in one curl call; passes if the second reuses the connection. |
+| `PARALLEL N /path` | N concurrent requests (`curl -Z`); checks apply to every response. |
+
+Directives (values understand `\n` escapes):
+
+| Directive | Meaning |
+|---|---|
+| `request-header Name: value` | Send a header. |
+| `data TEXT` | Request body (default `Content-Type: application/octet-stream`). |
+| `data-size N` | Request body of N `a` bytes. |
+| `status N` | Expected status code. |
+| `body TEXT` | Exact expected body. |
+| `contains TEXT` | Body substring (single line). |
+| `size N` | Exact body size in bytes. |
+| `header name` / `header name: part` | Response header present (value contains `part`). |
+| `max-total-ms N` | `PARALLEL` only: whole batch must finish within N ms. |
+
+## Bench
+
+```sh
+PAM_BIN=c/build/pam-run tests/e2e/run.sh --bench
+```
+
+Runs `hyperfine --warmup 3 --runs 30` on `script-hello`, `inline-code` and
+`cli-version` for both binaries, and `wrk -t2 -c64 -d5s --latency` against
+`http/basic` (`/text`, `/json`) served by each binary in turn. Everything runs
+under `nice -n 10`, one job at a time. Results are printed and written to
+`tests/e2e/bench-results.md`.
+
+## Known reference quirks pinned by the cases
+
+- An unknown command is treated as a script path: `PAM-E001`, exit 66.
+- `--json-errors` prints the JSON error on stdout, nothing on stderr.
+- `$argv[0]` is the absolute script path; for `-r` it is `<cwd>/Command line code`.
+- `php_sapi_name()` is `embed`.
+- `-n` drops the bundled `php.ini` and the `conf.d` extensions.
+- `Response::streamOutput()` on a response with no headers returns 500 on the
+  reference, so `http/streaming` sets a header first.

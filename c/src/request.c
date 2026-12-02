@@ -1,0 +1,904 @@
+#define _GNU_SOURCE
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "pamc.h"
+#include "jsondom.h"
+#include "request.h"
+
+#define MAX_PARKED_FDS 16
+#define MAX_RESPONSE_HEADERS 256
+
+typedef enum park_kind { PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION } park_kind;
+
+struct pamc_request {
+    const pamc_responder *responder;
+    void *transport;          /* NULL once abandoned */
+    char id[48];
+    size_t id_length;
+    uint64_t deadline;
+    const char *body;
+    size_t body_length;
+    park_kind park;
+    pamc_timer timer;
+    pamc_watch parked[MAX_PARKED_FDS];
+    int parked_count;
+    bool streaming;
+    bool finished;
+    size_t streamed_bytes;
+    void *ops;                /* ops.c state */
+    int refs;                 /* deferred calls that still point here */
+    bool drain_scheduled;
+};
+
+static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20};
+static size_t live_requests;
+static uint64_t sequence;
+static char prefix[24];
+static bool engine_failed;
+
+void pamc_request_configure(const pamc_request_limits *configured)
+{
+    limits = *configured;
+    snprintf(prefix, sizeof prefix, "c%d", (int) getpid());
+}
+
+size_t pamc_request_live(void)
+{
+    return live_requests;
+}
+
+bool pamc_request_engine_failed(void)
+{
+    return engine_failed;
+}
+
+void **pamc_request_ops_slot(pamc_request *request)
+{
+    return &request->ops;
+}
+
+/* ---- lifecycle ---- */
+
+static void unpark(pamc_request *r)
+{
+    for (int i = 0; i < r->parked_count; i++) {
+        pamc_watch_stop(&r->parked[i]);
+    }
+    r->parked_count = 0;
+    pamc_timer_stop(&r->timer);
+    if (r->park == PARK_OPERATION) {
+        pamc_ops_cancel(r);
+    }
+    r->park = PARK_NONE;
+}
+
+static void release_request(void *data)
+{
+    free(data);
+}
+
+/* Ends the request: the transport is never called again after this. */
+static void finish(pamc_request *r)
+{
+    if (r->finished) {
+        return;
+    }
+    r->finished = true;
+    unpark(r);
+    live_requests--;
+    if (r->refs == 0) {
+        /* parked watches may still have events in the current batch */
+        pamc_release_later(release_request, r);
+    }
+    /* else: the last deferred call releases it */
+}
+
+static void fail(pamc_request *r, int status, const char *message)
+{
+    bool cancel = !r->finished;
+    void *transport = r->transport;
+    bool streaming = r->streaming;
+    if (cancel) {
+        pam_php_cancel_http(r->id, r->id_length);
+    }
+    finish(r);
+    if (transport != NULL) {
+        r->responder->fail(transport, streaming ? 0 : status, message);
+    }
+}
+
+static void check_engine(void)
+{
+    if (pam_php_engine_bailed_out()) {
+        engine_failed = true;
+    }
+}
+
+/* ---- response decoding ---- */
+
+static uint16_t read_u16(const unsigned char *p)
+{
+    return (uint16_t) ((p[0] << 8) | p[1]);
+}
+
+static uint32_t read_u32(const unsigned char *p)
+{
+    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) | ((uint32_t) p[2] << 8) | p[3];
+}
+
+typedef struct decoded_response {
+    pamc_response_head head;
+    pamc_header_view headers[MAX_RESPONSE_HEADERS];
+    struct iovec parts[64];
+    int part_count;
+    size_t body_length;
+    bool parts_overflow;
+} decoded_response;
+
+static bool header_named(const char *name, size_t length, const char *literal)
+{
+    size_t literal_length = strlen(literal);
+    return length == literal_length && strncasecmp(name, literal, length) == 0;
+}
+
+/* Binary complete response (after the 5-byte magic). Views point into payload. */
+static bool decode_binary(const char *payload, size_t length, decoded_response *out)
+{
+    const unsigned char *p = (const unsigned char *) payload + 5;
+    const unsigned char *end = (const unsigned char *) payload + length;
+#define NEED(n) do { if ((size_t) (end - p) < (size_t) (n)) return false; } while (0)
+    NEED(4);
+    out->head.status = read_u16(p);
+    unsigned header_names = read_u16(p + 2);
+    p += 4;
+    out->head.header_count = 0;
+    out->head.has_content_length = false;
+    for (unsigned h = 0; h < header_names; h++) {
+        NEED(2);
+        size_t name_length = read_u16(p);
+        p += 2;
+        NEED(name_length + 2);
+        const char *name = (const char *) p;
+        p += name_length;
+        unsigned values = read_u16(p);
+        p += 2;
+        if (header_named(name, name_length, "content-length")) {
+            out->head.has_content_length = true;
+        }
+        for (unsigned v = 0; v < values; v++) {
+            NEED(4);
+            size_t value_length = read_u32(p);
+            p += 4;
+            NEED(value_length);
+            if (out->head.header_count >= MAX_RESPONSE_HEADERS) {
+                return false;
+            }
+            out->headers[out->head.header_count++] = (pamc_header_view) {name, name_length, (const char *) p, value_length};
+            p += value_length;
+        }
+    }
+    NEED(4);
+    size_t body_length = read_u32(p);
+    p += 4;
+    NEED(body_length);
+    out->part_count = 0;
+    out->body_length = 0;
+    out->parts_overflow = false;
+    if (body_length > 0) {
+        out->parts[out->part_count++] = (struct iovec) {(void *) p, body_length};
+        out->body_length += body_length;
+    }
+    p += body_length;
+    NEED(4);
+    size_t chunks = read_u32(p);
+    p += 4;
+    if (chunks > 4096) {
+        return false;
+    }
+    for (size_t i = 0; i < chunks; i++) {
+        NEED(4);
+        size_t chunk_length = read_u32(p);
+        p += 4;
+        NEED(chunk_length);
+        if (chunk_length > 0) {
+            if (out->part_count == 64) {
+                out->parts_overflow = true;
+            } else {
+                out->parts[out->part_count++] = (struct iovec) {(void *) p, chunk_length};
+            }
+            out->body_length += chunk_length;
+        }
+        p += chunk_length;
+    }
+#undef NEED
+    out->head.headers = out->headers;
+    return p == end;
+}
+
+/* Joins all body parts into one buffer (used when parts overflow or for streams). */
+static char *join_binary_body(const char *payload, size_t length, size_t *joined_length)
+{
+    decoded_response *decoded = malloc(sizeof *decoded);
+    if (decoded == NULL || !decode_binary(payload, length, decoded)) {
+        free(decoded);
+        return NULL;
+    }
+    /* walk again to collect every chunk, including the ones beyond 64 parts */
+    const unsigned char *p = (const unsigned char *) decoded->parts[0].iov_base;
+    (void) p;
+    char *buffer = malloc(decoded->body_length + 1);
+    if (buffer == NULL) {
+        free(decoded);
+        return NULL;
+    }
+    size_t used = 0;
+    if (!decoded->parts_overflow) {
+        for (int i = 0; i < decoded->part_count; i++) {
+            memcpy(buffer + used, decoded->parts[i].iov_base, decoded->parts[i].iov_len);
+            used += decoded->parts[i].iov_len;
+        }
+    } else {
+        /* re-decode sequentially: body then every chunk */
+        const unsigned char *q = (const unsigned char *) payload + 5;
+        unsigned names = read_u16(q + 2);
+        q += 4;
+        for (unsigned h = 0; h < names; h++) {
+            size_t name_length = read_u16(q);
+            q += 2 + name_length;
+            unsigned values = read_u16(q);
+            q += 2;
+            for (unsigned v = 0; v < values; v++) {
+                q += 4 + read_u32(q);
+            }
+        }
+        size_t body_length = read_u32(q);
+        memcpy(buffer + used, q + 4, body_length);
+        used += body_length;
+        q += 4 + body_length;
+        size_t chunks = read_u32(q);
+        q += 4;
+        for (size_t i = 0; i < chunks; i++) {
+            size_t chunk_length = read_u32(q);
+            memcpy(buffer + used, q + 4, chunk_length);
+            used += chunk_length;
+            q += 4 + chunk_length;
+        }
+    }
+    free(decoded);
+    *joined_length = used;
+    return buffer;
+}
+
+/* ---- parking ---- */
+
+static void handle_output(pamc_request *r, char *payload, size_t length);
+
+void pamc_request_resume_json(pamc_request *r, const char *result)
+{
+    if (r->finished) {
+        return;
+    }
+    unpark(r);
+    pamc_clock_update();
+    if (pamc_now_ms() >= r->deadline) {
+        fail(r, 504, "request execution exceeded its timeout");
+        return;
+    }
+    char *output = NULL;
+    size_t output_length = 0;
+    int status = pam_php_resume_http(r->id, r->id_length, r->body, r->body_length, result, strlen(result), &output, &output_length);
+    if (status != 0 || output == NULL) {
+        free(output);
+        check_engine();
+        finish(r);
+        if (r->transport != NULL) {
+            r->responder->fail(r->transport, r->streaming ? 0 : 500, "PHP resume failed");
+        }
+        return;
+    }
+    handle_output(r, output, output_length);
+}
+
+static void on_park_timer(pamc_timer *timer)
+{
+    pamc_request *r = timer->data;
+    if (pamc_now_ms() >= r->deadline) {
+        fail(r, 504, "request execution exceeded its timeout");
+        return;
+    }
+    switch (r->park) {
+    case PARK_TIMER:
+        pamc_request_resume_json(r, "null");
+        break;
+    case PARK_STREAM:
+        pamc_request_resume_json(r, "{\"timedOut\":true}");
+        break;
+    case PARK_OPERATION:
+        pamc_request_resume_json(r, "{\"error\":\"operation timed out\"}");
+        break;
+    default:
+        break;
+    }
+}
+
+static void arm_timer(pamc_request *r, uint64_t delay_micros)
+{
+    uint64_t at = delay_micros >= (UINT64_MAX - 999) / 2 ? UINT64_MAX : pamc_now_ms() + (delay_micros + 999) / 1000;
+    pamc_timer_start(&r->timer, at < r->deadline ? at : r->deadline);
+}
+
+static void on_parked_fd(pamc_watch *watch, uint32_t events)
+{
+    pamc_request *r = watch->data;
+    if (r->park == PARK_STREAM) {
+        pamc_request_resume_json(r, "{\"timedOut\":false}");
+    }
+}
+
+static void park_stream(pamc_request *r, const int *reads, int read_count, const int *writes, int write_count, uint64_t delay)
+{
+    struct pollfd fds[MAX_PARKED_FDS];
+    int count = 0;
+    for (int i = 0; i < read_count && count < MAX_PARKED_FDS; i++) {
+        fds[count++] = (struct pollfd) {.fd = reads[i], .events = POLLIN};
+    }
+    for (int i = 0; i < write_count && count < MAX_PARKED_FDS; i++) {
+        fds[count++] = (struct pollfd) {.fd = writes[i], .events = POLLOUT};
+    }
+    if (count == 0) {
+        fail(r, 500, "PHP stream operation contains no file descriptors");
+        return;
+    }
+    r->park = PARK_STREAM;
+    if (poll(fds, (nfds_t) count, 0) > 0) {
+        pamc_request_resume_json(r, "{\"timedOut\":false}");
+        return;
+    }
+    if (delay == 0) {
+        pamc_request_resume_json(r, "{\"timedOut\":true}");
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        pamc_watch *w = &r->parked[i];
+        pamc_watch_init(w, fds[i].fd, on_parked_fd, r);
+        w->oneshot = true;
+        if (pamc_watch_set(w, fds[i].events == POLLIN ? PAMC_READ : PAMC_WRITE) != 0) {
+            r->parked_count = i;
+            fail(r, 500, "cannot watch a PHP stream");
+            return;
+        }
+    }
+    r->parked_count = count;
+    arm_timer(r, delay);
+}
+
+static void resume_after_drain(void *data)
+{
+    pamc_request *r = data;
+    r->refs--;
+    r->drain_scheduled = false;
+    if (r->finished) {
+        if (r->refs == 0) {
+            pamc_release_later(release_request, r);
+        }
+        return;
+    }
+    if (r->park == PARK_DRAIN) {
+        pamc_request_resume_json(r, "null");
+    }
+}
+
+void pamc_request_drained(pamc_request *r)
+{
+    if (r != NULL && !r->finished && r->park == PARK_DRAIN && !r->drain_scheduled) {
+        /* never resume PHP from inside the transport's write path */
+        r->refs++;
+        r->drain_scheduled = true;
+        if (!pamc_defer(resume_after_drain, r)) {
+            r->refs--;
+            r->drain_scheduled = false;
+        }
+    }
+}
+
+void pamc_request_abandon(pamc_request *r)
+{
+    if (r == NULL || r->finished) {
+        return;
+    }
+    r->transport = NULL;
+    pam_php_cancel_http(r->id, r->id_length);
+    check_engine();
+    finish(r);
+}
+
+/* ---- streamed responses ---- */
+
+typedef struct grow_buffer {
+    char *data;
+    size_t length, capacity;
+    bool failed;
+} grow_buffer;
+
+static void grow_append(grow_buffer *b, const void *bytes, size_t length)
+{
+    if (b->failed || length == 0) {
+        return;
+    }
+    if (b->length + length > b->capacity) {
+        size_t next = (b->length + length) * 2 + 64;
+        char *grown = realloc(b->data, next);
+        if (grown == NULL) {
+            b->failed = true;
+            return;
+        }
+        b->data = grown;
+        b->capacity = next;
+    }
+    memcpy(b->data + b->length, bytes, length);
+    b->length += length;
+}
+
+static void json_body_parts(grow_buffer *b, const jnode *body, const jnode *chunks)
+{
+    if (body != NULL && body->type == J_STRING) {
+        grow_append(b, body->string, body->length);
+    }
+    if (chunks != NULL && chunks->type == J_ARRAY) {
+        for (const jnode *chunk = chunks->first; chunk != NULL; chunk = chunk->next) {
+            if (chunk->type == J_STRING) {
+                grow_append(b, chunk->string, chunk->length);
+            }
+        }
+    }
+}
+
+/* Head of a JSON response: {"status":200,"headers":{"name":["v"]}} (or [] when empty). */
+static bool json_head(const jnode *response, pamc_response_head *head, pamc_header_view *views)
+{
+    head->status = (int) jnode_int(jobj_get(response, "status"), 200);
+    head->header_count = 0;
+    head->has_content_length = false;
+    head->headers = views;
+    const jnode *headers = jobj_get(response, "headers");
+    if (headers == NULL || headers->type != J_OBJECT) {
+        return true;
+    }
+    for (const jnode *h = headers->first; h != NULL; h = h->next) {
+        if (header_named(h->key, h->key_length, "content-length")) {
+            head->has_content_length = true;
+        }
+        const jnode *value = h->type == J_ARRAY ? h->first : h;
+        for (; value != NULL; value = h->type == J_ARRAY ? value->next : NULL) {
+            if (value->type != J_STRING) {
+                continue;
+            }
+            if (head->header_count >= MAX_RESPONSE_HEADERS) {
+                return false;
+            }
+            views[head->header_count++] = (pamc_header_view) {h->key, h->key_length, value->string, value->length};
+        }
+    }
+    return true;
+}
+
+static void send_stream_data(pamc_request *r, grow_buffer *data)
+{
+    if (data->failed) {
+        free(data->data);
+        fail(r, 500, "server is out of memory");
+        return;
+    }
+    if (data->length == 0) {
+        free(data->data);
+        return;
+    }
+    r->streamed_bytes += data->length;
+    if (r->streamed_bytes > limits.max_response_bytes) {
+        free(data->data);
+        fail(r, 500, "response exceeds the configured size limit");
+        return;
+    }
+    if (r->transport == NULL || !r->responder->stream_data(r->transport, data->data, data->length)) {
+        if (r->transport == NULL) {
+            free(data->data);
+        }
+        fail(r, 500, "streaming response could not be written");
+    }
+}
+
+static void end_stream(pamc_request *r)
+{
+    void *transport = r->transport;
+    finish(r);
+    if (transport != NULL) {
+        r->responder->stream_end(transport);
+    }
+}
+
+static void handle_chunk(pamc_request *r, const jnode *operation)
+{
+    grow_buffer data = {0};
+    if (!r->streaming) {
+        const jnode *response = jobj_get(operation, "response");
+        pamc_header_view views[MAX_RESPONSE_HEADERS];
+        pamc_response_head head;
+        if (response == NULL || !json_head(response, &head, views)) {
+            fail(r, 500, "streaming response has no HTTP metadata");
+            return;
+        }
+        if (r->transport == NULL || !r->responder->stream_start(r->transport, &head)) {
+            fail(r, 500, "streaming response could not start");
+            return;
+        }
+        r->streaming = true;
+        json_body_parts(&data, jobj_get(response, "body"), jobj_get(response, "chunks"));
+    }
+    const jnode *chunk = jobj_get(operation, "chunk");
+    if (chunk != NULL && chunk->type == J_STRING && chunk->length > 0) {
+        size_t capacity = chunk->length / 4 * 3 + 3;
+        if (capacity > limits.max_response_chunk_bytes + 3) {
+            free(data.data);
+            fail(r, 500, "streaming response chunk exceeds the configured limit");
+            return;
+        }
+        if (data.capacity < data.length + capacity) {
+            char *grown = realloc(data.data, data.length + capacity);
+            if (grown == NULL) {
+                free(data.data);
+                fail(r, 500, "server is out of memory");
+                return;
+            }
+            data.data = grown;
+            data.capacity = data.length + capacity;
+        }
+        size_t decoded = 0;
+        if (!base64_decode(chunk->string, chunk->length, (unsigned char *) data.data + data.length, &decoded)) {
+            free(data.data);
+            fail(r, 500, "streaming response chunk is invalid");
+            return;
+        }
+        data.length += decoded;
+    }
+    r->park = PARK_DRAIN;
+    send_stream_data(r, &data);
+    /* the transport calls pamc_request_drained() once the bytes are written */
+}
+
+static void handle_json(pamc_request *r, char *payload, size_t length)
+{
+    jdoc doc;
+    bool parsed = jdoc_parse(&doc, payload, length);
+    free(payload);
+    if (!parsed) {
+        fail(r, 500, "invalid PHP dispatch envelope");
+        return;
+    }
+    int64_t state = jnode_int(jobj_get(doc.root, "state"), 0);
+    if (state == 1) {
+        const jnode *response = jobj_get(doc.root, "response");
+        grow_buffer body = {0};
+        if (response == NULL) {
+            jdoc_free(&doc);
+            fail(r, 500, "PHP dispatch completed without a response");
+            return;
+        }
+        json_body_parts(&body, jobj_get(response, "body"), jobj_get(response, "chunks"));
+        if (r->streaming) {
+            jdoc_free(&doc);
+            send_stream_data(r, &body);
+            if (!r->finished) {
+                end_stream(r);
+            }
+            return;
+        }
+        pamc_header_view views[MAX_RESPONSE_HEADERS];
+        pamc_response_head head;
+        if (body.failed || !json_head(response, &head, views)) {
+            free(body.data);
+            jdoc_free(&doc);
+            fail(r, 500, "invalid PHP response");
+            return;
+        }
+        struct iovec part = {body.data, body.length};
+        void *transport = r->transport;
+        finish(r);
+        if (transport != NULL) {
+            r->responder->respond(transport, &head, &part, body.length > 0 ? 1 : 0, body.length, body.data);
+        } else {
+            free(body.data);
+        }
+        jdoc_free(&doc);
+        return;
+    }
+    const jnode *operation = jobj_get(doc.root, "operation");
+    if (state != 2 || operation == NULL) {
+        jdoc_free(&doc);
+        fail(r, 500, "suspended PHP dispatch has no operation");
+        return;
+    }
+    int kind = (int) jnode_int(jobj_get(operation, "kind"), 0);
+    int64_t delay_value = jnode_int(jobj_get(operation, "delayMicros"), 0);
+    uint64_t delay = delay_value < 0 ? 0 : (uint64_t) delay_value;
+    switch (kind) {
+    case 1:
+        r->park = PARK_TIMER;
+        arm_timer(r, delay);
+        break;
+    case 2: {
+        int reads[MAX_PARKED_FDS], writes[MAX_PARKED_FDS];
+        int read_count = 0, write_count = 0;
+        const jnode *list = jobj_get(operation, "readFileDescriptors");
+        for (const jnode *fd = list != NULL && list->type == J_ARRAY ? list->first : NULL;
+             fd != NULL && read_count < MAX_PARKED_FDS; fd = fd->next) {
+            reads[read_count++] = (int) jnode_int(fd, -1);
+        }
+        list = jobj_get(operation, "writeFileDescriptors");
+        for (const jnode *fd = list != NULL && list->type == J_ARRAY ? list->first : NULL;
+             fd != NULL && read_count + write_count < MAX_PARKED_FDS; fd = fd->next) {
+            writes[write_count++] = (int) jnode_int(fd, -1);
+        }
+        park_stream(r, reads, read_count, writes, write_count, delay);
+        break;
+    }
+    case 8:
+        handle_chunk(r, operation);
+        break;
+    case 3: case 4: case 5: case 6: case 7: {
+        r->park = PARK_OPERATION;
+        uint64_t remaining = r->deadline > pamc_now_ms() ? r->deadline - pamc_now_ms() : 0;
+        arm_timer(r, delay);
+        pamc_ops_start(r, kind, operation, remaining);
+        break;
+    }
+    default:
+        pamc_request_resume_json(r, "{\"error\":\"unknown async operation\"}");
+        break;
+    }
+    jdoc_free(&doc);
+}
+
+static void handle_output(pamc_request *r, char *payload, size_t length)
+{
+    if (length >= 5 && memcmp(payload, "\x89PAM\x01", 5) == 0) {
+        if (r->streaming) {
+            size_t joined_length = 0;
+            char *joined = join_binary_body(payload, length, &joined_length);
+            free(payload);
+            if (joined == NULL) {
+                fail(r, 500, "invalid response from PHP");
+                return;
+            }
+            grow_buffer data = {.data = joined, .length = joined_length, .capacity = joined_length};
+            send_stream_data(r, &data);
+            if (!r->finished) {
+                end_stream(r);
+            }
+            return;
+        }
+        decoded_response *decoded = malloc(sizeof *decoded);
+        if (decoded == NULL || !decode_binary(payload, length, decoded)) {
+            free(decoded);
+            free(payload);
+            fail(r, 500, "invalid response from PHP");
+            return;
+        }
+        if (decoded->body_length > limits.max_response_bytes) {
+            free(decoded);
+            free(payload);
+            fail(r, 500, "response exceeds the configured size limit");
+            return;
+        }
+        void *transport = r->transport;
+        finish(r);
+        if (transport == NULL) {
+            free(decoded);
+            free(payload);
+            return;
+        }
+        if (decoded->parts_overflow) {
+            size_t joined_length = 0;
+            char *joined = join_binary_body(payload, length, &joined_length);
+            if (joined == NULL) {
+                free(decoded);
+                free(payload);
+                r->responder->fail(transport, 500, "server is out of memory");
+                return;
+            }
+            /* header views still point into payload: keep it until respond() returns */
+            struct iovec part = {joined, joined_length};
+            r->responder->respond(transport, &decoded->head, &part, joined_length > 0 ? 1 : 0, joined_length, joined);
+            free(payload);
+        } else {
+            r->responder->respond(transport, &decoded->head, decoded->parts, decoded->part_count, decoded->body_length, payload);
+        }
+        free(decoded);
+        return;
+    }
+    if (length == 18 && memcmp(payload, "\x89PAM\x02", 5) == 0) {
+        const unsigned char *p = (const unsigned char *) payload + 5;
+        int interest = p[0];
+        uint32_t fd;
+        uint64_t delay;
+        memcpy(&fd, p + 1, 4);
+        memcpy(&delay, p + 5, 8);
+        free(payload);
+        int fds[1] = {(int) fd};
+        if (interest == 1) {
+            park_stream(r, fds, 1, NULL, 0, delay);
+        } else {
+            park_stream(r, NULL, 0, fds, 1, delay);
+        }
+        return;
+    }
+    handle_json(r, payload, length);
+}
+
+/* ---- dispatch ---- */
+
+static char *encode_headers(const pamc_header_view *headers, size_t count, size_t *encoded_length)
+{
+    size_t capacity = 4;
+    for (size_t i = 0; i < count; i++) {
+        capacity += 12 + headers[i].name_length + headers[i].value_length;
+    }
+    char *out = malloc(capacity);
+    unsigned char *done = calloc(count + 1, 1);
+    if (out == NULL || done == NULL) {
+        free(out);
+        free(done);
+        return NULL;
+    }
+    size_t used = 4;
+    uint32_t names = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (done[i]) {
+            continue;
+        }
+        uint32_t name_length = (uint32_t) headers[i].name_length;
+        memcpy(out + used, &name_length, 4);
+        memcpy(out + used + 4, headers[i].name, name_length);
+        used += 4 + name_length;
+        size_t count_offset = used;
+        used += 4;
+        uint32_t values = 0;
+        for (size_t j = i; j < count; j++) {
+            if (done[j] || headers[j].name_length != name_length || memcmp(headers[j].name, headers[i].name, name_length) != 0) {
+                continue;
+            }
+            done[j] = 1;
+            uint32_t value_length = (uint32_t) headers[j].value_length;
+            memcpy(out + used, &value_length, 4);
+            memcpy(out + used + 4, headers[j].value, value_length);
+            used += 4 + value_length;
+            values++;
+        }
+        memcpy(out + count_offset, &values, 4);
+        names++;
+    }
+    free(done);
+    memcpy(out, &names, 4);
+    *encoded_length = used;
+    return out;
+}
+
+static void make_traceparent(char *out, size_t size, const char *incoming, size_t incoming_length)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t millis = (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
+    uint64_t span = ((millis << 17) | (millis >> 47)) ^ sequence;
+    bool valid = incoming != NULL && incoming_length == 55 && incoming[2] == '-' && incoming[35] == '-' && incoming[52] == '-';
+    for (size_t i = 0; valid && i < 55; i++) {
+        char c = incoming[i];
+        valid = c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    }
+    if (valid) {
+        snprintf(out, size, "%.2s-%.32s-%016llx-%.2s", incoming, incoming + 3, (unsigned long long) span, incoming + 53);
+        return;
+    }
+    uint64_t low = ((uint64_t) getpid() << 32) ^ sequence;
+    snprintf(out, size, "00-%016llx%016llx-%016llx-01", (unsigned long long) millis, (unsigned long long) low,
+             (unsigned long long) span);
+}
+
+static bool valid_request_id(const char *value, size_t length)
+{
+    if (length == 0 || length > 128) {
+        return false;
+    }
+    for (size_t i = 0; i < length; i++) {
+        char c = value[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *responder, void *transport,
+                           pamc_request **handle)
+{
+    *handle = NULL;
+    pamc_request *r = calloc(1, sizeof *r);
+    if (r == NULL) {
+        responder->fail(transport, 503, "server is out of memory");
+        return;
+    }
+    if (prefix[0] == '\0') {
+        snprintf(prefix, sizeof prefix, "c%d", (int) getpid());
+    }
+    r->responder = responder;
+    r->transport = transport;
+    pamc_timer_init(&r->timer, on_park_timer, r);
+    sequence++;
+    r->id_length = (size_t) snprintf(r->id, sizeof r->id, "%s-%llu", prefix, (unsigned long long) sequence);
+    r->deadline = pamc_now_ms() + limits.timeout_ms;
+    r->body = in->body;
+    r->body_length = in->body_length;
+    live_requests++;
+
+    const char *public_id = NULL, *incoming_trace = NULL;
+    size_t public_id_length = 0, incoming_trace_length = 0;
+    for (size_t i = 0; i < in->header_count; i++) {
+        const pamc_header_view *h = &in->headers[i];
+        if (h->name_length == 12 && memcmp(h->name, "x-request-id", 12) == 0 && valid_request_id(h->value, h->value_length)) {
+            public_id = h->value;
+            public_id_length = h->value_length;
+        } else if (h->name_length == 11 && memcmp(h->name, "traceparent", 11) == 0) {
+            incoming_trace = h->value;
+            incoming_trace_length = h->value_length;
+        }
+    }
+    char traceparent[64];
+    make_traceparent(traceparent, sizeof traceparent, incoming_trace, incoming_trace_length);
+    size_t encoded_length = 0;
+    char *encoded = encode_headers(in->headers, in->header_count, &encoded_length);
+    if (encoded == NULL) {
+        r->finished = true;
+        live_requests--;
+        free(r);
+        responder->fail(transport, 503, "server is out of memory");
+        return;
+    }
+    *handle = r;
+    pam_http_request_context context = {
+        .protocol_version = in->protocol_version,
+        .protocol_version_length = strlen(in->protocol_version),
+        .remote_address = in->remote_address,
+        .remote_address_length = strlen(in->remote_address),
+        .scheme = in->scheme,
+        .scheme_length = strlen(in->scheme),
+        .traceparent = traceparent,
+        .traceparent_length = strlen(traceparent),
+        .multipart_json = in->multipart_json,
+        .multipart_json_length = in->multipart_json_length,
+        .public_request_id = public_id,
+        .public_request_id_length = public_id_length,
+        .remote_port = in->remote_port,
+    };
+    char *output = NULL;
+    size_t output_length = 0;
+    int status = pam_php_dispatch_http_native(in->method, in->method_length, in->target, in->target_length, encoded,
+                                              encoded_length, in->body, in->body_length, &context, r->id, r->id_length,
+                                              &output, &output_length);
+    free(encoded);
+    pamc_clock_update();
+    if (status != 0 || output == NULL) {
+        free(output);
+        check_engine();
+        void *t = r->transport;
+        finish(r);
+        if (t != NULL) {
+            responder->fail(t, 500, "PHP dispatch failed");
+        }
+        return;
+    }
+    handle_output(r, output, output_length);
+}

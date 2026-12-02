@@ -1,0 +1,5 @@
+PHP Fatal error:  Uncaught TypeError: double(): Argument #1 ($x) must be of type int, string given, called in <CASE>/strict.php on line 10 and defined in <CASE>/strict.php:4
+Stack trace:
+#0 <CASE>/strict.php(10): double('5')
+#1 {main}
+  thrown in <CASE>/strict.php on line 4

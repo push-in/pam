@@ -1,0 +1,15 @@
+PAM / CLEAN  Inspect and remove regenerable development artifacts inside one project.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam clean [path] [options]
+
+OPTIONS
+  --dry-run                       Measure and report without deleting anything
+  --all                           Also remove complete generated hosts and Cargo target
+  --json                          Emit a stable machine-readable cleanup report
+
+EXAMPLES
+  $ pam clean --dry-run
+  $ pam clean . --json
+  $ pam clean . --all

@@ -1,0 +1,8 @@
+PAM / OCTANE:STATUS  Inspect the supervised PAM Octane process.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam octane:status
+
+EXAMPLES
+  $ pam octane:status

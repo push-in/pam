@@ -1,0 +1,116 @@
+/*
+ * Protocol-independent PHP request lifecycle.
+ *
+ * A transport (HTTP/1.1, HTTP/2, ...) parses a request, fills a
+ * pamc_request_input and calls pamc_request_dispatch(). The request layer
+ * runs PHP, parks the request on timers / fd readiness / async operations,
+ * resumes it, and reports the response through the transport's responder
+ * callbacks. The transport tells the request layer when streamed bytes were
+ * written (pamc_request_drained) or when the client went away
+ * (pamc_request_abandon).
+ */
+#ifndef PAMC_REQUEST_H
+#define PAMC_REQUEST_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/uio.h>
+
+#include "loop.h"
+
+typedef struct pamc_request pamc_request;
+
+typedef struct pamc_header_view {
+    const char *name;  /* lowercase */
+    size_t name_length;
+    const char *value;
+    size_t value_length;
+} pamc_header_view;
+
+/* A response head; header views point into memory owned by the request layer
+ * that stays valid until the callback returns. */
+typedef struct pamc_response_head {
+    int status;
+    const pamc_header_view *headers;
+    size_t header_count;
+    bool has_content_length; /* PHP declared one (streams keep it) */
+} pamc_response_head;
+
+typedef struct pamc_responder {
+    /*
+     * Complete response. `parts` point into `owned`, which the transport
+     * must free() once the bytes were written.
+     */
+    void (*respond)(void *transport, const pamc_response_head *head, const struct iovec *parts, int part_count,
+                    size_t body_length, char *owned);
+    /* First bytes of a streamed response. */
+    bool (*stream_start)(void *transport, const pamc_response_head *head);
+    /* Streamed body bytes; the transport takes ownership of `owned` (free()). */
+    bool (*stream_data)(void *transport, char *owned, size_t length);
+    void (*stream_end)(void *transport);
+    /* Error before anything was sent (status + plain text message), or an
+     * abort of a started stream (status 0). */
+    void (*fail)(void *transport, int status, const char *message);
+} pamc_responder;
+
+typedef struct pamc_request_input {
+    const char *method;
+    size_t method_length;
+    const char *target;
+    size_t target_length;
+    const pamc_header_view *headers;
+    size_t header_count;
+    const char *body;       /* must stay valid until the request ends */
+    size_t body_length;
+    const char *protocol_version; /* "1.1", "2" */
+    const char *scheme;           /* "http" / "https" */
+    const char *remote_address;
+    uint16_t remote_port;
+    const char *multipart_json;   /* uploads (optional) */
+    size_t multipart_json_length;
+} pamc_request_input;
+
+typedef struct pamc_request_limits {
+    uint64_t timeout_ms;
+    size_t max_response_bytes;
+    size_t max_response_chunk_bytes;
+} pamc_request_limits;
+
+void pamc_request_configure(const pamc_request_limits *limits);
+
+/*
+ * Starts PHP for this request. *handle is set to the request before PHP runs
+ * (so responder callbacks made during the call can drain it) and the
+ * transport clears its copy when a callback ends the request. On allocation
+ * failure *handle stays NULL and fail() was called.
+ */
+void pamc_request_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport,
+                           pamc_request **handle);
+
+/* The transport wrote every streamed byte handed to it: PHP may continue. */
+void pamc_request_drained(pamc_request *request);
+/* The client is gone: cancel the PHP Fiber, never call the responder again. */
+void pamc_request_abandon(pamc_request *request);
+
+/* Live requests (diagnostics, leak tests, draining). */
+size_t pamc_request_live(void);
+
+/* Set when a fatal PHP error made the engine unusable: the worker must exit. */
+bool pamc_request_engine_failed(void);
+
+/* ---- async native operations (ops.c) ---- */
+
+struct jnode;
+/*
+ * Starts a native operation (DNS, file read/write, process, signal) for a
+ * parked request. Completion calls pamc_request_resume_json() on the loop
+ * thread with the JSON result PHP expects.
+ */
+void pamc_ops_start(pamc_request *request, int kind, const struct jnode *operation, uint64_t timeout_ms);
+void pamc_ops_cancel(pamc_request *request);
+void pamc_request_resume_json(pamc_request *request, const char *json);
+/* Per-request slot for ops.c. */
+void **pamc_request_ops_slot(pamc_request *request);
+
+#endif

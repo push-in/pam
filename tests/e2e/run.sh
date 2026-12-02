@@ -1,0 +1,572 @@
+#!/usr/bin/env bash
+# Black-box end-to-end conformance suite for the `pam` CLI.
+#
+# Runs the same cases against a reference binary (the Rust build, `pam` on
+# PATH) and a candidate binary ($PAM_BIN), comparing stdout, exit code and,
+# for cases that opt in, stderr. See tests/e2e/README.md.
+#
+# Usage: tests/e2e/run.sh [--record] [--filter PATTERN] [--bench]
+
+set -uo pipefail
+
+E2E_DIR=$(cd "$(dirname "$0")" && pwd -P)
+CASES_DIR="$E2E_DIR/cases"
+HTTP_DIR="$E2E_DIR/http"
+
+REF_BIN=${PAM_REF_BIN:-$(command -v pam || true)}
+PAM_BIN=${PAM_BIN:-$REF_BIN}
+
+MODE=check
+FILTER=""
+
+usage() {
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --record) MODE=record ;;
+        --bench) MODE=bench ;;
+        --filter)
+            [ $# -ge 2 ] || { echo "--filter needs a pattern" >&2; exit 2; }
+            FILTER=$2
+            shift
+            ;;
+        --filter=*) FILTER=${1#--filter=} ;;
+        -h | --help) usage; exit 0 ;;
+        *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+require_bin() {
+    if [ -z "$1" ] || [ ! -x "$1" ]; then
+        echo "error: $2 binary not found or not executable: '${1}'" >&2
+        exit 2
+    fi
+}
+
+case $MODE in
+    record) require_bin "$REF_BIN" reference; BIN=$REF_BIN ;;
+    check) require_bin "$PAM_BIN" candidate; BIN=$PAM_BIN ;;
+    bench)
+        require_bin "$REF_BIN" reference
+        require_bin "$PAM_BIN" candidate
+        BIN=$PAM_BIN
+        ;;
+esac
+
+# Deterministic, colorless environment for every run.
+export NO_COLOR=1 PAM_COLOR=never
+unset PAM_PORT
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/pam-e2e.XXXXXX")
+WORK=$(cd "$WORK" && pwd -P)
+SERVER_PID=""
+
+# Stop only the server PID this script started; never a group or a parent.
+stop_server() {
+    local pid=$SERVER_PID
+    [ -n "$pid" ] || return 0
+    SERVER_PID=""
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null
+        local i
+        for i in $(seq 1 50); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null
+        fi
+    fi
+    wait "$pid" 2>/dev/null
+    return 0
+}
+
+cleanup() {
+    stop_server
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+matches_filter() {
+    [ -z "$FILTER" ] || printf '%s\n' "$1" | grep -Eq -- "$FILTER"
+}
+
+# Strip run-specific noise: temp paths, PIDs, timings, and the build identity
+# (version and implementation language in the banner), which legitimately
+# differ between the Rust reference and the C core.
+normalize() {
+    local case_dir=$1
+    sed -E \
+        -e "s#${case_dir}#<CASE>#g" \
+        -e "s#${WORK}#<TMP>#g" \
+        -e 's/^pam [0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$/pam <VERSION>/' \
+        -e 's/^(│  PAM  \/  PHP ALWAYS IN MEMORY) +v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?│$/\1 <VERSION>│/' \
+        -e 's/^│  Persistent PHP runtime, powered by .* Embed SAPI +│$/│  Persistent PHP runtime <IMPLEMENTATION>│/' \
+        -e 's/\b(pid|PID)([ =:]+)[0-9]+/\1\2<PID>/g' \
+        -e 's/\b[0-9]+(\.[0-9]+)? ?(ms|us|µs|ns)\b/<TIME>/g'
+}
+
+FAILURES=0
+PASSES=0
+FAIL_DETAILS="$WORK/fail-details.txt"
+: > "$FAIL_DETAILS"
+
+report() {
+    # report STATUS NAME [DETAIL]
+    printf '%-5s %-34s %s\n' "$1" "$2" "${3:-}"
+    case $1 in
+        PASS | REC) PASSES=$((PASSES + 1)) ;;
+        *) FAILURES=$((FAILURES + 1)) ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# CLI cases
+# ---------------------------------------------------------------------------
+
+# run_cli_case NAME BIN -> sets RUN_DIR, RUN_CODE; writes $RUN_DIR.{out,err}
+run_cli_case() {
+    local name=$1 bin=$2 src="$CASES_DIR/$1"
+    RUN_DIR="$WORK/cases/$name"
+    rm -rf "$RUN_DIR"
+    mkdir -p "$RUN_DIR"
+    cp -a "$src/." "$RUN_DIR/"
+    rm -f "$RUN_DIR"/expected.* "$RUN_DIR/cmd" "$RUN_DIR/env" "$RUN_DIR/stdin"
+
+    local cmdline stdin_file=/dev/null
+    cmdline=$(head -n 1 "$src/cmd")
+    [ -f "$src/stdin" ] && stdin_file="$src/stdin"
+
+    (
+        cd "$RUN_DIR" || exit 97
+        if [ -f "$src/env" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                case $line in '' | '#'*) continue ;; esac
+                export "$line"
+            done < "$src/env"
+        fi
+        eval "set -- $cmdline"
+        exec timeout -k 5 30 "$bin" "$@" < "$stdin_file" > "$RUN_DIR.out" 2> "$RUN_DIR.err"
+    )
+    RUN_CODE=$?
+}
+
+cli_case() {
+    local name=$1 src="$CASES_DIR/$1"
+    run_cli_case "$name" "$BIN"
+    local out err
+    out=$(normalize "$RUN_DIR" < "$RUN_DIR.out"; printf x)
+    err=$(normalize "$RUN_DIR" < "$RUN_DIR.err"; printf x)
+
+    if [ "$MODE" = record ]; then
+        printf '%s' "${out%x}" > "$src/expected.stdout"
+        printf '%s\n' "$RUN_CODE" > "$src/expected.code"
+        [ -f "$src/expected.stderr" ] && printf '%s' "${err%x}" > "$src/expected.stderr"
+        report REC "$name" "code=$RUN_CODE"
+        return
+    fi
+
+    if [ ! -f "$src/expected.code" ] || [ ! -f "$src/expected.stdout" ]; then
+        report FAIL "$name" "not recorded (run --record)"
+        return
+    fi
+
+    local diffs=()
+    local expected_code
+    expected_code=$(tr -d '[:space:]' < "$src/expected.code")
+    [ "$RUN_CODE" = "$expected_code" ] || diffs+=("code $RUN_CODE!=$expected_code")
+    if [ "$out" != "$(cat "$src/expected.stdout"; printf x)" ]; then
+        diffs+=(stdout)
+        {
+            echo "=== $name: stdout (expected vs actual)"
+            printf '%s' "${out%x}" | diff -u "$src/expected.stdout" - | head -n 40
+        } >> "$FAIL_DETAILS"
+    fi
+    if [ -f "$src/expected.stderr" ] && [ "$err" != "$(cat "$src/expected.stderr"; printf x)" ]; then
+        diffs+=(stderr)
+        {
+            echo "=== $name: stderr (expected vs actual)"
+            printf '%s' "${err%x}" | diff -u "$src/expected.stderr" - | head -n 40
+        } >> "$FAIL_DETAILS"
+    fi
+
+    if [ ${#diffs[@]} -eq 0 ]; then
+        report PASS "$name"
+    else
+        report FAIL "$name" "$(IFS=,; echo "${diffs[*]}")"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# HTTP cases
+# ---------------------------------------------------------------------------
+
+port_in_use() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+free_port() {
+    local port i
+    for i in $(seq 1 100); do
+        port=$((20000 + RANDOM % 40000))
+        port_in_use "$port" || { echo "$port"; return 0; }
+    done
+    return 1
+}
+
+# start_server DIR BIN [NICE] -> sets SERVER_PID, SERVER_PORT; returns 1 if not ready
+start_server() {
+    local dir=$1 bin=$2 niceness=${3:-}
+    SERVER_PORT=$(free_port) || { echo "no free port" > "$dir/server.log"; return 1; }
+    if [ -n "$niceness" ]; then
+        (cd "$dir" && PAM_PORT=$SERVER_PORT exec nice -n "$niceness" "$bin" server.php > server.log 2>&1 < /dev/null) &
+    else
+        (cd "$dir" && PAM_PORT=$SERVER_PORT exec "$bin" server.php > server.log 2>&1 < /dev/null) &
+    fi
+    SERVER_PID=$!
+    local i
+    for i in $(seq 1 50); do
+        kill -0 "$SERVER_PID" 2>/dev/null || return 1
+        if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$SERVER_PORT/" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
+}
+
+HTTP_ERRORS=()
+
+http_fail() {
+    HTTP_ERRORS+=("$REQ_LABEL: $*")
+}
+
+# check_response BODY_FILE HEADERS_FILE STATUS -- applies the block's checks.
+check_response() {
+    local body=$1 headers=$2 status=$3 line key value
+    for line in "${BLOCK[@]:1}"; do
+        key=${line%% *}
+        value=${line#* }
+        [ "$value" = "$line" ] && value=""
+        case $key in
+            status)
+                [ "$status" = "$value" ] || http_fail "status $status != $value"
+                ;;
+            body)
+                if [ "$(cat "$body"; printf x)" != "$(printf '%b' "$value"; printf x)" ]; then
+                    http_fail "body '$(head -c 120 "$body" | tr '\n' '~')' != '$(printf '%s' "$value" | head -c 120)'"
+                fi
+                ;;
+            contains)
+                grep -Fq -- "$(printf '%b' "$value")" "$body" || http_fail "body lacks '$value'"
+                ;;
+            size)
+                local actual
+                actual=$(wc -c < "$body" | tr -d ' ')
+                [ "$actual" = "$value" ] || http_fail "size $actual != $value"
+                ;;
+            header)
+                [ -n "$headers" ] || continue
+                local hname hvalue=""
+                hname=$(printf '%s' "${value%%:*}" | tr '[:upper:]' '[:lower:]')
+                case $value in *:*) hvalue=${value#*:}; hvalue=${hvalue# } ;; esac
+                if ! tr -d '\r' < "$headers" | awk -v n="$hname" -v v="$hvalue" '
+                    BEGIN { found = 0 }
+                    {
+                        i = index($0, ":"); if (i == 0) next
+                        name = tolower(substr($0, 1, i - 1))
+                        val = substr($0, i + 1); sub(/^ +/, "", val)
+                        if (name == n && (v == "" || index(val, v) > 0)) found = 1
+                    }
+                    END { exit found ? 0 : 1 }'; then
+                    http_fail "missing header '$value'"
+                fi
+                ;;
+            request-header | data | data-size | max-total-ms) ;;
+            *) http_fail "unknown directive '$key'" ;;
+        esac
+    done
+}
+
+block_value() {
+    local line
+    for line in "${BLOCK[@]:1}"; do
+        if [ "${line%% *}" = "$1" ]; then
+            printf '%s' "${line#* }"
+            return 0
+        fi
+    done
+    return 1
+}
+
+run_request_block() {
+    local base="http://127.0.0.1:$SERVER_PORT" rdir=$1
+    local -a first
+    read -r -a first <<< "${BLOCK[0]}"
+    REQ_LABEL=${BLOCK[0]}
+    local -a curl_base=(curl -sS --max-time 15)
+
+    case ${first[0]} in
+        KEEPALIVE)
+            local out expected_status
+            expected_status=$(block_value status || echo 200)
+            out=$("${curl_base[@]}" -o /dev/null -o /dev/null \
+                -w '%{http_code} %{num_connects}\n' \
+                "$base${first[1]}" "$base${first[2]}" 2>&1)
+            [ "$out" = "$expected_status 1"$'\n'"$expected_status 0" ] \
+                || http_fail "expected one reused connection, got '$(printf '%s' "$out" | tr '\n' '|')'"
+            ;;
+        PARALLEL)
+            local n=${first[1]} path=${first[2]} i
+            local -a args=(-Z --parallel-max "$n")
+            for i in $(seq 1 "$n"); do
+                args+=(-o "$rdir/par-$i.body" "$base$path")
+            done
+            local start end statuses max
+            start=$(date +%s%N)
+            statuses=$("${curl_base[@]}" "${args[@]}" -w '%{http_code}\n' 2>&1)
+            end=$(date +%s%N)
+            local elapsed=$(((end - start) / 1000000))
+            local count
+            count=$(printf '%s\n' "$statuses" | grep -c '^[0-9][0-9][0-9]$')
+            [ "$count" = "$n" ] || http_fail "only $count/$n responses: $(printf '%s' "$statuses" | tr '\n' ' ')"
+            for i in $(seq 1 "$n"); do
+                local st
+                st=$(printf '%s\n' "$statuses" | sed -n "${i}p")
+                [ -f "$rdir/par-$i.body" ] || : > "$rdir/par-$i.body"
+                check_response "$rdir/par-$i.body" "" "$st"
+            done
+            if max=$(block_value max-total-ms); then
+                [ "$elapsed" -le "$max" ] || http_fail "took ${elapsed}ms > ${max}ms"
+            fi
+            ;;
+        *)
+            local method=${first[0]} path=${first[1]} status line has_ctype=0
+            local -a args=(-o "$rdir/body" -D "$rdir/headers" -w '%{http_code}')
+            if [ "$method" = HEAD ]; then
+                args+=(--head)
+            else
+                args+=(-X "$method")
+            fi
+            for line in "${BLOCK[@]:1}"; do
+                case ${line%% *} in
+                    request-header)
+                        args+=(-H "${line#* }")
+                        case $(printf '%s' "${line#* }" | tr '[:upper:]' '[:lower:]') in
+                            content-type:*) has_ctype=1 ;;
+                        esac
+                        ;;
+                    data)
+                        printf '%b' "${line#* }" > "$rdir/data"
+                        args+=(--data-binary "@$rdir/data")
+                        ;;
+                    data-size)
+                        head -c "${line#* }" /dev/zero | tr '\0' a > "$rdir/data"
+                        args+=(--data-binary "@$rdir/data")
+                        ;;
+                esac
+            done
+            if [ -f "$rdir/data" ] && [ $has_ctype = 0 ]; then
+                args+=(-H 'Content-Type: application/octet-stream')
+            fi
+            rm -f "$rdir/body" "$rdir/headers"
+            status=$("${curl_base[@]}" "${args[@]}" "$base$path" 2>"$rdir/curl.err")
+            [ -f "$rdir/body" ] || : > "$rdir/body"
+            [ -f "$rdir/headers" ] || : > "$rdir/headers"
+            if [ "$method" = HEAD ]; then
+                # --head writes headers to the body output; only status matters.
+                : > "$rdir/body"
+            fi
+            check_response "$rdir/body" "$rdir/headers" "$status"
+            rm -f "$rdir/data"
+            ;;
+    esac
+}
+
+http_case() {
+    local name=$1 src="$HTTP_DIR/$1" label="http:$1"
+    local dir="$WORK/http/$name"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    cp -a "$src/." "$dir/"
+    HTTP_ERRORS=()
+
+    if ! start_server "$dir" "$BIN"; then
+        stop_server
+        report FAIL "$label" "server not ready in 10s"
+        {
+            echo "=== $label: server.log"
+            head -n 40 "$dir/server.log" 2>/dev/null
+        } >> "$FAIL_DETAILS"
+        return
+    fi
+
+    local rdir="$dir/.req" line requests=0
+    mkdir -p "$rdir"
+    BLOCK=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in '#'*) continue ;; esac
+        if [ -z "$line" ]; then
+            if [ ${#BLOCK[@]} -gt 0 ]; then
+                run_request_block "$rdir"
+                requests=$((requests + 1))
+            fi
+            BLOCK=()
+        else
+            BLOCK+=("$line")
+        fi
+    done < "$src/requests"
+    if [ ${#BLOCK[@]} -gt 0 ]; then
+        run_request_block "$rdir"
+        requests=$((requests + 1))
+    fi
+
+    kill -0 "$SERVER_PID" 2>/dev/null || HTTP_ERRORS+=("server exited during the case")
+    stop_server
+
+    if [ ${#HTTP_ERRORS[@]} -eq 0 ]; then
+        report PASS "$label" "$requests requests"
+    else
+        report FAIL "$label" "${#HTTP_ERRORS[@]}/$requests checks failed"
+        {
+            echo "=== $label"
+            printf '  %s\n' "${HTTP_ERRORS[@]}"
+            echo "  --- server.log"
+            head -n 20 "$dir/server.log" | sed 's/^/  /'
+        } >> "$FAIL_DETAILS"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Benchmarks
+# ---------------------------------------------------------------------------
+
+BENCH_CLI_CASES=(script-hello inline-code cli-version)
+BENCH_HTTP_PATHS=(/text /json)
+
+wrk_measure() {
+    # wrk_measure URL -> "REQS P99"
+    local out
+    out=$(nice -n 10 wrk -t2 -c64 -d5s --latency "$1" 2>&1)
+    local rps p99
+    rps=$(printf '%s\n' "$out" | awk '/^Requests\/sec:/ { print $2 }')
+    p99=$(printf '%s\n' "$out" | awk '$1 == "99%" { print $2 }')
+    echo "${rps:-n/a} ${p99:-n/a}"
+}
+
+run_bench() {
+    command -v hyperfine > /dev/null || { echo "hyperfine not installed" >&2; exit 2; }
+    command -v wrk > /dev/null || { echo "wrk not installed" >&2; exit 2; }
+    local md="$E2E_DIR/bench-results.md" name
+    {
+        echo "# PAM e2e benchmark"
+        echo
+        echo "- Date: $(date -u '+%Y-%m-%d %H:%M UTC')"
+        echo "- Reference: \`$REF_BIN\` ($("$REF_BIN" --version 2>/dev/null | head -n 1))"
+        echo "- Candidate: \`$PAM_BIN\` ($("$PAM_BIN" --version 2>/dev/null | head -n 1))"
+        echo "- CLI: hyperfine --warmup 3 --runs 30 (nice -n 10); HTTP: wrk -t2 -c64 -d5s (nice -n 10)"
+        echo
+        echo "## CLI startup"
+        echo
+    } > "$md"
+
+    for name in "${BENCH_CLI_CASES[@]}"; do
+        matches_filter "$name" || continue
+        local src="$CASES_DIR/$name" dir="$WORK/bench/$name" cmdline
+        mkdir -p "$dir"
+        cp -a "$src/." "$dir/"
+        cmdline=$(head -n 1 "$src/cmd")
+        echo "== hyperfine: $name ($cmdline)"
+        (
+            cd "$dir" || exit 1
+            nice -n 10 hyperfine --style basic --warmup 3 --runs 30 \
+                --export-markdown "$dir/hf.md" \
+                --command-name "reference $name" "$(printf '%q' "$REF_BIN") $cmdline > /dev/null < /dev/null" \
+                --command-name "candidate $name" "$(printf '%q' "$PAM_BIN") $cmdline > /dev/null < /dev/null"
+        ) || echo "hyperfine failed for $name" >&2
+        if [ -f "$dir/hf.md" ]; then
+            { cat "$dir/hf.md"; echo; } >> "$md"
+        fi
+    done
+
+    {
+        echo "## HTTP (http/basic)"
+        echo
+        echo "| Path | Reference req/s | Candidate req/s | Cand/Ref | Reference p99 | Candidate p99 |"
+        echo "|---|---:|---:|---:|---:|---:|"
+    } >> "$md"
+    local table="$WORK/bench-http.txt" path
+    : > "$table"
+    if matches_filter "http:basic"; then
+        local dir="$WORK/bench/http-basic"
+        mkdir -p "$dir"
+        cp -a "$HTTP_DIR/basic/." "$dir/"
+        declare -A rps p99
+        local which bin
+        for which in reference candidate; do
+            bin=$REF_BIN
+            [ $which = candidate ] && bin=$PAM_BIN
+            if ! start_server "$dir" "$bin" 10; then
+                stop_server
+                echo "server failed to start for $which" >&2
+                continue
+            fi
+            for path in "${BENCH_HTTP_PATHS[@]}"; do
+                curl -s -o /dev/null "http://127.0.0.1:$SERVER_PORT$path"
+                echo "== wrk: $which $path"
+                read -r rps["$which$path"] p99["$which$path"] \
+                    <<< "$(wrk_measure "http://127.0.0.1:$SERVER_PORT$path")"
+            done
+            stop_server
+        done
+        for path in "${BENCH_HTTP_PATHS[@]}"; do
+            local r=${rps["reference$path"]:-n/a} c=${rps["candidate$path"]:-n/a} ratio
+            ratio=$(LC_ALL=C awk -v r="$r" -v c="$c" 'BEGIN { if (r + 0 > 0 && c + 0 > 0) printf "%.2fx", c / r; else print "n/a" }')
+            printf '| %s | %s | %s | %s | %s | %s |\n' "$path" "$r" "$c" "$ratio" \
+                "${p99["reference$path"]:-n/a}" "${p99["candidate$path"]:-n/a}" >> "$table"
+        done
+        cat "$table" >> "$md"
+    fi
+
+    echo
+    echo "Results (also written to $md):"
+    echo
+    sed -n '/^## CLI startup/,$p' "$md"
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+if [ "$MODE" = bench ]; then
+    run_bench
+    exit 0
+fi
+
+echo "pam e2e: mode=$MODE binary=$BIN"
+echo
+for case_path in "$CASES_DIR"/*/; do
+    name=$(basename "$case_path")
+    [ -f "$case_path/cmd" ] || continue
+    matches_filter "$name" || continue
+    cli_case "$name"
+done
+for case_path in "$HTTP_DIR"/*/; do
+    name=$(basename "$case_path")
+    [ -f "$case_path/server.php" ] && [ -f "$case_path/requests" ] || continue
+    matches_filter "http:$name" || continue
+    http_case "$name"
+done
+
+echo
+if [ -s "$FAIL_DETAILS" ]; then
+    echo "Failure details:"
+    cat "$FAIL_DETAILS"
+    echo
+fi
+echo "Summary: $PASSES passed, $FAILURES failed"
+[ "$FAILURES" -eq 0 ]

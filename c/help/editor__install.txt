@@ -1,0 +1,12 @@
+PAM / EDITOR:INSTALL  Install or print PAM Native language support for your editor.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam editor:install [vscode|neovim|helix] [options]
+
+OPTIONS
+  --force                         Replace an existing VS Code extension
+
+EXAMPLES
+  $ pam editor:install vscode
+  $ pam editor:install neovim

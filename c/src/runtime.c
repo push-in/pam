@@ -1,0 +1,311 @@
+/*
+ * PHP lifecycle for the C core.
+ *
+ * Differences from the Rust launcher, all for startup time:
+ *  - no shell launcher: the install layout (PHPRC, scan dir, extension dir)
+ *    is derived here from /proc/self/exe;
+ *  - the PAM runtime prelude is `require`d from share/pam/runtime instead of
+ *    eval'd from strings, so OPcache (and its file cache) keeps the compiled
+ *    opcodes between runs.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "pamc.h"
+
+void pam_php_shutdown(void);
+
+static char install_root[PATH_MAX];
+static char **native_argv;
+static bool started;
+
+/* Order matters: later files use classes of earlier ones (same as src/php.rs). */
+static const char *const runtime_files[] = {
+    "async.php", "io.php", "streams.php", "http_client.php", "redis.php", "tasks.php",
+    "database.php", "ws.php", "observability.php", "scope.php", "native.php", "shared.php",
+    "diagnostics.php", "bootstrap.php", "laravel.php", NULL,
+};
+
+const char *pamc_install_root(void)
+{
+    if (install_root[0] != '\0') {
+        return install_root;
+    }
+    char executable[PATH_MAX];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof executable - 1);
+    if (length <= 0) {
+        return NULL;
+    }
+    executable[length] = '\0';
+    /* <root>/bin/pam -> <root> */
+    char *slash = strrchr(executable, '/');
+    if (slash == NULL) {
+        return NULL;
+    }
+    *slash = '\0';
+    slash = strrchr(executable, '/');
+    if (slash == NULL) {
+        return NULL;
+    }
+    *slash = '\0';
+    snprintf(install_root, sizeof install_root, "%s", executable);
+    return install_root;
+}
+
+static bool is_file(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode);
+}
+
+static void set_default_env(const char *name, const char *value)
+{
+    const char *current = getenv(name);
+    if (current == NULL || current[0] == '\0') {
+        setenv(name, value, 1);
+    }
+}
+
+static void make_directories(char *path)
+{
+    for (char *p = path + 1; *p != '\0'; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(path, 0700);
+            *p = '/';
+        }
+    }
+    mkdir(path, 0700);
+}
+
+/*
+ * OPcache file cache for one-shot runs: the runtime prelude and the app are
+ * compiled once and later runs load the opcodes from disk (no SHM segment).
+ * Entries go first in PAM_INI_ENTRIES so the user's -d flags still win.
+ * PAM_OPCACHE_FILE_CACHE=0 disables it.
+ */
+static void prepare_opcache(void)
+{
+    const char *disabled = getenv("PAM_OPCACHE_FILE_CACHE");
+    if (disabled != NULL && strcmp(disabled, "0") == 0) {
+        return;
+    }
+    char directory[PATH_MAX];
+    const char *cache_home = getenv("XDG_CACHE_HOME");
+    const char *home = getenv("HOME");
+    if (cache_home != NULL && cache_home[0] == '/') {
+        snprintf(directory, sizeof directory, "%s/pam/opcache-%s", cache_home, PAMC_VERSION);
+    } else if (home != NULL && home[0] == '/') {
+        snprintf(directory, sizeof directory, "%s/.cache/pam/opcache-%s", home, PAMC_VERSION);
+    } else {
+        return;
+    }
+    make_directories(directory);
+    const char *current = getenv("PAM_INI_ENTRIES");
+    size_t length = strlen(directory) + (current == NULL ? 0 : strlen(current)) + 128;
+    char *entries = malloc(length);
+    if (entries == NULL) {
+        return;
+    }
+    snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=1\n%s", directory,
+             current == NULL ? "" : current);
+    setenv("PAM_INI_ENTRIES", entries, 1);
+    free(entries);
+}
+
+/* The variables bin/pam-run exported for the Rust binary. */
+static void prepare_environment(void)
+{
+    prepare_opcache();
+    const char *root = pamc_install_root();
+    if (root == NULL) {
+        return;
+    }
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/share/pam", root);
+    set_default_env("PAM_HOME", path);
+    snprintf(path, sizeof path, "%s/lib/php/extensions", root);
+    set_default_env("PAM_EXTENSION_DIR", path);
+    const char *ignore = getenv("PAM_INI_IGNORE");
+    if (ignore == NULL || strcmp(ignore, "1") != 0) {
+        snprintf(path, sizeof path, "%s/etc/php.ini", root);
+        if (getenv("PHPRC") == NULL && is_file(path)) {
+            setenv("PHPRC", path, 1);
+        }
+        if (getenv("PHP_INI_SCAN_DIR") == NULL) {
+            snprintf(path, sizeof path, "%s/etc/conf.d", root);
+            setenv("PHP_INI_SCAN_DIR", path, 1);
+        }
+    }
+}
+
+/* Nearest composer.json above the script whose vendor/autoload.php exists. */
+static bool find_composer_autoload(const char *script, char *autoload, size_t size)
+{
+    char directory[PATH_MAX];
+    struct stat info;
+    snprintf(directory, sizeof directory, "%s", script);
+    if (stat(directory, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        char *slash = strrchr(directory, '/');
+        if (slash == NULL) {
+            return false;
+        }
+        *slash = '\0';
+    }
+    for (;;) {
+        char manifest[PATH_MAX];
+        snprintf(manifest, sizeof manifest, "%s/composer.json", directory[0] == '\0' ? "" : directory);
+        if (is_file(manifest)) {
+            char vendor[PATH_MAX] = "vendor";
+            FILE *file = fopen(manifest, "rb");
+            if (file != NULL) {
+                char buffer[64 * 1024];
+                size_t length = fread(buffer, 1, sizeof buffer, file);
+                fclose(file);
+                char configured[PATH_MAX];
+                if (pamc_json_string(buffer, length, "vendor-dir", configured, sizeof configured)) {
+                    snprintf(vendor, sizeof vendor, "%s", configured);
+                }
+            }
+            if (vendor[0] == '/') {
+                snprintf(autoload, size, "%s/autoload.php", vendor);
+            } else {
+                snprintf(autoload, size, "%s/%s/autoload.php", directory, vendor);
+            }
+            if (is_file(autoload)) {
+                return true;
+            }
+        }
+        char *slash = strrchr(directory, '/');
+        if (slash == NULL || slash == directory) {
+            return false;
+        }
+        *slash = '\0';
+    }
+}
+
+/* `require` of a file through the engine, so OPcache can cache it. */
+static int require_file(const char *path, const char *label)
+{
+    char source[PATH_MAX + 64];
+    size_t length = 0;
+    source[length++] = ' ';
+    length += (size_t) snprintf(source + length, sizeof source - length, "require '");
+    for (const char *p = path; *p != '\0' && length + 4 < sizeof source; p++) {
+        if (*p == '\'' || *p == '\\') {
+            source[length++] = '\\';
+        }
+        source[length++] = *p;
+    }
+    length += (size_t) snprintf(source + length, sizeof source - length, "';");
+    return pam_php_eval(source, length, label);
+}
+
+int pamc_runtime_start(const pamc_runtime_options *options)
+{
+    if (started) {
+        return PAMC_EX_SOFTWARE;
+    }
+    if (pam_native_abi_version() != PAM_NATIVE_ABI_VERSION) {
+        return PAMC_EX_SOFTWARE;
+    }
+    prepare_environment();
+
+    char executable[PATH_MAX];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof executable - 1);
+    if (length <= 0) {
+        return PAMC_EX_SOFTWARE;
+    }
+    executable[length] = '\0';
+
+    int argc = options->argument_count + 2;
+    native_argv = calloc((size_t) argc + 1, sizeof(char *));
+    if (native_argv == NULL) {
+        return PAMC_EX_SOFTWARE;
+    }
+    native_argv[0] = strdup(executable);
+    native_argv[1] = strdup(options->script);
+    for (int i = 0; i < options->argument_count; i++) {
+        native_argv[i + 2] = options->arguments[i];
+    }
+
+    int status = pam_php_init(argc, native_argv);
+    if (status != 0) {
+        pam_php_shutdown();
+        return status;
+    }
+    started = true;
+
+    if (options->preload_composer) {
+        char autoload[PATH_MAX];
+        if (find_composer_autoload(options->script, autoload, sizeof autoload)) {
+            status = require_file(autoload, "Composer autoload");
+            if (status != 0) {
+                fprintf(stderr, "pam: Composer autoload failed with status %d: %s\n", status, autoload);
+                return status;
+            }
+        }
+    }
+
+    const char *runtime_directory = getenv("PAM_RUNTIME_DIR");
+    char directory[PATH_MAX];
+    if (runtime_directory == NULL || runtime_directory[0] == '\0') {
+        const char *root = pamc_install_root();
+        snprintf(directory, sizeof directory, "%s/share/pam/runtime", root == NULL ? "." : root);
+        runtime_directory = directory;
+    }
+    for (size_t i = 0; runtime_files[i] != NULL; i++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s/%s", runtime_directory, runtime_files[i]);
+        status = require_file(path, "Pam runtime bootstrap");
+        if (status != 0) {
+            fprintf(stderr, "pam: runtime bootstrap %s failed with status %d\n", runtime_files[i], status);
+            return status;
+        }
+    }
+    return 0;
+}
+
+static int normalize_status(int status)
+{
+    return status >= 0 && status <= 255 ? status : PAMC_EX_SOFTWARE;
+}
+
+int pamc_runtime_execute(const char *script)
+{
+    return normalize_status(pam_php_execute_file(script, 1));
+}
+
+int pamc_runtime_eval(const char *code, size_t length)
+{
+    return normalize_status(pam_php_eval(code, length, "Command line code"));
+}
+
+char *pamc_runtime_server_config(size_t *length)
+{
+    char *output = NULL;
+    size_t output_length = 0;
+    if (pam_php_server_config(&output, &output_length) != 0 || output == NULL) {
+        return NULL;
+    }
+    if (output_length == 4 && memcmp(output, "null", 4) == 0) {
+        pam_php_string_free(output);
+        return NULL;
+    }
+    *length = output_length;
+    return output;
+}
+
+void pamc_runtime_stop(void)
+{
+    if (started) {
+        pam_php_shutdown();
+        started = false;
+    }
+}

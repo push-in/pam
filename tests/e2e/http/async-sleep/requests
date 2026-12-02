@@ -1,0 +1,9 @@
+# Async delay suspends the request fiber and resumes it.
+GET /sleep?ms=150
+status 200
+body {"slept":150,"resumed":true,"atLeast":true}
+
+# Two suspensions in one request keep local state.
+GET /sleep-twice
+status 200
+body ab

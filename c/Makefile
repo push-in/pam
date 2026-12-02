@@ -1,0 +1,74 @@
+# PAM C core: builds `pam` without Rust.
+#
+#   make            build c/build/bin/pam inside a runnable install layout
+#   make clean
+#
+# PHP_DIST    an installed PAM bundle that provides lib/libphp.so, etc/ and
+#             lib/php/extensions (default: the current user install)
+# PHP_INCLUDE PHP 8.5 headers (php-config --include-dir of the same ABI)
+
+PHP_DIST ?= $(lastword $(sort $(wildcard $(HOME)/.local/share/pam/v*-linux-x86_64)))
+PHP_INCLUDE ?= $(HOME)/.cache/php85-sdk/root/usr/include/php/20250925
+
+CC ?= cc
+CFLAGS ?= -O2 -g -pipe
+WARN := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-format-truncation
+PHP_CFLAGS := -I$(PHP_INCLUDE) -I$(PHP_INCLUDE)/main -I$(PHP_INCLUDE)/Zend -I$(PHP_INCLUDE)/TSRM \
+              -I$(PHP_INCLUDE)/ext -I$(PHP_INCLUDE)/sapi/embed
+LDFLAGS += -Wl,-O1 -Wl,--as-needed -Wl,-rpath,'$$ORIGIN/../lib'
+
+BUILD := build
+OBJ := $(BUILD)/obj
+SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c
+# feature modules add themselves here (one file per module, no edits to this Makefile)
+-include mk/*.mk
+OBJECTS := $(SOURCES:%.c=$(OBJ)/%.o) $(OBJ)/usage.o $(OBJ)/help.o $(OBJ)/pam_php.o $(OBJ)/fiber_stack_pool.o
+
+all: $(BUILD)/bin/pam layout
+
+$(OBJ):
+	mkdir -p $@
+
+$(OBJ)/%.o: src/%.c $(wildcard src/*.h) ../native/pam.h | $(OBJ)
+	$(CC) $(CFLAGS) $(WARN) -c $< -o $@
+
+# usage text compiled in as a byte array (no runtime file lookup)
+$(OBJ)/usage.c: src/usage.txt | $(OBJ)
+	{ echo '#include <stddef.h>'; echo 'const char pamc_usage_text[] = {'; \
+	  od -An -v -tx1 $< | sed 's/ *\([0-9a-f][0-9a-f]\)/0x\1,/g'; \
+	  echo '0};'; echo "const size_t pamc_usage_text_length = sizeof pamc_usage_text - 1;"; } > $@
+
+$(OBJ)/usage.o: $(OBJ)/usage.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# focused `pam help <command>` texts (c/help/*.txt)
+$(OBJ)/help.c: $(wildcard help/*.txt) tools/embed-help.sh | $(OBJ)
+	sh tools/embed-help.sh help > $@
+
+$(OBJ)/help.o: $(OBJ)/help.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ)/pam_php.o: ../native/pam_php.c ../native/pam.h | $(OBJ)
+	$(CC) $(CFLAGS) $(PHP_CFLAGS) -DPAM_FIBER_STACK_POOL=1 -w -c $< -o $@
+
+$(OBJ)/fiber_stack_pool.o: ../native/fiber_stack_pool.c | $(OBJ)
+	$(CC) $(CFLAGS) -w -c $< -o $@
+
+$(BUILD)/bin/pam: $(OBJECTS)
+	mkdir -p $(BUILD)/bin
+	$(CC) $(CFLAGS) $(OBJECTS) -o $@ $(LDFLAGS) -L$(PHP_DIST)/lib -lphp $(EXTRA_LIBS) -lpthread -ldl -lm
+
+# Install layout next to the binary: lib/ and etc/ from PHP_DIST, the PAM
+# runtime prelude from this checkout (edits apply without a rebuild).
+layout: $(BUILD)/bin/pam
+	@test -n "$(PHP_DIST)" || { echo "PHP_DIST is not set"; exit 1; }
+	ln -sfn $(PHP_DIST)/lib $(BUILD)/lib
+	ln -sfn $(PHP_DIST)/etc $(BUILD)/etc
+	mkdir -p $(BUILD)/share/pam
+	ln -sfn $(abspath ../runtime) $(BUILD)/share/pam/runtime
+	ln -sfn bin/pam $(BUILD)/pam-run
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all layout clean

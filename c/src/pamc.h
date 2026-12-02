@@ -1,0 +1,96 @@
+/*
+ * PAM C core: the `pam` executable without Rust.
+ *
+ * Process model (Linux): every worker is a single-threaded process that owns
+ * one PHP engine and one event loop. Workers share nothing; the kernel
+ * balances connections between them with SO_REUSEPORT. PHP runs inline on the
+ * loop thread, so a request never crosses a thread or a queue.
+ */
+#ifndef PAMC_H
+#define PAMC_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <sys/types.h>
+
+#include "../../native/pam.h"
+
+#define PAMC_VERSION "3.0.0-dev"
+
+#define PAMC_EX_USAGE 64
+#define PAMC_EX_NOINPUT 66
+#define PAMC_EX_SOFTWARE 70
+
+/* ---- runtime.c: PHP lifecycle ---------------------------------------- */
+
+typedef struct pamc_runtime_options {
+    const char *script;       /* absolute path of the main script, or logical name */
+    char **arguments;         /* script arguments (argv after the script) */
+    int argument_count;
+    bool preload_composer;
+} pamc_runtime_options;
+
+/* Starts PHP, loads Composer autoload (when found) and the PAM runtime. */
+int pamc_runtime_start(const pamc_runtime_options *options);
+/* Runs the main script; returns its exit status. */
+int pamc_runtime_execute(const char *script);
+/* Runs inline code (`pam -r`); returns its exit status. */
+int pamc_runtime_eval(const char *code, size_t length);
+/* JSON server configuration registered by the script, or NULL (caller frees). */
+char *pamc_runtime_server_config(size_t *length);
+void pamc_runtime_stop(void);
+/* Root of the installation (directory that holds bin/, lib/, share/). */
+const char *pamc_install_root(void);
+
+/* ---- server.c: event loop + HTTP/1.1 --------------------------------- */
+
+typedef struct pamc_server_config {
+    char host[256];
+    uint16_t port;
+    size_t max_body_bytes;
+    size_t max_header_bytes;
+    size_t max_headers;
+    uint64_t request_timeout_ms;
+    uint64_t header_read_timeout_ms;
+    size_t max_connections;
+    size_t max_response_bytes;
+    size_t max_response_chunk_bytes;
+    unsigned workers; /* 0 = run in this process only */
+} pamc_server_config;
+
+int pamc_server_config_parse(const char *json, size_t length, pamc_server_config *config);
+/* Serves until SIGINT/SIGTERM (in this process or through cluster workers). */
+int pamc_server_run(const pamc_server_config *config);
+/* Worker body: event loop on a listener (inherited_fd >= 0, or a new SO_REUSEPORT socket). */
+int pamc_server_serve(const pamc_server_config *config, int inherited_fd);
+int pamc_server_listen_socket(const pamc_server_config *config);
+
+/* ---- cluster.c: worker supervision ------------------------------------ */
+
+/* Forks config->workers workers from this booted process and supervises them. */
+int pamc_cluster_run_workers(const pamc_server_config *config);
+
+/* ---- json.c: tiny reader for flat configuration objects --------------- */
+
+bool pamc_json_string(const char *json, size_t length, const char *key, char *out, size_t out_size);
+bool pamc_json_u64(const char *json, size_t length, const char *key, uint64_t *out);
+
+/* ---- cli output ------------------------------------------------------- */
+
+typedef enum pamc_error_kind {
+    PAMC_E_SCRIPT_UNAVAILABLE = 1,
+    PAMC_E_NOT_A_FILE = 2,
+    PAMC_E_DEVELOPMENT = 3,
+    PAMC_E_CLUSTER = 4,
+    PAMC_E_COMMAND = 5,
+    PAMC_E_DOCTOR = 6,
+    PAMC_E_RUNTIME = 7,
+    PAMC_E_SERVER = 8,
+} pamc_error_kind;
+
+/* Prints the CLI error envelope (text or JSON) and returns the exit code. */
+int pamc_fail(pamc_error_kind kind, const char *format, ...) __attribute__((format(printf, 2, 3)));
+extern bool pamc_json_errors;
+
+#endif

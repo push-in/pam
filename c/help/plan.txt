@@ -1,0 +1,12 @@
+PAM / PLAN  Read live manager state and preview the exact pam.toml reconciliation without starting the daemon, writing state, or changing processes.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam plan [pam.toml] [--json]
+
+OPTIONS
+  --json                          Emit stable mode and action codes
+
+EXAMPLES
+  $ pam plan
+  $ pam plan pam.toml --json
