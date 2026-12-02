@@ -295,15 +295,23 @@ pub fn views_check(
 ) -> Result<u8, String> {
     let project = composer::discover(target)?
         .ok_or_else(|| format!("no composer.json found from {}", target.display()))?;
-    let checker = project
-        .vendor_directory
-        .join("pushinbr/nimbus/bin/nimbus-views");
-    if !checker.is_file() {
-        return Err(format!(
-            "{} is missing; views:check needs pushinbr/nimbus 0.3 or newer installed with `pam composer install`",
-            checker.display()
-        ));
-    }
+    // Nimbus 0.8 moved the views to pushinbr/nimbus-view; 0.3 to 0.7 ship them in the core.
+    let checker = [
+        "pushinbr/nimbus-view/bin/nimbus-views",
+        "pushinbr/nimbus/bin/nimbus-views",
+    ]
+    .iter()
+    .map(|relative| project.vendor_directory.join(relative))
+    .find(|candidate| candidate.is_file())
+    .ok_or_else(|| {
+        format!(
+            "{} is missing; views:check needs pushinbr/nimbus-view (Nimbus 0.8 or newer) installed with `pam composer require pushinbr/nimbus-view`",
+            project
+                .vendor_directory
+                .join("pushinbr/nimbus-view/bin/nimbus-views")
+                .display()
+        )
+    })?;
     std::env::set_current_dir(&project.root).map_err(|error| {
         format!(
             "cannot enter Composer project {}: {error}",
@@ -1169,7 +1177,7 @@ Server::create(static fn (Request $request, Response $response): Response => mat
 /// The Composer manifest shared by the Nimbus starters (`api` and `web`).
 fn nimbus_composer_manifest(socket: bool, extra: &[(&str, &str)]) -> serde_json::Value {
     let local_packages = local_packages_repository();
-    let nimbus_version = "^0.7";
+    let nimbus_version = "^0.8";
     let arcano_version = "^0.2.9";
     let socket_version = "^1.1";
     let mut require = serde_json::Map::from_iter([
@@ -1228,7 +1236,11 @@ fn nimbus_composer_manifest(socket: bool, extra: &[(&str, &str)]) -> serde_json:
 fn init_web(directory: &Path) -> Result<(), String> {
     let mut manifest = nimbus_composer_manifest(
         false,
-        &[("symfony/mailer", "^7.3"), ("symfony/translation", "^7.3")],
+        &[
+            ("pushinbr/nimbus-view", "^0.8"),
+            ("symfony/mailer", "^7.3"),
+            ("symfony/translation", "^7.3"),
+        ],
     );
     manifest["description"] =
         serde_json::json!("A web application powered by Nimbus and the PAM runtime.");
@@ -4216,6 +4228,25 @@ mod tests {
             ("pushinbr/pam-http-psr", "http-psr"),
             ("pushinbr/pam-socket", "socket"),
             ("pushinbr/pam-http-testing", "http-testing"),
+            ("pushinbr/nimbus-admin", "nimbus-admin"),
+            ("pushinbr/nimbus-broadcasting", "nimbus-broadcasting"),
+            (
+                "pushinbr/nimbus-notifications-push",
+                "nimbus-notifications-push",
+            ),
+            (
+                "pushinbr/nimbus-notifications-webhook",
+                "nimbus-notifications-webhook",
+            ),
+            ("pushinbr/nimbus-openapi", "nimbus-openapi"),
+            ("pushinbr/nimbus-otel", "nimbus-otel"),
+            ("pushinbr/nimbus-profiler", "nimbus-profiler"),
+            ("pushinbr/nimbus-redis", "nimbus-redis"),
+            ("pushinbr/nimbus-sentry", "nimbus-sentry"),
+            ("pushinbr/nimbus-socialite", "nimbus-socialite"),
+            ("pushinbr/nimbus-tenancy", "nimbus-tenancy"),
+            ("pushinbr/nimbus-view", "nimbus-view"),
+            ("pushinbr/nimbus-full", "nimbus-full"),
         ] {
             let changelog =
                 std::fs::read_to_string(root.join("packages").join(directory).join("CHANGELOG.md"))
@@ -4236,7 +4267,7 @@ mod tests {
             .unwrap();
             assert_eq!(composer["name"], serde_json::json!(name));
         }
-        assert_eq!(versions.len(), 5);
+        assert_eq!(versions.len(), 18);
     }
 
     #[test]

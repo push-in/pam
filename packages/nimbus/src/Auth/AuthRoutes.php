@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Nimbus\Auth;
 
 use Nimbus\App;
-use Nimbus\Auth\OAuth\SocialLogin;
 use Nimbus\Http\ClientIpResolver;
 use Nimbus\Http\HttpException;
 use Nimbus\Http\ProblemCode;
@@ -23,7 +22,8 @@ use Pam\Http\Response;
  * - `POST /password/forgot` (`email`) and `POST /password/reset` (`token`, `password`);
  * - `POST /email/verify` (`token`) and `POST /email/resend` (authenticated);
  * - `POST /token/refresh` and `POST /token/revoke` (`refresh_token`);
- * - `GET /oauth/{provider}` and `/oauth/{provider}/callback` of a `SocialLogin`.
+ * - the routes of an `AuthRouteExtension` under `/oauth`, such as the `GET /oauth/{provider}`
+ *   and `/oauth/{provider}/callback` of `SocialLogin` (pushinbr/nimbus-socialite).
  *
  * Every route is throttled per client IP through a `RateLimitMiddleware`. Without a
  * `$throttleStore`, the limit lives in a PAM shared table, which every worker of the server
@@ -42,7 +42,7 @@ final readonly class AuthRoutes
         private ?PasswordResets $passwords = null,
         private ?EmailVerification $verification = null,
         private ?TokenPairIssuer $tokens = null,
-        private ?SocialLogin $social = null,
+        private ?AuthRouteExtension $social = null,
         private ?RateLimitStore $throttleStore = null,
         private int $throttleBurst = 10,
         private ClientIpResolver $clientIp = new ClientIpResolver(),

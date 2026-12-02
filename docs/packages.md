@@ -9,12 +9,25 @@ lifecycle and diagnostics. Composer owns every optional application feature.
 | Package | Responsibility |
 | --- | --- |
 | `pushinbr/pam-contracts` | Stable contracts and runtime capability checks for package authors |
-| `pushinbr/nimbus` | HTTP router, middleware pipeline, error boundary and provider discovery |
+| `pushinbr/nimbus` | The Nimbus core: HTTP router, middleware pipeline, error boundary, provider discovery and the extension points of the `nimbus-*` packages |
 | `pushinbr/pam-socket` | Event-oriented WebSocket API, rooms, broadcasts and distributed adapters |
 | `pushinbr/pam-http-psr` | PSR-7, PSR-15 and PSR-17 implementations and adapters |
 | `pushinbr/pam-http-testing` | In-memory HTTP client and fluent response assertions |
 | `pushinbr/nimbus-skeleton` | Starter API application for Nimbus |
-| `pushinbr/nimbus-rector` | Rector rules that port the mechanical parts of a Laravel app to Nimbus |
+| `pushinbr/nimbus-rector` | Rector rules that port the mechanical parts of a Laravel app to Nimbus, and the Nimbus 0.8 upgrade check `nimbus-packages` |
+| `pushinbr/nimbus-admin` | Server-rendered admin panel over Arcano entities for Nimbus. |
+| `pushinbr/nimbus-broadcasting` | Event broadcasting for Nimbus: PAM sockets, Pusher protocol (Pusher, Soketi, Reverb) and Redis drivers. |
+| `pushinbr/nimbus-notifications-push` | APNs and FCM push notification channel for Nimbus notifications. |
+| `pushinbr/nimbus-notifications-webhook` | Signed webhook notification channel for Nimbus notifications. |
+| `pushinbr/nimbus-openapi` | OpenAPI 3.1 document, typed clients and compatibility checks generated from Nimbus routes. |
+| `pushinbr/nimbus-otel` | OpenTelemetry traces and metrics for Nimbus requests, queries, jobs and HTTP calls. |
+| `pushinbr/nimbus-profiler` | Request profiler and development debug panel for Nimbus. |
+| `pushinbr/nimbus-redis` | Redis connections and the Redis drivers of Nimbus: cache, locks, sessions, rate limits, idempotency, queue and scheduler lock. |
+| `pushinbr/nimbus-sentry` | Sentry exception reporting with worker-safe scopes for Nimbus. |
+| `pushinbr/nimbus-socialite` | OAuth 2 social login for Nimbus account routes, over league/oauth2-client. |
+| `pushinbr/nimbus-tenancy` | Tenant resolution middleware and Arcano tenant scopes for Nimbus. |
+| `pushinbr/nimbus-view` | Blade-like `*.nim.php` templates, components and the view() helper for Nimbus. |
+| `pushinbr/nimbus-full` | Nimbus with every first-party package: the core plus admin, broadcasting, push and webhook notifications, OpenAPI, profiler, Sentry, OpenTelemetry, social login, views, Redis and tenancy. |
 
 Applications should depend on packages directly. There is no hidden dependency
 lockfile or alternative package format. The optional signed PAM catalog
@@ -97,6 +110,19 @@ distribution mirrors place each package's `composer.json` at the repository root
 | `pushinbr/pam-http-testing` | `push-in/pam-http-testing` |
 | `pushinbr/nimbus-skeleton` | `push-in/nimbus-skeleton` |
 | `pushinbr/nimbus-rector` | `push-in/nimbus-rector` |
+| `pushinbr/nimbus-admin` | `push-in/nimbus-admin` |
+| `pushinbr/nimbus-broadcasting` | `push-in/nimbus-broadcasting` |
+| `pushinbr/nimbus-notifications-push` | `push-in/nimbus-notifications-push` |
+| `pushinbr/nimbus-notifications-webhook` | `push-in/nimbus-notifications-webhook` |
+| `pushinbr/nimbus-openapi` | `push-in/nimbus-openapi` |
+| `pushinbr/nimbus-otel` | `push-in/nimbus-otel` |
+| `pushinbr/nimbus-profiler` | `push-in/nimbus-profiler` |
+| `pushinbr/nimbus-redis` | `push-in/nimbus-redis` |
+| `pushinbr/nimbus-sentry` | `push-in/nimbus-sentry` |
+| `pushinbr/nimbus-socialite` | `push-in/nimbus-socialite` |
+| `pushinbr/nimbus-tenancy` | `push-in/nimbus-tenancy` |
+| `pushinbr/nimbus-view` | `push-in/nimbus-view` |
+| `pushinbr/nimbus-full` | `push-in/nimbus-full` |
 
 Do not commit directly to a mirror. Package changes, issues and pull requests
 belong in `push-in/pam`.

@@ -1,0 +1,33 @@
+{
+    "name": "pushinbr/nimbus-full",
+    "description": "Nimbus with every first-party package: the core plus admin, broadcasting, push and webhook notifications, OpenAPI, profiler, Sentry, OpenTelemetry, social login, views, Redis and tenancy.",
+    "type": "metapackage",
+    "license": "Apache-2.0",
+    "keywords": [
+        "framework",
+        "metapackage",
+        "nimbus",
+        "pam"
+    ],
+    "homepage": "https://github.com/push-in/nimbus-full",
+    "support": {
+        "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/index.md",
+        "issues": "https://github.com/push-in/pam/issues",
+        "source": "https://github.com/push-in/nimbus-full"
+    },
+    "require": {
+        "pushinbr/nimbus": "^0.8",
+        "pushinbr/nimbus-admin": "^0.8",
+        "pushinbr/nimbus-broadcasting": "^0.8",
+        "pushinbr/nimbus-notifications-push": "^0.8",
+        "pushinbr/nimbus-notifications-webhook": "^0.8",
+        "pushinbr/nimbus-openapi": "^0.8",
+        "pushinbr/nimbus-otel": "^0.8",
+        "pushinbr/nimbus-profiler": "^0.8",
+        "pushinbr/nimbus-redis": "^0.8",
+        "pushinbr/nimbus-sentry": "^0.8",
+        "pushinbr/nimbus-socialite": "^0.8",
+        "pushinbr/nimbus-tenancy": "^0.8",
+        "pushinbr/nimbus-view": "^0.8"
+    }
+}

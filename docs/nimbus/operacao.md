@@ -160,7 +160,7 @@ server {
 
 ## Métricas e traces
 
-Tudo desligado por padrão. Com a telemetria desligada, `Telemetry::install()` não registra observer, listener nem wrapper: o caminho da requisição é o mesmo de um app sem telemetria (`php benchmarks/telemetry.php`: +0,1% com telemetria desligada, dentro do ruído de ±0,5% entre dois apps idênticos; com as métricas Prometheus ligadas, cerca de 2 µs por requisição).
+Tudo desligado por padrão. Com a telemetria desligada, `Telemetry::install()` não registra observer, listener nem wrapper: o caminho da requisição é o mesmo de um app sem telemetria (`php packages/nimbus-otel/benchmarks/telemetry.php`: +0,1% com telemetria desligada, dentro do ruído de ±0,5% entre dois apps idênticos; com as métricas Prometheus ligadas, cerca de 2 µs por requisição).
 
 ```php
 use Nimbus\Notifications\Http\HttpClients;

@@ -1,5 +1,7 @@
 # Painel administrativo
 
+> Pacote `pushinbr/nimbus-admin` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-admin`. Namespaces e classes não mudaram.
+
 `Nimbus\Admin` gera telas de listagem, criação, edição e exclusão para entidades do Arcano. É opcional: só existe no app que chama `Admin::panel()`. As telas são templates `.nim.php` renderizados no servidor, com CSS próprio (tema claro e escuro, sem dependência de JavaScript) e um script de 2 KB que só adiciona o alternador de tema, o "selecionar todos" e a confirmação de exclusão.
 
 ## Requisitos

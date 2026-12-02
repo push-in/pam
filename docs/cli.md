@@ -274,7 +274,8 @@ pam dev index.php
 ## Checking views
 
 `pam views:check` compiles every `resources/views/**/*.nim.php` template of the
-project with the installed `vendor/pushinbr/nimbus/bin/nimbus-views` and
+project with the installed `vendor/pushinbr/nimbus-view/bin/nimbus-views`
+(Nimbus 0.8; `vendor/pushinbr/nimbus/bin/nimbus-views` on 0.3 to 0.7) and
 prints each problem as `file:line: message`. It exits with `0` when every
 template compiles and `1` otherwise, so it can gate CI:
 

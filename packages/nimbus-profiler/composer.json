@@ -1,0 +1,56 @@
+{
+    "name": "pushinbr/nimbus-profiler",
+    "description": "Request profiler and development debug panel for Nimbus.",
+    "type": "library",
+    "license": "Apache-2.0",
+    "keywords": [
+        "debug",
+        "nimbus",
+        "pam",
+        "profiler"
+    ],
+    "homepage": "https://github.com/push-in/nimbus-profiler",
+    "support": {
+        "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md",
+        "issues": "https://github.com/push-in/pam/issues",
+        "source": "https://github.com/push-in/nimbus-profiler"
+    },
+    "require": {
+        "php": "^8.4",
+        "pushinbr/nimbus": "^0.8"
+    },
+    "suggest": {
+        "symfony/mailer": "Records the e-mails sent through a Symfony mailer transport."
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11.5",
+        "symfony/mailer": "^7.3"
+    },
+    "autoload": {
+        "psr-4": {
+            "Nimbus\\Profiler\\": "src/Profiler/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Nimbus\\Tests\\": [
+                "tests/",
+                "../nimbus/tests/"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "phpunit --configuration=phpunit.xml"
+    },
+    "archive": {
+        "exclude": [
+            "/.github",
+            "/phpunit.xml",
+            "/tests",
+            "/vendor"
+        ]
+    }
+}

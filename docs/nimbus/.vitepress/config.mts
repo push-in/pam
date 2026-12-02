@@ -84,6 +84,7 @@ export default defineConfig({
           { text: 'Deploy', link: '/deploy' },
           { text: 'Operação em produção', link: '/operacao' },
           { text: 'Desempenho', link: '/desempenho' },
+          { text: 'Núcleo enxuto e pacotes', link: '/core-enxuto' },
           { text: 'Migração do Laravel', link: '/migracao-laravel' },
           { text: 'Regras Rector', link: 'https://github.com/push-in/pam/tree/main/packages/nimbus-rector' },
         ],

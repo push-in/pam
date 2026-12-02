@@ -11,9 +11,6 @@ use Nimbus\Auth\RefreshTokens;
 use Nimbus\Auth\TokenPair;
 use Nimbus\Auth\TokenPairIssuer;
 use Nimbus\Http\HttpException;
-use Nimbus\Redis\RedisOAuthStateStore;
-use Nimbus\Redis\RedisTokenRevocationStore;
-use Nimbus\Tests\Redis\SocketConnection;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
@@ -21,8 +18,6 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(TokenPairIssuer::class)]
 #[CoversClass(TokenPair::class)]
 #[CoversClass(DatabaseTokenRevocationStore::class)]
-#[CoversClass(RedisTokenRevocationStore::class)]
-#[CoversClass(RedisOAuthStateStore::class)]
 final class RefreshTokensTest extends TestCase
 {
     private AuthTestDatabase $database;
@@ -161,24 +156,5 @@ final class RefreshTokensTest extends TestCase
         self::assertFalse($other->isRevoked('jti-1', $this->clock->now + 120));
         $this->clock->now += 120;
         self::assertSame(1, $store->prune());
-    }
-
-    public function testRedisStoresAgainstARealServer(): void
-    {
-        $host = getenv('NIMBUS_TEST_REDIS');
-        if (!is_string($host) || $host === '') {
-            self::markTestSkipped('Set NIMBUS_TEST_REDIS=host:port to run against Redis.');
-        }
-        $redis = new SocketConnection($host);
-        $revocations = new RedisTokenRevocationStore($redis, 'nimbus-test:revoked:');
-        $revocations->revoke('jti-redis', time() + 60);
-        self::assertTrue((new RedisTokenRevocationStore(new SocketConnection($host), 'nimbus-test:revoked:'))->isRevoked('jti-redis', time()));
-        self::assertFalse($revocations->isRevoked('jti-other', time()));
-
-        $states = new RedisOAuthStateStore($redis, 'nimbus-test:oauth:');
-        $states->put('state-1', ['provider' => 'github', 'verifier' => 'v'], time() + 60);
-        self::assertSame(['provider' => 'github', 'verifier' => 'v'], $states->pull('state-1', time()));
-        self::assertNull($states->pull('state-1', time()));
-        $redis->command(['DEL', 'nimbus-test:revoked:jti-redis']);
     }
 }

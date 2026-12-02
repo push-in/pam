@@ -66,6 +66,7 @@ Requisitos: PAM instalado (`curl -fsSL https://push-in.github.io/pam/install.sh 
 
 ## Referências
 
+- [Núcleo enxuto e pacotes (0.8)](./core-enxuto.md): o que ficou no núcleo, os pacotes `pushinbr/nimbus-*`, os pontos de extensão e o peso antes e depois.
 - [API pública completa](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/PUBLIC-API.md), gerada a partir do `api-surface.json`.
 - [Changelog](https://github.com/push-in/pam/blob/main/packages/nimbus/CHANGELOG.md) e [guia de atualização](https://github.com/push-in/pam/blob/main/packages/nimbus/UPGRADE.md).
 - [Política de versões](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md): o que é API pública, ciclo de deprecação de uma minor, suporte da 1.x (correções de segurança por 18 meses depois da 2.0).

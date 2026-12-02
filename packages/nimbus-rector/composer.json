@@ -8,7 +8,8 @@
         "migration",
         "nimbus",
         "pam",
-        "rector"
+        "rector",
+        "upgrade"
     ],
     "homepage": "https://github.com/push-in/nimbus-rector",
     "support": {
@@ -33,6 +34,9 @@
             "Nimbus\\Rector\\Tests\\": "tests/"
         }
     },
+    "bin": [
+        "bin/nimbus-packages"
+    ],
     "config": {
         "sort-packages": true
     },

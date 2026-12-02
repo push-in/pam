@@ -1,6 +1,8 @@
 # Multi-tenant
 
-`Nimbus\Tenancy` identifica o tenant (cliente, empresa, loja) de cada requisição e o deixa no escopo da requisição. Com o Arcano, `protectTenant()` limita as consultas e gravações das entidades ao tenant atual.
+> Pacote `pushinbr/nimbus-tenancy` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-tenancy`. Namespaces e classes não mudaram.
+
+`Nimbus\Tenancy` identifica o tenant (cliente, empresa, loja) de cada requisição e o deixa no escopo da requisição. Com o Arcano, `ArcanoTenancy::protect()` limita as consultas e gravações das entidades ao tenant atual.
 
 ## Tenant e resolver
 
@@ -101,10 +103,11 @@ Marque, no boot, os papéis que pertencem a um tenant:
 use App\Models\Invoice;
 use App\Models\Order;
 use Nimbus\Database\ArcanoManager;
+use Nimbus\Tenancy\ArcanoTenancy;
 
 $arcano = $app->container()->get(ArcanoManager::class);
-$arcano->protectTenant(Order::class);                // coluna tenant_id
-$arcano->protectTenant(Invoice::class, 'company_id');
+ArcanoTenancy::protect($arcano, Order::class);                // coluna tenant_id
+ArcanoTenancy::protect($arcano, Invoice::class, 'company_id');
 ```
 
 Para cada papel protegido:
@@ -113,7 +116,7 @@ Para cada papel protegido:
 - uma entidade nova recebe a coluna do tenant atual ao ser gravada;
 - leitura e escrita sem `TenantContext` ativo lançam `LogicException`, em vez de devolver dados de todos os tenants.
 
-A coluna precisa existir na tabela; declare-a na entidade e na migration. Um papel com mapper próprio precisa estender `Nimbus\Database\ArcanoTenantMapper`. `protectTenant()` exige o `ArcanoManager` montado pelo `ArcanoServiceProvider` (com o container da aplicação).
+A coluna precisa existir na tabela; declare-a na entidade e na migration. Um papel com mapper próprio precisa estender `Nimbus\Database\ArcanoTenantMapper`. `ArcanoTenancy::protect()` usa o `ArcanoManager::scopeRole()` do núcleo e exige o `ArcanoManager` montado pelo `ArcanoServiceProvider` (com o container da aplicação).
 
 Fora de uma requisição (jobs, comandos, tinker), não há `TenantContext`. Um job de um tenant leva o identificador no payload e abre o escopo antes de tocar entidades protegidas:
 

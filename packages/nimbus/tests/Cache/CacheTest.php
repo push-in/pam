@@ -10,8 +10,6 @@ use Nimbus\Cache\Repository;
 use Nimbus\Cache\Store;
 use Nimbus\Cache\TaggedCache;
 use Nimbus\Cache\TagSet;
-use Nimbus\Redis\RedisCacheStore;
-use Nimbus\Tests\Redis\SocketConnection;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -20,7 +18,6 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(TaggedCache::class)]
 #[CoversClass(TagSet::class)]
 #[CoversClass(MemoryStore::class)]
-#[CoversClass(RedisCacheStore::class)]
 #[CoversClass(Cache::class)]
 final class CacheTest extends TestCase
 {
@@ -33,11 +30,6 @@ final class CacheTest extends TestCase
     public static function stores(): iterable
     {
         yield 'memory' => [static fn (): Store => new MemoryStore()];
-        yield 'redis (emulated)' => [static fn (): Store => new RedisCacheStore(new FakeRedis(), 'test:')];
-        $address = getenv('NIMBUS_TEST_REDIS');
-        if (is_string($address) && $address !== '') {
-            yield 'redis' => [static fn (): Store => new RedisCacheStore(new SocketConnection($address), 'nimbus-test:' . bin2hex(random_bytes(4)) . ':')];
-        }
     }
 
     /** @param \Closure(): Store $store */
@@ -109,22 +101,6 @@ final class CacheTest extends TestCase
         $now += 5;
         self::assertNull($store->get('d'));
         self::assertSame(3, $store->get('c'));
-    }
-
-    public function testRedisStoreRefusesObjectsByDefault(): void
-    {
-        $store = new RedisCacheStore(new FakeRedis());
-        $store->put('o', new \ArrayObject([1]));
-        self::assertInstanceOf(\__PHP_Incomplete_Class::class, $store->get('o'));
-
-        $allowed = new RedisCacheStore(new FakeRedis(), allowedClasses: [\ArrayObject::class]);
-        $allowed->put('o', new \ArrayObject([1]));
-        self::assertEquals(new \ArrayObject([1]), $allowed->get('o'));
-        $allowed->put('f', false);
-        self::assertFalse($allowed->get('f'));
-
-        $this->expectException(\LogicException::class);
-        (new RedisCacheStore(new FakeRedis(), ''))->flush();
     }
 
     public function testTheFacadeUsesTheDefaultRepository(): void

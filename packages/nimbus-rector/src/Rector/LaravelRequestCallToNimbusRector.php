@@ -25,10 +25,10 @@ use Symplify\RuleDocGenerator\ValueObject\RuleDefinition;
  */
 final class LaravelRequestCallToNimbusRector extends AbstractRector
 {
-    private const array REQUEST_TYPES = ['Illuminate\Http\Request', 'Pam\Http\Request'];
+    private const REQUEST_TYPES = ['Illuminate\Http\Request', 'Pam\Http\Request'];
 
     /** Laravel method => RequestData static method. */
-    private const array REQUEST_DATA = [
+    private const REQUEST_DATA = [
         'input' => 'input',
         'all' => 'all',
         'has' => 'has',

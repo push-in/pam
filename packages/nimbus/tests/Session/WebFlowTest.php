@@ -26,7 +26,6 @@ use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestClient;
 use Nimbus\Testing\TestResponse;
 use Nimbus\Validation\ValidationException;
-use Nimbus\View\ViewServiceProvider;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -232,14 +231,13 @@ final class WebFlowTest extends TestCase
     {
         $app = new App(discoverPackages: false);
         $app->provider(new SessionServiceProvider($this->store, cookies: $this->codec, csrfExcept: ['/webhooks/*']));
-        $app->provider(new ViewServiceProvider(dirname(__DIR__) . '/Fixtures/views', 'Nimbus\\Tests\\Fixtures\\ViewComponents'));
         $container = $app->container();
         $sessions = new SessionAuthenticator($container, static fn (string $id): ?Principal => $id === 'user-1' ? new WebUser('user-1') : null);
         $container->instance(Authenticator::class, $sessions);
         $container->instance(SessionAuthenticator::class, $sessions);
 
         $app->get('/ping', static fn (Response $response): Response => $response->json(['ok' => true]));
-        $app->get('/form', static fn () => view('pages.form'));
+        $app->get('/form', static fn (Session $session, Request $request, Authenticator $auth): string => self::form($session, $auth->authenticate($request)));
         $app->post('/submit', static fn (): string => 'saved ok');
         $app->post('/webhooks/stripe', static fn (): string => 'hook');
         $app->post('/validate', static function (): never {
@@ -263,6 +261,23 @@ final class WebFlowTest extends TestCase
         });
         $app->get('/cookie/get', static fn (RequestCookies $cookies): string => $cookies->get('theme') ?? 'none');
         return new TestClient($app);
+    }
+
+    /** The form page without a template engine: token, auth state, errors and old input. */
+    private static function form(Session $session, ?Principal $principal): string
+    {
+        $html = '<form method="POST" action="/submit"><input type="hidden" name="_token" value="'
+            . htmlspecialchars($session->token()) . '" autocomplete="off">';
+        $html .= $principal === null ? '<p>guest</p>' : '<p>signed in</p>';
+        $errors = $session->errors();
+        if ($errors->any()) {
+            $html .= '<ul>' . implode('', array_map(
+                static fn (string $error): string => '<li>' . htmlspecialchars($error) . '</li>',
+                $errors->all(),
+            )) . '</ul>';
+        }
+        $old = $session->old('title');
+        return $html . '<input name="title" value="' . htmlspecialchars(is_string($old) ? $old : '') . '"></form>';
     }
 
     private static function token(TestResponse $response): string
