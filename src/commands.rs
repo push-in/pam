@@ -855,7 +855,13 @@ pub fn build(project: &Path, output: &Path, entry: &Path) -> Result<u8, String> 
         if let Some(private_libraries) = runtime
             .library_dir
             .as_deref()
-            .filter(|directory| php_library.parent() == Some(*directory))
+            // ldd reports the RUNPATH form (`bin/../lib/libphp.so`).
+            .filter(|directory| {
+                php_library
+                    .parent()
+                    .and_then(|parent| fs::canonicalize(parent).ok())
+                    .is_some_and(|parent| parent == *directory)
+            })
         {
             copy_shared_libraries(private_libraries, &library_directory)?;
         }
@@ -1663,7 +1669,7 @@ abstract class TestCase extends \Nimbus\Testing\TestCase
 {
     protected function createApplication(): App
     {
-        $app = require dirname(__DIR__) . '/bootstrap/app.php';
+        $app = require dirname(__DIR__).'/bootstrap/app.php';
 
         return $app;
     }

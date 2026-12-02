@@ -27,6 +27,10 @@ Runtime fixes found while documenting PAM 2.2.27.
 - `pam startup --print` and `--install` write a unit that runs the distribution's `bin/pam-run`
   launcher instead of `bin/pam`, so the daemon loads the distribution's `php.ini` and shared
   extensions under systemd.
+- `pam start` keeps the entry path as given (absolute, symlinks unresolved), so the workers of
+  each generation resolve it again: a `SIGHUP` after a deploy switched a `current` symlink boots
+  the new release instead of the one resolved at start.
+- The API template's `tests/TestCase.php` passes `pam lint` (Pint `concat_space`).
 - **Behaviour change:** a CORS preflight (`OPTIONS` with `Origin` and
   `Access-Control-Request-Method`) reaches the application unless `corsOrigins` is configured,
   so application middleware such as Nimbus `CorsMiddleware` answers it. With `corsOrigins` the
