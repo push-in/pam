@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "loop.h"
+#include "loop_uring.h"
 
 #define MAX_EVENTS 512
 
@@ -16,6 +17,7 @@ static int epoll_fd = -1;
 static uint64_t now_ms;
 static size_t watch_count;
 static uint64_t iterations;
+static bool use_uring;
 
 /* ---- clock ---- */
 
@@ -277,6 +279,14 @@ void pamc_watch_init(pamc_watch *watch, int fd, pamc_io_cb callback, void *data)
 
 int pamc_watch_set(pamc_watch *watch, uint32_t interest)
 {
+    if (use_uring) {
+        bool was_registered = watch->registered;
+        int rc = pamc_uring_watch_set(watch, interest);
+        if (!was_registered && watch->registered) {
+            watch_count++;
+        }
+        return rc;
+    }
     struct epoll_event event = {.data.ptr = watch};
     event.events = (interest & PAMC_READ ? EPOLLIN | EPOLLRDHUP : 0u) | (interest & PAMC_WRITE ? EPOLLOUT : 0u)
         | (watch->edge ? EPOLLET : 0u) | (watch->oneshot ? EPOLLONESHOT : 0u);
@@ -307,6 +317,11 @@ void pamc_watch_stop(pamc_watch *watch)
     if (!watch->registered) {
         return;
     }
+    if (use_uring) {
+        pamc_uring_watch_stop(watch);
+        watch_count--;
+        return;
+    }
     epoll_ctl(epoll_fd, EPOLL_CTL_DEL, watch->fd, NULL);
     watch->registered = false;
     watch->interest = 0;
@@ -315,11 +330,30 @@ void pamc_watch_stop(pamc_watch *watch)
 
 /* ---- loop ---- */
 
+static bool want_uring(void)
+{
+    const char *io = getenv("PAM_IO");
+    if (io == NULL || io[0] == '\0') {
+        /* default: epoll. The io_uring readiness backend measured within noise
+         * of epoll (same syscalls per request), so it stays opt-in. */
+        return false;
+    }
+    return strcmp(io, "uring") == 0 || strcmp(io, "io_uring") == 0;
+}
+
+const char *pamc_loop_backend(void)
+{
+    return use_uring ? "io_uring" : "epoll";
+}
+
 int pamc_loop_init(void)
 {
-    epoll_fd = epoll_create1(EPOLL_CLOEXEC);
-    if (epoll_fd < 0) {
-        return -1;
+    use_uring = want_uring() && pamc_uring_init() == 0;
+    if (!use_uring) {
+        epoll_fd = epoll_create1(EPOLL_CLOEXEC);
+        if (epoll_fd < 0) {
+            return -1;
+        }
     }
     wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (wake_fd < 0) {
@@ -341,6 +375,10 @@ void pamc_loop_destroy(void)
     if (epoll_fd >= 0) {
         close(epoll_fd);
         epoll_fd = -1;
+    }
+    if (use_uring) {
+        pamc_uring_destroy();
+        use_uring = false;
     }
     free(heap);
     heap = NULL;
@@ -371,6 +409,19 @@ void pamc_loop_run(volatile int *stop)
             timeout = 0;
         } else if (heap_length > 0) {
             timeout = heap[0]->at <= now_ms ? 0 : (int) (heap[0]->at - now_ms > 60000 ? 60000 : heap[0]->at - now_ms);
+        }
+        if (use_uring) {
+            /* submits pending poll changes, waits and runs the callbacks */
+            int rc = pamc_uring_wait(timeout);
+            iterations++;
+            pamc_clock_update();
+            if (rc < 0) {
+                break;
+            }
+            run_releases();
+            run_timers();
+            run_releases();
+            continue;
         }
         int count = epoll_wait(epoll_fd, events, MAX_EVENTS, timeout);
         iterations++;
