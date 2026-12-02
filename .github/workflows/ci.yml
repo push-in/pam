@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -14,44 +15,34 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
       - name: Check out the pinned PAM Native SDK
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: push-in/pam-native
-          ref: 05f6b707c25c9beeccbe5553333854a3cc952dea
+          ref: 2f33d0c44707b9a527cd458f12f51138934ddc44
           path: pam-native
           persist-credentials: false
       - name: Check out the pinned PAM Native plugin kit
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: push-in/pam-native-plugin-kit
-          ref: 4f00e4b4b84bd0d70f52cc97369d743b37d8ea0a
+          ref: 14413700c1379eb48cdacec8f35fe60f1c45b631
           path: ecosystem/pam-native-plugin-kit
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
         with:
           components: clippy,rustfmt
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
           tools: composer:v2
       - name: Install PHP Embed development package
         timeout-minutes: 12
         run: |
-          repository_added=false
-          for attempt in 1 2 3; do
-            if timeout 60s sudo add-apt-repository --no-update -y ppa:ondrej/php; then
-              repository_added=true
-              break
-            fi
-            if [ "${attempt}" -lt 3 ]; then
-              sleep "$((attempt * 5))"
-            fi
-          done
-          test "${repository_added}" = true
+          .github/scripts/add-ondrej-php-ppa.sh
           sudo sed -i \
             's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
             /etc/apt/apt-mirrors.txt
@@ -63,8 +54,8 @@ jobs:
             -o Dpkg::Options::=--force-confnew \
             libphp8.5-embed php8.5-dev php8.5-bcmath php8.5-curl php8.5-gd \
             php8.5-intl php8.5-mbstring php8.5-mysql php8.5-pgsql \
-            php8.5-sqlite3 php8.5-xml php8.5-zip
-      - uses: Swatinem/rust-cache@v2
+            php8.5-sqlite3 php8.5-xml php8.5-zip patchelf
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Validate locked Composer dependencies
         run: |
           composer validate --strict --working-dir=compat/composer-smoke
@@ -75,14 +66,16 @@ jobs:
             composer validate --strict --no-check-lock --no-check-publish "$package"
           done
           scripts/package-release.sh validate
-          scripts/package-release.sh validate-package-tag pushinbr/pam-http v2.0.0
-          scripts/package-release.sh validate-package-tag pushinbr/pam-skeleton v2.0.0
+          scripts/package-release.sh validate-package-tag pushinbr/nimbus v0.1.0
+          scripts/package-release.sh validate-package-tag pushinbr/nimbus-skeleton v0.1.0
+          scripts/package-release.sh validate-package-tag pushinbr/nimbus-rector v0.1.0
       - name: Install locked Composer dependencies
         run: |
           composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist
           composer install --working-dir=compat/laravel-smoke --no-interaction --prefer-dist
       - name: Format
         run: |
+          bash -n scripts/build-performance.sh
           cargo fmt --all -- --check
           cargo run --locked -- docs:generate docs/cli-reference.md --check
           python3 -m json.tool docs/schemas/pam.schema.json >/dev/null
@@ -119,6 +112,8 @@ jobs:
       - name: Rust and integration tests
         run: |
           cargo test --locked --all-targets --all-features -- --test-threads=1
+          # Every cluster contract again with workers forked from a booted application.
+          PAM_PREFORK_BOOT=app cargo test --locked --test cluster -- --test-threads=1
           cargo test --locked --manifest-path pam-native/Cargo.toml
           php pam-native/packages/native/tests/run.php
       - name: Produce and consume portable CLI catalog evidence
@@ -188,7 +183,7 @@ jobs:
               compatibility.json schema.json verification.json >SHA256SUMS
             sha256sum --check --strict SHA256SUMS
           )
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pam-cli-catalog-contract-${{ github.sha }}
           path: artifacts/cli-catalog/
@@ -300,7 +295,7 @@ jobs:
               support-runtime.json support-manager.json >SHA256SUMS
             sha256sum --check --strict SHA256SUMS
           )
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pam-doctor-contract-${{ github.sha }}
           path: artifacts/doctor/
@@ -353,3 +348,17 @@ jobs:
               }
           }
           '
+          embedded_version=$(
+            "$runtime_dist/pam-ci-linux-x86_64/bin/pam-run" -r 'echo PHP_VERSION_ID;'
+          )
+          composer_child_version=$(
+            PATH=/usr/bin:/bin \
+              "$runtime_dist/pam-ci-linux-x86_64/bin/pam-run" -r '
+              passthru("php -r '\''echo PHP_VERSION_ID;'\''", $status);
+              exit($status);
+              '
+          )
+          test "${composer_child_version}" = "${embedded_version}"
+      - name: Remove regenerable build artifacts
+        if: always()
+        run: scripts/cleanup-build-artifacts.sh

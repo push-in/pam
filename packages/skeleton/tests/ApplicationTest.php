@@ -2,87 +2,79 @@
 
 declare(strict_types=1);
 
-use Pam\App;
-use App\Http\Controllers\PingController;
-use App\Http\Controllers\ProductController;
+use App\Models\Product;
 use App\Providers\AppServiceProvider;
-use Pam\Http\Request;
-use Pam\Http\Response;
-use Pam\Api\Database\DatabaseConfig;
-use Pam\Api\Database\EloquentServiceProvider;
-use Pam\Api\Database\MigrationManager;
-use Pam\Api\Testing\TestClient;
-use PHPUnit\Framework\TestCase;
+use Database\Factories\ProductFactory;
+use Database\Seeders\DatabaseSeeder;
+use Nimbus\App;
+use Nimbus\Database\ArcanoSchemaCompiler;
+use Nimbus\Database\ArcanoServiceProvider;
+use Nimbus\Database\DatabaseConfig;
+use Nimbus\Testing\RefreshDatabase;
+use Nimbus\Testing\TestCase;
 
 final class ApplicationTest extends TestCase
 {
-    private string $database;
+    use RefreshDatabase;
 
-    protected function setUp(): void
+    protected function createApplication(): App
     {
-        $this->database = sys_get_temp_dir() . '/pam-skeleton-' . bin2hex(random_bytes(8)) . '.sqlite';
-        touch($this->database);
-    }
+        $app = new App(discoverPackages: false);
+        $app->provider(new ArcanoServiceProvider(
+            new DatabaseConfig('default', [
+                'default' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
+            ]),
+            new ArcanoSchemaCompiler(dirname(__DIR__) . '/app/Models'),
+            migrations: dirname(__DIR__) . '/database/migrations',
+        ));
+        $app->provider(new AppServiceProvider());
+        $app->routes(dirname(__DIR__) . '/routes.php');
 
-    protected function tearDown(): void
-    {
-        if (is_file($this->database)) {
-            unlink($this->database);
-        }
+        return $app;
     }
 
     public function testPingEndpoint(): void
     {
-        $app = new App(discoverPackages: false);
-        $app->get('/api/ping', [PingController::class, 'show']);
-
-        (new TestClient($app))
-            ->get('/api/ping', ['x-request-id' => 'starter-test'])
-            ->assertStatus(200)
+        $this->withHeaders(['x-request-id' => 'starter-test'])
+            ->getJson('/api/ping')
+            ->assertOk()
             ->assertJsonPath('data.status', 1)
             ->assertJsonPath('data.message', 'pong')
             ->assertJsonPath('data.requestId', 'starter-test');
-        self::addToAssertionCount(4);
     }
 
     public function testProductFlowUsesFormRequestServiceRepositoryAndResource(): void
     {
-        $client = new TestClient($this->application());
-
-        $client->postJson('/api/products', [
+        $this->postJson('/api/products', [
             'name' => 'Mechanical keyboard',
             'priceInCents' => 34990,
         ])
-            ->assertStatus(201)
+            ->assertCreated()
             ->assertJsonPath('data.status', 1)
             ->assertJsonPath('data.priceInCents', 34990);
 
-        $client->get('/api/products')
-            ->assertStatus(200)
+        $this->getJson('/api/products')
+            ->assertOk()
             ->assertJsonPath('data.0.name', 'Mechanical keyboard');
+        $this->assertDatabaseHas('products', ['name' => 'Mechanical keyboard', 'price_in_cents' => 34990]);
 
-        $client->postJson('/api/products', ['name' => 10])
-            ->assertStatus(422)
-            ->assertJsonPath('code', 1);
-        self::addToAssertionCount(7);
+        $this->postJson('/api/products', ['name' => 10])
+            ->assertUnprocessableEntity()
+            ->assertJsonValidationErrors(['name', 'priceInCents']);
+        $this->assertDatabaseCount(Product::class, 1);
     }
 
-    private function application(): App
+    public function testFactoriesAndSeeders(): void
     {
-        $app = new App(discoverPackages: false);
-        $app->provider(new EloquentServiceProvider(new DatabaseConfig('default', [
-            'default' => ['driver' => 'sqlite', 'database' => $this->database, 'prefix' => ''],
-        ])));
-        $app->provider(new AppServiceProvider());
-        $app->get('/api/products', [ProductController::class, 'index']);
-        $app->post('/api/products', [ProductController::class, 'store']);
-        $app->boot();
-        $migrations = $app->container()->get(MigrationManager::class);
-        if (!$migrations instanceof MigrationManager) {
-            throw new \LogicException('Migration manager binding is invalid.');
-        }
-        $migrations->migrate(dirname(__DIR__) . '/database/migrations');
+        ProductFactory::new()->count(2)->sequence(['name' => 'Keyboard'], ['name' => 'Mouse'])->create();
 
-        return $app;
+        $this->getJson('/api/products')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.1.name', 'Mouse');
+
+        $this->seed(DatabaseSeeder::class);
+        $this->assertDatabaseCount('products', 14);
+        $this->assertDatabaseHas('products', ['status' => 2]);
     }
 }

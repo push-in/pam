@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../../compat/composer-smoke/vendor/autoload.php';
 
-use Pam\App;
+use Nimbus\App;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Socket\Server as SocketServer;
@@ -17,6 +17,16 @@ if ($failedGeneration > 0 && $workerGeneration === $failedGeneration) {
     throw new RuntimeException("Intentional startup failure for generation {$workerGeneration}");
 }
 
+if (getenv('PAM_TEST_STRICT_ERRORS') === '1') {
+    // Like Laravel's HandleExceptions: every warning fails the request.
+    set_error_handler(static function (int $level, string $message, string $file = '', int $line = 0): bool {
+        if ((error_reporting() & $level) === 0) {
+            return false;
+        }
+        throw new ErrorException($message, 0, $level, $file, $line);
+    });
+}
+
 $app = new App();
 $app->get('/ping', static fn (Request $request, Response $response) => $response->json([
     'message' => 'pong',
@@ -25,6 +35,10 @@ $app->get('/ping', static fn (Request $request, Response $response) => $response
 $app->get('/managed-env', static fn (Request $request, Response $response) => $response->json([
     'value' => getenv('PAM_TEST_MANAGED_ENV') ?: null,
 ]));
+$app->get('/drain-slow', static function (Request $request, Response $response): Response {
+    \Pam\Async\delay(0.4);
+    return $response->json(['draining' => function_exists('pam_draining') && pam_draining()]);
+});
 $app->get('/disconnect-cancel', static function (Request $request, Response $response): Response {
     \Pam\Async\delay(60.0);
     return $response->send('should-have-been-cancelled');
@@ -115,6 +129,37 @@ $app->post('/upload', static fn (Request $request, Response $response): Response
         ? file_get_contents($_FILES['document']['tmp_name'])
         : null,
 ]));
+$app->post('/upload-stream', static function (Request $request, Response $response): Response {
+    $file = $_FILES['document'] ?? [];
+    $temporary = is_string($file['tmp_name'] ?? null) ? $file['tmp_name'] : '';
+    $result = [
+        'size' => $file['size'] ?? null,
+        'error' => $file['error'] ?? null,
+        'tmp' => $temporary,
+        'uploaded' => $temporary !== '' && is_uploaded_file($temporary),
+        'input' => strlen((string) file_get_contents('php://input')),
+        'sha256' => $temporary !== '' ? hash_file('sha256', $temporary) : null,
+        'moved' => false,
+    ];
+    if (($_POST['move'] ?? '') === '1' && $result['uploaded']) {
+        $target = sys_get_temp_dir() . '/pam-moved-' . bin2hex(random_bytes(6));
+        $result['moved'] = move_uploaded_file($temporary, $target);
+        $result['sha256'] = hash_file('sha256', $target);
+        $result['uploadedAfterMove'] = is_uploaded_file($temporary);
+        unlink($target);
+    }
+    return $response->json($result);
+});
+$app->post('/upload-nested', static fn (Request $request, Response $response): Response => $response->json([
+    'post' => $_POST,
+    'names' => $_FILES['photos']['name'] ?? null,
+    'sizes' => $_FILES['photos']['size'] ?? null,
+    'contents' => array_map(
+        static fn (string $path): string => (string) file_get_contents($path),
+        $_FILES['photos']['tmp_name'] ?? [],
+    ),
+    'avatar' => $_FILES['profile']['name']['avatar'] ?? null,
+]));
 $app->get('/session', static function (Request $request, Response $response): Response {
     session_start();
     $_SESSION['visits'] = (int) ($_SESSION['visits'] ?? 0) + 1;
@@ -123,6 +168,38 @@ $app->get('/session', static function (Request $request, Response $response): Re
 $app->get('/block', static function (Request $request, Response $response): Response {
     usleep(10_000_000);
     return $response->send('late');
+});
+$app->get('/status-line', static function (Request $request, Response $response): Response {
+    // Symfony's Response::send() sends a raw status line, then flushes.
+    header('HTTP/1.1 200 OK');
+    header('Content-Type: text/plain');
+    echo 'status-line';
+    flush();
+    return $response;
+});
+$app->get('/response-code', static function (Request $request, Response $response): Response {
+    http_response_code(201);
+    echo 'created';
+    return $response;
+});
+$app->post('/upload-block', static function (Request $request, Response $response): Response {
+    usleep(10_000_000);
+    return $response->send('late');
+});
+$app->get('/client-ip', static fn (Request $request, Response $response): Response => $response->json([
+    'remoteAddress' => $_SERVER['REMOTE_ADDR'] ?? null,
+]));
+$app->get('/server-headers', static fn (Request $request, Response $response): Response => $response->json([
+    'forwardedFor' => $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null,
+    'custom' => $_SERVER['HTTP_X_CUSTOM_TRACE'] ?? null,
+    'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? null,
+    'displayErrors' => ini_get('display_errors'),
+    'exposePhp' => ini_get('expose_php'),
+]));
+$app->post('/async-body', static function (Request $request, Response $response): Response {
+    \Pam\Async\delay(0.3);
+
+    return $response->json(['size' => strlen($request->body())]);
 });
 $app->post('/async-context', static function (Request $request, Response $response): Response {
     $requestIdBefore = $_SERVER['PAM_REQUEST_ID'] ?? null;
@@ -159,6 +236,37 @@ $app->get('/async-stream', static function (Request $request, Response $response
         proc_close($process);
     }
     return $response->json(['payload' => $payload]);
+});
+$app->get('/socket-ready', static function (Request $request, Response $response): Response {
+    // A child writes after `sleep` ms; the request waits on the pipe with socketReady().
+    $sleep = (int) ($request->getQuery('sleep') ?? 50);
+    $timeout = (float) ($request->getQuery('timeout') ?? 1.0);
+    $pipes = [];
+    $process = proc_open(
+        ['/usr/bin/php', '-r', "usleep({$sleep}000); echo 'socket-ready';"],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $pipes,
+        null,
+        null,
+        ['bypass_shell' => true],
+    );
+    if (!is_resource($process)) {
+        throw new RuntimeException('Unable to create the socket wait fixture.');
+    }
+    fclose($pipes[0]);
+    $started = microtime(true);
+    try {
+        $descriptor = pam_native_stream_fd($pipes[1]);
+        $ready = \Pam\Async\socketReady($pipes[1], is_int($descriptor) ? $descriptor : -1, false, $started + $timeout);
+        $elapsed = (microtime(true) - $started) * 1000;
+        $payload = $ready ? stream_get_contents($pipes[1]) : '';
+    } finally {
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_terminate($process);
+        proc_close($process);
+    }
+    return $response->json(['ready' => $ready, 'payload' => $payload, 'elapsedMs' => $elapsed]);
 });
 $app->get('/native-io', static function (Request $request, Response $response): Response {
     $path = sys_get_temp_dir() . '/pam-native-io-' . bin2hex(random_bytes(8));
@@ -197,6 +305,15 @@ $app->get('/stream', static function (Request $request, Response $response): Res
     return $response->stream((static function (): Generator {
         yield 'first-chunk';
         \Pam\Async\delay(0.05);
+        yield 'second-chunk';
+    })(), 'text/plain; charset=utf-8');
+});
+$app->get('/stream-blocking', static function (Request $request, Response $response): Response {
+    // Blocks the PHP thread between chunks (usleep, a blocking query): the first chunk
+    // must still reach the client before the second is produced.
+    return $response->stream((static function (): Generator {
+        yield 'first-chunk';
+        usleep(700_000);
         yield 'second-chunk';
     })(), 'text/plain; charset=utf-8');
 });
@@ -268,6 +385,15 @@ $app->get('/abandon-async', static function (Request $request, Response $respons
     \Pam\Async\FiberContext::set('request-object', new stdClass());
     return $response->send('scheduled');
 });
+$app->get('/engine-fatal', static function (Request $request, Response $response): Response {
+    // A real engine fatal (not an exception): PHP bails out of the request.
+    ini_set('memory_limit', '32M');
+    $blocks = [];
+    while (true) {
+        $blocks[] = str_repeat('x', 1024 * 1024);
+    }
+});
+
 $app->get('/runtime-state', static fn (Request $request, Response $response): Response => $response->json([
     'fibers' => \Pam\Async\Scheduler::pendingCount(),
     'context' => \Pam\Async\FiberContext::get('request-object'),
@@ -305,7 +431,7 @@ $ws->on('connection', static function (Socket $socket) use ($ws): void {
 
 $options = [
     'corsOrigins' => ['https://app.example'],
-    'bodyReadTimeoutMs' => 100,
+    'bodyReadTimeoutMs' => (int) (getenv('PAM_TEST_BODY_READ_TIMEOUT') ?: 100),
     'headerReadTimeoutMs' => 100,
     'maxBodyBytes' => 1024,
     'maxHeaders' => 16,
@@ -321,7 +447,14 @@ $options = [
     'maxResponseBytes' => (int) (getenv('PAM_TEST_MAX_RESPONSE_BYTES') ?: 256 * 1024 * 1024),
     'maxResponseChunkBytes' => (int) (getenv('PAM_TEST_MAX_RESPONSE_CHUNK_BYTES') ?: 1024 * 1024),
     'leakDetectionSampleRate' => 1,
+    'trustedProxies' => array_values(array_filter(explode(',', (string) getenv('PAM_TEST_TRUSTED_PROXIES')))),
 ];
+if (getenv('PAM_TEST_MAX_CONNECTIONS') !== false) {
+    $options['maxConnections'] = (int) getenv('PAM_TEST_MAX_CONNECTIONS');
+}
+if (getenv('PAM_TEST_MAX_BODY_BYTES') !== false) {
+    $options['maxBodyBytes'] = (int) getenv('PAM_TEST_MAX_BODY_BYTES');
+}
 if (getenv('PAM_TEST_RESPONSE_CACHE') === '1') {
     $options['responseCachePaths'] = ['/cached', '/cached-slow'];
     $options['responseCacheVaryHeaders'] = ['accept-language'];
@@ -337,5 +470,50 @@ $tlsKey = getenv('PAM_TLS_KEY');
 if (is_string($tlsCertificate) && $tlsCertificate !== '' && is_string($tlsKey) && $tlsKey !== '') {
     $options['tlsCert'] = $tlsCertificate;
     $options['tlsKey'] = $tlsKey;
+}
+if (getenv('PAM_TEST_FORK') === '1') {
+    // Post-boot zygote isolation probes: state created while booting must not
+    // be shared by the workers forked from it.
+    $forkLog = (string) getenv('PAM_TEST_FORK_LOG');
+    mt_rand();
+    lcg_value();
+    $bootPid = getmypid();
+    $bootSocket = null;
+    $bootSocketPort = getenv('PAM_TEST_BOOT_SOCKET_PORT');
+    if (is_string($bootSocketPort) && $bootSocketPort !== '') {
+        $bootSocket = stream_socket_client("tcp://127.0.0.1:{$bootSocketPort}", $errorCode, $errorMessage, 2.0);
+    }
+    $bootFile = fopen(__FILE__, 'rb');
+    // Unbuffered: every fread() uses the kernel file offset.
+    stream_set_read_buffer($bootFile, 0);
+    \Pam\Fork::beforeFork(static function () use ($forkLog): void {
+        file_put_contents($forkLog, 'before:' . getmypid() . "\n", FILE_APPEND | LOCK_EX);
+    });
+    pam_on_fork(static function () use ($forkLog): void {
+        file_put_contents($forkLog, 'after:' . getmypid() . ':' . getenv('PAM_WORKER_ID') . "\n", FILE_APPEND | LOCK_EX);
+    });
+    if (getenv('PAM_TEST_FORK_FAIL_IN_ZYGOTE') === '1' && getenv('PAM_WORKER_ID') === false) {
+        throw new RuntimeException('Intentional boot failure in the zygote only');
+    }
+    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile): Response {
+        $offset = ftell($bootFile);
+        $chunk = fread($bootFile, 5);
+        $written = $bootSocket === null ? null : @fwrite($bootSocket, "ping\n");
+        return $response->json([
+            'pid' => getmypid(),
+            'bootPid' => $bootPid,
+            'worker' => getenv('PAM_WORKER_ID') ?: null,
+            'forked' => \Pam\Fork::isForkedWorker(),
+            'mt' => mt_rand(),
+            'rand' => rand(),
+            'lcg' => lcg_value(),
+            'uniqid' => uniqid('', true),
+            'shuffle' => str_shuffle('abcdefghijklmnopqrstuvwxyz'),
+            'offset' => $offset,
+            'chunk' => $chunk,
+            'expected' => file_get_contents(__FILE__, false, null, (int) $offset, 5),
+            'socket' => $written === null ? 'none' : ($written === false || $written === 0 ? 'failed' : 'written'),
+        ]);
+    });
 }
 $app->listen((int) getenv('PAM_TEST_PORT'), options: $options);

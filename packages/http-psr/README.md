@@ -1,5 +1,7 @@
 # PAM HTTP PSR
 
+[Documentation](https://pamphp.com/packages/psr/)
+
 PSR-7, PSR-15 and PSR-17 interoperability for Pam using the official PHP-FIG
 interfaces.
 
@@ -12,15 +14,15 @@ package through PAM's Composer toolchain:
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 60 --max-filesize 1048576 -fsSL \
-    https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+    https://pamphp.com/install | sh
 
 pam doctor
 cd my-app
 pam composer require pushinbr/pam-http-psr
 ```
 
-Pass a PSR-15 handler and middleware to `Pam\App::handler()` and
-`Pam\App::middleware()`; Pam converts native requests and responses at the runtime
+Pass a PSR-15 handler and middleware to `Nimbus\App::handler()` and
+`Nimbus\App::middleware()`; Pam converts native requests and responses at the runtime
 boundary.
 
 ## License

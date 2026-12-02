@@ -119,6 +119,29 @@ impl ServerProcess {
         server
     }
 
+    fn start_with_env(variables: &[(&str, &str)]) -> Self {
+        let probe = TcpListener::bind(("127.0.0.1", 0)).expect("test port should be available");
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pam"));
+        command
+            .arg("tests/fixtures/server.php")
+            .env("PAM_TEST_PORT", port.to_string())
+            .envs(variables.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child = command.spawn().expect("Pam server should start");
+        let mut server = Self {
+            child,
+            port,
+            temporary_directory: None,
+            certificate: None,
+        };
+        server.wait_until_ready();
+        server
+    }
+
     fn start_with_options(
         response_limits: Option<(usize, usize)>,
         rate_limit_per_second: Option<u32>,
@@ -238,6 +261,91 @@ impl ServerProcess {
 }
 
 #[test]
+fn streams_chunks_while_php_blocks_between_them() {
+    let server = ServerProcess::start();
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let started = Instant::now();
+    stream
+        .write_all(b"GET /stream-blocking HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut received = Vec::new();
+    let mut first_chunk = None;
+    let mut buffer = [0_u8; 4096];
+    loop {
+        let read = stream.read(&mut buffer).unwrap();
+        if read == 0 {
+            break;
+        }
+        received.extend_from_slice(&buffer[..read]);
+        if first_chunk.is_none() && String::from_utf8_lossy(&received).contains("first-chunk") {
+            first_chunk = Some(started.elapsed());
+        }
+    }
+    let complete = started.elapsed();
+    let body = String::from_utf8_lossy(&received);
+    assert!(body.starts_with("HTTP/1.1 200"), "{body}");
+    assert!(body.contains("second-chunk"), "{body}");
+    let first_chunk = first_chunk.expect("the first chunk was never received");
+    assert!(complete >= Duration::from_millis(650), "{complete:?}");
+    assert!(
+        first_chunk < Duration::from_millis(400),
+        "first chunk after {first_chunk:?}, complete after {complete:?}"
+    );
+}
+
+#[test]
+fn socket_waits_suspend_the_request_and_time_out() {
+    let server = ServerProcess::start();
+    let response = server.http_request(
+        "GET /socket-ready?sleep=50&timeout=2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    let payload = response_json(&response);
+    assert_eq!(payload["ready"], true, "{response}");
+    assert_eq!(payload["payload"], "socket-ready");
+
+    let response = server.http_request(
+        "GET /socket-ready?sleep=1500&timeout=0.1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    let payload = response_json(&response);
+    assert_eq!(payload["ready"], false, "{response}");
+    let elapsed = payload["elapsedMs"].as_f64().unwrap();
+    assert!((90.0..600.0).contains(&elapsed), "{response}");
+
+    // Waiting requests do not hold the worker: 8 x 300 ms waits overlap.
+    let started = Instant::now();
+    let requests = (0..8)
+        .map(|_| {
+            let port = server.port;
+            thread::spawn(move || {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                stream
+                    .write_all(
+                        b"GET /socket-ready?sleep=300&timeout=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).unwrap();
+                response
+            })
+        })
+        .collect::<Vec<_>>();
+    for request in requests {
+        let response = request.join().unwrap();
+        assert_eq!(response_json(&response)["ready"], true, "{response}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "8 x 300 ms socket waits were serialized: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn caches_only_explicit_public_anonymous_responses() {
     let server = ServerProcess::start_with_response_cache();
     let first = response_json(
@@ -302,36 +410,38 @@ fn continues_w3c_traces_with_a_distinct_server_span() {
 #[test]
 fn serves_stale_cache_entries_while_one_request_revalidates() {
     let server = ServerProcess::start_with_response_cache();
-    let warm =
-        response_json(&server.http_request(
-            "GET /cached-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        ));
+    let request = "GET /cached-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    let warm = response_json(&server.http_request(request));
     assert_eq!(warm["calls"], 1);
     thread::sleep(Duration::from_millis(150));
 
-    let port = server.port;
-    let refresh = thread::spawn(move || {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream
-            .write_all(b"GET /cached-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-            .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response_json(&response)
-    });
-    thread::sleep(Duration::from_millis(40));
-
-    let stale =
-        response_json(&server.http_request(
-            "GET /cached-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        ));
+    // Expired but inside the stale window: answered at once from the cache
+    // while one background request revalidates (the slow PHP call).
+    let started = Instant::now();
+    let stale = response_json(&server.http_request(request));
     assert_eq!(stale["calls"], 1, "stale response should not wait for PHP");
-    assert_eq!(refresh.join().unwrap()["calls"], 2);
+    assert!(
+        started.elapsed() < Duration::from_millis(90),
+        "{:?}",
+        started.elapsed()
+    );
+    let concurrent = response_json(&server.http_request(request));
+    assert_eq!(concurrent["calls"], 1, "one revalidation at a time");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let refreshed = response_json(&server.http_request(request));
+        if refreshed["calls"] == 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the revalidation never landed");
+        thread::sleep(Duration::from_millis(20));
+    }
 
     let metrics = server
         .http_request("GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
     assert!(
-        metrics.contains("pam_http_response_cache_stale_total 1"),
+        metrics.contains("pam_http_response_cache_revalidations_total 1"),
         "{metrics}"
     );
 }
@@ -825,6 +935,42 @@ fn interleaves_suspended_php_requests_without_context_leaks() {
 }
 
 #[test]
+fn serves_cleartext_http2_with_prior_knowledge_and_concurrent_streams() {
+    let server = ServerProcess::start();
+    let mut command = Command::new("curl");
+    command.args([
+        "--silent",
+        "--show-error",
+        "--http2-prior-knowledge",
+        "--parallel",
+        "--parallel-max",
+        "16",
+        "--write-out",
+        "%{http_version} %{response_code}\n",
+    ]);
+    for index in 0..32 {
+        // One --output per URL: older curl applies it to the next URL only.
+        command.args(["--output", "/dev/null"]);
+        command.arg(format!(
+            "http://127.0.0.1:{}/ping?query=h2c{index}",
+            server.port
+        ));
+    }
+    let output = command
+        .output()
+        .expect("curl should be installed for the HTTP/2 integration test");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines = String::from_utf8_lossy(&output.stdout);
+    let answers: Vec<&str> = lines.lines().collect();
+    assert_eq!(answers.len(), 32, "{lines}");
+    assert!(answers.iter().all(|line| *line == "2 200"), "{lines}");
+}
+
+#[test]
 fn serves_https_and_negotiates_http2_and_http3() {
     let server = ServerProcess::start_tls();
     let output = Command::new("curl")
@@ -1009,6 +1155,96 @@ fn serves_rest_and_websocket_events_on_the_same_port() {
         response.contains(r#""contents":"uploaded-content""#),
         "{response}"
     );
+
+    // PHP semantics for array field names, as sent by `<input name="x[]">`,
+    // Livewire uploads (`files[]`) and nested Laravel form requests.
+    let part = |name: &str, filename: Option<&str>, value: &str| match filename {
+        Some(filename) => format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: text/plain\r\n\r\n{value}\r\n"
+        ),
+        None => format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ),
+    };
+    let body = [
+        part("tags[]", None, "a"),
+        part("tags[]", None, "b"),
+        part("meta[owner][id]", None, "7"),
+        part("photos[]", Some("one.txt"), "first\r\n--almost-a-boundary"),
+        part("photos[]", Some("two.txt"), "second"),
+        part("profile[avatar]", Some("me.png"), "png"),
+        format!("--{boundary}--\r\n"),
+    ]
+    .concat();
+    let response = server.http_request(&format!(
+        "POST /upload-nested HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len(),
+    ));
+    assert!(
+        response.contains(r#""post":{"tags":["a","b"],"meta":{"owner":{"id":"7"}}}"#),
+        "{response}"
+    );
+    assert!(
+        response.contains(r#""names":["one.txt","two.txt"]"#),
+        "{response}"
+    );
+    assert!(response.contains(r#""sizes":[26,6]"#), "{response}");
+    assert!(
+        response.contains(r#""contents":["first\r\n--almost-a-boundary","second"]"#),
+        "{response}"
+    );
+    assert!(response.contains(r#""avatar":"me.png""#), "{response}");
+
+    // Uploads are streamed to temporary files like PHP's SAPIs do: far larger
+    // than maxBodyBytes (1 KiB here), registered for is_uploaded_file() and
+    // move_uploaded_file(), and deleted when the request ends.
+    for moved in [false, true] {
+        let payload: Vec<u8> = (0..1_500_000_u32)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"move\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"big.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+            u8::from(moved)
+        )
+        .into_bytes();
+        body.extend_from_slice(&payload);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut request = format!(
+            "POST /upload-stream HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        request.extend_from_slice(&body);
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+        stream.write_all(&request).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let json: serde_json::Value =
+            serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&payload));
+        assert_eq!(json["size"], 1_500_000, "{response}");
+        assert_eq!(json["error"], 0, "{response}");
+        assert_eq!(json["uploaded"], true, "{response}");
+        assert_eq!(
+            json["input"], 0,
+            "php://input is empty for multipart: {response}"
+        );
+        assert_eq!(json["sha256"], digest.as_str(), "{response}");
+        assert_eq!(json["moved"], moved, "{response}");
+        if moved {
+            assert_eq!(json["uploadedAfterMove"], false, "{response}");
+        }
+        let temporary = json["tmp"].as_str().unwrap().to_owned();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while std::path::Path::new(&temporary).exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !std::path::Path::new(&temporary).exists(),
+            "{temporary} was not deleted"
+        );
+    }
 
     let response = server
         .http_request("GET /session HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
@@ -1235,4 +1471,260 @@ fn cancels_suspended_php_when_the_http_client_disconnects() {
     let recovered =
         server.http_request("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
     assert!(recovered.starts_with("HTTP/1.1 200 OK"), "{recovered}");
+}
+
+#[test]
+fn client_request_ids_never_collide_inside_the_worker() {
+    // The X-Request-Id a client sends is only a correlation label: two
+    // in-flight requests carrying the same value must both be served, keep
+    // that label, and leave the worker running (it used to be the internal
+    // dispatch key, so the second request failed and recycled the worker).
+    let server = ServerProcess::start();
+    let barrier = Arc::new(Barrier::new(2));
+    let requests = (0..2)
+        .map(|index| {
+            let port = server.port;
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                let body = format!("same-id-{index}");
+                barrier.wait();
+                if index == 1 {
+                    thread::sleep(Duration::from_millis(15));
+                }
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                stream
+                    .write_all(
+                        format!(
+                            "POST /async-context HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Request-Id: shared-client-id\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len(),
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).unwrap();
+                (body, response)
+            })
+        })
+        .collect::<Vec<_>>();
+    for request in requests {
+        let (body, response) = request.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        let payload = response_json(&response);
+        assert_eq!(payload["bodyAfter"], body, "{response}");
+        assert_eq!(payload["requestIdBefore"], "shared-client-id");
+        assert_eq!(payload["requestIdAfter"], "shared-client-id");
+    }
+    let response =
+        server.http_request("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK"),
+        "worker must survive: {response}"
+    );
+}
+
+#[test]
+fn resolves_the_client_from_the_right_of_x_forwarded_for() {
+    let client_ip = |server: &ServerProcess, forwarded: &str| {
+        let response = server.http_request(&format!(
+            "GET /client-ip HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: {forwarded}\r\nConnection: close\r\n\r\n"
+        ));
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        response_json(&response)["remoteAddress"].clone()
+    };
+
+    // The peer (127.0.0.1) is a trusted proxy: the client is the address it
+    // appended, not the forged one on the left; junk is never the address.
+    let server = ServerProcess::start_with_env(&[("PAM_TEST_TRUSTED_PROXIES", "127.0.0.1")]);
+    assert_eq!(client_ip(&server, "6.6.6.6, 203.0.113.9"), "203.0.113.9");
+    assert_eq!(client_ip(&server, "<script>alert(1)</script>"), "127.0.0.1");
+    drop(server);
+
+    // Ranges come from the option or from PAM_TRUSTED_PROXIES.
+    let server =
+        ServerProcess::start_with_env(&[("PAM_TRUSTED_PROXIES", "127.0.0.0/8, 10.0.0.0/8")]);
+    assert_eq!(
+        client_ip(&server, "6.6.6.6, 198.51.100.4, 10.1.2.3"),
+        "198.51.100.4"
+    );
+    drop(server);
+
+    // Without trusted proxies the header is ignored.
+    let server = ServerProcess::start();
+    assert_eq!(client_ip(&server, "6.6.6.6"), "127.0.0.1");
+}
+
+#[test]
+fn bounds_request_bodies_held_by_php_to_the_worker_memory_limit() {
+    // Every PHP request of a worker shares one memory_limit, and a fatal
+    // "Allowed memory size exhausted" recycles the worker with every request
+    // in flight. Bodies held by suspended requests must not get there.
+    const BODY: usize = 2 * 1024 * 1024;
+    let server = ServerProcess::start_with_env(&[
+        ("PAM_TEST_MAX_BODY_BYTES", "2097152"),
+        // 30 concurrent 2 MiB uploads take longer than the fixture's 100 ms
+        // body timeout on a slow (or sanitized) build.
+        ("PAM_TEST_BODY_READ_TIMEOUT", "10000"),
+        ("PAM_INI_ENTRIES", "memory_limit=48M\n"),
+    ]);
+    let port = server.port;
+    let barrier = Arc::new(Barrier::new(30));
+    let requests = (0..30)
+        .map(|_| {
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                let body = vec![b'x'; BODY];
+                barrier.wait();
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .unwrap();
+                let head = format!(
+                    "POST /async-body HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+                let mut response = String::new();
+                let _ = stream.read_to_string(&mut response);
+                response
+            })
+        })
+        .collect::<Vec<_>>();
+    for request in requests {
+        let response = request.join().unwrap();
+        let first_line = response.lines().next().unwrap_or_default().to_owned();
+        assert!(
+            first_line == "HTTP/1.1 200 OK" || first_line == "HTTP/1.1 503 Service Unavailable",
+            "a request failed instead of waiting or being shed: {response:.300}"
+        );
+        if first_line.ends_with("200 OK") {
+            assert_eq!(response_json(&response)["size"], BODY);
+        }
+    }
+    let response =
+        server.http_request("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK"),
+        "worker must survive: {response}"
+    );
+}
+
+#[test]
+fn metrics_need_the_configured_token() {
+    let server = ServerProcess::start_with_env(&[("PAM_METRICS_TOKEN", "metrics-token-for-tests")]);
+    let anonymous = server
+        .http_request("GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    assert!(
+        !anonymous.contains("pam_http_requests_total"),
+        "{anonymous}"
+    );
+    let wrong = server.http_request(
+        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer nope\r\nConnection: close\r\n\r\n",
+    );
+    assert!(!wrong.contains("pam_http_requests_total"), "{wrong}");
+    let allowed = server.http_request(
+        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer metrics-token-for-tests\r\nConnection: close\r\n\r\n",
+    );
+    assert!(allowed.starts_with("HTTP/1.1 200 OK"), "{allowed}");
+    assert!(allowed.contains("pam_http_requests_total"), "{allowed}");
+}
+
+#[test]
+fn rejects_cross_origin_websocket_upgrades() {
+    let server = ServerProcess::start();
+    let upgrade = |origin: Option<&str>| {
+        let mut request = format!("ws://127.0.0.1:{}/ws", server.port)
+            .into_client_request()
+            .unwrap();
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("origin", origin.parse().unwrap());
+        }
+        match connect(request) {
+            Ok((_socket, response)) => response.status().as_u16(),
+            Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
+            Err(error) => panic!("unexpected WebSocket error: {error}"),
+        }
+    };
+    // A page on another site cannot open a socket with the user's cookies.
+    assert_eq!(upgrade(Some("https://evil.example")), 403);
+    // Listed origins (corsOrigins here), the same host and non-browser
+    // clients (no Origin) are accepted.
+    assert_eq!(upgrade(Some("https://app.example")), 101);
+    assert_eq!(
+        upgrade(Some(&format!("http://127.0.0.1:{}", server.port))),
+        101
+    );
+    assert_eq!(upgrade(None), 101);
+}
+
+#[test]
+fn underscore_header_names_never_reach_server_variables() {
+    // x-forwarded_for would become HTTP_X_FORWARDED_FOR too and overwrite the
+    // value the proxy set (audit M13). Names outside the fixed cache list
+    // still map normally (audit B1), and server mode hides PHP errors (B4).
+    let server = ServerProcess::start();
+    for index in 0..80 {
+        // Invented names must not take over the key cache.
+        let name = format!("x-junk-{index}");
+        let response = server.http_request(&format!(
+            "GET /server-headers HTTP/1.1\r\nHost: 127.0.0.1\r\n{name}: 1\r\nConnection: close\r\n\r\n"
+        ));
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK"),
+            "unexpected status line ({} response bytes)",
+            response.len()
+        );
+    }
+    let response = server.http_request(
+        "GET /server-headers HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 203.0.113.9\r\nX-Forwarded_For: 6.6.6.6\r\nX-Custom-Trace: abc\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK"),
+        "unexpected status line ({} response bytes)",
+        response.len()
+    );
+    let body = response_json(&response);
+    assert_eq!(body["forwardedFor"], "203.0.113.9");
+    assert_eq!(body["custom"], "abc");
+    assert_eq!(body["userAgent"], "probe");
+    assert_eq!(body["displayErrors"], "0");
+}
+
+#[test]
+fn pauses_accepting_past_the_connection_limit() {
+    // Idle connections must not run a worker out of descriptors: past the
+    // limit new connections wait in the kernel queue (audit B2).
+    let server = ServerProcess::start_with_env(&[("PAM_TEST_MAX_CONNECTIONS", "2")]);
+    let port = server.port;
+    let idle: Vec<TcpStream> = (0..2)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    thread::sleep(Duration::from_millis(200));
+
+    let mut waiting = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    waiting
+        .write_all(b"GET /client-ip HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    waiting
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut byte = [0_u8; 1];
+    assert!(
+        waiting.read(&mut byte).is_err(),
+        "a third connection was served past the limit"
+    );
+
+    drop(idle);
+    waiting
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut response = String::new();
+    waiting.read_to_string(&mut response).unwrap();
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK"),
+        "unexpected status line ({} response bytes)",
+        response.len()
+    );
 }

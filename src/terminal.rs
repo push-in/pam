@@ -313,6 +313,10 @@ pub fn print_help(executable: &OsStr) {
             ("info", "Describe the current project and active toolchain"),
             ("packages", "Explore official ecosystem capabilities"),
             ("add | remove <capability>", "Manage an official capability"),
+            (
+                "add | remove target <name>",
+                "Change the targets of a PAM Native app (android, ios, android-tv)",
+            ),
             ("make:*", "Generate project-native source files"),
             (
                 "format | lint",
@@ -337,6 +341,10 @@ pub fn print_help(executable: &OsStr) {
             ("package", "Create a signed platform distributable"),
             ("sign", "Validate release-signing configuration"),
             ("release [--check]", "Run every local release gate"),
+            (
+                "production certify",
+                "Run the product-specific production certification suite",
+            ),
             (
                 "distribution:verify <manifest>",
                 "Verify signed clean-host evidence offline",
@@ -409,6 +417,10 @@ pub fn print_command_help(executable: &OsStr, command: &str) -> bool {
                 ("--workers N", "Worker process count"),
                 ("--max-requests N", "Recycle a worker after N requests"),
                 (
+                    "--task-workers N|auto",
+                    "Background workers for tasks and ticks (default 0)",
+                ),
+                (
                     "--php-extension NAME",
                     "Repeatable isolated PHP extension allowlist",
                 ),
@@ -445,6 +457,10 @@ pub fn print_command_help(executable: &OsStr, command: &str) -> bool {
             &[
                 ("--workers N", "Number of isolated Laravel workers"),
                 ("--max-requests N", "Recycle workers after N requests"),
+                (
+                    "--task-workers N|auto",
+                    "Workers for Octane::concurrently(), tasks and ticks",
+                ),
                 (
                     "--php-extension NAME",
                     "Repeatable isolated PHP extension allowlist",
@@ -492,7 +508,7 @@ pub fn print_command_help(executable: &OsStr, command: &str) -> bool {
             &[
                 (
                     "--template PRESET",
-                    "raw, http, laravel, desktop, native, native-ui, or product",
+                    "raw, api, web, laravel, desktop, native, native-ui, or product",
                 ),
                 ("--socket", "Add Pam Socket support"),
                 ("--name NAME", "Human-readable mobile application name"),
@@ -504,12 +520,16 @@ pub fn print_command_help(executable: &OsStr, command: &str) -> bool {
                     "--starter PRESET",
                     "blank, tabs, auth, ecommerce, chat, or showcase",
                 ),
-                ("--platform TARGET", "android, ios, or all"),
+                (
+                    "--platform TARGET",
+                    "android, ios, android-tv, all, or a comma list",
+                ),
                 ("--no-install", "Create files without installing packages"),
                 ("--no-interaction", "Use API when no preset is supplied"),
             ],
             &[
                 "init my-api --template http",
+                "init my-app --template web",
                 "init my-app --template laravel --socket",
                 "init native-app --template native --no-install",
                 "init ui-app --template native-ui --no-install",
@@ -539,6 +559,43 @@ pub fn print_command_help(executable: &OsStr, command: &str) -> bool {
                 ("--phpunit", "Force the PHPUnit runner"),
             ],
             &["test", "test . --pest --filter RuntimeTest"],
+        ),
+        "views:check" => (
+            "Compile every Nimbus *.nim.php view; exits 1 and prints file:line on errors.",
+            "views:check [views directory] [component namespace]",
+            &[],
+            &["views:check", "views:check resources/views 'App\\Views'"],
+        ),
+        "deploy:remote" => (
+            "Ship the app over ssh/rsync, install, migrate and activate it with pam deploy.",
+            "deploy:remote [user@host] [options]",
+            &[
+                (
+                    "--init",
+                    "Create shared/.env and install pam-<name>.service",
+                ),
+                (
+                    "--path DIR",
+                    "Release root on the server (default pam-apps/<name>)",
+                ),
+                (
+                    "--name NAME",
+                    "Process-manager name (default: pam.json name)",
+                ),
+                ("--workers N", "Workers of the first pam up"),
+                (
+                    "--health-check-url URL",
+                    "Readiness URL of the first pam up",
+                ),
+                ("--keep N", "Releases kept on the server (default 5)"),
+                ("--pam PATH", "The pam executable on the server"),
+                ("--dry-run", "Print the ssh and rsync commands only"),
+            ],
+            &[
+                "deploy:remote deploy@app.example.com --init",
+                "deploy:remote deploy@app.example.com --workers 4",
+                "deploy:remote --dry-run",
+            ],
         ),
         "doctor" => (
             "Audit and optionally repair the active project toolchain.",

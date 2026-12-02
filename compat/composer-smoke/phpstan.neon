@@ -1,12 +1,18 @@
 parameters:
     level: 9
+    ignoreErrors:
+        -
+            identifier: trait.unused
+    scanFiles:
+        - native-shared-stubs.php
+        - ../../packages/nimbus/phpstan/stubs/pam-pg.php
     excludePaths:
         analyse:
             - ../../runtime/laravel.php
     paths:
         - ../../runtime
         - ../../packages/contracts/src
-        - ../../packages/http/src
+        - ../../packages/nimbus/src
         - ../../packages/socket/src
         - ../../packages/http-psr/src
         - ../../packages/http-testing/src

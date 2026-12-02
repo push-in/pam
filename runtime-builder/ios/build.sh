@@ -14,18 +14,18 @@ while (($# > 0)); do
             runtime_selector=${2:?--php requires 8.4, 8.5, or an exact runtime id}
             shift 2
             ;;
-        all|device|simulator|macos)
+        all|ios|device|simulator|macos|tvos|tvos-device|tvos-simulator)
             slice_selector=$1
             shift
             ;;
         *)
-            echo "Usage: $0 [--php 8.4|8.5|EXACT-rN] [all|device|simulator|macos]" >&2
+            echo "Usage: $0 [--php 8.4|8.5|EXACT-rN] [all|ios|device|simulator|macos|tvos|tvos-device|tvos-simulator]" >&2
             exit 64
             ;;
     esac
 done
 
-for command in python3 curl shasum tar make xcrun xcodebuild cargo rustup lipo; do
+for command in python3 curl shasum tar make perl xcrun xcodebuild cargo rustup lipo; do
     command -v "${command}" >/dev/null || {
         echo "Required iOS build command is missing: ${command}" >&2
         exit 1
@@ -62,10 +62,12 @@ runtime_revision=${runtime_values_array[2]}
 php_url=${runtime_values_array[3]}
 php_sha256=${runtime_values_array[4]}
 ios_minimum=${runtime_values_array[5]}
+# The PAM Native renderer runs on tvOS 15 and later.
+tvos_minimum=${PAM_TVOS_MINIMUM:-15.0}
 php_extensions=${runtime_values_array[6]}
 
 build_root=$(mktemp -d "${TMPDIR:-/tmp}/pam-php-ios.XXXXXX")
-trap 'rm -rf -- "${build_root}"' EXIT
+trap '[[ -n ${PAM_KEEP_BUILD:-} ]] || rm -rf -- "${build_root}"' EXIT
 archive=${build_root}/php-${php_version}.tar.xz
 curl --fail --location --retry 3 "${php_url}" --output "${archive}"
 echo "${php_sha256}  ${archive}" | shasum -a 256 --check
@@ -73,6 +75,47 @@ tar -xf "${archive}" -C "${build_root}"
 source_root=${build_root}/php-${php_version}
 destination=${pam_root}/runtime/ios/${runtime_id}
 mkdir -p "${destination}"
+
+openssl_version=3.5.9
+openssl_url=https://github.com/openssl/openssl/releases/download/openssl-${openssl_version}/openssl-${openssl_version}.tar.gz
+openssl_sha256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+openssl_source_root=
+macos_openssl_install=
+
+prepare_openssl_source() {
+    [[ -n ${openssl_source_root} ]] && return
+    local openssl_archive=${build_root}/openssl-${openssl_version}.tar.gz
+    curl --fail --location --retry 3 "${openssl_url}" --output "${openssl_archive}"
+    echo "${openssl_sha256}  ${openssl_archive}" | shasum -a 256 --check
+    tar -xf "${openssl_archive}" -C "${build_root}"
+    openssl_source_root=${build_root}/openssl-${openssl_version}
+}
+
+build_macos_openssl() {
+    local host_arch=$1
+    local sdk_path=$2
+    local target
+    local install=${build_root}/openssl-macos-${host_arch}
+    prepare_openssl_source
+    case "${host_arch}" in
+        arm64) target=darwin64-arm64-cc ;;
+        x86_64) target=darwin64-x86_64-cc ;;
+        *) echo "Unsupported macOS OpenSSL architecture: ${host_arch}" >&2; return 1 ;;
+    esac
+    (
+        cd "${openssl_source_root}"
+        make clean >/dev/null 2>&1 || true
+        CC="$(xcrun --sdk macosx --find clang)" \
+        CFLAGS="-O2 -fPIC -arch ${host_arch} -isysroot ${sdk_path}" \
+        ./Configure "${target}" no-shared no-tests no-module \
+            --prefix="${install}" --openssldir="${install}/ssl" --libdir=lib
+        make -j"${PAM_BUILD_JOBS:-$(sysctl -n hw.logicalcpu)}"
+        make install_sw
+    )
+    test -f "${install}/lib/libssl.a"
+    test -f "${install}/lib/libcrypto.a"
+    macos_openssl_install=${install}
+}
 
 # iOS forbids the writable/executable memory transitions used by PHP's JIT.
 # PHP 8.5 made OPcache part of the core build, so disable JIT on every series
@@ -84,6 +127,30 @@ if [[ ${php_version} == 8.4.* ]]; then
     opcache_enabled=no
 fi
 
+# tvOS runs no other process: fork, exec and posix_spawn are not even declared
+# as available. PHP keeps compiling its process functions; on tvOS they fail
+# with ENOTSUP, like a sandbox refusing them.
+write_tvos_compat_header() {
+    local header=${build_root}/pam-tvos-compat.h
+    {
+        # Assembly sources (Zend fibers) get the -include too.
+        printf '#pragma once\n#ifndef __ASSEMBLER__\n#include <errno.h>\n#include <signal.h>\n#include <spawn.h>\n#include <unistd.h>\n'
+        printf 'static inline int pam_tvos_unavailable(void) { errno = ENOTSUP; return -1; }\n'
+        for function in fork vfork execl execle execlp execv execve execvp sigaltstack \
+            posix_spawn_file_actions_init posix_spawn_file_actions_destroy posix_spawn_file_actions_addclose \
+            posix_spawn_file_actions_adddup2 posix_spawn_file_actions_addopen posix_spawn_file_actions_addinherit_np \
+            posix_spawn_file_actions_addchdir posix_spawn_file_actions_addchdir_np \
+            posix_spawn_file_actions_addfchdir posix_spawn_file_actions_addfchdir_np \
+            posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags posix_spawnattr_getflags \
+            posix_spawnattr_setpgroup posix_spawnattr_getpgroup posix_spawnattr_setsigmask posix_spawnattr_getsigmask \
+            posix_spawnattr_setsigdefault posix_spawnattr_getsigdefault posix_spawn posix_spawnp; do
+            printf '#define %s(...) pam_tvos_unavailable()\n' "${function}"
+        done
+        printf '#endif\n'
+    } > "${header}"
+    echo "${header}"
+}
+
 build_php_slice() {
     local name=$1
     local sdk=$2
@@ -93,6 +160,12 @@ build_php_slice() {
     local sdk_path
     local build=${build_root}/build-${name}
     local install=${build_root}/install-${name}
+    local platform_flags=
+    local minimum=${ios_minimum}
+    if [[ ${name} == tvos-* ]]; then
+        platform_flags="-include $(write_tvos_compat_header)"
+        minimum=${tvos_minimum}
+    fi
     sdk_path=$(xcrun --sdk "${sdk}" --show-sdk-path)
     mkdir -p "${build}"
     (
@@ -102,9 +175,9 @@ build_php_slice() {
         AR="$(xcrun --sdk "${sdk}" --find ar)" \
         RANLIB="$(xcrun --sdk "${sdk}" --find ranlib)" \
         STRIP="$(xcrun --sdk "${sdk}" --find strip)" \
-        CFLAGS="-O2 -fPIC -fvisibility=hidden -arch ${arch} -isysroot ${sdk_path} ${deployment_flag}=${ios_minimum}" \
+        CFLAGS="-O2 -fPIC -fvisibility=hidden -arch ${arch} -isysroot ${sdk_path} ${deployment_flag}=${minimum}" \
         CPPFLAGS="-arch ${arch} -isysroot ${sdk_path} -D__APPLE__" \
-        LDFLAGS="-arch ${arch} -isysroot ${sdk_path} ${deployment_flag}=${ios_minimum}" \
+        LDFLAGS="-arch ${arch} -isysroot ${sdk_path} ${deployment_flag}=${minimum}" \
         ac_cv_c_bigendian_php=no \
         ac_cv_func_getentropy=no \
         ac_cv_func_arc4random_buf=no \
@@ -126,9 +199,24 @@ build_php_slice() {
         # annotation during a cross build, so remove only those unsupported
         # feature probes before compilation.
         sed -i '' \
+            -e '/^#define HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCHDIR 1$/d' \
             -e '/^#define HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCHDIR_NP 1$/d' \
+            -e '/^#define HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDFCHDIR 1$/d' \
             -e '/^#define HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDFCHDIR_NP 1$/d' \
             main/php_config.h
+        if [[ -n ${platform_flags} ]]; then
+            # After configure: its function probes must see the real SDK.
+            sed -i '' "s|^CFLAGS_CLEAN = |CFLAGS_CLEAN = ${platform_flags} |" Makefile
+        fi
+        if [[ ${name} == *simulator-x86_64 ]]; then
+            # The distinct iOS host triplet is required to keep Autoconf in
+            # cross-compilation mode, but PHP classifies only darwin* as
+            # Mach-O when selecting its fiber assembly. Correct that generated
+            # build rule without changing target CPU or calling convention.
+            sed -i '' \
+                's/x86_64_sysv_elf_gas/combined_sysv_macho_gas/g' \
+                Makefile Makefile.objects
+        fi
         make -j"${PAM_BUILD_JOBS:-$(sysctl -n hw.logicalcpu)}"
         make install
     )
@@ -141,13 +229,24 @@ build_engine_slice() {
         -p pam-native-engine --target "${target}"
 }
 
+# tvOS targets are Rust tier 3: nightly builds their standard library.
+build_tvos_engine_slice() {
+    local target=$1
+    rustup toolchain install nightly --profile minimal --component rust-src
+    cargo +nightly build --locked --release --manifest-path "${pam_root}/pam-native/Cargo.toml" \
+        -p pam-native-engine --target "${target}" -Z build-std=std,panic_abort
+}
+
 build_macos_embed_sdk() {
     local host_arch
     local sdk_path
     local build=${build_root}/build-macos-host
     local install=${pam_root}/runtime/macos/${runtime_id}
+    local openssl_install
     host_arch=$(uname -m)
     sdk_path=$(xcrun --sdk macosx --show-sdk-path)
+    build_macos_openssl "${host_arch}" "${sdk_path}"
+    openssl_install=${macos_openssl_install}
     rm -rf -- "${install}"
     mkdir -p "${build}" "${install}"
     (
@@ -157,15 +256,34 @@ build_macos_embed_sdk() {
         AR="$(xcrun --sdk macosx --find ar)" \
         RANLIB="$(xcrun --sdk macosx --find ranlib)" \
         CFLAGS="-O2 -fPIC -arch ${host_arch} -isysroot ${sdk_path}" \
-        CPPFLAGS="-arch ${host_arch} -isysroot ${sdk_path}" \
-        LDFLAGS="-arch ${host_arch} -isysroot ${sdk_path}" \
+        CPPFLAGS="-arch ${host_arch} -isysroot ${sdk_path} -I${openssl_install}/include" \
+        LDFLAGS="-arch ${host_arch} -isysroot ${sdk_path} -L${openssl_install}/lib" \
+        PKG_CONFIG_PATH="${openssl_install}/lib/pkgconfig" \
+        OPENSSL_CFLAGS="-I${openssl_install}/include" \
+        OPENSSL_LIBS="-L${openssl_install}/lib -lssl -lcrypto" \
+        LIBXML_CFLAGS="-I${sdk_path}/usr/include/libxml2" \
+        LIBXML_LIBS="-lxml2" \
+        XSL_CFLAGS="-I${sdk_path}/usr/include" \
+        XSL_LIBS="-lxslt -lxml2" \
+        SQLITE_CFLAGS="-I${sdk_path}/usr/include" \
+        SQLITE_LIBS="-lsqlite3" \
+        ZLIB_CFLAGS="-I${sdk_path}/usr/include" \
+        ZLIB_LIBS="-lz" \
+        CURL_CFLAGS="-I${sdk_path}/usr/include" \
+        CURL_LIBS="-lcurl" \
         "${source_root}/configure" \
             --prefix="${install}" \
             --enable-embed=shared \
             --disable-cli --disable-cgi --disable-phpdbg --disable-fpm --disable-all \
             --enable-ctype --enable-filter --enable-session --enable-tokenizer --enable-phar \
-            --without-pear --without-iconv --without-libxml --without-openssl \
-            --without-zlib --without-curl --without-sqlite3 --without-pdo-sqlite \
+            --enable-mbstring --disable-mbregex --enable-fileinfo --enable-posix --enable-pcntl --enable-sockets \
+            --enable-bcmath --enable-calendar --enable-exif --enable-ftp \
+            --enable-shmop --enable-sysvmsg --enable-sysvsem --enable-sysvshm \
+            --enable-pdo --with-sqlite3 --with-pdo-sqlite \
+            --with-libxml --enable-dom --enable-xml --enable-xmlreader --enable-xmlwriter \
+            --enable-simplexml --with-xsl \
+            --without-pear --with-iconv="${sdk_path}/usr" --with-openssl \
+            --with-zlib --with-curl \
             "${opcache_options[@]}" --with-pcre-jit=no; then
             tail -n 120 config.log >&2
             return 1
@@ -175,6 +293,8 @@ build_macos_embed_sdk() {
     )
     test -x "${install}/bin/php-config"
     test -f "${install}/lib/libphp.dylib"
+    grep -q "^#define HAVE_OPENSSL_EXT 1" "${install}/include/php/main/php_config.h"
+    grep -q "^#define HAVE_MBSTRING 1" "${install}/include/php/main/php_config.h"
     xcrun install_name_tool -id @rpath/libphp.dylib "${install}/lib/libphp.dylib"
     python3 - "${install}/runtime.json" <<PY
 import json
@@ -186,6 +306,9 @@ manifest = {
     "sourceSha256": "${php_sha256}",
     "platform": "macos",
     "architecture": "${host_arch}",
+    "opensslVersion": "${openssl_version}",
+    "opensslSourceSha256": "${openssl_sha256}",
+    "extensions": ["bcmath", "calendar", "ctype", "curl", "dom", "exif", "fileinfo", "filter", "ftp", "iconv", "mbstring", "openssl", "opcache", "pcntl", "PDO", "pdo_sqlite", "phar", "posix", "session", "shmop", "SimpleXML", "sockets", "sqlite3", "sysvmsg", "sysvsem", "sysvshm", "tokenizer", "uri", "xml", "xmlreader", "xmlwriter", "xsl", "zlib"],
 }
 with open("${install}/runtime.json", "w", encoding="utf-8") as stream:
     json.dump(manifest, stream, indent=4)
@@ -196,18 +319,96 @@ PY
 if [[ ${slice_selector} == all || ${slice_selector} == macos ]]; then
     build_macos_embed_sdk
 fi
-if [[ ${slice_selector} == all || ${slice_selector} == device ]]; then
+if [[ ${slice_selector} == all || ${slice_selector} == ios || ${slice_selector} == device ]]; then
     build_php_slice device-arm64 iphoneos arm64 aarch64-apple-darwin -miphoneos-version-min
     build_engine_slice aarch64-apple-ios
 fi
-if [[ ${slice_selector} == all || ${slice_selector} == simulator ]]; then
+if [[ ${slice_selector} == all || ${slice_selector} == ios || ${slice_selector} == simulator ]]; then
     build_php_slice simulator-arm64 iphonesimulator arm64 aarch64-apple-darwin -mios-simulator-version-min
-    build_php_slice simulator-x86_64 iphonesimulator x86_64 x86_64-apple-darwin -mios-simulator-version-min
+    # Keep host distinct from the x86_64 macOS build machine. Otherwise
+    # Autoconf treats this as a native build and tries to execute an iOS
+    # Simulator probe binary on macOS during configure.
+    build_php_slice simulator-x86_64 iphonesimulator x86_64 x86_64-apple-ios -mios-simulator-version-min
     build_engine_slice aarch64-apple-ios-sim
     build_engine_slice x86_64-apple-ios
 fi
 
-if [[ ${slice_selector} == all ]]; then
+if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-device ]]; then
+    build_php_slice tvos-device-arm64 appletvos arm64 aarch64-apple-darwin -mtvos-version-min
+    build_tvos_engine_slice aarch64-apple-tvos
+fi
+if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-simulator ]]; then
+    # PAM_TVOS_SIMULATOR_ARCHS=x86_64 builds only the Intel slice (local checks).
+    for arch in ${PAM_TVOS_SIMULATOR_ARCHS:-arm64 x86_64}; do
+        if [[ ${arch} == arm64 ]]; then
+            build_php_slice tvos-simulator-arm64 appletvsimulator arm64 aarch64-apple-darwin -mtvos-simulator-version-min
+            build_tvos_engine_slice aarch64-apple-tvos-sim
+        else
+            # A tvOS host triplet keeps Autoconf cross-compiling on an x86_64 Mac, as for iOS.
+            build_php_slice tvos-simulator-x86_64 appletvsimulator x86_64 x86_64-apple-tvos -mtvos-simulator-version-min
+            build_tvos_engine_slice x86_64-apple-tvos
+        fi
+    done
+fi
+if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-simulator ]]; then
+    # The XCFrameworks take the slices this run built: device and simulator
+    # for `tvos`, the simulator only for `tvos-simulator` (local checks).
+    tv_destination=${pam_root}/runtime/tvos/${runtime_id}
+    tv_simulator=${build_root}/tvos-simulator
+    mkdir -p "${tv_destination}" "${tv_simulator}/php" "${tv_simulator}/engine"
+    php_slices=()
+    engine_slices=()
+    tv_architectures=()
+    if [[ ${slice_selector} == tvos ]]; then
+        php_slices+=(-library "${build_root}/install-tvos-device-arm64/lib/libphp.a" -headers "${build_root}/install-tvos-device-arm64/include")
+        engine_slices+=(-library "${pam_root}/pam-native/target/aarch64-apple-tvos/release/libpam_native_engine.a" -headers "${pam_root}/pam-native/native")
+        tv_architectures+=("tvos-arm64")
+    fi
+    simulator_php=()
+    simulator_engine=()
+    simulator_headers=
+    for arch in ${PAM_TVOS_SIMULATOR_ARCHS:-arm64 x86_64}; do
+        simulator_php+=("${build_root}/install-tvos-simulator-${arch}/lib/libphp.a")
+        simulator_headers=${simulator_headers:-${build_root}/install-tvos-simulator-${arch}/include}
+        if [[ ${arch} == arm64 ]]; then
+            simulator_engine+=("${pam_root}/pam-native/target/aarch64-apple-tvos-sim/release/libpam_native_engine.a")
+        else
+            simulator_engine+=("${pam_root}/pam-native/target/x86_64-apple-tvos/release/libpam_native_engine.a")
+        fi
+    done
+    lipo -create "${simulator_php[@]}" -output "${tv_simulator}/php/libphp.a"
+    lipo -create "${simulator_engine[@]}" -output "${tv_simulator}/engine/libpam_native_engine.a"
+    php_slices+=(-library "${tv_simulator}/php/libphp.a" -headers "${simulator_headers}")
+    engine_slices+=(-library "${tv_simulator}/engine/libpam_native_engine.a" -headers "${pam_root}/pam-native/native")
+    tv_architectures+=("tvos-simulator")
+    rm -rf -- "${tv_destination}/PamPhp.xcframework" "${tv_destination}/PamNativeEngine.xcframework"
+    xcodebuild -create-xcframework "${php_slices[@]}" -output "${tv_destination}/PamPhp.xcframework"
+    xcodebuild -create-xcframework "${engine_slices[@]}" -output "${tv_destination}/PamNativeEngine.xcframework"
+    python3 - "${tv_destination}/runtime.json" "${tv_architectures[*]}" <<PY
+import json
+import sys
+manifest = {
+    "schemaVersion": 1,
+    "runtimeId": "${runtime_id}",
+    "phpVersion": "${php_version}",
+    "runtimeRevision": ${runtime_revision},
+    "sourceUrl": "${php_url}",
+    "sourceSha256": "${php_sha256}",
+    "tvosMinimumVersion": "${tvos_minimum}",
+    "architectures": sys.argv[2].split(),
+    "extensions": [
+        extension
+        for extension in "${php_extensions}".split(",")
+        if extension != "opcache" or "${opcache_enabled}" == "yes"
+    ],
+}
+with open(sys.argv[1], "w", encoding="utf-8") as stream:
+    json.dump(manifest, stream, indent=4)
+    stream.write("\n")
+PY
+    echo "Built verified PAM tvOS runtime ${runtime_id} at ${tv_destination}."
+fi
+if [[ ${slice_selector} == all || ${slice_selector} == ios ]]; then
     simulator=${build_root}/simulator
     mkdir -p "${simulator}/php" "${simulator}/engine"
     lipo -create \
@@ -249,7 +450,7 @@ with open("${destination}/runtime.json", "w", encoding="utf-8") as stream:
     stream.write("\n")
 PY
     echo "Built verified PAM iOS runtime ${runtime_id} at ${destination}."
-elif [[ ${slice_selector} != macos ]]; then
+elif [[ ${slice_selector} != macos && ${slice_selector} != tvos* ]]; then
     echo "Built ${slice_selector} slices. Run with 'all' to create XCFrameworks."
 else
     echo "Built verified PAM macOS runtime ${runtime_id} at ${pam_root}/runtime/macos/${runtime_id}."

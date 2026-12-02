@@ -12,7 +12,14 @@ enum PhpLibrary {
 fn main() {
     println!("cargo:rerun-if-changed=native/pam_php.c");
     println!("cargo:rerun-if-changed=native/resolver_shim.c");
+    println!("cargo:rerun-if-changed=native/fiber_stack_pool.c");
     println!("cargo:rerun-if-changed=native/pam.h");
+    println!("cargo:rerun-if-changed=native/pam_shared.h");
+    println!("cargo:rerun-if-changed=native/pam_shared_php.inc");
+    println!("cargo:rerun-if-changed=native/pam_header_reader.h");
+    println!("cargo:rerun-if-changed=native/pam_pg.h");
+    println!("cargo:rerun-if-changed=native/pam_pg_php.inc");
+    println!("cargo:rerun-if-changed=runtime/shared.php");
     println!("cargo:rerun-if-changed=runtime/bootstrap.php");
     println!("cargo:rerun-if-changed=runtime/redis.php");
     println!("cargo:rerun-if-changed=runtime/database.php");
@@ -23,10 +30,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PHP_CONFIG");
     println!("cargo:rerun-if-env-changed=PAM_PHP_INCLUDE_DIRS");
     println!("cargo:rerun-if-env-changed=PAM_PHP_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=PAM_NATIVE_CFLAGS");
     println!("cargo:rerun-if-env-changed=PAM_UPDATE_SIGNING_IDENTITY_SHA256");
     println!("cargo:rerun-if-env-changed=PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not set OUT_DIR"));
+    write_local_package_versions(&out_dir);
     let target_os = env::var("CARGO_CFG_TARGET_OS").expect("Cargo did not set target OS");
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let includes = php_includes(&target_os);
@@ -35,8 +44,14 @@ fn main() {
     let static_linux = matches!(php_library, PhpLibrary::Static { .. }) && target_os == "linux";
     let msvc = target_env == "msvc";
 
-    compile_shim(&out_dir, &includes, static_linux, msvc);
-    archive_shim(&out_dir, static_linux, msvc);
+    // Fiber C stack pool: interposes mmap & co. for libphp (Linux only;
+    // Android and the other targets keep PHP's own allocation). Sanitizer
+    // builds (`-Zsanitizer=...`) leave it out: its mmap interposition
+    // conflicts with the sanitizer's own interceptors.
+    let sanitized = env::var("CARGO_CFG_SANITIZE").is_ok_and(|value| !value.is_empty());
+    let fiber_stack_pool = target_os == "linux" && !sanitized;
+    compile_shim(&out_dir, &includes, static_linux, msvc, fiber_stack_pool);
+    archive_shim(&out_dir, static_linux, msvc, fiber_stack_pool);
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     if static_linux {
@@ -51,6 +66,77 @@ fn main() {
         PhpLibrary::Dynamic { directory, name } => link_dynamic_php(&directory, &name, &target_os),
         PhpLibrary::Static { archive } => link_static_php(&archive),
     }
+}
+
+/// Composer packages the source checkout offers through its local path
+/// repository, with the directory under `packages/` that holds each one.
+const LOCAL_PACKAGES: &[(&str, &str)] = &[
+    ("pushinbr/pam-contracts", "contracts"),
+    ("pushinbr/nimbus", "nimbus"),
+    ("pushinbr/pam-http-psr", "http-psr"),
+    ("pushinbr/pam-socket", "socket"),
+    ("pushinbr/pam-http-testing", "http-testing"),
+    ("pushinbr/nimbus-admin", "nimbus-admin"),
+    ("pushinbr/nimbus-broadcasting", "nimbus-broadcasting"),
+    (
+        "pushinbr/nimbus-notifications-push",
+        "nimbus-notifications-push",
+    ),
+    (
+        "pushinbr/nimbus-notifications-webhook",
+        "nimbus-notifications-webhook",
+    ),
+    ("pushinbr/nimbus-openapi", "nimbus-openapi"),
+    ("pushinbr/nimbus-otel", "nimbus-otel"),
+    ("pushinbr/nimbus-profiler", "nimbus-profiler"),
+    ("pushinbr/nimbus-redis", "nimbus-redis"),
+    ("pushinbr/nimbus-sentry", "nimbus-sentry"),
+    ("pushinbr/nimbus-socialite", "nimbus-socialite"),
+    ("pushinbr/nimbus-tenancy", "nimbus-tenancy"),
+    ("pushinbr/nimbus-view", "nimbus-view"),
+    ("pushinbr/nimbus-full", "nimbus-full"),
+];
+
+/// Writes `local_package_versions.rs`: the version the local path repository
+/// offers for each package, read from the first released `## X.Y.Z` header of
+/// its CHANGELOG.md. A checkout without `packages/` (crate tarball, image
+/// build) gets an empty list; a changelog without a released header fails the
+/// build, because Composer would then resolve a stale or dev version.
+fn write_local_package_versions(out_dir: &Path) {
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("no CARGO_MANIFEST_DIR"));
+    let mut entries = String::new();
+    for (name, directory) in LOCAL_PACKAGES {
+        let changelog = root.join("packages").join(directory).join("CHANGELOG.md");
+        if !changelog.is_file() {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", changelog.display());
+        let text = fs::read_to_string(&changelog)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", changelog.display()));
+        let version = latest_released_version(&text)
+            .unwrap_or_else(|| panic!("{} has no released `## X.Y.Z` header", changelog.display()));
+        entries.push_str(&format!("    ({name:?}, {version:?}),\n"));
+    }
+    fs::write(
+        out_dir.join("local_package_versions.rs"),
+        format!("&[\n{entries}]\n"),
+    )
+    .expect("cannot write local_package_versions.rs");
+}
+
+/// First `## X.Y.Z` (optionally `## [X.Y.Z]` or `## vX.Y.Z`) header, skipping
+/// `## Unreleased`.
+fn latest_released_version(changelog: &str) -> Option<String> {
+    changelog.lines().find_map(|line| {
+        let heading = line.strip_prefix("## ")?.trim_start_matches('[');
+        let heading = heading.strip_prefix('v').unwrap_or(heading);
+        let version: String = heading
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let parts: Vec<&str> = version.split('.').collect();
+        (parts.len() == 3 && parts.iter().all(|part| !part.is_empty())).then_some(version)
+    })
 }
 
 fn link_dynamic_php(php_lib_dir: &Path, php_lib_name: &str, target_os: &str) {
@@ -109,13 +195,30 @@ fn link_static_php(php_archive: &Path) {
     }
 }
 
-fn compile_shim(out_dir: &Path, includes: &[String], static_linux: bool, msvc: bool) {
+fn compile_shim(
+    out_dir: &Path,
+    includes: &[String],
+    static_linux: bool,
+    msvc: bool,
+    fiber_stack_pool: bool,
+) {
     let compiler = env::var_os("CC").unwrap_or_else(|| if msvc { "cl" } else { "cc" }.into());
+    let mut php_flags = includes.to_vec();
+    if fiber_stack_pool {
+        php_flags.push("-DPAM_FIBER_STACK_POOL=1".to_owned());
+        compile_c_object(
+            &compiler,
+            Path::new("native/fiber_stack_pool.c"),
+            &out_dir.join("fiber_stack_pool.o"),
+            &[],
+            false,
+        );
+    }
     compile_c_object(
         &compiler,
         Path::new("native/pam_php.c"),
         &out_dir.join(if msvc { "pam_php.obj" } else { "pam_php.o" }),
-        includes,
+        &php_flags,
         msvc,
     );
 
@@ -147,6 +250,13 @@ fn compile_c_object(
     } else {
         command
             .args(["-std=c11", "-fPIC", "-Wall", "-Wextra", "-Werror", "-c"])
+            // Extra flags for the C shim, e.g. sanitizers:
+            // PAM_NATIVE_CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer".
+            .args(
+                env::var("PAM_NATIVE_CFLAGS")
+                    .unwrap_or_default()
+                    .split_whitespace(),
+            )
             .arg(source)
             .arg("-o")
             .arg(object)
@@ -155,7 +265,7 @@ fn compile_c_object(
     run(&mut command, &format!("compile {}", source.display()));
 }
 
-fn archive_shim(out_dir: &Path, static_linux: bool, msvc: bool) {
+fn archive_shim(out_dir: &Path, static_linux: bool, msvc: bool, fiber_stack_pool: bool) {
     let archiver = env::var_os("AR").unwrap_or_else(|| if msvc { "lib" } else { "ar" }.into());
     let mut command = Command::new(&archiver);
     if msvc {
@@ -174,6 +284,9 @@ fn archive_shim(out_dir: &Path, static_linux: bool, msvc: bool) {
 
     if static_linux {
         command.arg(out_dir.join("resolver_shim.o"));
+    }
+    if fiber_stack_pool {
+        command.arg(out_dir.join("fiber_stack_pool.o"));
     }
 
     run(&mut command, "archive the PHP Embed shim");

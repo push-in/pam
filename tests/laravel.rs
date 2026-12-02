@@ -683,6 +683,17 @@ fn records_real_requests_with_telescope_and_pulse_enabled() {
 fn serves_laravel_with_isolated_requests_and_bounded_memory() {
     let mut pam = LaravelProcess::start();
 
+    // response()->send() sends a raw `HTTP/1.1 200 OK` status line; the
+    // end-of-request reset must not raise a warning (PHP 8.5) that Laravel's
+    // error handler turns into a 500, for this request or the next one.
+    for _ in 0..2 {
+        let sent = request(pam.port, "GET", "/api/send", "", &[]).unwrap();
+        assert!(sent.starts_with("HTTP/1.1 200"), "{sent}");
+        assert!(response_body(&sent).starts_with("sent"), "{sent}");
+        let next = request(pam.port, "GET", "/api/ping", "", &[]).unwrap();
+        assert!(next.contains(r#"{"message":"pong"}"#), "{next}");
+    }
+
     let response = request(
         pam.port,
         "POST",
@@ -701,10 +712,14 @@ fn serves_laravel_with_isolated_requests_and_bounded_memory() {
     let port = pam.port;
     let suspended = thread::spawn(move || request(port, "GET", "/api/hold/isolated", "", &[]));
     thread::sleep(Duration::from_millis(75));
-    let rejected = request(pam.port, "GET", "/api/ping", "", &[]).unwrap();
+    // Laravel must never interleave inside a worker: a request that arrives
+    // while another one is suspended waits for the slot and runs afterwards.
+    let queued_at = std::time::Instant::now();
+    let queued = request(pam.port, "GET", "/api/ping", "", &[]).unwrap();
+    assert!(queued.starts_with("HTTP/1.1 200"), "{queued}");
     assert!(
-        rejected.starts_with("HTTP/1.1 503"),
-        "Laravel must reject interleaving inside a worker: {rejected}"
+        queued_at.elapsed() >= Duration::from_millis(100),
+        "the queued request ran while the suspended request held the worker"
     );
     let suspended = suspended.join().unwrap().unwrap();
     assert!(suspended.contains(r#"{"value":"isolated"}"#), "{suspended}");
@@ -802,6 +817,48 @@ fn streams_laravel_responses_progressively_and_preserves_binary_ranges() {
         "stream did not contain its final chunk"
     );
     assert!(progressive.len() >= 128 * 1024);
+
+    // PHP blocking between chunks (usleep) must not hold the first one back.
+    let mut stream = TcpStream::connect(("127.0.0.1", pam.port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let started = Instant::now();
+    stream
+        .write_all(
+            b"GET /api/stream-blocking HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    let mut blocking = Vec::new();
+    let mut first_chunk = None;
+    loop {
+        let read = stream.read(&mut buffer).unwrap();
+        if read == 0 {
+            break;
+        }
+        blocking.extend_from_slice(&buffer[..read]);
+        if first_chunk.is_none()
+            && blocking
+                .windows(b"pam-blocking-first|".len())
+                .any(|window| window == b"pam-blocking-first|")
+        {
+            first_chunk = Some(started.elapsed());
+        }
+    }
+    let complete = started.elapsed();
+    let first_chunk = first_chunk.expect("the blocking stream never sent its first chunk");
+    assert!(
+        blocking
+            .windows(b"|pam-blocking-last".len())
+            .any(|window| window == b"|pam-blocking-last"),
+        "{}",
+        String::from_utf8_lossy(&blocking)
+    );
+    assert!(complete >= Duration::from_millis(650), "{complete:?}");
+    assert!(
+        first_chunk < Duration::from_millis(400),
+        "first chunk after {first_chunk:?}, complete after {complete:?}"
+    );
 
     let ranged = request(
         pam.port,

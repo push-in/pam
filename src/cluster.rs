@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::admin_auth::{self, ADMIN_TOKEN_ENV, ADMIN_TOKEN_FILE_ENV};
 use crate::control_plane::{ClusterSnapshot, ControlPlane, SharedClusterSnapshot};
 use crate::ingress::{Ingress, Route as IngressRoute};
+use crate::prefork::WorkerProcess;
 use crate::worker_state::{
     WORKER_STATE_PATH_ENV, WorkerLifecycle, WorkerRuntimeRecord, WorkerStartupPhases, epoch_millis,
     read,
@@ -23,6 +24,11 @@ const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
 const DEFAULT_MAX_REQUESTS: u64 = 10_000_000;
 const MAX_RESTART_BACKOFF: Duration = Duration::from_secs(30);
+/// A worker answers a request stuck past its deadline with 504 by itself and
+/// asks to be recycled; the master only kills a worker that failed to do so
+/// within this allowance (plus `--watchdog-grace`), e.g. a fully hung process.
+const WORKER_SELF_TIMEOUT_ALLOWANCE_MILLIS: u64 = 1_000;
+static NEXT_INCARNATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
@@ -44,7 +50,15 @@ pub struct StartOptions {
     pub ingress_address: Option<SocketAddr>,
     pub pools: Vec<PoolSpec>,
     pub php_extensions: Option<Vec<String>>,
+    /// Extra workers that run tasks and ticks instead of public HTTP.
+    pub task_workers: usize,
+    /// Filled by the master at start: the task pool and the environment that
+    /// connects workers to the master's shared memory and task pool.
+    task_pool: Option<RuntimePool>,
+    shared_environment: Vec<(String, String)>,
 }
+
+const TASK_POOL: &str = "tasks";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolSpec {
@@ -75,6 +89,7 @@ impl StartOptions {
         let mut php_extensions = Vec::new();
         let mut isolate_php_extensions = false;
         let mut script_args = Vec::new();
+        let mut task_workers = 0;
 
         while let Some(argument) = arguments.next() {
             let text = argument.to_string_lossy();
@@ -122,6 +137,17 @@ impl StartOptions {
                     php_extensions.push(parse_php_extension(arguments.next())?);
                 }
                 "--isolate-php-extensions" => isolate_php_extensions = true,
+                "--task-workers" => {
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| "--task-workers requires a number".to_owned())?;
+                    task_workers = match value.to_string_lossy().as_ref() {
+                        "auto" => std::thread::available_parallelism().map_or(1, usize::from),
+                        text => text
+                            .parse()
+                            .map_err(|_| "--task-workers requires a number or auto".to_owned())?,
+                    };
+                }
                 "--" => {
                     script_args.extend(arguments);
                     break;
@@ -135,6 +161,9 @@ impl StartOptions {
 
         if workers > 256 {
             return Err("--workers cannot exceed 256".to_owned());
+        }
+        if task_workers > 64 {
+            return Err("--task-workers cannot exceed 64".to_owned());
         }
         if !pools.is_empty() {
             if ingress_address.is_none() {
@@ -187,6 +216,9 @@ impl StartOptions {
             ingress_address,
             pools,
             php_extensions: isolate_php_extensions.then_some(php_extensions),
+            task_workers,
+            task_pool: None,
+            shared_environment: Vec::new(),
         })
     }
 }
@@ -260,12 +292,32 @@ pub const STOP_SIGNAL: i32 = SIGTERM;
 struct Worker {
     id: usize,
     generation: u64,
-    child: Child,
+    process: WorkerProcess,
     state_path: PathBuf,
     spawned_at_millis: u64,
     started: Instant,
     consecutive_failures: u32,
     pool: Option<RuntimePool>,
+    retry_replacement_after: Option<Instant>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.state_path);
+    }
+}
+
+/// A replacement booting next to a worker that asked to be recycled. The old
+/// worker keeps serving until the replacement reports ready (make-before-break).
+struct Replacement {
+    replaces: u32,
+    worker: Worker,
+}
+
+/// A worker that was replaced and is draining its in-flight requests.
+struct Retiring {
+    worker: Worker,
+    deadline: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -279,30 +331,81 @@ struct RuntimePool {
 struct RuntimeDirectory(PathBuf);
 
 impl RuntimeDirectory {
+    /// Creates a fresh private directory for worker state files and hand-off
+    /// sockets. The name carries 128 random bits and the directory is created
+    /// with mode 0700 in a single `mkdir(2)`, so no other user can predict it,
+    /// pre-create it or observe it with wider permissions. An existing entry is
+    /// never reused: a collision retries with a new name.
     fn create() -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!(
-            "pam-master-{}-{}",
-            std::process::id(),
-            epoch_millis()
-        ));
-        fs::create_dir(&path).map_err(|error| {
-            format!(
-                "cannot create runtime directory {}: {error}",
-                path.display()
-            )
-        })?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(|error| {
-            format!(
-                "cannot secure runtime directory {}: {error}",
-                path.display()
-            )
-        })?;
-        Ok(Self(path))
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    fn create_in(parent: &Path) -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        for _ in 0..8 {
+            let path = parent.join(format!(
+                "pam-master-{}-{}",
+                std::process::id(),
+                random_token()?
+            ));
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => {
+                    verify_private_directory(&path)?;
+                    return Ok(Self(path));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "cannot create runtime directory {}: {error}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "cannot create a unique runtime directory in {}",
+            parent.display()
+        ))
     }
 
     fn path(&self) -> &Path {
         &self.0
     }
+}
+
+fn random_token() -> Result<String, String> {
+    use std::io::Read;
+    // /dev/urandom is the portable kernel CSPRNG interface on Linux and macOS.
+    let mut bytes = [0_u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|error| format!("cannot read system randomness: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Refuses a runtime directory that is a symlink, belongs to another user or is
+/// reachable by group/other (a hostile umask cannot widen `mkdir`'s mode, but
+/// the check also guards against a filesystem that ignores it).
+fn verify_private_directory(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        format!(
+            "cannot inspect runtime directory {}: {error}",
+            path.display()
+        )
+    })?;
+    // SAFETY: geteuid has no preconditions.
+    let owner = unsafe { libc::geteuid() };
+    if !metadata.file_type().is_dir()
+        || metadata.uid() != owner
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(format!(
+            "runtime directory {} is not a private directory owned by this user",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 impl Drop for RuntimeDirectory {
@@ -326,9 +429,12 @@ pub fn run(executable: &OsStr, options: StartOptions) -> Result<u8, String> {
     runtime.block_on(supervise(executable, options))
 }
 
-async fn supervise(executable: &OsStr, options: StartOptions) -> Result<u8, String> {
+async fn supervise(executable: &OsStr, mut options: StartOptions) -> Result<u8, String> {
     let runtime_directory = RuntimeDirectory::create()?;
     let pools = prepare_pools(&options)?;
+    let _shared_memory = start_shared_memory(&mut options, runtime_directory.path())?;
+    let ticker = prepare_task_pool(&mut options)?;
+    let mut next_tick = Instant::now() + Duration::from_secs(1);
     let ingress = if let Some(address) = options.ingress_address {
         Some(
             Ingress::start(
@@ -346,6 +452,18 @@ async fn supervise(executable: &OsStr, options: StartOptions) -> Result<u8, Stri
         )
     } else {
         None
+    };
+    // Listeners outlive the worker incarnations that bound them, so a recycle
+    // or a reload never closes a socket with connections queued on it.
+    #[cfg(target_os = "linux")]
+    let listeners = match crate::listener_registry::Registry::start(runtime_directory.path()) {
+        Ok(registry) => Some(registry),
+        Err(error) => {
+            eprintln!(
+                "pam: workers bind their own listeners (listener registry unavailable: {error})"
+            );
+            None
+        }
     };
     let mut generation = 1;
     let snapshot: SharedClusterSnapshot = Arc::new(RwLock::new(ClusterSnapshot {
@@ -375,6 +493,10 @@ async fn supervise(executable: &OsStr, options: StartOptions) -> Result<u8, Stri
     )?;
     if let Err(error) = wait_generation_ready(&mut workers, options.startup_timeout).await {
         terminate_workers(&mut workers, options.graceful_timeout).await;
+        #[cfg(target_os = "linux")]
+        if let Some(listeners) = &listeners {
+            listeners.clear();
+        }
         set_cluster_health(&snapshot, false, false, generation, &workers);
         return Err(error);
     }
@@ -384,7 +506,9 @@ async fn supervise(executable: &OsStr, options: StartOptions) -> Result<u8, Stri
         .as_deref()
         .map(|path| MasterStateFile::create(path, &options, control_plane.as_ref(), &workers))
         .transpose()?;
-    let mut checks = tokio::time::interval(Duration::from_millis(200));
+    let mut warming: Vec<Replacement> = Vec::new();
+    let mut retiring: Vec<Retiring> = Vec::new();
+    let mut checks = tokio::time::interval(Duration::from_millis(100));
     checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     #[cfg(unix)]
@@ -420,8 +544,14 @@ async fn supervise(executable: &OsStr, options: StartOptions) -> Result<u8, Stri
                     Ok(()) => {
                         generation = next_generation;
                         set_cluster_health(&snapshot, true, true, generation, &replacements);
+                        workers.extend(warming.drain(..).map(|replacement| replacement.worker));
+                        workers.extend(retiring.drain(..).map(|retiring| retiring.worker));
                         terminate_workers(&mut workers, options.graceful_timeout).await;
                         workers = replacements;
+                        #[cfg(target_os = "linux")]
+                        if let Some(listeners) = &listeners {
+                            listeners.activate(generation);
+                        }
                         eprintln!("Pam master activated worker generation {generation}");
                     }
                     Err(error) => {
@@ -429,11 +559,25 @@ async fn supervise(executable: &OsStr, options: StartOptions) -> Result<u8, Stri
                             "pam: generation {next_generation} failed readiness; keeping generation {generation}: {error}"
                         );
                         terminate_workers(&mut replacements, options.graceful_timeout).await;
+                        #[cfg(target_os = "linux")]
+                        if let Some(listeners) = &listeners {
+                            listeners.discard(next_generation);
+                        }
                         set_cluster_health(&snapshot, true, true, generation, &workers);
                     }
                 }
             }
             _ = checks.tick() => {
+                if let Some(ticker) = &ticker
+                    && Instant::now() >= next_tick
+                {
+                    // A steady one-second cadence (no drift from the 100 ms checks).
+                    next_tick += Duration::from_secs(1);
+                    if next_tick <= Instant::now() {
+                        next_tick = Instant::now() + Duration::from_secs(1);
+                    }
+                    ticker.tick();
+                }
                 for index in (0..workers.len()).rev() {
                     if worker_timed_out(&workers[index], options.watchdog_grace) {
                         let request = worker_record(&workers[index])
@@ -443,30 +587,53 @@ async fn supervise(executable: &OsStr, options: StartOptions) -> Result<u8, Stri
                             "pam: worker {} generation {} exceeded the hard request deadline ({request}); killing it",
                             workers[index].id, workers[index].generation,
                         );
-                        send_signal(&workers[index].child, SIGKILL);
+                        workers[index].process.signal(SIGKILL);
                     }
                     let status = workers[index]
-                        .child
+                        .process
                         .try_wait()
                         .map_err(|error| format!("cannot inspect worker: {error}"))?;
                     if let Some(status) = status {
                         let failed = workers.remove(index);
+                        sweep_worker_uploads(&failed);
+                        if warming
+                            .iter()
+                            .any(|replacement| replacement.replaces == failed.process.id())
+                        {
+                            // Its replacement is already booting and takes the
+                            // slot as soon as it is ready.
+                            eprintln!(
+                                "pam: worker {} generation {} exited with {} while its replacement boots",
+                                failed.id, failed.generation, status,
+                            );
+                            continue;
+                        }
                         eprintln!(
                             "pam: worker {} generation {} exited with {}; restarting",
                             failed.id, failed.generation, status,
                         );
-                        let failures = if failed.started.elapsed() >= Duration::from_secs(60) {
-                            1
-                        } else {
-                            failed.consecutive_failures.saturating_add(1)
-                        };
-                        let multiplier = 1_u32 << failures.saturating_sub(1).min(8);
-                        let backoff = options
-                            .restart_backoff
-                            .saturating_mul(multiplier)
-                            .min(MAX_RESTART_BACKOFF);
-                        tokio::time::sleep(backoff).await;
-                        workers.push(spawn_worker(
+                        let failures = restart_failures(
+                            status.success(),
+                            failed.started.elapsed(),
+                            failed.consecutive_failures,
+                        );
+                        if failures > 0 {
+                            // Nobody accepts on this worker's listener during
+                            // the backoff; close it so the kernel routes new
+                            // connections to the live siblings meanwhile.
+                            #[cfg(target_os = "linux")]
+                            if let Some(listeners) = &listeners {
+                                listeners.release(failed.id);
+                            }
+                            let multiplier = 1_u32 << failures.saturating_sub(1).min(8);
+                            let backoff = options
+                                .restart_backoff
+                                .saturating_mul(multiplier)
+                                .min(MAX_RESTART_BACKOFF);
+                            tokio::time::sleep(backoff).await;
+                        }
+                        let zygote = live_zygote(&failed);
+                        workers.push(launch_worker(
                             executable,
                             &options,
                             failed.id,
@@ -474,16 +641,115 @@ async fn supervise(executable: &OsStr, options: StartOptions) -> Result<u8, Stri
                             runtime_directory.path(),
                             failures,
                             failed.pool.clone(),
+                            zygote.as_ref(),
                         )?);
+                        continue;
+                    }
+                    // Make-before-break recycling: a worker that reached
+                    // --max-requests (or whose PHP engine is wedged) keeps
+                    // serving while its replacement boots.
+                    let pid = workers[index].process.id();
+                    let wants_recycle = worker_record(&workers[index])
+                        .is_some_and(|record| record.recycle_requested);
+                    if wants_recycle
+                        && !warming.iter().any(|replacement| replacement.replaces == pid)
+                        && workers[index]
+                            .retry_replacement_after
+                            .is_none_or(|after| Instant::now() >= after)
+                    {
+                        let zygote = live_zygote(&workers[index]);
+                        let replacement = launch_worker(
+                            executable,
+                            &options,
+                            workers[index].id,
+                            workers[index].generation,
+                            runtime_directory.path(),
+                            0,
+                            workers[index].pool.clone(),
+                            zygote.as_ref(),
+                        )?;
+                        warming.push(Replacement { replaces: pid, worker: replacement });
                     }
                 }
+
+                for index in (0..warming.len()).rev() {
+                    let exited = warming[index]
+                        .worker
+                        .process
+                        .try_wait()
+                        .map_err(|error| format!("cannot inspect worker: {error}"))?;
+                    let ready = exited.is_none()
+                        && worker_record(&warming[index].worker).is_some_and(|record| {
+                            matches!(
+                                record.lifecycle(),
+                                Ok(WorkerLifecycle::Ready | WorkerLifecycle::Busy)
+                            )
+                        });
+                    if ready {
+                        let Replacement { replaces, worker } = warming.remove(index);
+                        if let Some(position) =
+                            workers.iter().position(|old| old.process.id() == replaces)
+                        {
+                            let mut old = workers.remove(position);
+                            old.process.signal(SIGTERM);
+                            retiring.push(Retiring {
+                                worker: old,
+                                deadline: Instant::now() + options.graceful_timeout,
+                            });
+                        }
+                        workers.push(worker);
+                        continue;
+                    }
+                    let timed_out = warming[index].worker.started.elapsed() >= options.startup_timeout;
+                    if exited.is_some() || timed_out {
+                        let mut failed = warming.remove(index);
+                        eprintln!(
+                            "pam: replacement for worker {} generation {} failed to start ({}); the current worker keeps serving",
+                            failed.worker.id,
+                            failed.worker.generation,
+                            exited.map_or_else(|| "startup timeout".to_owned(), |status| status.to_string()),
+                        );
+                        if exited.is_none() {
+                            failed.worker.process.kill();
+                            let _ = failed.worker.process.wait();
+                        }
+                        let retry = Instant::now() + options.restart_backoff.max(Duration::from_secs(1));
+                        if let Some(old) = workers
+                            .iter_mut()
+                            .find(|old| old.process.id() == failed.replaces)
+                        {
+                            old.retry_replacement_after = Some(retry);
+                        } else {
+                            // The old worker is gone too: start a plain replacement.
+                            let zygote = live_zygote(&failed.worker);
+                            workers.push(launch_worker(
+                                executable,
+                                &options,
+                                failed.worker.id,
+                                generation,
+                                runtime_directory.path(),
+                                1,
+                                failed.worker.pool.clone(),
+                                zygote.as_ref(),
+                            )?);
+                        }
+                    }
+                }
+
+                reap_retiring(&mut retiring);
                 set_cluster_health(&snapshot, true, true, generation, &workers);
             }
         }
     }
 
     set_cluster_health(&snapshot, true, false, generation, &workers);
+    workers.extend(warming.drain(..).map(|replacement| replacement.worker));
+    workers.extend(retiring.drain(..).map(|retiring| retiring.worker));
     terminate_workers(&mut workers, options.graceful_timeout).await;
+    #[cfg(target_os = "linux")]
+    if let Some(listeners) = &listeners {
+        listeners.clear();
+    }
     if let Some(ingress) = ingress {
         ingress.stop().await;
     }
@@ -572,6 +838,11 @@ fn linux_process_state(pid: u32) -> Option<char> {
     stat.rsplit_once(") ")?.1.chars().next()
 }
 
+#[cfg(target_os = "linux")]
+type SharedZygote = std::rc::Rc<std::cell::RefCell<crate::prefork::Zygote>>;
+#[cfg(not(target_os = "linux"))]
+type SharedZygote = std::convert::Infallible;
+
 fn spawn_generation(
     executable: &OsStr,
     options: &StartOptions,
@@ -579,27 +850,29 @@ fn spawn_generation(
     generation: u64,
     runtime_directory: &Path,
 ) -> Result<Vec<Worker>, String> {
-    if pools.is_empty() {
-        return (1..=options.workers)
-            .map(|id| {
-                spawn_worker(
-                    executable,
-                    options,
-                    id,
-                    generation,
-                    runtime_directory,
-                    0,
-                    None,
-                )
-            })
-            .collect();
-    }
+    let zygote = start_zygote(executable, options, generation)?;
+    let zygote = zygote.as_ref();
+    let mut workers = Vec::with_capacity(options.workers + options.task_workers);
     let mut id = 0;
-    let mut workers = Vec::with_capacity(options.workers);
-    for pool in pools {
+    if pools.is_empty() {
+        for _ in 0..options.workers {
+            id += 1;
+            workers.push(launch_worker(
+                executable,
+                options,
+                id,
+                generation,
+                runtime_directory,
+                0,
+                None,
+                zygote,
+            )?);
+        }
+    }
+    for pool in pools.iter().chain(options.task_pool.as_ref()) {
         for _ in 0..pool.workers {
             id += 1;
-            workers.push(spawn_worker(
+            workers.push(launch_worker(
                 executable,
                 options,
                 id,
@@ -607,63 +880,113 @@ fn spawn_generation(
                 runtime_directory,
                 0,
                 Some(pool.clone()),
+                zygote,
             )?);
         }
     }
     Ok(workers)
 }
 
-fn spawn_worker(
+/// Prefork shares one OPcache/JIT segment between the workers of a generation.
+/// It needs Linux and at least two workers, and `PAM_PREFORK=0` disables it.
+#[cfg(target_os = "linux")]
+fn start_zygote(
     executable: &OsStr,
     options: &StartOptions,
-    id: usize,
     generation: u64,
-    runtime_directory: &Path,
-    consecutive_failures: u32,
-    pool: Option<RuntimePool>,
-) -> Result<Worker, String> {
-    let state_path = runtime_directory.join(format!("worker-{id}-generation-{generation}.json"));
-    if let Err(error) = fs::remove_file(&state_path)
-        && error.kind() != std::io::ErrorKind::NotFound
+) -> Result<Option<SharedZygote>, String> {
+    if options.workers + options.task_workers < 2
+        || std::env::var_os("PAM_PREFORK").is_some_and(|value| value == "0")
     {
-        return Err(format!(
-            "cannot reset worker state {}: {error}",
-            state_path.display()
-        ));
+        return Ok(None);
     }
-    let max_requests = staggered_max_requests(options, id);
-    let spawned_at_millis = epoch_millis();
     let mut command = Command::new(executable);
     command
-        .arg("__worker")
+        .arg("__zygote")
         .arg(&options.script)
         .args(&options.script_args)
-        .env("PAM_WORKER_ID", id.to_string())
-        .env("PAM_WORKER_GENERATION", generation.to_string())
-        .env("PAM_MAX_REQUESTS", max_requests.to_string())
-        .env(
-            "PAM_WORKER_SPAWNED_AT_MILLIS",
-            spawned_at_millis.to_string(),
-        )
-        .env_remove(ADMIN_TOKEN_ENV)
-        .env_remove(ADMIN_TOKEN_FILE_ENV)
-        .env(
-            "PAM_CACHE_INVALIDATION_LOG",
-            runtime_directory.join("cache-invalidations.log"),
-        )
-        .env(WORKER_STATE_PATH_ENV, &state_path)
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    configure_runtime_command(&mut command, options);
+    // Shared tables, the shared `octane` cache and task dispatch are set up
+    // while the application boots, which is in the zygote in post-boot mode.
+    command.envs(options.shared_environment.iter().cloned());
+    let mode = prefork_boot_mode(options);
+    command.env(crate::prefork::BOOT_MODE_ENV, mode.as_str());
+    if mode == crate::prefork::BootMode::Application {
+        // The application boots once per generation, in the zygote, and may
+        // read its generation while booting like an exec'd worker does.
+        command.env("PAM_WORKER_GENERATION", generation.to_string());
+    }
+    let zygote = crate::prefork::Zygote::start(command, options.startup_timeout)?;
+    Ok(Some(std::rc::Rc::new(std::cell::RefCell::new(zygote))))
+}
+
+/// `PAM_PREFORK_BOOT=app` forks workers from a booted application,
+/// `engine` from a bare engine. Laravel Octane on PAM (`artisan pam:octane`)
+/// boots in the zygote by default. Pools boot a different runtime per worker,
+/// so they always fork from the engine.
+#[cfg(target_os = "linux")]
+fn prefork_boot_mode(options: &StartOptions) -> crate::prefork::BootMode {
+    use crate::prefork::BootMode;
+    let requested = std::env::var(crate::prefork::BOOT_MODE_ENV).ok();
+    let mode = match requested.as_deref().map(BootMode::parse) {
+        Some(Some(mode)) => mode,
+        Some(None) => {
+            eprintln!(
+                "pam: ignoring {}={:?}; expected app or engine",
+                crate::prefork::BOOT_MODE_ENV,
+                requested.unwrap_or_default()
+            );
+            default_prefork_boot_mode(options)
+        }
+        None => default_prefork_boot_mode(options),
+    };
+    if mode == BootMode::Application && !options.pools.is_empty() {
+        eprintln!(
+            "pam: post-boot zygote disabled (runtime pools boot per pool); falling back to pre-boot forking"
+        );
+        return BootMode::Engine;
+    }
+    mode
+}
+
+#[cfg(target_os = "linux")]
+fn default_prefork_boot_mode(options: &StartOptions) -> crate::prefork::BootMode {
+    if is_octane_entrypoint(&options.script, &options.script_args) {
+        crate::prefork::BootMode::Application
+    } else {
+        crate::prefork::BootMode::Engine
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_octane_entrypoint(script: &Path, arguments: &[OsString]) -> bool {
+    script.file_name().is_some_and(|name| name == "artisan")
+        && arguments
+            .first()
+            .is_some_and(|argument| argument == "pam:octane")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_zygote(
+    _executable: &OsStr,
+    _options: &StartOptions,
+    _generation: u64,
+) -> Result<Option<SharedZygote>, String> {
+    Ok(None)
+}
+
+/// Settings shared by exec'd workers and the zygote that forks them.
+fn configure_runtime_command(command: &mut Command, options: &StartOptions) {
+    command
+        .env_remove(ADMIN_TOKEN_ENV)
+        .env_remove(ADMIN_TOKEN_FILE_ENV);
     if let Some(extensions) = options.php_extensions.as_deref() {
         command
             .env("PHP_INI_SCAN_DIR", "")
             .env("PAM_INI_ENTRIES", php_extension_ini_entries(extensions));
-    }
-    if let Some(pool) = &pool {
-        command
-            .env("PAM_WORKER_POOL", &pool.name)
-            .env("PAM_INTERNAL_LISTEN_ADDRESS", pool.address.to_string());
     }
     #[cfg(target_os = "linux")]
     {
@@ -684,19 +1007,207 @@ fn spawn_worker(
             });
         }
     }
-    let child = command
-        .spawn()
-        .map_err(|error| format!("cannot start worker {id}: {error}"))?;
+}
+
+/// Per-worker identity, applied with `exec` or after a zygote fork.
+struct WorkerEnvironment {
+    state_path: PathBuf,
+    spawned_at_millis: u64,
+    variables: Vec<(String, String)>,
+}
+
+fn worker_environment(
+    options: &StartOptions,
+    id: usize,
+    generation: u64,
+    runtime_directory: &Path,
+    pool: Option<&RuntimePool>,
+) -> Result<WorkerEnvironment, String> {
+    // A make-before-break replacement shares the id and generation of the
+    // worker it replaces while both run, so each incarnation has its own file.
+    let incarnation = NEXT_INCARNATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let state_path = runtime_directory.join(format!(
+        "worker-{id}-generation-{generation}-{incarnation}.json"
+    ));
+    if let Err(error) = fs::remove_file(&state_path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!(
+            "cannot reset worker state {}: {error}",
+            state_path.display()
+        ));
+    }
+    let path_text = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("runtime path is not UTF-8: {}", path.display()))
+    };
+    let spawned_at_millis = epoch_millis();
+    let mut environment = vec![
+        ("PAM_WORKER_ID".to_owned(), id.to_string()),
+        ("PAM_WORKER_GENERATION".to_owned(), generation.to_string()),
+        (
+            "PAM_MAX_REQUESTS".to_owned(),
+            staggered_max_requests(options, id).to_string(),
+        ),
+        (
+            "PAM_WORKER_SPAWNED_AT_MILLIS".to_owned(),
+            spawned_at_millis.to_string(),
+        ),
+        (
+            "PAM_CACHE_INVALIDATION_LOG".to_owned(),
+            path_text(&runtime_directory.join("cache-invalidations.log"))?,
+        ),
+        (WORKER_STATE_PATH_ENV.to_owned(), path_text(&state_path)?),
+    ];
+    #[cfg(target_os = "linux")]
+    {
+        let registry = runtime_directory.join("listeners.sock");
+        if registry.exists() {
+            environment.push((
+                crate::listener_registry::REGISTRY_ENV.to_owned(),
+                path_text(&registry)?,
+            ));
+        }
+    }
+    environment.extend(options.shared_environment.iter().cloned());
+    if let Some(pool) = pool {
+        if pool.name == TASK_POOL && pool.prefixes.is_empty() {
+            environment.push((crate::task_workers::ROLE_ENV.to_owned(), "1".to_owned()));
+        }
+        environment.push(("PAM_WORKER_POOL".to_owned(), pool.name.clone()));
+        environment.push((
+            "PAM_INTERNAL_LISTEN_ADDRESS".to_owned(),
+            pool.address.to_string(),
+        ));
+    }
+    Ok(WorkerEnvironment {
+        state_path,
+        spawned_at_millis,
+        variables: environment,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_worker(
+    executable: &OsStr,
+    options: &StartOptions,
+    id: usize,
+    generation: u64,
+    runtime_directory: &Path,
+    consecutive_failures: u32,
+    pool: Option<RuntimePool>,
+    zygote: Option<&SharedZygote>,
+) -> Result<Worker, String> {
+    let WorkerEnvironment {
+        state_path,
+        spawned_at_millis,
+        variables: environment,
+    } = worker_environment(options, id, generation, runtime_directory, pool.as_ref())?;
+    let process = match zygote {
+        #[cfg(target_os = "linux")]
+        Some(zygote) => {
+            let pid = zygote
+                .borrow_mut()
+                .fork_worker(environment)
+                .map_err(|error| format!("cannot start worker {id}: {error}"))?;
+            WorkerProcess::Forked {
+                pid,
+                zygote: zygote.clone(),
+                status: None,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(never) => match *never {},
+        None => {
+            let mut command = Command::new(executable);
+            command
+                .arg("__worker")
+                .arg(&options.script)
+                .args(&options.script_args)
+                .envs(environment)
+                .stdin(Stdio::null())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+            configure_runtime_command(&mut command, options);
+            WorkerProcess::Spawned(
+                command
+                    .spawn()
+                    .map_err(|error| format!("cannot start worker {id}: {error}"))?,
+            )
+        }
+    };
     Ok(Worker {
         id,
         generation,
-        child,
+        process,
         state_path,
         spawned_at_millis,
         started: Instant::now(),
         consecutive_failures,
         pool,
+        retry_replacement_after: None,
     })
+}
+
+/// Serves shared-memory segments (shared tables) to the workers. Nothing is
+/// allocated until a worker opens a table.
+#[cfg(target_os = "linux")]
+fn start_shared_memory(
+    options: &mut StartOptions,
+    runtime_directory: &Path,
+) -> Result<Option<crate::shared_memory_server::SegmentServer>, String> {
+    let socket = runtime_directory.join("shm.sock");
+    let Some(text) = socket.to_str().filter(|text| text.len() < 100) else {
+        // Too long for a Unix socket address: named tables stay per worker.
+        return Ok(None);
+    };
+    let server = crate::shared_memory_server::SegmentServer::start(
+        &socket,
+        crate::shared_memory_server::default_budget(),
+    )?;
+    options
+        .shared_environment
+        .push((crate::shared_table::SOCKET_ENV.to_owned(), text.to_owned()));
+    Ok(Some(server))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_shared_memory(
+    _options: &mut StartOptions,
+    _runtime_directory: &Path,
+) -> Result<Option<()>, String> {
+    Ok(None)
+}
+
+/// Reserves the task pool's private address and token.
+fn prepare_task_pool(
+    options: &mut StartOptions,
+) -> Result<Option<crate::task_workers::Ticker>, String> {
+    if options.task_workers == 0 {
+        return Ok(None);
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|error| format!("cannot reserve the task worker address: {error}"))?;
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    drop(listener);
+    let token = format!("{}{}", random_token()?, random_token()?);
+    options.task_pool = Some(RuntimePool {
+        name: TASK_POOL.to_owned(),
+        workers: options.task_workers,
+        prefixes: Vec::new(),
+        address,
+    });
+    options.shared_environment.extend([
+        (
+            crate::task_workers::ADDRESS_ENV.to_owned(),
+            address.to_string(),
+        ),
+        (crate::task_workers::TOKEN_ENV.to_owned(), token.clone()),
+    ]);
+    Ok(Some(crate::task_workers::Ticker::new(
+        crate::task_workers::Endpoint { address, token },
+    )))
 }
 
 fn prepare_pools(options: &StartOptions) -> Result<Vec<RuntimePool>, String> {
@@ -719,14 +1230,34 @@ fn prepare_pools(options: &StartOptions) -> Result<Vec<RuntimePool>, String> {
         .collect()
 }
 
+/// Consecutive-failure count used for restart backoff. A worker that exits
+/// successfully was recycled on purpose (`--max-requests` or a fatal-error
+/// recycle) and is replaced immediately: backing off there would take
+/// capacity away exactly when busy workers recycle, and the delay grows with
+/// traffic because busy workers recycle sooner.
+fn restart_failures(clean_exit: bool, uptime: Duration, previous_failures: u32) -> u32 {
+    if clean_exit {
+        0
+    } else if uptime >= Duration::from_secs(60) {
+        1
+    } else {
+        previous_failures.saturating_add(1)
+    }
+}
+
 fn staggered_max_requests(options: &StartOptions, worker_id: usize) -> u64 {
-    if options.workers <= 1 || options.max_requests < 1_000 {
+    // Always stagger: with small limits (Octane's default is 500) evenly
+    // balanced workers would otherwise reach the limit together and recycle at
+    // the same moment, leaving no listener and refusing connections. The
+    // stagger only lowers limits (by up to 25%): --max-requests is a ceiling.
+    if options.workers <= 1 {
         return options.max_requests;
     }
     let spread = options.max_requests / 4;
-    let offset = spread.saturating_mul(worker_id.saturating_sub(1) as u64)
-        / options.workers.saturating_sub(1) as u64;
-    options.max_requests.saturating_add(offset)
+    // Task workers (ids past --workers) reuse the same spread.
+    let position = worker_id.saturating_sub(1) % options.workers;
+    let offset = spread.saturating_mul(position as u64) / options.workers.saturating_sub(1) as u64;
+    options.max_requests.saturating_sub(offset).max(1)
 }
 
 async fn wait_generation_ready(workers: &mut [Worker], timeout: Duration) -> Result<(), String> {
@@ -735,7 +1266,7 @@ async fn wait_generation_ready(workers: &mut [Worker], timeout: Duration) -> Res
         let mut ready = 0;
         for worker in workers.iter_mut() {
             if let Some(status) = worker
-                .child
+                .process
                 .try_wait()
                 .map_err(|error| format!("cannot inspect worker {}: {error}", worker.id))?
             {
@@ -888,19 +1419,75 @@ fn worker_record(worker: &Worker) -> Option<WorkerRuntimeRecord> {
         })
         .ok()
         .filter(|record| {
-            record.pid == worker.child.id()
+            record.pid == worker.process.id()
                 && record.worker_id == worker.id
                 && record.generation == worker.generation
         })
 }
 
+#[cfg(target_os = "linux")]
+fn live_zygote(worker: &Worker) -> Option<SharedZygote> {
+    worker
+        .process
+        .zygote()
+        .filter(|zygote| zygote.borrow_mut().is_running())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn live_zygote(_worker: &Worker) -> Option<SharedZygote> {
+    None
+}
+
+/// Forgets retired workers that exited and kills those that outlived the
+/// graceful timeout.
+fn reap_retiring(retiring: &mut Vec<Retiring>) {
+    retiring.retain_mut(|entry| {
+        if entry.worker.process.try_wait().ok().flatten().is_some() {
+            sweep_worker_uploads(&entry.worker);
+            return false;
+        }
+        if Instant::now() >= entry.deadline {
+            eprintln!(
+                "pam: retired worker {} generation {} did not drain in time; killing it",
+                entry.worker.id, entry.worker.generation,
+            );
+            entry.worker.process.kill();
+            let _ = entry.worker.process.wait();
+            sweep_worker_uploads(&entry.worker);
+            return false;
+        }
+        true
+    });
+}
+
+/// Deletes the temporary uploads a reaped worker left behind (it was killed
+/// or crashed with a request in flight).
+fn sweep_worker_uploads(worker: &Worker) {
+    let Some(directory) = worker_record(worker).and_then(|record| record.upload_directory) else {
+        return;
+    };
+    let removed = crate::upload::sweep_process(Path::new(&directory), worker.process.id());
+    if removed > 0 {
+        eprintln!(
+            "pam: removed {removed} temporary upload file(s) left by worker {} generation {}",
+            worker.id, worker.generation,
+        );
+    }
+}
+
 fn worker_timed_out(worker: &Worker, grace: Duration) -> bool {
     worker_record(worker).is_some_and(|record| {
         let now = epoch_millis();
-        record.lifecycle().ok() == Some(WorkerLifecycle::Busy)
-            && record
-                .deadline_at_millis
-                .is_some_and(|deadline| now >= deadline.saturating_add(grace.as_millis() as u64))
+        // A worker that asked to be recycled already answered its stuck
+        // request with 504 itself; it is replaced make-before-break and then
+        // killed if it does not drain in time.
+        !record.recycle_requested
+            && record.lifecycle().ok() == Some(WorkerLifecycle::Busy)
+            && record.deadline_at_millis.is_some_and(|deadline| {
+                now >= deadline
+                    .saturating_add(grace.as_millis() as u64)
+                    .saturating_add(WORKER_SELF_TIMEOUT_ALLOWANCE_MILLIS)
+            })
     })
 }
 
@@ -922,15 +1509,15 @@ fn set_cluster_health(
 }
 
 async fn terminate_workers(workers: &mut Vec<Worker>, timeout: Duration) {
-    for worker in workers.iter() {
-        send_signal(&worker.child, SIGTERM);
+    for worker in workers.iter_mut() {
+        worker.process.signal(SIGTERM);
     }
 
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         let mut running = false;
         for worker in workers.iter_mut() {
-            if worker.child.try_wait().ok().flatten().is_none() {
+            if worker.process.try_wait().ok().flatten().is_none() {
                 running = true;
             }
         }
@@ -942,22 +1529,12 @@ async fn terminate_workers(workers: &mut Vec<Worker>, timeout: Duration) {
     }
 
     for worker in workers.iter_mut() {
-        if worker.child.try_wait().ok().flatten().is_none() {
-            let _ = worker.child.kill();
+        if worker.process.try_wait().ok().flatten().is_none() {
+            worker.process.kill();
         }
-        let _ = worker.child.wait();
+        let _ = worker.process.wait();
     }
     workers.clear();
-}
-
-fn send_signal(child: &Child, signal: i32) {
-    let Ok(pid) = i32::try_from(child.id()) else {
-        return;
-    };
-    // SAFETY: kill is called with the exact PID returned by Child and a valid signal.
-    unsafe {
-        kill(pid, signal);
-    }
 }
 
 fn parse_positive(value: Option<OsString>, option: &str) -> Result<usize, String> {
@@ -1019,7 +1596,58 @@ fn parse_pool(value: Option<OsString>) -> Result<PoolSpec, String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn boots_octane_in_the_zygote_by_default() {
+        let artisan = Path::new("/srv/app/artisan");
+        assert!(is_octane_entrypoint(
+            artisan,
+            &[OsString::from("pam:octane")]
+        ));
+        assert!(!is_octane_entrypoint(
+            artisan,
+            &[OsString::from("queue:work")]
+        ));
+        assert!(!is_octane_entrypoint(
+            Path::new("/srv/app/server.php"),
+            &[OsString::from("pam:octane")]
+        ));
+        assert!(!is_octane_entrypoint(artisan, &[]));
+    }
+
     use super::*;
+
+    #[test]
+    fn runtime_directory_is_private_random_and_never_reused() {
+        use std::os::unix::fs::MetadataExt;
+        let parent =
+            std::env::temp_dir().join(format!("pam-rtdir-test-{}", random_token().unwrap()));
+        fs::create_dir(&parent).unwrap();
+        let first = RuntimeDirectory::create_in(&parent).unwrap();
+        let second = RuntimeDirectory::create_in(&parent).unwrap();
+        assert_ne!(first.path(), second.path());
+        let metadata = fs::symlink_metadata(first.path()).unwrap();
+        assert_eq!(metadata.mode() & 0o777, 0o700);
+        let name = first
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(name.rsplit('-').next().unwrap().len(), 32);
+
+        // A pre-planted entry (here a symlink) is refused by verification.
+        let planted = parent.join("planted");
+        std::os::unix::fs::symlink(first.path(), &planted).unwrap();
+        assert!(verify_private_directory(&planted).is_err());
+        let wide = parent.join("wide");
+        fs::create_dir(&wide).unwrap();
+        fs::set_permissions(&wide, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(verify_private_directory(&wide).is_err());
+        drop(first);
+        drop(second);
+        fs::remove_dir_all(&parent).unwrap();
+    }
 
     #[test]
     fn production_default_avoids_continuous_worker_recycling() {
@@ -1117,7 +1745,31 @@ mod tests {
         options.workers = 4;
 
         assert_eq!(staggered_max_requests(&options, 1), 10_000_000);
-        assert_eq!(staggered_max_requests(&options, 4), 12_500_000);
+        assert_eq!(staggered_max_requests(&options, 4), 7_500_000);
+    }
+
+    #[test]
+    fn planned_recycles_restart_without_backoff_and_crashes_back_off() {
+        assert_eq!(restart_failures(true, Duration::from_millis(500), 7), 0);
+        assert_eq!(restart_failures(false, Duration::from_millis(500), 0), 1);
+        assert_eq!(restart_failures(false, Duration::from_millis(500), 3), 4);
+        assert_eq!(restart_failures(false, Duration::from_secs(61), 3), 1);
+    }
+
+    #[test]
+    fn small_recycle_limits_are_staggered_so_workers_never_recycle_together() {
+        let mut options = StartOptions::parse(std::iter::empty()).unwrap();
+        options.workers = 4;
+        options.max_requests = 500;
+
+        let limits = (1..=4)
+            .map(|worker| staggered_max_requests(&options, worker))
+            .collect::<Vec<_>>();
+        assert_eq!(limits, vec![500, 459, 417, 375]);
+        assert!(limits.iter().all(|limit| *limit <= options.max_requests));
+
+        options.workers = 1;
+        assert_eq!(staggered_max_requests(&options, 1), 500);
     }
 
     #[test]

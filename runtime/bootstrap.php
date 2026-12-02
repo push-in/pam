@@ -80,6 +80,8 @@ namespace Pam\Http {
 
     final class Response
     {
+        private static int $activeOutputStreams = 0;
+
         private const STREAM_CHUNK_BYTES = 64 * 1024;
 
         private int $statusCode = 200;
@@ -174,6 +176,45 @@ namespace Pam\Http {
                 $this->writeChunk($normalized);
             }
             return $this;
+        }
+
+        /**
+         * Stream everything the producer writes to PHP's output as response
+         * chunks. Chunk writes can suspend the request Fiber for client
+         * backpressure while PHP is inside the output handler; the dispatcher
+         * keeps the output-buffer stack intact for exactly that window.
+         */
+        public function streamOutput(callable $producer, int $chunkBytes = 64 * 1024): self
+        {
+            if ($chunkBytes < 1) {
+                throw new \InvalidArgumentException('Output chunk size must be positive.');
+            }
+            $outputLevel = ob_get_level();
+            ++self::$activeOutputStreams;
+            try {
+                ob_start(
+                    function (string $buffer): string {
+                        $this->writeChunk($buffer);
+                        return '';
+                    },
+                    $chunkBytes,
+                );
+                $producer();
+                if (ob_get_level() > $outputLevel) {
+                    ob_end_flush();
+                }
+            } finally {
+                while (ob_get_level() > $outputLevel) {
+                    ob_end_clean();
+                }
+                --self::$activeOutputStreams;
+            }
+            return $this;
+        }
+
+        public static function isStreamingOutput(): bool
+        {
+            return self::$activeOutputStreams > 0;
         }
 
         public function writeChunk(string $chunk): self
@@ -482,6 +523,7 @@ namespace Pam\Internal {
         public array $nativeHeaders = [];
 
         public int $statusCode = 200;
+        public bool $native = false;
         public string $output = '';
         public string $sessionId = '';
         public bool $resumeSession = false;
@@ -537,6 +579,18 @@ namespace Pam\Internal {
         private static array $middleware = [];
 
         private static int $completedDispatches = 0;
+
+        private static ?bool $nativeEncoder = null;
+
+        private static ?bool $nativeReset = null;
+
+        /**
+         * Per-request settings read from the server options once:
+         * [leakDetectionSampleRate, leakThresholdBytes, gcCollectCyclesEvery, gcMemCachesEvery].
+         *
+         * @var array{int, int, int, int}|null
+         */
+        private static ?array $requestConfig = null;
 
         /** @var array<string, PendingHttpDispatch> */
         private static array $httpDispatches = [];
@@ -645,19 +699,34 @@ namespace Pam\Internal {
                 'maxHeaders' => self::integerOption($options, 'maxHeaders', 100),
                 'requestTimeoutMs' => self::integerOption($options, 'requestTimeoutMs', 30_000),
                 'maxConcurrentRequests' => self::integerOption($options, 'maxConcurrentRequests', 4096),
+                // 0: derived from the open file limit by the runtime.
+                'maxConnections' => self::integerOption($options, 'maxConnections', 0, true),
+                'maxInflightBodyBytes' => self::integerOption(
+                    $options,
+                    'maxInflightBodyBytes',
+                    self::defaultInflightBodyBytes(),
+                    true,
+                ),
                 'phpExecutorQueueCapacity' => self::integerOption($options, 'phpExecutorQueueCapacity', 1_024),
                 'responseStreamQueueCapacity' => $responseStreamQueueCapacity,
                 'maxResponseBytes' => $maxResponseBytes,
                 'maxResponseChunkBytes' => $maxResponseChunkBytes,
                 'headerReadTimeoutMs' => self::integerOption($options, 'headerReadTimeoutMs', 10_000),
+                // HTTP/2 (h2c and TLS ALPN): streams per connection and flow-control windows.
+                'http2MaxConcurrentStreams' => self::integerOption($options, 'http2MaxConcurrentStreams', 256),
+                'http2StreamWindowBytes' => self::integerOption($options, 'http2StreamWindowBytes', 1024 * 1024),
+                'http2ConnectionWindowBytes' => self::integerOption($options, 'http2ConnectionWindowBytes', 4 * 1024 * 1024),
                 'bodyReadTimeoutMs' => self::integerOption($options, 'bodyReadTimeoutMs', 30_000),
                 'rateLimitPerSecond' => self::integerOption($options, 'rateLimitPerSecond', 0, true),
                 'corsOrigins' => self::stringListOption($options, 'corsOrigins'),
                 'trustedProxies' => self::stringListOption($options, 'trustedProxies'),
                 'metricsPath' => self::stringOption($options, 'metricsPath', '/metrics'),
+                'metricsToken' => self::nullableStringOption($options, 'metricsToken'),
+                'metricsPublic' => self::booleanOption($options, 'metricsPublic', false),
                 'tlsCert' => self::nullableStringOption($options, 'tlsCert'),
                 'tlsKey' => self::nullableStringOption($options, 'tlsKey'),
                 'http3' => self::booleanOption($options, 'http3', true),
+                'websocketOrigins' => self::stringListOption($options, 'websocketOrigins'),
                 'websocketMaxConnections' => self::integerOption($options, 'websocketMaxConnections', 10_000),
                 'websocketMaxMessageBytes' => self::integerOption($options, 'websocketMaxMessageBytes', 1024 * 1024),
                 'websocketQueueCapacity' => self::integerOption($options, 'websocketQueueCapacity', 256),
@@ -679,6 +748,16 @@ namespace Pam\Internal {
                 'responseCachePurgePath' => self::nullableStringOption($options, 'responseCachePurgePath'),
                 'responseCachePurgeSecret' => self::nullableStringOption($options, 'responseCachePurgeSecret'),
                 'responseCacheTagHeader' => self::stringOption($options, 'responseCacheTagHeader', 'x-pam-cache-tags'),
+                'responseCache' => self::booleanOption($options, 'responseCache', false),
+                'responseCacheAllowCookies' => self::booleanOption($options, 'responseCacheAllowCookies', false),
+                'responseCacheAllowAuthorization' => self::booleanOption($options, 'responseCacheAllowAuthorization', false),
+                'responseCacheIgnoredQueryParams' => self::stringListOption($options, 'responseCacheIgnoredQueryParams'),
+                'responseCacheStatuses' => self::statusListOption($options, 'responseCacheStatuses', [200, 203, 204, 300, 301, 308, 404, 410]),
+                'responseCacheMaxObjectBytes' => self::integerOption($options, 'responseCacheMaxObjectBytes', 8 * 1024 * 1024),
+                'responseCacheMaxTtlMs' => self::integerOption($options, 'responseCacheMaxTtlMs', 7 * 24 * 3600 * 1000),
+                'responseCacheCompress' => self::booleanOption($options, 'responseCacheCompress', true),
+                'responseCacheStatusHeader' => self::booleanOption($options, 'responseCacheStatusHeader', true),
+                'responseCacheInvalidationLog' => self::nullableStringOption($options, 'responseCacheInvalidationLog'),
                 'gcCollectCyclesEvery' => self::integerOption($options, 'gcCollectCyclesEvery', 256, true),
                 'gcMemCachesEvery' => self::integerOption($options, 'gcMemCachesEvery', 1024, true),
                 'leakDetectionSampleRate' => self::integerOption(
@@ -694,6 +773,53 @@ namespace Pam\Internal {
                 ),
                 'websocketResumeSecret' => self::nullableStringOption($options, 'websocketResumeSecret'),
                 'websocketResumeTtlSeconds' => self::integerOption($options, 'websocketResumeTtlSeconds', 86_400),
+                // The transport streams multipart uploads to disk with PHP's
+                // own upload settings.
+                'uploads' => self::uploadLimits(),
+            ];
+            self::$requestConfig = null;
+            if (!self::$server['exposeErrors']) {
+                // Without php.ini (pam -n, a bare embed SDK) PHP displays
+                // errors, and in server mode they land in response bodies with
+                // file paths (audit B4). They still reach the error log.
+                ini_set('display_errors', '0');
+                ini_set('log_errors', '1');
+            }
+        }
+
+        /** PHP's max_multipart_body_parts; -1 (the default) means max_input_vars + max_file_uploads. */
+        private static function multipartPartLimit(): int
+        {
+            $configured = ini_get('max_multipart_body_parts');
+            $parts = is_string($configured) && trim($configured) !== '' ? (int) $configured : -1;
+            if ($parts < 0) {
+                $parts = max(0, (int) ini_get('max_input_vars')) + max(0, (int) ini_get('max_file_uploads'));
+            }
+            return $parts;
+        }
+
+        /** @return array{enabled: bool, maxFileBytes: int, maxPostBytes: int, maxFiles: int, maxParts: int, temporaryDirectory: string} */
+        private static function uploadLimits(): array
+        {
+            $bytes = static function (string $name): int {
+                $value = ini_get($name);
+                if (!is_string($value) || trim($value) === '') {
+                    return 0;
+                }
+
+                return max(0, (int) @ini_parse_quantity($value));
+            };
+            $directory = ini_get('upload_tmp_dir');
+
+            return [
+                'enabled' => filter_var(ini_get('file_uploads'), FILTER_VALIDATE_BOOL),
+                'maxFileBytes' => $bytes('upload_max_filesize'),
+                'maxPostBytes' => $bytes('post_max_size'),
+                'maxFiles' => max(0, (int) ini_get('max_file_uploads')),
+                'maxParts' => self::multipartPartLimit(),
+                'temporaryDirectory' => is_string($directory) && $directory !== ''
+                    ? $directory
+                    : sys_get_temp_dir(),
             ];
         }
 
@@ -723,6 +849,20 @@ namespace Pam\Internal {
             return array_values(array_unique($values));
         }
 
+        /**
+         * A quarter of memory_limit: every request of a worker shares that
+         * limit, and the body of a request PHP holds (suspended requests
+         * keep theirs) is copied by parsing. 0 (no budget) without a limit.
+         */
+        private static function defaultInflightBodyBytes(): int
+        {
+            $limit = (string) ini_get('memory_limit');
+            $bytes = function_exists('ini_parse_quantity')
+                ? @ini_parse_quantity($limit)
+                : (int) $limit;
+            return $bytes > 0 ? intdiv($bytes, 4) : 0;
+        }
+
         /** @param array<string, mixed> $options */
         private static function integerOption(
             array $options,
@@ -737,10 +877,49 @@ namespace Pam\Internal {
             return $value;
         }
 
+        /** @return array{int, int, int, int} */
+        private static function requestConfig(): array
+        {
+            return self::$requestConfig ??= [
+                self::serverInteger('leakDetectionSampleRate', 1024),
+                self::serverInteger('leakThresholdBytes', 8 * 1024 * 1024),
+                self::serverInteger('gcCollectCyclesEvery', 256),
+                self::serverInteger('gcMemCachesEvery', 1024),
+            ];
+        }
+
         private static function serverInteger(string $key, int $default): int
         {
             $value = self::$server[$key] ?? $default;
             return is_int($value) ? $value : $default;
+        }
+
+        /**
+         * @param array<string, mixed> $options
+         * @return list<string>
+         */
+        /**
+         * @param array<string, mixed> $options
+         * @param list<int> $default
+         * @return list<int>
+         */
+        private static function statusListOption(array $options, string $key, array $default): array
+        {
+            $value = $options[$key] ?? $default;
+            if (!is_array($value)) {
+                throw new \InvalidArgumentException("{$key} must be a list of HTTP status codes.");
+            }
+            $result = [];
+            foreach ($value as $item) {
+                if (is_string($item) && ctype_digit($item)) {
+                    $item = (int) $item;
+                }
+                if (!is_int($item) || $item < 100 || $item > 599) {
+                    throw new \InvalidArgumentException("{$key} must be a list of HTTP status codes.");
+                }
+                $result[] = $item;
+            }
+            return $result;
         }
 
         /**
@@ -884,39 +1063,60 @@ namespace Pam\Internal {
             return json_encode($routes, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
         }
 
+        /**
+         * The native server passes $headers, $context and $server as arrays
+         * built by the extension (no JSON); embedders may pass JSON strings.
+         *
+         * @param string|array<string, list<string>> $headers
+         * @param string|array<string, mixed> $context
+         * @param array<string, scalar|null>|null $server prebuilt $_SERVER (native dispatch)
+         */
         public static function beginHttpDispatch(
             string $method,
             string $target,
-            string $headersJson,
+            string|array $headers,
             string $body,
-            string $contextJson = '{}',
+            string|array $context = '{}',
             string $requestId = '',
+            ?array $server = null,
         ): string {
+            // Protocol errors answer 500 instead of throwing: an exception
+            // escaping to the C boundary has no PHP frame to land in, turns
+            // into a fatal error and recycles the whole worker (audit A1).
             if ($requestId === '') {
-                throw new \InvalidArgumentException('HTTP dispatch request IDs cannot be empty.');
+                return self::internalDispatchError(
+                    new \InvalidArgumentException('HTTP dispatch request IDs cannot be empty.'),
+                );
             }
             if (isset(self::$httpDispatches[$requestId])) {
-                throw new \LogicException("HTTP dispatch {$requestId} already exists.");
+                return self::internalDispatchError(
+                    new \LogicException("HTTP dispatch {$requestId} already exists."),
+                );
             }
 
             /** @var \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
             $fiber = new \Fiber(static function () use (
                 $method,
                 $target,
-                $headersJson,
+                $headers,
                 $body,
-                $contextJson,
+                $context,
                 $requestId,
+                $server,
             ): string {
-                \Pam\Async\FiberContext::set('pam.request_id', $requestId);
                 $currentFiber = \Fiber::getCurrent();
                 if ($currentFiber === null) {
                     throw new \LogicException('The HTTP dispatcher must execute inside a Fiber.');
                 }
-                \Pam\Async\FiberContext::set('pam.native_root_fiber_id', spl_object_id($currentFiber));
-                return self::executeHttp($method, $target, $headersJson, $body, $contextJson);
+                \Pam\Async\FiberContext::setMany([
+                    'pam.request_id' => $requestId,
+                    'pam.native_root_fiber_id' => spl_object_id($currentFiber),
+                ]);
+                return self::executeHttp($method, $target, $headers, $body, $context, $server);
             });
             $dispatch = new PendingHttpDispatch($requestId, $fiber);
+            // The native server reads binary suspensions; embedders get JSON.
+            $dispatch->native = $server !== null;
             self::$httpDispatches[$requestId] = $dispatch;
 
             return self::advanceHttpDispatch($dispatch);
@@ -926,17 +1126,32 @@ namespace Pam\Internal {
         {
             $dispatch = self::$httpDispatches[$requestId] ?? null;
             if ($dispatch === null) {
-                throw new \OutOfBoundsException("HTTP dispatch {$requestId} does not exist.");
+                return self::internalDispatchError(
+                    new \OutOfBoundsException("HTTP dispatch {$requestId} does not exist."),
+                );
             }
             if (!$dispatch->fiber->isSuspended()) {
-                throw new \LogicException("HTTP dispatch {$requestId} is not suspended.");
+                return self::internalDispatchError(
+                    new \LogicException("HTTP dispatch {$requestId} is not suspended."),
+                );
             }
 
             \Pam\Diagnostics\Channel::publish(
                 \Pam\Diagnostics\EventKind::FiberResume,
                 ['requestId' => $requestId],
             );
-            $result = json_decode($resultJson, true, 64, JSON_THROW_ON_ERROR);
+            try {
+                $result = match ($resultJson) {
+                    // The answers to a stream wait, the most frequent resume.
+                    '{"timedOut":false}' => ['timedOut' => false],
+                    '{"timedOut":true}' => ['timedOut' => true],
+                    default => json_decode($resultJson, true, 64, JSON_THROW_ON_ERROR),
+                };
+            } catch (\JsonException $error) {
+                // Hand the protocol error to the suspended request instead of
+                // throwing past the C boundary.
+                return self::advanceHttpDispatch($dispatch, $error);
+            }
             return self::advanceHttpDispatch($dispatch, resumeValue: $result);
         }
 
@@ -1021,29 +1236,58 @@ namespace Pam\Internal {
             return $response;
         }
 
+        /**
+         * @param string|array<string, list<string>> $headers
+         * @param string|array<string, mixed> $context
+         * @param array<string, scalar|null>|null $server
+         */
         private static function executeHttp(
             string $method,
             string $target,
-            string $headersJson,
+            string|array $headers,
             string $body,
-            string $contextJson,
+            string|array $context,
+            ?array $server = null,
         ): string {
             $request = null;
+            $method = strtoupper($method);
             $response = new Response();
             $temporaryUploads = [];
             $outputLevel = ob_get_level();
 
             try {
-                $path = parse_url($target, PHP_URL_PATH) ?: '/';
-                $query = self::parseQuery((string) (parse_url($target, PHP_URL_QUERY) ?? ''));
-                $headers = self::normalizeHeaders(self::decodeObject($headersJson, 512));
-                $context = self::decodeObject($contextJson, 32);
-                [$cookies, $parsedBody, $files, $psrUploads, $temporaryUploads] = self::requestData(
-                    $headers,
-                    $body,
-                );
+                if ($server !== null && is_array($headers) && is_array($context)) {
+                    // Native dispatch: the extension already parsed the target,
+                    // lowercased the headers and built $_SERVER.
+                    $path = is_string($context['path'] ?? null) ? $context['path'] : '/';
+                    $queryString = is_string($server['QUERY_STRING'] ?? null) ? $server['QUERY_STRING'] : '';
+                    $multipart = isset($context['multipartJson']) && is_string($context['multipartJson'])
+                        ? json_decode($context['multipartJson'], true, 31, JSON_THROW_ON_ERROR)
+                        : null;
+                } else {
+                    $path = parse_url($target, PHP_URL_PATH) ?: '/';
+                    $queryString = (string) (parse_url($target, PHP_URL_QUERY) ?? '');
+                    $headers = self::normalizeHeaders(
+                        is_array($headers) ? $headers : self::decodeObject($headers, 512),
+                    );
+                    $context = is_array($context) ? $context : self::decodeObject($context, 32);
+                    $multipart = $context['multipart'] ?? null;
+                    $server = null;
+                }
+                $query = $queryString === '' ? [] : self::parseQuery($queryString);
+                if (!is_array($multipart) && !isset($headers['cookie']) && !isset($headers['content-type'])) {
+                    // Nothing to parse: what requestData() returns for such a request.
+                    $cookies = $files = $psrUploads = [];
+                    $parsedBody = null;
+                } else {
+                    [$cookies, $parsedBody, $files, $psrUploads, $temporaryUploads] = self::requestData(
+                        $headers,
+                        $body,
+                        is_array($multipart) ? $multipart : null,
+                    );
+                }
                 self::populateSuperglobals(
-                    strtoupper($method),
+                    $method,
                     $target,
                     $query,
                     $headers,
@@ -1051,41 +1295,42 @@ namespace Pam\Internal {
                     $parsedBody,
                     $files,
                     $context,
+                    $server,
+                    $queryString,
                 );
-                $leakSampleRate = self::serverInteger('leakDetectionSampleRate', 1024);
+                $leakSampleRate = (self::$requestConfig ?? self::requestConfig())[0];
                 $sampleLeaks = $leakSampleRate > 0
                     && count(self::$httpDispatches) === 1
                     && (self::$completedDispatches + 1) % $leakSampleRate === 0;
-                $fiberRequestId = \Pam\Async\FiberContext::get('pam.request_id', '');
-                $fiberRequestId = is_string($fiberRequestId) ? $fiberRequestId : '';
-                \Pam\Runtime\RequestScope::begin(
-                    self::contextString($context, 'requestId', $fiberRequestId),
-                    $sampleLeaks,
-                );
-                $profileRequestId = self::contextString(
-                    $context,
-                    'requestId',
-                    $fiberRequestId,
-                );
+                $profileRequestId = isset($context['requestId']) && is_string($context['requestId'])
+                    ? $context['requestId']
+                    : null;
+                if ($profileRequestId === null) {
+                    $fiberRequestId = \Pam\Async\FiberContext::get('pam.request_id', '');
+                    $profileRequestId = is_string($fiberRequestId) ? $fiberRequestId : '';
+                }
+                $requestScope = \Pam\Runtime\RequestScope::open($profileRequestId, $sampleLeaks);
                 \Pam\Diagnostics\Profiler::begin($profileRequestId);
                 if (\Pam\Diagnostics\Channel::enabled()) {
                     \Pam\Diagnostics\Channel::publish(
                         \Pam\Diagnostics\EventKind::RequestStart,
-                        ['method' => strtoupper($method), 'target' => $target],
+                        ['method' => $method, 'target' => $target],
                     );
                 }
-                $incomingSessionId = $cookies[session_name()] ?? null;
-                if (session_status() === PHP_SESSION_NONE && is_string($incomingSessionId)) {
-                    session_id($incomingSessionId);
+                if ($cookies !== []) {
+                    $incomingSessionId = $cookies[session_name()] ?? null;
+                    if (is_string($incomingSessionId) && session_status() === PHP_SESSION_NONE) {
+                        session_id($incomingSessionId);
+                    }
                 }
                 $request = self::$nativeHttpHandler === null
-                    ? new Request(strtoupper($method), $path, $query, $headers, $body)
+                    ? new Request($method, $path, $query, $headers, $body)
                     : null;
-                $handler = self::$routes[strtoupper($method)][$path] ?? null;
+                $handler = self::$routes[$method][$path] ?? null;
 
                 if (self::$psrHandler !== null) {
                     $psrResponse = self::dispatchPsr(
-                        strtoupper($method),
+                        $method,
                         $target,
                         $headers,
                         $body,
@@ -1165,9 +1410,9 @@ namespace Pam\Internal {
                         ['requestId' => $profileRequestId ?? null],
                     );
                 }
-                \Pam\Runtime\RequestScope::finish(
-                    self::serverInteger('leakThresholdBytes', 8 * 1024 * 1024),
-                );
+                if (isset($requestScope)) {
+                    $requestScope->end((self::$requestConfig ?? self::requestConfig())[1]);
+                }
                 while (ob_get_level() > $outputLevel) {
                     ob_end_clean();
                 }
@@ -1179,7 +1424,7 @@ namespace Pam\Internal {
                 // response code immediately before every logical request.
                 $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
                 $_SESSION = [];
-                \Pam\Observability\Telemetry::endRequest();
+                \Pam\Observability\Telemetry::endRequestBeforeContextClear();
                 if (isset($profileRequestId)) {
                     \Pam\Diagnostics\Profiler::finish($profileRequestId);
                 }
@@ -1194,7 +1439,7 @@ namespace Pam\Internal {
                 foreach ($temporaryUploads as $temporaryUpload) {
                     @unlink($temporaryUpload);
                 }
-                unset($request, $response, $handler, $result, $psrResponse);
+                unset($request, $response, $handler, $result, $psrResponse, $requestScope);
             }
 
             return $serialized;
@@ -1231,8 +1476,13 @@ namespace Pam\Internal {
                 $serialized = self::internalDispatchError($error);
             } finally {
                 $preserveOutputBuffers = $dispatch->fiber->isSuspended()
-                    && class_exists(\Pam\Laravel\ResponseFactory::class, false)
-                    && \Pam\Laravel\ResponseFactory::isStreaming();
+                    && (
+                        \Pam\Http\Response::isStreamingOutput()
+                        || (
+                            class_exists(\Pam\Laravel\ResponseFactory::class, false)
+                            && \Pam\Laravel\ResponseFactory::isStreaming()
+                        )
+                    );
                 if ($preserveOutputBuffers) {
                     $dispatch->outputBufferBaseLevel ??= $outputLevel;
                 } else {
@@ -1268,6 +1518,17 @@ namespace Pam\Internal {
                     ],
                 );
 
+                if ($dispatch->native && $suspension->socket >= 0) {
+                    // One socket wait: kind byte (1 read, 2 write), descriptor, timeout.
+                    return "\x89PAM\x02" . pack(
+                        'CVP',
+                        $suspension->socketWrite ? 2 : 1,
+                        $suspension->socket,
+                        is_finite($suspension->resumeAt)
+                            ? max(0, (int) ceil(($suspension->resumeAt - microtime(true)) * 1_000_000))
+                            : PHP_INT_MAX,
+                    );
+                }
                 return json_encode([
                     'state' => HttpDispatchState::Suspended->value,
                     'operation' => $suspension->export(),
@@ -1319,7 +1580,7 @@ namespace Pam\Internal {
             $_SERVER = is_array($dispatch->globals['_SERVER'] ?? null) ? $dispatch->globals['_SERVER'] : [];
             $_SESSION = is_array($dispatch->globals['_SESSION'] ?? null) ? $dispatch->globals['_SESSION'] : [];
 
-            header_remove();
+            self::resetNativeResponse();
             foreach ($dispatch->nativeHeaders as $header) {
                 header($header, false);
             }
@@ -1333,18 +1594,59 @@ namespace Pam\Internal {
             }
         }
 
+        /**
+         * `php-pam-<pid namespace>-<pid>-`, the prefix of the transport's
+         * streamed uploads: files a worker could not delete at the end of the
+         * request (it exited on a wedged request or crashed) are deleted by
+         * the next worker or by the cluster master.
+         */
+        private static function temporaryUploadPrefix(): string
+        {
+            static $prefix = null;
+            static $pid = null;
+            // A worker forked from a booted zygote must not reuse the
+            // zygote's PID in its prefix.
+            if ($prefix === null || $pid !== getmypid()) {
+                $pid = getmypid();
+                $namespace = @readlink('/proc/self/ns/pid');
+                $namespace = is_string($namespace) ? preg_replace('/\D+/', '', $namespace) : '';
+                $prefix = 'php-pam-' . ($namespace === '' || $namespace === null ? '0' : $namespace)
+                    . '-' . getmypid() . '-';
+            }
+            return $prefix;
+        }
+
+        /**
+         * Resets the SAPI header bag, the raw `HTTP/` status line and the
+         * response code. header_remove() keeps a status line sent with
+         * header('HTTP/1.1 ...') (Symfony's Response::send() does), and on
+         * PHP 8.5 http_response_code() then warns, which an application error
+         * handler turns into a failed request.
+         */
+        private static function resetNativeResponse(int $statusCode = 200): void
+        {
+            self::$nativeReset ??= function_exists('pam_native_reset_response');
+            if (self::$nativeReset) {
+                pam_native_reset_response($statusCode);
+                return;
+            }
+            header_remove();
+            @http_response_code($statusCode);
+        }
+
         private static function clearHttpEnvironment(): void
         {
-            if (session_status() === PHP_SESSION_ACTIVE) {
+            $sessionStatus = session_status();
+            if ($sessionStatus === PHP_SESSION_ACTIVE) {
                 session_write_close();
+                $sessionStatus = session_status();
             }
-            if (session_status() === PHP_SESSION_NONE && session_id() !== '') {
+            if ($sessionStatus === PHP_SESSION_NONE && session_id() !== '') {
                 session_id('');
             }
             $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
             $_SESSION = [];
-            header_remove();
-            http_response_code(200);
+            self::resetNativeResponse();
         }
 
         private static function mergeCapturedOutput(string $serialized, string $output): string
@@ -1370,6 +1672,15 @@ namespace Pam\Internal {
             $headers = $response['headers'];
             $body = $response['body'];
             $chunks = $response['chunks'] ?? [];
+            self::$nativeEncoder ??= function_exists('pam_native_encode_http_response');
+            if (self::$nativeEncoder) {
+                // Same bytes as below; null when a limit or value needs the
+                // PHP path (and its exceptions).
+                $encoded = \pam_native_encode_http_response($status, $headers, $body, $chunks);
+                if ($encoded !== null) {
+                    return $encoded;
+                }
+            }
             if ($status < 100 || $status > 999 || count($headers) > 65535) {
                 throw new \UnexpectedValueException('HTTP response metadata exceeds the native protocol limits.');
             }
@@ -1506,6 +1817,7 @@ namespace Pam\Internal {
 
         /**
          * @param array<string, list<string>> $headers
+         * @param array<array-key, mixed>|null $multipart
          * @return array{
          *   array<string, string>,
          *   array<array-key, mixed>|null,
@@ -1514,7 +1826,7 @@ namespace Pam\Internal {
          *   list<string>
          * }
          */
-        private static function requestData(array $headers, string $body): array
+        private static function requestData(array $headers, string $body, ?array $multipart = null): array
         {
             $cookies = [];
             foreach ($headers['cookie'] ?? [] as $line) {
@@ -1538,6 +1850,9 @@ namespace Pam\Internal {
             } elseif (str_starts_with($normalizedContentType, 'application/json') && $body !== '') {
                 $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
                 $parsedBody = is_array($decoded) ? $decoded : null;
+            } elseif ($multipart !== null) {
+                // The transport already streamed the body: files are on disk.
+                [$parsedBody, $files, $uploads, $temporaryUploads] = self::streamedMultipart($multipart);
             } elseif (str_starts_with($normalizedContentType, 'multipart/form-data')) {
                 [$parsedBody, $files, $uploads, $temporaryUploads] = self::parseMultipart($contentType, $body);
             }
@@ -1546,7 +1861,7 @@ namespace Pam\Internal {
         }
 
         /** @return array{
-         *   array<string, string>,
+         *   array<array-key, mixed>,
          *   array<string, array<string, int|string>>,
          *   array<string, \Psr\Http\Message\UploadedFileInterface>,
          *   list<string>
@@ -1558,67 +1873,236 @@ namespace Pam\Internal {
                 throw new \InvalidArgumentException('Multipart request is missing its boundary.');
             }
             $boundary = $matches[1] !== '' ? $matches[1] : trim($matches[2]);
-            $fields = [];
+            $delimiter = '--' . $boundary;
+            $fieldPairs = [];
             $files = [];
             $uploads = [];
             $temporaryUploads = [];
 
-            foreach (explode('--' . $boundary, $body) as $part) {
-                $part = ltrim($part, "\r\n");
-                $part = preg_replace('/\r\n$/', '', $part) ?? $part;
-                if ($part === '' || $part === '--') {
+            // Offsets instead of explode(): a large upload is copied once,
+            // in bounded slices, straight into its temporary file.
+            $length = strlen($body);
+            $position = strpos($body, $delimiter);
+            while ($position !== false) {
+                $position += strlen($delimiter);
+                if ($position + 2 <= $length && substr_compare($body, '--', $position, 2) === 0) {
+                    break;
+                }
+                if ($position + 2 <= $length && substr_compare($body, "\r\n", $position, 2) === 0) {
+                    $position += 2;
+                } elseif ($position < $length && $body[$position] === "\n") {
+                    ++$position;
+                }
+                $next = strpos($body, "\r\n" . $delimiter, $position);
+                $partEnd = $next;
+                $nextDelimiter = $next === false ? false : $next + 2;
+                if ($next === false) {
+                    $nextDelimiter = strpos($body, $delimiter, $position);
+                    if ($nextDelimiter === false) {
+                        break;
+                    }
+                    $partEnd = $nextDelimiter;
+                }
+                $headerEnd = strpos($body, "\r\n\r\n", $position);
+                if ($headerEnd === false || $headerEnd > $partEnd) {
+                    $position = $nextDelimiter;
                     continue;
                 }
-                [$rawHeaders, $contents] = array_pad(explode("\r\n\r\n", $part, 2), 2, '');
                 $partHeaders = [];
-                foreach (explode("\r\n", $rawHeaders) as $line) {
+                foreach (explode("\r\n", substr($body, $position, $headerEnd - $position)) as $line) {
                     if (!str_contains($line, ':')) {
                         continue;
                     }
                     [$name, $value] = explode(':', $line, 2);
                     $partHeaders[strtolower(trim($name))] = trim($value);
                 }
+                $contentStart = $headerEnd + 4;
+                $contentLength = $partEnd - $contentStart;
+                $position = $nextDelimiter;
+
                 $disposition = $partHeaders['content-disposition'] ?? '';
                 if (preg_match('/(?:^|;)\s*name="([^"]+)"/', $disposition, $nameMatch) !== 1) {
                     continue;
                 }
                 $name = $nameMatch[1];
                 if (preg_match('/(?:^|;)\s*filename="([^"]*)"/', $disposition, $filenameMatch) !== 1) {
-                    $fields[$name] = $contents;
+                    $fieldPairs[] = rawurlencode($name) . '=' . rawurlencode(
+                        substr($body, $contentStart, $contentLength),
+                    );
                     continue;
                 }
 
                 $filename = basename(str_replace('\\', '/', $filenameMatch[1]));
                 $mediaType = $partHeaders['content-type'] ?? 'application/octet-stream';
-                $temporary = tempnam(sys_get_temp_dir(), 'pam-upload-');
-                if ($temporary === false || file_put_contents($temporary, $contents) === false) {
+                $temporary = tempnam(sys_get_temp_dir(), self::temporaryUploadPrefix());
+                $handle = $temporary === false ? false : fopen($temporary, 'wb');
+                if ($temporary === false || $handle === false) {
                     throw new \RuntimeException('Unable to persist a temporary upload.');
                 }
                 $temporaryUploads[] = $temporary;
-                $size = strlen($contents);
-                $files[$name] = [
+                try {
+                    for ($offset = 0; $offset < $contentLength; $offset += 1_048_576) {
+                        $slice = substr($body, $contentStart + $offset, min(1_048_576, $contentLength - $offset));
+                        if (fwrite($handle, $slice) !== strlen($slice)) {
+                            throw new \RuntimeException('Unable to persist a temporary upload.');
+                        }
+                    }
+                } finally {
+                    fclose($handle);
+                }
+                $file = [
                     'name' => $filename,
                     'full_path' => $filename,
                     'type' => $mediaType,
                     'tmp_name' => $temporary,
                     'error' => UPLOAD_ERR_OK,
-                    'size' => $size,
+                    'size' => $contentLength,
                 ];
+                [$base, $path] = self::multipartFieldPath($name);
+                foreach ($file as $property => $value) {
+                    // PHP's $_FILES layout for `name[a][]`: [name => [property => [a => [...]]]].
+                    self::assignPath($files, [$base, $property, ...$path], $value);
+                }
                 if (class_exists(PsrUploadedFile::class)) {
                     $resource = fopen($temporary, 'rb');
                     if ($resource === false) {
                         throw new \RuntimeException('Unable to open a temporary upload.');
                     }
-                    $uploads[$name] = new PsrUploadedFile(
+                    self::assignPath($uploads, [$base, ...$path], new PsrUploadedFile(
                         new PsrStream($resource),
-                        $size,
+                        $contentLength,
                         UPLOAD_ERR_OK,
                         $filename,
                         $mediaType,
-                    );
+                    ));
                 }
             }
+
+            // parse_str() applies exactly PHP's rules for `a[]`, `a[b][c]`, ...
+            $fields = [];
+            if ($fieldPairs !== []) {
+                parse_str(implode('&', $fieldPairs), $fields);
+            }
+
+            /** @var array<string, array<string, int|string>> $files */
+            /** @var array<string, \Psr\Http\Message\UploadedFileInterface> $uploads */
             return [$fields, $files, $uploads, $temporaryUploads];
+        }
+
+        /**
+         * Builds $_POST and $_FILES from a body the transport streamed to
+         * temporary files, the same way PHP's rfc1867 handler does.
+         *
+         * @param array<array-key, mixed> $multipart
+         * @return array{
+         *   array<array-key, mixed>,
+         *   array<string, array<string, int|string>>,
+         *   array<string, \Psr\Http\Message\UploadedFileInterface>,
+         *   list<string>
+         * }
+         */
+        private static function streamedMultipart(array $multipart): array
+        {
+            $fields = [];
+            if (($multipart['postLimitExceeded'] ?? false) === true) {
+                return [$fields, [], [], []];
+            }
+            $encoded = $multipart['fields'] ?? '';
+            if (is_string($encoded) && $encoded !== '') {
+                parse_str($encoded, $fields);
+            }
+            /** @var array<array-key, mixed> $files */
+            $files = [];
+            /** @var array<array-key, mixed> $uploads */
+            $uploads = [];
+            $temporaryUploads = [];
+            $manifest = $multipart['files'] ?? null;
+            foreach (is_array($manifest) ? $manifest : [] as $upload) {
+                if (!is_array($upload) || !is_string($upload['field'] ?? null)) {
+                    continue;
+                }
+                $temporary = is_string($upload['tmpName'] ?? null) ? $upload['tmpName'] : '';
+                $error = is_int($upload['error'] ?? null) ? $upload['error'] : UPLOAD_ERR_NO_FILE;
+                $size = is_int($upload['size'] ?? null) ? $upload['size'] : 0;
+                $filename = is_string($upload['name'] ?? null) ? $upload['name'] : '';
+                $mediaType = is_string($upload['type'] ?? null) ? $upload['type'] : '';
+                $file = [
+                    'name' => $filename,
+                    'full_path' => is_string($upload['fullPath'] ?? null) ? $upload['fullPath'] : $filename,
+                    'type' => $mediaType,
+                    'tmp_name' => $temporary,
+                    'error' => $error,
+                    'size' => $size,
+                ];
+                if ($temporary !== '') {
+                    $temporaryUploads[] = $temporary;
+                }
+                [$base, $path] = self::multipartFieldPath($upload['field']);
+                foreach ($file as $property => $value) {
+                    self::assignPath($files, [$base, $property, ...$path], $value);
+                }
+                if (class_exists(PsrUploadedFile::class)) {
+                    $resource = $temporary !== '' ? fopen($temporary, 'rb') : fopen('php://temp', 'rb');
+                    if ($resource === false) {
+                        throw new \RuntimeException('Unable to open a temporary upload.');
+                    }
+                    self::assignPath($uploads, [$base, ...$path], new PsrUploadedFile(
+                        new PsrStream($resource),
+                        $size,
+                        $error,
+                        $filename,
+                        $mediaType,
+                    ));
+                }
+            }
+
+            /** @var array<string, array<string, int|string>> $files */
+            /** @var array<string, \Psr\Http\Message\UploadedFileInterface> $uploads */
+            return [$fields, $files, $uploads, $temporaryUploads];
+        }
+
+        /** @return array{string, list<string|null>} base name and nested keys (null appends) */
+        private static function multipartFieldPath(string $name): array
+        {
+            $bracket = strpos($name, '[');
+            if ($bracket === false || $bracket === 0 || !str_ends_with($name, ']')) {
+                return [$name, []];
+            }
+            preg_match_all('/\[([^\[\]]*)\]/', substr($name, $bracket), $keys);
+
+            return [
+                substr($name, 0, $bracket),
+                array_map(static fn (string $key): ?string => $key === '' ? null : $key, $keys[1]),
+            ];
+        }
+
+        /**
+         * @param array<array-key, mixed> $target
+         * @param list<string|null> $path
+         */
+        private static function assignPath(array &$target, array $path, mixed $value): void
+        {
+            $key = array_shift($path);
+            if ($path === []) {
+                if ($key === null) {
+                    $target[] = $value;
+                } else {
+                    $target[$key] = $value;
+                }
+                return;
+            }
+            if ($key === null) {
+                $target[] = [];
+                $key = array_key_last($target);
+            } elseif (!isset($target[$key]) || !is_array($target[$key])) {
+                $target[$key] = [];
+            }
+            $child = $target[$key];
+            if (!is_array($child)) {
+                $child = [];
+            }
+            self::assignPath($child, $path, $value);
+            $target[$key] = $child;
         }
 
         /**
@@ -1628,6 +2112,7 @@ namespace Pam\Internal {
          * @param array<array-key, mixed>|null $parsedBody
          * @param array<string, array<string, int|string>> $files
          * @param array<string, mixed> $context
+         * @param array<string, scalar|null>|null $server
          */
         private static function populateSuperglobals(
             string $method,
@@ -1638,16 +2123,27 @@ namespace Pam\Internal {
             ?array $parsedBody,
             array $files,
             array $context,
+            ?array $server = null,
+            ?string $queryString = null,
         ): void {
             $_GET = $query;
             $_POST = is_array($parsedBody) ? $parsedBody : [];
             $_COOKIE = $cookies;
             $_FILES = $files;
-            $_REQUEST = [...$_GET, ...$_POST, ...$_COOKIE];
+            $_REQUEST = $_POST === [] && $_COOKIE === [] ? $_GET : [...$_GET, ...$_POST, ...$_COOKIE];
+            if ($server !== null) {
+                // Built by the extension with the same keys and order as below.
+                $_SERVER = $server;
+                \Pam\Observability\Telemetry::beginRequest(
+                    (string) $server['PAM_REQUEST_ID'],
+                    (string) $server['PAM_TRACEPARENT'],
+                );
+                return;
+            }
             $_SERVER = [
                 'REQUEST_METHOD' => $method,
                 'REQUEST_URI' => $target,
-                'QUERY_STRING' => (string) (parse_url($target, PHP_URL_QUERY) ?? ''),
+                'QUERY_STRING' => $queryString ?? (string) (parse_url($target, PHP_URL_QUERY) ?? ''),
                 'SERVER_PROTOCOL' => 'HTTP/' . self::contextString($context, 'protocolVersion', '1.1'),
                 'REMOTE_ADDR' => self::contextString($context, 'remoteAddress', ''),
                 'REMOTE_PORT' => self::contextInt($context, 'remotePort', 0),
@@ -1662,6 +2158,10 @@ namespace Pam\Internal {
                 $_SERVER['PAM_TRACEPARENT'],
             );
             foreach ($headers as $name => $values) {
+                if (str_contains((string) $name, '_')) {
+                    // Would collide with the dashed name (audit M13).
+                    continue;
+                }
                 $serverName = match ($name) {
                     'content-type' => 'CONTENT_TYPE',
                     'content-length' => 'CONTENT_LENGTH',
@@ -1786,10 +2286,27 @@ namespace Pam\Internal {
         public static function registerSocketAdapter(Adapter $adapter): void
         {
             self::$socketAdapter = $adapter;
+            self::$nodeId = self::socketNodeId();
+        }
+
+        private static function socketNodeId(): string
+        {
             $configuredNode = getenv('PAM_NODE_ID');
-            self::$nodeId = is_string($configuredNode) && $configuredNode !== ''
+
+            return is_string($configuredNode) && $configuredNode !== ''
                 ? $configuredNode
                 : sprintf('%s:%s:%d', gethostname() ?: 'localhost', getenv('PAM_WORKER_ID') ?: 'standalone', getmypid());
+        }
+
+        /**
+         * @internal Process-bound runtime state of a worker forked from a
+         * booted zygote: its node identity carries its own worker id and PID.
+         */
+        public static function resetAfterFork(): void
+        {
+            if (self::$socketAdapter !== null) {
+                self::$nodeId = self::socketNodeId();
+            }
         }
 
         public static function onSocketEvent(string $socketId, string $event, callable $handler): void
@@ -2082,15 +2599,10 @@ namespace Pam\Internal {
         private static function collectRequestMemory(): void
         {
             self::$completedDispatches++;
-
-            $configuredCyclesEvery = self::$server['gcCollectCyclesEvery'] ?? 256;
-            $cyclesEvery = is_int($configuredCyclesEvery) ? $configuredCyclesEvery : 256;
+            [, , $cyclesEvery, $cachesEvery] = self::$requestConfig ?? self::requestConfig();
             if ($cyclesEvery > 0 && self::$completedDispatches % $cyclesEvery === 0) {
                 gc_collect_cycles();
             }
-
-            $configuredCachesEvery = self::$server['gcMemCachesEvery'] ?? 1024;
-            $cachesEvery = is_int($configuredCachesEvery) ? $configuredCachesEvery : 1024;
             if ($cachesEvery > 0 && self::$completedDispatches % $cachesEvery === 0) {
                 gc_mem_caches();
             }
@@ -2099,6 +2611,73 @@ namespace Pam\Internal {
 }
 
 namespace Pam {
+    /**
+     * Fork lifecycle of a post-boot zygote (`PAM_PREFORK_BOOT=app`, the
+     * default for Laravel Octane): the application boots once in the zygote
+     * and every worker is forked from that booted state.
+     *
+     * PAM already resets what it can generically: PRNG seeds (mt_rand, rand,
+     * shuffle, lcg_value, uniqid), timers, inherited file offsets, and any
+     * socket still open at fork time is disconnected so no two processes ever
+     * share a connection. Frameworks register callbacks for the rest:
+     *
+     *  - beforeFork(): runs once in the zygote before the first fork. Close
+     *    connections cleanly here (database, Redis, brokers) so workers
+     *    reconnect lazily.
+     *  - afterFork(): runs in every worker right after its fork, with its
+     *    PAM_WORKER_ID and other per-worker environment already set.
+     *
+     * Both are harmless when the application is not forked: the callbacks
+     * simply never run.
+     */
+    final class Fork
+    {
+        /** @var list<callable> */
+        private static array $before = [];
+
+        /** @var list<callable> */
+        private static array $after = [];
+
+        private static bool $forked = false;
+
+        public static function beforeFork(callable $callback): void
+        {
+            self::$before[] = $callback;
+        }
+
+        public static function afterFork(callable $callback): void
+        {
+            self::$after[] = $callback;
+        }
+
+        /** Whether this worker was forked from a booted application. */
+        public static function isForkedWorker(): bool
+        {
+            return self::$forked;
+        }
+
+        /** @internal Called by PAM in the zygote, once, before the first fork. */
+        public static function prepare(): void
+        {
+            foreach (self::$before as $callback) {
+                $callback();
+            }
+            // Objects released by the hooks (PDO, sockets) close now, in the
+            // zygote, instead of being shared with every worker.
+            gc_collect_cycles();
+        }
+
+        /** @internal Called by PAM in every worker right after its fork. */
+        public static function forked(): void
+        {
+            self::$forked = true;
+            \Pam\Internal\Runtime::resetAfterFork();
+            foreach (self::$after as $callback) {
+                $callback();
+            }
+        }
+    }
+
     $arguments = $GLOBALS['argv'] ?? [];
     $script = is_array($arguments) && isset($arguments[0]) && is_string($arguments[0])
         ? $arguments[0]
@@ -2107,4 +2686,22 @@ namespace Pam {
     $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'];
     $_SERVER['SCRIPT_FILENAME'] = $_SERVER['PHP_SELF'];
     unset($arguments, $script);
+}
+
+namespace {
+    if (!function_exists('pam_on_fork')) {
+        /** Runs `$callback` in every worker forked from a booted zygote. */
+        function pam_on_fork(callable $callback): void
+        {
+            \Pam\Fork::afterFork($callback);
+        }
+    }
+
+    if (!function_exists('pam_before_fork')) {
+        /** Runs `$callback` once in a booted zygote before workers are forked. */
+        function pam_before_fork(callable $callback): void
+        {
+            \Pam\Fork::beforeFork($callback);
+        }
+    }
 }

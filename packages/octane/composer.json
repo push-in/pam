@@ -6,12 +6,14 @@
     "keywords": [
         "laravel",
         "octane",
+        "octane-server",
         "pam",
         "performance",
         "runtime"
     ],
-    "homepage": "https://github.com/push-in/pam-octane",
+    "homepage": "https://pamphp.com/laravel/octane/",
     "support": {
+        "docs": "https://pamphp.com/laravel/octane/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/pam-octane"
     },
@@ -24,6 +26,7 @@
         "bin/pam-octane"
     ],
     "require-dev": {
+        "laravel/pint": "^1.20",
         "orchestra/testbench": "^10.0|^11.0",
         "phpstan/phpstan": "^2.2",
         "phpunit/phpunit": "^12.5|^13.0"
@@ -78,8 +81,10 @@
     },
     "scripts": {
         "analyse": "phpstan analyse --no-progress",
+        "style": "pint --test --config=tests/tools/pint.json",
         "test": "phpunit --colors=always",
         "verify": [
+            "@style",
             "@analyse",
             "@test"
         ]

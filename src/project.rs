@@ -115,6 +115,20 @@ struct CleanupReport<'a> {
 }
 
 pub fn clean(context: &ProjectContext, all: bool, dry_run: bool, json: bool) -> Result<u8, String> {
+    clean_with_output(context, all, dry_run, json, true)
+}
+
+pub fn clean_after_dev(context: &ProjectContext) -> Result<u8, String> {
+    clean_with_output(context, true, false, false, false)
+}
+
+fn clean_with_output(
+    context: &ProjectContext,
+    all: bool,
+    dry_run: bool,
+    json: bool,
+    emit_report: bool,
+) -> Result<u8, String> {
     let root = fs::canonicalize(&context.root).map_err(|error| {
         format!(
             "cannot resolve project root {}: {error}",
@@ -215,6 +229,9 @@ pub fn clean(context: &ProjectContext, all: bool, dry_run: bool, json: bool) -> 
         files,
         entries: &entries,
     };
+    if !emit_report {
+        return Ok(0);
+    }
     if json {
         println!(
             "{}",
@@ -881,6 +898,11 @@ pub fn registered_commands(context: &ProjectContext) -> Result<Vec<RegisteredCom
         &mut commands,
     )?;
     let vendor_directory = crate::composer::discover(&context.root)?
+        // A project with its own composer.json must never inherit commands from
+        // an installed vendor directory belonging to an ancestor monorepo.
+        // Composer discovery intentionally walks upwards for PHP entrypoints,
+        // so command discovery constrains that result to this project root.
+        .filter(|composer| composer.root == context.root)
         .map(|composer| composer.vendor_directory)
         .unwrap_or_else(|| context.root.join("vendor"));
     let installed = vendor_directory.join("composer/installed.json");
@@ -907,8 +929,23 @@ pub fn registered_commands(context: &ProjectContext) -> Result<Vec<RegisteredCom
                     .or_else(|| package.get("install_path"))
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or(".");
-                let package_root = vendor_directory.join("composer").join(install_path);
-                collect_commands(extra, &package_root, &context.root, &mut commands)?;
+                // A package deleted from vendor (or a dangling path
+                // repository link) provides no commands: Composer itself
+                // must still run to install it again.
+                if !vendor_directory
+                    .join("composer")
+                    .join(install_path)
+                    .exists()
+                {
+                    continue;
+                }
+                let package_root =
+                    package_command_root(&vendor_directory, install_path, &context.root)?;
+                // A package's commands must stay inside that package. Composer
+                // path repositories install packages as symlinks to a checkout
+                // elsewhere, so the boundary is the resolved package, not the
+                // project directory.
+                collect_commands(extra, &package_root, &package_root, &mut commands)?;
             }
         }
     }
@@ -952,6 +989,44 @@ fn collect_manifest_commands(
         collect_commands(commands, base, project_root, output)?;
     }
     Ok(())
+}
+
+/// Resolves the directory that bounds a package's commands. The package may be
+/// a symlink to a checkout outside the project (Composer path repositories),
+/// but it must not resolve to a directory broad enough to make the boundary
+/// meaningless: the filesystem root, the user's home, or the project itself or
+/// one of its ancestors.
+fn package_command_root(
+    vendor_directory: &Path,
+    install_path: &str,
+    project_root: &Path,
+) -> Result<PathBuf, String> {
+    if Path::new(install_path).is_absolute() {
+        return Err(format!(
+            "package install path {install_path:?} must be relative to the vendor directory"
+        ));
+    }
+    let package_root = vendor_directory
+        .join("composer")
+        .join(install_path)
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve package {install_path:?}: {error}"))?;
+    let project_root = project_root
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve {}: {error}", project_root.display()))?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|home| home.canonicalize().ok());
+    if package_root.parent().is_none()
+        || home.as_deref() == Some(package_root.as_path())
+        || project_root.starts_with(&package_root)
+    {
+        return Err(format!(
+            "package {install_path:?} resolves to {}, which is too broad to bound its commands",
+            package_root.display()
+        ));
+    }
+    Ok(package_root)
 }
 
 fn collect_commands(
@@ -1507,6 +1582,110 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].name, "tool:run");
         assert!(matches!(commands[0].target, CommandTarget::PhpScript(_)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loads_commands_of_a_symlinked_path_repository_package() {
+        let root = temporary("symlinked-package-commands");
+        let project = root.join("app");
+        let checkout = root.join("checkout/tool");
+        fs::create_dir_all(checkout.join("bin")).unwrap();
+        fs::write(checkout.join("bin/tool.php"), "<?php\n").unwrap();
+        fs::create_dir_all(project.join("vendor/composer")).unwrap();
+        fs::create_dir_all(project.join("vendor/pushinbr")).unwrap();
+        std::os::unix::fs::symlink(&checkout, project.join("vendor/pushinbr/tool")).unwrap();
+        fs::write(project.join("composer.json"), r#"{"name":"app/desktop"}"#).unwrap();
+        fs::write(project.join("vendor/autoload.php"), "<?php\n").unwrap();
+        fs::write(
+            project.join("pam.json"),
+            r#"{"schema":1,"type":1,"name":"Linked"}"#,
+        )
+        .unwrap();
+        fs::write(
+            project.join("vendor/composer/installed.json"),
+            r#"{"packages":[{"name":"pushinbr/tool","install-path":"../pushinbr/tool","extra":{"pam":{"commands":{"tool:run":{"script":"bin/tool.php"}}}}}]}"#,
+        )
+        .unwrap();
+        let context = discover(&project).unwrap();
+        let commands = registered_commands(&context).unwrap();
+        assert_eq!(commands.len(), 1);
+
+        // Leaving the package itself is still refused.
+        fs::write(root.join("checkout/outside.php"), "<?php\n").unwrap();
+        fs::write(
+            project.join("vendor/composer/installed.json"),
+            r#"{"packages":[{"name":"pushinbr/tool","install-path":"../pushinbr/tool","extra":{"pam":{"commands":{"tool:run":{"script":"../outside.php"}}}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            registered_commands(&context)
+                .unwrap_err()
+                .contains("escapes")
+        );
+
+        // A package that resolves to an ancestor of the project is refused.
+        fs::remove_file(project.join("vendor/pushinbr/tool")).unwrap();
+        std::os::unix::fs::symlink(&root, project.join("vendor/pushinbr/tool")).unwrap();
+        fs::write(
+            project.join("vendor/composer/installed.json"),
+            r#"{"packages":[{"name":"pushinbr/tool","install-path":"../pushinbr/tool","extra":{"pam":{"commands":{"tool:run":{"script":"checkout/tool/bin/tool.php"}}}}}]}"#,
+        )
+        .unwrap();
+        assert!(
+            registered_commands(&context)
+                .unwrap_err()
+                .contains("too broad")
+        );
+
+        // An absolute install path is refused.
+        fs::write(
+            project.join("vendor/composer/installed.json"),
+            format!(
+                r#"{{"packages":[{{"name":"pushinbr/tool","install-path":{:?},"extra":{{"pam":{{"commands":{{"tool:run":{{"script":"bin/tool.php"}}}}}}}}}}]}}"#,
+                checkout.display().to_string()
+            ),
+        )
+        .unwrap();
+        assert!(
+            registered_commands(&context)
+                .unwrap_err()
+                .contains("must be relative")
+        );
+
+        // A package deleted from vendor offers no commands and blocks nothing
+        // (`pam composer install` must still run Composer to restore it).
+        fs::remove_file(project.join("vendor/pushinbr/tool")).unwrap();
+        fs::write(
+            project.join("vendor/composer/installed.json"),
+            r#"{"packages":[{"name":"pushinbr/tool","install-path":"../pushinbr/tool","extra":{"pam":{"commands":{"tool:run":{"script":"bin/tool.php"}}}}}]}"#,
+        )
+        .unwrap();
+        assert!(registered_commands(&context).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn does_not_inherit_package_commands_from_an_ancestor_vendor() {
+        let root = temporary("nested-composer-commands");
+        let project = root.join("packages/app");
+        fs::create_dir_all(root.join("vendor/pushinbr/tool/bin")).unwrap();
+        fs::create_dir_all(root.join("vendor/composer")).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(root.join("composer.json"), r#"{"name":"workspace/root"}"#).unwrap();
+        fs::write(root.join("vendor/autoload.php"), "<?php\n").unwrap();
+        fs::write(root.join("vendor/pushinbr/tool/bin/tool.php"), "<?php\n").unwrap();
+        fs::write(
+            root.join("vendor/composer/installed.json"),
+            r#"{"packages":[{"name":"pushinbr/tool","install-path":"../pushinbr/tool","extra":{"pam":{"commands":{"android:diagnostics":{"script":"bin/tool.php"}}}}}]}"#,
+        )
+        .unwrap();
+        fs::write(project.join("composer.json"), r#"{"name":"app/native"}"#).unwrap();
+        fs::write(project.join("pam-native.json"), "{}").unwrap();
+
+        let context = discover(&project).unwrap();
+        assert!(registered_commands(&context).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

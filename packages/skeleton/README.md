@@ -1,7 +1,7 @@
-# Pam application
+# Nimbus application
 
-> This branch targets PAM API 2.0. Use the published `1.x` skeleton until the
-> PAM API 2.0 prerelease is available on Packagist.
+The starter API application for [Nimbus](https://github.com/push-in/nimbus) on
+the PAM runtime.
 
 ## Start here
 
@@ -11,25 +11,26 @@ the runtime itself. Install PAM first, then create the project through PAM:
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 60 --max-filesize 1048576 -fsSL \
-    https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+    https://pamphp.com/install | sh
 
 pam doctor
 pam init my-app
 cd my-app
 pam composer install
 mkdir -p storage && touch storage/database.sqlite
+export DB_CONNECTION=sqlite DB_DATABASE=$PWD/storage/database.sqlite
 pam composer migrate
 pam composer dev
 ```
 
 The API starts at `http://127.0.0.1:3000`.
 
-The starter intentionally demonstrates the structured PAM API path: a named
+The starter demonstrates the structured Nimbus path: a named
 controller method orchestrates a service and returns a JSON Resource. Closures
 remain available for small endpoints, but application rules should live in
 services and persistence should live in repositories.
 
-It also ships an executable Eloquent vertical slice:
+It also ships an executable Arcano ORM vertical slice:
 
 ```bash
 curl -X POST http://127.0.0.1:3000/api/products \
@@ -40,10 +41,29 @@ curl http://127.0.0.1:3000/api/products
 
 `ProductController` stays thin, `StoreProductRequest` validates and hydrates a
 typed DTO, `ProductService` owns the use case, `ProductRepository` isolates
-Eloquent persistence, and `ProductResource` owns the response contract. Product
+Arcano persistence, and `ProductResource` owns the response contract. Product
 statuses are sequential integer-backed enum values (`1` active, `2` archived).
 Creation returns `201 Created`; resources may select any valid HTTP status while
-retaining PAM API's consistent `data` envelope.
+retaining Nimbus' consistent `data` envelope.
+
+`GET /health` answers while the process is up; `GET /ready` checks the
+database and answers 503 while a worker drains (SIGTERM, reload), so load
+balancers stop sending it traffic. Metrics, OpenTelemetry and Sentry stay off
+until `NIMBUS_METRICS=1`, the `OTEL_*` variables or `SENTRY_DSN` are set; they
+come from `pushinbr/nimbus-otel` and `pushinbr/nimbus-sentry`, the only Nimbus
+packages the skeleton requires besides the core. Views, Redis, broadcasting,
+OpenAPI and the other integrations are separate packages
+(`pam composer require pushinbr/nimbus-redis`, ...).
+
+The `Dockerfile` builds a production image on the official PAM release:
+dependencies without dev packages, warmed caches, and a distroless runtime that
+runs as an unprivileged user with a health check:
+
+```bash
+docker build -t my-api .
+docker run --read-only --tmpfs /tmp -p 3000:3000 \
+    -e DB_CONNECTION=sqlite -e DB_DATABASE=/tmp/database.sqlite my-api
+```
 
 Run the in-memory application test inside Pam's Embed SAPI:
 
@@ -51,29 +71,64 @@ Run the in-memory application test inside Pam's Embed SAPI:
 pam composer test
 ```
 
+`tests/ApplicationTest.php` extends `Nimbus\Testing\TestCase` with `RefreshDatabase`: every test
+migrates an in-memory SQLite database and rolls back what it wrote. `ProductFactory` builds
+products with Faker; `pam composer seed` runs `database/seeders/DatabaseSeeder.php`.
+
 The generated application and this published skeleton share the same source
 files:
 
 ```text
-index.php
-src/
-├── Domain/Products/
-├── Http/{Controllers,Requests,Resources}/
-├── Models/Product.php
+app/
+├── Controllers/
+├── Data/                       # typed DTOs
+├── Models/Product.php          # #[Entity] mapped by Arcano
 ├── Providers/AppServiceProvider.php
 ├── Repositories/
+├── Requests/
+├── Resources/
 └── Services/
-database/migrations/
+database/{migrations,factories,seeders}/
 tests/{ApplicationTest.php,bootstrap.php}
+bootstrap/app.php               # builds and returns the App (no listen)
+bin/nimbus                      # bin/nimbus tinker
+routes.php                      # every route, in one file
+index.php
 ```
 
-`index.php` validates typed configuration before listening, installs secure
-response headers, and boots Eloquent from environment configuration. Migrations
-are explicit so concurrent production workers never race schema changes.
+`routes.php` receives the router as `$router`:
+
+```php
+$router->get('api/ping', [PingController::class, 'show']);
+
+$router->controller(ProductController::class, function (RouteRegistrar $router): void {
+    $router->get('api/products', 'index');
+    $router->post('api/products', 'store');
+});
+```
+
+`bootstrap/app.php` installs secure response headers and boots Arcano from
+environment configuration (`DB_*`); `index.php` validates typed configuration
+and listens. `bin/nimbus tinker` opens a PsySH shell with `$app`, `$container`,
+`$arcano` and `$orm` over the same application
+(`bin/nimbus tinker --execute='$orm->getRepository(App\Models\Product::class)->findAll()'`).
+The entities in `app/Models` are compiled into `var/cache/arcano-schema.php`;
+the cache is rebuilt when an entity changes, except with `PAM_ENV=production`.
+
+Migrations are explicit so concurrent production workers never race schema
+changes:
+
+```bash
+pam composer migrate              # run pending migrations
+pam composer migrate generate     # write a migration for changed entities
+pam composer migrate rollback 1   # revert the last migration
+pam composer migrate status       # list migrations and when they ran
+pam composer migrate cache        # rebuild the schema cache during deploy
+```
 
 ## License
 
-The PAM skeleton is open source under the
+The Nimbus skeleton is open source under the
 [Apache License 2.0](LICENSE). Application files copied from this
 skeleton and code emitted by PAM generators may be used, modified, sublicensed,
 and distributed under terms of your choice, as stated in the Additional Use

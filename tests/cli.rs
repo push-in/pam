@@ -30,6 +30,88 @@ fn run_pam_in(directory: &std::path::Path, arguments: &[&str]) -> Output {
         .expect("pam should start")
 }
 
+#[test]
+fn format_and_lint_preserve_the_default_source_target() {
+    let project = temporary_path("format-default-target");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::create_dir_all(project.join("vendor/bin")).unwrap();
+    fs::write(
+        project.join("pam.json"),
+        r#"{"schema":1,"type":2,"name":"Format target test"}"#,
+    )
+    .unwrap();
+    fs::write(project.join("src/Example.pam"), "<template></template>\n").unwrap();
+    fs::write(
+        project.join("vendor/bin/pam-native-format"),
+        "<?php file_put_contents(getcwd().'/format-arguments.txt', implode('|', array_slice($argv, 1)).PHP_EOL, FILE_APPEND);\n",
+    )
+    .unwrap();
+
+    let format = run_pam_in(&project, &["format", "--check"]);
+    assert!(
+        format.status.success(),
+        "{}",
+        String::from_utf8_lossy(&format.stderr)
+    );
+    let lint = run_pam_in(&project, &["lint"]);
+    assert!(
+        lint.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lint.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("format-arguments.txt")).unwrap(),
+        "--check|src\n--check|src\n",
+    );
+    fs::remove_dir_all(project).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn contextual_desktop_dev_delegates_without_requiring_a_project_argument() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = temporary_path("desktop-contextual-dev");
+    let package = project.join("vendor/pushinbr/pam-desktop");
+    let composer = project.join("vendor/composer");
+    fs::create_dir_all(&package).unwrap();
+    fs::create_dir_all(&composer).unwrap();
+    fs::write(
+        project.join("pam.json"),
+        r#"{"schema":1,"type":4,"name":"Desktop test"}"#,
+    )
+    .unwrap();
+    fs::write(project.join("vendor/autoload.php"), "<?php").unwrap();
+    fs::write(
+        composer.join("installed.json"),
+        r#"{"packages":[{"name":"pushinbr/pam-desktop","install-path":"../pushinbr/pam-desktop","extra":{"pam":{"commands":{"desktop":{"bin":"pam-desktop","description":"Desktop test command"}}}}}]}"#,
+    )
+    .unwrap();
+    let executable = package.join("pam-desktop");
+    fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    let mut permissions = fs::metadata(&executable).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&executable, permissions).unwrap();
+
+    let output = run_pam_in(&project, &["dev"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "dev\n.\n");
+
+    let explicit = run_pam_in(&project, &["dev", "."]);
+    assert!(
+        explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&explicit.stdout), "dev\n.\n");
+
+    fs::remove_dir_all(project).unwrap();
+}
+
 fn run_managed_pam(
     directory: &std::path::Path,
     state: &std::path::Path,
@@ -123,20 +205,6 @@ fn manager_dashboard_request(port: u16, path: &str, authorization: Option<&str>)
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     response
-}
-
-fn css_hex(styles: &str, property: &str) -> [f64; 3] {
-    let prefix = format!("{property}: #");
-    let value = styles
-        .lines()
-        .map(str::trim)
-        .find_map(|line| line.strip_prefix(&prefix))
-        .and_then(|value| value.strip_suffix(';'))
-        .unwrap_or_else(|| panic!("missing CSS color token {property}"));
-    assert_eq!(value.len(), 6, "{property} must use six hexadecimal digits");
-    let channel =
-        |offset| u8::from_str_radix(&value[offset..offset + 2], 16).unwrap() as f64 / 255.0;
-    [channel(0), channel(2), channel(4)]
 }
 
 fn contrast_ratio(foreground: [f64; 3], background: [f64; 3]) -> f64 {
@@ -2234,6 +2302,81 @@ fn executes_inline_php_with_ini_entries() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "embed|6|pam");
 }
 
+fn run_pam_with_stdin(arguments: &[&str], stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("pam should start");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn executes_a_php_script_from_stdin_like_php_cli() {
+    // PHPUnit process isolation runs `php -d ... ` and pipes the job on stdin.
+    let source = "<?php echo ini_get('precision'), '|', $argv[1] ?? 'none', '|', is_file(__FILE__) ? 'file' : 'missing';";
+    for arguments in [
+        vec!["-d", "precision=9"],
+        vec!["-d", "precision=9", "-"],
+        vec!["-d", "precision=9", "-", "--", "x"],
+    ] {
+        let output = run_pam_with_stdin(&arguments, source);
+        assert!(
+            output.status.success(),
+            "args={arguments:?} stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let expected = if arguments.len() == 5 {
+            "9|x|file"
+        } else {
+            "9|none|file"
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{arguments:?}"
+        );
+    }
+
+    let output = run_pam_with_stdin(&[], "<?php echo 'bare';");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "bare");
+}
+
+#[test]
+fn artisan_scripts_run_with_cli_identity() {
+    let project = temporary_path("artisan-identity");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("artisan"),
+        "<?php echo PHP_SAPI, '|', getenv('APP_RUNNING_IN_CONSOLE'), '|', $argv[1] ?? '';",
+    )
+    .unwrap();
+    let output = run_pam_in(&project, &["artisan", "list"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "cli|true|list",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn executes_a_php_script_given_with_dash_f() {
+    let script = temporary_path("dash-f.php");
+    fs::write(&script, "<?php echo 'via -f|', $argv[1] ?? '';").unwrap();
+    let output = run_pam(&["-d", "precision=5", "-f", script.to_str().unwrap(), "arg"]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "via -f|arg");
+}
+
 #[test]
 fn accepts_php_cli_ini_options_for_composer_tool_workers() {
     let ini = temporary_path("tool-worker.ini");
@@ -2254,6 +2397,55 @@ fn accepts_php_cli_ini_options_for_composer_tool_workers() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(stdout.lines().last(), Some("7|256M"));
     fs::remove_file(ini).unwrap();
+}
+
+#[test]
+fn accepts_php_cli_no_ini_option_for_isolated_workers() {
+    let ini = temporary_path("tool-worker-disabled.ini");
+    fs::write(&ini, "precision=7\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .env("PHPRC", &ini)
+        .args([
+            "-n",
+            "-r",
+            "echo php_ini_loaded_file() === false ? 'none' : 'loaded';",
+        ])
+        .output()
+        .expect("pam should start");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "none");
+    fs::remove_file(ini).unwrap();
+}
+
+#[test]
+fn defaults_date_timezone_to_the_system_zone() {
+    let timezone = |zone: &str, extra: &[&str]| {
+        let mut arguments = vec!["-n"];
+        arguments.extend_from_slice(extra);
+        arguments.extend(["-r", "echo ini_get('date.timezone');"]);
+        let output = Command::new(env!("CARGO_BIN_EXE_pam"))
+            .env("TZ", zone)
+            .args(&arguments)
+            .output()
+            .expect("pam should start");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    assert_eq!(timezone("America/Sao_Paulo", &[]), "America/Sao_Paulo");
+    assert_eq!(timezone(":Europe/Lisbon", &[]), "Europe/Lisbon");
+    assert_eq!(
+        timezone("America/Sao_Paulo", &["-d", "date.timezone=UTC"]),
+        "UTC"
+    );
+    assert_ne!(timezone("../../etc/passwd", &[]), "../../etc/passwd");
 }
 
 #[test]
@@ -2295,7 +2487,7 @@ fn initializes_and_discovers_a_contextual_native_project() {
     assert_eq!(manifest["native"]["platforms"], serde_json::json!([1]));
     let composer: serde_json::Value =
         serde_json::from_slice(&fs::read(project.join("composer.json")).unwrap()).unwrap();
-    assert_eq!(composer["require"]["pushinbr/pam-native"], "^0.6");
+    assert_eq!(composer["require"]["pushinbr/pam-native"], "^1.0");
     let native: serde_json::Value =
         serde_json::from_slice(&fs::read(project.join("pam-native.json")).unwrap()).unwrap();
     assert_eq!(native["applicationId"], "com.example.shop");
@@ -2434,6 +2626,8 @@ fn executes_composer_package_binary_commands_from_canonical_metadata() {
     use std::os::unix::fs::PermissionsExt;
 
     let project = temporary_path("package-binary-command");
+    let pam_home = project.join("pam-home");
+    fs::create_dir_all(pam_home.join("native")).unwrap();
     let package = project.join("vendor/pushinbr/tool");
     fs::create_dir_all(package.join("bin")).unwrap();
     fs::create_dir_all(project.join("vendor/composer")).unwrap();
@@ -2445,21 +2639,45 @@ fn executes_composer_package_binary_commands_from_canonical_metadata() {
     let executable = package.join("bin/pam-tool");
     fs::write(
         &executable,
-        "#!/bin/sh\nprintf 'cwd=%s\\n' \"$PWD\"\nprintf 'pam=%s\\n' \"$PAM_BINARY\"\nprintf 'args=%s|%s\\n' \"$1\" \"$2\"\nexit 23\n",
+        "#!/bin/sh\nprintf 'cwd=%s\\n' \"$PWD\"\nprintf 'pam=%s\\n' \"$PAM_BINARY\"\nprintf 'args=%s|%s\\n' \"$1\" \"$2\"\nprintf 'phprc=%s\\n' \"${PHPRC-}\"\nprintf 'scan=%s\\n' \"${PHP_INI_SCAN_DIR-}\"\nprintf 'ld=%s\\n' \"${LD_LIBRARY_PATH-}\"\nprintf 'dyld=%s\\n' \"${DYLD_LIBRARY_PATH-}\"\nprintf 'native=%s\\n' \"${PAM_NATIVE_HOME-}\"\nexit 23\n",
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let reentry = package.join("bin/pam-reentry");
+    fs::write(
+        &reentry,
+        "#!/bin/sh\nexport LD_LIBRARY_PATH=/private/pam/lib\nexport DYLD_LIBRARY_PATH=/private/pam/lib\nexec \"$PAM_BINARY\" \"$PWD/probe.php\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&reentry, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        project.join("probe.php"),
+        "<?php printf(\"ld=%s\\ndyld=%s\\npackage=%s\\n\", getenv('LD_LIBRARY_PATH') ?: '', getenv('DYLD_LIBRARY_PATH') ?: '', getenv('PAM_PACKAGE_COMMAND') ?: '');\n",
+    )
+    .unwrap();
     fs::write(
         project.join("vendor/composer/installed.json"),
-        r#"{"packages":[{"name":"pushinbr/tool","install-path":"../pushinbr/tool","extra":{"pam":{"commands":{"tool:run":{"bin":"bin/pam-tool","arguments":["fixed"],"description":"Run the package tool"}}}}}]}"#,
+        r#"{"packages":[{"name":"pushinbr/tool","install-path":"../pushinbr/tool","extra":{"pam":{"commands":{"tool:run":{"bin":"bin/pam-tool","arguments":["fixed"],"description":"Run the package tool"},"tool:reentry":{"bin":"bin/pam-reentry","description":"Re-enter the packaged PHP launcher"}}}}}]}"#,
     )
     .unwrap();
 
     let names = run_pam_in(&project, &["commands", "--names"]);
     assert!(names.status.success());
-    assert_eq!(String::from_utf8_lossy(&names.stdout), "tool:run\n");
+    assert_eq!(
+        String::from_utf8_lossy(&names.stdout),
+        "tool:reentry\ntool:run\n"
+    );
 
-    let output = run_pam_in(&project, &["tool:run", "value"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .current_dir(&project)
+        .env("PAM_HOME", &pam_home)
+        .env("PHPRC", "/incompatible/php.ini")
+        .env("PHP_INI_SCAN_DIR", "/incompatible/conf.d")
+        .env("LD_LIBRARY_PATH", "/private/pam/lib")
+        .env("DYLD_LIBRARY_PATH", "/private/pam/lib")
+        .args(["tool:run", "value"])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(23));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -2468,6 +2686,140 @@ fn executes_composer_package_binary_commands_from_canonical_metadata() {
     );
     assert!(stdout.contains(env!("CARGO_BIN_EXE_pam")), "{stdout}");
     assert!(stdout.contains("args=fixed|value"), "{stdout}");
+    assert!(stdout.contains("phprc=\n"), "{stdout}");
+    assert!(stdout.contains("scan=\n"), "{stdout}");
+    assert!(stdout.contains("ld=\n"), "{stdout}");
+    assert!(stdout.contains("dyld=\n"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("native={}", pam_home.join("native").display())),
+        "{stdout}"
+    );
+    let reentered = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .current_dir(&project)
+        .arg("tool:reentry")
+        .output()
+        .unwrap();
+    assert!(
+        reentered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reentered.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&reentered.stdout),
+        "ld=\ndyld=\npackage=\n"
+    );
+    fs::remove_dir_all(project).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn native_package_commands_use_the_composer_sdk_instead_of_an_older_bundled_sdk() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = temporary_path("native-composer-sdk");
+    let package = project.join("vendor/pushinbr/pam-native");
+    let pam_home = project.join("pam-home");
+    fs::create_dir_all(package.join("android")).unwrap();
+    fs::create_dir_all(package.join("packages/native/bin")).unwrap();
+    fs::create_dir_all(project.join("vendor/composer")).unwrap();
+    fs::create_dir_all(pam_home.join("native")).unwrap();
+    fs::write(
+        project.join("pam.json"),
+        r#"{"schema":1,"type":2,"name":"Native SDK path"}"#,
+    )
+    .unwrap();
+    fs::write(package.join("android/settings.gradle.kts"), "").unwrap();
+    let executable = package.join("packages/native/bin/pam-native");
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf '%s\\n' \"$PAM_NATIVE_HOME\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        project.join("vendor/composer/installed.json"),
+        r#"{"packages":[{"name":"pushinbr/pam-native","install-path":"../pushinbr/pam-native","extra":{"pam":{"commands":{"sdk:path":{"bin":"packages/native/bin/pam-native","description":"Inspect Native SDK path"}}}}}]}"#,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .current_dir(&project)
+        .env("PAM_HOME", &pam_home)
+        .env_remove("PAM_NATIVE_HOME")
+        .arg("sdk:path")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        package.display().to_string()
+    );
+
+    let explicit = project.join("custom-sdk");
+    let output = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .current_dir(&project)
+        .env("PAM_HOME", &pam_home)
+        .env("PAM_NATIVE_HOME", &explicit)
+        .arg("sdk:path")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        explicit.display().to_string()
+    );
+
+    fs::remove_dir_all(project).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn production_certify_dispatches_to_the_project_native_certifier() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = temporary_path("production-certify-command");
+    let package = project.join("vendor/pushinbr/native");
+    fs::create_dir_all(package.join("bin")).unwrap();
+    fs::create_dir_all(project.join("vendor/composer")).unwrap();
+    fs::write(
+        project.join("pam.json"),
+        r#"{"schema":1,"type":3,"name":"native"}"#,
+    )
+    .unwrap();
+    let executable = package.join("bin/certify");
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf 'certify=%s|%s' \"$1\" \"$2\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        project.join("vendor/composer/installed.json"),
+        r#"{"packages":[{"name":"pushinbr/pam-native","install-path":"../pushinbr/native","extra":{"pam":{"commands":{"production:certify":{"bin":"bin/certify","arguments":["strict"],"description":"Certify production"}}}}}]}"#,
+    )
+    .unwrap();
+
+    let output = run_pam_in(
+        &project,
+        &["production", "certify", "--platform", "android"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "certify=strict|--platform"
+    );
     fs::remove_dir_all(project).unwrap();
 }
 
@@ -3784,23 +4136,132 @@ fn initializes_a_project_without_overwriting_files() {
     assert!(directory.join("phpunit.xml").is_file());
     assert!(directory.join("tests/ApplicationTest.php").is_file());
     let manifest = fs::read_to_string(directory.join("composer.json")).unwrap();
-    assert!(manifest.contains("\"pushinbr/pam-http\""));
+    assert!(manifest.contains("\"pushinbr/nimbus\""));
     let manifest_json: serde_json::Value = serde_json::from_str(&manifest).unwrap();
     assert_eq!(
         manifest_json["description"],
         "A PHP application powered by the PAM runtime."
     );
     assert_eq!(manifest_json["license"], "proprietary");
-    assert_eq!(manifest_json["require"]["pushinbr/pam-http"], "^2.0");
+    assert_eq!(manifest_json["require"]["pushinbr/nimbus"], "^0.8");
     assert_eq!(manifest_json["require-dev"]["laravel/pint"], "^1.30");
-    assert_eq!(
-        manifest_json["require-dev"]["pushinbr/pam-http-testing"],
-        "^1.0"
+    assert_eq!(manifest_json["require-dev"]["fakerphp/faker"], "^1.24");
+    assert_eq!(manifest_json["require"]["pushinbr/arcano"], "^0.2.9");
+    assert!(directory.join("routes.php").is_file());
+    assert!(
+        directory
+            .join("app/Controllers/PingController.php")
+            .is_file()
+    );
+    assert!(directory.join("tests/TestCase.php").is_file());
+    assert!(directory.join("database/migrations").is_dir());
+    assert_eq!(manifest_json["require-dev"]["psy/psysh"], "^0.12");
+    let bootstrap = fs::read_to_string(directory.join("bootstrap/app.php")).unwrap();
+    assert!(bootstrap.contains("return $app;"));
+    assert!(!bootstrap.contains("listen("));
+    assert!(
+        fs::read_to_string(directory.join("index.php"))
+            .unwrap()
+            .contains("require __DIR__ . '/bootstrap/app.php'")
+    );
+    assert!(
+        fs::read_to_string(directory.join("bin/nimbus"))
+            .unwrap()
+            .contains("vendor/pushinbr/nimbus/bin/nimbus")
     );
 
     let repeated = run_pam(&["init", directory.to_str().unwrap()]);
     assert!(!repeated.status.success());
     assert!(String::from_utf8_lossy(&repeated.stderr).contains("is not empty"));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn initializes_the_web_starter_with_login_views_and_tests() {
+    let directory = temporary_path("init-web");
+    let output = run_pam(&[
+        "init",
+        directory.to_str().unwrap(),
+        "--template",
+        "web",
+        "--no-install",
+        "--no-interaction",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for path in [
+        "index.php",
+        "routes.php",
+        "bootstrap/app.php",
+        "bin/migrate",
+        "app/Models/User.php",
+        "app/Controllers/LoginController.php",
+        "app/Controllers/RegisterController.php",
+        "app/Controllers/PasswordResetController.php",
+        "resources/views/components/layout.nim.php",
+        "resources/views/auth/login.nim.php",
+        "resources/views/auth/register.nim.php",
+        "resources/views/auth/forgot-password.nim.php",
+        "resources/views/dashboard.nim.php",
+        "lang/pt_BR/auth.php",
+        "lang/en/auth.php",
+        "tests/Feature/AuthenticationTest.php",
+        "tests/Feature/RegistrationTest.php",
+        "phpunit.xml",
+        ".env",
+    ] {
+        assert!(directory.join(path).is_file(), "{path} is missing");
+    }
+    let migrations = fs::read_dir(directory.join("database/migrations"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(migrations.len(), 1);
+    assert!(migrations[0].ends_with("_0_0_default_create_users.php"));
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(directory.join("composer.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["require"]["pushinbr/nimbus"], "^0.8");
+    assert_eq!(manifest["require"]["symfony/translation"], "^7.3");
+    assert_eq!(manifest["require"]["pushinbr/nimbus-view"], "^0.8");
+    assert_eq!(manifest["require"]["symfony/mailer"], "^7.3");
+    let environment = fs::read_to_string(directory.join(".env")).unwrap();
+    assert!(environment.contains("APP_KEY=base64:"));
+    let project: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(directory.join("pam.json")).unwrap()).unwrap();
+    assert_eq!(project["type"], 1);
+    let layout =
+        fs::read_to_string(directory.join("resources/views/components/layout.nim.php")).unwrap();
+    assert!(!layout.contains("radial-gradient") && !layout.contains("conic-gradient"));
+
+    let socket = run_pam(&[
+        "init",
+        temporary_path("init-web-socket").to_str().unwrap(),
+        "--template",
+        "web",
+        "--socket",
+        "--no-install",
+    ]);
+    assert!(!socket.status.success());
+    let unknown = run_pam(&["init", "x", "--template", "webapp"]);
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("raw, api, web, laravel"));
+
+    let remote = run_pam_in(
+        &directory,
+        &["deploy:remote", "deploy@app.example.com", "--dry-run"],
+    );
+    assert!(
+        remote.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remote.stderr)
+    );
+    let plan = String::from_utf8_lossy(&remote.stdout);
+    assert!(plan.contains("--exclude=/vendor/"));
+    assert!(plan.contains("composer install --no-dev --optimize-autoloader"));
+    assert!(plan.contains("exec bin/migrate"));
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -3844,7 +4305,7 @@ fn initializes_raw_and_socket_presets_without_composer() {
     let manifest = fs::read_to_string(api.join("composer.json")).unwrap();
     assert!(manifest.contains("pushinbr/pam-socket"));
     let manifest_json: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    assert_eq!(manifest_json["require"]["pushinbr/pam-http"], "^2.0");
+    assert_eq!(manifest_json["require"]["pushinbr/nimbus"], "^0.8");
     assert_eq!(manifest_json["require"]["pushinbr/pam-socket"], "^1.1");
 
     fs::remove_dir_all(raw).unwrap();
@@ -3873,9 +4334,10 @@ fn initializes_mobile_with_tree_default_and_pam_components_enabled() {
     let entry = fs::read_to_string(directory.join("index.php")).unwrap();
     let hello = fs::read_to_string(directory.join("src/Hello.php")).unwrap();
     assert!(
-        manifest_json["require"]["pushinbr/pam-native"] == "^0.6"
-            || manifest_json["require"]["pam/native"] == "^0.6"
+        manifest_json["require"]["pushinbr/pam-native"] == "^1.0"
+            || manifest_json["require"]["pam/native"] == "^1.0"
     );
+    assert_eq!(manifest_json["config"]["platform"]["php"], "8.5.0");
     assert!(!manifest.contains("pushinbr/pam-native-ui"));
     assert!(entry.contains("App::components(__DIR__.'/src'"));
     assert!(entry.contains("App::run(new Hello())"));
@@ -4062,18 +4524,76 @@ fn initializes_mobile_with_the_official_ui_and_single_file_components() {
     let entry = fs::read_to_string(directory.join("index.php")).unwrap();
     let hello = fs::read_to_string(directory.join("src/Hello.pam")).unwrap();
     assert!(
-        manifest_json["require"]["pushinbr/pam-native"] == "^0.6"
-            || (manifest_json["require"]["pam/native"] == "^0.6"
+        manifest_json["require"]["pushinbr/pam-native"] == "^1.53.9"
+            || (manifest_json["require"]["pam/native"] == "^1.53.9"
                 && manifest_json["replace"]["pushinbr/pam-native"] == env!("CARGO_PKG_VERSION"))
     );
-    assert!(manifest.contains("\"pushinbr/pam-native-ui\": \"^0.4\""));
-    assert!(entry.contains("PamUI::mode(ThemeMode::System)"));
+    assert!(manifest.contains("\"pushinbr/pam-native-ui\": \"^2.2\""));
+    assert!(
+        manifest_json["repositories"]
+            .as_array()
+            .is_none_or(|repositories| repositories.is_empty()),
+        "a community starter should resolve the published Native packages"
+    );
+    assert_eq!(manifest_json["config"]["platform"]["php"], "8.5.0");
+    assert!(!entry.contains("PamUI"));
     assert!(entry.contains("App::run(App::make(Hello::class))"));
     assert!(hello.contains("#[State]"));
-    assert!(hello.contains("<PamUIProvider mode=\"system\">"));
-    assert!(hello.contains("<Button size=\"lg\" on:press=\"increment\">"));
+    assert!(hello.contains("<p-screen title=\""));
+    assert!(hello.contains("<p-text-field p-model=\"$name\""));
+    assert!(hello.contains(
+        "<p-btn label=\"Native taps: {{ $count }}\" block=\"true\" @press=\"increment\" />"
+    ));
+    let native_manifest = fs::read_to_string(directory.join("pam-native.json")).unwrap();
+    assert!(native_manifest.contains("\"defaultMode\": \"system\""));
+    assert!(!hello.contains("<PamUIProvider"));
+    assert!(!hello.contains("<Heading"));
+    assert!(!hello.contains("<ButtonText"));
 
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn every_mobile_ui_starter_uses_the_two_x_component_contract() {
+    for starter in ["blank", "tabs", "auth", "ecommerce", "chat", "showcase"] {
+        let directory = temporary_path(&format!("init-mobile-ui-{starter}"));
+        let output = run_pam(&[
+            "init",
+            directory.to_str().unwrap(),
+            "--template",
+            "native-ui",
+            "--starter",
+            starter,
+            "--no-install",
+            "--no-interaction",
+        ]);
+        assert!(
+            output.status.success(),
+            "starter {starter}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let hello = fs::read_to_string(directory.join("src/Hello.pam")).unwrap();
+        assert!(hello.contains("<p-screen"), "starter {starter}");
+        assert!(!hello.contains("<AppScreen"), "starter {starter}");
+        assert!(!hello.contains("class=\"w-full"), "starter {starter}");
+        if matches!(
+            starter,
+            "blank" | "tabs" | "auth" | "ecommerce" | "chat" | "showcase"
+        ) {
+            assert!(
+                hello.contains("p-model=\""),
+                "starter {starter} binds an input"
+            );
+        }
+        assert!(!hello.contains("<PamUIProvider"), "starter {starter}");
+        assert!(!hello.contains("<Heading"), "starter {starter}");
+        assert!(!hello.contains("<ButtonText"), "starter {starter}");
+        assert!(!hello.contains("<VStack"), "starter {starter}");
+        assert!(!hello.contains("<Card"), "starter {starter}");
+
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
 
 #[test]
@@ -4282,28 +4802,49 @@ fn initializes_a_bounded_cross_surface_product_workspace() {
             .contains("ProductSurface::Native")
     );
     let native_component = fs::read_to_string(directory.join("apps/native/src/Hello.pam")).unwrap();
-    let native_theme =
-        fs::read_to_string(directory.join("apps/native/src/ProductTheme.php")).unwrap();
-    assert!(native_component.contains("ProductTheme::install();"));
-    assert!(native_theme.contains("final class ProductTheme"));
-    assert!(native_theme.contains("dirname(__DIR__, 3).'/packages/contracts/design-tokens.json'"));
-    assert!(native_theme.contains("file_get_contents($path, false, null, 0, 32_769)"));
-    assert!(native_theme.contains("array_keys($document) !== ['schemaVersion', 'themes', 'spacing', 'radii', 'motionMs', 'minimumTouchTarget']"));
-    assert!(native_theme.contains("$payload['modeCode'] !== $modeCode"));
-    assert!(native_theme.contains("PamUI::theme($light, $dark);"));
-    assert!(native_theme.contains("Themes::light()"));
-    assert!(native_theme.contains("Themes::dark()"));
-    assert!(native_theme.contains("ColorToken::Primary->value"));
-    assert!(native_theme.contains("ColorToken::Focus->value"));
-    assert!(native_theme.contains("Product color must use canonical lowercase hex."));
-    let native_theme_syntax = run_pam(&[directory
-        .join("apps/native/src/ProductTheme.php")
+    // PAM Native UI 2: the contract's design tokens are the app's compile-time theme.
+    let native_theme = fs::read_to_string(directory.join("apps/native/src/theme.css")).unwrap();
+    assert!(native_theme.starts_with("/* Generated from packages/contracts/design-tokens.json"));
+    assert!(native_theme.contains("    --p-accent: #166534;"));
+    assert!(native_theme.contains("    --p-accent-dark: #4ade80;"));
+    assert!(native_theme.contains("    --p-bg-dark: #0b1120;"));
+    assert!(native_theme.contains("    --p-touch: 48px;"));
+    assert!(!native_component.contains("ProductTheme"));
+    // Template expressions read state; a method call there is a boot error.
+    assert!(!native_component.contains("{{ $this->"));
+    assert!(native_component.contains("title=\"{{ $headline }}\""));
+    assert!(native_component.contains("tone=\"{{ $serverTone }}\""));
+    let screen_test =
+        fs::read_to_string(directory.join("apps/native/tests/HelloTest.php")).unwrap();
+    assert!(screen_test.contains("Testing\\mount(Hello::class)"));
+    assert!(screen_test.contains("PluginManager::boot(dirname(__DIR__))"));
+    assert!(!directory.join("apps/native/src/ProductTheme.php").exists());
+    let native_manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(directory.join("apps/native/pam-native.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(native_manifest["theme"]["tokens"], "src/theme.css");
+    let native_composer: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(directory.join("apps/native/composer.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(native_composer["require"]["pushinbr/pam-native-ui"], "^2.2");
+    assert_eq!(
+        native_composer["scripts"]["theme"],
+        "php ../../packages/contracts/bin/theme-css.php > src/theme.css"
+    );
+    let generated_theme = run_pam(&[directory
+        .join("packages/contracts/bin/theme-css.php")
         .to_str()
         .unwrap()]);
     assert!(
-        native_theme_syntax.status.success(),
+        generated_theme.status.success(),
         "{}",
-        String::from_utf8_lossy(&native_theme_syntax.stderr)
+        String::from_utf8_lossy(&generated_theme.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&generated_theme.stdout),
+        native_theme
     );
     assert!(native_component.contains("use Pam\\Native\\Http\\Http;"));
     assert!(native_component.contains("PAM_PRODUCT_SERVER_URL"));
@@ -4321,94 +4862,43 @@ fn initializes_a_bounded_cross_surface_product_workspace() {
     assert!(native_component.contains("ProductMutation::checkIn($key)"));
     assert!(native_component.contains("$this->outbox->retry"));
     assert!(native_component.contains("$this->outbox->prune()"));
-    assert!(
-        fs::read_to_string(directory.join("apps/desktop/app.php"))
-            .unwrap()
-            .contains("ProductSurface::Desktop")
-    );
-    let desktop_application = fs::read_to_string(directory.join("apps/desktop/app.php")).unwrap();
-    assert!(desktop_application.contains("#[Command('product.server-status')]"));
-    assert!(desktop_application.contains("#[Command('product.theme')]"));
-    assert!(desktop_application.contains("public function productTheme(int $modeCode): array"));
-    assert!(
-        desktop_application
-            .contains("dirname(__DIR__, 2).'/packages/contracts/design-tokens.json'")
-    );
-    assert!(desktop_application.contains("file_get_contents($path, false, null, 0, 32_769)"));
-    assert!(desktop_application.contains("$theme['modeCode'] !== $modeCode"));
-    assert!(desktop_application.contains("Product theme contains an invalid color."));
-    assert!(desktop_application.contains("#[Command('product.telemetry-history')]"));
-    assert!(desktop_application.contains("count($payload['samples']) > 24"));
-    assert!(desktop_application.contains("product-telemetry-v1.json"));
-    assert!(desktop_application.contains("array_slice($samples, -24)"));
-    assert!(desktop_application.contains("Desktop product telemetry history exceeds 16 KiB"));
-    assert!(desktop_application.contains("elapsedProductMilliseconds"));
-    assert!(desktop_application.contains("['127.0.0.1', 'localhost', '::1']"));
-    assert!(desktop_application.contains("$scheme !== 'https'"));
-    assert!(desktop_application.contains("strtolower($parts['scheme'])"));
-    assert!(desktop_application.contains("'follow_location' => 0"));
-    assert!(
-        desktop_application.contains("file_get_contents($endpoint, false, $context, 0, 65_537)")
-    );
-    assert!(desktop_application.contains("ProductSnapshot::fromArray($payload)"));
-    assert!(desktop_application.contains("#[Command('product.check-in')]"));
-    assert!(desktop_application.contains("#[Command('product.outbox.replay')]"));
-    assert!(desktop_application.contains("count($outbox) >= 32"));
-    assert!(desktop_application.contains("file_get_contents($path, false, null, 0, 65_537)"));
-    assert!(desktop_application.contains("fopen($temporary, 'x+b')"));
-    assert!(desktop_application.contains("fsync($handle)"));
-    assert!(desktop_application.contains("rename($temporary, $path)"));
-    let desktop_html =
-        fs::read_to_string(directory.join("apps/desktop/resources/index.html")).unwrap();
-    let desktop_styles =
-        fs::read_to_string(directory.join("apps/desktop/resources/styles.css")).unwrap();
-    let desktop_javascript =
-        fs::read_to_string(directory.join("apps/desktop/resources/app.js")).unwrap();
-    assert!(desktop_html.contains("id=\"product-refresh\""));
-    assert!(desktop_html.contains("id=\"product-version-code\""));
-    assert!(desktop_html.contains("id=\"product-check-in\""));
-    assert!(desktop_html.contains("id=\"product-outbox-status\""));
-    assert!(desktop_html.contains("aria-live=\"polite\""));
-    assert!(desktop_html.contains("role=\"status\" aria-live=\"polite\""));
-    assert!(desktop_styles.contains(".product-console button:focus-visible"));
-    assert!(desktop_styles.contains("min-height: 48px"));
-    assert!(desktop_styles.contains("@media (prefers-reduced-motion: reduce)"));
-    assert!(desktop_styles.contains("@media (max-width: 520px)"));
-    assert!(desktop_html.contains("class=\"product-console\""));
-    assert!(desktop_html.contains("id=\"product-surfaces-title\""));
-    assert!(desktop_html.contains("id=\"product-outbox-meter\""));
-    assert!(desktop_html.contains("id=\"product-history-chart\""));
-    assert!(desktop_html.contains("aria-label=\"Histórico cronológico de consultas ao Server\""));
-    assert!(desktop_html.contains("Não monitorado nesta sessão Desktop"));
-    assert!(desktop_javascript.contains("window.pam.invoke(\"product.server-status\""));
-    assert!(desktop_javascript.contains("window.pam.invoke(\"product.theme\", { modeCode }"));
-    assert!(desktop_javascript.contains("window.matchMedia(\"(prefers-color-scheme: dark)\")"));
-    assert!(desktop_javascript.contains("themeQuery.addEventListener(\"change\""));
-    assert!(
-        desktop_javascript.contains("document.documentElement.style.setProperty(property, value)")
-    );
-    assert!(
-        desktop_javascript
-            .contains("Object.keys(theme.colors).join(\",\") !== themeRoles.join(\",\")")
-    );
-    assert!(
-        desktop_styles
-            .contains("background: linear-gradient(145deg, var(--surface-raised), var(--ink))")
-    );
-    assert!(desktop_styles.contains("background: var(--surface-raised)"));
-    assert!(desktop_javascript.contains("snapshot.versionCode !== 1"));
-    assert!(desktop_javascript.contains("snapshot.surfaceCode !== 1"));
-    assert!(desktop_javascript.contains("Number.isInteger(snapshot.stateCode)"));
-    assert!(desktop_javascript.contains("window.pam.invoke(\"product.check-in\""));
-    assert!(desktop_javascript.contains("window.pam.invoke(\"product.outbox.replay\""));
-    assert!(desktop_javascript.contains("result.pendingCount > 32"));
-    assert!(desktop_javascript.contains("window.pam.invoke(\"product.telemetry-history\""));
-    assert!(desktop_javascript.contains("result.samples.length > 24"));
-    assert!(desktop_javascript.contains("Number.isSafeInteger(sample.observedAtUnixMs)"));
-    assert!(desktop_javascript.contains("historyChart.replaceChildren()"));
-    assert!(desktop_javascript.contains("availability}% operacional"));
-    assert!(desktop_javascript.contains("Intl.DateTimeFormat"));
-    assert!(desktop_javascript.contains("surface.dataset.state === \"ready\""));
+    assert!(native_component.contains("<p-screen"));
+    assert!(native_component.contains("<p-card"));
+    assert!(native_component.contains("<p-btn"));
+    assert!(!native_component.contains("<PamUIProvider"));
+    assert!(!native_component.contains("<Heading"));
+    assert!(!native_component.contains("<ButtonText"));
+    let desktop_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("apps/desktop/composer.json")).unwrap())
+            .unwrap();
+    assert_eq!(desktop_manifest["require"]["pushinbr/pam-desktop"], "^2.1");
+    assert_eq!(desktop_manifest["autoload"]["psr-4"]["App\\"], "src/");
+    assert!(!directory.join("apps/desktop/app.php").exists());
+    let desktop_screen =
+        fs::read_to_string(directory.join("apps/desktop/src/Screens/Home/HomeScreen.pam.php"))
+            .unwrap();
+    assert!(desktop_screen.contains("extends Component"));
+    assert!(desktop_screen.contains("ProductSurface::Desktop"));
+    assert!(desktop_screen.contains("on:press=\"refresh\""));
+    let desktop_service =
+        fs::read_to_string(directory.join("apps/desktop/src/Services/ProductServer.php")).unwrap();
+    assert!(desktop_service.contains("ProductSnapshot::fromArray($payload)"));
+    assert!(desktop_service.contains("$snapshot->surface !== ProductSurface::Server"));
+    assert!(desktop_service.contains("'follow_location' => 0"));
+    assert!(desktop_service.contains("file_get_contents($endpoint, false, $context, 0, 65_537)"));
+    assert!(desktop_service.contains("['127.0.0.1', 'localhost', '::1']"));
+    for file in [
+        "index.php",
+        "src/Navigation/AppRouter.php",
+        "src/Navigation/AppRoute.php",
+        "src/app.css",
+        "tests/HomeScreenTest.php",
+    ] {
+        assert!(
+            directory.join("apps/desktop").join(file).is_file(),
+            "{file}"
+        );
+    }
 
     for (application, artifact, contents) in [
         ("server", "product-server.tar.gz", b"server".as_slice()),
@@ -4649,7 +5139,7 @@ fn initializes_a_bounded_cross_surface_product_workspace() {
 }
 
 #[test]
-fn initializes_a_servo_desktop_project_with_php_commands() {
+fn initializes_a_native_desktop_project() {
     let directory = temporary_path("init-desktop");
     let output = run_pam(&[
         "init",
@@ -4665,83 +5155,21 @@ fn initializes_a_servo_desktop_project_with_php_commands() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let manifest = fs::read_to_string(directory.join("composer.json")).unwrap();
-    let application = fs::read_to_string(directory.join("app.php")).unwrap();
-    let html = fs::read_to_string(directory.join("resources/index.html")).unwrap();
-    let styles = fs::read_to_string(directory.join("resources/styles.css")).unwrap();
-    let javascript = fs::read_to_string(directory.join("resources/app.js")).unwrap();
-    let inspector = fs::read_to_string(directory.join("resources/inspector.html")).unwrap();
-    let inspector_styles = fs::read_to_string(directory.join("resources/inspector.css")).unwrap();
-    let inspector_javascript =
-        fs::read_to_string(directory.join("resources/inspector.js")).unwrap();
-
-    assert!(manifest.contains("\"pushinbr/pam-desktop\""));
-    assert!(manifest.contains("\"pushinbr/pam-desktop\": \"^1.2\""));
-    assert!(manifest.contains("pam desktop build ."));
-    assert!(manifest.contains("pam desktop dev ."));
-    assert!(application.contains("final class HelloApp extends App"));
-    assert!(application.contains("#[DesktopApplication("));
-    assert!(application.contains("#[Command]"));
-    assert!(application.contains("#[Listen('client.ready')]"));
-    assert!(application.contains("ApplicationCategory::Development"));
-    assert!(application.contains("extends DesktopWindow"));
-    assert!(application.contains("Events $events"));
-    assert!(application.contains("->timeout(10_000)"));
-    assert!(application.contains("Permissions $permissions"));
-    assert!(application.contains("->filesystem('data'"));
-    assert!(application.contains("$window->title"));
-    assert!(html.contains("/_pam/bridge.js"));
-    assert!(html.contains("aria-live=\"polite\""));
-    assert!(html.contains("aria-atomic=\"true\""));
-    assert!(html.contains("runtime conectando"));
-    assert!(html.contains("NATIVE AUTHORITY · API 1"));
-    assert!(html.contains("SIGNED UPDATES · API 1"));
-    assert!(html.contains("<strong>Servo LTS</strong>"));
-    assert!(!html.contains("<strong>Servo 0."));
-    assert!(html.contains("aria-describedby=\"name-hint\""));
-    assert!(!html.contains("value=\"David\""));
-    assert!(!html.contains("CAPABILITIES 0.3"));
-    assert!(!html.contains("SIGNED UPDATES · 0.5"));
-    assert!(html.contains("IPC v6"));
-    assert!(html.contains("Native Lab"));
-    assert!(html.contains("Atualizações com rollback"));
-    assert!(styles.contains("prefers-reduced-motion"));
-    assert!(styles.contains("prefers-contrast: more"));
-    assert!(styles.contains("forced-colors: active"));
-    assert!(styles.contains(":focus-visible"));
-    assert!(styles.contains("width: min(100%, 440px)"));
-    assert!(!styles.contains("width: min(96vw, 440px)"));
-    for (foreground, background) in [
-        ("--text", "--ink"),
-        ("--text-soft", "--ink"),
-        ("--text-faint", "--ink"),
-        ("--run-ink", "--run"),
-    ] {
-        let ratio = contrast_ratio(css_hex(&styles, foreground), css_hex(&styles, background));
-        assert!(
-            ratio >= 4.5,
-            "{foreground} on {background} has insufficient contrast: {ratio:.2}:1"
-        );
-    }
-    assert!(javascript.contains("window.pam.invoke(\"greet\""));
-    assert!(javascript.contains("runtimeStatus.dataset.state = \"ready\""));
-    assert!(javascript.contains("state === \"error\" ? \"assertive\" : \"polite\""));
-    assert!(javascript.contains("document.querySelectorAll(\"button, input\")"));
-    assert!(javascript.contains("response.focus()"));
-    assert!(javascript.contains("window.pam.on(\"pam.dev.reloaded\""));
-    assert!(javascript.contains("{ timeout: 5_000 }"));
-    assert!(javascript.contains("window.pam.fs.writeText"));
-    assert!(javascript.contains("window.pam.dialog.openFile"));
-    assert!(javascript.contains("window.pam.clipboard.writeText"));
-    assert!(javascript.contains("window.pam.notification.show"));
-    assert!(javascript.contains("window.pam.on(\"pam.drag.drop\""));
-    assert!(javascript.contains("window.pam.updater.status"));
-    assert!(directory.join("storage/.gitkeep").is_file());
-    assert!(directory.join("resources/icon.svg").is_file());
-    assert!(inspector.contains("Runtime Inspector"));
-    assert!(inspector.contains("/_pam/bridge.js"));
-    assert!(inspector_styles.contains("prefers-reduced-motion"));
-    assert!(inspector_javascript.contains("window.pam.windowId"));
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(directory.join("composer.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["require"]["pushinbr/pam-desktop"], "^2.1");
+    assert_eq!(manifest["autoload"]["psr-4"]["App\\"], "src/");
+    assert_eq!(manifest["scripts"]["start"], "pam-desktop run");
+    // The application skeleton is written by `pam desktop init` after the
+    // install, so the 1.x web view files must be gone.
+    assert!(!directory.join("app.php").exists());
+    assert!(!directory.join("resources/index.html").exists());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("pam composer install && pam desktop init && pam desktop dev"),
+        "{stdout}"
+    );
 
     let invalid = run_pam(&[
         "init",
@@ -4803,4 +5231,93 @@ fn benchmarks_an_http_endpoint() {
         "{report}"
     );
     assert!(report.contains("Latency p95"), "{report}");
+}
+
+/// php-cli lists the main script first in get_included_files(); PAM preloads
+/// the Composer autoloader, which must not take that place. PHPUnit drops the
+/// first entry as the entry script when it rebuilds an isolated child process,
+/// so with the autoloader first every child re-required vendor/bin/phpunit.
+#[test]
+fn main_script_is_the_first_included_file_after_composer_preload() {
+    let project = temporary_path("primary-script-first");
+    let runner = project.join("vendor/phpunit/phpunit");
+    fs::create_dir_all(&runner).unwrap();
+    fs::write(project.join("composer.json"), "{}").unwrap();
+    fs::write(
+        project.join("vendor/autoload.php"),
+        "<?php require_once __DIR__ . '/loaded.php';",
+    )
+    .unwrap();
+    fs::write(project.join("vendor/loaded.php"), "<?php").unwrap();
+    let report = "<?php echo json_encode(array_map('basename', get_included_files())), \"\\n\";";
+    fs::write(project.join("main.php"), report).unwrap();
+    fs::write(
+        runner.join("phpunit"),
+        format!("#!/usr/bin/env php\n{report}"),
+    )
+    .unwrap();
+
+    let script = run_pam_in(&project, &["main.php"]);
+    assert!(
+        script.status.success(),
+        "{}",
+        String::from_utf8_lossy(&script.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&script.stdout).trim(),
+        r#"["main.php","autoload.php","loaded.php"]"#
+    );
+
+    let test = run_pam_in(&project, &["test", ".", "--phpunit"]);
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&test.stdout).trim(),
+        r#"["phpunit","autoload.php","loaded.php"]"#
+    );
+    fs::remove_dir_all(project).unwrap();
+}
+
+#[test]
+fn dispatch_protocol_errors_answer_500_instead_of_throwing_past_the_engine() {
+    let output = run_pam(&[fixture("dispatch_protocol_errors.php").to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout.trim(), r#"{"empty-id":500,"unknown-resume":500}"#);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reused_fiber_stack_keeps_its_guard_page_and_stack_limit() {
+    for pool in ["1", "0"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pam"))
+            .arg(fixture("fiber_stack_overflow.php"))
+            .env("PAM_FIBER_STACK_POOL", pool)
+            .output()
+            .expect("pam should start");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "pool={pool}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // Builds with sanitizers leave the pool out; then nothing is reused.
+        let reuses = if pool == "1" && !stdout.contains("reuses=0") {
+            "reuses=1"
+        } else {
+            "reuses=0"
+        };
+        assert_eq!(
+            stdout.trim(),
+            format!("{reuses} guarded=1\nstopped"),
+            "pool={pool}"
+        );
+    }
 }

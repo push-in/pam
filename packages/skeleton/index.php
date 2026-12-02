@@ -2,16 +2,9 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\PingController;
-use App\Http\Controllers\ProductController;
-use App\Providers\AppServiceProvider;
-use Pam\Api\Config\ConfigDefinition;
-use Pam\Api\Config\Configuration;
-use Pam\Api\Config\ConfigType;
-use Pam\Api\Middleware\SecurityHeadersMiddleware;
-use Pam\Api\Database\DatabaseConfig;
-use Pam\Api\Database\EloquentServiceProvider;
-use Pam\App;
+use Nimbus\Config\ConfigDefinition;
+use Nimbus\Config\Configuration;
+use Nimbus\Config\ConfigType;
 
 $config = Configuration::fromEnvironment([
     new ConfigDefinition(
@@ -21,12 +14,15 @@ $config = Configuration::fromEnvironment([
         required: false,
         default: 3000,
     ),
+    new ConfigDefinition(
+        key: 'app.host',
+        environment: 'PAM_HOST',
+        type: ConfigType::String,
+        required: false,
+        // Containers set PAM_HOST=0.0.0.0; a laptop keeps the API on loopback.
+        default: '127.0.0.1',
+    ),
 ]);
-$app = new App();
-$app->provider(new EloquentServiceProvider(DatabaseConfig::fromEnvironment()));
-$app->provider(new AppServiceProvider());
-$app->middleware(new SecurityHeadersMiddleware());
-$app->get('/api/ping', [PingController::class, 'show']);
-$app->get('/api/products', [ProductController::class, 'index']);
-$app->post('/api/products', [ProductController::class, 'store']);
-$app->listen($config->integer('app.port'));
+/** @var \Nimbus\App $app */
+$app = require __DIR__ . '/bootstrap/app.php';
+$app->listen($config->integer('app.port'), $config->string('app.host'));

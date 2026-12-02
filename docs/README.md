@@ -1,5 +1,8 @@
 # PAM documentation
 
+- [Performance offensive](performance-offensive.md): zero-copy request bodies,
+  LTO/PGO/BOLT builds, profiling, load, soak, and regression evidence.
+
 PAM is one ecosystem operated through one command: `pam`. Start with the user
 journey; open architecture and protocol references only when you need them.
 
@@ -25,11 +28,11 @@ The report contract is embedded and available offline with
 
 | Product | Build | Start |
 | --- | --- | --- |
-| PAM HTTP | Composer framework for HTTP and realtime services | `pam init app --template http` |
+| Nimbus | API-first PHP framework for HTTP and realtime services | `pam init app --template api`, [docs (pt-BR)](nimbus/index.md) |
 | PAM Laravel | Laravel hosted by the persistent runtime | [`laravel.md`](laravel.md) |
 | PAM Octane | Laravel Octane on the PAM transport | [`../packages/octane/README.md`](../packages/octane/README.md) |
 | PAM Native | Android and iOS applications in PHP | [`../pam-native/README.md`](../pam-native/README.md) |
-| PAM Desktop | Servo-hosted desktop applications | `pam init app --template desktop` |
+| PAM Desktop | Native desktop applications from PHP components (GTK 4, AppKit, Win32) | `pam init app --template desktop` |
 
 PAM Native is certified with real generated hosts on Android and iOS. The
 operational contracts and release checklists live in [Android](android.md) and
@@ -49,6 +52,7 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 - [PAM Octane security boundaries](octane-security.md)
 - [Async runtime](async-runtime.md)
 - [Production operations](production.md)
+- [Production security checklist and defaults](security-checklist.md)
 - [PAM Process Manager](process-manager.md)
 - [Cross-surface observability and OTLP certification](observability.md)
 - [Product semantic screenshot evidence](product-visual-evidence.md)

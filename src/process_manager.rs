@@ -3,7 +3,9 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -2167,6 +2169,10 @@ fn supervise_applications(executable: &OsStr, paths: &ManagerPaths) -> Result<Op
         if record.recovery_state_code != RecoveryState::Backoff as u8
             || record.next_restart_at_millis.is_none()
         {
+            eprintln!(
+                "pamd: {:?} is not running any more; scheduling a restart",
+                record.name
+            );
             record.last_exit_detected_at_millis = Some(now);
             record.last_recovery_started_at_millis = None;
             record.last_recovery_ready_at_millis = None;
@@ -3204,6 +3210,44 @@ fn ensure_daemon(executable: &OsStr) -> Result<(), String> {
     start_daemon(executable).map(|_| ())
 }
 
+/// Marks every descriptor above stderr close-on-exec. Async-signal-safe: it is
+/// called between fork and exec.
+fn mark_inherited_descriptors_cloexec() {
+    #[cfg(target_os = "linux")]
+    {
+        const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+        // SAFETY: close_range only changes descriptor flags of this process.
+        let marked = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                CLOSE_RANGE_CLOEXEC,
+            )
+        };
+        if marked == 0 {
+            return;
+        }
+    }
+    // SAFETY: sysconf and fcntl are async-signal-safe.
+    let limit = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    let limit = if limit <= 0 {
+        1024
+    } else {
+        limit.min(65_536) as libc::c_int
+    };
+    for descriptor in 3..limit {
+        // SAFETY: querying or updating flags of a possibly-closed descriptor
+        // is harmless; EBADF is ignored.
+        unsafe {
+            let flags = libc::fcntl(descriptor, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(descriptor, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+    }
+}
+
 fn start_daemon(executable: &OsStr) -> Result<DaemonResponse, String> {
     let paths = ManagerPaths::load()?;
     let stderr = secure_append(&paths.logs.join("pamd.error.log"))?;
@@ -3218,10 +3262,14 @@ fn start_daemon(executable: &OsStr) -> Result<DaemonResponse, String> {
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
+                return Err(std::io::Error::last_os_error());
             }
+            // pamd outlives the command that started it. Descriptors the
+            // caller leaked without CLOEXEC (for example PHP's STDOUT/STDERR
+            // stream duplicates) would otherwise keep the caller's pipes open
+            // forever, hanging `pam octane:start | tee` and CI log capture.
+            mark_inherited_descriptors_cloexec();
+            Ok(())
         })
     };
     command
@@ -3252,6 +3300,13 @@ fn daemon_serve(executable: &OsStr) -> Result<u8, String> {
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("cannot configure daemon socket: {error}"))?;
+    // Masters are started through a short-lived `pam start` process; as the
+    // child subreaper pamd adopts them and learns how each one ended.
+    #[cfg(target_os = "linux")]
+    // SAFETY: plain prctl with integer arguments.
+    unsafe {
+        libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+    }
     let paths = ManagerPaths::load()?;
     let dump = paths.base.join("dump.json");
     if dump.exists()
@@ -3602,6 +3657,8 @@ fn up(executable: &OsStr, arguments: Vec<OsString>) -> Result<u8, String> {
     let mut name = None;
     let mut target = None;
     let mut workers = None;
+    let mut max_requests = None;
+    let mut task_workers: Option<String> = None;
     let mut attach = false;
     let mut json = false;
     let mut log_max_bytes = DEFAULT_LOG_MAX_BYTES;
@@ -3630,6 +3687,16 @@ fn up(executable: &OsStr, arguments: Vec<OsString>) -> Result<u8, String> {
         match argument.to_string_lossy().as_ref() {
             "--name" => name = Some(required_utf8(arguments.next(), "--name")?),
             "--workers" => workers = Some(required_positive(arguments.next(), "--workers")?),
+            "--max-requests" => {
+                max_requests = Some(required_positive(arguments.next(), "--max-requests")?)
+            }
+            "--task-workers" => {
+                let value = required_utf8(arguments.next(), "--task-workers")?;
+                if value != "auto" && value.parse::<u16>().is_err() {
+                    return Err("--task-workers requires a number or auto".to_owned());
+                }
+                task_workers = Some(value);
+            }
             "--attach" => attach = true,
             "--json" => json = true,
             "--no-autorestart" => auto_restart = false,
@@ -3807,6 +3874,18 @@ fn up(executable: &OsStr, arguments: Vec<OsString>) -> Result<u8, String> {
         launch_arguments.extend([
             OsString::from("--workers"),
             OsString::from(workers.to_string()),
+        ]);
+    }
+    if let Some(max_requests) = max_requests {
+        launch_arguments.extend([
+            OsString::from("--max-requests"),
+            OsString::from(max_requests.to_string()),
+        ]);
+    }
+    if let Some(task_workers) = task_workers {
+        launch_arguments.extend([
+            OsString::from("--task-workers"),
+            OsString::from(task_workers),
         ]);
     }
     if php_extension_isolation {
@@ -4184,13 +4263,58 @@ fn terminate_master(state: &MasterState, graceful_timeout_millis: u64) -> Result
 fn reap_daemon_children() -> bool {
     let mut reaped = false;
     loop {
-        let result = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
-        if result <= 0 {
+        let mut status = 0;
+        // SAFETY: non-blocking wait for any child; `status` outlives the call.
+        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+        if pid <= 0 {
             break;
         }
         reaped = true;
+        log_unexpected_exit(pid as u32, status);
     }
     reaped
+}
+
+/// How a reaped process ended, for the daemon log.
+fn describe_wait_status(status: i32) -> String {
+    if libc::WIFSIGNALED(status) {
+        let signal = libc::WTERMSIG(status);
+        // SAFETY: strsignal returns a static or thread-local string.
+        let name = unsafe { std::ffi::CStr::from_ptr(libc::strsignal(signal)) }
+            .to_string_lossy()
+            .into_owned();
+        let core = if libc::WCOREDUMP(status) {
+            ", core dumped"
+        } else {
+            ""
+        };
+        format!("killed by signal {signal} ({name}{core})")
+    } else if libc::WIFEXITED(status) {
+        format!("exited with status {}", libc::WEXITSTATUS(status))
+    } else {
+        format!("ended with wait status {status:#x}")
+    }
+}
+
+/// pamd is the child subreaper of the masters it starts, so it sees how a
+/// master ended. A master that disappears without writing anything (SIGKILL,
+/// the OOM killer, a crash) is otherwise impossible to diagnose.
+fn log_unexpected_exit(pid: u32, status: i32) {
+    let master_of = ManagerPaths::load()
+        .and_then(|paths| read_all_records(&paths))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|record| running_state(record).is_some_and(|state| state.pid == pid))
+        .map(|record| record.name);
+    let clean = libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+    match master_of {
+        Some(name) => eprintln!(
+            "pamd: master {pid} of {name:?} {}",
+            describe_wait_status(status)
+        ),
+        None if !clean => eprintln!("pamd: process {pid} {}", describe_wait_status(status)),
+        None => {}
+    }
 }
 
 fn watch_running_masters(paths: &ManagerPaths, listener: &UnixListener) -> MasterWatchers {
@@ -5059,6 +5183,15 @@ fn epoch_millis() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wait_statuses_name_the_signal_or_the_exit_code() {
+        // Encoded as by the kernel: exit code in bits 8-15, signal in 0-6,
+        // core-dump flag 0x80.
+        assert_eq!(super::describe_wait_status(3 << 8), "exited with status 3");
+        assert!(super::describe_wait_status(9).starts_with("killed by signal 9 ("));
+        assert!(super::describe_wait_status(11 | 0x80).ends_with(", core dumped)"));
+    }
+
     #[test]
     fn parses_linux_process_state_and_start_ticks_after_complex_names() {
         let mut fields = vec!["0"; 20];

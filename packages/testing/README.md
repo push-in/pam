@@ -1,5 +1,7 @@
 # PAM Testing compatibility package
 
+[Documentation](https://pamphp.com/packages/testing/)
+
 ## Start here
 
 This package preserves existing `pushinbr/pam-testing` installations. New applications must use:

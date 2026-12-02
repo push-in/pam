@@ -79,6 +79,7 @@ partir do código-fonte precisa do SDK PHP Embed.
 ```bash
 pam composer install --no-dev --classmap-authoritative
 pam doctor
+pam production certify
 pam start index.php \
   --workers 8 \
   --max-requests 10000000 \
@@ -107,8 +108,127 @@ antes de liberar tráfego.
 O Laravel executa uma requisição/callback Socket por worker porque managers e
 facades possuem estado process-global. `Pam\Laravel` fixa
 `maxConcurrentRequests=1` e recusa override inseguro; aumente `--workers` para
-concorrência. Uma requisição excedente naquele worker recebe `503`, permitindo que
-o proxy faça retry apenas quando o método for idempotente.
+concorrência. Uma requisição que chega a um worker ocupado espera o slot (até
+`requestTimeoutMs`) em vez de receber `503`.
+
+### Prefork e balanceamento de conexões (Linux)
+
+Com `--workers` maior que 1 no Linux, o master inicia um processo zygote por
+geração. O zygote inicializa o Zend Engine e o OPcache/JIT uma única vez e faz
+`fork` de cada worker antes de qualquer código PHP rodar. Assim todos os workers
+da geração compartilham o mesmo segmento de OPcache/JIT, como os filhos do
+PHP-FPM, em vez de manter uma cópia por processo disputando cache L3 e RAM.
+Composer, runtime e aplicação continuam inicializando em cada worker, com estado
+PHP limpo. Um `SIGHUP` cria um zygote novo, então a nova geração enxerga o código
+atualizado mesmo com `opcache.validate_timestamps=0`.
+
+Os workers de um mesmo zygote também balanceiam conexões HTTP (sem TLS) pelo
+menor número de conexões: quando um worker aceita uma conexão com 2 ou mais
+conexões acima do irmão menos carregado, ele repassa o socket para esse irmão
+(`SCM_RIGHTS`, uma vez por conexão, nunca por requisição). Isso corrige o
+desequilíbrio do hash do `SO_REUSEPORT` com clientes keep-alive, que é o que
+define o p99. O canal de repasse fica no diretório de runtime privado (0700) do
+master.
+
+- `PAM_PREFORK=0` volta a iniciar cada worker com `exec`, cada um com o próprio
+  OPcache.
+- `PAM_BALANCE=0` desliga só o balanceamento de conexões.
+- Em `ps`, os workers aparecem como filhos do processo `pam __zygote`.
+- Se o zygote morrer, os workers da geração morrem junto e o master os recria com
+  `exec`, sem compartilhar OPcache, até o próximo reload.
+- Conexões TLS terminadas pelo próprio Pam ainda não são balanceadas.
+
+### Zygote pós-boot (`PAM_PREFORK_BOOT=app`)
+
+No modo pós-boot o zygote vai além do engine: ele inicializa Composer, o runtime
+e a aplicação uma vez (para o Laravel Octane: cria a aplicação, roda os
+bootstrappers, carrega config, rotas e providers, exatamente o que o worker do
+Octane faz antes da primeira requisição) e faz `fork` dos workers a partir desse
+estado quente. Um worker fica pronto em poucos milissegundos e todas as páginas
+tocadas no boot ficam compartilhadas por copy-on-write.
+
+- `PAM_PREFORK_BOOT=app` liga o modo; `PAM_PREFORK_BOOT=engine` volta ao fork
+  pré-boot. O padrão é `app` para `artisan pam:octane` (`pam octane:start`) e
+  `engine` para os demais scripts.
+- Um `SIGHUP` (`pam octane:reload`) cria um zygote novo, que inicializa a
+  aplicação a partir do código atual antes de forkar a nova geração; a geração
+  anterior continua atendendo até a nova ficar pronta.
+- Recycling por `--max-requests` e workers que caem são forkados de novo do
+  mesmo zygote, sem reinicializar a aplicação.
+
+O Pam trata de forma genérica o que não pode atravessar o `fork`:
+
+- **Conexões e listeners:** depois dos hooks `beforeFork`, todo socket que a
+  aplicação deixou aberto (MySQL, Redis, brokers, sockets crus, listeners) é
+  desconectado no zygote, uma vez, antes do primeiro fork: o descritor vira um
+  socket novo e desconectado, então o objeto PHP dono dele recebe "not
+  connected" no primeiro uso e reconecta, em vez de dois processos dividirem a
+  mesma conexão. Cada um gera uma linha de log
+  (`pam: post-boot zygote closed a connection to 127.0.0.1:3306 ...`).
+- **Arquivos:** cada worker reabre os arquivos regulares herdados
+  (`/proc/self/fd/N`) e ganha offset e `flock` próprios.
+- **Aleatoriedade:** as sementes de `mt_rand`/`rand`/`shuffle`/`str_shuffle`/
+  `array_rand`, `lcg_value` e `uniqid` são reiniciadas em cada worker;
+  `random_bytes`/`random_int` usam o CSPRNG do kernel.
+- **PIDs, identidade e timers:** `PAM_WORKER_ID` e o resto do ambiente do
+  worker são aplicados antes dos hooks `afterFork`; `max_execution_time` é
+  rearmado; a identidade de nó dos sockets do Pam usa o PID do worker.
+- **OPcache/JIT:** continuam no segmento compartilhado da geração, como no modo
+  pré-boot e no PHP-FPM.
+- **OOM killer:** cada worker forkado soma 300 ao próprio `oom_score_adj`, então
+  sob falta de memória o kernel mata o worker que está crescendo, e não o
+  zygote (o maior processo ocioso no modo pós-boot), cuja morte derrubaria
+  todos os workers da geração de uma vez.
+
+Hooks para o framework resetar o resto:
+
+```php
+\Pam\Fork::beforeFork(fn () => $broker->disconnect()); // uma vez, no zygote
+\Pam\Fork::afterFork(fn () => $metrics->setWorker(getenv('PAM_WORKER_ID')));
+pam_before_fork($callback); pam_on_fork($callback);    // atalhos globais
+\Pam\Fork::isForkedWorker();                          // true num worker forkado
+```
+
+O `pushinbr/pam-octane` registra o `beforeFork` que fecha as conexões de banco
+(`DB::disconnect`) e Redis (`Redis::purge`) das duas aplicações que o comando
+`pam:octane` mantém (a do console e a do worker do Octane).
+
+O Pam volta sozinho ao fork pré-boot, com uma linha
+`pam: post-boot zygote disabled (<motivo>); falling back to pre-boot forking`,
+quando o boot da aplicação falha ou sai com status diferente de zero, quando o
+script não inicia um servidor HTTP, quando um hook `beforeFork` lança exceção,
+quando o processo tem mais de uma thread depois do boot e quando há pools de
+runtime (`--pool`), que inicializam um runtime por pool.
+
+Medido (build release, Laravel 12 + Octane, MySQL 8.4 e Redis 7 em containers,
+Intel Core Ultra 9 185H):
+
+| | pós-boot, 8 workers | pré-boot, 8 workers | pós-boot, 16 workers | pré-boot, 16 workers |
+|---|---:|---:|---:|---:|
+| PSS total (workers + zygote) | 158 MB | 225 MB | 199 MB | 317 MB |
+| PSS por worker | 15,2 MB | 25,5 MB | 10,4 MB | 18,6 MB |
+| spawn → pronto (p50) | 4 ms | 31 ms | 2 ms | 452 ms |
+| reload (`SIGHUP` → geração pronta) | 342–524 ms | 423–564 ms | 363–504 ms | 524–646 ms |
+
+Garantias de segurança e robustez:
+
+- O diretório de runtime do master é criado de forma atômica com modo 0700
+  (`mkdir` com o modo final, sem `chmod` depois) e nome com 128 bits aleatórios em
+  `$TMPDIR`. O Pam nunca reaproveita uma entrada existente e recusa um diretório
+  que seja symlink, de outro usuário ou acessível por grupo/outros.
+- Sinais para workers forkados (`SIGTERM` de drenagem, `SIGKILL` do watchdog) são
+  entregues pelo zygote, que é o pai do worker e só sinaliza PIDs que ainda não
+  reapou. O master nunca chama `kill()` num PID que pode ter sido reciclado.
+- O zygote confere em `/proc/self/status` que tem uma única thread antes de cada
+  `fork()` e recusa o fork caso contrário.
+- Um descritor recebido de um irmão só é servido se for um socket TCP
+  (`SO_PROTOCOL`) IPv4/IPv6 do tipo stream e conectado, nunca um socket em escuta
+  (`SO_ACCEPTCONN`). Um descritor recusado libera na hora a contagem que o
+  remetente reservou; os contadores nunca ficam abaixo de zero.
+- Ao drenar, o worker remove o nome do seu socket de repasse antes de esvaziar a
+  fila: um irmão que ainda o escolha recebe erro no `sendmsg` e atende a conexão
+  ele mesmo. O que já estava na fila é atendido (uma requisição, depois
+  `Connection: close`) em vez de ser fechado com reset.
 
 Use `SIGTERM` para shutdown e `SIGHUP` para trocar a geração:
 
@@ -119,16 +239,136 @@ kill -TERM <pid-do-master>
 
 Workers devem ser tratados como descartáveis. `--max-requests` limita o impacto de
 fragmentação ou crescimento de caches de bibliotecas de terceiros. O padrão é 10
-milhões e o master escalona o limite em até 25% entre workers para evitar que eles
-reciclem juntos. Calibre o valor final a partir do RSS observado no soak test.
+milhões e o master escalona o limite para baixo em até 25% entre workers (cada um
+recebe entre 75% e 100% do valor) para evitar que eles reciclem juntos. O limite
+marca quando o worker pede o substituto, não quantas requisições ele atende: ele
+continua atendendo enquanto o substituto inicializa (no máximo
+`--startup-timeout`) e então drena, então as requisições além do limite são as
+que chegam durante essa inicialização. Um corte estrito deixaria o slot vazio
+nesse intervalo e, com um único worker, recusaria conexões. Calibre o valor
+final a partir do RSS observado no soak test.
+
+### Task workers e tabelas compartilhadas
+
+`--task-workers N` (ou `auto`, um por CPU) inicia, além dos workers HTTP, N
+workers que não recebem tráfego público: eles executam tarefas
+(`Octane::concurrently()`, dispatch de tasks) e recebem um tick por segundo
+(`Octane::tick()`, intervalos do cache `octane`). Escutam apenas num endereço de
+loopback privado, autenticado por um token aleatório por servidor, e são
+reciclados, recarregados e reiniciados como os workers HTTP. Uma nova tarefa vai
+primeiro para um task worker ocioso. O padrão é 0: sem a opção não existe
+processo, timer nem conexão extra.
+
+Tabelas compartilhadas (`Pam\Shared\Table`, as tabelas e o cache do Octane)
+ficam em segmentos `memfd` que o master entrega aos workers via `SCM_RIGHTS`,
+criados na primeira vez que um worker abre a tabela. O conteúdo sobrevive a
+`--max-requests`, `SIGHUP` e workers mortos, e o kernel libera tudo quando o
+master termina, inclusive após `SIGKILL`. Páginas só são consumidas conforme
+linhas são escritas. `PAM_SHARED_MEMORY_MAX_BYTES` limita o total reservado
+(padrão: metade da RAM).
+
+Um worker morto no meio de uma escrita (`kill -9`, OOM) nunca deixa uma linha
+corrompida visível: o próximo worker que precisa daquele trecho da tabela assume
+o lock do processo morto, descarta a escrita interrompida (como uma entrada
+expulsa do cache) e recupera as linhas perdidas quando a tabela enche.
+
+### Reciclagem sem perda (make-before-break)
+
+`--max-requests` e `SIGHUP` nunca reduzem a capacidade nem derrubam requisições:
+
+1. Um worker que atinge `--max-requests` pede ao master um substituto e continua
+   atendendo. O master inicia e aquece o substituto (fork do mesmo zygote) e só
+   depois que ele está pronto manda `SIGTERM` ao antigo. No reload, a geração
+   nova inteira fica pronta antes da antiga começar a drenar.
+2. O worker que drena sai do balanceamento (irmãos param de repassar conexões a
+   ele) e toda resposta HTTP/1 passa a levar `Connection: close`: cada conexão
+   termina a requisição em andamento, ou a próxima que chegar, e fecha limpa; o
+   cliente reconecta e cai num worker ativo. Conexões que ficam ociosas por
+   `PAM_DRAIN_IDLE_MS` (padrão 1000) e conexões HTTP/2 recebem o shutdown
+   gracioso (`GOAWAY`). Uma conexão aceita um instante antes do drain, com a
+   primeira requisição ainda no buffer, é atendida em vez de fechada.
+3. O listener continua aceitando por `PAM_DRAIN_QUIESCE_MS` (padrão 100),
+   repassando conexões a irmãos ativos, e então o worker solta a sua cópia; o
+   socket segue aberto no master e no substituto (sem master, o worker esvazia
+   a fila do kernel antes de fechar).
+   O accept roda nas threads de I/O, nunca atrás da thread do PHP.
+4. O master espera a drenagem até `--graceful-timeout` e então mata o processo.
+
+Os listeners pertencem ao master. Cada worker de um cluster registra o seu
+listener `SO_REUSEPORT` no master (um socket no diretório de runtime privado), e a
+próxima encarnação do mesmo worker (substituto por `--max-requests`, reinício
+após crash ou o mesmo id na próxima geração) adota esse socket em vez de abrir
+outro. Um listener com conexões na fila nunca é fechado durante um recycle ou
+reload: o worker antigo para de aceitar e o novo aceita da mesma fila. Por isso
+não há reset de handshake, com ou sem `net.ipv4.tcp_migrate_req`. O master só
+fecha um listener quando nenhuma geração usa mais aquele endereço, quando o
+worker cai e vai esperar backoff antes de reiniciar, e no shutdown.
+
+### Threads e pilhas por worker
+
+- Por padrão (`PAM_IO_THREADS=0`) cada worker serve HTTP e roda o PHP na mesma
+  thread. `PAM_IO_THREADS=1..16` traz de volta threads de I/O separadas, que
+  continuam aceitando e respondendo conexões enquanto o PHP está bloqueado; use
+  em aplicações com chamadas bloqueantes (veja o
+  [modo inline](security-checklist.md#modo-inline-pam_io_threads0)). Listeners
+  TLS sempre usam threads de I/O.
+- Toda requisição roda numa Fiber. No Linux o Pam guarda até
+  `PAM_FIBER_STACK_POOL_CAPACITY` (padrão 8) pilhas C de Fiber liberadas e as
+  devolve à próxima Fiber do mesmo tamanho, já com guard page: sem `mmap`,
+  `mprotect`, `madvise`, `prctl`, `munmap` nem page faults por requisição. Só a
+  memória da pilha é reaproveitada (nenhum objeto Fiber ou estado PHP), e só
+  volta ao pool uma pilha cuja guard page o kernel aplicou.
+  `PAM_FIBER_STACK_POOL=0` desliga; `PAM_FIBER_STACK_POOL_SCRUB=1` zera e libera
+  as páginas de cada pilha devolvida (menos RSS, um syscall e page faults a mais
+  por Fiber). Detalhes em `native/fiber_stack_pool.c`.
+- `DateTime::format()`/`DateTimeImmutable::format()` com `DATE_ATOM` (ou
+  `DATE_RFC3339`) de horários em UTC ou em offset fixo são escritos em C, com os
+  mesmos bytes do PHP; outros formatos e fusos seguem para o PHP.
+  `PAM_FAST_DATE_FORMAT=0` desliga.
+- `pam_native_utc_datetime($valor, $prototipo)` devolve o mesmo
+  `DateTimeImmutable` que `new DateTimeImmutable($valor, UTC)` para um timestamp
+  de banco `AAAA-MM-DD HH:MM:SS` (clone do protótipo com data, hora e epoch
+  preenchidos), ou `null` para qualquer outra entrada. O Arcano usa quando a
+  função existe.
+
+### Timeout de requisição
+
+`requestTimeoutMs` é um limite rígido. Uma requisição que o excede recebe
+`504 Gateway Timeout` com `Connection: close`, mesmo quando o handler bloqueia a
+thread do PHP (`sleep()`, loop, chamada bloqueante): o transporte responde por
+conta própria. O worker então é reciclado make-before-break; requisições que
+estavam na fila atrás dela no mesmo worker recebem `503` com `Retry-After: 1`, e o
+processo sai assim que as conexões drenam. O watchdog do master (`--watchdog-grace`
+mais 1 s) só mata um worker que não conseguiu responder sozinho, por exemplo um
+processo totalmente travado. Uma requisição suspensa numa Fiber recebe o `504` no
+próprio prazo.
+
+### Uploads
+
+Como os SAPIs do PHP, o Pam grava cada arquivo de um `multipart/form-data` em um
+arquivo temporário (`upload_tmp_dir`, ou o diretório temporário do sistema,
+modo 0600) enquanto lê o corpo; nada é mantido em memória além de um buffer de
+1 MiB por arquivo em escrita. Valem os limites do PHP: `upload_max_filesize`
+(`UPLOAD_ERR_INI_SIZE`), o campo `MAX_FILE_SIZE` (`UPLOAD_ERR_FORM_SIZE`),
+`max_file_uploads` e `post_max_size` (corpo acima dele chega com `$_POST` e
+`$_FILES` vazios, como no PHP-FPM; o Laravel responde `413`). `php://input` fica
+vazio para multipart. Os arquivos são registrados para `is_uploaded_file()` e
+`move_uploaded_file()` e apagados ao fim da requisição se a aplicação não os
+moveu. Um upload de 1 GB funciona com o `memory_limit` padrão de 128M.
+`maxBodyBytes` limita só corpos mantidos em memória (JSON, formulários
+urlencoded, corpos crus) e não se aplica a multipart.
 
 ## Proxy e TLS
 
 Pam pode terminar TLS/HTTP2 e QUIC/HTTP3 diretamente, mas um proxy dedicado
 continua útil para certificados automatizados, WAF e roteamento. HTTP/3 exige que
 TCP e UDP estejam liberados na porta configurada; mantenha `http3 => false` quando
-o ambiente não expuser UDP. Configure `trustedProxies` somente com endereços
-realmente confiáveis; headers encaminhados de clientes não confiáveis são ignorados.
+o ambiente não expuser UDP. Configure `trustedProxies` somente com endereços ou faixas CIDR
+realmente confiáveis (`['10.0.0.0/8', '172.16.0.1']`), ou pela variável `PAM_TRUSTED_PROXIES`
+(separada por vírgula, somada à opção). Headers encaminhados por peers não confiáveis são
+ignorados. Com o peer confiável, o cliente é a entrada de `X-Forwarded-For` mais à direita que não
+é um proxy confiável: o que estiver à esquerda foi escrito pelo próprio cliente. Entradas que não
+são IP param a busca no último proxy confiável. `*` confia em qualquer peer e gera um aviso no boot.
 
 Certificado e chave são relidos somente quando um novo worker inicia. Após renovar
 arquivos, envie SIGHUP ao master.
@@ -142,6 +382,13 @@ O control plane do master não chama PHP:
 - `/ready`: todos os workers desejados estão Ready/Busy e dentro do deadline;
 - `/metrics`: agrega métricas dos workers e identifica PID/geração/estado.
 - `/diagnostics`: snapshot JSON versionado e limitado por worker.
+
+No listener da aplicação, cada worker também responde `metricsPath` (padrão `/metrics`), mas só
+para peers de loopback sem `X-Forwarded-For`, `Forwarded` ou `X-Real-IP` (um proxy reverso na
+mesma máquina não conta como acesso local). Para um Prometheus em outra máquina, configure `metricsToken` (ou
+`PAM_METRICS_TOKEN`) e envie `Authorization: Bearer <token>`; `metricsPublic => true` (ou
+`PAM_METRICS_PUBLIC=1`) volta ao comportamento antigo, aberto a qualquer peer. Sem permissão, o
+caminho segue para a aplicação como qualquer outra rota.
 
 Os três probes preservam os campos históricos `healthy`, `generation`,
 `desiredWorkers`, `readyWorkers` e `workers`, agora com `schemaVersion: 1`,
@@ -172,7 +419,7 @@ aplicação pode complementar, mas não substituir, `/ready`. Métricas importan
   enfileirada ou suspensa;
 - `pam_http_active_requests` e duração acumulada;
 - bytes de request/response;
-- hits, misses e requisições colapsadas do cache de resposta;
+- hits, misses, stale, colapsadas, bytes e entradas do cache de página;
 - conexões e mensagens WebSocket, backpressure;
 - `pam_event_loop_lag_seconds` (maior lag atual entre os workers);
 - `pam_event_loop_lag_max_seconds` e
@@ -246,46 +493,98 @@ aceitam percent-encoding e nunca são escritos nos logs. Monitore
 `pam_otlp_export_errors_total` e `pam_otlp_spans_rejected_total`.
 Veja também a [matriz cross-surface e a certificação reproduzível do Collector](observability.md).
 
-## Cache nativo de respostas
+## Cache de página na borda (edge page cache)
 
-`responseCachePaths` aceita uma lista explícita de caminhos públicos. O cache
-fica antes do slot PHP e usa uma trava assíncrona por chave para que uma rajada
-fria execute Laravel apenas uma vez. Configure também `responseCacheTtlMs` e
-`responseCacheMaxEntries` e `responseCacheMaxBytes`. O limite em bytes impede que
-respostas grandes consumam memória sem controle; ao atingir qualquer limite, o
-PAM remove a entrada menos recentemente usada.
+O PAM traz um cache de página completo dentro da camada HTTP em Rust/Tokio:
+uma resposta armazenada é servida sem entrar no PHP (sem slot, sem Laravel),
+como um Varnish embutido. É opt-in em dois níveis: o servidor precisa de
+`responseCache: true` e cada resposta precisa pedir cache com headers padrão.
 
-`responseCacheStaleWhileRevalidateMs` mantém uma janela opcional de resposta
-stale. Uma requisição renova a entrada executando Laravel e as demais recebem a
-última resposta durante essa renovação, evitando uma avalanche no worker. O
-cache continua desabilitado para requisições com cookies, autorização ou
-`Cache-Control: no-cache` e nunca armazena respostas privadas ou com `Set-Cookie`.
-Use `responseCacheVaryHeaders` para separar variantes públicas, como idioma. Os
-valores entram em uma chave SHA-256 de tamanho constante; `Authorization`,
-`Cookie` e `Set-Cookie` são recusados nessa lista para evitar exposição de
-credenciais e fragmentação perigosa do cache.
+```php
+// Qualquer handler: a resposta pede cache compartilhado por 10 minutos,
+// aceita servir stale por mais 60 s enquanto revalida e recebe tags.
+$response->header('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=60')
+         ->header('Pam-Cache-Tags', 'products,product:42');
+```
 
-Para invalidação por domínio, a aplicação pode devolver tags no header interno
-configurado por `responseCacheTagHeader` (padrão `X-Pam-Cache-Tags`). O PAM
-remove esse header antes de responder. Habilite a API com
-`responseCachePurgePath` e um `responseCachePurgeSecret` aleatório de pelo menos
-32 bytes. Uma invalidação autenticada usa `POST`, `Authorization: Bearer ...` e
-um corpo `{"tag":"catalog"}`; `{"all":true}` limpa tudo. Em modo cluster, o
-supervisor fornece um log privado e todos os workers aplicam a invalidação em
-até 100 ms, inclusive os que não receberam o POST.
+Regras de armazenamento (todas obrigatórias):
 
-PAM ignora o cache para métodos diferentes de GET, `Authorization`, `Cookie` e
-`Cache-Control: no-cache`. Respostas com status diferente de 200, `Set-Cookie`,
-`private` ou `no-store` nunca são armazenadas. Não adicione endpoints privados,
-personalizados ou cuja resposta varie por headers não representados na URL.
+- método GET (HEAD é servido a partir da entrada GET); requisições com
+  `Range`, `Upgrade` ou corpo multipart nunca usam o cache;
+- a requisição não tem `Cookie` nem `Authorization`, a menos que
+  `responseCacheAllowCookies` / `responseCacheAllowAuthorization` sejam
+  ligados explicitamente (somente quando as rotas cacheadas não dependem de
+  sessão);
+- a resposta tem `s-maxage=N` (ou `public` + `max-age=N`) com N > 0 e status
+  em `responseCacheStatuses` (padrão 200, 203, 204, 300, 301, 308, 404, 410);
+- a resposta não tem `Set-Cookie`, `private`, `no-store`, `no-cache`,
+  `Pragma: no-cache`, `Vary: *` nem `Content-Range`. Uma resposta que deixa de
+  ser cacheável remove a cópia armazenada daquela variante.
 
-Os contadores Prometheus são
-`pam_http_response_cache_hits_total`,
-`pam_http_response_cache_misses_total` e
-`pam_http_response_cache_collapsed_total`.
-Respostas servidas durante a renovação aparecem em
-`pam_http_response_cache_stale_total`.
-Operações de purge aparecem em `pam_http_response_cache_purges_total`.
+A chave é esquema + host + caminho + query normalizada + headers que mudam a
+URL gerada pelo framework (`X-Forwarded-Host`, `X-Forwarded-Proto`,
+`X-Forwarded-Port`, `X-Forwarded-Prefix`, `Forwarded`, ...), o que impede
+envenenamento por headers fora da chave. A query só é reordenada quando todos
+os nomes são simples e únicos (o `$_GET` não depende da ordem);
+`responseCacheIgnoredQueryParams` (`utm_*`, `gclid`) remove parâmetros de
+rastreamento. Cada header listado no `Vary` da resposta precisa coincidir
+byte a byte; `Vary: Cookie` só faz sentido com cookies liberados e mantém uma
+cópia por sessão. `Accept-Encoding` é negociado pelo próprio cache.
+
+Comportamento:
+
+- **Memória limitada**: LRU por bytes (`responseCacheMaxBytes`, padrão 64 MiB)
+  e por entradas (`responseCacheMaxEntries`), com teto por objeto
+  (`responseCacheMaxObjectBytes`, 8 MiB) e no máximo 16 variantes por URL. O
+  limite vale por worker: o total é workers × `responseCacheMaxBytes`.
+- **Compressão prévia**: corpos textuais ≥ 1 KiB ganham cópias brotli e gzip,
+  geradas fora do event loop, uma por vez por worker (sob carga a entrada é
+  servida sem compressão em vez de acumular CPU).
+- **ETag/304**: a entrada guarda o `ETag` da aplicação ou gera um forte;
+  `If-None-Match` e `If-Modified-Since` recebem 304 direto do cache. Em um
+  miss, os headers condicionais chegam ao PHP normalmente; um 304 da aplicação
+  não é armazenado nem remove a cópia, e a próxima resposta completa preenche
+  o cache.
+- **Single flight**: misses concorrentes da mesma URL executam o PHP uma vez;
+  os demais esperam e recebem a cópia. URLs que responderam não cacheável não
+  colapsam por 10 s (hit-for-miss).
+- **stale-while-revalidate**: dentro da janela, a resposta stale sai na hora e
+  uma única requisição em segundo plano revalida. Uma revalidação que falha com
+  5xx mantém a cópia stale.
+- `Cache-Control: no-cache` do cliente pula a leitura mas pode renovar a
+  entrada. `X-Pam-Cache: HIT|STALE|MISS|BYPASS` identifica o caminho
+  (`responseCacheStatusHeader: false` desliga).
+
+### Purge
+
+- PHP: `pam_cache_purge(array $tags = [], array $urls = [], bool $all = false)`
+  purga o worker atual na hora e publica para os demais. URLs aceitam
+  `/products/42`, `/products/*` (prefixo) e `https://host/caminho?query`; sem
+  query, todas as queries do caminho são purgadas.
+- CLI: `pam cache:purge --tag=products --url=/home --all [--log=PATH]`.
+- HTTP: com `responseCachePurgePath` e `responseCachePurgeSecret` (≥ 32 bytes),
+  `POST` com `Authorization: Bearer ...` e `{"tags":["products"]}`,
+  `{"urls":["/home"]}` ou `{"all":true}`.
+
+Purges chegam aos outros workers por um log de invalidação append-only que
+todos leem a cada 100 ms. Em `pam start` o supervisor cria um log privado; para
+que filas, Artisan e `pam cache:purge` alcancem os workers, configure um caminho
+estável em `responseCacheInvalidationLog` (o pam-octane usa
+`storage/framework/cache/pam-page-cache.log`). O log é rotacionado ao passar de
+1 MiB e a rotação purga tudo, então nenhuma linha perdida mantém página velha.
+Uma busca iniciada antes de um purge nunca é armazenada depois dele.
+
+O modo antigo continua: `responseCachePaths` cacheia caminhos explícitos com
+`responseCacheTtlMs`/`responseCacheStaleWhileRevalidateMs` mesmo sem headers,
+e `responseCacheVaryHeaders` entra sempre na chave (`Authorization`, `Cookie` e
+`Set-Cookie` são recusados).
+
+Métricas Prometheus (por worker e agregadas pelo control plane):
+`pam_http_response_cache_hits_total`, `_misses_total`, `_stale_total`,
+`_collapsed_total`, `_revalidations_total`, `_not_modified_total`,
+`_stores_total`, `_evictions_total`, `_purges_total`,
+`_purged_entries_total`, `_bypass_total`, `_uncacheable_total` e os gauges
+`pam_http_response_cache_entries` e `pam_http_response_cache_bytes`.
 
 As latências HTTP são expostas como histograma Prometheus em
 `pam_http_request_duration_seconds`, incluindo contagem, soma e buckets de
@@ -353,6 +652,13 @@ RSS e memória PHP agregados por `pool`.
 
 ## Capacidade e segurança
 
+O [checklist de produção](security-checklist.md) lista todos os defaults de
+segurança e o que configurar antes de expor a aplicação.
+
+- Cada worker aceita até `maxConnections` conexões (padrão: `ulimit -n` menos 256
+  descritores reservados ao PHP). Acima disso ele para de aceitar e as conexões
+  novas esperam na fila do kernel ou vão para outro worker, em vez de esgotar os
+  descritores.
 - Defina body, headers, tempo de leitura e mensagens WebSocket conforme o produto.
 - Rate limiting usa token bucket local por worker; para política global, aplique-a
   no edge ou em um middleware com storage distribuído.
@@ -361,12 +667,25 @@ RSS e memória PHP agregados por `pool`.
   quando houver mais de um worker/nó.
 - Configure `websocketResumeSecret` por secret manager, com pelo menos 32 bytes;
   rotacionar o segredo invalida tokens de retomada existentes.
+- O upgrade de `/ws` com `Origin` de outro site recebe `403` (proteção contra Cross-Site
+  WebSocket Hijacking). São aceitos o próprio host, as origens de `websocketOrigins` (ou
+  `PAM_WEBSOCKET_ORIGINS`, separado por vírgula; vazio usa `corsOrigins`; `*` libera todas) e
+  clientes sem `Origin`, que não são navegadores.
 - Mova CPU e chamadas bloqueantes para `ProcessPool`; acompanhe event-loop lag.
 - Mantenha `exposeErrors => false`, ajuste `gcCollectCyclesEvery` e
   `gcMemCachesEvery` a partir de um soak test, e use
   `--max-requests` como segunda barreira contra fragmentação de terceiros.
 - Limite Fibers em voo com `maxConcurrentRequests` e memória de streaming com
   `responseStreamQueueCapacity`; não dimensione essas filas como cache.
+- Todas as requisições de um worker dividem o mesmo `memory_limit`, e estourá-lo recicla o worker
+  com tudo o que está em voo. `maxInflightBodyBytes` (padrão: um quarto do `memory_limit`;
+  `PAM_MAX_INFLIGHT_BODY_BYTES` sobrescreve, `0` desliga) limita os bytes de corpo que o PHP segura
+  ao mesmo tempo; acima disso a requisição espera até `requestTimeoutMs` e recebe `503`.
+- HTTP/2 (h2c com prior knowledge e TLS com ALPN `h2`) usa `http2MaxConcurrentStreams` (padrão
+  256 streams por conexão), `http2StreamWindowBytes` (padrão 1 MiB por stream, contra 64 KiB do
+  protocolo, para corpos de upload não esperarem um `WINDOW_UPDATE` a cada 64 KiB) e
+  `http2ConnectionWindowBytes` (padrão 4 MiB, dividido entre os streams da conexão). Janelas
+  fora de 64 KiB a 2 GiB são ajustadas ao limite do protocolo.
 - Defina `maxResponseBytes` e `maxResponseChunkBytes` conforme os maiores downloads
   legítimos. O chunk não pode ser maior que o total. Streams acima do teto falham
   no transporte e desconexões cancelam a Fiber/cleanup.
@@ -542,7 +861,13 @@ Conexões WebSocket antigas são drenadas/encerradas com a geração antiga. Cli
 devem usar reconexão e reenviar `sessionId` e `resumeToken`; eventos que exigem garantia precisam
 de persistência/ack no domínio, não apenas do socket em memória.
 
-Os workers usam sockets separados com `SO_REUSEPORT`. A janela de quiescência drena
-conexões já enfileiradas, mas o kernel ainda pode resetar uma conexão que coincida
-com o fechamento do listener antigo. Uma garantia estrita exige retry no edge ou
-uma futura arquitetura em que o master possua e compartilhe um único listener.
+Os listeners `SO_REUSEPORT` pertencem ao master e passam de uma geração à seguinte
+(veja [Reciclagem sem perda](#reciclagem-sem-perda-make-before-break)), então o
+reload não reseta conexões na fila do kernel. `tests/cluster.rs`
+(`reloads_under_load_without_failed_requests`) recarrega o cluster três vezes sob
+carga sem retry e exige zero falhas.
+
+Durante o drain, PHP vê `pam_draining() === true`: a readiness da aplicação
+(`Nimbus\Health\HealthEndpoints`) responde 503 enquanto as requisições em andamento
+terminam. Imagem Docker do skeleton, chart Helm, dimensionamento e runbooks estão em
+[Operação em produção do Nimbus](nimbus/operacao.md).

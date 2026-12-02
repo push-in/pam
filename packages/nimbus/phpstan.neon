@@ -1,0 +1,16 @@
+parameters:
+    level: 9
+    paths:
+        - benchmarks/router.php
+        - bin/api-compat
+        - bin/api-reference
+        - bin/nimbus
+        - phpstan/src
+        - src
+        - tests
+    scanFiles:
+        - phpstan/stubs/pam-pg.php
+    excludePaths:
+        - tests/PHPStan/data/*
+    tmpDir: .build/phpstan
+    treatPhpDocTypesAsCertain: true

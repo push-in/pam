@@ -30,17 +30,17 @@ package_field() {
 validate_map() {
     jq -e '
         .owner == "push-in"
-        and (.packages | length >= 9)
+        and (.packages | length >= 8)
         and ([.packages[].name] | length == (unique | length))
         and ([.packages[].path] | length == (unique | length))
         and ([.packages[].repository] | length == (unique | length))
         and ([.packages[].deploySecret] | length == (unique | length))
         and all(
             .packages[];
-            (.name | test("^pushinbr/pam-[a-z0-9-]+$"))
+            (.name | test("^pushinbr/(pam|nimbus)(-[a-z0-9-]+)?$"))
             and (.path | test("^packages/[a-z0-9-]+$"))
-            and (.repository | test("^pam-[a-z0-9-]+$"))
-            and (.deploySecret | test("^PAM_[A-Z0-9_]+_DEPLOY_KEY$"))
+            and (.repository | test("^(pam|nimbus)(-[a-z0-9-]+)?$"))
+            and (.deploySecret | test("^(PAM|NIMBUS)_([A-Z0-9_]+_)?DEPLOY_KEY$"))
             and (.description | length > 0)
         )
     ' "${package_map}" >/dev/null || fail "packages/packages.json is invalid"
@@ -210,7 +210,7 @@ verify_split() (
     local package_name=$1
     local split_ref=$2
     local expected_files
-    expected_files='^(LICENSE|README\.md|CHANGELOG\.md|UPGRADE\.md|RELEASE\.md|CONTRIBUTING\.md|CODE_OF_CONDUCT\.md|SECURITY\.md|PROTOCOL\.md|api-surface\.json|composer\.json|composer\.lock|config/|database/|docs/|src/|tests/|benchmarks/|resources/|bin/|\.github/|phpstan\.neon|index\.php|phpunit\.xml|\.env\.example|\.gitignore)'
+    expected_files='^(LICENSE|README\.md|CHANGELOG\.md|UPGRADE\.md|RELEASE\.md|CONTRIBUTING\.md|CODE_OF_CONDUCT\.md|SECURITY\.md|PROTOCOL\.md|api-surface\.json|composer\.json|composer\.lock|config/|app/|routes\.php|database/|docs/|src/|tests/|benchmarks/|resources/|bin/|\.github/|phpstan\.neon|phpstan/|index\.php|phpunit\.xml|\.env\.example|\.gitignore|bootstrap/|Dockerfile|\.dockerignore)'
 
     local temporary_directory
     temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/pam-package.XXXXXX")

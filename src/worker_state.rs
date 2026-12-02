@@ -1,15 +1,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 pub const WORKER_STATE_PATH_ENV: &str = "PAM_WORKER_STATE_PATH";
 const WORKER_STATE_VERSION: u8 = 1;
+/// Busy/Ready flips and metrics are coalesced into at most one write per
+/// interval. The master samples worker state every 200 ms and the watchdog only
+/// needs deadlines far coarser than this, while lifecycle changes such as
+/// readiness and draining are still published immediately.
+const ROUTINE_PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,6 +56,18 @@ pub struct WorkerMetricsSnapshot {
     pub response_cache_collapsed: u64,
     pub response_cache_stale: u64,
     pub response_cache_purges: u64,
+    #[serde(default)]
+    pub response_cache_entries: u64,
+    #[serde(default)]
+    pub response_cache_bytes: u64,
+    #[serde(default)]
+    pub response_cache_stores: u64,
+    #[serde(default)]
+    pub response_cache_evictions: u64,
+    #[serde(default)]
+    pub response_cache_not_modified: u64,
+    #[serde(default)]
+    pub response_cache_revalidations: u64,
     pub websocket_connections: u64,
     pub websocket_messages: u64,
     pub websocket_backpressure: u64,
@@ -86,6 +103,15 @@ pub struct WorkerRuntimeRecord {
     pub deadline_at_millis: Option<u64>,
     pub request_id: Option<String>,
     pub metrics: WorkerMetricsSnapshot,
+    /// The worker asks the master for a make-before-break replacement (it
+    /// reached `--max-requests` or its PHP engine is wedged). It keeps serving
+    /// until the replacement is ready and the master tells it to drain.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recycle_requested: bool,
+    /// Where the worker creates temporary upload files, so the master can
+    /// delete what a killed or crashed worker left behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_directory: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -131,6 +157,52 @@ struct ReporterInner {
     startup_milestones: Option<crate::php::StartupMilestones>,
     pending: Mutex<PendingRecord>,
     background_writer: AtomicBool,
+    signal: Arc<PublishSignal>,
+}
+
+/// Wakes the publisher thread only when there is something to write, so an
+/// idle worker performs no periodic wakeups.
+#[derive(Debug, Default)]
+struct PublishSignal {
+    state: Mutex<SignalState>,
+    wake: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct SignalState {
+    dirty: bool,
+    urgent: bool,
+    closed: bool,
+}
+
+impl PublishSignal {
+    fn notify(&self, urgent: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let wake = !state.dirty || (urgent && !state.urgent);
+        state.dirty = true;
+        state.urgent |= urgent;
+        drop(state);
+        if wake {
+            self.wake.notify_one();
+        }
+    }
+
+    fn close(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .closed = true;
+        self.wake.notify_one();
+    }
+}
+
+impl Drop for ReporterInner {
+    fn drop(&mut self) {
+        self.signal.close();
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -140,6 +212,7 @@ struct PendingRecord {
     request_id: Option<String>,
     metrics: WorkerMetricsSnapshot,
     startup_phases: Option<WorkerStartupPhases>,
+    recycle_requested: bool,
     revision: u64,
 }
 
@@ -167,12 +240,14 @@ impl WorkerStateReporter {
             startup_milestones: crate::php::startup_milestones(),
             pending: Mutex::new(PendingRecord::default()),
             background_writer: AtomicBool::new(false),
+            signal: Arc::new(PublishSignal::default()),
         });
 
         let weak = Arc::downgrade(&inner);
+        let signal = inner.signal.clone();
         match thread::Builder::new()
             .name("pam-worker-state".to_owned())
-            .spawn(move || publish_pending_records(weak))
+            .spawn(move || publish_pending_records(weak, signal))
         {
             Ok(_) => inner.background_writer.store(true, Ordering::Release),
             Err(error) => {
@@ -196,20 +271,50 @@ impl WorkerStateReporter {
         let Some(inner) = &self.inner else {
             return Ok(());
         };
+        let urgent = {
+            let mut pending = inner
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let first_ready =
+                lifecycle == WorkerLifecycle::Ready && pending.startup_phases.is_none();
+            if first_ready {
+                pending.startup_phases = inner.startup_phases(epoch_millis());
+            }
+            pending.lifecycle = Some(lifecycle);
+            pending.deadline_at_millis = deadline_at_millis;
+            pending.request_id = request_id.map(str::to_owned);
+            pending.revision = pending.revision.wrapping_add(1);
+            first_ready || !matches!(lifecycle, WorkerLifecycle::Busy | WorkerLifecycle::Ready)
+        };
+        inner.signal.notify(urgent);
+        self.publish_synchronously_if_needed(inner)
+    }
+
+    /// Asks the master for a replacement. Sticky for the life of the worker
+    /// and published immediately. Returns false when no master supervises
+    /// this process, in which case the caller must stop by itself.
+    pub fn request_recycle(&self) -> bool {
+        let Some(inner) = &self.inner else {
+            return false;
+        };
         {
             let mut pending = inner
                 .pending
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            pending.lifecycle = Some(lifecycle);
-            if lifecycle == WorkerLifecycle::Ready && pending.startup_phases.is_none() {
-                pending.startup_phases = inner.startup_phases(epoch_millis());
+            if pending.recycle_requested {
+                return true;
             }
-            pending.deadline_at_millis = deadline_at_millis;
-            pending.request_id = request_id.map(str::to_owned);
+            pending.recycle_requested = true;
+            pending.lifecycle.get_or_insert(WorkerLifecycle::Ready);
             pending.revision = pending.revision.wrapping_add(1);
         }
-        self.publish_synchronously_if_needed(inner)
+        inner.signal.notify(true);
+        if let Err(error) = self.publish_synchronously_if_needed(inner) {
+            eprintln!("pam: {error}");
+        }
+        true
     }
 
     pub fn update_metrics(&self, metrics: WorkerMetricsSnapshot) -> Result<(), String> {
@@ -224,6 +329,7 @@ impl WorkerStateReporter {
             pending.metrics = metrics;
             pending.revision = pending.revision.wrapping_add(1);
         }
+        inner.signal.notify(false);
         self.publish_synchronously_if_needed(inner)
     }
 
@@ -260,6 +366,8 @@ impl ReporterInner {
             deadline_at_millis: pending.deadline_at_millis,
             request_id: pending.request_id.clone(),
             metrics: pending.metrics.clone(),
+            recycle_requested: pending.recycle_requested,
+            upload_directory: UPLOAD_DIRECTORY.get().cloned(),
         })
     }
 
@@ -298,9 +406,42 @@ fn startup_phases(
     }
 }
 
-fn publish_pending_records(inner: Weak<ReporterInner>) {
+fn publish_pending_records(inner: Weak<ReporterInner>, signal: Arc<PublishSignal>) {
     let mut published_revision = 0;
+    let mut last_publish: Option<Instant> = None;
     loop {
+        {
+            let mut state = signal
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop {
+                if state.closed {
+                    return;
+                }
+                if state.dirty {
+                    let due = last_publish.map(|published| published + ROUTINE_PUBLISH_INTERVAL);
+                    let now = Instant::now();
+                    match due {
+                        Some(due) if !state.urgent && due > now => {
+                            state = signal
+                                .wake
+                                .wait_timeout(state, due - now)
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .0;
+                            continue;
+                        }
+                        _ => break,
+                    }
+                }
+                state = signal
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            state.dirty = false;
+            state.urgent = false;
+        }
         let Some(inner) = inner.upgrade() else {
             return;
         };
@@ -318,7 +459,16 @@ fn publish_pending_records(inner: Weak<ReporterInner>) {
             published_revision = pending.revision;
         }
         drop(inner);
-        thread::sleep(Duration::from_millis(5));
+        last_publish = Some(Instant::now());
+    }
+}
+
+static UPLOAD_DIRECTORY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Records this worker's temporary upload directory in its state reports.
+pub fn set_upload_directory(directory: &Path) {
+    if let Some(directory) = directory.to_str() {
+        let _ = UPLOAD_DIRECTORY.set(directory.to_owned());
     }
 }
 

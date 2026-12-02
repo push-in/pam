@@ -286,10 +286,49 @@ pub fn test(executable: &OsStr, target: &Path, arguments: Vec<OsString>) -> Resu
     Ok(status)
 }
 
+/// `pam views:check`: compiles every `resources/views/**/*.nim.php` with the
+/// project's `nimbus-views` and returns its exit code (1 when a template fails).
+pub fn views_check(
+    executable: &OsStr,
+    target: &Path,
+    arguments: Vec<OsString>,
+) -> Result<u8, String> {
+    let project = composer::discover(target)?
+        .ok_or_else(|| format!("no composer.json found from {}", target.display()))?;
+    // Nimbus 0.8 moved the views to pushinbr/nimbus-view; 0.3 to 0.7 ship them in the core.
+    let checker = [
+        "pushinbr/nimbus-view/bin/nimbus-views",
+        "pushinbr/nimbus/bin/nimbus-views",
+    ]
+    .iter()
+    .map(|relative| project.vendor_directory.join(relative))
+    .find(|candidate| candidate.is_file())
+    .ok_or_else(|| {
+        format!(
+            "{} is missing; views:check needs pushinbr/nimbus-view (Nimbus 0.8 or newer) installed with `pam composer require pushinbr/nimbus-view`",
+            project
+                .vendor_directory
+                .join("pushinbr/nimbus-view/bin/nimbus-views")
+                .display()
+        )
+    })?;
+    std::env::set_current_dir(&project.root).map_err(|error| {
+        format!(
+            "cannot enter Composer project {}: {error}",
+            project.root.display()
+        )
+    })?;
+    let mut checker_arguments = vec![OsString::from("check")];
+    checker_arguments.extend(arguments);
+    let mut runtime = PhpRuntime::initialize(executable, &checker, &checker_arguments)?;
+    runtime.execute_file(&checker)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InitTemplate {
     Raw,
     Api,
+    Web,
     Laravel,
     Desktop,
     Mobile,
@@ -302,13 +341,14 @@ impl InitTemplate {
         match value {
             "raw" | "pure" => Ok(Self::Raw),
             "http" | "api" => Ok(Self::Api),
+            "web" => Ok(Self::Web),
             "laravel" => Ok(Self::Laravel),
             "desktop" => Ok(Self::Desktop),
             "native" | "mobile" | "android" | "mobile-pure" => Ok(Self::Mobile),
             "native-ui" | "mobile-ui" | "android-ui" | "mobile+ui" => Ok(Self::MobileUi),
             "product" | "fullstack" | "flagship" => Ok(Self::Product),
             _ => Err(format!(
-                "unknown init template {value:?}; expected raw, http, laravel, desktop, native, native-ui, or product"
+                "unknown init template {value:?}; expected raw, api, web, laravel, desktop, native, native-ui, or product"
             )),
         }
     }
@@ -357,15 +397,52 @@ impl MobileStarter {
 pub enum MobilePlatform {
     Android = 1,
     Ios = 2,
+    /// Android TV, Google TV and Fire TV: the same APK with a TV launcher
+    /// entry and D-pad focus.
+    AndroidTv = 3,
 }
 
 impl MobilePlatform {
+    /// `android`, `ios`, `android-tv` (or `tv`), `all` (phones) or a comma
+    /// list such as `android,ios,android-tv`.
     pub fn parse(value: &str) -> Result<Vec<Self>, String> {
-        match value {
-            "android" => Ok(vec![Self::Android]),
-            "ios" => Ok(vec![Self::Ios]),
-            "all" | "both" => Ok(vec![Self::Android, Self::Ios]),
-            _ => Err("platform requires android, ios, or all".to_owned()),
+        let mut platforms = Vec::new();
+        for part in value
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            let parsed: &[Self] = match part {
+                "android" => &[Self::Android],
+                "ios" => &[Self::Ios],
+                "android-tv" | "tv" => &[Self::AndroidTv],
+                "all" | "both" => &[Self::Android, Self::Ios],
+                _ => {
+                    return Err(
+                        "platform requires android, ios, android-tv, all, or a comma list"
+                            .to_owned(),
+                    );
+                }
+            };
+            for platform in parsed {
+                if !platforms.contains(platform) {
+                    platforms.push(*platform);
+                }
+            }
+        }
+        if platforms.is_empty() {
+            return Err(
+                "platform requires android, ios, android-tv, all, or a comma list".to_owned(),
+            );
+        }
+        Ok(platforms)
+    }
+
+    fn target(self) -> &'static str {
+        match self {
+            Self::Android => "android",
+            Self::Ios => "ios",
+            Self::AndroidTv => "android-tv",
         }
     }
 }
@@ -397,34 +474,59 @@ pub fn init(executable: &OsStr, mut options: InitOptions) -> Result<u8, String> 
             "the desktop and mobile presets do not use --socket; they expose their own native event systems".to_owned(),
         );
     }
+    if template == InitTemplate::Web && socket {
+        return Err(
+            "the web preset does not use --socket; add pushinbr/pam-socket to it with Composer"
+                .to_owned(),
+        );
+    }
     if template == InitTemplate::Laravel {
         return init_laravel(executable, &options);
     }
 
     let directory = &options.directory;
-    if directory.exists()
-        && directory
-            .read_dir()
-            .map_err(|error| error.to_string())?
-            .next()
-            .is_some()
-    {
+    if directory.exists() && !only_version_control(directory)? {
         return Err(format!("{} is not empty", directory.display()));
     }
+    let created = !directory.exists();
     fs::create_dir_all(directory)
         .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    let result = init_project(executable, directory, template, socket, &options);
+    if let Err(error) = result {
+        // A half-written project would make the retry fail with "not empty".
+        if created && fs::remove_dir_all(directory).is_ok() {
+            return Err(format!(
+                "{error}; the partial project {} was removed, so the same command can be run again",
+                directory.display()
+            ));
+        }
+        return Err(error);
+    }
+    print_init_success(directory, template, socket, options.install);
+    Ok(0)
+}
+
+fn init_project(
+    executable: &OsStr,
+    directory: &Path,
+    template: InitTemplate,
+    socket: bool,
+    options: &InitOptions,
+) -> Result<(), String> {
     if template == InitTemplate::Raw {
         init_raw(directory, socket)?;
     } else if template == InitTemplate::Desktop {
-        init_desktop(directory)?;
+        init_desktop(directory, options.application_name.as_deref())?;
     } else if template == InitTemplate::Product {
-        init_product(directory, &options)?;
+        init_product(directory, options)?;
     } else if matches!(template, InitTemplate::Mobile | InitTemplate::MobileUi) {
-        init_mobile(directory, template == InitTemplate::MobileUi, &options)?;
+        init_mobile(directory, template == InitTemplate::MobileUi, options)?;
+    } else if template == InitTemplate::Web {
+        init_web(directory)?;
     } else {
         init_api(directory, socket)?;
     }
-    write_pam_manifest(directory, template, &options)?;
+    write_pam_manifest(directory, template, options)?;
 
     if options.install {
         if template == InitTemplate::Product {
@@ -438,9 +540,78 @@ pub fn init(executable: &OsStr, mut options: InitOptions) -> Result<u8, String> 
         } else if directory.join("composer.json").is_file() {
             run_composer_in(executable, directory, &["install", "--no-interaction"])?;
         }
+        if template == InitTemplate::MobileUi {
+            copy_native_ui_fonts(directory)?;
+        }
+        if template == InitTemplate::Desktop {
+            run_desktop_init(executable, directory, options)?;
+        }
     }
-    print_init_success(directory, template, socket);
-    Ok(0)
+    Ok(())
+}
+
+/// PAM Native UI renders with Instrument Sans: its `@font-face` rules read
+/// `assets/fonts/InstrumentSans-*.ttf` from the application, so a new project
+/// gets the files the installed package ships. Existing files are kept.
+fn copy_native_ui_fonts(directory: &Path) -> Result<(), String> {
+    let source = directory.join("vendor/pushinbr/pam-native-ui/resources/fonts");
+    let Ok(entries) = fs::read_dir(&source) else {
+        return Ok(());
+    };
+    let target = directory.join("assets/fonts");
+    fs::create_dir_all(&target)
+        .map_err(|error| format!("cannot create {}: {error}", target.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_font = path
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ttf"));
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let destination = target.join(name);
+        if is_font && !destination.exists() {
+            fs::copy(&path, &destination).map_err(|error| {
+                format!(
+                    "cannot copy {} to {}: {error}",
+                    path.display(),
+                    destination.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// PAM Desktop 2 owns its application skeleton: once the package is
+/// installed, `pam desktop init` (the package's own command) writes it, so a
+/// new project always matches the installed release.
+/// `--name` and `--application-id` become the window title and the
+/// application id of `pam-desktop.json`.
+fn run_desktop_init(
+    executable: &OsStr,
+    directory: &Path,
+    options: &InitOptions,
+) -> Result<(), String> {
+    let mut arguments = vec!["desktop", "init"];
+    if let Some(name) = options.application_name.as_deref() {
+        arguments.extend(["--name", name]);
+    }
+    if let Some(id) = options.application_id.as_deref() {
+        arguments.extend(["--id", id]);
+    }
+    let status = std::process::Command::new(executable)
+        .args(&arguments)
+        .current_dir(directory)
+        .status()
+        .map_err(|error| format!("cannot run `pam desktop init`: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "`pam desktop init` failed with {status}; on Linux the PAM Desktop host needs GTK 4 (Debian and Ubuntu: `sudo apt install libgtk-4-1`)"
+        ));
+    }
+    Ok(())
 }
 
 fn configure_mobile_options(options: &mut InitOptions) -> Result<(), String> {
@@ -513,7 +684,10 @@ fn configure_mobile_options(options: &mut InitOptions) -> Result<(), String> {
     }
     if options.mobile_platforms.is_empty() {
         options.mobile_platforms = if interactive {
-            MobilePlatform::parse(&prompt_value("Platforms: android, ios, or all", "all")?)?
+            MobilePlatform::parse(&prompt_value(
+                "Platforms: android, ios, android-tv (comma separated), or all",
+                "all",
+            )?)?
         } else {
             vec![MobilePlatform::Android, MobilePlatform::Ios]
         };
@@ -556,7 +730,7 @@ fn write_pam_manifest(
     options: &InitOptions,
 ) -> Result<(), String> {
     let kind = match template {
-        InitTemplate::Api => ProjectKind::Api,
+        InitTemplate::Api | InitTemplate::Web => ProjectKind::Api,
         InitTemplate::Mobile | InitTemplate::MobileUi => ProjectKind::Native,
         InitTemplate::Laravel => ProjectKind::Laravel,
         InitTemplate::Desktop => ProjectKind::Desktop,
@@ -917,7 +1091,7 @@ fn choose_template(
         "  {}  {} {}",
         ui.accent("06"),
         ui.heading(format!("{:<25}", "Desktop")),
-        ui.muted("Servo shell + PHP")
+        ui.muted("PAM Desktop 2, native widgets + PHP")
     );
     println!(
         "  {}  {} {}",
@@ -937,6 +1111,12 @@ fn choose_template(
         ui.heading(format!("{:<25}", "Product workspace")),
         ui.muted("Server + Native + Desktop + shared PHP contracts")
     );
+    println!(
+        "  {}  {} {}",
+        ui.accent("10"),
+        ui.heading(format!("{:<25}", "Web")),
+        ui.muted("Server-rendered pages with login, sessions and CSRF")
+    );
     print!("\n{} ", ui.command("Choose a preset [02] ›"));
     std::io::stdout()
         .flush()
@@ -955,6 +1135,7 @@ fn choose_template(
         "7" => Ok((InitTemplate::Mobile, false)),
         "8" => Ok((InitTemplate::MobileUi, false)),
         "9" => Ok((InitTemplate::Product, false)),
+        "10" => Ok((InitTemplate::Web, false)),
         value => Err(format!("invalid init preset {value:?}")),
     }
 }
@@ -993,16 +1174,21 @@ Server::create(static fn (Request $request, Response $response): Response => mat
     Ok(())
 }
 
-fn init_api(directory: &Path, socket: bool) -> Result<(), String> {
+/// The Composer manifest shared by the Nimbus starters (`api` and `web`).
+fn nimbus_composer_manifest(socket: bool, extra: &[(&str, &str)]) -> serde_json::Value {
     let local_packages = local_packages_repository();
-    let http_version = "^2.0";
-    let testing_version = "^1.0";
+    let nimbus_version = "^0.8";
+    let arcano_version = "^0.2.9";
     let socket_version = "^1.1";
     let mut require = serde_json::Map::from_iter([
         ("php".to_owned(), serde_json::json!("^8.5")),
         (
-            "pushinbr/pam-http".to_owned(),
-            serde_json::json!(http_version),
+            "pushinbr/arcano".to_owned(),
+            serde_json::json!(arcano_version),
+        ),
+        (
+            "pushinbr/nimbus".to_owned(),
+            serde_json::json!(nimbus_version),
         ),
     ]);
     if socket {
@@ -1018,20 +1204,170 @@ fn init_api(directory: &Path, socket: bool) -> Result<(), String> {
         "license": "proprietary",
         "require": require,
         "require-dev": {
+            "fakerphp/faker": "^1.24",
             "laravel/pint": "^1.30",
-            "pushinbr/pam-http-testing": testing_version,
-            "phpunit/phpunit": "^12.5"
+            "phpunit/phpunit": "^12.5",
+            "psy/psysh": "^0.12"
         },
-        "autoload": {"psr-4": {"App\\": "src/"}},
-        "config": {"platform-check": true, "sort-packages": true},
+        "autoload": {"psr-4": {
+            "App\\": "app/",
+            "Database\\Factories\\": "database/factories/",
+            "Database\\Seeders\\": "database/seeders/"
+        }},
+        "autoload-dev": {"psr-4": {"Tests\\": "tests/"}},
+        "config": {"platform": {"php": "8.5.0"}, "platform-check": true, "sort-packages": true},
         "scripts": {
             "dev": "pam dev index.php",
             "start": "pam start index.php",
             "test": "pam test . --phpunit -c phpunit.xml"
         }
     });
+    for (package, constraint) in extra {
+        manifest["require"][*package] = serde_json::json!(constraint);
+    }
     if let Some(repository) = local_packages {
         manifest["repositories"] = serde_json::json!([repository]);
+    }
+    manifest
+}
+
+/// The web starter: sessions, CSRF, `*.nim.php` views, login, registration and password
+/// reset over Arcano, pt_BR and en translations, and feature tests on SQLite.
+fn init_web(directory: &Path) -> Result<(), String> {
+    let mut manifest = nimbus_composer_manifest(
+        false,
+        &[
+            ("pushinbr/nimbus-view", "^0.8"),
+            ("symfony/mailer", "^7.3"),
+            ("symfony/translation", "^7.3"),
+        ],
+    );
+    manifest["description"] =
+        serde_json::json!("A web application powered by Nimbus and the PAM runtime.");
+    manifest["scripts"]["migrate"] = serde_json::json!("pam exec bin/migrate");
+    manifest["scripts"]["views:check"] = serde_json::json!("pam views:check");
+    write_new(
+        &directory.join("composer.json"),
+        &(serde_json::to_string_pretty(&manifest)
+            .map_err(|error| format!("cannot serialize Composer manifest: {error}"))?
+            + "\n"),
+    )?;
+    let migration = format!(
+        "database/migrations/{}_0_0_default_create_users.php",
+        crate::api_generator::migration_date(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| "system clock is before the Unix epoch".to_owned())?
+                .as_secs()
+        )
+    );
+    for (path, contents) in crate::web_starter::FILES {
+        let path = if *path == "database/migrations/create_users.php" {
+            migration.as_str()
+        } else {
+            path
+        };
+        let target = directory.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        write_new(&target, contents)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            directory.join("bin/migrate"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .map_err(|error| format!("cannot make bin/migrate executable: {error}"))?;
+    }
+    write_nimbus_bin(directory)?;
+    fs::create_dir_all(directory.join("storage"))
+        .map_err(|error| format!("cannot create storage: {error}"))?;
+    let example = crate::web_starter::FILES
+        .iter()
+        .find(|(path, _)| *path == ".env.example")
+        .map(|(_, contents)| *contents)
+        .unwrap_or_default();
+    write_new(
+        &directory.join(".env"),
+        &example.replace("APP_KEY=\n", &format!("APP_KEY={}\n", app_key()?)),
+    )
+}
+
+/// `base64:` and 32 random bytes, the `APP_KEY` format Nimbus reads.
+fn app_key() -> Result<String, String> {
+    let mut bytes = [0_u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|error| format!("cannot generate APP_KEY: {error}"))?;
+    Ok(format!(
+        "base64:{}",
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+    ))
+}
+
+/// `bootstrap/app.php` of the api starter: builds the `Nimbus\App` without listening, so
+/// `index.php`, the tests and `bin/nimbus tinker` share one application.
+const API_BOOTSTRAP: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Nimbus\App;
+
+$root = dirname(__DIR__);
+
+$app = new App();
+$app->routes($root . '/routes.php');
+
+return $app;
+"#;
+
+/// `bin/nimbus`: runs the Nimbus console (`bin/nimbus tinker`) from the project root.
+const NIMBUS_BIN: &str = r#"#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// Usage: bin/nimbus tinker [--execute=code]. Loads bootstrap/app.php of this project.
+chdir(dirname(__DIR__));
+$_composer_autoload_path = dirname(__DIR__) . '/vendor/autoload.php';
+if (!is_file($_composer_autoload_path)) {
+    fwrite(STDERR, "Composer dependencies are missing; run pam composer install.\n");
+    exit(2);
+}
+require dirname(__DIR__) . '/vendor/pushinbr/nimbus/bin/nimbus';
+"#;
+
+fn write_nimbus_bin(directory: &Path) -> Result<(), String> {
+    fs::create_dir_all(directory.join("bin"))
+        .map_err(|error| format!("cannot create bin: {error}"))?;
+    write_new(&directory.join("bin/nimbus"), NIMBUS_BIN)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            directory.join("bin/nimbus"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .map_err(|error| format!("cannot make bin/nimbus executable: {error}"))?;
+    }
+    Ok(())
+}
+
+fn init_api(directory: &Path, socket: bool) -> Result<(), String> {
+    let manifest = nimbus_composer_manifest(socket, &[]);
+    for path in [
+        "app/Controllers",
+        "database/factories",
+        "database/migrations",
+        "database/seeders",
+        "tests",
+    ] {
+        fs::create_dir_all(directory.join(path))
+            .map_err(|error| format!("cannot create {path}: {error}"))?;
     }
     write_new(
         &directory.join("composer.json"),
@@ -1057,18 +1393,50 @@ $socket->on('connection', static function (\Pam\WS\Socket $client): void {
 
 declare(strict_types=1);
 
-use Pam\App;
-use Pam\Http\Request;
-use Pam\Http\Response;
-
-$app = new App;
+/** @var \Nimbus\App $app */
+$app = require __DIR__ . '/bootstrap/app.php';
 {socket_setup}
-$app->get('/api/ping', static fn (Request $request, Response $response): Response => $response->json([
-    'message' => 'pong',
-]));
 $app->listen((int) (getenv('PAM_PORT') ?: 3000));
 "#
         ),
+    )?;
+    fs::create_dir_all(directory.join("bootstrap"))
+        .map_err(|error| format!("cannot create bootstrap: {error}"))?;
+    write_new(&directory.join("bootstrap/app.php"), API_BOOTSTRAP)?;
+    write_nimbus_bin(directory)?;
+    write_new(
+        &directory.join("routes.php"),
+        r#"<?php
+
+declare(strict_types=1);
+
+use App\Controllers\PingController;
+use Nimbus\RouteRegistrar;
+
+/** @var RouteRegistrar $router */
+
+$router->get('api/ping', [PingController::class, 'show']);
+"#,
+    )?;
+    write_new(
+        &directory.join("app/Controllers/PingController.php"),
+        r#"<?php
+
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use Pam\Http\Request;
+use Pam\Http\Response;
+
+final readonly class PingController
+{
+    public function show(Request $request, Response $response): Response
+    {
+        return $response->json(['message' => 'pong']);
+    }
+}
+"#,
     )?;
     write_new(&directory.join(".gitignore"), "/vendor/\n/.pam/\n")?;
     write_new(&directory.join(".env.example"), "PAM_PORT=3000\n")?;
@@ -1084,32 +1452,42 @@ $app->listen((int) (getenv('PAM_PORT') ?: 3000));
 </phpunit>
 "#,
     )?;
-    fs::create_dir_all(directory.join("tests"))
-        .map_err(|error| format!("cannot create test directory: {error}"))?;
+    write_new(
+        &directory.join("tests/TestCase.php"),
+        r#"<?php
+
+declare(strict_types=1);
+
+namespace Tests;
+
+use Nimbus\App;
+
+abstract class TestCase extends \Nimbus\Testing\TestCase
+{
+    protected function createApplication(): App
+    {
+        $app = require dirname(__DIR__) . '/bootstrap/app.php';
+
+        return $app;
+    }
+}
+"#,
+    )?;
     write_new(
         &directory.join("tests/ApplicationTest.php"),
         r#"<?php
 
 declare(strict_types=1);
 
-use Pam\App;
-use Pam\Http\Request;
-use Pam\Http\Response;
-use Pam\Testing\TestClient;
-use PHPUnit\Framework\TestCase;
+namespace Tests;
 
 final class ApplicationTest extends TestCase
 {
     public function test_ping_endpoint(): void
     {
-        $app = new App(discoverPackages: false);
-        $app->get('/api/ping', static fn (Request $request, Response $response): Response => $response->json(['message' => 'pong']));
-
-        (new TestClient($app))
-            ->get('/api/ping')
-            ->assertSuccessful()
-            ->assertJson(['message' => 'pong']);
-        self::addToAssertionCount(1);
+        $this->getJson('/api/ping')
+            ->assertOk()
+            ->assertJsonPath('message', 'pong');
     }
 }
 "#,
@@ -1135,7 +1513,7 @@ fn init_product(directory: &Path, options: &InitOptions) -> Result<(), String> {
     "license": "proprietary",
     "require": {"php": "^8.5"},
     "autoload": {"psr-4": {"Product\\Contracts\\": "src/"}},
-    "config": {"platform-check": true, "sort-packages": true}
+    "config": {"platform": {"php": "8.5.0"}, "platform-check": true, "sort-packages": true}
 }
 "#,
     )?;
@@ -1677,6 +2055,18 @@ foreach ([
     expect($rejected, 'Invalid snapshot must be rejected.');
 }
 
+// The native app's theme tokens are generated from this contract.
+$generator = dirname(__DIR__).'/bin/theme-css.php';
+$nativeTheme = dirname(__DIR__, 3).'/apps/native/src/theme.css';
+if (is_file($nativeTheme)) {
+    ob_start();
+    (static function () use ($generator): void {
+        $argv = [$generator];
+        require $generator;
+    })();
+    expect(ob_get_clean() === file_get_contents($nativeTheme), 'apps/native/src/theme.css is out of date: run `composer theme` in apps/native.');
+}
+
 echo "Cross-surface product contract verified.\n";
 "#,
     )?;
@@ -1688,8 +2078,11 @@ echo "Cross-surface product contract verified.\n";
     fs::create_dir_all(&native).map_err(|error| format!("cannot create native app: {error}"))?;
     fs::create_dir_all(&desktop).map_err(|error| format!("cannot create desktop app: {error}"))?;
     init_api(&server, false)?;
-    init_mobile(&native, true, options)?;
-    init_desktop(&desktop)?;
+    // PAM Native UI 2: the design-token contract becomes the app's compile-
+    // time theme tokens (apps/native/src/theme.css, pam-native.json
+    // "theme.tokens"), generated by packages/contracts/bin/theme-css.php.
+    init_mobile_with_ui(&native, UiLine::Current, options)?;
+    init_product_desktop(&desktop)?;
     add_product_contract(&server.join("composer.json"))?;
     add_product_contract(&native.join("composer.json"))?;
     add_product_contract(&desktop.join("composer.json"))?;
@@ -1703,7 +2096,7 @@ echo "Cross-surface product contract verified.\n";
 
 declare(strict_types=1);
 
-use Pam\App;
+use Nimbus\App;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use Product\Contracts\ProductMutation;
@@ -1747,7 +2140,7 @@ $app->listen((int) (getenv('PAM_PORT') ?: 3000));
 
 declare(strict_types=1);
 
-use Pam\App;
+use Nimbus\App;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Testing\TestClient;
@@ -1810,101 +2203,17 @@ final class ApplicationTest extends TestCase
 }
 "#,
     )?;
+    fs::create_dir_all(contracts.join("bin"))
+        .map_err(|error| format!("cannot create product contract tools: {error}"))?;
     write_new(
-        &native.join("src/ProductTheme.php"),
-        r##"<?php
-
-declare(strict_types=1);
-
-namespace App;
-
-use Pam\MobileUi\Enum\ColorToken;
-use Pam\MobileUi\PamUI;
-use Pam\MobileUi\Theme\Color;
-use Pam\MobileUi\Theme\Theme;
-use Pam\MobileUi\Theme\Themes;
-
-final class ProductTheme
-{
-    private const array REQUIRED_ROLES = [
-        'background', 'surface', 'surfaceRaised', 'foreground',
-        'mutedForeground', 'border', 'primary', 'onPrimary',
-        'success', 'warning', 'danger', 'focus',
-    ];
-
-    private function __construct()
-    {
-    }
-
-    public static function install(): void
-    {
-        $path = dirname(__DIR__, 3).'/packages/contracts/design-tokens.json';
-        $contents = file_get_contents($path, false, null, 0, 32_769);
-        if (!is_string($contents) || strlen($contents) > 32_768) {
-            throw new \RuntimeException('Product design token contract is missing or too large.');
-        }
-        $document = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
-        if (!is_array($document)
-            || array_keys($document) !== ['schemaVersion', 'themes', 'spacing', 'radii', 'motionMs', 'minimumTouchTarget']
-            || $document['schemaVersion'] !== 1
-            || !is_array($document['themes'])
-            || count($document['themes']) !== 2) {
-            throw new \UnexpectedValueException('Product design token contract is incompatible.');
-        }
-        $light = self::theme($document['themes'][0], 1, 'light', Themes::light());
-        $dark = self::theme($document['themes'][1], 2, 'dark', Themes::dark());
-        PamUI::theme($light, $dark);
-    }
-
-    /** @param array<array-key, mixed> $payload */
-    private static function theme(array $payload, int $modeCode, string $name, Theme $base): Theme
-    {
-        if (array_keys($payload) !== ['modeCode', 'name', 'colors']
-            || $payload['modeCode'] !== $modeCode
-            || $payload['name'] !== $name
-            || !is_array($payload['colors'])
-            || array_keys($payload['colors']) !== self::REQUIRED_ROLES) {
-            throw new \UnexpectedValueException('Product theme is incompatible.');
-        }
-        $colors = $payload['colors'];
-
-        return $base->withColors([
-            ColorToken::Background->value => self::color($colors['background']),
-            ColorToken::SurfaceSunken->value => self::color($colors['background']),
-            ColorToken::Card->value => self::color($colors['surface']),
-            ColorToken::Surface->value => self::color($colors['surface']),
-            ColorToken::Popover->value => self::color($colors['surfaceRaised']),
-            ColorToken::SurfaceElevated->value => self::color($colors['surfaceRaised']),
-            ColorToken::Foreground->value => self::color($colors['foreground']),
-            ColorToken::OnSurface->value => self::color($colors['foreground']),
-            ColorToken::PopoverForeground->value => self::color($colors['foreground']),
-            ColorToken::MutedForeground->value => self::color($colors['mutedForeground']),
-            ColorToken::Border->value => self::color($colors['border']),
-            ColorToken::Input->value => self::color($colors['border']),
-            ColorToken::Primary->value => self::color($colors['primary']),
-            ColorToken::PrimaryForeground->value => self::color($colors['onPrimary']),
-            ColorToken::Success->value => self::color($colors['success']),
-            ColorToken::Warning->value => self::color($colors['warning']),
-            ColorToken::Destructive->value => self::color($colors['danger']),
-            ColorToken::Focus->value => self::color($colors['focus']),
-            ColorToken::Ring->value => self::color($colors['focus']),
-        ]);
-    }
-
-    private static function color(mixed $value): Color
-    {
-        if (!is_string($value) || preg_match('/^#[0-9a-f]{6}$/D', $value) !== 1) {
-            throw new \UnexpectedValueException('Product color must use canonical lowercase hex.');
-        }
-
-        return Color::rgb(
-            (int) hexdec(substr($value, 1, 2)),
-            (int) hexdec(substr($value, 3, 2)),
-            (int) hexdec(substr($value, 5, 2)),
-        );
-    }
-}
-"##,
+        &contracts.join("bin/theme-css.php"),
+        PRODUCT_THEME_GENERATOR,
+    )?;
+    write_new(&native.join("src/theme.css"), PRODUCT_THEME_CSS)?;
+    use_product_theme_tokens(&native)?;
+    write_new(
+        &native.join("tests/HelloTest.php"),
+        PRODUCT_NATIVE_SCREEN_TEST,
     )?;
     replace_generated(
         &native.join("src/Hello.pam"),
@@ -1925,10 +2234,14 @@ use Product\Contracts\ProductMutation;
 use Product\Contracts\ProductMutationReceipt;
 use Product\Contracts\ProductSnapshot;
 use Product\Contracts\ProductSurface;
+use Product\Contracts\ReadinessState;
 
 final class Hello extends Component
 {
     private const MAX_PENDING_MUTATIONS = 32;
+
+    #[State]
+    public string $headline = '';
 
     #[State]
     public int $refreshCount = 0;
@@ -1938,6 +2251,12 @@ final class Hello extends Component
 
     #[State]
     public string $serverHeadline = 'Server not checked yet';
+
+    #[State]
+    public string $serverLabel = 'Offline';
+
+    #[State]
+    public string $serverTone = 'danger';
 
     #[State]
     public string $syncMessage = 'Start the Server, then verify the shared contract.';
@@ -1958,8 +2277,9 @@ final class Hello extends Component
 
     public function boot(): void
     {
-        ProductTheme::install();
         $this->outbox = new OfflineMutationQueue;
+        // Template expressions read state, not method calls.
+        $this->headline = $this->snapshot()->headline;
     }
 
     public function mount(): void
@@ -2023,12 +2343,10 @@ final class Hello extends Component
                             throw new \UnexpectedValueException('Server returned the wrong product surface.');
                         }
 
-                        $this->serverStateCode = $snapshot->state->value;
-                        $this->serverHeadline = $snapshot->headline;
+                        $this->showServer($snapshot->state, $snapshot->headline);
                         $this->syncMessage = 'Verified contract v'.$snapshot->version->value.' from Server surface 1.';
                     } catch (\Throwable) {
-                        $this->serverStateCode = 3;
-                        $this->serverHeadline = 'Server unavailable or incompatible';
+                        $this->showServer(ReadinessState::Offline, 'Server unavailable or incompatible');
                         $this->syncMessage = 'Check PAM_PRODUCT_SERVER_URL and the Server contract version.';
                     } finally {
                         $this->syncing = false;
@@ -2038,8 +2356,7 @@ final class Hello extends Component
                 timeoutMs: 5_000,
             );
         } catch (\Throwable) {
-            $this->serverStateCode = 3;
-            $this->serverHeadline = 'Server request could not start';
+            $this->showServer(ReadinessState::Offline, 'Server request could not start');
             $this->syncMessage = 'Check PAM_PRODUCT_SERVER_URL and the Native network policy.';
             $this->syncing = false;
         }
@@ -2121,6 +2438,17 @@ final class Hello extends Component
         return $mutation->id;
     }
 
+    private function showServer(ReadinessState $state, string $headline): void
+    {
+        $this->serverStateCode = $state->value;
+        $this->serverHeadline = $headline;
+        [$this->serverLabel, $this->serverTone] = match ($state) {
+            ReadinessState::Operational => ['Operational', 'success'],
+            ReadinessState::Degraded => ['Degraded', 'warning'],
+            ReadinessState::Offline => ['Offline', 'danger'],
+        };
+    }
+
     private function persistOutbox(?\Closure $stored = null): void
     {
         Storage::set('product.outbox.v1', $this->outbox->export(), $stored);
@@ -2151,859 +2479,35 @@ final class Hello extends Component
 ?>
 
 <template>
-    <PamUIProvider mode="system">
-        <SafeAreaView class="flex-1 ui-surface">
-            <Center class="flex-1 px-6">
-                <Card class="w-full max-w-md gap-5 p-6">
-                    <Badge variant="secondary"><BadgeText>Contract v1 · Native surface 2</BadgeText></Badge>
-                    <Heading size="2xl">{{ $this->snapshot()->headline }}</Heading>
-                    <Text class="text-muted-foreground">One typed PHP contract across every PAM runtime.</Text>
-                    <Card class="gap-2 p-4">
-                        <Text>Server state · code {{ $serverStateCode }}</Text>
-                        <Heading size="md">{{ $serverHeadline }}</Heading>
-                        <Text class="text-muted-foreground">{{ $syncMessage }}</Text>
-                    </Card>
-                    <Button size="lg" on:press="refresh">
-                        <ButtonText>Sync Server · {{ $refreshCount }}</ButtonText>
-                    </Button>
-                    <Card class="gap-2 p-4">
-                        <Text>Offline outbox · {{ $pendingMutations }} pending</Text>
-                        <Text class="text-muted-foreground">{{ $mutationMessage }}</Text>
-                    </Card>
-                    <Button size="lg" variant="outline" on:press="queueCheckIn">
-                        <ButtonText>Queue resilient check-in</ButtonText>
-                    </Button>
-                </Card>
-            </Center>
-        </SafeAreaView>
-    </PamUIProvider>
+    <p-screen
+        title="{{ $headline }}"
+        subtitle="One typed PHP contract across every PAM runtime."
+    >
+        <View class="contract">
+            <p-badge label="Contract v1 · Native surface 2" tone="info" />
+        </View>
+        <p-card title="Server state · code {{ $serverStateCode }}" subtitle="{{ $serverHeadline }}">
+            <p-badge label="{{ $serverLabel }}" tone="{{ $serverTone }}" />
+            <Text class="note" testId="product-sync">{{ $syncMessage }}</Text>
+        </p-card>
+        <p-btn label="Sync Server · {{ $refreshCount }}" block="true" testId="product-refresh" @press="refresh" />
+        <p-card title="Offline outbox · {{ $pendingMutations }} pending">
+            <Text class="note" testId="product-outbox">{{ $mutationMessage }}</Text>
+        </p-card>
+        <p-btn label="Queue resilient check-in" variant="outlined" block="true" testId="product-check-in" @press="queueCheckIn" />
+    </p-screen>
 </template>
+
+<style scoped>
+    .contract { flex-direction: row; }
+    .note { font-size: 15px; line-height: 22px; color: var(--p-text-muted); }
+
+    @media (prefers-color-scheme: dark) {
+        .note { color: var(--p-text-muted-dark); }
+    }
+</style>
 "#,
     )?;
-    replace_generated_once(
-        &desktop.join("app.php"),
-        "use Pam\\Desktop\\WindowTheme;",
-        "use Pam\\Desktop\\WindowTheme;\nuse Product\\Contracts\\MutationDeliveryState;\nuse Product\\Contracts\\ProductMutation;\nuse Product\\Contracts\\ProductMutationReceipt;\nuse Product\\Contracts\\ProductSnapshot;\nuse Product\\Contracts\\ProductSurface;\nuse Product\\Contracts\\ReadinessState;",
-        "desktop contract import",
-    )?;
-    replace_generated_once(
-        &desktop.join("app.php"),
-        "}\n\nHelloApp::run();",
-        r#"    #[Command('product.status')]
-    public function productStatus(): array
-    {
-        return ProductSnapshot::operational(ProductSurface::Desktop)->toArray();
-    }
-
-    #[Command('product.theme')]
-    public function productTheme(int $modeCode): array
-    {
-        if (!in_array($modeCode, [1, 2], true)) {
-            throw new \InvalidArgumentException('Product theme mode must be 1 or 2.');
-        }
-        $path = dirname(__DIR__, 2).'/packages/contracts/design-tokens.json';
-        $contents = file_get_contents($path, false, null, 0, 32_769);
-        if (!is_string($contents) || strlen($contents) > 32_768) {
-            throw new \RuntimeException('Product design token contract is missing or too large.');
-        }
-        $document = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
-        if (!is_array($document)
-            || array_keys($document) !== ['schemaVersion', 'themes', 'spacing', 'radii', 'motionMs', 'minimumTouchTarget']
-            || $document['schemaVersion'] !== 1
-            || !is_array($document['themes'])
-            || count($document['themes']) !== 2) {
-            throw new \UnexpectedValueException('Product design token contract is incompatible.');
-        }
-        $theme = $document['themes'][$modeCode - 1] ?? null;
-        $roles = ['background', 'surface', 'surfaceRaised', 'foreground', 'mutedForeground', 'border', 'primary', 'onPrimary', 'success', 'warning', 'danger', 'focus'];
-        if (!is_array($theme)
-            || array_keys($theme) !== ['modeCode', 'name', 'colors']
-            || $theme['modeCode'] !== $modeCode
-            || $theme['name'] !== ($modeCode === 1 ? 'light' : 'dark')
-            || !is_array($theme['colors'])
-            || array_keys($theme['colors']) !== $roles) {
-            throw new \UnexpectedValueException('Product theme is incompatible.');
-        }
-        foreach ($theme['colors'] as $color) {
-            if (!is_string($color) || preg_match('/^#[0-9a-f]{6}$/D', $color) !== 1) {
-                throw new \UnexpectedValueException('Product theme contains an invalid color.');
-            }
-        }
-
-        return $theme;
-    }
-
-    #[Command('product.server-status')]
-    public function productServerStatus(): array
-    {
-        $startedAt = hrtime(true);
-        try {
-            $snapshot = $this->fetchProductServerStatus();
-            $this->recordProductTelemetrySample(
-                $snapshot->state->value,
-                self::elapsedProductMilliseconds($startedAt),
-            );
-            return $snapshot->toArray();
-        } catch (\Throwable $error) {
-            $this->recordProductTelemetrySample(
-                ReadinessState::Offline->value,
-                self::elapsedProductMilliseconds($startedAt),
-            );
-            throw $error;
-        }
-    }
-
-    #[Command('product.telemetry-history')]
-    public function productTelemetryHistory(): array
-    {
-        return [
-            'versionCode' => 1,
-            'samples' => $this->readProductTelemetryHistory(),
-        ];
-    }
-
-    private function fetchProductServerStatus(): ProductSnapshot
-    {
-        $endpoint = self::productEndpoint('PAM_PRODUCT_SERVER_URL', 'http://127.0.0.1:3000/api/status');
-
-        $context = stream_context_create([
-            'http' => [
-                'method' => 'GET',
-                'header' => "Accept: application/json\r\n",
-                'timeout' => 5,
-                'follow_location' => 0,
-                'max_redirects' => 0,
-            ],
-            'ssl' => ['verify_peer' => true, 'verify_peer_name' => true],
-        ]);
-        $body = @file_get_contents($endpoint, false, $context, 0, 65_537);
-        if (!is_string($body) || strlen($body) > 65_536) {
-            throw new \RuntimeException('Server is unavailable or returned too much data.');
-        }
-
-        $payload = json_decode($body, true, flags: JSON_THROW_ON_ERROR);
-        if (!is_array($payload)) {
-            throw new \UnexpectedValueException('Server returned an invalid document.');
-        }
-
-        $snapshot = ProductSnapshot::fromArray($payload);
-        if ($snapshot->surface !== ProductSurface::Server) {
-            throw new \UnexpectedValueException('Server returned the wrong product surface.');
-        }
-
-        return $snapshot;
-    }
-
-    #[Command('product.check-in')]
-    public function productCheckIn(): array
-    {
-        $mutation = ProductMutation::checkIn('check-in:'.bin2hex(random_bytes(16)));
-        $outbox = $this->readProductOutbox();
-        if (count($outbox) >= 32) {
-            throw new \OverflowException('Desktop product outbox is full.');
-        }
-        $outbox[] = $mutation;
-        $this->writeProductOutbox($outbox);
-        $remaining = $this->replayProductOutbox();
-        $queued = array_any(
-            $remaining,
-            static fn (ProductMutation $item): bool => hash_equals($item->idempotencyKey, $mutation->idempotencyKey),
-        );
-
-        return [
-            'deliveryStateCode' => $queued ? MutationDeliveryState::Queued->value : MutationDeliveryState::Delivered->value,
-            'pendingCount' => count($remaining),
-        ];
-    }
-
-    #[Command('product.outbox.replay')]
-    public function replayProductOutboxCommand(): array
-    {
-        $remaining = $this->replayProductOutbox();
-        return [
-            'deliveryStateCode' => $remaining === []
-                ? MutationDeliveryState::Delivered->value
-                : MutationDeliveryState::Queued->value,
-            'pendingCount' => count($remaining),
-        ];
-    }
-
-    /** @return list<ProductMutation> */
-    private function replayProductOutbox(): array
-    {
-        $remaining = $this->readProductOutbox();
-        while (($mutation = $remaining[0] ?? null) instanceof ProductMutation) {
-            try {
-                $this->sendProductMutation($mutation);
-                array_shift($remaining);
-            } catch (\Throwable) {
-                break;
-            }
-        }
-        $this->writeProductOutbox($remaining);
-        return $remaining;
-    }
-
-    private function sendProductMutation(ProductMutation $mutation): void
-    {
-        $endpoint = self::productEndpoint('PAM_PRODUCT_MUTATION_URL', 'http://127.0.0.1:3000/api/check-ins');
-        $body = json_encode($mutation->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        $context = stream_context_create([
-            'http' => [
-                'method' => 'POST',
-                'header' => "Accept: application/json\r\nContent-Type: application/json\r\nIdempotency-Key: {$mutation->idempotencyKey}\r\n",
-                'content' => $body,
-                'timeout' => 5,
-                'follow_location' => 0,
-                'max_redirects' => 0,
-            ],
-            'ssl' => ['verify_peer' => true, 'verify_peer_name' => true],
-        ]);
-        $response = @file_get_contents($endpoint, false, $context, 0, 65_537);
-        if (!is_string($response) || strlen($response) > 65_536) {
-            throw new \RuntimeException('Mutation endpoint is unavailable or returned too much data.');
-        }
-        $payload = json_decode($response, true, flags: JSON_THROW_ON_ERROR);
-        if (!is_array($payload)) {
-            throw new \UnexpectedValueException('Mutation endpoint returned an invalid document.');
-        }
-        $receipt = ProductMutationReceipt::fromArray($payload);
-        if (!hash_equals($mutation->idempotencyKey, $receipt->idempotencyKey)) {
-            throw new \UnexpectedValueException('Mutation receipt key does not match.');
-        }
-    }
-
-    /** @return list<ProductMutation> */
-    private function readProductOutbox(): array
-    {
-        $path = self::productOutboxPath();
-        if (!is_file($path)) {
-            return [];
-        }
-        if (is_link($path) || filesize($path) > 65_536) {
-            throw new \RuntimeException('Desktop product outbox is unsafe or too large.');
-        }
-        $contents = file_get_contents($path, false, null, 0, 65_537);
-        if (!is_string($contents) || strlen($contents) > 65_536) {
-            throw new \RuntimeException('Desktop product outbox could not be read safely.');
-        }
-        $payload = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
-        if (!is_array($payload) || ($payload['versionCode'] ?? null) !== 1 || !is_array($payload['mutations'] ?? null)
-            || count($payload['mutations']) > 32) {
-            throw new \UnexpectedValueException('Desktop product outbox is incompatible.');
-        }
-        return array_map(
-            static function (mixed $item): ProductMutation {
-                if (!is_array($item)) {
-                    throw new \UnexpectedValueException('Desktop product outbox entry is invalid.');
-                }
-                return ProductMutation::fromArray($item);
-            },
-            array_values($payload['mutations']),
-        );
-    }
-
-    /** @param list<ProductMutation> $mutations */
-    private function writeProductOutbox(array $mutations): void
-    {
-        if (count($mutations) > 32) {
-            throw new \OverflowException('Desktop product outbox is full.');
-        }
-        $path = self::productOutboxPath();
-        if (is_link($path)) {
-            throw new \RuntimeException('Desktop product outbox cannot be a symbolic link.');
-        }
-        $encoded = json_encode([
-            'versionCode' => 1,
-            'mutations' => array_map(static fn (ProductMutation $item): array => $item->toArray(), $mutations),
-        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        if (strlen($encoded) > 65_536) {
-            throw new \OverflowException('Desktop product outbox exceeds 64 KiB.');
-        }
-
-        self::writeProductStorageDocument($path, $encoded, 'outbox');
-    }
-
-    /** @return list<array{observedAtUnixMs: int, latencyMs: int, stateCode: int}> */
-    private function readProductTelemetryHistory(): array
-    {
-        $path = self::productTelemetryPath();
-        if (!is_file($path)) {
-            return [];
-        }
-        if (is_link($path) || filesize($path) > 16_384) {
-            throw new \RuntimeException('Desktop product telemetry history is unsafe or too large.');
-        }
-        $contents = file_get_contents($path, false, null, 0, 16_385);
-        if (!is_string($contents) || strlen($contents) > 16_384) {
-            throw new \RuntimeException('Desktop product telemetry history could not be read safely.');
-        }
-        $payload = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
-        if (!is_array($payload) || array_keys($payload) !== ['versionCode', 'samples']
-            || ($payload['versionCode'] ?? null) !== 1 || !is_array($payload['samples'] ?? null)
-            || count($payload['samples']) > 24) {
-            throw new \UnexpectedValueException('Desktop product telemetry history is incompatible.');
-        }
-        $previousTimestamp = 0;
-        foreach ($payload['samples'] as $sample) {
-            if (!is_array($sample) || array_keys($sample) !== ['observedAtUnixMs', 'latencyMs', 'stateCode']
-                || !is_int($sample['observedAtUnixMs']) || $sample['observedAtUnixMs'] < $previousTimestamp
-                || !is_int($sample['latencyMs']) || $sample['latencyMs'] < 0 || $sample['latencyMs'] > 30_000
-                || !is_int($sample['stateCode']) || ReadinessState::tryFrom($sample['stateCode']) === null) {
-                throw new \UnexpectedValueException('Desktop product telemetry sample is incompatible.');
-            }
-            $previousTimestamp = $sample['observedAtUnixMs'];
-        }
-        return array_values($payload['samples']);
-    }
-
-    private function appendProductTelemetrySample(int $stateCode, int $latencyMs): void
-    {
-        if (ReadinessState::tryFrom($stateCode) === null || $latencyMs < 0 || $latencyMs > 30_000) {
-            throw new \UnexpectedValueException('Desktop product telemetry sample is out of bounds.');
-        }
-        $samples = $this->readProductTelemetryHistory();
-        $samples[] = [
-            'observedAtUnixMs' => (int) floor(microtime(true) * 1_000),
-            'latencyMs' => $latencyMs,
-            'stateCode' => $stateCode,
-        ];
-        $samples = array_slice($samples, -24);
-        $encoded = json_encode([
-            'versionCode' => 1,
-            'samples' => $samples,
-        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        if (strlen($encoded) > 16_384) {
-            throw new \OverflowException('Desktop product telemetry history exceeds 16 KiB.');
-        }
-        self::writeProductStorageDocument(self::productTelemetryPath(), $encoded, 'telemetry history');
-    }
-
-    private function recordProductTelemetrySample(int $stateCode, int $latencyMs): void
-    {
-        try {
-            $this->appendProductTelemetrySample($stateCode, $latencyMs);
-        } catch (\Throwable $error) {
-            error_log('PAM Product telemetry sample was not persisted: '.$error->getMessage());
-        }
-    }
-
-    private static function elapsedProductMilliseconds(int $startedAt): int
-    {
-        return min(30_000, max(0, (int) floor((hrtime(true) - $startedAt) / 1_000_000)));
-    }
-
-    private static function writeProductStorageDocument(string $path, string $encoded, string $label): void
-    {
-        if (is_link($path)) {
-            throw new \RuntimeException("Desktop product {$label} cannot be a symbolic link.");
-        }
-        $temporary = $path.'.'.bin2hex(random_bytes(8)).'.tmp';
-        $handle = fopen($temporary, 'x+b');
-        if ($handle === false) {
-            throw new \RuntimeException("Desktop product {$label} temporary file could not be created.");
-        }
-        try {
-            $written = 0;
-            while ($written < strlen($encoded)) {
-                $bytes = fwrite($handle, substr($encoded, $written));
-                if (!is_int($bytes) || $bytes <= 0) {
-                    throw new \RuntimeException("Desktop product {$label} could not be persisted.");
-                }
-                $written += $bytes;
-            }
-            if (!fflush($handle)) {
-                throw new \RuntimeException("Desktop product {$label} could not be persisted.");
-            }
-            if (function_exists('fsync') && !fsync($handle)) {
-                throw new \RuntimeException("Desktop product {$label} could not be synchronized.");
-            }
-            @chmod($temporary, 0600);
-            fclose($handle);
-            $handle = null;
-            if (!rename($temporary, $path)) {
-                throw new \RuntimeException("Desktop product {$label} could not be committed atomically.");
-            }
-        } finally {
-            if (is_resource($handle)) {
-                fclose($handle);
-            }
-            if (is_file($temporary)) {
-                @unlink($temporary);
-            }
-        }
-    }
-
-    private static function productOutboxPath(): string
-    {
-        $directory = realpath(__DIR__.'/storage');
-        if (!is_string($directory) || is_link(__DIR__.'/storage')) {
-            throw new \RuntimeException('Desktop product storage is unavailable or unsafe.');
-        }
-        return $directory.DIRECTORY_SEPARATOR.'product-outbox-v1.json';
-    }
-
-    private static function productTelemetryPath(): string
-    {
-        $directory = realpath(__DIR__.'/storage');
-        if (!is_string($directory) || is_link(__DIR__.'/storage')) {
-            throw new \RuntimeException('Desktop product storage is unavailable or unsafe.');
-        }
-        return $directory.DIRECTORY_SEPARATOR.'product-telemetry-v1.json';
-    }
-
-    private static function productEndpoint(string $variable, string $fallback): string
-    {
-        $endpoint = getenv($variable) ?: $fallback;
-        $parts = parse_url($endpoint);
-        $scheme = is_array($parts) && is_string($parts['scheme'] ?? null)
-            ? strtolower($parts['scheme'])
-            : null;
-        $host = is_array($parts) ? ($parts['host'] ?? null) : null;
-        $loopback = is_string($host) && in_array(strtolower($host), ['127.0.0.1', 'localhost', '::1'], true);
-        if (!is_string($host) || ($scheme !== 'https' && !($scheme === 'http' && $loopback))) {
-            throw new \RuntimeException("{$variable} must use HTTPS or loopback HTTP.");
-        }
-        return $endpoint;
-    }
-}
-
-HelloApp::run();"#,
-        "desktop product command",
-    )?;
-    replace_generated_once(
-        &desktop.join("resources/index.html"),
-        "            <section class=\"runtime-strip\" aria-label=\"Componentes da aplicação\">",
-        r#"            <section class="product-console" aria-labelledby="product-console-title">
-                <header class="product-console__header">
-                    <div>
-                        <span class="eyebrow">PRODUCT CONTROL CENTER · LIVE CONTRACT</span>
-                        <h2 id="product-console-title">Um domínio.<br><strong>Três superfícies.</strong></h2>
-                        <p id="product-headline">Consultando o contrato PHP compartilhado…</p>
-                    </div>
-                    <div class="product-console__actions">
-                        <button id="product-refresh" type="button">Atualizar sinais</button>
-                        <span id="product-sample-time">Nenhuma amostra concluída</span>
-                    </div>
-                </header>
-
-                <div class="product-console__grid">
-                    <section class="product-panel product-panel--surfaces" aria-labelledby="product-surfaces-title">
-                        <div class="product-panel__heading">
-                            <div>
-                                <span>ECOSSISTEMA</span>
-                                <h3 id="product-surfaces-title">Superfícies</h3>
-                            </div>
-                            <span class="product-summary" id="product-summary">0 de 3 confirmadas</span>
-                        </div>
-                        <ul class="surface-list" aria-label="Disponibilidade por superfície">
-                            <li id="surface-server" data-state="checking">
-                                <span class="surface-state" aria-hidden="true"></span>
-                                <span><strong>Server</strong><small id="surface-server-detail">Verificando endpoint…</small></span>
-                                <span class="surface-code">01</span>
-                            </li>
-                            <li id="surface-native" data-state="unknown">
-                                <span class="surface-state" aria-hidden="true"></span>
-                                <span><strong>Native</strong><small>Não monitorado nesta sessão Desktop</small></span>
-                                <span class="surface-code">02</span>
-                            </li>
-                            <li id="surface-desktop" data-state="checking">
-                                <span class="surface-state" aria-hidden="true"></span>
-                                <span><strong>Desktop</strong><small id="surface-desktop-detail">Aguardando worker PHP…</small></span>
-                                <span class="surface-code">03</span>
-                            </li>
-                        </ul>
-                    </section>
-
-                    <section class="product-panel product-panel--contract" aria-labelledby="product-contract-title">
-                        <div class="product-panel__heading">
-                            <div><span>COMPATIBILIDADE</span><h3 id="product-contract-title">Contrato</h3></div>
-                            <span class="product-badge" id="product-contract-badge">verificando</span>
-                        </div>
-                        <dl class="product-metrics">
-                            <div><dt>Versão</dt><dd id="product-version-code">—</dd></div>
-                            <div><dt>Origem</dt><dd id="product-surface-code">—</dd></div>
-                            <div><dt>Estado</dt><dd id="product-state-code">—</dd></div>
-                            <div><dt>Latência</dt><dd><span id="product-latency">—</span><small> ms</small></dd></div>
-                        </dl>
-                        <p id="product-status" class="product-feedback" role="status" aria-live="polite">Aguardando o worker PHP.</p>
-                    </section>
-
-                    <section class="product-panel product-panel--outbox" aria-labelledby="product-outbox-title">
-                        <div class="product-panel__heading">
-                            <div><span>OFFLINE FIRST</span><h3 id="product-outbox-title">Outbox Desktop</h3></div>
-                            <strong><span id="product-outbox-count">—</span><small> / 32</small></strong>
-                        </div>
-                        <meter id="product-outbox-meter" min="0" max="32" value="0" aria-labelledby="product-outbox-title" aria-describedby="product-outbox-status">0 de 32 operações</meter>
-                        <p id="product-outbox-status" class="product-feedback" role="status" aria-live="polite">Carregando operações preservadas…</p>
-                        <button id="product-check-in" class="secondary-action" type="button">Criar check-in resiliente</button>
-                        <p class="product-privacy">Persistência privada e limitada; não armazene tokens, credenciais ou dados pessoais.</p>
-                    </section>
-
-                    <section class="product-panel product-panel--history" aria-labelledby="product-history-title">
-                        <div class="product-panel__heading">
-                            <div><span>ÚLTIMAS 24 AMOSTRAS</span><h3 id="product-history-title">Latência e disponibilidade</h3></div>
-                            <span class="product-badge">local</span>
-                        </div>
-                        <p id="product-history-summary" class="product-history-summary" role="status" aria-live="polite">
-                            Faça uma consulta para iniciar o histórico local.
-                        </p>
-                        <ol id="product-history-chart" class="product-history-chart" aria-label="Histórico cronológico de consultas ao Server">
-                            <li class="product-history-empty">Nenhuma amostra disponível.</li>
-                        </ol>
-                        <div class="product-history-legend" aria-label="Legenda dos estados">
-                            <span data-state="ready">Operacional</span>
-                            <span data-state="degraded">Degradado</span>
-                            <span data-state="offline">Offline</span>
-                        </div>
-                    </section>
-                </div>
-            </section>
-
-            <section class="runtime-strip" aria-label="Componentes da aplicação">"#,
-        "desktop product status surface",
-    )?;
-    let desktop_css = fs::read_to_string(desktop.join("resources/styles.css"))
-        .map_err(|error| format!("cannot read generated desktop styles: {error}"))?;
-    replace_generated(
-        &desktop.join("resources/styles.css"),
-        &(desktop_css
-            + r##"
-
-.product-console {
-    margin: 0 0 32px;
-    padding: clamp(20px, 3vw, 36px);
-    border: 1px solid var(--line);
-    border-radius: 24px;
-    background: linear-gradient(145deg, var(--surface-raised), var(--ink));
-    box-shadow: var(--shadow);
-}
-
-.product-console__header { display: flex; align-items: end; justify-content: space-between; gap: 32px; margin-bottom: 28px; }
-.product-console__header h2 { margin: 8px 0 12px; font-size: clamp(30px, 4vw, 54px); line-height: .98; letter-spacing: -.04em; }
-.product-console__header h2 strong { color: var(--cyan); font-family: Georgia, serif; font-weight: 500; }
-.product-console__header p { max-width: 60ch; margin: 0; color: var(--text-soft); line-height: 1.55; }
-.product-console__actions { display: grid; flex: 0 0 auto; gap: 10px; justify-items: end; }
-.product-console button { min-height: 48px; padding: 0 18px; color: var(--run-ink); background: var(--run); border: 1px solid transparent; border-radius: 10px; font-weight: 700; cursor: pointer; transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease; }
-.product-console button:hover { background: #91efbd; }
-.product-console button:active { background: #53ce8e; }
-.product-console button:disabled { cursor: wait; opacity: .55; }
-.product-console button:focus-visible { outline: 3px solid var(--cyan); outline-offset: 3px; }
-#product-sample-time { color: var(--text-faint); font: 500 11px/1.4 "JetBrains Mono", monospace; }
-.product-console__grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, .75fr); gap: 16px; }
-.product-panel { min-width: 0; padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--ink-soft); }
-.product-panel--surfaces { grid-row: span 2; }
-.product-panel__heading { display: flex; align-items: start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-.product-panel__heading span, .product-panel__heading small { color: var(--text-faint); font: 600 10px/1.3 "JetBrains Mono", monospace; letter-spacing: .08em; text-transform: uppercase; }
-.product-panel__heading h3 { margin: 4px 0 0; font-size: 20px; letter-spacing: -.02em; }
-.product-summary, .product-badge { padding: 7px 9px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
-.product-badge[data-state="ready"] { color: var(--run); border-color: rgba(103, 232, 165, .35); }
-.product-badge[data-state="error"] { color: var(--coral); border-color: rgba(255, 146, 121, .4); }
-.surface-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.surface-list li { min-height: 72px; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); }
-.surface-list strong, .surface-list small { display: block; }
-.surface-list small { margin-top: 4px; color: var(--text-soft); line-height: 1.4; }
-.surface-state { width: 9px; height: 9px; border: 2px solid var(--text-faint); border-radius: 50%; }
-.surface-list li[data-state="ready"] .surface-state { border-color: var(--run); background: var(--run); box-shadow: 0 0 0 4px rgba(103, 232, 165, .1); }
-.surface-list li[data-state="degraded"] .surface-state { border-color: #f6b85f; background: #f6b85f; }
-.surface-list li[data-state="offline"] .surface-state { border-color: var(--coral); background: var(--coral); }
-.surface-code { color: var(--text-faint); font: 600 12px/1 "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
-.product-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; }
-.product-metrics div { padding: 4px 12px; border-left: 1px solid var(--line); }
-.product-metrics div:first-child { padding-left: 0; border-left: 0; }
-.product-metrics dt { color: var(--text-faint); font-size: 11px; }
-.product-metrics dd { margin: 7px 0 0; font: 600 26px/1 "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
-.product-metrics dd small { font-size: 10px; color: var(--text-faint); }
-.product-feedback { min-height: 38px; margin: 18px 0 0; color: var(--text-soft); font-size: 12px; line-height: 1.5; }
-.product-panel--outbox meter { width: 100%; height: 12px; accent-color: var(--run); }
-.product-panel--outbox .secondary-action { width: 100%; margin-top: 14px; color: var(--text); border-color: var(--line-strong); background: transparent; }
-.product-panel--outbox .secondary-action:hover { border-color: var(--cyan); background: rgba(104, 222, 210, .07); }
-.product-privacy { margin: 12px 0 0; color: var(--text-faint); font-size: 11px; line-height: 1.5; }
-.product-panel--history { grid-column: 1 / -1; }
-.product-history-summary { margin: -4px 0 18px; color: var(--text-soft); line-height: 1.5; }
-.product-history-chart { min-height: 180px; display: flex; align-items: end; gap: clamp(4px, .8vw, 10px); margin: 0; padding: 20px 4px 0; border-bottom: 1px solid var(--line-strong); list-style: none; }
-.product-history-chart li:not(.product-history-empty) { min-width: 0; flex: 1 1 0; display: grid; grid-template-rows: 120px auto auto; gap: 7px; align-items: end; justify-items: center; }
-.product-history-bar { width: min(100%, 20px); min-height: 4px; height: var(--sample-height); border: 1px solid currentColor; border-radius: 4px 4px 1px 1px; background: currentColor; opacity: .88; }
-.product-history-chart li[data-state="ready"] { color: var(--run); }
-.product-history-chart li[data-state="degraded"] { color: #f6b85f; }
-.product-history-chart li[data-state="offline"] { color: var(--coral); }
-.product-history-value { color: var(--text); font: 600 10px/1 "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
-.product-history-chart time { color: var(--text-faint); font: 500 9px/1 "JetBrains Mono", monospace; }
-.product-history-empty { align-self: center; width: 100%; color: var(--text-faint); text-align: center; }
-.product-history-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 14px; color: var(--text-soft); font-size: 11px; }
-.product-history-legend span::before { width: 8px; height: 8px; display: inline-block; margin-right: 7px; border-radius: 2px; background: var(--text-faint); content: ""; }
-.product-history-legend span[data-state="ready"]::before { background: var(--run); }
-.product-history-legend span[data-state="degraded"]::before { background: #f6b85f; }
-.product-history-legend span[data-state="offline"]::before { background: var(--coral); }
-.product-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-
-@media (max-width: 880px) {
-    .product-console__header { align-items: stretch; flex-direction: column; }
-    .product-console__actions { justify-items: stretch; }
-    .product-console__grid { grid-template-columns: 1fr; }
-    .product-panel--surfaces { grid-row: auto; }
-}
-
-@media (max-width: 520px) {
-    .product-console { padding: 18px; border-radius: 18px; }
-    .product-panel { padding: 18px; }
-    .product-metrics { grid-template-columns: repeat(2, 1fr); gap: 16px 0; }
-    .product-metrics div:nth-child(3) { padding-left: 0; border-left: 0; }
-    .product-panel__heading { align-items: stretch; flex-direction: column; }
-    .product-summary, .product-badge { align-self: start; }
-    .product-history-chart { gap: 3px; }
-    .product-history-chart li:not(.product-history-empty) { grid-template-rows: 96px auto; }
-    .product-history-chart time { display: none; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .product-console button { transition: none; }
-}
-"##),
-    )?;
-    let desktop_javascript = fs::read_to_string(desktop.join("resources/app.js"))
-        .map_err(|error| format!("cannot read generated desktop JavaScript: {error}"))?;
-    replace_generated(
-        &desktop.join("resources/app.js"),
-        &(desktop_javascript
-            + r##"
-
-(() => {
-    "use strict";
-    const button = document.querySelector("#product-refresh");
-    const headline = document.querySelector("#product-headline");
-    const versionCode = document.querySelector("#product-version-code");
-    const surfaceCode = document.querySelector("#product-surface-code");
-    const stateCode = document.querySelector("#product-state-code");
-    const latency = document.querySelector("#product-latency");
-    const status = document.querySelector("#product-status");
-    const sampleTime = document.querySelector("#product-sample-time");
-    const contractBadge = document.querySelector("#product-contract-badge");
-    const summary = document.querySelector("#product-summary");
-    const serverSurface = document.querySelector("#surface-server");
-    const serverDetail = document.querySelector("#surface-server-detail");
-    const desktopSurface = document.querySelector("#surface-desktop");
-    const desktopDetail = document.querySelector("#surface-desktop-detail");
-    const checkInButton = document.querySelector("#product-check-in");
-    const outboxStatus = document.querySelector("#product-outbox-status");
-    const outboxCount = document.querySelector("#product-outbox-count");
-    const outboxMeter = document.querySelector("#product-outbox-meter");
-    const historySummary = document.querySelector("#product-history-summary");
-    const historyChart = document.querySelector("#product-history-chart");
-    if (!window.pam || !button || !headline || !versionCode || !surfaceCode || !stateCode || !latency
-        || !status || !sampleTime || !contractBadge || !summary || !serverSurface || !serverDetail
-        || !desktopSurface || !desktopDetail || !checkInButton || !outboxStatus || !outboxCount
-        || !outboxMeter || !historySummary || !historyChart) return;
-
-    const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const themeRoles = ["background", "surface", "surfaceRaised", "foreground", "mutedForeground",
-        "border", "primary", "onPrimary", "success", "warning", "danger", "focus"];
-    const cssRoles = {
-        background: ["--ink", "--ink-soft"],
-        surface: ["--surface"],
-        surfaceRaised: ["--surface-raised"],
-        foreground: ["--text"],
-        mutedForeground: ["--text-soft", "--text-faint"],
-        border: ["--line", "--line-strong"],
-        primary: ["--run"],
-        onPrimary: ["--run-ink"],
-        success: ["--success"],
-        warning: ["--warning"],
-        danger: ["--coral"],
-        focus: ["--cyan"],
-    };
-    let themeRevision = 0;
-    const applyProductTheme = async () => {
-        const revision = ++themeRevision;
-        const modeCode = themeQuery.matches ? 2 : 1;
-        const theme = await window.pam.invoke("product.theme", { modeCode }, { timeout: 2_000 });
-        if (revision !== themeRevision) return;
-        if (!theme || typeof theme !== "object" || Array.isArray(theme)
-            || Object.keys(theme).join(",") !== "modeCode,name,colors"
-            || theme.modeCode !== modeCode || theme.name !== (modeCode === 1 ? "light" : "dark")
-            || !theme.colors || typeof theme.colors !== "object" || Array.isArray(theme.colors)
-            || Object.keys(theme.colors).join(",") !== themeRoles.join(",")) {
-            throw new Error("O contrato visual do Product é incompatível.");
-        }
-        for (const role of themeRoles) {
-            const value = theme.colors[role];
-            if (typeof value !== "string" || !/^#[0-9a-f]{6}$/.test(value)) {
-                throw new Error("O contrato visual contém uma cor inválida.");
-            }
-            for (const property of cssRoles[role]) {
-                document.documentElement.style.setProperty(property, value);
-            }
-        }
-        document.documentElement.style.colorScheme = theme.name;
-    };
-    themeQuery.addEventListener("change", () => {
-        void applyProductTheme().catch(() => {});
-    });
-    void applyProductTheme().catch(() => {});
-
-    const stateName = (code) => ({ 1: "operacional", 2: "degradado", 3: "offline" })[code];
-    const renderSummary = () => {
-        const confirmed = [serverSurface, desktopSurface]
-            .filter((surface) => surface.dataset.state === "ready").length;
-        summary.textContent = `${confirmed} de 3 confirmadas`;
-    };
-
-    const renderOutbox = (result) => {
-        if (!Number.isInteger(result.deliveryStateCode) || result.deliveryStateCode < 1 || result.deliveryStateCode > 2
-            || !Number.isInteger(result.pendingCount) || result.pendingCount < 0 || result.pendingCount > 32) {
-            throw new Error("O worker devolveu um estado de outbox incompatível.");
-        }
-        outboxCount.textContent = String(result.pendingCount);
-        outboxMeter.value = result.pendingCount;
-        outboxMeter.textContent = `${result.pendingCount} de 32 operações`;
-        outboxStatus.textContent = result.deliveryStateCode === 1
-            ? "Entregue · nenhuma operação pendente."
-            : `Offline · ${result.pendingCount} operação(ões) preservada(s).`;
-    };
-
-    const renderHistory = (result) => {
-        if (!result || typeof result !== "object" || Array.isArray(result)
-            || Object.keys(result).length !== 2 || result.versionCode !== 1
-            || !Array.isArray(result.samples) || result.samples.length > 24) {
-            throw new Error("O histórico local é incompatível.");
-        }
-        let previousTimestamp = 0;
-        for (const sample of result.samples) {
-            if (!sample || typeof sample !== "object" || Array.isArray(sample)
-                || Object.keys(sample).length !== 3
-                || !Number.isSafeInteger(sample.observedAtUnixMs) || sample.observedAtUnixMs < previousTimestamp
-                || !Number.isInteger(sample.latencyMs) || sample.latencyMs < 0 || sample.latencyMs > 30_000
-                || !Number.isInteger(sample.stateCode) || sample.stateCode < 1 || sample.stateCode > 3) {
-                throw new Error("Uma amostra do histórico local é incompatível.");
-            }
-            previousTimestamp = sample.observedAtUnixMs;
-        }
-
-        historyChart.replaceChildren();
-        if (result.samples.length === 0) {
-            const empty = document.createElement("li");
-            empty.className = "product-history-empty";
-            empty.textContent = "Nenhuma amostra disponível.";
-            historyChart.append(empty);
-            historySummary.textContent = "Faça uma consulta para iniciar o histórico local.";
-            latency.textContent = "—";
-            return;
-        }
-
-        const maximum = Math.max(1, ...result.samples.map((sample) => sample.latencyMs));
-        const operational = result.samples.filter((sample) => sample.stateCode === 1).length;
-        const orderedLatency = result.samples.map((sample) => sample.latencyMs).sort((left, right) => left - right);
-        const median = orderedLatency[Math.floor((orderedLatency.length - 1) / 2)];
-        const timeFormatter = new Intl.DateTimeFormat(undefined, {
-            hour: "2-digit", minute: "2-digit"
-        });
-        for (const sample of result.samples) {
-            const item = document.createElement("li");
-            item.dataset.state = sample.stateCode === 1 ? "ready" : sample.stateCode === 2 ? "degraded" : "offline";
-            const bar = document.createElement("span");
-            bar.className = "product-history-bar";
-            bar.setAttribute("aria-hidden", "true");
-            bar.style.setProperty("--sample-height", `${Math.max(4, Math.round(sample.latencyMs / maximum * 100))}%`);
-            const value = document.createElement("span");
-            value.className = "product-history-value";
-            value.textContent = `${sample.latencyMs} ms`;
-            const time = document.createElement("time");
-            const observedAt = new Date(sample.observedAtUnixMs);
-            time.dateTime = observedAt.toISOString();
-            time.textContent = timeFormatter.format(observedAt);
-            const state = document.createElement("span");
-            state.className = "product-visually-hidden";
-            state.textContent = `Estado ${stateName(sample.stateCode)}`;
-            item.append(bar, value, time, state);
-            historyChart.append(item);
-        }
-        const availability = Math.round(operational / result.samples.length * 100);
-        historySummary.textContent = `${availability}% operacional · mediana ${median} ms · ${result.samples.length} amostra(s)`;
-        latency.textContent = String(result.samples[result.samples.length - 1].latencyMs);
-    };
-
-    const loadHistory = async () => {
-        try {
-            renderHistory(await window.pam.invoke("product.telemetry-history", null, { timeout: 2_000 }));
-        } catch (error) {
-            historySummary.textContent = error instanceof Error
-                ? `Histórico indisponível: ${error.message}`
-                : "Histórico local indisponível.";
-        }
-    };
-
-    const refresh = async () => {
-        button.disabled = true;
-        button.setAttribute("aria-busy", "true");
-        contractBadge.dataset.state = "checking";
-        contractBadge.textContent = "verificando";
-        serverSurface.dataset.state = "checking";
-        desktopSurface.dataset.state = "checking";
-        status.textContent = "Verificando no worker PHP…";
-        try {
-            const snapshot = await window.pam.invoke("product.server-status", null, { timeout: 7_000 });
-            if (!Number.isInteger(snapshot.versionCode) || snapshot.versionCode !== 1
-                || !Number.isInteger(snapshot.surfaceCode) || snapshot.surfaceCode !== 1
-                || !Number.isInteger(snapshot.stateCode) || snapshot.stateCode < 1 || snapshot.stateCode > 3
-                || typeof snapshot.headline !== "string" || snapshot.headline.length > 120) {
-                throw new Error("O worker devolveu um contrato incompatível.");
-            }
-            headline.textContent = snapshot.headline;
-            versionCode.textContent = String(snapshot.versionCode);
-            surfaceCode.textContent = String(snapshot.surfaceCode);
-            stateCode.textContent = String(snapshot.stateCode);
-            sampleTime.textContent = `Amostra ${new Intl.DateTimeFormat(undefined, {
-                hour: "2-digit", minute: "2-digit", second: "2-digit"
-            }).format(new Date())}`;
-            contractBadge.dataset.state = "ready";
-            contractBadge.textContent = "compatível";
-            desktopSurface.dataset.state = "ready";
-            desktopDetail.textContent = "Worker PHP autenticado e responsivo";
-            serverSurface.dataset.state = snapshot.stateCode === 1
-                ? "ready" : snapshot.stateCode === 2 ? "degraded" : "offline";
-            serverDetail.textContent = `Contrato compatível · ${stateName(snapshot.stateCode)}`;
-            status.textContent = snapshot.stateCode === 1
-                ? "Contrato operacional e compatível."
-                : `Server ${stateName(snapshot.stateCode)}; consulte os diagnósticos do runtime.`;
-        } catch (error) {
-            latency.textContent = "—";
-            sampleTime.textContent = "Última tentativa falhou";
-            contractBadge.dataset.state = "error";
-            contractBadge.textContent = "indisponível";
-            desktopSurface.dataset.state = "ready";
-            desktopDetail.textContent = "Worker PHP respondeu com erro recuperável";
-            serverSurface.dataset.state = "offline";
-            serverDetail.textContent = "Sem amostra válida do endpoint";
-            status.textContent = error instanceof Error ? error.message : "Falha ao verificar o contrato.";
-        } finally {
-            await loadHistory();
-            renderSummary();
-            button.disabled = false;
-            button.removeAttribute("aria-busy");
-        }
-    };
-    button.addEventListener("click", () => void refresh());
-    checkInButton.addEventListener("click", async () => {
-        checkInButton.disabled = true;
-        checkInButton.setAttribute("aria-busy", "true");
-        outboxStatus.textContent = "Persistindo antes de transmitir…";
-        try {
-            renderOutbox(await window.pam.invoke("product.check-in", null, { timeout: 7_000 }));
-        } catch (error) {
-            outboxStatus.textContent = error instanceof Error ? error.message : "Falha no check-in.";
-        } finally {
-            checkInButton.disabled = false;
-            checkInButton.removeAttribute("aria-busy");
-        }
-    });
-    void refresh();
-    void window.pam.invoke("product.outbox.replay", null, { timeout: 7_000 })
-        .then(renderOutbox)
-        .catch(() => { outboxStatus.textContent = "Offline · o worker preservará operações pendentes."; });
-})();
-"##),
-    )?;
-
     write_new(
         &directory.join("README.md"),
         r#"# PAM product workspace
@@ -3016,19 +2520,12 @@ One typed PHP domain across Server, Native, and Desktop.
 - Native fetches `GET /api/status` through OkHttp/URLSession, caps the response
   at 64 KiB, then validates it through `ProductSnapshot::fromArray()` before
   updating native controls.
-- Desktop asks its authenticated PHP worker to fetch and validate the same
-  Server endpoint; the renderer never receives ambient network authority.
-- Desktop renders a responsive Product Control Center from verified data only:
-  Server readiness, local worker availability, contract version, request
-  latency, sample time, and bounded outbox occupancy. Native is explicitly
-  marked as unmonitored until a trustworthy telemetry channel is connected.
-- The PHP worker records at most 24 Server observations in a versioned 16 KiB
-  local history using atomic replacement writes. It stores only integer state,
-  latency, and observation time; the renderer receives the bounded history
-  through an authenticated command and provides exact text alongside its chart.
-- Desktop persists a 32-item, 64 KiB outbox with private temporary files and
-  replacement writes under its capability-scoped `storage` root. The worker
-  replays it on launch; the renderer receives only delivery codes and counts.
+- Desktop is a PAM Desktop 2 application (`pushinbr/pam-desktop` ^2.1). Its
+  home screen (`src/Screens/Home`) reads the same Server endpoint through
+  `App\Services\ProductServer` in PHP, caps the response at 64 KiB, rejects
+  redirects and cleartext remote origins, and validates it through
+  `ProductSnapshot::fromArray()`. Native is shown as unmonitored until a
+  trustworthy telemetry channel is connected.
 - Native check-ins use the SDK's bounded `OfflineMutationQueue`, persist before
   transport, deduplicate by idempotency key, retry with capped exponential
   backoff, cap the product outbox at 32 entries to remain below native Storage's
@@ -3132,2150 +2629,589 @@ fn replace_generated(path: &Path, contents: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot replace generated file {}: {error}", path.display()))
 }
 
-fn replace_generated_once(
-    path: &Path,
-    needle: &str,
-    replacement: &str,
-    label: &str,
-) -> Result<(), String> {
-    let source = fs::read_to_string(path)
-        .map_err(|error| format!("cannot read generated {label} {}: {error}", path.display()))?;
-    if source.matches(needle).count() != 1 {
-        return Err(format!(
-            "generated {label} marker must occur exactly once in {}",
-            path.display()
-        ));
+/// The `product` workspace's Desktop surface: the same PAM Desktop 2
+/// application as `--template desktop`, with a home screen that reads the
+/// Server status through the shared contract.
+/// Product design tokens as PAM Native UI 2 theme tokens (output of
+/// packages/contracts/bin/theme-css.php for the default contract).
+/// Renders the product screen on the host (`composer test`), so a template
+/// that cannot render fails before it reaches a device.
+const PRODUCT_NATIVE_SCREEN_TEST: &str = r#"<?php
+
+declare(strict_types=1);
+
+use App\Hello;
+use Pam\Native\App;
+use Pam\Native\Plugin\PluginManager;
+use Pam\Native\Testing;
+use PHPUnit\Framework\TestCase;
+
+final class HelloTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        // What index.php and App::run() do: the app's components, then the
+        // component libraries its plugins declare (PAM Native UI).
+        App::components(dirname(__DIR__).'/src', dirname(__DIR__).'/.pam-native/components');
+        PluginManager::boot(dirname(__DIR__));
     }
-    replace_generated(path, &source.replacen(needle, replacement, 1))
+
+    protected function tearDown(): void
+    {
+        Testing\reset();
+        PluginManager::reset();
+    }
+
+    public function testTheProductScreenRendersItsContract(): void
+    {
+        $screen = Testing\mount(Hello::class);
+        $text = $screen->text();
+
+        self::assertStringContainsString('All systems ready', $text);
+        self::assertStringContainsString('Contract v1 · Native surface 2', $text);
+        self::assertStringContainsString('Offline', $text);
+        self::assertStringContainsString('Queue resilient check-in', $text);
+        $screen->unmount();
+    }
+}
+"#;
+
+const PRODUCT_THEME_CSS: &str = r#"/* Generated from packages/contracts/design-tokens.json: run `composer theme` after editing it. */
+:root {
+    --p-bg: #f8fafc;
+    --p-surface: #ffffff;
+    --p-surface-muted: #ffffff;
+    --p-surface-pressed: #ececee;
+    --p-border: #cbd5e1;
+    --p-border-strong: #8993a1;
+    --p-text: #0f172a;
+    --p-text-muted: #475569;
+    --p-text-subtle: #7c8795;
+    --p-accent: #166534;
+    --p-accent-pressed: #13562c;
+    --p-on-accent: #ffffff;
+    --p-accent-soft: #dde8e4;
+    --p-accent-soft-pressed: #cbdcd4;
+    --p-accent-text: #155532;
+    --p-success: #15803d;
+    --p-success-soft: #ddebe5;
+    --p-warning: #854d0e;
+    --p-warning-soft: #eae5df;
+    --p-danger: #b91c1c;
+    --p-danger-soft: #f0dfe1;
+    --p-info: #166534;
+    --p-info-soft: #dde8e4;
+    --p-bg-dark: #0b1120;
+    --p-surface-dark: #111827;
+    --p-surface-muted-dark: #182235;
+    --p-surface-pressed-dark: #2a3345;
+    --p-border-dark: #475569;
+    --p-border-strong-dark: #858f9c;
+    --p-text-dark: #f8fafc;
+    --p-text-muted-dark: #cbd5e1;
+    --p-text-subtle-dark: #919aa7;
+    --p-accent-dark: #4ade80;
+    --p-accent-pressed-dark: #65e393;
+    --p-on-accent-dark: #052e16;
+    --p-accent-soft-dark: #132a2c;
+    --p-accent-soft-pressed-dark: #183a33;
+    --p-accent-text-dark: #4ade80;
+    --p-success-dark: #4ade80;
+    --p-success-soft-dark: #132a2c;
+    --p-warning-dark: #fbbf24;
+    --p-warning-soft-dark: #282620;
+    --p-danger-dark: #fb7185;
+    --p-danger-soft-dark: #281d2c;
+    --p-info-dark: #68ded2;
+    --p-info-soft-dark: #162a35;
+    --p-radius-sm: 8px;
+    --p-radius: 12px;
+    --p-radius-lg: 16px;
+    --p-radius-xl: 24px;
+    --p-touch: 48px;
+    --p-motion-fast: 150ms;
+    --p-motion: 240ms;
+}
+"#;
+
+const PRODUCT_THEME_GENERATOR: &str = r#"<?php
+
+declare(strict_types=1);
+
+/**
+ * Writes the PAM Native UI theme tokens (`:root { --p-*: ... }`) for the
+ * product design-token contract. `pam-native.json` "theme.tokens" points the
+ * UI library at the result, resolved at compile time:
+ *
+ *     php ../../packages/contracts/bin/theme-css.php > src/theme.css
+ */
+
+$path = $argv[1] ?? dirname(__DIR__).'/design-tokens.json';
+$document = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+if (!is_array($document) || ($document['schemaVersion'] ?? null) !== 1 || count($document['themes'] ?? []) !== 2) {
+    fwrite(STDERR, "Incompatible design token contract.\n");
+    exit(1);
 }
 
-fn write_desktop_inspector(directory: &Path) -> Result<(), String> {
+/** Mixes two #rrggbb colours: $weight of $a. */
+$mix = static function (string $a, string $b, float $weight): string {
+    $channel = static fn (string $hex, int $index): int => (int) hexdec(substr($hex, 1 + 2 * $index, 2));
+    $out = '#';
+    for ($index = 0; $index < 3; $index++) {
+        $out .= sprintf('%02x', (int) round($channel($a, $index) * $weight + $channel($b, $index) * (1 - $weight)));
+    }
+    return $out;
+};
+
+$palette = static function (array $colors, bool $dark) use ($mix): array {
+    $edge = $dark ? '#ffffff' : '#000000';
+    return [
+        'bg' => $colors['background'],
+        'surface' => $colors['surface'],
+        'surface-muted' => $colors['surfaceRaised'],
+        'surface-pressed' => $mix($colors['foreground'], $colors['surfaceRaised'], 0.08),
+        'border' => $colors['border'],
+        'border-strong' => $mix($colors['foreground'], $colors['border'], 0.35),
+        'text' => $colors['foreground'],
+        'text-muted' => $colors['mutedForeground'],
+        'text-subtle' => $mix($colors['mutedForeground'], $colors['background'], 0.7),
+        'accent' => $colors['primary'],
+        'accent-pressed' => $mix($edge, $colors['primary'], 0.15),
+        'on-accent' => $colors['onPrimary'],
+        'accent-soft' => $mix($colors['primary'], $colors['background'], 0.12),
+        'accent-soft-pressed' => $mix($colors['primary'], $colors['background'], 0.2),
+        'accent-text' => $dark ? $colors['primary'] : $mix($colors['primary'], $colors['foreground'], 0.8),
+        'success' => $colors['success'],
+        'success-soft' => $mix($colors['success'], $colors['background'], 0.12),
+        'warning' => $colors['warning'],
+        'warning-soft' => $mix($colors['warning'], $colors['background'], 0.12),
+        'danger' => $colors['danger'],
+        'danger-soft' => $mix($colors['danger'], $colors['background'], 0.12),
+        'info' => $colors['focus'],
+        'info-soft' => $mix($colors['focus'], $colors['background'], 0.12),
+    ];
+};
+
+[$light, $dark] = $document['themes'];
+$lines = ["/* Generated from packages/contracts/design-tokens.json: run `composer theme` after editing it. */", ':root {'];
+foreach ($palette($light['colors'], false) as $name => $value) {
+    $lines[] = "    --p-{$name}: {$value};";
+}
+foreach ($palette($dark['colors'], true) as $name => $value) {
+    $lines[] = "    --p-{$name}-dark: {$value};";
+}
+[$small, $medium, $large, $extra] = $document['radii'];
+[$fast, $normal] = $document['motionMs'];
+$lines[] = "    --p-radius-sm: {$small}px;";
+$lines[] = "    --p-radius: {$medium}px;";
+$lines[] = "    --p-radius-lg: {$large}px;";
+$lines[] = "    --p-radius-xl: {$extra}px;";
+$lines[] = "    --p-touch: {$document['minimumTouchTarget']}px;";
+$lines[] = "    --p-motion-fast: {$fast}ms;";
+$lines[] = "    --p-motion: {$normal}ms;";
+$lines[] = '}';
+echo implode("\n", $lines), "\n";
+"#;
+
+/// Points the product's native app at its generated theme tokens and gives it
+/// `composer theme` to regenerate them from the contract.
+fn use_product_theme_tokens(native: &Path) -> Result<(), String> {
+    for (file, edit) in [("pam-native.json", "theme"), ("composer.json", "scripts")] {
+        let path = native.join(file);
+        let text = fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let mut document: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| format!("invalid {}: {error}", path.display()))?;
+        if edit == "theme" {
+            document["theme"] = serde_json::json!({"tokens": "src/theme.css"});
+        } else {
+            document["scripts"]["theme"] =
+                serde_json::json!("php ../../packages/contracts/bin/theme-css.php > src/theme.css");
+        }
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&document)
+                .map_err(|error| format!("cannot serialize {}: {error}", path.display()))?
+                + "\n",
+        )
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn init_product_desktop(directory: &Path) -> Result<(), String> {
+    for folder in [
+        "src/Navigation",
+        "src/Services",
+        "src/Screens/Home",
+        "tests",
+    ] {
+        fs::create_dir_all(directory.join(folder))
+            .map_err(|error| format!("cannot create desktop {folder}: {error}"))?;
+    }
+    init_desktop(directory, None)?;
     write_new(
-        &directory.join("resources/inspector.html"),
-        r##"<!doctype html>
-<html lang="pt-BR">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="color-scheme" content="dark">
-    <meta name="theme-color" content="#071018">
-    <title>Pam Desktop · Runtime Inspector</title>
-    <link rel="stylesheet" href="/inspector.css">
-    <script src="/_pam/bridge.js" defer></script>
-    <script src="/inspector.js" defer></script>
-</head>
-<body>
-    <main>
-        <header>
-            <div class="identity">
-                <svg viewBox="0 0 32 32" aria-hidden="true">
-                    <path d="M7 23V9h8.1c4.2 0 6.9 2.2 6.9 5.8 0 3.7-2.7 5.9-6.9 5.9h-3.4V23H7Z"/>
-                    <path class="spark" d="m23.8 7.4.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/>
-                </svg>
-                <div>
-                    <span>janela secundária</span>
-                    <h1>Runtime Inspector</h1>
-                </div>
-            </div>
-            <button id="hide-button" type="button" aria-label="Ocultar Runtime Inspector">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="m7 7 10 10M17 7 7 17"/>
-                </svg>
-            </button>
-        </header>
+        &directory.join("index.php"),
+        r#"<?php
 
-        <section class="summary" aria-labelledby="summary-title">
-            <div>
-                <span class="eyebrow">PAM DESKTOP 0.5</span>
-                <h2 id="summary-title">Uma runtime.<br><strong>Múltiplas janelas.</strong></h2>
-            </div>
-            <span class="online"><i aria-hidden="true"></i> worker online</span>
-        </section>
+declare(strict_types=1);
 
-        <section class="metrics" aria-label="Estado da runtime">
-            <article>
-                <span>window id</span>
-                <strong id="window-id">—</strong>
-                <small>isolamento por contexto</small>
-            </article>
-            <article>
-                <span>protocol</span>
-                <strong>IPC v5</strong>
-                <small>contrato tipado</small>
-            </article>
-            <article>
-                <span>renderer</span>
-                <strong>Servo</strong>
-                <small>host Rust nativo</small>
-            </article>
-        </section>
+use App\Navigation\AppRouter;
+use Pam\Desktop\App;
 
-        <section class="event-log" aria-labelledby="events-title">
-            <div class="section-heading">
-                <div>
-                    <span>STREAM</span>
-                    <h2 id="events-title">Eventos da aplicação</h2>
-                </div>
-                <span class="live"><i aria-hidden="true"></i> live</span>
-            </div>
-            <ol id="event-list" aria-live="polite">
-                <li>
-                    <time>agora</time>
-                    <span>inspector.ready</span>
-                    <small>aguardando eventos do PHP</small>
-                </li>
-            </ol>
-        </section>
-    </main>
-</body>
-</html>
-"##,
+require __DIR__.'/vendor/autoload.php';
+
+App::components(__DIR__.'/src', __DIR__.'/.pam-desktop/components');
+App::run(AppRouter::make());
+"#,
     )?;
     write_new(
-        &directory.join("resources/inspector.css"),
-        r#":root {
-    --ink: #071018;
-    --surface: #0d1b27;
-    --surface-raised: #132737;
-    --text: #f3f7f8;
-    --text-soft: #9fb3be;
-    --text-faint: #718792;
-    --violet: #a69aff;
-    --cyan: #68ded2;
-    --coral: #ff9279;
-    --line: rgba(176, 209, 220, 0.14);
-    --line-strong: rgba(176, 209, 220, 0.26);
-    color: var(--text);
-    background: var(--ink);
-    font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+        &directory.join("src/Navigation/AppRoute.php"),
+        r#"<?php
+
+declare(strict_types=1);
+
+namespace App\Navigation;
+
+enum AppRoute: int
+{
+    case Home = 1;
 }
+"#,
+    )?;
+    write_new(
+        &directory.join("src/Navigation/AppRouter.php"),
+        r#"<?php
 
-* {
-    box-sizing: border-box;
-}
+declare(strict_types=1);
 
-html {
-    min-width: 320px;
-    min-height: 100%;
-    background: var(--ink);
-}
+namespace App\Navigation;
 
-body {
-    min-height: 100vh;
-    margin: 0;
-    background:
-        radial-gradient(circle at 78% 10%, rgba(166, 154, 255, 0.13), transparent 24rem),
-        linear-gradient(rgba(104, 222, 210, 0.025) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(104, 222, 210, 0.025) 1px, transparent 1px),
-        var(--ink);
-    background-size: auto, 36px 36px, 36px 36px, auto;
-}
+use App\Screens\Home\HomeScreen;
+use Pam\Desktop\Navigation\Navigator;
+use Pam\Desktop\Routing\Route;
 
-button {
-    font: inherit;
-    -webkit-tap-highlight-color: transparent;
-}
-
-:focus-visible {
-    outline: 3px solid var(--cyan);
-    outline-offset: 4px;
-}
-
-main {
-    width: min(100%, 760px);
-    min-height: 100vh;
-    margin: 0 auto;
-    padding: 0 clamp(20px, 5vw, 48px) 40px;
-}
-
-header {
-    min-height: 82px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid var(--line);
-}
-
-.identity {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-}
-
-.identity svg {
-    width: 32px;
-    fill: none;
-    stroke: var(--text);
-    stroke-width: 2;
-    stroke-linejoin: round;
-}
-
-.identity .spark {
-    stroke: var(--cyan);
-    stroke-width: 1.5;
-}
-
-.identity span,
-.eyebrow,
-.section-heading span,
-.metrics span {
-    color: var(--text-faint);
-    font: 600 10px/1.3 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-}
-
-.identity h1 {
-    margin: 3px 0 0;
-    font-size: 16px;
-    letter-spacing: -0.02em;
-}
-
-header button {
-    width: 44px;
-    height: 44px;
-    display: grid;
-    place-items: center;
-    color: var(--text-soft);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: rgba(13, 27, 39, 0.7);
-    cursor: pointer;
-    transition: color 180ms ease, border-color 180ms ease, background 180ms ease;
-}
-
-header button:hover {
-    color: var(--text);
-    border-color: var(--line-strong);
-    background: var(--surface-raised);
-}
-
-header button svg {
-    width: 19px;
-    fill: none;
-    stroke: currentColor;
-    stroke-linecap: round;
-    stroke-width: 1.8;
-}
-
-.summary {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 24px;
-    padding: 42px 0 30px;
-}
-
-.summary h2 {
-    margin: 10px 0 0;
-    font-size: clamp(34px, 7vw, 54px);
-    font-weight: 650;
-    line-height: 0.98;
-    letter-spacing: -0.055em;
-}
-
-.summary h2 strong {
-    color: var(--violet);
-    font-weight: inherit;
-}
-
-.online,
-.live {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    white-space: nowrap;
-}
-
-.online {
-    min-height: 38px;
-    padding: 0 12px;
-    color: var(--cyan);
-    border: 1px solid rgba(104, 222, 210, 0.2);
-    border-radius: 999px;
-    background: rgba(104, 222, 210, 0.06);
-    font: 600 10px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-.online i,
-.live i {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--cyan);
-    box-shadow: 0 0 12px rgba(104, 222, 210, 0.8);
-}
-
-.metrics {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    overflow: hidden;
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    background: rgba(13, 27, 39, 0.74);
-}
-
-.metrics article {
-    min-width: 0;
-    padding: 20px;
-}
-
-.metrics article + article {
-    border-left: 1px solid var(--line);
-}
-
-.metrics strong,
-.metrics small {
-    display: block;
-}
-
-.metrics strong {
-    margin-top: 11px;
-    overflow: hidden;
-    font-size: 18px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.metrics small {
-    margin-top: 5px;
-    color: var(--text-faint);
-    font-size: 11px;
-}
-
-.event-log {
-    margin-top: 20px;
-    padding: 22px;
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    background: rgba(13, 27, 39, 0.58);
-}
-
-.section-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-}
-
-.section-heading h2 {
-    margin: 5px 0 0;
-    font-size: 17px;
-}
-
-.section-heading .live {
-    color: var(--cyan);
-}
-
-ol {
-    margin: 20px 0 0;
-    padding: 0;
-    list-style: none;
-}
-
-li {
-    display: grid;
-    grid-template-columns: 54px minmax(0, 1fr);
-    gap: 4px 12px;
-    padding: 13px 0;
-    border-top: 1px solid var(--line);
-}
-
-li time {
-    grid-row: span 2;
-    color: var(--text-faint);
-    font: 500 10px/1.5 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-li span {
-    color: var(--text);
-    font: 600 12px/1.3 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-li small {
-    overflow: hidden;
-    color: var(--text-faint);
-    font-size: 11px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-@media (max-width: 560px) {
-    .summary {
-        align-items: flex-start;
-        flex-direction: column;
-    }
-
-    .metrics {
-        grid-template-columns: 1fr;
-    }
-
-    .metrics article + article {
-        border-top: 1px solid var(--line);
-        border-left: 0;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
+final class AppRouter
+{
+    public static function make(): Navigator
+    {
+        return Route::stack(
+            name: 'main',
+            initial: AppRoute::Home,
+            routes: static function (): void {
+                Route::screen(AppRoute::Home, HomeScreen::class);
+            },
+            restoreState: false,
+        );
     }
 }
 "#,
     )?;
     write_new(
-        &directory.join("resources/inspector.js"),
-        r##"(() => {
-    "use strict";
+        &directory.join("src/Services/ProductServer.php"),
+        r#"<?php
 
-    const list = document.querySelector("#event-list");
-    const hideButton = document.querySelector("#hide-button");
-    const windowId = document.querySelector("#window-id");
+declare(strict_types=1);
 
-    const appendEvent = (name, detail) => {
-        const item = document.createElement("li");
-        const time = document.createElement("time");
-        const title = document.createElement("span");
-        const description = document.createElement("small");
+namespace App\Services;
 
-        time.textContent = new Intl.DateTimeFormat("pt-BR", {
-            hour: "2-digit",
-            minute: "2-digit",
-            second: "2-digit",
-        }).format(new Date());
-        title.textContent = name;
-        description.textContent = detail;
-        item.append(time, title, description);
-        list.prepend(item);
+use Product\Contracts\ProductSnapshot;
+use Product\Contracts\ProductSurface;
 
-        while (list.children.length > 5) {
-            list.lastElementChild.remove();
+/** Reads the Server's `GET /api/status` and validates it through the shared contract. */
+final class ProductServer
+{
+    public const string DEFAULT_ENDPOINT = 'http://127.0.0.1:3000/api/status';
+
+    public static function endpoint(string|false $configured): string
+    {
+        $endpoint = is_string($configured) && $configured !== '' ? $configured : self::DEFAULT_ENDPOINT;
+        $parts = parse_url($endpoint);
+        $scheme = is_array($parts) && is_string($parts['scheme'] ?? null) ? strtolower($parts['scheme']) : null;
+        $host = is_array($parts) ? ($parts['host'] ?? null) : null;
+        $loopback = is_string($host) && in_array(strtolower(trim($host, '[]')), ['127.0.0.1', 'localhost', '::1'], true);
+        if (!is_string($host) || ($scheme !== 'https' && !($scheme === 'http' && $loopback))) {
+            throw new \RuntimeException('PAM_PRODUCT_SERVER_URL must use HTTPS or loopback HTTP.');
         }
-    };
 
-    if (!window.pam) {
-        appendEvent("bridge.error", "A bridge Pam não foi carregada.");
-        hideButton.disabled = true;
-        return;
+        return $endpoint;
     }
 
-    windowId.textContent = window.pam.windowId;
-    window.pam.on("runtime.ready", ({ protocol }) => {
-        appendEvent("runtime.ready", `IPC v${protocol} conectado`);
-    });
-    window.pam.on("pam.dev.reloaded", ({ kind }) => {
-        appendEvent("pam.dev.reloaded", kind === 1 ? "assets" : "worker PHP");
-    });
-    window.pam.on("pam.dev.error", ({ message }) => {
-        appendEvent("pam.dev.error", message);
-    });
-
-    hideButton.addEventListener("click", async () => {
-        hideButton.disabled = true;
-        try {
-            await window.pam.invoke("inspector.hide", null, { timeout: 3_000 });
-        } catch (error) {
-            appendEvent(
-                "inspector.hide.failed",
-                error instanceof Error ? error.message : "Falha desconhecida",
-            );
-            hideButton.disabled = false;
+    public function status(): ProductSnapshot
+    {
+        $endpoint = self::endpoint(getenv('PAM_PRODUCT_SERVER_URL'));
+        $context = stream_context_create([
+            'http' => [
+                'method' => 'GET',
+                'header' => "Accept: application/json\r\n",
+                'timeout' => 3,
+                'follow_location' => 0,
+                'max_redirects' => 0,
+            ],
+            'ssl' => ['verify_peer' => true, 'verify_peer_name' => true],
+        ]);
+        $body = @file_get_contents($endpoint, false, $context, 0, 65_537);
+        if (!is_string($body) || strlen($body) > 65_536) {
+            throw new \RuntimeException('Server is unavailable or returned too much data.');
         }
-    });
+        $payload = json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+        if (!is_array($payload)) {
+            throw new \UnexpectedValueException('Server returned an invalid document.');
+        }
+        $snapshot = ProductSnapshot::fromArray($payload);
+        if ($snapshot->surface !== ProductSurface::Server) {
+            throw new \UnexpectedValueException('Server returned the wrong product surface.');
+        }
 
-    void window.pam.emit("client.ready", {
-        loadedAt: new Date().toISOString(),
-    }, { timeout: 2_000 }).catch((error) => {
-        appendEvent(
-            "client.ready.failed",
-            error instanceof Error ? error.message : "Falha desconhecida",
-        );
-    });
-})();
-"##,
+        return $snapshot;
+    }
+}
+"#,
     )?;
-    Ok(())
+    write_new(
+        &directory.join("src/Screens/Home/HomeScreen.pam.php"),
+        r#"<?php
+
+declare(strict_types=1);
+
+namespace App\Screens\Home;
+
+use App\Services\ProductServer;
+use Pam\Desktop\Component;
+use Product\Contracts\ProductSurface;
+use Product\Contracts\ReadinessState;
+
+final class HomeScreen extends Component
+{
+    public string $headline = 'Checking the Server…';
+
+    public string $serverState = 'Checking';
+
+    public string $desktopState = 'Ready';
+
+    public int $stateCode = 0;
+
+    public function mount(): void
+    {
+        $this->refresh();
+    }
+
+    public function refresh(): void
+    {
+        try {
+            $snapshot = (new ProductServer())->status();
+            $this->stateCode = $snapshot->state->value;
+            $this->headline = $snapshot->headline;
+            $this->serverState = match ($snapshot->state) {
+                ReadinessState::Operational => 'Operational',
+                ReadinessState::Degraded => 'Degraded',
+                ReadinessState::Offline => 'Offline',
+            };
+        } catch (\Throwable $error) {
+            $this->stateCode = ReadinessState::Offline->value;
+            $this->headline = $error->getMessage();
+            $this->serverState = 'Offline';
+        }
+    }
+
+    public function surfaceCode(): int
+    {
+        return ProductSurface::Desktop->value;
+    }
+}
+?>
+
+<template>
+    <Column class="home">
+        <Column class="content">
+            <Text class="eyebrow">PRODUCT CONTROL CENTER</Text>
+            <Text class="title">One domain, three surfaces</Text>
+            <Text class="lead" testId="product-headline">{{ $headline }}</Text>
+            <Column class="surfaces">
+                <Row class="surface"><Text class="surface-name">Server</Text><Text class="surface-state" testId="product-server-state">{{ $serverState }}</Text></Row>
+                <Row class="surface"><Text class="surface-name">Desktop</Text><Text class="surface-state">{{ $desktopState }}</Text></Row>
+                <Row class="surface"><Text class="surface-name">Native</Text><Text class="surface-state">Not monitored from Desktop</Text></Row>
+            </Column>
+            <Row class="actions">
+                <Button label="Refresh" on:press="refresh" class="primary" testId="product-refresh" />
+            </Row>
+        </Column>
+    </Column>
+</template>
+
+<style scoped>
+    .home { flex: 1; justify-content: center; align-items: center; padding: 40px; background-color: var(--background); }
+    .content { width: 640px; max-width: 100%; gap: 14px; }
+    .eyebrow { color: var(--accent); font-size: 12px; font-weight: 700; letter-spacing: 1px; }
+    .title { color: var(--text); font-size: 34px; font-weight: 700; line-height: 42px; }
+    .lead { color: var(--muted); font-size: 16px; line-height: 25px; }
+    .surfaces { margin-top: 12px; padding: 20px; gap: 12px; border-radius: 10px; border-width: 1px; border-color: var(--border); background-color: var(--surface); }
+    .surface { gap: 12px; align-items: center; }
+    .surface-name { width: 110px; color: var(--text); font-size: 14px; font-weight: 700; }
+    .surface-state { flex: 1; color: var(--muted); font-size: 14px; }
+    .actions { gap: 18px; align-items: center; margin-top: 10px; }
+    .primary { background-color: var(--accent); color: #FFFFFF; border-radius: 8px; height: 40px; padding-left: 18px; padding-right: 18px; font-size: 14px; font-weight: 600; }
+    .primary:hover { background-color: var(--accent-strong); }
+</style>
+"#,
+    )?;
+    write_new(
+        &directory.join("src/app.css"),
+        r#"/* Shared design tokens and styles. Screen-specific rules belong to each .pam.php component. */
+:root {
+    --background: #F6F6F3;
+    --surface: #FFFFFF;
+    --border: #E2E3DD;
+    --text: #17201C;
+    --muted: #5B655F;
+    --accent: #2F6B55;
+    --accent-strong: #245744;
 }
 
-fn init_desktop(directory: &Path) -> Result<(), String> {
-    let mut manifest = serde_json::json!({
-        "name": "app/pam-desktop-project",
-        "description": "A PHP-first desktop application powered by Pam, Rust, and Servo.",
+@media (prefers-color-scheme: dark) {
+    :root {
+        --background: #121514;
+        --surface: #1A1E1C;
+        --border: #2C322F;
+        --text: #EEF1EF;
+        --muted: #A3ADA7;
+        --accent: #5FB592;
+        --accent-strong: #4C9E7D;
+    }
+}
+
+Text { font-family: sans-serif; }
+"#,
+    )?;
+    write_new(
+        &directory.join("tests/HomeScreenTest.php"),
+        r#"<?php
+
+declare(strict_types=1);
+
+use App\Screens\Home\HomeScreen;
+use App\Services\ProductServer;
+use Pam\Desktop\App;
+
+use function Pam\Desktop\Testing\mount;
+
+require dirname(__DIR__).'/vendor/autoload.php';
+
+App::components(dirname(__DIR__).'/src', dirname(__DIR__).'/.pam-desktop/components');
+
+function check(bool $passed, string $what): void
+{
+    if (!$passed) {
+        fwrite(STDERR, "failed: {$what}\n");
+        exit(1);
+    }
+}
+
+check(ProductServer::endpoint(false) === ProductServer::DEFAULT_ENDPOINT, 'the Server defaults to loopback');
+try {
+    ProductServer::endpoint('http://example.com/api/status');
+    check(false, 'cleartext remote origins are rejected');
+} catch (RuntimeException) {
+}
+
+putenv('PAM_PRODUCT_SERVER_URL=http://127.0.0.1:9/api/status');
+$home = mount(HomeScreen::class);
+check(str_contains($home->text(), 'Offline'), 'an unreachable Server is shown as offline');
+$home->unmount();
+
+echo "ok\n";
+"#,
+    )
+}
+
+/// An empty directory, or one that only holds version control (`.git`, a
+/// directory in a new repository or a file in a `git worktree`).
+fn only_version_control(directory: &Path) -> Result<bool, String> {
+    for entry in directory.read_dir().map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.file_name() != ".git" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The Composer package name of a new desktop application (`app/<slug>`):
+/// from `--name` when given ("Pushin One" gives `pushin-one`), else from the
+/// directory (`.` is the current directory's own name).
+fn desktop_package_slug(directory: &Path, application_name: Option<&str>) -> String {
+    let slugify = |name: &str| {
+        let mut slug = String::new();
+        for character in name.chars() {
+            if character.is_ascii_alphanumeric() {
+                slug.push(character.to_ascii_lowercase());
+            } else if !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        slug.trim_matches('-').to_owned()
+    };
+    let from_directory = || {
+        let resolved = directory
+            .canonicalize()
+            .unwrap_or_else(|_| directory.to_path_buf());
+        resolved
+            .file_name()
+            .and_then(OsStr::to_str)
+            .map(slugify)
+            .filter(|slug| !slug.is_empty())
+    };
+    application_name
+        .map(slugify)
+        .filter(|slug| !slug.is_empty())
+        .or_else(from_directory)
+        .unwrap_or_else(|| "desktop-app".to_owned())
+}
+
+/// `--template desktop`: a PAM Desktop 2 application. Only the Composer
+/// manifest is written here; `pam desktop init` writes the rest after the
+/// install (`run_desktop_init`).
+fn init_desktop(directory: &Path, application_name: Option<&str>) -> Result<(), String> {
+    let slug = desktop_package_slug(directory, application_name);
+    let manifest = serde_json::json!({
+        "name": format!("app/{slug}"),
+        "description": "A PAM Desktop application",
         "type": "project",
         "license": "proprietary",
         "require": {
             "php": "^8.5",
-            "pushinbr/pam-desktop": "^1.2"
+            "pushinbr/pam-desktop": "^2.1"
         },
         "autoload": {
             "psr-4": {
                 "App\\": "src/"
             }
         },
+        "scripts": {
+            "dev": ["Composer\\Config::disableProcessTimeout", "pam-desktop dev"],
+            "start": "pam-desktop run",
+            "build": "pam-desktop build",
+            "test": "php tests/HomeScreenTest.php"
+        },
         "config": {
             "platform-check": true,
             "sort-packages": true
-        },
-        "scripts": {
-            "desktop:build": "pam desktop build .",
-            "desktop:dev": "pam desktop dev .",
-            "desktop:doctor": "pam desktop doctor ."
         }
     });
-    if let Some(repository) = local_desktop_repository() {
-        manifest["repositories"] = serde_json::json!([repository]);
-    }
     write_new(
         &directory.join("composer.json"),
         &(serde_json::to_string_pretty(&manifest)
             .map_err(|error| format!("cannot serialize Composer manifest: {error}"))?
             + "\n"),
-    )?;
-    write_new(
-        &directory.join("app.php"),
-        r#"<?php
-
-declare(strict_types=1);
-
-use Pam\Desktop\App;
-use Pam\Desktop\ApplicationCategory;
-use Pam\Desktop\Attributes\Command;
-use Pam\Desktop\Attributes\Desktop as DesktopApplication;
-use Pam\Desktop\Attributes\Listen;
-use Pam\Desktop\Attributes\Window as DesktopWindowDefinition;
-use Pam\Desktop\Desktop;
-use Pam\Desktop\DesktopWindow;
-use Pam\Desktop\Events;
-use Pam\Desktop\Permissions;
-use Pam\Desktop\WindowHandle;
-use Pam\Desktop\WindowTheme;
-
-require __DIR__.'/vendor/autoload.php';
-
-#[DesktopWindowDefinition(
-    name: 'inspector',
-    title: 'Pam Desktop · Runtime Inspector',
-    page: 'resources/inspector.html',
-    width: 680,
-    height: 520,
-    minimumWidth: 480,
-    minimumHeight: 360,
-    theme: WindowTheme::Dark,
-)]
-final readonly class InspectorWindow extends DesktopWindow
-{
-}
-
-#[DesktopApplication(
-    id: 'com.pushin.pam-hello',
-    name: 'Pam Hello',
-    version: '1.0.0',
-    description: 'Uma aplicação desktop elegante, gerenciada em PHP.',
-    publisher: 'Pushin',
-    category: ApplicationCategory::Development,
-    theme: WindowTheme::Dark,
-)]
-final class HelloApp extends App
-{
-    protected function configure(Desktop $desktop): void
-    {
-        $desktop
-            ->permissions(static fn (Permissions $permissions) => $permissions
-                ->filesystem('data', __DIR__.'/storage', read: true, write: true)
-                ->dialogs()
-                ->clipboard()
-                ->notifications()
-                ->dragAndDrop())
-            ->timeout(10_000);
-    }
-
-    protected function windows(): array
-    {
-        return [InspectorWindow::class];
-    }
-
-    #[Command]
-    public function greet(
-        WindowHandle $window,
-        Events $events,
-        string $name = 'mundo',
-    ): array {
-        $name = trim($name);
-        $name = $name !== '' ? mb_substr($name, 0, 40) : 'mundo';
-        $window->title("Pam Desktop · {$name}");
-        $events->emit('hello.completed', compact('name'));
-
-        return [
-            'message' => "Olá, {$name}.",
-            'detail' => 'Esta resposta saiu do PHP, atravessou o host Rust e chegou ao Servo.',
-        ];
-    }
-
-    #[Command('inspector.open')]
-    public function openInspector(
-        InspectorWindow $inspector,
-        WindowHandle $window,
-        Events $events,
-    ): array {
-        $inspector->show()->focus();
-        $events->emit('inspector.opened', ['sourceWindowId' => $window->id]);
-
-        return ['windowId' => $inspector->id()];
-    }
-
-    #[Command('inspector.hide')]
-    public function hideInspector(InspectorWindow $inspector): void
-    {
-        $inspector->hide();
-    }
-
-    #[Listen('client.ready')]
-    public function clientReady(WindowHandle $window, Events $events): void
-    {
-        $events->emit('runtime.ready', [
-            'windowId' => $window->id,
-            'protocol' => 6,
-        ]);
-    }
-}
-
-HelloApp::run();
-"#,
-    )?;
-    write_new(
-        &directory.join(".gitignore"),
-        "/vendor/\n/.pam/\n/target/\n/storage/*\n!/storage/.gitkeep\n",
-    )?;
-    fs::create_dir_all(directory.join("resources"))
-        .map_err(|error| format!("cannot create desktop resources: {error}"))?;
-    fs::create_dir_all(directory.join("storage"))
-        .map_err(|error| format!("cannot create desktop storage: {error}"))?;
-    write_new(&directory.join("storage/.gitkeep"), "")?;
-    write_new(
-        &directory.join("resources/icon.svg"),
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-    <title>Pam Hello</title>
-    <defs>
-        <linearGradient id="background" x1="64" y1="40" x2="448" y2="472" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#16364a"/>
-            <stop offset="0.52" stop-color="#0b1d2a"/>
-            <stop offset="1" stop-color="#071018"/>
-        </linearGradient>
-        <linearGradient id="signal" x1="140" y1="118" x2="378" y2="394" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#9ff5eb"/>
-            <stop offset="1" stop-color="#43b8c5"/>
-        </linearGradient>
-    </defs>
-    <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#background)"/>
-    <rect x="42" y="42" width="428" height="428" rx="96" fill="none" stroke="#68ded2" stroke-opacity=".22" stroke-width="4"/>
-    <path d="M152 386V126h120c72 0 118 40 118 102 0 64-48 106-122 106h-48v52h-68Zm68-112h47c34 0 54-16 54-44 0-27-20-43-54-43h-47v87Z" fill="url(#signal)"/>
-    <circle cx="389" cy="128" r="18" fill="#f6b85f"/>
-    <path d="M389 160v50M357 128h-42M421 128h28" stroke="#f6b85f" stroke-linecap="round" stroke-width="10"/>
-</svg>
-"##,
-    )?;
-    write_new(
-        &directory.join("resources/index.html"),
-        r##"<!doctype html>
-<html lang="pt-BR">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="color-scheme" content="dark">
-    <meta name="theme-color" content="#071018">
-    <title>Pam Desktop · Hello</title>
-    <link rel="stylesheet" href="/styles.css">
-    <script src="/_pam/bridge.js" defer></script>
-    <script src="/app.js" defer></script>
-</head>
-<body>
-    <a class="skip-link" href="#main-content">Pular para o conteúdo</a>
-
-    <div class="app-shell">
-        <header class="topbar" aria-label="Barra da aplicação">
-            <a class="brand" href="/" aria-label="Pam Desktop, início">
-                <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-                    <path d="M7 23V9h8.1c4.2 0 6.9 2.2 6.9 5.8 0 3.7-2.7 5.9-6.9 5.9h-3.4V23H7Z"/>
-                    <path class="brand-spark" d="m23.8 7.4.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/>
-                </svg>
-                <span>Pam <strong>Desktop</strong></span>
-            </a>
-
-            <div class="runtime-status" aria-label="Estado da runtime">
-                <span class="status-pulse" aria-hidden="true"></span>
-                <span id="runtime-status-text">runtime conectando</span>
-                <kbd>API 1</kbd>
-            </div>
-        </header>
-
-        <main id="main-content">
-            <section class="hero" aria-labelledby="hero-title">
-                <div class="hero-copy">
-                    <p class="eyebrow">
-                        <span>PHP</span>
-                        <svg viewBox="0 0 20 10" aria-hidden="true">
-                            <path d="M1 5h16M13 1l4 4-4 4"/>
-                        </svg>
-                        <span>Rust</span>
-                        <svg viewBox="0 0 20 10" aria-hidden="true">
-                            <path d="M1 5h16M13 1l4 4-4 4"/>
-                        </svg>
-                        <span>Servo</span>
-                    </p>
-
-                    <h1 id="hero-title">
-                        PHP na direção.<br>
-                        <span>Rust no ritmo.</span><br>
-                        Servo na tela.
-                    </h1>
-
-                    <p class="hero-description">
-                        Uma aplicação desktop de verdade, com sua lógica em PHP,
-                        isolamento por processo e uma engine web inteira escrita para o futuro.
-                    </p>
-
-                    <form class="hello-form" id="hello-form">
-                        <div class="field">
-                            <label for="name">Como devemos te chamar?</label>
-                            <div class="input-wrap">
-                                <svg viewBox="0 0 24 24" aria-hidden="true">
-                                    <circle cx="12" cy="8" r="4"/>
-                                    <path d="M4.5 20c.8-4 3.3-6 7.5-6s6.7 2 7.5 6"/>
-                                </svg>
-                                <input
-                                    id="name"
-                                    name="name"
-                                    maxlength="40"
-                                    autocomplete="name"
-                                    aria-describedby="name-hint"
-                                    placeholder="Seu nome"
-                                    required
-                                >
-                            </div>
-                            <small id="name-hint" class="field-hint">Até 40 caracteres; enviado somente ao comando local.</small>
-                        </div>
-                        <button id="hello-button" type="submit">
-                            <span>Conversar com o PHP</span>
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <path d="M5 12h13M14 7l5 5-5 5"/>
-                            </svg>
-                        </button>
-                    </form>
-
-                    <div class="demo-actions">
-                        <button id="inspector-button" type="button">
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <rect x="4" y="5" width="16" height="14" rx="2"/>
-                                <path d="M8 9h8M8 13h5"/>
-                            </svg>
-                            <span>Abrir Runtime Inspector</span>
-                        </button>
-                        <span id="event-status" role="status" aria-live="polite">
-                            eventos conectando…
-                        </span>
-                    </div>
-
-                    <section class="native-lab" aria-labelledby="native-lab-title">
-                        <div class="native-lab-heading">
-                            <div>
-                                <span>NATIVE AUTHORITY · API 1</span>
-                                <h2 id="native-lab-title">Native Lab</h2>
-                            </div>
-                            <span class="capability-lock">autorizado no PHP</span>
-                        </div>
-                        <div class="native-actions" aria-label="Demonstrações nativas">
-                            <button id="save-note-button" type="button">Salvar nota</button>
-                            <button id="open-file-button" type="button">Abrir texto</button>
-                            <button id="copy-button" type="button">Copiar olá</button>
-                            <button id="notify-button" type="button">Notificar</button>
-                        </div>
-                        <div id="drop-zone" class="drop-zone" aria-label="Área para soltar arquivos">
-                            <strong>Arraste um arquivo para a janela</strong>
-                            <span>O host entrega um grant temporário, nunca o caminho do sistema.</span>
-                        </div>
-                        <p id="native-status" role="status" aria-live="polite">
-                            Nenhuma capability usada ainda.
-                        </p>
-                    </section>
-
-                    <section class="update-console" aria-labelledby="update-title">
-                        <div>
-                            <span>SIGNED UPDATES · API 1</span>
-                            <h2 id="update-title">Atualizações com rollback</h2>
-                            <p id="update-status" role="status" aria-live="polite">
-                                Desativadas por padrão; a chave pública fica no manifesto PHP.
-                            </p>
-                        </div>
-                        <button id="update-button" type="button">Verificar estado</button>
-                    </section>
-
-                    <div class="response" id="response" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">
-                        <span class="response-label">aguardando comando</span>
-                        <p id="response-message">
-                            A primeira resposta da sua aplicação vai aparecer aqui.
-                        </p>
-                        <small id="response-detail">
-                            Nenhuma ponte global para Node. Apenas comandos explícitos.
-                        </small>
-                    </div>
-                </div>
-
-                <div class="runtime-visual" aria-label="Fluxo entre Servo, Rust e PHP">
-                    <div class="orbit orbit-outer" aria-hidden="true"></div>
-                    <div class="orbit orbit-middle" aria-hidden="true"></div>
-                    <div class="orbit orbit-inner" aria-hidden="true"></div>
-
-                    <div class="core">
-                        <svg viewBox="0 0 32 32" aria-hidden="true">
-                            <path d="M8 24V8h8.6c4.8 0 7.7 2.5 7.7 6.6 0 4.2-2.9 6.7-7.7 6.7h-3.7V24H8Z"/>
-                        </svg>
-                        <span>PAM</span>
-                    </div>
-
-                    <div class="runtime-node node-servo">
-                        <span class="node-index">01</span>
-                        <strong>Servo</strong>
-                        <small>render</small>
-                    </div>
-                    <div class="runtime-node node-rust">
-                        <span class="node-index">02</span>
-                        <strong>Rust</strong>
-                        <small>host</small>
-                    </div>
-                    <div class="runtime-node node-php">
-                        <span class="node-index">03</span>
-                        <strong>PHP</strong>
-                        <small>logic</small>
-                    </div>
-
-                    <div class="signal signal-a" aria-hidden="true"></div>
-                    <div class="signal signal-b" aria-hidden="true"></div>
-
-                    <aside class="security-note">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M12 3 5 6v5c0 4.6 2.8 8.1 7 10 4.2-1.9 7-5.4 7-10V6l-7-3Z"/>
-                            <path d="m9 12 2 2 4-4"/>
-                        </svg>
-                        <div>
-                            <strong>Bridge protegido</strong>
-                            <span>origin + token efêmero</span>
-                        </div>
-                    </aside>
-                </div>
-            </section>
-
-            <section class="runtime-strip" aria-label="Componentes da aplicação">
-                <article>
-                    <span>renderer</span>
-                    <strong>Servo LTS</strong>
-                    <small>HTML, CSS e JavaScript</small>
-                </article>
-                <article>
-                    <span>orchestrator</span>
-                    <strong>Rust host</strong>
-                    <small>janela, IPC e segurança</small>
-                </article>
-                <article>
-                    <span>application</span>
-                    <strong>PHP 8.5</strong>
-                    <small>Composer e domínio</small>
-                </article>
-                <article>
-                    <span>contract</span>
-                    <strong>IPC v6</strong>
-                    <small>tipado e versionado</small>
-                </article>
-            </section>
-        </main>
-
-        <footer>
-            <span>Feito com Pam Desktop</span>
-            <span class="footer-command"><kbd>pam desktop dev .</kbd></span>
-        </footer>
-    </div>
-</body>
-</html>
-"##,
-    )?;
-    write_new(
-        &directory.join("resources/styles.css"),
-        r#":root {
-    --ink: #071018;
-    --ink-soft: #0a151f;
-    --surface: #0d1b27;
-    --surface-raised: #132737;
-    --text: #f3f7f8;
-    --text-soft: #9fb3be;
-    --text-faint: #718792;
-    --violet: #a69aff;
-    --cyan: #68ded2;
-    --run: #67e8a5;
-    --run-ink: #062315;
-    --coral: #ff9279;
-    --line: rgba(176, 209, 220, 0.14);
-    --line-strong: rgba(176, 209, 220, 0.26);
-    --shadow: 0 24px 70px rgba(0, 0, 0, 0.34);
-    color: var(--text);
-    background: var(--ink);
-    font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
-    font-synthesis: none;
-}
-
-* {
-    box-sizing: border-box;
-}
-
-html {
-    min-width: 320px;
-    min-height: 100%;
-    background: var(--ink);
-}
-
-body {
-    min-height: 100vh;
-    min-height: 100dvh;
-    margin: 0;
-    overflow-x: hidden;
-    background:
-        radial-gradient(circle at 77% 39%, rgba(166, 154, 255, 0.11), transparent 28rem),
-        linear-gradient(rgba(104, 222, 210, 0.025) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(104, 222, 210, 0.025) 1px, transparent 1px),
-        var(--ink);
-    background-size: auto, 42px 42px, 42px 42px, auto;
-}
-
-button,
-input {
-    font: inherit;
-}
-
-button,
-a {
-    -webkit-tap-highlight-color: transparent;
-}
-
-.skip-link {
-    position: fixed;
-    z-index: 100;
-    top: 12px;
-    left: 12px;
-    padding: 10px 14px;
-    color: var(--ink);
-    background: var(--run);
-    border-radius: 8px;
-    transform: translateY(-160%);
-}
-
-.skip-link:focus {
-    transform: translateY(0);
-}
-
-:focus-visible {
-    outline: 3px solid var(--run);
-    outline-offset: 4px;
-}
-
-.app-shell {
-    width: min(100%, 1440px);
-    min-height: 100vh;
-    margin: 0 auto;
-    padding: 0 clamp(24px, 4vw, 64px);
-}
-
-.topbar {
-    height: 84px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid var(--line);
-}
-
-.brand {
-    display: inline-flex;
-    align-items: center;
-    gap: 11px;
-    color: var(--text);
-    text-decoration: none;
-    letter-spacing: -0.02em;
-    font-size: 17px;
-}
-
-.brand strong {
-    font-weight: 650;
-}
-
-.brand-mark {
-    width: 30px;
-    height: 30px;
-    overflow: visible;
-    fill: none;
-    stroke: var(--text);
-    stroke-width: 2.1;
-    stroke-linejoin: round;
-}
-
-.brand-mark .brand-spark {
-    stroke: var(--cyan);
-    stroke-width: 1.45;
-}
-
-.runtime-status {
-    min-height: 38px;
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    padding: 0 8px 0 13px;
-    color: var(--text-soft);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: rgba(13, 27, 39, 0.72);
-    font: 500 11px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.04em;
-}
-
-.runtime-status kbd {
-    padding: 7px 9px;
-    color: var(--cyan);
-    border: 1px solid rgba(104, 222, 210, 0.19);
-    border-radius: 999px;
-    background: rgba(104, 222, 210, 0.07);
-    font: inherit;
-}
-
-.status-pulse {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--cyan);
-    box-shadow: 0 0 0 4px rgba(104, 222, 210, 0.1), 0 0 18px rgba(104, 222, 210, 0.8);
-}
-
-.runtime-status[data-state="ready"] .status-pulse {
-    background: var(--run);
-    box-shadow: 0 0 0 4px rgba(103, 232, 165, 0.1), 0 0 18px rgba(103, 232, 165, 0.72);
-}
-
-.runtime-status[data-state="error"] .status-pulse {
-    background: var(--coral);
-    box-shadow: 0 0 0 4px rgba(255, 146, 121, 0.12);
-}
-
-.hero {
-    min-height: calc(100vh - 208px);
-    display: grid;
-    grid-template-columns: minmax(0, 1.08fr) minmax(420px, 0.92fr);
-    gap: clamp(48px, 7vw, 110px);
-    align-items: center;
-    padding: clamp(52px, 7vh, 94px) 0;
-}
-
-.hero-copy {
-    position: relative;
-    z-index: 3;
-}
-
-.eyebrow {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 0 0 24px;
-    color: var(--cyan);
-    font: 600 11px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
-}
-
-.eyebrow svg {
-    width: 20px;
-    fill: none;
-    stroke: var(--text-faint);
-    stroke-width: 1.2;
-}
-
-h1 {
-    max-width: 720px;
-    margin: 0;
-    color: var(--text);
-    font-size: clamp(46px, 6.1vw, 84px);
-    font-weight: 630;
-    line-height: 0.94;
-    letter-spacing: -0.065em;
-}
-
-h1 span {
-    color: transparent;
-    background: linear-gradient(105deg, var(--run) 8%, #baf7d4 52%, var(--cyan));
-    background-clip: text;
-}
-
-.hero-description {
-    max-width: 620px;
-    margin: 30px 0 0;
-    color: var(--text-soft);
-    font-size: 17px;
-    line-height: 1.65;
-}
-
-.hello-form {
-    max-width: 620px;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 12px;
-    align-items: end;
-    margin-top: 34px;
-}
-
-.field label {
-    display: block;
-    margin: 0 0 9px 2px;
-    color: var(--text-soft);
-    font-size: 12px;
-    font-weight: 600;
-}
-
-.field-hint {
-    display: block;
-    margin: 8px 2px 0;
-    color: var(--text-faint);
-    font-size: 11px;
-    line-height: 1.45;
-}
-
-.input-wrap {
-    height: 54px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0 16px;
-    border: 1px solid var(--line-strong);
-    border-radius: 12px;
-    background: rgba(13, 27, 39, 0.8);
-    transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
-}
-
-.input-wrap:focus-within {
-    border-color: var(--violet);
-    background: var(--surface);
-    box-shadow: 0 0 0 4px rgba(166, 154, 255, 0.1);
-}
-
-.input-wrap svg {
-    width: 19px;
-    flex: 0 0 auto;
-    fill: none;
-    stroke: var(--text-faint);
-    stroke-width: 1.7;
-    stroke-linecap: round;
-}
-
-.input-wrap input {
-    min-width: 0;
-    width: 100%;
-    color: var(--text);
-    border: 0;
-    outline: 0;
-    background: transparent;
-    font-size: 15px;
-}
-
-.input-wrap input::placeholder {
-    color: var(--text-faint);
-}
-
-.hello-form button {
-    min-height: 54px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 0 20px;
-    color: var(--run-ink);
-    border: 0;
-    border-radius: 12px;
-    background: linear-gradient(120deg, var(--run), #8ef0c0);
-    box-shadow: 0 12px 28px rgba(45, 190, 116, 0.2);
-    cursor: pointer;
-    font-size: 14px;
-    font-weight: 700;
-    transition: filter 180ms ease, transform 180ms ease, box-shadow 180ms ease;
-}
-
-.hello-form button:hover {
-    filter: brightness(1.08);
-    box-shadow: 0 16px 34px rgba(45, 190, 116, 0.3);
-    transform: translateY(-1px);
-}
-
-.hello-form button:active {
-    transform: translateY(0);
-}
-
-.hello-form button:disabled {
-    cursor: wait;
-    filter: saturate(0.5);
-    opacity: 0.72;
-    transform: none;
-}
-
-.hello-form button svg {
-    width: 19px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-}
-
-.demo-actions {
-    max-width: 620px;
-    min-height: 48px;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    margin-top: 14px;
-}
-
-.demo-actions button {
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 9px;
-    padding: 0 15px;
-    color: var(--text);
-    border: 1px solid var(--line-strong);
-    border-radius: 10px;
-    background: rgba(19, 39, 55, 0.72);
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 650;
-    transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
-}
-
-.demo-actions button:hover {
-    border-color: rgba(104, 222, 210, 0.56);
-    background: var(--surface-raised);
-    transform: translateY(-1px);
-}
-
-.demo-actions button:active {
-    transform: translateY(0);
-}
-
-.demo-actions button:disabled {
-    cursor: wait;
-    opacity: 0.6;
-    transform: none;
-}
-
-.demo-actions button svg {
-    width: 18px;
-    fill: none;
-    stroke: var(--cyan);
-    stroke-width: 1.7;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-}
-
-.demo-actions > span {
-    color: var(--text-faint);
-    font: 500 10px/1.4 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-.native-lab {
-    max-width: 620px;
-    margin-top: 18px;
-    padding: 18px;
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    background: rgba(13, 27, 39, 0.64);
-}
-
-.native-lab-heading {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-}
-
-.native-lab-heading span {
-    color: var(--cyan);
-    font: 600 9px/1.3 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-}
-
-.native-lab-heading h2 {
-    margin: 5px 0 0;
-    font-size: 18px;
-}
-
-.native-lab-heading .capability-lock {
-    min-height: 30px;
-    display: inline-flex;
-    align-items: center;
-    padding: 0 10px;
-    color: var(--text-soft);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    letter-spacing: 0.04em;
-    text-transform: none;
-}
-
-.native-actions {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-    margin-top: 16px;
-}
-
-.native-actions button {
-    min-height: 44px;
-    padding: 0 10px;
-    color: var(--text);
-    border: 1px solid var(--line-strong);
-    border-radius: 9px;
-    background: var(--surface-raised);
-    cursor: pointer;
-    font-size: 11px;
-    font-weight: 650;
-    transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
-}
-
-.native-actions button:hover {
-    border-color: var(--cyan);
-    background: rgba(104, 222, 210, 0.09);
-    transform: translateY(-1px);
-}
-
-.native-actions button:disabled {
-    cursor: wait;
-    opacity: 0.55;
-    transform: none;
-}
-
-.drop-zone {
-    min-height: 76px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-direction: column;
-    gap: 5px;
-    margin-top: 10px;
-    padding: 14px;
-    text-align: center;
-    border: 1px dashed var(--line-strong);
-    border-radius: 10px;
-    transition: border-color 180ms ease, background 180ms ease;
-}
-
-.drop-zone strong {
-    font-size: 12px;
-}
-
-.drop-zone span,
-#native-status {
-    color: var(--text-faint);
-    font-size: 10px;
-    line-height: 1.45;
-}
-
-.drop-zone[data-active="true"] {
-    border-color: var(--cyan);
-    background: rgba(104, 222, 210, 0.07);
-}
-
-#native-status {
-    min-height: 15px;
-    margin: 10px 2px 0;
-}
-
-.update-console {
-    max-width: 620px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 18px;
-    margin-top: 12px;
-    padding: 15px 16px;
-    border: 1px solid rgba(166, 154, 255, 0.24);
-    border-radius: 12px;
-    background: linear-gradient(115deg, rgba(166, 154, 255, 0.09), rgba(104, 222, 210, 0.04));
-}
-
-.update-console span {
-    color: var(--violet);
-    font: 650 9px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.12em;
-}
-
-.update-console h2 {
-    margin: 6px 0 3px;
-    font-size: 14px;
-}
-
-.update-console p {
-    margin: 0;
-    color: var(--text-faint);
-    font-size: 10px;
-    line-height: 1.45;
-}
-
-.update-console button {
-    min-width: 118px;
-    min-height: 40px;
-    color: var(--text);
-    border: 1px solid rgba(166, 154, 255, 0.34);
-    border-radius: 9px;
-    background: rgba(166, 154, 255, 0.1);
-    cursor: pointer;
-    font-size: 10px;
-    font-weight: 700;
-}
-
-.update-console button:disabled {
-    cursor: wait;
-    opacity: 0.55;
-}
-
-.response {
-    max-width: 620px;
-    min-height: 112px;
-    margin-top: 16px;
-    padding: 18px 20px;
-    border: 1px solid var(--line);
-    border-left: 2px solid var(--violet);
-    border-radius: 4px 12px 12px 4px;
-    background: rgba(13, 27, 39, 0.58);
-    box-shadow: inset 0 1px rgba(255, 255, 255, 0.02);
-}
-
-.response-label {
-    display: block;
-    margin-bottom: 8px;
-    color: var(--violet);
-    font: 600 10px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
-}
-
-.response p {
-    margin: 0;
-    color: var(--text);
-    font-size: 15px;
-    font-weight: 600;
-    line-height: 1.5;
-}
-
-.response small {
-    display: block;
-    margin-top: 5px;
-    color: var(--text-faint);
-    font-size: 12px;
-    line-height: 1.5;
-}
-
-.response[data-state="success"] {
-    border-left-color: var(--cyan);
-}
-
-.response[data-state="success"] .response-label {
-    color: var(--cyan);
-}
-
-.response[data-state="error"] {
-    border-left-color: var(--coral);
-}
-
-.response[data-state="error"] .response-label {
-    color: var(--coral);
-}
-
-.runtime-visual {
-    position: relative;
-    width: min(100%, 520px);
-    aspect-ratio: 1;
-    justify-self: center;
-    isolation: isolate;
-}
-
-.runtime-visual::before {
-    content: "";
-    position: absolute;
-    inset: 15%;
-    z-index: -2;
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(166, 154, 255, 0.13), transparent 66%);
-    filter: blur(18px);
-}
-
-.orbit {
-    position: absolute;
-    inset: 50%;
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    transform: translate(-50%, -50%);
-}
-
-.orbit::before {
-    content: "";
-    position: absolute;
-    width: 7px;
-    height: 7px;
-    top: -4px;
-    left: calc(50% - 4px);
-    border-radius: 50%;
-    background: var(--cyan);
-    box-shadow: 0 0 16px rgba(104, 222, 210, 0.9);
-}
-
-.orbit-outer {
-    width: 89%;
-    height: 89%;
-    border-style: dashed;
-    border-color: rgba(166, 154, 255, 0.22);
-    animation: orbit-spin 34s linear infinite;
-}
-
-.orbit-middle {
-    width: 66%;
-    height: 66%;
-    animation: orbit-spin 23s linear reverse infinite;
-}
-
-.orbit-inner {
-    width: 39%;
-    height: 39%;
-    border-color: rgba(104, 222, 210, 0.28);
-    animation: orbit-spin 14s linear infinite;
-}
-
-.core {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 112px;
-    height: 112px;
-    display: grid;
-    place-items: center;
-    border: 1px solid rgba(166, 154, 255, 0.32);
-    border-radius: 31px;
-    background: linear-gradient(145deg, rgba(28, 45, 62, 0.98), rgba(10, 21, 31, 0.98));
-    box-shadow:
-        0 22px 50px rgba(0, 0, 0, 0.4),
-        inset 0 1px rgba(255, 255, 255, 0.08),
-        0 0 60px rgba(166, 154, 255, 0.1);
-    transform: translate(-50%, -50%) rotate(-7deg);
-}
-
-.core svg {
-    width: 38px;
-    margin-top: 8px;
-    fill: none;
-    stroke: var(--text);
-    stroke-width: 2;
-    stroke-linejoin: round;
-}
-
-.core span {
-    margin-top: -20px;
-    color: var(--violet);
-    font: 700 10px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.18em;
-}
-
-.runtime-node {
-    position: absolute;
-    z-index: 2;
-    min-width: 112px;
-    padding: 12px 14px;
-    border: 1px solid var(--line-strong);
-    border-radius: 12px;
-    background: rgba(13, 27, 39, 0.94);
-    box-shadow: var(--shadow);
-}
-
-.runtime-node strong,
-.runtime-node small {
-    display: block;
-}
-
-.runtime-node strong {
-    color: var(--text);
-    font-size: 14px;
-}
-
-.runtime-node small {
-    margin-top: 4px;
-    color: var(--text-faint);
-    font: 500 10px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-.node-index {
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    color: var(--text-faint);
-    font: 500 9px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-.node-servo {
-    top: 7%;
-    left: 9%;
-    border-top-color: var(--violet);
-}
-
-.node-rust {
-    top: 25%;
-    right: 0;
-    border-top-color: var(--coral);
-}
-
-.node-php {
-    right: 9%;
-    bottom: 8%;
-    border-top-color: var(--cyan);
-}
-
-.signal {
-    position: absolute;
-    z-index: 1;
-    width: 9px;
-    height: 9px;
-    border: 2px solid var(--cyan);
-    border-radius: 50%;
-    box-shadow: 0 0 14px rgba(104, 222, 210, 0.75);
-}
-
-.signal-a {
-    top: 18%;
-    right: 22%;
-}
-
-.signal-b {
-    bottom: 22%;
-    left: 16%;
-    border-color: var(--violet);
-}
-
-.security-note {
-    position: absolute;
-    bottom: 4%;
-    left: 1%;
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    padding: 11px 13px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: rgba(7, 16, 24, 0.88);
-    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.3);
-}
-
-.security-note svg {
-    width: 23px;
-    fill: none;
-    stroke: var(--cyan);
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-}
-
-.security-note strong,
-.security-note span {
-    display: block;
-}
-
-.security-note strong {
-    font-size: 11px;
-}
-
-.security-note span {
-    margin-top: 3px;
-    color: var(--text-faint);
-    font: 500 9px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-.runtime-strip {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    background: rgba(10, 21, 31, 0.66);
-}
-
-.runtime-strip article {
-    min-width: 0;
-    padding: 18px 20px;
-}
-
-.runtime-strip article + article {
-    border-left: 1px solid var(--line);
-}
-
-.runtime-strip span,
-.runtime-strip strong,
-.runtime-strip small {
-    display: block;
-}
-
-.runtime-strip span {
-    color: var(--text-faint);
-    font: 600 9px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-}
-
-.runtime-strip strong {
-    margin-top: 9px;
-    color: var(--text);
-    font-size: 13px;
-}
-
-.runtime-strip small {
-    margin-top: 4px;
-    overflow: hidden;
-    color: var(--text-faint);
-    font-size: 11px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-footer {
-    min-height: 84px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    color: var(--text-faint);
-    font-size: 11px;
-}
-
-footer kbd {
-    padding: 7px 10px;
-    color: var(--text-soft);
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: var(--ink-soft);
-    font: 500 10px/1 "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-}
-
-@keyframes orbit-spin {
-    to {
-        transform: translate(-50%, -50%) rotate(360deg);
-    }
-}
-
-@media (max-width: 980px) {
-    .hero {
-        grid-template-columns: 1fr;
-    }
-
-    .runtime-visual {
-        width: min(82vw, 520px);
-        grid-row: 1;
-    }
-
-    .runtime-strip {
-        grid-template-columns: repeat(2, 1fr);
-    }
-
-    .runtime-strip article:nth-child(3) {
-        border-top: 1px solid var(--line);
-        border-left: 0;
-    }
-
-    .runtime-strip article:nth-child(4) {
-        border-top: 1px solid var(--line);
-    }
-}
-
-@media (max-height: 800px) and (min-width: 981px) {
-    .topbar {
-        height: 68px;
-    }
-
-    .hero {
-        min-height: auto;
-        padding: 30px 0 26px;
-    }
-
-    .eyebrow {
-        margin-bottom: 16px;
-    }
-
-    h1 {
-        font-size: clamp(44px, 5.3vw, 68px);
-    }
-
-    .hero-description {
-        margin-top: 20px;
-        font-size: 15px;
-        line-height: 1.5;
-    }
-
-    .hello-form {
-        margin-top: 20px;
-    }
-
-    .response {
-        min-height: 96px;
-        padding: 14px 18px;
-    }
-
-    footer {
-        min-height: 64px;
-    }
-}
-
-@media (max-width: 620px) {
-    .app-shell {
-        padding: 0 18px;
-    }
-
-    .topbar {
-        height: 72px;
-    }
-
-    .runtime-status > span:not(.status-pulse) {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        clip-path: inset(50%);
-        white-space: nowrap;
-    }
-
-    .hero {
-        gap: 40px;
-        padding: 42px 0;
-    }
-
-    h1 {
-        font-size: clamp(42px, 14vw, 62px);
-    }
-
-    .hello-form {
-        grid-template-columns: 1fr;
-    }
-
-    .demo-actions {
-        align-items: flex-start;
-        flex-direction: column;
-    }
-
-    .native-actions {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .native-lab-heading {
-        flex-direction: column;
-    }
-
-    .runtime-visual {
-        width: min(100%, 440px);
-    }
-
-    .runtime-node {
-        min-width: 96px;
-        padding: 10px 12px;
-    }
-
-    .security-note {
-        display: none;
-    }
-
-    .runtime-strip {
-        grid-template-columns: 1fr;
-    }
-
-    .runtime-strip article + article {
-        border-top: 1px solid var(--line);
-        border-left: 0;
-    }
-
-    footer {
-        align-items: flex-start;
-        flex-direction: column;
-        justify-content: center;
-        gap: 10px;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-        scroll-behavior: auto !important;
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
-    }
-}
-
-@media (prefers-contrast: more) {
-    :root {
-        --text-soft: #d4e0e5;
-        --text-faint: #b5c8d0;
-        --line: rgba(226, 241, 246, 0.34);
-        --line-strong: rgba(226, 241, 246, 0.58);
-    }
-}
-
-@media (forced-colors: active) {
-    :focus-visible {
-        outline-color: Highlight;
-    }
-
-    .status-pulse,
-    .runtime-status[data-state="ready"] .status-pulse,
-    .runtime-status[data-state="error"] .status-pulse {
-        background: CanvasText;
-        box-shadow: none;
-    }
-}
-"#,
-    )?;
-    write_new(
-        &directory.join("resources/app.js"),
-        r##"(() => {
-    "use strict";
-
-    const form = document.querySelector("#hello-form");
-    const name = document.querySelector("#name");
-    const button = document.querySelector("#hello-button");
-    const response = document.querySelector("#response");
-    const label = response.querySelector(".response-label");
-    const message = document.querySelector("#response-message");
-    const detail = document.querySelector("#response-detail");
-    const inspectorButton = document.querySelector("#inspector-button");
-    const runtimeStatus = document.querySelector(".runtime-status");
-    const runtimeStatusText = document.querySelector("#runtime-status-text");
-    const eventStatus = document.querySelector("#event-status");
-    const nativeStatus = document.querySelector("#native-status");
-    const dropZone = document.querySelector("#drop-zone");
-    const saveNoteButton = document.querySelector("#save-note-button");
-    const openFileButton = document.querySelector("#open-file-button");
-    const copyButton = document.querySelector("#copy-button");
-    const notifyButton = document.querySelector("#notify-button");
-    const updateButton = document.querySelector("#update-button");
-    const updateStatus = document.querySelector("#update-status");
-
-    const setState = (state, title, body, supportingText) => {
-        response.dataset.state = state;
-        response.setAttribute("aria-live", state === "error" ? "assertive" : "polite");
-        label.textContent = title;
-        message.textContent = body;
-        detail.textContent = supportingText;
-    };
-
-    const runNative = async (button, operation) => {
-        button.disabled = true;
-        try {
-            await operation();
-        } catch (error) {
-            nativeStatus.textContent = error instanceof Error
-                ? `Falhou · ${error.message}`
-                : "A operação nativa falhou.";
-        } finally {
-            button.disabled = false;
-        }
-    };
-
-    if (!window.pam) {
-        runtimeStatus.dataset.state = "error";
-        runtimeStatusText.textContent = "runtime indisponível";
-        setState(
-            "error",
-            "bridge indisponível",
-            "A bridge Pam não foi carregada.",
-            "Abra este projeto com `pam desktop dev .`.",
-        );
-        document.querySelectorAll("button, input").forEach((element) => {
-            element.disabled = true;
-        });
-        return;
-    }
-
-    window.pam.on("runtime.ready", ({ protocol }) => {
-        runtimeStatus.dataset.state = "ready";
-        runtimeStatusText.textContent = "runtime online";
-        eventStatus.textContent = `eventos online · IPC v${protocol}`;
-    });
-    window.pam.on("hello.completed", ({ name: completedName }) => {
-        eventStatus.textContent = `hello.completed · ${completedName}`;
-    });
-    window.pam.on("inspector.opened", () => {
-        eventStatus.textContent = "janela inspector aberta";
-    });
-    window.pam.on("pam.dev.reloaded", ({ kind }) => {
-        eventStatus.textContent = kind === 1
-            ? "assets recarregados"
-            : "worker PHP reiniciado";
-    });
-    window.pam.on("pam.dev.error", ({ message: reloadError }) => {
-        eventStatus.textContent = `hot reload falhou · ${reloadError}`;
-    });
-    window.pam.on("pam.drag.enter", ({ name }) => {
-        dropZone.dataset.active = "true";
-        nativeStatus.textContent = `Pronto para receber ${name}.`;
-    });
-    window.pam.on("pam.drag.leave", () => {
-        delete dropZone.dataset.active;
-        nativeStatus.textContent = "O arquivo saiu da janela.";
-    });
-    window.pam.on("pam.drag.drop", async ({ files }) => {
-        delete dropZone.dataset.active;
-        const [file] = files;
-        if (!file) return;
-        try {
-            if (file.kind === 1) {
-                const contents = await window.pam.fs.readText(file);
-                nativeStatus.textContent = `${file.name} · ${contents.slice(0, 90)}`;
-            } else {
-                const entries = await window.pam.fs.list(file);
-                nativeStatus.textContent = `${file.name} · ${entries.length} itens`;
-            }
-        } catch (error) {
-            nativeStatus.textContent = error instanceof Error
-                ? `Drop bloqueado · ${error.message}`
-                : "Não foi possível ler o item solto.";
-        }
-    });
-    window.pam.on("pam.drag.error", ({ message: dragError }) => {
-        delete dropZone.dataset.active;
-        nativeStatus.textContent = `Drop bloqueado · ${dragError}`;
-    });
-    window.pam.on("pam.update.changed", ({ state, availableVersion }) => {
-        updateStatus.textContent = state === 4
-            ? `Versão ${availableVersion} disponível e assinada.`
-            : `Estado do updater · ${state}`;
-    });
-    window.pam.on("pam.update.error", ({ message: updateError }) => {
-        updateStatus.textContent = `Updater · ${updateError}`;
-    });
-
-    void window.pam.emit("client.ready", {
-        loadedAt: new Date().toISOString(),
-    }, { timeout: 2_000 }).catch((error) => {
-        eventStatus.textContent = error instanceof Error
-            ? error.message
-            : "eventos indisponíveis";
-    });
-
-    inspectorButton.addEventListener("click", async () => {
-        inspectorButton.disabled = true;
-        try {
-            await window.pam.invoke("inspector.open", null, { timeout: 3_000 });
-        } catch (error) {
-            setState(
-                "error",
-                "janela não abriu",
-                error instanceof Error ? error.message : "Não foi possível abrir o inspector.",
-                "O worker continua ativo; tente novamente.",
-            );
-        } finally {
-            inspectorButton.disabled = false;
-        }
-    });
-
-    saveNoteButton.addEventListener("click", () => {
-        void runNative(saveNoteButton, async () => {
-            const target = { root: "data", path: "hello.txt" };
-            const text = `Olá de Pam Desktop em ${new Date().toLocaleString("pt-BR")}.`;
-            await window.pam.fs.writeText(target, text);
-            const persisted = await window.pam.fs.readText(target);
-            nativeStatus.textContent = `storage/hello.txt · ${persisted}`;
-        });
-    });
-
-    openFileButton.addEventListener("click", () => {
-        void runNative(openFileButton, async () => {
-            const file = await window.pam.dialog.openFile({
-                title: "Abrir um texto com Pam Desktop",
-                filters: [{ name: "Texto", extensions: ["txt", "md", "json"] }],
-            });
-            if (!file) {
-                nativeStatus.textContent = "Seleção cancelada.";
-                return;
-            }
-            const contents = await window.pam.fs.readText(file);
-            nativeStatus.textContent = `${file.name} · ${contents.slice(0, 90)}`;
-        });
-    });
-
-    copyButton.addEventListener("click", () => {
-        void runNative(copyButton, async () => {
-            const greeting = `Olá, ${name.value.trim() || "mundo"}!`;
-            await window.pam.clipboard.writeText(greeting);
-            nativeStatus.textContent = `Clipboard · ${greeting}`;
-        });
-    });
-
-    notifyButton.addEventListener("click", () => {
-        void runNative(notifyButton, async () => {
-            await window.pam.notification.show({
-                title: "Pam Desktop",
-                body: "PHP autorizou; Rust entregou.",
-                urgency: 2,
-            });
-            nativeStatus.textContent = "Notificação entregue ao sistema.";
-        });
-    });
-
-    updateButton.addEventListener("click", async () => {
-        updateButton.disabled = true;
-        try {
-            const update = await window.pam.updater.status();
-            updateStatus.textContent = update.state === 1
-                ? "Updater desativado. Configure Updates::from() no manifesto PHP."
-                : `Estado ${update.state} · versão atual ${update.currentVersion}`;
-        } catch (error) {
-            updateStatus.textContent = error instanceof Error
-                ? `Updater · ${error.message}`
-                : "Não foi possível consultar o updater.";
-        } finally {
-            updateButton.disabled = false;
-        }
-    });
-
-    form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        button.disabled = true;
-        button.setAttribute("aria-busy", "true");
-        setState(
-            "loading",
-            "executando no PHP",
-            "Enviando um comando tipado para o worker…",
-            "O host mantém a interface responsiva durante a operação.",
-        );
-
-        try {
-            const result = await window.pam.invoke("greet", {
-                name: name.value.trim(),
-            }, { timeout: 5_000 });
-            setState("success", "resposta recebida", result.message, result.detail);
-        } catch (error) {
-            setState(
-                "error",
-                "comando interrompido",
-                error instanceof Error ? error.message : "Não foi possível executar o comando.",
-                "Confira o worker PHP e tente novamente.",
-            );
-            response.focus();
-        } finally {
-            button.disabled = false;
-            button.removeAttribute("aria-busy");
-        }
-    });
-})();
-"##,
-    )?;
-    write_desktop_inspector(directory)?;
-    Ok(())
+    )
+}
+
+/// Which PAM Native UI line a native project starts on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UiLine {
+    None,
+    /// 2.x: `pam init --template native-ui` and the product workspace.
+    Current,
 }
 
 fn init_mobile(
@@ -5283,6 +3219,20 @@ fn init_mobile(
     with_official_ui: bool,
     options: &InitOptions,
 ) -> Result<(), String> {
+    init_mobile_with_ui(
+        directory,
+        if with_official_ui {
+            UiLine::Current
+        } else {
+            UiLine::None
+        },
+        options,
+    )
+}
+
+fn init_mobile_with_ui(directory: &Path, ui: UiLine, options: &InitOptions) -> Result<(), String> {
+    let with_official_ui = ui != UiLine::None;
+    let current_ui = ui == UiLine::Current;
     let native_repository = local_native_repository();
     let native_package = native_repository
         .as_ref()
@@ -5291,9 +3241,13 @@ fn init_mobile(
     let mut requirements = serde_json::json!({
         "php": "^8.5"
     });
-    requirements[native_package] = serde_json::json!("^0.6");
+    // PAM Native UI 2.2 resolves app theme tokens (pam-native.json
+    // "theme.tokens"), compiled by PAM Native 1.53.9; earlier fixes it relies
+    // on: input flush, pixel grid, dialog width, theme switch, iOS downloads.
+    requirements[native_package] = serde_json::json!(if current_ui { "^1.53.9" } else { "^1.0" });
     if with_official_ui {
-        requirements["pushinbr/pam-native-ui"] = serde_json::json!("^0.4");
+        requirements["pushinbr/pam-native-ui"] =
+            serde_json::json!(if current_ui { "^2.2" } else { "^1.0" });
     }
     let mut manifest = serde_json::json!({
         "name": if with_official_ui {
@@ -5318,6 +3272,9 @@ fn init_mobile(
             }
         },
         "config": {
+            "platform": {
+                "php": "8.5.0"
+            },
             "platform-check": true,
             "sort-packages": true
         },
@@ -5355,7 +3312,7 @@ fn init_mobile(
             .map_err(|error| format!("cannot serialize Composer manifest: {error}"))?
             + "\n"),
     )?;
-    let native_manifest = serde_json::json!({
+    let mut native_manifest = serde_json::json!({
         "$schema": "vendor/pushinbr/pam-native/resources/pam-native.schema.json",
         "version": 1,
         "applicationId": options.application_id.as_deref().unwrap_or("app.pam.hello"),
@@ -5369,6 +3326,27 @@ fn init_mobile(
         "modules": [],
         "views": []
     });
+    if current_ui {
+        // The window paints the PAM Native UI theme before the first frame.
+        native_manifest["appearance"] = serde_json::json!({
+            "defaultMode": "system",
+            "light": {"background": "#FDFDFC"},
+            "dark": {"background": "#0A0A0A"}
+        });
+    }
+    if options
+        .mobile_platforms
+        .contains(&MobilePlatform::AndroidTv)
+    {
+        // Older PAM Native manifests have no targets: write them only for TV.
+        native_manifest["targets"] = serde_json::json!(
+            options
+                .mobile_platforms
+                .iter()
+                .map(|platform| platform.target())
+                .collect::<Vec<_>>()
+        );
+    }
     write_new(
         &directory.join("pam-native.json"),
         &(serde_json::to_string_pretty(&native_manifest)
@@ -5381,14 +3359,11 @@ fn init_mobile(
 declare(strict_types=1);
 
 use App\Hello;
-use Pam\MobileUi\Enum\ThemeMode;
-use Pam\MobileUi\PamUI;
 use Pam\Native\App;
 
 require __DIR__.'/vendor/autoload.php';
 
 App::components(__DIR__.'/src', __DIR__.'/.pam-native/components');
-PamUI::mode(ThemeMode::System);
 App::run(App::make(Hello::class));
 "#
     } else {
@@ -5446,12 +3421,23 @@ final class Hello extends Component
             SafeAreaView::make(
                 Column::make(
                     Text::make('Hello from persistent PHP')
-                        ->style(new Style(fontSize: 28)),
+                        ->style(new Style(
+                            textColor: 0xFFF8FAFC,
+                            fontSize: 28,
+                            fontWeight: 700,
+                        )),
                     Button::make('Native taps: '.$this->count)
+                        ->style(new Style(
+                            backgroundColor: 0xFF4ADE80,
+                            textColor: 0xFF052E16,
+                            minHeight: 48,
+                            paddingHorizontal: 16,
+                            borderRadius: 12,
+                        ))
                         ->onPress($this->increment(...)),
                 )->style(new Style(flexGrow: 1, padding: 24, gap: 16)),
-            ),
-        );
+            )->style(new Style(flexGrow: 1)),
+        )->style(new Style(flexGrow: 1, backgroundColor: 0xFF0F172A));
     }
 
     public function increment(): void
@@ -5465,99 +3451,87 @@ final class Hello extends Component
     };
 
     fn mobile_ui_starter(starter: MobileStarter, application_name: &str) -> String {
-        let content = match starter {
-            MobileStarter::Blank => {
+        // PAM Native UI 2 starters: every input is bound with p-model, so
+        // what the user types is in the component's PHP state.
+        let (state, methods, content) = match starter {
+            MobileStarter::Blank => (
+                "#[State]\n    public int $count = 0;\n\n    #[State]\n    public string $name = '';",
+                "public function increment(): void\n    {\n        $this->count++;\n    }",
                 r#"
-                <Card class="w-full max-w-md gap-6 p-6">
-                    <Heading size="2xl">__APP_NAME__</Heading>
-                    <Text class="text-muted-foreground">Your native PHP application is ready.</Text>
-                    <Button size="lg" on:press="increment">
-                        <ButtonText>Native taps: {{ $count }}</ButtonText>
-                    </Button>
-                </Card>"#
-            }
-            MobileStarter::Tabs => {
+    <p-screen title="__APP_NAME__" subtitle="Your native PHP application is ready.">
+        <p-card title="Persistent PHP, native UI" subtitle="Type below: the greeting is rendered by PHP.">
+            <p-text-field p-model="$name" label="Your name" placeholder="Ada" clearable="true" />
+            <Text>{{ $name === '' ? 'Hello!' : 'Hello, '.$name.'!' }}</Text>
+            <p-btn label="Native taps: {{ $count }}" block="true" @press="increment" />
+        </p-card>
+    </p-screen>"#,
+            ),
+            MobileStarter::Tabs => (
+                "#[State]\n    public string $tab = 'home';",
+                "public function title(): string\n    {\n        return match ($this->tab) {\n            'search' => 'Search',\n            'profile' => 'Profile',\n            default => 'Home',\n        };\n    }",
                 r#"
-                <VStack class="w-full flex-1 justify-between p-6">
-                    <VStack class="gap-3">
-                        <Heading size="2xl">Home</Heading>
-                        <Text class="text-muted-foreground">A production-ready tabs starter.</Text>
-                    </VStack>
-                    <Row class="w-full justify-between gap-3">
-                        <Button variant="secondary">
-                            <ButtonText>Home</ButtonText>
-                        </Button>
-                        <Button variant="ghost">
-                            <ButtonText>Search</ButtonText>
-                        </Button>
-                        <Button variant="ghost">
-                            <ButtonText>Profile</ButtonText>
-                        </Button>
-                    </Row>
-                </VStack>"#
-            }
-            MobileStarter::Authentication => {
+    <p-screen :title="title()" subtitle="A tabs starter. Each tab is one PHP branch.">
+        <p-tabs p-model="$tab" :options="['home' => 'Home', 'search' => 'Search', 'profile' => 'Profile']" />
+        <p-empty-state p-if="$tab === 'home'" icon="info" title="Home" text="Build your home screen here." />
+        <p-empty-state p-else-if="$tab === 'search'" icon="search" title="Search" text="Results will appear here." />
+        <p-section p-else title="Profile">
+            <p-list-item title="Account" subtitle="Signed in" chevron="true" />
+            <p-list-item title="Notifications" chevron="true" :divider="false" />
+        </p-section>
+    </p-screen>"#,
+            ),
+            MobileStarter::Authentication => (
+                "#[State]\n    public string $email = '';\n\n    #[State]\n    public string $password = '';\n\n    #[State]\n    public ?string $error = null;\n\n    #[State]\n    public bool $signedIn = false;",
+                "public function submit(): void\n    {\n        $this->error = filter_var($this->email, FILTER_VALIDATE_EMAIL) === false\n            ? 'Enter a valid email address.'\n            : (strlen($this->password) < 8 ? 'Use at least 8 characters.' : null);\n        $this->signedIn = $this->error === null;\n    }",
                 r#"
-                <Card class="w-full max-w-md gap-4 p-6">
-                    <Heading size="2xl">Welcome back</Heading>
-                    <Input bind:value="email" placeholder="Email" />
-                    <Input bind:value="password" placeholder="Password" secureTextEntry />
-                    <Button size="lg" on:press="submit">
-                        <ButtonText>Sign in</ButtonText>
-                    </Button>
-                </Card>"#
-            }
-            MobileStarter::Ecommerce => {
+    <p-screen title="Welcome back" subtitle="Sign in to continue.">
+        <p-alert p-if="$signedIn" tone="success" :text="'Signed in as '.$email" />
+        <p-form :error="$error">
+            <p-text-field p-model="$email" label="Email" type="email" required="true" />
+            <p-text-field p-model="$password" label="Password" type="password" required="true" @submit="submit" />
+        </p-form>
+        <template #footer>
+            <p-btn label="Sign in" block="true" size="lg" @press="submit" />
+        </template>
+    </p-screen>"#,
+            ),
+            MobileStarter::Ecommerce => (
+                "#[State]\n    public string $query = '';\n\n    #[State]\n    public int $cart = 0;",
+                "public function add(): void\n    {\n        $this->cart++;\n    }",
                 r#"
-                <VStack class="w-full flex-1 gap-5 p-6">
-                    <Heading size="2xl">__APP_NAME__</Heading>
-                    <Input bind:value="query" placeholder="Search products" />
-                    <Card class="gap-3 p-5">
-                        <Badge variant="secondary">
-                            <BadgeText>Featured</BadgeText>
-                        </Badge>
-                        <Heading>Native commerce starter</Heading>
-                        <Text class="text-muted-foreground">
-                            Catalog, cart, and checkout foundations.
-                        </Text>
-                        <Button on:press="increment">
-                            <ButtonText>Add to cart · {{ $count }}</ButtonText>
-                        </Button>
-                    </Card>
-                </VStack>"#
-            }
-            MobileStarter::Chat => {
+    <p-screen title="__APP_NAME__" subtitle="Native commerce starter">
+        <p-text-field p-model="$query" placeholder="Search products" type="search" clearable="true" />
+        <p-card title="Featured" :subtitle="$query === '' ? 'Catalog, cart and checkout foundations.' : 'Searching for '.$query">
+            <p-badge label="New" />
+            <p-btn label="Add to cart · {{ $cart }}" @press="add" />
+        </p-card>
+    </p-screen>"#,
+            ),
+            MobileStarter::Chat => (
+                "#[State]\n    public string $message = '';\n\n    /** @var list<array{id: int, text: string}> */\n    #[State]\n    public array $messages = [];",
+                "public function send(): void\n    {\n        if (trim($this->message) === '') {\n            return;\n        }\n        $this->messages[] = ['id' => count($this->messages) + 1, 'text' => trim($this->message)];\n        $this->message = '';\n    }",
                 r#"
-                <VStack class="w-full flex-1 justify-between gap-4 p-6">
-                    <VStack class="gap-2">
-                        <Heading size="xl">Team chat</Heading>
-                        <Text class="text-muted-foreground">Messages stay above the keyboard.</Text>
-                    </VStack>
-                    <Row class="w-full items-center gap-3">
-                        <Input class="flex-1" bind:value="message" placeholder="Message" />
-                        <Button on:press="send">
-                            <ButtonText>Send</ButtonText>
-                        </Button>
-                    </Row>
-                </VStack>"#
-            }
-            MobileStarter::Showcase => {
+    <p-screen title="Team chat" subtitle="Messages stay above the keyboard.">
+        <p-list-item p-for="$item in $messages" :key="$item['id']" :title="$item['text']" avatar="You" />
+        <p-empty-state p-if="$messages === []" icon="info" title="No messages yet" text="Say hello below." />
+        <template #footer>
+            <p-text-field p-model="$message" placeholder="Message" returnKey="send" @submit="send" />
+            <p-btn label="Send" block="true" @press="send" />
+        </template>
+    </p-screen>"#,
+            ),
+            MobileStarter::Showcase => (
+                "#[State]\n    public string $name = '';\n\n    #[State]\n    public bool $notifications = true;\n\n    #[State]\n    public ?string $plan = 'pro';\n\n    #[State]\n    public float $volume = 40;",
+                "public function summary(): string\n    {\n        return ($this->name === '' ? 'Nobody' : $this->name).' · '.$this->plan.' · '.($this->notifications ? 'notifications on' : 'notifications off').' · '.$this->volume.'%';\n    }",
                 r#"
-                <ScrollView class="w-full flex-1">
-                    <VStack class="gap-5 p-6">
-                        <Heading size="2xl">Component showcase</Heading>
-                        <Badge variant="secondary">
-                            <BadgeText>PAM Native UI</BadgeText>
-                        </Badge>
-                        <Card class="gap-3 p-5">
-                            <Text>State, components, accessibility, and native layout.</Text>
-                            <Button on:press="increment">
-                                <ButtonText>Counter {{ $count }}</ButtonText>
-                            </Button>
-                        </Card>
-                    </VStack>
-                </ScrollView>"#
-            }
+    <p-screen title="Component showcase" subtitle="PAM Native UI 2">
+        <p-text-field p-model="$name" label="Name" />
+        <p-switch p-model="$notifications" label="Notifications" />
+        <p-radio-group p-model="$plan" label="Plan" :options="['free' => 'Free', 'pro' => 'Pro']" />
+        <p-slider p-model="$volume" label="Volume" :step="5" showValue="true" unit="%" />
+        <p-card title="PHP state"><Text>{{ summary() }}</Text></p-card>
+    </p-screen>"#,
+            ),
         };
         r#"<?php
 
@@ -5570,36 +3544,17 @@ use Pam\Native\Component;
 
 final class Hello extends Component
 {
-    #[State]
-    public int $count = 0;
+    __STATE__
 
-    #[State]
-    public string $email = '';
-
-    #[State]
-    public string $password = '';
-
-    #[State]
-    public string $query = '';
-
-    #[State]
-    public string $message = '';
-
-    public function increment(): void { $this->count++; }
-    public function submit(): void { $this->count++; }
-    public function send(): void { $this->message = ''; }
+    __METHODS__
 }
 ?>
 
-<template>
-    <PamUIProvider mode="system">
-        <SafeAreaView class="flex-1 ui-surface">
-            <Center class="flex-1 px-6">__CONTENT__
-            </Center>
-        </SafeAreaView>
-    </PamUIProvider>
+<template>__CONTENT__
 </template>
 "#
+        .replace("__STATE__", state)
+        .replace("__METHODS__", methods)
         .replace("__CONTENT__", content)
         .replace("__APP_NAME__", application_name)
     }
@@ -5752,7 +3707,12 @@ Route::get('/ping', static fn (): array => ['message' => 'pong']);
     configure_laravel_manifest(directory)?;
 
     write_pam_manifest(directory, InitTemplate::Laravel, options)?;
-    print_init_success(directory, InitTemplate::Laravel, options.socket);
+    print_init_success(
+        directory,
+        InitTemplate::Laravel,
+        options.socket,
+        options.install,
+    );
     Ok(0)
 }
 
@@ -5802,13 +3762,25 @@ fn configure_laravel_manifest(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Versions the local path repository offers, generated by build.rs from the
+/// latest released header of each package's CHANGELOG.md.
+const LOCAL_PACKAGE_VERSIONS: &[(&str, &str)] =
+    include!(concat!(env!("OUT_DIR"), "/local_package_versions.rs"));
+
+fn local_package_versions() -> serde_json::Map<String, serde_json::Value> {
+    LOCAL_PACKAGE_VERSIONS
+        .iter()
+        .map(|(name, version)| ((*name).to_owned(), serde_json::json!(version)))
+        .collect()
+}
+
 fn local_packages_repository() -> Option<serde_json::Value> {
     if std::env::var_os("PAM_NO_LOCAL_PACKAGES").is_some() {
         return None;
     }
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/*");
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("packages/http/composer.json")
+        .join("packages/nimbus/composer.json")
         .is_file()
         .then(|| {
             serde_json::json!({
@@ -5816,40 +3788,7 @@ fn local_packages_repository() -> Option<serde_json::Value> {
                 "url": packages.to_string_lossy(),
                 "options": {
                     "symlink": false,
-                    "versions": {
-                        "pushinbr/pam-contracts": "1.1.0",
-                        "pushinbr/pam-http": "2.0.0",
-                        "pushinbr/pam-http-psr": "1.0.0",
-                        "pushinbr/pam-socket": "1.1.0",
-                        "pushinbr/pam-http-testing": "1.0.0"
-                    }
-                }
-            })
-        })
-}
-
-fn local_desktop_repository() -> Option<serde_json::Value> {
-    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let configured = std::env::var_os("PAM_DESKTOP_PACKAGE_PATH").map(PathBuf::from);
-    let candidates = [
-        configured,
-        Some(manifest_root.join("../pam-desktop/packages/desktop")),
-        Some(manifest_root.join("pam-desktop/packages/desktop")),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|path| path.join("composer.json").is_file())
-        .map(|path| {
-            let path = fs::canonicalize(&path).unwrap_or(path);
-            serde_json::json!({
-                "type": "path",
-                "url": path.to_string_lossy(),
-                "options": {
-                    "symlink": false,
-                    "versions": {
-                        "pushinbr/pam-desktop": "1.2.0"
-                    }
+                    "versions": local_package_versions()
                 }
             })
         })
@@ -5861,20 +3800,10 @@ struct LocalComposerRepository {
 }
 
 fn local_native_repository() -> Option<LocalComposerRepository> {
-    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let configured = std::env::var_os("PAM_NATIVE_PACKAGE_PATH").map(PathBuf::from);
-    let installed = std::env::current_exe().ok().and_then(|executable| {
-        executable
-            .parent()
-            .map(|binary| binary.join("../share/pam/native/packages/native"))
-    });
-    let candidates = [
-        configured,
-        installed,
-        Some(manifest_root.join("pam-native/packages/native")),
-        Some(manifest_root.join("../pam-native/packages/native")),
-    ];
-    candidates
+    // Source checkouts may contain an unpublished version whose CLI assets do
+    // not exist yet. Local packages must be explicitly selected by developers.
+    [configured]
         .into_iter()
         .flatten()
         .find(|path| path.join("composer.json").is_file())
@@ -5883,10 +3812,11 @@ fn local_native_repository() -> Option<LocalComposerRepository> {
             let composer = fs::read(path.join("composer.json")).ok()?;
             let manifest = serde_json::from_slice::<serde_json::Value>(&composer).ok()?;
             let package = manifest.get("name")?.as_str()?.to_owned();
-            let version = path
-                .parent()?
-                .parent()
-                .and_then(|root| cargo_manifest_version(&root.join("Cargo.toml")))?;
+            let version = cargo_manifest_version(&path.join("Cargo.toml")).or_else(|| {
+                path.parent()?
+                    .parent()
+                    .and_then(|root| cargo_manifest_version(&root.join("Cargo.toml")))
+            })?;
             let definition = serde_json::json!({
                 "type": "path",
                 "url": path.to_string_lossy(),
@@ -5918,20 +3848,10 @@ fn cargo_manifest_version(path: &Path) -> Option<String> {
 }
 
 fn local_mobile_ui_repository() -> Option<serde_json::Value> {
-    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let configured = std::env::var_os("PAM_MOBILE_UI_PACKAGE_PATH").map(PathBuf::from);
-    let installed = std::env::current_exe().ok().and_then(|executable| {
-        executable
-            .parent()
-            .map(|binary| binary.join("../share/pam/mobile-ui"))
-    });
-    let candidates = [
-        configured,
-        installed,
-        Some(manifest_root.join("pam-native-ui")),
-        Some(manifest_root.join("../pam-native-ui")),
-    ];
-    candidates
+    // Use the published UI by default. A sibling checkout can include build
+    // caches and unpublished files that Composer cannot safely copy.
+    [configured]
         .into_iter()
         .flatten()
         .find(|path| path.join("composer.json").is_file())
@@ -5943,7 +3863,7 @@ fn local_mobile_ui_repository() -> Option<serde_json::Value> {
                 "options": {
                     "symlink": false,
                     "versions": {
-                        "pushinbr/pam-native-ui": "0.1.0"
+                        "pushinbr/pam-native-ui": "2.2.0"
                     }
                 }
             })
@@ -5967,12 +3887,14 @@ fn run_composer_in(executable: &OsStr, directory: &Path, arguments: &[&str]) -> 
     Ok(())
 }
 
-fn print_init_success(directory: &Path, template: InitTemplate, socket: bool) {
+fn print_init_success(directory: &Path, template: InitTemplate, socket: bool, installed: bool) {
     let preset = match (template, socket) {
         (InitTemplate::Raw, false) => "raw",
         (InitTemplate::Raw, true) => "raw + Socket",
         (InitTemplate::Api, false) => "API",
         (InitTemplate::Api, true) => "API + Socket",
+        (InitTemplate::Web, false) => "Web · login",
+        (InitTemplate::Web, true) => unreachable!("web does not support --socket"),
         (InitTemplate::Laravel, false) => "Laravel",
         (InitTemplate::Laravel, true) => "Laravel + Socket",
         (InitTemplate::Desktop, false) => "Desktop",
@@ -6000,6 +3922,13 @@ fn print_init_success(directory: &Path, template: InitTemplate, socket: bool) {
     );
     let next = if template == InitTemplate::Product {
         format!("cd {} && read README.md", directory.display())
+    } else if template == InitTemplate::Desktop && installed {
+        format!("cd {} && pam desktop dev", directory.display())
+    } else if template == InitTemplate::Desktop {
+        format!(
+            "cd {} && pam composer install && pam desktop init && pam desktop dev",
+            directory.display()
+        )
     } else if matches!(
         template,
         InitTemplate::Desktop | InitTemplate::Mobile | InitTemplate::MobileUi
@@ -6257,10 +4186,116 @@ pub fn default_script(target: Option<OsString>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desktop_package_names_come_from_the_name_then_the_directory() {
+        let root = std::env::temp_dir().join(format!("pam-init-slug-{}", std::process::id()));
+        let directory = root.join("x");
+        std::fs::create_dir_all(&directory).unwrap();
+        assert_eq!(
+            super::desktop_package_slug(&directory, Some("Pushin One")),
+            "pushin-one"
+        );
+        assert_eq!(
+            super::desktop_package_slug(&directory, Some("  Ação!! App ")),
+            "a-o-app"
+        );
+        assert_eq!(super::desktop_package_slug(&directory, None), "x");
+        assert_eq!(super::desktop_package_slug(&directory, Some("!!!")), "x");
+        // Only `.git` (a new repository, or the file of a worktree) counts as empty.
+        assert!(super::only_version_control(&directory).unwrap());
+        std::fs::create_dir_all(directory.join(".git")).unwrap();
+        assert!(super::only_version_control(&directory).unwrap());
+        std::fs::remove_dir_all(directory.join(".git")).unwrap();
+        std::fs::write(directory.join(".git"), "gitdir: ../.git/worktrees/x\n").unwrap();
+        assert!(super::only_version_control(&directory).unwrap());
+        std::fs::write(directory.join("README.md"), "").unwrap();
+        assert!(!super::only_version_control(&directory).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     use super::{
-        HttpEndpoint, current_worker_lag_seconds, parse_control_plane_diagnostics,
+        HttpEndpoint, MobilePlatform, current_worker_lag_seconds, parse_control_plane_diagnostics,
         visible_top_metric,
     };
+
+    #[test]
+    fn local_package_versions_follow_each_changelog() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let versions = super::local_package_versions();
+        for (name, directory) in [
+            ("pushinbr/pam-contracts", "contracts"),
+            ("pushinbr/nimbus", "nimbus"),
+            ("pushinbr/pam-http-psr", "http-psr"),
+            ("pushinbr/pam-socket", "socket"),
+            ("pushinbr/pam-http-testing", "http-testing"),
+            ("pushinbr/nimbus-admin", "nimbus-admin"),
+            ("pushinbr/nimbus-broadcasting", "nimbus-broadcasting"),
+            (
+                "pushinbr/nimbus-notifications-push",
+                "nimbus-notifications-push",
+            ),
+            (
+                "pushinbr/nimbus-notifications-webhook",
+                "nimbus-notifications-webhook",
+            ),
+            ("pushinbr/nimbus-openapi", "nimbus-openapi"),
+            ("pushinbr/nimbus-otel", "nimbus-otel"),
+            ("pushinbr/nimbus-profiler", "nimbus-profiler"),
+            ("pushinbr/nimbus-redis", "nimbus-redis"),
+            ("pushinbr/nimbus-sentry", "nimbus-sentry"),
+            ("pushinbr/nimbus-socialite", "nimbus-socialite"),
+            ("pushinbr/nimbus-tenancy", "nimbus-tenancy"),
+            ("pushinbr/nimbus-view", "nimbus-view"),
+            ("pushinbr/nimbus-full", "nimbus-full"),
+        ] {
+            let changelog =
+                std::fs::read_to_string(root.join("packages").join(directory).join("CHANGELOG.md"))
+                    .unwrap();
+            let released = changelog
+                .lines()
+                .filter_map(|line| line.strip_prefix("## "))
+                .find(|heading| heading.starts_with(|c: char| c.is_ascii_digit()))
+                .and_then(|heading| heading.split_whitespace().next())
+                .unwrap();
+            assert_eq!(versions[name], serde_json::json!(released), "{name}");
+            let composer: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(
+                    root.join("packages").join(directory).join("composer.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(composer["name"], serde_json::json!(name));
+        }
+        assert_eq!(versions.len(), 18);
+    }
+
+    #[test]
+    fn mobile_platforms_accept_android_tv_and_comma_lists() {
+        assert_eq!(
+            MobilePlatform::parse("android,ios,android-tv").unwrap(),
+            vec![
+                MobilePlatform::Android,
+                MobilePlatform::Ios,
+                MobilePlatform::AndroidTv
+            ]
+        );
+        assert_eq!(
+            MobilePlatform::parse("tv").unwrap(),
+            vec![MobilePlatform::AndroidTv]
+        );
+        assert_eq!(
+            MobilePlatform::parse("all, tv, android").unwrap(),
+            vec![
+                MobilePlatform::Android,
+                MobilePlatform::Ios,
+                MobilePlatform::AndroidTv
+            ]
+        );
+        assert!(MobilePlatform::parse("roku").is_err());
+        assert!(MobilePlatform::parse(",").is_err());
+        assert_eq!(MobilePlatform::AndroidTv.target(), "android-tv");
+    }
 
     #[test]
     fn classifies_only_finite_current_worker_lag_samples() {

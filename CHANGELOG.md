@@ -2,6 +2,704 @@
 
 ## Unreleased
 
+- Nimbus 0.8, lean core: `pushinbr/nimbus` keeps the base framework and extension points; the
+  optional integrations moved to twelve packages with the same namespaces
+  (`pushinbr/nimbus-admin`, `-broadcasting`, `-notifications-push`, `-notifications-webhook`,
+  `-openapi`, `-otel`, `-profiler`, `-redis`, `-sentry`, `-socialite`, `-tenancy`, `-view`, all
+  0.8.0) plus the metapackage `pushinbr/nimbus-full`. See `docs/nimbus/core-enxuto.md` and
+  `packages/nimbus/UPGRADE.md`.
+- `pam init` requires `pushinbr/nimbus` `^0.8`; the web template also requires
+  `pushinbr/nimbus-view` `^0.8`. The local path repository offers every Nimbus package.
+- `pam views:check` runs `vendor/pushinbr/nimbus-view/bin/nimbus-views` (Nimbus 0.8) and falls back
+  to the checker of `pushinbr/nimbus` 0.3 to 0.7.
+- `pushinbr/nimbus-rector` 0.2.0: `vendor/bin/nimbus-packages` lists and adds the Nimbus packages
+  an application uses, and `NimbusSetList::NIMBUS_08` rewrites the calls that moved.
+- `pushinbr/nimbus-skeleton` 0.5.0 requires `pushinbr/nimbus` `^0.8`, `pushinbr/nimbus-otel` and
+  `pushinbr/nimbus-sentry`.
+- CI: `scripts/nimbus-boundary-check.php` fails when the Nimbus core references a package or a
+  package references one it does not require or suggest; every `nimbus-*` package is tested,
+  analysed at PHPStan max and audited in `PHP packages`.
+
+## 2.2.27 - 2026-11-24
+
+- `pam init` requires `pushinbr/arcano` `^0.2.9` and `pushinbr/nimbus` `^0.7`.
+
+- `pam init --template api` writes `bootstrap/app.php` (builds and returns the `Nimbus\App`
+  without listening) and `bin/nimbus`; `index.php` and `tests/TestCase.php` require the bootstrap,
+  so `bin/nimbus tinker` opens a shell over the same application. The api and web templates add
+  `psy/psysh` to `require-dev`, and the web template also gets `bin/nimbus`.
+- New package `packages/nimbus-rector` (`pushinbr/nimbus-rector`): Rector set
+  `NimbusSetList::LARAVEL_TO_NIMBUS` for the mechanical part of a Laravel to Nimbus port, split to
+  `push-in/nimbus-rector` by the independent package release (`v0.1.0`) (#224).
+- Nimbus: Laravel parity gaps from the `buck-log-intelligence` pilot (#213 to #223), see
+  `packages/nimbus/CHANGELOG.md`.
+- CI: `Nimbus backward compatibility` runs `roave/backward-compatibility-check` against the newest
+  tag of `push-in/nimbus`; `Nimbus Rector` runs the rule fixtures.
+- `pam_draining()` tells PHP that its worker started draining (SIGTERM, reload, `--max-requests`
+  recycle or a wedged request), so application readiness endpoints answer 503 while in-flight
+  requests finish. Nimbus `HealthEndpoints` uses it for `/ready`.
+- New cluster tests: SIGTERM finishes an in-flight request and exits 0; three reloads under load
+  without client retries drop no request.
+- Official Nimbus skeleton image (`ghcr.io/push-in/nimbus-skeleton`, amd64 and arm64, built on
+  each release) and a Helm chart in `deploy/helm/nimbus` with probes, preStop, HPA and PDB.
+
+Security hardening, second part (audit of 2026-11-20).
+
+- A dispatch protocol error (empty, duplicate or unknown request id, malformed resume payload) now
+  answers `500` instead of throwing past the C boundary, and only a real bailout of the engine
+  (fatal error, `memory_limit`, `exit`) marks the worker as failed and recycles it.
+- **Behaviour change:** request headers with `_` in the name stay out of `$_SERVER`, so
+  `X-Forwarded_For` can no longer overwrite the `HTTP_X_FORWARDED_FOR` a proxy set (as nginx's
+  `underscores_in_headers off`). They are still in the request's header list.
+- The `$_SERVER` key cache holds a fixed list of common header names instead of the first 64 names
+  the process sees, which a client could fill with invented names right after boot.
+- **Behaviour change:** in server mode `display_errors` is off and `log_errors` on unless
+  `exposeErrors` is set; without a php.ini PHP used to print warnings, with file paths, into
+  responses. `expose_php` defaults to off.
+- `maxConnections` (default: the open file limit minus 256 descriptors kept for PHP) bounds the
+  connections a worker serves; past it the worker stops accepting until one closes, instead of
+  running out of descriptors.
+- The inline watchdog finds the connection of a wedged request by connection id instead of peer
+  address, which two connections can share.
+- The Fiber stack pool only reuses stacks whose guard page the kernel applied, so a foreign
+  `MAP_STACK` mapping of the same size can never reach a Fiber without a guard.
+  `PAM_FIBER_STACK_POOL_SCRUB=1` zeroes and releases pooled stacks.
+- Multipart bodies stop with `400` past PHP's `max_multipart_body_parts` (default `max_input_vars` +
+  `max_file_uploads`): thousands of empty file inputs no longer each cost a `$_FILES` entry.
+- `url` 2.5.9 (RUSTSEC-2026-0592).
+- The `Dockerfile` pins its base images by digest and PHP by package version.
+- CI: `cargo deny`, `composer audit`, six fuzz targets (HTTP request path, multipart, C header
+  reader, dispatch envelope, page cache policy, shared table) and ASan + UBSan integration tests on
+  every PR; CodeQL for C/C++, Rust and workflows; an advisory throughput gate against the base
+  branch; a nightly RSS soak and Valgrind run. See `docs/security-checklist.md`.
+- Native Postgres client for PHP (`pam_pg_connect`, `pam_pg_execute`, `pam_pg_transaction`, ...;
+  `native/pam_pg_php.inc`, `src/pg_client.rs`): a blocking client on the worker thread over the
+  `postgres-protocol` codec. Extended protocol only with bound parameters, statements prepared once
+  per session (named, closed with their PHP statement), text results converted like pdo_pgsql,
+  SCRAM-SHA-256/MD5, TLS through rustls (`sslmode` up to `verify-full`), sessions unusable in a
+  forked child. Used by Nimbus's opt-in `DB_DRIVER=pam-pg`.
+- HTTP/2 tuning on the direct path: `http2MaxConcurrentStreams` (256), `http2StreamWindowBytes`
+  (1 MiB) and `http2ConnectionWindowBytes` (4 MiB), applied to h2c and TLS ALPN `h2` connections.
+
+## 2.2.26 - 2026-11-21
+
+Security hardening. `pam init` requires `pushinbr/arcano` `^0.2.8` and `pushinbr/nimbus` `^0.6`.
+
+- The client's `X-Request-Id` is only a correlation label (response header, access log,
+  `$_SERVER['PAM_REQUEST_ID']`); the dispatch key is always generated by the worker. Two in-flight
+  requests with the same `X-Request-Id` no longer fail the second one, cancel the first and recycle
+  the worker.
+- **Behaviour change:** behind a trusted proxy the client address is the rightmost
+  `X-Forwarded-For` entry that is not a trusted proxy, not the leftmost entry (which the client
+  controls). Entries must be IP addresses; anything else stops at the last trusted hop.
+  `trustedProxies` accepts CIDR ranges (`10.0.0.0/8`), and `PAM_TRUSTED_PROXIES` (comma separated)
+  adds to it without changing code. `*` still trusts every peer and logs a warning at boot. This
+  feeds `$_SERVER['REMOTE_ADDR']` and `rateLimitPerSecond`.
+- Request bodies held by PHP are bounded per worker: `maxInflightBodyBytes` (default a quarter of
+  `memory_limit`, 0 for none; `PAM_MAX_INFLIGHT_BODY_BYTES` overrides it). A request over the budget
+  waits up to `requestTimeoutMs` and then gets `503` with `Retry-After`. Every request of a worker
+  shares one `memory_limit`; 30 suspended 2 MiB POSTs used to exhaust 48M and recycle the worker
+  with every request in flight. `php://input` reads the body PHP already holds instead of a copy.
+- `rateLimitPerSecond` sweeps idle clients at most once per second instead of scanning every client
+  on every request, and tracks at most 65,536 clients per worker; past that a new client is limited
+  until buckets expire.
+- **Behaviour change:** a worker's `metricsPath` (`/metrics`) answers only loopback peers by default,
+  and not a loopback request carrying `X-Forwarded-For`, `Forwarded` or `X-Real-IP` (a reverse proxy
+  on the same host, PAM's own ingress included).
+  `metricsToken` / `PAM_METRICS_TOKEN` requires `Authorization: Bearer <token>` from any peer;
+  `metricsPublic` / `PAM_METRICS_PUBLIC=1` restores the open endpoint. Other peers reach the
+  application's own route.
+- **Behaviour change:** a `/ws` upgrade from another site's page (`Origin` not listed and not the
+  request's host) gets `403`, so a page elsewhere cannot open a socket with the user's cookies.
+  `websocketOrigins` / `PAM_WEBSOCKET_ORIGINS` lists allowed origins (`*` for any); when empty,
+  `corsOrigins` is used. Clients without `Origin` (not browsers) are unaffected.
+- `quinn-udp` 0.5.16 (RUSTSEC-2026-0538: the HTTP/3 receive loop could spin after a truncated
+  datagram).
+- The `pam init` web template builds `PasswordResets` with `SessionRevocations` and gives it to the
+  `SessionAuthenticator`, so a password reset signs the user's sessions out (Nimbus now requires
+  `revoke:` or `afterReset:`).
+- `$_SERVER['SERVER_PROTOCOL']` is built without PHP's `snprintf("%.*s")`, which ran `strlen()`
+  past the unterminated protocol string on every request (found by AddressSanitizer).
+- Sanitizer builds: `PAM_NATIVE_CFLAGS` adds flags to the C shim, and `-Zsanitizer=...` builds leave
+  out the fiber stack pool, whose `mmap` interposition conflicts with the sanitizer. Example:
+  `RUSTFLAGS=-Zsanitizer=address PAM_NATIVE_CFLAGS="-fsanitize=address,undefined"
+  cargo +nightly test --target x86_64-unknown-linux-gnu --test server` (with `USE_ZEND_ALLOC=0`).
+- `SECURITY.md` covers PAM 2.2.x, Nimbus and Arcano, with response times and the hardening defaults.
+
+## 2.2.25 - 2026-11-19
+
+HTTP/1 runs on the PHP worker thread. Nimbus on PAM, 16 workers against Postgres, against Laravel
+with FrankenPHP: `/ping` 23.2x, `/me` 15.5x, `/products/{id}` 13.6x, `POST /products` 12.9x, a
+numbered page 10.0x.
+
+- Plain HTTP/1 connections are served on the PHP thread by default, with no hop to an I/O thread.
+  `PAM_IO_THREADS=1..16` restores the previous mode; TLS keeps it. Streamed responses and SSE flush
+  each chunk before PHP runs again.
+- Request deadlines still answer 504 and recycle the worker, through a watchdog thread instead of a
+  timer per request.
+- `$_SERVER` and header keys are interned once per process.
+
+## 2.2.24 - 2026-11-19
+
+Lower fixed cost per HTTP request. Nimbus on PAM, 16 workers against Postgres: `/ping` 76k to 139k
+req/s, `/products/{id}` 41k to 59k, `/me` 42k to 62k, `POST /products` 31k to 46k, a numbered page
+20k to 28k; 10.6x to 19x Laravel with FrankenPHP except the page (9.5x, bound by Postgres).
+
+- The extension builds `$_SERVER`, headers and the request context in C instead of a JSON envelope
+  (the JSON entry is still accepted), and encodes the HTTP response in C with the same bytes.
+- Fiber C stacks are pooled (up to 8 per worker, memory only, no Fiber or PHP state is reused); set
+  `PAM_FIBER_STACK_POOL=0` to turn it off. One I/O thread per worker by default (`PAM_IO_THREADS`).
+- Every route except `/ws` skips the axum router; server state is shared in one `Arc`.
+- `DateTimeInterface::format(DATE_ATOM)` runs in C (`PAM_FAST_DATE_FORMAT=0` turns it off) and
+  `pam_native_utc_datetime()` builds a UTC date from a database value without the parser.
+- `pam init` requires `pushinbr/arcano` `^0.2.6` (page and count in one statement).
+- Fixed: `function_exists()` or `is_callable()` with a literal `pam_native_*` name in an app file
+  crashed the worker with SIGSEGV at compile time.
+
+## 2.2.23 - 2026-11-18
+
+PAM Native 1.53.9 and PAM Native UI 2.2: app theme tokens, and the Product template on UI 2.
+
+- `pam init --template native-ui` and `--template product` require
+  `pushinbr/pam-native` `^1.53.9` and `pushinbr/pam-native-ui` `^2.2`. 1.53.9
+  compiles an app's theme tokens (`pam-native.json` `"theme": {"tokens":
+  "src/theme.css"}`) into every component library at build time, in light and
+  dark. `pam dev` on Android no longer takes the adb server down: every adb
+  call names the device, the reverse mapping is never rebound or taken from
+  another session, and when the session ends the app stops before its own
+  mapping is removed. adb 37 aborts on a connection to a removed mapping and
+  drops every device, including phones on wireless debugging.
+- Product template: the native app uses PAM Native UI 2. The contract's
+  `design-tokens.json` generates `apps/native/src/theme.css` (`composer
+  theme`), and the contract test fails if the file drifts. The screen called
+  a method in a template expression (`{{ $this->snapshot()->headline }}`),
+  which is a boot error, so the Product app never opened. The headline is now
+  state, the server's readiness shows as a toned badge, and
+  `apps/native/tests/HelloTest.php` renders the screen on the host.
+- Android Product visual check: it runs on pull requests that touch the
+  template. It uses the released toolchain and this checkout's template, with
+  pixel geometry (PAM Native UI tools) and goldens
+  (`tests/golden/product/android`) in light and dark. The weekly run had
+  timed out since 2026-10-21: after the emulator shut down, `adb logcat`
+  waited forever for it. The logs are now read while the emulator runs. Desktop Product visual
+  check: bindgen loads the libclang that matches its LLVM 14 headers, and apt
+  retries.
+
+## 2.2.22 - 2026-11-18
+
+PAM Native 1.53.5 and PAM Native UI 2.1 in `pam init --template native-ui`; iOS on a fresh Mac with no manual step.
+
+- `pam init --template native-ui` requires `pushinbr/pam-native` `^1.53.5` and
+  `pushinbr/pam-native-ui` `^2.1`: typed text reaches PHP before submit and
+  presses, Back and the backdrop close sheets with their bound state, HTTP
+  survives broken IPv6 (Happy Eyeballs), every edge lands on the pixel grid,
+  and `pam mobile ios:*` uses the prebuilt, verified iOS engine of the
+  project's own pam-native version. 1.53.5 also keeps the confirm dialog at
+  its width on Android, repaints iOS correctly after a runtime light/dark
+  switch, and stops an upload cut short by a closing HTTP module from
+  crashing the Android app.
+- iOS PHP runtimes are published once per runtime id (the `iOS PHP runtime`
+  workflow builds PamPhp.xcframework on GitHub's macOS runner into the
+  immutable `runtime-ios-<id>` release with its `.sha256`), and
+  `runtime/ios-runtimes.json` ships with PAM, pinning each URL and SHA-256.
+  The macOS slot stays empty; pam-native 1.53.5 downloads, verifies and
+  caches the runtime in `pam mobile ios:prepare`. The release preflight
+  checks every pinned asset.
+- macOS: PAM's PHP verifies HTTPS against `/etc/ssl/cert.pem`
+  (`openssl.cafile` in `etc/php.ini`). Its static OpenSSL looked for CA
+  certificates in the build directory, so `file_get_contents('https://…')`
+  and the PAM Native launcher failed on a fresh Mac.
+
+## 2.2.21 - 2026-11-17
+
+- The Android runtime builder builds armeabi-v7a and x86 in `all`. PHP keeps
+  64-bit integers on 32-bit Android (`PHP_INT_SIZE` 8, opcache JIT off), and
+  release bundles carry the four ABIs and their PAM Native engines.
+
+## 2.2.20 - 2026-11-17
+
+Re-release of 2.2.19 (its tag was not published: the community first-run
+gate still waited for the PAM Native UI 1.x starter text).
+
+- The `native-ui` community first-run gate waits for the PAM Native UI 2
+  starter ("Persistent PHP, native UI").
+
+## 2.2.19 - 2026-11-17
+
+PAM Native UI 2 in `pam init --template native-ui` (PAM Native 1.51.0).
+
+- `pam init --template native-ui` requires `pushinbr/pam-native` `^1.51` and
+  `pushinbr/pam-native-ui` `^2.0`. On 1.x no input value reached PHP: the
+  `auth`, `ecommerce` and `chat` starters stopped at boot ("The model
+  attribute is only valid on Input") and the others never saw what was typed.
+  Every starter now binds its inputs with `p-model` and renders with
+  `p-screen`, the tabs starter switches real panels, `pam-native.json` paints
+  the theme colours before the first frame, and the Instrument Sans files are
+  copied to `assets/fonts/` after install.
+- The product workspace keeps PAM Native UI 1.x for its design-token themes.
+
+## 2.2.18 - 2026-11-11
+
+- The ecosystem inventory includes `pushinbr/pam-native-web` (the Samsung and
+  LG TV compiler, tooling); the 2.2.17 release build stopped on it.
+- `runtime-builder/ios/build.sh tvos` builds PHP and the PAM Native engine
+  for Apple TV (tvOS 15+, device and simulator) into
+  `runtime/tvos/<runtime>/` for `pam tvos:build`; `tvos-simulator` builds the
+  simulator only (`PAM_TVOS_SIMULATOR_ARCHS=x86_64` for Intel Macs). tvOS has
+  no processes: `fork`, `exec*` and `posix_spawn*` fail with `ENOTSUP`.
+
+## 2.2.17 - 2026-11-11
+
+Samsung and LG TVs for PAM Native (PAM Native 1.48.0).
+
+- `pam add target tizen` and `pam add target webos` (also `samsung` and
+  `lg`) add Samsung Tizen and LG webOS TVs to `pam-native.json`; those apps
+  are compiled to static HTML/JS with `pushinbr/pam-native-web`, without a
+  server (`pam mobile tizen:build`, `webos:build`).
+- `pam test` runs PHPUnit 12 process-isolated tests (`#[RunInSeparateProcess]`,
+  `processIsolation="true"`) with preserved global state. PAM preloads the
+  Composer autoloader before the main script, so `get_included_files()` did not
+  start with the main script as in php-cli; PHPUnit skips that first entry when
+  it rebuilds a child process, and every isolated test re-required
+  `vendor/bin/phpunit` and ran the runner again (a hang, a syntax error or a
+  stray PAM error line instead of the test). The main script is now listed
+  first.
+- The shared-table and task functions (`Pam\Shared\Table`, task workers) are
+  registered at engine startup as SAPI functions. Registered after the request
+  had started, the executor's shutdown discarded them without freeing them,
+  leaking 14 allocations per process and failing the valgrind shutdown gate.
+- CI: the weekly fuzz job runs cargo-fuzz on a pinned nightly, and the
+  runtime-tag Composer split no longer includes `pushinbr/pam-octane`, which
+  ships from `push-in/pam-octane`.
+
+## 2.2.16 - 2026-11-11
+
+TV apps for PAM Native (PAM Native 1.47.0).
+
+- `pam init --template native --platform android,ios,android-tv` (also
+  `tv` and `all`, comma lists): the interactive prompt asks for the targets,
+  and `pam-native.json` gets `targets` when Android TV is one of them.
+- `pam add target <android|ios|android-tv>` and `pam remove target <name>`
+  change the targets of an existing PAM Native app. Only the `targets` entry
+  of `pam-native.json` is rewritten.
+- The Android runtime builder builds `armeabi-v7a` when asked for it
+  explicitly (not part of `all`). PAM Native does not ship 32-bit apps yet.
+
+## 2.2.15 - 2026-11-11
+
+Four changes for Laravel Octane on PAM: reloads and recycling without reset
+connections (no `tcp_migrate_req` needed), the post-boot zygote, the edge page
+cache and the Swoole-only Octane features (tables, task workers, ticks).
+
+- Recycling and reloads no longer reset connections. The cluster master keeps
+  every worker's listening socket and the next incarnation of the worker
+  adopts it, so a listener with queued connections is never closed while the
+  cluster runs. Before, closing a worker's `SO_REUSEPORT` listener reset the
+  handshakes queued on it (and `tcp_migrate_req=1` could not help when the
+  sibling it picked was closing too): 16 of 569k requests failed with a new
+  connection per request at `--max-requests=500`, and keep-alive clients saw
+  rare write errors during reloads. Now 0 of 7.8M requests in 60 runs, with
+  and without `tcp_migrate_req`.
+- Post-boot prefork zygote (`PAM_PREFORK_BOOT=app`, the default for
+  `artisan pam:octane`): the zygote boots the application once and forks
+  workers from the booted state. Workers are ready in a few milliseconds
+  (spawn to ready p50 2-4 ms instead of 31-452 ms for Laravel 12) and share
+  the booted memory (16 workers: 199 MB PSS instead of 317 MB). Sockets left
+  open after boot are disconnected before the first fork, inherited files are
+  reopened per worker, PRNG seeds and `max_execution_time` are reset per
+  worker. `\Pam\Fork::beforeFork()`/`afterFork()` (`pam_before_fork()`,
+  `pam_on_fork()`) let frameworks reset more. A zygote that cannot fork its
+  booted state safely falls back to pre-boot forking with one log line.
+- Edge page cache: opt-in (`responseCache: true`) full-page cache inside the
+  Rust HTTP layer. Responses that opt in with `Cache-Control: public,
+  s-maxage=N` are served without entering PHP. Requests with `Cookie` or
+  `Authorization` and responses with `Set-Cookie`, `private`, `no-store`,
+  `no-cache` or `Vary: *` are never cached; forwarded headers and every `Vary`
+  header are part of the key. Byte-bounded LRU, precompressed brotli/gzip
+  copies, ETag/304, single-flight misses, background stale-while-revalidate,
+  and purge by tag, URL or all from PHP (`pam_cache_purge()`), the purge
+  endpoint and `pam cache:purge`, propagated to every worker. HTTP/3 requests
+  now use the response cache too, and stale-while-revalidate no longer makes
+  the first request after expiry wait for PHP. A cached Blade page (Laravel
+  12, 4 workers) is served at 309k req/s against 5k from PHP, with no
+  measurable overhead on routes that are not cached; a 15-minute soak with
+  reloads and `kill -9` served 120M requests with 0 non-2xx.
+- Shared-memory tables (`Pam\Shared\Table`, `Swoole\Table` semantics): every
+  worker of a cluster sees the same rows. The master hands out `memfd`
+  segments, so rows survive `--max-requests` recycling, reloads and crashed
+  workers and are freed when the master exits; memory is only committed as
+  rows are written. Writes hold one of up to 256 lock stripes; a worker killed
+  while holding one is detected and its interrupted write dropped, never seen
+  torn. `PAM_SHARED_MEMORY_MAX_BYTES` caps the total.
+- `--task-workers N|auto` (`pam start`, `pam up`, `octane:start`): workers that
+  run tasks (`Pam\Shared\Tasks`, Octane's `concurrently()` and task dispatch)
+  on a private, token-authenticated loopback pool, plus one tick per second.
+  Off by default; a new task goes to an idle task worker first. Octane's own
+  table and cache tests (35 of its 43 Swoole-only tests) run and pass on PAM;
+  a 30-minute reload and recycling soak ran 7.6M requests with exact table
+  increments.
+- Connection balancing between zygote siblings no longer moves a connection to
+  a worker of another pool.
+- The post-boot zygote and the Swoole-parity features work together: the
+  zygote gets the shared-memory and task environment, so Octane tables and the
+  shared `octane` cache are attached while the application boots; the shared
+  memory server runs on its own thread, so a table opened during boot no
+  longer times out against a master waiting for the zygote; forked task
+  workers serve tasks and get the 64 MiB task body limit. 6 of 8 Swoole-parity
+  readiness checks failed with the four changes combined before this fix.
+- Task requests whose connection is refused or reset during the handshake (a
+  task worker closing its listener on reload or recycling, with
+  `net.ipv4.tcp_migrate_req=0`) are retried for up to 1 s; nothing was sent,
+  so a sibling or the replacement worker takes the task.
+- After a fatal error (such as `memory_limit`) bails out of a request, PAM no
+  longer calls back into the failed engine to cancel the dispatch, which
+  logged a second fatal ("Couldn't execute method ...cancelHttpDispatch").
+- After such a fatal, the worker's PHP shutdown starts from a clean response
+  state, so Laravel/Collision's shutdown handling no longer adds a Whoops
+  "http_response_code()" warning and uncaught fatal to the logs.
+- pamd logs how each master it supervises ended (exit code or signal) and when
+  it schedules a restart.
+
+## 2.2.14 - 2026-11-10
+
+Fixes found while preparing the Laravel Octane integration.
+
+- A response sent with a raw `HTTP/` status line (Symfony's
+  `Response::send()`, `header('HTTP/1.1 200 OK')`) no longer fails on PHP 8.5.
+  PAM's end-of-request reset called `http_response_code()`, which PHP 8.5 warns
+  about after a status line; Laravel's error handler turned the warning into a
+  500 and a fatal that recycled the worker. The reset now clears the SAPI
+  header bag, the status line and the response code natively, without warnings.
+- Temporary upload files are deleted on every way a request can end. A worker
+  that exits with a request stuck past its deadline (504) deletes its own
+  uploads, a starting worker deletes the uploads of dead workers, and the
+  master deletes the uploads of a worker it reaped after a crash or a kill.
+  Files are named `php-pam-<pid namespace>-<pid>-<random>`; a client that
+  disconnects mid-upload or during the request already cleaned up.
+- Worker log lines are written with one `write(2)` each, so the startup lines
+  of workers booting together no longer interleave on the console.
+- `--max-requests` is a ceiling: the per-worker stagger now lowers limits (75%
+  to 100% of the value) instead of raising them by up to 25%. A worker that
+  reaches its limit still serves while its replacement boots, then drains;
+  documented in `docs/production.md` and the pam-octane README.
+
+## 2.2.13 - 2026-11-09
+
+Laravel Octane readiness: every fix found by the PAM Octane readiness suite
+(`packages/octane/readiness`), plus the three remaining production gaps.
+
+- Zero-loss recycling. `--max-requests` is make-before-break: the worker asks
+  the master for a replacement and keeps serving until the replacement is
+  warm. Draining finishes in-flight and just-accepted requests with
+  `Connection: close` instead of closing connections, the accept loop runs on
+  the I/O threads and hands connections to live siblings, and the kernel queue
+  is swept before the listener closes. 0 failed of 275k requests under `wrk`
+  with `--max-requests=2000` and a reload every 4 s. Enable
+  `net.ipv4.tcp_migrate_req=1` for the kernel side.
+- A request blocked past `requestTimeoutMs` is answered `504 Gateway Timeout`
+  instead of a dropped connection, and its worker is replaced safely.
+- `multipart/form-data` uploads are streamed to temporary files like PHP's own
+  SAPIs, with `upload_max_filesize`, `post_max_size`, `max_file_uploads` and
+  `MAX_FILE_SIZE` applied, `is_uploaded_file()`/`move_uploaded_file()` support
+  and cleanup at the end of the request. 1 GB uploads work with the default
+  `memory_limit`.
+- `SIGTERM` no longer kills workers instantly (PHP's signal handler re-raised
+  it): reload, stop and recycle drain in-flight requests and run shutdown
+  functions.
+- A PHP engine fatal (`memory_limit`, bailout) recycles the worker instead of
+  leaving it answering 500.
+- Planned recycles no longer accumulate crash backoff, and small
+  `--max-requests` limits are staggered.
+- Requests reaching a worker whose slot is held by a stream wait for it
+  instead of getting 503.
+- `Response::streamOutput()` streams echoed output without tearing down output
+  buffers (streamed responses poisoned non-PAM bridges).
+- Multipart array fields (`files[]`, `a[b][c]`) follow PHP's rules.
+- `pam artisan` runs with CLI identity again; `pam -`/`-f`/stdin execute scripts
+  like php-cli; `pamd` no longer inherits the caller's pipes.
+
+## 2.2.12 - 2026-11-09
+
+Fixes from a clean-room first run on Ubuntu 22.04 and 24.04.
+
+- Bundled libraries resolve through a `$ORIGIN` RUNPATH set with `patchelf`
+  instead of `LD_LIBRARY_PATH`. The variable no longer leaks into child
+  processes, so the system `curl` no longer loads PAM's libcurl and fails with
+  `undefined symbol curl_global_trace` during `pam init` and `pam self-update`,
+  and the bare `bin/pam` started by package commands finds libsodium. Packaging
+  fails closed when a bundled library does not resolve without the variable.
+- The Composer installer runs in a child `pam` process; starting PHP Embed twice
+  in one process segfaulted on Ubuntu 22.04 (`pam init`, first run).
+- `pam init --template desktop` creates a PAM Desktop 2 application
+  (`pushinbr/pam-desktop` `^2.1`): it writes the Composer manifest with the
+  `App\` autoload and scripts, installs it and runs `pam desktop init`.
+- `pam init --template product` generates its Desktop surface as a PAM Desktop 2
+  application too; the home screen reads the Server status through the shared
+  contract. The PAM Desktop 1.x (Servo web view) scaffold is gone.
+- A failed `pam init` removes the directory it created, so a retry does not
+  stop at "directory is not empty".
+- `date.timezone` defaults to the system zone (`TZ`, then the
+  `/etc/localtime` link) instead of PHP's UTC fallback; php.ini and `-d` still
+  override it.
+- Docs: PAM Desktop 2 is released; the first run goes through the PAM CLI
+  (`pam init --template desktop`, `pam desktop dev`), with notes for
+  `~/.local/bin` on `PATH`, no `php` on `PATH`, tzdata and the GTK packages.
+
+## 2.2.11 - 2026-11-08
+
+- First published release of the 2.2.10 changes below; the `v2.2.10` tag was
+  never released because the macOS build used Linux-only `getrandom(2)` for
+  the runtime directory name. The name now comes from `/dev/urandom`, which
+  both platforms provide, and the Linux-only prefork hook no longer trips
+  `-D warnings` on macOS.
+- Cluster integration tests allow slower shared CI runners to boot and
+  replace workers instead of failing on timing alone.
+
+## 2.2.10 - 2026-11-08
+
+- Prefork workers (Linux, `--workers` > 1): a zygote starts the Zend Engine and
+  OPcache/JIT once per generation and forks workers before any PHP code runs, so
+  workers share one OPcache/JIT segment instead of one copy each. With 8 Laravel
+  workers this cut last-level cache misses per request from ~1,160 to ~160,
+  raised throughput ~10%, and lowered total RSS from ~840 MB to ~627 MB and PSS
+  from ~535 MB to ~167 MB. If the zygote dies, its workers die with it and the
+  master restarts them with `exec`, without sharing, until the next reload.
+  `PAM_PREFORK=0` keeps the previous exec-per-worker model.
+- Least-connections balancing between sibling workers for plain HTTP: a worker
+  that accepts a connection while holding 2+ more than its least loaded sibling
+  hands the socket over with `SCM_RIGHTS` (once per connection). Per-worker
+  keep-alive connections went from 10-23 to 15-17 for 128 clients on 8 workers.
+  Together with prefork, p99 went from 26-37 ms to 14-15 ms on the same workload.
+  TLS connections are not balanced yet. `PAM_BALANCE=0` disables it.
+  Hand-off hardening: only connected (non-listening) TCP sockets are served,
+  rejected descriptors release the count the sender reserved, counters
+  saturate at zero, and a draining worker unlinks its inbox and serves what is
+  already queued instead of closing it with a reset.
+- Forked workers are signalled through their zygote, which only signals PIDs
+  it has not reaped (no `kill()` on a possibly recycled PID), and the zygote
+  refuses to fork unless it is single-threaded.
+- The master's runtime directory is created atomically with mode 0700 and a
+  random name, and is verified (owner, mode, not a symlink) before use.
+- The worker state publisher no longer polls every 5 ms: it sleeps until the
+  state changes and coalesces Busy/Ready flips and metrics into at most one
+  write per 100 ms, while readiness and draining are still published at once.
+  Idle workers now perform no periodic wakeups and busy workers no longer write
+  their state file on every request.
+- Package commands of Composer path repositories installed as symlinks now
+  load: each package's commands are bounded by the resolved package
+  directory instead of the project root, so `pam desktop dev` and other
+  package commands work in projects developed against a local framework
+  checkout. A script that leaves its own package is still refused, and a
+  package whose resolved directory is the filesystem root, the user's home
+  or an ancestor of the project, or whose `install-path` is absolute, is
+  refused. Packages that pointed a command at a script outside their own
+  directory must move that script into the package.
+- Security: updated dependencies with published advisories — h2 0.4.20,
+  quinn-proto 0.11.19, rustls 0.23.46, rustls-webpki 0.103.16,
+  webpki-roots 1.0.11, tokio 1.54.1 and chacha20 0.10.2 — and patch
+  releases of the Symfony packages in the Composer compatibility fixtures.
+  `cargo audit` and `composer audit` are clean again.
+- PHP stream readiness registers descriptors through
+  `AsyncFd::register_with_interest`, replacing the API tokio 1.54
+  deprecates as unsound.
+- The ecosystem catalog registers pam-native-contacts, -drawer, -i18n,
+  -location, -notifications, -sensors, -toast and -webview, and drops the
+  now private pam-native-media-editor, so the release inventory gate
+  matches the public push-in plugin set (47 repositories).
+
+## 2.2.9 - 2026-10-28
+
+- First published release of the 2.2.8 changes below; the `v2.2.8` tag was
+  never released because its ecosystem certification failed.
+- The ecosystem catalog registers `pam-native-analytics` and
+  `pam-native-lottie`, so the release inventory gate matches the public
+  push-in plugin set (40 packages).
+
+## 2.2.8 - 2026-10-26
+
+- macOS runtime: the embedded PHP now ships the same working extension set as
+  the Linux CLI where the macOS SDK provides the libraries: mbstring, iconv,
+  openssl, zlib, curl, sqlite3/pdo_sqlite, libxml (dom, xml, xmlreader,
+  xmlwriter, SimpleXML, xsl), fileinfo, posix, pcntl, sockets, bcmath,
+  calendar, exif, ftp and the System V IPC extensions. Composer and Laravel
+  refused to start on the previous macOS runtime (`iconv OR mbstring ... missing`).
+- Composer bootstrap: the installer and its signature are downloaded by PAM
+  with curl over TLS 1.2+, bounded in size, and verified before the embedded
+  PHP runs the installer, so a runtime without `openssl` stream wrappers can
+  still install Composer.
+- `pam -n <script>` ignores php.ini like the PHP CLI (`php_ini_ignore` in the
+  Embed SAPI, so the compiled-in prefix `php.ini`, `PHPRC` and the scan
+  directory are all skipped while `-d` entries still apply); `pam doctor` no
+  longer reports a bogus `cannot open -n` error when comparing with a host PHP
+  CLI.
+- Composer bootstrap files are named per process, so two concurrent
+  `pam composer` runs cannot verify one process's signature against the
+  other's installer.
+- `install-macos.sh` is an explicit macOS entrypoint for the verified
+  installer; the identity probe now allows 30 s wall-clock on slow or
+  virtualized storage while keeping the 5 s CPU budget.
+- CI and release builders are pinned to the certified PAM Native iOS parity
+  commit, including its VS Code extension 0.1.1 assets. Compatibility locks
+  update Symfony HttpFoundation to 8.1.9 and Livewire to 4.4.8, clearing the
+  CVE-2026-108082 and GHSA-mhf7-xp6r-6qrc advisories.
+
+## 2.2.7 - 2026-10-03
+
+- Resolve released PAM Native and Native UI packages by default. Local Composer
+  paths now require an explicit environment variable, and release candidates
+  can use the full PAM Native repository as their package root.
+- Dispatch Native package commands against the SDK installed by Composer when
+  present, while preserving an explicitly configured SDK path.
+- Require a fresh Android process and actual rendered text in the community
+  first-run gate. Detect Native template and runtime exceptions before accepting
+  screenshot evidence. Keep gate logs outside generated apps so a development
+  watcher cannot reload itself from its own log writes, and stop the complete
+  development process group between Core and UI starters. Launch the Laravel
+  starter with its generated `pam.php` entrypoint.
+- Refresh the Laravel compatibility lock to patched Laravel, CommonMark, and
+  Flysystem releases after new security advisories.
+
+## 2.2.6 - 2026-09-06
+
+- Pass the default `src` target explicitly through `pam format --check` and
+  the isolated formatter subprocess used by `pam lint`, preserving the
+  zero-argument formatting contract after PHP lifecycle isolation.
+
+## 2.2.5 - 2026-09-06
+
+- Run formatter and Composer validation gates in isolated PAM child processes,
+  preventing intermittent crashes when `pam lint` would initialize PHP Embed
+  more than once in the same process.
+- Update the Laravel compatibility fixture to patched CommonMark and Livewire
+  releases after their newly published security advisories.
+
+## 2.2.4 - 2026-08-26
+
+- Generate every Native UI starter and the bounded product workspace against
+  the public PAM Native UI 1.x `AppScreen` and Material `p-*` contracts,
+  preventing clean Android launches from falling through to removed legacy
+  component tags.
+- Extend the clean-project regression assertions to reject legacy
+  `PamUIProvider`, `Heading`, and `ButtonText` markup in newly generated apps.
+- Always remove allowlisted regenerable build outputs after contextual
+  `pam dev` exits, including failed sessions, while preserving source,
+  dependencies, data, evidence and final `dist` deliverables.
+- Require the runtime CI job to execute the same bounded cleanup under
+  `if: always()` after validation completes.
+- Apply mandatory cleanup to every runtime release builder, required release
+  gate, and per-package ecosystem certification job after declared artifacts
+  and evidence have been retained.
+- Allow maintainers to re-run the exact CI and required-gate contracts manually
+  when GitHub does not materialize a push or pull-request event.
+
+## 2.2.3 - 2026-08-26
+
+- Complete loader isolation for Composer binaries that re-enter through the
+  packaged `php` launcher: keep PAM's private libraries only through Embed and
+  extension initialization, then restore a clean host environment before
+  package code starts curl, Gradle, git or other platform tools.
+
+## 2.2.2 - 2026-08-26
+
+- Isolate Composer package executables and their platform-tool descendants
+  from PAM's private Linux and macOS dynamic-loader paths, preventing host
+  tools such as curl, Gradle and git from loading incompatible bundled
+  libraries during clean mobile first runs.
+- Preserve the mandatory raw, HTTP, Laravel, mobile and Native UI clean-room
+  release gate that detected the loader-boundary regression before release.
+
+## 2.2.0 - 2026-08-25
+
+- Generate Core and UI mobile applications against the stable PAM Native 1.x
+  and PAM Native UI 1.x contracts while preserving independent Composer
+  packages and optional capabilities.
+- Make clean `pam init` plus `pam dev` journeys for raw, HTTP, Laravel, mobile
+  and Native UI starters a mandatory release gate, including emulator launch,
+  process, Logcat and screenshot evidence for Android products.
+- Pin PAM Native 1.0, the official plugin capability contracts and PHP 8.5
+  runtime inputs to immutable, CI-certified revisions.
+
+## 2.1.0 - 2026-08-24
+
+- Move request bodies into persistent PHP workers without an intermediate
+  allocation or byte-for-byte copy on HTTP/1 and HTTP/3 hot paths.
+- Use fat LTO and one codegen unit for public release builds.
+- Add a dedicated profiling build with symbols plus reproducible PGO training
+  and optional Linux x86_64 BOLT post-link optimization.
+- Document evidence-driven profiling and the existing HTTP load, soak,
+  startup, recovery, tail-latency, throughput, and memory gates.
+- Bundle and generate projects against the canonical PAM Native 0.10 line and
+  its matching PAM Native UI 0.10 compatibility contract.
+
+## 2.0.20 - 2026-08-24
+
+- Bundle the certified PAM Native 0.9.1 SDK and Android engines so Composer
+  applications cannot combine the new PHP protocol with an older native host.
+- Pin CI, visual, evidence, Android and iOS certification to the same immutable
+  PAM Native 0.9.1 revision used by the runtime release.
+- Generate Core and UI mobile projects against the compatible PAM Native 0.9
+  and PAM Native UI 0.9 package lines.
+
+## 2.0.19 - 2026-08-24
+
+- Add the stable `pam production certify` release-readiness command.
+- Register `pushinbr/pam-native-image` in the official ecosystem catalog.
+- Delegate contextual `pam dev` sessions in Desktop projects to the
+  Composer-provided Desktop host and infer the current project directory when
+  no target is supplied.
+
+## 2.0.15 - 2026-08-24
+
+- Package the embedded `php` launcher as a regular executable script so the
+  hardened public installer accepts runtime archives without weakening its
+  special-file policy.
+
+## 2.0.14 - 2026-08-24
+
+- Run Composer lifecycle scripts through PAM's bundled PHP 8.5 runtime on
+  Linux and macOS, preventing host-PHP ABI conflicts and platform-check
+  failures when projects invoke `php` from Composer scripts.
+
+## 2.0.13 - 2026-08-23
+
+- Keep package command discovery scoped to the active project so a nested app
+  without `vendor/` can run `pam composer install` instead of inheriting an
+  ancestor workspace's commands.
+- Make `pam start` and `pam serve` enter the native development flow when run
+  inside a PAM Native project.
+- Generate mobile projects against the public PAM Native 0.8.4 release without
+  retaining an installation-specific Composer path repository.
+- Give the imperative mobile starter an explicit full-screen palette so its
+  text and button remain visible under dark Android system themes.
+
+## 2.0.12 - 2026-08-23
+
+- Simplify PAM Native project startup, generated public dependency resolution
+  and the default visible Android starter experience.
+
+## 2.0.11 - 2026-08-23
+
+- Bundle PAM Native 0.8.2 so Android runtime installation resolves the
+  independently versioned asset from the PAM stable release channel.
+
+## 2.0.10 - 2026-08-23
+
+- Generate official UI mobile projects against `pushinbr/pam-native-ui ^0.6`,
+  the package line compatible with the bundled PAM Native 0.8 SDK.
+
+## 2.0.9 - 2026-08-23
+
+- Isolate Composer-provided executable commands from the embedded PHP ini so
+  host-PHP shebangs cannot load extensions built for another module ABI.
+- Expose the bundled PAM Native SDK automatically to contextual native commands.
+
+## 2.0.8 - 2026-08-23
+
+- Isolate the optional host-PHP inspection in `pam doctor` from PAM's bundled
+  PHP 8.5 configuration, preventing cross-ABI extension warnings.
+- Consume the certified PAM Native 0.8.1 engine for Android distributions.
+- Generate mobile projects against the PAM Native 0.8 package line.
+
 ## 2.0.7 - 2026-08-22
 
 - Generate new HTTP applications with the permanent

@@ -1,0 +1,26 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// Lists (and with --write adds) the packages Nimbus 0.8 moved out of pushinbr/nimbus
+// that the application's code uses. See Nimbus\Rector\Upgrade\PackagesCommand.
+
+$autoloaders = [
+    $GLOBALS['_composer_autoload_path'] ?? null,
+    __DIR__ . '/../../../autoload.php',
+    __DIR__ . '/../vendor/autoload.php',
+];
+foreach ($autoloaders as $autoloader) {
+    if (is_string($autoloader) && is_file($autoloader)) {
+        require $autoloader;
+        break;
+    }
+}
+if (!class_exists(Nimbus\Rector\Upgrade\PackagesCommand::class)) {
+    fwrite(STDERR, "nimbus-packages: run composer install first.\n");
+    exit(2);
+}
+
+$arguments = array_values(array_slice($_SERVER['argv'] ?? [], 1));
+exit((new Nimbus\Rector\Upgrade\PackagesCommand())->run(array_map('strval', $arguments), (string) getcwd()));

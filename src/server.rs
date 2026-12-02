@@ -1,9 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;
-use std::fs::OpenOptions;
 use std::future::Future;
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::os::fd::{AsRawFd, RawFd};
@@ -22,7 +21,6 @@ use axum::routing::any;
 use bytes::Buf;
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
-use hyper_util::rt::TokioTimer;
 use quinn::crypto::rustls::QuicServerConfig;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
@@ -40,6 +38,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use socket2::{Domain, Protocol, Socket, Type};
 
+use crate::page_cache::policy::{Purge, RequestKey, UrlPattern};
+use crate::page_cache::{Flight, HitKind, Lookup, PageCache};
 use crate::php::{self, ServerConfig};
 use crate::protocol::{
     PhpDispatchState, PhpHttpResponse, PhpOperation, PhpOperationKind, parse_dispatch_envelope,
@@ -63,28 +63,22 @@ unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
+/// Shared by every connection, request and the PHP executor of a worker. A
+/// clone is one reference count: requests clone it several times, and with
+/// a clone per field that was dozens of atomic updates on cache lines shared
+/// by the I/O and PHP threads.
 #[derive(Clone)]
-struct CachedResponse {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Bytes,
-    expires_at: Instant,
-    stale_until: Instant,
-    last_access: Arc<AtomicU64>,
-    tags: Arc<HashSet<String>>,
-}
+struct ServerState(Arc<ServerStateInner>);
 
-impl CachedResponse {
-    fn response(&self) -> Response {
-        let mut response = Response::new(Body::from(self.body.clone()));
-        *response.status_mut() = self.status;
-        *response.headers_mut() = self.headers.clone();
-        response
+impl std::ops::Deref for ServerState {
+    type Target = ServerStateInner;
+
+    fn deref(&self) -> &ServerStateInner {
+        &self.0
     }
 }
 
-#[derive(Clone)]
-struct ServerState {
+struct ServerStateInner {
     clients: Arc<RwLock<HashMap<String, ClientSender>>>,
     next_socket_id: Arc<AtomicU64>,
     next_request_id: Arc<AtomicU64>,
@@ -97,23 +91,24 @@ struct ServerState {
     websocket_timeout: Duration,
     websocket_slots: Arc<Semaphore>,
     request_slots: Arc<Semaphore>,
+    /// Request body budget in KiB permits (see `max_inflight_body_bytes`).
+    body_budget: Option<(Arc<Semaphore>, u32)>,
+    metrics_access: MetricsAccess,
+    websocket_origins: Vec<String>,
     config: Arc<ServerConfig>,
     metrics: Arc<Metrics>,
     otlp: Option<crate::otlp::Exporter>,
-    rate_limits: Arc<Mutex<HashMap<String, RateBucket>>>,
+    rate_limits: Arc<Mutex<RateLimiter>>,
+    trusted_proxies: crate::client_ip::TrustedProxies,
     worker_state: WorkerStateReporter,
     next_worker_metrics_at: Arc<AtomicU64>,
     last_reported_active_requests: Arc<AtomicU64>,
     worker_metrics_refresh_scheduled: Arc<AtomicBool>,
     active_php_executions: Arc<StdMutex<HashMap<String, u64>>>,
-    response_cache: Arc<RwLock<HashMap<String, CachedResponse>>>,
-    response_cache_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
-    response_cache_clock: Arc<AtomicU64>,
+    page_cache: Arc<PageCache>,
     php_metrics: Arc<StdMutex<php::RuntimeMetrics>>,
     next_php_metrics_at: Arc<AtomicU64>,
-    cache_invalidation_log: Option<Arc<PathBuf>>,
-    cache_invalidation_offset: Arc<AtomicU64>,
-    next_cache_invalidation_at: Arc<AtomicU64>,
+    drain: Arc<crate::http_serve::Drain>,
     php: PhpExecutor,
 }
 
@@ -123,13 +118,26 @@ impl ServerState {
         let worker = std::env::var("PAM_WORKER_ID").unwrap_or_else(|_| "standalone".to_owned());
         let route_metrics = config.route_metrics;
         let route_metrics_max_entries = config.route_metrics_max_entries;
+        let page_cache = PageCache::new(page_cache_config(&config));
         let otlp = crate::otlp::Exporter::from_environment()?;
+        let trusted_proxies =
+            crate::client_ip::TrustedProxies::from_config(&config.trusted_proxies)?;
+        if trusted_proxies.trusts_everyone() {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "level": "warning",
+                    "event": "trusted_proxies_wildcard",
+                    "message": "trustedProxies contains \"*\": any client can choose its address with X-Forwarded-For; list the proxy addresses or CIDR ranges instead",
+                })
+            );
+        }
         let otlp_counters = otlp
             .as_ref()
             .map_or_else(crate::otlp::Counters::default, |exporter| {
                 exporter.counters.clone()
             });
-        Ok(Self {
+        Ok(Self(Arc::new(ServerStateInner {
             clients: Arc::new(RwLock::new(HashMap::new())),
             next_socket_id: Arc::new(AtomicU64::new(1)),
             next_request_id: Arc::new(AtomicU64::new(1)),
@@ -145,6 +153,9 @@ impl ServerState {
             websocket_timeout: Duration::from_millis(config.websocket_timeout_ms),
             websocket_slots: Arc::new(Semaphore::new(config.websocket_max_connections)),
             request_slots: Arc::new(Semaphore::new(config.max_concurrent_requests)),
+            body_budget: body_budget(&config),
+            metrics_access: MetricsAccess::from_config(&config),
+            websocket_origins: websocket_origins(&config),
             config: Arc::new(config),
             metrics: Arc::new(Metrics::new(
                 route_metrics,
@@ -152,24 +163,19 @@ impl ServerState {
                 otlp_counters,
             )),
             otlp,
-            rate_limits: Arc::new(Mutex::new(HashMap::new())),
+            rate_limits: Arc::new(Mutex::new(RateLimiter::default())),
+            trusted_proxies,
             worker_state: WorkerStateReporter::from_environment(),
             next_worker_metrics_at: Arc::new(AtomicU64::new(0)),
             last_reported_active_requests: Arc::new(AtomicU64::new(0)),
             worker_metrics_refresh_scheduled: Arc::new(AtomicBool::new(false)),
             active_php_executions: Arc::new(StdMutex::new(HashMap::new())),
-            response_cache: Arc::new(RwLock::new(HashMap::new())),
-            response_cache_locks: Arc::new(Mutex::new(HashMap::new())),
-            response_cache_clock: Arc::new(AtomicU64::new(1)),
+            page_cache,
             php_metrics: Arc::new(StdMutex::new(php::RuntimeMetrics::default())),
             next_php_metrics_at: Arc::new(AtomicU64::new(0)),
-            cache_invalidation_log: std::env::var_os("PAM_CACHE_INVALIDATION_LOG")
-                .map(PathBuf::from)
-                .map(Arc::new),
-            cache_invalidation_offset: Arc::new(AtomicU64::new(0)),
-            next_cache_invalidation_at: Arc::new(AtomicU64::new(0)),
+            drain: crate::http_serve::Drain::new(),
             php,
-        })
+        })))
     }
 
     fn allocate_socket_id(&self) -> String {
@@ -187,11 +193,81 @@ impl ServerState {
         )
     }
 
+    /// Stop accepting requests once the PHP engine has failed (fatal error or
+    /// bailout). Supervised workers are then replaced by the cluster, matching
+    /// how PHP-FPM children and FrankenPHP worker scripts recover.
+    fn recycle_if_engine_failed(&self) -> bool {
+        if !php::engine_failed() {
+            return false;
+        }
+        if !*self.shutdown.borrow() {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "level": "error",
+                    "event": "php_engine_failed",
+                    "message": "a PHP fatal error left the engine unusable; recycling this worker",
+                })
+            );
+            let _ = self.shutdown.send(true);
+        }
+        true
+    }
+
+    /// Counts a request that runs PHP toward `--max-requests`. Requests the
+    /// transport answers alone (edge cache hits, metrics, limits) do not age
+    /// the PHP worker, so they never trigger a recycle that would also drop
+    /// this worker's page cache.
     fn record_request(&self) {
         let requests = self.request_count.fetch_add(1, Ordering::Relaxed) + 1;
         if requests >= self.max_requests {
+            self.request_recycle();
+        }
+    }
+
+    /// Recycles this worker without losing capacity: a supervised worker asks
+    /// the master for a replacement and keeps serving until the master starts
+    /// its drain; a standalone server drains by itself.
+    fn request_recycle(&self) {
+        if !self.worker_state.request_recycle() {
             let _ = self.shutdown.send(true);
         }
+    }
+
+    /// The PHP thread is stuck past a request's hard deadline. Requests queued
+    /// behind it can no longer run here: they are answered at once, and the
+    /// worker is replaced. The process exits after its connections drained.
+    fn php_wedged(&self, request_id: &str) {
+        if !self.drain.mark_wedged() {
+            return;
+        }
+        self.request_slots.close();
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "level": "error",
+                "event": "php_request_timeout",
+                "requestId": request_id,
+                "timeoutMs": self.config.request_timeout_ms,
+                "message": "a request exceeded its hard deadline; answered 504 and recycling this worker",
+            })
+        );
+        self.report_worker_state(WorkerLifecycle::Draining, None, None);
+        // Stop taking work at once: siblings stop handing connections to this
+        // worker, new connections it accepts are handed to them, and HTTP/1
+        // connections close after their current response.
+        self.drain.start();
+        crate::php::set_draining(true);
+        self.request_recycle();
+    }
+
+    /// The hard deadline of a request whose PHP execution already started.
+    fn php_execution_deadline(&self, request_id: &str) -> Option<u64> {
+        self.active_php_executions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(request_id)
+            .copied()
     }
 
     async fn rate_limited(&self, client: &str) -> bool {
@@ -199,231 +275,10 @@ impl ServerState {
         if limit == 0 {
             return false;
         }
-        let now = Instant::now();
-        let mut windows = self.rate_limits.lock().await;
-        windows.retain(|_, bucket| now.duration_since(bucket.updated) < Duration::from_secs(2));
-        let bucket = windows.entry(client.to_owned()).or_insert(RateBucket {
-            available: f64::from(limit),
-            updated: now,
-        });
-        let elapsed = now.duration_since(bucket.updated).as_secs_f64();
-        bucket.available = (bucket.available + elapsed * f64::from(limit)).min(f64::from(limit));
-        bucket.updated = now;
-        if bucket.available < 1.0 {
-            return true;
-        }
-        bucket.available -= 1.0;
-        false
-    }
-
-    fn response_cache_key(
-        &self,
-        method: &Method,
-        uri: &Uri,
-        headers: &HeaderMap,
-    ) -> Option<String> {
-        if method != Method::GET
-            || self.config.response_cache_max_entries == 0
-            || self.config.response_cache_max_bytes == 0
-            || self.config.response_cache_ttl_ms == 0
-            || !self
-                .config
-                .response_cache_paths
-                .iter()
-                .any(|path| path == uri.path())
-            || headers.contains_key("authorization")
-            || headers.contains_key("cookie")
-            || headers
-                .get("cache-control")
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| {
-                    value
-                        .split(',')
-                        .any(|directive| directive.trim().eq_ignore_ascii_case("no-cache"))
-                })
-        {
-            return None;
-        }
-        let mut material = uri
-            .path_and_query()
-            .map_or_else(|| uri.path().to_owned(), ToString::to_string);
-        for configured in &self.config.response_cache_vary_headers {
-            let name = configured.to_ascii_lowercase();
-            material.push('\n');
-            material.push_str(&name);
-            material.push(':');
-            for value in headers.get_all(name.as_str()) {
-                if let Ok(value) = value.to_str() {
-                    material.push_str(&value.len().to_string());
-                    material.push(':');
-                    material.push_str(value);
-                    material.push(';');
-                }
-            }
-        }
-        Some(format!("{:x}", Sha256::digest(material.as_bytes())))
-    }
-
-    async fn cached_response(&self, key: &str, allow_stale: bool) -> Option<(Response, usize)> {
-        let now = Instant::now();
-        let cached = self.response_cache.read().await.get(key).cloned();
-        match cached {
-            Some(cached)
-                if cached.expires_at > now || (allow_stale && cached.stale_until > now) =>
-            {
-                cached.last_access.store(
-                    self.response_cache_clock.fetch_add(1, Ordering::Relaxed),
-                    Ordering::Relaxed,
-                );
-                let bytes = cached.body.len();
-                Some((cached.response(), bytes))
-            }
-            Some(cached) if cached.stale_until <= now => {
-                self.response_cache.write().await.remove(key);
-                None
-            }
-            Some(_) => None,
-            None => None,
-        }
-    }
-
-    async fn response_cache_lock(&self, key: &str) -> Arc<Mutex<()>> {
-        self.response_cache_locks
+        self.rate_limits
             .lock()
             .await
-            .entry(key.to_owned())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
-    }
-
-    async fn store_cached_response(&self, key: String, cached: CachedResponse) {
-        let mut cache = self.response_cache.write().await;
-        let now = Instant::now();
-        cache.retain(|_, entry| entry.stale_until > now);
-        if cached.body.len() > self.config.response_cache_max_bytes {
-            return;
-        }
-        while !cache.contains_key(&key)
-            && (cache.len() >= self.config.response_cache_max_entries
-                || cache.values().map(|entry| entry.body.len()).sum::<usize>() + cached.body.len()
-                    > self.config.response_cache_max_bytes)
-        {
-            let Some(eviction_key) = cache
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_access.load(Ordering::Relaxed))
-                .map(|(key, _)| key.clone())
-            else {
-                break;
-            };
-            cache.remove(&eviction_key);
-        }
-        cache.insert(key, cached);
-    }
-
-    async fn purge_cached_responses(&self, tag: Option<&str>) -> usize {
-        let mut cache = self.response_cache.write().await;
-        let before = cache.len();
-        match tag {
-            Some(tag) => cache.retain(|_, entry| !entry.tags.contains(tag)),
-            None => cache.clear(),
-        }
-        let purged = before.saturating_sub(cache.len());
-        self.metrics
-            .response_cache_purges
-            .fetch_add(1, Ordering::Relaxed);
-        purged
-    }
-
-    async fn synchronize_cache_invalidations(&self, force: bool) {
-        let Some(path) = self.cache_invalidation_log.as_deref() else {
-            return;
-        };
-        let now = worker_epoch_millis();
-        let next = self.next_cache_invalidation_at.load(Ordering::Relaxed);
-        if !force
-            && (now < next
-                || self
-                    .next_cache_invalidation_at
-                    .compare_exchange(
-                        next,
-                        now.saturating_add(100),
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    )
-                    .is_err())
-        {
-            return;
-        }
-        self.next_cache_invalidation_at
-            .store(now.saturating_add(100), Ordering::Relaxed);
-
-        let Ok(mut file) = OpenOptions::new().read(true).open(path) else {
-            return;
-        };
-        let length = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-        let mut offset = self.cache_invalidation_offset.load(Ordering::Relaxed);
-        let mut purge_all = length < offset;
-        if purge_all {
-            offset = 0;
-        }
-        if file.seek(SeekFrom::Start(offset)).is_err() {
-            return;
-        }
-        let mut reader = BufReader::new(file);
-        let mut tags = HashSet::new();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let invalidation = line.trim();
-                    if invalidation == "*" {
-                        purge_all = true;
-                    } else if valid_cache_tag(invalidation) {
-                        tags.insert(invalidation.to_owned());
-                    }
-                }
-                Err(_) => return,
-            }
-        }
-        if let Ok(position) = reader.stream_position() {
-            self.cache_invalidation_offset
-                .store(position, Ordering::Relaxed);
-        }
-        if purge_all || !tags.is_empty() {
-            let mut cache = self.response_cache.write().await;
-            if purge_all {
-                cache.clear();
-            } else {
-                cache.retain(|_, entry| tags.is_disjoint(&entry.tags));
-            }
-        }
-    }
-
-    async fn publish_cache_invalidation(&self, tag: Option<&str>) -> Result<(), String> {
-        let Some(path) = self.cache_invalidation_log.as_deref() else {
-            return Ok(());
-        };
-        self.synchronize_cache_invalidations(true).await;
-        #[cfg(unix)]
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options
-            .open(path)
-            .map_err(|error| format!("cannot open cache invalidation log: {error}"))?;
-        let record = format!("{}\n", tag.unwrap_or("*"));
-        file.write_all(record.as_bytes())
-            .and_then(|()| file.sync_data())
-            .map_err(|error| format!("cannot publish cache invalidation: {error}"))?;
-        if let Ok(length) = file.metadata().map(|metadata| metadata.len()) {
-            self.cache_invalidation_offset
-                .store(length, Ordering::Relaxed);
-        }
-        Ok(())
+            .limited(client, limit, Instant::now())
     }
 
     fn metrics_snapshot(&self) -> WorkerMetricsSnapshot {
@@ -432,6 +287,7 @@ impl ServerState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
+        let cache = self.page_cache.stats();
         WorkerMetricsSnapshot {
             requests: self.metrics.requests.load(Ordering::Relaxed),
             errors: self.metrics.errors.load(Ordering::Relaxed),
@@ -446,14 +302,17 @@ impl ServerState {
             }),
             request_bytes: self.metrics.request_bytes.load(Ordering::Relaxed),
             response_bytes: self.metrics.response_bytes.load(Ordering::Relaxed),
-            response_cache_hits: self.metrics.response_cache_hits.load(Ordering::Relaxed),
-            response_cache_misses: self.metrics.response_cache_misses.load(Ordering::Relaxed),
-            response_cache_collapsed: self
-                .metrics
-                .response_cache_collapsed
-                .load(Ordering::Relaxed),
-            response_cache_stale: self.metrics.response_cache_stale.load(Ordering::Relaxed),
-            response_cache_purges: self.metrics.response_cache_purges.load(Ordering::Relaxed),
+            response_cache_hits: cache.hits,
+            response_cache_misses: cache.misses,
+            response_cache_collapsed: cache.collapsed,
+            response_cache_stale: cache.stale,
+            response_cache_purges: cache.purges,
+            response_cache_entries: cache.entries,
+            response_cache_bytes: cache.bytes,
+            response_cache_stores: cache.stores,
+            response_cache_evictions: cache.evictions,
+            response_cache_not_modified: cache.not_modified,
+            response_cache_revalidations: cache.revalidations,
             websocket_connections: self.metrics.websocket_connections.load(Ordering::Relaxed),
             websocket_messages: self.metrics.websocket_messages.load(Ordering::Relaxed),
             websocket_backpressure: self.metrics.websocket_backpressure.load(Ordering::Relaxed),
@@ -500,6 +359,16 @@ impl ServerState {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone()
+        }
+    }
+
+    /// Per-request variant of `refresh_php_metrics_on_owner_thread`: samples
+    /// at most once a second and does not clone the cached sample otherwise.
+    fn refresh_php_metrics_if_due(&self) {
+        let now = worker_epoch_millis();
+        let next = self.next_php_metrics_at.load(Ordering::Relaxed);
+        if now >= next {
+            self.refresh_php_metrics_on_owner_thread(false);
         }
     }
 
@@ -633,6 +502,7 @@ struct OwnedHttpRequest {
     version: Version,
     headers: HeaderMap,
     body: Bytes,
+    upload: Option<Arc<crate::upload::MultipartBody>>,
     request_id: String,
     traceparent: String,
 }
@@ -703,6 +573,54 @@ impl PhpExecutor {
             return php::RuntimeMetrics::default();
         }
         receiver.await.unwrap_or_default()
+    }
+}
+
+/// Streamed uploads registered with PHP for one request. Dropped on the PHP
+/// thread when the request ends: files the application did not move are
+/// deleted, like PHP deletes uploads at the end of a request.
+struct RegisteredUploads {
+    upload: Option<Arc<crate::upload::MultipartBody>>,
+    registered: Vec<String>,
+}
+
+impl RegisteredUploads {
+    fn register(upload: Option<Arc<crate::upload::MultipartBody>>) -> Result<Self, String> {
+        let mut uploads = Self {
+            upload,
+            registered: Vec::new(),
+        };
+        if let Some(upload) = &uploads.upload {
+            upload.mark_registered();
+            let mut failure = None;
+            for path in upload.temporary_files() {
+                if failure.is_none() {
+                    match php::register_upload(path) {
+                        Ok(()) => {
+                            uploads.registered.push(path.to_owned());
+                            continue;
+                        }
+                        Err(error) => failure = Some(error),
+                    }
+                }
+                let _ = std::fs::remove_file(path);
+            }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+        }
+        Ok(uploads)
+    }
+}
+
+impl Drop for RegisteredUploads {
+    fn drop(&mut self) {
+        for path in &self.registered {
+            if php::release_upload(path) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        self.upload.take();
     }
 }
 
@@ -804,11 +722,6 @@ struct Metrics {
     request_duration_buckets: [AtomicU64; 11],
     request_bytes: AtomicU64,
     response_bytes: AtomicU64,
-    response_cache_hits: AtomicU64,
-    response_cache_misses: AtomicU64,
-    response_cache_collapsed: AtomicU64,
-    response_cache_stale: AtomicU64,
-    response_cache_purges: AtomicU64,
     websocket_connections: AtomicU64,
     websocket_messages: AtomicU64,
     websocket_backpressure: AtomicU64,
@@ -842,6 +755,65 @@ struct RateBucket {
     updated: Instant,
 }
 
+/// Token buckets per client address (`rateLimitPerSecond`).
+///
+/// Idle buckets are swept at most once per second (not on every request),
+/// and the table holds at most [`RATE_LIMIT_MAX_CLIENTS`] clients: when it is
+/// full after a sweep, a new client is limited until buckets expire.
+#[derive(Default)]
+struct RateLimiter {
+    buckets: HashMap<String, RateBucket>,
+    last_sweep: Option<Instant>,
+}
+
+const RATE_LIMIT_MAX_CLIENTS: usize = 65_536;
+const RATE_LIMIT_IDLE: Duration = Duration::from_secs(2);
+const RATE_LIMIT_SWEEP_EVERY: Duration = Duration::from_secs(1);
+
+impl RateLimiter {
+    fn sweep(&mut self, now: Instant) {
+        self.buckets
+            .retain(|_, bucket| now.saturating_duration_since(bucket.updated) < RATE_LIMIT_IDLE);
+        self.last_sweep = Some(now);
+    }
+
+    fn limited(&mut self, client: &str, limit: u32, now: Instant) -> bool {
+        if self
+            .last_sweep
+            .is_none_or(|last| now.saturating_duration_since(last) >= RATE_LIMIT_SWEEP_EVERY)
+        {
+            self.sweep(now);
+        }
+        let capacity = f64::from(limit);
+        let bucket = match self.buckets.get_mut(client) {
+            Some(bucket) => {
+                if now.saturating_duration_since(bucket.updated) >= RATE_LIMIT_IDLE {
+                    bucket.available = capacity;
+                    bucket.updated = now;
+                }
+                bucket
+            }
+            None => {
+                if self.buckets.len() >= RATE_LIMIT_MAX_CLIENTS {
+                    return true;
+                }
+                self.buckets.entry(client.to_owned()).or_insert(RateBucket {
+                    available: capacity,
+                    updated: now,
+                })
+            }
+        };
+        let elapsed = now.saturating_duration_since(bucket.updated).as_secs_f64();
+        bucket.available = (bucket.available + elapsed * capacity).min(capacity);
+        bucket.updated = now;
+        if bucket.available < 1.0 {
+            return true;
+        }
+        bucket.available -= 1.0;
+        false
+    }
+}
+
 impl Metrics {
     fn new(
         route_metrics_enabled: bool,
@@ -857,11 +829,6 @@ impl Metrics {
             request_duration_buckets: Default::default(),
             request_bytes: AtomicU64::new(0),
             response_bytes: AtomicU64::new(0),
-            response_cache_hits: AtomicU64::new(0),
-            response_cache_misses: AtomicU64::new(0),
-            response_cache_collapsed: AtomicU64::new(0),
-            response_cache_stale: AtomicU64::new(0),
-            response_cache_purges: AtomicU64::new(0),
             websocket_connections: AtomicU64::new(0),
             websocket_messages: AtomicU64::new(0),
             websocket_backpressure: AtomicU64::new(0),
@@ -877,7 +844,12 @@ impl Metrics {
         }
     }
 
-    fn render(&self, websocket_connections: usize, runtime: &php::RuntimeMetrics) -> String {
+    fn render(
+        &self,
+        websocket_connections: usize,
+        runtime: &php::RuntimeMetrics,
+        cache: &crate::page_cache::Stats,
+    ) -> String {
         let mut output = format!(
             concat!(
                 "# TYPE pam_http_requests_total counter\n",
@@ -939,11 +911,11 @@ impl Metrics {
             self.active_requests.load(Ordering::Relaxed),
             self.request_bytes.load(Ordering::Relaxed),
             self.response_bytes.load(Ordering::Relaxed),
-            self.response_cache_hits.load(Ordering::Relaxed),
-            self.response_cache_misses.load(Ordering::Relaxed),
-            self.response_cache_collapsed.load(Ordering::Relaxed),
-            self.response_cache_stale.load(Ordering::Relaxed),
-            self.response_cache_purges.load(Ordering::Relaxed),
+            cache.hits,
+            cache.misses,
+            cache.collapsed,
+            cache.stale,
+            cache.purges,
             websocket_connections,
             self.websocket_messages.load(Ordering::Relaxed),
             self.websocket_backpressure.load(Ordering::Relaxed),
@@ -969,6 +941,7 @@ impl Metrics {
             self.otlp.errors.load(Ordering::Relaxed),
             self.otlp.rejected.load(Ordering::Relaxed),
         );
+        crate::page_cache::render_metrics(&mut output, cache);
         output.push_str("# TYPE pam_http_request_duration_seconds histogram\n");
         let labels = [
             "0.0001", "0.0005", "0.001", "0.005", "0.01", "0.05", "0.1", "0.5", "1", "5", "+Inf",
@@ -1250,14 +1223,79 @@ impl fmt::Display for ServerError {
 }
 
 pub fn run(config: ServerConfig) -> Result<(), ServerError> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("pam-io")
-        .enable_all()
-        .build()
-        .map_err(ServerError::Runtime)?;
+    release_php_termination_signals();
+    // Uploads of requests that never reached their end in a worker that is
+    // gone (crashed, killed past a deadline) are deleted before serving, and
+    // this worker deletes its own when it exits.
+    let uploads = config.uploads.clone();
+    crate::worker_state::set_upload_directory(&uploads.directory());
+    crate::upload::sweep_orphans(&uploads);
+    let result = serve(config);
+    crate::upload::sweep_own(&uploads);
+    result
+}
+
+fn serve(config: ServerConfig) -> Result<(), ServerError> {
+    let mut threads = io_threads();
+    if threads == 0
+        && config.tls_cert.is_some()
+        && std::env::var_os("PAM_INTERNAL_LISTEN_ADDRESS").is_none()
+    {
+        // The watchdog answers a blocked request by writing to its socket,
+        // which a TLS connection does not allow.
+        threads = 1;
+    }
+    let runtime = if threads == 0 {
+        crate::inline_serve::enable();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(ServerError::Runtime)?
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .thread_name("pam-io")
+            .enable_all()
+            .build()
+            .map_err(ServerError::Runtime)?
+    };
     let local = LocalSet::new();
     runtime.block_on(local.run_until(run_async(config)))
+}
+
+/// I/O threads of a worker (`PAM_IO_THREADS`, 0-16). With 0 (the default)
+/// connections are served on the PHP thread (see `inline_serve`); otherwise
+/// every request crosses from an I/O thread to the PHP thread and back.
+fn io_threads() -> usize {
+    std::env::var("PAM_IO_THREADS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|threads| (0..=16).contains(threads))
+        .unwrap_or(DEFAULT_IO_THREADS)
+}
+
+// Serving on the PHP thread measured fastest (nimbus-bench, 16 workers on 8
+// CPUs: /ping +9%, database endpoints +10-14% over one I/O thread). With I/O
+// threads, one per worker was fastest: with two, tokio woke the idle sibling
+// to steal the request task handed back by the PHP thread.
+const DEFAULT_IO_THREADS: usize = 0;
+
+/// PHP's Zend signal layer installs SIGTERM/SIGINT handlers that, for a
+/// default disposition, restore SIG_DFL and re-raise the signal. Tokio's
+/// signal registry chains to the previously installed handler, so without
+/// this reset every SIGTERM (reload, stop, recycle) killed the worker
+/// immediately: in-flight requests were cut, the listener never quiesced and
+/// PHP shutdown functions (Octane's WorkerStopping) never ran. The server
+/// owns process termination from here on.
+fn release_php_termination_signals() {
+    #[cfg(unix)]
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: called before the Tokio runtime and its signal handlers
+        // exist; resetting a disposition to SIG_DFL is always valid.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+        }
+    }
 }
 
 fn start_php_executor(state: ServerState, mut receiver: mpsc::Receiver<PhpJob>) {
@@ -1283,7 +1321,9 @@ fn start_php_executor(state: ServerState, mut receiver: mpsc::Receiver<PhpJob>) 
                             request_state.refresh_worker_metrics();
                             return;
                         };
-                        request_state.refresh_php_metrics_on_owner_thread(false);
+                        if !request_state.recycle_if_engine_failed() {
+                            request_state.refresh_php_metrics_if_due();
+                        }
                         let _ = response.send(result);
                     });
                 }
@@ -1328,6 +1368,13 @@ async fn run_async(mut config: ServerConfig) -> Result<(), ServerError> {
         config.tls_cert = None;
         config.tls_key = None;
         config.http3 = false;
+    }
+    if std::env::var_os(crate::task_workers::ROLE_ENV).is_some() {
+        // A task worker forked from a post-boot zygote inherits the HTTP
+        // workers' configuration; serialized tasks need a larger body limit.
+        config.max_body_bytes = config
+            .max_body_bytes
+            .max(crate::task_workers::MIN_BODY_BYTES);
     }
     for configured in &config.response_cache_vary_headers {
         let normalized = configured.to_ascii_lowercase();
@@ -1391,6 +1438,12 @@ async fn run_async(mut config: ServerConfig) -> Result<(), ServerError> {
     }
     let address = format!("{}:{}", config.host, config.port);
     let header_read_timeout = config.header_read_timeout_ms;
+    let max_connections = config.max_connections;
+    let http2_settings = crate::http_serve::Http2Settings {
+        max_concurrent_streams: config.http2_max_concurrent_streams,
+        stream_window: config.http2_stream_window_bytes,
+        connection_window: config.http2_connection_window_bytes,
+    };
     let tls_files = match (&config.tls_cert, &config.tls_key) {
         (Some(certificate), Some(key)) => Some((certificate.clone(), key.clone())),
         (None, None) => None,
@@ -1410,7 +1463,14 @@ async fn run_async(mut config: ServerConfig) -> Result<(), ServerError> {
     let (php_sender, php_receiver) = mpsc::channel(config.php_executor_queue_capacity.max(1));
     let state = ServerState::new(config, PhpExecutor { sender: php_sender })
         .map_err(ServerError::Configuration)?;
+    crate::page_cache::register_global(&state.page_cache);
     start_php_executor(state.clone(), php_receiver);
+    if crate::inline_serve::enabled() {
+        let watched = state.clone();
+        crate::inline_serve::spawn_watchdog(HARD_TIMEOUT_GRACE_MILLIS, move |request_id| {
+            watched.php_wedged(request_id);
+        });
+    }
     let recycle = state.shutdown.subscribe();
     let shutdown_sender = state.shutdown.clone();
     let http3 = if state.config.http3 {
@@ -1433,7 +1493,12 @@ async fn run_async(mut config: ServerConfig) -> Result<(), ServerError> {
         .route("/ws", any(websocket_upgrade))
         .fallback(http_dispatch)
         .layer(DefaultBodyLimit::max(state.config.max_body_bytes))
+        .layer(axum::middleware::from_fn_with_state(
+            state.drain.clone(),
+            crate::http_serve::close_when_draining,
+        ))
         .with_state(state.clone());
+    let app = crate::http_serve::HttpApp::new(app, Some(fast_dispatch(state.clone())));
 
     schedule_worker_ready(state.clone());
 
@@ -1452,62 +1517,145 @@ async fn run_async(mut config: ServerConfig) -> Result<(), ServerError> {
         ui.muted(http3_label)
     );
 
-    let result = if let Some((certificate, key)) = tls_files {
+    let http_settings = crate::http_serve::HttpSettings {
+        header_read_timeout: Duration::from_millis(header_read_timeout),
+        graceful_timeout: Duration::from_secs(30),
+        max_connections: crate::http_serve::connection_limit(max_connections),
+        http2: http2_settings,
+    };
+    let tracker = crate::http_serve::ConnectionTracker::default();
+    let (stop_accepting, stop_accepting_receiver) = watch::channel(false);
+    let accepting_stopped = stop_accepting_receiver.clone();
+    {
+        let state = state.clone();
+        let tracker = tracker.clone();
+        tokio::spawn(async move {
+            let quiesce = shutdown_signal(recycle).await;
+            state.report_worker_state(WorkerLifecycle::Draining, None, None);
+            // From here on responses close their HTTP/1 connections and the
+            // balancer stops routing connections to this worker.
+            state.drain.start();
+            crate::php::set_draining(true);
+            // With SO_REUSEPORT a connection may already be queued on this
+            // listener when the replacement becomes ready. Keep accepting
+            // briefly so those are served (or handed to a live sibling)
+            // instead of being reset when the listener closes.
+            if quiesce {
+                let quiesce = std::env::var("PAM_DRAIN_QUIESCE_MS")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(100)
+                    .min(5_000);
+                tokio::time::sleep(Duration::from_millis(quiesce)).await;
+                // Keep the listener open while this worker's own connections
+                // finish (bounded by the idle grace): their clients reconnect
+                // right now, and a listener that closes during that burst is
+                // where the kernel resets handshakes (without tcp_migrate_req).
+                tracker.wait_idle(state.drain.idle_grace()).await;
+            }
+            let _ = stop_accepting.send(true);
+            // WebSocket sessions and HTTP/3 close now, as before.
+            let _ = state.shutdown.send(true);
+        });
+    }
+    let listener = tokio::net::TcpListener::from_std(listener).map_err(ServerError::Serve)?;
+    // The accept loop and every connection run on the I/O threads: the main
+    // thread runs PHP and must never delay accepting or draining.
+    let serving = if let Some((certificate, key)) = tls_files {
         let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(certificate, key)
             .await
             .map_err(|error| ServerError::Tls(error.to_string()))?;
-        let handle = axum_server::Handle::new();
-        let shutdown_handle = handle.clone();
-        let signal_sender = shutdown_sender.clone();
-        tokio::spawn(async move {
-            shutdown_signal(recycle, signal_sender, state.clone()).await;
-            shutdown_handle.graceful_shutdown(Some(Duration::from_secs(30)));
-        });
-        let mut server = axum_server::from_tcp_rustls(listener, tls)
-            .map_err(ServerError::Serve)?
-            .handle(handle);
-        server
-            .http_builder()
-            .http1()
-            .timer(TokioTimer::new())
-            .header_read_timeout(Duration::from_millis(header_read_timeout));
-        server
-            .http_builder()
-            .http2()
-            .timer(TokioTimer::new())
-            .keep_alive_interval(Some(Duration::from_secs(15)))
-            .keep_alive_timeout(Duration::from_secs(10));
-        server
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-            .await
-            .map_err(ServerError::Serve)
+        let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(tls);
+        let handshake = move |stream: tokio::net::TcpStream| {
+            let accept = axum_server::accept::Accept::accept(&acceptor, stream, ());
+            async move { accept.await.map(|(stream, ())| stream) }
+        };
+        tokio::spawn(crate::http_serve::accept_loop(
+            listener,
+            Some,
+            handshake,
+            app,
+            state.drain.clone(),
+            http_settings,
+            tracker.clone(),
+            stop_accepting_receiver,
+        ))
     } else {
-        let handle = axum_server::Handle::new();
-        let shutdown_handle = handle.clone();
-        let signal_sender = shutdown_sender.clone();
-        tokio::spawn(async move {
-            shutdown_signal(recycle, signal_sender, state.clone()).await;
-            shutdown_handle.graceful_shutdown(Some(Duration::from_secs(30)));
-        });
-        let mut server = axum_server::from_tcp(listener)
-            .map_err(ServerError::Serve)?
-            .handle(handle);
-        server
-            .http_builder()
-            .http1()
-            .timer(TokioTimer::new())
-            .header_read_timeout(Duration::from_millis(header_read_timeout));
-        server
-            .http_builder()
-            .http2()
-            .timer(TokioTimer::new())
-            .keep_alive_interval(Some(Duration::from_secs(15)))
-            .keep_alive_timeout(Duration::from_secs(10));
-        server
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-            .await
-            .map_err(ServerError::Serve)
+        // Workers forked by one zygote share connection counts and move new
+        // connections to the least loaded sibling (see `balance`).
+        #[cfg(target_os = "linux")]
+        {
+            let balancer =
+                crate::balance::Balancer::from_environment().map(|(balancer, socket)| {
+                    crate::balance::spawn_receiver(
+                        socket,
+                        balancer.clone(),
+                        app.clone(),
+                        state.drain.clone(),
+                        http_settings,
+                        tracker.clone(),
+                    );
+                    balancer
+                });
+            let place = move |stream: tokio::net::TcpStream| match &balancer {
+                Some(balancer) => balancer
+                    .place(stream)
+                    .map(|(stream, guard)| crate::balance::TrackedStream::new(stream, guard)),
+                None => Some(crate::balance::TrackedStream::new(
+                    stream,
+                    crate::balance::ConnectionGuard::untracked(),
+                )),
+            };
+            tokio::spawn(crate::http_serve::accept_loop(
+                listener,
+                place,
+                |stream| std::future::ready(Ok(stream)),
+                app,
+                state.drain.clone(),
+                http_settings,
+                tracker.clone(),
+                stop_accepting_receiver,
+            ))
+        }
+        #[cfg(not(target_os = "linux"))]
+        tokio::spawn(crate::http_serve::accept_loop(
+            listener,
+            Some,
+            |stream| std::future::ready(Ok(stream)),
+            app,
+            state.drain.clone(),
+            http_settings,
+            tracker.clone(),
+            stop_accepting_receiver,
+        ))
     };
+    {
+        // A wedged PHP thread never returns to this function: exit from an
+        // I/O thread once every connection was answered and drained.
+        let state = state.clone();
+        let tracker = tracker.clone();
+        let mut stopped = accepting_stopped;
+        tokio::spawn(async move {
+            let mut wedged = state.drain.subscribe_wedged();
+            crate::http_serve::raised(&mut wedged).await;
+            // Wait for the stop (the master replaced this worker) so the
+            // listener keeps handing connections to siblings until then.
+            crate::http_serve::raised(&mut stopped).await;
+            tracker.wait_idle(Duration::from_secs(30)).await;
+            // Give the accept loop time to sweep and close the listener.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // The stuck request never releases its uploads.
+            crate::upload::sweep_own(&state.config.uploads);
+            eprintln!("pam: worker drained after a request timeout; exiting");
+            let _ = std::io::stderr().flush();
+            // SAFETY: _exit terminates the process without running PHP's
+            // shutdown on a thread that is still executing PHP.
+            unsafe { libc::_exit(0) };
+        });
+    }
+    let result = serving
+        .await
+        .map_err(|error| ServerError::Serve(std::io::Error::other(error)));
 
     let _ = shutdown_sender.send(true);
     if let Some(http3) = http3 {
@@ -1529,6 +1677,33 @@ fn schedule_worker_ready(state: ServerState) {
 }
 
 fn bind_listener(address: &str) -> std::io::Result<std::net::TcpListener> {
+    // A cluster worker adopts the listener a previous incarnation of the same
+    // worker id bound (see `listener_registry`), and hands a new one to the
+    // master so it outlives this process.
+    #[cfg(target_os = "linux")]
+    if let Some(registry) = crate::listener_registry::Client::from_environment() {
+        match registry.claim(address) {
+            Ok(Some(listener)) => {
+                listener.set_nonblocking(true)?;
+                crate::http_serve::mark_listener_shared();
+                return Ok(listener);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("pam: cannot adopt a listener for {address}: {error}"),
+        }
+        let listener = bind_new_listener(address)?;
+        match registry.register(address, &listener) {
+            Ok(()) => crate::http_serve::mark_listener_shared(),
+            Err(error) => {
+                eprintln!("pam: the master does not keep the listener for {address}: {error}")
+            }
+        }
+        return Ok(listener);
+    }
+    bind_new_listener(address)
+}
+
+fn bind_new_listener(address: &str) -> std::io::Result<std::net::TcpListener> {
     let socket_address = address
         .to_socket_addrs()?
         .next()
@@ -1676,7 +1851,7 @@ async fn handle_http3_request(
     remote: SocketAddr,
     state: ServerState,
 ) -> Result<(), String> {
-    state.record_request();
+    state.recycle_if_engine_failed();
     let (parts, ()) = request.into_parts();
     let method = parts.method;
     let uri = parts.uri;
@@ -1684,7 +1859,9 @@ async fn handle_http3_request(
     let target = uri
         .path_and_query()
         .map_or_else(|| uri.path().to_owned(), ToString::to_string);
-    let request_id = request_identifier(&headers).unwrap_or_else(|| state.allocate_request_id());
+    let client_request_id = request_identifier(&headers);
+    let request_id = state.allocate_request_id();
+    let public_request_id = client_request_id.as_deref().unwrap_or(&request_id);
     let traceparent = request_traceparent(&headers, &state);
     let parent_span_id = state
         .otlp
@@ -1700,11 +1877,15 @@ async fn handle_http3_request(
         parent_span_id,
     );
 
-    let (response, response_bytes, cors_origin) = if uri.path() == state.config.metrics_path {
+    let (response, response_bytes, cors_origin) = if uri.path() == state.config.metrics_path
+        && state.metrics_access.allows(remote.ip(), &headers)
+    {
         let runtime_metrics = state.php.metrics().await;
-        let body = state
-            .metrics
-            .render(state.clients.read().await.len(), &runtime_metrics);
+        let body = state.metrics.render(
+            state.clients.read().await.len(),
+            &runtime_metrics,
+            &state.page_cache.stats(),
+        );
         let response_bytes = body.len();
         (
             Response::builder()
@@ -1727,7 +1908,10 @@ async fn handle_http3_request(
             None,
         )
     } else {
-        let client = client_address(remote, &headers, &state.config.trusted_proxies);
+        let client = state
+            .trusted_proxies
+            .client_address(remote.ip(), &headers)
+            .to_string();
         if state.rate_limited(&client).await {
             let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
             response
@@ -1759,7 +1943,7 @@ async fn handle_http3_request(
                             let response = telemetry.finish(
                                 response,
                                 0,
-                                &request_id,
+                                public_request_id,
                                 &traceparent,
                                 &method,
                                 &target,
@@ -1777,7 +1961,7 @@ async fn handle_http3_request(
                         let response = telemetry.finish(
                             response,
                             0,
-                            &request_id,
+                            public_request_id,
                             &traceparent,
                             &method,
                             &target,
@@ -1792,15 +1976,18 @@ async fn handle_http3_request(
                     .metrics
                     .request_bytes
                     .fetch_add(body.len() as u64, Ordering::Relaxed);
-                let (response, bytes) = invoke_php_http(
+                state.page_cache.synchronize(false);
+                let (response, bytes) = serve_through_page_cache(
                     &state,
                     remote,
                     &client,
                     &method,
+                    &uri,
                     &target,
                     Version::HTTP_3,
-                    &headers,
-                    &body,
+                    headers.clone(),
+                    Bytes::from(body),
+                    None,
                     &request_id,
                     &traceparent,
                 )
@@ -1813,7 +2000,7 @@ async fn handle_http3_request(
     let response = telemetry.finish(
         response,
         response_bytes,
-        &request_id,
+        public_request_id,
         &traceparent,
         &method,
         &target,
@@ -1844,45 +2031,53 @@ async fn send_http3_response(
     stream.finish().await.map_err(|error| error.to_string())
 }
 
-async fn shutdown_signal(
-    mut recycle: watch::Receiver<bool>,
-    shutdown: watch::Sender<bool>,
-    state: ServerState,
-) {
+/// Resolves when this worker must stop: SIGTERM or Ctrl-C (reload, recycle
+/// after the replacement is ready, `pam stop`) or a self-initiated recycle.
+/// Returns whether the listener should keep accepting for a quiesce window.
+async fn shutdown_signal(mut recycle: watch::Receiver<bool>) -> bool {
     #[cfg(unix)]
-    let quiesce_listener = {
+    {
         let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
         let Ok(mut terminate) = terminate else {
             let _ = tokio::signal::ctrl_c().await;
-            return;
+            return true;
         };
         tokio::select! {
             _ = tokio::signal::ctrl_c() => true,
             _ = terminate.recv() => true,
-            _ = recycle.changed() => false,
+            // A self-initiated recycle (standalone server) closes this
+            // worker's listener too, so it must quiesce the same way. A failed
+            // engine cannot serve the quiesce window and closes immediately.
+            _ = recycle.changed() => !php::engine_failed(),
         }
-    };
+    }
 
     #[cfg(not(unix))]
-    let quiesce_listener = tokio::select! {
+    tokio::select! {
         _ = tokio::signal::ctrl_c() => true,
-        _ = recycle.changed() => false,
-    };
-
-    state.report_worker_state(WorkerLifecycle::Draining, None, None);
-    // With SO_REUSEPORT a connection may already be queued on the old worker's
-    // listener when the replacement becomes ready. Keep accepting briefly so
-    // that those kernel-queued connections are promoted to graceful tasks before
-    // the listener closes.
-    if quiesce_listener {
-        let quiesce = std::env::var("PAM_DRAIN_QUIESCE_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(100)
-            .min(5_000);
-        tokio::time::sleep(Duration::from_millis(quiesce)).await;
+        _ = recycle.changed() => !php::engine_failed(),
     }
-    let _ = shutdown.send(true);
+}
+
+/// Every path but `/ws` goes to [`http_dispatch`], the router's fallback,
+/// without going through the router.
+fn fast_dispatch(state: ServerState) -> crate::http_serve::FastDispatch {
+    Arc::new(move |request: axum::extract::Request, remote: SocketAddr| {
+        if request.uri().path() == "/ws" {
+            return Err(request);
+        }
+        let state = state.clone();
+        let (parts, body) = request.into_parts();
+        Ok(Box::pin(http_dispatch(
+            State(state),
+            ConnectInfo(remote),
+            parts.method,
+            parts.uri,
+            parts.version,
+            parts.headers,
+            body,
+        )))
+    })
 }
 
 async fn http_dispatch(
@@ -1894,8 +2089,13 @@ async fn http_dispatch(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    state.record_request();
-    let request_id = request_identifier(&headers).unwrap_or_else(|| state.allocate_request_id());
+    state.recycle_if_engine_failed();
+    let client_request_id = request_identifier(&headers);
+    // The dispatch key is always generated here: a client-supplied
+    // X-Request-Id is only a correlation label (two in-flight requests may
+    // carry the same one).
+    let request_id = state.allocate_request_id();
+    let public_request_id = client_request_id.as_deref().unwrap_or(&request_id);
     let traceparent = request_traceparent(&headers, &state);
     let parent_span_id = state
         .otlp
@@ -1914,11 +2114,14 @@ async fn http_dispatch(
         .path_and_query()
         .map_or_else(|| uri.path(), |value| value.as_str());
 
-    if uri.path() == state.config.metrics_path {
+    if uri.path() == state.config.metrics_path && state.metrics_access.allows(remote.ip(), &headers)
+    {
         let runtime_metrics = state.php.metrics().await;
-        let body = state
-            .metrics
-            .render(state.clients.read().await.len(), &runtime_metrics);
+        let body = state.metrics.render(
+            state.clients.read().await.len(),
+            &runtime_metrics,
+            &state.page_cache.stats(),
+        );
         let bytes = body.len();
         let response = Response::builder()
             .status(StatusCode::OK)
@@ -1928,7 +2131,7 @@ async fn http_dispatch(
         return telemetry.finish(
             response,
             bytes,
-            &request_id,
+            public_request_id,
             &traceparent,
             &method,
             target,
@@ -1946,7 +2149,7 @@ async fn http_dispatch(
         return telemetry.finish(
             response,
             0,
-            &request_id,
+            public_request_id,
             &traceparent,
             &method,
             target,
@@ -1954,7 +2157,10 @@ async fn http_dispatch(
         );
     }
 
-    let client = client_address(remote, &headers, &state.config.trusted_proxies);
+    let client = state
+        .trusted_proxies
+        .client_address(remote.ip(), &headers)
+        .to_string();
     if state.rate_limited(&client).await {
         let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
         response
@@ -1963,7 +2169,7 @@ async fn http_dispatch(
         return telemetry.finish(
             response,
             0,
-            &request_id,
+            public_request_id,
             &traceparent,
             &method,
             target,
@@ -1980,7 +2186,7 @@ async fn http_dispatch(
         return telemetry.finish(
             response,
             0,
-            &request_id,
+            public_request_id,
             &traceparent,
             &method,
             target,
@@ -1988,9 +2194,59 @@ async fn http_dispatch(
         );
     }
 
-    let body = if body.is_end_stream() {
+    let content_type = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    // Like PHP's SAPIs, multipart uploads are streamed to temporary files
+    // (bounded by post_max_size and upload_max_filesize) instead of being
+    // buffered; `maxBodyBytes` bounds the bodies that are held in memory.
+    let streams_upload = method == Method::POST
+        && crate::upload::is_multipart(content_type)
+        && state.config.response_cache_purge_path.as_deref() != Some(uri.path());
+    let mut body = Some(body);
+    let upload = if streams_upload {
+        let body = body.take().unwrap_or_else(Body::empty);
+        let content_length = headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        match crate::upload::read(
+            body,
+            content_type,
+            content_length,
+            &state.config.uploads,
+            Duration::from_millis(state.config.body_read_timeout_ms),
+        )
+        .await
+        {
+            Ok(upload) => Some(Arc::new(upload)),
+            Err(error) => {
+                let response = error_response(error.status(), &error.message());
+                return telemetry.finish(
+                    response,
+                    0,
+                    public_request_id,
+                    &traceparent,
+                    &method,
+                    target,
+                    cors_origin.as_deref(),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let body = if let Some(upload) = &upload {
+        state
+            .metrics
+            .request_bytes
+            .fetch_add(upload.received_bytes, Ordering::Relaxed);
+        Bytes::new()
+    } else if body.as_ref().is_none_or(HttpBody::is_end_stream) {
         Bytes::new()
     } else {
+        let body = body.take().unwrap_or_else(Body::empty);
         match tokio::time::timeout(
             Duration::from_millis(state.config.body_read_timeout_ms),
             to_bytes(body, state.config.max_body_bytes),
@@ -2006,7 +2262,7 @@ async fn http_dispatch(
                 return telemetry.finish(
                     response,
                     0,
-                    &request_id,
+                    public_request_id,
                     &traceparent,
                     &method,
                     target,
@@ -2021,7 +2277,7 @@ async fn http_dispatch(
                 return telemetry.finish(
                     response,
                     0,
-                    &request_id,
+                    public_request_id,
                     &traceparent,
                     &method,
                     target,
@@ -2034,7 +2290,7 @@ async fn http_dispatch(
         .metrics
         .request_bytes
         .fetch_add(body.len() as u64, Ordering::Relaxed);
-    state.synchronize_cache_invalidations(false).await;
+    state.page_cache.synchronize(false);
 
     if state.config.response_cache_purge_path.as_deref() == Some(uri.path()) {
         let response = handle_cache_purge(&state, &method, &headers, &body).await;
@@ -2047,7 +2303,7 @@ async fn http_dispatch(
         return telemetry.finish(
             response,
             response_bytes,
-            &request_id,
+            public_request_id,
             &traceparent,
             &method,
             target,
@@ -2055,134 +2311,295 @@ async fn http_dispatch(
         );
     }
 
-    let cache_key = state.response_cache_key(&method, &uri, &headers);
-    let _cache_guard = if let Some(key) = cache_key.as_deref() {
-        if let Some((response, response_bytes)) = state.cached_response(key, false).await {
-            state
-                .metrics
-                .response_cache_hits
-                .fetch_add(1, Ordering::Relaxed);
-            return telemetry.finish(
-                response,
-                response_bytes,
-                &request_id,
-                &traceparent,
-                &method,
-                target,
-                cors_origin.as_deref(),
-            );
-        }
-        state
-            .metrics
-            .response_cache_misses
-            .fetch_add(1, Ordering::Relaxed);
-        let lock = state.response_cache_lock(key).await;
-        let (guard, collapsed) = match lock.clone().try_lock_owned() {
-            Ok(guard) => (guard, false),
-            Err(_) => {
-                if let Some((response, response_bytes)) = state.cached_response(key, true).await {
-                    state
-                        .metrics
-                        .response_cache_stale
-                        .fetch_add(1, Ordering::Relaxed);
-                    return telemetry.finish(
-                        response,
-                        response_bytes,
-                        &request_id,
-                        &traceparent,
-                        &method,
-                        target,
-                        cors_origin.as_deref(),
-                    );
-                }
-                (lock.lock_owned().await, true)
-            }
-        };
-        if collapsed {
-            state
-                .metrics
-                .response_cache_collapsed
-                .fetch_add(1, Ordering::Relaxed);
-            if let Some((response, response_bytes)) = state.cached_response(key, false).await {
-                state
-                    .metrics
-                    .response_cache_hits
-                    .fetch_add(1, Ordering::Relaxed);
-                return telemetry.finish(
-                    response,
-                    response_bytes,
-                    &request_id,
-                    &traceparent,
-                    &method,
-                    target,
-                    cors_origin.as_deref(),
-                );
-            }
-        }
-        Some(guard)
-    } else {
-        None
-    };
-
-    let (mut response, mut response_bytes) = invoke_php_http(
+    let (response, response_bytes) = serve_through_page_cache(
         &state,
         remote,
         &client,
         &method,
+        &uri,
         target,
         version,
-        &headers,
-        &body,
+        headers,
+        body,
+        upload,
         &request_id,
         &traceparent,
     )
     .await;
-    let cache_tags = extract_cache_tags(&mut response, &state.config.response_cache_tag_header);
-    if let Some(cache_key) = cache_key
-        && cacheable_response(&response)
-    {
-        let (parts, response_body) = response.into_parts();
-        match to_bytes(response_body, state.config.max_response_bytes).await {
-            Ok(bytes) => {
-                response_bytes = bytes.len();
-                let cached = CachedResponse {
-                    status: parts.status,
-                    headers: parts.headers,
-                    body: bytes,
-                    expires_at: Instant::now()
-                        + Duration::from_millis(state.config.response_cache_ttl_ms),
-                    stale_until: Instant::now()
-                        + Duration::from_millis(
-                            state.config.response_cache_ttl_ms.saturating_add(
-                                state.config.response_cache_stale_while_revalidate_ms,
-                            ),
-                        ),
-                    last_access: Arc::new(AtomicU64::new(
-                        state.response_cache_clock.fetch_add(1, Ordering::Relaxed),
-                    )),
-                    tags: Arc::new(cache_tags),
-                };
-                response = cached.response();
-                state.store_cached_response(cache_key, cached).await;
-            }
-            Err(error) => {
-                response = error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!("cannot buffer cacheable response: {error}"),
-                );
-                response_bytes = 0;
-            }
-        }
-    }
     telemetry.finish(
         response,
         response_bytes,
-        &request_id,
+        public_request_id,
         &traceparent,
         &method,
         target,
         cors_origin.as_deref(),
     )
+}
+
+/// Request headers that would let PHP answer 304 or a partial body; removed
+/// from cache fills so the stored copy is always the full representation.
+const CONDITIONAL_REQUEST_HEADERS: [HeaderName; 4] = [
+    http::header::IF_NONE_MATCH,
+    http::header::IF_MODIFIED_SINCE,
+    http::header::IF_MATCH,
+    http::header::IF_UNMODIFIED_SINCE,
+];
+
+fn without_conditional_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut stripped = headers.clone();
+    for name in CONDITIONAL_REQUEST_HEADERS {
+        stripped.remove(name);
+    }
+    stripped
+}
+
+fn cache_status(response: &mut Response, state: &ServerState, label: &'static str) {
+    if state.page_cache.config().status_header {
+        response.headers_mut().insert(
+            HeaderName::from_static("x-pam-cache"),
+            HeaderValue::from_static(label),
+        );
+    }
+}
+
+/// Serves a request from the edge page cache when it can, otherwise from PHP,
+/// storing the response when it opts in.
+#[allow(clippy::too_many_arguments)]
+async fn serve_through_page_cache(
+    state: &ServerState,
+    remote: SocketAddr,
+    client: &str,
+    method: &Method,
+    uri: &Uri,
+    target: &str,
+    version: Version,
+    request_headers: HeaderMap,
+    body: Bytes,
+    upload: Option<Arc<crate::upload::MultipartBody>>,
+    request_id: &str,
+    traceparent: &str,
+) -> (Response, usize) {
+    let headers = &request_headers;
+    let cache = &state.page_cache;
+    let scheme = if state.config.tls_cert.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    let key = if cache.enabled() && upload.is_none() {
+        cache
+            .request_key(
+                method,
+                scheme,
+                uri.authority().map(|authority| authority.as_str()),
+                uri.path(),
+                uri.query(),
+                headers,
+            )
+            .ok()
+    } else {
+        None
+    };
+    let Some(key) = key else {
+        let (mut response, bytes) = with_hard_deadline(
+            state,
+            request_id,
+            invoke_php_http(
+                state,
+                remote,
+                client,
+                method,
+                target,
+                version,
+                request_headers,
+                body,
+                upload,
+                request_id,
+                traceparent,
+            ),
+        )
+        .await;
+        cache.take_tags(response.headers_mut());
+        if cache.enabled() {
+            cache_status(&mut response, state, "BYPASS");
+        }
+        return (response, bytes);
+    };
+
+    if !key.refresh {
+        match cache.lookup(&key, headers) {
+            Lookup::Hit(entry, HitKind::Fresh) => {
+                cache.counters.hits.fetch_add(1, Ordering::Relaxed);
+                return cache.respond(&entry, "HIT", headers, key.head);
+            }
+            Lookup::Hit(entry, HitKind::Stale) => {
+                cache.counters.stale.fetch_add(1, Ordering::Relaxed);
+                if let Flight::Leader(guard) = cache.begin_flight(&key.primary) {
+                    cache.counters.revalidations.fetch_add(1, Ordering::Relaxed);
+                    let state = state.clone();
+                    let key = key.clone();
+                    let client = client.to_owned();
+                    let target = target.to_owned();
+                    let request_headers = without_conditional_headers(headers);
+                    let request_id = state.allocate_request_id();
+                    let traceparent = traceparent.to_owned();
+                    tokio::spawn(async move {
+                        let _flight = guard;
+                        let epoch = state.page_cache.epoch();
+                        let (response, bytes) = with_hard_deadline(
+                            &state,
+                            &request_id,
+                            invoke_php_http(
+                                &state,
+                                remote,
+                                &client,
+                                &Method::GET,
+                                &target,
+                                version,
+                                request_headers.clone(),
+                                Bytes::new(),
+                                None,
+                                &request_id,
+                                &traceparent,
+                            ),
+                        )
+                        .await;
+                        let _ = fill_page_cache(
+                            &state,
+                            &key,
+                            &request_headers,
+                            response,
+                            bytes,
+                            epoch,
+                            true,
+                        )
+                        .await;
+                    });
+                }
+                return cache.respond(&entry, "STALE", headers, key.head);
+            }
+            Lookup::Miss => {}
+        }
+    }
+    cache.counters.misses.fetch_add(1, Ordering::Relaxed);
+
+    // HEAD misses go to PHP as HEAD and are never stored (no body to keep).
+    let collapsible = !key.head && !key.refresh && !cache.recently_uncacheable(&key.primary);
+    let mut _flight = None;
+    if collapsible {
+        match cache.begin_flight(&key.primary) {
+            Flight::Leader(guard) => _flight = Some(guard),
+            Flight::Follower(mut done) => {
+                cache.counters.collapsed.fetch_add(1, Ordering::Relaxed);
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(state.config.request_timeout_ms),
+                    done.changed(),
+                )
+                .await;
+                if let Lookup::Hit(entry, kind) = cache.lookup(&key, headers) {
+                    let (counter, label) = match kind {
+                        HitKind::Fresh => (&cache.counters.hits, "HIT"),
+                        HitKind::Stale => (&cache.counters.stale, "STALE"),
+                    };
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    return cache.respond(&entry, label, headers, key.head);
+                }
+            }
+        }
+    }
+    let epoch = cache.epoch();
+    // Conditional headers reach PHP unchanged: an application that answers
+    // 304 itself (static files, ETag middleware) keeps doing so; a 304 is
+    // simply not stored and the next unconditional request fills the cache.
+    let php_headers = headers;
+    let (response, bytes) = with_hard_deadline(
+        state,
+        request_id,
+        invoke_php_http(
+            state,
+            remote,
+            client,
+            method,
+            target,
+            version,
+            php_headers.clone(),
+            body,
+            None,
+            request_id,
+            traceparent,
+        ),
+    )
+    .await;
+    if key.head {
+        let mut response = response;
+        cache.take_tags(response.headers_mut());
+        cache_status(&mut response, state, "MISS");
+        return (response, bytes);
+    }
+    match fill_page_cache(state, &key, php_headers, response, bytes, epoch, false).await {
+        Filled::Stored(entry) => cache.respond(&entry, "MISS", headers, false),
+        Filled::NotStored(mut response, bytes) => {
+            cache_status(&mut response, state, "MISS");
+            (response, bytes)
+        }
+    }
+}
+
+enum Filled {
+    Stored(Arc<crate::page_cache::Entry>),
+    NotStored(Response, usize),
+}
+
+/// Stores a PHP response when its headers allow it. Never stores responses
+/// that do not opt in, and drops variants that stopped being cacheable.
+#[allow(clippy::too_many_arguments)]
+async fn fill_page_cache(
+    state: &ServerState,
+    key: &RequestKey,
+    request_headers: &HeaderMap,
+    mut response: Response,
+    response_bytes: usize,
+    epoch: u64,
+    background: bool,
+) -> Filled {
+    let cache = &state.page_cache;
+    let tags = cache.take_tags(response.headers_mut());
+    let policy = match cache.store_policy(key, response.status(), response.headers()) {
+        Ok(policy) => policy,
+        Err(_) => {
+            // A failed background revalidation (5xx, timeout) keeps serving
+            // the stale copy, and a 304 says nothing about cacheability;
+            // anything else that is not cacheable evicts it.
+            let status = response.status();
+            if status != StatusCode::NOT_MODIFIED && !(background && status.is_server_error()) {
+                cache.reject(key, request_headers);
+            }
+            return Filled::NotStored(response, response_bytes);
+        }
+    };
+    let (parts, body) = response.into_parts();
+    match crate::page_cache::collect_limited(body, cache.config().max_object_bytes).await {
+        Ok(bytes) => {
+            match cache.store(
+                key,
+                request_headers,
+                parts.status,
+                &parts.headers,
+                bytes.clone(),
+                policy,
+                tags,
+                epoch,
+            ) {
+                Some(entry) => Filled::Stored(entry),
+                None => {
+                    let length = bytes.len();
+                    Filled::NotStored(Response::from_parts(parts, Body::from(bytes)), length)
+                }
+            }
+        }
+        Err(body) => Filled::NotStored(Response::from_parts(parts, body), response_bytes),
+    }
 }
 
 async fn handle_cache_purge(
@@ -2208,18 +2625,55 @@ async fn handle_cache_purge(
         Ok(payload) => payload,
         Err(_) => return error_response(StatusCode::BAD_REQUEST, "invalid purge JSON payload"),
     };
-    let all = payload.get("all").and_then(Value::as_bool) == Some(true);
-    let tag = payload.get("tag").and_then(Value::as_str);
-    if all == tag.is_some() || tag.is_some_and(|tag| !valid_cache_tag(tag)) {
+    let ignored = &state.page_cache.config().requests.ignored_query_params;
+    let mut purges = Vec::new();
+    let mut valid = payload.is_object();
+    if payload.get("all").and_then(Value::as_bool) == Some(true) {
+        purges.push(Purge::All);
+    }
+    let strings = |name: &str| -> Option<Vec<String>> {
+        match payload.get(name) {
+            None => Some(Vec::new()),
+            Some(Value::String(value)) => Some(vec![value.clone()]),
+            Some(Value::Array(values)) => values
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect(),
+            Some(_) => None,
+        }
+    };
+    match (
+        strings("tag"),
+        strings("tags"),
+        strings("url"),
+        strings("urls"),
+    ) {
+        (Some(tag), Some(tags), Some(url), Some(urls)) => {
+            for tag in tag.into_iter().chain(tags) {
+                match crate::page_cache::policy::valid_tag(&tag) {
+                    true => purges.push(Purge::Tag(tag)),
+                    false => valid = false,
+                }
+            }
+            for url in url.into_iter().chain(urls) {
+                match UrlPattern::parse(&url, ignored) {
+                    Some(pattern) => purges.push(Purge::Url(pattern)),
+                    None => valid = false,
+                }
+            }
+        }
+        _ => valid = false,
+    }
+    if !valid || purges.is_empty() || purges.len() > 1_024 {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "provide either all=true or one valid cache tag",
+            "provide all=true, valid cache tags (tag/tags) or URLs (url/urls)",
         );
     }
-    if let Err(error) = state.publish_cache_invalidation(tag).await {
-        return internal_error(error);
-    }
-    let purged = state.purge_cached_responses(tag).await;
+    let purged = match state.page_cache.purge_everywhere(&purges) {
+        Ok(purged) => purged,
+        Err(error) => return internal_error(error),
+    };
     Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "application/json; charset=utf-8")
@@ -2242,14 +2696,6 @@ fn constant_time_token_eq(expected: &str, supplied: &str) -> bool {
         == 0
 }
 
-fn valid_cache_tag(tag: &str) -> bool {
-    !tag.is_empty()
-        && tag.len() <= 64
-        && tag.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-        })
-}
-
 fn valid_route_template(route: &str) -> bool {
     route.starts_with('/')
         && route.len() <= 256
@@ -2258,39 +2704,56 @@ fn valid_route_template(route: &str) -> bool {
             .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'\\' | b'"'))
 }
 
-fn extract_cache_tags(response: &mut Response, configured_header: &str) -> HashSet<String> {
-    let Ok(header) = HeaderName::try_from(configured_header) else {
-        return HashSet::new();
-    };
-    let tags = response
-        .headers()
-        .get_all(&header)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split([',', ' ', '\t']))
-        .filter(|tag| valid_cache_tag(tag))
-        .take(32)
-        .map(ToOwned::to_owned)
-        .collect();
-    response.headers_mut().remove(header);
-    tags
-}
-
-fn cacheable_response(response: &Response) -> bool {
-    response.status() == StatusCode::OK
-        && !response.headers().contains_key("set-cookie")
-        && !response
-            .headers()
-            .get("cache-control")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value.split(',').any(|directive| {
-                    matches!(
-                        directive.trim().to_ascii_lowercase().as_str(),
-                        "private" | "no-store"
-                    )
-                })
-            })
+fn page_cache_config(config: &ServerConfig) -> crate::page_cache::PageCacheConfig {
+    use crate::page_cache::policy::{RequestRules, ResponseRules};
+    let mut tag_headers: Vec<HeaderName> = Vec::new();
+    for name in [
+        config.response_cache_tag_header.as_str(),
+        "pam-cache-tags",
+        "x-pam-cache-tags",
+    ] {
+        if let Ok(name) = HeaderName::try_from(name.to_ascii_lowercase())
+            && !tag_headers.contains(&name)
+        {
+            tag_headers.push(name);
+        }
+    }
+    crate::page_cache::PageCacheConfig {
+        requests: RequestRules {
+            header_driven: config.response_cache,
+            paths: config.response_cache_paths.clone(),
+            allow_cookies: config.response_cache_allow_cookies,
+            allow_authorization: config.response_cache_allow_authorization,
+            ignored_query_params: config.response_cache_ignored_query_params.clone(),
+            vary_headers: config
+                .response_cache_vary_headers
+                .iter()
+                .filter_map(|name| HeaderName::try_from(name.to_ascii_lowercase()).ok())
+                .collect(),
+        },
+        responses: ResponseRules {
+            statuses: config.response_cache_statuses.clone(),
+            default_ttl: Duration::from_millis(config.response_cache_ttl_ms),
+            default_stale_while_revalidate: Duration::from_millis(
+                config.response_cache_stale_while_revalidate_ms,
+            ),
+            max_ttl: Duration::from_millis(config.response_cache_max_ttl_ms.max(1)),
+        },
+        max_entries: config.response_cache_max_entries,
+        max_bytes: config.response_cache_max_bytes,
+        max_object_bytes: config
+            .response_cache_max_object_bytes
+            .min(config.response_cache_max_bytes)
+            .min(config.max_response_bytes),
+        compress: config.response_cache_compress,
+        tag_headers,
+        invalidation_log: config
+            .response_cache_invalidation_log
+            .clone()
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("PAM_CACHE_INVALIDATION_LOG").map(PathBuf::from)),
+        status_header: config.response_cache_status_header,
+    }
 }
 
 fn advertised_http3(config: &ServerConfig) -> Option<HeaderValue> {
@@ -2302,6 +2765,77 @@ fn advertised_http3(config: &ServerConfig) -> Option<HeaderValue> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Time after a request's hard deadline before the transport answers 504 by
+/// itself. A request suspended in a Fiber answers its own 504 at the deadline;
+/// only a PHP thread that is blocked (a sleeping or looping handler) is left.
+const HARD_TIMEOUT_GRACE_MILLIS: u64 = 100;
+
+/// Waits for PHP's response, enforcing the request timeout even when the PHP
+/// thread is blocked. A blocked request is answered `504 Gateway Timeout` (the
+/// connection then closes) and the worker is recycled make-before-break;
+/// requests queued behind it are answered `503` with `Retry-After`.
+async fn with_hard_deadline(
+    state: &ServerState,
+    request_id: &str,
+    php: impl Future<Output = (Response, usize)>,
+) -> (Response, usize) {
+    if crate::inline_serve::enabled() {
+        // PHP runs on this thread: while it is blocked no timer here could
+        // fire (the watchdog answers instead), and every wait of a suspended
+        // request is already bounded by its remaining time.
+        return php.await;
+    }
+    tokio::pin!(php);
+    let mut wedged = state.drain.subscribe_wedged();
+    // The execution deadline is at least a full timeout away, so a request
+    // that completes in time costs a single timer.
+    let mut wait = Duration::from_millis(
+        state
+            .config
+            .request_timeout_ms
+            .saturating_add(HARD_TIMEOUT_GRACE_MILLIS),
+    );
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut php => return result,
+            _ = crate::http_serve::raised(&mut wedged) => {
+                let mut response = error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "worker is restarting after a request timeout",
+                );
+                response
+                    .headers_mut()
+                    .insert("retry-after", HeaderValue::from_static("1"));
+                return (crate::http_serve::closing(response), 0);
+            }
+            _ = tokio::time::sleep(wait) => {
+                let now = worker_epoch_millis();
+                wait = match state.php_execution_deadline(request_id) {
+                    Some(deadline)
+                        if now >= deadline.saturating_add(HARD_TIMEOUT_GRACE_MILLIS) =>
+                    {
+                        state.php_wedged(request_id);
+                        let response = error_response(
+                            StatusCode::GATEWAY_TIMEOUT,
+                            "request execution exceeded its timeout",
+                        );
+                        return (crate::http_serve::closing(response), 0);
+                    }
+                    Some(deadline) => Duration::from_millis(
+                        deadline
+                            .saturating_add(HARD_TIMEOUT_GRACE_MILLIS)
+                            .saturating_sub(now),
+                    ),
+                    // Still queued for the PHP thread, or finishing.
+                    None => Duration::from_millis(100),
+                };
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn invoke_php_http(
     state: &ServerState,
     remote: SocketAddr,
@@ -2309,11 +2843,13 @@ async fn invoke_php_http(
     method: &Method,
     target: &str,
     version: Version,
-    headers: &HeaderMap,
-    body: &[u8],
+    headers: HeaderMap,
+    body: Bytes,
+    upload: Option<Arc<crate::upload::MultipartBody>>,
     request_id: &str,
     traceparent: &str,
 ) -> (Response, usize) {
+    state.record_request();
     state
         .php
         .http(OwnedHttpRequest {
@@ -2322,12 +2858,174 @@ async fn invoke_php_http(
             method: method.clone(),
             target: target.to_owned(),
             version,
-            headers: headers.clone(),
-            body: Bytes::copy_from_slice(body),
+            headers,
+            body,
+            upload,
             request_id: request_id.to_owned(),
             traceparent: traceparent.to_owned(),
         })
         .await
+}
+
+/// `websocketOrigins`, `PAM_WEBSOCKET_ORIGINS` (comma separated) or, when
+/// neither lists any, `corsOrigins`.
+fn websocket_origins(config: &ServerConfig) -> Vec<String> {
+    let from_environment = std::env::var("PAM_WEBSOCKET_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if !from_environment.is_empty() {
+        return from_environment;
+    }
+    if !config.websocket_origins.is_empty() {
+        return config.websocket_origins.clone();
+    }
+    config.cors_origins.clone()
+}
+
+/// Cross-Site WebSocket Hijacking guard: a browser always sends `Origin`
+/// on a WebSocket upgrade, and a page on another site must not open a
+/// socket that carries the user's cookies. Allowed: no `Origin` (not a
+/// browser), a listed origin or `*`, or the request's own host.
+fn websocket_origin_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {
+    let Some(origin) = headers.get(http::header::ORIGIN) else {
+        return true;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
+    if allowed
+        .iter()
+        .any(|allowed| allowed == "*" || allowed.eq_ignore_ascii_case(origin))
+    {
+        return true;
+    }
+    let Some(host) = headers
+        .get(http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    origin.split_once("://").is_some_and(|(scheme, authority)| {
+        matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+            && authority.eq_ignore_ascii_case(host)
+    })
+}
+
+/// Headers a reverse proxy adds; their presence means the loopback peer is
+/// a proxy forwarding someone else (PAM's own ingress adds
+/// `x-forwarded-for`).
+const FORWARDING_HEADERS: [&str; 3] = ["x-forwarded-for", "forwarded", "x-real-ip"];
+
+/// Who may read `metricsPath`: loopback peers by default, any peer with the
+/// bearer token when one is configured, or everyone when made public.
+#[derive(Clone, Debug)]
+struct MetricsAccess {
+    token: Option<String>,
+    public: bool,
+}
+
+impl MetricsAccess {
+    fn new(token: Option<String>, public: bool) -> Self {
+        Self {
+            token: token.filter(|token| !token.is_empty()),
+            public,
+        }
+    }
+
+    fn from_config(config: &ServerConfig) -> Self {
+        let token = std::env::var("PAM_METRICS_TOKEN")
+            .ok()
+            .filter(|token| !token.is_empty())
+            .or_else(|| config.metrics_token.clone());
+        let public = match std::env::var("PAM_METRICS_PUBLIC").as_deref() {
+            Ok("1" | "true") => true,
+            Ok("0" | "false") => false,
+            _ => config.metrics_public,
+        };
+        Self::new(token, public)
+    }
+
+    fn allows(&self, peer: std::net::IpAddr, headers: &HeaderMap) -> bool {
+        if let Some(token) = &self.token {
+            return headers
+                .get(http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .is_some_and(|supplied| constant_time_token_eq(token, supplied));
+        }
+        if self.public {
+            return true;
+        }
+        // A reverse proxy on the same host connects from loopback too: a
+        // request it forwarded is not a local scrape.
+        if FORWARDING_HEADERS
+            .iter()
+            .any(|name| headers.contains_key(*name))
+        {
+            return false;
+        }
+        match peer {
+            std::net::IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .map_or(v6.is_loopback(), |v4| v4.is_loopback()),
+            v4 => v4.is_loopback(),
+        }
+    }
+}
+
+/// The KiB permits of the request body budget: the configured
+/// `maxInflightBodyBytes`, or `PAM_MAX_INFLIGHT_BODY_BYTES` (0 disables).
+fn body_budget(config: &ServerConfig) -> Option<(Arc<Semaphore>, u32)> {
+    let bytes = std::env::var("PAM_MAX_INFLIGHT_BODY_BYTES")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(config.max_inflight_body_bytes);
+    if bytes == 0 {
+        return None;
+    }
+    let permits = u32::try_from(bytes.div_ceil(1024))
+        .unwrap_or(u32::MAX)
+        .max(1);
+    Some((Arc::new(Semaphore::new(permits as usize)), permits))
+}
+
+/// Reserves `length` bytes of the body budget for as long as PHP holds the
+/// body, waiting up to `timeout`. A body larger than the whole budget waits
+/// until it runs alone. `Err` when the budget stayed exhausted.
+async fn reserve_body_budget(
+    state: &ServerState,
+    length: usize,
+    timeout: Duration,
+) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, Response> {
+    let Some((budget, total)) = &state.body_budget else {
+        return Ok(None);
+    };
+    if length == 0 {
+        return Ok(None);
+    }
+    let permits = u32::try_from(length.div_ceil(1024))
+        .unwrap_or(u32::MAX)
+        .min(*total);
+    if let Ok(permit) = budget.clone().try_acquire_many_owned(permits) {
+        return Ok(Some(permit));
+    }
+    match tokio::time::timeout(timeout, budget.clone().acquire_many_owned(permits)).await {
+        Ok(Ok(permit)) => Ok(Some(permit)),
+        _ => {
+            let mut response = error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "worker request body budget exhausted",
+            );
+            response
+                .headers_mut()
+                .insert("retry-after", HeaderValue::from_static("1"));
+            Err(response)
+        }
+    }
 }
 
 async fn invoke_php_http_local(
@@ -2343,37 +3041,51 @@ async fn invoke_php_http_local(
     let body = request.body.as_ref();
     let request_id = request.request_id.as_str();
     let traceparent = request.traceparent.as_str();
-    let _request_slot = match state.request_slots.clone().try_acquire_owned() {
+    // A request slot stays held while a response streams (downloads, SSE,
+    // static files) or the PHP Fiber awaits I/O. With Laravel's single slot,
+    // rejecting here answered 503 to any request that reached a worker while
+    // it streamed; wait instead (bounded by the request timeout) so it is
+    // served next, like a busy Octane/FrankenPHP worker queues requests.
+    let slot_timeout = Duration::from_millis(state.config.request_timeout_ms);
+    // A free slot is taken without arming the timeout timer.
+    let free_slot = state.request_slots.clone().try_acquire_owned().ok();
+    let _request_slot = match free_slot {
+        Some(permit) => permit,
+        None => {
+            match tokio::time::timeout(slot_timeout, state.request_slots.clone().acquire_owned())
+                .await
+            {
+                Ok(Ok(permit)) => permit,
+                _ => {
+                    return (
+                        error_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "worker concurrent request limit reached",
+                        ),
+                        0,
+                    );
+                }
+            }
+        }
+    };
+    let _body_budget = match reserve_body_budget(state, body.len(), slot_timeout).await {
         Ok(permit) => permit,
-        Err(_) => {
-            return (
-                error_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "worker concurrent request limit reached",
-                ),
-                0,
-            );
-        }
+        Err(response) => return (response, 0),
     };
-    let mut normalized_headers = HashMap::<String, Vec<String>>::new();
-    for name in headers.keys() {
-        let values = headers
-            .get_all(name)
-            .iter()
-            .filter_map(|value| value.to_str().ok().map(str::to_owned))
-            .collect::<Vec<_>>();
-        normalized_headers.insert(name.as_str().to_owned(), values);
-    }
-    let headers_json = match serde_json::to_string(&normalized_headers) {
-        Ok(json) => json,
-        Err(error) => {
-            return (
-                internal_error(format!("cannot serialize request headers: {error}")),
-                0,
-            );
-        }
+    let encoded_headers = crate::protocol::encode_php_request_headers(headers);
+    let multipart_json = match request.upload.as_deref() {
+        Some(multipart) => match serde_json::to_string(multipart) {
+            Ok(json) => json,
+            Err(error) => {
+                return (
+                    internal_error(format!("cannot serialize request context: {error}")),
+                    0,
+                );
+            }
+        },
+        None => String::new(),
     };
-    let context = HttpRequestContext {
+    let context = php::HttpRequestMeta {
         protocol_version: match version {
             Version::HTTP_09 => "0.9",
             Version::HTTP_10 => "1.0",
@@ -2389,32 +3101,30 @@ async fn invoke_php_http_local(
         } else {
             "http"
         },
-        request_id,
         traceparent,
-    };
-    let context_json = match serde_json::to_string(&context) {
-        Ok(json) => json,
-        Err(error) => {
-            return (
-                internal_error(format!("cannot serialize request context: {error}")),
-                0,
-            );
-        }
+        multipart_json: &multipart_json,
+        public_request_id: request_identifier_str(headers).unwrap_or_default(),
     };
 
+    let _uploads = match RegisteredUploads::register(request.upload.clone()) {
+        Ok(uploads) => uploads,
+        Err(error) => return (internal_error(error), 0),
+    };
     let started = Instant::now();
+    let deadline_millis = worker_epoch_millis().saturating_add(state.config.request_timeout_ms);
     let _execution = PhpExecutionGuard::begin(state, request_id);
     let mut cancellation = PhpHttpDispatchGuard::new(request_id);
-    let mut envelope = match php::dispatch_http(
+    let call = crate::inline_serve::PhpCall::enter(deadline_millis, remote, version, request_id);
+    let dispatched = php::dispatch_http_native(
         method.as_str(),
         target,
-        &headers_json,
+        &encoded_headers,
         body,
-        &context_json,
+        &context,
         request_id,
-    )
-    .and_then(|json| parse_dispatch_envelope(&json))
-    {
+    );
+    drop(call);
+    let mut envelope = match dispatched.and_then(|json| parse_dispatch_envelope(&json)) {
         Ok(envelope) => envelope,
         Err(error) => return (internal_error(error), 0),
     };
@@ -2477,9 +3187,7 @@ async fn invoke_php_http_local(
                     PhpOperationKind::Stream => {
                         let remaining = timeout.saturating_sub(started.elapsed());
                         match wait_for_php_streams(&operation, remaining).await {
-                            Ok(timed_out) => {
-                                serde_json::json!({ "timedOut": timed_out }).to_string()
-                            }
+                            Ok(timed_out) => stream_wait_result(timed_out).to_owned(),
                             Err(error) => return (internal_error(error), 0),
                         }
                     }
@@ -2585,9 +3293,15 @@ async fn invoke_php_http_local(
                         );
                     }
                 };
-                envelope = match php::resume_http(request_id, body, &operation_result)
-                    .and_then(|json| parse_dispatch_envelope(&json))
-                {
+                let call = crate::inline_serve::PhpCall::enter(
+                    deadline_millis,
+                    remote,
+                    version,
+                    request_id,
+                );
+                let resumed = php::resume_http(request_id, body, &operation_result);
+                drop(call);
+                envelope = match resumed.and_then(|json| parse_dispatch_envelope(&json)) {
                     Ok(envelope) => envelope,
                     Err(error) => return (internal_error(error), 0),
                 };
@@ -2612,6 +3326,23 @@ struct PhpResponseStream {
     _request_slot: OwnedSemaphorePermit,
 }
 
+/// With HTTP served on the PHP thread (see `inline_serve`), a streamed
+/// chunk is only written when the connection task runs. PHP code that blocks
+/// between chunks (`usleep()`, a blocking query) would hold every chunk until
+/// the response ends, so the stream yields to the connection task (which
+/// writes what is queued: the head, a chunk) before PHP runs again.
+async fn inline_flush_point() {
+    if crate::inline_serve::enabled() {
+        for _ in 0..INLINE_FLUSH_YIELDS {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+/// Scheduler turns given to the connection task: one to receive the response
+/// head or chunk, one more to finish writing it.
+const INLINE_FLUSH_YIELDS: usize = 2;
+
 impl PhpResponseStream {
     async fn drive(self) {
         let Self {
@@ -2633,6 +3364,8 @@ impl PhpResponseStream {
             .response_bytes
             .fetch_add(initial_response_bytes as u64, Ordering::Relaxed);
         let mut sent_bytes = initial_response_bytes;
+        // The head reaches the client before PHP runs again (and may block).
+        inline_flush_point().await;
         let mut envelope = match php::resume_http(&request_id, &request_body, "null")
             .and_then(|json| parse_dispatch_envelope(&json))
         {
@@ -2716,6 +3449,8 @@ impl PhpResponseStream {
                                     {
                                         return;
                                     }
+                                    // The chunk is written before PHP produces the next one.
+                                    inline_flush_point().await;
                                     "null".to_owned()
                                 }
                                 Err(error) => serde_json::json!({ "error": error }).to_string(),
@@ -2737,9 +3472,7 @@ impl PhpResponseStream {
                         }
                         PhpOperationKind::Stream => {
                             match wait_for_php_streams(&operation, remaining).await {
-                                Ok(timed_out) => {
-                                    serde_json::json!({ "timedOut": timed_out }).to_string()
-                                }
+                                Ok(timed_out) => stream_wait_result(timed_out).to_owned(),
                                 Err(error) => serde_json::json!({ "error": error }).to_string(),
                             }
                         }
@@ -2825,6 +3558,9 @@ async fn websocket_upgrade(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
+    if !websocket_origin_allowed(&headers, &state.websocket_origins) {
+        return error_response(StatusCode::FORBIDDEN, "WebSocket origin is not allowed");
+    }
     let permit = match state.websocket_slots.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
@@ -3184,15 +3920,22 @@ async fn wait_for_observed_file_descriptor(
     readable: bool,
     writable: bool,
 ) -> Result<(), String> {
-    let descriptor = AsyncFd::new(ObservedFileDescriptor(file_descriptor)).map_err(|error| {
-        format!("cannot register PHP stream file descriptor {file_descriptor}: {error}")
-    })?;
     let interest = match (readable, writable) {
         (true, true) => Interest::READABLE.add(Interest::WRITABLE),
         (true, false) => Interest::READABLE,
         (false, true) => Interest::WRITABLE,
         (false, false) => return Err("PHP stream operation has no readiness interest".to_owned()),
     };
+    // SAFETY: the descriptor belongs to a PHP stream held by the suspended
+    // request Fiber. That Fiber resumes only after this future completes or is
+    // dropped (timeout or another descriptor becoming ready first), so the
+    // descriptor stays open and unchanged for the whole lifetime of `descriptor`.
+    let descriptor = unsafe {
+        AsyncFd::register_with_interest(ObservedFileDescriptor(file_descriptor), interest)
+    }
+    .map_err(|error| {
+        format!("cannot register PHP stream file descriptor {file_descriptor}: {error}")
+    })?;
     let _readiness = descriptor
         .ready(interest)
         .await
@@ -3200,10 +3943,36 @@ async fn wait_for_observed_file_descriptor(
     Ok(())
 }
 
+/// What PHP receives back from a stream wait (`resumeHttpDispatch()` knows
+/// both strings without decoding them).
+fn stream_wait_result(timed_out: bool) -> &'static str {
+    if timed_out {
+        r#"{"timedOut":true}"#
+    } else {
+        r#"{"timedOut":false}"#
+    }
+}
+
 async fn wait_for_php_streams(
     operation: &PhpOperation,
     request_remaining: Duration,
 ) -> Result<bool, String> {
+    let operation_timeout = Duration::from_micros(operation.delay_micros);
+    if let ([descriptor], []) | ([], [descriptor]) = (
+        operation.read_file_descriptors.as_slice(),
+        operation.write_file_descriptors.as_slice(),
+    ) {
+        // One socket (a database client waiting for its answer): no map, no boxed futures.
+        if *descriptor < 0 {
+            return Err(format!("invalid PHP file descriptor {descriptor}"));
+        }
+        let readable = operation.write_file_descriptors.is_empty();
+        let wait = wait_for_observed_file_descriptor(*descriptor, readable, !readable);
+        return match tokio::time::timeout(operation_timeout.min(request_remaining), wait).await {
+            Ok(result) => result.map(|()| false),
+            Err(_) => Ok(true),
+        };
+    }
     let mut descriptors = HashMap::<RawFd, (bool, bool)>::new();
     for file_descriptor in &operation.read_file_descriptors {
         if *file_descriptor < 0 {
@@ -3622,17 +4391,6 @@ impl PhpHttpResponse {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct HttpRequestContext<'a> {
-    protocol_version: &'a str,
-    remote_address: &'a str,
-    remote_port: u16,
-    scheme: &'a str,
-    request_id: &'a str,
-    traceparent: &'a str,
-}
-
 #[repr(i32)]
 #[derive(Clone, Copy)]
 enum InboundEventKind {
@@ -3808,13 +4566,19 @@ fn decode_hex(value: &str) -> Option<Vec<u8>> {
 }
 
 fn request_identifier(headers: &HeaderMap) -> Option<String> {
+    request_identifier_str(headers).map(str::to_owned)
+}
+
+/// The client's `X-Request-Id` when it is a safe correlation label. It is
+/// never used as a key inside the worker (see `allocate_request_id`).
+fn request_identifier_str(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get("x-request-id")?.to_str().ok()?;
     (value.len() <= 128
         && !value.is_empty()
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')))
-    .then(|| value.to_owned())
+    .then_some(value)
 }
 
 fn traceparent(headers: &HeaderMap, state: &ServerState) -> String {
@@ -3916,25 +4680,6 @@ fn header_bytes(headers: &HeaderMap) -> usize {
         .sum()
 }
 
-fn client_address(remote: SocketAddr, headers: &HeaderMap, trusted_proxies: &[String]) -> String {
-    let direct = remote.ip().to_string();
-    let trusted = trusted_proxies
-        .iter()
-        .any(|proxy| proxy == "*" || proxy == &direct);
-    if !trusted {
-        return direct;
-    }
-
-    headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
-        .map(str::to_owned)
-        .unwrap_or(direct)
-}
-
 fn allowed_cors_origin(headers: &HeaderMap, configured: &[String]) -> Option<String> {
     let origin = headers.get("origin")?.to_str().ok()?;
     configured
@@ -4012,6 +4757,100 @@ fn event_loop_lag_average_micros(total_micros: u64, samples: u64) -> f64 {
 mod tests {
     use super::*;
     use std::task::{Context, Poll};
+
+    #[test]
+    fn websocket_origins_allow_listed_and_same_host_pages() {
+        let headers = |origin: Option<&str>, host: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(http::header::HOST, host.parse().unwrap());
+            if let Some(origin) = origin {
+                headers.insert(http::header::ORIGIN, origin.parse().unwrap());
+            }
+            headers
+        };
+        let listed = vec!["https://app.example".to_owned()];
+        assert!(websocket_origin_allowed(
+            &headers(None, "api.example"),
+            &listed
+        ));
+        assert!(websocket_origin_allowed(
+            &headers(Some("https://app.example"), "api.example"),
+            &listed
+        ));
+        assert!(websocket_origin_allowed(
+            &headers(Some("https://api.example"), "api.example"),
+            &[]
+        ));
+        assert!(!websocket_origin_allowed(
+            &headers(Some("https://evil.example"), "api.example"),
+            &listed
+        ));
+        assert!(!websocket_origin_allowed(
+            &headers(Some("null"), "api.example"),
+            &listed
+        ));
+        assert!(!websocket_origin_allowed(
+            &headers(Some("https://api.example.evil"), "api.example"),
+            &listed
+        ));
+        assert!(websocket_origin_allowed(
+            &headers(Some("https://evil.example"), "api.example"),
+            &["*".to_owned()]
+        ));
+    }
+
+    #[test]
+    fn metrics_are_private_unless_configured() {
+        let local: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let remote: std::net::IpAddr = "203.0.113.5".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        let private = MetricsAccess::new(None, false);
+        assert!(private.allows(local, &headers));
+        assert!(!private.allows(remote, &headers));
+        assert!(!private.allows("::ffff:203.0.113.5".parse().unwrap(), &headers));
+        let mut proxied = HeaderMap::new();
+        proxied.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.5"));
+        assert!(
+            !private.allows(local, &proxied),
+            "a same-host reverse proxy is not a local scrape"
+        );
+        let public = MetricsAccess::new(None, true);
+        assert!(public.allows(remote, &headers));
+        let token = MetricsAccess::new(Some("secret-token".to_owned()), false);
+        assert!(!token.allows(local, &headers));
+        headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer secret-token"),
+        );
+        assert!(token.allows(remote, &headers));
+    }
+
+    #[test]
+    fn rate_limiter_bounds_tracked_clients_without_scanning_every_request() {
+        let mut limiter = RateLimiter::default();
+        let start = Instant::now();
+        // Distinct (possibly forged) clients inside one window cannot grow
+        // the table without bound; past the cap a new client is limited.
+        for index in 0..(RATE_LIMIT_MAX_CLIENTS + 1_000) {
+            limiter.limited(
+                &format!("198.51.{}.{}", index / 256, index % 256),
+                10,
+                start,
+            );
+        }
+        assert!(limiter.buckets.len() <= RATE_LIMIT_MAX_CLIENTS);
+        assert!(limiter.limited("203.0.113.1", 10, start));
+        // A known client keeps its bucket.
+        assert!(!limiter.limited("198.51.0.0", 10, start + Duration::from_millis(500)));
+        // Idle buckets are swept once the window passed.
+        let later = start + Duration::from_secs(3);
+        assert!(!limiter.limited("203.0.113.1", 10, later));
+        assert_eq!(limiter.buckets.len(), 1);
+        // Within one second there is no further sweep (no O(n) per request).
+        assert_eq!(limiter.last_sweep, Some(later));
+        limiter.limited("203.0.113.2", 10, later + Duration::from_millis(10));
+        assert_eq!(limiter.last_sweep, Some(later));
+    }
 
     struct PendingOperation(Arc<AtomicBool>);
 

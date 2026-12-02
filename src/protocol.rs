@@ -8,6 +8,37 @@ const MAX_NATIVE_HEADER_NAMES: usize = 256;
 const MAX_NATIVE_HEADER_VALUES: usize = 256;
 const MAX_NATIVE_RESPONSE_CHUNKS: usize = 4_096;
 
+/// Request headers for `pam_php_dispatch_http_native`: native-endian u32
+/// name count, then per name its length and bytes, value count and each
+/// value's length and bytes. Names are lowercase (`http` normalizes them);
+/// values that are not visible ASCII are skipped, as the JSON envelope did.
+pub fn encode_php_request_headers(headers: &http::HeaderMap) -> Vec<u8> {
+    fn push_bytes(output: &mut Vec<u8>, bytes: &[u8]) {
+        output.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_ne_bytes());
+        output.extend_from_slice(bytes);
+    }
+    let mut output = Vec::with_capacity(512);
+    output.extend_from_slice(
+        &u32::try_from(headers.keys_len())
+            .unwrap_or(u32::MAX)
+            .to_ne_bytes(),
+    );
+    for name in headers.keys() {
+        push_bytes(&mut output, name.as_str().as_bytes());
+        let count_offset = output.len();
+        output.extend_from_slice(&0u32.to_ne_bytes());
+        let mut count = 0u32;
+        for value in headers.get_all(name) {
+            if let Ok(value) = value.to_str() {
+                push_bytes(&mut output, value.as_bytes());
+                count += 1;
+            }
+        }
+        output[count_offset..count_offset + 4].copy_from_slice(&count.to_ne_bytes());
+    }
+    output
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(try_from = "u8")]
@@ -147,12 +178,54 @@ pub(crate) fn parse_dispatch_envelope(payload: &[u8]) -> Result<PhpDispatchEnvel
             operation: None,
         });
     }
+    if let Some(wait) = payload.strip_prefix(&[0x89, b'P', b'A', b'M', 2]) {
+        return parse_binary_socket_wait(wait);
+    }
     let envelope: JsonPhpDispatchEnvelope = serde_json::from_slice(payload)
         .map_err(|error| format!("invalid PHP dispatch envelope: {error}"))?;
     Ok(PhpDispatchEnvelope {
         state: envelope.state,
         response: envelope.response.map(JsonPhpHttpResponse::into_php),
         operation: envelope.operation,
+    })
+}
+
+/// A suspension waiting for one socket (`Pam\\Async\\socketReady()`): interest
+/// (1 readable, 2 writable), descriptor (u32 LE) and timeout in microseconds
+/// (u64 LE). Same operation as the JSON `stream` kind with one descriptor.
+fn parse_binary_socket_wait(payload: &[u8]) -> Result<PhpDispatchEnvelope, String> {
+    let invalid = || "invalid PHP socket wait".to_owned();
+    if payload.len() != 13 {
+        return Err(invalid());
+    }
+    let interest = payload[0];
+    let descriptor = u32::from_le_bytes(payload[1..5].try_into().map_err(|_| invalid())?);
+    let descriptor = RawFd::try_from(descriptor).map_err(|_| invalid())?;
+    let delay_micros = u64::from_le_bytes(payload[5..13].try_into().map_err(|_| invalid())?);
+    let (read_file_descriptors, write_file_descriptors) = match interest {
+        1 => (vec![descriptor], Vec::new()),
+        2 => (Vec::new(), vec![descriptor]),
+        _ => return Err(invalid()),
+    };
+    Ok(PhpDispatchEnvelope {
+        state: PhpDispatchState::Suspended,
+        response: None,
+        operation: Some(PhpOperation {
+            kind: PhpOperationKind::Stream,
+            delay_micros,
+            read_file_descriptors,
+            write_file_descriptors,
+            host: None,
+            path: None,
+            data: None,
+            atomic: false,
+            arguments: Vec::new(),
+            stdin: None,
+            max_output_bytes: default_native_output_limit(),
+            signal: None,
+            response: None,
+            chunk: None,
+        }),
     })
 }
 

@@ -4,9 +4,26 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// `eprintln!` with a single write(2) per line. Worker processes share the
+/// master's console; std's `eprintln!` writes each formatted piece
+/// separately, so lines of workers starting together interleaved.
+macro_rules! eprintln {
+    () => {{
+        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), b"\n");
+    }};
+    ($($arg:tt)*) => {{
+        let mut line = format!($($arg)*);
+        line.push('\n');
+        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), line.as_bytes());
+    }};
+}
+
 mod admin_auth;
 mod api_generator;
+#[cfg(target_os = "linux")]
+mod balance;
 mod catalog;
+mod client_ip;
 mod cluster;
 mod commands;
 mod composer;
@@ -19,23 +36,40 @@ mod doctor_contract;
 mod ecosystem;
 mod editor;
 mod extension_profile;
+mod http_serve;
 mod ingress;
+mod inline_serve;
+#[cfg(target_os = "linux")]
+mod listener_registry;
 mod manager_dashboard;
+mod native_pg;
+mod native_shared;
+mod native_targets;
 mod otlp;
+mod page_cache;
+mod pg_client;
 mod php;
+mod prefork;
 mod process_manager;
 mod project;
 mod prometheus;
 mod protocol;
 mod quality;
+mod remote_deploy;
 mod resource_monitor;
 mod self_update;
 mod server;
+#[cfg(target_os = "linux")]
+mod shared_memory_server;
+mod shared_table;
 mod ship;
 mod support;
+mod task_workers;
 mod terminal;
 mod timeline;
 mod traffic;
+mod upload;
+mod web_starter;
 mod worker_state;
 
 const EX_NOINPUT: u8 = 66;
@@ -78,6 +112,11 @@ fn run() -> Result<u8, CliError> {
     let mut raw_args = env::args_os().peekable();
     let executable = raw_args.next().unwrap_or_else(|| OsString::from("pam"));
     let Some(mut script_arg) = raw_args.next() else {
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin())
+            && let Some(script) = read_stdin_script().map_err(CliError::Commands)?
+        {
+            return run_stdin_script(&executable, script, Vec::new());
+        }
         if terminal::Terminal::stdout().interactive() {
             return terminal::launcher(&executable).map_err(CliError::Commands);
         }
@@ -92,24 +131,26 @@ fn run() -> Result<u8, CliError> {
 
     let mut ini_entries = Vec::new();
     let mut ini_file = None::<OsString>;
+    let mut ignore_ini = false;
     loop {
+        if script_arg == "-n" {
+            ignore_ini = true;
+            script_arg = raw_args.next().unwrap_or_else(|| OsString::from("-"));
+            continue;
+        }
         if script_arg == "-c" {
             ini_file = Some(
                 raw_args
                     .next()
                     .ok_or_else(|| CliError::Commands("-c requires a php.ini path".to_owned()))?,
             );
-            script_arg = raw_args.next().ok_or_else(|| {
-                CliError::Commands("a PHP script or -r is required after -c".to_owned())
-            })?;
+            script_arg = raw_args.next().unwrap_or_else(|| OsString::from("-"));
             continue;
         }
         if script_arg.to_string_lossy().starts_with("-c") && script_arg.to_string_lossy().len() > 2
         {
             ini_file = Some(OsString::from(&script_arg.to_string_lossy()[2..]));
-            script_arg = raw_args.next().ok_or_else(|| {
-                CliError::Commands("a PHP script or -r is required after -c".to_owned())
-            })?;
+            script_arg = raw_args.next().unwrap_or_else(|| OsString::from("-"));
             continue;
         }
         let directive = if script_arg == "-d" || script_arg == "--define" {
@@ -134,13 +175,22 @@ fn run() -> Result<u8, CliError> {
             return Err(CliError::Commands("invalid -d directive".to_owned()));
         }
         ini_entries.push(directive);
-        script_arg = raw_args.next().ok_or_else(|| {
-            CliError::Commands("a PHP script or -r is required after -d".to_owned())
-        })?;
+        // Like PHP CLI, a missing script means "read the script from stdin"
+        // (PHPUnit process isolation relies on this).
+        script_arg = raw_args.next().unwrap_or_else(|| OsString::from("-"));
     }
     if !ini_entries.is_empty() {
         // SAFETY: CLI parsing happens before PHP or the Tokio runtime starts threads.
         unsafe { env::set_var("PAM_INI_ENTRIES", ini_entries.join("\n") + "\n") };
+    }
+    if ignore_ini {
+        // PHP CLI workers use `-n` to isolate extension and ini discovery.
+        // Parsing happens before PHP or any worker threads are initialized.
+        unsafe {
+            env::remove_var("PHPRC");
+            env::set_var("PHP_INI_SCAN_DIR", "");
+            env::set_var("PAM_INI_IGNORE", "1");
+        }
     }
     if let Some(ini_file) = ini_file {
         let ini_file = ini_file
@@ -151,6 +201,21 @@ fn run() -> Result<u8, CliError> {
         }
         // SAFETY: CLI parsing occurs before PHP or worker threads are initialized.
         unsafe { env::set_var("PHPRC", ini_file) };
+    }
+
+    if script_arg == "-f" {
+        script_arg = raw_args
+            .next()
+            .ok_or_else(|| CliError::Commands("-f requires a PHP script".to_owned()))?;
+    }
+    if script_arg == "-" {
+        let script = read_stdin_script()
+            .map_err(CliError::Commands)?
+            .unwrap_or_default();
+        let arguments = raw_args
+            .skip_while(|argument| argument == "--")
+            .collect::<Vec<_>>();
+        return run_stdin_script(&executable, script, arguments);
     }
 
     if script_arg == "--help" || script_arg == "-h" {
@@ -266,13 +331,19 @@ fn run() -> Result<u8, CliError> {
         ));
     }
 
-    if let Some(context) = current_project()
-        && let Some(command) = project::registered_commands(&context)
-            .map_err(CliError::Commands)?
+    if let Some(context) = current_project() {
+        let commands = project::registered_commands(&context).map_err(CliError::Commands)?;
+        let requested = script_arg.to_string_lossy();
+        let command_name = project_command_alias(context.kind, requested.as_ref());
+        if command_name != requested {
+            eprintln!("PAM Native uses `pam dev`; forwarding `{requested}` to it.");
+        }
+        if let Some(command) = commands
             .into_iter()
-            .find(|command| command.name == script_arg.to_string_lossy())
-    {
-        return run_registered_command(&executable, &context, &command, raw_args.collect());
+            .find(|command| command.name == command_name)
+        {
+            return run_registered_command(&executable, &context, &command, raw_args.collect());
+        }
     }
 
     if script_arg == "editor:install" {
@@ -369,6 +440,31 @@ fn run() -> Result<u8, CliError> {
         } else {
             None
         };
+        if let Some(context) = cleanable_context.as_ref()
+            && context.kind == project::ProjectKind::Desktop
+        {
+            let desktop = project::registered_commands(context)
+                .map_err(CliError::Commands)?
+                .into_iter()
+                .find(|command| command.name == "desktop")
+                .ok_or_else(|| {
+                    CliError::Commands(
+                        "PAM Desktop is not installed; run `pam composer install` and retry `pam dev`"
+                            .to_owned(),
+                    )
+                })?;
+            let mut arguments = raw_args.collect::<Vec<_>>();
+            if arguments.is_empty() {
+                arguments.push(OsString::from("."));
+            }
+            arguments.insert(0, OsString::from("dev"));
+            let outcome = run_registered_command(&executable, context, &desktop, arguments);
+            return finish_dev_with_artifact_budget(
+                cleanable_context.as_ref(),
+                artifact_budget,
+                outcome,
+            );
+        }
         let dev_script = raw_args
             .next()
             .unwrap_or_else(|| OsString::from("index.php"));
@@ -611,6 +707,10 @@ fn run() -> Result<u8, CliError> {
         return process_manager::run(&executable, &command, raw_args).map_err(CliError::Commands);
     }
 
+    if script_arg == "cache:purge" {
+        return page_cache::cli(raw_args).map_err(CliError::Commands);
+    }
+
     if script_arg == "timeline" {
         return timeline::run(raw_args).map_err(CliError::Commands);
     }
@@ -648,6 +748,25 @@ fn run() -> Result<u8, CliError> {
         } else {
             commands::inspect(&executable, &script, &arguments).map_err(CliError::Commands)
         };
+    }
+
+    if (script_arg == "views:check" || script_arg == "deploy:remote")
+        && raw_args
+            .peek()
+            .is_some_and(|argument| argument == "--help" || argument == "-h")
+    {
+        terminal::print_command_help(&executable, &script_arg.to_string_lossy());
+        return Ok(0);
+    }
+
+    if script_arg == "views:check" {
+        let arguments = raw_args.collect::<Vec<_>>();
+        return commands::views_check(&executable, Path::new("."), arguments)
+            .map_err(CliError::Commands);
+    }
+
+    if script_arg == "deploy:remote" {
+        return remote_deploy::run(raw_args.collect()).map_err(CliError::Commands);
     }
 
     if script_arg == "test" {
@@ -786,7 +905,7 @@ fn run() -> Result<u8, CliError> {
                 "--template" => {
                     let value = raw_args.next().ok_or_else(|| {
                         CliError::Commands(
-                            "--template requires raw, http, laravel, desktop, native, native-ui, or product"
+                            "--template requires raw, api, web, laravel, desktop, native, native-ui, or product"
                                 .to_owned(),
                         )
                     })?;
@@ -837,7 +956,9 @@ fn run() -> Result<u8, CliError> {
                 }
                 "--platform" => {
                     let value = raw_args.next().ok_or_else(|| {
-                        CliError::Commands("--platform requires android, ios, or all".to_owned())
+                        CliError::Commands(
+                            "--platform requires android, ios, android-tv, or all".to_owned(),
+                        )
                     })?;
                     mobile_platforms = commands::MobilePlatform::parse(&value.to_string_lossy())
                         .map_err(CliError::Commands)?;
@@ -983,6 +1104,9 @@ fn run() -> Result<u8, CliError> {
                 paths.push(argument);
             }
         }
+        if paths.is_empty() {
+            paths.push(OsString::from("src"));
+        }
         return quality::format(&executable, &context.root, check, paths)
             .map_err(CliError::Commands);
     }
@@ -1015,6 +1139,32 @@ fn run() -> Result<u8, CliError> {
             CliError::Commands("`pam outdated` must run inside a PAM project".to_owned())
         })?;
         return quality::outdated(&executable, &context.root, direct).map_err(CliError::Commands);
+    }
+
+    if script_arg == "production" {
+        let action = raw_args.next().ok_or_else(|| {
+            CliError::Commands("usage: pam production certify [options]".to_owned())
+        })?;
+        if action != "certify" {
+            return Err(CliError::Commands(format!(
+                "unknown production action: {}; expected certify",
+                action.to_string_lossy()
+            )));
+        }
+        let context = current_project().ok_or_else(|| {
+            CliError::Commands("`pam production certify` must run inside a PAM project".to_owned())
+        })?;
+        let command = project::registered_commands(&context)
+            .map_err(CliError::Commands)?
+            .into_iter()
+            .find(|command| command.name == "production:certify")
+            .ok_or_else(|| {
+                CliError::Commands(
+                    "this project does not provide production certification; install pushinbr/pam-native"
+                        .to_owned(),
+                )
+            })?;
+        return run_registered_command(&executable, &context, &command, raw_args.collect());
     }
 
     if script_arg == "release" {
@@ -1173,6 +1323,37 @@ fn run() -> Result<u8, CliError> {
                 script_arg.to_string_lossy()
             ))
         })?;
+        if capability == "target" {
+            let target = raw_args
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .ok_or_else(|| {
+                    CliError::Commands(format!(
+                        "pam {} target requires a target: android, ios, android-tv, tizen or webos",
+                        script_arg.to_string_lossy()
+                    ))
+                })?;
+            if raw_args.next().is_some() {
+                return Err(CliError::Commands(format!(
+                    "pam {} target accepts one target at a time",
+                    script_arg.to_string_lossy()
+                )));
+            }
+            let context = current_project()
+                .filter(|context| context.root.join("pam-native.json").is_file())
+                .ok_or_else(|| {
+                    CliError::Commands(format!(
+                        "`pam {} target` must run inside a PAM Native app (pam-native.json)",
+                        script_arg.to_string_lossy()
+                    ))
+                })?;
+            return if script_arg == "add" {
+                native_targets::add(&context.root, &target)
+            } else {
+                native_targets::remove(&context.root, &target)
+            }
+            .map_err(CliError::Commands);
+        }
         if raw_args.next().is_some() {
             return Err(CliError::Commands(format!(
                 "pam {} accepts one capability at a time",
@@ -1295,6 +1476,14 @@ fn run() -> Result<u8, CliError> {
         return run_script(&executable, &script, raw_args.collect());
     }
 
+    if script_arg == "__zygote" {
+        let worker_script = raw_args
+            .next()
+            .ok_or_else(|| CliError::Cluster("worker script is missing".to_owned()))?;
+        let script = resolve_script(&worker_script)?;
+        return run_zygote(&script, raw_args.collect());
+    }
+
     if let Some(context) = current_project() {
         let command_name = script_arg.to_string_lossy();
         if let Some(command) = project::registered_commands(&context)
@@ -1307,7 +1496,30 @@ fn run() -> Result<u8, CliError> {
     }
     let script = resolve_script(&script_arg)?;
     let script_args = raw_args.collect::<Vec<_>>();
+    if script.file_name() == Some(OsStr::new("artisan")) {
+        enter_artisan_console_identity(&script_args);
+    }
     run_script(&executable, &script, script_args)
+}
+
+/// `pam artisan ...` runs with PHP CLI identity, exactly like `pam start
+/// artisan`. Laravel only detects the console for the cli/phpdbg SAPIs, and
+/// packages such as Reverb, Filament and Livewire register their Artisan
+/// commands (or publishables) only when `runningInConsole()` is true.
+fn enter_artisan_console_identity(arguments: &[OsString]) {
+    if arguments
+        .first()
+        .is_some_and(|command| command == "pam:octane")
+    {
+        enable_server_opcache();
+    }
+    // SAFETY: called before PHP initializes or any thread is started.
+    unsafe {
+        env::set_var("PAM_CLI_MODE", "1");
+        if env::var_os("APP_RUNNING_IN_CONSOLE").is_none() {
+            env::set_var("APP_RUNNING_IN_CONSOLE", "true");
+        }
+    }
 }
 
 fn current_project() -> Option<project::ProjectContext> {
@@ -1343,8 +1555,116 @@ fn run_script(
     script: &Path,
     script_args: Vec<OsString>,
 ) -> Result<u8, CliError> {
-    let mut php =
+    let php =
         php::PhpRuntime::initialize(executable, script, &script_args).map_err(CliError::Runtime)?;
+    run_initialized_script(php, script)
+}
+
+/// Starts the Zend engine once and forks HTTP workers on the master's request,
+/// so all workers of a generation share one OPcache/JIT segment. In the
+/// post-boot mode the zygote also boots the application before forking.
+#[cfg(target_os = "linux")]
+fn run_zygote(script: &Path, script_args: Vec<OsString>) -> Result<u8, CliError> {
+    let channel = prefork::Channel::claim().map_err(CliError::Cluster)?;
+    let mode = env::var(prefork::BOOT_MODE_ENV)
+        .ok()
+        .and_then(|value| prefork::BootMode::parse(&value))
+        .unwrap_or(prefork::BootMode::Engine);
+    // SAFETY: single-threaded; workers inherit the mode only for diagnostics.
+    unsafe { env::set_var(prefork::BOOT_MODE_ENV, mode.as_str()) };
+    let engine = php::PhpEngine::start(script, &script_args).map_err(CliError::Runtime)?;
+    if mode == prefork::BootMode::Engine {
+        return match prefork::serve(channel, engine, |engine| {
+            engine.adopt_after_fork();
+            Ok(())
+        })
+        .map_err(CliError::Cluster)?
+        {
+            prefork::ZygoteOutcome::Exit => Ok(0),
+            prefork::ZygoteOutcome::Worker(engine) => {
+                let php = engine.into_runtime(true).map_err(CliError::Runtime)?;
+                run_initialized_script(php, script)
+            }
+        };
+    }
+
+    let started = std::time::Instant::now();
+    let booted = boot_application_for_fork(engine, script, &channel);
+    let (php, config) = match booted {
+        Ok(booted) => booted,
+        Err(reason) => {
+            return Err(CliError::Cluster(channel.reexec_engine_mode(&reason)));
+        }
+    };
+    eprintln!(
+        "pam: post-boot zygote ready in {} ms; forking workers from the booted application",
+        started.elapsed().as_millis()
+    );
+    match prefork::serve(channel, php, |php| {
+        let reopened = prefork::fork_hygiene::reopen_regular_files();
+        if reopened > 0 && env::var_os("PAM_PREFORK_DEBUG").is_some() {
+            eprintln!("pam: worker reopened {reopened} inherited file(s)");
+        }
+        php.after_fork()
+    })
+    .map_err(CliError::Cluster)?
+    {
+        prefork::ZygoteOutcome::Exit => {
+            // The zygote's copy of the application never served a request;
+            // its shutdown hooks must not run (workers own the application).
+            // SAFETY: leave without PHP shutdown or Rust destructors.
+            unsafe { libc::_exit(0) }
+        }
+        prefork::ZygoteOutcome::Worker(php) => {
+            server::run(config).map_err(CliError::Server)?;
+            drop(php);
+            Ok(0)
+        }
+    }
+}
+
+/// Boots the application in the zygote and makes the booted state safe to
+/// fork. Any `Err` is a reason to fall back to pre-boot forking.
+#[cfg(target_os = "linux")]
+fn boot_application_for_fork(
+    engine: php::PhpEngine,
+    script: &Path,
+    channel: &prefork::Channel,
+) -> Result<(php::PhpRuntime, php::ServerConfig), String> {
+    let mut php = engine
+        .into_runtime(true)
+        .map_err(|error| format!("the runtime failed to start: {error}"))?;
+    sanitize_package_command_environment();
+    let status = php
+        .execute_file(script)
+        .map_err(|error| format!("the application failed to boot: {error}"))?;
+    if status != 0 {
+        return Err(format!("the application boot exited with status {status}"));
+    }
+    let config = php
+        .server_config()
+        .map_err(|error| format!("cannot read the server configuration: {error}"))?
+        .ok_or_else(|| "the script did not start an HTTP server".to_owned())?;
+    php.prepare_fork()?;
+    prefork::ensure_single_threaded()?;
+    for socket in prefork::fork_hygiene::disconnect_inherited_sockets(&channel.descriptors()) {
+        eprintln!(
+            "pam: post-boot zygote closed a {} left open after boot (fd {}); workers reconnect on first use",
+            socket.description, socket.fd
+        );
+    }
+    Ok((php, config))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_zygote(_script: &Path, _script_args: Vec<OsString>) -> Result<u8, CliError> {
+    Err(CliError::Cluster(
+        "prefork workers are only supported on Linux".to_owned(),
+    ))
+}
+
+fn run_initialized_script(mut php: php::PhpRuntime, script: &Path) -> Result<u8, CliError> {
+    sanitize_package_command_environment();
     let status = php.execute_file(script).map_err(CliError::Runtime)?;
 
     if status != 0 {
@@ -1356,6 +1676,23 @@ fn run_script(
     }
 
     Ok(0)
+}
+
+fn sanitize_package_command_environment() {
+    if env::var_os("PAM_PACKAGE_COMMAND").is_none() {
+        return;
+    }
+    // A Composer binary using `#!/usr/bin/env php` can re-enter through the
+    // packaged PAM PHP launcher. Its private loader path is needed until the
+    // embedded PHP runtime and extensions are initialized above, but package
+    // code and every process it creates must see the host toolchain instead.
+    // SAFETY: command dispatch and embedded PHP initialization happen before
+    // PAM starts application worker threads.
+    unsafe {
+        env::remove_var("LD_LIBRARY_PATH");
+        env::remove_var("DYLD_LIBRARY_PATH");
+        env::remove_var("PAM_PACKAGE_COMMAND");
+    }
 }
 
 fn run_registered_command(
@@ -1389,7 +1726,32 @@ fn run_registered_command(
             process
                 .args(arguments)
                 .current_dir(&context.root)
-                .env("PAM_BINARY", pam_executable);
+                .env("PAM_BINARY", pam_executable)
+                .env("PAM_PACKAGE_COMMAND", "1")
+                // The packaged PAM launcher needs private shared libraries while
+                // loading the embedded runtime. Those loader paths must not leak
+                // into package-owned executables: their descendants (curl,
+                // Gradle, git, and platform SDK tools) must resolve against the
+                // host toolchain rather than PAM's private distribution.
+                .env_remove("LD_LIBRARY_PATH")
+                .env_remove("DYLD_LIBRARY_PATH")
+                // Composer executable proxies commonly use `#!/usr/bin/env php`.
+                // Never feed PAM's embedded PHP 8.5 ini to a different host CLI.
+                .env_remove("PHPRC")
+                .env("PHP_INI_SCAN_DIR", "");
+            if env::var_os("PAM_NATIVE_HOME").is_none() {
+                let composer_sdk = context.root.join("vendor/pushinbr/pam-native");
+                if context.kind == project::ProjectKind::Native
+                    && composer_sdk.join("android/settings.gradle.kts").is_file()
+                {
+                    process.env("PAM_NATIVE_HOME", composer_sdk);
+                } else if let Some(pam_home) = env::var_os("PAM_HOME") {
+                    let bundled_sdk = PathBuf::from(pam_home).join("native");
+                    if bundled_sdk.is_dir() {
+                        process.env("PAM_NATIVE_HOME", bundled_sdk);
+                    }
+                }
+            }
             process.envs(&command.environment);
             let status = process.status().map_err(|error| {
                 CliError::Commands(format!(
@@ -1400,6 +1762,63 @@ fn run_registered_command(
             Ok(status.code().unwrap_or(EX_SOFTWARE as i32) as u8)
         }
     }
+}
+
+fn project_command_alias(kind: project::ProjectKind, requested: &str) -> &str {
+    if kind == project::ProjectKind::Native && matches!(requested, "serve" | "start") {
+        "dev"
+    } else {
+        requested
+    }
+}
+
+/// Reads a PHP script from stdin; `None` when stdin is empty.
+fn read_stdin_script() -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+
+    const MAX_STDIN_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+    let mut source = Vec::new();
+    std::io::stdin()
+        .take(MAX_STDIN_SCRIPT_BYTES + 1)
+        .read_to_end(&mut source)
+        .map_err(|error| format!("cannot read PHP script from stdin: {error}"))?;
+    if source.len() as u64 > MAX_STDIN_SCRIPT_BYTES {
+        return Err("PHP script on stdin exceeds 64 MiB".to_owned());
+    }
+    Ok((!source.is_empty()).then_some(source))
+}
+
+/// Executes stdin code like `php` does: the code is materialized in a private
+/// temporary file (PHP needs a real path for the Embed SAPI) and removed after.
+fn run_stdin_script(
+    executable: &OsStr,
+    source: Vec<u8>,
+    arguments: Vec<OsString>,
+) -> Result<u8, CliError> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let path = env::temp_dir().join(format!("pam-stdin-{}-{nonce}.php", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let written = options
+        .open(&path)
+        .and_then(|mut file| file.write_all(&source));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&path);
+        return Err(CliError::Commands(format!(
+            "cannot stage PHP script from stdin: {error}"
+        )));
+    }
+    let result = run_script(executable, &path, arguments);
+    let _ = fs::remove_file(&path);
+    result
 }
 
 fn resolve_script(script: &OsStr) -> Result<PathBuf, CliError> {
@@ -1457,21 +1876,21 @@ fn benchmark_options(
 
 fn finish_dev_with_artifact_budget(
     context: Option<&project::ProjectContext>,
-    budget: Option<u64>,
+    _budget: Option<u64>,
     outcome: Result<u8, CliError>,
 ) -> Result<u8, CliError> {
-    let cleanup = match (context, budget) {
-        (Some(context), Some(budget)) => project::enforce_dev_artifact_budget(context, budget),
-        _ => Ok(None),
+    let cleanup = match context {
+        Some(context) => project::clean_after_dev(context).map(|_| ()),
+        None => Ok(()),
     };
     match (outcome, cleanup) {
         (Err(error), Err(cleanup_error)) => {
             eprintln!("PAM could not complete the post-dev artifact check: {cleanup_error}");
             Err(error)
         }
-        (Err(error), Ok(_)) => Err(error),
+        (Err(error), Ok(())) => Err(error),
         (Ok(_), Err(error)) => Err(CliError::Commands(error)),
-        (Ok(code), Ok(_)) => Ok(code),
+        (Ok(code), Ok(())) => Ok(code),
     }
 }
 
@@ -1601,15 +2020,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn post_dev_budget_removes_outputs_created_during_the_session() {
+    fn native_server_commands_use_the_single_development_flow() {
+        assert_eq!(
+            project_command_alias(project::ProjectKind::Native, "serve"),
+            "dev"
+        );
+        assert_eq!(
+            project_command_alias(project::ProjectKind::Native, "start"),
+            "dev"
+        );
+        assert_eq!(
+            project_command_alias(project::ProjectKind::Api, "start"),
+            "start"
+        );
+    }
+
+    #[test]
+    fn post_dev_cleanup_removes_outputs_even_below_the_budget() {
         let root =
             std::env::temp_dir().join(format!("pam-post-dev-budget-{}", std::process::id(),));
         let artifact = root.join("target/debug/deps/session.bin");
         fs::create_dir_all(artifact.parent().unwrap()).unwrap();
         fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
         let file = fs::File::create(&artifact).unwrap();
-        file.set_len(project::DEFAULT_DEV_ARTIFACT_BUDGET_BYTES + 1)
-            .unwrap();
+        file.set_len(1).unwrap();
         let context = project::ProjectContext {
             root: root.clone(),
             kind: project::ProjectKind::Raw,
@@ -1624,6 +2058,31 @@ mod tests {
             .unwrap(),
             0,
         );
+        assert!(!root.join("target").exists());
+        assert!(root.join("Cargo.toml").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn post_dev_cleanup_preserves_the_original_failure() {
+        let root =
+            std::env::temp_dir().join(format!("pam-post-dev-failure-{}", std::process::id()));
+        let artifact = root.join("target/debug/session.bin");
+        fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+        fs::write(&artifact, b"regenerable").unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+        let context = project::ProjectContext {
+            root: root.clone(),
+            kind: project::ProjectKind::Raw,
+        };
+
+        let result = finish_dev_with_artifact_budget(
+            Some(&context),
+            Some(project::DEFAULT_DEV_ARTIFACT_BUDGET_BYTES),
+            Err(CliError::Commands("dev failed".to_owned())),
+        );
+
+        assert!(matches!(result, Err(CliError::Commands(message)) if message == "dev failed"));
         assert!(!root.join("target").exists());
         assert!(root.join("Cargo.toml").is_file());
         fs::remove_dir_all(root).unwrap();

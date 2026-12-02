@@ -9,11 +9,11 @@
             "description": "Stable PHP contracts for packages that extend the PAM runtime."
         },
         {
-            "name": "pushinbr/pam-http",
-            "path": "packages/http",
-            "repository": "pam-http",
-            "deploySecret": "PAM_API_DEPLOY_KEY",
-            "description": "Elegant HTTP routing and middleware for the PAM runtime."
+            "name": "pushinbr/nimbus",
+            "path": "packages/nimbus",
+            "repository": "nimbus",
+            "deploySecret": "NIMBUS_DEPLOY_KEY",
+            "description": "Nimbus: the API-first PHP framework for the PAM runtime."
         },
         {
             "name": "pushinbr/pam-socket",
@@ -51,18 +51,109 @@
             "description": "Compatibility package for pushinbr/pam-http-testing."
         },
         {
-            "name": "pushinbr/pam-skeleton",
+            "name": "pushinbr/nimbus-skeleton",
             "path": "packages/skeleton",
-            "repository": "pam-skeleton",
-            "deploySecret": "PAM_SKELETON_DEPLOY_KEY",
-            "description": "Production-ready starter application for the PAM runtime."
+            "repository": "nimbus-skeleton",
+            "deploySecret": "NIMBUS_SKELETON_DEPLOY_KEY",
+            "description": "Starter API application for Nimbus on the PAM runtime."
         },
         {
-            "name": "pushinbr/pam-octane",
-            "path": "packages/octane",
-            "repository": "pam-octane",
-            "deploySecret": "PAM_OCTANE_DEPLOY_KEY",
-            "description": "Laravel Octane bridge for the PAM runtime."
+            "name": "pushinbr/nimbus-rector",
+            "path": "packages/nimbus-rector",
+            "repository": "nimbus-rector",
+            "deploySecret": "NIMBUS_RECTOR_DEPLOY_KEY",
+            "description": "Rector rules that rewrite the mechanical parts of a Laravel application for Nimbus."
+        },
+        {
+            "name": "pushinbr/nimbus-admin",
+            "path": "packages/nimbus-admin",
+            "repository": "nimbus-admin",
+            "deploySecret": "NIMBUS_ADMIN_DEPLOY_KEY",
+            "description": "Server-rendered admin panel over Arcano entities for Nimbus."
+        },
+        {
+            "name": "pushinbr/nimbus-broadcasting",
+            "path": "packages/nimbus-broadcasting",
+            "repository": "nimbus-broadcasting",
+            "deploySecret": "NIMBUS_BROADCASTING_DEPLOY_KEY",
+            "description": "Event broadcasting for Nimbus: PAM sockets, Pusher protocol (Pusher, Soketi, Reverb) and Redis drivers."
+        },
+        {
+            "name": "pushinbr/nimbus-notifications-push",
+            "path": "packages/nimbus-notifications-push",
+            "repository": "nimbus-notifications-push",
+            "deploySecret": "NIMBUS_NOTIFICATIONS_PUSH_DEPLOY_KEY",
+            "description": "APNs and FCM push notification channel for Nimbus notifications."
+        },
+        {
+            "name": "pushinbr/nimbus-notifications-webhook",
+            "path": "packages/nimbus-notifications-webhook",
+            "repository": "nimbus-notifications-webhook",
+            "deploySecret": "NIMBUS_NOTIFICATIONS_WEBHOOK_DEPLOY_KEY",
+            "description": "Signed webhook notification channel for Nimbus notifications."
+        },
+        {
+            "name": "pushinbr/nimbus-openapi",
+            "path": "packages/nimbus-openapi",
+            "repository": "nimbus-openapi",
+            "deploySecret": "NIMBUS_OPENAPI_DEPLOY_KEY",
+            "description": "OpenAPI 3.1 document, typed clients and compatibility checks generated from Nimbus routes."
+        },
+        {
+            "name": "pushinbr/nimbus-otel",
+            "path": "packages/nimbus-otel",
+            "repository": "nimbus-otel",
+            "deploySecret": "NIMBUS_OTEL_DEPLOY_KEY",
+            "description": "OpenTelemetry traces and metrics for Nimbus requests, queries, jobs and HTTP calls."
+        },
+        {
+            "name": "pushinbr/nimbus-profiler",
+            "path": "packages/nimbus-profiler",
+            "repository": "nimbus-profiler",
+            "deploySecret": "NIMBUS_PROFILER_DEPLOY_KEY",
+            "description": "Request profiler and development debug panel for Nimbus."
+        },
+        {
+            "name": "pushinbr/nimbus-redis",
+            "path": "packages/nimbus-redis",
+            "repository": "nimbus-redis",
+            "deploySecret": "NIMBUS_REDIS_DEPLOY_KEY",
+            "description": "Redis connections and the Redis drivers of Nimbus: cache, locks, sessions, rate limits, idempotency, queue and scheduler lock."
+        },
+        {
+            "name": "pushinbr/nimbus-sentry",
+            "path": "packages/nimbus-sentry",
+            "repository": "nimbus-sentry",
+            "deploySecret": "NIMBUS_SENTRY_DEPLOY_KEY",
+            "description": "Sentry exception reporting with worker-safe scopes for Nimbus."
+        },
+        {
+            "name": "pushinbr/nimbus-socialite",
+            "path": "packages/nimbus-socialite",
+            "repository": "nimbus-socialite",
+            "deploySecret": "NIMBUS_SOCIALITE_DEPLOY_KEY",
+            "description": "OAuth 2 social login for Nimbus account routes, over league/oauth2-client."
+        },
+        {
+            "name": "pushinbr/nimbus-tenancy",
+            "path": "packages/nimbus-tenancy",
+            "repository": "nimbus-tenancy",
+            "deploySecret": "NIMBUS_TENANCY_DEPLOY_KEY",
+            "description": "Tenant resolution middleware and Arcano tenant scopes for Nimbus."
+        },
+        {
+            "name": "pushinbr/nimbus-view",
+            "path": "packages/nimbus-view",
+            "repository": "nimbus-view",
+            "deploySecret": "NIMBUS_VIEW_DEPLOY_KEY",
+            "description": "Blade-like `*.nim.php` templates, components and the view() helper for Nimbus."
+        },
+        {
+            "name": "pushinbr/nimbus-full",
+            "path": "packages/nimbus-full",
+            "repository": "nimbus-full",
+            "deploySecret": "NIMBUS_FULL_DEPLOY_KEY",
+            "description": "Nimbus with every first-party package: the core plus admin, broadcasting, push and webhook notifications, OpenAPI, profiler, Sentry, OpenTelemetry, social login, views, Redis and tenancy."
         }
     ]
 }

@@ -57,13 +57,41 @@ class EcosystemCompatibilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             manifest = {
                 "name": "pushinbr/pam-native-auth",
-                "require": {"php": "^8.4"},
+                "require": {"php": "^8.5"},
                 "scripts": {},
             }
             Path(directory, "composer.json").write_text(json.dumps(manifest), encoding="utf-8")
             result = self.run_script("verify", directory, "pam-native-auth")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must constrain pushinbr/pam-native", result.stderr)
+
+    def test_backend_sync_adapter_is_independent_from_the_native_frontend(self) -> None:
+        matrix = json.loads(self.run_script("matrix").stdout)
+        backend = next(
+            package
+            for package in matrix
+            if package["repository"] == "pam-native-sync-laravel"
+        )
+        self.assertEqual(backend["roleCode"], 3)
+        self.assertFalse(backend["requiresNative"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = {
+                "name": "pushinbr/pam-native-sync-laravel",
+                "require": {"php": "^8.5"},
+                "scripts": {"test": "phpunit"},
+            }
+            Path(directory, "composer.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            workflow = Path(directory, ".github/workflows")
+            workflow.mkdir(parents=True)
+            workflow.joinpath("publication-compatibility.yml").write_text(
+                """on:\n  push:\n    tags: ['v*']\njobs:\n  compatibility:\n    uses: push-in/pam/.github/workflows/ecosystem-compatibility.yml@main\n""",
+                encoding="utf-8",
+            )
+            result = self.run_script("verify", directory, "pam-native-sync-laravel")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_reusable_workflow_certifies_the_calling_package_tag(self) -> None:
         workflow = (ROOT / ".github/workflows/ecosystem-compatibility.yml").read_text(
@@ -208,8 +236,19 @@ class EcosystemCompatibilityTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ecosystem-compatibility.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("repository: push-in/pam-native-php", workflow)
-        self.assertIn("ref: ${{ github.ref }}", workflow)
+        self.assertIn("github.event.repository.name == 'pam-native'", workflow)
+        self.assertIn("github.event.repository.name == 'pam-native-php'", workflow)
+        self.assertIn(
+            "repository: push-in/${{ inputs.native_ref != '' && 'pam-native' || github.event.repository.name }}",
+            workflow,
+        )
+        self.assertIn("repository: push-in/pam-native", workflow)
+        self.assertIn("candidate_version=$(sed -n", workflow)
+        self.assertIn("pam-native-candidate/packages/native/src/Protocol.php", workflow)
+        self.assertIn(
+            "ref: ${{ inputs.native_ref != '' && inputs.native_ref || github.ref }}",
+            workflow,
+        )
         self.assertIn("matrix.package.requiresNative", workflow)
         self.assertIn("repositories.pam-native-candidate", workflow)
         self.assertIn('versions: {"pushinbr/pam-native": $version}', workflow)
@@ -222,6 +261,18 @@ class EcosystemCompatibilityTests(unittest.TestCase):
             workflow.index("Preflight the latest compatible dependency graph"),
         )
 
+    def test_manual_native_release_binds_and_records_the_exact_requested_tag(self) -> None:
+        workflow = (ROOT / ".github/workflows/ecosystem-compatibility.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("native_ref:", workflow)
+        self.assertIn("inputs.native_ref != ''", workflow)
+        self.assertIn("CANDIDATE_TAG: ${{ inputs.native_ref", workflow)
+        self.assertIn(
+            "RECORD_NATIVE_CANDIDATE: ${{ (inputs.native_ref != ''",
+            workflow,
+        )
+
     def test_manual_runtime_release_certifies_the_exact_requested_tag(self) -> None:
         workflow = (ROOT / ".github/workflows/ecosystem-compatibility.yml").read_text(
             encoding="utf-8"
@@ -230,7 +281,7 @@ class EcosystemCompatibilityTests(unittest.TestCase):
         self.assertIn("pam_ref:", workflow)
         self.assertEqual(workflow.count("inputs.pam_ref != '' && inputs.pam_ref"), 4)
         self.assertIn(
-            "group: ecosystem-compatibility-${{ inputs.pam_ref != '' && inputs.pam_ref || github.ref }}",
+            "group: ecosystem-compatibility-${{ github.repository }}-${{ inputs.pam_ref != '' && inputs.pam_ref || github.ref }}-${{ inputs.native_ref != '' && inputs.native_ref || 'published-native' }}",
             workflow,
         )
         self.assertIn(
@@ -245,7 +296,7 @@ class EcosystemCompatibilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             manifest = {
                 "name": "pushinbr/pam-native-auth",
-                "require": {"php": "^8.4", "pushinbr/pam-native": "^0.6.1"},
+                "require": {"php": "^8.5", "pushinbr/pam-native": "^0.8.0"},
                 "scripts": {"test": "php tests/run.php"},
             }
             Path(directory, "composer.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -275,7 +326,7 @@ class EcosystemCompatibilityTests(unittest.TestCase):
             )
             manifest = {
                 "name": "pushinbr/pam-native-auth",
-                "require": {"php": "^8.4", "pushinbr/pam-native": "^0.6.1"},
+                "require": {"php": "^8.5", "pushinbr/pam-native": "^0.8.0"},
                 "scripts": {"test": "php tests/run.php"},
             }
             (root / "composer.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -296,7 +347,7 @@ class EcosystemCompatibilityTests(unittest.TestCase):
             )
             manifest = {
                 "name": "pushinbr/pam-native-auth",
-                "require": {"php": "^8.4", "pushinbr/pam-native": "^0.6.1"},
+                "require": {"php": "^8.5", "pushinbr/pam-native": "^0.8.0"},
                 "scripts": {"test": "php tests/run.php"},
             }
             (root / "composer.json").write_text(json.dumps(manifest), encoding="utf-8")

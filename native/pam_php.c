@@ -1,6 +1,12 @@
 #include <sapi/embed/php_embed.h>
 #include <main/php_memory_streams.h>
 #include <main/php_network.h>
+#if PHP_VERSION_ID >= 80200
+#include <ext/random/php_random.h>
+#endif
+#include <Zend/zend_smart_str.h>
+#include <ext/standard/url.h>
+#include <ext/date/php_date.h>
 
 #include "pam.h"
 
@@ -8,6 +14,11 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef PAM_FIBER_STACK_POOL
+/* native/fiber_stack_pool.c: Fiber C stack reuse (Linux). */
+unsigned long pam_fiber_stack_pool_reuses(void);
+#endif
 
 enum pam_exit_code {
     PAM_SUCCESS = 0,
@@ -65,6 +76,141 @@ static PHP_FUNCTION(pam_native_abi_version)
     RETURN_LONG((zend_long) PAM_NATIVE_ABI_VERSION);
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(
+    arginfo_pam_native_fiber_stack_reuses,
+    0,
+    0,
+    IS_LONG,
+    0
+)
+ZEND_END_ARG_INFO()
+
+/* Fiber C stacks served from the per-process pool (0 where there is none). */
+static PHP_FUNCTION(pam_native_fiber_stack_reuses)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+#ifdef PAM_FIBER_STACK_POOL
+    RETURN_LONG((zend_long) pam_fiber_stack_pool_reuses());
+#else
+    RETURN_LONG(0);
+#endif
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(
+    arginfo_pam_native_encode_http_response,
+    0,
+    4,
+    MAY_BE_STRING | MAY_BE_NULL
+)
+    ZEND_ARG_TYPE_INFO(0, status, IS_LONG, 0)
+    ZEND_ARG_TYPE_INFO(0, headers, IS_ARRAY, 0)
+    ZEND_ARG_TYPE_INFO(0, body, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, chunks, IS_ARRAY, 0)
+ZEND_END_ARG_INFO()
+
+static void pam_append_u16(smart_str *output, uint32_t value)
+{
+    char bytes[2] = {(char) ((value >> 8) & 0xff), (char) (value & 0xff)};
+    smart_str_appendl(output, bytes, 2);
+}
+
+static void pam_append_u32(smart_str *output, size_t value)
+{
+    char bytes[4] = {
+        (char) ((value >> 24) & 0xff),
+        (char) ((value >> 16) & 0xff),
+        (char) ((value >> 8) & 0xff),
+        (char) (value & 0xff),
+    };
+    smart_str_appendl(output, bytes, 4);
+}
+
+/*
+ * Runtime::encodeHttpResponse() in C: same bytes as its pack('n'/'N')
+ * encoding. Returns null (the caller falls back to the PHP encoder, which
+ * raises the precise error) when a limit is exceeded or a value is not a
+ * plain string/int.
+ */
+static PHP_FUNCTION(pam_native_encode_http_response)
+{
+    zend_long status;
+    HashTable *headers;
+    zend_string *body;
+    HashTable *chunks;
+    smart_str output = {0};
+    zend_string *name;
+    zend_ulong index;
+    zval *values;
+    zval *value;
+
+    ZEND_PARSE_PARAMETERS_START(4, 4)
+        Z_PARAM_LONG(status)
+        Z_PARAM_ARRAY_HT(headers)
+        Z_PARAM_STR(body)
+        Z_PARAM_ARRAY_HT(chunks)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (status < 100 || status > 999 || zend_hash_num_elements(headers) > 65535
+        || ZSTR_LEN(body) > UINT32_MAX) {
+        RETURN_NULL();
+    }
+    smart_str_alloc(&output, 64 + ZSTR_LEN(body), 0);
+    pam_append_u16(&output, (uint32_t) status);
+    pam_append_u16(&output, zend_hash_num_elements(headers));
+    ZEND_HASH_FOREACH_KEY_VAL(headers, index, name, values) {
+        char numeric[MAX_LENGTH_OF_LONG + 1];
+        const char *name_value;
+        size_t name_length;
+        ZVAL_DEREF(values);
+        if (name != NULL) {
+            name_value = ZSTR_VAL(name);
+            name_length = ZSTR_LEN(name);
+        } else {
+            char *end = zend_print_ulong_to_buf(numeric + sizeof(numeric) - 1, index);
+            numeric[sizeof(numeric) - 1] = '\0';
+            name_value = end;
+            name_length = (size_t) (numeric + sizeof(numeric) - 1 - end);
+        }
+        if (Z_TYPE_P(values) != IS_ARRAY || name_length > 65535
+            || zend_hash_num_elements(Z_ARRVAL_P(values)) > 65535) {
+            smart_str_free(&output);
+            RETURN_NULL();
+        }
+        pam_append_u16(&output, (uint32_t) name_length);
+        smart_str_appendl(&output, name_value, name_length);
+        pam_append_u16(&output, zend_hash_num_elements(Z_ARRVAL_P(values)));
+        ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(values), value) {
+            ZVAL_DEREF(value);
+            if (Z_TYPE_P(value) == IS_STRING && Z_STRLEN_P(value) <= UINT32_MAX) {
+                pam_append_u32(&output, Z_STRLEN_P(value));
+                smart_str_appendl(&output, Z_STRVAL_P(value), Z_STRLEN_P(value));
+            } else if (Z_TYPE_P(value) == IS_LONG) {
+                char buffer[MAX_LENGTH_OF_LONG + 1];
+                int length = snprintf(buffer, sizeof(buffer), ZEND_LONG_FMT, Z_LVAL_P(value));
+                pam_append_u32(&output, (size_t) length);
+                smart_str_appendl(&output, buffer, (size_t) length);
+            } else {
+                smart_str_free(&output);
+                RETURN_NULL();
+            }
+        } ZEND_HASH_FOREACH_END();
+    } ZEND_HASH_FOREACH_END();
+    pam_append_u32(&output, ZSTR_LEN(body));
+    smart_str_append(&output, body);
+    pam_append_u32(&output, zend_hash_num_elements(chunks));
+    ZEND_HASH_FOREACH_VAL(chunks, value) {
+        ZVAL_DEREF(value);
+        if (Z_TYPE_P(value) != IS_STRING || Z_STRLEN_P(value) > UINT32_MAX) {
+            smart_str_free(&output);
+            RETURN_NULL();
+        }
+        pam_append_u32(&output, Z_STRLEN_P(value));
+        smart_str_appendl(&output, Z_STRVAL_P(value), Z_STRLEN_P(value));
+    } ZEND_HASH_FOREACH_END();
+
+    RETURN_STR(smart_str_extract(&output));
+}
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(
     arginfo_pam_native_stream_fd,
     0,
@@ -99,9 +245,300 @@ static PHP_FUNCTION(pam_native_stream_fd)
     RETURN_LONG((zend_long) file_descriptor);
 }
 
+/*
+ * Resets the SAPI response state between logical requests without PHP's
+ * userland warnings: header_remove() keeps a raw `HTTP/` status line (set by
+ * header('HTTP/1.1 200 OK'), as Symfony's Response::send() does), and PHP 8.5
+ * warns when http_response_code() runs after one.
+ */
+static void pam_reset_sapi_response(int status_code)
+{
+    sapi_header_op(SAPI_HEADER_DELETE_ALL, NULL);
+    if (SG(sapi_headers).http_status_line != NULL) {
+        efree(SG(sapi_headers).http_status_line);
+        SG(sapi_headers).http_status_line = NULL;
+    }
+    SG(headers_sent) = 0;
+    SG(sapi_headers).http_response_code = status_code;
+    SG(sapi_headers).send_default_content_type = 0;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(
+    arginfo_pam_native_reset_response,
+    0,
+    0,
+    IS_VOID,
+    0
+)
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, status_code, IS_LONG, 0, "200")
+ZEND_END_ARG_INFO()
+
+static PHP_FUNCTION(pam_native_reset_response)
+{
+    zend_long status_code = 200;
+
+    ZEND_PARSE_PARAMETERS_START(0, 1)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG(status_code)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (status_code < 100 || status_code > 999) {
+        zend_argument_value_error(1, "must be a valid HTTP status code");
+        RETURN_THROWS();
+    }
+    pam_reset_sapi_response((int) status_code);
+}
+
+static volatile pam_cache_purge_handler pam_cache_purge_callback = NULL;
+
+void pam_php_set_cache_purge_handler(pam_cache_purge_handler handler)
+{
+    pam_cache_purge_callback = handler;
+}
+
+static volatile int pam_worker_draining = 0;
+
+void pam_php_set_draining(int draining)
+{
+    pam_worker_draining = draining != 0;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_draining, 0, 0, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_draining(): bool
+ * True once this worker started draining (SIGTERM, reload, recycle): it
+ * finishes the requests it holds and takes no new work. Application readiness
+ * endpoints answer 503 from then on.
+ */
+static PHP_FUNCTION(pam_draining)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_BOOL(pam_worker_draining != 0);
+}
+
+static bool pam_cache_purge_append(smart_str *lines, zend_string *value, const char *prefix)
+{
+    if (ZSTR_LEN(value) == 0 || memchr(ZSTR_VAL(value), '\n', ZSTR_LEN(value)) != NULL
+        || memchr(ZSTR_VAL(value), '\r', ZSTR_LEN(value)) != NULL) {
+        return false;
+    }
+    smart_str_appends(lines, prefix);
+    smart_str_append(lines, value);
+    smart_str_appendc(lines, '\n');
+    return true;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(
+    arginfo_pam_cache_purge,
+    0,
+    0,
+    MAY_BE_LONG | MAY_BE_FALSE
+)
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, tags, IS_ARRAY, 0, "[]")
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, urls, IS_ARRAY, 0, "[]")
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, all, _IS_BOOL, 0, "false")
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_cache_purge(array $tags = [], array $urls = [], bool $all = false): int|false
+ * Purges the PAM edge page cache of this worker and publishes the purge to
+ * sibling workers. Returns the entries purged here, or false when no page
+ * cache runs in this process (callers then use the invalidation log).
+ */
+static PHP_FUNCTION(pam_cache_purge)
+{
+    HashTable *tags = NULL;
+    HashTable *urls = NULL;
+    bool all = false;
+    smart_str lines = {0};
+    zval *item;
+    int64_t result;
+
+    ZEND_PARSE_PARAMETERS_START(0, 3)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_ARRAY_HT(tags)
+        Z_PARAM_ARRAY_HT(urls)
+        Z_PARAM_BOOL(all)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (all) {
+        smart_str_appends(&lines, "*\n");
+    }
+    if (tags != NULL) {
+        ZEND_HASH_FOREACH_VAL(tags, item) {
+            if (Z_TYPE_P(item) != IS_STRING || !pam_cache_purge_append(&lines, Z_STR_P(item), "")) {
+                smart_str_free(&lines);
+                zend_argument_value_error(1, "must contain only non-empty single-line strings");
+                RETURN_THROWS();
+            }
+        } ZEND_HASH_FOREACH_END();
+    }
+    if (urls != NULL) {
+        ZEND_HASH_FOREACH_VAL(urls, item) {
+            if (Z_TYPE_P(item) != IS_STRING || !pam_cache_purge_append(&lines, Z_STR_P(item), "!url ")) {
+                smart_str_free(&lines);
+                zend_argument_value_error(2, "must contain only non-empty single-line strings");
+                RETURN_THROWS();
+            }
+        } ZEND_HASH_FOREACH_END();
+    }
+    if (pam_cache_purge_callback == NULL) {
+        smart_str_free(&lines);
+        RETURN_FALSE;
+    }
+    smart_str_0(&lines);
+    result = pam_cache_purge_callback(
+        lines.s == NULL ? "" : ZSTR_VAL(lines.s),
+        lines.s == NULL ? 0 : ZSTR_LEN(lines.s)
+    );
+    smart_str_free(&lines);
+    if (result == -1) {
+        RETURN_FALSE;
+    }
+    if (result == -2) {
+        zend_value_error("pam_cache_purge(): invalid cache tag or URL");
+        RETURN_THROWS();
+    }
+    if (result < 0) {
+        zend_throw_error(NULL, "pam_cache_purge(): the invalidation log could not be written");
+        RETURN_THROWS();
+    }
+    RETURN_LONG((zend_long) result);
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_TYPE_MASK_EX(
+    arginfo_pam_native_utc_datetime,
+    0,
+    2,
+    DateTimeImmutable,
+    MAY_BE_NULL
+)
+    ZEND_ARG_TYPE_INFO(0, value, IS_STRING, 0)
+    ZEND_ARG_OBJ_INFO(0, prototype, DateTimeImmutable, 0)
+ZEND_END_ARG_INFO()
+
+static int pam_digits(const char *text, int count)
+{
+    int value = 0;
+    for (int index = 0; index < count; index++) {
+        if (text[index] < '0' || text[index] > '9') {
+            return -1;
+        }
+        value = value * 10 + (text[index] - '0');
+    }
+    return value;
+}
+
+/* Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's days_from_civil). */
+static int64_t pam_days_from_civil(int64_t year, int64_t month, int64_t day)
+{
+    year -= month <= 2;
+    int64_t era = (year >= 0 ? year : year - 399) / 400;
+    int64_t year_of_era = year - era * 400;
+    int64_t day_of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    int64_t day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    return era * 146097 + day_of_era - 719468;
+}
+
+/*
+ * new DateTimeImmutable($value, UTC) for a database timestamp
+ * "YYYY-MM-DD HH:MM:SS" (years 1-9999, a valid calendar date and time):
+ * a clone of $prototype, an object constructed from a string of that same
+ * shape in UTC, with the date, time and epoch seconds of $value. The parser
+ * gives an identical object (same fields and flags); this skips its scanner
+ * and time zone pass. Null for any other input, prototype or zone: the
+ * caller constructs the object itself.
+ */
+static PHP_FUNCTION(pam_native_utc_datetime)
+{
+    zend_string *value;
+    zval *prototype;
+    static const int month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_STR(value)
+        Z_PARAM_OBJECT_OF_CLASS(prototype, php_date_get_immutable_ce())
+    ZEND_PARSE_PARAMETERS_END();
+
+    zend_object *source = Z_OBJ_P(prototype);
+    const timelib_time *base = php_date_obj_from_obj(source)->time;
+    if (source->ce != php_date_get_immutable_ce() || base == NULL
+        || base->zone_type != TIMELIB_ZONETYPE_ID || base->tz_info == NULL
+        || base->tz_info->name == NULL || strcmp(base->tz_info->name, "UTC") != 0
+        || !base->is_localtime || base->have_relative || base->us != 0
+        || !base->have_time || !base->have_date
+        || ZSTR_LEN(value) != 19) {
+        RETURN_NULL();
+    }
+    const char *text = ZSTR_VAL(value);
+    if (text[4] != '-' || text[7] != '-' || text[10] != ' ' || text[13] != ':' || text[16] != ':') {
+        RETURN_NULL();
+    }
+    int year = pam_digits(text, 4);
+    int month = pam_digits(text + 5, 2);
+    int day = pam_digits(text + 8, 2);
+    int hour = pam_digits(text + 11, 2);
+    int minute = pam_digits(text + 14, 2);
+    int second = pam_digits(text + 17, 2);
+    if (year < 1 || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23
+        || minute < 0 || minute > 59 || second < 0 || second > 59) {
+        RETURN_NULL();
+    }
+    bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    if (day > month_days[month - 1] + (month == 2 && leap ? 1 : 0)) {
+        RETURN_NULL();
+    }
+
+    zend_object *copy = source->handlers->clone_obj(source);
+    if (copy == NULL) {
+        RETURN_NULL();
+    }
+    timelib_time *time = php_date_obj_from_obj(copy)->time;
+    if (time == NULL) {
+        OBJ_RELEASE(copy);
+        RETURN_NULL();
+    }
+    time->y = year;
+    time->m = month;
+    time->d = day;
+    time->h = hour;
+    time->i = minute;
+    time->s = second;
+    time->sse = pam_days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+    RETURN_OBJ(copy);
+}
+
+#include "pam_shared_php.inc"
+#include "pam_pg_php.inc"
+
 static const zend_function_entry pam_native_functions[] = {
+    PHP_FE(pam_cache_purge, arginfo_pam_cache_purge)
+    PHP_FE(pam_draining, arginfo_pam_draining)
     PHP_FE(pam_native_abi_version, arginfo_pam_native_abi_version)
+    PHP_FE(pam_native_fiber_stack_reuses, arginfo_pam_native_fiber_stack_reuses)
     PHP_FE(pam_native_stream_fd, arginfo_pam_native_stream_fd)
+    PHP_FE(pam_native_reset_response, arginfo_pam_native_reset_response)
+    PHP_FE(pam_native_encode_http_response, arginfo_pam_native_encode_http_response)
+    PHP_FE(pam_native_utc_datetime, arginfo_pam_native_utc_datetime)
+    PHP_FE_END
+};
+
+/*
+ * Shared tables and task workers stay registered until the engine itself
+ * shuts down: objects destructed and shutdown functions run during
+ * php_request_shutdown() (an Octane WorkerStopping listener, a table's
+ * destructor) may still call them, and their call sites cache the function.
+ * They are the SAPI's additional functions, registered by module startup
+ * and released by zend_shutdown() with the rest of the function table.
+ * Registered after the request had started (as before), the executor's
+ * shutdown discarded them without freeing them (valgrind: 14 definitely lost
+ * blocks), and their request-interned names cannot be freed later.
+ */
+static const zend_function_entry pam_shared_functions[] = {
+    PAM_SHARED_FUNCTION_ENTRIES
+    PAM_PG_FUNCTION_ENTRIES
     PHP_FE_END
 };
 
@@ -136,6 +573,60 @@ static void pam_reset_runtime_cache(void)
     pam_resume_http_dispatch_function = NULL;
     pam_cancel_http_dispatch_function = NULL;
     pam_dispatch_ws_function = NULL;
+}
+
+#ifndef PHP_WIN32
+#include <unistd.h>
+#endif
+
+/* The computer's IANA time zone: TZ, then the /etc/localtime link
+ * (".../zoneinfo/America/Sao_Paulo"). Empty when unknown. */
+static bool pam_system_timezone(char *zone, size_t size)
+{
+    const char *environment = getenv("TZ");
+    const char *name = NULL;
+    char link[512];
+    if (environment != NULL && environment[0] != '\0') {
+        name = environment[0] == ':' ? environment + 1 : environment;
+    }
+#ifndef PHP_WIN32
+    if (name == NULL || name[0] == '\0') {
+        ssize_t length = readlink("/etc/localtime", link, sizeof(link) - 1);
+        if (length > 0) {
+            link[length] = '\0';
+            const char *marker = strstr(link, "zoneinfo/");
+            name = marker == NULL ? NULL : marker + strlen("zoneinfo/");
+        }
+    }
+#endif
+    if (name == NULL || name[0] == '\0' || name[0] == '/' || strlen(name) >= size) {
+        return false;
+    }
+    for (const char *c = name; *c != '\0'; ++c) {
+        bool allowed = (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ||
+            (*c >= '0' && *c <= '9') || *c == '/' || *c == '_' || *c == '-' || *c == '+';
+        if (!allowed) {
+            return false;
+        }
+    }
+    strcpy(zone, name);
+    return true;
+}
+
+/* Defaults php.ini can override: PHP ignores the system zone and falls back
+ * to UTC, so date() was hours off wherever the user is not on UTC. */
+static void pam_ini_defaults(HashTable *configuration_hash)
+{
+    char zone[128];
+    zval value;
+    /* No X-Powered-By version banner unless php.ini asks for it (audit B4). */
+    ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
+    zend_hash_str_update(configuration_hash, "expose_php", sizeof("expose_php") - 1, &value);
+    if (!pam_system_timezone(zone, sizeof(zone))) {
+        return;
+    }
+    ZVAL_NEW_STR(&value, zend_string_init(zone, strlen(zone), 1));
+    zend_hash_str_update(configuration_hash, "date.timezone", sizeof("date.timezone") - 1, &value);
 }
 
 static int pam_embed_init(int argc, char **argv)
@@ -173,6 +664,14 @@ static int pam_embed_init(int argc, char **argv)
     }
     pam_ini_entries[defaults_length + overrides_length] = '\0';
     php_embed_module.ini_entries = pam_ini_entries;
+    php_embed_module.ini_defaults = pam_ini_defaults;
+    /* `pam -n`: like the PHP CLI, skip php.ini discovery (the compiled-in
+     * prefix path, PHPRC and the scan directory) while keeping -d entries. */
+    const char *ignore_ini = getenv("PAM_INI_IGNORE");
+    if (ignore_ini != NULL && ignore_ini[0] == '1' && ignore_ini[1] == '\0') {
+        php_embed_module.php_ini_ignore = 1;
+        php_embed_module.php_ini_ignore_cwd = 1;
+    }
     if (argv != NULL && argc > 0) {
         php_embed_module.executable_location = argv[0];
     }
@@ -352,8 +851,125 @@ static int pam_copy_string_result(zval *result, char **output, size_t *output_le
     return SUCCESS;
 }
 
+/*
+ * DateTime::format() and DateTimeImmutable::format() with DATE_ATOM
+ * ("Y-m-d\TH:i:sP", also DATE_RFC3339) for a time in UTC or at a fixed
+ * offset: the bytes php_date.c's date_format() writes, without its seven
+ * snprintf() calls. Every other format, time zone or range goes to PHP's own
+ * handler. PAM_FAST_DATE_FORMAT=0 leaves the methods untouched.
+ */
+static zif_handler pam_php_date_format = NULL;
+
+static void pam_write_2(char *output, int value)
+{
+    output[0] = (char) ('0' + value / 10);
+    output[1] = (char) ('0' + value % 10);
+}
+
+static bool pam_format_atom(const timelib_time *time, char output[25])
+{
+    int offset;
+
+    if (time == NULL || !time->is_localtime) {
+        return false;
+    }
+    switch (time->zone_type) {
+        case TIMELIB_ZONETYPE_OFFSET:
+            offset = (int) time->z;
+            break;
+        case TIMELIB_ZONETYPE_ABBR:
+            offset = (int) (time->z + (time->dst * 3600));
+            break;
+        case TIMELIB_ZONETYPE_ID:
+            /* UTC has no transitions: its offset is always 0. */
+            if (time->tz_info == NULL || time->tz_info->name == NULL
+                || strcmp(time->tz_info->name, "UTC") != 0) {
+                return false;
+            }
+            offset = 0;
+            break;
+        default:
+            return false;
+    }
+    if (time->y < 0 || time->y > 9999
+        || time->m < 0 || time->m > 99 || time->d < 0 || time->d > 99
+        || time->h < 0 || time->h > 99 || time->i < 0 || time->i > 99
+        || time->s < 0 || time->s > 99) {
+        return false;
+    }
+    int hours = abs(offset / 3600);
+    int minutes = abs((offset % 3600) / 60);
+    if (hours > 99) {
+        return false;
+    }
+    int year = (int) time->y;
+    output[0] = (char) ('0' + year / 1000);
+    output[1] = (char) ('0' + year / 100 % 10);
+    output[2] = (char) ('0' + year / 10 % 10);
+    output[3] = (char) ('0' + year % 10);
+    output[4] = '-';
+    pam_write_2(output + 5, (int) time->m);
+    output[7] = '-';
+    pam_write_2(output + 8, (int) time->d);
+    output[10] = 'T';
+    pam_write_2(output + 11, (int) time->h);
+    output[13] = ':';
+    pam_write_2(output + 14, (int) time->i);
+    output[16] = ':';
+    pam_write_2(output + 17, (int) time->s);
+    output[19] = offset < 0 ? '-' : '+';
+    pam_write_2(output + 20, hours);
+    output[22] = ':';
+    pam_write_2(output + 23, minutes);
+    return true;
+}
+
+static ZEND_NAMED_FUNCTION(pam_date_format_method)
+{
+    if (ZEND_NUM_ARGS() == 1 && Z_TYPE(EX(This)) == IS_OBJECT) {
+        zval *format = ZEND_CALL_ARG(execute_data, 1);
+        if (Z_TYPE_P(format) == IS_STRING
+            && zend_string_equals_literal(Z_STR_P(format), "Y-m-d\\TH:i:sP")) {
+            php_date_obj *date = php_date_obj_from_obj(Z_OBJ(EX(This)));
+            char output[25];
+            if (pam_format_atom(date->time, output)) {
+                RETURN_STRINGL(output, sizeof(output));
+            }
+        }
+    }
+    pam_php_date_format(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static void pam_install_date_format(void)
+{
+    const char *setting = getenv("PAM_FAST_DATE_FORMAT");
+    if (setting != NULL && strcmp(setting, "0") == 0) {
+        return;
+    }
+    zend_class_entry *classes[] = {php_date_get_date_ce(), php_date_get_immutable_ce()};
+    zend_function *methods[2];
+    for (size_t index = 0; index < 2; index++) {
+        methods[index] = classes[index] == NULL
+            ? NULL
+            : zend_hash_str_find_ptr(&classes[index]->function_table, "format", sizeof("format") - 1);
+        if (methods[index] == NULL || methods[index]->type != ZEND_INTERNAL_FUNCTION) {
+            return;
+        }
+    }
+    /* Both methods are aliases of date_format(); anything else is left alone. */
+    if (methods[0]->internal_function.handler != methods[1]->internal_function.handler
+        || methods[0]->internal_function.handler == pam_date_format_method) {
+        return;
+    }
+    pam_php_date_format = methods[0]->internal_function.handler;
+    methods[0]->internal_function.handler = pam_date_format_method;
+    methods[1]->internal_function.handler = pam_date_format_method;
+}
+
 int pam_php_init(int argc, char **argv)
 {
+    zend_result status;
+
     /*
      * Embed does not normally expose PHP_BINARY and identifies as a web SAPI.
      * Composer deliberately rejects PHAR execution in that mode, while Laravel
@@ -370,23 +986,32 @@ int pam_php_init(int argc, char **argv)
         php_embed_module.pretty_name = "PHP Embedded Library";
     }
     pam_reset_runtime_cache();
+    php_embed_module.additional_functions = pam_shared_functions;
     if (pam_embed_init(argc - 1, argv + 1) == FAILURE) {
         return PAM_INITIALIZATION_FAILURE;
     }
 
     pam_initialized = true;
     pam_set_php_binary(argc > 0 ? argv[0] : NULL);
-    if (zend_register_functions(
+    /* Like PHP registers a SAPI's additional functions: under the standard
+     * module. Registered without one, opcache's optimizer dereferenced the
+     * NULL module when it folded a literal function_exists('pam_native_…')
+     * or is_callable() call and the worker crashed compiling that file. */
+    EG(current_module) = zend_hash_str_find_ptr(&module_registry, "standard", sizeof("standard") - 1);
+    status = zend_register_functions(
         NULL,
         pam_native_functions,
         NULL,
         MODULE_PERSISTENT
-    ) == FAILURE) {
+    );
+    EG(current_module) = NULL;
+    if (status == FAILURE) {
         php_embed_shutdown();
         pam_initialized = false;
         return PAM_INITIALIZATION_FAILURE;
     }
     pam_native_functions_registered = true;
+    pam_install_date_format();
     if (pam_register_file_handles() == FAILURE) {
         pam_unregister_native_functions();
         php_embed_shutdown();
@@ -432,7 +1057,36 @@ int pam_php_eval(
     return exit_code;
 }
 
-int pam_php_execute_file(const char *filename)
+/*
+ * php-cli runs the main script before anything else, so get_included_files()
+ * starts with it. PAM preloads the Composer autoloader first; without this
+ * the main script was listed after the autoloader's files, and tools that
+ * drop the first entry as "the entry script" re-included it. PHPUnit's
+ * process isolation (preserveGlobalState) required vendor/bin/phpunit inside
+ * every child, which then ran the whole runner again.
+ */
+static void pam_list_primary_script_first(const char *filename)
+{
+    char resolved[MAXPATHLEN];
+    HashTable reordered;
+    zend_string *key;
+
+    if (zend_hash_num_elements(&EG(included_files)) == 0 ||
+        VCWD_REALPATH(filename, resolved) == NULL) {
+        return;
+    }
+    zend_hash_init(&reordered, zend_hash_num_elements(&EG(included_files)) + 1, NULL, NULL, 0);
+    zend_hash_str_add_empty_element(&reordered, resolved, strlen(resolved));
+    ZEND_HASH_FOREACH_STR_KEY(&EG(included_files), key) {
+        if (key != NULL) {
+            zend_hash_add_empty_element(&reordered, key);
+        }
+    } ZEND_HASH_FOREACH_END();
+    zend_hash_destroy(&EG(included_files));
+    EG(included_files) = reordered;
+}
+
+int pam_php_execute_file(const char *filename, int primary)
 {
     int exit_code = PAM_SUCCESS;
 
@@ -442,12 +1096,12 @@ int pam_php_execute_file(const char *filename)
 
     zend_first_try {
         zend_file_handle script;
+        if (primary) {
+            pam_list_primary_script_first(filename);
+        }
         zend_stream_init_filename(&script, filename);
         CG(skip_shebang) = 1;
-        sapi_header_op(SAPI_HEADER_DELETE_ALL, NULL);
-        SG(headers_sent) = 0;
-        SG(sapi_headers).http_response_code = 200;
-        SG(sapi_headers).send_default_content_type = 0;
+        pam_reset_sapi_response(200);
 
         /*
          * php_execute_script() also returns false for a deliberate exit(0).
@@ -568,6 +1222,93 @@ int pam_php_routes_info(char **output, size_t *output_length)
     return status;
 }
 
+/*
+ * Runs Runtime::beginHttpDispatch with `parameters` while the SAPI request
+ * body (php://input) points at `body`. Takes ownership of the parameters.
+ */
+static php_stream *pam_request_body_stream(zend_string *body)
+{
+#if PHP_VERSION_ID >= 80100
+    /* A read-only memory stream over the body string PHP already holds as
+     * the dispatch argument: php://input costs no second copy, which counts
+     * against the worker's shared memory_limit. */
+    return php_stream_memory_open(TEMP_STREAM_READONLY, body);
+#else
+    return php_stream_temp_open(
+        TEMP_STREAM_DEFAULT,
+        PHP_STREAM_MAX_MEM,
+        ZSTR_VAL(body),
+        ZSTR_LEN(body)
+    );
+#endif
+}
+
+/* Set when an HTTP dispatch left the engine through a bailout (fatal error,
+ * memory limit, exit, uncaught exception without a PHP frame). Only then is
+ * the Zend state untrustworthy; a dispatch that merely failed (a protocol
+ * error answered with 500, an allocation failure on the C side) leaves the
+ * engine intact and must not recycle the worker (audit A1). */
+static bool pam_engine_bailed_out = false;
+
+int pam_php_engine_bailed_out(void)
+{
+    return pam_engine_bailed_out ? 1 : 0;
+}
+
+static int pam_begin_http_dispatch(
+    zval *parameters,
+    uint32_t parameter_count,
+    zend_string *body,
+    char **output,
+    size_t *output_length
+)
+{
+    size_t body_length = ZSTR_LEN(body);
+    int status = FAILURE;
+    php_stream *previous_request_body;
+    zval result;
+    ZVAL_UNDEF(&result);
+
+    /* php_embed considers headers sent after the bootstrap script finishes.
+     * Pam dispatches many logical HTTP requests inside that single PHP
+     * lifecycle, so each dispatch needs a fresh SAPI header bag. */
+    pam_reset_sapi_response(200);
+
+    previous_request_body = SG(request_info).request_body;
+    SG(request_info).request_body = body_length == 0 ? NULL : pam_request_body_stream(body);
+
+    if (body_length != 0 && SG(request_info).request_body == NULL) {
+        SG(request_info).request_body = previous_request_body;
+        for (uint32_t index = 0; index < parameter_count; index++) {
+            zval_ptr_dtor(&parameters[index]);
+        }
+        return FAILURE;
+    }
+
+    zend_first_try {
+        if (pam_runtime_call("beginHttpDispatch", parameter_count, parameters, &result) == SUCCESS) {
+            status = pam_copy_string_result(&result, output, output_length);
+        }
+    } zend_catch {
+        status = FAILURE;
+        pam_engine_bailed_out = true;
+    } zend_end_try();
+
+    if (SG(request_info).request_body != NULL) {
+        php_stream_close(SG(request_info).request_body);
+    }
+    SG(request_info).request_body = previous_request_body;
+
+    for (uint32_t index = 0; index < parameter_count; index++) {
+        zval_ptr_dtor(&parameters[index]);
+    }
+    if (!Z_ISUNDEF(result)) {
+        zval_ptr_dtor(&result);
+    }
+
+    return status;
+}
+
 int pam_php_dispatch_http(
     const char *method,
     size_t method_length,
@@ -585,11 +1326,7 @@ int pam_php_dispatch_http(
     size_t *output_length
 )
 {
-    int status = FAILURE;
-    php_stream *previous_request_body;
     zval parameters[6];
-    zval result;
-    ZVAL_UNDEF(&result);
 
     ZVAL_STRINGL(&parameters[0], method, method_length);
     ZVAL_STRINGL(&parameters[1], target, target_length);
@@ -598,53 +1335,361 @@ int pam_php_dispatch_http(
     ZVAL_STRINGL(&parameters[4], context, context_length);
     ZVAL_STRINGL(&parameters[5], request_id, request_id_length);
 
-    /* php_embed considers headers sent after the bootstrap script finishes.
-     * Pam dispatches many logical HTTP requests inside that single PHP
-     * lifecycle, so each dispatch needs a fresh SAPI header bag. */
-    sapi_header_op(SAPI_HEADER_DELETE_ALL, NULL);
-    SG(headers_sent) = 0;
-    SG(sapi_headers).http_response_code = 200;
-    SG(sapi_headers).send_default_content_type = 0;
+    return pam_begin_http_dispatch(parameters, 6, Z_STR(parameters[3]), output, output_length);
+}
 
-    previous_request_body = SG(request_info).request_body;
-    SG(request_info).request_body = body_length == 0
-        ? NULL
-        : php_stream_temp_open(
-            TEMP_STREAM_DEFAULT,
-            PHP_STREAM_MAX_MEM,
-            body,
-            body_length
-        );
+/* pam_header_read_u32() and pam_header_read_bytes(). */
+#include "pam_header_reader.h"
 
-    if (body_length != 0 && SG(request_info).request_body == NULL) {
-        SG(request_info).request_body = previous_request_body;
-        for (size_t index = 0; index < 6; index++) {
-            zval_ptr_dtor(&parameters[index]);
+/*
+ * Keys of the per-request arrays ($_SERVER, the request context, header
+ * names) live for the whole process: built once, hash precomputed, flagged
+ * permanent interned like PHP's own known strings, so adding an entry no
+ * longer allocates, hashes and frees its key on every request.
+ */
+static zend_string *pam_permanent_key(const char *key, size_t key_length)
+{
+    zend_string *permanent = zend_string_init(key, key_length, 1);
+    zend_string_hash_val(permanent);
+    GC_ADD_FLAGS(permanent, IS_STR_INTERNED | IS_STR_PERMANENT);
+    return permanent;
+}
+
+static void pam_hash_add_key(HashTable *table, zend_string *key, const char *value, size_t value_length)
+{
+    zval entry;
+    ZVAL_STRINGL_FAST(&entry, value, value_length);
+    zend_hash_update(table, key, &entry);
+}
+
+#define PAM_LITERAL_KEY(key) \
+    ({ \
+        static zend_string *pam_literal_key = NULL; \
+        if (UNEXPECTED(pam_literal_key == NULL)) { \
+            pam_literal_key = pam_permanent_key((key), sizeof(key) - 1); \
+        } \
+        pam_literal_key; \
+    })
+
+#define PAM_HASH_ADD_LITERAL(table, key, value, value_length) \
+    do { \
+        static zend_string *pam_literal_key = NULL; \
+        if (UNEXPECTED(pam_literal_key == NULL)) { \
+            pam_literal_key = pam_permanent_key((key), sizeof(key) - 1); \
+        } \
+        pam_hash_add_key((table), pam_literal_key, (value), (value_length)); \
+    } while (0)
+
+/* Header names seen by this process (lowercase) and their $_SERVER names. */
+typedef struct {
+    zend_string *name;
+    zend_string *server_name;
+} pam_header_key;
+
+#define PAM_HEADER_KEY_CAPACITY 64
+static pam_header_key pam_header_keys[PAM_HEADER_KEY_CAPACITY];
+static size_t pam_header_key_count = 0;
+
+/* $_SERVER name of a lowercase header: CONTENT_TYPE, CONTENT_LENGTH or HTTP_*. */
+static zend_string *pam_server_header_name(const char *name, size_t length)
+{
+    if (length == sizeof("content-type") - 1 && memcmp(name, "content-type", length) == 0) {
+        return zend_string_init("CONTENT_TYPE", sizeof("CONTENT_TYPE") - 1, 0);
+    }
+    if (length == sizeof("content-length") - 1 && memcmp(name, "content-length", length) == 0) {
+        return zend_string_init("CONTENT_LENGTH", sizeof("CONTENT_LENGTH") - 1, 0);
+    }
+    zend_string *server_name = zend_string_alloc(length + 5, 0);
+    char *output = ZSTR_VAL(server_name);
+    memcpy(output, "HTTP_", 5);
+    for (size_t index = 0; index < length; index++) {
+        char character = name[index];
+        output[index + 5] = character == '-' ? '_' : zend_toupper_ascii(character);
+    }
+    output[length + 5] = '\0';
+    return server_name;
+}
+
+/*
+ * Header names whose keys are cached for the life of the process. The list is
+ * fixed: learning names from traffic let the first 64 names a client invented
+ * take every slot right after boot (audit B1). Other names still work, they
+ * just allocate their keys per request.
+ */
+static const char *const pam_common_header_names[] = {
+    "accept", "accept-encoding", "accept-language", "authorization",
+    "cache-control", "connection", "content-encoding", "content-length",
+    "content-type", "cookie", "dnt", "forwarded", "host", "if-match",
+    "if-modified-since", "if-none-match", "if-range", "if-unmodified-since",
+    "keep-alive", "origin", "pragma", "priority", "range", "referer",
+    "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest",
+    "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user",
+    "sec-websocket-extensions", "sec-websocket-key", "sec-websocket-protocol",
+    "sec-websocket-version", "te", "traceparent", "tracestate",
+    "transfer-encoding", "upgrade", "upgrade-insecure-requests", "user-agent",
+    "via", "x-api-key", "x-csrf-token", "x-forwarded-for", "x-forwarded-host",
+    "x-forwarded-port", "x-forwarded-proto", "x-real-ip", "x-request-id",
+    "x-requested-with", "x-xsrf-token", "idempotency-key", "baggage",
+};
+
+static void pam_header_keys_init(void)
+{
+    size_t count = sizeof(pam_common_header_names) / sizeof(pam_common_header_names[0]);
+    if (count > PAM_HEADER_KEY_CAPACITY) {
+        count = PAM_HEADER_KEY_CAPACITY;
+    }
+    for (size_t index = 0; index < count; index++) {
+        const char *name = pam_common_header_names[index];
+        size_t length = strlen(name);
+        zend_string *server_name = pam_server_header_name(name, length);
+        pam_header_key *key = &pam_header_keys[index];
+        key->name = pam_permanent_key(name, length);
+        key->server_name = pam_permanent_key(ZSTR_VAL(server_name), ZSTR_LEN(server_name));
+        zend_string_release(server_name);
+    }
+    pam_header_key_count = count;
+}
+
+/* The cached keys of a common header name; NULL for any other name. */
+static const pam_header_key *pam_header_key_find(const char *name, size_t length)
+{
+    if (UNEXPECTED(pam_header_key_count == 0)) {
+        pam_header_keys_init();
+    }
+    for (size_t index = 0; index < pam_header_key_count; index++) {
+        const pam_header_key *key = &pam_header_keys[index];
+        if (ZSTR_LEN(key->name) == length && memcmp(ZSTR_VAL(key->name), name, length) == 0) {
+            return key;
         }
+    }
+    return NULL;
+}
+
+/*
+ * Builds the header list (name => list<string>) and appends the header
+ * entries of $_SERVER, exactly as Runtime::populateSuperglobals() does.
+ */
+static bool pam_build_request_headers(
+    const char *encoded,
+    size_t encoded_length,
+    zval *headers,
+    HashTable *server
+)
+{
+    pam_header_reader reader = {
+        (const unsigned char *) encoded,
+        (const unsigned char *) encoded + encoded_length,
+    };
+    uint32_t name_count = 0;
+
+    if (encoded_length == 0) {
+        array_init(headers);
+        return true;
+    }
+    if (!pam_header_read_u32(&reader, &name_count) || name_count > PAM_HEADER_MAX_COUNT) {
+        return false;
+    }
+    array_init_size(headers, name_count);
+    for (uint32_t name_index = 0; name_index < name_count; name_index++) {
+        const char *name;
+        uint32_t name_length;
+        uint32_t value_count;
+        zval values;
+        smart_str joined = {0};
+        zval joined_value;
+
+        if (!pam_header_read_bytes(&reader, &name, &name_length)
+            || !pam_header_read_u32(&reader, &value_count)
+            || value_count > PAM_HEADER_MAX_COUNT) {
+            return false;
+        }
+        array_init_size(&values, value_count);
+        zend_hash_real_init_packed(Z_ARRVAL(values));
+        for (uint32_t value_index = 0; value_index < value_count; value_index++) {
+            const char *value;
+            uint32_t value_length;
+            zval entry;
+            if (!pam_header_read_bytes(&reader, &value, &value_length)) {
+                zval_ptr_dtor(&values);
+                smart_str_free(&joined);
+                return false;
+            }
+            ZVAL_STRINGL_FAST(&entry, value, value_length);
+            zend_hash_next_index_insert_new(Z_ARRVAL(values), &entry);
+            if (value_count > 1) {
+                if (value_index > 0) {
+                    smart_str_appendl(&joined, ", ", 2);
+                }
+                smart_str_appendl(&joined, value, value_length);
+            }
+        }
+
+        if (value_count == 0) {
+            ZVAL_EMPTY_STRING(&joined_value);
+        } else if (value_count == 1) {
+            ZVAL_COPY(&joined_value, zend_hash_index_find(Z_ARRVAL(values), 0));
+        } else {
+            ZVAL_STR(&joined_value, smart_str_extract(&joined));
+        }
+        const pam_header_key *key = pam_header_key_find(name, name_length);
+        if (key != NULL) {
+            zend_hash_update(server, key->server_name, &joined_value);
+            zend_hash_update(Z_ARRVAL_P(headers), key->name, &values);
+        } else if (memchr(name, '_', name_length) != NULL) {
+            /* x-forwarded_for and x-forwarded-for would both become
+             * HTTP_X_FORWARDED_FOR, letting a client overwrite what the proxy
+             * set. Like nginx (underscores_in_headers off) and the CGI
+             * spoofing fixes, such names stay out of $_SERVER; the header
+             * list still has them (audit M13). */
+            zval_ptr_dtor(&joined_value);
+            zend_hash_str_update(Z_ARRVAL_P(headers), name, name_length, &values);
+        } else {
+            zend_string *server_name = pam_server_header_name(name, name_length);
+            zend_hash_update(server, server_name, &joined_value);
+            zend_string_release(server_name);
+            zend_hash_str_update(Z_ARRVAL_P(headers), name, name_length, &values);
+        }
+    }
+    return reader.cursor == reader.end;
+}
+
+int pam_php_dispatch_http_native(
+    const char *method,
+    size_t method_length,
+    const char *target,
+    size_t target_length,
+    const char *headers,
+    size_t headers_length,
+    const char *body,
+    size_t body_length,
+    const pam_http_request_context *context,
+    const char *request_id,
+    size_t request_id_length,
+    char **output,
+    size_t *output_length
+)
+{
+    zval parameters[7];
+    HashTable *server;
+    HashTable *context_table;
+    php_url *url;
+    zend_string *upper_method;
+    const char *protocol_version = context->protocol_version_length == 0
+        ? "1.1"
+        : context->protocol_version;
+    size_t protocol_version_length = context->protocol_version_length == 0
+        ? 3
+        : context->protocol_version_length;
+    const char *scheme = context->scheme_length == 0 ? "http" : context->scheme;
+    size_t scheme_length = context->scheme_length == 0 ? 4 : context->scheme_length;
+    char server_protocol[32];
+    int server_protocol_length;
+    const char *public_request_id = context->public_request_id_length == 0
+        ? request_id
+        : context->public_request_id;
+    size_t public_request_id_length = context->public_request_id_length == 0
+        ? request_id_length
+        : context->public_request_id_length;
+
+    {
+        zend_string *raw_method = zend_string_init_fast(method, method_length);
+        upper_method = zend_string_toupper(raw_method);
+        zend_string_release(raw_method);
+    }
+
+    /* $_SERVER, in Runtime::populateSuperglobals() order. */
+    array_init_size(&parameters[6], 24);
+    server = Z_ARRVAL(parameters[6]);
+    {
+        zval entry;
+        ZVAL_STR_COPY(&entry, upper_method);
+        zend_hash_update(server, PAM_LITERAL_KEY("REQUEST_METHOD"), &entry);
+    }
+    PAM_HASH_ADD_LITERAL(server, "REQUEST_URI", target, target_length);
+
+    /* parse_url($target, PHP_URL_QUERY|PHP_URL_PATH) */
+    url = php_url_parse_ex2(target, target_length, &(bool){false});
+    if (url != NULL && url->query != NULL) {
+        PAM_HASH_ADD_LITERAL(server, "QUERY_STRING", ZSTR_VAL(url->query), ZSTR_LEN(url->query));
+    } else {
+        PAM_HASH_ADD_LITERAL(server, "QUERY_STRING", "", 0);
+    }
+    {
+        /* Not snprintf("%.*s"): PHP's snprintf runs strlen() on the
+         * argument before applying the precision, and protocol_version is
+         * not NUL terminated (an out-of-bounds read under ASan). */
+        size_t version_length = protocol_version_length > 16 ? 16 : protocol_version_length;
+        memcpy(server_protocol, "HTTP/", 5);
+        memcpy(server_protocol + 5, protocol_version, version_length);
+        server_protocol_length = (int) (5 + version_length);
+    }
+    PAM_HASH_ADD_LITERAL(server, "SERVER_PROTOCOL", server_protocol, (size_t) server_protocol_length);
+    PAM_HASH_ADD_LITERAL(server, "REMOTE_ADDR", context->remote_address, context->remote_address_length);
+    {
+        zval entry;
+        ZVAL_LONG(&entry, (zend_long) context->remote_port);
+        zend_hash_update(server, PAM_LITERAL_KEY("REMOTE_PORT"), &entry);
+    }
+    PAM_HASH_ADD_LITERAL(server, "REQUEST_SCHEME", scheme, scheme_length);
+    if (scheme_length == 5 && memcmp(scheme, "https", 5) == 0) {
+        PAM_HASH_ADD_LITERAL(server, "HTTPS", "on", 2);
+    } else {
+        PAM_HASH_ADD_LITERAL(server, "HTTPS", "off", 3);
+    }
+    /* Placeholder keeps populateSuperglobals()' key order; the host header
+     * (if any) overwrites it in place below. */
+    PAM_HASH_ADD_LITERAL(server, "HTTP_HOST", "", 0);
+    PAM_HASH_ADD_LITERAL(server, "PAM_REQUEST_ID", public_request_id, public_request_id_length);
+    PAM_HASH_ADD_LITERAL(server, "PAM_TRACEPARENT", context->traceparent, context->traceparent_length);
+
+    if (!pam_build_request_headers(headers, headers_length, &parameters[2], server)) {
+        if (url != NULL) {
+            php_url_free(url);
+        }
+        zend_string_release(upper_method);
+        zval_ptr_dtor(&parameters[2]);
+        zval_ptr_dtor(&parameters[6]);
         return FAILURE;
     }
 
-    zend_first_try {
-        if (pam_runtime_call("beginHttpDispatch", 6, parameters, &result) == SUCCESS) {
-            status = pam_copy_string_result(&result, output, output_length);
-        }
-    } zend_catch {
-        status = FAILURE;
-    } zend_end_try();
-
-    if (SG(request_info).request_body != NULL) {
-        php_stream_close(SG(request_info).request_body);
+    /* Request context: the keys Runtime::executeHttp() reads, plus the
+     * already parsed path. multipart stays JSON (only uploads carry it). */
+    array_init_size(&parameters[4], 8);
+    context_table = Z_ARRVAL(parameters[4]);
+    PAM_HASH_ADD_LITERAL(context_table, "protocolVersion", protocol_version, protocol_version_length);
+    PAM_HASH_ADD_LITERAL(context_table, "remoteAddress", context->remote_address, context->remote_address_length);
+    {
+        zval entry;
+        ZVAL_LONG(&entry, (zend_long) context->remote_port);
+        zend_hash_update(context_table, PAM_LITERAL_KEY("remotePort"), &entry);
     }
-    SG(request_info).request_body = previous_request_body;
-
-    for (size_t index = 0; index < 6; index++) {
-        zval_ptr_dtor(&parameters[index]);
+    PAM_HASH_ADD_LITERAL(context_table, "scheme", scheme, scheme_length);
+    PAM_HASH_ADD_LITERAL(context_table, "requestId", public_request_id, public_request_id_length);
+    PAM_HASH_ADD_LITERAL(context_table, "traceparent", context->traceparent, context->traceparent_length);
+    if (url != NULL && url->path != NULL && ZSTR_LEN(url->path) != 0
+        && !zend_string_equals_literal(url->path, "0")) {
+        PAM_HASH_ADD_LITERAL(context_table, "path", ZSTR_VAL(url->path), ZSTR_LEN(url->path));
+    } else {
+        PAM_HASH_ADD_LITERAL(context_table, "path", "/", 1);
     }
-    if (!Z_ISUNDEF(result)) {
-        zval_ptr_dtor(&result);
+    if (context->multipart_json_length != 0) {
+        PAM_HASH_ADD_LITERAL(
+            context_table,
+            "multipartJson",
+            context->multipart_json,
+            context->multipart_json_length
+        );
+    }
+    if (url != NULL) {
+        php_url_free(url);
     }
 
-    return status;
+    ZVAL_STR(&parameters[0], upper_method);
+    ZVAL_STRINGL_FAST(&parameters[1], target, target_length);
+    ZVAL_STRINGL_FAST(&parameters[3], body, body_length);
+    ZVAL_STRINGL_FAST(&parameters[5], request_id, request_id_length);
+
+    return pam_begin_http_dispatch(parameters, 7, Z_STR(parameters[3]), output, output_length);
 }
 
 int pam_php_resume_http(
@@ -666,10 +1711,7 @@ int pam_php_resume_http(
     ZVAL_STRINGL(&parameters[0], request_id, request_id_length);
     ZVAL_STRINGL(&parameters[1], operation_result, operation_result_length);
 
-    sapi_header_op(SAPI_HEADER_DELETE_ALL, NULL);
-    SG(headers_sent) = 0;
-    SG(sapi_headers).http_response_code = 200;
-    SG(sapi_headers).send_default_content_type = 0;
+    pam_reset_sapi_response(200);
 
     previous_request_body = SG(request_info).request_body;
     SG(request_info).request_body = body_length == 0
@@ -694,6 +1736,7 @@ int pam_php_resume_http(
         }
     } zend_catch {
         status = FAILURE;
+        pam_engine_bailed_out = true;
     } zend_end_try();
 
     if (SG(request_info).request_body != NULL) {
@@ -706,6 +1749,40 @@ int pam_php_resume_http(
         zval_ptr_dtor(&result);
     }
     return status;
+}
+
+static void pam_uploaded_file_dtor(zval *element)
+{
+    zend_string_release_ex(Z_STR_P(element), 0);
+}
+
+/* Registers a temporary file the transport streamed a multipart upload into,
+ * exactly as PHP's own rfc1867 handler does, so is_uploaded_file() and
+ * move_uploaded_file() accept it. */
+int pam_php_register_upload(const char *path, size_t path_length)
+{
+    zend_string *name;
+
+    if (SG(rfc1867_uploaded_files) == NULL) {
+        ALLOC_HASHTABLE(SG(rfc1867_uploaded_files));
+        zend_hash_init(SG(rfc1867_uploaded_files), 8, NULL, pam_uploaded_file_dtor, 0);
+    }
+    name = zend_string_init(path, path_length, 0);
+    if (zend_hash_add_ptr(SG(rfc1867_uploaded_files), name, name) == NULL) {
+        zend_string_release_ex(name, 0);
+        return FAILURE;
+    }
+    return SUCCESS;
+}
+
+/* Forgets an upload at the end of its request. Returns 1 when the file was
+ * still registered (the application did not move it) and must be deleted. */
+int pam_php_release_upload(const char *path, size_t path_length)
+{
+    if (SG(rfc1867_uploaded_files) == NULL) {
+        return 0;
+    }
+    return zend_hash_str_del(SG(rfc1867_uploaded_files), path, path_length) == SUCCESS ? 1 : 0;
 }
 
 int pam_php_cancel_http(const char *request_id, size_t request_id_length)
@@ -771,10 +1848,48 @@ void pam_php_string_free(char *value)
     free(value);
 }
 
+/*
+ * A worker forked from a booted zygote inherits the zygote's PRNG states and
+ * would draw the same mt_rand()/rand()/shuffle()/lcg_value()/uniqid() values
+ * as every sibling. Clearing the "seeded" flags makes each process reseed
+ * lazily from the CSPRNG, exactly like a fresh process. random_bytes() and
+ * random_int() read the kernel CSPRNG and carry no state. setitimer() based
+ * max_execution_time timers are not inherited by fork(2), so a configured
+ * limit is re-armed here.
+ */
+void pam_php_after_fork(void)
+{
+    if (!pam_initialized) {
+        return;
+    }
+#if PHP_VERSION_ID >= 80200
+    RANDOM_G(mt19937_seeded) = false;
+    RANDOM_G(combined_lcg_seeded) = false;
+#endif
+#if PHP_VERSION_ID >= 80400
+    RANDOM_G(fallback_seed_state).initialized = false;
+#endif
+    if (EG(timeout_seconds) > 0) {
+        zend_set_timeout(EG(timeout_seconds), 0);
+    }
+}
+
 void pam_php_shutdown(void)
 {
     if (!pam_initialized) {
         return;
+    }
+
+    /*
+     * The last request may have been cut short by a fatal error (memory_limit)
+     * before PAM reset its response state, leaving a raw `HTTP/` status line.
+     * Shutdown functions (Laravel's, then Whoops' through Collision) handle
+     * that fatal again and call http_response_code(), which PHP 8.5 turns into
+     * a warning, and Whoops into a second, uncaught fatal. The response was
+     * already answered by the server; start shutdown from a clean slate.
+     */
+    if (SG(sapi_started)) {
+        pam_reset_sapi_response(200);
     }
 
     pam_unregister_native_functions();
