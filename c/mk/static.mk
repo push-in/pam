@@ -1,0 +1,51 @@
+# Static PHP (Linux x86_64): libphp and every bundled extension linked into
+# `pam`, so a one-shot run skips ~60 dlopen and relocation passes.
+#
+#   tools/build-static-php.sh                      # once: third_party/php-static
+#   make STATIC_PHP=$PWD/third_party/php-static    # -> build-static/bin/pam
+#   make STATIC_PHP=... STATIC_PIE=0                # -> build-static-nopie, ~1 ms faster
+#
+# STATIC_PIE=0 links a position-dependent executable: the ~100k relative
+# relocations of PHP's and ICU's pointer tables disappear (and with them the
+# copy-on-write faults of those pages), at the price of a fixed address for
+# the executable image (no ASLR for pam's own code; libraries, heap and stack
+# stay randomized). The default keeps PIE.
+#
+# Without STATIC_PHP nothing here applies and the shared build is unchanged.
+ifdef STATIC_PHP
+include $(STATIC_PHP)/static-php.mk
+
+STATIC_PIE ?= 1
+ifeq ($(origin BUILD),file)
+BUILD := $(if $(filter 0,$(STATIC_PIE)),build-static-nopie,build-static)
+endif
+OBJ := $(BUILD)/obj
+
+PHP_INCLUDE := $(STATIC_PHP)/include/php
+PHP_CFLAGS := -I$(PHP_INCLUDE) -I$(PHP_INCLUDE)/main -I$(PHP_INCLUDE)/Zend -I$(PHP_INCLUDE)/TSRM \
+              -I$(PHP_INCLUDE)/ext -I$(PHP_INCLUDE)/sapi/embed
+# Runtime layout: php.ini, an empty conf.d and the few libraries left shared
+# (Kerberos, p11-kit, SASL, and libavif/libheif loaded on first use).
+PHP_DIST := $(STATIC_PHP)/dist
+
+SOURCES += static_lazy.c
+
+# Everything goes into EXTRA_LIBS (not LDFLAGS), so a command-line LDFLAGS
+# such as the ASan build's keeps the static link intact. The Makefile's own
+# `-lphp` finds an empty libphp.a in dist/lib; the real archive is linked
+# whole here (module and SAPI tables are not referenced directly), then its
+# dependencies as a group. PHP's symbols stay exported for dl()/FFI; the
+# dependencies' symbols do not, so shared libraries loaded later (lazy
+# libavif/libheif, third-party extensions) never bind to our private copies.
+static_php_space := $(subst ,, )
+STATIC_PHP_EXCLUDE := $(subst $(static_php_space),:,$(strip $(STATIC_PHP_ARCHIVES) libstdc++.a libgomp.a))
+EXTRA_LIBS += $(if $(filter 0,$(STATIC_PIE)),-no-pie) -Wl,--export-dynamic -Wl,--exclude-libs,$(STATIC_PHP_EXCLUDE) \
+              -Wl,--whole-archive $(STATIC_PHP)/lib/libphp.a -Wl,--no-whole-archive \
+              -Wl,--start-group $(addprefix $(STATIC_PHP)/lib/,$(STATIC_PHP_ARCHIVES)) -Wl,--end-group \
+              -L$(STATIC_PHP)/dist/lib $(STATIC_PHP_SHARED) $(STATIC_PHP_TOOLCHAIN) $(STATIC_PHP_SYSTEM)
+
+# Relink when the SDK is rebuilt. Declaring a rule here would make it the
+# default goal, so keep `all` first.
+.DEFAULT_GOAL := all
+$(BUILD)/bin/pam: $(STATIC_PHP)/lib/libphp.a $(STATIC_PHP)/static-php.mk
+endif
