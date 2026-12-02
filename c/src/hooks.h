@@ -36,6 +36,13 @@ void pamc_hook_configure(const char *config_json, size_t length, const pamc_serv
  */
 bool pamc_hook_accept(int fd, const struct sockaddr *address, socklen_t address_length);
 
+/* Connections a module serves outside the HTTP/1.1 transport (TLS handshakes,
+ * HTTP/2): they count against maxConnections and keep a drain waiting. */
+size_t pamc_hook_connections(void);
+
+/* The worker starts draining (listener closed): send GOAWAY, close idle connections. */
+void pamc_hook_drain(void);
+
 /*
  * HTTP/1.1 request carrying `Upgrade:` (WebSocket). Return true when a module
  * took the connection: the transport hands over the fd, the I/O layer and any

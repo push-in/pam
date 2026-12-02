@@ -21,6 +21,9 @@ WEAK bool pamc_hook_accept(int fd, const struct sockaddr *address, socklen_t add
     return false;
 }
 
+WEAK size_t pamc_hook_connections(void) { return 0; }
+WEAK void pamc_hook_drain(void) {}
+
 WEAK bool pamc_hook_upgrade(const pamc_upgrade *upgrade)
 {
     (void) upgrade;
