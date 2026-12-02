@@ -5,7 +5,7 @@
 # Tag of each digest: rust:1.88-bookworm, debian:bookworm-slim.
 ARG PHP_EMBED_VERSION=8.5.13-3+debsuryorg12.1+1
 
-FROM rust:1.88-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0 AS build
+FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
 ARG PHP_EMBED_VERSION
 
 RUN apt-get update \
