@@ -683,58 +683,76 @@ static void on_io(pamc_watch *watch, uint32_t events)
 static void connection_readable(connection *c)
 {
     for (;;) {
+        bool full = false;
+        for (;;) {
+            if (c->closed) {
+                return;
+            }
+            if (c->active == NULL && c->in_offset > 0) {
+                /* compact (safe: nothing points into the buffer) */
+                size_t remaining = c->in_length - c->in_offset;
+                if (remaining > 0) {
+                    memmove(c->in, c->in + c->in_offset, remaining);
+                }
+                c->in_length = remaining;
+                c->in_offset = 0;
+            }
+            if (c->in_length == c->in_capacity) {
+                if (c->active != NULL) {
+                    c->read_paused = true; /* resume after the request ends */
+                    return;
+                }
+                full = true;
+                break; /* full: the parser decides (431, 413 or grow) */
+            }
+            ssize_t got = c->io->recv(c->io_ctx, c->fd, c->in + c->in_length, c->in_capacity - c->in_length);
+            if (got > 0) {
+                c->in_length += (size_t) got;
+                continue; /* edge triggered: read until EAGAIN */
+            }
+            if (got == 0) {
+                /* peer closed its side: finish what we owe, then close */
+                if (c->active != NULL) {
+                    connection_close(c); /* nobody will read the answer */
+                    return;
+                }
+                c->close_after_write = true;
+                if (c->in_length == c->in_offset && c->out_count == 0) {
+                    connection_close(c);
+                    return;
+                }
+                break;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            connection_close(c);
+            return;
+        }
+        if (c->active == NULL) {
+            connection_try_parse(c);
+        }
         if (c->closed) {
             return;
         }
-        if (c->active == NULL && c->in_offset > 0) {
-            /* compact (safe: nothing points into the buffer) */
-            size_t remaining = c->in_length - c->in_offset;
-            if (remaining > 0) {
-                memmove(c->in, c->in + c->in_offset, remaining);
-            }
-            c->in_length = remaining;
-            c->in_offset = 0;
-        }
-        if (c->in_length == c->in_capacity) {
-            if (c->active != NULL) {
-                c->read_paused = true; /* resume after the request ends */
-                return;
-            }
-            break; /* full: the parser decides (431, 413 or grow) */
-        }
-        ssize_t got = c->io->recv(c->io_ctx, c->fd, c->in + c->in_length, c->in_capacity - c->in_length);
-        if (got > 0) {
-            c->in_length += (size_t) got;
-            continue; /* edge triggered: read until EAGAIN */
-        }
-        if (got == 0) {
-            /* peer closed its side: finish what we owe, then close */
-            if (c->active != NULL) {
-                connection_close(c); /* nobody will read the answer */
-                return;
-            }
-            c->close_after_write = true;
-            if (c->in_length == c->in_offset && c->out_count == 0) {
-                connection_close(c);
-                return;
-            }
+        if (!full) {
             break;
         }
-        if (errno == EINTR) {
-            continue;
-        }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        /* The read stopped on a full buffer, not on EAGAIN: edge-triggered
+         * epoll reports no new event for bytes already queued in the kernel,
+         * so read again as soon as the parser made room. */
+        if (c->active != NULL || c->out_count > 0) {
+            c->read_paused = true; /* continue_connection() reads again */
             break;
         }
-        connection_close(c);
-        return;
+        if (c->in_offset == 0 && c->in_length == c->in_capacity) {
+            break; /* no room was made (the parser answered): do not spin */
+        }
     }
-    if (c->active == NULL) {
-        connection_try_parse(c);
-    }
-    if (!c->closed) {
-        update_interest(c);
-    }
+    update_interest(c);
 }
 
 /* ---- parsing ---- */
