@@ -84,8 +84,9 @@ typedef struct pamc_lazy_symbol {
     int library;
 } pamc_lazy_symbol;
 
+/* `used`: only the trampolines' assembly references them, which LTO cannot see. */
 #define PAMC_LAZY_DESCRIPTOR(lib, sym)                                                                               \
-    __attribute__((visibility("hidden"))) pamc_lazy_symbol pamc_lazy_##sym = {NULL, #sym, lib};
+    __attribute__((visibility("hidden"), used)) pamc_lazy_symbol pamc_lazy_##sym = {NULL, #sym, lib};
 PAMC_LAZY_SYMBOLS(PAMC_LAZY_DESCRIPTOR)
 
 static void *lazy_handles[LAZY_LIBRARY_COUNT];
