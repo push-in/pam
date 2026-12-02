@@ -104,6 +104,14 @@ final class Doctor implements Command
             }
         }
         $project?->validate();
+        if (function_exists('pam_cli_lean') && pam_cli_lean()) {
+            // The audit loads the project and reports on the engine running
+            // it: continue on the full one (every extension, runtime prelude),
+            // past the repairs already done here.
+            $environment = Process::environment();
+            $environment['PAM_CLI_FULL_ENGINE'] = '1';
+            return Process::replace(Paths::binary(), ['doctor', ...array_values(array_diff($args, ['--fix']))], $environment);
+        }
         try {
             return (new Diagnostics($io))->run($target);
         } catch (Fail $error) {

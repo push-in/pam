@@ -409,19 +409,32 @@ static bool inside_project(void)
 }
 
 /*
- * Tooling commands that run project code inside the tooling PHP (the observe
- * commands boot the app script; doctor loads its Composer autoloader): they
- * get every extension and the runtime prelude. The others start a lean PHP
- * (pamc_tooling_lean): about half the startup of a full one.
+ * Tooling commands that run project code inside the tooling PHP get every
+ * extension and the runtime prelude: the observe commands when they boot an
+ * existing app script, and the doctor audit, which loads the project's
+ * Composer autoloader and reports on its own engine (Doctor.php re-executes
+ * itself with PAM_CLI_FULL_ENGINE=1 once its arguments and project checked
+ * out). Everything else, those commands' errors included, starts a lean PHP
+ * (pamc_tooling_lean): about half the startup.
  */
-static bool tooling_runs_project_code(const char *name)
+static bool tooling_runs_project_code(char **arguments, int argument_count)
 {
-    static const char *const commands[] = {
-        "inspect", "routes", "diagnostics", "heap", "fibers", "connections", "profile", "trace", "doctor", NULL,
+    static const char *const observe[] = {
+        "inspect", "routes", "diagnostics", "heap", "fibers", "connections", "profile", "trace", NULL,
     };
-    for (size_t i = 0; commands[i] != NULL; i++) {
-        if (strcmp(name, commands[i]) == 0) {
+    const char *full = getenv("PAM_CLI_FULL_ENGINE");
+    if (full != NULL) {
+        bool requested = strcmp(full, "1") == 0;
+        unsetenv("PAM_CLI_FULL_ENGINE");
+        if (requested) {
             return true;
+        }
+    }
+    for (size_t i = 0; observe[i] != NULL; i++) {
+        if (strcmp(arguments[0], observe[i]) == 0) {
+            /* Observe::run: the script is the first argument (index.php by default) */
+            struct stat info;
+            return stat(argument_count > 1 ? arguments[1] : "index.php", &info) == 0 && S_ISREG(info.st_mode);
         }
     }
     return false;
@@ -443,7 +456,7 @@ static int run_tooling(char **arguments, int argument_count)
         .preload_composer = false,
     };
     pamc_cli_helpers = true;
-    pamc_tooling_lean = !tooling_runs_project_code(arguments[0]);
+    pamc_tooling_lean = !tooling_runs_project_code(arguments, argument_count);
     int status = pamc_tooling_lean ? pamc_runtime_start_engine(&options) : pamc_runtime_start(&options);
     if (status != 0) {
         pamc_runtime_stop();

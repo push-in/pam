@@ -28,12 +28,8 @@ abstract class Observe implements Command
 
     public function run(array $args, Io $io): int
     {
-        $flag = $this->flag();
-        if ($flag !== null) {
-            putenv("{$flag}=1");
-            \Pam\Diagnostics\Channel::initialize();
-            \Pam\Diagnostics\Profiler::initialize();
-        }
+        // The target first: the C core starts the full engine (runtime
+        // prelude included) only when it names a file (main.c).
         $target = $args[0] ?? 'index.php';
         if (!file_exists($target)) {
             throw Fail::cannotOpen($target);
@@ -44,6 +40,12 @@ abstract class Observe implements Command
         $script = realpath($target);
         if ($script === false) {
             throw Fail::cannotOpen($target);
+        }
+        $flag = $this->flag();
+        if ($flag !== null) {
+            putenv("{$flag}=1");
+            \Pam\Diagnostics\Channel::initialize();
+            \Pam\Diagnostics\Profiler::initialize();
         }
         throw new BootScript($script, array_slice($args, 1), $this->report(), $this->section(), $io);
     }

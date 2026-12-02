@@ -18,15 +18,19 @@
  *   pam_cli_help(string $command): bool
  *       Writes the focused `pam help <command>` text to stderr (false when
  *       there is none), without starting `pam help` in a child.
+ *   pam_cli_lean(): bool
+ *       Whether this tooling PHP is the lean one (pamc_tooling_lean: only
+ *       the extensions c/cli uses, no runtime prelude).
  *   pam_cli_static_extensions(): array
  *       Shared-bundle extensions linked into a static pam (static_extensions.c;
  *       [] in the shared build).
  *
  * The module registers itself without touching the core: a constructor
  * chains php_register_internal_extensions_func, which php_module_startup()
- * calls before any script runs. It is loaded only for the tooling commands
- * (pamc_cli_helpers, set by run_tooling), so user scripts see the same
- * extension list as the reference build.
+ * calls before any script runs. It is loaded only for the lean tooling
+ * commands (pamc_cli_helpers and pamc_tooling_lean, set by run_tooling), so
+ * scripts, including the project code the observe commands and doctor boot,
+ * see the same extension list as the reference build.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -167,6 +171,15 @@ ZEND_FUNCTION(pam_cli_help)
     RETURN_BOOL(found);
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_cli_lean, 0, 0, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_FUNCTION(pam_cli_lean)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_BOOL(pamc_tooling_lean);
+}
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_cli_static_extensions, 0, 0, IS_ARRAY, 0)
 ZEND_END_ARG_INFO()
 
@@ -216,6 +229,7 @@ static const zend_function_entry pam_cli_functions[] = {
     ZEND_FE(pam_cli_set_child_subreaper, arginfo_pam_cli_set_child_subreaper)
     ZEND_FE(pam_cli_peer_uid, arginfo_pam_cli_peer_uid)
     ZEND_FE(pam_cli_help, arginfo_pam_cli_help)
+    ZEND_FE(pam_cli_lean, arginfo_pam_cli_lean)
     ZEND_FE(pam_cli_static_extensions, arginfo_pam_cli_static_extensions)
     ZEND_FE_END
 };
@@ -255,7 +269,9 @@ static int pam_cli_register_internal_extensions(void)
     if (lean > 0 && previous_register_internal_extensions != NULL && previous_register_internal_extensions() != SUCCESS) {
         return FAILURE;
     }
-    if (!pamc_cli_helpers) {
+    /* The full tooling engine runs project code: it keeps the extension list
+     * of a normal run, so only the lean one has these helpers (all optional). */
+    if (!pamc_cli_helpers || !pamc_tooling_lean) {
         return SUCCESS;
     }
     return zend_register_internal_module(&pam_cli_module_entry) != NULL ? SUCCESS : FAILURE;
