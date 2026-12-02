@@ -1012,7 +1012,11 @@ static void connection_try_parse(connection *c)
                 value_end--;
             }
             for (char *v = value; v < value_end && !bad; v++) {
-                bad = *v == '\0';
+                /* CTLs (NUL, bare CR or LF, ...) and DEL are invalid in a field
+                 * value; a bare LF would hide a header from this parser that a
+                 * proxy splitting on LF sees (request smuggling) */
+                unsigned char ch = (unsigned char) *v;
+                bad = (ch < 0x20 && ch != '\t') || ch == 0x7f;
             }
             lowercase(p, name_length);
             pamc_header_view *h = &c->headers[header_count++];
