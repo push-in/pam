@@ -1,1 +1,4 @@
 build/
+build-static/
+build-static-nopie/
+third_party/php-static/

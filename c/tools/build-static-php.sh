@@ -1,0 +1,337 @@
+#!/usr/bin/env bash
+# Build a static PHP SDK for the C `pam` (Linux x86_64, glibc).
+#
+# The result links libphp and every extension of the shared PAM bundle into
+# the `pam` executable, which removes the ~60 dlopen/relocation passes that
+# dominate one-shot startup. Library versions follow the shared bundle, which
+# is built from Ubuntu 22.04 + the ondrej/php PPA:
+#
+#   - static archives come from the Ubuntu -dev packages (`apt-get download`,
+#     no root needed, nothing is installed);
+#   - libraries Ubuntu ships without an archive (PCRE2 10.47 from the PPA,
+#     Oniguruma, libxslt/libexslt, libzip) are built from upstream sources at
+#     the bundle's versions;
+#   - Kerberos (gssapi_krb5) and p11-kit stay shared (Ubuntu has no archive),
+#     and so does SASL (Ubuntu's archive embeds every plugin and their
+#     database clients, unlike the shared library);
+#     libavif and libheif stay shared but are loaded lazily on first use
+#     (c/src/static_lazy.c), because their codec chain (aom, dav1d, x265,
+#     abseil) alone costs ~4 ms of startup.
+#
+# Usage:  c/tools/build-static-php.sh            # -> c/third_party/php-static
+#   OUT=dir        output directory (default c/third_party/php-static)
+#   WORK=dir       scratch directory (default mktemp; removed at the end)
+#   PHP_DIST=dir   shared PAM bundle used for configure checks and the
+#                  runtime libraries left shared (default: newest user install)
+#   JOBS=n         make -j (default 6)
+#   KEEP_WORK=1    keep the scratch directory (and resume an interrupted build)
+#   SRC_CACHE=dir  where downloaded sources are kept (default WORK/src)
+#
+# Then: cd c && make STATIC_PHP=$PWD/third_party/php-static
+#
+# Needs Ubuntu 22.04 apt sources plus the ondrej/php PPA (libgd 2.3.3), gcc,
+# cmake (or the Android SDK's), autoconf, curl and pkg-config. Only
+# apt-get download is used, so nothing is installed system-wide.
+#
+# Peak disk use is about 1.5 GB in WORK; OUT is about 130 MB.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+OUT=${OUT:-$repo/c/third_party/php-static}
+JOBS=${JOBS:-6}
+PHP_DIST=${PHP_DIST:-$(ls -d "$HOME"/.local/share/pam/v*-linux-x86_64 2>/dev/null | sort -V | tail -n 1)}
+KEEP_WORK=${KEEP_WORK:-0}
+if [ -z "${WORK:-}" ]; then
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/pam-static-php.XXXXXX")
+fi
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+
+PHP_VERSION=8.5.13
+PCRE2_VERSION=10.47
+ONIG_VERSION=6.9.7.1
+XSLT_VERSION=1.1.34
+LIBZIP_VERSION=1.7.3
+TIMEZONEDB_VERSION=2026.3
+
+# Ubuntu 22.04 packages providing the static archives and headers. libgd
+# 2.3.3 comes from the ondrej/php PPA like in the bundle; libxml2 and liblzma
+# are pinned to Ubuntu's own builds (the bundle's), not newer PPA ones.
+DEBS="libicu-dev libxml2-dev/jammy-updates libpng-dev libfreetype-dev libfontconfig-dev libcurl4-openssl-dev
+libssl-dev zlib1g-dev libbrotli-dev libffi-dev libexpat1-dev libx11-dev uuid-dev x11proto-dev
+libonig-dev libsodium-dev libargon2-dev libsqlite3-dev libbz2-dev liblzma-dev/jammy-updates libxslt1-dev
+libjpeg-turbo8-dev libwebp-dev libzstd-dev libgd-dev libtiff-dev libxpm-dev libpq-dev
+postgresql-server-dev-14 libnghttp2-dev libidn2-dev librtmp-dev libpsl-dev libssh-dev libldap-dev
+libsasl2-dev libkrb5-dev libgnutls28-dev libdeflate-dev libjbig-dev libimagequant-dev
+libunistring-dev libgcrypt20-dev libgpg-error-dev libxcb1-dev libxau-dev libxdmcp-dev libbsd-dev
+libmd-dev libavif-dev libheif-dev libgmp-dev nettle-dev libp11-kit-dev libtasn1-6-dev
+libkeyutils-dev comerr-dev"
+
+# Archives linked into `pam`, in dependency order (the link uses a group).
+ARCHIVES="libxslt.a libexslt.a libxml2.a libicuio.a libicui18n.a libicuuc.a libicudata.a
+libcurl.a libnghttp2.a librtmp.a libssh.a libpsl.a libldap.a liblber.a
+libgnutls.a libhogweed.a libnettle.a libgmp.a libtasn1.a libidn2.a libunistring.a
+libpq.a libpgcommon_shlib.a libpgport_shlib.a
+libgd.a libimagequant.a libXpm.a libX11.a libxcb.a libXau.a libXdmcp.a libbsd.a libmd.a
+libtiff.a libjbig.a libdeflate.a libwebp.a libjpeg.a libpng16.a libfontconfig.a libfreetype.a
+libexpat.a libuuid.a
+libzip.a libbz2.a libonig.a libsodium.a libargon2.a libsqlite3.a libpcre2-8.a
+libffi.a libgcrypt.a libgpg-error.a libssl.a libcrypto.a libzstd.a liblzma.a
+libbrotlidec.a libbrotlienc.a libbrotlicommon.a libz.a libkeyutils.a libcom_err.a"
+
+# Shared libraries `pam` still needs at run time (copied from PHP_DIST/lib).
+RUNTIME_SHARED="libgssapi_krb5.so.2 libkrb5.so.3 libk5crypto.so.3 libkrb5support.so.0
+libcom_err.so.2 libkeyutils.so.1 libp11-kit.so.0 libsasl2.so.2"
+# Loaded lazily (dlopen on first call) with their whole dependency closure.
+LAZY_SHARED="libavif.so.13 libheif.so.1"
+
+log() { printf '\n== %s (disk free: %s)\n' "$*" "$(df -h --output=avail "$WORK" | tail -n 1 | tr -d ' ')"; }
+nice_make() { nice -n 10 make -j"$JOBS" "$@"; }
+
+cleanup() {
+    if [ "$KEEP_WORK" != "1" ]; then
+        rm -rf "$WORK"
+    fi
+}
+trap cleanup EXIT
+
+test -d "$PHP_DIST/lib" || { echo "PHP_DIST ($PHP_DIST) has no lib/" >&2; exit 1; }
+
+SRC=${SRC_CACHE:-$WORK/src}
+SYSROOT=$WORK/sysroot
+PREFIX=$WORK/prefix
+DEV=$WORK/dev
+SYSLIB=$SYSROOT/usr/lib/x86_64-linux-gnu
+mkdir -p "$SRC" "$SYSROOT" "$PREFIX/lib" "$PREFIX/include" "$DEV"
+
+# Finished steps leave a stamp in WORK, so a kept WORK resumes.
+step_done() { [ -f "$WORK/.done-$1" ]; }
+mark_done() { touch "$WORK/.done-$1"; }
+
+fetch() {
+    local url=$1 file=$SRC/${1##*/}
+    [ -f "$file" ] || curl -fsSL --retry 3 -o "$file" "$url"
+}
+
+# --- 1. sources -------------------------------------------------------------
+log "fetching sources"
+fetch "https://www.php.net/distributions/php-$PHP_VERSION.tar.xz"
+fetch "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2_VERSION/pcre2-$PCRE2_VERSION.tar.bz2"
+fetch "https://github.com/kkos/oniguruma/releases/download/v$ONIG_VERSION/onig-$ONIG_VERSION.tar.gz"
+fetch "https://download.gnome.org/sources/libxslt/${XSLT_VERSION%.*}/libxslt-$XSLT_VERSION.tar.xz"
+fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz"
+fetch "https://pecl.php.net/get/timezonedb-$TIMEZONEDB_VERSION.tgz"
+
+# --- 2. Ubuntu static archives ---------------------------------------------
+if ! step_done debs; then
+log "downloading Ubuntu -dev packages"
+mkdir -p "$WORK/debs"
+(cd "$WORK/debs" && apt-get download $DEBS >/dev/null)
+for deb in "$WORK"/debs/*.deb; do
+    dpkg-deb -x "$deb" "$SYSROOT"
+done
+rm -rf "$WORK/debs"
+fi
+mark_done debs
+# libpq.a needs PostgreSQL's common/port archives from the server -dev package.
+cp "$SYSROOT"/usr/lib/postgresql/14/lib/libpg*_shlib.a "$SYSLIB/"
+# libstdc++.a (ICU) and libgomp.a (OpenMP, used by libimagequant) come from
+# the compiler.
+
+# Configure checks link against the bundle's real shared libraries: an
+# unversioned symlink per library, and pkg-config files pointing there.
+for lib in "$PHP_DIST"/lib/lib*.so*; do
+    name=${lib##*/}
+    base=${name%%.so*}
+    ln -sfn "$lib" "$DEV/$base.so"
+done
+mkdir -p "$WORK/pkgconfig"
+for pc in "$SYSLIB"/pkgconfig/*.pc "$SYSROOT"/usr/share/pkgconfig/*.pc; do
+    [ -f "$pc" ] || continue
+    sed -e "s#^prefix=/usr\$#prefix=$SYSROOT/usr#" \
+        -e "s#^includedir=/usr#includedir=$SYSROOT/usr#" \
+        -e "s#^libdir=.*#libdir=$DEV#" -e "s#-I/usr/include#-I$SYSROOT/usr/include#g" \
+        -e "s#-L/usr/lib/x86_64-linux-gnu#-L$DEV#g" "$pc" > "$WORK/pkgconfig/${pc##*/}"
+done
+export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:$WORK/pkgconfig
+export PKG_CONFIG_LIBDIR=$PKG_CONFIG_PATH
+BASE_CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIC"
+export CPPFLAGS="-I$PREFIX/include -I$SYSROOT/usr/include -I$SYSROOT/usr/include/x86_64-linux-gnu"
+export LDFLAGS="-L$DEV -Wl,-rpath-link,$PHP_DIST/lib"
+
+# --- 3. libraries without an Ubuntu archive ---------------------------------
+if ! step_done pcre2; then
+log "building PCRE2 $PCRE2_VERSION"
+tar -xjf "$SRC/pcre2-$PCRE2_VERSION.tar.bz2" -C "$WORK"
+(cd "$WORK/pcre2-$PCRE2_VERSION" && CFLAGS="$BASE_CFLAGS" ./configure --prefix="$PREFIX" --disable-shared \
+    --enable-static --enable-jit --enable-unicode --disable-pcre2grep-jit >/dev/null &&
+    nice_make >/dev/null 2>&1 && make install >/dev/null)
+rm -rf "$WORK/pcre2-$PCRE2_VERSION"
+fi
+mark_done pcre2
+
+if ! step_done onig; then
+log "building Oniguruma $ONIG_VERSION"
+tar -xzf "$SRC/onig-$ONIG_VERSION.tar.gz" -C "$WORK"
+(cd "$WORK/onig-${ONIG_VERSION%.*}" 2>/dev/null || cd "$WORK/onig-$ONIG_VERSION"
+    CFLAGS="$BASE_CFLAGS" ./configure --prefix="$PREFIX" --disable-shared --enable-static >/dev/null &&
+    nice_make >/dev/null 2>&1 && make install >/dev/null)
+rm -rf "$WORK"/onig-*/
+fi
+mark_done onig
+
+if ! step_done xslt; then
+log "building libxslt $XSLT_VERSION"
+tar -xJf "$SRC/libxslt-$XSLT_VERSION.tar.xz" -C "$WORK"
+(cd "$WORK/libxslt-$XSLT_VERSION" &&
+    CFLAGS="$BASE_CFLAGS" LIBGCRYPT_CFLAGS="-I$SYSROOT/usr/include" LIBGCRYPT_LIBS="-lgcrypt -lgpg-error" \
+    ./configure --prefix="$PREFIX" --disable-shared --enable-static --without-python --without-debugger \
+    --with-crypto --with-libxml-include-prefix="$SYSROOT/usr/include/libxml2" \
+    --with-libxml-libs-prefix="$DEV" >/dev/null &&
+    nice_make -C libxslt >/dev/null && nice_make -C libexslt >/dev/null &&
+    make -C libxslt install >/dev/null && make -C libexslt install >/dev/null &&
+    make install-pkgconfigDATA >/dev/null)
+rm -rf "$WORK/libxslt-$XSLT_VERSION"
+fi
+mark_done xslt
+
+if ! step_done libzip; then
+log "building libzip $LIBZIP_VERSION"
+CMAKE=$(command -v cmake || ls -d "$HOME"/Android/Sdk/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -n 1)
+test -x "$CMAKE" || { echo "cmake is required for libzip" >&2; exit 1; }
+tar -xJf "$SRC/libzip-$LIBZIP_VERSION.tar.xz" -C "$WORK"
+(cd "$WORK/libzip-$LIBZIP_VERSION" && mkdir build && cd build &&
+    CFLAGS="$BASE_CFLAGS $CPPFLAGS" "$CMAKE" .. -G "Unix Makefiles" -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+    -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DENABLE_OPENSSL=ON -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_COMMONCRYPTO=OFF \
+    -DENABLE_WINDOWS_CRYPTO=OFF -DENABLE_BZIP2=ON -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF \
+    -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
+    -DZLIB_INCLUDE_DIR="$SYSROOT/usr/include" -DZLIB_LIBRARY="$SYSLIB/libz.a" \
+    -DBZIP2_INCLUDE_DIR="$SYSROOT/usr/include" -DBZIP2_LIBRARIES="$SYSLIB/libbz2.a" \
+    -DOPENSSL_INCLUDE_DIR="$SYSROOT/usr/include" -DOPENSSL_CRYPTO_LIBRARY="$SYSLIB/libcrypto.a" \
+    -DOPENSSL_SSL_LIBRARY="$SYSLIB/libssl.a" >/dev/null 2>&1 &&
+    nice_make >/dev/null 2>&1 && make install >/dev/null)
+rm -rf "$WORK/libzip-$LIBZIP_VERSION"
+# configure checks of ext/zip link with pkg-config flags: use the shared one.
+sed -i "s#^libdir=.*#libdir=$DEV#" "$PREFIX"/lib/pkgconfig/*.pc
+fi
+mark_done libzip
+
+# --- 4. PHP -----------------------------------------------------------------
+PHPSRC=$WORK/php-$PHP_VERSION
+if ! step_done php; then
+rm -rf "$PHPSRC"
+log "building PHP $PHP_VERSION"
+tar -xJf "$SRC/php-$PHP_VERSION.tar.xz" -C "$WORK"
+tar -xzf "$SRC/timezonedb-$TIMEZONEDB_VERSION.tgz" -C "$WORK"
+mv "$WORK/timezonedb-$TIMEZONEDB_VERSION" "$PHPSRC/ext/timezonedb"
+rm -f "$WORK/package.xml"
+# Debian/ondrej defaults that the shared bundle reports.
+sed -i 's#PHP_INI_ENTRY("session.save_path",\s*"",#PHP_INI_ENTRY("session.save_path", "/var/lib/php/sessions",#' \
+    "$PHPSRC/ext/session/session.c"
+grep -q '"/var/lib/php/sessions"' "$PHPSRC/ext/session/session.c"
+cd "$PHPSRC"
+nice -n 10 ./buildconf --force >/dev/null 2>&1
+PHP_CONFIGURE=(
+    --prefix=/usr --with-libdir=lib --libdir=/usr/lib/php --datadir=/usr/share/php/8.5
+    --mandir=/usr/share/man --localstatedir=/var --sysconfdir=/etc
+    --with-config-file-path=/etc/php/8.5/embed --with-config-file-scan-dir=/etc/php/8.5/embed/conf.d
+    --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg --disable-fpm --without-pear
+    --disable-all --disable-rpath --enable-option-checking=fatal
+    --with-openssl --with-external-pcre --with-pcre-jit --with-zlib --enable-filter --enable-session
+    --enable-pcntl --with-sodium --with-libxml --with-password-argon2 --with-mhash
+    --enable-timezonedb --enable-bcmath --enable-calendar --enable-ctype --with-curl --enable-dom
+    --enable-exif --with-ffi --enable-fileinfo --enable-ftp --enable-gd
+    --with-external-gd --with-gettext --with-iconv --enable-intl --enable-mbstring --enable-mysqlnd
+    --with-mysqli=mysqlnd --enable-pdo --with-pdo-mysql=mysqlnd --with-pdo-pgsql --with-pdo-sqlite
+    --with-pgsql --enable-phar --enable-posix --enable-shmop --enable-simplexml --enable-soap
+    --enable-sockets --with-sqlite3 --enable-sysvmsg --enable-sysvsem --enable-sysvshm
+    --enable-tokenizer --enable-xml --enable-xmlreader --enable-xmlwriter --with-xsl --with-zip
+    --with-mysql-sock=/var/run/mysqld/mysqld.sock
+)
+GDLIB_CFLAGS="-I$SYSROOT/usr/include" GDLIB_LIBS="-L$DEV -lgd" \
+EXTENSION_DIR=/usr/lib/php/20250925 PROG_SENDMAIL=/usr/sbin/sendmail PHP_BUILD_PROVIDER="PAM static" \
+CFLAGS="$BASE_CFLAGS -fno-semantic-interposition" CXXFLAGS="$BASE_CFLAGS" \
+    nice -n 10 ./configure "${PHP_CONFIGURE[@]}" >"$WORK/configure.log" 2>&1 ||
+    { tail -n 40 "$WORK/configure.log"; exit 1; }
+# Debian's include_path and PEAR directory defaults.
+sed -i -e 's#^\(\#define PHP_INCLUDE_PATH\s*\).*#\1".:/usr/share/php"#' \
+    -e 's#^\(\#define PEAR_INSTALLDIR\s*\).*#\1"/usr/share/php"#' main/build-defs.h
+grep -q 'PEAR_INSTALLDIR\s*"/usr/share/php"' main/build-defs.h
+# Register the modules in the shared bundle's order (built-ins, then conf.d),
+# so get_loaded_extensions() lists them identically.
+python3 -I "$here/static-module-order.py" main/internal_functions.c
+nice_make >"$WORK/make.log" 2>&1 || { tail -n 40 "$WORK/make.log"; exit 1; }
+grep -E '^EXTRA_LIBS' Makefile > "$WORK/extra_libs.txt"
+mkdir -p "$WORK/php-out/lib"
+cp libs/libphp.a "$WORK/php-out/lib/"
+make install-headers INSTALL_ROOT="$WORK/install" >/dev/null
+mv "$WORK/install/usr/include" "$WORK/php-out/include"
+cd "$WORK"
+rm -rf "$PHPSRC" "$WORK/install"
+fi
+mark_done php
+
+# --- 5. assemble OUT --------------------------------------------------------
+log "assembling $OUT"
+rm -rf "$OUT"
+mkdir -p "$OUT/lib" "$OUT/include" "$OUT/dist/lib/php/extensions" "$OUT/dist/etc/conf.d"
+cp "$WORK/php-out/lib/libphp.a" "$OUT/lib/"
+cp -a "$WORK/php-out/include/php" "$OUT/include/"
+missing=""
+for archive in $ARCHIVES; do
+    for dir in "$PREFIX/lib" "$SYSLIB"; do
+        if [ -f "$dir/$archive" ]; then
+            cp "$dir/$archive" "$OUT/lib/"
+            continue 2
+        fi
+    done
+    missing="$missing $archive"
+done
+[ -z "$missing" ] || { echo "missing archives:$missing" >&2; exit 1; }
+# libsodium bundles its own argon2 with the same global names as libargon2
+# (used by password_hash). Rename libsodium's private copies; the sodium
+# extension only calls crypto_* / sodium_*.
+defined() { nm -g --defined-only "$1" 2>/dev/null | awk 'NF == 3 {print $3}' | sort -u; }
+comm -12 <(defined "$OUT/lib/libargon2.a") <(defined "$OUT/lib/libsodium.a") |
+    awk '{print $1, "pam_sodium_" $1}' > "$WORK/sodium-renames.txt"
+objcopy --redefine-syms="$WORK/sodium-renames.txt" "$OUT/lib/libsodium.a"
+# Every avif/heif import of libgd must have a lazy trampoline.
+lazy_listed=$(grep -oE 'X\(LAZY_[A-Z]+, [A-Za-z0-9_]+\)' "$repo/c/src/static_lazy.c" | sed 's/.*, //; s/)//' | sort -u)
+lazy_needed=$(nm -u "$OUT/lib/libgd.a" | awk '$2 ~ /^(avif|heif_)/ {print $2}' | sort -u)
+uncovered=$(comm -13 <(echo "$lazy_listed") <(echo "$lazy_needed"))
+[ -z "$uncovered" ] || { echo "c/src/static_lazy.c lacks: $uncovered" >&2; exit 1; }
+# Make fragment read by c/mk/static.mk: dependency archives (linked as a
+# group), the libraries that stay shared, and PHP's own EXTRA_LIBS for
+# reference.
+{
+    echo "# Generated by c/tools/build-static-php.sh"
+    echo "STATIC_PHP_VERSION := $PHP_VERSION"
+    echo "STATIC_PHP_ARCHIVES :=" $ARCHIVES
+    echo "STATIC_PHP_SHARED := -l:libgssapi_krb5.so.2 -l:libp11-kit.so.0 -l:libsasl2.so.2"
+    echo "STATIC_PHP_SYSTEM := -lresolv -lrt -ldl -lpthread -lm"
+    echo "STATIC_PHP_TOOLCHAIN := -l:libstdc++.a -l:libgomp.a"
+    sed 's/^EXTRA_LIBS =/# php EXTRA_LIBS:/' "$WORK/extra_libs.txt"
+} > "$OUT/static-php.mk"
+
+# Runtime layout for `make STATIC_PHP=...`: php.ini, an empty conf.d (all
+# extensions are built in) and the few shared libraries.
+cp "$PHP_DIST/etc/php.ini" "$OUT/dist/etc/php.ini"
+closure() {
+    LD_LIBRARY_PATH="$PHP_DIST/lib" ldd "$@" | awk '$3 ~ "^'"$PHP_DIST"'/lib/" {print $3}' | sort -u
+}
+for lib in $RUNTIME_SHARED $LAZY_SHARED; do
+    echo "$PHP_DIST/lib/$lib"
+done | sort -u > "$WORK/shared.txt"
+closure $(cat "$WORK/shared.txt") >> "$WORK/shared.txt"
+for lib in $(sort -u "$WORK/shared.txt"); do
+    cp -L "$lib" "$OUT/dist/lib/"
+done
+# The Makefile's `-lphp` must resolve to something: an empty archive (the
+# real one is linked whole by c/mk/static.mk).
+rm -f "$OUT/dist/lib/libphp.a"
+ar rc "$OUT/dist/lib/libphp.a"
+printf '%s\n' "PHP $PHP_VERSION static SDK" "built from: $PHP_DIST" "date: $(date -u +%FT%TZ)" > "$OUT/BUILD-INFO"
+log "done"
+du -sh "$OUT"
