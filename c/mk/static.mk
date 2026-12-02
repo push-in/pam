@@ -33,7 +33,9 @@ PHP_INCLUDE := $(STATIC_PHP)/include/php
 PHP_CFLAGS := -I$(PHP_INCLUDE) -I$(PHP_INCLUDE)/main -I$(PHP_INCLUDE)/Zend -I$(PHP_INCLUDE)/TSRM \
               -I$(PHP_INCLUDE)/ext -I$(PHP_INCLUDE)/sapi/embed
 # Runtime layout: php.ini, an empty conf.d and the few libraries left shared
-# (Kerberos, p11-kit, SASL, and libavif/libheif loaded on first use).
+# (Kerberos, p11-kit, SASL, libavif and libheif), all loaded on first use
+# (static_lazy.c): none of them is linked, so the SDK's STATIC_PHP_SHARED of
+# older builds is ignored.
 PHP_DIST := $(STATIC_PHP)/dist
 
 SOURCES += static_lazy.c
@@ -51,7 +53,7 @@ STATIC_PHP_EXCLUDE := $(subst $(static_php_space),:,$(strip $(STATIC_PHP_ARCHIVE
 EXTRA_LIBS += $(if $(filter 0,$(STATIC_PIE)),-no-pie) -Wl,--export-dynamic -Wl,--exclude-libs,$(STATIC_PHP_EXCLUDE) \
               -Wl,--whole-archive $(STATIC_PHP)/lib/libphp.a -Wl,--no-whole-archive \
               -Wl,--start-group $(addprefix $(STATIC_PHP)/lib/,$(STATIC_PHP_ARCHIVES)) -Wl,--end-group \
-              -L$(STATIC_PHP)/dist/lib $(STATIC_PHP_SHARED) $(STATIC_PHP_TOOLCHAIN) $(STATIC_PHP_SYSTEM)
+              -L$(STATIC_PHP)/dist/lib $(STATIC_PHP_TOOLCHAIN) $(STATIC_PHP_SYSTEM)
 
 # An SDK built with PGO=generate needs libgcov; one built with LTO=1 holds
 # LTO objects only, so `pam` must be linked with -flto (LTO_JOBS, c/mk/pgo.mk).
