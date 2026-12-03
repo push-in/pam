@@ -627,6 +627,17 @@ static int acquire_listener(const pamc_server_config *config, int channel)
         fprintf(stderr, "pam: cannot hand the listener for %s to the master: %s\n", address,
                 errno != 0 ? strerror(errno) : "refused");
     }
+#ifdef __APPLE__
+    if (ignored >= 0 && reply.ok) {
+        /* a sibling registered first: serve its listener (cluster.c) */
+        close(fd);
+        int flags = fcntl(ignored, F_GETFL);
+        if (flags >= 0) {
+            fcntl(ignored, F_SETFL, flags | O_NONBLOCK);
+        }
+        return ignored;
+    }
+#endif
     if (ignored >= 0) {
         close(ignored);
     }

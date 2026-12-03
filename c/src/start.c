@@ -690,6 +690,22 @@ static void registry_claim(worker *w, const char *address)
 static void registry_register(worker *w, const char *address, int fd)
 {
     pamc_worker_message reply = {.type = PAMC_W_REGISTER, .ok = 0};
+#ifdef __APPLE__
+    /* workers that claimed at the same time each bound a socket: the first
+     * registered stays the one listener, the others get it in the reply */
+    for (size_t i = 0; fd >= 0 && i < registry_capacity; i++) {
+        held_listener *shared = &registry[i];
+        if (shared->used && shared->id != w->id && strcmp(shared->address, address) == 0) {
+            close(fd);
+            if (shared->claimed < w->generation) {
+                shared->claimed = w->generation;
+            }
+            reply.ok = 1;
+            pamc_cluster_send(w->channel, &reply, sizeof reply, shared->fd);
+            return;
+        }
+    }
+#endif
     if (fd >= 0 && is_tcp_listener(fd)) {
         held_listener *held = registry_find(w->id, address);
         if (held != NULL) {
@@ -739,8 +755,25 @@ static void registry_discard(uint64_t failed)
 }
 
 /* Worker `id` is not restarted at once: the kernel stops queuing on its listener. */
-static void registry_release(unsigned id)
+static void registry_release(unsigned id, bool task)
 {
+#ifdef __APPLE__
+    /* the listener is shared (registry_claim): a live sibling keeps serving it */
+    for (size_t i = 0; i < worker_capacity; i++) {
+        const worker *sibling = &workers[i];
+        if (sibling->list == W_ACTIVE && sibling->id != id && sibling->task == task && sibling->pid > 0
+            && !sibling->exited) {
+            for (size_t j = 0; j < registry_capacity; j++) {
+                if (registry[j].used && registry[j].id == id) {
+                    registry[j].id = sibling->id;
+                }
+            }
+            return;
+        }
+    }
+#else
+    (void) task;
+#endif
     for (size_t i = 0; i < registry_capacity; i++) {
         if (registry[i].used && registry[i].id == id) {
             registry_drop(&registry[i]);
@@ -1621,7 +1654,7 @@ static bool supervise(void)
             if (failures > 0) {
                 /* Nobody accepts on this listener during the backoff: close it so
                  * the kernel routes new connections to the live siblings. */
-                registry_release(id);
+                registry_release(id, task);
                 uint32_t shift = failures - 1 > 8 ? 8 : failures - 1;
                 uint64_t backoff = opts.restart_backoff_ms << shift;
                 if (backoff > MAX_RESTART_BACKOFF_MS || backoff < opts.restart_backoff_ms) {
