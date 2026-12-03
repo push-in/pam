@@ -128,13 +128,19 @@ static void prepare_opcache(bool file_cache_only)
     }
     make_directories(directory);
     const char *current = getenv("PAM_INI_ENTRIES");
-    size_t length = strlen(directory) + (current == NULL ? 0 : strlen(current)) + 128;
+    size_t length = strlen(directory) + (current == NULL ? 0 : strlen(current)) + 192;
     char *entries = malloc(length);
     if (entries == NULL) {
         return;
     }
-    snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=%d\n%s", directory,
-             file_cache_only ? 1 : 0, current == NULL ? "" : current);
+    /* the lean tooling engine runs only c/cli: no PCRE JIT (its first compile
+     * costs ~0.3 ms, more than the CLI's regexes ever save) and no checksum of
+     * the cached opcodes on every load (~0.1 ms; PHP writes them with O_EXCL
+     * under an exclusive lock and rejects short files) */
+    snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=%d\n%s%s", directory,
+             file_cache_only ? 1 : 0,
+             file_cache_only ? "pcre.jit=0\nopcache.file_cache_consistency_checks=0\n" : "",
+             current == NULL ? "" : current);
     setenv("PAM_INI_ENTRIES", entries, 1);
     free(entries);
 }
