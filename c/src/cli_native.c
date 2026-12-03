@@ -1443,6 +1443,10 @@ static int unknown_command(const char *name)
     if (listed(cnd_registry_names, name) || listed(cnd_catalog_names, name) || listed(cnd_tooling_extra, name)) {
         return CN_FALLBACK;
     }
+    /* `serve` in a PAM Native project forwards to `dev` (Application::run) */
+    if (strcmp(name, "serve") == 0) {
+        return CN_FALLBACK;
+    }
     for (size_t i = 0; cnd_tooling_prefixes[i] != NULL; i++) {
         if (strncmp(name, cnd_tooling_prefixes[i], strlen(cnd_tooling_prefixes[i])) == 0) {
             return CN_FALLBACK;
