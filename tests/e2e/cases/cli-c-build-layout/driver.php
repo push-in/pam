@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 // Multi-step e2e driver: runs the binary under test (the Rust reference when
 // recording, the candidate otherwise) and prints normalized results.
-$bin = readlink('/proc/self/exe');
+$bin = is_link('/proc/self/exe') ? readlink('/proc/self/exe') : PHP_BINARY; // PHP_BINARY: macOS has no /proc
 $case = getcwd();
 
 /** @return array{code: int, stdout: string, stderr: string} */
@@ -123,7 +123,7 @@ foreach ($manifest['files'] as $file) {
 }
 echo '  every listed file matches: ', $verified ? 'yes' : 'no', "\n";
 echo '  bin/pam matches the running binary: ',
-    hash_file('sha256', "{$output}/bin/pam") === hash_file('sha256', readlink('/proc/self/exe')) ? 'yes' : 'no', "\n";
+    hash_file('sha256', "{$output}/bin/pam") === hash_file('sha256', $bin) ? 'yes' : 'no', "\n";
 echo "  manifest ends with newline: ", str_ends_with(file_get_contents("{$output}/manifest.json"), "\n") ? 'yes' : 'no', "\n";
 
 $launch = [];

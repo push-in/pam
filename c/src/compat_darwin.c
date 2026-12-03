@@ -7,12 +7,14 @@
  */
 #ifdef __APPLE__
 
+#include <dlfcn.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <sys/event.h>
+#include <sys/proc.h>
 #include <sys/proc_info.h>
 #include <sys/time.h>
 
@@ -323,6 +325,14 @@ int pamc_compat_getsockopt(int fd, int level, int name, void *value, socklen_t *
         *length = sizeof credentials;
         return 0;
     }
+    if (level == SOL_SOCKET && name == SO_ACCEPTCONN) {
+        /* XNU answers the option bit (0x2); Linux answers 1 */
+        int rc = getsockopt(fd, level, name, value, length);
+        if (rc == 0 && value != NULL && length != NULL && *length == (socklen_t) sizeof(int)) {
+            *(int *) value = *(int *) value != 0;
+        }
+        return rc;
+    }
     if (level == SOL_SOCKET && name == SO_DOMAIN) {
         struct sockaddr_storage address;
         socklen_t address_length = sizeof address;
@@ -372,12 +382,42 @@ static int thread_count(void)
     if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
         return -1;
     }
+    /* Idle libdispatch workqueue threads (system frameworks start them: the
+     * curl extension's proxy lookup, directory services) sit parked in
+     * __workq_kernreturn: they hold no lock and do not survive fork(), so
+     * they do not count. A workqueue thread running a work item does. */
+    static uintptr_t parked_entry;
+    if (parked_entry == 0) {
+        parked_entry = (uintptr_t) dlsym(RTLD_DEFAULT, "__workq_kernreturn");
+    }
+    int parked = 0;
+    thread_act_t self = mach_thread_self();
     for (mach_msg_type_number_t i = 0; i < count; i++) {
+        if (parked_entry != 0 && threads[i] != self) {
+            uintptr_t pc = 0;
+#if defined(__x86_64__)
+            x86_thread_state64_t state;
+            mach_msg_type_number_t state_count = x86_THREAD_STATE64_COUNT;
+            if (thread_get_state(threads[i], x86_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
+                pc = (uintptr_t) state.__rip;
+            }
+#elif defined(__arm64__)
+            arm_thread_state64_t state;
+            mach_msg_type_number_t state_count = ARM_THREAD_STATE64_COUNT;
+            if (thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
+                pc = (uintptr_t) arm_thread_state64_get_pc(state);
+            }
+#endif
+            if (pc >= parked_entry && pc < parked_entry + 32) {
+                parked++;
+            }
+        }
         mach_port_deallocate(mach_task_self(), threads[i]);
     }
+    mach_port_deallocate(mach_task_self(), self);
     vm_deallocate(mach_task_self(), (vm_address_t) threads, count * sizeof(thread_act_t));
     int own = atomic_load(&helper_owner) == (int) getpid() ? atomic_load(&helper_threads) : 0;
-    return (int) count - own;
+    return (int) count - own - parked;
 }
 
 static uint64_t resident_bytes(uint64_t *virtual_bytes)
@@ -421,10 +461,11 @@ static int stat_descriptor(const char *path)
         return -1;
     }
     unsigned long long start = (unsigned long long) info.pbi_start_tvsec * 100ULL + info.pbi_start_tvusec / 10000ULL;
+    char state = info.pbi_status == SZOMB ? 'Z' : info.pbi_status == SSTOP ? 'T' : info.pbi_status == SRUN ? 'R' : 'S';
     char text[256];
     snprintf(text, sizeof text,
-             "%d (%.16s) S %u 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %llu 0 0\n",
-             (int) pid, info.pbi_comm, (unsigned) info.pbi_ppid, start);
+             "%d (%.16s) %c %u 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %llu 0 0\n",
+             (int) pid, info.pbi_comm, state, (unsigned) info.pbi_ppid, start);
     return text_descriptor(text);
 }
 
@@ -786,6 +827,27 @@ int signalfd(int fd, const sigset_t *mask, int flags)
     return fds[0];
 }
 
+/* ---- startup -------------------------------------------------------------- */
+
+/* pam forks without exec (the zygote, its workers). libphp brings in
+ * Foundation through system libraries, and the Objective-C runtime aborts a
+ * child forked while any +initialize ran on another thread; the runtime reads
+ * the switch below only at load, so the first start re-executes itself once
+ * with it set (children inherit it). pam runs no Objective-C code. */
+void pamc_compat_startup(char **argv)
+{
+    if (getenv("OBJC_DISABLE_INITIALIZE_FORK_SAFETY") != NULL) {
+        return;
+    }
+    setenv("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES", 1);
+    char path[PATH_MAX];
+    uint32_t size = sizeof path;
+    if (_NSGetExecutablePath(path, &size) == 0) {
+        execv(path, argv);
+    }
+    /* exec failed: run on; only forking without exec is affected */
+}
+
 /* ---- prctl ---------------------------------------------------------------- */
 
 typedef struct death_watch {
@@ -793,11 +855,54 @@ typedef struct death_watch {
     int signal_number;
 } death_watch;
 
+/* kqueues of this process's parent watchers (kqueues are not inherited by
+ * fork, so an entry counts only in the process that made it) */
+#define WATCH_SLOTS 8
+static _Atomic int watch_kq[WATCH_SLOTS] = {-1, -1, -1, -1, -1, -1, -1, -1};
+static _Atomic int watch_kq_owner[WATCH_SLOTS];
+
+static void watch_kq_track(int kq, bool add)
+{
+    for (int i = 0; i < WATCH_SLOTS; i++) {
+        if (add) {
+            int expected = -1;
+            if (atomic_load(&watch_kq_owner[i]) != (int) getpid()) {
+                atomic_store(&watch_kq[i], -1);
+            }
+            if (atomic_compare_exchange_strong(&watch_kq[i], &expected, kq)) {
+                atomic_store(&watch_kq_owner[i], (int) getpid());
+                return;
+            }
+        } else if (atomic_load(&watch_kq[i]) == kq && atomic_load(&watch_kq_owner[i]) == (int) getpid()) {
+            atomic_store(&watch_kq[i], -1);
+            return;
+        }
+    }
+}
+
+bool pamc_compat_internal_fd(int fd)
+{
+    for (int i = 0; i < WATCH_SLOTS; i++) {
+        if (atomic_load(&watch_kq[i]) == fd && atomic_load(&watch_kq_owner[i]) == (int) getpid()) {
+            return true;
+        }
+    }
+    for (int number = 1; number < NSIG; number++) {
+        if (atomic_load(&signal_sinks[number].write_fd) == fd && atomic_load(&signal_sinks[number].owner) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void *watch_parent(void *argument)
 {
     death_watch watch = *(death_watch *) argument;
     free(argument);
     int kq = kqueue();
+    if (kq >= 0) {
+        watch_kq_track(kq, true);
+    }
     struct kevent change;
     EV_SET(&change, watch.parent, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
     struct kevent event;
@@ -806,14 +911,24 @@ static void *watch_parent(void *argument)
             kill(getpid(), watch.signal_number);
         }
         if (kq >= 0) {
+            watch_kq_track(kq, false);
             close(kq);
         }
         atomic_fetch_sub(&helper_threads, 1);
         return NULL;
     }
-    while (kevent(kq, NULL, 0, &event, 1, NULL) < 0 && errno == EINTR) {
+    int ready;
+    while ((ready = kevent(kq, NULL, 0, &event, 1, NULL)) < 0 && errno == EINTR) {
+    }
+    if (ready < 0) {
+        /* the kqueue was closed under us (a descriptor sweep): fall back to
+         * polling the parent, which is all NOTE_EXIT would tell */
+        while (getppid() == watch.parent) {
+            usleep(250 * 1000);
+        }
     }
     kill(getpid(), watch.signal_number);
+    watch_kq_track(kq, false);
     close(kq);
     atomic_fetch_sub(&helper_threads, 1);
     return NULL;

@@ -547,6 +547,9 @@ int main(int argc, char **argv)
 #else
 int main(int argc, char **argv)
 {
+#ifdef __APPLE__
+    pamc_compat_startup(argv);
+#endif
     pamc_restore_environment();
     int index = 1;
     const char *format = getenv("PAM_ERROR_FORMAT");

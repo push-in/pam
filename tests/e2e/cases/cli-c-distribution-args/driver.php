@@ -3,7 +3,7 @@
 // Argument errors of distribution:sign, distribution:verify and
 // distribution:desktop-report.
 
-$bin = readlink('/proc/self/exe');
+$bin = is_link('/proc/self/exe') ? readlink('/proc/self/exe') : PHP_BINARY; // PHP_BINARY: macOS has no /proc
 
 foreach ([
     ['distribution:sign'],

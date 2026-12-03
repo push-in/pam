@@ -267,7 +267,8 @@ final class Proc
         if ($pid <= 0) {
             return null;
         }
-        $stat = @file_get_contents("/proc/{$pid}/stat");
+        // macOS has no /proc: the C core answers the same line (see watch.c).
+        $stat = function_exists('pam_cli_proc_stat') ? pam_cli_proc_stat($pid) : @file_get_contents("/proc/{$pid}/stat");
         if ($stat === false) {
             return null;
         }

@@ -43,6 +43,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,6 +164,12 @@ DIR *pamc_compat_opendir(const char *path);
 ssize_t pamc_compat_readlink(const char *path, char *buffer, size_t size);
 long pamc_compat_syscall(long number, ...);
 int pamc_compat_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *monotonic_deadline);
+
+/* descriptors the layer itself keeps open (parent watchers, signal sinks):
+ * descriptor sweeps must leave them alone */
+bool pamc_compat_internal_fd(int fd);
+/* first thing in main(): see compat_darwin.c */
+void pamc_compat_startup(char **argv);
 
 int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags);
 int pipe2(int fds[2], int flags);

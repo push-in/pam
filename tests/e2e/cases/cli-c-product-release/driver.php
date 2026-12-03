@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 // Multi-step e2e driver: runs the binary under test (the Rust reference when
 // recording, the candidate otherwise) and prints normalized results.
-$bin = readlink('/proc/self/exe');
+$bin = is_link('/proc/self/exe') ? readlink('/proc/self/exe') : PHP_BINARY; // PHP_BINARY: macOS has no /proc
 $case = getcwd();
 
 /** @return array{code: int, stdout: string, stderr: string} */

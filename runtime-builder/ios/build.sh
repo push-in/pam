@@ -117,6 +117,35 @@ build_macos_openssl() {
     macos_openssl_install=${install}
 }
 
+# libsodium for ext/sodium on macOS: the C CLI signs and verifies Ed25519
+# distribution evidence with it, as on Linux.
+sodium_version=1.0.20
+sodium_url=https://github.com/jedisct1/libsodium/releases/download/${sodium_version}-RELEASE/libsodium-${sodium_version}.tar.gz
+sodium_sha256=ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07cb3a18cc18d30ce19
+macos_sodium_install=
+
+build_macos_sodium() {
+    local host_arch=$1
+    local sdk_path=$2
+    local install=${build_root}/sodium-macos-${host_arch}
+    local archive=${build_root}/libsodium-${sodium_version}.tar.gz
+    curl --fail --location --retry 3 "${sodium_url}" --output "${archive}"
+    echo "${sodium_sha256}  ${archive}" | shasum -a 256 --check
+    rm -rf "${build_root}/libsodium-${sodium_version}"
+    tar -xf "${archive}" -C "${build_root}"
+    (
+        cd "${build_root}/libsodium-${sodium_version}"
+        CC="$(xcrun --sdk macosx --find clang)" \
+        CFLAGS="-O2 -fPIC -arch ${host_arch} -isysroot ${sdk_path}" \
+        ./configure --prefix="${install}" --disable-shared --enable-static \
+            --disable-dependency-tracking --with-pic
+        make -j"${PAM_BUILD_JOBS:-$(sysctl -n hw.logicalcpu)}"
+        make install
+    )
+    test -f "${install}/lib/libsodium.a"
+    macos_sodium_install=${install}
+}
+
 # iOS forbids the writable/executable memory transitions used by PHP's JIT.
 # PHP 8.5 made OPcache part of the core build, so disable JIT on every series
 # and disable the optional extension itself only where that switch still exists.
@@ -275,6 +304,7 @@ build_macos_embed_sdk() {
     sdk_path=$(xcrun --sdk macosx --show-sdk-path)
     build_macos_openssl "${host_arch}" "${sdk_path}"
     openssl_install=${macos_openssl_install}
+    build_macos_sodium "${host_arch}" "${sdk_path}"
     rm -rf -- "${install}"
     mkdir -p "${build}" "${install}"
     (
@@ -287,6 +317,8 @@ build_macos_embed_sdk() {
         CPPFLAGS="-arch ${host_arch} -isysroot ${sdk_path} -I${openssl_install}/include" \
         LDFLAGS="-arch ${host_arch} -isysroot ${sdk_path} -L${openssl_install}/lib" \
         PKG_CONFIG_PATH="${openssl_install}/lib/pkgconfig" \
+        LIBSODIUM_CFLAGS="-I${macos_sodium_install}/include" \
+        LIBSODIUM_LIBS="-L${macos_sodium_install}/lib -lsodium" \
         OPENSSL_CFLAGS="-I${openssl_install}/include" \
         OPENSSL_LIBS="-L${openssl_install}/lib -lssl -lcrypto" \
         LIBXML_CFLAGS="-I${sdk_path}/usr/include/libxml2" \
@@ -311,7 +343,7 @@ build_macos_embed_sdk() {
             --with-libxml --enable-dom --enable-xml --enable-xmlreader --enable-xmlwriter \
             --enable-simplexml --with-xsl \
             --without-pear --with-iconv="${sdk_path}/usr" --with-openssl \
-            --with-zlib --with-curl \
+            --with-zlib --with-curl --with-sodium \
             "${opcache_options[@]}" --with-pcre-jit=no; then
             tail -n 120 config.log >&2
             return 1
@@ -323,6 +355,7 @@ build_macos_embed_sdk() {
     test -f "${install}/lib/libphp.dylib"
     grep -q "^#define HAVE_OPENSSL_EXT 1" "${install}/include/php/main/php_config.h"
     grep -q "^#define HAVE_MBSTRING 1" "${install}/include/php/main/php_config.h"
+    grep -q "^#define HAVE_LIBSODIUMLIB 1" "${install}/include/php/main/php_config.h"
     xcrun install_name_tool -id @rpath/libphp.dylib "${install}/lib/libphp.dylib"
     # The C `pam` (c/mk/darwin.inc) compiles its TLS code against the OpenSSL
     # linked into libphp.dylib, and resolves it from there.

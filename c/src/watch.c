@@ -221,7 +221,39 @@ ZEND_FUNCTION(pam_cli_peer_uid)
     RETURN_LONG((zend_long) credentials.uid);
 }
 
+#ifdef __APPLE__
+/* /proc/<pid>/stat of the C layer (macOS has no /proc; c/src/compat_darwin.c
+ * answers it from proc_pidinfo), for Pam\Cli\Ops\Proc::linuxStat(). */
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_proc_stat, 0, 1, MAY_BE_STRING | MAY_BE_FALSE)
+    ZEND_ARG_TYPE_INFO(0, pid, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_FUNCTION(pam_cli_proc_stat)
+{
+    zend_long pid;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_LONG(pid)
+    ZEND_PARSE_PARAMETERS_END();
+    char path[64];
+    snprintf(path, sizeof path, "/proc/" ZEND_LONG_FMT "/stat", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        RETURN_FALSE;
+    }
+    char text[512];
+    ssize_t got = read(fd, text, sizeof text);
+    close(fd);
+    if (got <= 0) {
+        RETURN_FALSE;
+    }
+    RETURN_STRINGL(text, (size_t) got);
+}
+#endif
+
 static const zend_function_entry pam_cli_functions[] = {
+#ifdef __APPLE__
+    ZEND_FE(pam_cli_proc_stat, arginfo_pam_cli_proc_stat)
+#endif
     ZEND_FE(pam_cli_inotify_init, arginfo_pam_cli_inotify_init)
     ZEND_FE(pam_cli_inotify_add_watch, arginfo_pam_cli_inotify_add_watch)
     ZEND_FE(pam_cli_inotify_rm_watch, arginfo_pam_cli_inotify_rm_watch)

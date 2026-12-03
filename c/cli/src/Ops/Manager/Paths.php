@@ -58,6 +58,9 @@ final class Paths
     public function liveDashboardConfig(): string { return "{$this->base}/live-dashboard.json"; }
     public function liveDashboardState(): string { return "{$this->runtime}/live-dashboard.json"; }
 
+    /** sizeof(sockaddr_un.sun_path): 104 on macOS, 108 on Linux. */
+    public const SUN_PATH_LENGTH = PHP_OS_FAMILY === 'Darwin' ? 104 : 108;
+
     /** daemon_socket_path(): $PAM_MANAGER_RUNTIME_DIR, else $XDG_RUNTIME_DIR/pam, else <runtime>/daemon. */
     public static function daemonSocket(): string
     {

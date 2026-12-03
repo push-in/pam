@@ -3,7 +3,7 @@
 // self-update argument validation; every case fails before any download (the
 // env file still points the release URLs at a closed local port).
 
-$bin = readlink('/proc/self/exe');
+$bin = is_link('/proc/self/exe') ? readlink('/proc/self/exe') : PHP_BINARY; // PHP_BINARY: macOS has no /proc
 
 foreach ([
     ['self-update', '--bogus'],

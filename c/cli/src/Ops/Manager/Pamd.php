@@ -51,7 +51,7 @@ final class Pamd
                 throw new \RuntimeException('cannot remove stale socket: ' . Records::osError());
             }
         }
-        if (strlen($socket) >= 108) {
+        if (strlen($socket) >= Paths::SUN_PATH_LENGTH) {
             throw new \RuntimeException("cannot bind daemon socket {$socket}: path must be shorter than SUN_LEN");
         }
         $previous = umask(0077);

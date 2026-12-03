@@ -158,7 +158,7 @@ final class Daemon
     private static function connect()
     {
         $path = Paths::daemonSocket();
-        if (strlen($path) >= 108) {
+        if (strlen($path) >= Paths::SUN_PATH_LENGTH) {
             throw new \RuntimeException('cannot connect to pamd: path must be shorter than SUN_LEN');
         }
         $stream = @stream_socket_client("unix://{$path}", $errno, $error, 5.0);

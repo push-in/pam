@@ -100,6 +100,12 @@ matches_filter() {
 # Strip run-specific noise: temp paths, PIDs, timings, and the build identity
 # (version and implementation language in the banner), which legitimately
 # differ between the Rust reference and the C core.
+# Word boundaries: GNU sed's \b; BSD sed (macOS) spells them [[:<:]] / [[:>:]].
+if [ "$(uname -s)" = Darwin ]; then
+    WB_START='[[:<:]]' WB_END='[[:>:]]'
+else
+    WB_START='\b' WB_END='\b'
+fi
 normalize() {
     local case_dir=$1
     sed -E \
@@ -108,8 +114,8 @@ normalize() {
         -e 's/^pam [0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$/pam <VERSION>/' \
         -e 's/^(│  PAM  \/  PHP ALWAYS IN MEMORY) +v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?│$/\1 <VERSION>│/' \
         -e 's/^│  Persistent PHP runtime, powered by .* Embed SAPI +│$/│  Persistent PHP runtime <IMPLEMENTATION>│/' \
-        -e 's/\b(pid|PID)([ =:]+)[0-9]+/\1\2<PID>/g' \
-        -e 's/\b[0-9]+(\.[0-9]+)? ?(ms|us|µs|ns)\b/<TIME>/g'
+        -e "s/${WB_START}(pid|PID)([ =:]+)[0-9]+/\\1\\2<PID>/g" \
+        -e "s/${WB_START}[0-9]+(\\.[0-9]+)? ?(ms|us|µs|ns)${WB_END}/<TIME>/g"
 }
 
 FAILURES=0
@@ -265,9 +271,9 @@ start_server_once() {
         done < "$dir/env"
     fi
     if [ -n "$niceness" ]; then
-        (cd "$dir" && exec env "${case_env[@]}" PAM_PORT="$SERVER_PORT" nice -n "$niceness" "$bin" "${args[@]}" > server.log 2>&1 < /dev/null) &
+        (cd "$dir" && exec env ${case_env[@]+"${case_env[@]}"} PAM_PORT="$SERVER_PORT" nice -n "$niceness" "$bin" "${args[@]}" > server.log 2>&1 < /dev/null) &
     else
-        (cd "$dir" && exec env "${case_env[@]}" PAM_PORT="$SERVER_PORT" "$bin" "${args[@]}" > server.log 2>&1 < /dev/null) &
+        (cd "$dir" && exec env ${case_env[@]+"${case_env[@]}"} PAM_PORT="$SERVER_PORT" "$bin" "${args[@]}" > server.log 2>&1 < /dev/null) &
     fi
     SERVER_PID=$!
     local i

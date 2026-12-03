@@ -4,7 +4,7 @@
 // signed manifest bytes are printed, so the candidate must produce exactly
 // the reference's Ed25519 signature and JSON.
 
-$bin = readlink('/proc/self/exe');
+$bin = is_link('/proc/self/exe') ? readlink('/proc/self/exe') : PHP_BINARY; // PHP_BINARY: macOS has no /proc
 
 function run(array $argv): void
 {

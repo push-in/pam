@@ -197,6 +197,11 @@ static size_t open_descriptors(int *out, size_t capacity)
         if (*end != '\0' || end == entry->d_name || fd <= 2 || fd == own) {
             continue;
         }
+#ifdef __APPLE__
+        if (pamc_compat_internal_fd((int) fd)) {
+            continue;
+        }
+#endif
         out[count++] = (int) fd;
     }
     closedir(directory);

@@ -4,7 +4,7 @@
 // Desktop evidence bound to that report. verifiedAtUnix is the only
 // time-dependent value and is masked.
 
-$bin = readlink('/proc/self/exe');
+$bin = is_link('/proc/self/exe') ? readlink('/proc/self/exe') : PHP_BINARY; // PHP_BINARY: macOS has no /proc
 
 function run(array $argv): void
 {
