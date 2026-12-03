@@ -16,7 +16,7 @@
 #define MAX_PARKED_FDS 16
 #define MAX_RESPONSE_HEADERS 256
 
-typedef enum park_kind { PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION } park_kind;
+typedef enum park_kind { PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED } park_kind;
 
 struct pamc_request {
     const pamc_responder *responder;
@@ -37,10 +37,21 @@ struct pamc_request {
     int refs;                 /* deferred calls that still point here */
     bool drain_scheduled;
     uint64_t execution;       /* control plane: this PHP execution's token */
+    bool running;             /* holds one of the worker's request slots */
+    /* waiting for a slot (PARK_QUEUED): a private copy of the input */
+    pamc_request *queue_next;
+    const pamc_request_input *origin; /* the transport's input (hook scratch) */
+    pamc_request_input queued_input;
+    char *queued_strings;
 };
 
-static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20};
+static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20,
+                                     .max_concurrent_requests = 4096};
 static size_t live_requests;
+/* maxConcurrentRequests: requests holding a slot, and the FIFO waiting for one */
+static size_t running_requests;
+static pamc_request *queue_head, *queue_tail;
+static bool queue_scheduled;
 static uint64_t sequence;
 static char prefix[24];
 static bool engine_failed;
@@ -49,6 +60,9 @@ static pid_t process_id; /* cached: getpid() was a syscall per request */
 void pamc_request_configure(const pamc_request_limits *configured)
 {
     limits = *configured;
+    if (limits.max_concurrent_requests == 0) {
+        limits.max_concurrent_requests = 4096;
+    }
     process_id = getpid(); /* configured in each worker after fork */
     snprintf(prefix, sizeof prefix, "c%d", (int) process_id);
 }
@@ -85,7 +99,28 @@ static void unpark(pamc_request *r)
 
 static void release_request(void *data)
 {
-    free(data);
+    pamc_request *r = data;
+    free(r->queued_strings);
+    free(r);
+}
+
+static void start_queued(void *data);
+
+static void leave_queue(pamc_request *r)
+{
+    pamc_request **link = &queue_head;
+    pamc_request *previous = NULL;
+    while (*link != NULL && *link != r) {
+        previous = *link;
+        link = &(*link)->queue_next;
+    }
+    if (*link == r) {
+        *link = r->queue_next;
+        if (queue_tail == r) {
+            queue_tail = previous;
+        }
+    }
+    r->queue_next = NULL;
 }
 
 /* Ends the request: the transport is never called again after this. */
@@ -95,9 +130,21 @@ static void finish(pamc_request *r)
         return;
     }
     r->finished = true;
+    if (r->park == PARK_QUEUED) {
+        leave_queue(r);
+    }
     unpark(r);
     live_requests--;
     pamc_control_execution_end(r->execution);
+    if (r->running) {
+        /* the slot is free: the next waiting request starts outside this call
+         * (never re-enter PHP from a responder callback) */
+        r->running = false;
+        running_requests--;
+        if (queue_head != NULL && !queue_scheduled && pamc_defer(start_queued, NULL)) {
+            queue_scheduled = true;
+        }
+    }
     pamc_hook_request_finished();
     if (r->refs == 0) {
         /* parked watches may still have events in the current batch */
@@ -108,7 +155,7 @@ static void finish(pamc_request *r)
 
 static void fail(pamc_request *r, int status, const char *message)
 {
-    bool cancel = !r->finished;
+    bool cancel = !r->finished && r->park != PARK_QUEUED;
     void *transport = r->transport;
     bool streaming = r->streaming;
     if (cancel) {
@@ -315,6 +362,10 @@ void pamc_request_resume_json(pamc_request *r, const char *result)
 static void on_park_timer(pamc_timer *timer)
 {
     pamc_request *r = timer->data;
+    if (r->park == PARK_QUEUED) {
+        fail(r, 503, "worker concurrent request limit reached");
+        return;
+    }
     if (pamc_now_ms() >= r->deadline) {
         fail(r, 504, "request execution exceeded its timeout");
         return;
@@ -420,8 +471,10 @@ void pamc_request_abandon(pamc_request *r)
         return;
     }
     r->transport = NULL;
-    pam_php_cancel_http(r->id, r->id_length);
-    check_engine();
+    if (r->park != PARK_QUEUED) {
+        pam_php_cancel_http(r->id, r->id_length);
+        check_engine();
+    }
     finish(r);
 }
 
@@ -838,6 +891,79 @@ static bool valid_request_id(const char *value, size_t length)
     return true;
 }
 
+/* Copies what a waiting request needs once the transport's buffers move on
+ * (the body stays valid until the request ends, by contract). */
+static bool queue_request(pamc_request *r, const pamc_request_input *in)
+{
+    size_t size = in->method_length + in->target_length + in->header_count * sizeof(pamc_header_view)
+                  + in->multipart_json_length + strlen(in->protocol_version) + strlen(in->scheme)
+                  + strlen(in->remote_address) + 3;
+    for (size_t i = 0; i < in->header_count; i++) {
+        size += in->headers[i].name_length + in->headers[i].value_length;
+    }
+    char *strings = malloc(size + _Alignof(pamc_header_view));
+    if (strings == NULL) {
+        return false;
+    }
+    r->queued_input = *in;
+    pamc_request_input *copy = &r->queued_input;
+    pamc_header_view *headers = (pamc_header_view *) strings;
+    char *at = strings + in->header_count * sizeof(pamc_header_view);
+#define COPY_BYTES(field, length) do { memcpy(at, in->field, length); copy->field = at; at += (length); } while (0)
+    for (size_t i = 0; i < in->header_count; i++) {
+        headers[i] = in->headers[i];
+        memcpy(at, in->headers[i].name, in->headers[i].name_length);
+        headers[i].name = at;
+        at += in->headers[i].name_length;
+        memcpy(at, in->headers[i].value, in->headers[i].value_length);
+        headers[i].value = at;
+        at += in->headers[i].value_length;
+    }
+    copy->headers = headers;
+    COPY_BYTES(method, in->method_length);
+    COPY_BYTES(target, in->target_length);
+    if (in->multipart_json != NULL) {
+        COPY_BYTES(multipart_json, in->multipart_json_length);
+    }
+    COPY_BYTES(protocol_version, strlen(in->protocol_version) + 1);
+    COPY_BYTES(scheme, strlen(in->scheme) + 1);
+    COPY_BYTES(remote_address, strlen(in->remote_address) + 1);
+#undef COPY_BYTES
+    r->queued_strings = strings;
+    r->origin = in;
+    r->park = PARK_QUEUED;
+    r->queue_next = NULL;
+    if (queue_tail != NULL) {
+        queue_tail->queue_next = r;
+    } else {
+        queue_head = r;
+    }
+    queue_tail = r;
+    /* src/server.rs: wait for a slot at most the request timeout, then 503 */
+    pamc_timer_start(&r->timer, pamc_now_ms() + limits.timeout_ms);
+    return true;
+}
+
+static void start_request(pamc_request *r, const pamc_request_input *in, pamc_request_input *scratch);
+
+static void start_queued(void *data)
+{
+    (void) data;
+    queue_scheduled = false;
+    pamc_clock_update();
+    while (queue_head != NULL && running_requests < limits.max_concurrent_requests) {
+        pamc_request *r = queue_head;
+        queue_head = r->queue_next;
+        if (queue_head == NULL) {
+            queue_tail = NULL;
+        }
+        r->queue_next = NULL;
+        pamc_timer_stop(&r->timer);
+        r->park = PARK_NONE;
+        start_request(r, &r->queued_input, (pamc_request_input *) r->origin);
+    }
+}
+
 void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *responder, void *transport,
                            pamc_request **handle)
 {
@@ -856,10 +982,31 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
     pamc_timer_init(&r->timer, on_park_timer, r);
     sequence++;
     r->id_length = (size_t) snprintf(r->id, sizeof r->id, "%s-%llu", prefix, (unsigned long long) sequence);
-    r->deadline = pamc_now_ms() + limits.timeout_ms;
     r->body = in->body;
     r->body_length = in->body_length;
     live_requests++;
+    if (running_requests >= limits.max_concurrent_requests || queue_head != NULL) {
+        if (!queue_request(r, in)) {
+            r->finished = true;
+            live_requests--;
+            free(r);
+            responder->fail(transport, 503, "server is out of memory");
+            return;
+        }
+        *handle = r;
+        return;
+    }
+    *handle = r;
+    start_request(r, in, (pamc_request_input *) in);
+}
+
+/* Runs PHP for a request that holds a slot; `scratch` is the transport's input. */
+static void start_request(pamc_request *r, const pamc_request_input *in, pamc_request_input *scratch)
+{
+    const pamc_responder *responder = r->responder;
+    r->running = true;
+    running_requests++;
+    r->deadline = pamc_now_ms() + limits.timeout_ms;
 
     const char *public_id = NULL, *incoming_trace = NULL;
     size_t public_id_length = 0, incoming_trace_length = 0;
@@ -877,7 +1024,6 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
     make_traceparent(traceparent, sizeof traceparent, incoming_trace, incoming_trace_length);
     {
         /* identity for the hooks (telemetry headers, access log, OTLP) */
-        pamc_request_input *scratch = (pamc_request_input *) in;
         const char *id = public_id != NULL ? public_id : r->id;
         size_t id_length = public_id != NULL ? public_id_length : r->id_length;
         memcpy(scratch->request_id, id, id_length);
@@ -887,13 +1033,9 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
     size_t encoded_length = 0;
     char *encoded = encode_headers(in->headers, in->header_count, &encoded_length);
     if (encoded == NULL) {
-        r->finished = true;
-        live_requests--;
-        free(r);
-        responder->fail(transport, 503, "server is out of memory");
+        fail(r, 503, "server is out of memory");
         return;
     }
-    *handle = r;
     r->execution = pamc_control_execution_begin(); /* PhpExecutionGuard::begin, right before PHP runs */
     pam_http_request_context context = {
         .protocol_version = in->protocol_version,

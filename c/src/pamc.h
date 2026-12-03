@@ -66,6 +66,7 @@ typedef struct pamc_server_config {
     size_t max_connections;
     size_t max_response_bytes;
     size_t max_response_chunk_bytes;
+    size_t max_concurrent_requests;
     unsigned workers; /* 0 = run in this process only */
 } pamc_server_config;
 

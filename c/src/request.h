@@ -86,6 +86,9 @@ typedef struct pamc_request_limits {
     uint64_t timeout_ms;
     size_t max_response_bytes;
     size_t max_response_chunk_bytes;
+    /* PHP requests in flight per worker (maxConcurrentRequests); more wait
+     * for a slot up to timeout_ms, then answer 503 (src/server.rs). */
+    size_t max_concurrent_requests;
 } pamc_request_limits;
 
 void pamc_request_configure(const pamc_request_limits *limits);

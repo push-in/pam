@@ -56,6 +56,7 @@ int pamc_server_config_parse(const char *json, size_t length, pamc_server_config
     config->max_connections = pamc_json_u64(json, length, "maxConnections", &value) && value > 0 ? value : SIZE_MAX;
     config->max_response_bytes = pamc_json_u64(json, length, "maxResponseBytes", &value) ? value : 256u * 1024u * 1024u;
     config->max_response_chunk_bytes = pamc_json_u64(json, length, "maxResponseChunkBytes", &value) ? value : 1024u * 1024u;
+    config->max_concurrent_requests = pamc_json_u64(json, length, "maxConcurrentRequests", &value) && value > 0 ? value : 4096;
     if (config->max_header_bytes < 1024) {
         config->max_header_bytes = 1024;
     }
@@ -237,6 +238,7 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
         .timeout_ms = cfg.request_timeout_ms,
         .max_response_bytes = cfg.max_response_bytes,
         .max_response_chunk_bytes = cfg.max_response_chunk_bytes,
+        .max_concurrent_requests = cfg.max_concurrent_requests,
     };
     pamc_request_configure(&limits);
     pamc_http1_configure(&cfg);
