@@ -19,10 +19,13 @@ LDFLAGS += -Wl,-O1 -Wl,--as-needed -Wl,-rpath,'$$ORIGIN/../lib'
 
 BUILD := build
 OBJ := $(BUILD)/obj
-SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c hooks.c
+SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c hooks.c install_root.c
 # feature modules add themselves here (one file per module, no edits to this Makefile)
 -include mk/*.mk
 OBJECTS := $(SOURCES:%.c=$(OBJ)/%.o) $(OBJ)/usage.o $(OBJ)/help.o $(OBJ)/pam_php.o $(OBJ)/fiber_stack_pool.o
+# The binary with PHP: bin/pam, or libexec/pam-engine behind a small bin/pam
+# (the static bundle, c/mk/static.mk)
+PAM_ENGINE ?= $(BUILD)/bin/pam
 
 all: $(BUILD)/bin/pam layout
 
@@ -54,8 +57,8 @@ $(OBJ)/pam_php.o: ../native/pam_php.c ../native/pam.h | $(OBJ)
 $(OBJ)/fiber_stack_pool.o: ../native/fiber_stack_pool.c | $(OBJ)
 	$(CC) $(CFLAGS) -w -c $< -o $@
 
-$(BUILD)/bin/pam: $(OBJECTS)
-	mkdir -p $(BUILD)/bin
+$(PAM_ENGINE): $(OBJECTS)
+	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(OBJECTS) -o $@ $(LDFLAGS) -L$(PHP_DIST)/lib -lphp $(EXTRA_LIBS) -lpthread -ldl -lm
 
 # Install layout next to the binary: lib/ and etc/ from PHP_DIST, the PAM

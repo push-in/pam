@@ -22,7 +22,6 @@
 
 void pam_php_shutdown(void);
 
-static char install_root[PATH_MAX];
 static char **native_argv;
 static bool started;
 static bool loaded;
@@ -35,31 +34,6 @@ static const char *const runtime_files[] = {
     "diagnostics.php", "bootstrap.php", "laravel.php", NULL,
 };
 
-const char *pamc_install_root(void)
-{
-    if (install_root[0] != '\0') {
-        return install_root;
-    }
-    char executable[PATH_MAX];
-    ssize_t length = readlink("/proc/self/exe", executable, sizeof executable - 1);
-    if (length <= 0) {
-        return NULL;
-    }
-    executable[length] = '\0';
-    /* <root>/bin/pam -> <root> */
-    char *slash = strrchr(executable, '/');
-    if (slash == NULL) {
-        return NULL;
-    }
-    *slash = '\0';
-    slash = strrchr(executable, '/');
-    if (slash == NULL) {
-        return NULL;
-    }
-    *slash = '\0';
-    snprintf(install_root, sizeof install_root, "%s", executable);
-    return install_root;
-}
 
 static bool is_file(const char *path)
 {
@@ -333,6 +307,16 @@ int pamc_runtime_start_engine(const pamc_runtime_options *options)
         return PAMC_EX_SOFTWARE;
     }
     executable[length] = '\0';
+    /* PHP_BINARY is bin/pam, also behind the static bundle's small front */
+    static const char engine_suffix[] = "/libexec/pam-engine";
+    size_t suffix_length = sizeof engine_suffix - 1;
+    if ((size_t) length > suffix_length && strcmp(executable + length - suffix_length, engine_suffix) == 0) {
+        snprintf(executable + length - suffix_length, sizeof executable - ((size_t) length - suffix_length), "/bin/pam");
+        if (access(executable, X_OK) != 0) {
+            snprintf(executable + length - suffix_length, sizeof executable - ((size_t) length - suffix_length), "%s",
+                     engine_suffix);
+        }
+    }
 
     int argc = options->argument_count + 2;
     native_argv = calloc((size_t) argc + 1, sizeof(char *));

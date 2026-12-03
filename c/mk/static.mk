@@ -42,6 +42,7 @@ PHP_CFLAGS := -I$(PHP_INCLUDE) -I$(PHP_INCLUDE)/main -I$(PHP_INCLUDE)/Zend -I$(P
 PHP_DIST := $(STATIC_PHP)/dist
 
 SOURCES += static_lazy.c
+
 $(OBJ)/static_extensions.o: override CFLAGS += -DPAMC_STATIC_PHP=1 $(PHP_CFLAGS)
 # TLS code against the SDK's OpenSSL headers (SDKs from before OpenSSL 3.5
 # have none: the system's 3.0 headers, same ABI)
@@ -79,8 +80,28 @@ $(BUILD)/link-stubs:
 	mkdir -p $@
 	for lib in $(STATIC_PHP_STUBS); do echo '/* linked statically (c/mk/static.mk) */' > $@/$$lib; done
 
+# Bundle layout: PHP and everything linked with it is libexec/pam-engine
+# (80 MB stripped); bin/pam is a small C binary (main.c built with PAMC_FRONT) that
+# answers --version, help and the tooling commands done in C, and execs the
+# engine for anything else with the same arguments (about 0.08 ms). The
+# engine finds the install root as bin/pam does (both sit one directory
+# below it) and reports bin/pam as PHP_BINARY.
+PAM_ENGINE := $(BUILD)/libexec/pam-engine
+FRONT_SOURCES += main.c cli_text.c install_root.c
+FRONT_OBJECTS = $(FRONT_SOURCES:%.c=$(OBJ)/front/%.o) $(OBJ)/usage.o $(OBJ)/help.o
+
+$(OBJ)/front:
+	mkdir -p $@
+
+$(OBJ)/front/%.o: src/%.c $(wildcard src/*.h) | $(OBJ)/front
+	$(CC) $(CFLAGS) $(WARN) -DPAMC_FRONT=1 -c $< -o $@
+
+$(BUILD)/bin/pam: $(FRONT_OBJECTS) $(PAM_ENGINE)
+	mkdir -p $(BUILD)/bin
+	$(CC) $(CFLAGS) $(FRONT_OBJECTS) -o $@ -static -Wl,-O1 -Wl,--gc-sections
+
 # Relink when the SDK is rebuilt. Declaring a rule here would make it the
 # default goal, so keep `all` first.
 .DEFAULT_GOAL := all
-$(BUILD)/bin/pam: $(STATIC_PHP)/lib/libphp.a $(STATIC_PHP)/static-php.mk | $(BUILD)/link-stubs
+$(PAM_ENGINE): $(STATIC_PHP)/lib/libphp.a $(STATIC_PHP)/static-php.mk | $(BUILD)/link-stubs
 endif

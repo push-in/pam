@@ -4,6 +4,10 @@
  * Fast paths (--version, help) never start PHP. Everything that runs PHP
  * goes through runtime.c; HTTP servers registered by the script are served by
  * server.c in the same process.
+ *
+ * Built with PAMC_FRONT (static bundle, c/mk/front.mk) this file is the
+ * small bin/pam: it answers what needs no PHP and execs libexec/pam-engine,
+ * the same file built without PAMC_FRONT, for everything else.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -160,6 +164,7 @@ static void print_usage(void)
 
 /* ---- helpers ----------------------------------------------------------- */
 
+#ifndef PAMC_FRONT
 static int resolve_script(const char *argument, char *resolved)
 {
     struct stat info;
@@ -343,6 +348,8 @@ static int run_code(const char *code, char **arguments, int argument_count)
     return status;
 }
 
+#endif /* !PAMC_FRONT */
+
 /* Tooling commands: implemented in PHP under share/pam/cli (c/cli). */
 static bool is_tooling_command(const char *name)
 {
@@ -369,6 +376,13 @@ static bool is_tooling_command(const char *name)
         || strncmp(name, "monit:", 6) == 0 || strncmp(name, "distribution:", 13) == 0;
 }
 
+/* Tooling commands answered in C: the status, or -1 to run the PHP command. */
+static int native_tooling(char **arguments, int argument_count)
+{
+    return pamc_cli_text(arguments, argument_count);
+}
+
+#ifndef PAMC_FRONT
 /* A name a project could register (pam.json or package `extra.pam.commands`). */
 static bool is_command_name(const char *name)
 {
@@ -471,6 +485,64 @@ static int run_tooling(char **arguments, int argument_count)
     return status;
 }
 
+#endif /* !PAMC_FRONT */
+
+#ifdef PAMC_FRONT
+static int exec_engine(char **argv)
+{
+    const char *root = pamc_install_root();
+    char engine[PATH_MAX];
+    snprintf(engine, sizeof engine, "%s/libexec/pam-engine", root == NULL ? "." : root);
+    execv(engine, argv);
+    return pamc_fail(PAMC_E_RUNTIME, "cannot run %s: %s", engine, strerror(errno));
+}
+
+/* Same answers as the engine's main() below for these arguments; anything
+ * else, engine flags and scripts included, goes to the engine unchanged. */
+int main(int argc, char **argv)
+{
+    int index = 1;
+    const char *format = getenv("PAM_ERROR_FORMAT");
+    pamc_json_errors = format != NULL && strcmp(format, "json") == 0;
+    if (index < argc && strcmp(argv[index], "--json-errors") == 0) {
+        pamc_json_errors = true;
+        index++;
+    }
+    if (index >= argc) {
+        if (index == 1 && isatty(STDIN_FILENO) == 1) {
+            print_usage();
+            return 0;
+        }
+        return exec_engine(argv);
+    }
+    const char *command = argv[index];
+    if (strcmp(command, "--help") == 0 || strcmp(command, "-h") == 0) {
+        print_usage();
+        return 0;
+    }
+    if (strcmp(command, "help") == 0) {
+        if (index + 1 < argc) {
+            if (!pamc_print_command_help(argv[index + 1])) {
+                return pamc_fail(PAMC_E_COMMAND, "no focused help is available for \"%s\"", argv[index + 1]);
+            }
+            return 0;
+        }
+        print_usage();
+        return 0;
+    }
+    if (strcmp(command, "--version") == 0 || strcmp(command, "-V") == 0) {
+        printf("pam %s\n", PAMC_VERSION);
+        return 0;
+    }
+    if (is_tooling_command(command)) {
+        int status = native_tooling(argv + index, argc - index);
+        if (status >= 0) {
+            return status;
+        }
+    }
+    return exec_engine(argv);
+}
+#else
 int main(int argc, char **argv)
 {
     pamc_restore_environment();
@@ -587,7 +659,7 @@ int main(int argc, char **argv)
         }
         command = argv[++index];
     } else if (is_tooling_command(command)) {
-        int status = pamc_cli_text(argv + index, argc - index);
+        int status = native_tooling(argv + index, argc - index);
         return status >= 0 ? status : run_tooling(argv + index, argc - index);
     } else if (is_command_name(command) && access(command, F_OK) != 0 && inside_project()) {
         /* maybe a command registered by the project or one of its packages */
@@ -601,3 +673,4 @@ int main(int argc, char **argv)
     }
     return run_script(script, argv + index + 1, argc - index - 1);
 }
+#endif /* PAMC_FRONT */
