@@ -1,0 +1,777 @@
+/*
+ * Master side of the control planes: the admin token (admin_auth.rs), the
+ * cluster snapshot (set_cluster_health), the admin HTTP endpoint
+ * (control_plane.rs ControlPlane) and the services thread that also drives
+ * the pool ingress (ingress.c).
+ *
+ * Differences from the Rust implementation, all on the safe side: the admin
+ * endpoint serves connections concurrently on epoll (Rust accepts one at a
+ * time, polling every 20 ms) and waits for the whole request head (Rust
+ * parses whatever its single read() returned).
+ */
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "control.h"
+
+/* ---- admin token ---- */
+
+static uint8_t token_digest[32];
+static bool token_configured;
+
+static bool valid_token(const char *token, size_t length)
+{
+    if (length < 32 || length > 256) {
+        return false;
+    }
+    for (size_t i = 0; i < length; i++) {
+        if (token[i] <= 0x20 || token[i] >= 0x7f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool valid_utf8(const unsigned char *p, size_t length)
+{
+    size_t i = 0;
+    while (i < length) {
+        unsigned char c = p[i];
+        size_t extra;
+        if (c < 0x80) {
+            extra = 0;
+        } else if (c >= 0xc2 && c <= 0xdf) {
+            extra = 1;
+        } else if ((c & 0xf0) == 0xe0) {
+            extra = 2;
+        } else if (c >= 0xf0 && c <= 0xf4) {
+            extra = 3;
+        } else {
+            return false;
+        }
+        if (i + extra >= length + (extra == 0 ? 1 : 0) && extra > 0) {
+            return false;
+        }
+        for (size_t k = 1; k <= extra; k++) {
+            if ((p[i + k] & 0xc0) != 0x80) {
+                return false;
+            }
+        }
+        i += extra + 1;
+    }
+    return true;
+}
+
+static bool token_fail(char *error, size_t size, const char *format, ...) __attribute__((format(printf, 3, 4)));
+static bool token_fail(char *error, size_t size, const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(error, size, format, arguments);
+    va_end(arguments);
+    return false;
+}
+
+#define TOKEN_FILE "PAM_ADMIN_TOKEN_FILE"
+#define TOKEN_INVALID "admin token must contain 32 to 256 non-whitespace ASCII characters"
+
+static bool read_token_file(const char *path, char *error, size_t size)
+{
+    struct stat link;
+    if (lstat(path, &link) != 0) {
+        return token_fail(error, size, "cannot inspect " TOKEN_FILE " %s: %s (os error %d)", path, strerror(errno), errno);
+    }
+    if (S_ISLNK(link.st_mode) || !S_ISREG(link.st_mode)) {
+        return token_fail(error, size, TOKEN_FILE " must reference a regular non-symlink file");
+    }
+    if (link.st_size > 258) {
+        return token_fail(error, size, TOKEN_FILE " exceeds the 258-byte limit");
+    }
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        return token_fail(error, size, "cannot open " TOKEN_FILE " %s: %s (os error %d)", path, strerror(errno), errno);
+    }
+    struct stat opened;
+    if (fstat(fd, &opened) != 0) {
+        int code = errno;
+        close(fd);
+        return token_fail(error, size, "cannot inspect opened " TOKEN_FILE " %s: %s (os error %d)", path, strerror(code), code);
+    }
+    if (!S_ISREG(opened.st_mode) || opened.st_dev != link.st_dev || opened.st_ino != link.st_ino) {
+        close(fd);
+        return token_fail(error, size, TOKEN_FILE " changed while it was being opened");
+    }
+    char bytes[260];
+    size_t length = 0;
+    for (;;) {
+        ssize_t got = read(fd, bytes + length, 259 - length);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            int code = errno;
+            close(fd);
+            explicit_bzero(bytes, sizeof bytes);
+            return token_fail(error, size, "cannot read " TOKEN_FILE " %s: %s (os error %d)", path, strerror(code), code);
+        }
+        if (got == 0 || length + (size_t) got >= 259) {
+            length += (size_t) got;
+            break;
+        }
+        length += (size_t) got;
+    }
+    close(fd);
+    bool ok;
+    if (length > 258) {
+        ok = token_fail(error, size, TOKEN_FILE " exceeds the 258-byte limit");
+    } else {
+        if (length >= 2 && bytes[length - 2] == '\r' && bytes[length - 1] == '\n') {
+            length -= 2;
+        } else if (length >= 1 && bytes[length - 1] == '\n') {
+            length -= 1;
+        }
+        if (!valid_utf8((const unsigned char *) bytes, length)) {
+            ok = token_fail(error, size, TOKEN_FILE " must contain valid ASCII");
+        } else if (!valid_token(bytes, length)) {
+            ok = token_fail(error, size, TOKEN_INVALID);
+        } else {
+            pamc_admin_sha256(bytes, length, token_digest);
+            ok = true;
+        }
+    }
+    explicit_bzero(bytes, sizeof bytes);
+    return ok;
+}
+
+bool pamc_admin_token_load(bool *present, char *error, size_t size)
+{
+    const char *direct = getenv("PAM_ADMIN_TOKEN");
+    const char *file = getenv(TOKEN_FILE);
+    *present = false;
+    token_configured = false;
+    if (direct != NULL && !valid_utf8((const unsigned char *) direct, strlen(direct))) {
+        return token_fail(error, size, "PAM_ADMIN_TOKEN must be valid UTF-8");
+    }
+    if (file != NULL && !valid_utf8((const unsigned char *) file, strlen(file))) {
+        return token_fail(error, size, TOKEN_FILE " must be valid UTF-8");
+    }
+    if (direct != NULL && file != NULL) {
+        return token_fail(error, size, "set only one of PAM_ADMIN_TOKEN or " TOKEN_FILE);
+    }
+    if (direct != NULL) {
+        if (!valid_token(direct, strlen(direct))) {
+            return token_fail(error, size, TOKEN_INVALID);
+        }
+        pamc_admin_sha256(direct, strlen(direct), token_digest);
+    } else if (file != NULL) {
+        if (!read_token_file(file, error, size)) {
+            return false;
+        }
+    } else {
+        return true;
+    }
+    token_configured = true;
+    *present = true;
+    return true;
+}
+
+/* ---- addresses ---- */
+
+bool pamc_cp_parse_address(const char *text, struct sockaddr_storage *out, socklen_t *length)
+{
+    memset(out, 0, sizeof *out);
+    char host[64];
+    const char *port;
+    if (text[0] == '[') {
+        const char *close = strchr(text, ']');
+        if (close == NULL || close[1] != ':' || (size_t) (close - text - 1) >= sizeof host) {
+            return false;
+        }
+        memcpy(host, text + 1, (size_t) (close - text - 1));
+        host[close - text - 1] = '\0';
+        port = close + 2;
+        struct sockaddr_in6 *v6 = (struct sockaddr_in6 *) out;
+        v6->sin6_family = AF_INET6;
+        v6->sin6_port = htons((uint16_t) strtoul(port, NULL, 10));
+        *length = sizeof *v6;
+        return inet_pton(AF_INET6, host, &v6->sin6_addr) == 1;
+    }
+    const char *colon = strrchr(text, ':');
+    if (colon == NULL || (size_t) (colon - text) >= sizeof host) {
+        return false;
+    }
+    memcpy(host, text, (size_t) (colon - text));
+    host[colon - text] = '\0';
+    struct sockaddr_in *v4 = (struct sockaddr_in *) out;
+    v4->sin_family = AF_INET;
+    v4->sin_port = htons((uint16_t) strtoul(colon + 1, NULL, 10));
+    *length = sizeof *v4;
+    return inet_pton(AF_INET, host, &v4->sin_addr) == 1;
+}
+
+void pamc_cp_format_address(const struct sockaddr *address, char *out, size_t size)
+{
+    char host[INET6_ADDRSTRLEN] = "?";
+    if (address->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *) address;
+        inet_ntop(AF_INET6, &v6->sin6_addr, host, sizeof host);
+        snprintf(out, size, "[%s]:%u", host, ntohs(v6->sin6_port));
+    } else {
+        const struct sockaddr_in *v4 = (const struct sockaddr_in *) address;
+        inet_ntop(AF_INET, &v4->sin_addr, host, sizeof host);
+        snprintf(out, size, "%s:%u", host, ntohs(v4->sin_port));
+    }
+}
+
+/* ---- shared metrics slots and the snapshot ---- */
+
+static pamc_cp_metrics *metrics_slots; /* MAP_SHARED, inherited by every worker */
+static size_t metrics_capacity;
+static pamc_worker_slot *heartbeat_slots;
+
+static pthread_mutex_t snapshot_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool snap_live, snap_startup;
+static uint64_t snap_generation;
+static size_t snap_desired;
+static pamc_cp_worker *snap_workers;
+static size_t snap_count, snap_capacity;
+
+bool pamc_control_prepare(bool admin, size_t capacity, pamc_worker_slot *heartbeats)
+{
+    heartbeat_slots = heartbeats;
+    if (!admin) {
+        return true;
+    }
+    void *memory = mmap(NULL, capacity * sizeof(pamc_cp_metrics), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) {
+        return false;
+    }
+    metrics_slots = memory;
+    metrics_capacity = capacity;
+    return true;
+}
+
+/* The master hands slot `index` to a new worker incarnation. */
+void pamc_control_reset_slot(size_t index)
+{
+    if (metrics_slots != NULL && index < metrics_capacity) {
+        for (int i = 0; i < CPM_COUNT; i++) {
+            __atomic_store_n(&metrics_slots[index].v[i], 0, __ATOMIC_RELAXED);
+        }
+    }
+}
+
+/* Worker side (control_worker.c): this process's slot, or NULL. */
+pamc_cp_metrics *pamc_control_metrics_slot(uint32_t slot)
+{
+    return metrics_slots != NULL && slot < metrics_capacity ? &metrics_slots[slot] : NULL;
+}
+
+void pamc_control_publish(bool live, bool startup_complete, uint64_t generation, size_t desired, const pamc_cp_worker *workers,
+                          size_t count)
+{
+    pthread_mutex_lock(&snapshot_lock);
+    if (count > snap_capacity) {
+        size_t next = count < 16 ? 16 : count * 2;
+        pamc_cp_worker *grown = realloc(snap_workers, next * sizeof *grown);
+        if (grown == NULL) {
+            pthread_mutex_unlock(&snapshot_lock);
+            return;
+        }
+        snap_workers = grown;
+        snap_capacity = next;
+    }
+    if (count > 0) {
+        memcpy(snap_workers, workers, count * sizeof *workers);
+    }
+    snap_count = count;
+    snap_live = live;
+    snap_startup = startup_complete;
+    snap_generation = generation;
+    snap_desired = desired;
+    pthread_mutex_unlock(&snapshot_lock);
+}
+
+/* Builds the records the renderers read (caller frees snapshot->workers). */
+static bool take_snapshot(pamc_cp_snapshot *out)
+{
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&snapshot_lock);
+    out->live = snap_live;
+    out->startup_complete = snap_startup;
+    out->generation = snap_generation;
+    out->desired_workers = snap_desired;
+    out->count = snap_count;
+    out->workers = snap_count > 0 ? calloc(snap_count, sizeof *out->workers) : NULL;
+    if (snap_count > 0 && out->workers == NULL) {
+        pthread_mutex_unlock(&snapshot_lock);
+        return false;
+    }
+    uint64_t now = pamc_cluster_monotonic_ms();
+    for (size_t i = 0; i < snap_count; i++) {
+        const pamc_cp_worker *w = &snap_workers[i];
+        pamc_cp_record *r = &out->workers[i];
+        r->id = w->id;
+        r->generation = w->generation;
+        r->pid = (uint32_t) w->pid;
+        r->pool = pamc_pool_name(w->pool);
+        if (metrics_slots != NULL && w->slot < metrics_capacity) {
+            for (int k = 0; k < CPM_COUNT; k++) {
+                r->metrics.v[k] = __atomic_load_n(&metrics_slots[w->slot].v[k], __ATOMIC_RELAXED);
+            }
+        }
+        uint64_t state = r->metrics.v[CPM_STATE];
+        r->state = state == 0 ? CP_STARTING : (uint8_t) state;
+        /* A loop blocked past the request timeout (the worker's heartbeat is
+         * that old) is a request past its deadline (WorkerRuntimeRecord::deadline_exceeded). */
+        if (heartbeat_slots != NULL && (r->state == CP_READY || r->state == CP_BUSY)) {
+            uint64_t heartbeat = atomic_load_explicit(&heartbeat_slots[w->slot].heartbeat_ms, memory_order_relaxed);
+            uint64_t timeout = atomic_load_explicit(&heartbeat_slots[w->slot].timeout_ms, memory_order_relaxed);
+            if (heartbeat > 0 && timeout > 0 && now >= heartbeat + timeout) {
+                r->state = CP_BUSY;
+                r->deadline_exceeded = true;
+            }
+        }
+    }
+    pthread_mutex_unlock(&snapshot_lock);
+    return true;
+}
+
+/* ---- services thread ---- */
+
+#define ADMIN_READ_TIMEOUT_MS 250
+#define ADMIN_WRITE_TIMEOUT_MS 1000
+#define ADMIN_MAX_CONNECTIONS 1024
+#define INGRESS_DRAIN_MS 5000
+
+typedef struct admin_conn {
+    cp_handle handle;
+    int fd;
+    struct admin_conn *next, *prev;
+    uint64_t deadline;
+    bool writing;
+    size_t length;
+    char *out;
+    size_t out_length, sent;
+    char request[8 * 1024];
+} admin_conn;
+
+static int epoll_fd = -1;
+static int wake_fd = -1;
+static int admin_fd = -1;
+static int ingress_fd = -1;
+static cp_handle wake_handle = {CP_KIND_WAKE};
+static cp_handle admin_handle = {CP_KIND_ADMIN_LISTENER};
+static admin_conn *admin_connections;
+static size_t admin_connection_count;
+static char admin_text[80];
+static pthread_t services;
+static bool services_running;
+static atomic_int stop_phase;
+
+static uint64_t mono_ms(void)
+{
+    return pamc_cluster_monotonic_ms();
+}
+
+static void admin_close(admin_conn *c)
+{
+    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, c->fd, NULL);
+    close(c->fd);
+    if (c->prev != NULL) {
+        c->prev->next = c->next;
+    } else {
+        admin_connections = c->next;
+    }
+    if (c->next != NULL) {
+        c->next->prev = c->prev;
+    }
+    admin_connection_count--;
+    free(c->out);
+    free(c);
+}
+
+static const char *reason_phrase(int status)
+{
+    switch (status) {
+    case 200: return "OK";
+    case 401: return "Unauthorized";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    default: return "Service Unavailable";
+    }
+}
+
+/* control_plane.rs respond(): one request per connection, then close. */
+static void admin_respond(admin_conn *c)
+{
+    char *request = c->request;
+    request[c->length] = '\0';
+    /* only the valid UTF-8 prefix counts (Rust: from_utf8 or empty) */
+    if (!valid_utf8((const unsigned char *) request, c->length)) {
+        request[0] = '\0';
+    }
+    char *line_end = strstr(request, "\n");
+    size_t first_length = line_end != NULL ? (size_t) (line_end - request) : strlen(request);
+    char first[1024];
+    snprintf(first, sizeof first, "%.*s", (int) (first_length < sizeof first ? first_length : sizeof first - 1), request);
+    char *save = NULL;
+    char *method = strtok_r(first, " \t\r\f\v", &save);
+    char *path = method != NULL ? strtok_r(NULL, " \t\r\f\v", &save) : NULL;
+    /* bearer: the first `authorization` header line that has a "Bearer " value */
+    const char *bearer = NULL;
+    size_t bearer_length = 0;
+    char *cursor = line_end != NULL ? line_end + 1 : NULL;
+    while (cursor != NULL && *cursor != '\0') {
+        char *next = strchr(cursor, '\n');
+        size_t length = next != NULL ? (size_t) (next - cursor) : strlen(cursor);
+        if (length > 0 && cursor[length - 1] == '\r') {
+            length--;
+        }
+        char *colon = memchr(cursor, ':', length);
+        if (colon != NULL && (size_t) (colon - cursor) == 13 && strncasecmp(cursor, "authorization", 13) == 0) {
+            const char *value = colon + 1;
+            const char *end = cursor + length;
+            while (value < end && (*value == ' ' || *value == '\t')) {
+                value++;
+            }
+            while (end > value && (end[-1] == ' ' || end[-1] == '\t')) {
+                end--;
+            }
+            if ((size_t) (end - value) >= 7 && memcmp(value, "Bearer ", 7) == 0) {
+                bearer = value + 7;
+                bearer_length = (size_t) (end - bearer);
+                break;
+            }
+        }
+        cursor = next != NULL ? next + 1 : NULL;
+    }
+    pamc_cp_snapshot snapshot;
+    pamc_cp_response response;
+    if (!take_snapshot(&snapshot)) {
+        admin_close(c);
+        return;
+    }
+    pamc_cp_route(method != NULL ? method : "", path != NULL ? path : "", &snapshot, token_configured ? token_digest : NULL,
+                  bearer, bearer_length, &response);
+    free(snapshot.workers);
+    char head[320];
+    int head_length = snprintf(head, sizeof head,
+                               "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n%s"
+                               "Connection: close\r\n\r\n",
+                               response.status, reason_phrase(response.status), response.content_type, response.length,
+                               response.status == 401 ? "WWW-Authenticate: Bearer realm=\"pam-control-plane\"\r\n" : "");
+    c->out = malloc((size_t) head_length + response.length);
+    if (c->out == NULL) {
+        free(response.body);
+        admin_close(c);
+        return;
+    }
+    memcpy(c->out, head, (size_t) head_length);
+    if (response.length > 0) {
+        memcpy(c->out + head_length, response.body, response.length);
+    }
+    free(response.body);
+    c->out_length = (size_t) head_length + response.length;
+    c->sent = 0;
+    c->writing = true;
+    c->deadline = mono_ms() + ADMIN_WRITE_TIMEOUT_MS;
+    struct epoll_event event = {.events = EPOLLOUT, .data.ptr = c};
+    epoll_ctl(epoll_fd, EPOLL_CTL_MOD, c->fd, &event);
+}
+
+static void admin_write(admin_conn *c)
+{
+    while (c->sent < c->out_length) {
+        ssize_t written = send(c->fd, c->out + c->sent, c->out_length - c->sent, MSG_NOSIGNAL);
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return;
+        }
+        if (written <= 0) {
+            break;
+        }
+        c->sent += (size_t) written;
+    }
+    admin_close(c);
+}
+
+static void admin_read(admin_conn *c)
+{
+    for (;;) {
+        ssize_t got = recv(c->fd, c->request + c->length, sizeof c->request - 1 - c->length, 0);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            break;
+        }
+        if (got <= 0) {
+            if (c->length == 0) {
+                admin_close(c);
+            } else {
+                admin_respond(c);
+            }
+            return;
+        }
+        c->length += (size_t) got;
+        c->request[c->length] = '\0';
+        if (c->length == sizeof c->request - 1 || strstr(c->request, "\r\n\r\n") != NULL
+            || strstr(c->request, "\n\n") != NULL) {
+            admin_respond(c);
+            return;
+        }
+    }
+}
+
+static void admin_accept(void)
+{
+    for (int i = 0; i < 64; i++) {
+        int fd = accept4(admin_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) {
+                continue;
+            }
+            if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                fprintf(stderr, "pam: control plane accept failed: %s (os error %d)\n", strerror(errno), errno);
+            }
+            return;
+        }
+        admin_conn *c = admin_connection_count < ADMIN_MAX_CONNECTIONS ? malloc(sizeof *c) : NULL;
+        if (c == NULL) {
+            close(fd);
+            continue;
+        }
+        c->handle.kind = CP_KIND_ADMIN_CONNECTION;
+        c->fd = fd;
+        c->length = 0;
+        c->out = NULL;
+        c->writing = false;
+        c->deadline = mono_ms() + ADMIN_READ_TIMEOUT_MS;
+        c->prev = NULL;
+        c->next = admin_connections;
+        if (admin_connections != NULL) {
+            admin_connections->prev = c;
+        }
+        admin_connections = c;
+        admin_connection_count++;
+        struct epoll_event event = {.events = EPOLLIN, .data.ptr = c};
+        if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &event) != 0) {
+            admin_close(c);
+            continue;
+        }
+        admin_read(c); /* TCP_DEFER_ACCEPT-like fast path: the request is usually there */
+    }
+}
+
+static void admin_sweep(uint64_t now)
+{
+    admin_conn *c = admin_connections;
+    while (c != NULL) {
+        admin_conn *next = c->next;
+        if (now >= c->deadline) {
+            if (!c->writing && c->length > 0) {
+                admin_respond(c); /* read timeout with a partial request: answer what came */
+            } else {
+                admin_close(c);
+            }
+        }
+        c = next;
+    }
+}
+
+static void admin_shutdown(void)
+{
+    while (admin_connections != NULL) {
+        admin_close(admin_connections);
+    }
+    if (admin_fd >= 0) {
+        epoll_ctl(epoll_fd, EPOLL_CTL_DEL, admin_fd, NULL);
+        close(admin_fd);
+        admin_fd = -1;
+    }
+}
+
+static void *services_main(void *unused)
+{
+    (void) unused;
+    struct epoll_event events[128];
+    uint64_t last_sweep = mono_ms();
+    uint64_t drain_deadline = 0;
+    for (;;) {
+        int phase = atomic_load(&stop_phase);
+        if (phase == 1) {
+            uint64_t now = mono_ms();
+            if (drain_deadline == 0) {
+                drain_deadline = now + INGRESS_DRAIN_MS;
+            }
+            if (ingress_fd < 0 || pamc_ingress_drain() || now >= drain_deadline) {
+                break;
+            }
+        }
+        int timeout = admin_connections != NULL || phase == 1 ? 50 : 100;
+        int count = epoll_wait(epoll_fd, events, 128, timeout);
+        for (int i = 0; i < count; i++) {
+            cp_handle *handle = events[i].data.ptr;
+            switch (handle->kind) {
+            case CP_KIND_WAKE: {
+                uint64_t value;
+                ssize_t ignored = read(wake_fd, &value, sizeof value);
+                (void) ignored;
+                break;
+            }
+            case CP_KIND_ADMIN_LISTENER:
+                admin_accept();
+                break;
+            case CP_KIND_ADMIN_CONNECTION: {
+                admin_conn *c = (admin_conn *) handle;
+                if (c->writing) {
+                    admin_write(c);
+                } else {
+                    admin_read(c);
+                }
+                break;
+            }
+            default:
+                pamc_ingress_event(handle, events[i].events);
+                break;
+            }
+        }
+        uint64_t now = mono_ms();
+        if (now - last_sweep >= 50) {
+            last_sweep = now;
+            admin_sweep(now);
+            if (ingress_fd >= 0) {
+                pamc_ingress_tick(now);
+            }
+        }
+    }
+    if (ingress_fd >= 0) {
+        pamc_ingress_close_all();
+        ingress_fd = -1;
+    }
+    admin_shutdown();
+    return NULL;
+}
+
+static int bind_listener(const char *text, struct sockaddr_storage *address, socklen_t *length)
+{
+    if (!pamc_cp_parse_address(text, address, length)) {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = socket(address->ss_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(fd, (struct sockaddr *) address, *length) != 0 || listen(fd, 1024) != 0) {
+        int code = errno;
+        close(fd);
+        errno = code;
+        return -1;
+    }
+    *length = sizeof *address;
+    getsockname(fd, (struct sockaddr *) address, length);
+    return fd;
+}
+
+bool pamc_control_start(const char *admin_address, const char *ingress_address, char *error, size_t size)
+{
+    if (admin_address == NULL && ingress_address == NULL) {
+        return true;
+    }
+    epoll_fd = epoll_create1(EPOLL_CLOEXEC);
+    wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (epoll_fd < 0 || wake_fd < 0) {
+        snprintf(error, size, "cannot start the control plane: %s (os error %d)", strerror(errno), errno);
+        return false;
+    }
+    struct epoll_event wake = {.events = EPOLLIN, .data.ptr = &wake_handle};
+    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, wake_fd, &wake);
+    if (ingress_address != NULL) {
+        struct sockaddr_storage address;
+        socklen_t length;
+        if (!pamc_cp_parse_address(ingress_address, &address, &length)) {
+            snprintf(error, size, "cannot bind PAM pool ingress %s: invalid address", ingress_address);
+            return false;
+        }
+        char text[80];
+        pamc_cp_format_address((struct sockaddr *) &address, text, sizeof text);
+        ingress_fd = pamc_ingress_bind((struct sockaddr *) &address, length);
+        if (ingress_fd < 0) {
+            snprintf(error, size, "cannot bind PAM pool ingress %s: %s (os error %d)", text, strerror(errno), errno);
+            return false;
+        }
+        if (!pamc_ingress_start(epoll_fd, ingress_fd)) {
+            snprintf(error, size, "cannot start PAM pool ingress: out of memory");
+            return false;
+        }
+    }
+    if (admin_address != NULL) {
+        struct sockaddr_storage address;
+        socklen_t length;
+        admin_fd = bind_listener(admin_address, &address, &length);
+        if (admin_fd < 0) {
+            struct sockaddr_storage requested;
+            socklen_t requested_length;
+            char text[80] = "";
+            if (pamc_cp_parse_address(admin_address, &requested, &requested_length)) {
+                pamc_cp_format_address((struct sockaddr *) &requested, text, sizeof text);
+            }
+            snprintf(error, size, "cannot bind control plane on %s: %s (os error %d)", text, strerror(errno), errno);
+            return false;
+        }
+        pamc_cp_format_address((struct sockaddr *) &address, admin_text, sizeof admin_text);
+        struct epoll_event event = {.events = EPOLLIN, .data.ptr = &admin_handle};
+        epoll_ctl(epoll_fd, EPOLL_CTL_ADD, admin_fd, &event);
+    }
+    if (pthread_create(&services, NULL, services_main, NULL) != 0) {
+        snprintf(error, size, "cannot start control plane: %s", strerror(errno));
+        return false;
+    }
+    services_running = true;
+    if (admin_fd >= 0) {
+        fprintf(stderr, "Pam control plane listening on http://%s\n", admin_text);
+    }
+    return true;
+}
+
+const char *pamc_control_admin_address(void)
+{
+    return admin_text[0] != '\0' ? admin_text : NULL;
+}
+
+void pamc_control_stop(void)
+{
+    if (!services_running) {
+        return;
+    }
+    atomic_store(&stop_phase, 1);
+    uint64_t one = 1;
+    ssize_t ignored = write(wake_fd, &one, sizeof one);
+    (void) ignored;
+    pthread_join(services, NULL);
+    services_running = false;
+    close(wake_fd);
+    close(epoll_fd);
+    wake_fd = epoll_fd = -1;
+    admin_text[0] = '\0';
+}

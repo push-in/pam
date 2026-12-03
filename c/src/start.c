@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "cluster.h"
+#include "control.h"
 
 #define DEFAULT_MAX_REQUESTS 10000000ull
 #define MAX_RESTART_BACKOFF_MS 30000ull
@@ -289,25 +290,11 @@ static int compare_strings(const void *a, const void *b)
     return strcmp(*(const char *const *) a, *(const char *const *) b);
 }
 
-/* Admin credential checks of admin_auth::load (only what decides an error). */
+/* admin_auth::load (control_plane.c): the token is validated and hashed at parse time. */
 static bool admin_token_present(void)
 {
-    const char *direct = getenv("PAM_ADMIN_TOKEN");
-    const char *file = getenv("PAM_ADMIN_TOKEN_FILE");
-    if (direct != NULL && file != NULL) {
-        return option_fail("set only one of PAM_ADMIN_TOKEN or PAM_ADMIN_TOKEN_FILE");
-    }
-    if (direct != NULL) {
-        size_t length = strlen(direct);
-        bool valid = length >= 32 && length <= 256;
-        for (size_t i = 0; valid && i < length; i++) {
-            valid = direct[i] > 0x20 && direct[i] < 0x7f;
-        }
-        if (!valid) {
-            return option_fail("admin token must contain 32 to 256 non-whitespace ASCII characters");
-        }
-    }
-    return direct != NULL || file != NULL;
+    bool present = false;
+    return pamc_admin_token_load(&present, option_error, sizeof option_error) && present;
 }
 
 /* StartOptions::parse. `arguments` are the argv entries after `start`. */
@@ -394,6 +381,9 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
             bool fallback = false;
             if (!parse_pool(value, &number, &fallback)) {
                 return false;
+            }
+            if (!pamc_pool_record(value)) {
+                return option_fail("out of memory");
             }
             options->pool_count++;
             pool_fallbacks += fallback ? 1 : 0;
@@ -1298,6 +1288,7 @@ static worker *launch_worker(unsigned id, uint64_t for_generation, uint32_t fail
     w->channel = -1;
     atomic_store(&slots[index].heartbeat_ms, 0);
     atomic_store(&slots[index].timeout_ms, 0);
+    pamc_control_reset_slot(index);
     pamc_worker_spec spec;
     memset(&spec, 0, sizeof spec); /* padding travels over the channel */
     spec.id = id;
@@ -1832,12 +1823,16 @@ static bool write_state_file(char *error, size_t size)
         snprintf(error, size, "cannot write PAM state %s: %s (os error %d)", temporary, strerror(errno), errno);
         return false;
     }
+    char admin_json[96] = "null";
+    if (pamc_control_admin_address() != NULL) {
+        snprintf(admin_json, sizeof admin_json, "\"%s\"", pamc_control_admin_address());
+    }
     char json[1024];
     int json_length = snprintf(json, sizeof json,
                                "{\n  \"version\": 1,\n  \"pid\": %d,\n  \"processStart\": %s,\n  \"workers\": %u,\n"
-                               "  \"adminAddress\": null,\n  \"startedAtMillis\": %llu,\n  %s,\n"
+                               "  \"adminAddress\": %s,\n  \"startedAtMillis\": %llu,\n  %s,\n"
                                "  \"workerStartupPhaseP95Millis\": null\n}",
-                               (int) getpid(), start_text, opts.workers, (unsigned long long) pamc_cluster_epoch_ms(),
+                               (int) getpid(), start_text, opts.workers, admin_json, (unsigned long long) pamc_cluster_epoch_ms(),
                                summary);
     bool written = write(fd, json, (size_t) json_length) == json_length;
     close(fd);
@@ -1856,6 +1851,27 @@ static bool write_state_file(char *error, size_t size)
 }
 
 /* ---- master ------------------------------------------------------------------- */
+
+/* set_cluster_health: the snapshot the admin plane serves (`list` W_FREE: none). */
+static void publish_health(bool live, bool startup_complete, worker_list list)
+{
+    static pamc_cp_worker *records;
+    if (pamc_control_admin_address() == NULL) {
+        return;
+    }
+    if (records == NULL && (records = calloc(worker_capacity, sizeof *records)) == NULL) {
+        return;
+    }
+    size_t count = 0;
+    for (size_t i = 0; list != W_FREE && i < worker_capacity; i++) {
+        const worker *w = &workers[i];
+        if (w->list == list && w->pid > 0 && !w->exited) {
+            records[count++] = (pamc_cp_worker){w->id, w->generation, w->pid, (uint32_t) i,
+                                                w->task ? -1 : (int) pamc_pool_for_worker(w->id)};
+        }
+    }
+    pamc_control_publish(live, startup_complete, generation, opts.workers, records, count);
+}
 
 /* `PAM_PREFORK_BOOT=app` forks workers from a booted application, `engine`
  * from a bare engine. The C core boots the application in the zygote by
@@ -1983,6 +1999,12 @@ static int run_master(void)
         status = pamc_fail(PAMC_E_CLUSTER, "%s", error);
         goto done;
     }
+    if (!pamc_control_prepare(opts.admin_address != NULL, worker_capacity, slots) || !pamc_pools_prepare(error, sizeof error)
+        || !pamc_control_start(opts.admin_address, opts.ingress_address, error, sizeof error)) {
+        status = pamc_fail(PAMC_E_CLUSTER, "%s", error[0] != '\0' ? error : "cannot start the control plane: out of memory");
+        goto done;
+    }
+    publish_health(true, false, W_FREE);
     if (!spawn_generation(generation, error, sizeof error) || !wait_generation_ready(error, sizeof error)) {
         mark_lists(W_STAGED, W_STAGED);
         current_zygote = NULL;
@@ -1994,6 +2016,7 @@ static int run_master(void)
         goto done;
     }
     promote_staged();
+    publish_health(true, true, W_ACTIVE);
     if (opts.state_file != NULL && !write_state_file(error, sizeof error)) {
         shutdown_cluster();
         status = pamc_fail(PAMC_E_CLUSTER, "%s", error);
@@ -2017,10 +2040,14 @@ static int run_master(void)
             status = pamc_fail(PAMC_E_CLUSTER, "%s", fatal_error);
             goto done;
         }
+        publish_health(true, true, W_ACTIVE);
     }
+    publish_health(true, false, W_ACTIVE);
     shutdown_cluster();
+    publish_health(false, false, W_FREE);
 
 done:
+    pamc_control_stop();
     if (state_path[0] != '\0' && unlink(state_path) != 0 && errno != ENOENT) {
         fprintf(stderr, "pam: cannot remove state file %s: %s (os error %d)\n", state_path, strerror(errno), errno);
     }
@@ -2043,10 +2070,6 @@ int pamc_start_main(int argc, char **argv)
         return pamc_fail(PAMC_E_CLUSTER, "%s", option_error);
     }
     int failed = resolve_script(script_argument, opts.script);
-    if (failed == 0 && (opts.admin_address != NULL || opts.ingress_address != NULL)) {
-        failed = pamc_fail(PAMC_E_CLUSTER, "%s is not available in the C core yet",
-                           opts.admin_address != NULL ? "--admin-address" : "--ingress-address");
-    }
     if (failed == 0 && !enable_server_opcache()) {
         failed = pamc_fail(PAMC_E_RUNTIME, "out of memory");
     }

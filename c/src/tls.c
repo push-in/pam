@@ -676,6 +676,9 @@ static void tls_configure(const char *config_json, size_t length, const pamc_ser
     }
     pamc_h2_configure(config, &settings);
 
+    if (getenv("PAM_INTERNAL_LISTEN_ADDRESS") != NULL) {
+        return; /* pool and task workers: TLS ends at the public ingress (Rust run_async) */
+    }
     static char certificate[4096], key[4096];
     bool has_certificate = pamc_json_string(config_json, length, "tlsCert", certificate, sizeof certificate)
                            && certificate[0] != '\0';

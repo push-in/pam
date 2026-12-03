@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "cluster.h"
+#include "control.h"
 #include "hooks.h"
 #include "request.h"
 
@@ -625,6 +626,7 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
             setenv("PAM_INTERNAL_LISTEN_ADDRESS", address, 1);
         }
     }
+    pamc_control_worker_enter(spec);
     max_requests = spec->max_requests;
     max_requests_known = true;
 
@@ -682,6 +684,7 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
     if (spec->task) {
         apply_task_role(&config);
     }
+    pamc_control_worker_listen(spec, &config);
     pamc_hook_configure(json, length, &config);
     pam_php_string_free(json);
 
