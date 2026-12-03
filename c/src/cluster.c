@@ -34,6 +34,16 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
     sigemptyset(&action.sa_mask);
     sigaction(SIGINT, &action, NULL);
     sigaction(SIGTERM, &action, NULL);
+    int shared_listener = -1;
+#ifdef __APPLE__
+    /* Darwin's SO_REUSEPORT does not balance a port between sockets (the
+     * newest one gets every connection): the workers share one listener. */
+    shared_listener = pamc_server_listen_socket(config);
+    if (shared_listener < 0) {
+        free(children);
+        return PAMC_EX_SOFTWARE;
+    }
+#endif
     while (!supervisor_stop) {
         for (unsigned i = 0; i < workers && !supervisor_stop; i++) {
             if (children[i] > 0) {
@@ -44,7 +54,7 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
                 free(children);
                 pamc_worker_index = i;
                 pam_php_after_fork();
-                int status = pamc_server_serve(config, -1);
+                int status = pamc_server_serve(config, shared_listener);
                 fflush(NULL);
                 _exit(status);
             }

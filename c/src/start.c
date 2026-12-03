@@ -668,6 +668,15 @@ static bool is_tcp_listener(int fd)
 static void registry_claim(worker *w, const char *address)
 {
     held_listener *held = registry_find(w->id, address);
+#ifdef __APPLE__
+    /* Darwin's SO_REUSEPORT does not balance a port between sockets (the
+     * newest one gets every connection): workers share the first listener. */
+    for (size_t i = 0; held == NULL && i < registry_capacity; i++) {
+        if (registry[i].used && strcmp(registry[i].address, address) == 0) {
+            held = &registry[i];
+        }
+    }
+#endif
     pamc_worker_message reply = {.type = PAMC_W_CLAIM, .ok = held != NULL};
     if (held != NULL && held->claimed < w->generation) {
         held->claimed = w->generation;
