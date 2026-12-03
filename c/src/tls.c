@@ -547,7 +547,13 @@ static bool tls_start(int fd, const struct sockaddr *address, socklen_t address_
     t->watch.edge = true;
     pamc_timer_init(&t->timer, on_handshake_timeout, t);
     pamc_timer_start(&t->timer, pamc_now_ms() + (cfg.header_read_timeout_ms > 0 ? cfg.header_read_timeout_ms : 10000));
-    handshake_step(t);
+    /* the first step (key exchange and signature, the expensive one) runs
+     * from the loop, in turn with the connections already ready, instead of
+     * inside a burst of accepts: that burst held their Finished and first
+     * request (p99) */
+    if (pamc_watch_set(&t->watch, PAMC_READ) != 0) {
+        handshake_fail(t);
+    }
     return true;
 }
 
