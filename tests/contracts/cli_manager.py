@@ -247,6 +247,62 @@ def contextual_desktop_dev_delegates_without_requiring_a_project_argument(contex
 
 
 @test
+def dev_enforces_the_artifact_budget_and_cleans_after_the_session(context):
+    # src/main.rs `dev`: dev_artifact_budget() and enforce_dev_artifact_budget()
+    # before the session, clean_after_dev() once it ends (here a PAM Desktop
+    # delegation, which returns as soon as the package command exits).
+    project = temporary_path("dev-artifact-budget")
+    context.defer(lambda: remove(project))
+    package = os.path.join(project, "vendor", "pushinbr", "pam-desktop")
+    os.makedirs(package)
+    os.makedirs(os.path.join(project, "vendor", "composer"))
+    _write(os.path.join(project, "pam.json"), '{"schema":1,"type":4,"name":"Budget test"}')
+    _write(os.path.join(project, "vendor", "autoload.php"), "<?php")
+    _write(
+        os.path.join(project, "vendor", "composer", "installed.json"),
+        '{"packages":[{"name":"pushinbr/pam-desktop","install-path":"../pushinbr/pam-desktop","extra":{"pam":'
+        '{"commands":{"desktop":{"bin":"pam-desktop","description":"Desktop test command"}}}}}]}',
+    )
+    _write(os.path.join(package, "pam-desktop"),
+           "#!/bin/sh\nif [ -d .pam/cache ]; then echo cache=present; else echo cache=absent; fi\n", 0o755)
+    cache = os.path.join(project, ".pam", "cache")
+    build = os.path.join(project, "target")
+
+    def artifacts(size):
+        os.makedirs(cache, exist_ok=True)
+        os.makedirs(build, exist_ok=True)
+        with open(os.path.join(cache, "entry"), "wb") as handle:
+            handle.truncate(size)  # sparse: counted by length, no disk used
+        _write(os.path.join(build, "output"), "built")
+
+    artifacts(16)
+    for value, message in (("abc", "PAM_DEV_ARTIFACT_BUDGET_BYTES must be an integer byte count"),
+                           ("1", "PAM_DEV_ARTIFACT_BUDGET_BYTES must be between 268435456 and 8589934592")):
+        code, stdout, stderr = run_pam(["dev"], cwd=project, env={"PAM_DEV_ARTIFACT_BUDGET_BYTES": value})
+        ensure(code != 0, "pam dev with budget %r must fail" % value)
+        ensure(message in text(stderr), text(stderr))
+        eq(text(stdout), "", "pam dev with budget %r stdout" % value)
+        ensure(os.path.isdir(cache) and os.path.isdir(build), "an invalid budget must not clean")
+
+    code, stdout, stderr = run_pam(["dev"], cwd=project, env={"PAM_DEV_ARTIFACT_BUDGET_BYTES": None})
+    ensure(code == 0, "pam dev exited %d: %s" % (code, text(stderr)))
+    eq(text(stdout), "cache=present\n", "within budget: nothing is cleaned before the session")
+    ensure(not os.path.exists(cache), "post-dev cleanup left .pam/cache")
+    ensure(not os.path.exists(build), "post-dev cleanup left target")
+    ensure(os.path.isdir(os.path.join(project, ".pam")), "post-dev cleanup removed .pam itself")
+
+    artifacts(300 * 1024 * 1024)
+    code, stdout, stderr = run_pam(["dev"], cwd=project, env={"PAM_DEV_ARTIFACT_BUDGET_BYTES": str(256 * 1024 * 1024)})
+    ensure(code == 0, "pam dev over budget exited %d: %s" % (code, text(stderr)))
+    ensure("PAM development artifacts reached 300.0 MiB (budget 256.0 MiB). Cleaning regenerable project outputs "
+           "before starting dev." in text(stderr), text(stderr))
+    output = text(stdout)
+    ensure("PAM / CLEAN" in output and "Removed" in output, output)
+    ensure(output.endswith("cache=absent\n"), "over budget: artifacts are cleaned before the session: " + output)
+    ensure(not os.path.exists(cache) and not os.path.exists(build), "over budget: artifacts survive")
+
+
+@test
 def derives_a_bounded_explainable_composer_extension_profile(context):
     require_vendor()
     project = temporary_path("composer-extension-profile")
