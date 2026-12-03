@@ -205,6 +205,11 @@ static void test_abstract_and_peercred(void)
     int family = -1;
     size = sizeof family;
     CHECK(getsockopt(accepted, SOL_SOCKET, SO_DOMAIN, &family, &size) == 0 && family == AF_UNIX);
+    int listening = -1;
+    size = sizeof listening;
+    CHECK(getsockopt(server, SOL_SOCKET, SO_ACCEPTCONN, &listening, &size) == 0 && listening == 1);
+    size = sizeof listening;
+    CHECK(getsockopt(accepted, SOL_SOCKET, SO_ACCEPTCONN, &listening, &size) == 0 && listening == 0);
     close(client);
     close(accepted);
     close(server);
@@ -267,6 +272,15 @@ static void test_proc(void)
     CHECK(got > 0);
     if (fd >= 0) {
         close(fd);
+    }
+    if (got > 0) {
+        /* field 22 (starttime) is the 20th after "(comm) ", and non-zero */
+        buffer[got] = '\0';
+        char *field = strstr(buffer, ") ");
+        for (int i = 0; field != NULL && i < 20; i++) {
+            field = strchr(field + 1, ' ');
+        }
+        CHECK(field != NULL && strtoull(field + 1, NULL, 10) > 0);
     }
     int file = open("/etc/hosts", O_RDONLY);
     snprintf(stat_path, sizeof stat_path, "/proc/self/fd/%d", file);

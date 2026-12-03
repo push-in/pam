@@ -3,6 +3,12 @@ BASE="http://127.0.0.1:$SERVER_PORT"
 
 # True while $1 runs (a zombie counts as gone: the runner reaps it later).
 alive() {
+    if [ ! -d /proc/self ]; then # macOS: no /proc
+        local ps_state
+        ps_state=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+        case $ps_state in Z*) return 1 ;; esac
+        return 0
+    fi
     [ -r "/proc/$1/stat" ] || return 1
     local state
     state=$(sed 's/^.*) //' "/proc/$1/stat" | cut -d' ' -f1)

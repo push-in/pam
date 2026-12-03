@@ -328,12 +328,20 @@ int pamc_compat_getsockopt(int fd, int level, int name, void *value, socklen_t *
         return 0;
     }
     if (level == SOL_SOCKET && name == SO_ACCEPTCONN) {
-        /* XNU answers the option bit (0x2); Linux answers 1 */
-        int rc = getsockopt(fd, level, name, value, length);
-        if (rc == 0 && value != NULL && length != NULL && *length == (socklen_t) sizeof(int)) {
-            *(int *) value = *(int *) value != 0;
+        /* XNU has no SO_ACCEPTCONN getsockopt: the kernel's socket options
+         * (so_options) carry the listening bit */
+        struct socket_fdinfo info;
+        if (proc_pidfdinfo(getpid(), fd, PROC_PIDFDSOCKETINFO, &info, sizeof info) != (int) sizeof info) {
+            errno = ENOTSOCK;
+            return -1;
         }
-        return rc;
+        if (value == NULL || length == NULL || *length < (socklen_t) sizeof(int)) {
+            errno = EINVAL;
+            return -1;
+        }
+        *(int *) value = (info.psi.soi_options & SO_ACCEPTCONN) != 0;
+        *length = sizeof(int);
+        return 0;
     }
     if (level == SOL_SOCKET && name == SO_DOMAIN) {
         struct sockaddr_storage address;
@@ -466,7 +474,7 @@ static int stat_descriptor(const char *path)
     char state = info.pbi_status == SZOMB ? 'Z' : info.pbi_status == SSTOP ? 'T' : info.pbi_status == SRUN ? 'R' : 'S';
     char text[256];
     snprintf(text, sizeof text,
-             "%d (%.16s) %c %u 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %llu 0 0\n",
+             "%d (%.16s) %c %u 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %llu 0 0\n",
              (int) pid, info.pbi_comm, state, (unsigned) info.pbi_ppid, start);
     return text_descriptor(text);
 }
