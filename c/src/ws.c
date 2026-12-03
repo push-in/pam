@@ -119,6 +119,7 @@ typedef struct ws_conn {
     bool doomed;       /* teardown requested from a context that cannot do it */
     bool dirty;
     bool shut_write;
+    bool slot_released; /* left connection_count when the close handshake ended */
     bool ping_pending;
     uint8_t pongs_pending;
     bool deflate;
@@ -816,6 +817,16 @@ static void release_conn(void *data)
     free(data);
 }
 
+/* The connection slot frees when the close handshake ends (src/server.rs
+ * drops the socket then), not when the lingering TCP finally closes. */
+static void release_slot(ws_conn *c)
+{
+    if (!c->slot_released) {
+        c->slot_released = true;
+        connection_count--;
+    }
+}
+
 static void conn_destroy(ws_conn *c)
 {
     if (c->state == WS_DEAD) {
@@ -853,7 +864,7 @@ static void conn_destroy(ws_conn *c)
     if (c->next != NULL) {
         c->next->prev = c->prev;
     }
-    connection_count--;
+    release_slot(c);
     pamc_release_later(release_conn, c);
 }
 
@@ -884,6 +895,7 @@ static void fail(ws_conn *c, unsigned code, const char *reason)
     release_message(c);
     arm(c);
     session_end(c);
+    release_slot(c);
 }
 
 /* ---- inbound messages ---- */
@@ -1027,6 +1039,7 @@ static void handle_close(ws_conn *c, const unsigned char *payload, size_t length
     release_message(c);
     arm(c);
     session_end(c);
+    release_slot(c);
 }
 
 static void handle_frame(ws_conn *c, bool fin, bool rsv1, int opcode, const unsigned char *payload, size_t length)
