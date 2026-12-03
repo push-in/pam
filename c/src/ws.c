@@ -574,11 +574,60 @@ static void flush_dirty(void)
 
 static void apply(const char *json, size_t length);
 
+/* An event waiting for a request slot: PHP sees it by socket id, so the
+ * connection may be gone (its disconnect event follows in order). */
+typedef struct ws_waiting_event {
+    pamc_slot_waiter waiter; /* first member */
+    int kind;
+    size_t id_length;
+    char id[sizeof ((ws_conn *) 0)->id];
+    size_t length;
+    char payload[];
+} ws_waiting_event;
+
+static void dispatch_now(const char *id, size_t id_length, int kind, const char *payload, size_t length);
+
+static void run_waiting_event(pamc_slot_waiter *waiter)
+{
+    ws_waiting_event *event = (ws_waiting_event *) waiter;
+    dispatch_now(event->id, event->id_length, event->kind, event->payload, event->length);
+    free(event);
+    pamc_request_slot_release();
+    flush_dirty();
+}
+
+/*
+ * Like an HTTP request, an event runs PHP only while it holds one of the
+ * worker's request slots (maxConcurrentRequests, src/server.rs
+ * dispatch_websocket_event): with Laravel's single slot it never runs in
+ * the middle of a suspended request. Busy slots queue it in FIFO order.
+ */
 static void dispatch(ws_conn *c, int kind, const char *payload, size_t length)
 {
-    char id[sizeof c->id];
-    size_t id_length = c->id_length;
-    memcpy(id, c->id, id_length);
+    if (pamc_request_slot_try()) {
+        dispatch_now(c->id, c->id_length, kind, payload, length);
+        pamc_request_slot_release();
+        return;
+    }
+    ws_waiting_event *event = malloc(sizeof *event + length + 1);
+    if (event == NULL) {
+        fputs("pam: WebSocket event dropped: out of memory\n", stderr);
+        return;
+    }
+    event->waiter.run = run_waiting_event;
+    event->kind = kind;
+    event->id_length = c->id_length;
+    memcpy(event->id, c->id, c->id_length);
+    event->length = length;
+    memcpy(event->payload, payload, length);
+    event->payload[length] = '\0';
+    pamc_request_slot_wait(&event->waiter);
+}
+
+static void dispatch_now(const char *socket_id, size_t id_length, int kind, const char *payload, size_t length)
+{
+    char id[sizeof ((ws_conn *) 0)->id];
+    memcpy(id, socket_id, id_length);
     char *output = NULL;
     size_t output_length = 0;
     uint64_t execution = pamc_control_execution_begin(); /* PhpExecutionGuard for the event */

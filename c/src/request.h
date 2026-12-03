@@ -107,6 +107,23 @@ void pamc_request_drained(pamc_request *request);
 /* The client is gone: cancel the PHP Fiber, never call the responder again. */
 void pamc_request_abandon(pamc_request *request);
 
+/*
+ * Request slots (maxConcurrentRequests), shared by HTTP requests and
+ * WebSocket events like the Rust server's request_slots semaphore. A
+ * caller that cannot take a free slot queues a waiter: waiters start in
+ * FIFO order, outside the call that freed the slot, with the slot already
+ * taken; run() must give it back with pamc_request_slot_release().
+ */
+typedef struct pamc_slot_waiter {
+    struct pamc_slot_waiter *next;
+    void (*run)(struct pamc_slot_waiter *waiter);
+} pamc_slot_waiter;
+
+/* Takes a free slot when nobody waits for one. */
+bool pamc_request_slot_try(void);
+void pamc_request_slot_wait(pamc_slot_waiter *waiter);
+void pamc_request_slot_release(void);
+
 /* Live requests (diagnostics, leak tests, draining). */
 size_t pamc_request_live(void);
 

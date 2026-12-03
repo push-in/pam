@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <poll.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,7 +40,7 @@ struct pamc_request {
     uint64_t execution;       /* control plane: this PHP execution's token */
     bool running;             /* holds one of the worker's request slots */
     /* waiting for a slot (PARK_QUEUED): a private copy of the input */
-    pamc_request *queue_next;
+    pamc_slot_waiter waiter;
     const pamc_request_input *origin; /* the transport's input (hook scratch) */
     pamc_request_input queued_input;
     char *queued_strings;
@@ -48,9 +49,10 @@ struct pamc_request {
 static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20,
                                      .max_concurrent_requests = 4096};
 static size_t live_requests;
-/* maxConcurrentRequests: requests holding a slot, and the FIFO waiting for one */
+/* maxConcurrentRequests: HTTP requests and WebSocket events holding a slot,
+ * and the FIFO waiting for one */
 static size_t running_requests;
-static pamc_request *queue_head, *queue_tail;
+static pamc_slot_waiter *queue_head, *queue_tail;
 static bool queue_scheduled;
 static uint64_t sequence;
 static char prefix[24];
@@ -106,21 +108,51 @@ static void release_request(void *data)
 
 static void start_queued(void *data);
 
-static void leave_queue(pamc_request *r)
+static void leave_queue(pamc_slot_waiter *waiter)
 {
-    pamc_request **link = &queue_head;
-    pamc_request *previous = NULL;
-    while (*link != NULL && *link != r) {
+    pamc_slot_waiter **link = &queue_head;
+    pamc_slot_waiter *previous = NULL;
+    while (*link != NULL && *link != waiter) {
         previous = *link;
-        link = &(*link)->queue_next;
+        link = &(*link)->next;
     }
-    if (*link == r) {
-        *link = r->queue_next;
-        if (queue_tail == r) {
+    if (*link == waiter) {
+        *link = waiter->next;
+        if (queue_tail == waiter) {
             queue_tail = previous;
         }
     }
-    r->queue_next = NULL;
+    waiter->next = NULL;
+}
+
+bool pamc_request_slot_try(void)
+{
+    if (running_requests >= limits.max_concurrent_requests || queue_head != NULL) {
+        return false;
+    }
+    running_requests++;
+    return true;
+}
+
+void pamc_request_slot_wait(pamc_slot_waiter *waiter)
+{
+    waiter->next = NULL;
+    if (queue_tail != NULL) {
+        queue_tail->next = waiter;
+    } else {
+        queue_head = waiter;
+    }
+    queue_tail = waiter;
+}
+
+/* The slot is free: the next waiter starts outside this call (never
+ * re-enter PHP from a responder callback or from PHP itself). */
+void pamc_request_slot_release(void)
+{
+    running_requests--;
+    if (queue_head != NULL && !queue_scheduled && pamc_defer(start_queued, NULL)) {
+        queue_scheduled = true;
+    }
 }
 
 /* Ends the request: the transport is never called again after this. */
@@ -131,19 +163,14 @@ static void finish(pamc_request *r)
     }
     r->finished = true;
     if (r->park == PARK_QUEUED) {
-        leave_queue(r);
+        leave_queue(&r->waiter);
     }
     unpark(r);
     live_requests--;
     pamc_control_execution_end(r->execution);
     if (r->running) {
-        /* the slot is free: the next waiting request starts outside this call
-         * (never re-enter PHP from a responder callback) */
         r->running = false;
-        running_requests--;
-        if (queue_head != NULL && !queue_scheduled && pamc_defer(start_queued, NULL)) {
-            queue_scheduled = true;
-        }
+        pamc_request_slot_release();
     }
     pamc_hook_request_finished();
     if (r->refs == 0) {
@@ -891,6 +918,16 @@ static bool valid_request_id(const char *value, size_t length)
     return true;
 }
 
+static void start_request(pamc_request *r, const pamc_request_input *in, pamc_request_input *scratch);
+
+static void start_waiting_request(pamc_slot_waiter *waiter)
+{
+    pamc_request *r = (pamc_request *) ((char *) waiter - offsetof(pamc_request, waiter));
+    pamc_timer_stop(&r->timer);
+    r->park = PARK_NONE;
+    start_request(r, &r->queued_input, (pamc_request_input *) r->origin);
+}
+
 /* Copies what a waiting request needs once the transport's buffers move on
  * (the body stays valid until the request ends, by contract). */
 static bool queue_request(pamc_request *r, const pamc_request_input *in)
@@ -932,19 +969,12 @@ static bool queue_request(pamc_request *r, const pamc_request_input *in)
     r->queued_strings = strings;
     r->origin = in;
     r->park = PARK_QUEUED;
-    r->queue_next = NULL;
-    if (queue_tail != NULL) {
-        queue_tail->queue_next = r;
-    } else {
-        queue_head = r;
-    }
-    queue_tail = r;
+    r->waiter.run = start_waiting_request;
+    pamc_request_slot_wait(&r->waiter);
     /* src/server.rs: wait for a slot at most the request timeout, then 503 */
     pamc_timer_start(&r->timer, pamc_now_ms() + limits.timeout_ms);
     return true;
 }
-
-static void start_request(pamc_request *r, const pamc_request_input *in, pamc_request_input *scratch);
 
 static void start_queued(void *data)
 {
@@ -952,15 +982,14 @@ static void start_queued(void *data)
     queue_scheduled = false;
     pamc_clock_update();
     while (queue_head != NULL && running_requests < limits.max_concurrent_requests) {
-        pamc_request *r = queue_head;
-        queue_head = r->queue_next;
+        pamc_slot_waiter *waiter = queue_head;
+        queue_head = waiter->next;
         if (queue_head == NULL) {
             queue_tail = NULL;
         }
-        r->queue_next = NULL;
-        pamc_timer_stop(&r->timer);
-        r->park = PARK_NONE;
-        start_request(r, &r->queued_input, (pamc_request_input *) r->origin);
+        waiter->next = NULL;
+        running_requests++;
+        waiter->run(waiter);
     }
 }
 
@@ -985,7 +1014,7 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
     r->body = in->body;
     r->body_length = in->body_length;
     live_requests++;
-    if (running_requests >= limits.max_concurrent_requests || queue_head != NULL) {
+    if (!pamc_request_slot_try()) {
         if (!queue_request(r, in)) {
             r->finished = true;
             live_requests--;
@@ -1004,8 +1033,7 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
 static void start_request(pamc_request *r, const pamc_request_input *in, pamc_request_input *scratch)
 {
     const pamc_responder *responder = r->responder;
-    r->running = true;
-    running_requests++;
+    r->running = true; /* the caller took the slot */
     r->deadline = pamc_now_ms() + limits.timeout_ms;
 
     const char *public_id = NULL, *incoming_trace = NULL;
