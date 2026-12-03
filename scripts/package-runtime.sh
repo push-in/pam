@@ -2,7 +2,9 @@
 # Package a C `pam` build directory as the Linux release archive
 #
 #   pam-<version>-<target>/
-#     bin/pam                 the C core (shared or static PHP)
+#     bin/pam                 the C core (shared PHP), or the small static front
+#     libexec/pam-engine      the static build's engine (PHP linked in)
+#     share/pam/icu           the static build's ICU data
 #     bin/pam-run, bin/php    launchers (regular files: installers reject links)
 #     lib/                    libphp.so + extensions (shared build) or the
 #                             libraries the static build loads lazily
@@ -62,6 +64,17 @@ cp "${build_directory}/bin/pam" "${package_root}/bin/pam"
 # Debug sections only: .dynsym stays, PHP's symbols remain exported for dl()
 # and FFI.
 strip --strip-debug "${package_root}/bin/pam"
+# The static bundle: bin/pam is a small C front that execs libexec/pam-engine
+# (PHP and everything linked with it) and ICU's data is share/pam/icu.
+if test -e "${build_directory}/libexec/pam-engine"; then
+    mkdir -p "${package_root}/libexec"
+    cp "${build_directory}/libexec/pam-engine" "${package_root}/libexec/pam-engine"
+    strip --strip-debug "${package_root}/libexec/pam-engine"
+    chmod 0755 "${package_root}/libexec/pam-engine"
+fi
+if test -d "${build_directory}/share/pam/icu"; then
+    cp -RL "${build_directory}/share/pam/icu" "${package_root}/share/pam/icu"
+fi
 cp -RL "${build_directory}/lib" "${package_root}/lib"
 cp -RL "${build_directory}/etc" "${package_root}/etc"
 mkdir -p "${package_root}/etc/conf.d"
@@ -119,8 +132,14 @@ LAUNCHER
 chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
 cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
 
-patchelf --set-rpath '$ORIGIN/../lib' "${package_root}/bin/pam"
-for elf in "${package_root}/bin/pam" "${package_root}"/lib/*.so* \
+for elf in "${package_root}/bin/pam" "${package_root}/libexec/pam-engine"; do
+    # A fully static ELF (the small front) has no dynamic section to patch.
+    test -f "${elf}" || continue
+    if readelf -d "${elf}" 2>/dev/null | grep -q NEEDED; then
+        patchelf --set-rpath '$ORIGIN/../lib' "${elf}"
+    fi
+done
+for elf in "${package_root}/bin/pam" "${package_root}/libexec/pam-engine" "${package_root}"/lib/*.so* \
     "${package_root}"/lib/php/extensions/*.so; do
     test -f "${elf}" || continue
     if env -u LD_LIBRARY_PATH ldd "${elf}" 2>&1 | grep -q 'not found'; then
