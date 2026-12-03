@@ -1229,7 +1229,7 @@ fn build_files(root: &Path) -> Result<Vec<BuildFile>, String> {
                         .to_string_lossy()
                         .replace('\\', "/"),
                     bytes: contents.len() as u64,
-                    sha256: format!("{:x}", Sha256::digest(contents)),
+                    sha256: crate::hex::encode_hex(&Sha256::digest(contents)),
                 });
             }
         }

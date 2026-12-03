@@ -862,7 +862,7 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let digest = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+        let digest = crate::hex::encode_hex(&Sha256::digest(fs::read(&archive).unwrap()));
         fs::write(
             mirror.join(format!("{archive_name}.sha256")),
             format!("{digest}  {archive_name}\n"),

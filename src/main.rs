@@ -36,6 +36,7 @@ mod doctor_contract;
 mod ecosystem;
 mod editor;
 mod extension_profile;
+mod hex;
 mod http_serve;
 mod ingress;
 mod inline_serve;

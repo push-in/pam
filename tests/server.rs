@@ -1231,7 +1231,7 @@ fn serves_rest_and_websocket_events_on_the_same_port() {
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         let json: serde_json::Value =
             serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-        let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&payload));
+        let digest = encode_hex(&<sha2::Sha256 as sha2::Digest>::digest(&payload));
         assert_eq!(json["size"], 1_500_000, "{response}");
         assert_eq!(json["error"], 0, "{response}");
         assert_eq!(json["uploaded"], true, "{response}");
@@ -1757,4 +1757,8 @@ fn cors_preflights_reach_the_application_without_runtime_cors_origins() {
         response.contains("access-control-allow-origin: https://app.example"),
         "{response}"
     );
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

@@ -1339,7 +1339,7 @@ fn load_ecosystem(path: &Path) -> Result<(EcosystemConfig, PathBuf, String), Str
     }
     let text = fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let configuration_sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let configuration_sha256 = crate::hex::encode_hex(&Sha256::digest(text.as_bytes()));
     let config: EcosystemConfig =
         toml::from_str(&text).map_err(|error| format!("invalid pam.toml: {error}"))?;
     if config.schema_version != 1
@@ -1574,7 +1574,7 @@ fn ecosystem_structural_identity(
         "arguments": &application.arguments,
     }))
     .map_err(|error| format!("cannot fingerprint application {name:?}: {error}"))?;
-    Ok(format!("{:x}", Sha256::digest(canonical)))
+    Ok(crate::hex::encode_hex(&Sha256::digest(canonical)))
 }
 
 fn scoped_cwd(root: &Path, cwd: &Path) -> Result<PathBuf, String> {

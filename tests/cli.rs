@@ -1495,7 +1495,7 @@ task_warning_count = 1
     assert_eq!(planned_create["changeCount"], 1);
     assert_eq!(
         planned_create["configurationSha256"],
-        format!("{:x}", Sha256::digest(fs::read(&config).unwrap()))
+        encode_hex(&Sha256::digest(fs::read(&config).unwrap()))
     );
     assert_eq!(planned_create["results"][0]["actionCode"], 1);
     assert!(!state.exists(), "pam plan must not create manager state");
@@ -2945,7 +2945,7 @@ fn exposes_native_diagnostics_and_builds_a_portable_bundle() {
     let checksum = fs::read_to_string(archive.with_extension("gz.sha256")).unwrap();
     assert_eq!(
         checksum.split_whitespace().next().unwrap(),
-        format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()))
+        encode_hex(&Sha256::digest(fs::read(&archive).unwrap()))
     );
     fs::remove_dir_all(project).unwrap();
     fs::remove_dir_all(bundle).unwrap();
@@ -3806,8 +3806,8 @@ fn verifies_signed_clean_host_distribution_evidence_offline() {
     fs::write(
         &provenance_inventory,
         format!(
-            "{:x}  attestations/bundle.json\n",
-            Sha256::digest(fs::read(&provenance_bundle).unwrap())
+            "{}  attestations/bundle.json\n",
+            encode_hex(&Sha256::digest(fs::read(&provenance_bundle).unwrap()))
         ),
     )
     .unwrap();
@@ -3848,28 +3848,28 @@ fn verifies_signed_clean_host_distribution_evidence_offline() {
         "generatedAtUnixMs": 1_800_000_000_000_u64,
         "artifact": {
             "path": "files/pam.tar.zst",
-            "sha256": format!("{:x}", Sha256::digest(&artifact_bytes)),
+            "sha256": encode_hex(&Sha256::digest(&artifact_bytes)),
             "bytes": artifact_bytes.len(),
         },
         "baselineArtifact": {
             "path": "files/pam-baseline.tar.zst",
-            "sha256": format!("{:x}", Sha256::digest(&baseline_artifact_bytes)),
+            "sha256": encode_hex(&Sha256::digest(&baseline_artifact_bytes)),
             "bytes": baseline_artifact_bytes.len(),
         },
         "dependencyInventory": {
             "path": "files/sbom.spdx.json",
-            "sha256": format!("{:x}", Sha256::digest(&inventory_bytes)),
+            "sha256": encode_hex(&Sha256::digest(&inventory_bytes)),
             "bytes": inventory_bytes.len(),
         },
         "provenanceInventory": {
             "path": "files/provenance.sha256",
-            "sha256": format!("{:x}", Sha256::digest(&provenance_inventory_bytes)),
+            "sha256": encode_hex(&Sha256::digest(&provenance_inventory_bytes)),
             "bytes": provenance_inventory_bytes.len(),
         },
         "installedBytes": 4096,
         "launchMillis": 30,
         "firstSuccessMillis": 45,
-        "signingIdentitySha256": format!("{:x}", Sha256::digest(public_key)),
+        "signingIdentitySha256": encode_hex(&Sha256::digest(public_key)),
         "signingPublicKey": base64::engine::general_purpose::STANDARD.encode(public_key),
         "checks": checks,
     });
@@ -4095,7 +4095,7 @@ fn creates_a_bounded_redacted_support_report_without_persisting_by_default() {
     let diagnostics = serde_json::to_vec(&report["diagnostics"]).unwrap();
     assert_eq!(
         report["diagnosticsSha256"],
-        format!("{:x}", Sha256::digest(diagnostics))
+        encode_hex(&Sha256::digest(diagnostics))
     );
 
     let manager_root = temporary_path("support-manager");
@@ -4123,7 +4123,7 @@ fn creates_a_bounded_redacted_support_report_without_persisting_by_default() {
     let manager = serde_json::to_vec(&manager_report["manager"]).unwrap();
     assert_eq!(
         manager_report["managerSha256"],
-        format!("{:x}", Sha256::digest(manager))
+        encode_hex(&Sha256::digest(manager))
     );
     assert!(
         run_manager_daemon(&manager_state, &manager_runtime, "stop")
@@ -5055,7 +5055,7 @@ fn initializes_a_bounded_cross_surface_product_workspace() {
     fs::create_dir_all(&native_screenshots).unwrap();
     fs::create_dir_all(&desktop_screenshots).unwrap();
     let token_bytes = fs::read(directory.join("packages/contracts/design-tokens.json")).unwrap();
-    let token_sha256 = format!("{:x}", Sha256::digest(&token_bytes));
+    let token_sha256 = encode_hex(&Sha256::digest(&token_bytes));
     for (mode_code, mode) in [(1_u8, "light"), (2_u8, "dark")] {
         let mut captures = Vec::new();
         for (surface_code, surface) in [(2_u8, "native"), (3_u8, "desktop")] {
@@ -5097,7 +5097,7 @@ fn initializes_a_bounded_cross_surface_product_workspace() {
                 "width": 1,
                 "height": 1,
                 "bytes": png.len(),
-                "sha256": format!("{:x}", Sha256::digest(&png)),
+                "sha256": encode_hex(&Sha256::digest(&png)),
                 "visiblePixels": 1,
                 "anchors": anchors,
                 "passed": true,
@@ -5150,7 +5150,7 @@ fn initializes_a_bounded_cross_surface_product_workspace() {
         assert!(artifact["sizeBytes"].as_u64().unwrap() > 0);
         assert!(!artifact["path"].as_str().unwrap().ends_with(".sha256"));
     }
-    let release_digest = format!("{:x}", Sha256::digest(&release_bytes));
+    let release_digest = encode_hex(&Sha256::digest(&release_bytes));
     assert_eq!(
         fs::read_to_string(directory.join("dist/product-release.json.sha256")).unwrap(),
         format!("{release_digest}  product-release.json\n")
@@ -5459,4 +5459,8 @@ fn a_reused_fiber_stack_keeps_its_guard_page_and_stack_limit() {
             "pool={pool}"
         );
     }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
