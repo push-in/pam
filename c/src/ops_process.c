@@ -440,7 +440,11 @@ void ops_process_start(pamc_request *request, const struct jnode *operation, uin
         error = posix_spawn_file_actions_adddup2(&actions, in_pipe[0], 0);
         if (error == 0) error = posix_spawn_file_actions_adddup2(&actions, out_pipe[1], 1);
         if (error == 0) error = posix_spawn_file_actions_adddup2(&actions, err_pipe[1], 2);
+#ifdef __APPLE__
+        /* POSIX_SPAWN_CLOEXEC_DEFAULT below closes everything else */
+#else
         if (error == 0) error = posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+#endif
     }
     if (error == 0) {
         sigset_t none, all;
@@ -448,8 +452,11 @@ void ops_process_start(pamc_request *request, const struct jnode *operation, uin
         sigfillset(&all);
         /* own process group (timeout kills only this child and its descendants),
          * clean signal mask and default dispositions (the worker ignores SIGPIPE) */
-        error = posix_spawnattr_setflags(&attributes,
-                                         POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+        short spawn_flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+#ifdef __APPLE__
+        spawn_flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+        error = posix_spawnattr_setflags(&attributes, spawn_flags);
         if (error == 0) error = posix_spawnattr_setpgroup(&attributes, 0);
         if (error == 0) error = posix_spawnattr_setsigmask(&attributes, &none);
         if (error == 0) error = posix_spawnattr_setsigdefault(&attributes, &all);

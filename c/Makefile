@@ -22,7 +22,13 @@ OBJ := $(BUILD)/obj
 SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c hooks.c install_root.c
 # feature modules add themselves here (one file per module, no edits to this Makefile)
 -include mk/*.mk
-OBJECTS := $(SOURCES:%.c=$(OBJ)/%.o) $(OBJ)/usage.o $(OBJ)/help.o $(OBJ)/pam_php.o $(OBJ)/fiber_stack_pool.o
+# 0 drops native/fiber_stack_pool.c (macOS, mk/darwin.inc)
+FIBER_STACK_POOL ?= 1
+ifeq ($(shell uname -s),Darwin)
+include mk/darwin.inc
+endif
+OBJECTS := $(SOURCES:%.c=$(OBJ)/%.o) $(OBJ)/usage.o $(OBJ)/help.o $(OBJ)/pam_php.o \
+           $(if $(filter 1,$(FIBER_STACK_POOL)),$(OBJ)/fiber_stack_pool.o)
 # The binary with PHP: bin/pam, or libexec/pam-engine behind a small bin/pam
 # (the static bundle, c/mk/static.mk)
 PAM_ENGINE ?= $(BUILD)/bin/pam
@@ -52,7 +58,7 @@ $(OBJ)/help.o: $(OBJ)/help.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ)/pam_php.o: ../native/pam_php.c ../native/pam.h | $(OBJ)
-	$(CC) $(CFLAGS) $(PHP_CFLAGS) -DPAM_FIBER_STACK_POOL=1 -w -c $< -o $@
+	$(CC) $(CFLAGS) $(PHP_CFLAGS) $(if $(filter 1,$(FIBER_STACK_POOL)),-DPAM_FIBER_STACK_POOL=1) -w -c $< -o $@
 
 $(OBJ)/fiber_stack_pool.o: ../native/fiber_stack_pool.c | $(OBJ)
 	$(CC) $(CFLAGS) -w -c $< -o $@

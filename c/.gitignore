@@ -7,3 +7,4 @@ build-probe/
 build-pgo*/
 third_party/php-static-*/
 third_party/openssl-quic/
+third_party/darwin-deps/
