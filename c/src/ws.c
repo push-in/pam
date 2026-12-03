@@ -1688,6 +1688,8 @@ bool pamc_ws_before_dispatch(const pamc_request_input *input, const pamc_respond
     ws_handshake handshake;
     int status = check_upgrade(input, &handshake);
     const char *body = "";
+    /* the handshake rejection carries no telemetry headers in src/server.rs */
+    ((pamc_request_input *) input)->answer_flags |= PAMC_ANSWER_PLAIN;
     switch (status) {
     case 403:
         body = "{\"error\":\"Forbidden\",\"message\":\"WebSocket origin is not allowed\"}";
