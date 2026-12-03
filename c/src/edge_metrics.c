@@ -232,7 +232,7 @@ char *edge_metrics_render(size_t *length, long active_requests)
     edge_buf b = {0};
     counter(&b, "pam_http_requests_total", "counter", edge_stats.requests);
     counter(&b, "pam_http_errors_total", "counter", edge_stats.errors);
-    counter(&b, "pam_http_client_disconnect_cancellations_total", "counter", edge_stats.client_disconnect_cancellations);
+    counter(&b, "pam_http_client_disconnect_cancellations_total", "counter", pamc_request_disconnect_cancellations());
     counter(&b, "pam_http_active_requests", "gauge", active_requests > 0 ? (uint64_t) active_requests : 0);
     counter(&b, "pam_http_request_bytes_total", "counter", edge_stats.request_bytes);
     counter(&b, "pam_http_response_bytes_total", "counter", edge_stats.response_bytes);

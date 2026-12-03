@@ -72,6 +72,7 @@ static bool budget_scheduled;
 static void budget_unlink(pamc_request *r);
 static void budget_release(pamc_request *r);
 static uint64_t sequence;
+static uint64_t disconnect_cancellations; /* PHP cancelled because the client left */
 static char prefix[32];
 static void set_prefix(void);
 static bool engine_failed;
@@ -702,9 +703,15 @@ void pamc_request_abandon(pamc_request *r)
     }
     if (r->park != PARK_QUEUED && r->park != PARK_BUDGET) {
         pam_php_cancel_http(r->id, r->id_length);
+        disconnect_cancellations++;
         check_engine();
     }
     finish(r);
+}
+
+uint64_t pamc_request_disconnect_cancellations(void)
+{
+    return disconnect_cancellations;
 }
 
 void pamc_request_on_end(pamc_request *r, void (*ended)(void *data), void *data)

@@ -159,6 +159,9 @@ bool pamc_request_take_held(pamc_request *request, const pamc_responder **respon
 /* Allocates the next `<worker>-<pid>-<sequence>` request id into out. */
 size_t pamc_request_new_id(char *out, size_t size);
 
+/* Suspended PHP requests cancelled because their client went away. */
+uint64_t pamc_request_disconnect_cancellations(void);
+
 /* Live requests (diagnostics, leak tests, draining). */
 size_t pamc_request_live(void);
 

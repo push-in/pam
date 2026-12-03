@@ -339,7 +339,7 @@ void edge_rate_limit_free(void);
 /* ---- edge_metrics.c --------------------------------------------------- */
 
 typedef struct edge_metrics {
-    uint64_t requests, errors, client_disconnect_cancellations, request_bytes, response_bytes;
+    uint64_t requests, errors, request_bytes, response_bytes;
     uint64_t duration_us_total;
     uint64_t duration_buckets[11];
     uint64_t lag_us, lag_max_us, lag_total_us, lag_samples;
