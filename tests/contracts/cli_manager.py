@@ -677,9 +677,11 @@ def manages_a_detached_runtime_through_its_complete_lifecycle(context):
     for name in ("spawnToReadyP95Millis", "spawnToReadyMaximumMillis"):
         value = startup.get(name)
         ensure(isinstance(value, int) and value > 0, "workerStartup.%s = %r" % (name, value))
+    phases = startup.get("phaseP95Millis")
+    ensure(isinstance(phases, dict), "workerStartup.phaseP95Millis missing: workerStartup=%s" % _json_compact(startup))
     for phase in ("spawnToProcessMillis", "phpEngineMillis", "spawnToEngineMillis", "composerMillis",
                   "runtimeBootstrapMillis", "applicationMillis"):
-        ensure(isinstance(startup["phaseP95Millis"].get(phase), int), "workerStartup.phaseP95Millis.%s" % phase)
+        ensure(isinstance(phases.get(phase), int), "workerStartup.phaseP95Millis.%s = %r" % (phase, phases.get(phase)))
     eq(recovered["environmentFileConfigured"], True, "environmentFileConfigured")
     eq(recovered["phpExtensions"], ["iconv", "pdo"], "phpExtensions")
     recovered_text = _json_compact(recovered)
@@ -1060,7 +1062,8 @@ def deploys_idempotently_and_rolls_back_to_a_healthy_release(context):
     port = free_port()
     _ok(_refused_or(manager.run(["up", "server.php", "--name", "deploy-smoke", "--workers", "1", "--json"],
                                 release_one, port), "pam up"), "pam up")
-    deployed = _ok(manager.run(["deploy", "deploy-smoke", release_two, "--json"], root, port), "pam deploy")
+    deployed = _ok(_refused_or(manager.run(["deploy", "deploy-smoke", release_two, "--json"], root, port),
+                               "pam deploy"), "pam deploy")
     unchanged = manager.run(["deploy", "deploy-smoke", release_two, "--json"], root, port)
     history = manager.run(["deploy:history", "deploy-smoke", "--json"], root, port)
     rolled_back = manager.run(["rollback", "deploy-smoke", "--json"], root, port)
