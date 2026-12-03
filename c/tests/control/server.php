@@ -38,6 +38,15 @@ Server::create(static function (Request $request, Response $response): Response 
             }
         })(), 'text/plain'),
         '/big' => $response->send(str_repeat('x', 1 << 20)),
+        // the worker states of the admin plane: Busy while PHP runs
+        '/delay' => (static function () use ($response): Response {
+            \Pam\Async\delay(1.5);
+            return $response->send('delayed');
+        })(),
+        '/block' => (static function () use ($response): Response {
+            usleep(1_500_000);
+            return $response->send('blocked');
+        })(),
         '/slow' => (static function () use ($response): Response {
             \Pam\Async\delay(0.3);
             return $response->send('slow done');

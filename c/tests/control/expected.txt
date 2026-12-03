@@ -47,6 +47,16 @@ GET /ready?x=1 -> 'HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nC
 HEAD /live -> 'HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json\r\nContent-Length: 30\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{"error":"Method Not Allowed"}'
 garbage -> 'HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json\r\nContent-Length: 30\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{"error":"Method Not Allowed"}'
 exit -> 0
+== worker states
+idle before /delay -> HTTP/1.1 200 OK ready=1 states=[2] lifecycle=[2]
+during /delay -> HTTP/1.1 200 OK ready=1 states=[3] lifecycle=[3]
+/delay answered -> 'delayed'
+after /delay -> HTTP/1.1 200 OK ready=1 states=[2] lifecycle=[2]
+idle before /block -> HTTP/1.1 200 OK ready=1 states=[2] lifecycle=[2]
+during /block -> HTTP/1.1 200 OK ready=1 states=[3] lifecycle=[3]
+/block answered -> 'blocked'
+after /block -> HTTP/1.1 200 OK ready=1 states=[2] lifecycle=[2]
+exit -> 0
 == pools and ingress
 GET /api/pool -> HTTP/1.1 200 OK application/json; charset=utf-8 {"pool":"api","path":"\/api\/pool","forwardedFor":"127.0.0.1","forwardedProto":"http","workerPool":"api"}
 GET /pool -> HTTP/1.1 200 OK application/json; charset=utf-8 {"pool":"web","path":"\/pool","forwardedFor":"127.0.0.1","forwardedProto":"http","workerPool":"web"}
@@ -65,6 +75,14 @@ GET /big -> HTTP/1.1 200 OK 1048576 bytes
 keep-alive pipelined pools -> [b'api', b'web']
 ws welcome -> {'pool': 'web'}
 ws echo -> {'n': 1}
+h2c initial -> ['SETTINGS s0 f0 0003000000c8000400100000000500004000000600004000000800000001', 'SETTINGS s0 f1 ', 'WINDOW_UPDATE s0 f0 000f0001']
+h2c GET /api/pool -> ["HEADERS s1 f4 [(':status', '503'), ('content-type', 'application/json'), ('content-length', '39'), ('date', '<date>')]", 'DATA s1 f1 \'{"error":"PAM worker pool unavailable"}\'']
+h2c GET /pool -> ["HEADERS s3 f4 [(':status', '503'), ('content-type', 'application/json'), ('content-length', '39'), ('date', '<date>')]", 'DATA s3 f1 \'{"error":"PAM worker pool unavailable"}\'']
+h2c POST /echo (body pending) -> ["HEADERS s5 f4 [(':status', '503'), ('content-type', 'application/json'), ('content-length', '39'), ('date', '<date>')]", 'DATA s5 f1 \'{"error":"PAM worker pool unavailable"}\'']
+h2c body after the answer, PING -> ['RST_STREAM s5 f0 00000000', 'PING s0 f1 3132333435363738']
+h2c GET /chunks -> ["HEADERS s7 f4 [(':status', '503'), ('content-type', 'application/json'), ('content-length', '39'), ('date', '<date>')]", 'DATA s7 f1 \'{"error":"PAM worker pool unavailable"}\'']
+curl --http2-prior-knowledge -> 0 'HTTP/2 503 \ncontent-type: application/json\ncontent-length: 39\ndate: <date>\n\n{"error":"PAM worker pool unavailable"}'
+ingress errors -> ['pam: pool api unavailable: client error (UserUnsupportedVersion)', 'pam: pool web unavailable: client error (UserUnsupportedVersion)', 'pam: pool web unavailable: client error (UserUnsupportedVersion)', 'pam: pool web unavailable: client error (UserUnsupportedVersion)', 'pam: pool admin unavailable: client error (UserUnsupportedVersion)']
 ready pools -> ['admin', 'api', 'web']
 after api kill /pool -> HTTP/1.1 200 OK
 metrics has pam_pool_workers{pool="api"} 1 -> True

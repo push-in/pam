@@ -207,6 +207,7 @@ def pools_scenario():
             ws.close()
         except Exception as error:  # noqa: BLE001
             check(False, f"websocket through the ingress: {error!r}")
+        h2c_section(port, cluster)
         pids = worker_pids(admin)
         log(f"ready pools -> {sorted(pids)}")
         # a crash in the API pool does not interrupt the web pool
@@ -244,6 +245,108 @@ def pools_scenario():
         log("after reload /pool -> " + normalize(split(get(port, "/pool"))[2], ports))
     finally:
         log(f"exit -> {cluster.stop()}")
+
+
+FRAME_NAMES = {0: "DATA", 1: "HEADERS", 3: "RST_STREAM", 4: "SETTINGS", 6: "PING", 7: "GOAWAY", 8: "WINDOW_UPDATE"}
+
+
+class H2Raw:
+    """A cleartext HTTP/2 client (prior knowledge) that logs every frame the server sends."""
+
+    def __init__(self, port):
+        import hpack
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.encoder, self.decoder = hpack.Encoder(), hpack.Decoder()
+        self.buffer = b""
+        self.socket.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + self.frame(4, 0, 0, b""))
+
+    @staticmethod
+    def frame(kind, flags, stream, payload):
+        return len(payload).to_bytes(3, "big") + bytes([kind, flags]) + stream.to_bytes(4, "big") + payload
+
+    def send(self, kind, flags, stream, payload=b""):
+        self.socket.sendall(self.frame(kind, flags, stream, payload))
+
+    def headers(self, stream, pairs, end_stream):
+        self.send(1, 0x4 | (0x1 if end_stream else 0), stream, self.encoder.encode(pairs))
+
+    def read(self, until, limit=2.0):
+        """Frames until until(frames) is true or nothing arrives for `limit` seconds."""
+        frames = []
+        self.socket.settimeout(limit)
+        while not until(frames):
+            while len(self.buffer) >= 9 and len(self.buffer) >= 9 + int.from_bytes(self.buffer[:3], "big"):
+                length = int.from_bytes(self.buffer[:3], "big")
+                kind, flags = self.buffer[3], self.buffer[4]
+                stream = int.from_bytes(self.buffer[5:9], "big") & 0x7FFFFFFF
+                payload = self.buffer[9:9 + length]
+                self.buffer = self.buffer[9 + length:]
+                frames.append((kind, flags, stream, payload))
+                if kind == 4 and not flags & 1:
+                    self.send(4, 1, 0)  # ACK the server's SETTINGS
+                if until(frames):
+                    return frames
+            try:
+                chunk = self.socket.recv(65536)
+            except socket.timeout:
+                break
+            if not chunk:
+                frames.append(("EOF", 0, 0, b""))
+                break
+            self.buffer += chunk
+        return frames
+
+    def describe(self, frames):
+        out = []
+        for kind, flags, stream, payload in frames:
+            if kind == "EOF":
+                out.append("EOF")
+            elif kind == 1:
+                pairs = [(n, "<date>" if n == "date" else v) for n, v in self.decoder.decode(payload)]
+                out.append(f"HEADERS s{stream} f{flags} {pairs}")
+            elif kind == 0:
+                out.append(f"DATA s{stream} f{flags} {payload.decode(errors='replace')!r}")
+            else:
+                out.append(f"{FRAME_NAMES.get(kind, kind)} s{stream} f{flags} {payload.hex()}")
+        return out
+
+    def close(self):
+        self.socket.close()
+
+
+def stream_done(stream):
+    return lambda frames: any(f[2] == stream and (f[0] == 3 or (f[0] in (0, 1) and f[1] & 1)) for f in frames
+                              if f[0] != "EOF") or any(f[0] == "EOF" for f in frames)
+
+
+def h2c_section(port, cluster):
+    """h2c with prior knowledge on the ingress (Rust: hyper's auto server, then a hyper HTTP/1 client)."""
+    try:
+        c = H2Raw(port)
+        log("h2c initial -> " + str(c.describe(c.read(lambda f: sum(1 for x in f if x[0] == 8) >= 1))))
+        authority = ("authority", f"127.0.0.1:{port}")
+        c.headers(1, [(":method", "GET"), (":path", "/api/pool"), (":scheme", "http"), (":" + authority[0], authority[1])], True)
+        log("h2c GET /api/pool -> " + str(c.describe(c.read(stream_done(1)))))
+        c.headers(3, [(":method", "GET"), (":path", "/pool?x=1"), (":scheme", "http"), (":" + authority[0], authority[1]),
+                      ("x-forwarded-for", "6.6.6.6")], True)
+        log("h2c GET /pool -> " + str(c.describe(c.read(stream_done(3)))))
+        c.headers(5, [(":method", "POST"), (":path", "/echo"), (":scheme", "http"), (":" + authority[0], authority[1]),
+                      ("content-length", "5")], False)
+        log("h2c POST /echo (body pending) -> " + str(c.describe(c.read(stream_done(5)))))
+        c.send(0, 1, 5, b"hello")
+        c.send(6, 0, 0, b"12345678")
+        log("h2c body after the answer, PING -> " + str(c.describe(c.read(lambda f: any(x[0] == 6 for x in f)))))
+        c.headers(7, [(":method", "GET"), (":path", "/chunks"), (":scheme", "http"), (":" + authority[0], authority[1])], True)
+        log("h2c GET /chunks -> " + str(c.describe(c.read(stream_done(7)))))
+        c.close()
+        result = subprocess.run(["curl", "-s", "-i", "--http2-prior-knowledge", f"http://127.0.0.1:{port}/api/admin/pool"],
+                                capture_output=True, text=True, timeout=30)
+        text = re.sub(r"date: [^\r\n]*", "date: <date>", result.stdout)
+        log(f"curl --http2-prior-knowledge -> {result.returncode} {text!r}")
+    except Exception as error:  # noqa: BLE001
+        check(False, f"h2c through the ingress: {error!r}")
+    errors = [line for line in cluster.errors().splitlines() if "unavailable" in line]
+    log(f"ingress errors -> {errors}")
 
 
 def health_scenario():
@@ -355,6 +458,41 @@ def token_scenario():
         log(f"exit -> {cluster.stop()}")
 
 
+def states_scenario():
+    """Busy while PHP runs (async wait or a blocked engine), Ready after; Rust's 100 ms publishing."""
+    log("== worker states")
+    port, admin = free_port(), free_port()
+    cluster = Cluster(["--workers", "1", "--admin-address", f"127.0.0.1:{admin}"], {"PAM_TEST_PORT": str(port)})
+    try:
+        ready = cluster.wait_ready(admin, 1)
+        check(ready, "one-worker cluster ready: " + cluster.errors()[-2000:])
+        if not ready:
+            return
+        time.sleep(1.2)  # past the startup publishes
+
+        def states():
+            status, _, body = split(get(admin, "/ready"))
+            data = json.loads(body)
+            _, _, diagnostics = split(get(admin, "/diagnostics"))
+            codes = [w["lifecycleCode"] for w in json.loads(diagnostics)["workers"]]
+            return f"{status} ready={data['readyWorkers']} states={[w['state'] for w in data['workers']]} lifecycle={codes}"
+
+        import threading
+        for path in ("/delay", "/block"):
+            log(f"idle before {path} -> {states()}")
+            result = {}
+            worker = threading.Thread(target=lambda: result.update(response=get(port, path)))
+            worker.start()
+            time.sleep(0.6)
+            log(f"during {path} -> {states()}")
+            worker.join(10)
+            log(f"{path} answered -> {split(result.get('response', ''))[2]!r}")
+            time.sleep(0.5)
+            log(f"after {path} -> {states()}")
+    finally:
+        log(f"exit -> {cluster.stop()}")
+
+
 def run_error(args, env=None):
     environment = dict(os.environ)
     environment.update({"NO_COLOR": "1", "PAM_COLOR": "never", "PAM_TEST_PORT": str(free_port())})
@@ -406,7 +544,10 @@ def errors_scenario():
 
 
 def main():
-    for scenario in (errors_scenario, token_scenario, health_scenario, pools_scenario):
+    only = os.environ.get("CONTROL_IT_ONLY")  # e.g. pools,health: a subset while developing
+    for scenario in (errors_scenario, token_scenario, health_scenario, states_scenario, pools_scenario):
+        if only and scenario.__name__.split("_")[0] not in only.split(","):
+            continue
         try:
             scenario()
         except Exception as error:  # noqa: BLE001
