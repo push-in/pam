@@ -190,6 +190,8 @@ jobs:
           python3 -m json.tool docs/schemas/desktop-platform-verification.schema.json >/dev/null
           python3 scripts/check-docs.py
           scripts/build-c.sh cli-lint edge-test data-test cluster-test ws-test uring-test
+          CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")"
+          export CURL_H3
           PAM_BIN="${PWD}/c/build/bin/pam" tests/e2e/run.sh
           compat/composer-smoke/vendor/bin/phpstan analyse -c compat/composer-smoke/phpstan.neon --no-progress
           compat/laravel-smoke/vendor/bin/phpstan analyse -c compat/laravel-smoke/phpstan.neon --no-progress

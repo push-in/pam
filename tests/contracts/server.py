@@ -785,6 +785,14 @@ def _curl_has_http3(curl):
     return any(line.startswith("Features:") and "HTTP3" in line.split() for line in text(done.stdout).splitlines())
 
 
+def _http3_curl(curl):
+    """$CURL_H3 (as tests/e2e/http/tls-h3 reads it), else the host curl if it speaks HTTP/3."""
+    configured = os.environ.get("CURL_H3", "").strip()
+    if configured:
+        return configured.split()
+    return [curl] if _curl_has_http3(curl) else None
+
+
 @test
 def serves_https_and_negotiates_http2_and_http3(context):
     curl = shutil.which("curl")
@@ -821,13 +829,14 @@ def serves_https_and_negotiates_http2_and_http3(context):
         return
     ensure('alt-svc: h3=":%d"; ma=86400' % server.port in response.lower(), "wrong HTTP/3 Alt-Svc: %s" % response)
 
-    if not _curl_has_http3(curl):
+    h3curl = _http3_curl(curl)
+    if h3curl is None:
         raise Skip(
             "HTTPS/HTTP2/Alt-Svc legs passed; the HTTP/3 request needs a QUIC client "
-            "(this curl has no HTTP3 feature and python3 stdlib has no QUIC)"
+            "(set CURL_H3: this curl has no HTTP3 feature and python3 stdlib has no QUIC)"
         )
     done = subprocess.run(
-        [curl, "--silent", "--show-error", "--http3-only", "--cacert", certificate,
+        h3curl + ["--silent", "--show-error", "--http3-only", "--cacert", certificate,
          "--resolve", "localhost:%d:127.0.0.1" % server.port, "--write-out", "\n%{response_code}",
          "https://localhost:%d/ping?query=quic" % server.port],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,

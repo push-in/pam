@@ -103,6 +103,8 @@ jobs:
       - name: Install native fixture dependencies
         working-directory: compat/composer-smoke
         run: composer install --no-interaction --prefer-dist
+      - name: HTTP/3 test client
+        run: echo "CURL_H3=$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" >> "${GITHUB_ENV}"
       - name: Build PAM and run native runtime contracts
         run: |
           scripts/build-c.sh

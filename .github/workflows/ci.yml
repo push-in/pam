@@ -113,6 +113,8 @@ jobs:
           sh c/cli/tests/self-update-test.sh
           make -C pam-native/engine -j"$(nproc)" test
           php pam-native/packages/native/tests/run.php
+      - name: HTTP/3 test client
+        run: echo "CURL_H3=$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" >> "${GITHUB_ENV}"
       - name: End-to-end conformance suite
         run: PAM_BIN="${GITHUB_WORKSPACE}/c/build/bin/pam" tests/e2e/run.sh
       - name: Black-box contracts ported from the Rust integration tests
