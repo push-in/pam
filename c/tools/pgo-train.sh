@@ -11,6 +11,8 @@
 #     and the tracing JIT (`pam start server.php --workers 2`); HTTPS,
 #     HTTP/2 and HTTP/3 (h2load --h3 from the pam-h2load-h3:local image, if built)
 #   - WebSocket echo (text, acks, binary)
+#   - the control planes: admin endpoints and the pool ingress (HTTP/1.1,
+#     Connection: close, h2c), `pam start --admin-address --ingress-address`
 #   - the e2e suite (tests/e2e/run.sh), unless E2E=0
 #
 # Usage: c/tools/pgo-train.sh path/to/instrumented/pam
@@ -307,6 +309,25 @@ step "WebSocket echo"
 if start_server "$WORK/ws" server.php; then
     nice -n 10 python3 -I -B "$WORK/ws/client.py" 127.0.0.1 "$PORT" 300 || echo "   websocket client failed" >&2
 fi
+stop_server
+
+# --- control planes ----------------------------------------------------------
+step "admin and ingress control planes"
+admin=$(free_port); ingress=$(free_port)
+(cd "$repo/c/tests/control" && exec env PAM_TEST_PORT="$(free_port)" nice -n 10 "$BIN" start server.php \
+    --ingress-address "127.0.0.1:$ingress" --pool api=2@/api --pool web=2@'*' \
+    --admin-address "127.0.0.1:$admin" >"$WORK/control.log" 2>&1 </dev/null) &
+SERVER_PID=$!
+for _ in $(seq 1 200); do
+    curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$admin/ready" -w '%{http_code}' | grep -q 200 && break
+    sleep 0.1
+done
+for url in "http://127.0.0.1:$admin/metrics" "http://127.0.0.1:$admin/ready" "http://127.0.0.1:$admin/diagnostics" \
+           "http://127.0.0.1:$ingress/api/pool" "http://127.0.0.1:$ingress/ping"; do
+    load "$url"
+done
+load -H 'Connection: close' "http://127.0.0.1:$ingress/ping"
+for _ in 1 2 3 4 5; do curl -s --http2-prior-knowledge -o /dev/null "http://127.0.0.1:$ingress/api/pool"; done
 stop_server
 
 # --- e2e suite ---------------------------------------------------------------
