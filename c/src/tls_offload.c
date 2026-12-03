@@ -4,8 +4,8 @@
  * A worker is one thread running PHP, so with TLS done inline (tls.c) the
  * handshakes and record crypto share that core with PHP. With offload, the
  * worker hands every accepted TLS connection to a small pool of helper
- * threads (PAM_TLS_THREADS, tls.c picks the default), which own the TCP socket and its SSL object for
- * the whole connection:
+ * threads (PAM_TLS_THREADS; tls.c picks the default), which own the TCP
+ * socket and its SSL object for the whole connection:
  *
  *   client <-TLS/TCP-> helper thread <-plaintext socketpair-> worker loop
  *
@@ -22,9 +22,9 @@
  *   the worker's end. Pending ciphertext of a closed connection is still
  *   flushed, for at most LINGER_MS.
  *
- * Sessions, tickets, ALPN and every setting come from the SSL_CTX tls.c
- * built before the fork, so resumption works across workers as before. The
- * helpers never call into PHP or the worker loop (only pamc_loop_post).
+ * Sessions, tickets, ALPN and every setting come from the worker's SSL_CTX
+ * (tls.c), whose ticket keys every worker shares. The helpers never call
+ * into PHP or the worker loop (only pamc_loop_post).
  */
 #define _GNU_SOURCE
 #include <errno.h>
