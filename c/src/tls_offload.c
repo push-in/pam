@@ -534,9 +534,18 @@ static void take_incoming(tls_thread *t)
     while (read(t->wake_fd, &value, sizeof value) > 0) {
     }
     pthread_mutex_lock(&t->lock);
-    relay *list = t->incoming;
+    relay *pushed = t->incoming;
     t->incoming = NULL;
     pthread_mutex_unlock(&t->lock);
+    /* the worker pushes on the head: start them in arrival order, so a burst
+     * of handshakes does not keep the oldest ones waiting the longest */
+    relay *list = NULL;
+    while (pushed != NULL) {
+        relay *r = pushed;
+        pushed = r->next;
+        r->next = list;
+        list = r;
+    }
     while (list != NULL) {
         relay *r = list;
         list = r->next;

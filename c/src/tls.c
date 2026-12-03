@@ -699,8 +699,10 @@ static void tls_configure(const char *config_json, size_t length, const pamc_ser
 /*
  * PAM_TLS_THREADS default: helper threads only where this worker has cores to
  * spare (CPUs it may run on, divided by the workers): 2 from 3 CPUs per
- * worker (handshakes scale with them), 1 from 2, none when every CPU
- * already runs a worker (the extra hop would only cost).
+ * worker (handshakes scale with them), none below. With 2 CPUs per worker
+ * (4 workers on 8 CPUs) one helper gave +4% keep-alive but 8x the p99
+ * (3.0 ms against 0.37 ms) and 14% fewer handshakes than TLS on the worker
+ * thread, whose sibling CPU already runs another worker.
  */
 static unsigned auto_threads(void)
 {
@@ -708,7 +710,7 @@ static unsigned auto_threads(void)
     long cpus = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : sysconf(_SC_NPROCESSORS_ONLN);
     unsigned workers = pamc_worker_count > 1 ? pamc_worker_count : 1;
     long per_worker = cpus > 0 ? cpus / (long) workers : 1;
-    return per_worker >= 3 ? 2 : per_worker == 2 ? 1 : 0;
+    return per_worker >= 3 ? 2 : 0;
 }
 
 static void tls_worker_started(unsigned worker_index)
