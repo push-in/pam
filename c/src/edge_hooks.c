@@ -30,6 +30,8 @@ enum {
     F_STORE = 1u << 2,        /* the response may be stored */
     F_ANSWERED = 1u << 3,     /* answered here (hit, metrics, 429, preflight, purge) */
     F_NO_CORS = 1u << 4,      /* metrics and 429 carry no CORS headers */
+    F_COLLAPSE = 1u << 5,     /* a miss that may wait on another request for its URL */
+    F_LEADER = 1u << 6,       /* the miss other misses of its URL wait on */
 };
 
 edge_cache *edge_worker_cache;
@@ -476,6 +478,7 @@ static void revalidation_respond(void *transport, const pamc_response_head *head
             } else if (head->status != 304 && !(head->status >= 500 && head->status < 600)) {
                 /* a failed revalidation keeps the stale copy; anything else uncacheable evicts it */
                 edge_cache_reject(cache, &rv->key, &request);
+                edge_cache_remember_uncacheable(cache, &rv->key, pamc_now_ms());
             }
             free(tags);
         }
@@ -653,12 +656,218 @@ static void answer_entry(pamc_request_input *in, const pamc_responder *responder
            rendered.body_length, 0);
 }
 
+/* ---- request coalescing (Rust's begin_flight) ----
+ *
+ * Concurrent anonymous misses of one URL collapse into a single PHP call: the
+ * first (the leader) runs PHP; the others are held by the request layer
+ * (hooks.h hold) until the leader ends, then served from the cache, or sent to
+ * PHP concurrently when the leader's answer was not stored. A URL that
+ * answered uncacheable stops collapsing for a while (hit-for-miss).
+ */
+
+typedef struct flight_waiter {
+    struct flight_waiter *next;
+    struct flight *flight;
+    pamc_request *request;
+} flight_waiter;
+
+typedef struct flight {
+    struct flight *next;
+    uint64_t hash;
+    size_t primary_length;
+    char *primary;
+    const pamc_request_input *leader_input;
+    pamc_request *leader; /* NULL once landed */
+    flight_waiter *waiters;
+    flight_waiter **tail;
+} flight;
+
+static flight *flights;
+/* The miss before_dispatch just let through; request_key still holds its key. */
+static const pamc_request_input *collapse_input;
+
+static flight *flight_find(const edge_key *key)
+{
+    for (flight *f = flights; f != NULL; f = f->next) {
+        if (f->hash == key->hash && f->primary_length == key->primary_length
+            && memcmp(f->primary, edge_key_primary(key), key->primary_length) == 0) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+static void waiter_gone(void *data)
+{
+    flight_waiter *w = data;
+    flight *f = w->flight;
+    for (flight_waiter **slot = &f->waiters; *slot != NULL; slot = &(*slot)->next) {
+        if (*slot == w) {
+            *slot = w->next;
+            if (f->tail == &w->next) {
+                f->tail = slot;
+            }
+            break;
+        }
+    }
+    free(w);
+}
+
+/* A held miss: served from the cache when the leader filled it, else by PHP. */
+static void release_waiter(pamc_request *request)
+{
+    pamc_request_input *in = (pamc_request_input *) pamc_request_held_input(request);
+    edge_cache *cache = edge_worker_cache;
+    if (in == NULL) {
+        return;
+    }
+    if (cache != NULL && compute_key(in, &request_key)) {
+        edge_headers headers = request_headers(in);
+        edge_entry *entry = NULL;
+        edge_hit hit = edge_cache_lookup(cache, &request_key, &headers, pamc_now_ms(), &entry);
+        const pamc_responder *responder;
+        void *transport;
+        if (hit != EDGE_MISS && pamc_request_take_held(request, &responder, &transport)) {
+            edge_cache_stats *counters = edge_cache_counters(cache);
+            if (hit == EDGE_HIT_FRESH) {
+                counters->hits++;
+            } else {
+                counters->stale++;
+            }
+            in->hook_words[0] &= ~(uint64_t) (F_STORE | F_LABEL_MISS);
+            answer_entry(in, responder, transport, entry, hit == EDGE_HIT_FRESH ? "HIT" : "STALE");
+            return;
+        }
+        in->hook_words[1] = edge_cache_epoch(cache);
+    }
+    pamc_request_run_held(request);
+}
+
+static void flight_free(flight *f)
+{
+    free(f->primary);
+    free(f);
+}
+
+static void flight_release(void *data)
+{
+    flight *f = data;
+    flight_waiter *w;
+    while ((w = f->waiters) != NULL) {
+        f->waiters = w->next;
+        pamc_request *request = w->request;
+        free(w);
+        pamc_request_on_end(request, NULL, NULL);
+        release_waiter(request);
+    }
+    flight_free(f);
+}
+
+/* The leader ended (or its answer cannot be stored): release the waiters on
+ * the next loop iteration, once the leader's response is in the cache. */
+static void flight_land(flight *f)
+{
+    for (flight **slot = &flights; *slot != NULL; slot = &(*slot)->next) {
+        if (*slot == f) {
+            *slot = f->next;
+            break;
+        }
+    }
+    if (f->leader != NULL) {
+        pamc_request_on_end(f->leader, NULL, NULL);
+        f->leader = NULL;
+    }
+    if (f->waiters == NULL) {
+        flight_free(f);
+        return;
+    }
+    if (!pamc_defer(flight_release, f)) {
+        flight_waiter *w;
+        while ((w = f->waiters) != NULL) {
+            f->waiters = w->next;
+            const pamc_responder *responder;
+            void *transport;
+            pamc_request_on_end(w->request, NULL, NULL);
+            if (pamc_request_take_held(w->request, &responder, &transport)) {
+                responder->fail(transport, 503, "server is out of memory");
+            }
+            free(w);
+        }
+        flight_free(f);
+    }
+}
+
+static void leader_ended(void *data)
+{
+    flight *f = data;
+    f->leader = NULL; /* its callback already ran */
+    flight_land(f);
+}
+
+static bool edge_hold(const pamc_request_input *input, pamc_request *request)
+{
+    pamc_request_input *in = (pamc_request_input *) input;
+    if (in != collapse_input || !(flags_of(in) & F_COLLAPSE) || edge_worker_cache == NULL) {
+        return false;
+    }
+    collapse_input = NULL;
+    flight *f = flight_find(&request_key);
+    if (f != NULL) {
+        flight_waiter *w = malloc(sizeof *w);
+        if (w == NULL) {
+            return false;
+        }
+        w->next = NULL;
+        w->flight = f;
+        w->request = request;
+        *f->tail = w;
+        f->tail = &w->next;
+        edge_cache_counters(edge_worker_cache)->collapsed++;
+        pamc_request_on_end(request, waiter_gone, w);
+        return true;
+    }
+    f = calloc(1, sizeof *f);
+    char *primary = f != NULL ? malloc(request_key.primary_length + 1) : NULL;
+    if (primary == NULL) {
+        free(f);
+        return false;
+    }
+    memcpy(primary, edge_key_primary(&request_key), request_key.primary_length);
+    primary[request_key.primary_length] = '\0';
+    f->primary = primary;
+    f->primary_length = request_key.primary_length;
+    f->hash = request_key.hash;
+    f->leader = request;
+    f->leader_input = in;
+    f->tail = &f->waiters;
+    f->next = flights;
+    flights = f;
+    in->hook_words[0] |= F_LEADER;
+    pamc_request_on_end(request, leader_ended, f);
+    return false;
+}
+
+/* A leader started streaming: streamed responses are never stored. */
+static void leader_streams(const pamc_request_input *in)
+{
+    for (flight *f = flights; f != NULL; f = f->next) {
+        if (f->leader_input == in && f->leader != NULL) {
+            if (edge_worker_cache != NULL && compute_key(in, &request_key)) {
+                edge_cache_remember_uncacheable(edge_worker_cache, &request_key, pamc_now_ms());
+            }
+            flight_land(f);
+            return;
+        }
+    }
+}
+
 /* ---- hooks ---- */
 
 static bool edge_before_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport)
 {
     /* the transport's input is mutable: hook_words and client_address are module scratch (hooks.h) */
     pamc_request_input *in = (pamc_request_input *) input;
+    collapse_input = NULL;
     uint64_t number = ++edge_stats.requests;
     edge_stats.request_bytes += in->body_length;
     in->hook_words[0] = number << 16;
@@ -725,6 +934,11 @@ static bool edge_before_dispatch(const pamc_request_input *input, const pamc_res
     counters->misses++;
     in->hook_words[0] |= F_LABEL_MISS | (request_key.head ? 0 : F_STORE);
     in->hook_words[1] = edge_cache_epoch(cache);
+    /* HEAD misses go to PHP as HEAD and are never stored: they never wait */
+    if (!request_key.head && !request_key.refresh && !edge_cache_recently_uncacheable(cache, &request_key, pamc_now_ms())) {
+        in->hook_words[0] |= F_COLLAPSE;
+        collapse_input = in;
+    }
     return false;
 }
 
@@ -748,6 +962,7 @@ static void edge_after_response(const pamc_request_input *in, const pamc_respons
     if (edge_cache_store_policy(cache, &request_key, head->status, &response, &ttl, &stale) != EDGE_STORABLE) {
         if (head->status != 304) {
             edge_cache_reject(cache, &request_key, &request);
+            edge_cache_remember_uncacheable(cache, &request_key, pamc_now_ms());
         }
         return;
     }
@@ -843,6 +1058,9 @@ static const pamc_response_head *edge_response_head(const pamc_request_input *in
                                                   bool streamed, uint64_t duration_us)
 {
     uint64_t flags = flags_of(in);
+    if (streamed && (flags & F_LEADER)) {
+        leader_streams(in);
+    }
     bool complete = !streamed && after_input == in;
     size_t body_length = complete ? after_body_length : 0;
     after_input = NULL;
@@ -1022,6 +1240,7 @@ static const pamc_module edge_module = {
     .worker_stopping = edge_worker_stopping,
     .configure = edge_configure,
     .before_dispatch = edge_before_dispatch,
+    .hold = edge_hold,
     .after_response = edge_after_response,
     .response_head = edge_response_head,
     .response_failed = edge_response_failed,
