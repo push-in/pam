@@ -843,8 +843,10 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     }
     char content_length[24];
     snprintf(content_length, sizeof content_length, "%zu", body_length);
-    if (!submit_head(s, head->status, head->headers, head->header_count, false, no_body ? NULL : content_length, NULL,
-                     with_data)) {
+    /* HEAD: keep the length PHP declared for the GET body it dropped, as hyper did */
+    bool declared = s->head_only && body_length == 0 && head->has_content_length;
+    if (!submit_head(s, head->status, head->headers, head->header_count, declared,
+                     no_body || declared ? NULL : content_length, NULL, with_data)) {
         nghttp2_submit_rst_stream(c->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_INTERNAL_ERROR);
     }
     if (!with_data) {

@@ -376,6 +376,29 @@ static void continue_connection(connection *c)
 
 /* ---- responder ---- */
 
+/* The Content-Length PHP set, when it is one plain decimal number. */
+static size_t declared_content_length(const pamc_response_head *head, size_t fallback)
+{
+    for (size_t i = 0; i < head->header_count; i++) {
+        const pamc_header_view *h = &head->headers[i];
+        if (!header_is(h->name, h->name_length, "content-length")) {
+            continue;
+        }
+        size_t value = 0;
+        if (h->value_length == 0 || h->value_length > 19) {
+            return fallback;
+        }
+        for (size_t j = 0; j < h->value_length; j++) {
+            if (h->value[j] < '0' || h->value[j] > '9') {
+                return fallback;
+            }
+            value = value * 10 + (size_t) (h->value[j] - '0');
+        }
+        return value;
+    }
+    return fallback;
+}
+
 static void responder_respond(void *transport, const pamc_response_head *head, const struct iovec *parts, int part_count,
                               size_t body_length, char *owned)
 {
@@ -404,7 +427,13 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     }
     bool no_body = head->status == 204 || head->status == 304 || (head->status >= 100 && head->status < 200);
     if (!no_body) {
-        n = snprintf(line, sizeof line, "content-length: %zu\r\n", body_length);
+        size_t length = body_length;
+        if (head_only && body_length == 0 && head->has_content_length) {
+            /* HEAD: the length PHP declared for the GET body it dropped
+             * (Symfony's prepare()), as hyper kept it in the Rust server */
+            length = declared_content_length(head, body_length);
+        }
+        n = snprintf(line, sizeof line, "content-length: %zu\r\n", length);
         head_append(&b, line, (size_t) n);
     }
     head_append_str(&b, date_header());
