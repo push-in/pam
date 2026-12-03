@@ -907,10 +907,12 @@ size_t edge_cache_purge(edge_cache *cache, const edge_purge *purges, size_t coun
     return purged;
 }
 
-static int mkdir_parents(const char *path)
+/* Creates the directories above `path`; on failure `copy` holds the parent. */
+static int mkdir_parents(const char *path, char *copy, size_t size)
 {
-    char copy[4096];
-    if (strlen(path) >= sizeof copy) {
+    if (strlen(path) >= size) {
+        errno = ENAMETOOLONG;
+        snprintf(copy, size, "%s", path);
         return -1;
     }
     strcpy(copy, path);
@@ -923,12 +925,21 @@ static int mkdir_parents(const char *path)
         if (*p == '/') {
             *p = '\0';
             if (mkdir(copy, 0777) != 0 && errno != EEXIST) {
+                int failure = errno;
+                *p = '/'; /* report the whole parent, as Rust's create_dir_all */
+                errno = failure;
                 return -1;
             }
             *p = '/';
         }
     }
-    if (mkdir(copy, 0777) != 0 && errno != EEXIST) {
+    if (mkdir(copy, 0777) != 0) {
+        struct stat info;
+        int failure = errno;
+        if (failure == EEXIST && stat(copy, &info) == 0 && S_ISDIR(info.st_mode)) {
+            return 0;
+        }
+        errno = failure; /* EEXIST: a file where the directory goes, like create_dir_all */
         return -1;
     }
     return 0;
@@ -939,13 +950,14 @@ int edge_publish_invalidations(const char *path, const edge_purge *purges, size_
     if (count == 0) {
         return 0;
     }
-    if (mkdir_parents(path) != 0) {
-        snprintf(error, error_size, "cannot create the directory of %s: %s", path, strerror(errno));
+    char parent[4096];
+    if (mkdir_parents(path, parent, sizeof parent) != 0) {
+        snprintf(error, error_size, "cannot create %s: %s (os error %d)", parent, strerror(errno), errno);
         return -1;
     }
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0) {
-        snprintf(error, error_size, "cannot open cache invalidation log %s: %s", path, strerror(errno));
+        snprintf(error, error_size, "cannot open cache invalidation log %s: %s (os error %d)", path, strerror(errno), errno);
         return -1;
     }
     edge_buf record = {0};
@@ -966,7 +978,7 @@ int edge_publish_invalidations(const char *path, const edge_purge *purges, size_
             continue;
         }
         if (n <= 0) {
-            snprintf(error, error_size, "cannot publish cache invalidation: %s", strerror(errno));
+            snprintf(error, error_size, "cannot publish cache invalidation: %s (os error %d)", strerror(errno), errno);
             close(fd);
             edge_buf_free(&record);
             return -1;
@@ -988,7 +1000,7 @@ int edge_publish_invalidations(const char *path, const edge_purge *purges, size_
         }
         int rfd = open(rotated, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (rfd < 0 || rename(rotated, path) != 0) {
-            snprintf(error, error_size, "cannot rotate cache invalidation log: %s", strerror(errno));
+            snprintf(error, error_size, "cannot rotate cache invalidation log: %s (os error %d)", strerror(errno), errno);
             if (rfd >= 0) {
                 close(rfd);
             }

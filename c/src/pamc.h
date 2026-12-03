@@ -94,6 +94,8 @@ int pamc_cluster_run_workers(const pamc_server_config *config);
 int pamc_start_main(int argc, char **argv);
 /* Server OPcache/JIT ini entries (src/main.rs enable_server_opcache). */
 bool pamc_enable_server_opcache(void);
+/* `pam cache:purge` (edge module; absent without it). */
+int pamc_cache_purge_main(int argc, char **argv) __attribute__((weak));
 /* Called by the worker loop every tick: liveness for the master's watchdog. */
 void pamc_cluster_heartbeat(void);
 

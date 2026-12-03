@@ -3,7 +3,7 @@
 # Edge features around PHP: page cache, metrics, access log, CORS, rate
 # limit, trusted proxies, telemetry headers, OTLP export (see src/edge.h).
 EDGE_SOURCES := edge_util.c edge_cache_policy.c edge_cache.c edge_compress.c edge_net.c edge_metrics.c edge_otlp.c \
-                edge_config.c edge_hooks.c
+                edge_config.c edge_hooks.c edge_cli.c
 SOURCES += $(EDGE_SOURCES)
 # libssl, libcrypto and libz are already loaded by libphp (same files from
 # PHP_DIST); brotli's encoder is linked statically (PHP_DIST ships no encoder).
