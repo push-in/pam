@@ -20,10 +20,14 @@ class ControlPlaneDiagnosticsContractTest(unittest.TestCase):
         top = json.loads(
             (ROOT / "docs/schemas/top-sample.schema.json").read_text(encoding="utf-8")
         )
+        # The C core: control_plane.c serves, control_render.c renders.
+        control = "".join(
+            (ROOT / name).read_text(encoding="utf-8")
+            for name in ("c/src/control_plane.c", "c/src/control_render.c")
+        )
+        control_h = (ROOT / "c/src/control.h").read_text(encoding="utf-8")
         start = (ROOT / "c/src/start.c").read_text(encoding="utf-8")
-        control = (ROOT / "c/cli/src/Ops/ControlPlane.php").read_text(encoding="utf-8")
-        admin_auth = (ROOT / "c/cli/src/Ops/AdminAuth.php").read_text(encoding="utf-8")
-        top_command = (ROOT / "c/cli/src/Command/Top.php").read_text(encoding="utf-8")
+        commands = (ROOT / "c/src/cli_native_cmds.c").read_text(encoding="utf-8")
         docs = (ROOT / "docs/production.md").read_text(encoding="utf-8")
 
         self.assertEqual(diagnostics["properties"]["schemaVersion"]["const"], 1)
@@ -46,37 +50,16 @@ class ControlPlaneDiagnosticsContractTest(unittest.TestCase):
             [1, 2],
         )
         self.assertEqual(top["properties"]["diagnostics"]["$ref"], "control-plane-diagnostics.schema.json")
-        # The C core does not serve the control plane yet: `pam start`
-        # refuses --admin-address outright, so there is no `/diagnostics`
-        # route, no `WWW-Authenticate: Bearer realm="pam-control-plane"`
-        # challenge and no SHA-256 constant-time token comparison to assert
-        # (the Rust src/control_plane.rs server has no C/PHP port). Pin the
-        # refusal instead: whoever implements --admin-address must restore
-        # the route, challenge and digest-comparison assertions here.
-        self.assertIn(
-            '"%s is not available in the C core yet",\n'
-            '                           opts.admin_address != NULL ? "--admin-address" : "--ingress-address"',
-            start,
-        )
-        # Workers never inherit the admin credential (Rust cluster.rs
-        # `.env_remove(ADMIN_TOKEN_ENV)` / `.env_remove(ADMIN_TOKEN_FILE_ENV)`):
-        # the master drops both before forking.
-        self.assertIn(
-            'unsetenv("PAM_ADMIN_TOKEN");\n    unsetenv("PAM_ADMIN_TOKEN_FILE");\n    int status = run_master();',
-            start,
-        )
-        self.assertIn('getenv("PAM_ADMIN_TOKEN_FILE")', start)
-        self.assertIn("public const TOKEN_FILE_ENV = 'PAM_ADMIN_TOKEN_FILE';", admin_auth)
-        # No C/PHP producer of worker lifecycle codes exists (Rust
-        # worker_state.rs `Starting = 1`); the consumer enforces the same
-        # 1 (Starting) .. 4 (Draining) range the schemas publish.
-        self.assertIn(
-            "if ($worker['lifecycleCode'] < 1 || $worker['lifecycleCode'] > 4) {", control
-        )
-        self.assertIn("'/' . ($json ? 'diagnostics' : 'metrics')", top_command)
-        self.assertIn("->withOptionalBearerFromEnvironment();", top_command)
-        self.assertIn("ControlPlane::parseDiagnostics($body)", top_command)
-        self.assertIn("if ($option === '--json') {", top_command)
+        self.assertIn('"/diagnostics"', control)
+        self.assertIn('WWW-Authenticate: Bearer realm=\\"pam-control-plane\\"', control)
+        self.assertIn("pamc_admin_token_matches", control)
+        self.assertIn("SHA256(data, length, out)", control)
+        self.assertIn('unsetenv("PAM_ADMIN_TOKEN")', start)
+        self.assertIn('unsetenv("PAM_ADMIN_TOKEN_FILE")', start)
+        self.assertIn('"PAM_ADMIN_TOKEN_FILE"', control)
+        self.assertIn("CP_STARTING = 1", control_h)
+        self.assertIn('json ? "diagnostics" : "metrics"', commands)
+        self.assertIn('"--json"', commands)
         self.assertIn("pam-top.ndjson", docs)
 
 
