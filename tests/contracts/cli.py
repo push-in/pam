@@ -244,3 +244,1486 @@ def a_reused_fiber_stack_keeps_its_guard_page_and_stack_limit(context):
         # Builds with sanitizers leave the pool out; then nothing is reused.
         reuses = "reuses=1" if pool == "1" and "reuses=0" not in output else "reuses=0"
         eq(output.strip(), "%s guarded=1\nstopped" % reuses, "pool=%s" % pool)
+
+
+# --------------------------------------------------------------------------
+# Remaining ports of tests/cli.rs (from executes_a_php_file to the end).
+
+import base64  # noqa: E402
+import hashlib  # noqa: E402
+import platform  # noqa: E402
+import socket  # noqa: E402
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+import lib  # noqa: E402
+from lib import require_vendor  # noqa: E402
+
+
+def _ok(code, stdout, stderr, label=""):
+    ensure(code == 0, "%sexit %d stdout=%s stderr=%s" % ((label + ": ") if label else "", code, text(stdout)[-800:],
+                                                        text(stderr)[-800:]))
+
+
+def _json(data, label=""):
+    try:
+        return json.loads(data)
+    except ValueError as error:
+        raise AssertionError("%s%s: %r" % ((label + ": ") if label else "", error, data[:500]))
+
+
+def _write(path, content, mode=None):
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(path, "wb" if isinstance(content, bytes) else "w") as handle:
+        handle.write(content)
+    if mode is not None:
+        os.chmod(path, mode)
+
+
+def _read(path, binary=False):
+    with open(path, "rb" if binary else "r") as handle:
+        return handle.read()
+
+
+def _read_json(path):
+    return _json(_read(path, True), path)
+
+
+def _is_wrapper(path):
+    with open(path, "rb") as handle:
+        return handle.read(2) == b"#!"
+
+
+def _pam_executables():
+    """The paths PAM_BINARY may name: the binary under test, or the binary a
+    release launcher (bin/pam-run) execs next to it."""
+    candidates = [lib.BIN, os.path.realpath(lib.BIN)]
+    if _is_wrapper(lib.BIN):
+        real = os.path.join(os.path.dirname(os.path.realpath(lib.BIN)), "pam")
+        candidates += [real, os.path.realpath(real)]
+    return candidates
+
+
+def _direct_binary():
+    """(binary, env) running the pam binary itself: a release launcher script
+    (bin/pam-run) needs PATH for readlink/dirname and prepends its bin/ (with a
+    php shim) to PATH, so a test that controls PATH runs the binary it execs,
+    with the variables the launcher exports."""
+    if not _is_wrapper(lib.BIN):
+        return lib.BIN, {}
+    root = os.path.dirname(os.path.dirname(os.path.realpath(lib.BIN)))
+    return os.path.join(root, "bin", "pam"), {
+        "PAM_HOME": os.path.join(root, "share", "pam"),
+        "PAM_EXTENSION_DIR": os.path.join(root, "lib", "php", "extensions"),
+        "PHPRC": os.path.join(root, "etc", "php.ini"),
+        "PHP_INI_SCAN_DIR": os.path.join(root, "etc", "conf.d"),
+    }
+
+
+def _run_direct(arguments, cwd=None, env=None, timeout=60):
+    binary, full = _direct_binary()
+    merged = dict(os.environ)
+    merged.update(full)
+    for name, value in (env or {}).items():
+        if value is None:
+            merged.pop(name, None)
+        else:
+            merged[name] = value
+    done = subprocess.run([binary] + list(arguments), env=merged, cwd=cwd, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=timeout)
+    return done.returncode, done.stdout, done.stderr
+
+
+_VERSION = {}
+
+
+def _pam_version():
+    """CARGO_PKG_VERSION of the Rust test: the version of the binary under test."""
+    if "value" not in _VERSION:
+        code, stdout, stderr = run_pam(["--version"])
+        _ok(code, stdout, stderr, "pam --version")
+        words = text(stdout).split()
+        ensure(len(words) >= 2 and words[0] == "pam", "pam --version: %r" % text(stdout))
+        _VERSION["value"] = words[1].lstrip("v")
+    return _VERSION["value"]
+
+
+def _temp_dir(context, name):
+    path = temporary_path(name)
+    context.defer(lambda: remove(path))
+    return path
+
+
+@test
+def executes_a_php_file(context):
+    code, stdout, stderr = run_pam([fixture("hello.php")])
+    _ok(code, stdout, stderr)
+    eq(text(stdout), "Hello from PHP!\n", "stdout")
+
+
+@test
+def executes_inline_php_with_ini_entries(context):
+    code, stdout, stderr = run_pam(
+        ["-d", "precision=6", "-r", "echo PHP_SAPI, '|', ini_get('precision'), '|', basename(PHP_BINARY);"]
+    )
+    _ok(code, stdout, stderr)
+    eq(text(stdout), "embed|6|pam", "stdout")
+
+
+@test
+def executes_a_php_script_from_stdin_like_php_cli(context):
+    # PHPUnit process isolation runs `php -d ... ` and pipes the job on stdin.
+    source = ("<?php echo ini_get('precision'), '|', $argv[1] ?? 'none', '|', "
+              "is_file(__FILE__) ? 'file' : 'missing';")
+    for arguments in (["-d", "precision=9"], ["-d", "precision=9", "-"], ["-d", "precision=9", "-", "--", "x"]):
+        code, stdout, stderr = run_pam(arguments, stdin=source)
+        _ok(code, stdout, stderr, "args=%r" % arguments)
+        expected = "9|x|file" if len(arguments) == 5 else "9|none|file"
+        eq(text(stdout), expected, repr(arguments))
+    _, stdout, _ = run_pam([], stdin="<?php echo 'bare';")
+    eq(text(stdout), "bare", "bare stdin")
+
+
+@test
+def artisan_scripts_run_with_cli_identity(context):
+    project = _temp_dir(context, "artisan-identity")
+    _write(os.path.join(project, "artisan"),
+           "<?php echo PHP_SAPI, '|', getenv('APP_RUNNING_IN_CONSOLE'), '|', $argv[1] ?? '';")
+    _, stdout, stderr = run_pam(["artisan", "list"], cwd=project)
+    eq(text(stdout), "cli|true|list", text(stderr))
+
+
+@test
+def accepts_php_cli_no_ini_option_for_isolated_workers(context):
+    ini = _temp_dir(context, "tool-worker-disabled.ini")
+    _write(ini, "precision=7\n")
+    code, stdout, stderr = run_pam(
+        ["-n", "-r", "echo php_ini_loaded_file() === false ? 'none' : 'loaded';"], env={"PHPRC": ini}
+    )
+    _ok(code, stdout, stderr)
+    eq(text(stdout), "none", "stdout")
+
+
+@test
+def initializes_and_discovers_a_contextual_native_project(context):
+    parent = _temp_dir(context, "contextual-native")
+    project = os.path.join(parent, "shop")
+    os.makedirs(parent)
+    code, stdout, stderr = run_pam(
+        ["init", "shop", "--template", "mobile", "--name", "PAM Shop", "--application-id", "com.example.shop",
+         "--starter", "ecommerce", "--platform", "android", "--no-install", "--no-interaction"],
+        cwd=parent,
+    )
+    _ok(code, stdout, stderr, "pam init shop")
+    manifest = _read_json(os.path.join(project, "pam.json"))
+    eq(manifest.get("type"), 2, "pam.json type")
+    eq(manifest.get("name"), "shop", "pam.json name")
+    eq(manifest["native"].get("applicationId"), "com.example.shop", "native.applicationId")
+    eq(manifest["native"].get("starter"), 4, "native.starter")
+    eq(manifest["native"].get("platforms"), [1], "native.platforms")
+    composer = _read_json(os.path.join(project, "composer.json"))
+    eq(composer["require"].get("pushinbr/pam-native"), "^1.0", "require pushinbr/pam-native")
+    native = _read_json(os.path.join(project, "pam-native.json"))
+    eq(native.get("applicationId"), "com.example.shop", "pam-native.json applicationId")
+    eq(native.get("name"), "PAM Shop", "pam-native.json name")
+    ensure("starter" not in native, "pam-native.json has starter")
+    ensure("platforms" not in native, "pam-native.json has platforms")
+
+    code, stdout, stderr = run_pam(["info", "--json"], cwd=project)
+    _ok(code, stdout, stderr, "pam info --json")
+    payload = _json(stdout)
+    eq(payload.get("type"), 2, "info type")
+    eq(payload.get("typeLabel"), "PAM Native", "info typeLabel")
+    eq(payload.get("root"), project, "info root")
+    eq(payload["developmentArtifacts"].get("exists"), False, "developmentArtifacts.exists")
+    eq(payload["developmentArtifacts"].get("bytes"), 0, "developmentArtifacts.bytes")
+    eq(payload["artifactFootprint"].get("bytes"), 0, "artifactFootprint.bytes")
+    eq(payload["artifactFootprint"].get("files"), 0, "artifactFootprint.files")
+    eq(payload["artifactFootprint"].get("complete"), True, "artifactFootprint.complete")
+    eq(payload["artifactBudget"].get("limitBytes"), 8589934592, "artifactBudget.limitBytes")
+    eq(payload["artifactBudget"].get("stateCode"), 1, "artifactBudget.stateCode")
+    eq(payload["artifactBudget"].get("cleanupCommand"), "pam clean --all", "artifactBudget.cleanupCommand")
+    eq(payload.get("nextCommands"), ["pam doctor", "pam dev", "pam test", "pam build"], "nextCommands")
+    artifact = os.path.join(project, ".pam-native/android/app/build/artifact.bin")
+    _write(artifact, bytes(64))
+    code, stdout, stderr = run_pam(["info", "--json"], cwd=project)
+    _ok(code, stdout, stderr, "pam info --json (measured)")
+    measured = _json(stdout)
+    eq(measured["developmentArtifacts"].get("exists"), True, "measured developmentArtifacts.exists")
+    eq(measured["developmentArtifacts"].get("bytes"), 64, "measured developmentArtifacts.bytes")
+    eq(measured["developmentArtifacts"].get("files"), 1, "measured developmentArtifacts.files")
+    eq(measured["developmentArtifacts"].get("complete"), True, "measured developmentArtifacts.complete")
+    eq(measured["artifactFootprint"].get("bytes"), 64, "measured artifactFootprint.bytes")
+    eq(measured["artifactFootprint"].get("files"), 1, "measured artifactFootprint.files")
+    ensure(any(entry.get("path") == ".pam-native/android" for entry in measured["artifactFootprint"]["entries"]),
+           "artifactFootprint.entries: %r" % measured["artifactFootprint"]["entries"])
+    code, stdout, stderr = run_pam(["clean", "--dry-run", "--json"], cwd=project)
+    _ok(code, stdout, stderr, "pam clean --dry-run --json")
+    preview = _json(stdout)
+    for key, value in (("schemaVersion", 1), ("resultCode", 1), ("operationCode", 1), ("projectTypeCode", 2),
+                       ("bytes", 64)):
+        eq(preview.get(key), value, "clean preview " + key)
+    ensure(os.path.isfile(artifact), "clean --dry-run removed the artifact")
+    code, stdout, stderr = run_pam(["clean", "--json"], cwd=project)
+    _ok(code, stdout, stderr, "pam clean --json")
+    cleaned = _json(stdout)
+    eq(cleaned.get("operationCode"), 2, "clean operationCode")
+    eq(cleaned.get("bytes"), 64, "clean bytes")
+    builds = [entry for entry in cleaned["entries"] if entry.get("path") == ".pam-native/android/app/build"]
+    ensure(builds, "clean entries: %r" % cleaned["entries"])
+    eq(builds[0].get("kindCode"), 2, "android build kindCode")
+    eq(builds[0].get("removed"), True, "android build removed")
+    ensure(not os.path.exists(os.path.join(project, ".pam-native/android/app/build")), "android build still exists")
+    ensure(os.path.isfile(os.path.join(project, "index.php")), "index.php was removed")
+
+
+@test
+def discovers_ecosystem_and_runs_extensible_project_commands(context):
+    code, stdout, stderr = run_pam(["packages", "--json"])
+    _ok(code, stdout, stderr, "pam packages --json")
+    catalog = _json(stdout)
+    eq(catalog.get("schema"), 1, "packages schema")
+    ensure(isinstance(catalog.get("packages"), list), "packages is not an array")
+    ensure(all("alias" not in package for package in catalog["packages"]), "a package has an alias")
+
+    project = _temp_dir(context, "custom-command")
+    _write(os.path.join(project, "pam.json"),
+           '{"schema":1,"type":5,"name":"commands","commands":{"app:greet":{"script":"bin/greet.php",'
+           '"description":"Greet from the app"},"make:report":{"script":"bin/greet.php",'
+           '"description":"Generate a report"}}}')
+    _write(os.path.join(project, "bin/greet.php"),
+           "<?php if ((getenv('PAM_BINARY') ?: '') === '') exit(71); echo 'hello '.($argv[1] ?? 'world').'!';\n")
+    code, stdout, stderr = run_pam(["commands", "--json"], cwd=project)
+    _ok(code, stdout, stderr, "pam commands --json")
+    commands = _json(stdout)
+    ensure(any(command.get("name") == "app:greet" for command in commands["commands"]), text(stdout))
+    code, stdout, stderr = run_pam(["app:greet", "PAM"], cwd=project)
+    _ok(code, stdout, stderr, "pam app:greet PAM")
+    eq(text(stdout), "hello PAM!", "app:greet")
+    code, stdout, stderr = run_pam(["make:report", "monthly"], cwd=project)
+    _ok(code, stdout, stderr, "pam make:report monthly")
+    eq(text(stdout), "hello monthly!", "make:report")
+
+
+@test
+def executes_composer_package_binary_commands_from_canonical_metadata(context):
+    project = _temp_dir(context, "package-binary-command")
+    pam_home = os.path.join(project, "pam-home")
+    os.makedirs(os.path.join(pam_home, "native"))
+    package = os.path.join(project, "vendor/pushinbr/tool")
+    _write(os.path.join(project, "pam.json"), '{"schema":1,"type":5,"name":"commands"}')
+    _write(os.path.join(package, "bin/pam-tool"),
+           "#!/bin/sh\nprintf 'cwd=%s\\n' \"$PWD\"\nprintf 'pam=%s\\n' \"$PAM_BINARY\"\n"
+           "printf 'args=%s|%s\\n' \"$1\" \"$2\"\nprintf 'phprc=%s\\n' \"${PHPRC-}\"\n"
+           "printf 'scan=%s\\n' \"${PHP_INI_SCAN_DIR-}\"\nprintf 'ld=%s\\n' \"${LD_LIBRARY_PATH-}\"\n"
+           "printf 'dyld=%s\\n' \"${DYLD_LIBRARY_PATH-}\"\nprintf 'native=%s\\n' \"${PAM_NATIVE_HOME-}\"\nexit 23\n",
+           0o755)
+    _write(os.path.join(package, "bin/pam-reentry"),
+           "#!/bin/sh\nexport LD_LIBRARY_PATH=/private/pam/lib\nexport DYLD_LIBRARY_PATH=/private/pam/lib\n"
+           "exec \"$PAM_BINARY\" \"$PWD/probe.php\"\n", 0o755)
+    _write(os.path.join(project, "probe.php"),
+           "<?php printf(\"ld=%s\\ndyld=%s\\npackage=%s\\n\", getenv('LD_LIBRARY_PATH') ?: '', "
+           "getenv('DYLD_LIBRARY_PATH') ?: '', getenv('PAM_PACKAGE_COMMAND') ?: '');\n")
+    _write(os.path.join(project, "vendor/composer/installed.json"),
+           '{"packages":[{"name":"pushinbr/tool","install-path":"../pushinbr/tool","extra":{"pam":{"commands":'
+           '{"tool:run":{"bin":"bin/pam-tool","arguments":["fixed"],"description":"Run the package tool"},'
+           '"tool:reentry":{"bin":"bin/pam-reentry","description":"Re-enter the packaged PHP launcher"}}}}}]}')
+
+    code, stdout, stderr = run_pam(["commands", "--names"], cwd=project)
+    _ok(code, stdout, stderr, "pam commands --names")
+    eq(text(stdout), "tool:reentry\ntool:run\n", "commands --names")
+
+    # The Rust test ran the binary itself: a release launcher would replace
+    # PAM_HOME, PHPRC and PHP_INI_SCAN_DIR before the binary sees them.
+    code, stdout, stderr = _run_direct(
+        ["tool:run", "value"], cwd=project,
+        env={"PAM_HOME": pam_home, "PHPRC": "/incompatible/php.ini", "PHP_INI_SCAN_DIR": "/incompatible/conf.d",
+             "LD_LIBRARY_PATH": "/private/pam/lib", "DYLD_LIBRARY_PATH": "/private/pam/lib"},
+    )
+    output = text(stdout)
+    eq(code, 23, "tool:run exit code (stdout=%s stderr=%s)" % (output, text(stderr)))
+    ensure("cwd=%s" % project in output, output)
+    ensure(any("pam=%s\n" % candidate in output for candidate in _pam_executables()),
+           "PAM_BINARY is not the pam binary (%r): %s" % (_pam_executables(), output))
+    for needle in ("args=fixed|value", "phprc=\n", "scan=\n", "ld=\n", "dyld=\n",
+                   "native=%s" % os.path.join(pam_home, "native")):
+        ensure(needle in output, "%r not in %s" % (needle, output))
+    code, stdout, stderr = run_pam(["tool:reentry"], cwd=project)
+    _ok(code, stdout, stderr, "pam tool:reentry")
+    eq(text(stdout), "ld=\ndyld=\npackage=\n", "tool:reentry")
+
+
+@test
+def native_package_commands_use_the_composer_sdk_instead_of_an_older_bundled_sdk(context):
+    project = _temp_dir(context, "native-composer-sdk")
+    package = os.path.join(project, "vendor/pushinbr/pam-native")
+    pam_home = os.path.join(project, "pam-home")
+    os.makedirs(os.path.join(pam_home, "native"))
+    _write(os.path.join(project, "pam.json"), '{"schema":1,"type":2,"name":"Native SDK path"}')
+    _write(os.path.join(package, "android/settings.gradle.kts"), "")
+    _write(os.path.join(package, "packages/native/bin/pam-native"), "#!/bin/sh\nprintf '%s\\n' \"$PAM_NATIVE_HOME\"\n",
+           0o755)
+    _write(os.path.join(project, "vendor/composer/installed.json"),
+           '{"packages":[{"name":"pushinbr/pam-native","install-path":"../pushinbr/pam-native","extra":{"pam":'
+           '{"commands":{"sdk:path":{"bin":"packages/native/bin/pam-native","description":"Inspect Native SDK path"}}}}}]}')
+    code, stdout, stderr = _run_direct(["sdk:path"], cwd=project, env={"PAM_HOME": pam_home, "PAM_NATIVE_HOME": None})
+    _ok(code, stdout, stderr, "sdk:path")
+    eq(text(stdout).strip(), package, "PAM_NATIVE_HOME without an explicit value")
+    explicit = os.path.join(project, "custom-sdk")
+    code, stdout, stderr = _run_direct(["sdk:path"], cwd=project, env={"PAM_HOME": pam_home, "PAM_NATIVE_HOME": explicit})
+    _ok(code, stdout, stderr, "sdk:path explicit")
+    eq(text(stdout).strip(), explicit, "explicit PAM_NATIVE_HOME")
+
+
+@test
+def production_certify_dispatches_to_the_project_native_certifier(context):
+    project = _temp_dir(context, "production-certify-command")
+    package = os.path.join(project, "vendor/pushinbr/native")
+    _write(os.path.join(project, "pam.json"), '{"schema":1,"type":3,"name":"native"}')
+    _write(os.path.join(package, "bin/certify"), "#!/bin/sh\nprintf 'certify=%s|%s' \"$1\" \"$2\"\n", 0o755)
+    _write(os.path.join(project, "vendor/composer/installed.json"),
+           '{"packages":[{"name":"pushinbr/pam-native","install-path":"../pushinbr/native","extra":{"pam":'
+           '{"commands":{"production:certify":{"bin":"bin/certify","arguments":["strict"],'
+           '"description":"Certify production"}}}}}]}')
+    code, stdout, stderr = run_pam(["production", "certify", "--platform", "android"], cwd=project)
+    _ok(code, stdout, stderr, "pam production certify")
+    eq(text(stdout), "certify=strict|--platform", "stdout")
+
+
+@test
+def composer_packages_can_own_contextual_product_commands(context):
+    project = _temp_dir(context, "contextual-package-command")
+    _write(os.path.join(project, "pam.json"), '{"schema":1,"type":5,"name":"product"}')
+    _write(os.path.join(project, "vendor/pushinbr/product/bin/dev.php"),
+           "<?php echo 'package-dev '.($argv[1] ?? '');\n")
+    _write(os.path.join(project, "vendor/composer/installed.json"),
+           '{"packages":[{"name":"pushinbr/product","install-path":"../pushinbr/product","extra":{"pam":'
+           '{"commands":{"dev":{"script":"bin/dev.php","description":"Develop the product"}}}}}]}')
+    code, stdout, stderr = run_pam(["dev", "custom"], cwd=project)
+    _ok(code, stdout, stderr, "pam dev custom")
+    eq(text(stdout), "package-dev custom", "stdout")
+
+
+@test
+def exposes_native_diagnostics_and_builds_a_portable_bundle(context):
+    hello = fixture("hello.php")
+    code, stdout, stderr = run_pam(["diagnostics", hello])
+    _ok(code, stdout, stderr, "pam diagnostics")
+    snapshot = _json(stdout)
+    eq(snapshot.get("schemaVersion"), 1, "schemaVersion")
+    eq(snapshot.get("surfaceCode"), 1, "surfaceCode")
+    ensure(isinstance(snapshot.get("capturedAtUnixMs"), int) and snapshot["capturedAtUnixMs"] >= 0,
+           "capturedAtUnixMs: %r" % snapshot.get("capturedAtUnixMs"))
+    allocated = (snapshot.get("memory") or {}).get("allocatedBytes")
+    ensure(isinstance(allocated, int) and not isinstance(allocated, bool) and allocated >= 0,
+           "memory.allocatedBytes: %r" % allocated)
+    eq((snapshot.get("fibers") or {}).get("pending"), 0, "fibers.pending")
+    for command, key in (("heap", "allocatedBytes"), ("fibers", "pending"), ("connections", "httpDispatches"),
+                         ("profile", "profiles"), ("trace", "events")):
+        code, stdout, stderr = run_pam([command, hello])
+        _ok(code, stdout, stderr, command)
+        value = _json(stdout, command)
+        ensure(isinstance(value, dict) and key in value, "%s: %s" % (command, text(stdout)[:500]))
+
+    project = _temp_dir(context, "build-project")
+    bundle = _temp_dir(context, "build-bundle")
+    os.mkdir(project)
+    shutil.copy(hello, os.path.join(project, "index.php"))
+    _write(os.path.join(project, "pam.json"), '{"schema":1,"type":5,"name":"portable-test","version":"1.2.3"}')
+    code, stdout, stderr = run_pam(["build", project, "--output", bundle], timeout=300)
+    _ok(code, stdout, stderr, "pam build")
+    ensure(os.path.isfile(os.path.join(bundle, "manifest.json")), "bundle has no manifest.json")
+    manifest = _read_json(os.path.join(bundle, "manifest.json"))
+    library = manifest.get("phpLibrary")
+    ensure(isinstance(library, str), "phpLibrary: %r" % library)
+    ensure(library == "embedded" or os.path.isfile(os.path.join(bundle, library)),
+           "invalid bundled PHP library: %s" % library)
+    bundled = subprocess.run([os.path.join(bundle, "bin/pam-run")], stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=60)
+    _ok(bundled.returncode, bundled.stdout, bundled.stderr, "bundle bin/pam-run")
+    eq(text(bundled.stdout), "Hello from PHP!\n", "bundled stdout")
+    code, stdout, stderr = run_pam(["package"], cwd=project, timeout=300)
+    _ok(code, stdout, stderr, "pam package")
+    archive = os.path.join(project, "dist/portable-test-1.2.3-linux-%s.tar.gz" % platform.machine())
+    checksum = _read(archive + ".sha256")
+    eq(checksum.split()[0], sha256_hex(_read(archive, True)), "archive checksum")
+
+
+@test
+def exposes_the_script_path_and_arguments_to_php(context):
+    script = os.path.realpath(fixture("context.php"))
+    code, stdout, stderr = run_pam([script, "first", "second"])
+    _ok(code, stdout, stderr)
+    eq(text(stdout), "%s\nfirst,second\n" % script, "stdout")
+
+
+@test
+def propagates_php_exit_codes(context):
+    code, stdout, stderr = run_pam([fixture("exit.php")])
+    eq(code, 7, "exit code (stdout=%s stderr=%s)" % (text(stdout), text(stderr)))
+
+
+@test
+def fails_for_invalid_php(context):
+    code, stdout, stderr = run_pam([fixture("syntax-error.php")])
+    ensure(code != 0, "invalid PHP exited 0")
+    ensure("Parse error" in text(stdout) + text(stderr), text(stdout) + text(stderr))
+
+
+@test
+def reports_a_missing_script_with_ex_noinput(context):
+    code, stdout, stderr = run_pam(["tests/fixtures/missing.php"], cwd=lib.WORKSPACE["root"])
+    eq(code, 66, "exit code (stderr=%s)" % text(stderr))
+    ensure("cannot open" in text(stderr), text(stderr))
+    ensure("Verify: pam doctor" in text(stderr), text(stderr))
+
+
+@test
+def exposes_stable_structured_error_envelopes(context):
+    code, stdout, stderr = run_pam(["--json-errors", "missing-script.php"])
+    eq(code, 66, "exit code")
+    eq(stderr, b"", "stderr")
+    error = _json(stdout)
+    eq(error.get("schema"), 1, "schema")
+    eq(error.get("errorCode"), 1, "errorCode")
+    eq(error.get("exitCode"), 66, "exitCode")
+    ensure("missing-script.php" in error.get("message", ""), "message: %r" % error.get("message"))
+    ensure("check that the path" in error.get("remediation", ""), "remediation: %r" % error.get("remediation"))
+    eq(error.get("verificationCommand"), "pam doctor", "verificationCommand")
+    code, stdout, stderr = run_pam(["--json-errors", "benchmark"])
+    eq(code, 70, "benchmark usage exit code")
+    usage = _json(stdout)
+    eq(usage.get("errorCode"), 5, "usage errorCode")
+    ensure("pam help" in usage.get("remediation", ""), "usage remediation: %r" % usage.get("remediation"))
+    eq(usage.get("verificationCommand"), "pam --help", "usage verificationCommand")
+
+
+@test
+def exposes_the_authoritative_machine_readable_cli_catalog(context):
+    code, catalog_bytes, stderr = run_pam(["catalog", "--json"])
+    _ok(code, catalog_bytes, stderr, "pam catalog --json")
+    catalog = _json(catalog_bytes)
+    eq(catalog.get("schemaVersion"), 1, "schemaVersion")
+    commands = catalog["commands"]
+    ensure(len(commands) >= 60, "only %d commands" % len(commands))
+    for name, group, supports in (("doctor", 1, True), ("dev", 2, False), ("extensions", 4, True),
+                                  ("plan", 2, True)):
+        ensure(any(c.get("name") == name and c.get("groupCode") == group and c.get("supportsJson") is supports
+                   for c in commands), "no %s command with groupCode %d supportsJson %s" % (name, group, supports))
+    ensure(all(isinstance(c.get("groupCode"), int) and 1 <= c["groupCode"] <= 9
+               and isinstance(c.get("groupLabel"), str) and c["groupLabel"] for c in commands),
+           "a command has an invalid group")
+
+    code, stdout, stderr = run_pam(["catalog", "--schema"])
+    _ok(code, stdout, stderr, "catalog --schema")
+    schema = _json(stdout)
+    eq(schema.get("$schema"), "https://json-schema.org/draft/2020-12/schema", "$schema")
+    eq(schema["properties"]["schemaVersion"].get("const"), 1, "schemaVersion const")
+    eq(schema["$defs"]["command"]["properties"]["groupCode"].get("enum"), list(range(1, 10)), "groupCode enum")
+    code, stdout, stderr = run_pam(["catalog", "--compat-schema"])
+    _ok(code, stdout, stderr, "catalog --compat-schema")
+    compat_schema = _json(stdout)
+    eq(compat_schema["properties"]["schemaVersion"].get("const"), 1, "compat schemaVersion const")
+    eq(compat_schema["$defs"]["change"]["properties"]["changeCode"].get("enum"), [1, 2, 3], "changeCode enum")
+
+    directory = _temp_dir(context, "cli-catalog-validation")
+    os.makedirs(directory)
+    saved = os.path.join(directory, "catalog.json")
+    _write(saved, catalog_bytes)
+    code, stdout, stderr = run_pam(["catalog", "--validate", saved, "--json"])
+    _ok(code, stdout, stderr, "catalog --validate")
+    validation = _json(stdout)
+    eq(validation.get("valid"), True, "valid")
+    eq(validation.get("commandCount"), len(commands), "commandCount")
+    code, stdout, stderr = run_pam(["catalog", "--compat", saved, saved, "--json"])
+    _ok(code, stdout, stderr, "catalog --compat same")
+    compatible = _json(stdout)
+    eq(compatible.get("compatible"), True, "compatible")
+    eq(compatible.get("changes"), [], "changes")
+
+    breaking = json.loads(catalog_bytes)
+    breaking["commands"].pop(0)
+    breaking["commands"][0]["groupCode"] = 9
+    breaking["commands"][0]["groupLabel"] = "Advanced"
+    index = next(i for i, c in enumerate(breaking["commands"]) if c.get("supportsJson") is True)
+    breaking["commands"][index]["supportsJson"] = False
+    breaking_path = os.path.join(directory, "breaking.json")
+    _write(breaking_path, serde_compact(breaking))
+    code, stdout, stderr = run_pam(["catalog", "--compat", saved, breaking_path, "--json"])
+    eq(code, 1, "breaking compat exit code (stderr=%s)" % text(stderr))
+    incompatible = _json(stdout)
+    eq(incompatible.get("compatible"), False, "incompatible")
+    eq([change["changeCode"] for change in incompatible["changes"]], [1, 2, 3], "changeCodes")
+
+    additive = json.loads(catalog_bytes)
+    additive["commands"].append({"name": "future-command", "summary": "Additive capability", "groupCode": 9,
+                                 "groupLabel": "Advanced", "supportsJson": True})
+    additive_path = os.path.join(directory, "additive.json")
+    _write(additive_path, serde_compact(additive))
+    code, stdout, stderr = run_pam(["catalog", "--compat", saved, additive_path])
+    _ok(code, stdout, stderr, "catalog --compat additive")
+
+    mismatched = json.loads(catalog_bytes)
+    mismatched["commands"][0]["groupLabel"] = "Advanced"
+    mismatched_path = os.path.join(directory, "mismatched.json")
+    _write(mismatched_path, serde_compact(mismatched))
+    code, _, stderr = run_pam(["catalog", "--validate", mismatched_path])
+    ensure(code != 0, "a mismatched groupLabel validated")
+    ensure("does not match groupCode" in text(stderr), text(stderr))
+
+    duplicate = json.loads(catalog_bytes)
+    duplicate["commands"].append(dict(duplicate["commands"][0]))
+    duplicate_path = os.path.join(directory, "duplicate.json")
+    _write(duplicate_path, serde_compact(duplicate))
+    code, _, stderr = run_pam(["catalog", "--validate", duplicate_path])
+    ensure(code != 0, "a duplicate command validated")
+    ensure("duplicate CLI command" in text(stderr), text(stderr))
+
+    link = os.path.join(directory, "catalog-link.json")
+    os.symlink(saved, link)
+    code, _, stderr = run_pam(["catalog", "--validate", link])
+    ensure(code != 0, "a symlinked catalog validated")
+    ensure("non-symlink" in text(stderr), text(stderr))
+
+    code, _, stderr = run_pam(["catalog"])
+    ensure(code != 0, "bare pam catalog succeeded")
+    ensure("catalog requires" in text(stderr), text(stderr))
+
+
+@test
+def automatically_loads_composer_with_a_custom_vendor_directory(context):
+    code, stdout, stderr = run_pam([fixture("composer-app/index.php")])
+    _ok(code, stdout, stderr)
+    eq(text(stdout), "Composer autoload works\n", "stdout")
+
+
+@test
+def runs_fibers_and_isolated_process_tasks(context):
+    code, stdout, stderr = run_pam([fixture("async.php")])
+    _ok(code, stdout, stderr)
+    payload = _json(stdout)
+    eq(payload.get("concurrent"), True, "concurrent")
+    eq(payload.get("cancelled"), True, "cancelled")
+    ensure(isinstance(payload.get("boundedDuration"), (int, float)) and payload["boundedDuration"] >= 0.18,
+           "boundedDuration: %r" % payload.get("boundedDuration"))
+    eq(payload.get("boundedProcesses"), ["one", "two"], "boundedProcesses")
+    eq(payload.get("context"), "fiber-context", "context")
+    eq(payload.get("deadlineExpired"), True, "deadlineExpired")
+    ensure(isinstance(payload.get("dns"), list) and payload["dns"], "dns: %r" % payload.get("dns"))
+    eq(payload.get("process"), "ISOLATED", "process")
+    eq(payload.get("processes"), ["one", "two"], "processes")
+    eq(payload.get("processesConcurrent"), True, "processesConcurrent")
+    eq(payload.get("stdoutBytes"), 1024, "stdoutBytes")
+    eq(payload.get("stdoutTruncated"), True, "stdoutTruncated")
+    eq(payload.get("signalHandlerRegistered"), payload.get("signalSupported"), "signalHandlerRegistered (%r)" % payload)
+    eq(payload.get("signalStateRestored"), True, "signalStateRestored (%r)" % payload)
+    eq(payload.get("stream"), ["stream-ready", "written"], "stream")
+    eq(payload.get("successful"), True, "successful")
+    eq(payload.get("timedOut"), 2, "timedOut")
+    eq(payload.get("values"), ["first", "second"], "values")
+
+
+@test
+def handles_bounded_adapter_queues_and_fragmented_nats_frames(context):
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(30)
+    context.defer(listener.close)
+    port = listener.getsockname()[1]
+    errors = []
+
+    def mock():
+        try:
+            stream, _ = listener.accept()
+            with stream:
+                stream.settimeout(3)
+                stream.sendall(b"INFO {}\r\n")
+                received = b""
+                while True:
+                    chunk = stream.recv(1024)
+                    ensure(chunk, "NATS client disconnected before publish")
+                    received += chunk
+                    start = received.find(b"PUB pam.ws ")
+                    if start < 0:
+                        continue
+                    end = received.find(b"\r\n", start)
+                    if end < 0:
+                        continue
+                    length = int(received[start:end].split()[-1])
+                    payload_start = end + 2
+                    if len(received) >= payload_start + length + 2:
+                        payload = received[payload_start:payload_start + length]
+                        break
+                frame = ("MSG pam.ws 1 %d\r\n" % len(payload)).encode()
+                for part in (frame, payload[:3], payload[3:], b"\r\n"):
+                    stream.sendall(part)
+                    time.sleep(0.002)
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    thread = threading.Thread(target=mock, daemon=True)
+    thread.start()
+    code, stdout, stderr = run_pam([fixture("adapters.php"), str(port)])
+    thread.join(35)
+    if errors:
+        raise errors[0]
+    _ok(code, stdout, stderr)
+    payload = _json(stdout)
+    eq(payload["memory"][0].get("payload"), "second", "memory[0]")
+    eq(payload["memory"][1].get("payload"), "third", "memory[1]")
+    eq(payload["nats"][0].get("channel"), "broadcast", "nats[0].channel")
+    eq(payload["nats"][0].get("payload"), '{"value":"fragmented"}', "nats[0].payload")
+
+
+@test
+def exposes_inspect_routes_exec_help_and_version_commands(context):
+    code, stdout, stderr = run_pam(["inspect", fixture("hello.php")])
+    _ok(code, stdout, stderr, "inspect")
+    information = _json(stdout)
+    eq(information.get("sapi"), "embed", "sapi")
+    ensure(isinstance(information.get("phpVersionId"), int) and information["phpVersionId"] >= 80400,
+           "phpVersionId: %r" % information.get("phpVersionId"))
+    eq(information.get("nativeAbiVersion"), 1, "nativeAbiVersion")
+
+    require_vendor()
+    code, stdout, stderr = run_pam(["routes", fixture("server.php")], env={"PAM_TEST_PORT": "3000"})
+    _ok(code, stdout, stderr, "routes")
+    routes = _json(stdout)
+    ensure(isinstance(routes, list) and any(
+        r.get("method") == "GET" and r.get("path") == "/ping" and r.get("kind") == 4 for r in routes),
+        "routes: %s" % text(stdout)[:500])
+
+    code, stdout, stderr = run_pam(["exec", fixture("hello.php")])
+    _ok(code, stdout, stderr, "exec")
+    eq(text(stdout), "Hello from PHP!\n", "exec stdout")
+
+    code, stdout, stderr = run_pam(["--help"])
+    _ok(code, stdout, stderr, "--help")
+    help_text = text(stderr)
+    ensure("PHP ALWAYS IN MEMORY" in help_text, help_text[:500])
+    ensure("benchmark" in help_text, help_text[:500])
+    ensure("\x1b[" not in help_text, "captured help must not contain ANSI escapes")
+
+    checks = (
+        (["help", "start"], ("PAM / START", "--admin-address IP:PORT", "$ pam start index.php --workers 4")),
+        (["help", "octane:start"], ("PAM / OCTANE:START", "--host ADDRESS")),
+        (["help", "plan"], ("PAM / PLAN", "without starting the daemon")),
+        (["init", "--help"], ("native-ui, or product", "--template native-ui")),
+        (["help", "timeline"], ("Chrome Trace Event JSON",)),
+    )
+    for arguments, needles in checks:
+        code, stdout, stderr = run_pam(arguments)
+        _ok(code, stdout, stderr, " ".join(arguments))
+        for needle in needles:
+            ensure(needle in text(stderr), "pam %s: %r not in %s" % (" ".join(arguments), needle, text(stderr)[:800]))
+
+    code, stdout, stderr = run_pam(["--version"])
+    _ok(code, stdout, stderr, "--version")
+    ensure(text(stdout).startswith("pam "), text(stdout))
+
+
+@test
+def exports_a_bounded_redacted_cross_surface_timeline(context):
+    directory = _temp_dir(context, "timeline-export")
+    os.mkdir(directory)
+    snapshot = os.path.join(directory, "native-snapshot.json")
+    output = os.path.join(directory, "native-trace.json")
+    _write(snapshot,
+           '{"schemaVersion":1,"surfaceCode":2,"capturedAtUnixMs":1234,"timeline":[{"kindCode":5,"durationMicros":42,'
+           '"failed":false,"methodCode":1,"statusCode":204,"requestBytes":0,"responseBytes":17,'
+           '"label":"private-label","url":"https://secret.example/private"}]}')
+    code, stdout, stderr = run_pam(["timeline", snapshot, "--output", output])
+    _ok(code, stdout, stderr, "timeline")
+    trace = _read(output)
+    for needle in ('"traceEvents"', "native.network", '"method_code": 1', '"status_code": 204',
+                   '"response_bytes": 17'):
+        ensure(needle in trace, "%r not in %s" % (needle, trace[:800]))
+    ensure("private-label" not in trace, "the trace leaks the label")
+    ensure("secret.example" not in trace, "the trace leaks the URL")
+    code, _, _ = run_pam(["timeline", snapshot, "--output", output])
+    ensure(code != 0, "timeline evidence must not be overwritten")
+
+
+@test
+def product_commands_are_not_compiled_into_the_runtime_catalog(context):
+    code, stdout, stderr = run_pam(["catalog", "--json"])
+    _ok(code, stdout, stderr)
+    names = [c.get("name") for c in _json(stdout)["commands"] if isinstance(c.get("name"), str)]
+    ensure("desktop" not in names, "desktop is in the catalog")
+    ensure("registry" not in names, "registry is in the catalog")
+
+
+@test
+def rejects_unbounded_top_lag_warning_thresholds_before_connecting(context):
+    for value in ("0", "60001", "invalid"):
+        code, _, stderr = run_pam(["top", "http://127.0.0.1:9", "--lag-warn-ms", value])
+        ensure(code != 0, "--lag-warn-ms %s accepted" % value)
+        ensure("lag-warn-ms" in text(stderr), text(stderr))
+
+
+@test
+def accepts_top_json_before_or_after_the_admin_url(context):
+    for arguments in (["top", "--json", "--iterations", "0", "http://127.0.0.1:9"],
+                      ["top", "http://127.0.0.1:9", "--json", "--iterations", "0"]):
+        code, _, stderr = run_pam(arguments)
+        ensure(code != 0, "%r succeeded" % arguments)
+        ensure("must be positive" in text(stderr), "%r: %s" % (arguments, text(stderr)))
+        ensure("unknown top option" not in text(stderr), "%r: %s" % (arguments, text(stderr)))
+
+
+@test
+def doctor_uses_embed_without_requiring_a_php_cli(context):
+    code, stdout, stderr = _run_direct(["doctor", fixture("hello.php")], env={"PATH": "/pam-doctor-no-system-tools"})
+    _ok(code, stdout, stderr, "pam doctor")
+    report = text(stdout)
+    ensure("[ok] PHP Embed version:" in report, report)
+    ensure("PHP CLI comparison unavailable" in report and "Pam uses PHP Embed directly" in report, report)
+
+
+@test
+def exposes_structured_doctor_and_offline_update_checks(context):
+    code, stdout, stderr = run_pam(["doctor", fixture("hello.php"), "--json"])
+    _ok(code, stdout, stderr, "doctor --json")
+    report = _json(stdout)
+    for key, value in (("schema", 1), ("schemaVersion", 1), ("resultCode", 1), ("healthy", True)):
+        eq(report.get(key), value, key)
+    ensure(isinstance(report.get("target"), str), "target: %r" % report.get("target"))
+    action = report["nextActions"][0]
+    eq(action.get("actionCode"), 1, "nextActions[0].actionCode")
+    eq(action["arguments"][0], report["target"], "nextActions[0].arguments[0]")
+    ensure("hello.php" in action.get("command", ""), "nextActions[0].command: %r" % action.get("command"))
+    ensure("PHP Embed version" in report.get("diagnostics", ""), "diagnostics: %r" % report.get("diagnostics"))
+    code, stdout, stderr = run_pam(["self-update", "v" + _pam_version(), "--check"])
+    _ok(code, stdout, stderr, "self-update --check")
+    ensure("is up to date" in text(stdout), text(stdout))
+
+
+@test
+def exposes_the_exact_versioned_doctor_schema_offline(context):
+    code, stdout, stderr = run_pam(["doctor", "--schema"])
+    _ok(code, stdout, stderr, "doctor --schema")
+    schema = _json(stdout)
+    eq(schema.get("$schema"), "https://json-schema.org/draft/2020-12/schema", "$schema")
+    eq(schema["properties"]["schemaVersion"].get("const"), 1, "schemaVersion const")
+    eq(schema["properties"]["resultCode"].get("enum"), [1, 2], "resultCode enum")
+    eq(schema["$defs"]["action"]["properties"]["actionCode"].get("enum"), [1, 2, 3], "actionCode enum")
+    eq(schema.get("additionalProperties"), False, "additionalProperties")
+    for arguments in (["doctor", "--schema", "--json"], ["doctor", "--schema", "--ci"], ["doctor", "--schema", "."]):
+        code, _, stderr = run_pam(arguments)
+        ensure(code != 0, "%r succeeded" % arguments)
+        ensure("doctor --schema must be used alone" in text(stderr), "%r: %s" % (arguments, text(stderr)))
+
+
+# Ed25519 (RFC 8032 reference arithmetic): the Rust test signed with
+# ed25519-dalek; Python's stdlib has no Ed25519.
+_P = 2 ** 255 - 19
+_L = 2 ** 252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _ed_add(a, b):
+    x = (a[1] - a[0]) * (b[1] - b[0]) % _P
+    y = (a[1] + a[0]) * (b[1] + b[0]) % _P
+    c = 2 * a[3] * b[3] * _D % _P
+    d = 2 * a[2] * b[2] % _P
+    e, f, g, h = y - x, d - c, d + c, y + x
+    return (e * f % _P, g * h % _P, f * g % _P, e * h % _P)
+
+
+def _ed_mul(scalar, point):
+    result = (0, 1, 1, 0)
+    while scalar > 0:
+        if scalar & 1:
+            result = _ed_add(result, point)
+        point = _ed_add(point, point)
+        scalar >>= 1
+    return result
+
+
+def _ed_base():
+    y = 4 * pow(5, _P - 2, _P) % _P
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _SQRT_M1 % _P
+    if x & 1:
+        x = _P - x
+    return (x, y, 1, x * y % _P)
+
+
+def _ed_compress(point):
+    inverse = pow(point[2], _P - 2, _P)
+    x, y = point[0] * inverse % _P, point[1] * inverse % _P
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def _ed_expand(seed):
+    digest = hashlib.sha512(seed).digest()
+    scalar = int.from_bytes(digest[:32], "little")
+    scalar &= (1 << 254) - 8
+    scalar |= 1 << 254
+    return scalar, digest[32:]
+
+
+def _ed_public(seed):
+    return _ed_compress(_ed_mul(_ed_expand(seed)[0], _ed_base()))
+
+
+def _ed_sign(seed, message):
+    scalar, prefix = _ed_expand(seed)
+    public = _ed_compress(_ed_mul(scalar, _ed_base()))
+    nonce = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % _L
+    commitment = _ed_compress(_ed_mul(nonce, _ed_base()))
+    challenge = int.from_bytes(hashlib.sha512(commitment + public + message).digest(), "little") % _L
+    return commitment + ((nonce + challenge * scalar) % _L).to_bytes(32, "little")
+
+
+def _serde_pretty(value):
+    return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False).encode("utf-8")
+
+
+@test
+def verifies_signed_clean_host_distribution_evidence_offline(context):
+    directory = _temp_dir(context, "distribution-evidence")
+    artifact = os.path.join(directory, "files/pam.tar.zst")
+    baseline_artifact = os.path.join(directory, "files/pam-baseline.tar.zst")
+    inventory = os.path.join(directory, "files/sbom.spdx.json")
+    provenance_inventory = os.path.join(directory, "files/provenance.sha256")
+    provenance_bundle = os.path.join(directory, "attestations/bundle.json")
+    _write(artifact, b"immutable-package")
+    _write(baseline_artifact, b"immutable-baseline")
+    _write(inventory, b'{"spdxVersion":"SPDX-2.3"}')
+    _write(provenance_bundle, b"signed attestation fixture")
+    _write(provenance_inventory, "%s  attestations/bundle.json\n" % sha256_hex(b"signed attestation fixture"))
+    artifact_bytes = _read(artifact, True)
+    baseline_bytes = _read(baseline_artifact, True)
+    inventory_bytes = _read(inventory, True)
+    provenance_bytes = _read(provenance_inventory, True)
+    seed = bytes([17] * 32)
+    public = _ed_public(seed)
+
+    def sign(manifest):
+        manifest.pop("manifestSignature", None)
+        manifest["manifestSignature"] = base64.b64encode(_ed_sign(seed, serde_compact(manifest))).decode()
+
+    def entry(path, data):
+        return {"path": path, "sha256": sha256_hex(data), "bytes": len(data)}
+
+    manifest = {
+        "schemaVersion": 1, "surfaceCode": 1, "platformCode": 1, "architectureCode": 1, "packageCode": 1,
+        "revision": "0123456789abcdef0123456789abcdef01234567",
+        "baselineRevision": "89abcdef0123456789abcdef0123456789abcdef",
+        "hostImage": "ubuntu-24.04@sha256:fixture",
+        "generatedAtUnixMs": 1800000000000,
+        "artifact": entry("files/pam.tar.zst", artifact_bytes),
+        "baselineArtifact": entry("files/pam-baseline.tar.zst", baseline_bytes),
+        "dependencyInventory": entry("files/sbom.spdx.json", inventory_bytes),
+        "provenanceInventory": entry("files/provenance.sha256", provenance_bytes),
+        "installedBytes": 4096, "launchMillis": 30, "firstSuccessMillis": 45,
+        "signingIdentitySha256": sha256_hex(public),
+        "signingPublicKey": base64.b64encode(public).decode(),
+        "checks": [{"checkCode": c, "resultCode": 1, "durationMillis": c * 10} for c in range(1, 8)],
+    }
+    sign(manifest)
+    manifest_path = os.path.join(directory, "distribution.json")
+    _write(manifest_path, _serde_pretty(manifest))
+
+    code, stdout, stderr = run_pam(["distribution:verify", manifest_path, "--json"])
+    _ok(code, stdout, stderr, "distribution:verify")
+    result = _json(stdout)
+    for key in ("schemaVersion", "resultCode", "surfaceCode", "platformCode", "packageCode"):
+        eq(result.get(key), 1, key)
+    eq(result.get("signingIdentitySha256"), manifest["signingIdentitySha256"], "signingIdentitySha256")
+
+    _write(provenance_bundle, b"tampered attestation fixture")
+    code, _, stderr = run_pam(["distribution:verify", manifest_path])
+    ensure(code != 0, "tampered provenance verified")
+    ensure("provenance entry SHA-256 mismatch" in text(stderr), text(stderr))
+    _write(provenance_bundle, b"signed attestation fixture")
+
+    draft = dict(manifest)
+    for field in ("signingIdentitySha256", "signingPublicKey", "manifestSignature"):
+        draft.pop(field)
+    draft_path = os.path.join(directory, "draft.json")
+    key_path = os.path.join(directory, "evidence.key")
+    signed_path = os.path.join(directory, "signed-by-pam.json")
+    _write(draft_path, _serde_pretty(draft))
+    _write(key_path, base64.b64encode(seed).decode(), 0o600)
+    code, stdout, stderr = run_pam(["distribution:sign", draft_path, "--key", key_path, "--output", signed_path])
+    _ok(code, stdout, stderr, "distribution:sign")
+    produced = _read(signed_path, True)
+    ensure(seed not in produced, "the signed manifest holds the private key")
+    eq(_json(produced).get("signingIdentitySha256"), manifest["signingIdentitySha256"], "produced identity")
+    code, stdout, stderr = run_pam(["distribution:verify", signed_path])
+    _ok(code, stdout, stderr, "verify the pam-signed manifest")
+    code, _, stderr = run_pam(["distribution:sign", draft_path, "--key", key_path, "--output", signed_path])
+    ensure(code != 0, "distribution:sign overwrote its output")
+    ensure("refusing to overwrite" in text(stderr), text(stderr))
+    os.chmod(key_path, 0o644)
+    code, _, stderr = run_pam(["distribution:sign", draft_path, "--key", key_path, "--output",
+                               os.path.join(directory, "insecure.json")])
+    ensure(code != 0, "a world-readable key was accepted")
+    ensure("permissions" in text(stderr), text(stderr))
+
+    signed_manifest = json.loads(json.dumps(manifest))
+    manifest["installedBytes"] = 8192
+    _write(manifest_path, serde_compact(manifest))
+    code, _, stderr = run_pam(["distribution:verify", manifest_path])
+    ensure(code != 0, "a forged manifest verified")
+    ensure("manifestSignature did not verify" in text(stderr), text(stderr))
+    manifest = signed_manifest
+    _write(manifest_path, serde_compact(manifest))
+
+    _write(artifact, b"tampered-package")
+    code, _, stderr = run_pam(["distribution:verify", manifest_path])
+    ensure(code != 0, "a tampered artifact verified")
+    ensure("byte size does not match" in text(stderr), text(stderr))
+    _write(artifact, artifact_bytes)
+
+    manifest["artifact"]["path"] = "../outside.tar.zst"
+    sign(manifest)
+    _write(manifest_path, serde_compact(manifest))
+    code, _, stderr = run_pam(["distribution:verify", manifest_path])
+    ensure(code != 0, "a traversal path verified")
+    ensure("canonical relative path" in text(stderr), text(stderr))
+
+    manifest["artifact"]["path"] = "files/pam.tar.zst"
+    manifest["checks"][6]["resultCode"] = 2
+    sign(manifest)
+    _write(manifest_path, serde_compact(manifest))
+    code, _, stderr = run_pam(["distribution:verify", manifest_path])
+    ensure(code != 0, "a failed gate verified")
+    ensure("did not pass" in text(stderr), text(stderr))
+
+
+@test
+def validates_doctor_reports_offline_and_rejects_tampering(context):
+    directory = _temp_dir(context, "doctor-contract")
+    os.makedirs(directory)
+    report_path = os.path.join(directory, "doctor.json")
+    code, doctor, stderr = run_pam(["doctor", fixture("hello.php"), "--json"])
+    _ok(code, doctor, stderr, "doctor --json")
+    _write(report_path, doctor)
+    code, stdout, stderr = run_pam(["doctor", "--validate", report_path])
+    _ok(code, stdout, stderr, "doctor --validate")
+
+    report = _json(doctor)
+    report["unexpected"] = True
+    _write(report_path, serde_compact(report))
+    code, _, stderr = run_pam(["doctor", "--validate", report_path])
+    ensure(code != 0, "an unknown field validated")
+    ensure("fields do not match" in text(stderr), text(stderr))
+
+    report.pop("unexpected")
+    report["healthy"] = False
+    _write(report_path, serde_compact(report))
+    code, _, stderr = run_pam(["doctor", "--validate", report_path])
+    ensure(code != 0, "an inconsistent report validated")
+    ensure("inconsistent" in text(stderr), text(stderr))
+
+    _write(report_path, b" " * (1024 * 1024 + 1))
+    code, _, stderr = run_pam(["doctor", "--validate", report_path])
+    ensure(code != 0, "an oversized report validated")
+    ensure("1048576-byte" in text(stderr), text(stderr))
+
+    real = os.path.join(directory, "real.json")
+    link = os.path.join(directory, "linked.json")
+    _write(real, doctor)
+    os.symlink(real, link)
+    code, _, stderr = run_pam(["doctor", "--validate", link])
+    ensure(code != 0, "a symlinked report validated")
+    ensure("non-symlink" in text(stderr), text(stderr))
+
+
+@test
+def doctor_reports_project_target_paths_and_reclaimable_artifacts(context):
+    directory = _temp_dir(context, "doctor-project-context")
+    _write(os.path.join(directory, "pam.json"), '{"schema":1,"type":5,"name":"doctor-fixture","version":"0.1.0"}')
+    _write(os.path.join(directory, "target/debug/cache.bin"), bytes(64))
+    code, stdout, stderr = run_pam(["doctor", "--json"], cwd=directory)
+    _ok(code, stdout, stderr, "doctor --json")
+    report = _json(stdout)
+    project = report["project"]
+    eq(project.get("typeCode"), 5, "project.typeCode")
+    eq(project.get("typeLabel"), "PAM Runtime", "project.typeLabel")
+    eq(project["developmentArtifacts"].get("bytes"), 64, "developmentArtifacts.bytes")
+    eq(project["developmentArtifacts"].get("files"), 1, "developmentArtifacts.files")
+    ensure(any(e.get("path") == "target" for e in project["developmentArtifacts"]["entries"]),
+           "entries: %r" % project["developmentArtifacts"]["entries"])
+    ensure(str(project["paths"].get("manifest")).endswith("pam.json"), "paths.manifest: %r" % project["paths"])
+    eq(report["nextActions"][0].get("arguments"), ["dev"], "nextActions[0].arguments")
+    eq(report["nextActions"][0].get("verificationCommand"), "pam doctor --json", "nextActions[0].verificationCommand")
+    report_path = os.path.join(directory, "doctor-report.json")
+    _write(report_path, stdout)
+    code, out, stderr = run_pam(["doctor", "--validate", report_path])
+    _ok(code, out, stderr, "doctor --validate")
+
+
+@test
+def info_reports_runtime_target_artifacts_without_changing_the_legacy_native_field(context):
+    directory = _temp_dir(context, "info-runtime-artifacts")
+    _write(os.path.join(directory, "pam.json"), '{"schema":1,"type":5,"name":"runtime-fixture","version":"0.1.0"}')
+    _write(os.path.join(directory, "target/debug/cache.bin"), bytes(64))
+    code, stdout, stderr = run_pam(["info", "--json"], cwd=directory)
+    _ok(code, stdout, stderr, "info --json")
+    report = _json(stdout)
+    eq(report.get("type"), 5, "type")
+    eq(report["developmentArtifacts"].get("exists"), False, "developmentArtifacts.exists")
+    eq(report["developmentArtifacts"].get("bytes"), 0, "developmentArtifacts.bytes")
+    eq(report["artifactFootprint"].get("bytes"), 64, "artifactFootprint.bytes")
+    eq(report["artifactFootprint"].get("files"), 1, "artifactFootprint.files")
+    eq(report["artifactFootprint"].get("complete"), True, "artifactFootprint.complete")
+    ensure(any(e.get("path") == "target" for e in report["artifactFootprint"]["entries"]),
+           "entries: %r" % report["artifactFootprint"]["entries"])
+
+
+def _init(context, name, extra, label=None):
+    directory = _temp_dir(context, name)
+    code, stdout, stderr = run_pam(["init", directory] + list(extra))
+    _ok(code, stdout, stderr, label or "pam init %s" % " ".join(extra))
+    return directory, stdout
+
+
+@test
+def initializes_a_project_without_overwriting_files(context):
+    directory, _ = _init(context, "init-test", ["--template", "api", "--no-install", "--no-interaction"])
+    for name in ("composer.json", "index.php", ".gitignore", ".env.example", "phpunit.xml",
+                 "tests/ApplicationTest.php", "routes.php", "app/Controllers/PingController.php",
+                 "tests/TestCase.php"):
+        ensure(os.path.isfile(os.path.join(directory, name)), "%s is missing" % name)
+    manifest = _read(os.path.join(directory, "composer.json"))
+    ensure('"pushinbr/nimbus"' in manifest, manifest)
+    data = json.loads(manifest)
+    eq(data.get("description"), "A PHP application powered by the PAM runtime.", "description")
+    eq(data.get("license"), "proprietary", "license")
+    eq(data["require"].get("pushinbr/nimbus"), "^0.7", "pushinbr/nimbus")
+    eq(data["require-dev"].get("laravel/pint"), "^1.30", "laravel/pint")
+    eq(data["require-dev"].get("fakerphp/faker"), "^1.24", "fakerphp/faker")
+    eq(data["require"].get("pushinbr/arcano"), "^0.2.9", "pushinbr/arcano")
+    ensure(os.path.isdir(os.path.join(directory, "database/migrations")), "database/migrations is missing")
+    eq(data["require-dev"].get("psy/psysh"), "^0.12", "psy/psysh")
+    bootstrap = _read(os.path.join(directory, "bootstrap/app.php"))
+    ensure("return $app;" in bootstrap and "listen(" not in bootstrap, bootstrap)
+    ensure("require __DIR__ . '/bootstrap/app.php'" in _read(os.path.join(directory, "index.php")), "index.php")
+    ensure("vendor/pushinbr/nimbus/bin/nimbus" in _read(os.path.join(directory, "bin/nimbus")), "bin/nimbus")
+    code, _, stderr = run_pam(["init", directory])
+    ensure(code != 0, "pam init overwrote a non-empty directory")
+    ensure("is not empty" in text(stderr), text(stderr))
+
+
+@test
+def initializes_the_web_starter_with_login_views_and_tests(context):
+    directory, _ = _init(context, "init-web", ["--template", "web", "--no-install", "--no-interaction"])
+    for name in ("index.php", "routes.php", "bootstrap/app.php", "bin/migrate", "app/Models/User.php",
+                 "app/Controllers/LoginController.php", "app/Controllers/RegisterController.php",
+                 "app/Controllers/PasswordResetController.php", "resources/views/components/layout.nim.php",
+                 "resources/views/auth/login.nim.php", "resources/views/auth/register.nim.php",
+                 "resources/views/auth/forgot-password.nim.php", "resources/views/dashboard.nim.php",
+                 "lang/pt_BR/auth.php", "lang/en/auth.php", "tests/Feature/AuthenticationTest.php",
+                 "tests/Feature/RegistrationTest.php", "phpunit.xml", ".env"):
+        ensure(os.path.isfile(os.path.join(directory, name)), "%s is missing" % name)
+    migrations = os.listdir(os.path.join(directory, "database/migrations"))
+    eq(len(migrations), 1, "migrations %r" % migrations)
+    ensure(migrations[0].endswith("_0_0_default_create_users.php"), migrations[0])
+    manifest = _read_json(os.path.join(directory, "composer.json"))
+    eq(manifest["require"].get("pushinbr/nimbus"), "^0.7", "pushinbr/nimbus")
+    eq(manifest["require"].get("symfony/translation"), "^7.3", "symfony/translation")
+    eq(manifest["require"].get("symfony/mailer"), "^7.3", "symfony/mailer")
+    ensure("APP_KEY=base64:" in _read(os.path.join(directory, ".env")), ".env has no APP_KEY")
+    eq(_read_json(os.path.join(directory, "pam.json")).get("type"), 1, "pam.json type")
+    layout = _read(os.path.join(directory, "resources/views/components/layout.nim.php"))
+    ensure("radial-gradient" not in layout and "conic-gradient" not in layout, "layout uses gradients")
+
+    socket_directory = _temp_dir(context, "init-web-socket")
+    code, _, _ = run_pam(["init", socket_directory, "--template", "web", "--socket", "--no-install"])
+    ensure(code != 0, "--template web --socket was accepted")
+    scratch = _temp_dir(context, "init-unknown-cwd")
+    os.makedirs(scratch)
+    _, _, stderr = run_pam(["init", "x", "--template", "webapp"], cwd=scratch)
+    ensure("raw, api, web, laravel" in text(stderr), text(stderr))
+
+    code, stdout, stderr = run_pam(["deploy:remote", "deploy@app.example.com", "--dry-run"], cwd=directory)
+    _ok(code, stdout, stderr, "deploy:remote --dry-run")
+    plan = text(stdout)
+    for needle in ("--exclude=/vendor/", "composer install --no-dev --optimize-autoloader", "exec bin/migrate"):
+        ensure(needle in plan, "%r not in %s" % (needle, plan))
+
+
+@test
+def initializes_raw_and_socket_presets_without_composer(context):
+    raw, _ = _init(context, "init-raw", ["--template", "raw", "--socket", "--no-install"])
+    ensure(not os.path.exists(os.path.join(raw, "composer.json")), "raw preset wrote composer.json")
+    ensure("Pam\\WS\\Server" in _read(os.path.join(raw, "index.php")), "raw index.php")
+    api, _ = _init(context, "init-api-socket", ["--template", "api", "--socket", "--no-install"])
+    manifest = _read(os.path.join(api, "composer.json"))
+    ensure("pushinbr/pam-socket" in manifest, manifest)
+    data = json.loads(manifest)
+    eq(data["require"].get("pushinbr/nimbus"), "^0.7", "pushinbr/nimbus")
+    eq(data["require"].get("pushinbr/pam-socket"), "^1.1", "pushinbr/pam-socket")
+
+
+@test
+def initializes_mobile_with_tree_default_and_pam_components_enabled(context):
+    directory, _ = _init(context, "init-mobile", ["--template", "mobile", "--no-install", "--no-interaction"])
+    manifest = _read(os.path.join(directory, "composer.json"))
+    data = json.loads(manifest)
+    entry = _read(os.path.join(directory, "index.php"))
+    hello = _read(os.path.join(directory, "src/Hello.php"))
+    ensure(data["require"].get("pushinbr/pam-native") == "^1.0" or data["require"].get("pam/native") == "^1.0",
+           "require: %r" % data["require"])
+    eq(data["config"]["platform"].get("php"), "8.5.0", "config.platform.php")
+    ensure("pushinbr/pam-native-ui" not in manifest, manifest)
+    ensure("App::components(__DIR__.'/src'" in entry and "App::run(new Hello())" in entry, entry)
+    ensure("public function render(): Element" in hello and "Screen::make(" in hello, hello)
+    ensure(not os.path.exists(os.path.join(directory, "resources/native/screens/hello.pam")), "hello.pam exists")
+
+
+@test
+def initializes_mobile_with_the_official_ui_and_single_file_components(context):
+    directory, _ = _init(context, "init-mobile-ui", ["--template", "mobile-ui", "--no-install", "--no-interaction"])
+    manifest = _read(os.path.join(directory, "composer.json"))
+    data = json.loads(manifest)
+    entry = _read(os.path.join(directory, "index.php"))
+    hello = _read(os.path.join(directory, "src/Hello.pam"))
+    ensure(data["require"].get("pushinbr/pam-native") == "^1.53.9"
+           or (data["require"].get("pam/native") == "^1.53.9"
+               and (data.get("replace") or {}).get("pushinbr/pam-native") == _pam_version()),
+           "require=%r replace=%r" % (data["require"], data.get("replace")))
+    ensure('"pushinbr/pam-native-ui": "^2.2"' in manifest, manifest)
+    ensure(not data.get("repositories"), "a community starter should resolve the published Native packages")
+    eq(data["config"]["platform"].get("php"), "8.5.0", "config.platform.php")
+    ensure("PamUI" not in entry and "App::run(App::make(Hello::class))" in entry, entry)
+    for needle in ("#[State]", "<p-screen title=\"", "<p-text-field p-model=\"$name\"",
+                   "<p-btn label=\"Native taps: {{ $count }}\" block=\"true\" @press=\"increment\" />"):
+        ensure(needle in hello, "%r not in %s" % (needle, hello))
+    ensure('"defaultMode": "system"' in _read(os.path.join(directory, "pam-native.json")), "pam-native.json")
+    for needle in ("<PamUIProvider", "<Heading", "<ButtonText"):
+        ensure(needle not in hello, "%r in %s" % (needle, hello))
+
+
+@test
+def every_mobile_ui_starter_uses_the_two_x_component_contract(context):
+    for starter in ("blank", "tabs", "auth", "ecommerce", "chat", "showcase"):
+        directory, _ = _init(context, "init-mobile-ui-" + starter,
+                             ["--template", "native-ui", "--starter", starter, "--no-install", "--no-interaction"],
+                             "starter " + starter)
+        hello = _read(os.path.join(directory, "src/Hello.pam"))
+        ensure("<p-screen" in hello, "starter %s" % starter)
+        ensure("p-model=\"" in hello, "starter %s binds an input" % starter)
+        for needle in ("<AppScreen", "class=\"w-full", "<PamUIProvider", "<Heading", "<ButtonText", "<VStack",
+                       "<Card"):
+            ensure(needle not in hello, "starter %s: %r" % (starter, needle))
+        remove(directory)
+
+
+def _contrast_ratio(foreground, background):
+    def luminance(color):
+        def linear(channel):
+            return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+        return 0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2])
+
+    first, second = luminance(foreground), luminance(background)
+    return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+
+
+@test
+def initializes_a_bounded_cross_surface_product_workspace(context):
+    directory, _ = _init(context, "init-product", ["--template", "product", "--no-install", "--no-interaction"])
+    path = lambda name: os.path.join(directory, name)  # noqa: E731
+    root = _read_json(path("pam.json"))
+    eq(root.get("type"), 6, "pam.json type")
+    eq(root["workspace"].get("surfaceCodes"), [1, 2, 3], "surfaceCodes")
+    eq(root["workspace"].get("contractPath"), "packages/contracts", "contractPath")
+    eq(root["workspace"].get("designTokenPath"), "packages/contracts/design-tokens.json", "designTokenPath")
+    ensure("/dist/" in _read(path(".gitignore")), ".gitignore")
+    code, stdout, stderr = run_pam(["info", "--json"], cwd=directory)
+    _ok(code, stdout, stderr, "info --json")
+    info = _json(stdout)
+    eq(info.get("type"), 6, "info type")
+    eq(info.get("typeLabel"), "PAM Product", "info typeLabel")
+
+    source = lambda name: _read(path("packages/contracts/src/%s.php" % name))  # noqa: E731
+    expectations = {
+        "ProductSurface": ("case Server = 1;", "case Native = 2;", "case Desktop = 3;"),
+        "ReadinessState": ("case Operational = 1;", "case Degraded = 2;", "case Offline = 3;"),
+        "ContractVersion": ("case V1 = 1;",),
+        "ProductMutationKind": ("case CheckIn = 1;",),
+        "MutationResultState": ("case Accepted = 1;",),
+        "MutationDeliveryState": ("case Delivered = 1;", "case Queued = 2;"),
+        "ProductSnapshot": ("public static function fromArray(array $payload): self", "ContractVersion::tryFrom",
+                            "'versionCode' => $this->version->value", "'surfaceCode' => $this->surface->value",
+                            "'stateCode' => $this->state->value"),
+    }
+    for name, needles in expectations.items():
+        content = source(name)
+        for needle in needles:
+            ensure(needle in content, "%s: %r missing" % (name, needle))
+    contract_test = _read(path("packages/contracts/tests/contract.php"))
+    ensure("function expect(bool $condition, string $message): void" in contract_test, "contract.php expect()")
+    ensure("assert(" not in contract_test, "contract.php uses assert(")
+    snapshot_schema = _read_json(path("packages/contracts/schema/product-snapshot.schema.json"))
+    eq(snapshot_schema.get("additionalProperties"), False, "snapshot additionalProperties")
+    eq(snapshot_schema["properties"]["versionCode"].get("const"), 1, "versionCode const")
+    eq(snapshot_schema["properties"]["surfaceCode"].get("enum"), [1, 2, 3], "surfaceCode enum")
+    mutation_schema = _read_json(path("packages/contracts/schema/product-mutation.schema.json"))
+    eq(mutation_schema.get("additionalProperties"), False, "mutation additionalProperties")
+    eq(mutation_schema["properties"]["mutationKindCode"].get("const"), 1, "mutationKindCode const")
+    tokens = _read_json(path("packages/contracts/design-tokens.json"))
+    token_schema = _read_json(path("packages/contracts/schema/product-design-tokens.schema.json"))
+    eq(token_schema.get("additionalProperties"), False, "token schema additionalProperties")
+    eq(tokens.get("schemaVersion"), 1, "tokens schemaVersion")
+    eq(tokens["themes"][0].get("modeCode"), 1, "themes[0].modeCode")
+    eq(tokens["themes"][1].get("modeCode"), 2, "themes[1].modeCode")
+    eq(tokens.get("minimumTouchTarget"), 48, "minimumTouchTarget")
+    eq(tokens.get("motionMs"), [150, 240, 360], "motionMs")
+    eq(tokens.get("spacing"), [4, 8, 12, 16, 24, 32, 48], "spacing")
+
+    def color(theme, role):
+        value = tokens["themes"][theme]["colors"][role]
+        return [int(value[offset:offset + 2], 16) / 255.0 for offset in (1, 3, 5)]
+
+    for theme in (0, 1):
+        for foreground, background in (("foreground", "background"), ("mutedForeground", "background"),
+                                       ("onPrimary", "primary")):
+            ratio = _contrast_ratio(color(theme, foreground), color(theme, background))
+            ensure(ratio >= 4.5, "theme %d %s on %s has insufficient contrast: %.2f:1"
+                   % (theme, foreground, background, ratio))
+    ensure("Theme modes must use sequential integer codes." in contract_test, "contract.php theme message")
+    ensure("Touch targets must remain accessible." in contract_test, "contract.php touch message")
+    code, stdout, stderr = run_pam([path("packages/contracts/tests/contract.php")])
+    _ok(code, stdout, stderr, "contract.php")
+    eq(text(stdout), "Cross-surface product contract verified.\n", "contract.php stdout")
+
+    for application in ("server", "native", "desktop"):
+        manifest = _read_json(path("apps/%s/composer.json" % application))
+        eq(manifest["require"].get("app/product-contracts"), "^1.0", application + " app/product-contracts")
+        ensure(any(r.get("type") == "path" and r.get("url") == "../../packages/contracts"
+                   and (r.get("options") or {}).get("symlink") is False for r in manifest["repositories"]),
+               "%s repositories: %r" % (application, manifest["repositories"]))
+    server_entry = _read(path("apps/server/index.php"))
+    server_test = _read(path("apps/server/tests/ApplicationTest.php"))
+    for needle in ("ProductSurface::Server", "$app->post('/api/check-ins'", "hash_equals($mutation->idempotencyKey, $header)",
+                   "ProductMutationReceipt::accepted($mutation)"):
+        ensure(needle in server_entry, "server index.php: %r" % needle)
+    for needle in ("assertJson(['versionCode' => 1, 'surfaceCode' => 1, 'stateCode' => 1",
+                   "assertHeader('cache-control', 'no-store')"):
+        ensure(needle in server_test, "server ApplicationTest.php: %r" % needle)
+    native_component = _read(path("apps/native/src/Hello.pam"))
+    ensure("ProductSurface::Native" in native_component, "Hello.pam ProductSurface::Native")
+    # PAM Native UI 2: the contract's design tokens are the app's compile-time theme.
+    native_theme = _read(path("apps/native/src/theme.css"))
+    ensure(native_theme.startswith("/* Generated from packages/contracts/design-tokens.json"), native_theme[:200])
+    for needle in ("    --p-accent: #166534;", "    --p-accent-dark: #4ade80;", "    --p-bg-dark: #0b1120;",
+                   "    --p-touch: 48px;"):
+        ensure(needle in native_theme, "theme.css: %r" % needle)
+    ensure("ProductTheme" not in native_component, "Hello.pam uses ProductTheme")
+    # Template expressions read state; a method call there is a boot error.
+    ensure("{{ $this->" not in native_component, "Hello.pam calls a method in a template")
+    ensure("title=\"{{ $headline }}\"" in native_component and "tone=\"{{ $serverTone }}\"" in native_component,
+           "Hello.pam template bindings")
+    screen_test = _read(path("apps/native/tests/HelloTest.php"))
+    ensure("Testing\\mount(Hello::class)" in screen_test and "PluginManager::boot(dirname(__DIR__))" in screen_test,
+           "HelloTest.php")
+    ensure(not os.path.exists(path("apps/native/src/ProductTheme.php")), "ProductTheme.php exists")
+    eq(_read_json(path("apps/native/pam-native.json"))["theme"].get("tokens"), "src/theme.css", "theme.tokens")
+    native_composer = _read_json(path("apps/native/composer.json"))
+    eq(native_composer["require"].get("pushinbr/pam-native-ui"), "^2.2", "pushinbr/pam-native-ui")
+    eq(native_composer["scripts"].get("theme"), "php ../../packages/contracts/bin/theme-css.php > src/theme.css",
+       "scripts.theme")
+    code, stdout, stderr = run_pam([path("packages/contracts/bin/theme-css.php")])
+    _ok(code, stdout, stderr, "theme-css.php")
+    eq(text(stdout), native_theme, "generated theme")
+    for needle in ("use Pam\\Native\\Http\\Http;", "PAM_PRODUCT_SERVER_URL", "strlen($response->body) > 65_536",
+                   "ProductSnapshot::fromArray($payload)", "$snapshot->surface !== ProductSurface::Server",
+                   "timeoutMs: 5_000", "Server request could not start", "use Pam\\Native\\Sync\\OfflineMutationQueue;",
+                   "private const MAX_PENDING_MUTATIONS = 32;",
+                   "$this->pendingMutations >= self::MAX_PENDING_MUTATIONS", "Storage::get('product.outbox.v1'",
+                   "Storage::set('product.outbox.v1'", "PAM_PRODUCT_MUTATION_URL", "ProductMutation::checkIn($key)",
+                   "$this->outbox->retry", "$this->outbox->prune()", "<p-screen", "<p-card", "<p-btn"):
+        ensure(needle in native_component, "Hello.pam: %r" % needle)
+    for needle in ("<PamUIProvider", "<Heading", "<ButtonText"):
+        ensure(needle not in native_component, "Hello.pam has %r" % needle)
+    desktop_manifest = _read_json(path("apps/desktop/composer.json"))
+    eq(desktop_manifest["require"].get("pushinbr/pam-desktop"), "^2.1", "pushinbr/pam-desktop")
+    eq(desktop_manifest["autoload"]["psr-4"].get("App\\"), "src/", "desktop psr-4")
+    ensure(not os.path.exists(path("apps/desktop/app.php")), "apps/desktop/app.php exists")
+    desktop_screen = _read(path("apps/desktop/src/Screens/Home/HomeScreen.pam.php"))
+    for needle in ("extends Component", "ProductSurface::Desktop", "on:press=\"refresh\""):
+        ensure(needle in desktop_screen, "HomeScreen.pam.php: %r" % needle)
+    desktop_service = _read(path("apps/desktop/src/Services/ProductServer.php"))
+    for needle in ("ProductSnapshot::fromArray($payload)", "$snapshot->surface !== ProductSurface::Server",
+                   "'follow_location' => 0", "file_get_contents($endpoint, false, $context, 0, 65_537)",
+                   "['127.0.0.1', 'localhost', '::1']"):
+        ensure(needle in desktop_service, "ProductServer.php: %r" % needle)
+    for name in ("index.php", "src/Navigation/AppRouter.php", "src/Navigation/AppRoute.php", "src/app.css",
+                 "tests/HomeScreenTest.php"):
+        ensure(os.path.isfile(path("apps/desktop/" + name)), name)
+
+    for application, artifact, contents in (("server", "product-server.tar.gz", b"server"),
+                                            ("native", "product-native.aab", b"native"),
+                                            ("desktop", "product-desktop.zip", b"desktop")):
+        dist = path("apps/%s/dist" % application)
+        _write(os.path.join(dist, artifact), contents)
+        _write(os.path.join(dist, artifact + ".sha256"), "ignored sidecar")
+    native_shots = path("apps/native/artifacts/screenshots")
+    desktop_shots = path("apps/desktop/artifacts/screenshots")
+    for name in (path("artifacts"), native_shots, desktop_shots):
+        os.makedirs(name, exist_ok=True)
+    token_sha256 = sha256_hex(_read(path("packages/contracts/design-tokens.json"), True))
+    for mode_code, mode in ((1, "light"), (2, "dark")):
+        captures = []
+        for surface_code, surface in ((2, "native"), (3, "desktop")):
+            shots = native_shots if surface_code == 2 else desktop_shots
+            png = b"\x89PNG\r\n\x1a\n" + bytes([0, 0, 0, 13]) + b"IHDR" + (1).to_bytes(4, "big") + (1).to_bytes(4, "big")
+            _write(os.path.join(shots, "product-%s-%s.png" % (surface, mode)), png)
+            anchors = [{"role": role, "target": "#000000", "closestChannelDelta": 0, "matchingPixels": 1,
+                        "requiredPixels": 1, "passed": True}
+                       for role in ("background", "surface", "foreground", "primary", "focus", "danger")]
+            captures.append({"surfaceCode": surface_code, "name": surface, "width": 1, "height": 1,
+                             "bytes": len(png), "sha256": sha256_hex(png), "visiblePixels": 1,
+                             "anchors": anchors, "passed": True})
+        _write(path("artifacts/product-visual-%s.json" % mode),
+               _serde_pretty({"schemaVersion": 1, "modeCode": mode_code, "tokenSha256": token_sha256,
+                              "toleranceChannelDelta": 12, "captures": captures, "passed": True}))
+    code, stdout, stderr = run_pam(["package"], cwd=directory)
+    _ok(code, stdout, stderr, "pam package")
+    release_bytes = _read(path("dist/product-release.json"), True)
+    release = _json(release_bytes)
+    eq(release.get("schemaVersionCode"), 1, "schemaVersionCode")
+    eq(len(release["artifacts"]), 3, "artifacts")
+    eq(len(release["visualEvidence"]), 2, "visualEvidence")
+    eq(release["visualEvidence"][0].get("modeCode"), 1, "visualEvidence[0].modeCode")
+    eq(release["visualEvidence"][1].get("modeCode"), 2, "visualEvidence[1].modeCode")
+    eq(release["visualEvidence"][0]["captures"][0].get("surfaceCode"), 2, "captures[0].surfaceCode")
+    eq(release["visualEvidence"][0]["captures"][1].get("surfaceCode"), 3, "captures[1].surfaceCode")
+    eq(release["artifacts"][0].get("surfaceCode"), 3, "artifacts[0].surfaceCode")
+    eq(release["artifacts"][0].get("path"), "apps/desktop/dist/product-desktop.zip", "artifacts[0].path")
+    eq(release["artifacts"][1].get("surfaceCode"), 2, "artifacts[1].surfaceCode")
+    eq(release["artifacts"][2].get("surfaceCode"), 1, "artifacts[2].surfaceCode")
+    for item in release["artifacts"]:
+        eq(len(item["sha256"]), 64, "artifact sha256 length")
+        ensure(item["sizeBytes"] > 0, "artifact sizeBytes")
+        ensure(not item["path"].endswith(".sha256"), "a sidecar was released: %s" % item["path"])
+    eq(_read(path("dist/product-release.json.sha256")), "%s  product-release.json\n" % sha256_hex(release_bytes),
+       "release sidecar")
+    code, stdout, stderr = run_pam(["release:verify"], cwd=directory)
+    _ok(code, stdout, stderr, "release:verify")
+    ensure("Verified Product release" in text(stdout) and "(3 artifacts, 2 visual modes)" in text(stdout), text(stdout))
+    native_dark = path("apps/native/artifacts/screenshots/product-native-dark.png")
+    native_dark_bytes = _read(native_dark, True)
+    _write(native_dark, b"tampered visual capture")
+    code, _, stderr = run_pam(["release:verify"], cwd=directory)
+    ensure(code != 0, "a tampered visual capture verified")
+    ensure("visual capture digest mismatch" in text(stderr), text(stderr))
+    _write(native_dark, native_dark_bytes)
+    code, _, stderr = run_pam(["package"], cwd=directory)
+    ensure(code != 0, "pam package overwrote the release")
+    ensure("refusing to overwrite" in text(stderr), text(stderr))
+    code, stdout, stderr = run_pam(["package", "--output", "dist-copy"], cwd=directory)
+    _ok(code, stdout, stderr, "package --output dist-copy")
+    eq(_read(path("dist-copy/product-release.json"), True) == release_bytes, True, "reproduced release")
+    eq(_read(path("dist-copy/product-release.json.sha256"), True) == _read(path("dist/product-release.json.sha256"),
+                                                                          True), True, "reproduced sidecar")
+    code, stdout, stderr = run_pam(["release:verify", "dist-copy/product-release.json"], cwd=directory)
+    _ok(code, stdout, stderr, "release:verify dist-copy")
+
+    server_artifact = path("apps/server/dist/product-server.tar.gz")
+    _write(server_artifact, b"tampered")
+    code, _, stderr = run_pam(["release:verify"], cwd=directory)
+    ensure(code != 0, "a tampered artifact verified")
+    ensure("artifact size mismatch" in text(stderr), text(stderr))
+    _write(server_artifact, b"server")
+    _write(path("dist-copy/product-release.json.sha256"), "%s  product-release.json\n" % ("0" * 64))
+    code, _, stderr = run_pam(["release:verify", "dist-copy/product-release.json"], cwd=directory)
+    ensure(code != 0, "an invalid sidecar verified")
+    ensure("manifest checksum mismatch" in text(stderr), text(stderr))
+
+    linked = path("apps/server/dist/linked-release.tar.gz")
+    os.symlink(server_artifact, linked)
+    code, _, stderr = run_pam(["package", "--output", "dist-linked"], cwd=directory)
+    ensure(code != 0, "a symlinked artifact was packaged")
+    ensure("symbolic link" in text(stderr), text(stderr))
+    os.remove(linked)
+    unsafe = path("apps/server/dist/not portable.zip")
+    _write(unsafe, b"unsafe")
+    code, _, stderr = run_pam(["package", "--output", "dist-unsafe"], cwd=directory)
+    ensure(code != 0, "a non-portable name was packaged")
+    ensure("not portable" in text(stderr), text(stderr))
+    os.remove(unsafe)
+    os.remove(path("artifacts/product-visual-dark.json"))
+    code, _, stderr = run_pam(["package", "--output", "dist-partial-visual"], cwd=directory)
+    ensure(code != 0, "a single visual mode was packaged")
+    ensure("requires both light and dark reports" in text(stderr), text(stderr))
+
+    release_schema = _read_json(os.path.join(lib.REPO, "docs/schemas/product-release.schema.json"))
+    eq(release_schema["properties"]["schemaVersionCode"].get("const"), 1, "release schema schemaVersionCode")
+    eq(release_schema["properties"]["artifacts"].get("maxItems"), 64, "release schema artifacts.maxItems")
+    eq(release_schema["properties"]["visualEvidence"].get("minItems"), 2, "release schema visualEvidence.minItems")
+
+    _write(path("apps/desktop/target/debug/incremental/cache.bin"), bytes(64))
+    code, stdout, stderr = run_pam(["clean", "--all"], cwd=directory)
+    _ok(code, stdout, stderr, "clean --all")
+    ensure(not os.path.exists(path("apps/desktop/target")), "apps/desktop/target survived clean --all")
+    ensure(os.path.isfile(path("packages/contracts/src/ProductSnapshot.php")), "clean --all removed sources")
+
+
+@test
+def initializes_a_native_desktop_project(context):
+    directory, stdout = _init(context, "init-desktop", ["--template", "desktop", "--no-install", "--no-interaction"])
+    manifest = _read_json(os.path.join(directory, "composer.json"))
+    eq(manifest["require"].get("pushinbr/pam-desktop"), "^2.1", "pushinbr/pam-desktop")
+    eq(manifest["autoload"]["psr-4"].get("App\\"), "src/", "psr-4")
+    eq(manifest["scripts"].get("start"), "pam-desktop run", "scripts.start")
+    # The application skeleton is written by `pam desktop init` after the
+    # install, so the 1.x web view files must be gone.
+    ensure(not os.path.exists(os.path.join(directory, "app.php")), "app.php exists")
+    ensure(not os.path.exists(os.path.join(directory, "resources/index.html")), "resources/index.html exists")
+    ensure("pam composer install && pam desktop init && pam desktop dev" in text(stdout), text(stdout))
+    invalid = _temp_dir(context, "init-desktop-socket")
+    code, _, stderr = run_pam(["init", invalid, "--template", "desktop", "--socket", "--no-install"])
+    ensure(code != 0, "--template desktop --socket was accepted")
+    ensure("do not use --socket" in text(stderr), text(stderr))
+
+
+@test
+def benchmarks_an_http_endpoint(context):
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    listener.settimeout(30)
+    context.defer(listener.close)
+    port = listener.getsockname()[1]
+    errors = []
+
+    def serve():
+        try:
+            for _ in range(12):
+                stream, _ = listener.accept()
+                with stream:
+                    stream.settimeout(30)
+                    request = b""
+                    while True:
+                        chunk = stream.recv(256)
+                        request += chunk
+                        if not chunk or b"\r\n\r\n" in request:
+                            break
+                    stream.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    code, stdout, stderr = run_pam(["benchmark", "http://127.0.0.1:%d/health" % port, "--requests", "12",
+                                    "--concurrency", "3"])
+    thread.join(35)
+    if errors:
+        raise errors[0]
+    _ok(code, stdout, stderr, "pam benchmark")
+    report = text(stdout)
+    ensure("Successful" in report and "12" in report, report)
+    ensure("Latency p95" in report, report)
