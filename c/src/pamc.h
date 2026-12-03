@@ -79,6 +79,8 @@ int pamc_server_listen_socket(const pamc_server_config *config);
 void pamc_server_request_drain(void);
 /* 0-based index of this worker (cluster.c sets it before serving). */
 extern unsigned pamc_worker_index;
+/* Workers serving this application (0 when unknown: one process). */
+extern unsigned pamc_worker_count;
 
 /* ---- cluster.c: worker supervision ------------------------------------ */
 

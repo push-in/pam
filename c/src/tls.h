@@ -40,4 +40,16 @@ void pamc_h2_release_pools(void);
 /* Open TLS connections still in their handshake. */
 size_t pamc_tls_handshakes(void);
 
+/* ---- tls_offload.c: TLS on helper threads ---- */
+
+struct ssl_ctx_st;
+/* Starts `threads` helper threads in this worker (after the fork). */
+bool pamc_tls_offload_start(struct ssl_ctx_st *ctx, unsigned threads, uint64_t handshake_timeout_ms);
+/* Hands an accepted TLS socket to a helper; false when offload is off. */
+bool pamc_tls_offload_accept(int fd, const struct sockaddr *address, socklen_t address_length);
+/* Connections in a helper's handshake or on their way to the loop. */
+size_t pamc_tls_offload_connections(void);
+/* Stops and joins the helpers (their connections are closed). */
+void pamc_tls_offload_stop(void);
+
 #endif

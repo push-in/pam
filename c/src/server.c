@@ -34,6 +34,7 @@ static pamc_timer tick_timer;
 static pamc_timer accept_timer; /* re-arms the listener after EMFILE & co. */
 static uint64_t drain_deadline;
 unsigned pamc_worker_index;
+unsigned pamc_worker_count;
 
 int pamc_server_config_parse(const char *json, size_t length, pamc_server_config *config)
 {
@@ -267,6 +268,7 @@ int pamc_server_run(const pamc_server_config *config)
         fprintf(stderr, "pam: serving http://%s:%u\n", config->host, config->port);
     }
     if (config->workers > 1) {
+        pamc_worker_count = config->workers;
         return pamc_cluster_run_workers(config);
     }
     return pamc_server_serve(config, -1);

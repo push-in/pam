@@ -448,6 +448,7 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
     }
     options->workers = (unsigned) workers;
     options->task_workers = (unsigned) task_workers;
+    pamc_worker_count = options->workers; /* inherited by the zygotes and workers */
     qsort(options->extensions, options->extension_count, sizeof(char *), compare_strings);
     unsigned unique = 0;
     for (unsigned i = 0; i < options->extension_count; i++) {

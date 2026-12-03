@@ -10,6 +10,9 @@
  * - Defaults follow rustls: TLS 1.2 and 1.3 only, AEAD ciphers with forward
  *   secrecy (AES-128-GCM preferred, as Mozilla recommends), X25519/P-256/P-384,
  *   no compression, no renegotiation.
+ * - Where a worker has CPUs to spare, helper threads (tls_offload.c,
+ *   PAM_TLS_THREADS) run the handshakes and the record crypto, and the
+ *   worker reads plaintext from a socketpair.
  * - ALPN offers h2 then http/1.1; the handshake picks the transport.
  *
  * I/O model: a custom BIO reads straight from the socket (OpenSSL keeps one
@@ -23,6 +26,8 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,6 +69,7 @@ static SSL_CTX *ssl_ctx;
 static BIO_METHOD *bio_method;
 static pamc_server_config cfg;
 static size_t handshakes;
+static unsigned offload_threads = UINT_MAX; /* UINT_MAX: auto_threads() */
 
 /* records produced by the SSL call in progress (single-threaded worker) */
 static char scratch[SCRATCH_SIZE];
@@ -682,12 +688,46 @@ static void tls_configure(const char *config_json, size_t length, const pamc_ser
     if (ssl_ctx == NULL) {
         exit(pamc_fail(PAMC_E_SERVER, "cannot configure TLS: %s", error));
     }
+    /* PAM_TLS_THREADS=N overrides the default (0: TLS on the worker thread) */
+    const char *threads = getenv("PAM_TLS_THREADS");
+    if (threads != NULL && *threads != '\0') {
+        unsigned long count = strtoul(threads, NULL, 10);
+        offload_threads = count > 16 ? 16 : (unsigned) count;
+    }
+}
+
+/*
+ * PAM_TLS_THREADS default: helper threads only where this worker has cores to
+ * spare (CPUs it may run on, divided by the workers): 2 from 3 CPUs per
+ * worker (handshakes scale with them), 1 from 2, none when every CPU
+ * already runs a worker (the extra hop would only cost).
+ */
+static unsigned auto_threads(void)
+{
+    cpu_set_t set;
+    long cpus = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : sysconf(_SC_NPROCESSORS_ONLN);
+    unsigned workers = pamc_worker_count > 1 ? pamc_worker_count : 1;
+    long per_worker = cpus > 0 ? cpus / (long) workers : 1;
+    return per_worker >= 3 ? 2 : per_worker == 2 ? 1 : 0;
+}
+
+static void tls_worker_started(unsigned worker_index)
+{
+    (void) worker_index;
+    if (offload_threads == UINT_MAX) {
+        offload_threads = auto_threads();
+    }
+    if (ssl_ctx != NULL && offload_threads > 0
+        && !pamc_tls_offload_start(ssl_ctx, offload_threads,
+                                   cfg.header_read_timeout_ms > 0 ? cfg.header_read_timeout_ms : 10000)) {
+        fprintf(stderr, "pam: TLS helper threads unavailable, TLS runs on the worker thread\n");
+    }
 }
 
 static bool tls_accept(int fd, const struct sockaddr *address, socklen_t address_length)
 {
     if (ssl_ctx != NULL) {
-        if (tls_start(fd, address, address_length)) {
+        if (pamc_tls_offload_accept(fd, address, address_length) || tls_start(fd, address, address_length)) {
             return true;
         }
         close(fd); /* out of memory: refuse the connection */
@@ -698,11 +738,12 @@ static bool tls_accept(int fd, const struct sockaddr *address, socklen_t address
 
 static size_t tls_connections(void)
 {
-    return handshakes + pamc_h2_connections();
+    return handshakes + pamc_tls_offload_connections() + pamc_h2_connections();
 }
 
 static void tls_worker_stopping(void)
 {
+    pamc_tls_offload_stop();
     pamc_h2_release_pools();
 }
 
@@ -711,6 +752,7 @@ static const pamc_module tls_module = {
     .name = "tls-h2",
     .order = 0,
     .configure = tls_configure,
+    .worker_started = tls_worker_started,
     .accept = tls_accept,
     .worker_stopping = tls_worker_stopping,
     .connections = tls_connections,
