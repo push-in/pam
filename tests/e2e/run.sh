@@ -256,7 +256,7 @@ free_port() {
 # generated into the case dir (cert.pem, key.pem) for every run.
 make_certificate() {
     local dir=$1
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 1 \
         -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
         -keyout "$dir/key.pem" -out "$dir/cert.pem" > /dev/null 2>&1
 }
