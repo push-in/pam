@@ -207,6 +207,7 @@ def pools_scenario():
             ws.close()
         except Exception as error:  # noqa: BLE001
             check(False, f"websocket through the ingress: {error!r}")
+        http1_edges(port, ports)
         h2c_section(port, cluster)
         pids = worker_pids(admin)
         log(f"ready pools -> {sorted(pids)}")
@@ -245,6 +246,34 @@ def pools_scenario():
         log("after reload /pool -> " + normalize(split(get(port, "/pool"))[2], ports))
     finally:
         log(f"exit -> {cluster.stop()}")
+
+
+def http1_edges(port, ports):
+    """Raw HTTP/1.1 exchanges whose framing the ingress (hyper) decides: HEAD, 100-continue, no Host,
+    absolute-form. Header lines are sorted: their order is the pool worker's, not the ingress's."""
+    def show(text):
+        text = re.sub(r"date: [^\r\n]*", "date: <date>", text, flags=re.I)
+        parts = []
+        while "\r\n\r\n" in text and text.startswith("HTTP/"):
+            head, text = text.split("\r\n\r\n", 1)
+            lines = head.split("\r\n")
+            parts.append("\r\n".join([lines[0], *sorted(lines[1:])]))
+        parts.append(text)
+        return normalize("\r\n\r\n".join(parts), ports)
+    cases = [
+        ("HEAD", "HEAD /pool HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+        ("expect", "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nExpect: 100-continue\r\n"
+                   "Connection: close\r\n\r\nping"),
+        ("expect, empty body", "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nExpect: 100-continue\r\n"
+                               "Connection: close\r\n\r\n"),
+        ("no host", "GET /pool HTTP/1.1\r\nConnection: close\r\n\r\n"),
+        ("absolute", "GET http://example.test/api/pool?q=2 HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"),
+    ]
+    for name, request in cases:
+        try:
+            log(f"http1 {name} -> {show(raw(port, request))!r}")
+        except OSError as error:
+            log(f"http1 {name} -> ERROR {error}")
 
 
 FRAME_NAMES = {0: "DATA", 1: "HEADERS", 3: "RST_STREAM", 4: "SETTINGS", 6: "PING", 7: "GOAWAY", 8: "WINDOW_UPDATE"}
