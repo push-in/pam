@@ -5,10 +5,11 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 c_dir=$(cd "$here/../.." && pwd)
 root=${STRESS_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/pam-stress-all.XXXXXX")}
+mkdir -p "$root"
 quick=${1:-}
 fuzz_n=2000000; net_n=60000; soak_n=2000000; vg_n=2000
 [ "$quick" = quick ] && { fuzz_n=100000; net_n=3000; soak_n=200000; vg_n=300; }
-(cd "$c_dir" && nice -n 10 make -j6 >/dev/null && nice -n 10 make -j6 asan >/dev/null && nice -n 10 make -j6 probe >/dev/null) || exit 1
+(cd "$c_dir" && nice -n 10 make -j4 >/dev/null && nice -n 10 make -j4 asan >/dev/null && nice -n 10 make -j4 probe >/dev/null) || exit 1
 summary=$root/summary.txt
 : > "$summary"
 step() { echo "--- $1"; shift; "$@" 2>&1 | tee -a "$root/steps.log" | grep -E "^(PASS|FAIL)" | tee -a "$summary"; }
