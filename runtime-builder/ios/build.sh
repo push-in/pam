@@ -324,6 +324,22 @@ build_macos_embed_sdk() {
     grep -q "^#define HAVE_OPENSSL_EXT 1" "${install}/include/php/main/php_config.h"
     grep -q "^#define HAVE_MBSTRING 1" "${install}/include/php/main/php_config.h"
     xcrun install_name_tool -id @rpath/libphp.dylib "${install}/lib/libphp.dylib"
+    # The C `pam` (c/mk/darwin.inc) compiles its TLS code against the OpenSSL
+    # linked into libphp.dylib, and resolves it from there.
+    mkdir -p "${install}/openssl" "${install}/etc/conf.d"
+    cp -R "${openssl_install}/include" "${install}/openssl/include"
+    cp -R "${openssl_install}/lib" "${install}/openssl/lib"
+    rm -rf "${install}/openssl/lib/pkgconfig" "${install}/openssl/lib/cmake"
+    cat > "${install}/etc/php.ini" <<'INI'
+expose_php=Off
+display_errors=Off
+log_errors=On
+variables_order=GPCS
+zend.assertions=-1
+; The static OpenSSL looks for CA certificates in its build directory; every
+; macOS ships this bundle, so HTTPS from PHP verifies on a fresh Mac.
+openssl.cafile=/etc/ssl/cert.pem
+INI
     python3 - "${install}/runtime.json" <<PY
 import json
 manifest = {

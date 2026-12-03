@@ -9,6 +9,10 @@
 # PHP_DIST   an existing PHP bundle (default: .pam-sdk/php-bundle, built
 #            from the system's php-config / libphpX.Y-embed on first use by
 #            scripts/build-php-bundle.sh; see .github/scripts/install-c-build-deps.sh)
+# PHP_SDK    macOS: the PHP embed SDK, runtime/macos/<runtime-id> from
+#            runtime-builder/ios/build.sh --php 8.5 macos (default: the newest
+#            runtime/macos/8.5.* with bin/php-config); nghttp2 and brotli come
+#            from c/tools/build-darwin-deps.sh on first use (c/mk/darwin.inc)
 # JOBS       parallel jobs (default: nproc)
 set -euo pipefail
 
@@ -22,6 +26,28 @@ case $(uname -s) in
         fi
         exec make -C "${repository_root}/c" -j"${jobs}" \
             PHP_DIST="${php_dist}" PHP_INCLUDE="$(php-config --include-dir)" "$@"
+        ;;
+    Darwin)
+        php_sdk=${PHP_SDK:-}
+        if [ -z "${php_sdk}" ]; then
+            php_config=$(find "${repository_root}"/runtime/macos/8.5.* -type f -path '*/bin/php-config' 2>/dev/null |
+                sort | tail -n 1)
+            [ -n "${php_config}" ] || {
+                echo "build-c.sh: no macOS PHP SDK; run runtime-builder/ios/build.sh --php 8.5 macos or set PHP_SDK" >&2
+                exit 69
+            }
+            php_sdk=$(dirname "$(dirname "${php_config}")")
+        fi
+        [ -f "${php_sdk}/lib/libphp.dylib" ] || {
+            echo "build-c.sh: ${php_sdk} has no lib/libphp.dylib" >&2
+            exit 69
+        }
+        deps=${DARWIN_DEPS:-${repository_root}/c/third_party/darwin-deps}
+        if [ ! -f "${deps}/lib/libnghttp2.a" ] || [ ! -f "${deps}/lib/libbrotlienc.a" ]; then
+            "${repository_root}/c/tools/build-darwin-deps.sh" "${deps}"
+        fi
+        exec make -C "${repository_root}/c" -j"${jobs}" \
+            PHP_DIST="${php_sdk}" PHP_INCLUDE="${php_sdk}/include/php" DARWIN_DEPS="${deps}" "$@"
         ;;
     *)
         echo "build-c.sh: unsupported platform $(uname -s)" >&2
