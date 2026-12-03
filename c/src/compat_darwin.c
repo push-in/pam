@@ -17,6 +17,8 @@
 #include <sys/proc.h>
 #include <sys/proc_info.h>
 #include <sys/time.h>
+#include <sys/sysctl.h>
+#include <sys/resource.h>
 
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -836,6 +838,20 @@ int signalfd(int fd, const sigset_t *mask, int flags)
  * with it set (children inherit it). pam runs no Objective-C code. */
 void pamc_compat_startup(char **argv)
 {
+    /* macOS starts processes with 256 descriptors (Linux: 1024), too few for
+     * a server; raise the soft limit to what the kernel allows a process, as
+     * the Go runtime does */
+    struct rlimit limit;
+    int per_process = 0;
+    size_t length = sizeof per_process;
+    if (getrlimit(RLIMIT_NOFILE, &limit) == 0
+        && sysctlbyname("kern.maxfilesperproc", &per_process, &length, NULL, 0) == 0 && per_process > 0) {
+        rlim_t target = limit.rlim_max < (rlim_t) per_process ? limit.rlim_max : (rlim_t) per_process;
+        if (limit.rlim_cur < target) {
+            limit.rlim_cur = target;
+            setrlimit(RLIMIT_NOFILE, &limit);
+        }
+    }
     if (getenv("OBJC_DISABLE_INITIALIZE_FORK_SAFETY") != NULL) {
         return;
     }
