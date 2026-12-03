@@ -373,6 +373,13 @@ são IP param a busca no último proxy confiável. `*` confia em qualquer peer e
 Certificado e chave são relidos somente quando um novo worker inicia. Após renovar
 arquivos, envie SIGHUP ao master.
 
+O handshake e a criptografia TLS rodam em threads auxiliares de cada worker
+quando sobram CPUs para ele (2 threads com 3 ou mais CPUs por worker, 1 com 2,
+nenhuma quando todas as CPUs já rodam um worker). `PAM_TLS_THREADS=N` (0 a 16)
+fixa o número; `0` mantém o TLS na thread do worker. As chaves de session
+ticket são as mesmas em todos os workers, então a retomada de sessão funciona
+entre eles.
+
 ## Health e métricas
 
 O control plane do master não chama PHP:
