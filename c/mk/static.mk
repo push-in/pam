@@ -108,9 +108,11 @@ $(OBJ)/front:
 $(OBJ)/front/%.o: src/%.c $(wildcard src/*.h) | $(OBJ)/front
 	$(CC) $(CFLAGS) $(WARN) -DPAMC_FRONT=1 -c $< -o $@
 
+# static, except under the sanitizers (ASan/UBSan runtimes cannot link -static)
+FRONT_STATIC := $(if $(filter 1,$(PAMC_SANITIZE)),,-static)
 $(BUILD)/bin/pam: $(FRONT_OBJECTS) $(PAM_ENGINE)
 	mkdir -p $(BUILD)/bin
-	$(CC) $(CFLAGS) $(FRONT_OBJECTS) -o $@ -static -Wl,-O1 -Wl,--gc-sections
+	$(CC) $(CFLAGS) $(FRONT_OBJECTS) -o $@ $(FRONT_STATIC) -Wl,-O1 -Wl,--gc-sections
 
 # Relink when the SDK is rebuilt. Declaring a rule here would make it the
 # default goal, so keep `all` first.
