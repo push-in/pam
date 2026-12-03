@@ -192,6 +192,7 @@ void pamc_ingress_tick(uint64_t now_ms);
 /* Stop accepting, close idle clients; returns true once every exchange ended. */
 bool pamc_ingress_drain(void);
 void pamc_ingress_close_all(void);
+void pamc_ingress_reap(void); /* after each epoll batch */
 
 /* Formats a socket address like Rust's SocketAddr Display. */
 void pamc_cp_format_address(const struct sockaddr *address, char *out, size_t size);

@@ -662,6 +662,9 @@ static void *services_main(void *unused)
                 break;
             }
         }
+        if (ingress_fd >= 0) {
+            pamc_ingress_reap();
+        }
         uint64_t now = mono_ms();
         if (now - last_sweep >= 50) {
             last_sweep = now;

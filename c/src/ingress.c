@@ -92,6 +92,7 @@ typedef struct exchange {
     bool upgrade_requested;
     bool response_started; /* bytes of the backend response went to the client */
     bool rs_close_backend; /* backend said connection: close */
+    bool dead;             /* freed after the current epoll batch */
     uint64_t idle_since;
     char peer_ip[INET6_ADDRSTRLEN];
 } exchange;
@@ -110,6 +111,7 @@ typedef struct route_pool {
 static int epoll_fd = -1;
 static peer listener = {{K_LISTENER}, -1, 0};
 static exchange *exchanges;
+static exchange *graveyard; /* closed exchanges: later events of the same batch still point at them */
 static size_t exchange_count;
 static route_pool *routes;
 static size_t route_count;
@@ -697,7 +699,10 @@ static void exchange_free(exchange *x)
         x->next->prev = x->prev;
     }
     exchange_count--;
-    free(x);
+    x->client.fd = x->backend.fd = -1;
+    x->dead = true;
+    x->next = graveyard;
+    graveyard = x;
 }
 
 static void exchange_abort(exchange *x)
@@ -1231,6 +1236,9 @@ static void on_client(exchange *x, uint32_t events)
 static void on_backend(exchange *x, uint32_t events)
 {
     if (x->backend_connecting) {
+        if (!(events & (EPOLLOUT | EPOLLERR | EPOLLHUP))) {
+            return;
+        }
         int error = 0;
         socklen_t length = sizeof error;
         getsockopt(x->backend.fd, SOL_SOCKET, SO_ERROR, &error, &length);
@@ -1300,6 +1308,15 @@ static void on_accept(void)
     }
 }
 
+void pamc_ingress_reap(void)
+{
+    while (graveyard != NULL) {
+        exchange *x = graveyard;
+        graveyard = x->next;
+        free(x);
+    }
+}
+
 void pamc_ingress_event(cp_handle *handle, uint32_t events)
 {
     switch (handle->kind) {
@@ -1308,12 +1325,16 @@ void pamc_ingress_event(cp_handle *handle, uint32_t events)
         break;
     case K_CLIENT: {
         exchange *x = (exchange *) ((char *) handle - offsetof(exchange, client));
-        on_client(x, events);
+        if (!x->dead && x->client.fd >= 0) {
+            on_client(x, events);
+        }
         break;
     }
     case K_BACKEND: {
         exchange *x = (exchange *) ((char *) handle - offsetof(exchange, backend));
-        on_backend(x, events);
+        if (!x->dead && x->backend.fd >= 0) {
+            on_backend(x, events);
+        }
         break;
     }
     default:
@@ -1422,6 +1443,7 @@ void pamc_ingress_close_all(void)
     while (exchanges != NULL) {
         exchange_abort(exchanges);
     }
+    pamc_ingress_reap();
     for (size_t r = 0; r < route_count; r++) {
         for (size_t i = 0; i < routes[r].idle_count; i++) {
             close(routes[r].idle[i].fd);
