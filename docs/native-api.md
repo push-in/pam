@@ -20,7 +20,7 @@ if (Api::supports(Capability::HttpStreaming)) {
 ```
 
 Capabilities são enums inteiros estáveis: timer, readiness de stream, DNS,
-filesystem, processo, sinal, streaming HTTP, WebSocket (a capability HTTP/3 está reservada; o core C não a implementa). Adições futuras
+filesystem, processo, sinal, streaming HTTP, WebSocket e HTTP/3. Adições futuras
 recebem novos valores; significados existentes não são reutilizados.
 
 ## Tabelas compartilhadas e task workers

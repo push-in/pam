@@ -140,7 +140,7 @@ PAM_MAX_RESPONSE_BYTES=268435456
 ```
 
 HTTPS is terminated by PAM when `PAM_TLS_CERT` and `PAM_TLS_KEY` point to PEM
-files (HTTP/2 is negotiated automatically; HTTP/3 is not available in the C core).
+files (HTTP/2 and HTTP/3 are negotiated automatically).
 
 Uploads are streamed to temporary files, like PHP-FPM does: a 1 GB upload
 works with the default `memory_limit`. PHP's `upload_max_filesize`,
@@ -344,8 +344,7 @@ pam octane:start \
   -- --host=0.0.0.0 --port=8000
 ```
 
-`--ingress-address` is not available in the C core yet (`pam start` refuses it); the
-following describes the ingress design. The ingress streams HTTP and WebSocket traffic, uses segment-aware longest
+The C ingress streams HTTP and WebSocket traffic, uses segment-aware longest
 prefix routing, and keeps each pool's Laravel container, PHP heap, OPcache and
 restart boundary independent. Exactly one `*` fallback is required. Terminate
 TLS/HTTP3 at the edge when pools are enabled; internal traffic is loopback-only.

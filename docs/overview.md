@@ -19,7 +19,7 @@ Composer. Laravel stays Laravel. Your code stays PHP.
 
 | | |
 | --- | --- |
-| **APIs and services** | HTTP/1.1, HTTP/2 and WebSocket on one port, with TLS, limits and metrics built in |
+| **APIs and services** | HTTP/1.1, HTTP/2, HTTP/3 and WebSocket on one port, with TLS, limits and metrics built in |
 | **Laravel without PHP-FPM** | A warm Laravel kernel with per-request sandboxes, or your existing Octane app on PAM's transport |
 | **Production clusters** | A pm2-style manager with zero-downtime reload, canary traffic, health checks and rollback |
 | **Android and iOS apps** | Real Android Views and UIKit controls driven by PHP components, with no JavaScript runtime and no web view |
@@ -48,7 +48,7 @@ Read [Architecture](architecture.md), [Async runtime](async-runtime.md) and the 
 
 | Capability | What ships |
 | --- | --- |
-| Protocols | HTTP/1.1, HTTP/2 over ALPN (HTTP/3 over QUIC is not available in the C core), RFC 6455 WebSocket with compression and resumable sessions |
+| Protocols | HTTP/1.1, HTTP/2 over ALPN, HTTP/3 over QUIC on the same port (with `Alt-Svc`), RFC 6455 WebSocket with compression and resumable sessions |
 | TLS | OpenSSL, verified TLS in the built-in HTTP client, redirect credential stripping |
 | Limits | Body, header, response and chunk caps; header/body/request deadlines; slowloris defense; token-bucket rate limiting; CORS; trusted proxies |
 | Streaming | SSE and chunked responses with bounded queues, backpressure and cancellation |
@@ -102,7 +102,7 @@ See the [Laravel guide](https://push-in.github.io/pam-docs/laravel/overview/), t
 Development is one process. Production is a supervised cluster:
 
 ```bash
-pam start index.php --workers 10
+pam start index.php --workers 10 --admin-address 127.0.0.1:3010
 ```
 
 The master starts workers with `SO_REUSEPORT` and replaces crashed workers with backoff.
@@ -230,7 +230,7 @@ clean hosted comparison against PM2 that is documented in [docs/process-manager.
   only releases that a signed update manifest authorizes against a pinned signing identity. Release bundles carry
   build attestations.
 - **Bounded by default.** Every queue, body, stream, payload and process output has a limit and a deadline.
-- **The admin plane is private by default.** `--admin-address` is not available in the C core yet (`pam start` refuses it). When it lands, it stays off unless set. A non-loopback address requires
+- **The admin plane is private by default.** It is off unless you set `--admin-address`. A non-loopback address requires
   a bearer token, and the token is removed from PHP worker environments.
 - **Least privilege on Desktop.** Commands must be registered, filesystem access is limited to named roots, and the
   local bridge uses a per-process token with origin checks.
@@ -247,7 +247,7 @@ Report vulnerabilities privately as described in [SECURITY.md](../SECURITY.md).
 - **Blocking extensions still block.** Use native PAM I/O, a cooperative library, `ProcessPool` or more workers.
 - **Amp/Revolt are bridged, not transformed.** Their drivers run through Fibers and can occupy a worker.
 - **WebSocket clients must reconnect after a reload.** They can resume with `sessionId` and `resumeToken`. Socket.IO
-  (Engine.IO) is not implemented, and HTTP/3 is not available in the C core.
+  (Engine.IO) is not implemented, and HTTP/3 covers request/response only.
 - **Persistent-app rules apply.** Don't keep request state in globals or singletons.
 - **Server hosts are Linux and macOS.** On Windows, use WSL for server projects.
 

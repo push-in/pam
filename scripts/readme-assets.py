@@ -154,8 +154,8 @@ def architecture(mode: str) -> str:
     # Worker
     box(260, 134, 660, 206, "Worker process", dashed=True)
     box(30, 200, 140, 74, "Clients", ["browsers · apps · APIs"])
-    arrow(170, 237, 278, 237, "TCP · TLS", ly=228)
-    box(280, 168, 270, 152, "C core · epoll / io_uring", ["HTTP/1.1 · HTTP/2", "WebSocket · OpenSSL TLS", "timers · sockets · async I/O", "limits · backpressure · metrics"], accent=True)
+    arrow(170, 237, 278, 237, "TCP · TLS · QUIC", ly=228)
+    box(280, 168, 270, 152, "C core · epoll / io_uring", ["HTTP/1.1 · HTTP/2 · HTTP/3", "WebSocket · OpenSSL TLS", "timers · sockets · async I/O", "limits · backpressure · metrics"], accent=True)
     box(670, 168, 230, 152, "Zend Engine · Embed SAPI", ["application booted once", "Composer autoloaded once"])
     for i in range(3):
         fx = 684 + i * 70

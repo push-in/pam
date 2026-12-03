@@ -32,7 +32,7 @@ adapter Redis Streams ou NATS; rooms e callbacks continuam locais ao worker.
 
 ## Requisição HTTP
 
-Os transportes HTTP/1.1 e HTTP/2 (HTTP/3/QUIC não existe no core C) validam limites e política, leem o
+Os transportes HTTP/1.1, HTTP/2 e HTTP/3/QUIC validam limites e política, leem o
 body com deadline e transformam os dados em JSON + bytes para a fronteira C. O
 bootstrap PHP cria uma Fiber raiz independente por requisição:
 
