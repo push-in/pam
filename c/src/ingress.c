@@ -41,6 +41,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <malloc.h>
 #include <nghttp2/nghttp2.h>
 #include <poll.h>
 
@@ -128,6 +129,7 @@ static peer listener = {{K_LISTENER}, -1, 0};
 static exchange *exchanges;
 static exchange *graveyard; /* closed exchanges: later events of the same batch still point at them */
 static size_t exchange_count;
+static bool trim_pending; /* connections were freed since the last malloc_trim */
 static route_pool *routes;
 static size_t route_count;
 static bool draining;
@@ -718,6 +720,7 @@ static void exchange_free(exchange *x)
         x->next->prev = x->prev;
     }
     exchange_count--;
+    trim_pending = true;
     x->client.fd = x->backend.fd = -1;
     x->dead = true;
     x->next = graveyard;
@@ -1798,6 +1801,11 @@ void pamc_ingress_tick(uint64_t now)
     }
     last_second = now;
     update_date();
+    if (trim_pending && exchange_count == 0) {
+        /* a burst of connections is gone: give this thread's arena back */
+        trim_pending = false;
+        malloc_trim(0);
+    }
     if (accept_paused && listener.fd >= 0 && !draining) {
         accept_paused = false;
         watch(&listener, EPOLLIN);
