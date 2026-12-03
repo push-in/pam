@@ -115,6 +115,11 @@ jobs:
           php pam-native/packages/native/tests/run.php
       - name: End-to-end conformance suite
         run: PAM_BIN="${GITHUB_WORKSPACE}/c/build/bin/pam" tests/e2e/run.sh
+      - name: Black-box contracts ported from the Rust integration tests
+        env:
+          PAM_BIN: ${{ github.workspace }}/c/build/bin/pam
+          PAM_CONTRACTS_STRICT: '1'
+        run: python3 tests/contracts/run.py
       - name: Stress smoke (fuzz, regressions, abuse, TLS abuse, soak, valgrind)
         timeout-minutes: 25
         run: c/tests/stress/run-all.sh quick

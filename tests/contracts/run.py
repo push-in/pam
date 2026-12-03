@@ -139,7 +139,12 @@ def main():
     )
     for label in failures:
         print("  FAILED " + label)
-    return 1 if counts["FAIL"] else 0
+    if counts["FAIL"]:
+        return 1
+    # CI runs with PAM_CONTRACTS_STRICT=1: a skipped contract is a failure.
+    if os.environ.get("PAM_CONTRACTS_STRICT") == "1" and counts["SKIP"]:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
