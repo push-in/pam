@@ -363,7 +363,11 @@ urlencoded, corpos crus) e não se aplica a multipart.
 Pam pode terminar TLS/HTTP2 e QUIC/HTTP3 diretamente, mas um proxy dedicado
 continua útil para certificados automatizados, WAF e roteamento. HTTP/3 exige que
 TCP e UDP estejam liberados na porta configurada; mantenha `http3 => false` quando
-o ambiente não expuser UDP. Configure `trustedProxies` somente com endereços ou faixas CIDR
+o ambiente não expuser UDP. Toda resposta TCP com TLS anuncia o HTTP/3 com
+`alt-svc: h3=":PORTA"; ma=86400`. Respostas HTTP/3 trazem `content-length` (quando o
+tamanho é conhecido) e `date`, como HTTP/1.1 e HTTP/2 (RFC 9110/9114); cookies repetidos
+chegam ao PHP unidos por `; ` e `:authority` vira o header `Host` (RFC 9114 §4.2.1).
+Configure `trustedProxies` somente com endereços ou faixas CIDR
 realmente confiáveis (`['10.0.0.0/8', '172.16.0.1']`), ou pela variável `PAM_TRUSTED_PROXIES`
 (separada por vírgula, somada à opção). Headers encaminhados por peers não confiáveis são
 ignorados. Com o peer confiável, o cliente é a entrada de `X-Forwarded-For` mais à direita que não

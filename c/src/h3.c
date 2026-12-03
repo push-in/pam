@@ -1078,6 +1078,8 @@ static bool submit_head(h3_stream *s, int status, const pamc_header_view *header
         nva[n++] = (nghttp3_nv) {(uint8_t *) "content-length", (uint8_t *) content_length, 14, strlen(content_length),
                                  NGHTTP3_NV_FLAG_NONE};
     }
+    /* content-length and date as on HTTP/1.1 and HTTP/2 (RFC 9110 8.6, 6.6.1; RFC 9114 4.1);
+     * the Rust server sent neither over HTTP/3, clients accept both */
     const char *date = http_date();
     nva[n++] = (nghttp3_nv) {(uint8_t *) "date", (uint8_t *) date, 4, strlen(date), NGHTTP3_NV_FLAG_NONE};
     nghttp3_data_reader reader = {.read_data = read_body};
