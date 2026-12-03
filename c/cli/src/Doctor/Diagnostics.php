@@ -7,6 +7,7 @@ namespace Pam\Cli\Doctor;
 use Pam\Cli\Composer;
 use Pam\Cli\Fail;
 use Pam\Cli\Io;
+use Pam\Cli\Paths;
 use Pam\Cli\Process;
 
 /**
@@ -156,9 +157,13 @@ PHP;
 
     private static function findExecutable(string $name): ?string
     {
+        // The runtime puts <root>/bin first on PATH, where `php` is pam
+        // itself: that is not a host PHP CLI to compare against (the Rust
+        // binary only searched the caller's PATH).
+        $self = array_filter([realpath(Paths::binary()), realpath(Paths::installRoot() . '/bin/pam')]);
         foreach (explode(':', (string) getenv('PATH')) as $directory) {
             $candidate = ($directory === '' ? '.' : $directory) . '/' . $name;
-            if (is_file($candidate) && is_executable($candidate)) {
+            if (is_file($candidate) && is_executable($candidate) && !in_array(realpath($candidate), $self, true)) {
                 return $candidate;
             }
         }
