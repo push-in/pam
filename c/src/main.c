@@ -5,7 +5,7 @@
  * goes through runtime.c; HTTP servers registered by the script are served by
  * server.c in the same process.
  *
- * Built with PAMC_FRONT (static bundle, c/mk/front.mk) this file is the
+ * Built with PAMC_FRONT (static bundle, c/mk/static.mk) this file is the
  * small bin/pam: it answers what needs no PHP and execs libexec/pam-engine,
  * the same file built without PAMC_FRONT, for everything else.
  */
@@ -383,7 +383,6 @@ static int native_tooling(char **arguments, int argument_count)
     return status >= 0 ? status : pamc_cli_text(arguments, argument_count);
 }
 
-#ifndef PAMC_FRONT
 /* A name a project could register (pam.json or package `extra.pam.commands`). */
 static bool is_command_name(const char *name)
 {
@@ -423,6 +422,7 @@ static bool inside_project(void)
     }
 }
 
+#ifndef PAMC_FRONT
 /*
  * Tooling commands that run project code inside the tooling PHP get every
  * extension and the runtime prelude: the observe commands when they boot an
@@ -535,7 +535,8 @@ int main(int argc, char **argv)
         printf("pam %s\n", PAMC_VERSION);
         return 0;
     }
-    if (is_tooling_command(command)) {
+    if (is_tooling_command(command)
+        || (is_command_name(command) && access(command, F_OK) != 0 && inside_project())) {
         int status = native_tooling(argv + index, argc - index);
         if (status >= 0) {
             return status;
@@ -664,7 +665,8 @@ int main(int argc, char **argv)
         return status >= 0 ? status : run_tooling(argv + index, argc - index);
     } else if (is_command_name(command) && access(command, F_OK) != 0 && inside_project()) {
         /* maybe a command registered by the project or one of its packages */
-        return run_tooling(argv + index, argc - index);
+        int status = native_tooling(argv + index, argc - index);
+        return status >= 0 ? status : run_tooling(argv + index, argc - index);
     }
 
     char script[PATH_MAX];
