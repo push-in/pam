@@ -10,6 +10,7 @@
 #include "pamc.h"
 #include "jsondom.h"
 #include "request.h"
+#include "control.h"
 #include "hooks.h"
 
 #define MAX_PARKED_FDS 16
@@ -35,6 +36,7 @@ struct pamc_request {
     void *ops;                /* ops.c state */
     int refs;                 /* deferred calls that still point here */
     bool drain_scheduled;
+    uint64_t execution;       /* control plane: this PHP execution's token */
 };
 
 static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20};
@@ -95,6 +97,7 @@ static void finish(pamc_request *r)
     r->finished = true;
     unpark(r);
     live_requests--;
+    pamc_control_execution_end(r->execution);
     pamc_hook_request_finished();
     if (r->refs == 0) {
         /* parked watches may still have events in the current batch */
@@ -891,6 +894,7 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
         return;
     }
     *handle = r;
+    r->execution = pamc_control_execution_begin(); /* PhpExecutionGuard::begin, right before PHP runs */
     pam_http_request_context context = {
         .protocol_version = in->protocol_version,
         .protocol_version_length = strlen(in->protocol_version),

@@ -29,6 +29,7 @@
  */
 #define _GNU_SOURCE
 #include "ws.h"
+#include "control.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -580,7 +581,9 @@ static void dispatch(ws_conn *c, int kind, const char *payload, size_t length)
     memcpy(id, c->id, id_length);
     char *output = NULL;
     size_t output_length = 0;
+    uint64_t execution = pamc_control_execution_begin(); /* PhpExecutionGuard for the event */
     int rc = pam_php_dispatch_ws(kind, id, id_length, payload, length, &output, &output_length);
+    pamc_control_execution_end(execution);
     pamc_clock_update();
     if (rc != 0 || output == NULL) {
         fputs("pam: WebSocket PHP dispatch failed: the PHP runtime reported an error\n", stderr);

@@ -203,6 +203,15 @@ static void authenticates_control_plane_tokens_without_storing_plaintext(void)
     free(r.body);
 }
 
+static void deadline_follows_the_busy_record(void)
+{
+    CHECK(!pamc_cp_deadline_exceeded(CP_BUSY, 0, 5000));     /* no deadline */
+    CHECK(!pamc_cp_deadline_exceeded(CP_BUSY, 5001, 5000));  /* not yet */
+    CHECK(pamc_cp_deadline_exceeded(CP_BUSY, 5000, 5000));   /* now >= deadline */
+    CHECK(!pamc_cp_deadline_exceeded(CP_READY, 4000, 5000)); /* only a Busy record */
+    CHECK(!pamc_cp_deadline_exceeded(CP_DRAINING, 4000, 5000));
+}
+
 static void sha256_known_answer(void)
 {
     uint8_t digest[32];
@@ -224,10 +233,11 @@ int main(void)
     invalid_worker_state_fails_health_closed_with_a_valid_envelope();
     authenticates_control_plane_tokens_without_storing_plaintext();
     sha256_known_answer();
+    deadline_follows_the_busy_record();
     if (failures != 0) {
         fprintf(stderr, "control_plane_test: %d failure(s)\n", failures);
         return 1;
     }
-    puts("control_plane_test: 9 groups passed");
+    puts("control_plane_test: 10 groups passed");
     return 0;
 }

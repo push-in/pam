@@ -39,7 +39,9 @@ void pamc_admin_sha256(const void *data, size_t length, uint8_t out[32]);
 /* ---- per-worker metrics (worker_state.rs WorkerMetricsSnapshot) ---- */
 
 enum {
-    CPM_STATE, /* lifecycle: 0 = not published yet (Starting), 1..4 */
+    CPM_SEQUENCE, /* seqlock: odd while the worker's publisher writes the record */
+    CPM_STATE,    /* lifecycle 1..4; 0 = no record published yet (Rust: no state file) */
+    CPM_DEADLINE_MS, /* epoch ms of the oldest running PHP execution's deadline; 0 = none */
     CPM_REQUESTS,
     CPM_ERRORS,
     CPM_DISCONNECTS,
@@ -121,6 +123,10 @@ typedef struct pamc_cp_response {
 /* Pure renderers over a snapshot (ported unit tests use them). */
 void pamc_cp_route(const char *method, const char *path, const pamc_cp_snapshot *snapshot, const uint8_t *digest,
                    const char *bearer, size_t bearer_length, pamc_cp_response *out);
+/* WorkerRuntimeRecord::deadline_exceeded: Busy and the oldest PHP
+ * execution's deadline (epoch ms, 0 = none) has passed. */
+bool pamc_cp_deadline_exceeded(uint8_t state, uint64_t deadline_ms, uint64_t now_ms);
+
 char *pamc_cp_metrics_text(const pamc_cp_snapshot *snapshot, size_t *length);
 /* Prometheus label escaping (prometheus::label). */
 size_t pamc_cp_label(const char *value, char *out, size_t size);
@@ -173,6 +179,12 @@ const char *pamc_pool_name(int pool);
 void pamc_control_worker_enter(const pamc_worker_spec *spec);
 /* Pool workers listen on their pool's private address. */
 void pamc_control_worker_listen(const pamc_worker_spec *spec, pamc_server_config *config);
+
+/* PHP executions of a cluster worker (server.rs PhpExecutionGuard): Busy with
+ * the oldest execution's deadline while any runs, Ready after the last one.
+ * begin returns a token for end (0: state reporting is off). */
+uint64_t pamc_control_execution_begin(void);
+void pamc_control_execution_end(uint64_t token);
 
 /* ---- ingress.c ---- */
 

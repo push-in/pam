@@ -2025,6 +2025,7 @@ static int run_master(void)
     fprintf(stderr, "Pam master %d started %u worker(s); send SIGHUP for zero-downtime reload\n", (int) getpid(),
             opts.workers);
 
+    uint64_t next_health_ms = pamc_cluster_monotonic_ms() + 100;
     while (!stop_requested) {
         pump(100);
         if (stop_requested) {
@@ -2040,7 +2041,12 @@ static int run_master(void)
             status = pamc_fail(PAMC_E_CLUSTER, "%s", fatal_error);
             goto done;
         }
-        publish_health(true, true, W_ACTIVE);
+        /* Rust refreshes the snapshot on its 100 ms supervision tick */
+        uint64_t now = pamc_cluster_monotonic_ms();
+        if (now >= next_health_ms) {
+            publish_health(true, true, W_ACTIVE);
+            next_health_ms = now - next_health_ms < 100 ? next_health_ms + 100 : now + 100;
+        }
     }
     publish_health(true, false, W_ACTIVE);
     shutdown_cluster();

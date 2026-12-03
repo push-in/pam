@@ -479,6 +479,11 @@ static int compare_names(const void *a, const void *b)
 
 #define U(x) ((unsigned long long) (x))
 
+bool pamc_cp_deadline_exceeded(uint8_t state, uint64_t deadline_ms, uint64_t now_ms)
+{
+    return state == CP_BUSY && deadline_ms != 0 && now_ms >= deadline_ms;
+}
+
 char *pamc_cp_metrics_text(const pamc_cp_snapshot *s, size_t *length)
 {
     cbuf b = {0};

@@ -9,14 +9,13 @@
  * time, polling every 20 ms) and waits for the whole request head (Rust
  * parses whatever its single read() returned).
  *
- * Worker lifecycle is approximated: Rust reads each worker's state from its
- * pipe; here a worker publishes into a MAP_SHARED slot (control_worker.c).
- * Starting until the worker's first publish, Ready, Draining from the drain
- * hook, Busy when requests were in flight at the last publish (within 100 ms
- * of a finished request, otherwise every second). "Deadline exceeded" is a
- * heartbeat older than the worker's timeout (a stuck event loop); a slow
- * request on a responsive loop is not flagged. Like Rust, desiredWorkers
- * counts HTTP workers only while the list also holds task workers.
+ * Worker records follow Rust: each worker publishes its own (control_worker.c,
+ * the WorkerStateReporter port) into a MAP_SHARED slot, the master copies the
+ * published ones into the snapshot on its 100 ms supervision tick
+ * (set_cluster_health; a worker without a record is not listed), and
+ * "deadline exceeded" is Busy with the oldest PHP execution's deadline passed
+ * when the admin request comes. Like Rust, desiredWorkers counts HTTP workers
+ * only while the list also holds task workers.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -253,18 +252,20 @@ void pamc_cp_format_address(const struct sockaddr *address, char *out, size_t si
 
 static pamc_cp_metrics *metrics_slots; /* MAP_SHARED, inherited by every worker */
 static size_t metrics_capacity;
-static pamc_worker_slot *heartbeat_slots;
 
 static pthread_mutex_t snapshot_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool snap_live, snap_startup;
 static uint64_t snap_generation;
 static size_t snap_desired;
-static pamc_cp_worker *snap_workers;
+/* records as of the last publish (set_cluster_health): workers that have
+ * published one (Rust's worker_record() finds a state file) */
+static pamc_cp_record *snap_records;
+static uint64_t *snap_deadlines;
 static size_t snap_count, snap_capacity;
 
 bool pamc_control_prepare(bool admin, size_t capacity, pamc_worker_slot *heartbeats)
 {
-    heartbeat_slots = heartbeats;
+    (void) heartbeats; /* the deadline comes from the worker's record, like Rust */
     if (!admin) {
         return true;
     }
@@ -293,24 +294,67 @@ pamc_cp_metrics *pamc_control_metrics_slot(uint32_t slot)
     return metrics_slots != NULL && slot < metrics_capacity ? &metrics_slots[slot] : NULL;
 }
 
+/* A consistent copy of a worker's record (the worker's publisher thread
+ * writes it under a sequence counter). False: no record yet. */
+static bool read_record(uint32_t slot, pamc_cp_metrics *out)
+{
+    if (metrics_slots == NULL || slot >= metrics_capacity) {
+        return false;
+    }
+    const pamc_cp_metrics *source = &metrics_slots[slot];
+    for (int attempt = 0; attempt < 1000; attempt++) {
+        uint64_t before = __atomic_load_n(&source->v[CPM_SEQUENCE], __ATOMIC_ACQUIRE);
+        if (before & 1) {
+            continue;
+        }
+        for (int k = 0; k < CPM_COUNT; k++) {
+            out->v[k] = __atomic_load_n(&source->v[k], __ATOMIC_RELAXED);
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&source->v[CPM_SEQUENCE], __ATOMIC_RELAXED) == before) {
+            return out->v[CPM_STATE] != 0;
+        }
+    }
+    return false;
+}
+
 void pamc_control_publish(bool live, bool startup_complete, uint64_t generation, size_t desired, const pamc_cp_worker *workers,
                           size_t count)
 {
     pthread_mutex_lock(&snapshot_lock);
     if (count > snap_capacity) {
         size_t next = count < 16 ? 16 : count * 2;
-        pamc_cp_worker *grown = realloc(snap_workers, next * sizeof *grown);
-        if (grown == NULL) {
+        pamc_cp_record *records = realloc(snap_records, next * sizeof *records);
+        if (records != NULL) {
+            snap_records = records;
+        }
+        uint64_t *deadlines = records != NULL ? realloc(snap_deadlines, next * sizeof *deadlines) : NULL;
+        if (deadlines != NULL) {
+            snap_deadlines = deadlines;
+        }
+        if (records == NULL || deadlines == NULL) {
             pthread_mutex_unlock(&snapshot_lock);
             return;
         }
-        snap_workers = grown;
         snap_capacity = next;
     }
-    if (count > 0) {
-        memcpy(snap_workers, workers, count * sizeof *workers);
+    size_t kept = 0;
+    for (size_t i = 0; i < count; i++) {
+        const pamc_cp_worker *w = &workers[i];
+        pamc_cp_record *r = &snap_records[kept];
+        memset(r, 0, sizeof *r);
+        if (!read_record(w->slot, &r->metrics)) {
+            continue;
+        }
+        r->id = w->id;
+        r->generation = w->generation;
+        r->pid = (uint32_t) w->pid;
+        r->pool = pamc_pool_name(w->pool);
+        r->state = (uint8_t) (r->metrics.v[CPM_STATE] > 255 ? 255 : r->metrics.v[CPM_STATE]);
+        snap_deadlines[kept] = r->metrics.v[CPM_DEADLINE_MS];
+        kept++;
     }
-    snap_count = count;
+    snap_count = kept;
     snap_live = live;
     snap_startup = startup_complete;
     snap_generation = generation;
@@ -342,33 +386,14 @@ static bool take_snapshot(pamc_cp_snapshot *out)
     }
     out->workers = snap_count > 0 ? records : NULL;
     if (snap_count > 0) {
-        memset(records, 0, snap_count * sizeof *records);
+        memcpy(records, snap_records, snap_count * sizeof *records);
     }
-    uint64_t now = pamc_cluster_monotonic_ms();
+    /* WorkerRuntimeRecord::deadline_exceeded, evaluated when the request comes */
+    struct timespec wall;
+    clock_gettime(CLOCK_REALTIME, &wall);
+    uint64_t now = (uint64_t) wall.tv_sec * 1000u + (uint64_t) wall.tv_nsec / 1000000u;
     for (size_t i = 0; i < snap_count; i++) {
-        const pamc_cp_worker *w = &snap_workers[i];
-        pamc_cp_record *r = &out->workers[i];
-        r->id = w->id;
-        r->generation = w->generation;
-        r->pid = (uint32_t) w->pid;
-        r->pool = pamc_pool_name(w->pool);
-        if (metrics_slots != NULL && w->slot < metrics_capacity) {
-            for (int k = 0; k < CPM_COUNT; k++) {
-                r->metrics.v[k] = __atomic_load_n(&metrics_slots[w->slot].v[k], __ATOMIC_RELAXED);
-            }
-        }
-        uint64_t state = r->metrics.v[CPM_STATE];
-        r->state = state == 0 ? CP_STARTING : (uint8_t) state;
-        /* A loop blocked past the request timeout (the worker's heartbeat is
-         * that old) is a request past its deadline (WorkerRuntimeRecord::deadline_exceeded). */
-        if (heartbeat_slots != NULL && (r->state == CP_READY || r->state == CP_BUSY)) {
-            uint64_t heartbeat = atomic_load_explicit(&heartbeat_slots[w->slot].heartbeat_ms, memory_order_relaxed);
-            uint64_t timeout = atomic_load_explicit(&heartbeat_slots[w->slot].timeout_ms, memory_order_relaxed);
-            if (heartbeat > 0 && timeout > 0 && now >= heartbeat + timeout) {
-                r->state = CP_BUSY;
-                r->deadline_exceeded = true;
-            }
-        }
+        records[i].deadline_exceeded = pamc_cp_deadline_exceeded(records[i].state, snap_deadlines[i], now);
     }
     pthread_mutex_unlock(&snapshot_lock);
     return true;
