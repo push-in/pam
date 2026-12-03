@@ -100,7 +100,7 @@ $(BUILD)/link-stubs:
 # below it) and reports bin/pam as PHP_BINARY.
 PAM_ENGINE := $(BUILD)/libexec/pam-engine
 FRONT_SOURCES += main.c cli_text.c install_root.c
-FRONT_OBJECTS = $(FRONT_SOURCES:%.c=$(OBJ)/front/%.o) $(OBJ)/usage.o $(OBJ)/help.o
+FRONT_OBJECTS = $(FRONT_SOURCES:%.c=$(OBJ)/front/%.o) $(OBJ)/help.o
 
 $(OBJ)/front:
 	mkdir -p $@
