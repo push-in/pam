@@ -44,6 +44,7 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 
 ## Guides
 
+- [PAM runtime overview](overview.md)
 - [PAM runtime and Composer ecosystem](ecosystem.md)
 - [Composer packages and ecosystem boundaries](packages.md)
 - [CLI workflow and automation](cli.md)
@@ -61,9 +62,14 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 - [Control-plane health schema](schemas/control-plane-health.schema.json)
 - [`pam top` NDJSON sample schema](schemas/top-sample.schema.json)
 - [Delivery publication ledger](publication-ledger.md)
+- [DevTools snapshot protocol](devtools-protocol.md)
+- [Development session events](development-events.md)
+- [Development artifact retention](development-artifacts.md)
 - [Compatibility](compatibility.md)
 - [Server transport plugins](server-transports.md)
-
+- [PHP version policy](php-version-policy.md)
+- [Package naming policy](package-naming-policy.md)
+           
 PAM Native maintains its focused guides under
 [`pam-native/docs`](../pam-native/docs/README.md), including components,
 navigation, capabilities, performance, plugins, and release validation.
