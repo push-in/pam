@@ -38,6 +38,12 @@
 typedef struct pamc_worker_slot {
     _Atomic uint64_t heartbeat_ms; /* CLOCK_MONOTONIC ms, written every worker tick */
     _Atomic uint64_t timeout_ms;   /* the worker's request timeout (0 = unknown) */
+    /* connection balancing between sibling workers (balance.c) */
+    _Atomic uint64_t generation;
+    _Atomic uint32_t pid;          /* owner; 0 = not balancing */
+    _Atomic uint32_t accepting;    /* takes handed-off connections */
+    _Atomic uint32_t connections;  /* open connections, plus those in flight to it */
+    _Atomic uint32_t group;        /* worker pool: only siblings of one pool trade */
 } pamc_worker_slot;
 
 /* Identity of one worker, sent by the master with each spawn. */
@@ -89,6 +95,7 @@ typedef struct pamc_boot_plan {
     bool application;     /* post-boot: the zygote boots the application */
     pid_t master_pid;
     pamc_worker_slot *slots;
+    size_t slot_count;
 } pamc_boot_plan;
 
 /* prefork.c: never return. */
@@ -110,5 +117,7 @@ void pamc_cluster_close_descriptors(const int *keep, int count);
 /* "exit status: N" / "signal: N (SIGNAME)" like Rust's ExitStatus. */
 void pamc_cluster_describe_status(int status, char *out, size_t size);
 bool pamc_cluster_color(void);
+/* This worker's view of the master's slot table: NULL outside a cluster worker. */
+pamc_worker_slot *pamc_cluster_slot_table(size_t *count, size_t *own, pid_t *master_pid);
 
 #endif

@@ -97,6 +97,19 @@ bool pamc_enable_server_opcache(void);
 /* Called by the worker loop every tick: liveness for the master's watchdog. */
 void pamc_cluster_heartbeat(void);
 
+/* ---- balance.c: least-connections hand-off between sibling cluster workers ---- */
+struct sockaddr;
+typedef void (*pamc_balance_adopt_cb)(int fd, const struct sockaddr *address, unsigned address_length);
+/* Joins the sibling table (cluster workers only); `adopt` serves a received connection. */
+bool pamc_balance_start(pamc_balance_adopt_cb adopt);
+/* This worker's open connections changed. */
+void pamc_balance_publish(size_t open);
+/* Hands an accepted connection to a less loaded sibling: true when it left (fd closed). */
+bool pamc_balance_place(int fd);
+/* Draining: siblings stop handing connections here. */
+void pamc_balance_withdraw(void);
+void pamc_balance_stop(void);
+
 /* ---- json.c: tiny reader for flat configuration objects --------------- */
 
 bool pamc_json_string(const char *json, size_t length, const char *key, char *out, size_t out_size);

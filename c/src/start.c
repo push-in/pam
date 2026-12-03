@@ -1298,6 +1298,8 @@ static worker *launch_worker(unsigned id, uint64_t for_generation, uint32_t fail
     atomic_store(&slots[index].heartbeat_ms, 0);
     atomic_store(&slots[index].timeout_ms, 0);
     pamc_control_reset_slot(index);
+    atomic_store(&slots[index].accepting, 0);
+    atomic_store(&slots[index].pid, 0);
     pamc_worker_spec spec;
     memset(&spec, 0, sizeof spec); /* padding travels over the channel */
     spec.id = id;
@@ -1998,6 +2000,7 @@ static int run_master(void)
         .application = prefork_application_mode(),
         .master_pid = getpid(),
         .slots = slots,
+        .slot_count = worker_capacity,
     };
 
     int status = 0;

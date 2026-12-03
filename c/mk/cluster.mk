@@ -1,6 +1,6 @@
 # `pam start`: cluster master, prefork zygote and workers, task worker client.
 .DEFAULT_GOAL := all
-SOURCES += start.c prefork.c tasks.c
+SOURCES += start.c prefork.c tasks.c balance.c
 
 # C unit test of the task client against an in-process fake task pool.
 cluster-test: $(BUILD)/bin/cluster_tasks_test

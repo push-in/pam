@@ -237,6 +237,17 @@ void pamc_cluster_close_descriptors(const int *keep, int count)
 
 /* ---- worker hooks --------------------------------------------------------- */
 
+pamc_worker_slot *pamc_cluster_slot_table(size_t *count, size_t *own, pid_t *master_pid)
+{
+    if (worker_slot == NULL || boot_plan == NULL || boot_plan->slots == NULL) {
+        return NULL;
+    }
+    *count = boot_plan->slot_count;
+    *own = (size_t) (worker_slot - boot_plan->slots);
+    *master_pid = boot_plan->master_pid;
+    return boot_plan->slots;
+}
+
 void pamc_cluster_heartbeat(void)
 {
     if (worker_slot != NULL) {

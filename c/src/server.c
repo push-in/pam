@@ -109,6 +109,17 @@ int pamc_server_listen_socket(const pamc_server_config *config)
     return fd;
 }
 
+static void serve_accepted(int fd, const struct sockaddr *address, unsigned address_length)
+{
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    if (!pamc_hook_accept(fd, address, (socklen_t) address_length)
+        && !pamc_http1_accept(fd, address, (socklen_t) address_length, NULL, NULL, "http")) {
+        close(fd);
+    }
+    pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections());
+}
+
 static void on_accept(pamc_watch *watch, uint32_t events)
 {
     (void) events;
@@ -137,14 +148,10 @@ static void on_accept(pamc_watch *watch, uint32_t events)
             }
             return; /* EAGAIN: next readiness event */
         }
-        int one = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        if (pamc_hook_accept(fd, (struct sockaddr *) &address, address_length)) {
-            continue;
+        if (pamc_balance_place(fd)) {
+            continue; /* a less loaded sibling serves it */
         }
-        if (!pamc_http1_accept(fd, (struct sockaddr *) &address, address_length, NULL, NULL, "http")) {
-            close(fd);
-        }
+        serve_accepted(fd, (struct sockaddr *) &address, address_length);
     }
 }
 
@@ -159,6 +166,7 @@ static void on_accept_timer(pamc_timer *timer)
 /* A connection ended: resume accepting when maxConnections paused it. */
 void pamc_server_connection_closed(void)
 {
+    pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections());
     if (accept_paused && listen_fd >= 0
         && pamc_http1_connections() + pamc_hook_connections() < cfg.max_connections) {
         accept_paused = false;
@@ -176,6 +184,7 @@ static void on_signal(int number)
 
 static void begin_drain(void)
 {
+    pamc_balance_withdraw();
     if (listen_fd >= 0) {
         pamc_watch_stop(&listen_watch);
         close(listen_fd);
@@ -278,6 +287,7 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     pamc_timer_init(&tick_timer, on_tick, NULL);
     pamc_timer_init(&accept_timer, on_accept_timer, NULL);
     pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
+    pamc_balance_start(serve_accepted);
     pamc_hook_worker_started(pamc_worker_index);
 
     pamc_loop_run(&stop_loop);
@@ -285,6 +295,7 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
 
     pamc_timer_stop(&tick_timer);
     pamc_timer_stop(&accept_timer);
+    pamc_balance_stop();
     if (listen_fd >= 0) {
         pamc_watch_stop(&listen_watch);
         close(listen_fd);
