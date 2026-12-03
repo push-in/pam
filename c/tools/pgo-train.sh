@@ -287,7 +287,7 @@ if openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 
                 nice -n 10 "$h2bench" -t2 -c8 -m8 -d"$WRK_SECONDS" "https://127.0.0.1:$PORT/json" >/dev/null 2>&1 ||
                     echo "   h2bench failed" >&2
             fi
-            # HTTP/3 (static and PGO builds) with h2load from the pam-h2load-h3:local
+            # HTTP/3 with h2load from the pam-h2load-h3:local
             # image (tests/e2e/docker/h2load-h3.Dockerfile), when it exists
             if [ "$threads" = 0 ] && command -v docker >/dev/null &&
                 docker image inspect pam-h2load-h3:local >/dev/null 2>&1; then
