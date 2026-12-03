@@ -78,6 +78,8 @@ typedef struct h2_stream {
     size_t body_length, body_capacity;
     pamc_request_input input;
     int reject; /* answer this status instead of running PHP */
+    size_t rust_header_bytes; /* what maxHeaderBytes limits (src/server.rs header_bytes) */
+    uint64_t body_deadline;   /* the request body must end by then (bodyReadTimeoutMs), 0: none */
     bool head_only;
     bool ready, remote_done, closed, response_started, discard, eof, waiting_drain, reset_after_response;
     uint64_t started_us;
@@ -484,9 +486,12 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame, const
     if (s->reject != 0) {
         return 0;
     }
-    if (s->header_list_bytes > cfg.max_header_bytes) {
-        s->reject = 431;
-        return 0;
+    if (name_length > 0 && name[0] != ':') {
+        s->rust_header_bytes += name_length + value_length + 4;
+        if (s->rust_header_bytes > cfg.max_header_bytes) {
+            s->reject = 431;
+            return 0;
+        }
     }
     if (name_length > 0 && name[0] == ':') {
         /* :method, :path and :authority values are kept inline (no record header); :scheme is not needed */
@@ -535,9 +540,7 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame, const
             }
             declared = declared * 10 + (unsigned long long) (value[i] - '0');
         }
-        if (declared > cfg.max_body_bytes) {
-            s->reject = 413;
-        }
+        (void) declared; /* like src/server.rs, only the bytes that arrive count against maxBodyBytes */
     }
     return 0;
 }
@@ -594,6 +597,12 @@ static int on_frame_recv(nghttp2_session *session, const nghttp2_frame *frame, v
         bool end = (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) != 0;
         if (end) {
             s->remote_done = true;
+        }
+        if (end) {
+            s->body_deadline = 0;
+        } else if (frame->hd.type == NGHTTP2_HEADERS && frame->headers.cat == NGHTTP2_HCAT_REQUEST && s->reject == 0) {
+            s->body_deadline = pamc_now_ms() + cfg.body_read_timeout_ms;
+            schedule_timer(c);
         }
         if (frame->hd.type == NGHTTP2_HEADERS && frame->headers.cat == NGHTTP2_HCAT_REQUEST && !end
             && s->reject == 0 && s->expect_continue) {
@@ -821,10 +830,11 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     h2_conn *c = s->conn;
     uint64_t duration_us = monotonic_us() - s->started_us;
     pamc_hook_after_response(&s->input, head, parts, part_count, body_length, duration_us);
-    /* telemetry, CORS, cache status and Alt-Svc headers, as on HTTP/1.1 */
+    /* telemetry, CORS, cache status, Alt-Svc and access log like any response (views of the request
+     * stay valid until the head is submitted: nghttp2 copies it) */
     head = pamc_hook_response_head(&s->input, head, false, duration_us);
-    request_ended(s);
     if (s->closed || c->closed) {
+        request_ended(s);
         free(owned);
         return;
     }
@@ -835,6 +845,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     if (with_data) {
         s->parts = part_count <= INLINE_PARTS ? s->inline_parts : malloc((size_t) part_count * sizeof *s->parts);
         if (s->parts == NULL) {
+            request_ended(s);
             nghttp2_submit_rst_stream(c->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_INTERNAL_ERROR);
             conn_flush(c);
             return;
@@ -850,6 +861,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
                      no_body || declared ? NULL : content_length, NULL, with_data)) {
         nghttp2_submit_rst_stream(c->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_INTERNAL_ERROR);
     }
+    request_ended(s);
     if (!with_data) {
         free(s->owned);
         s->owned = NULL;
@@ -911,22 +923,50 @@ static void responder_stream_end(void *transport)
     conn_flush(c);
 }
 
+/* An error src/server.rs answers itself (413, 408, 431, PHP failures): its
+ * JSON body through the response hooks, like any response. */
+static void answer_error(h2_stream *s, int status, const char *message, unsigned flags)
+{
+    pamc_error_reply reply;
+    pamc_error_reply_build(status, message, &reply);
+    if (reply.body == NULL) {
+        request_ended(s);
+        if (!s->closed && !s->conn->closed) {
+            nghttp2_submit_rst_stream(s->conn->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_INTERNAL_ERROR);
+            conn_flush(s->conn);
+        }
+        return;
+    }
+    s->input.answer_flags |= flags;
+    if (s->input.request_id[0] == '\0') {
+        pamc_request_identify(&s->input);
+    }
+    pamc_header_view headers[2];
+    size_t count = 0;
+    if (reply.content_type != NULL) {
+        headers[count++] = (pamc_header_view) {"content-type", 12, reply.content_type, strlen(reply.content_type)};
+    }
+    if (reply.retry_after != NULL) {
+        headers[count++] = (pamc_header_view) {"retry-after", 11, reply.retry_after, strlen(reply.retry_after)};
+    }
+    pamc_response_head head = {.status = status, .headers = headers, .header_count = count};
+    struct iovec part = {reply.body, reply.body_length};
+    responder_respond(s, &head, &part, 1, reply.body_length, reply.body);
+}
+
 static void responder_fail(void *transport, int status, const char *message)
 {
     h2_stream *s = transport;
     h2_conn *c = s->conn;
     if (status != 0 && !s->response_started) {
-        pamc_hook_response_failed(&s->input, status, monotonic_us() - s->started_us);
+        answer_error(s, status, message, 0);
+        return;
     }
     request_ended(s);
     if (s->closed || c->closed) {
         return;
     }
-    if (status == 0 || s->response_started) {
-        nghttp2_submit_rst_stream(c->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_INTERNAL_ERROR);
-    } else {
-        simple_response(s, status, message);
-    }
+    nghttp2_submit_rst_stream(c->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_INTERNAL_ERROR);
     conn_flush(c);
 }
 
@@ -944,8 +984,9 @@ static const char *reject_message(int status)
 {
     switch (status) {
     case 400: return "malformed request headers";
+    case 408: return "request body was not received before its timeout";
     case 413: return "request body exceeds the configured limit";
-    case 431: return "request header fields too large";
+    case 431: return "request headers exceed the configured limit";
     default: return "server is out of memory";
     }
 }
@@ -1059,6 +1100,14 @@ static void dispatch_ready(h2_conn *c)
         if (s->reject != 0) {
             s->head_only = s->has_method && s->method_length == 4 && memcmp(s->arena + s->method_at, "HEAD", 4) == 0;
             s->reset_after_response = !s->remote_done;
+            s->started_us = monotonic_us();
+            if (s->reject != 400 && s->has_method && s->has_path && build_input(c, s)) {
+                /* answered like src/server.rs, with the request's telemetry */
+                s->input.body = "";
+                s->input.body_length = 0;
+                answer_error(s, s->reject, reject_message(s->reject), s->reject == 431 ? PAMC_ANSWER_NO_CORS : 0);
+                continue;
+            }
             stream_free_request(s);
             simple_response(s, s->reject, reject_message(s->reject));
             continue;
@@ -1260,6 +1309,25 @@ static void on_timer(pamc_timer *timer)
         conn_close(c);
         return;
     }
+    bool expired = false;
+    for (h2_stream *s = c->streams; s != NULL; s = s->next) {
+        if (!s->ready && s->body_deadline != 0 && now >= s->body_deadline) {
+            /* 408 like src/server.rs when the body stops arriving */
+            s->body_deadline = 0;
+            s->reject = 408;
+            mark_ready(c, s);
+            expired = true;
+        }
+    }
+    if (expired) {
+        c->refs++;
+        dispatch_ready(c);
+        conn_flush(c);
+        c->refs--;
+        if (c->closed) {
+            return;
+        }
+    }
     schedule_timer(c);
 }
 
@@ -1268,6 +1336,11 @@ static void schedule_timer(h2_conn *c)
     uint64_t now = pamc_now_ms();
     uint64_t idle = c->served ? IDLE_MS : (cfg.header_read_timeout_ms > 0 ? cfg.header_read_timeout_ms : 10000);
     uint64_t next = c->stream_count == 0 ? c->last_activity + idle : now + idle;
+    for (h2_stream *s = c->streams; s != NULL; s = s->next) {
+        if (!s->ready && s->body_deadline != 0 && s->body_deadline < next) {
+            next = s->body_deadline;
+        }
+    }
     if (c->out_offset < c->out_length || (c->io->wants_write != NULL && c->io->wants_write(c->io_ctx))) {
         uint64_t stall = c->last_write + (cfg.request_timeout_ms > 0 ? cfg.request_timeout_ms : 30000);
         if (stall < next) {
