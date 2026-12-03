@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -1169,3 +1170,284 @@ def rejects_cross_origin_websocket_upgrades(context):
         "same-host origin",
     )
     eq(_upgrade_status(server.port), 101, "no Origin")
+
+
+# ---- server-made error responses, byte for byte (Rust 2.2.27 reference) ----
+
+def _wire(port, data, wait=2.0, then=None):
+    """Raw exchange: the bytes the server sent, then <EOF>, <TIMEOUT> or <RESET>."""
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    stream.settimeout(wait)
+    chunks = []
+    try:
+        stream.sendall(data)
+        while True:
+            chunk = stream.recv(65536)
+            if not chunk:
+                chunks.append(b"<EOF>")
+                break
+            chunks.append(chunk)
+    except socket.timeout:
+        chunks.append(b"<TIMEOUT>")
+    except OSError:
+        chunks.append(b"<RESET>")
+    finally:
+        stream.close()
+    return _normalize_wire(b"".join(chunks))
+
+
+def _normalize_wire(data):
+    """Masks what changes between runs: Date, traceparent, the duration in
+    Server-Timing and the pid/sequence of generated request ids."""
+    out = data.decode("latin-1")
+    out = re.sub(r"(?im)^date: [^\r\n]*", "date: <DATE>", out)
+    out = re.sub(r"(?im)^traceparent: 00-[0-9a-f]{32}-[0-9a-f]{16}-01", "traceparent: <TP>", out)
+    out = re.sub(r"(?im)^server-timing: pam;dur=[0-9.]+", "server-timing: pam;dur=<N>", out)
+    out = re.sub(r"(?im)^x-request-id: standalone-\d+-\d+", "x-request-id: standalone-<N>", out)
+    return out
+
+
+_H = "Host: 127.0.0.1\r\n"
+_TELEMETRY = "x-request-id: standalone-<N>\r\ntraceparent: <TP>\r\nserver-timing: pam;dur=<N>\r\n"
+
+
+def _protocol_error(status_line):
+    """hyper's automatic answer to a head it cannot parse."""
+    return "HTTP/1.1 %s\r\nconnection: close\r\ncontent-length: 0\r\ndate: <DATE>\r\n\r\n<EOF>" % status_line
+
+
+def _json_error(status_line, reason, message, connection="", extra="", telemetry=_TELEMETRY, body=True, end="<EOF>"):
+    payload = '{"error":"%s","message":"%s"}' % (reason, message)
+    return "HTTP/1.1 %s\r\ncontent-type: application/json; charset=utf-8\r\n%s%scontent-length: %d\r\n%sdate: <DATE>\r\n\r\n%s%s" % (
+        status_line, extra, telemetry, len(payload), connection, payload if body else "", end)
+
+
+_TOO_LARGE = ("413 Payload Too Large", "Payload Too Large", "request body exceeds the configured limit")
+_TIMEOUT = ("408 Request Timeout", "Request Timeout", "request body was not received before its timeout")
+_HEADERS = ("431 Request Header Fields Too Large", "Request Header Fields Too Large",
+            "request headers exceed the configured limit")
+
+
+@test
+def answers_unparsable_heads_like_hyper(context):
+    server = ServerProcess(context)
+    cases = [
+        ("request line", b"GARBAGE\r\n\r\n", "400 Bad Request"),
+        ("HTTP version", ("GET /ping HTTP/2.0\r\n" + _H + "\r\n").encode(), "400 Bad Request"),
+        ("method", ("G(T /ping HTTP/1.1\r\n" + _H + "\r\n").encode(), "400 Bad Request"),
+        ("space before colon", ("GET /ping HTTP/1.1\r\n" + _H + "X-A : b\r\n\r\n").encode(), "400 Bad Request"),
+        ("invalid Content-Length", ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: +5\r\n\r\nhello").encode(),
+         "400 Bad Request"),
+        ("conflicting Content-Length", ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 1\r\nContent-Length: 2\r\n\r\nxy").encode(),
+         "400 Bad Request"),
+        ("non-chunked Transfer-Encoding", ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: gzip\r\n\r\n").encode(),
+         "400 Bad Request"),
+        ("chunked not last", ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n").encode(),
+         "400 Bad Request"),
+        ("Transfer-Encoding on HTTP/1.0", ("POST /echo HTTP/1.0\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n").encode(),
+         "400 Bad Request"),
+        ("NUL in a value", ("GET /ping HTTP/1.1\r\n" + _H + "X-A: a\x00b\r\n\r\n").encode("latin-1"), "400 Bad Request"),
+        ("URI over 65534 bytes", ("GET /" + "a" * 65536 + " HTTP/1.1\r\n" + _H + "\r\n").encode(), "414 URI Too Long"),
+        ("101 headers", ("GET /ping HTTP/1.1\r\n" + _H + "".join("X-T-%d: v\r\n" % i for i in range(100)) + "\r\n").encode(),
+         "431 Request Header Fields Too Large"),
+        ("head past hyper's buffer", ("GET /ping HTTP/1.1\r\n" + _H + "X-Big: " + "a" * 500000 + "\r\n\r\n").encode(),
+         "431 Request Header Fields Too Large"),
+    ]
+    for name, data, status_line in cases:
+        eq(_wire(server.port, data), _protocol_error(status_line), name)
+
+
+@test
+def answers_limit_and_timeout_errors_with_json_and_telemetry(context):
+    server = ServerProcess(context)
+    port = server.port
+    many = "".join("X-T-%d: v\r\n" % i for i in range(17))
+    next_request = ("GET /ping?query=next HTTP/1.1\r\n" + _H + "Connection: close\r\n\r\n").encode()
+    pong = ('HTTP/1.1 200 OK\r\ncontent-type: application/json; charset=utf-8\r\n' + _TELEMETRY
+            + 'content-length: 33\r\nconnection: close\r\ndate: <DATE>\r\n\r\n{"message":"pong","query":"next"}')
+
+    # maxHeaders (16 here): checked after the head, the connection stays usable
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + many + "\r\n").encode() + next_request),
+       _json_error(*_HEADERS, end="") + pong + "<EOF>", "431 then a pipelined request")
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + "X-Request-Id: my-id\r\n" + many + "Connection: close\r\n\r\n").encode()),
+       _json_error(*_HEADERS, connection="connection: close\r\n",
+                   telemetry=_TELEMETRY.replace("standalone-<N>", "my-id")), "431 keeps the client's request id")
+    # maxHeaderBytes (32 KiB) under hyper's own buffer: the JSON answer
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + "X-Big: " + "a" * 35000 + "\r\nConnection: close\r\n\r\n").encode()),
+       _json_error(*_HEADERS, connection="connection: close\r\n"), "431 for header bytes")
+    # an origin in corsOrigins gets its CORS headers on 413, not on 431
+    cors = ("access-control-allow-origin: https://app.example\r\n"
+            "access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\n"
+            "access-control-allow-headers: authorization, content-type, x-request-id, traceparent\r\nvary: Origin\r\n")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Origin: https://app.example\r\nContent-Length: 1025\r\n"
+                    "Connection: close\r\n\r\n" + "x" * 1025).encode()),
+       _json_error(*_TOO_LARGE, connection="connection: close\r\n", telemetry=_TELEMETRY + cors), "413 with CORS")
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + "Origin: https://app.example\r\n" + many + "Connection: close\r\n\r\n").encode()),
+       _json_error(*_HEADERS, connection="connection: close\r\n"), "431 without CORS")
+    # maxBodyBytes (1 KiB): a whole oversized body is skipped, the next request is served
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 1025\r\n\r\n" + "x" * 1025).encode() + next_request),
+       _json_error(*_TOO_LARGE, end="") + pong + "<EOF>", "413 then a pipelined request")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n800\r\n" + "x" * 2048
+                    + "\r\n0\r\n\r\n").encode() + next_request),
+       _json_error(*_TOO_LARGE, end="") + pong + "<EOF>", "chunked 413 then a pipelined request")
+    eq(_wire(port, ("HEAD /echo HTTP/1.1\r\n" + _H + "Content-Length: 1025\r\nConnection: close\r\n\r\n" + "x" * 1025).encode()),
+       _json_error(*_TOO_LARGE, connection="connection: close\r\n", body=False), "HEAD 413")
+    eq(_wire(port, ("POST /echo HTTP/1.0\r\n" + _H + "Content-Length: 1025\r\n\r\n" + "x" * 1025).encode()),
+       _json_error(*_TOO_LARGE).replace("HTTP/1.1 413", "HTTP/1.0 413"), "HTTP/1.0 413")
+    # a malformed chunked body reads as too large (to_bytes)
+    for name, chunk in (("bad hex", "zz\r\n"), ("missing CRLF", "5\r\nhelloXX0\r\n\r\n"), ("bare LF", "5\nhello\n0\n\n"),
+                        ("65-bit size", "ffffffffffffffffff\r\nx\r\n")):
+        eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n" + chunk).encode()),
+           _json_error(*_TOO_LARGE), "chunked " + name)
+    # bodyReadTimeoutMs (100 ms here)
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 100\r\nConnection: close\r\n\r\nx").encode()),
+       _json_error(*_TIMEOUT, connection="connection: close\r\n"), "408 slow body")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n").encode()),
+       _json_error(*_TIMEOUT), "408 slow chunked body")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 5000\r\nExpect: 100-continue\r\n\r\n").encode()),
+       "HTTP/1.1 100 Continue\r\n\r\n" + _json_error(*_TIMEOUT), "408 for a declared body over the limit that never came")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n800000\r\n" + "a" * 1000).encode()),
+       _json_error(*_TIMEOUT), "408 for a large declared chunk under the limit so far")
+    boundary = "pam-b"
+    part = ("--%s\r\nContent-Disposition: form-data; name=\"d\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nabc"
+            % boundary)
+    eq(_wire(port, ("POST /upload HTTP/1.1\r\n" + _H + "Content-Type: multipart/form-data; boundary=%s\r\n"
+                    "Content-Length: %d\r\n\r\n%s" % (boundary, len(part) + 100, part)).encode()),
+       _json_error(*_TIMEOUT), "408 slow upload")
+
+
+@test
+def answers_php_failures_with_the_rust_error_bodies(context):
+    timeout = ServerProcess(context, {"PAM_TEST_REQUEST_TIMEOUT": "300"})
+    eq(_wire(timeout.port, ("GET /disconnect-cancel HTTP/1.1\r\n" + _H + "Connection: close\r\n\r\n").encode()),
+       _json_error("504 Gateway Timeout", "Gateway Timeout", "request execution exceeded its timeout",
+                   connection="connection: close\r\n"), "504 for a suspended request past its timeout")
+    limited = ServerProcess(context, {"PAM_TEST_MAX_RESPONSE_BYTES": "4096", "PAM_TEST_MAX_RESPONSE_CHUNK_BYTES": "1024"})
+    body = '{"error":"Internal Server Error","message":"The request failed. Use the request ID to inspect server logs."}'
+    eq(_wire(limited.port, ("GET /oversized-response HTTP/1.1\r\n" + _H + "Connection: close\r\n\r\n").encode()),
+       "HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json; charset=utf-8\r\n" + _TELEMETRY
+       + "content-length: %d\r\nconnection: close\r\ndate: <DATE>\r\n\r\n%s<EOF>" % (len(body), body),
+       "500 for a response over maxResponseBytes")
+
+
+@test
+def websocket_handshake_rejections_carry_no_telemetry(context):
+    server = ServerProcess(context)
+    upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+    payload = '{"error":"Forbidden","message":"WebSocket origin is not allowed"}'
+    eq(_wire(server.port, ("GET /ws HTTP/1.1\r\n" + _H + "Origin: https://evil.example\r\n" + upgrade
+                           + "Sec-WebSocket-Version: 13\r\n\r\n").encode()),
+       "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json; charset=utf-8\r\ncontent-length: %d\r\n"
+       "date: <DATE>\r\n\r\n%s<EOF>" % (len(payload), payload), "403 origin")
+    eq(_wire(server.port, ("GET /ws HTTP/1.1\r\n" + _H + upgrade + "Sec-WebSocket-Version: 8\r\n\r\n").encode()),
+       "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\ndate: <DATE>\r\n\r\n<EOF>", "400 version")
+
+
+@test
+def frames_responses_and_idle_connections_like_hyper(context):
+    server = ServerProcess(context)
+    port = server.port
+    pong = '{"message":"pong","query":null}'
+    head = "content-type: application/json; charset=utf-8\r\n" + _TELEMETRY + "content-length: %d\r\n" % len(pong)
+    # Connection comes before Date; HTTP/1.0 is answered in HTTP/1.0
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + "Connection: close\r\n\r\n").encode()),
+       "HTTP/1.1 200 OK\r\n" + head + "connection: close\r\ndate: <DATE>\r\n\r\n" + pong + "<EOF>", "HTTP/1.1 close")
+    eq(_wire(port, ("GET /ping HTTP/1.0\r\n" + _H + "\r\n").encode()),
+       "HTTP/1.0 200 OK\r\n" + head + "date: <DATE>\r\n\r\n" + pong + "<EOF>", "HTTP/1.0")
+    eq(_wire(port, ("GET /ping HTTP/1.0\r\n" + _H + "Connection: keep-alive\r\n\r\n").encode(), wait=1.0),
+       "HTTP/1.0 200 OK\r\n" + head + "connection: keep-alive\r\ndate: <DATE>\r\n\r\n" + pong + "<EOF>",
+       "HTTP/1.0 keep-alive (then the idle keep-alive closes after headerReadTimeoutMs)")
+    # Content-Length beside chunked: chunked wins and the connection closes
+    response = _wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            "0\r\n\r\nGET /ping HTTP/1.1\r\n" + _H + "\r\n").encode())
+    ensure("\r\nconnection: close\r\n" in response and response.endswith("<EOF>") and response.count("HTTP/1.1") == 1,
+           "CL + TE: %s" % response[:400])
+    # a head that never completes closes without an answer (headerReadTimeoutMs)
+    started = time.monotonic()
+    eq(_wire(port, b"GET /ping HTTP/1.1\r\nHost:"), "<EOF>", "partial head")
+    ensure(time.monotonic() - started < 1.5, "partial head kept for %.1fs" % (time.monotonic() - started))
+    # a keep-alive connection waiting for its next request: the same timer
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        stream.sendall(("GET /ping HTTP/1.1\r\n" + _H + "\r\n").encode())
+        received = b""
+        stream.settimeout(2)
+        while pong.encode() not in received:
+            chunk = stream.recv(65536)
+            ensure(chunk, "closed before the answer")
+            received += chunk
+        started = time.monotonic()
+        ensure(stream.recv(65536) == b"", "idle keep-alive answered something")
+        ensure(time.monotonic() - started < 1.5, "idle keep-alive kept for %.1fs" % (time.monotonic() - started))
+    finally:
+        stream.close()
+    # a connection that never sent a byte stays open past that timer
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        stream.settimeout(0.6)
+        try:
+            data = stream.recv(1)
+            ensure(False, "a fresh connection was closed after 0.6 s: %r" % data)
+        except socket.timeout:
+            pass
+    finally:
+        stream.close()
+
+
+@test
+def answers_http2_limit_and_timeout_errors_like_http1(context):
+    try:
+        import h2.config
+        import h2.connection
+        import h2.events
+    except ImportError:
+        raise Skip("needs the python3 h2 package")
+    server = ServerProcess(context)
+
+    def exchange(headers, body=None, end=True):
+        stream = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+        stream.settimeout(0.2)
+        connection = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=True, header_encoding="utf-8"))
+        connection.initiate_connection()
+        connection.send_headers(1, [(":method", "POST"), (":path", "/echo"), (":scheme", "http"),
+                                    (":authority", "127.0.0.1")] + headers, end_stream=body is None and end)
+        if body is not None:
+            connection.send_data(1, body, end_stream=end)
+        stream.sendall(connection.data_to_send())
+        response, data, done = None, b"", False
+        deadline = time.monotonic() + 3
+        try:
+            while not done and time.monotonic() < deadline:
+                try:
+                    received = stream.recv(65536)
+                except socket.timeout:
+                    continue
+                if not received:
+                    break
+                for event in connection.receive_data(received):
+                    if isinstance(event, h2.events.ResponseReceived):
+                        response = dict(event.headers)
+                    elif isinstance(event, h2.events.DataReceived):
+                        data += event.data
+                        connection.acknowledge_received_data(len(event.data), 1)
+                    elif isinstance(event, (h2.events.StreamEnded, h2.events.StreamReset)):
+                        done = True
+                stream.sendall(connection.data_to_send())
+        finally:
+            stream.close()
+        ensure(response is not None, "no HTTP/2 response")
+        ensure(re.match(r"^standalone-\d+-\d+$", response.get("x-request-id", "")) is not None, "x-request-id %r" % response)
+        ensure("traceparent" in response and "server-timing" in response, "telemetry %r" % response)
+        return response[":status"], response.get("content-type"), data.decode()
+
+    json_type = "application/json; charset=utf-8"
+    eq(exchange([], b"x" * 2000), ("413", json_type, '{"error":"Payload Too Large","message":"request body exceeds the configured limit"}'),
+       "HTTP/2 413")
+    eq(exchange([("content-length", "100")], b"x", end=False),
+       ("408", json_type, '{"error":"Request Timeout","message":"request body was not received before its timeout"}'), "HTTP/2 408")
+    eq(exchange([("content-length", "5000")], b"x", end=False),
+       ("408", json_type, '{"error":"Request Timeout","message":"request body was not received before its timeout"}'),
+       "HTTP/2 declared body over the limit that never came")
+    eq(exchange([("x-t-%d" % i, "v") for i in range(17)]),
+       ("431", json_type, '{"error":"Request Header Fields Too Large","message":"request headers exceed the configured limit"}'),
+       "HTTP/2 431")
