@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pam\Cli\Ops\Manager;
 
+use Pam\Cli\Doctor\ExtensionProfile;
 use Pam\Cli\Io;
 use Pam\Cli\Ops\Executable;
 use Pam\Cli\Ops\Fs;
@@ -445,8 +446,38 @@ final class Ecosystem
         if (Manager::normalizedPhpExtensions($profile['extensions']) !== $profile['extensions']) {
             throw new \RuntimeException("application {$quoted} php_extension_profile extensions must be sorted and unique");
         }
-        // Deriving a profile needs `pam extensions` (src/extension_profile.rs), which is not part of the PHP CLI.
-        throw new \RuntimeException("application {$quoted} PHP extension profile failed: PHP extension profiles are not available in this build");
+        $cwd = self::scopedCwd($root, $application['cwd']);
+        $key = $cwd . "\0" . $profile['kind_code'];
+        if (!isset(self::$profiles[$key])) {
+            try {
+                self::$profiles[$key] = ExtensionProfile::derive($cwd, $profile['kind_code'] === 2);
+            } catch (\RuntimeException $error) {
+                throw new \RuntimeException("application {$quoted} PHP extension profile failed: {$error->getMessage()}");
+            }
+        }
+        $derived = self::$profiles[$key];
+        if (!$derived['ready']) {
+            throw new \RuntimeException("application {$quoted} PHP extension profile is not ready; missing: " . implode(', ', $derived['missingExtensions']));
+        }
+        foreach (['manifest_sha256' => 'manifestSha256', 'lock_sha256' => 'lockSha256', 'lock_content_hash' => 'lockContentHash'] as $field => $actual) {
+            if ($profile[$field] !== $derived[$actual]) {
+                $dev = $profile['kind_code'] === 1 ? '--no-dev ' : '';
+                throw new \RuntimeException("application {$quoted} PHP extension profile drifted at {$field}; run `pam extensions {$cwd} {$dev}--toml`, review the result, and update pam.toml explicitly");
+            }
+        }
+        if ($profile['extensions'] !== $derived['selectedExtensions']) {
+            throw new \RuntimeException("application {$quoted} PHP extension profile drifted at extensions; pinned " . self::debugList($profile['extensions']) . ', derived ' . self::debugList($derived['selectedExtensions']));
+        }
+        return [$derived['selectedExtensions'], true];
+    }
+
+    /** Derived profiles per (cwd, kind_code), as process_manager.rs profile_cache. */
+    private static array $profiles = [];
+
+    /** A Rust `{:?}` of a Vec<String>. */
+    private static function debugList(array $values): string
+    {
+        return '[' . implode(', ', array_map(static fn (string $value): string => '"' . addcslashes($value, "\"\\") . '"', $values)) . ']';
     }
 
     /** scoped_cwd(). */
