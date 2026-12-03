@@ -19,7 +19,7 @@ use Pam\Cli\Ops\Term;
  * metrics <state>/traffic/<name>.metrics.json (TrafficMetrics, written by the
  * ingress), ready state <state>/runtime/traffic-<name>.json (a MasterState).
  * The ingress is a detached `pam __traffic_proxy CONFIG STATE METRICS`
- * (TrafficProxy). Throws \RuntimeException.
+ * (c/src/traffic_proxy.c). Throws \RuntimeException.
  */
 final class Traffic
 {
