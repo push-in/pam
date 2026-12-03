@@ -24,6 +24,8 @@ abstract class RolloutCommand implements Command, LocalCommand
 
     public function local(array $args, Io $io): int
     {
-        return Rollout::run(static::NAME, $args, $io);
+        return str_starts_with(static::NAME, 'traffic:')
+            ? Traffic::run(static::NAME, $args, $io)
+            : Rollout::run(static::NAME, $args, $io);
     }
 }

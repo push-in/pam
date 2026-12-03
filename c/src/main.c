@@ -555,8 +555,9 @@ static bool is_tooling_command(const char *name)
         "stop", "delete", "inspect", "routes", "diagnostics", "timeline", "top", "cache:purge", "catalog",
         "completion", "editor:install", "self-update", "docs:generate", "serve", "heap", "fibers", "connections",
         "trace", "production", "desktop", "mobile", "sign",
-        /* hidden: part B process manager and dashboard (pamd, its local runner, the live dashboard) */
-        "__pamd", "__manager_local", "__manager_dashboard_server", NULL,
+        /* hidden: part B process manager and dashboard (pamd, its local runner, the live dashboard,
+           the release traffic ingress) */
+        "__pamd", "__manager_local", "__manager_dashboard_server", "__traffic_proxy", NULL,
     };
     for (size_t i = 0; commands[i] != NULL; i++) {
         if (strcmp(name, commands[i]) == 0) {

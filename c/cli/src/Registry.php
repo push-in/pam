@@ -18,6 +18,7 @@ final class Registry
         '__manager_dashboard_server' => Command\ManagerDashboardServer::class,
         '__manager_local' => Command\ManagerLocal::class,
         '__pamd' => Command\Pamd::class,
+        '__traffic_proxy' => Command\TrafficProxy::class,
         'add' => Command\Add::class,
         'apply' => Command\Apply::class,
         'benchmark' => Command\Benchmark::class,
