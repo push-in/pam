@@ -379,7 +379,8 @@ static bool is_tooling_command(const char *name)
 /* Tooling commands answered in C: the status, or -1 to run the PHP command. */
 static int native_tooling(char **arguments, int argument_count)
 {
-    return pamc_cli_text(arguments, argument_count);
+    int status = pamc_cli_native(arguments, argument_count);
+    return status >= 0 ? status : pamc_cli_text(arguments, argument_count);
 }
 
 #ifndef PAMC_FRONT

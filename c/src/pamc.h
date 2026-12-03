@@ -121,6 +121,8 @@ bool pamc_static_extension(const char *name);
 bool pamc_print_command_help(const char *command);
 /* `pam completion` / `pam catalog` texts without PHP (cli_text.c): exit status, or -1 to run the PHP command. */
 int pamc_cli_text(char **arguments, int argument_count);
+/* Tooling commands answered in C (cli_native*.c): exit status, or -1 to run the PHP command. */
+int pamc_cli_native(char **arguments, int argument_count);
 /* Lean PHP for the tooling CLI: only the extensions c/cli uses, no runtime prelude. */
 extern bool pamc_tooling_lean;
 /* Undoes the environment the static build's constructors set for linked-in
