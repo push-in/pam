@@ -841,9 +841,15 @@ int signalfd(int fd, const sigset_t *mask, int flags)
 
 /* pam forks without exec (the zygote, its workers). libphp brings in
  * Foundation through system libraries, and the Objective-C runtime aborts a
- * child forked while any +initialize ran on another thread; the runtime reads
- * the switch below only at load, so the first start re-executes itself once
- * with it set (children inherit it). pam runs no Objective-C code. */
+ * child forked while any +initialize ran on another thread. The runtime reads
+ * OBJC_DISABLE_INITIALIZE_FORK_SAFETY once, when it initializes (before
+ * main), so the first start re-executes itself once with it set, marked by
+ * PAMC_OBJC_REEXEC; the re-executed process then removes both again, so
+ * programs pam or the application start see the caller's environment
+ * unchanged. pam runs no Objective-C code. */
+#define OBJC_FORK_SAFETY "OBJC_DISABLE_INITIALIZE_FORK_SAFETY"
+#define OBJC_REEXEC_MARK "PAMC_OBJC_REEXEC"
+
 void pamc_compat_startup(char **argv)
 {
     /* macOS starts processes with 256 descriptors (Linux: 1024), too few for
@@ -860,16 +866,25 @@ void pamc_compat_startup(char **argv)
             setrlimit(RLIMIT_NOFILE, &limit);
         }
     }
-    if (getenv("OBJC_DISABLE_INITIALIZE_FORK_SAFETY") != NULL) {
+    if (getenv(OBJC_REEXEC_MARK) != NULL) {
+        /* the runtime has read the switch already: hide it from children */
+        unsetenv(OBJC_REEXEC_MARK);
+        unsetenv(OBJC_FORK_SAFETY);
         return;
     }
-    setenv("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES", 1);
+    if (getenv(OBJC_FORK_SAFETY) != NULL) {
+        return; /* the caller's own setting, left as it is */
+    }
+    setenv(OBJC_FORK_SAFETY, "YES", 1);
+    setenv(OBJC_REEXEC_MARK, "1", 1);
     char path[PATH_MAX];
     uint32_t size = sizeof path;
     if (_NSGetExecutablePath(path, &size) == 0) {
         execv(path, argv);
     }
     /* exec failed: run on; only forking without exec is affected */
+    unsetenv(OBJC_REEXEC_MARK);
+    unsetenv(OBJC_FORK_SAFETY);
 }
 
 /* ---- prctl ---------------------------------------------------------------- */
