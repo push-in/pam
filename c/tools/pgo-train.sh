@@ -67,7 +67,7 @@ start_server() {
     SERVER_PID=$!
     for _ in $(seq 1 100); do
         kill -0 "$SERVER_PID" 2>/dev/null || { cat "$dir/server.log" >&2; return 1; }
-        curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$PORT/" && return 0
+        curl -sk -o /dev/null --max-time 1 "${SCHEME:-http}://127.0.0.1:$PORT/" && return 0
         sleep 0.1
     done
     return 1
@@ -181,7 +181,10 @@ Server::create(static function (Request $request, Response $response) use ($rout
         }
     }
     return $response->status(404)->send('not found');
-})->listen((int) getenv('PAM_PORT'));
+})->listen((int) getenv('PAM_PORT'), '127.0.0.1', getenv('PGO_TLS_DIR') ? [
+    'tlsCert' => getenv('PGO_TLS_DIR') . '/cert.pem',
+    'tlsKey' => getenv('PGO_TLS_DIR') . '/key.pem',
+] : []);
 EOF
 cat > "$WORK/http/post.lua" <<'EOF'
 wrk.method = "POST"
@@ -262,6 +265,29 @@ if start_server "$WORK/http" start server.php --workers 2; then
     http_load "http://127.0.0.1:$PORT"
 fi
 stop_server
+
+# TLS: on the worker thread and on helper threads, keep-alive, handshakes
+# (wrk resumes its sessions) and HTTP/2
+if openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=localhost \
+    -keyout "$WORK/http/key.pem" -out "$WORK/http/cert.pem" >/dev/null 2>&1; then
+    h2bench=$(dirname "$BIN")/h2bench
+    for threads in 0 2; do
+        step "HTTPS, one process, PAM_TLS_THREADS=$threads"
+        if SCHEME=https PGO_TLS_DIR=$WORK/http PAM_TLS_THREADS=$threads start_server "$WORK/http" server.php; then
+            for path in /text /json; do
+                printf '   %s' "$path"
+                load "https://127.0.0.1:$PORT$path"
+            done
+            printf '   handshakes'
+            load -H 'Connection: close' "https://127.0.0.1:$PORT/text"
+            if [ -x "$h2bench" ]; then
+                nice -n 10 "$h2bench" -t2 -c8 -m8 -d"$WRK_SECONDS" "https://127.0.0.1:$PORT/json" >/dev/null 2>&1 ||
+                    echo "   h2bench failed" >&2
+            fi
+        fi
+        stop_server
+    done
+fi
 
 # --- WebSocket ---------------------------------------------------------------
 step "WebSocket echo"
