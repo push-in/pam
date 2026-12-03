@@ -9,6 +9,9 @@
 # or LTO objects never mix with the default build/. Profiles are keyed by the
 # object name relative to $(OBJ), so the generate and use builds may live in
 # different directories.
+# Keep BUILD a relative directory under c/: with an absolute one outside
+# c/ (a /tmp scratch build) gcc 11 writes the .gcda files under their full
+# mangled path and the use build silently finds no core profile.
 #
 # Whole recipe (PHP too, static SDK; P is any scratch profile directory):
 #
