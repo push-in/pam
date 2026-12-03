@@ -7,7 +7,7 @@ namespace Pam\Cli\Ops\Manager;
 use Pam\Cli\Command;
 use Pam\Cli\Io;
 
-/** A release command (deploy, rollback, traffic:*): daemon-managed, arguments checked like Rust, body not ported yet. */
+/** A release command (deploy, rollback, traffic:*): daemon-managed, run inside pamd. */
 abstract class RolloutCommand implements Command, LocalCommand
 {
     protected const NAME = '';
@@ -24,7 +24,6 @@ abstract class RolloutCommand implements Command, LocalCommand
 
     public function local(array $args, Io $io): int
     {
-        Rollout::parse(static::NAME, $args);
-        throw new \RuntimeException('`' . static::NAME . '` is not available in the C core yet');
+        return Rollout::run(static::NAME, $args, $io);
     }
 }
