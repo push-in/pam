@@ -29,7 +29,8 @@ $(OBJ)/h3/%.o: third_party/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(H3_LIB_FLAGS) -w -c $< -o $@
 
-$(BUILD)/bin/pam: $(H3_OBJECTS)
+# the binary with PHP: bin/pam, or libexec/pam-engine in the static bundle
+$(BUILD)/bin/pam $(BUILD)/libexec/pam-engine: $(H3_OBJECTS)
 EXTRA_LIBS += $(H3_OBJECTS)
 ifdef H3_OPENSSL
 EXTRA_LIBS += -L$(H3_OPENSSL)/lib
