@@ -189,7 +189,9 @@ def header_bomb(srv, args):
     for label, size in (("under", limit - 512), ("at", limit), ("over", limit + 1), ("huge", limit * 8)):
         socks = open_many(srv.port, args.connections)
         prefix = b"GET /text HTTP/1.1\r\nhost: x\r\n"
-        filler = size - len(prefix) - len(b"x-bomb: \r\n\r\n")
+        # maxHeaderBytes counts name + value + 4 per header (src/server.rs
+        # header_bytes): host is 9, x-bomb 10 plus its value
+        filler = size - (4 + 1 + 4) - (6 + 4)
         request = prefix + b"x-bomb: " + b"a" * max(filler, 0) + b"\r\n\r\n"
         statuses = {}
         for s in socks:
@@ -212,7 +214,7 @@ def header_bomb(srv, args):
     stats = srv.wait_idle()
     rss1, fd1 = srv.rss_kb(), srv.fds()
     n = args.connections
-    # "at" = the whole head is exactly maxHeaderBytes (accepted, as hyper does)
+    # "at" = the headers measure exactly maxHeaderBytes (accepted, as the Rust server does)
     ok = (results["under"].get("200") == n and results["at"].get("200", 0) + results["at"].get("431", 0) == n
           and all(results[k].get("431", 0) + results[k].get("reset", 0) == n for k in ("over", "huge"))
           and stats.get("connections", 0) == 0 and fd1 <= fd0 and srv.alive())

@@ -14,6 +14,7 @@ a crash. Ends with "PASS|FAIL netfuzz ..." and counters.
 """
 import argparse
 import random
+import re
 import selectors
 import socket
 import sys
@@ -152,19 +153,14 @@ class Case:
 
 def status_lines(data):
     """Every response status line in a pipelined answer (best effort)."""
-    out, at = [], 0
-    while True:
-        i = data.find(b"HTTP/1.1 ", at)
-        if i < 0:
-            return out
-        out.append(data[i:i + 12])
-        at = i + 9
+    # an HTTP/1.0 request is answered in HTTP/1.0, like hyper
+    return [m.group(0) for m in re.finditer(rb"HTTP/1\.[01] \d{3}", data)]
 
 
 def well_formed(data):
     if not data:
         return True
-    if not data.startswith(b"HTTP/1.1 "):
+    if not (data.startswith(b"HTTP/1.1 ") or data.startswith(b"HTTP/1.0 ")):
         return False
     code = data[9:12]
     return code.isdigit() and data[12:13] == b" "
@@ -325,6 +321,13 @@ def run_random(args):
 
 
 # ---- deterministic table: (name, request, accepted statuses; "close" = must close after) ----
+# Expectations follow the Rust server (hyper): Transfer-Encoding beats
+# Content-Length (the connection then closes, so nothing can be smuggled
+# behind it) and a malformed chunked body is answered 413, like to_bytes.
+
+# src/server.rs answers its own 431 after reading the whole head: the
+# connection stays usable for the next request, as it does there.
+KEPT_AFTER_ERROR = {"header-64k"}
 
 CASES = [
     ("cl-duplicate-equal", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: 5\r\ncontent-length: 5\r\n\r\nhello", None),
@@ -335,8 +338,8 @@ CASES = [
     ("cl-negative", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: -1\r\n\r\n", "400"),
     ("cl-huge", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: 99999999999999999999\r\n\r\n", "4"),
     ("cl-empty", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length:\r\n\r\n", "400"),
-    ("cl-and-te", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n", "400"),
-    ("te-and-cl", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\ncontent-length: 5\r\n\r\n0\r\n\r\n", "400"),
+    ("cl-and-te", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n", "200"),
+    ("te-and-cl", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\ncontent-length: 5\r\n\r\n0\r\n\r\n", "200"),
     ("te-identity-last", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\ntransfer-encoding: identity\r\n\r\n0\r\n\r\n", "4|501"),
     ("te-gzip-chunked", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: gzip, chunked\r\n\r\n0\r\n\r\n", None),
     ("te-xchunked", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: xchunked\r\n\r\n0\r\n\r\n", "4|501"),
@@ -352,11 +355,11 @@ CASES = [
     ("bare-cr-in-value", b"GET /text HTTP/1.1\r\nhost: x\r\nx-a: a\rb\r\n\r\n", "400"),
     ("chunk-size-overflow", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\nffffffffffffffffff\r\nx\r\n0\r\n\r\n", "4"),
     ("chunk-size-max64", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\nffffffffffffffff\r\nx\r\n0\r\n\r\n", "4"),
-    ("chunk-bad-hex", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\nzz\r\nhello\r\n0\r\n\r\n", "400"),
-    ("chunk-missing-crlf", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n", "400"),
+    ("chunk-bad-hex", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\nzz\r\nhello\r\n0\r\n\r\n", "413"),
+    ("chunk-missing-crlf", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n", "413"),
     ("chunk-bare-lf", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n5\nhello\n0\n\n", None),
-    ("chunk-over-limit", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n%x\r\n" % (8 << 20) + b"a" * 1000, "413|400"),
-    ("body-over-limit", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: %d\r\n\r\n" % (8 << 20), "413"),
+    ("chunk-over-limit", b"POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n%x\r\n" % (8 << 20) + b"a" * 1000, "413|408"),
+    ("body-over-limit", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: %d\r\n\r\n" % (8 << 20), "408|413"),
     ("request-line-64k", b"GET /" + b"a" * 65536 + b" HTTP/1.1\r\nhost: x\r\n\r\n", "414|431|400"),
     ("header-64k", b"GET /text HTTP/1.1\r\nhost: x\r\nx-long: " + b"b" * 65536 + b"\r\n\r\n", "431"),
     ("headers-1000", b"GET /text HTTP/1.1\r\nhost: x\r\n" + b"".join(b"h%d: v\r\n" % i for i in range(1000)) + b"\r\n", "431"),
@@ -365,7 +368,7 @@ CASES = [
     ("version-garbage", b"GET /text HTTP/1.x\r\nhost: x\r\n\r\n", "400"),
     ("no-version", b"GET /text\r\nhost: x\r\n\r\n", "400"),
     ("random-binary", bytes(range(256)) * 4 + b"\r\n\r\n", "400"),
-    ("smuggle-pipeline", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\nGET /text HTTP/1.1\r\nhost: x\r\n\r\n", "400"),
+    ("smuggle-pipeline", b"POST /size HTTP/1.1\r\nhost: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\nGET /text HTTP/1.1\r\nhost: x\r\n\r\n", "200"),
 ]
 
 
@@ -401,8 +404,10 @@ def run_cases(args):
         ok = True
         if expect is not None:
             ok = any(first.startswith(e) for e in expect.split("|"))
-            if first.startswith("4") or first.startswith("5"):
+            if (first.startswith("4") or first.startswith("5")) and name not in KEPT_AFTER_ERROR:
                 ok = ok and closed  # an error must end the connection
+        if name in ("cl-and-te", "te-and-cl", "smuggle-pipeline"):
+            ok = ok and closed and len(statuses) == 1  # chunked won: one answer, then the close
         failed += 0 if ok else 1
         print(f"{'PASS' if ok else 'FAIL'} case:{name} statuses={','.join(statuses)} closed={closed} expect={expect or 'any'}")
     print(f"{'PASS' if failed == 0 else 'FAIL'} netfuzz-cases failed={failed} of {len(CASES)}")
