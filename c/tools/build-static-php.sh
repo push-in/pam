@@ -277,7 +277,9 @@ case $PGO in
         ls "$PGO_PROFILE_DIR"/php/*.gcda >/dev/null 2>&1 ||
             { echo "no profile in $PGO_PROFILE_DIR/php (run c/tools/pgo-train.sh)" >&2; exit 1; }
         PHP_OPT_FLAGS="-fprofile-use=$PGO_PROFILE_DIR/php -fprofile-prefix-path=$PHPSRC -fprofile-partial-training"
-        PHP_OPT_FLAGS+=" -fprofile-correction -Wno-missing-profile"
+        # a function the patches below change has a stale profile: compile it
+        # without one instead of failing
+        PHP_OPT_FLAGS+=" -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch"
         ;;
 esac
 if [ "$LTO" = "1" ]; then
@@ -302,6 +304,18 @@ rm -f "$WORK/package.xml"
 sed -i 's#PHP_INI_ENTRY("session.save_path",\s*"",#PHP_INI_ENTRY("session.save_path", "/var/lib/php/sessions",#' \
     "$PHPSRC/ext/session/session.c"
 grep -q '"/var/lib/php/sessions"' "$PHPSRC/ext/session/session.c"
+# OPcache validates a cached script by its file's mtime, in whole seconds.
+# The CLI keeps its file cache across runs (c/src/runtime.c), so a file
+# replaced with the same mtime (tar, rsync -a, cp -p, SOURCE_DATE_EPOCH
+# builds) or rewritten within the same second ran stale code. Use the later
+# of mtime and ctime: the kernel sets ctime on every write, rename or chmod
+# and nothing can set it back. With file_update_protection (2 s) a file is
+# cached only once its ctime is in the past, so an entry always matches the
+# content it was compiled from.
+sed -i -e 's/return tmpbuf->st_mtime;/return tmpbuf->st_ctime > tmpbuf->st_mtime ? tmpbuf->st_ctime : tmpbuf->st_mtime;/' \
+    -e 's/^\treturn statbuf.st_mtime;$/\treturn statbuf.st_ctime > statbuf.st_mtime ? statbuf.st_ctime : statbuf.st_mtime;/' \
+    "$PHPSRC/ext/opcache/ZendAccelerator.c"
+[ "$(grep -c 'st_ctime > [a-z]*\(->\|\.\)st_mtime ?' "$PHPSRC/ext/opcache/ZendAccelerator.c")" = 2 ]
 cd "$PHPSRC"
 nice -n 10 ./buildconf --force >/dev/null 2>&1
 PHP_CONFIGURE=(
