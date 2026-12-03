@@ -581,12 +581,22 @@ static void responder_fail(void *transport, int status, const char *message)
     simple_response(c, status, message, true);
 }
 
+static int responder_watchdog_socket(void *transport, int *http_minor)
+{
+    connection *c = transport;
+    /* a 504 only fits a plain connection with nothing of a response out */
+    bool clean = c->io == &plain_io && !c->streaming && c->out_count == 0;
+    *http_minor = clean ? (c->input.protocol_version != NULL && strcmp(c->input.protocol_version, "1.0") == 0 ? 0 : 1) : -1;
+    return c->fd;
+}
+
 static const pamc_responder responder = {
     .respond = responder_respond,
     .stream_start = responder_stream_start,
     .stream_data = responder_stream_data,
     .stream_end = responder_stream_end,
     .fail = responder_fail,
+    .watchdog_socket = responder_watchdog_socket,
 };
 
 /* ---- writing ---- */

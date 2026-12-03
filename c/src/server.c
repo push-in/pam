@@ -271,6 +271,7 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
         .max_inflight_body_bytes = cfg.max_inflight_body_bytes,
     };
     pamc_request_configure(&limits);
+    pamc_request_start_watchdog();
     pamc_http1_configure(&cfg);
     pamc_watch_init(&listen_watch, listen_fd, on_accept, NULL);
     pamc_watch_set(&listen_watch, PAMC_READ);

@@ -1,5 +1,8 @@
 #define _GNU_SOURCE
 #include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/socket.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -370,6 +373,134 @@ static char *join_binary_body(const char *payload, size_t length, size_t *joined
     return buffer;
 }
 
+/* ---- watchdog: PHP blocked past a request's deadline ---- */
+
+/* After the deadline a suspended request answers its own 504; only PHP code
+ * that blocks the loop (sleep(), a call that never returns) is left. */
+#define HARD_TIMEOUT_GRACE_MS 100
+
+static pthread_mutex_t call_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    bool active;
+    uint64_t deadline;
+    int fd;
+    int http_minor;
+    char id[48];
+} call;
+static bool watchdog_running;
+
+static void call_enter(pamc_request *r)
+{
+    if (!watchdog_running) {
+        return;
+    }
+    int fd = -1, minor = -1;
+    if (r->transport != NULL && r->responder->watchdog_socket != NULL) {
+        fd = r->responder->watchdog_socket(r->transport, &minor);
+    }
+    pthread_mutex_lock(&call_lock);
+    call.active = true;
+    call.deadline = r->deadline;
+    call.fd = fd;
+    call.http_minor = minor;
+    memcpy(call.id, r->id, r->id_length + 1);
+    pthread_mutex_unlock(&call_lock);
+}
+
+static void call_exit(void)
+{
+    if (!watchdog_running) {
+        return;
+    }
+    /* waits while the watchdog writes to this call's socket */
+    pthread_mutex_lock(&call_lock);
+    call.active = false;
+    pthread_mutex_unlock(&call_lock);
+}
+
+static uint64_t monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
+}
+
+static void write_gateway_timeout(int fd, int minor)
+{
+    static const char body[] = "{\"error\":\"Gateway Timeout\",\"message\":\"request execution exceeded its timeout\"}";
+    char response[320];
+    int n = snprintf(response, sizeof response,
+                     "HTTP/1.%d 504 Gateway Timeout\r\ncontent-type: application/json; charset=utf-8\r\n"
+                     "connection: close\r\ncontent-length: %zu\r\n\r\n%s",
+                     minor, sizeof body - 1, body);
+    for (int written = 0; written < n;) {
+        ssize_t sent = send(fd, response + written, (size_t) (n - written), MSG_NOSIGNAL);
+        if (sent <= 0) {
+            break;
+        }
+        written += (int) sent;
+    }
+}
+
+/* Sleeps until the running call's deadline (a call that starts later has a
+ * later one): one wake-up per timeout period, nothing per request. */
+static void *watchdog_main(void *data)
+{
+    (void) data;
+    pthread_mutex_lock(&call_lock);
+    for (;;) {
+        uint64_t now = monotonic_ms();
+        if (call.active && now >= call.deadline + HARD_TIMEOUT_GRACE_MS) {
+            /* the lock is held: the PHP call has not returned, so its
+             * connection (owned by the blocked loop thread) is still open */
+            call.active = false;
+            if (call.fd >= 0) {
+                if (call.http_minor >= 0) {
+                    write_gateway_timeout(call.fd, call.http_minor);
+                }
+                shutdown(call.fd, SHUT_RDWR);
+            }
+            fprintf(stderr,
+                    "{\"level\":\"error\",\"event\":\"php_request_timeout\",\"requestId\":\"%s\",\"timeoutMs\":%llu,"
+                    "\"message\":\"a request exceeded its hard deadline; answered 504 and recycling this worker\"}\n",
+                    call.id, (unsigned long long) limits.timeout_ms);
+            /* the worker drains once PHP returns; a supervisor replaces it */
+            pamc_server_request_drain();
+            continue;
+        }
+        uint64_t until = call.active ? call.deadline + HARD_TIMEOUT_GRACE_MS
+                                     : now + (limits.timeout_ms > 50 ? limits.timeout_ms : 50) + HARD_TIMEOUT_GRACE_MS;
+        pthread_mutex_unlock(&call_lock);
+        uint64_t sleep_ms = until > now ? until - now : 1;
+        struct timespec pause = {(time_t) (sleep_ms / 1000), (long) (sleep_ms % 1000) * 1000000L};
+        while (nanosleep(&pause, &pause) != 0) {
+        }
+        pthread_mutex_lock(&call_lock);
+    }
+    return NULL;
+}
+
+void pamc_request_start_watchdog(void)
+{
+    if (watchdog_running) {
+        return;
+    }
+    sigset_t all, previous;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &previous); /* signals stay with the loop thread */
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 64 * 1024);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    watchdog_running = pthread_create(&thread, &attributes, watchdog_main, NULL) == 0;
+    pthread_attr_destroy(&attributes);
+    pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    if (!watchdog_running) {
+        fprintf(stderr, "pam: cannot start the request watchdog\n");
+    }
+}
+
 /* ---- parking ---- */
 
 static void handle_output(pamc_request *r, char *payload, size_t length);
@@ -387,7 +518,9 @@ void pamc_request_resume_json(pamc_request *r, const char *result)
     }
     char *output = NULL;
     size_t output_length = 0;
+    call_enter(r);
     int status = pam_php_resume_http(r->id, r->id_length, r->body, r->body_length, result, strlen(result), &output, &output_length);
+    call_exit();
     if (status != 0 || output == NULL) {
         free(output);
         check_engine();
@@ -1205,9 +1338,11 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
     };
     char *output = NULL;
     size_t output_length = 0;
+    call_enter(r);
     int status = pam_php_dispatch_http_native(in->method, in->method_length, in->target, in->target_length, encoded,
                                               encoded_length, in->body, in->body_length, &context, r->id, r->id_length,
                                               &output, &output_length);
+    call_exit();
     free(encoded);
     pamc_clock_update();
     if (status != 0 || output == NULL) {

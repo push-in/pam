@@ -52,6 +52,10 @@ typedef struct pamc_responder {
     /* Error before anything was sent (status + plain text message), or an
      * abort of a started stream (status 0). */
     void (*fail)(void *transport, int status, const char *message);
+    /* Optional: the socket the request watchdog shuts down when PHP blocks
+     * past the deadline (-1: none). *http_minor is 0 or 1 when a plain
+     * HTTP/1 `504` can still be written to it, -1 otherwise. */
+    int (*watchdog_socket)(void *transport, int *http_minor);
 } pamc_responder;
 
 typedef struct pamc_request_input {
@@ -128,6 +132,10 @@ typedef struct pamc_slot_waiter {
 bool pamc_request_slot_try(void);
 void pamc_request_slot_wait(pamc_slot_waiter *waiter);
 void pamc_request_slot_release(void);
+
+/* Starts the thread that answers 504 for a request whose PHP code blocks
+ * the worker past its deadline, then makes the worker drain (server mode). */
+void pamc_request_start_watchdog(void);
 
 /* Live requests (diagnostics, leak tests, draining). */
 size_t pamc_request_live(void);
