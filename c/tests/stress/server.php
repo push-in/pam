@@ -14,6 +14,8 @@
  *   /parts?n=N       complete response built from N separately echoed parts
  *   /fiberparts?n=N complete response with N body parts (chunks)
  *   /mem             memory_get_usage() / peak of the PHP heap
+ *
+ * STRESS_TLS_DIR (cert.pem, key.pem) serves HTTPS instead (run-tls-abuse.sh).
  */
 
 declare(strict_types=1);
@@ -81,7 +83,8 @@ $server = Server::create(static function (Request $request, Response $response):
     }
 });
 
-$server->listen($port, '127.0.0.1', [
+$tls = getenv('STRESS_TLS_DIR') ?: '';
+$server->listen($port, '127.0.0.1', ($tls === '' ? [] : ['tlsCert' => "{$tls}/cert.pem", 'tlsKey' => "{$tls}/key.pem"]) + [
     'maxBodyBytes' => $env('STRESS_MAX_BODY', 1024 * 1024),
     'maxHeaderBytes' => $env('STRESS_MAX_HEADER', 16 * 1024),
     'maxHeaders' => $env('STRESS_MAX_HEADERS', 100),

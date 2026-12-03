@@ -26,16 +26,21 @@ free_port() {
     python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
 }
 
-# start_server [script] — env STRESS_* tune the limits (see server.php)
+# start_server [script] — env STRESS_* tune the limits (see server.php);
+# STRESS_WORKERS=N runs `pam start --workers N`, STRESS_TLS_DIR serves HTTPS
 start_server() {
     local script=${1:-$STRESS_DIR/server.php}
     SERVER_PORT=$(free_port)
+    local command=("$STRESS_BIN" "$script")
+    [ -z "${STRESS_WORKERS:-}" ] || command=("$STRESS_BIN" start "$script" --workers "$STRESS_WORKERS")
+    local scheme=http
+    [ -z "${STRESS_TLS_DIR:-}" ] || scheme=https
     # STRESS_WRAPPER: e.g. "valgrind --tool=memcheck ..." (execs in the same PID)
-    PAM_PORT=$SERVER_PORT nice -n 10 ${STRESS_WRAPPER:-} "$STRESS_BIN" "$script" >"$STRESS_OUT/server.$SERVER_PORT.log" 2>&1 &
+    PAM_PORT=$SERVER_PORT nice -n 10 ${STRESS_WRAPPER:-} "${command[@]}" >"$STRESS_OUT/server.$SERVER_PORT.log" 2>&1 &
     SERVER_PID=$!
     local i
     for i in $(seq 1 $(( ${STRESS_START_S:-20} * 10 ))); do
-        if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$SERVER_PORT/text"; then
+        if curl -sk -o /dev/null --max-time 1 "$scheme://127.0.0.1:$SERVER_PORT/text"; then
             return 0
         fi
         if ! kill -0 "$SERVER_PID" 2>/dev/null; then

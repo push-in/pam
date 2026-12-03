@@ -17,6 +17,7 @@ step regress env STRESS_OUT=$root/regress "$here/run-regress.sh"
 step netfuzz env STRESS_OUT=$root/netfuzz "$here/run-netfuzz.sh" $net_n 1
 step abuse-asan env STRESS_OUT=$root/abuse-asan "$here/run-abuse.sh"
 step abuse-release env STRESS_BIN=$c_dir/build-probe/bin/pam STRESS_OUT=$root/abuse-release "$here/run-abuse.sh"
+step tls-abuse env STRESS_OUT=$root/tls-abuse "$here/run-tls-abuse.sh"
 step soak env SOAK_REQUESTS=$soak_n STRESS_OUT=$root/soak "$here/soak.sh"
 step valgrind env VALGRIND_REQUESTS=$vg_n STRESS_OUT=$root/valgrind "$here/valgrind.sh"
 fails=$(grep -c '^FAIL' "$summary")
