@@ -205,9 +205,6 @@ def request_identity(response):
             request_id = line.split(":", 1)[1].strip()
             break
     ensure(request_id is not None, "cluster response should contain x-request-id: %s" % short(response))
-    match = re.match(r"^c(\d+)-", request_id)
-    if match:
-        return match.group(1), match.group(1)
     parts = request_id.split("-")
     return parts[0], parts[1]
 
@@ -555,23 +552,13 @@ def recycles_workers_after_the_request_limit(context):
     # A recycling worker quiesces its SO_REUSEPORT listener briefly, so
     # recycling is observed over time rather than at an exact request count.
     deadline = time.monotonic() + 5
-    rust_ids = None
     while len(processes) < 3 and time.monotonic() < deadline:
         response = cluster.request_with_retry()
         worker, process = request_identity(response)
-        rust_ids = not re.search(r"(?im)^x-request-id:\s*c\d+-", response)
         workers.add(worker)
         processes.add(process)
         time.sleep(0.02)
-    if rust_ids:
-        eq(workers, {"1", "2"}, "worker slots")
-    else:
-        # The C request id carries only the PID (no worker slot): the slot
-        # assertion becomes "the cluster still runs exactly 2 workers".
-        deadline = time.monotonic() + 5
-        while len(cluster.children()) != 2:
-            ensure(time.monotonic() < deadline, "worker slots: %r" % cluster.children())
-            time.sleep(0.025)
+    eq(workers, {"1", "2"}, "worker slots")
     ensure(len(processes) >= 3, "workers were not recycled: %r" % processes)
     cluster.stop()
 
