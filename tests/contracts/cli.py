@@ -904,8 +904,8 @@ def exposes_inspect_routes_exec_help_and_version_commands(context):
     code, stdout, stderr = run_pam(["--help"])
     _ok(code, stdout, stderr, "--help")
     help_text = text(stderr)
-    ensure("PHP ALWAYS IN MEMORY" in help_text, help_text[:500])
-    ensure("benchmark" in help_text, help_text[:500])
+    for needle in ("PHP ALWAYS IN MEMORY", "benchmark"):
+        ensure(needle in help_text, "pam --help: %r not in stderr: %s" % (needle, help_text[:1500]))
     ensure("\x1b[" not in help_text, "captured help must not contain ANSI escapes")
 
     checks = (
