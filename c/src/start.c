@@ -803,6 +803,11 @@ static void worker_free(worker *w)
 static void zygote_close_channel(zygote *z)
 {
     if (z->channel >= 0) {
+#ifdef __APPLE__
+        /* the channel is a datagram pair there (compat.h): closing it wakes
+         * nobody, an empty message reads as the end of the channel */
+        (void) send(z->channel, "", 0, MSG_DONTWAIT);
+#endif
         close(z->channel);
         z->channel = -1;
     }
