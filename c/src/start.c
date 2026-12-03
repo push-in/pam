@@ -18,6 +18,7 @@
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -1924,6 +1925,53 @@ static bool prefork_application_mode(void)
     return true;
 }
 
+/*
+ * The cluster's private runtime directory (Rust's RuntimeDirectory): holds the
+ * page cache invalidation log every worker tails, so a purge received by one
+ * worker reaches all of them (PAM_CACHE_INVALIDATION_LOG, unless the server
+ * sets responseCacheInvalidationLog).
+ */
+static char runtime_directory[PATH_MAX];
+static char invalidation_log[PATH_MAX + 32];
+
+static bool create_runtime_directory(char *error, size_t size)
+{
+    const char *parent = getenv("TMPDIR");
+    snprintf(runtime_directory, sizeof runtime_directory, "%s/pam-master-%d-XXXXXX",
+             parent != NULL && parent[0] != '\0' ? parent : "/tmp", (int) getpid());
+    if (mkdtemp(runtime_directory) == NULL) { /* mode 0700, a fresh unpredictable name */
+        snprintf(error, size, "cannot create runtime directory %s: %s (os error %d)", runtime_directory, strerror(errno),
+                 errno);
+        runtime_directory[0] = '\0';
+        return false;
+    }
+    snprintf(invalidation_log, sizeof invalidation_log, "%s/cache-invalidations.log", runtime_directory);
+    setenv("PAM_CACHE_INVALIDATION_LOG", invalidation_log, 1);
+    return true;
+}
+
+static void remove_runtime_directory(void)
+{
+    if (runtime_directory[0] == '\0') {
+        return;
+    }
+    DIR *directory = opendir(runtime_directory);
+    if (directory != NULL) {
+        struct dirent *item;
+        while ((item = readdir(directory)) != NULL) {
+            if (strcmp(item->d_name, ".") != 0 && strcmp(item->d_name, "..") != 0) {
+                unlinkat(dirfd(directory), item->d_name, 0); /* the log and any rotation leftover */
+            }
+        }
+        closedir(directory);
+    }
+    if (rmdir(runtime_directory) != 0 && errno != ENOENT) {
+        fprintf(stderr, "pam: cannot remove runtime directory %s: %s (os error %d)\n", runtime_directory, strerror(errno),
+                errno);
+    }
+    runtime_directory[0] = '\0';
+}
+
 static void shutdown_cluster(void)
 {
     for (size_t i = 0; i < worker_capacity; i++) {
@@ -2004,6 +2052,10 @@ static int run_master(void)
     };
 
     int status = 0;
+    if (!create_runtime_directory(error, sizeof error)) {
+        status = pamc_fail(PAMC_E_CLUSTER, "%s", error);
+        goto done;
+    }
     if (pamc_shared_cluster_prepare != NULL) {
         pamc_shared_cluster_prepare(opts.workers + opts.task_workers);
     }
@@ -2066,6 +2118,7 @@ static int run_master(void)
 
 done:
     pamc_control_stop();
+    remove_runtime_directory();
     if (state_path[0] != '\0' && unlink(state_path) != 0 && errno != ENOENT) {
         fprintf(stderr, "pam: cannot remove state file %s: %s (os error %d)\n", state_path, strerror(errno), errno);
     }

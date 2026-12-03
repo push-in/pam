@@ -898,7 +898,7 @@ static bool edge_before_dispatch(const pamc_request_input *input, const pamc_res
     if (cache == NULL) {
         return false;
     }
-    if (edge_cfg.cache.invalidation_log != NULL) {
+    if (edge_cfg.cache.invalidation_log != NULL && edge_cfg.cache_enabled) {
         edge_cache_synchronize(cache, false, pamc_now_ms());
     }
     if (edge_cfg.purge_path != NULL && path_is(&t, edge_cfg.purge_path, edge_cfg.purge_path_length)) {
