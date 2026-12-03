@@ -32,6 +32,7 @@ static int listen_fd = -1;
 static pamc_watch listen_watch;
 static pamc_timer tick_timer;
 static pamc_timer accept_timer; /* re-arms the listener after EMFILE & co. */
+static bool accept_paused;      /* maxConnections reached: new connections wait in the kernel queue */
 static uint64_t drain_deadline;
 unsigned pamc_worker_index;
 unsigned pamc_worker_count;
@@ -107,6 +108,14 @@ static void on_accept(pamc_watch *watch, uint32_t events)
 {
     (void) events;
     for (int accepted = 0; accepted < 256; accepted++) {
+        if (pamc_http1_connections() + pamc_hook_connections() >= cfg.max_connections) {
+            /* past the limit connections wait in the kernel queue (or reach a
+             * sibling) instead of running this worker out of descriptors;
+             * pamc_server_connection_closed() resumes accepting */
+            pamc_watch_stop(watch);
+            accept_paused = true;
+            return;
+        }
         struct sockaddr_storage address;
         socklen_t address_length = sizeof address;
         int fd = accept4(watch->fd, (struct sockaddr *) &address, &address_length, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -123,10 +132,6 @@ static void on_accept(pamc_watch *watch, uint32_t events)
             }
             return; /* EAGAIN: next readiness event */
         }
-        if (pamc_http1_connections() + pamc_hook_connections() >= cfg.max_connections) {
-            close(fd);
-            continue;
-        }
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         if (pamc_hook_accept(fd, (struct sockaddr *) &address, address_length)) {
@@ -141,8 +146,20 @@ static void on_accept(pamc_watch *watch, uint32_t events)
 static void on_accept_timer(pamc_timer *timer)
 {
     (void) timer;
-    if (listen_fd >= 0) {
+    if (listen_fd >= 0 && !accept_paused) {
         pamc_watch_set(&listen_watch, PAMC_READ);
+    }
+}
+
+/* A connection ended: resume accepting when maxConnections paused it. */
+void pamc_server_connection_closed(void)
+{
+    if (accept_paused && listen_fd >= 0
+        && pamc_http1_connections() + pamc_hook_connections() < cfg.max_connections) {
+        accept_paused = false;
+        if (!pamc_timer_armed(&accept_timer)) {
+            pamc_watch_set(&listen_watch, PAMC_READ);
+        }
     }
 }
 
@@ -202,6 +219,7 @@ static void on_tick(pamc_timer *timer)
 {
     pamc_cluster_heartbeat();
     trim_after_burst();
+    pamc_server_connection_closed(); /* connections of the hook transports */
     if (signals_received >= 2) {
         stop_loop = 1;
         return;
@@ -233,6 +251,12 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     if (listen_fd < 0) {
         pamc_loop_destroy();
         return PAMC_EX_SOFTWARE;
+    }
+    if (cfg.max_connections != SIZE_MAX) {
+        /* with a connection limit every established connection counts, idle
+         * ones included: the kernel must not hold them back until data comes */
+        int zero = 0;
+        setsockopt(listen_fd, IPPROTO_TCP, TCP_DEFER_ACCEPT, &zero, sizeof zero);
     }
     pamc_request_limits limits = {
         .timeout_ms = cfg.request_timeout_ms,

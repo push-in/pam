@@ -124,6 +124,7 @@ typedef struct sniff {
     pamc_timer timer;
     struct sockaddr_storage address;
     socklen_t address_length;
+    bool started; /* the client sent its first bytes */
 } sniff;
 
 static pamc_server_config cfg;
@@ -1438,7 +1439,7 @@ static int sniff_check(int fd)
     char peek[PREFACE_LENGTH];
     ssize_t got = recv(fd, peek, sizeof peek, MSG_PEEK);
     if (got < 0) {
-        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : 0;
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -2 : 0; /* -2: nothing sent yet */
     }
     if (got == 0 || memcmp(peek, preface, (size_t) got) != 0) {
         return 0;
@@ -1474,6 +1475,11 @@ static void on_sniff_io(pamc_watch *watch, uint32_t events)
     sniff *w = watch->data;
     int verdict = sniff_check(watch->fd);
     if (verdict < 0 && !(events & (PAMC_ERROR | PAMC_HANGUP))) {
+        if (verdict == -1 && !w->started) {
+            /* the request started: the header read timeout runs from here */
+            w->started = true;
+            pamc_timer_start(&w->timer, pamc_now_ms() + (cfg.header_read_timeout_ms > 0 ? cfg.header_read_timeout_ms : 10000));
+        }
         return;
     }
     sniff_finish(w, verdict < 0 ? 0 : verdict);
@@ -1513,6 +1519,10 @@ bool pamc_h2c_sniff(int fd, const struct sockaddr *address, socklen_t address_le
         return false;
     }
     sniffing++;
-    pamc_timer_start(&w->timer, pamc_now_ms() + (cfg.header_read_timeout_ms > 0 ? cfg.header_read_timeout_ms : 10000));
+    /* A connection that has not sent a byte yet is idle, like a keep-alive
+     * one between requests (Rust's protocol detection waited for its first
+     * bytes): the header read timeout starts with them. */
+    w->started = verdict == -1;
+    pamc_timer_start(&w->timer, pamc_now_ms() + (w->started ? (cfg.header_read_timeout_ms > 0 ? cfg.header_read_timeout_ms : 10000) : IDLE_MS));
     return true;
 }

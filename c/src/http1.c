@@ -697,6 +697,7 @@ static void connection_close(connection *c)
     c->in = NULL;
     open_connections--;
     pamc_release_later(release_connection, c);
+    pamc_server_connection_closed();
 }
 
 static void on_io(pamc_watch *watch, uint32_t events)

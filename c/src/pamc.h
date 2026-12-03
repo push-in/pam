@@ -78,6 +78,8 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd);
 int pamc_server_listen_socket(const pamc_server_config *config);
 /* Graceful drain of this worker (finish in-flight requests, then exit the loop). */
 void pamc_server_request_drain(void);
+/* A connection closed: resumes accepting when maxConnections paused it. */
+void pamc_server_connection_closed(void);
 /* 0-based index of this worker (cluster.c sets it before serving). */
 extern unsigned pamc_worker_index;
 /* Workers serving this application (0 when unknown: one process). */
