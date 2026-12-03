@@ -996,6 +996,12 @@ def routes_requests_to_isolated_specialized_pools(context):
         context.gap("admin /ready, /metrics and SIGHUP generation need the admin plane: %s" % refusal)
         proc = Proc(base, env=env, log_name="pools")
         context.defer(proc.cleanup)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not proc.exited():
+            time.sleep(0.02)
+        if proc.exited() and REFUSED in proc.log_tail():
+            refusal = next((line.strip() for line in proc.log_tail().splitlines() if REFUSED in line), REFUSED)
+            raise lib.Gap("pools need `pam start --ingress-address/--pool`: %s" % refusal)
 
     def request_path(path):
         try:
