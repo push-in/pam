@@ -105,6 +105,82 @@ static void cb_printf(cbuf *b, const char *format, ...)
     b->length += (size_t) length;
 }
 
+/* Decimal digits of value at out (at most 20); returns their count. */
+static size_t u64_text(char *out, uint64_t value)
+{
+    char digits[20];
+    size_t n = 0;
+    do {
+        digits[sizeof digits - 1 - n++] = (char) ('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    memcpy(out, digits + sizeof digits - n, n);
+    return n;
+}
+
+static size_t text_add(char *out, size_t at, const char *text, size_t length)
+{
+    memcpy(out + at, text, length);
+    return at + length;
+}
+
+static void cb_u64(cbuf *b, uint64_t value)
+{
+    char digits[20];
+    cb_add(b, digits, u64_text(digits, value));
+}
+
+/* printf("%.6f") for the non-negative values of the metrics, without printf
+ * when x * 1e6 is clearly away from a rounding tie (then the integer nearest
+ * to it is the correctly rounded result, like Rust's {:.6}). */
+static void cb_fixed6(cbuf *b, double x)
+{
+    double v = x * 1000000.0;
+    if (x >= 0.0 && v < 1e12) {
+        uint64_t n = (uint64_t) (v + 0.5);
+        double d = v - (double) n;
+        if (d < 0.499 && d > -0.499) {
+            cb_u64(b, n / 1000000);
+            char fraction[7];
+            uint64_t f = n % 1000000;
+            fraction[0] = '.';
+            for (int i = 6; i >= 1; i--) {
+                fraction[i] = (char) ('0' + f % 10);
+                f /= 10;
+            }
+            cb_add(b, fraction, 7);
+            return;
+        }
+    }
+    cb_printf(b, "%.6f", x);
+}
+
+/* name value\n */
+static void cb_line_u64(cbuf *b, const char *name, uint64_t value)
+{
+    cb_str(b, name);
+    cb_add(b, " ", 1);
+    cb_u64(b, value);
+    cb_add(b, "\n", 1);
+}
+
+static void cb_line_f6(cbuf *b, const char *name, double value)
+{
+    cb_str(b, name);
+    cb_add(b, " ", 1);
+    cb_fixed6(b, value);
+    cb_add(b, "\n", 1);
+}
+
+/* name{pool="label"} */
+static void cb_pool_name(cbuf *b, const char *name, const char *label)
+{
+    cb_str(b, name);
+    cb_add(b, "{pool=\"", 7);
+    cb_str(b, label);
+    cb_add(b, "\"} ", 3);
+}
+
 /* serde_json string escaping. */
 static void cb_json_string(cbuf *b, const char *text)
 {
@@ -406,6 +482,7 @@ static int compare_names(const void *a, const void *b)
 char *pamc_cp_metrics_text(const pamc_cp_snapshot *s, size_t *length)
 {
     cbuf b = {0};
+    cb_reserve(&b, 6144 + s->count * 1024);
     cb_add(&b, METRIC_TYPES, sizeof METRIC_TYPES - 1);
     static const struct {
         const char *name;
@@ -432,19 +509,19 @@ char *pamc_cp_metrics_text(const pamc_cp_snapshot *s, size_t *length)
         {"pam_websocket_messages_total", CPM_WS_MESSAGES},
         {"pam_websocket_backpressure_total", CPM_WS_BACKPRESSURE},
     };
-    cb_printf(&b, "pam_cluster_ready %d\npam_cluster_workers %zu\n", snapshot_ready(s) ? 1 : 0, s->count);
+    cb_line_u64(&b, "pam_cluster_ready", snapshot_ready(s) ? 1 : 0);
+    cb_line_u64(&b, "pam_cluster_workers", s->count);
     for (size_t i = 0; i < sizeof sums / sizeof sums[0]; i++) {
-        cb_printf(&b, "%s %llu\n", sums[i].name, U(sum_field(s, sums[i].field, NULL)));
+        cb_line_u64(&b, sums[i].name, sum_field(s, sums[i].field, NULL));
     }
-    cb_printf(&b,
-              "pam_event_loop_lag_seconds %.6f\npam_event_loop_lag_max_seconds %.6f\npam_event_loop_lag_average_seconds %.6f\n",
-              (double) max_field(s, CPM_LAG_US, NULL) / 1000000.0, (double) max_field(s, CPM_LAG_MAX_US, NULL) / 1000000.0,
-              lag_average(sum_field(s, CPM_LAG_TOTAL_US, NULL), sum_field(s, CPM_LAG_SAMPLES, NULL)) / 1000000.0);
-    cb_printf(&b,
-              "pam_process_resident_memory_bytes %llu\npam_php_memory_bytes %llu\npam_php_peak_memory_bytes %llu\n"
-              "pam_php_fibers %llu\n",
-              U(sum_field(s, CPM_RSS, NULL)), U(sum_field(s, CPM_PHP_MEMORY, NULL)), U(sum_field(s, CPM_PHP_PEAK, NULL)),
-              U(sum_field(s, CPM_PHP_FIBERS, NULL)));
+    cb_line_f6(&b, "pam_event_loop_lag_seconds", (double) max_field(s, CPM_LAG_US, NULL) / 1000000.0);
+    cb_line_f6(&b, "pam_event_loop_lag_max_seconds", (double) max_field(s, CPM_LAG_MAX_US, NULL) / 1000000.0);
+    cb_line_f6(&b, "pam_event_loop_lag_average_seconds",
+               lag_average(sum_field(s, CPM_LAG_TOTAL_US, NULL), sum_field(s, CPM_LAG_SAMPLES, NULL)) / 1000000.0);
+    cb_line_u64(&b, "pam_process_resident_memory_bytes", sum_field(s, CPM_RSS, NULL));
+    cb_line_u64(&b, "pam_php_memory_bytes", sum_field(s, CPM_PHP_MEMORY, NULL));
+    cb_line_u64(&b, "pam_php_peak_memory_bytes", sum_field(s, CPM_PHP_PEAK, NULL));
+    cb_line_u64(&b, "pam_php_fibers", sum_field(s, CPM_PHP_FIBERS, NULL));
     uint64_t cumulative = 0;
     for (int i = 0; i < 11; i++) {
         uint64_t bucket = 0;
@@ -452,19 +529,37 @@ char *pamc_cp_metrics_text(const pamc_cp_snapshot *s, size_t *length)
             bucket += m(&s->workers[w], CPM_BUCKET0 + i); /* plain sum, like Rust's .sum() */
         }
         cumulative = sat_add(cumulative, bucket);
-        cb_printf(&b, "pam_http_request_duration_seconds_bucket{le=\"%s\"} %llu\n", DURATION_LABELS[i], U(cumulative));
+        cb_str(&b, "pam_http_request_duration_seconds_bucket{le=\"");
+        cb_str(&b, DURATION_LABELS[i]);
+        cb_add(&b, "\"} ", 3);
+        cb_u64(&b, cumulative);
+        cb_add(&b, "\n", 1);
     }
-    cb_printf(&b, "pam_http_request_duration_seconds_sum %.6f\npam_http_request_duration_seconds_count %llu\n",
-              (double) sum_field(s, CPM_DURATION_US, NULL) / 1000000.0, U(sum_field(s, CPM_REQUESTS, NULL)));
+    cb_line_f6(&b, "pam_http_request_duration_seconds_sum", (double) sum_field(s, CPM_DURATION_US, NULL) / 1000000.0);
+    cb_line_u64(&b, "pam_http_request_duration_seconds_count", sum_field(s, CPM_REQUESTS, NULL));
     for (size_t i = 0; i < s->count; i++) {
         const pamc_cp_record *w = &s->workers[i];
         const char *pool = w->pool != NULL ? w->pool : "default";
-        char head[160];
-        cb_printf(&b, "pam_cluster_worker_info{worker=\"%u\",generation=\"%llu\",pid=\"%u\",state=\"%u\",pool=\"", w->id,
-                  U(w->generation), w->pid, w->state);
+        /* {worker="1",generation="1",pid="1" */
+        char ids[96];
+        size_t ids_length = 0;
+        ids_length = text_add(ids, ids_length, "{worker=\"", 9);
+        ids_length += u64_text(ids + ids_length, w->id);
+        ids_length = text_add(ids, ids_length, "\",generation=\"", 14);
+        ids_length += u64_text(ids + ids_length, w->generation);
+        ids_length = text_add(ids, ids_length, "\",pid=\"", 7);
+        ids_length += u64_text(ids + ids_length, w->pid);
+        ids_length = text_add(ids, ids_length, "\"", 1);
+        cb_str(&b, "pam_cluster_worker_info");
+        cb_add(&b, ids, ids_length);
+        cb_add(&b, ",state=\"", 8);
+        cb_u64(&b, w->state);
+        cb_add(&b, "\",pool=\"", 8);
         cb_label(&b, pool);
         cb_str(&b, "\"} 1\n");
-        snprintf(head, sizeof head, "{worker=\"%u\",generation=\"%llu\",pid=\"%u\",pool=\"", w->id, U(w->generation), w->pid);
+        char head[112];
+        size_t head_length = text_add(head, text_add(head, 0, ids, ids_length), ",pool=\"", 7);
+        head[head_length] = '\0';
         static const char *const lag_names[3] = {"pam_worker_event_loop_lag_seconds", "pam_worker_event_loop_lag_max_seconds",
                                                  "pam_worker_event_loop_lag_average_seconds"};
         double values[3] = {(double) m(w, CPM_LAG_US) / 1000000.0, (double) m(w, CPM_LAG_MAX_US) / 1000000.0,
@@ -473,7 +568,9 @@ char *pamc_cp_metrics_text(const pamc_cp_snapshot *s, size_t *length)
             cb_str(&b, lag_names[k]);
             cb_str(&b, head);
             cb_label(&b, pool);
-            cb_printf(&b, "\"} %.6f\n", values[k]);
+            cb_add(&b, "\"} ", 3);
+            cb_fixed6(&b, values[k]);
+            cb_add(&b, "\n", 1);
         }
     }
     /* pools: sorted, deduplicated names */
@@ -509,17 +606,32 @@ char *pamc_cp_metrics_text(const pamc_cp_snapshot *s, size_t *length)
         if (text != label) {
             pamc_cp_label(pool, text, needed + 1);
         }
-        cb_printf(&b,
-                  "pam_pool_workers{pool=\"%s\"} %zu\npam_pool_http_requests_total{pool=\"%s\"} %llu\n"
-                  "pam_pool_http_errors_total{pool=\"%s\"} %llu\npam_pool_http_active_requests{pool=\"%s\"} %llu\n"
-                  "pam_pool_event_loop_lag_seconds{pool=\"%s\"} %.6f\npam_pool_event_loop_lag_max_seconds{pool=\"%s\"} %.6f\n"
-                  "pam_pool_event_loop_lag_average_seconds{pool=\"%s\"} %.6f\n"
-                  "pam_pool_process_resident_memory_bytes{pool=\"%s\"} %llu\npam_pool_php_memory_bytes{pool=\"%s\"} %llu\n",
-                  text, members, text, U(sum_field(s, CPM_REQUESTS, pool)), text, U(sum_field(s, CPM_ERRORS, pool)), text,
-                  U(sum_field(s, CPM_ACTIVE, pool)), text, (double) max_field(s, CPM_LAG_US, pool) / 1000000.0, text,
-                  (double) max_field(s, CPM_LAG_MAX_US, pool) / 1000000.0, text,
-                  lag_average(sum_field(s, CPM_LAG_TOTAL_US, pool), sum_field(s, CPM_LAG_SAMPLES, pool)) / 1000000.0, text,
-                  U(sum_field(s, CPM_RSS, pool)), text, U(sum_field(s, CPM_PHP_MEMORY, pool)));
+        static const char *const counted[4] = {"pam_pool_workers", "pam_pool_http_requests_total", "pam_pool_http_errors_total",
+                                               "pam_pool_http_active_requests"};
+        const uint64_t counts[4] = {members, sum_field(s, CPM_REQUESTS, pool), sum_field(s, CPM_ERRORS, pool),
+                                    sum_field(s, CPM_ACTIVE, pool)};
+        for (int k = 0; k < 4; k++) {
+            cb_pool_name(&b, counted[k], text);
+            cb_u64(&b, counts[k]);
+            cb_add(&b, "\n", 1);
+        }
+        static const char *const lags[3] = {"pam_pool_event_loop_lag_seconds", "pam_pool_event_loop_lag_max_seconds",
+                                            "pam_pool_event_loop_lag_average_seconds"};
+        const double lag_values[3] = {
+            (double) max_field(s, CPM_LAG_US, pool) / 1000000.0, (double) max_field(s, CPM_LAG_MAX_US, pool) / 1000000.0,
+            lag_average(sum_field(s, CPM_LAG_TOTAL_US, pool), sum_field(s, CPM_LAG_SAMPLES, pool)) / 1000000.0};
+        for (int k = 0; k < 3; k++) {
+            cb_pool_name(&b, lags[k], text);
+            cb_fixed6(&b, lag_values[k]);
+            cb_add(&b, "\n", 1);
+        }
+        cb_pool_name(&b, "pam_pool_process_resident_memory_bytes", text);
+        cb_u64(&b, sum_field(s, CPM_RSS, pool));
+        cb_str(&b, "\npam_pool_php_memory_bytes{pool=\"");
+        cb_str(&b, text);
+        cb_add(&b, "\"} ", 3);
+        cb_u64(&b, sum_field(s, CPM_PHP_MEMORY, pool));
+        cb_add(&b, "\n", 1);
         if (text != label) {
             free(text);
         }
