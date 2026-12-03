@@ -97,6 +97,7 @@ struct tls_thread {
     int wake_fd;
     pthread_mutex_t lock;
     relay *incoming; /* accepted by the worker, not started yet */
+    relay *backlog, *backlog_tail; /* taken by this thread, not started yet (FIFO) */
     relay *relays;   /* every live relay of this thread */
     relay *graveyard; /* closed during the current epoll batch */
     bool stop;
@@ -537,20 +538,53 @@ static void take_incoming(tls_thread *t)
     relay *pushed = t->incoming;
     t->incoming = NULL;
     pthread_mutex_unlock(&t->lock);
-    /* the worker pushes on the head: start them in arrival order, so a burst
+    /* the worker pushes on the head: queue them in arrival order, so a burst
      * of handshakes does not keep the oldest ones waiting the longest */
-    relay *list = NULL;
+    relay *list = NULL, *last = pushed;
     while (pushed != NULL) {
         relay *r = pushed;
         pushed = r->next;
         r->next = list;
         list = r;
     }
-    while (list != NULL) {
-        relay *r = list;
-        list = r->next;
+    if (list == NULL) {
+        return;
+    }
+    if (t->backlog_tail != NULL) {
+        t->backlog_tail->next = list;
+    } else {
+        t->backlog = list;
+    }
+    t->backlog_tail = last;
+}
+
+/* A connection's first handshake step (key exchange and signature) is the
+ * expensive one: start a few per loop turn, so the connections already past
+ * it (their Finished and first request) never wait behind a whole burst. */
+#define STARTS_PER_TURN 4
+
+static void start_backlog(tls_thread *t)
+{
+    for (int started = 0; started < STARTS_PER_TURN && t->backlog != NULL; started++) {
+        relay *r = t->backlog;
+        t->backlog = r->next;
+        if (t->backlog == NULL) {
+            t->backlog_tail = NULL;
+        }
         relay_start(t, r);
     }
+}
+
+static void drop_backlog(tls_thread *t)
+{
+    while (t->backlog != NULL) {
+        relay *r = t->backlog;
+        t->backlog = r->next;
+        close(r->tcp);
+        free(r);
+        atomic_fetch_sub(&pending_connections, 1);
+    }
+    t->backlog_tail = NULL;
 }
 
 static void expire(tls_thread *t, uint64_t now)
@@ -572,10 +606,12 @@ static void *thread_main(void *data)
     uint64_t next_scan = now_ms() + 1000;
     uint64_t stop_deadline = 0;
     for (;;) {
-        int count = epoll_wait(t->epoll_fd, events, MAX_EVENTS, stop_deadline != 0 ? 50 : t->relays != NULL ? 1000 : -1);
+        int timeout = t->backlog != NULL ? 0 : stop_deadline != 0 ? 50 : t->relays != NULL ? 1000 : -1;
+        int count = epoll_wait(t->epoll_fd, events, MAX_EVENTS, timeout);
+        bool incoming = false;
         for (int i = 0; i < count; i++) {
             if (events[i].data.ptr == NULL) {
-                take_incoming(t);
+                incoming = true;
                 continue;
             }
             endpoint *end = events[i].data.ptr;
@@ -596,6 +632,13 @@ static void *thread_main(void *data)
             }
             relay_pump(r);
         }
+        /* new connections after the ready ones: their first handshake step
+         * is the expensive one, and running a burst of them first held the
+         * responses of connections already past their handshake (p99) */
+        if (incoming) {
+            take_incoming(t);
+        }
+        start_backlog(t);
         pthread_mutex_lock(&t->lock);
         bool stop = t->stop;
         pthread_mutex_unlock(&t->lock);
@@ -607,6 +650,7 @@ static void *thread_main(void *data)
         }
         if (stop) {
             /* nothing takes a new connection any more */
+            drop_backlog(t);
             for (relay *r = t->relays, *next; r != NULL; r = next) {
                 next = r->next;
                 if (r->handshaking) {
@@ -624,6 +668,7 @@ static void *thread_main(void *data)
         }
         bury(t);
     }
+    drop_backlog(t);
     while (t->relays != NULL) {
         relay_free(t->relays);
     }
