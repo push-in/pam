@@ -618,26 +618,25 @@ static void end_stream(pamc_request *r)
 static void handle_chunk(pamc_request *r, const jnode *operation)
 {
     grow_buffer data = {0};
+    const jnode *response = NULL;
     if (!r->streaming) {
-        const jnode *response = jobj_get(operation, "response");
-        pamc_header_view views[MAX_RESPONSE_HEADERS];
-        pamc_response_head head;
-        if (response == NULL || !json_head(response, &head, views)) {
+        response = jobj_get(operation, "response");
+        if (response == NULL) {
             fail(r, 500, "streaming response has no HTTP metadata");
             return;
         }
-        if (r->transport == NULL || !r->responder->stream_start(r->transport, &head)) {
-            fail(r, 500, "streaming response could not start");
-            return;
-        }
-        r->streaming = true;
         json_body_parts(&data, jobj_get(response, "body"), jobj_get(response, "chunks"));
     }
     const jnode *chunk = jobj_get(operation, "chunk");
     if (chunk != NULL && chunk->type == J_STRING && chunk->length > 0) {
         size_t capacity = chunk->length / 4 * 3 + 3;
-        if (capacity > limits.max_response_chunk_bytes + 3) {
+        /* the decoded size (padding excluded) is what the limit bounds */
+        size_t padding = chunk->length >= 2 && chunk->string[chunk->length - 1] == '='
+                             ? (chunk->string[chunk->length - 2] == '=' ? 2 : 1)
+                             : 0;
+        if (chunk->length / 4 * 3 - (chunk->length % 4 == 0 ? padding : 0) > limits.max_response_chunk_bytes) {
             free(data.data);
+            /* before the head is out this is still a 500 */
             fail(r, 500, "streaming response chunk exceeds the configured limit");
             return;
         }
@@ -658,6 +657,26 @@ static void handle_chunk(pamc_request *r, const jnode *operation)
             return;
         }
         data.length += decoded;
+    }
+    if (response != NULL) {
+        pamc_header_view views[MAX_RESPONSE_HEADERS];
+        pamc_response_head head;
+        if (!json_head(response, &head, views)) {
+            free(data.data);
+            fail(r, 500, "streaming response has no HTTP metadata");
+            return;
+        }
+        if (data.length > limits.max_response_bytes) {
+            free(data.data);
+            fail(r, 500, "response exceeds the configured size limit");
+            return;
+        }
+        if (r->transport == NULL || !r->responder->stream_start(r->transport, &head)) {
+            free(data.data);
+            fail(r, 500, "streaming response could not start");
+            return;
+        }
+        r->streaming = true;
     }
     r->park = PARK_DRAIN;
     /* a client that stops reading must not hold the Fiber past the deadline */
