@@ -27,7 +27,7 @@ FIBER_STACK_POOL ?= 1
 ifeq ($(shell uname -s),Darwin)
 include mk/darwin.inc
 endif
-OBJECTS := $(SOURCES:%.c=$(OBJ)/%.o) $(OBJ)/usage.o $(OBJ)/help.o $(OBJ)/pam_php.o \
+OBJECTS := $(SOURCES:%.c=$(OBJ)/%.o) $(OBJ)/help.o $(OBJ)/pam_php.o \
            $(if $(filter 1,$(FIBER_STACK_POOL)),$(OBJ)/fiber_stack_pool.o)
 # The binary with PHP: bin/pam, or libexec/pam-engine behind a small bin/pam
 # (the static bundle, c/mk/static.mk)
@@ -40,15 +40,6 @@ $(OBJ):
 
 $(OBJ)/%.o: src/%.c $(wildcard src/*.h) ../native/pam.h | $(OBJ)
 	$(CC) $(CFLAGS) $(WARN) -c $< -o $@
-
-# usage text compiled in as a byte array (no runtime file lookup)
-$(OBJ)/usage.c: src/usage.txt | $(OBJ)
-	{ echo '#include <stddef.h>'; echo 'const char pamc_usage_text[] = {'; \
-	  od -An -v -tx1 $< | sed 's/ *\([0-9a-f][0-9a-f]\)/0x\1,/g'; \
-	  echo '0};'; echo "const size_t pamc_usage_text_length = sizeof pamc_usage_text - 1;"; } > $@
-
-$(OBJ)/usage.o: $(OBJ)/usage.c
-	$(CC) $(CFLAGS) -c $< -o $@
 
 # focused `pam help <command>` texts (c/help/*.txt) and catalog summaries
 $(OBJ)/help.c: $(wildcard help/*.txt) cli/src/Catalog.php tools/embed-help.sh | $(OBJ)

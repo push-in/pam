@@ -26,9 +26,6 @@
 
 bool pamc_json_errors = false;
 
-extern const char pamc_usage_text[];
-extern const size_t pamc_usage_text_length;
-
 typedef struct { const char *name; const char *text; size_t length; } pamc_help_entry;
 extern const pamc_help_entry pamc_help_entries[];
 typedef struct { const char *name; const char *summary; } pamc_help_summary;
@@ -218,10 +215,94 @@ int pamc_fail(pamc_error_kind kind, const char *format, ...)
 }
 
 /* Banner on stderr, command list on stdout (as the Rust CLI printed them). */
+typedef struct { const char *command; const char *description; } usage_row;
+
+static void usage_group(bool color, const char *title, const usage_row *rows)
+{
+    fprintf(stderr, "%s%s%s\n", color ? "\x1b[1;97m" : "", title, color ? "\x1b[0m" : "");
+    for (; rows->command != NULL; rows++) {
+        if (color) {
+            fprintf(stderr, "  \x1b[1;96m%-31s\x1b[0m \x1b[2;37m%s\x1b[0m\n", rows->command, rows->description);
+        } else {
+            fprintf(stderr, "  %-31s %s\n", rows->command, rows->description);
+        }
+    }
+    fputc('\n', stderr);
+}
+
+/* terminal::print_help of the Rust CLI, on stderr. */
 static void print_usage(void)
 {
+    static const usage_row runtime[] = {
+        {"dev [script.php]", "Watch files and reload the application"},
+        {"start [script.php]", "Run a supervised multi-worker cluster"},
+        {"exec <script.php>", "Execute a PHP script explicitly"},
+        {"composer [args...]", "Run the embedded Composer toolchain"},
+        {"extensions [path]", "Explain a locked Composer PHP extension profile"},
+        {"test [path]", "Run Pest or PHPUnit inside Pam"},
+        {"up [script.php]", "Start and detach a managed application"},
+        {"plan [pam.toml]", "Preview declarative reconciliation safely"},
+        {"apply [pam.toml]", "Reconcile declarative applications"},
+        {"ps | logs | monit", "Operate and observe managed applications"},
+        {NULL, NULL},
+    };
+    static const usage_row observe[] = {
+        {"doctor [path]", "Validate PHP, Composer, and runtime compatibility"},
+        {"inspect [index.php]", "Print runtime capabilities as JSON"},
+        {"routes [index.php]", "Print registered routes as JSON"},
+        {"diagnostics [index.php]", "Print the complete runtime snapshot"},
+        {"support [path]", "Create a bounded redacted support report"},
+        {"heap | fibers | connections", "Inspect one diagnostics subsystem"},
+        {"profile | trace", "Capture profiling or trace diagnostics"},
+        {"top [admin-url] [--json]", "Stream live runtime metrics or NDJSON diagnostics"},
+        {"dashboard [output.html]", "Create a private manager health dashboard"},
+        {"dashboard:start|status|stop", "Operate the authenticated local live dashboard"},
+        {"monit:history [name] [--json]", "Inspect bounded process resource history"},
+        {"benchmark <url>", "Measure throughput and latency"},
+        {NULL, NULL},
+    };
+    static const usage_row project[] = {
+        {"new | init [directory]", "Create a guided PAM project"},
+        {"info", "Describe the current project and active toolchain"},
+        {"packages", "Explore official ecosystem capabilities"},
+        {"add | remove <capability>", "Manage an official capability"},
+        {"add | remove target <name>", "Change the targets of a PAM Native app (android, ios, android-tv)"},
+        {"make:*", "Generate project-native source files"},
+        {"format | lint", "Format and statically validate project code"},
+        {"outdated", "Inspect direct dependency updates"},
+        {"commands", "List application and package commands"},
+        {"editor:install [editor]", "Install or print PAM language-editor integration"},
+        {NULL, NULL},
+    };
+    static const usage_row ship[] = {
+        {"build [directory]", "Build a self-contained production bundle"},
+        {"package", "Create a signed platform distributable"},
+        {"sign", "Validate release-signing configuration"},
+        {"release [--check]", "Run every local release gate"},
+        {"production certify", "Run the product-specific production certification suite"},
+        {"distribution:verify <manifest>", "Verify signed clean-host evidence offline"},
+        {"distribution:sign <draft>", "Sign validated clean-host evidence"},
+        {"desktop <command>", "Develop and diagnose a Pam Desktop app"},
+        {"mobile <command>", "Build, run, profile, and extend a native app"},
+        {NULL, NULL},
+    };
+    static const usage_row usage[] = {
+        {"<command> [options]", NULL},
+        {"--json-errors <command> [options]", NULL},
+        {"<script.php> [arguments...]", NULL},
+        {"-r <code> [arguments...]", NULL},
+    };
+    static const usage_row discover[] = {
+        {"pam help <command>", "Show focused help and examples"},
+        {"pam --version", "Print the installed version"},
+        {"pam self-update", "Install the latest verified release"},
+    };
     bool color = color_enabled(STDERR_FILENO);
-    const char *accent = color ? "\x1b[1;36m" : "";
+    const char *brand = color ? "\x1b[1;96m" : "";
+    const char *heading = color ? "\x1b[1;97m" : "";
+    const char *command = color ? "\x1b[1;96m" : "";
+    const char *accent = color ? "\x1b[96m" : "";
+    const char *muted = color ? "\x1b[2;37m" : "";
     const char *reset = color ? "\x1b[0m" : "";
     char version[32];
     snprintf(version, sizeof version, "v%s", PAMC_VERSION);
@@ -231,12 +312,24 @@ static void print_usage(void)
     if (padding < 1) {
         padding = 1;
     }
-    fprintf(stderr, "%s╭────────────────────────────────────────────────────────────╮%s\n", accent, reset);
-    fprintf(stderr, "%s│%s%*s%s│%s\n", accent, title, padding, "", version, reset);
-    fprintf(stderr, "%s│  Persistent PHP runtime, powered by C + Embed SAPI        │%s\n", accent, reset);
-    fprintf(stderr, "%s╰────────────────────────────────────────────────────────────╯%s\n", accent, reset);
-    fflush(stderr);
-    fwrite(pamc_usage_text, 1, pamc_usage_text_length, stdout);
+    fprintf(stderr, "%s╭────────────────────────────────────────────────────────────╮%s\n", brand, reset);
+    fprintf(stderr, "%s│%s%*s%s│%s\n", brand, title, padding, "", version, reset);
+    fprintf(stderr, "%s│  Persistent PHP runtime, powered by C + Embed SAPI        │%s\n", brand, reset);
+    fprintf(stderr, "%s╰────────────────────────────────────────────────────────────╯%s\n", brand, reset);
+    fprintf(stderr, "\n%sUSAGE%s\n", heading, reset);
+    for (size_t i = 0; i < sizeof usage / sizeof usage[0]; i++) {
+        fprintf(stderr, "  %spam%s %s%s%s\n", command, reset, accent, usage[i].command, reset);
+    }
+    fputc('\n', stderr);
+    usage_group(color, "RUNTIME", runtime);
+    usage_group(color, "OBSERVE", observe);
+    usage_group(color, "PROJECT", project);
+    usage_group(color, "SHIP", ship);
+    fprintf(stderr, "%sDISCOVER%s\n", heading, reset);
+    for (size_t i = 0; i < sizeof discover / sizeof discover[0]; i++) {
+        fprintf(stderr, "  %s%-25s%s %s%s%s\n", command, discover[i].command, reset, muted, discover[i].description, reset);
+    }
+    fprintf(stderr, "\n%sColor: automatic in terminals · NO_COLOR=1 or PAM_COLOR=never disables it%s\n", muted, reset);
 }
 
 /* ---- helpers ----------------------------------------------------------- */
@@ -359,12 +452,18 @@ static int run_script(const char *script, char **arguments, int argument_count)
 }
 
 /* `php -` semantics: the code is staged in a private temporary file. */
-static int run_stdin_script(char **arguments, int argument_count)
+/* With usage_when_empty (`pam` without arguments) empty stdin prints the usage, as src/main.rs did. */
+static int run_stdin_script(char **arguments, int argument_count, bool usage_when_empty)
 {
     size_t length = 0;
     char *source = read_stdin(&length);
     if (source == NULL) {
         return pamc_fail(PAMC_E_COMMAND, "cannot read PHP script from stdin: %s", strerror(errno));
+    }
+    if (usage_when_empty && length == 0) {
+        free(source);
+        print_usage();
+        return 0;
     }
     const char *directory = getenv("TMPDIR");
     char path[PATH_MAX];
@@ -634,7 +733,7 @@ int main(int argc, char **argv)
 
     if (index >= argc) {
         if (isatty(STDIN_FILENO) != 1) {
-            return run_stdin_script(NULL, 0);
+            return run_stdin_script(NULL, 0, true);
         }
         print_usage();
         return 0;
@@ -687,7 +786,7 @@ int main(int argc, char **argv)
         break;
     }
     if (index >= argc) {
-        return run_stdin_script(NULL, 0);
+        return run_stdin_script(NULL, 0, false);
     }
 
     const char *command = argv[index];
@@ -703,7 +802,7 @@ int main(int argc, char **argv)
         if (index < argc && strcmp(argv[index], "--") == 0) {
             index++;
         }
-        return run_stdin_script(argv + index, argc - index);
+        return run_stdin_script(argv + index, argc - index, false);
     }
     if (strcmp(command, "--help") == 0 || strcmp(command, "-h") == 0) {
         print_usage();
