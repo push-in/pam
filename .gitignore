@@ -4,7 +4,7 @@
 /.vscode/
 /dist/
 /artifacts/
-/tests/__pycache__/
+__pycache__/
 /benchmarks/octane/results/
 /benchmarks/process-manager/results/
 /benchmarks/process-manager/pm2/node_modules/
