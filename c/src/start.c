@@ -575,6 +575,8 @@ typedef struct worker {
     uint64_t started_ms;
     uint64_t spawned_at_millis;
     uint64_t ready_at_millis;
+    bool has_phases; /* phases: WorkerStartupPhases, sent with PAMC_W_READY */
+    uint64_t phases[6];
     uint32_t failures;
     bool ready;
     bool recycle;
@@ -895,6 +897,14 @@ static void worker_read(worker *w)
         case PAMC_W_READY:
             w->ready = true;
             w->ready_at_millis = pamc_cluster_epoch_ms();
+            {
+                unsigned long long p[6];
+                w->has_phases = sscanf(message.address, "%llu %llu %llu %llu %llu %llu", &p[0], &p[1], &p[2], &p[3],
+                                       &p[4], &p[5]) == 6;
+                for (size_t i = 0; w->has_phases && i < 6; i++) {
+                    w->phases[i] = p[i];
+                }
+            }
             break;
         case PAMC_W_RECYCLE:
             w->recycle = true;
@@ -1792,12 +1802,18 @@ static bool write_state_file(char *error, size_t size)
         return false;
     }
     uint64_t startup[PAMC_CLUSTER_MAX_WORKERS + PAMC_CLUSTER_MAX_TASK_WORKERS];
+    static uint64_t phases[6][PAMC_CLUSTER_MAX_WORKERS + PAMC_CLUSTER_MAX_TASK_WORKERS];
+    bool all_phases = true;
     size_t count = 0;
     uint64_t first = UINT64_MAX, last = 0;
     for (size_t i = 0; i < worker_capacity && count < sizeof startup / sizeof startup[0]; i++) {
         worker *w = &workers[i];
         if (w->list != W_ACTIVE) {
             continue;
+        }
+        all_phases = all_phases && w->has_phases;
+        for (size_t p = 0; p < 6; p++) {
+            phases[p][count] = w->phases[p];
         }
         startup[count++] = w->ready_at_millis > w->spawned_at_millis ? w->ready_at_millis - w->spawned_at_millis : 0;
         first = w->spawned_at_millis < first ? w->spawned_at_millis : first;
@@ -1813,6 +1829,21 @@ static bool write_state_file(char *error, size_t size)
                  "\"workerSpawnSpreadMillis\": %llu,\n  \"workerStartupP95Millis\": %llu,\n  \"workerStartupMaxMillis\": %llu",
                  (unsigned long long) (last - first), (unsigned long long) startup[p95],
                  (unsigned long long) startup[count - 1]);
+    }
+    /* generation_startup_phase_p95 of src/cluster.rs: only when every worker reported its phases */
+    char phase_summary[320] = "null";
+    if (count > 0 && all_phases) {
+        static const char *const names[6] = {"spawnToProcessMillis", "phpEngineMillis", "spawnToEngineMillis",
+                                             "composerMillis", "runtimeBootstrapMillis", "applicationMillis"};
+        size_t p95 = (count * 95 + 99) / 100;
+        p95 = p95 > 0 ? p95 - 1 : 0;
+        size_t used = (size_t) snprintf(phase_summary, sizeof phase_summary, "{\n");
+        for (size_t p = 0; p < 6; p++) {
+            qsort(phases[p], count, sizeof phases[p][0], compare_u64);
+            used += (size_t) snprintf(phase_summary + used, sizeof phase_summary - used, "    \"%s\": %llu%s\n", names[p],
+                                      (unsigned long long) phases[p][p95], p < 5 ? "," : "");
+        }
+        snprintf(phase_summary + used, sizeof phase_summary - used, "  }");
     }
     unsigned long long start = 0;
     char start_text[32] = "null";
@@ -1839,13 +1870,13 @@ static bool write_state_file(char *error, size_t size)
     if (pamc_control_admin_address() != NULL) {
         snprintf(admin_json, sizeof admin_json, "\"%s\"", pamc_control_admin_address());
     }
-    char json[1024];
+    char json[2048];
     int json_length = snprintf(json, sizeof json,
                                "{\n  \"version\": 1,\n  \"pid\": %d,\n  \"processStart\": %s,\n  \"workers\": %u,\n"
                                "  \"adminAddress\": %s,\n  \"startedAtMillis\": %llu,\n  %s,\n"
-                               "  \"workerStartupPhaseP95Millis\": null\n}",
+                               "  \"workerStartupPhaseP95Millis\": %s\n}",
                                (int) getpid(), start_text, opts.workers, admin_json, (unsigned long long) pamc_cluster_epoch_ms(),
-                               summary);
+                               summary, phase_summary);
     bool written = write(fd, json, (size_t) json_length) == json_length;
     close(fd);
     if (!written || chmod(temporary, 0600) != 0) {

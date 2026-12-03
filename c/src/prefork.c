@@ -630,6 +630,11 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
 static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, bool need_engine)
 {
     master_channel = channel;
+    /* StartupMilestones of src/php.rs; a fork of a booted zygote starts ready. */
+    uint64_t process_at = pamc_cluster_epoch_ms();
+    uint64_t engine_at = process_at;
+    uint64_t composer_at = process_at;
+    uint64_t runtime_at = process_at;
     set_env_u64("PAM_WORKER_ID", spec->id);
     set_env_u64("PAM_WORKER_GENERATION", spec->generation);
     set_env_u64("PAM_MAX_REQUESTS", spec->max_requests);
@@ -676,11 +681,14 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
             if (status != 0) {
                 worker_exit(pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status));
             }
+            engine_at = pamc_cluster_epoch_ms();
         }
         int status = pamc_runtime_load();
         if (status != 0) {
             worker_exit(pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status));
         }
+        runtime_at = pamc_cluster_epoch_ms();
+        composer_at = pamc_runtime_composer_ready_ms < engine_at ? engine_at : pamc_runtime_composer_ready_ms;
         status = pamc_runtime_execute(boot_plan->script);
         if (status != 0) {
             worker_exit(status);
@@ -715,6 +723,14 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
     }
     print_ready(fd, spec->id);
     pamc_worker_message ready = {.type = PAMC_W_READY};
+    /* WorkerStartupPhases of src/worker_state.rs, in field order */
+#define PAMC_SINCE(later, earlier) ((unsigned long long) ((later) > (earlier) ? (later) - (earlier) : 0))
+    uint64_t ready_at = pamc_cluster_epoch_ms();
+    snprintf(ready.address, sizeof ready.address, "%llu %llu %llu %llu %llu %llu",
+             PAMC_SINCE(process_at, spec->spawned_at_millis), PAMC_SINCE(engine_at, process_at),
+             PAMC_SINCE(engine_at, spec->spawned_at_millis), PAMC_SINCE(composer_at, engine_at),
+             PAMC_SINCE(runtime_at, composer_at), PAMC_SINCE(ready_at, runtime_at));
+#undef PAMC_SINCE
     pamc_cluster_send(channel, &ready, sizeof ready, -1);
 
     pamc_worker_index = spec->id - 1;

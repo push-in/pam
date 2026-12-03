@@ -40,6 +40,9 @@ int pamc_runtime_start(const pamc_runtime_options *options);
  * forks from here), then Composer autoload and the PAM runtime prelude. */
 int pamc_runtime_start_engine(const pamc_runtime_options *options);
 int pamc_runtime_load(void);
+/* Epoch milliseconds when pamc_runtime_load() finished Composer autoload
+ * (worker startup phases, as StartupMilestones in src/php.rs). */
+extern uint64_t pamc_runtime_composer_ready_ms;
 /* Runs the main script; returns its exit status. */
 int pamc_runtime_execute(const char *script);
 /* Runs inline code (`pam -r`); returns its exit status. */

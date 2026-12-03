@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "pamc.h"
@@ -347,6 +348,8 @@ int pamc_runtime_start_engine(const pamc_runtime_options *options)
     return 0;
 }
 
+uint64_t pamc_runtime_composer_ready_ms;
+
 int pamc_runtime_load(void)
 {
     if (!started || loaded) {
@@ -364,6 +367,9 @@ int pamc_runtime_load(void)
             }
         }
     }
+    struct timespec composer_ready;
+    clock_gettime(CLOCK_REALTIME, &composer_ready);
+    pamc_runtime_composer_ready_ms = (uint64_t) composer_ready.tv_sec * 1000u + (uint64_t) composer_ready.tv_nsec / 1000000u;
 
     const char *runtime_directory = getenv("PAM_RUNTIME_DIR");
     char directory[PATH_MAX];
