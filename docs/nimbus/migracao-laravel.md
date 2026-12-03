@@ -501,7 +501,7 @@ final readonly class OrderRepository
 }
 ```
 
-Os scopes globais do Eloquent (`addGlobalScope`) correspondem a `Arcano\ORM\Select\ScopeInterface`; o caso de multi-tenant já vem pronto em `$arcano->protectTenant()` ([Banco](./banco.md#multi-tenant)).
+Os scopes globais do Eloquent (`addGlobalScope`) correspondem a `Arcano\ORM\Select\ScopeInterface`; o caso de multi-tenant já vem pronto em `ArcanoTenancy::protect($arcano, ...)` (`pushinbr/nimbus-tenancy`) ([Banco](./banco.md#multi-tenant)).
 
 ### Transações e paginação
 
@@ -1058,8 +1058,7 @@ final readonly class OrderStatusChanged implements ShouldBroadcast
 }
 
 // bootstrap/app.php
-$broadcasts = new BroadcastManager(PusherBroadcaster::fromEnvironment());
-$app->container()->instance(BroadcastManager::class, $broadcasts);
+$broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment()); // pushinbr/nimbus-broadcasting
 $broadcasts->channel('orders.{order}', fn (Principal $user, string $order) => $orders->ownedBy($user, (int) $order));
 $broadcasts->routes($app);   // POST /broadcasting/auth para pusher-js / Laravel Echo
 ```
@@ -1512,7 +1511,7 @@ No Laravel com PHP-FPM, cada requisição começa do zero. No Nimbus, o worker d
 - `app/Models` → `app/Models` (entidades Arcano)
 - `bootstrap/app.php` → `bootstrap/app.php` (monta o `Nimbus\App`)
 - `HandleCors` → `CorsMiddleware`
-- Scribe / L5-Swagger → `$app->docs()` e `$app->openApi()` ([OpenAPI](./openapi.md))
+- Scribe / L5-Swagger → `OpenApiDocs::register($app)` e `OpenApiGenerator::forApp($app)` (`pushinbr/nimbus-openapi`) ([OpenAPI](./openapi.md))
 - `Storage::disk('s3')->put()` → `$app->storage()->disk('s3')->put()` ou `Disk` injetado; `temporaryUrl()` igual
 - `Redis::command()` → `RedisPool::command([...])`
 - Blade (`.blade.php`) → views `.nim.php` com as diretivas principais e componentes `<x-...>` ([Views](./views.md))

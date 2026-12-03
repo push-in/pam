@@ -4,7 +4,7 @@ The API-first PHP framework for the PAM runtime: a Laravel-like application
 structure, one routes file, the Arcano ORM, and persistent PAM workers.
 
 **[Official documentation](https://github.com/push-in/nimbus#readme) ·
-[PAM introduction](https://push-in.github.io/pam-docs/introduction/) ·
+[PAM introduction](https://pamphp.com/introduction/) ·
 [Upgrade guide](UPGRADE.md) · [Changelog](CHANGELOG.md) ·
 [Architecture](docs/ARCHITECTURE.md) ·
 [Report an issue](https://github.com/push-in/pam/issues)**
@@ -12,7 +12,7 @@ structure, one routes file, the Arcano ORM, and persistent PAM workers.
 ## Start here
 
 Nimbus is a Composer package for the PAM runtime; it is not a standalone
-server. [Install PAM](https://push-in.github.io/pam-docs/getting-started/installation/)
+server. [Install PAM](https://pamphp.com/getting-started/installation/)
 first, open your application directory, and let PAM run Composer for you:
 
 ```bash
@@ -45,6 +45,36 @@ $app = new Nimbus\App();
 $app->routes(__DIR__ . '/routes.php');
 $app->listen(3000);
 ```
+
+## Core and packages
+
+`pushinbr/nimbus` is the core: HTTP, routing, container, configuration,
+validation, authentication and authorization, the Arcano integration, cache,
+jobs and scheduler, events, mail and database notifications, sessions,
+storage, translation and testing. Since 0.8 the optional integrations are
+separate packages with the same namespaces; add the ones the application uses:
+
+| Package | Contents |
+| --- | --- |
+| `pushinbr/nimbus-admin` | `Nimbus\Admin`: admin panel over Arcano entities |
+| `pushinbr/nimbus-broadcasting` | `Nimbus\Broadcasting`: PAM socket, Pusher and Redis broadcasting |
+| `pushinbr/nimbus-notifications-push` | `Nimbus\Notifications\Push`: APNs and FCM channel |
+| `pushinbr/nimbus-notifications-webhook` | `Nimbus\Notifications\Webhook`: signed webhook channel |
+| `pushinbr/nimbus-openapi` | `Nimbus\OpenApi`: OpenAPI document, `/docs`, typed clients |
+| `pushinbr/nimbus-otel` | `Nimbus\Telemetry`: metrics and OpenTelemetry |
+| `pushinbr/nimbus-profiler` | `Nimbus\Profiler`: profiler and debug panel |
+| `pushinbr/nimbus-redis` | `Nimbus\Redis` and the Redis cache, session, lock, queue and rate limit drivers |
+| `pushinbr/nimbus-sentry` | `Nimbus\Sentry`: exception reporting |
+| `pushinbr/nimbus-socialite` | `Nimbus\Auth\OAuth`: social login |
+| `pushinbr/nimbus-tenancy` | `Nimbus\Tenancy`: tenant resolution and Arcano tenant scopes |
+| `pushinbr/nimbus-view` | `Nimbus\View`: `*.nim.php` templates and `view()` |
+| `pushinbr/nimbus-permission` | `Nimbus\Permission`: roles, permissions, teams, `role:`/`permission:` middleware |
+| `pushinbr/nimbus-2fa` | `Nimbus\TwoFactor`: TOTP, recovery codes, passkeys and the login challenge |
+| `pushinbr/nimbus-audit` | `Nimbus\Audit`: activity log of entity changes and manual entries |
+| `pushinbr/nimbus-full` | the core and every package above |
+
+`vendor/bin/nimbus-packages` (from `pushinbr/nimbus-rector`) lists the packages an
+application's code needs; see [UPGRADE.md](UPGRADE.md).
 
 Standalone routes keep `[Controller::class, 'method']`; `where()`, `name()` and
 `middleware()` chain on any route.
@@ -150,7 +180,7 @@ migration to have run, so the database reflects them.
 `ArcanoManager` is the `TransactionManager` of the application, and
 `DatabaseHealthCheck` and `QueryMonitor` budgets read its connections.
 Tenant-owned roles are protected once during boot with
-`$arcano->protectTenant(Order::class)`: selects are limited to the current
+`ArcanoTenancy::protect($arcano, Order::class)` (`pushinbr/nimbus-tenancy`): selects are limited to the current
 tenant, new entities get its key, and both fail closed without a `TenantContext`.
 
 ### Connections, health and query budgets
@@ -1030,7 +1060,7 @@ $app->post('/users', [UserController::class, 'store'])
     ->input(StoreUserRequest::class)
     ->output(UserResource::class);
 
-$contract = $app->openApi('My API', '1.0.0');
+$contract = OpenApiGenerator::forApp($app, 'My API', '1.0.0'); // pushinbr/nimbus-openapi
 $openapi = $contract->toJson();
 $typescript = $contract->client(ClientLanguage::TypeScript);
 $kotlin = $contract->client(ClientLanguage::Kotlin);
@@ -1112,7 +1142,8 @@ Without the base class, `TestClient` offers the same requests over any `App`:
 
 The `Nimbus\Testing` facades bind recording fakes into the test's application (fake before the
 services that receive them are resolved); `TestCase` also offers them as `fakeQueue()`,
-`fakeEvents()`, `fakeMail()`, `fakeStorage()`, `fakeBroadcasts()` and `fakeHttp()`.
+`fakeEvents()`, `fakeMail()`, `fakeStorage()` and `fakeHttp()` (`fakeBroadcasts()` comes
+with the `FakesBroadcasts` trait of `pushinbr/nimbus-broadcasting`).
 
 ```php
 use Nimbus\Http\Client\Http;
@@ -1247,9 +1278,9 @@ Route parameters are available through `$request->route()`. A path that exists f
 
 ## Documentation and support
 
-- [PAM introduction](https://push-in.github.io/pam-docs/introduction/)
-- [Package ecosystem](https://push-in.github.io/pam-docs/packages/overview/)
-- [Runtime compatibility](https://push-in.github.io/pam-docs/runtime/compatibility/)
+- [PAM introduction](https://pamphp.com/introduction/)
+- [Package ecosystem](https://pamphp.com/packages/overview/)
+- [Runtime compatibility](https://pamphp.com/runtime/compatibility/)
 - [Report an issue](https://github.com/push-in/pam/issues)
 
 Report security vulnerabilities through GitHub private vulnerability reporting or the PAM security policy, not a public issue.

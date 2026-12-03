@@ -717,7 +717,15 @@ fn run() -> Result<u8, CliError> {
 
     if script_arg == "start" {
         let mut options = cluster::StartOptions::parse(raw_args).map_err(CliError::Cluster)?;
-        options.script = resolve_script(options.script.as_os_str())?;
+        resolve_script(options.script.as_os_str())?;
+        // Absolute, but with symlinks kept: workers of every generation resolve
+        // the entry again, so a SIGHUP after a deploy switched a `current`
+        // symlink boots the new release instead of the one pinned at start.
+        options.script =
+            std::path::absolute(&options.script).map_err(|source| CliError::ScriptUnavailable {
+                path: options.script.clone(),
+                source,
+            })?;
         enable_server_opcache();
         if options.script.file_name() == Some(OsStr::new("artisan")) {
             // SAFETY: the master has not initialized PHP or started worker
@@ -1105,7 +1113,7 @@ fn run() -> Result<u8, CliError> {
             }
         }
         if paths.is_empty() {
-            paths.push(OsString::from("src"));
+            paths = quality::default_sources(&context.root);
         }
         return quality::format(&executable, &context.root, check, paths)
             .map_err(CliError::Commands);

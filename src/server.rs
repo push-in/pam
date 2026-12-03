@@ -1920,7 +1920,7 @@ async fn handle_http3_request(
             (response, 0, None)
         } else {
             let cors_origin = allowed_cors_origin(&headers, &state.config.cors_origins);
-            if method == Method::OPTIONS && headers.contains_key("access-control-request-method") {
+            if runtime_answers_preflight(&method, &headers, &state.config.cors_origins) {
                 let response = Response::builder()
                     .status(StatusCode::NO_CONTENT)
                     .body(Body::empty())
@@ -2178,7 +2178,7 @@ async fn http_dispatch(
     }
 
     let cors_origin = allowed_cors_origin(&headers, &state.config.cors_origins);
-    if method == Method::OPTIONS && headers.contains_key("access-control-request-method") {
+    if runtime_answers_preflight(&method, &headers, &state.config.cors_origins) {
         let response = Response::builder()
             .status(StatusCode::NO_CONTENT)
             .body(Body::empty())
@@ -4678,6 +4678,17 @@ fn header_bytes(headers: &HeaderMap) -> usize {
         .iter()
         .map(|(name, value)| name.as_str().len() + value.as_bytes().len() + 4)
         .sum()
+}
+
+/// The transport answers a CORS preflight itself only when the runtime CORS
+/// policy (`corsOrigins`) is configured. Otherwise the preflight reaches the
+/// application, so its own CORS middleware decides the allowed methods,
+/// headers, credentials and max age.
+fn runtime_answers_preflight(method: &Method, headers: &HeaderMap, configured: &[String]) -> bool {
+    !configured.is_empty()
+        && method == Method::OPTIONS
+        && headers.contains_key(http::header::ORIGIN)
+        && headers.contains_key(http::header::ACCESS_CONTROL_REQUEST_METHOD)
 }
 
 fn allowed_cors_origin(headers: &HeaderMap, configured: &[String]) -> Option<String> {

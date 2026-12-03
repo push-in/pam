@@ -1,6 +1,6 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://push-in.github.io/pam-docs/schemas/pam.schema.json",
+    "$id": "https://pamphp.com/schemas/pam.schema.json",
     "title": "PAM project",
     "type": "object",
     "additionalProperties": false,
@@ -19,6 +19,13 @@
             "type": "string",
             "maxLength": 64,
             "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"
+        },
+        "sources": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {"type": "string", "minLength": 1, "maxLength": 255},
+            "description": "Project-relative files and directories checked by pam format and pam lint. Default: the existing PSR-4 directories of composer.json, else src/ or app/."
         },
         "native": {
             "type": "object",

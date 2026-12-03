@@ -295,15 +295,23 @@ pub fn views_check(
 ) -> Result<u8, String> {
     let project = composer::discover(target)?
         .ok_or_else(|| format!("no composer.json found from {}", target.display()))?;
-    let checker = project
-        .vendor_directory
-        .join("pushinbr/nimbus/bin/nimbus-views");
-    if !checker.is_file() {
-        return Err(format!(
-            "{} is missing; views:check needs pushinbr/nimbus 0.3 or newer installed with `pam composer install`",
-            checker.display()
-        ));
-    }
+    // Nimbus 0.8 moved the views to pushinbr/nimbus-view; 0.3 to 0.7 ship them in the core.
+    let checker = [
+        "pushinbr/nimbus-view/bin/nimbus-views",
+        "pushinbr/nimbus/bin/nimbus-views",
+    ]
+    .iter()
+    .map(|relative| project.vendor_directory.join(relative))
+    .find(|candidate| candidate.is_file())
+    .ok_or_else(|| {
+        format!(
+            "{} is missing; views:check needs pushinbr/nimbus-view (Nimbus 0.8 or newer) installed with `pam composer require pushinbr/nimbus-view`",
+            project
+                .vendor_directory
+                .join("pushinbr/nimbus-view/bin/nimbus-views")
+                .display()
+        )
+    })?;
     std::env::set_current_dir(&project.root).map_err(|error| {
         format!(
             "cannot enter Composer project {}: {error}",
@@ -735,7 +743,7 @@ fn write_pam_manifest(
         .filter(|name| !name.is_empty())
         .unwrap_or("pam-project");
     let mut manifest = serde_json::json!({
-        "$schema": "https://push-in.github.io/pam-docs/schemas/pam.schema.json",
+        "$schema": "https://pamphp.com/schemas/pam.schema.json",
         "schema": 1,
         "type": kind as u8,
         "name": name,
@@ -770,6 +778,9 @@ struct BuildManifest {
     target: String,
     entry: String,
     php_library: String,
+    php_ini: Option<String>,
+    php_ini_scan_dirs: Vec<String>,
+    php_extension_dir: Option<String>,
     files: Vec<BuildFile>,
 }
 
@@ -833,29 +844,42 @@ pub fn build(project: &Path, output: &Path, entry: &Path) -> Result<u8, String> 
     let bundled_executable = binary_directory.join("pam");
     fs::copy(&executable, &bundled_executable)
         .map_err(|error| format!("cannot copy {}: {error}", executable.display()))?;
+    let runtime = BuildRuntime::discover(&executable);
     let php_library_manifest = if let Some(php_library) = php_library {
         let php_library_name = php_library
             .file_name()
             .ok_or_else(|| "linked PHP library has no filename".to_owned())?;
+        // A PAM distribution keeps libphp next to the private libraries it and
+        // the shared extensions link against; ship them all so the bundle does
+        // not depend on the build host's copies. A system libphp is copied alone.
+        if let Some(private_libraries) = runtime
+            .library_dir
+            .as_deref()
+            // ldd reports the RUNPATH form (`bin/../lib/libphp.so`).
+            .filter(|directory| {
+                php_library
+                    .parent()
+                    .and_then(|parent| fs::canonicalize(parent).ok())
+                    .is_some_and(|parent| parent == *directory)
+            })
+        {
+            copy_shared_libraries(private_libraries, &library_directory)?;
+        }
         fs::copy(&php_library, library_directory.join(php_library_name))
             .map_err(|error| format!("cannot copy {}: {error}", php_library.display()))?;
         format!("lib/{}", php_library_name.to_string_lossy())
     } else {
         "embedded".to_owned()
     };
+    let bundled_runtime = runtime.bundle(output)?;
 
     let entry = entry.to_string_lossy();
     if entry.contains('\'') {
         return Err("build entry cannot contain a single quote".to_owned());
     }
     let launcher = binary_directory.join("pam-run");
-    fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\nset -eu\nPAM_BUNDLE=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nexport LD_LIBRARY_PATH=\"$PAM_BUNDLE/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"\nexec \"$PAM_BUNDLE/bin/pam\" \"$PAM_BUNDLE/app/{entry}\" \"$@\"\n"
-        ),
-    )
-    .map_err(|error| format!("cannot write {}: {error}", launcher.display()))?;
+    fs::write(&launcher, bundled_runtime.launcher(&entry))
+        .map_err(|error| format!("cannot write {}: {error}", launcher.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -868,6 +892,9 @@ pub fn build(project: &Path, output: &Path, entry: &Path) -> Result<u8, String> 
         target: std::env::consts::ARCH.to_owned() + "-" + std::env::consts::OS,
         entry: entry.into_owned(),
         php_library: php_library_manifest,
+        php_ini: bundled_runtime.php_ini.clone(),
+        php_ini_scan_dirs: bundled_runtime.scan_dirs.clone(),
+        php_extension_dir: bundled_runtime.extension_dir.clone(),
         files: build_files(output)?,
     };
     fs::write(
@@ -891,6 +918,190 @@ pub fn build(project: &Path, output: &Path, entry: &Path) -> Result<u8, String> 
         output.display()
     );
     Ok(0)
+}
+
+/// The PHP configuration the running PAM uses: the `pam-run` launcher of a
+/// distribution exports `PHPRC`, `PHP_INI_SCAN_DIR` and `PAM_EXTENSION_DIR`,
+/// and the distribution layout (`bin/`, `etc/`, `lib/php/extensions`) is the
+/// fallback when PAM is started without its launcher.
+#[derive(Debug, Default)]
+struct BuildRuntime {
+    php_ini: Option<PathBuf>,
+    scan_dirs: Vec<PathBuf>,
+    extension_dir: Option<PathBuf>,
+    library_dir: Option<PathBuf>,
+}
+
+/// Bundle-relative paths of the PHP configuration copied into a build.
+#[derive(Debug, Default)]
+struct BundledRuntime {
+    php_ini: Option<String>,
+    scan_dirs: Vec<String>,
+    extension_dir: Option<String>,
+}
+
+impl BuildRuntime {
+    fn discover(executable: &Path) -> Self {
+        let install_root = fs::canonicalize(executable)
+            .ok()
+            .and_then(|path| path.parent()?.parent().map(Path::to_path_buf));
+        Self::from_sources(
+            install_root.as_deref(),
+            std::env::var_os("PHPRC"),
+            std::env::var_os("PHP_INI_SCAN_DIR"),
+            std::env::var_os("PAM_EXTENSION_DIR"),
+        )
+    }
+
+    fn from_sources(
+        install_root: Option<&Path>,
+        phprc: Option<OsString>,
+        scan_dir: Option<OsString>,
+        extension_dir: Option<OsString>,
+    ) -> Self {
+        let php_ini = match phprc.filter(|value| !value.is_empty()) {
+            Some(value) => {
+                let path = PathBuf::from(value);
+                Some(if path.is_dir() {
+                    path.join("php.ini")
+                } else {
+                    path
+                })
+            }
+            None => install_root.map(|root| root.join("etc/php.ini")),
+        }
+        .filter(|path| path.is_file());
+        let scan_dirs: Vec<PathBuf> = match scan_dir {
+            // An empty PHP_INI_SCAN_DIR disables scanning on purpose.
+            Some(value) => std::env::split_paths(&value).collect::<Vec<_>>(),
+            None => install_root
+                .map(|root| root.join("etc/conf.d"))
+                .into_iter()
+                .collect(),
+        }
+        .into_iter()
+        .filter(|path| !path.as_os_str().is_empty() && path.is_dir())
+        .collect();
+        let extension_dir = extension_dir
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| install_root.map(|root| root.join("lib/php/extensions")))
+            .filter(|path| path.is_dir());
+        let library_dir = install_root
+            .map(|root| root.join("lib"))
+            .filter(|path| path.is_dir());
+        Self {
+            php_ini,
+            scan_dirs,
+            extension_dir,
+            library_dir,
+        }
+    }
+
+    fn bundle(&self, output: &Path) -> Result<BundledRuntime, String> {
+        let mut bundled = BundledRuntime::default();
+        if let Some(extension_dir) = &self.extension_dir {
+            let relative = "lib/php/extensions";
+            copy_runtime_tree(extension_dir, &output.join(relative), 0)?;
+            bundled.extension_dir = Some(relative.to_owned());
+        }
+        if let Some(php_ini) = &self.php_ini {
+            let relative = "etc/php.ini";
+            let target = output.join(relative);
+            fs::create_dir_all(output.join("etc"))
+                .and_then(|()| fs::copy(php_ini, &target).map(|_| ()))
+                .map_err(|error| format!("cannot copy {}: {error}", php_ini.display()))?;
+            bundled.php_ini = Some(relative.to_owned());
+        }
+        for (index, scan_dir) in self.scan_dirs.iter().enumerate() {
+            let relative = if index == 0 {
+                "etc/conf.d".to_owned()
+            } else {
+                format!("etc/conf.d-{}", index + 1)
+            };
+            copy_runtime_tree(scan_dir, &output.join(&relative), 0)?;
+            bundled.scan_dirs.push(relative);
+        }
+        Ok(bundled)
+    }
+}
+
+impl BundledRuntime {
+    fn launcher(&self, entry: &str) -> String {
+        let mut script = String::from(
+            "#!/bin/sh\nset -eu\nPAM_BUNDLE=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nexport LD_LIBRARY_PATH=\"$PAM_BUNDLE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n",
+        );
+        if let Some(extension_dir) = &self.extension_dir {
+            script.push_str(&format!(
+                "export PAM_EXTENSION_DIR=\"$PAM_BUNDLE/{extension_dir}\"\n"
+            ));
+        }
+        if let Some(php_ini) = &self.php_ini {
+            script.push_str(&format!("export PHPRC=\"$PAM_BUNDLE/{php_ini}\"\n"));
+        }
+        if self.php_ini.is_some() || !self.scan_dirs.is_empty() {
+            let directories = self
+                .scan_dirs
+                .iter()
+                .map(|directory| format!("$PAM_BUNDLE/{directory}"))
+                .collect::<Vec<_>>()
+                .join(":");
+            // Same extension point as the distribution launcher.
+            script.push_str(&format!(
+                "export PHP_INI_SCAN_DIR=\"{directories}${{PAM_PHP_INI_SCAN_DIR:+:$PAM_PHP_INI_SCAN_DIR}}\"\n"
+            ));
+        }
+        script.push_str(&format!(
+            "exec \"$PAM_BUNDLE/bin/pam\" \"$PAM_BUNDLE/app/{entry}\" \"$@\"\n"
+        ));
+        script
+    }
+}
+
+/// Copies the shared libraries of a PAM distribution (`lib/*.so*`), not its
+/// subdirectories: `lib/php/extensions` is bundled on its own.
+fn copy_shared_libraries(source: &Path, destination: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(source)
+        .map_err(|error| format!("cannot read {}: {error}", source.display()))?
+    {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let shared = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.contains(".so") || name.ends_with(".dylib"));
+        if shared && path.is_file() {
+            fs::copy(
+                &path,
+                destination.join(path.file_name().unwrap_or_default()),
+            )
+            .map_err(|error| format!("cannot copy {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies a runtime configuration or extension directory, following symlinks
+/// (distribution packages often link `*.so` names), with a bounded depth.
+fn copy_runtime_tree(source: &Path, destination: &Path, depth: usize) -> Result<(), String> {
+    if depth > 8 {
+        return Err(format!("{} is nested too deeply", source.display()));
+    }
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
+    for entry in fs::read_dir(source)
+        .map_err(|error| format!("cannot read {}: {error}", source.display()))?
+    {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let target = destination.join(entry.file_name());
+        if path.is_dir() {
+            copy_runtime_tree(&path, &target, depth + 1)?;
+        } else if path.is_file() {
+            fs::copy(&path, &target)
+                .map_err(|error| format!("cannot copy {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn linked_php_library(executable: &Path) -> Result<Option<PathBuf>, String> {
@@ -1169,7 +1380,7 @@ Server::create(static fn (Request $request, Response $response): Response => mat
 /// The Composer manifest shared by the Nimbus starters (`api` and `web`).
 fn nimbus_composer_manifest(socket: bool, extra: &[(&str, &str)]) -> serde_json::Value {
     let local_packages = local_packages_repository();
-    let nimbus_version = "^0.7";
+    let nimbus_version = "^0.8";
     let arcano_version = "^0.2.9";
     let socket_version = "^1.1";
     let mut require = serde_json::Map::from_iter([
@@ -1228,7 +1439,11 @@ fn nimbus_composer_manifest(socket: bool, extra: &[(&str, &str)]) -> serde_json:
 fn init_web(directory: &Path) -> Result<(), String> {
     let mut manifest = nimbus_composer_manifest(
         false,
-        &[("symfony/mailer", "^7.3"), ("symfony/translation", "^7.3")],
+        &[
+            ("pushinbr/nimbus-view", "^0.8"),
+            ("symfony/mailer", "^7.3"),
+            ("symfony/translation", "^7.3"),
+        ],
     );
     manifest["description"] =
         serde_json::json!("A web application powered by Nimbus and the PAM runtime.");
@@ -1454,7 +1669,7 @@ abstract class TestCase extends \Nimbus\Testing\TestCase
 {
     protected function createApplication(): App
     {
-        $app = require dirname(__DIR__) . '/bootstrap/app.php';
+        $app = require dirname(__DIR__).'/bootstrap/app.php';
 
         return $app;
     }
@@ -3750,6 +3965,18 @@ fn configure_laravel_manifest(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Versions the local path repository offers, generated by build.rs from the
+/// latest released header of each package's CHANGELOG.md.
+const LOCAL_PACKAGE_VERSIONS: &[(&str, &str)] =
+    include!(concat!(env!("OUT_DIR"), "/local_package_versions.rs"));
+
+fn local_package_versions() -> serde_json::Map<String, serde_json::Value> {
+    LOCAL_PACKAGE_VERSIONS
+        .iter()
+        .map(|(name, version)| ((*name).to_owned(), serde_json::json!(version)))
+        .collect()
+}
+
 fn local_packages_repository() -> Option<serde_json::Value> {
     if std::env::var_os("PAM_NO_LOCAL_PACKAGES").is_some() {
         return None;
@@ -3764,13 +3991,7 @@ fn local_packages_repository() -> Option<serde_json::Value> {
                 "url": packages.to_string_lossy(),
                 "options": {
                     "symlink": false,
-                    "versions": {
-                        "pushinbr/pam-contracts": "1.1.0",
-                        "pushinbr/nimbus": "0.7.0",
-                        "pushinbr/pam-http-psr": "1.0.0",
-                        "pushinbr/pam-socket": "1.1.0",
-                        "pushinbr/pam-http-testing": "1.0.0"
-                    }
+                    "versions": local_package_versions()
                 }
             })
         })
@@ -4199,6 +4420,61 @@ mod tests {
         HttpEndpoint, MobilePlatform, current_worker_lag_seconds, parse_control_plane_diagnostics,
         visible_top_metric,
     };
+
+    #[test]
+    fn local_package_versions_follow_each_changelog() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let versions = super::local_package_versions();
+        for (name, directory) in [
+            ("pushinbr/pam-contracts", "contracts"),
+            ("pushinbr/nimbus", "nimbus"),
+            ("pushinbr/pam-http-psr", "http-psr"),
+            ("pushinbr/pam-socket", "socket"),
+            ("pushinbr/pam-http-testing", "http-testing"),
+            ("pushinbr/nimbus-admin", "nimbus-admin"),
+            ("pushinbr/nimbus-broadcasting", "nimbus-broadcasting"),
+            (
+                "pushinbr/nimbus-notifications-push",
+                "nimbus-notifications-push",
+            ),
+            (
+                "pushinbr/nimbus-notifications-webhook",
+                "nimbus-notifications-webhook",
+            ),
+            ("pushinbr/nimbus-openapi", "nimbus-openapi"),
+            ("pushinbr/nimbus-otel", "nimbus-otel"),
+            ("pushinbr/nimbus-profiler", "nimbus-profiler"),
+            ("pushinbr/nimbus-redis", "nimbus-redis"),
+            ("pushinbr/nimbus-sentry", "nimbus-sentry"),
+            ("pushinbr/nimbus-socialite", "nimbus-socialite"),
+            ("pushinbr/nimbus-tenancy", "nimbus-tenancy"),
+            ("pushinbr/nimbus-view", "nimbus-view"),
+            ("pushinbr/nimbus-permission", "nimbus-permission"),
+            ("pushinbr/nimbus-2fa", "nimbus-2fa"),
+            ("pushinbr/nimbus-audit", "nimbus-audit"),
+            ("pushinbr/nimbus-full", "nimbus-full"),
+        ] {
+            let changelog =
+                std::fs::read_to_string(root.join("packages").join(directory).join("CHANGELOG.md"))
+                    .unwrap();
+            let released = changelog
+                .lines()
+                .filter_map(|line| line.strip_prefix("## "))
+                .find(|heading| heading.starts_with(|c: char| c.is_ascii_digit()))
+                .and_then(|heading| heading.split_whitespace().next())
+                .unwrap();
+            assert_eq!(versions[name], serde_json::json!(released), "{name}");
+            let composer: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(
+                    root.join("packages").join(directory).join("composer.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(composer["name"], serde_json::json!(name));
+        }
+        assert_eq!(versions.len(), 21);
+    }
 
     #[test]
     fn mobile_platforms_accept_android_tv_and_comma_lists() {

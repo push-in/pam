@@ -1,5 +1,7 @@
 # PAM PSR compatibility package
 
+[Documentation](https://pamphp.com/packages/psr/)
+
 ## Start here
 
 This package preserves existing `pushinbr/pam-psr` installations. New applications must use:

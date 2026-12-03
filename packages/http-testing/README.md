@@ -1,5 +1,7 @@
 # PAM HTTP Testing
 
+[Documentation](https://pamphp.com/packages/testing/)
+
 Fast in-memory tests for applications built with `pushinbr/nimbus`.
 
 ## Start here
@@ -11,7 +13,7 @@ directory, and add the development package through PAM's Composer toolchain:
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 60 --max-filesize 1048576 -fsSL \
-    https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+    https://pamphp.com/install | sh
 
 pam doctor
 cd my-app

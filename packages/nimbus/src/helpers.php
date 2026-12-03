@@ -4,24 +4,10 @@ declare(strict_types=1);
 
 use Nimbus\Session\Session;
 use Nimbus\Translation\Translator;
-use Nimbus\View\View;
-use Nimbus\View\ViewFactory;
 
 // Global helpers of the optional web layer. Each one reads worker-level services (the
-// default view factory and translator) or the current fiber's session, never globals
-// that a concurrent request could change.
-
-if (!function_exists('view')) {
-    /**
-     * A view of the default factory (ViewServiceProvider); return it from a route.
-     *
-     * @param array<string, mixed> $data
-     */
-    function view(string $name, array $data = []): View
-    {
-        return ViewFactory::default()->make($name, $data);
-    }
-}
+// default translator) or the current fiber's session, never globals that a concurrent
+// request could change. view() comes with pushinbr/nimbus-view.
 
 if (!function_exists('__')) {
     /**

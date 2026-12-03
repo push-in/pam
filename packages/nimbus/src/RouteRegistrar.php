@@ -32,7 +32,8 @@ final class RouteRegistrar
 
     /**
      * @param MiddlewareInterface|callable|class-string<MiddlewareInterface>|non-empty-string|list<MiddlewareInterface|callable|class-string<MiddlewareInterface>|non-empty-string> $middleware
-     *        Middleware, their classes, or Laravel's `throttle:name` / `throttle:3,1` alias.
+     *        Middleware, their classes, Laravel's `throttle:name` / `throttle:3,1` alias or aliases
+     *        registered with `App::aliasMiddleware()`.
      */
     public function middleware(MiddlewareInterface|callable|string|array $middleware): self
     {
@@ -40,6 +41,9 @@ final class RouteRegistrar
         foreach (is_array($middleware) ? $middleware : [$middleware] as $layer) {
             if (is_string($layer) && str_starts_with($layer, 'throttle:')) {
                 $layer = Middleware\ThrottleRequestsMiddleware::fromAlias($this->app->container(), $layer);
+            }
+            if (is_string($layer)) {
+                $layer = Routing\MiddlewareAliases::expand($this->app->container(), $layer);
             }
             if (is_string($layer) && is_a($layer, MiddlewareInterface::class, true)) {
                 $layer = new ContainerMiddleware($this->app->container(), $layer);

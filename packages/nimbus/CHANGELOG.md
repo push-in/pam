@@ -5,6 +5,62 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-02
+
+Generic extension points for the auth packages (`pushinbr/nimbus-permission`,
+`pushinbr/nimbus-2fa`, `pushinbr/nimbus-audit`). Additive: nothing changes for
+applications that do not use them.
+
+### Added
+
+- `App::aliasMiddleware()` and `Routing\MiddlewareAliases`: route and group middleware written as `name:a,b` strings (`role:admin`), resolved through a factory per alias.
+- `Database\EntityObserver`, `EntityChange` and `EntityChangeType` with `ArcanoManager::observe()`: observers see the entities written through `entityManager()` (created, updated with the changed fields, deleted) after each successful run, inside the caller's transaction.
+- `AuthRoutes(extensions: [...])`: `AuthRouteExtension`s registered under the account path itself, besides the `$social` one under `/oauth`.
+
+## 0.8.0 - 2026-12-02
+
+Lean core: the optional integrations leave `pushinbr/nimbus` for their own
+packages, with the same namespaces and class names. An application adds the
+packages it uses (`composer require pushinbr/nimbus-x`) or `pushinbr/nimbus-full`
+for everything; [UPGRADE.md](UPGRADE.md) lists the moves and the
+`vendor/bin/nimbus-packages` check that finds them in an application.
+
+### Moved (breaking)
+
+| Code | Package |
+| --- | --- |
+| `Nimbus\Admin`, `resources/admin` | `pushinbr/nimbus-admin` |
+| `Nimbus\Broadcasting`, `Nimbus\Testing\Broadcast`, `TestCase::fakeBroadcasts()` (now the `FakesBroadcasts` trait) | `pushinbr/nimbus-broadcasting` |
+| `Nimbus\Notifications\Push` | `pushinbr/nimbus-notifications-push` |
+| `Nimbus\Notifications\Webhook` | `pushinbr/nimbus-notifications-webhook` |
+| `Nimbus\OpenApi`, `App::openApi()` (now `OpenApiGenerator::forApp($app)`) | `pushinbr/nimbus-openapi` |
+| `Nimbus\Profiler` | `pushinbr/nimbus-profiler` |
+| `Nimbus\Sentry` | `pushinbr/nimbus-sentry` |
+| `Nimbus\Telemetry` | `pushinbr/nimbus-otel` |
+| `Nimbus\Auth\OAuth`, `Nimbus\Redis\RedisOAuthStateStore` | `pushinbr/nimbus-socialite` |
+| `Nimbus\View`, `view()`, `bin/nimbus-views` | `pushinbr/nimbus-view` |
+| `Nimbus\Redis`, `Jobs\RedisJobQueue`, `Scheduling\RedisSchedulerLock` | `pushinbr/nimbus-redis` |
+| `Nimbus\Tenancy`, `Middleware\ResolveTenantMiddleware`, `Database\ArcanoTenantScope`, `Database\ArcanoTenantMapper`, `ArcanoManager::protectTenant()` (now `ArcanoTenancy::protect()`) | `pushinbr/nimbus-tenancy` |
+
+### Added
+
+- Extension points the packages use, open to any package: `Events\EventHook` and
+  `Events\EventHooks` (run after the listeners of every dispatched event),
+  `Auth\AuthRouteExtension` (routes under `AuthRoutes`' `/oauth`), `App::router()`
+  (read the route table), `ArcanoManager::scopeRole()` (scope and mapper of a role) and
+  `ArcanoManager::container()`.
+- `Notification::notRenderable()` is public, for channels in other packages.
+- `benchmarks/boot.php`: boot time, memory and OPcache footprint of a worker.
+
+### Changed
+
+- `Notification` no longer declares `toPush()` and `toWebhook()`: the push and webhook
+  channels call them when the notification defines them, as Laravel does.
+- `AuthRoutes`' `$social` parameter takes any `AuthRouteExtension` (`SocialLogin` is one).
+- The suggestions of `composer.json` point to the packages; `league/oauth2-client`,
+  `open-telemetry/*`, `pusher/pusher-php-server` and `sentry/sentry` left the dev
+  dependencies.
+
 ## 0.7.0 - 2026-11-24
 
 Second round of fixes from the 2026-11-20 security audit.

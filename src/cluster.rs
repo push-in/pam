@@ -469,7 +469,9 @@ async fn supervise(executable: &OsStr, mut options: StartOptions) -> Result<u8, 
     let snapshot: SharedClusterSnapshot = Arc::new(RwLock::new(ClusterSnapshot {
         live: true,
         startup_complete: false,
-        desired_workers: options.workers,
+        // Every process the master supervises: HTTP workers and task workers.
+        // Startup and reloads wait for all of them, so readiness does too.
+        desired_workers: options.workers + options.task_workers,
         generation,
         workers: Vec::new(),
     }));

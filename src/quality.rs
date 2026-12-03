@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use crate::composer;
@@ -24,14 +24,11 @@ pub fn lint(executable: &OsStr, project: &Path) -> Result<u8, String> {
     let mut gates = 0_u8;
     if formatter_command(project, true, Vec::new()).is_some() {
         gates += 1;
+        // `pam format` resolves the project's source directories itself.
         let status = run_pam_subcommand(
             executable,
             project,
-            &[
-                OsString::from("format"),
-                OsString::from("--check"),
-                OsString::from("src"),
-            ],
+            &[OsString::from("format"), OsString::from("--check")],
         )?;
         if status != 0 {
             return Ok(status);
@@ -76,6 +73,79 @@ pub fn lint(executable: &OsStr, project: &Path) -> Result<u8, String> {
         );
     }
     Ok(0)
+}
+
+/// Source paths `pam format` and `pam lint` check when none are given:
+/// `sources` in pam.json, else the existing PSR-4 directories of composer.json
+/// (`autoload` and `autoload-dev`), else `src/` or `app/`. An empty result lets
+/// the formatter apply its own default.
+pub fn default_sources(project: &Path) -> Vec<OsString> {
+    let read = |name: &str| -> Option<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(project.join(name)).ok()?).ok()
+    };
+    let relative = |path: &str| -> Option<PathBuf> {
+        let trimmed = path.trim_end_matches('/');
+        let path = PathBuf::from(if trimmed.is_empty() { "." } else { trimmed });
+        path.components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+            .then_some(path)
+    };
+    let mut sources: Vec<PathBuf> = Vec::new();
+    let push = |path: PathBuf, sources: &mut Vec<PathBuf>| {
+        if !sources.contains(&path) {
+            sources.push(path);
+        }
+    };
+
+    if let Some(declared) = read("pam.json")
+        .as_ref()
+        .and_then(|manifest| manifest.get("sources"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for path in declared.iter().filter_map(serde_json::Value::as_str) {
+            if let Some(path) = relative(path) {
+                push(path, &mut sources);
+            }
+        }
+        if !sources.is_empty() {
+            return sources.into_iter().map(PathBuf::into_os_string).collect();
+        }
+    }
+
+    if let Some(manifest) = read("composer.json") {
+        for section in ["autoload", "autoload-dev"] {
+            let Some(mappings) = manifest
+                .get(section)
+                .and_then(|autoload| autoload.get("psr-4"))
+                .and_then(serde_json::Value::as_object)
+            else {
+                continue;
+            };
+            for value in mappings.values() {
+                let paths = match value {
+                    serde_json::Value::String(path) => vec![path.as_str()],
+                    serde_json::Value::Array(paths) => {
+                        paths.iter().filter_map(serde_json::Value::as_str).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                for path in paths.into_iter().filter_map(relative) {
+                    if project.join(&path).is_dir() && !path.starts_with("vendor") {
+                        push(path, &mut sources);
+                    }
+                }
+            }
+        }
+    }
+
+    if sources.is_empty()
+        && let Some(fallback) = ["src", "app"]
+            .into_iter()
+            .find(|directory| project.join(directory).is_dir())
+    {
+        sources.push(PathBuf::from(fallback));
+    }
+    sources.into_iter().map(PathBuf::into_os_string).collect()
 }
 
 fn run_pam_subcommand(
@@ -212,6 +282,41 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn default_sources_follow_the_project_layout() {
+        let root = temporary("sources");
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::create_dir_all(root.join("database/seeders")).unwrap();
+        fs::create_dir_all(root.join("tests")).unwrap();
+        assert_eq!(default_sources(&root), vec![OsString::from("app")]);
+
+        fs::write(
+            root.join("composer.json"),
+            r#"{"autoload":{"psr-4":{"App\\":"app/","Database\\Seeders\\":["database/seeders/","missing/"],"Escape\\":"../outside/"}},"autoload-dev":{"psr-4":{"Tests\\":"tests/","App\\":"app"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            default_sources(&root),
+            ["app", "database/seeders", "tests"].map(OsString::from)
+        );
+
+        fs::write(
+            root.join("pam.json"),
+            r#"{"schema":1,"type":1,"name":"Sources","sources":["app/","routes.php","/etc"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            default_sources(&root),
+            ["app", "routes.php"].map(OsString::from)
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("app")).unwrap();
+        assert_eq!(default_sources(&root), vec![OsString::from("src")]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn lint_isolates_formatter_and_composer_lifecycles_in_child_processes() {
@@ -230,7 +335,7 @@ mod tests {
         assert_eq!(lint(executable.as_os_str(), &root).unwrap(), 0);
         assert_eq!(
             fs::read_to_string(root.join("lint-calls.txt")).unwrap(),
-            "format --check src\ncomposer validate --strict --no-interaction\n",
+            "format --check\ncomposer validate --strict --no-interaction\n",
         );
         fs::remove_dir_all(root).unwrap();
     }

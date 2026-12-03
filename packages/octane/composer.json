@@ -11,8 +11,9 @@
         "performance",
         "runtime"
     ],
-    "homepage": "https://github.com/push-in/pam-octane",
+    "homepage": "https://pamphp.com/laravel/octane/",
     "support": {
+        "docs": "https://pamphp.com/laravel/octane/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/pam-octane"
     },

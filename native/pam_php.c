@@ -609,7 +609,8 @@ static bool pam_system_timezone(char *zone, size_t size)
             return false;
         }
     }
-    strcpy(zone, name);
+    /* Bounded by the length check above: name plus its terminator fits. */
+    memcpy(zone, name, strlen(name) + 1);
     return true;
 }
 

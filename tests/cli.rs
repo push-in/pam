@@ -2953,6 +2953,145 @@ fn exposes_native_diagnostics_and_builds_a_portable_bundle() {
 
 #[cfg(unix)]
 #[test]
+fn extensions_and_doctor_work_from_inside_a_project_directory() {
+    use std::os::unix::fs::symlink;
+
+    let project = temporary_path("inside-project-probes");
+    let bin = project.join(".probe-bin");
+    fs::create_dir_all(project.join("vendor/composer")).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let manifest = r#"{"require":{"php":">=8.4"}}"#;
+    fs::write(project.join("composer.json"), manifest).unwrap();
+    // Like Composer's platform check when the project's extensions are not
+    // loaded: preloading this autoloader from the project directory aborts.
+    fs::write(
+        project.join("vendor/autoload.php"),
+        "<?php throw new RuntimeException('Composer detected issues in your platform');\n",
+    )
+    .unwrap();
+    let hash = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .args(["-r", &format!("echo md5('{manifest}');")])
+        .current_dir(std::env::temp_dir())
+        .output()
+        .unwrap();
+    assert!(hash.status.success());
+    fs::write(
+        project.join("composer.lock"),
+        format!(
+            r#"{{"content-hash":"{}","packages":[],"packages-dev":[]}}"#,
+            String::from_utf8_lossy(&hash.stdout)
+        ),
+    )
+    .unwrap();
+
+    let extensions = run_pam_in(&project, &["extensions", "--json"]);
+    assert!(
+        extensions.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&extensions.stdout),
+        String::from_utf8_lossy(&extensions.stderr),
+    );
+    let report: serde_json::Value = serde_json::from_slice(&extensions.stdout).unwrap();
+    assert_eq!(report["ready"], true);
+
+    // `pam doctor` compares Embed with the `php` on PATH, which is PAM's own
+    // launcher in a distribution.
+    symlink(env!("CARGO_BIN_EXE_pam"), bin.join("php")).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let doctor = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .arg("doctor")
+        .current_dir(&project)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&doctor.stdout),
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    assert!(!output.contains("PHP CLI inspection failed"), "{output}");
+    assert!(!output.contains("PAM-E005"), "{output}");
+
+    fs::remove_dir_all(project).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn production_build_bundles_the_runtime_php_configuration_and_extensions() {
+    let project = temporary_path("build-runtime-project");
+    let bundle = temporary_path("build-runtime-bundle");
+    let runtime = temporary_path("build-runtime-config");
+    fs::create_dir_all(project.join("app")).unwrap();
+    fs::write(
+        project.join("index.php"),
+        "<?php echo ini_get('memory_limit'), '|', ini_get('precision'), '|', basename((string) getenv('PAM_EXTENSION_DIR')), PHP_EOL;\n",
+    )
+    .unwrap();
+    fs::create_dir_all(runtime.join("conf.d")).unwrap();
+    fs::create_dir_all(runtime.join("extensions")).unwrap();
+    fs::write(runtime.join("php.ini"), "memory_limit=77M\n").unwrap();
+    fs::write(runtime.join("conf.d/20-precision.ini"), "precision=11\n").unwrap();
+    fs::write(runtime.join("extensions/sample.so"), "not loaded").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pam"))
+        .args([
+            "build",
+            project.to_str().unwrap(),
+            "--output",
+            bundle.to_str().unwrap(),
+        ])
+        .env("PHPRC", runtime.join("php.ini"))
+        .env("PHP_INI_SCAN_DIR", runtime.join("conf.d"))
+        .env("PAM_EXTENSION_DIR", runtime.join("extensions"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(bundle.join("etc/php.ini").is_file());
+    assert!(bundle.join("etc/conf.d/20-precision.ini").is_file());
+    assert!(bundle.join("lib/php/extensions/sample.so").is_file());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(bundle.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["phpIni"], "etc/php.ini");
+    assert_eq!(
+        manifest["phpIniScanDirs"],
+        serde_json::json!(["etc/conf.d"])
+    );
+    assert_eq!(manifest["phpExtensionDir"], "lib/php/extensions");
+
+    // The bundle must not depend on the build host's configuration: run it
+    // with the variables of another installation in the environment.
+    let bundled = Command::new(bundle.join("bin/pam-run"))
+        .env("PHPRC", "/nonexistent/php.ini")
+        .env("PHP_INI_SCAN_DIR", "/nonexistent")
+        .env("PAM_EXTENSION_DIR", "/nonexistent")
+        .output()
+        .unwrap();
+    assert!(
+        bundled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bundled.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&bundled.stdout),
+        "77M|11|extensions\n"
+    );
+
+    fs::remove_dir_all(project).unwrap();
+    fs::remove_dir_all(bundle).unwrap();
+    fs::remove_dir_all(runtime).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn production_build_rejects_symlinks_outside_the_project() {
     use std::os::unix::fs::symlink;
 
@@ -4143,7 +4282,7 @@ fn initializes_a_project_without_overwriting_files() {
         "A PHP application powered by the PAM runtime."
     );
     assert_eq!(manifest_json["license"], "proprietary");
-    assert_eq!(manifest_json["require"]["pushinbr/nimbus"], "^0.7");
+    assert_eq!(manifest_json["require"]["pushinbr/nimbus"], "^0.8");
     assert_eq!(manifest_json["require-dev"]["laravel/pint"], "^1.30");
     assert_eq!(manifest_json["require-dev"]["fakerphp/faker"], "^1.24");
     assert_eq!(manifest_json["require"]["pushinbr/arcano"], "^0.2.9");
@@ -4224,8 +4363,9 @@ fn initializes_the_web_starter_with_login_views_and_tests() {
     let manifest: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(directory.join("composer.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest["require"]["pushinbr/nimbus"], "^0.7");
+    assert_eq!(manifest["require"]["pushinbr/nimbus"], "^0.8");
     assert_eq!(manifest["require"]["symfony/translation"], "^7.3");
+    assert_eq!(manifest["require"]["pushinbr/nimbus-view"], "^0.8");
     assert_eq!(manifest["require"]["symfony/mailer"], "^7.3");
     let environment = fs::read_to_string(directory.join(".env")).unwrap();
     assert!(environment.contains("APP_KEY=base64:"));
@@ -4304,7 +4444,7 @@ fn initializes_raw_and_socket_presets_without_composer() {
     let manifest = fs::read_to_string(api.join("composer.json")).unwrap();
     assert!(manifest.contains("pushinbr/pam-socket"));
     let manifest_json: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    assert_eq!(manifest_json["require"]["pushinbr/nimbus"], "^0.7");
+    assert_eq!(manifest_json["require"]["pushinbr/nimbus"], "^0.8");
     assert_eq!(manifest_json["require"]["pushinbr/pam-socket"], "^1.1");
 
     fs::remove_dir_all(raw).unwrap();

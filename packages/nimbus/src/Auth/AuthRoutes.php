@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Nimbus\Auth;
 
 use Nimbus\App;
-use Nimbus\Auth\OAuth\SocialLogin;
 use Nimbus\Http\ClientIpResolver;
 use Nimbus\Http\HttpException;
 use Nimbus\Http\ProblemCode;
@@ -23,7 +22,10 @@ use Pam\Http\Response;
  * - `POST /password/forgot` (`email`) and `POST /password/reset` (`token`, `password`);
  * - `POST /email/verify` (`token`) and `POST /email/resend` (authenticated);
  * - `POST /token/refresh` and `POST /token/revoke` (`refresh_token`);
- * - `GET /oauth/{provider}` and `/oauth/{provider}/callback` of a `SocialLogin`.
+ * - the routes of an `AuthRouteExtension` under `/oauth`, such as the `GET /oauth/{provider}`
+ *   and `/oauth/{provider}/callback` of `SocialLogin` (pushinbr/nimbus-socialite);
+ * - the routes of each of `$extensions` under the account path itself, such as the
+ *   `/two-factor/...` routes of pushinbr/nimbus-2fa.
  *
  * Every route is throttled per client IP through a `RateLimitMiddleware`. Without a
  * `$throttleStore`, the limit lives in a PAM shared table, which every worker of the server
@@ -38,15 +40,17 @@ use Pam\Http\Response;
  */
 final readonly class AuthRoutes
 {
+    /** @param list<AuthRouteExtension> $extensions Routes registered under the account path. */
     public function __construct(
         private ?PasswordResets $passwords = null,
         private ?EmailVerification $verification = null,
         private ?TokenPairIssuer $tokens = null,
-        private ?SocialLogin $social = null,
+        private ?AuthRouteExtension $social = null,
         private ?RateLimitStore $throttleStore = null,
         private int $throttleBurst = 10,
         private ClientIpResolver $clientIp = new ClientIpResolver(),
         private int $forgotPasswordMinimumMilliseconds = 250,
+        private array $extensions = [],
     ) {
         if ($throttleBurst < 1) {
             throw new \InvalidArgumentException('The auth throttle burst must be positive.');
@@ -103,6 +107,9 @@ final readonly class AuthRoutes
                 ->middleware($throttle)->summary('Revoke a refresh token family')->tags(['auth']);
         }
         $this->social?->routes($app, $path . '/oauth', [$throttle]);
+        foreach ($this->extensions as $extension) {
+            $extension->routes($app, $path, [$throttle]);
+        }
     }
 
     public function forgotPassword(Request $request, Response $response): Response

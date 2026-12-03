@@ -37,6 +37,15 @@ Laravel, `4` Desktop, and `5` raw runtime. Legacy discovery from
 | `pam diagnostics` | runtime snapshot | runtime snapshot | live Android/iOS Simulator snapshot | live development snapshot |
 | `pam timeline snapshot.json` | Chrome/Perfetto timeline | Chrome/Perfetto timeline | Chrome/Perfetto timeline from bounded device events | Chrome/Perfetto counter sample from bounded host metrics |
 
+`pam format` and `pam lint` check, when no path is given, the `sources` listed in
+`pam.json`; without it, the existing PSR-4 directories of `composer.json`
+(`autoload` and `autoload-dev`, for example `app/`, `database/` and `tests/` in
+the API template); otherwise `src/` or `app/`.
+
+`pam dev` stops its PHP runtime on Ctrl+C, `SIGTERM` and `SIGHUP`. On Linux the
+runtime also receives `SIGTERM` if the supervisor dies without stopping it, so it
+never keeps the port as an orphan.
+
 Explicit namespaces such as `pam mobile ...` and `pam desktop ...` are stable
 advanced interfaces for CI and cross-project automation.
 
@@ -274,7 +283,8 @@ pam dev index.php
 ## Checking views
 
 `pam views:check` compiles every `resources/views/**/*.nim.php` template of the
-project with the installed `vendor/pushinbr/nimbus/bin/nimbus-views` and
+project with the installed `vendor/pushinbr/nimbus-view/bin/nimbus-views`
+(Nimbus 0.8; `vendor/pushinbr/nimbus/bin/nimbus-views` on 0.3 to 0.7) and
 prints each problem as `file:line: message`. It exits with `0` when every
 template compiles and `1` otherwise, so it can gate CI:
 

@@ -1118,6 +1118,15 @@ fn serves_rest_and_websocket_events_on_the_same_port() {
         response.contains("access-control-allow-origin: https://app.example"),
         "{response}"
     );
+    // corsOrigins is set: the runtime answers the preflight, not the route.
+    let response = server.http_request(
+        "OPTIONS /preflight HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.example\r\nAccess-Control-Request-Method: PUT\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 204 No Content"),
+        "{response}"
+    );
+    assert!(!response.contains("x-preflight"), "{response}");
 
     let response = server
         .http_request("GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
@@ -1726,5 +1735,26 @@ fn pauses_accepting_past_the_connection_limit() {
         response.starts_with("HTTP/1.1 200 OK"),
         "unexpected status line ({} response bytes)",
         response.len()
+    );
+}
+
+#[test]
+fn cors_preflights_reach_the_application_without_runtime_cors_origins() {
+    let server = ServerProcess::start_with_env(&[("PAM_TEST_NO_CORS", "1")]);
+    let response = server.http_request(
+        "OPTIONS /preflight HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.example\r\nAccess-Control-Request-Method: PUT\r\nAccess-Control-Request-Headers: content-type\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 204 No Content"),
+        "{response}"
+    );
+    assert!(response.contains("x-preflight: application"), "{response}");
+    assert!(
+        response.contains("access-control-allow-methods: PUT"),
+        "{response}"
+    );
+    assert!(
+        response.contains("access-control-allow-origin: https://app.example"),
+        "{response}"
     );
 }

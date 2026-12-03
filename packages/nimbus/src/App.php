@@ -20,7 +20,6 @@ use Nimbus\Pipeline;
 use Nimbus\Router;
 use Nimbus\RoutingResultType;
 use Nimbus\RouteRegistrar;
-use Nimbus\OpenApi\OpenApiGenerator;
 use Nimbus\Lifecycle\RequestLifecycleObserver;
 use Nimbus\Runtime\Background;
 use Pam\Http\Request;
@@ -242,31 +241,13 @@ final class App implements ApplicationInterface
         return $this;
     }
 
-    public function openApi(string $title = 'Nimbus API', string $version = '1.0.0'): OpenApiGenerator
-    {
-        return new OpenApiGenerator($this->router, $title, $version);
-    }
-
     /**
-     * Serves the OpenAPI document at `{path}/openapi.json` and an API reference page at `{path}`.
-     * The document is generated on the first request and kept for the worker's lifetime.
+     * The route table, for packages that read it (pushinbr/nimbus-openapi builds the
+     * OpenAPI document from it). Register routes through the App methods.
      */
-    public function docs(string $path = '/docs', string $title = 'Nimbus API', string $version = '1.0.0'): self
+    public function router(): Router
     {
-        $path = '/' . trim($path, '/');
-        $document = null;
-        $this->get($path . '/openapi.json', function (Request $request, Response $response) use (&$document, $title, $version): Response {
-            $document ??= $this->openApi($title, $version)->toJson();
-            return $response->header('content-type', 'application/json')->send($document);
-        });
-        $html = '<!doctype html><html><head><meta charset="utf-8"><title>' . htmlspecialchars($title) . '</title>'
-            . '<meta name="viewport" content="width=device-width, initial-scale=1"></head><body>'
-            . '<script id="api-reference" data-url="' . htmlspecialchars($path . '/openapi.json') . '"></script>'
-            . '<script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script></body></html>';
-        $this->get($path, static fn (Request $request, Response $response): Response => $response
-            ->header('content-type', 'text/html; charset=utf-8')
-            ->send($html));
-        return $this;
+        return $this->router;
     }
 
     /** @param MiddlewareInterface|callable|class-string<MiddlewareInterface> $middleware */
@@ -288,6 +269,18 @@ final class App implements ApplicationInterface
             throw new \InvalidArgumentException('Middleware must implement a Pam/PSR contract or be callable.');
         }
         $this->middleware[] = $middleware;
+        return $this;
+    }
+
+    /**
+     * Registers a route middleware alias: `->middleware('name:a,b')` calls `$factory` with the
+     * container and `['a', 'b']` (pushinbr/nimbus-permission registers `role` and `permission`).
+     *
+     * @param \Closure(\Nimbus\Container\Container, list<string>): (MiddlewareInterface|callable) $factory
+     */
+    public function aliasMiddleware(string $name, \Closure $factory): self
+    {
+        \Nimbus\Routing\MiddlewareAliases::of($this->container)->alias($name, $factory);
         return $this;
     }
 

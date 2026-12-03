@@ -2,6 +2,82 @@
 
 ## Unreleased
 
+- Nimbus 0.8.1 adds generic extension points: `App::aliasMiddleware()` (route middleware
+  `name:a,b`), `ArcanoManager::observe()` with `Database\EntityObserver` (entities written by
+  `entityManager()`), and `AuthRoutes(extensions: [...])`. New packages on top of them, all 0.8.0:
+  `pushinbr/nimbus-permission` (roles, permissions, teams, Gate hook, `role:`/`permission:`
+  middleware), `pushinbr/nimbus-2fa` (TOTP, recovery codes, passkeys, login challenge) and
+  `pushinbr/nimbus-audit` (activity log of entity changes). `pushinbr/nimbus-full` 0.8.1 requires
+  them. See `docs/nimbus/permissoes.md`, `dois-fatores.md` and `auditoria.md`.
+
+## 2.2.28 - 2026-12-02
+
+Runtime fixes found while documenting PAM 2.2.27.
+
+- `pam build` bundles the PHP configuration of the PAM that runs it: `etc/php.ini`, the
+  `conf.d` files that load the shared extensions, `lib/php/extensions/` and, in an installed
+  distribution, its private libraries. The bundle's `bin/pam-run` exports `PHPRC`,
+  `PHP_INI_SCAN_DIR` and `PAM_EXTENSION_DIR` for those copies, and `manifest.json` records
+  `phpIni`, `phpIniScanDirs` and `phpExtensionDir`. A bundle of the `api` template used to stop
+  at Composer's platform check (`PAM-E007`) because `pdo` and `tokenizer` were missing.
+- `pam extensions` and `pam doctor` work inside a project directory. Their PHP probes run
+  without the project's extensions, and `pam -r` from the project preloaded its autoloader,
+  whose platform check aborted them (`PAM-E005` for `pam extensions`, a failed PHP CLI
+  comparison in `pam doctor`). The probes now run from `/`.
+- `pam format` and `pam lint` check the project's own sources: `sources` in `pam.json` (new,
+  optional), else the existing PSR-4 directories of `composer.json`, else `src/` or `app/`.
+  They used to pass `src/`, which the API and web templates do not have.
+- `pam dev` stops its PHP runtime on `SIGTERM` and `SIGHUP` as it does on Ctrl+C, and on Linux
+  the runtime gets `SIGTERM` when the supervisor dies without stopping it. A `SIGTERM` used to
+  leave the runtime orphaned on its port.
+- The cluster control plane counts task workers in `desiredWorkers`, so `/ready` answers 200
+  once the HTTP and task workers are up. With `--task-workers` it used to answer 503 forever.
+- `pam startup --print` and `--install` write a unit that runs the distribution's `bin/pam-run`
+  launcher instead of `bin/pam`, so the daemon loads the distribution's `php.ini` and shared
+  extensions under systemd.
+- `pam start` keeps the entry path as given (absolute, symlinks unresolved), so the workers of
+  each generation resolve it again: a `SIGHUP` after a deploy switched a `current` symlink boots
+  the new release instead of the one resolved at start.
+- The API template's `tests/TestCase.php` passes `pam lint` (Pint `concat_space`).
+- Code scanning: the system time zone helper copies the zone name with a bounded `memcpy`
+  instead of `strcpy` (CodeQL `cpp/unbounded-write`; the length was already checked); the
+  Composer mirror workflows map each package's deploy key to an explicit `secrets.NAME` instead
+  of `secrets[matrix.deploySecret]`, which exposed every secret to the runner
+  (`actions/excessive-secrets-exposure`), and `scripts/package-release.sh validate` checks the
+  mapping covers `packages/packages.json`; CodeQL skips `tests/` through
+  `.github/codeql/codeql-config.yml` (`rust/log-injection` on test output).
+- **Behaviour change:** a CORS preflight (`OPTIONS` with `Origin` and
+  `Access-Control-Request-Method`) reaches the application unless `corsOrigins` is configured,
+  so application middleware such as Nimbus `CorsMiddleware` answers it. With `corsOrigins` the
+  transport still answers it with `204` as before. It used to answer every preflight, without
+  CORS headers when `corsOrigins` was empty.
+- iOS runtime: the cross-compiled PHP 8.5 slices had OPcache linked but no
+  shared memory model (Autoconf cannot run the SHM probes in a cross build), so
+  OPcache refused to start on devices and the Simulator. The builder now
+  declares `mmap(MAP_ANON)` (supported by iOS) and verifies every slice has
+  OPcache SHM and the file cache and no JIT.
+- `pam init` writes `pam.json` with `"$schema": "https://pamphp.com/schemas/pam.schema.json"`
+  (was the old `push-in.github.io/pam-docs` URL); the schema `$id` matches.
+- pam-contracts 1.2.0 is recorded in `packages/contracts/CHANGELOG.md` (transport contracts,
+  published from the `push-in/pam-contracts` mirror).
+- Nimbus 0.8, lean core: `pushinbr/nimbus` keeps the base framework and extension points; the
+  optional integrations moved to twelve packages with the same namespaces
+  (`pushinbr/nimbus-admin`, `-broadcasting`, `-notifications-push`, `-notifications-webhook`,
+  `-openapi`, `-otel`, `-profiler`, `-redis`, `-sentry`, `-socialite`, `-tenancy`, `-view`, all
+  0.8.0) plus the metapackage `pushinbr/nimbus-full`. See `docs/nimbus/core-enxuto.md` and
+  `packages/nimbus/UPGRADE.md`.
+- `pam init` requires `pushinbr/nimbus` `^0.8`; the web template also requires
+  `pushinbr/nimbus-view` `^0.8`. The local path repository offers every Nimbus package.
+- `pam views:check` runs `vendor/pushinbr/nimbus-view/bin/nimbus-views` (Nimbus 0.8) and falls back
+  to the checker of `pushinbr/nimbus` 0.3 to 0.7.
+- `pushinbr/nimbus-rector` 0.2.0: `vendor/bin/nimbus-packages` lists and adds the Nimbus packages
+  an application uses, and `NimbusSetList::NIMBUS_08` rewrites the calls that moved.
+- `pushinbr/nimbus-skeleton` 0.5.0 requires `pushinbr/nimbus` `^0.8`, `pushinbr/nimbus-otel` and
+  `pushinbr/nimbus-sentry`.
+- CI: `scripts/nimbus-boundary-check.php` fails when the Nimbus core references a package or a
+  package references one it does not require or suggest; every `nimbus-*` package is tested,
+  analysed at PHPStan max and audited in `PHP packages`.
+
 ## 2.2.27 - 2026-11-24
 
 - `pam init` requires `pushinbr/arcano` `^0.2.9` and `pushinbr/nimbus` `^0.7`.

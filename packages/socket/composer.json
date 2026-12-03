@@ -9,8 +9,9 @@
         "realtime",
         "websocket"
     ],
-    "homepage": "https://github.com/push-in/pam",
+    "homepage": "https://pamphp.com/packages/socket/",
     "support": {
+        "docs": "https://pamphp.com/packages/socket/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/pam-socket"
     },

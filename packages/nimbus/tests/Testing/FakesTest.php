@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Nimbus\Tests\Testing;
 
 use Nimbus\App;
-use Nimbus\Broadcasting\BroadcastManager;
 use Nimbus\Container\Container;
 use Nimbus\Events\EventDispatcher;
 use Nimbus\Events\SyncEventDispatcher;
@@ -18,7 +17,6 @@ use Nimbus\Mail\Mailer;
 use Nimbus\Notifications\Mail\MailMessage;
 use Nimbus\Storage\Disk;
 use Nimbus\Storage\StorageManager;
-use Nimbus\Testing\Broadcast;
 use Nimbus\Testing\Event;
 use Nimbus\Testing\Fakes;
 use Nimbus\Testing\Mail;
@@ -26,7 +24,6 @@ use Nimbus\Testing\Queue;
 use Nimbus\Testing\Storage;
 use Nimbus\Testing\TestCase;
 use Nimbus\Tests\Events\Fixtures\OrderShipped;
-use Nimbus\Tests\Events\Fixtures\OrderStatusChanged;
 use Nimbus\Tests\Events\Fixtures\SendShipmentEmail;
 use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -37,7 +34,6 @@ use Symfony\Component\Mime\Email;
 #[CoversClass(Event::class)]
 #[CoversClass(Mail::class)]
 #[CoversClass(Storage::class)]
-#[CoversClass(Broadcast::class)]
 #[CoversClass(MailFake::class)]
 #[CoversClass(Mailer::class)]
 #[CoversClass(TestCase::class)]
@@ -100,7 +96,6 @@ final class FakesTest extends TestCase
         Queue::fake();
         Event::fake([OrderShipped::class]);
         Mail::fake();
-        Broadcast::fake();
         $avatars = $this->fakeStorage('avatars');
         $avatars->put('a.png', 'x');
 
@@ -108,16 +103,9 @@ final class FakesTest extends TestCase
         Event::assertNothingDispatched();
         Mail::assertNothingSent();
         Mail::assertNotSent();
-        Broadcast::assertNothingBroadcast();
         $manager = $this->application()->container()->get(StorageManager::class);
         self::assertInstanceOf(StorageManager::class, $manager);
         $manager->disk('avatars')->assertExists('a.png');
-
-        $broadcasts = $this->application()->container()->get(BroadcastManager::class);
-        self::assertInstanceOf(BroadcastManager::class, $broadcasts);
-        $broadcasts->dispatch(new OrderStatusChanged(1, 'paid'));
-        Broadcast::assertBroadcast('order.status', 'dashboard');
-        Broadcast::assertNotBroadcast('order.status', 'other');
     }
 
     public function testAssertionsNeedAFake(): void

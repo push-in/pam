@@ -17,8 +17,8 @@ use Pam\Http\Response;
  * at most every `$memoryIntervalSeconds`. `nimbus_workers` counts the workers
  * that reported in the last 30 seconds.
  *
- * An optional OpenTelemetry histogram receives the same durations, so the
- * OTLP exporter of the OpenTelemetry SDK ships them too.
+ * An optional `DurationRecorder` receives the same durations (pushinbr/nimbus-otel
+ * records them in an OpenTelemetry histogram, so the OTLP exporter ships them too).
  */
 final class RequestMetrics implements RequestLifecycleObserver
 {
@@ -40,7 +40,7 @@ final class RequestMetrics implements RequestLifecycleObserver
     public function __construct(
         MetricsRegistry $metrics,
         private readonly ?Container $container = null,
-        private readonly ?\OpenTelemetry\API\Metrics\HistogramInterface $otelDuration = null,
+        private readonly ?DurationRecorder $durationRecorder = null,
         private readonly int $memoryIntervalSeconds = 5,
     ) {
         $this->started = new \WeakMap();
@@ -89,7 +89,7 @@ final class RequestMetrics implements RequestLifecycleObserver
             'http_route' => $route,
             'http_response_status_code' => (string) $status,
         ]);
-        $this->otelDuration?->record($seconds, [
+        $this->durationRecorder?->record($seconds, [
             'http.request.method' => $method,
             'http.route' => $route,
             'http.response.status_code' => $status,
