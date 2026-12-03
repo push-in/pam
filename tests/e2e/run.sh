@@ -120,6 +120,12 @@ normalize() {
 
 FAILURES=0
 PASSES=0
+SKIPPED=0
+# Platform-specific expectations: a case may hold expected.<file>.<uname -s>
+# (used instead of expected.<file> on that system) and a `platforms` file
+# listing the systems it runs on (skipped elsewhere). On Linux only the plain
+# expected files exist, so Linux checks are the recorded ones.
+OS=$(uname -s)
 FAIL_DETAILS="$WORK/fail-details.txt"
 : > "$FAIL_DETAILS"
 
@@ -128,8 +134,20 @@ report() {
     printf '%-5s %-34s %s\n' "$1" "$2" "${3:-}"
     case $1 in
         PASS | REC) PASSES=$((PASSES + 1)) ;;
+        SKIP) SKIPPED=$((SKIPPED + 1)) ;;
         *) FAILURES=$((FAILURES + 1)) ;;
     esac
+}
+
+# expected SRC FILE -> the expectation for this system (FILE.$OS when present)
+expected() {
+    if [ -f "$1/$2.$OS" ]; then
+        echo "$1/$2.$OS"
+    elif [ "$MODE" = record ] && [ "$OS" != Linux ]; then
+        echo "$1/$2.$OS" # recordings off Linux never overwrite Linux's
+    else
+        echo "$1/$2"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -143,7 +161,7 @@ run_cli_case() {
     rm -rf "$RUN_DIR"
     mkdir -p "$RUN_DIR"
     cp -a "$src/." "$RUN_DIR/"
-    rm -f "$RUN_DIR"/expected.* "$RUN_DIR/cmd" "$RUN_DIR/env" "$RUN_DIR/stdin"
+    rm -f "$RUN_DIR"/expected.* "$RUN_DIR/cmd" "$RUN_DIR/env" "$RUN_DIR/stdin" "$RUN_DIR/platforms"
 
     local cmdline stdin_file=/dev/null
     cmdline=$(head -n 1 "$src/cmd")
@@ -165,40 +183,48 @@ run_cli_case() {
 
 cli_case() {
     local name=$1 src="$CASES_DIR/$1"
+    if [ -f "$src/platforms" ] && ! grep -qw "$OS" "$src/platforms"; then
+        report SKIP "$name" "($(tr '\n' ' ' < "$src/platforms" | sed 's/ *$//') only)"
+        return
+    fi
+    local expected_stdout expected_code_file expected_stderr
+    expected_stdout=$(expected "$src" expected.stdout)
+    expected_code_file=$(expected "$src" expected.code)
+    expected_stderr=$(expected "$src" expected.stderr)
     run_cli_case "$name" "$BIN"
     local out err
     out=$(normalize "$RUN_DIR" < "$RUN_DIR.out"; printf x)
     err=$(normalize "$RUN_DIR" < "$RUN_DIR.err"; printf x)
 
     if [ "$MODE" = record ]; then
-        printf '%s' "${out%x}" > "$src/expected.stdout"
-        printf '%s\n' "$RUN_CODE" > "$src/expected.code"
-        [ -f "$src/expected.stderr" ] && printf '%s' "${err%x}" > "$src/expected.stderr"
+        printf '%s' "${out%x}" > "$expected_stdout"
+        printf '%s\n' "$RUN_CODE" > "$expected_code_file"
+        [ -f "$src/expected.stderr" ] && printf '%s' "${err%x}" > "$expected_stderr"
         report REC "$name" "code=$RUN_CODE"
         return
     fi
 
-    if [ ! -f "$src/expected.code" ] || [ ! -f "$src/expected.stdout" ]; then
+    if [ ! -f "$expected_code_file" ] || [ ! -f "$expected_stdout" ]; then
         report FAIL "$name" "not recorded (run --record)"
         return
     fi
 
     local diffs=()
     local expected_code
-    expected_code=$(tr -d '[:space:]' < "$src/expected.code")
+    expected_code=$(tr -d '[:space:]' < "$expected_code_file")
     [ "$RUN_CODE" = "$expected_code" ] || diffs+=("code $RUN_CODE!=$expected_code")
-    if [ "$out" != "$(cat "$src/expected.stdout"; printf x)" ]; then
+    if [ "$out" != "$(cat "$expected_stdout"; printf x)" ]; then
         diffs+=(stdout)
         {
             echo "=== $name: stdout (expected vs actual)"
-            printf '%s' "${out%x}" | diff -u "$src/expected.stdout" - | head -n 40
+            printf '%s' "${out%x}" | diff -u "$expected_stdout" - | head -n 40
         } >> "$FAIL_DETAILS"
     fi
-    if [ -f "$src/expected.stderr" ] && [ "$err" != "$(cat "$src/expected.stderr"; printf x)" ]; then
+    if [ -f "$src/expected.stderr" ] && [ "$err" != "$(cat "$expected_stderr"; printf x)" ]; then
         diffs+=(stderr)
         {
             echo "=== $name: stderr (expected vs actual)"
-            printf '%s' "${err%x}" | diff -u "$src/expected.stderr" - | head -n 40
+            printf '%s' "${err%x}" | diff -u "$expected_stderr" - | head -n 40
         } >> "$FAIL_DETAILS"
     fi
 
@@ -745,5 +771,9 @@ if [ -s "$FAIL_DETAILS" ]; then
     cat "$FAIL_DETAILS"
     echo
 fi
-echo "Summary: $PASSES passed, $FAILURES failed"
+if [ "$SKIPPED" -eq 0 ]; then
+    echo "Summary: $PASSES passed, $FAILURES failed"
+else
+    echo "Summary: $PASSES passed, $FAILURES failed, $SKIPPED skipped"
+fi
 [ "$FAILURES" -eq 0 ]
