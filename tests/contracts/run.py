@@ -2,7 +2,7 @@
 """Black-box contract suite for the C `pam` binary.
 
 Ports of the Rust integration tests deleted with the Rust core
-(tests/{page_cache,server,cli,cluster}.rs on feat/rustless-cli).
+(tests/{page_cache,server,cli,cluster,memory,dev}.rs on feat/rustless-cli).
 
     PAM_BIN=c/build/bin/pam python3 tests/contracts/run.py [--filter REGEX] [--list]
 
@@ -33,7 +33,7 @@ sys.dont_write_bytecode = True
 
 import lib  # noqa: E402
 
-MODULES = ["page_cache", "server", "cli", "cluster"]
+MODULES = ["page_cache", "server", "cli", "cli_manager", "cluster", "memory", "dev"]
 
 
 def prepare_workspace():
