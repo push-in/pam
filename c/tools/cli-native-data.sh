@@ -43,6 +43,28 @@ echo "    NULL,"
 echo "};"
 echo
 
+registry=$(block "$src/Registry.php" COMMANDS | sed -n "s/^ *'\([^']*\)' => .*$/\1/p")
+[ -n "$registry" ] || die "Registry::COMMANDS not found"
+echo "__attribute__((unused)) static const char *const cnd_registry_names[] = {"
+printf '%s\n' "$registry" | sed 's/.*/    "&",/'
+echo "    NULL,"
+echo "};"
+echo
+
+# Application::isTooling(): the names and prefixes besides the catalog
+extra=$(sed -n "s/^.*Catalog::isBuiltIn(\$name) || in_array(\$name, \[\(.*\)\], true)) {$/\1/p" "$src/Application.php")
+prefixes=$(sed -n "s/^ *foreach (\[\(.*\)\] as \$prefix) {$/\1/p" "$src/Application.php")
+[ -n "$extra" ] && [ -n "$prefixes" ] || die "Application::isTooling() not found"
+echo "__attribute__((unused)) static const char *const cnd_tooling_extra[] = {"
+printf '%s\n' "$extra" | tr ',' '\n' | sed -n "s/^ *'\([^']*\)' *$/    \"\1\",/p"
+echo "    NULL,"
+echo "};"
+echo "__attribute__((unused)) static const char *const cnd_tooling_prefixes[] = {"
+printf '%s\n' "$prefixes" | tr ',' '\n' | sed -n "s/^ *'\([^']*\)' *$/    \"\1\",/p"
+echo "    NULL,"
+echo "};"
+echo
+
 line=$(sed -n "s/^ *public const PACKAGE_OVERRIDABLE = \[\(.*\)\];$/\1/p" "$src/Catalog.php")
 [ -n "$line" ] || die "Catalog::PACKAGE_OVERRIDABLE not found"
 echo "__attribute__((unused)) static const char *const cnd_package_overridable[] = {"

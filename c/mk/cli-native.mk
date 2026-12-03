@@ -5,7 +5,7 @@ CLI_NATIVE_SOURCES := cli_native.c cli_native_project.c cli_native_cmds.c cli_na
 SOURCES += $(CLI_NATIVE_SOURCES)
 FRONT_SOURCES += $(CLI_NATIVE_SOURCES)
 
-CLI_NATIVE_DATA_SOURCES := cli/src/Catalog.php cli/src/Project.php cli/src/Version.php cli/src/Artifacts.php \
+CLI_NATIVE_DATA_SOURCES := cli/src/Catalog.php cli/src/Registry.php cli/src/Application.php cli/src/Project.php cli/src/Version.php cli/src/Artifacts.php \
                            cli/src/Ops/Manager/Ecosystem.php cli/src/Ops/Manager/Records.php
 
 $(CLI_NATIVE_SOURCES:%.c=$(OBJ)/%.o) $(CLI_NATIVE_SOURCES:%.c=$(OBJ)/front/%.o): $(OBJ)/cli_native_data.h

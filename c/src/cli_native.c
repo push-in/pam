@@ -1434,6 +1434,43 @@ static bool builtin_applies(const char *name)
     return true;
 }
 
+/* Application::run for a name no command implements, no project or package
+ * registers and no file holds: Fail::cannotOpen. Everything else (a
+ * built-in, a tooling name, a registration PHP may find, an existing path)
+ * runs in PHP. */
+static int unknown_command(const char *name)
+{
+    if (listed(cnd_registry_names, name) || listed(cnd_catalog_names, name) || listed(cnd_tooling_extra, name)) {
+        return CN_FALLBACK;
+    }
+    for (size_t i = 0; cnd_tooling_prefixes[i] != NULL; i++) {
+        if (strncmp(name, cnd_tooling_prefixes[i], strlen(cnd_tooling_prefixes[i])) == 0) {
+            return CN_FALLBACK;
+        }
+    }
+    if (!cn_plain_path(name) || strcmp(name, ".") == 0 || cn_exists(name) || cn_is_link(name)) {
+        return CN_FALLBACK;
+    }
+    cn_project project;
+    int found = cn_project_current(&project);
+    if (found == CN_FALLBACK) {
+        return CN_FALLBACK;
+    }
+    if (found == 1) {
+        cn_command *commands = NULL;
+        int count = cn_registered_commands(&project, &commands);
+        if (count == CN_FALLBACK) {
+            return CN_FALLBACK;
+        }
+        for (int i = 0; i < count; i++) {
+            if (strcmp(commands[i].name, name) == 0) {
+                return CN_FALLBACK;
+            }
+        }
+    }
+    return cn_fail(CN_E_SCRIPT_UNAVAILABLE, "cannot open %s: No such file or directory (os error 2)", name);
+}
+
 int pamc_cli_native(char **arguments, int argument_count)
 {
     if (argument_count < 1 || getenv("PAM_CLI_NATIVE_OFF") != NULL) {
@@ -1446,10 +1483,14 @@ int pamc_cli_native(char **arguments, int argument_count)
             break;
         }
     }
-    if (handler == NULL || !builtin_applies(arguments[0])) {
+    int status;
+    if (handler == NULL) {
+        status = unknown_command(arguments[0]);
+    } else if (!builtin_applies(arguments[0])) {
         return CN_FALLBACK;
+    } else {
+        status = handler(arguments + 1, argument_count - 1);
     }
-    int status = handler(arguments + 1, argument_count - 1);
     if (status < 0) {
         free(cn_out.data);
         free(cn_err.data);
