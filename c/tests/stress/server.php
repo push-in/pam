@@ -90,5 +90,7 @@ $server->listen($port, '127.0.0.1', ($tls === '' ? [] : ['tlsCert' => "{$tls}/ce
     'maxHeaders' => $env('STRESS_MAX_HEADERS', 100),
     'requestTimeoutMs' => $env('STRESS_REQUEST_TIMEOUT_MS', 30000),
     'headerReadTimeoutMs' => $env('STRESS_HEADER_TIMEOUT_MS', 10000),
+    // the body read deadline (bodyReadTimeoutMs) follows the request timeout here
+    'bodyReadTimeoutMs' => $env('STRESS_BODY_TIMEOUT_MS', $env('STRESS_REQUEST_TIMEOUT_MS', 30000)),
     'maxResponseBytes' => $env('STRESS_MAX_RESPONSE', 256 * 1024 * 1024),
 ]);

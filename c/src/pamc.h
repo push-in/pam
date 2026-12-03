@@ -66,6 +66,7 @@ typedef struct pamc_server_config {
     size_t max_headers;
     uint64_t request_timeout_ms;
     uint64_t header_read_timeout_ms;
+    uint64_t body_read_timeout_ms; /* request body (idle, for uploads) like src/server.rs */
     size_t max_connections;
     size_t max_response_bytes;
     size_t max_response_chunk_bytes;

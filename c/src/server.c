@@ -53,6 +53,7 @@ int pamc_server_config_parse(const char *json, size_t length, pamc_server_config
     config->max_headers = pamc_json_u64(json, length, "maxHeaders", &value) ? value : 100;
     config->request_timeout_ms = pamc_json_u64(json, length, "requestTimeoutMs", &value) ? value : 30000;
     config->header_read_timeout_ms = pamc_json_u64(json, length, "headerReadTimeoutMs", &value) ? value : 10000;
+    config->body_read_timeout_ms = pamc_json_u64(json, length, "bodyReadTimeoutMs", &value) ? value : 30000;
     /* 0 means unlimited (bounded by RLIMIT_NOFILE) */
     config->max_connections = pamc_json_u64(json, length, "maxConnections", &value) && value > 0 ? value : SIZE_MAX;
     config->max_response_bytes = pamc_json_u64(json, length, "maxResponseBytes", &value) ? value : 256u * 1024u * 1024u;

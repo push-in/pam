@@ -674,8 +674,15 @@ static void on_timer(pamc_timer *timer)
         connection_close(c); /* the client stopped reading */
         return;
     }
-    if (c->in_length > c->in_offset) {
-        simple_response(c, 408, "request read timed out", true);
+    if (c->upload != NULL) {
+        pamc_upload_end(c->upload); /* idle upload: 408 like src/upload.rs */
+        c->upload = NULL;
+        c->in_offset = c->in_length;
+        simple_response(c, 408, "request body was not received before its timeout", true);
+    } else if (c->in_length > c->in_offset) {
+        simple_response(c, 408,
+                        c->body_deadline != 0 ? "request body was not received before its timeout" : "request read timed out",
+                        true);
     } else {
         connection_close(c);
     }
@@ -996,7 +1003,7 @@ static bool connection_upload_step(connection *c)
     pamc_upload_state state = pamc_upload_feed(c->upload, c->in + c->in_offset, c->in_length - c->in_offset, &consumed);
     c->in_offset += consumed;
     if (state == PAMC_UPLOAD_MORE) {
-        pamc_timer_start(&c->timer, pamc_now_ms() + cfg.request_timeout_ms);
+        pamc_timer_start(&c->timer, pamc_now_ms() + cfg.body_read_timeout_ms);
         return false;
     }
     if (state == PAMC_UPLOAD_ERROR || !pamc_upload_register(c->upload)) {
@@ -1262,7 +1269,7 @@ static void connection_try_parse(connection *c)
                     break;
                 }
                 if (c->body_deadline == 0) {
-                    c->body_deadline = pamc_now_ms() + cfg.request_timeout_ms;
+                    c->body_deadline = pamc_now_ms() + cfg.body_read_timeout_ms;
                 }
                 pamc_timer_start(&c->timer, c->body_deadline);
                 break;
@@ -1282,7 +1289,7 @@ static void connection_try_parse(connection *c)
                     break;
                 }
                 if (c->body_deadline == 0) {
-                    c->body_deadline = pamc_now_ms() + cfg.request_timeout_ms;
+                    c->body_deadline = pamc_now_ms() + cfg.body_read_timeout_ms;
                 }
                 pamc_timer_start(&c->timer, c->body_deadline);
                 break;
