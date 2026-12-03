@@ -75,6 +75,11 @@ GET /big -> HTTP/1.1 200 OK 1048576 bytes
 keep-alive pipelined pools -> [b'api', b'web']
 ws welcome -> {'pool': 'web'}
 ws echo -> {'n': 1}
+http1 HEAD -> 'HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 100\r\ncontent-type: application/json; charset=utf-8\r\ndate: <date>\r\n\r\n'
+http1 expect -> 'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 4\r\ncontent-type: text/plain; charset=utf-8\r\ndate: <date>\r\n\r\nping'
+http1 expect, empty body -> 'HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 0\r\ncontent-type: text/plain; charset=utf-8\r\ndate: <date>\r\n\r\n'
+http1 no host -> 'HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 100\r\ncontent-type: application/json; charset=utf-8\r\ndate: <date>\r\n\r\n{"pool":"web","path":"\\/pool","forwardedFor":"127.0.0.1","forwardedProto":"http","workerPool":"web"}'
+http1 absolute -> 'HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 105\r\ncontent-type: application/json; charset=utf-8\r\ndate: <date>\r\n\r\n{"pool":"api","path":"\\/api\\/pool","forwardedFor":"127.0.0.1","forwardedProto":"http","workerPool":"api"}'
 h2c initial -> ['SETTINGS s0 f0 0003000000c8000400100000000500004000000600004000000800000001', 'SETTINGS s0 f1 ', 'WINDOW_UPDATE s0 f0 000f0001']
 h2c GET /api/pool -> ["HEADERS s1 f4 [(':status', '503'), ('content-type', 'application/json'), ('content-length', '39'), ('date', '<date>')]", 'DATA s1 f1 \'{"error":"PAM worker pool unavailable"}\'']
 h2c GET /pool -> ["HEADERS s3 f4 [(':status', '503'), ('content-type', 'application/json'), ('content-length', '39'), ('date', '<date>')]", 'DATA s3 f1 \'{"error":"PAM worker pool unavailable"}\'']
