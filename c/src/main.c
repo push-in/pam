@@ -655,6 +655,7 @@ int main(int argc, char **argv)
     if (strcmp(command, "start") == 0) {
         return pamc_start_main(argc - index - 1, argv + index + 1);
     }
+    bool exec_command = false;
     if (strcmp(command, "exec") == 0) {
         const char *isolated = getenv("PAM_EXEC_ISOLATED");
         skip_composer_preload = isolated != NULL && strcmp(isolated, "1") == 0;
@@ -663,6 +664,7 @@ int main(int argc, char **argv)
             return pamc_fail(PAMC_E_COMMAND, "exec requires a PHP script");
         }
         command = argv[++index];
+        exec_command = true;
     } else if (is_tooling_command(command)) {
         int status = native_tooling(argv + index, argc - index);
         return status >= 0 ? status : run_tooling(argv + index, argc - index);
@@ -676,6 +678,18 @@ int main(int argc, char **argv)
     int failed = resolve_script(command, script);
     if (failed != 0) {
         return failed;
+    }
+    const char *name = strrchr(script, '/');
+    if (!exec_command && strcmp(name == NULL ? script : name + 1, "artisan") == 0) {
+        /* enter_artisan_console_identity of src/main.rs: `pam artisan ...`
+         * runs with PHP CLI identity, like `pam start artisan`. Laravel only
+         * detects the console for the cli/phpdbg SAPIs, and packages register
+         * their Artisan commands only when runningInConsole() is true. */
+        if (index + 1 < argc && strcmp(argv[index + 1], "pam:octane") == 0 && !pamc_enable_server_opcache()) {
+            return pamc_fail(PAMC_E_RUNTIME, "out of memory");
+        }
+        setenv("PAM_CLI_MODE", "1", 1);
+        setenv("APP_RUNNING_IN_CONSOLE", "true", 0);
     }
     return run_script(script, argv + index + 1, argc - index - 1);
 }

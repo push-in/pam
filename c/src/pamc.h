@@ -88,6 +88,8 @@ extern unsigned pamc_worker_count;
 int pamc_cluster_run_workers(const pamc_server_config *config);
 /* `pam start`: the multi-worker cluster master (start.c). */
 int pamc_start_main(int argc, char **argv);
+/* Server OPcache/JIT ini entries (src/main.rs enable_server_opcache). */
+bool pamc_enable_server_opcache(void);
 /* Called by the worker loop every tick: liveness for the master's watchdog. */
 void pamc_cluster_heartbeat(void);
 

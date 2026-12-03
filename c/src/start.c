@@ -497,7 +497,7 @@ static bool append_ini_entries(const char *text)
 
 /* enable_server_opcache of src/main.rs: one shared OPcache/JIT segment per
  * generation, never revalidated (a reload starts a fresh segment). */
-static bool enable_server_opcache(void)
+bool pamc_enable_server_opcache(void)
 {
     static const char *const entries[][2] = {
         {"opcache.enable_cli", "1"},
@@ -2085,7 +2085,7 @@ int pamc_start_main(int argc, char **argv)
         return pamc_fail(PAMC_E_CLUSTER, "%s", option_error);
     }
     int failed = resolve_script(script_argument, opts.script);
-    if (failed == 0 && !enable_server_opcache()) {
+    if (failed == 0 && !pamc_enable_server_opcache()) {
         failed = pamc_fail(PAMC_E_RUNTIME, "out of memory");
     }
     if (failed != 0) {
