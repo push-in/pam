@@ -263,6 +263,7 @@ def health_scenario():
             status, headers, body = split(response)
             body_json = json.loads(body)
             body_json["workers"] = sorted(body_json["workers"], key=lambda w: w["id"])
+            headers.pop("content-length", None)  # pid digits vary
             log(f"{path} -> {status} {sorted(headers.items())} {normalize(json.dumps(body_json), ports)}")
         with open(state) as handle:
             log("state adminAddress -> " + normalize(str(json.load(handle).get("adminAddress")), ports))
