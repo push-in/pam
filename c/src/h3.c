@@ -21,7 +21,7 @@
  *
  * Process model: one UDP socket per worker on the worker's event loop. QUIC
  * connections live in a CID hash table; every connection has one loop timer
- * (ngtcp2 expiry). Received packets are processed in batches (recvmmsg), then
+ * (ngtcp2 expiry). Received packets are processed in batches (recvmmsg on Linux), then
  * every touched connection dispatches its complete requests and writes its
  * packets once, aggregated with UDP GSO.
  *
@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -54,8 +55,38 @@
 #include "pamc.h"
 #include "request.h"
 
+/*
+ * Linux: UDP GSO (UDP_SEGMENT), recvmmsg and IP(V6)_PKTINFO for wildcard
+ * binds. Elsewhere (macOS): one sendmsg per packet, a recvmsg loop, and
+ * replies leave from the kernel's choice of source address.
+ */
+#ifdef __linux__
+#define H3_LINUX 1
 #ifndef UDP_SEGMENT
 #define UDP_SEGMENT 103
+#endif
+#else
+#define H3_LINUX 0
+#define mmsghdr h3_mmsghdr
+struct h3_mmsghdr {
+    struct msghdr msg_hdr;
+    unsigned int msg_len;
+};
+
+static int h3_recvmmsg(int fd, struct mmsghdr *messages, unsigned int count, int flags, void *timeout)
+{
+    (void) timeout;
+    unsigned int received = 0;
+    while (received < count) {
+        ssize_t n = recvmsg(fd, &messages[received].msg_hdr, flags);
+        if (n < 0) {
+            break;
+        }
+        messages[received++].msg_len = (unsigned int) n;
+    }
+    return received > 0 ? (int) received : -1;
+}
+#define recvmmsg h3_recvmmsg
 #endif
 
 #define SCID_LEN 18
@@ -367,8 +398,15 @@ static void udp_send(const struct sockaddr *local, const struct sockaddr *remote
                      const uint8_t *data, size_t length, size_t gso_size)
 {
     struct iovec iov = {(void *) data, length};
+    if (!H3_LINUX && gso_size > 0 && length > gso_size) {
+        for (size_t at = 0; at < length; at += gso_size) {
+            size_t take = length - at < gso_size ? length - at : gso_size;
+            udp_send(local, remote, remote_length, data + at, take, 0);
+        }
+        return;
+    }
     union {
-        char buffer[CMSG_SPACE(sizeof(uint16_t)) + CMSG_SPACE(sizeof(struct in6_pktinfo))];
+        char buffer[128];
         struct cmsghdr align;
     } control;
     memset(&control, 0, sizeof control);
@@ -381,6 +419,7 @@ static void udp_send(const struct sockaddr *local, const struct sockaddr *remote
         .msg_controllen = 0,
     };
     size_t used = 0;
+#if H3_LINUX
     struct cmsghdr *cm = (struct cmsghdr *) control.buffer;
     if (gso_size > 0 && length > gso_size) {
         cm->cmsg_level = SOL_UDP;
@@ -406,6 +445,9 @@ static void udp_send(const struct sockaddr *local, const struct sockaddr *remote
         memcpy(CMSG_DATA(cm), &info, sizeof info);
         used += CMSG_SPACE(sizeof(struct in6_pktinfo));
     }
+#else
+    (void) local;
+#endif
     msg.msg_controllen = used;
     if (used == 0) {
         msg.msg_control = NULL;
@@ -2063,6 +2105,7 @@ static bool local_from_control(struct msghdr *msg, struct sockaddr_storage *loca
 {
     memcpy(local, &bound_address, bound_length);
     *local_length = bound_length;
+#if H3_LINUX
     for (struct cmsghdr *cm = CMSG_FIRSTHDR(msg); cm != NULL; cm = CMSG_NXTHDR(msg, cm)) {
         if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_PKTINFO && local->ss_family == AF_INET) {
             struct in_pktinfo info;
@@ -2074,6 +2117,9 @@ static bool local_from_control(struct msghdr *msg, struct sockaddr_storage *loca
             ((struct sockaddr_in6 *) local)->sin6_addr = info.ipi6_addr;
         }
     }
+#else
+    (void) msg;
+#endif
     return true;
 }
 
@@ -2086,7 +2132,7 @@ static void on_udp(pamc_watch *watch, uint32_t events)
     static struct iovec iovs[RECV_BATCH];
     static struct sockaddr_storage peers[RECV_BATCH];
     static union {
-        char buffer[CMSG_SPACE(sizeof(struct in6_pktinfo))];
+        char buffer[64];
         struct cmsghdr align;
     } controls[RECV_BATCH];
     h3_conn *touched = NULL;
@@ -2205,6 +2251,7 @@ static int open_socket(char *error, size_t size)
     memcpy(&bound_address, a->ai_addr, a->ai_addrlen);
     bound_length = a->ai_addrlen;
     wildcard_v4 = wildcard_v6 = false;
+#if H3_LINUX
     if (a->ai_family == AF_INET && ((struct sockaddr_in *) a->ai_addr)->sin_addr.s_addr == htonl(INADDR_ANY)) {
         wildcard_v4 = true;
         setsockopt(fd, IPPROTO_IP, IP_PKTINFO, &one, sizeof one);
@@ -2212,6 +2259,7 @@ static int open_socket(char *error, size_t size)
         wildcard_v6 = true;
         setsockopt(fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, &one, sizeof one);
     }
+#endif
     freeaddrinfo(addresses);
     return fd;
 }
