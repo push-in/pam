@@ -97,7 +97,7 @@ echo "};"
 echo
 
 for list in PRODUCT_ALL PRODUCT_DEV ALL DEV WORKSPACE_TOOLING; do
-    rows=$(block "$src/Artifacts.php" "$list" | sed -n "s/^ *\['\([^']*\)', self::\(CACHE\|BUILD\)\],$/\1 \2/p")
+    rows=$(block "$src/Artifacts.php" "$list" | sed -En "s/^ *\['([^']*)', self::(CACHE|BUILD)\],$/\1 \2/p")
     [ -n "$rows" ] || die "Artifacts::$list not found"
     lower=$(printf '%s' "$list" | tr 'A-Z' 'a-z')
     echo "__attribute__((unused)) static const cnd_artifact cnd_artifacts_$lower[] = {"
