@@ -84,7 +84,18 @@ typedef struct pamc_request_input {
     char traceparent[64];
     char client_address[48];
     uint64_t hook_words[2];
+    /* PAMC_ANSWER_* flags of an answer the core or a transport module made
+     * itself (zeroed per request like the scratch above) */
+    unsigned answer_flags;
 } pamc_request_input;
+
+enum {
+    /* a server-made error that carries no CORS headers (431, like src/server.rs) */
+    PAMC_ANSWER_NO_CORS = 1u << 0,
+    /* answered outside the request pipeline (WebSocket handshake rejections):
+     * no telemetry headers, CORS, access log or metrics */
+    PAMC_ANSWER_PLAIN = 1u << 1,
+};
 
 typedef struct pamc_request_limits {
     uint64_t timeout_ms;
@@ -158,6 +169,24 @@ bool pamc_request_take_held(pamc_request *request, const pamc_responder **respon
 
 /* Allocates the next `<worker>-<pid>-<sequence>` request id into out. */
 size_t pamc_request_new_id(char *out, size_t size);
+
+/* The identity a server-made answer carries (src/server.rs telemetry): the
+ * client's valid X-Request-Id or a new id, and a traceparent continuing the
+ * client's trace. Fills input->request_id and input->traceparent. */
+void pamc_request_identify(pamc_request_input *input);
+
+/* The body of an error the server answers itself, byte for byte like
+ * src/server.rs: error_response() JSON, internal_error() for 500 and
+ * service_unavailable() for an out-of-memory 503. */
+typedef struct pamc_error_reply {
+    int status;
+    const char *content_type; /* NULL: no Content-Type header */
+    const char *retry_after;  /* NULL: no Retry-After header */
+    char *body;               /* malloc()ed, NULL when out of memory */
+    size_t body_length;
+} pamc_error_reply;
+void pamc_error_reply_build(int status, const char *message, pamc_error_reply *out);
+const char *pamc_status_reason(int status);
 
 /* Suspended PHP requests cancelled because their client went away. */
 uint64_t pamc_request_disconnect_cancellations(void);

@@ -1191,6 +1191,114 @@ static bool valid_request_id(const char *value, size_t length)
     return true;
 }
 
+void pamc_request_identify(pamc_request_input *in)
+{
+    const char *public_id = NULL, *incoming_trace = NULL;
+    size_t public_id_length = 0, incoming_trace_length = 0;
+    for (size_t i = 0; i < in->header_count; i++) {
+        const pamc_header_view *h = &in->headers[i];
+        if (h->name_length == 12 && memcmp(h->name, "x-request-id", 12) == 0 && valid_request_id(h->value, h->value_length)) {
+            public_id = h->value;
+            public_id_length = h->value_length;
+        } else if (h->name_length == 11 && memcmp(h->name, "traceparent", 11) == 0) {
+            incoming_trace = h->value;
+            incoming_trace_length = h->value_length;
+        }
+    }
+    size_t own_length = pamc_request_new_id(in->request_id, sizeof in->request_id);
+    (void) own_length;
+    if (public_id != NULL) {
+        memcpy(in->request_id, public_id, public_id_length);
+        in->request_id[public_id_length] = '\0';
+    }
+    make_traceparent(in->traceparent, sizeof in->traceparent, incoming_trace, incoming_trace_length);
+}
+
+const char *pamc_status_reason(int status)
+{
+    switch (status) {
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 408: return "Request Timeout";
+    case 413: return "Payload Too Large";
+    case 414: return "URI Too Long";
+    case 429: return "Too Many Requests";
+    case 431: return "Request Header Fields Too Large";
+    case 500: return "Internal Server Error";
+    case 501: return "Not Implemented";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
+    case 504: return "Gateway Timeout";
+    default: return "Request rejected";
+    }
+}
+
+static void json_append_string(char *out, size_t size, size_t *at, const char *text)
+{
+    static const char hex[] = "0123456789abcdef";
+    if (*at < size) {
+        out[(*at)++] = '"';
+    }
+    for (const unsigned char *p = (const unsigned char *) text; *p != '\0' && *at + 7 < size; p++) {
+        if (*p == '"' || *p == '\\') {
+            out[(*at)++] = '\\';
+            out[(*at)++] = (char) *p;
+        } else if (*p < 0x20) {
+            out[(*at)++] = '\\';
+            out[(*at)++] = 'u';
+            out[(*at)++] = '0';
+            out[(*at)++] = '0';
+            out[(*at)++] = hex[*p >> 4];
+            out[(*at)++] = hex[*p & 15];
+        } else {
+            out[(*at)++] = (char) *p;
+        }
+    }
+    if (*at < size) {
+        out[(*at)++] = '"';
+    }
+}
+
+void pamc_error_reply_build(int status, const char *message, pamc_error_reply *out)
+{
+    *out = (pamc_error_reply) {.status = status, .content_type = "application/json; charset=utf-8"};
+    char text[640];
+    size_t at = 0;
+    if (status == 500) {
+        /* internal_error(): the details stay in the server log */
+        at = (size_t) snprintf(text, sizeof text, "%s",
+                               "{\"error\":\"Internal Server Error\",\"message\":\"The request failed. Use the request ID "
+                               "to inspect server logs.\"}");
+    } else if (status == 503 && strcmp(message, "server is out of memory") == 0) {
+        /* service_unavailable(): an overloaded worker */
+        out->content_type = NULL;
+        out->retry_after = "1";
+        at = (size_t) snprintf(text, sizeof text, "Service Unavailable");
+    } else {
+        memcpy(text, "{\"error\":", 9);
+        at = 9;
+        json_append_string(text, sizeof text - 32, &at, pamc_status_reason(status));
+        memcpy(text + at, ",\"message\":", 11);
+        at += 11;
+        json_append_string(text, sizeof text - 2, &at, message);
+        text[at++] = '}';
+        if (status == 503
+            && (strcmp(message, "worker request body budget exhausted") == 0
+                || strcmp(message, "worker is restarting after a request timeout") == 0)) {
+            out->retry_after = "1";
+        }
+    }
+    out->body = malloc(at + 1);
+    if (out->body != NULL) {
+        memcpy(out->body, text, at);
+        out->body[at] = '\0';
+        out->body_length = at;
+    }
+}
+
 static void start_request(pamc_request *r, const pamc_request_input *in, pamc_request_input *scratch);
 
 static void start_waiting_request(pamc_slot_waiter *waiter)

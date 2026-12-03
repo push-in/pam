@@ -1058,6 +1058,15 @@ static const pamc_response_head *edge_response_head(const pamc_request_input *in
                                                   bool streamed, uint64_t duration_us)
 {
     uint64_t flags = flags_of(in);
+    if (in->answer_flags & PAMC_ANSWER_PLAIN) {
+        /* a WebSocket handshake rejection: src/server.rs adds nothing to it */
+        after_input = NULL;
+        if (pending_entry != NULL) {
+            edge_entry_release(pending_entry);
+            pending_entry = NULL;
+        }
+        return head;
+    }
     if (streamed && (flags & F_LEADER)) {
         leader_streams(in);
     }
@@ -1090,7 +1099,7 @@ static const pamc_response_head *edge_response_head(const pamc_request_input *in
         edge_entry_release(entry);
     }
     size_t origin_length = 0;
-    const char *origin = flags & F_NO_CORS ? NULL : cors_origin(in, &origin_length);
+    const char *origin = (flags & F_NO_CORS) || (in->answer_flags & PAMC_ANSWER_NO_CORS) ? NULL : cors_origin(in, &origin_length);
     bool telemetry = edge_cfg.telemetry_headers;
 
     /* the route template is read, then removed like the cache tag headers */
