@@ -257,6 +257,10 @@ edge_not_stored edge_cache_store_policy(const edge_cache *cache, const edge_key 
                                         const edge_headers *response, uint64_t *ttl_ms, uint64_t *stale_ms);
 /* The response for `key` was not cacheable: drop the matching variants. */
 void edge_cache_reject(edge_cache *cache, const edge_key *key, const edge_headers *request);
+/* Hit-for-miss: `key` answered uncacheable, so its misses stop waiting on
+ * one another (request coalescing) for a while; a store forgets it. */
+void edge_cache_remember_uncacheable(edge_cache *cache, const edge_key *key, uint64_t now_ms);
+bool edge_cache_recently_uncacheable(edge_cache *cache, const edge_key *key, uint64_t now_ms);
 /* Stores a response (tag headers already excluded by the caller or not:
  * they are never stored). Returns the entry, or NULL when it does not fit,
  * varies on too many headers, or a purge ran since `epoch`. */

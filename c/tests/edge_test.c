@@ -553,7 +553,15 @@ static void test_store_basics(void)
     edge_cache_reject(cache, &key, &empty_headers);
     CHECK(hit_body(cache, &key, &empty_headers, now) == NULL);
     CHECK(edge_cache_get_stats(cache).uncacheable == 1);
+    current = "uncacheable_answers_stop_collapsing_for_a_while";
+    CHECK(!edge_cache_recently_uncacheable(cache, &key, now));
+    edge_cache_remember_uncacheable(cache, &key, now);
+    CHECK(edge_cache_recently_uncacheable(cache, &key, now + 9999));
+    CHECK(!edge_cache_recently_uncacheable(cache, &key, now + 10000));
+    edge_cache_remember_uncacheable(cache, &key, now);
+    CHECK(edge_cache_recently_uncacheable(cache, &key, now));
     CHECK(store(cache, &key, &empty_headers, headers_of(&h, "cache-control", "s-maxage=60", NULL), "again", now) != NULL);
+    CHECK(!edge_cache_recently_uncacheable(cache, &key, now)); /* a store forgets it */
     invariants(cache);
     edge_cache_free(cache);
 

@@ -25,6 +25,18 @@
 #define ENTRY_OVERHEAD_BYTES 512
 #define INVALIDATION_LOG_MAX_BYTES (1024 * 1024)
 #define INVALIDATION_POLL_MS 100
+/* How long an uncacheable answer stops misses of that URL from waiting on
+ * one another (Varnish's hit-for-miss). */
+#define UNCACHEABLE_MEMORY_MS 10000
+#define UNCACHEABLE_BUCKETS 1024
+
+typedef struct edge_uncacheable {
+    struct edge_uncacheable *next;
+    uint64_t hash;
+    uint64_t until;
+    size_t length;
+    char primary[];
+} edge_uncacheable;
 
 typedef struct edge_vary {
     const char *name;
@@ -86,6 +98,9 @@ struct edge_cache {
     ino_t log_ino;
     bool log_known;
     uint64_t next_log_poll;
+    /* primaries that answered uncacheable recently (allocated on first use) */
+    edge_uncacheable **uncacheable;
+    size_t uncacheable_count;
 };
 
 bool edge_cache_config_enabled(const edge_cache_config *config)
@@ -346,6 +361,94 @@ void edge_cache_reject(edge_cache *cache, const edge_key *key, const edge_header
     remove_matching(cache, key, request);
 }
 
+/* ---- hit-for-miss memory ---- */
+
+static edge_uncacheable **uncacheable_slot(edge_cache *cache, const edge_key *key)
+{
+    edge_uncacheable **slot = &cache->uncacheable[key->hash & (UNCACHEABLE_BUCKETS - 1)];
+    while (*slot != NULL
+           && !((*slot)->hash == key->hash && (*slot)->length == key->primary_length
+                && memcmp((*slot)->primary, edge_key_primary(key), key->primary_length) == 0)) {
+        slot = &(*slot)->next;
+    }
+    return slot;
+}
+
+static void uncacheable_unlink(edge_cache *cache, edge_uncacheable **slot)
+{
+    edge_uncacheable *gone = *slot;
+    *slot = gone->next;
+    free(gone);
+    cache->uncacheable_count--;
+}
+
+/* Drops the expired records (every record when `all`). */
+static void uncacheable_sweep(edge_cache *cache, uint64_t now, bool all)
+{
+    for (size_t i = 0; cache->uncacheable != NULL && i < UNCACHEABLE_BUCKETS; i++) {
+        edge_uncacheable **slot = &cache->uncacheable[i];
+        while (*slot != NULL) {
+            if (all || (*slot)->until <= now) {
+                uncacheable_unlink(cache, slot);
+            } else {
+                slot = &(*slot)->next;
+            }
+        }
+    }
+}
+
+void edge_cache_remember_uncacheable(edge_cache *cache, const edge_key *key, uint64_t now)
+{
+    if (!edge_cache_enabled(cache)) {
+        return;
+    }
+    if (cache->uncacheable == NULL) {
+        cache->uncacheable = calloc(UNCACHEABLE_BUCKETS, sizeof *cache->uncacheable);
+        if (cache->uncacheable == NULL) {
+            return;
+        }
+    }
+    edge_uncacheable **slot = uncacheable_slot(cache, key);
+    if (*slot != NULL) {
+        (*slot)->until = now + UNCACHEABLE_MEMORY_MS;
+        return;
+    }
+    if (cache->uncacheable_count >= cache->config->max_entries) {
+        uncacheable_sweep(cache, now, false);
+        if (cache->uncacheable_count >= cache->config->max_entries) {
+            uncacheable_sweep(cache, now, true);
+        }
+        slot = uncacheable_slot(cache, key);
+    }
+    edge_uncacheable *record = malloc(sizeof *record + key->primary_length);
+    if (record == NULL) {
+        return;
+    }
+    record->next = NULL;
+    record->hash = key->hash;
+    record->until = now + UNCACHEABLE_MEMORY_MS;
+    record->length = key->primary_length;
+    memcpy(record->primary, edge_key_primary(key), key->primary_length);
+    *slot = record;
+    cache->uncacheable_count++;
+}
+
+bool edge_cache_recently_uncacheable(edge_cache *cache, const edge_key *key, uint64_t now)
+{
+    if (cache->uncacheable == NULL) {
+        return false;
+    }
+    edge_uncacheable **slot = uncacheable_slot(cache, key);
+    if (*slot == NULL) {
+        return false;
+    }
+    if ((*slot)->until > now) {
+        return true;
+    }
+    uncacheable_unlink(cache, slot);
+    return false;
+}
+
 /* Evicts least recently used entries until `bytes` and `entries` more fit. */
 static void evict_for(edge_cache *cache, size_t bytes, size_t entries)
 {
@@ -596,6 +699,12 @@ edge_entry *edge_cache_store(edge_cache *cache, const edge_key *key, const edge_
     cache->entries++;
     cache->bytes += entry->size;
     cache->counters.stores++;
+    if (cache->uncacheable != NULL) {
+        edge_uncacheable **slot = uncacheable_slot(cache, key);
+        if (*slot != NULL) {
+            uncacheable_unlink(cache, slot);
+        }
+    }
     if (compress) {
         entry->refs++;
         if (!edge_compress_submit(cache, entry, entry->body, entry->body_length)) {
@@ -1018,6 +1127,8 @@ void edge_cache_free(edge_cache *cache)
         edge_entry_release(entry);
         entry = next;
     }
+    uncacheable_sweep(cache, 0, true);
+    free(cache->uncacheable);
     free(cache->buckets);
     free(cache->views);
     free(cache);
@@ -1071,6 +1182,9 @@ bool edge_cache_check_invariants(const edge_cache *cache, char *why, size_t why_
     }
     if (cache->entries > cache->config->max_entries) {
         FAIL("entry bound exceeded");
+    }
+    if (cache->uncacheable_count > cache->config->max_entries) {
+        FAIL("uncacheable memory bound exceeded");
     }
     return true;
 #undef FAIL
