@@ -101,7 +101,7 @@ def dechunk(body):
 
 
 def normalize(text, ports):
-    text = re.sub(r'"pid":\d+', '"pid":<PID>', text)
+    text = re.sub(r'"pid": ?\d+', '"pid":<PID>', text)
     text = re.sub(r'pid="\d+"', 'pid="<PID>"', text)
     for name, port in ports.items():
         text = text.replace(str(port), f"<{name}>")
@@ -272,10 +272,13 @@ def health_scenario():
             time.sleep(0.02)
             metrics = get(admin, "/metrics")
         status, headers, body = split(metrics)
+        headers.pop("content-length", None)
         log(f"/metrics -> {status} {sorted(headers.items())}")
         names = [line.split("{")[0].split(" ")[0] for line in body.splitlines() if not line.startswith("#")]
         log("metric names -> " + " ".join(dict.fromkeys(names)))
         log("metric types -> " + str(len([line for line in body.splitlines() if line.startswith("# TYPE")])))
+        series = [normalize(line.rsplit(" ", 1)[0], ports) for line in body.splitlines()]
+        log("metric series -> " + " | ".join(series))
         for name in ["pam_cluster_ready 1", "pam_cluster_workers 2", "pam_http_errors_total 0",
                      "# TYPE pam_http_request_duration_seconds histogram",
                      'pam_http_request_duration_seconds_bucket{le="+Inf"}']:
@@ -320,7 +323,7 @@ def token_scenario():
                       {"PAM_TEST_PORT": str(port), "PAM_ADMIN_TOKEN": TOKEN})
     try:
         deadline = time.time() + 30
-        while time.time() < deadline and not get(admin, "/live", f"Authorization: Bearer {TOKEN}\r\n").startswith("HTTP/1.1 200"):
+        while time.time() < deadline and not get(admin, "/startup", f"Authorization: Bearer {TOKEN}\r\n").startswith("HTTP/1.1 200"):
             time.sleep(0.05)
         for headers in ["", "Authorization: Bearer wrong\r\n", f"Authorization: Bearer {TOKEN}\r\n",
                         f"authorization:   Bearer {TOKEN}  \r\n", f"Authorization: bearer {TOKEN}\r\n",
@@ -396,7 +399,8 @@ def errors_scenario():
         code, stderr = run_error(args, env)
         text = stderr.replace(directory, "<DIR>").replace(str(busy_port), "<BUSY>")
         text = "\n".join(line for line in text.splitlines() if "control plane listening" not in line)
-        log(f"start {' '.join(args)} {sorted(env)} -> {code} {text.strip()!r}")
+        shown = " ".join(args).replace(str(busy_port), "<BUSY>")
+        log(f"start {shown} {sorted(env)} -> {code} {text.strip()!r}")
     busy.close()
 
 
