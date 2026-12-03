@@ -99,9 +99,10 @@ tar \
     -C pam-native -cf - . |
     tar -C "${package_root}/share/pam/native" -xf -
 
-# The launchers only find the install root: bin/pam derives PAM_HOME, PHPRC,
-# PHP_INI_SCAN_DIR and PATH from its own location (c/src/runtime.c) and
-# finds lib/ through its rpath, so nothing leaks into the processes it runs.
+# The launchers pin the install root like the Linux ones (and the old Rust
+# launcher): PAM_HOME, PAM_EXTENSION_DIR, PHPRC and PATH, plus
+# PAM_PHP_INI_SCAN_DIR appended to the bundled conf.d. bin/pam finds lib/
+# through its rpath.
 cat > "${package_root}/bin/pam-run" <<'EOF'
 #!/bin/sh
 set -eu
@@ -114,8 +115,13 @@ while test -L "${launcher}"; do
         *) launcher=${launcher_directory}/${launcher_target} ;;
     esac
 done
-launcher_directory=$(CDPATH= cd -- "$(dirname -- "${launcher}")" && pwd)
-exec "${launcher_directory}/pam" "$@"
+pam_install_root=$(CDPATH= cd -- "$(dirname -- "${launcher}")/.." && pwd)
+export PAM_HOME="${pam_install_root}/share/pam"
+export PAM_EXTENSION_DIR="${pam_install_root}/lib/php/extensions"
+export PHPRC="${pam_install_root}/etc/php.ini"
+export PHP_INI_SCAN_DIR="${pam_install_root}/etc/conf.d${PAM_PHP_INI_SCAN_DIR:+:${PAM_PHP_INI_SCAN_DIR}}"
+export PATH="${pam_install_root}/bin:${PATH}"
+exec "${pam_install_root}/bin/pam" "$@"
 EOF
 chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
 cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
