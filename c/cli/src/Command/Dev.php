@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pam\Cli\Command;
 
+use Pam\Cli\Artifacts;
 use Pam\Cli\Command;
 use Pam\Cli\Fail;
 use Pam\Cli\Io;
@@ -58,16 +59,27 @@ final class Dev implements Command
 
     public function run(array $args, Io $io): int
     {
+        // The development artifact budget applies before the session and the
+        // regenerable outputs are cleaned once it ends (src/main.rs).
+        $cwd = getcwd();
+        $project = $cwd === false ? null : Project::discoverCleanable($cwd);
+        if ($project !== null) {
+            Artifacts::enforceDevBudget($project, Artifacts::devBudget(), $io);
+        }
         // A PAM Desktop project delegates to its `desktop` package command:
-        // `pam dev [args]` runs `desktop dev [args or .]` (src/main.rs).
-        $project = Project::current();
+        // `pam dev [args]` runs `desktop dev [args or .]`.
         if ($project !== null && $project->kind === Project::DESKTOP) {
+            $desktop = null;
             foreach ($project->registeredCommands() as $command) {
                 if ($command->name === 'desktop') {
-                    return $command->run($project, ['dev', ...($args === [] ? ['.'] : $args)], $io);
+                    $desktop = $command;
+                    break;
                 }
             }
-            throw new Fail('PAM Desktop is not installed; run `pam composer install` and retry `pam dev`');
+            if ($desktop === null) {
+                throw new Fail('PAM Desktop is not installed; run `pam composer install` and retry `pam dev`');
+            }
+            return $this->finish($project, $io, fn (): int => $desktop->run($project, ['dev', ...($args === [] ? ['.'] : $args)], $io, true));
         }
         $script = array_shift($args) ?? 'index.php';
         if ($script === '--help' || $script === '-h') {
@@ -75,11 +87,38 @@ final class Dev implements Command
         }
         $script = Args::resolveScript($script);
         $this->io = $io;
+        return $this->finish($project, $io, function () use ($io, $script, $args): int {
+            try {
+                return $this->session($io, $script, $args);
+            } catch (\RuntimeException $error) {
+                throw $error instanceof \Pam\Cli\Fail ? $error : Errors::dev($error->getMessage());
+            }
+        });
+    }
+
+    /** finish_dev_with_artifact_budget(): clean_after_dev() whatever the outcome. */
+    private function finish(?Project $project, Io $io, \Closure $outcome): int
+    {
         try {
-            return $this->session($io, $script, $args);
+            $status = $outcome();
         } catch (\RuntimeException $error) {
-            throw $error instanceof \Pam\Cli\Fail ? $error : Errors::dev($error->getMessage());
+            if ($project !== null) {
+                try {
+                    Artifacts::clean($project, true, false, false, $io, false);
+                } catch (\RuntimeException $cleanup) {
+                    $io->errLine("PAM could not complete the post-dev artifact check: {$cleanup->getMessage()}");
+                }
+            }
+            throw $error;
         }
+        if ($project !== null) {
+            try {
+                Artifacts::clean($project, true, false, false, $io, false);
+            } catch (\RuntimeException $cleanup) {
+                throw $cleanup instanceof Fail ? $cleanup : new Fail($cleanup->getMessage());
+            }
+        }
+        return $status;
     }
 
     /** @param list<string> $arguments */

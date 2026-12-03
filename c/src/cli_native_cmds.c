@@ -1186,10 +1186,11 @@ int cn_cmd_top(char **arguments, int count)
 
 int cn_cmd_dev(char **arguments, int count)
 {
-    /* Dev::run: a PAM Desktop project delegates to its `desktop` command. */
+    /* Dev::run: inside a project (or a Cargo workspace) the artifact budget
+     * applies first and a PAM Desktop project delegates to its `desktop` command. */
     cn_project project;
     int found = cn_project_current(&project);
-    if (found == CN_FALLBACK || (found == 1 && project.kind == 4 /* Project::DESKTOP */)) {
+    if (found != 0 || cn_is_file("Cargo.toml")) {
         return CN_FALLBACK;
     }
     const char *script = count > 0 ? arguments[0] : "index.php";
