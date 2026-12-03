@@ -418,6 +418,20 @@ static char *read_stdin(size_t *length)
 /* Set by the tooling CLI (PAM_EXEC_ISOLATED=1) for Composer bin proxies and PHARs. */
 static bool skip_composer_preload;
 
+/* sanitize_package_command_environment of src/main.rs: a package executable
+ * (PAM_PACKAGE_COMMAND=1) that re-enters pam keeps the private loader path
+ * until the embedded runtime is up; the script and its children must see the
+ * host toolchain instead. */
+static void sanitize_package_command_environment(void)
+{
+    if (getenv("PAM_PACKAGE_COMMAND") == NULL) {
+        return;
+    }
+    unsetenv("LD_LIBRARY_PATH");
+    unsetenv("DYLD_LIBRARY_PATH");
+    unsetenv("PAM_PACKAGE_COMMAND");
+}
+
 /* Runs a script file and, when it registered an HTTP server, serves it. */
 static int run_script(const char *script, char **arguments, int argument_count)
 {
@@ -431,6 +445,7 @@ static int run_script(const char *script, char **arguments, int argument_count)
     if (status != 0) {
         return pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
     }
+    sanitize_package_command_environment();
     status = pamc_runtime_execute(script);
     if (status == 0) {
         size_t length = 0;
@@ -653,6 +668,7 @@ static int run_tooling(char **arguments, int argument_count)
         pamc_runtime_stop();
         return pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
     }
+    sanitize_package_command_environment();
     status = pamc_runtime_execute(script);
     if (pamc_tooling_lean) {
         pamc_runtime_finish();
