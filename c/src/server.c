@@ -135,6 +135,14 @@ static void on_accept(pamc_watch *watch, uint32_t events)
         }
         struct sockaddr_storage address;
         socklen_t address_length = sizeof address;
+#ifdef __APPLE__
+        if (!pamc_cluster_accept_turn((unsigned) (pamc_http1_connections() + pamc_hook_connections()))) {
+            /* a less loaded sibling takes it; look again shortly */
+            pamc_watch_stop(watch);
+            pamc_timer_start(&accept_timer, pamc_now_ms() + 2);
+            return;
+        }
+#endif
         int fd = accept4(watch->fd, (struct sockaddr *) &address, &address_length, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (fd < 0) {
             if (errno == EINTR || errno == ECONNABORTED) {
@@ -186,6 +194,9 @@ static void on_signal(int number)
 static void begin_drain(void)
 {
     pamc_balance_withdraw();
+#ifdef __APPLE__
+    pamc_cluster_accept_stop();
+#endif
     if (listen_fd >= 0) {
         pamc_watch_stop(&listen_watch);
         close(listen_fd);
@@ -233,6 +244,9 @@ static void trim_after_burst(void)
 static void on_tick(pamc_timer *timer)
 {
     pamc_cluster_heartbeat();
+#ifdef __APPLE__
+    (void) pamc_cluster_accept_turn((unsigned) (pamc_http1_connections() + pamc_hook_connections()));
+#endif
     trim_after_burst();
     pamc_server_connection_closed(); /* connections of the hook transports */
     if (signals_received >= 2) {

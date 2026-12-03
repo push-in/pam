@@ -104,6 +104,13 @@ int pamc_cache_purge_main(int argc, char **argv) __attribute__((weak));
 int pamc_traffic_proxy_main(int argc, char **argv) __attribute__((weak));
 /* Called by the worker loop every tick: liveness for the master's watchdog. */
 void pamc_cluster_heartbeat(void);
+#ifdef __APPLE__
+/* Darwin accept balancing (prefork.c): publishes this worker's open
+ * connections and answers whether it should accept the next one. */
+bool pamc_cluster_accept_turn(unsigned connections);
+/* The worker stopped accepting (drain). */
+void pamc_cluster_accept_stop(void);
+#endif
 
 /* ---- balance.c: least-connections hand-off between sibling cluster workers ---- */
 struct sockaddr;

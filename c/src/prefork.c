@@ -248,6 +248,54 @@ pamc_worker_slot *pamc_cluster_slot_table(size_t *count, size_t *own, pid_t *mas
     return boot_plan->slots;
 }
 
+#ifdef __APPLE__
+/*
+ * Darwin's SO_REUSEPORT does not spread connections over sockets, so the HTTP
+ * workers share one listener (cluster.c) and every pending connection wakes
+ * all of them. Left to the race, one worker can take most connections. Each
+ * worker instead publishes its open connections in its shared slot and
+ * accepts only while it has no more than the least loaded live sibling;
+ * equals race, and accept() gives the connection to one of them. A sibling
+ * whose heartbeat (every 50 ms tick) is older than 150 ms is busy in a
+ * request and does not count, so a blocked worker never stalls the others.
+ */
+static bool accept_balanced;
+static pamc_worker_slot *balance_slots;
+static size_t balance_slot_count;
+
+bool pamc_cluster_accept_turn(unsigned connections)
+{
+    if (worker_slot == NULL || !accept_balanced) {
+        return true;
+    }
+    atomic_store_explicit(&worker_slot->connections, connections, memory_order_relaxed);
+    uint64_t now = pamc_cluster_monotonic_ms();
+    atomic_store_explicit(&worker_slot->heartbeat_ms, now, memory_order_relaxed);
+    for (size_t i = 0; i < balance_slot_count; i++) {
+        pamc_worker_slot *other = &balance_slots[i];
+        if (other == worker_slot || atomic_load_explicit(&other->accepting, memory_order_relaxed) == 0) {
+            continue;
+        }
+        uint64_t heartbeat = atomic_load_explicit(&other->heartbeat_ms, memory_order_relaxed);
+        if (heartbeat == 0 || now > heartbeat + 150) {
+            continue;
+        }
+        if (atomic_load_explicit(&other->connections, memory_order_relaxed) < connections) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void pamc_cluster_accept_stop(void)
+{
+    if (worker_slot != NULL && accept_balanced) {
+        atomic_store_explicit(&worker_slot->accepting, 0, memory_order_relaxed);
+        accept_balanced = false;
+    }
+}
+#endif
+
 void pamc_cluster_heartbeat(void)
 {
     if (worker_slot != NULL) {
@@ -720,6 +768,15 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
         worker_slot = &boot_plan->slots[spec->slot];
         atomic_store_explicit(&worker_slot->timeout_ms, config.request_timeout_ms, memory_order_relaxed);
         pamc_cluster_heartbeat();
+#ifdef __APPLE__
+        if (!spec->task) {
+            balance_slots = boot_plan->slots;
+            balance_slot_count = boot_plan->slot_count;
+            atomic_store_explicit(&worker_slot->connections, 0, memory_order_relaxed);
+            atomic_store_explicit(&worker_slot->accepting, 1, memory_order_relaxed);
+            accept_balanced = true;
+        }
+#endif
     }
     print_ready(fd, spec->id);
     pamc_worker_message ready = {.type = PAMC_W_READY};
