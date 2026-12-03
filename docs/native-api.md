@@ -1,7 +1,7 @@
 # Native API
 
-Pam separa a API PHP pública da fronteira C/Rust. `native/pam.h` é o contrato
-do shim e começa na ABI `1`. Rust verifica a ABI antes de inicializar a Embed SAPI;
+Pam separa a API PHP pública da fronteira entre o core C e o shim PHP. `native/pam.h` é o contrato
+do shim e começa na ABI `1`. O core C verifica a ABI antes de inicializar a Embed SAPI;
 uma divergência encerra o boot com erro, em vez de executar símbolos incompatíveis.
 
 ## Descoberta no PHP
@@ -20,7 +20,7 @@ if (Api::supports(Capability::HttpStreaming)) {
 ```
 
 Capabilities são enums inteiros estáveis: timer, readiness de stream, DNS,
-filesystem, processo, sinal, streaming HTTP, WebSocket e HTTP/3. Adições futuras
+filesystem, processo, sinal, streaming HTTP, WebSocket (a capability HTTP/3 está reservada; o core C não a implementa). Adições futuras
 recebem novos valores; significados existentes não são reutilizados.
 
 ## Tabelas compartilhadas e task workers
@@ -51,10 +51,10 @@ devolve `false` com a tabela cheia; uma string maior que a coluna lança
 `ValueError` em vez de ser truncada. Tabelas com o mesmo nome e as mesmas
 colunas são a mesma memória em todos os workers do cluster.
 
-A fronteira C/Rust é uma tabela de ponteiros de função
-(`native/pam_shared.h`) que o Rust entrega ao shim antes de iniciar o PHP. O
-Rust trata linhas como bytes opacos; o shim converte valores PHP antes de o
-Rust pegar um lock e depois de soltá-lo, então um erro do PHP (memory_limit,
+A fronteira core/shim é uma tabela de ponteiros de função
+(`native/pam_shared.h`) que o core C entrega ao shim antes de iniciar o PHP. O
+core C trata linhas como bytes opacos; o shim converte valores PHP antes de o
+core pegar um lock e depois de soltá-lo, então um erro do PHP (memory_limit,
 exceção) nunca deixa um lock compartilhado preso. Buffers devolvidos pelo Rust
 (resultados de task, varreduras) são liberados com `free_buffer` e mensagens de
 erro com `free_string`.

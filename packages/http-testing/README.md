@@ -26,7 +26,7 @@ $client->get('/users/42')
 ```
 
 The client invokes the application pipeline without opening a network port. Use
-Pam's Rust integration suite for transport, timeout and protocol behavior.
+Pam's runtime integration suite for transport, timeout and protocol behavior.
 
 ## License
 

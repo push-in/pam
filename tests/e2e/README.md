@@ -1,10 +1,11 @@
 # PAM CLI end-to-end conformance suite
 
 Black-box tests for the `pam` binary. Every case runs against a binary and is
-compared with output recorded from the reference build, so the Rust-free
-candidate (`c/build/pam-run`) can be checked against the Rust `pam`.
+compared with output recorded from the reference binary (a pinned, released
+`pam` download, not a source build), so the C candidate (`c/build/pam-run`) can
+be checked against it.
 
-- Reference: `pam` on `PATH` (override with `PAM_REF_BIN`).
+- Reference: the pinned released `pam` on `PATH` (override with `PAM_REF_BIN`).
 - Candidate: `$PAM_BIN` (defaults to the reference, so the suite is green today).
 
 Requirements: bash, coreutils, curl. `--bench` also needs `hyperfine` and `wrk`.

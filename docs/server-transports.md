@@ -1,7 +1,7 @@
 # Server transport plugins
 
 PAM packages can add queues, pub/sub brokers, ordered streams, and RPC systems
-without importing the Rust runtime implementation. The stable contract lives in
+without importing the C runtime implementation. The stable contract lives in
 `pushinbr/pam-contracts` under `Pam\Contracts\Transport`.
 
 ## Provider contract

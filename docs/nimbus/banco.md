@@ -159,7 +159,7 @@ O PDO bloqueante continua sendo o padrão porque é mais rápido para queries cu
 ## Cliente Postgres nativo (`DB_DRIVER=pam-pg`)
 
 Dentro do PAM, `DB_DRIVER=pam-pg` troca o PDO pelo `Nimbus\Database\Pgsql\NativePostgresDriver`, que usa o
-cliente Postgres do próprio runtime (Rust, codec do `postgres-protocol`):
+cliente Postgres do próprio runtime (em C, `c/src/pg.c`):
 
 - cada statement é preparado uma vez por sessão e executado depois pelo nome, numa ida e volta;
 - os valores vão sempre como parâmetros do statement, nunca no texto do SQL;

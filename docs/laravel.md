@@ -120,7 +120,7 @@ This restriction does not apply to a native PAM application, where isolated
 request Fibers may remain suspended concurrently.
 
 Streamed and binary responses are not accumulated in PHP memory. Output is split
-into 64 KiB chunks, the Rust queue applies client backpressure, disconnects cancel
+into 64 KiB chunks, the bounded response queue applies client backpressure, disconnects cancel
 the request Fiber, and `maxResponseBytes`/`maxResponseChunkBytes` enforce hard
 transport boundaries. The generated `pam.php` includes production-safe defaults.
 
@@ -147,7 +147,7 @@ php artisan octane:start
 `laravel/octane`. `pam octane:start` still starts a detached application under
 PAM's supervisor.
 
-PAM owns the native HTTP transport, Tokio I/O, streaming and process supervision;
+PAM owns the native HTTP transport, event-loop I/O, streaming and process supervision;
 Octane tables, the shared `octane` cache store, `Octane::concurrently()` on task
 workers (`--task-workers=N`) and `Octane::tick()` work as on Swoole; see
 [Tables, cache, tasks and ticks](../packages/octane/README.md#tables-cache-tasks-and-ticks).

@@ -87,7 +87,7 @@ Server response traceparent ──auth──► Desktop command child      ✓
   channels. Native's `TraceContext` strictly imports a Server response context,
   preserves sampling and refuses invalid/zero IDs (`622df52`). Desktop accepts
   that context only inside its exact-origin, ephemeral-token bridge invocation,
-  validates it again in Rust and preserves parent lineage (`d93c63b`). Neither
+  validates it again in its Rust host and preserves parent lineage (`d93c63b`). Neither
   surface accepts `tracestate` until a bounded vendor policy exists. Snapshots
   and offline timelines never invent missing trace IDs or timestamps.
 

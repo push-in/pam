@@ -68,7 +68,7 @@ A liveness nunca consulta dependências: se o banco cair, o orquestrador tira os
 
 `NIMBUS_DRAIN_FILE=/tmp/drain` tira a instância do balanceamento manualmente: enquanto o arquivo existir, `/ready` responde 503 e o tráfego atual continua sendo atendido.
 
-O control plane do master (`--admin-address`) oferece `/live`, `/ready` e `/startup` sem passar pelo PHP. Use os dois juntos: o control plane prova que os processos estão de pé; o `/ready` da aplicação prova que o banco responde.
+O control plane do master (`--admin-address`, ainda não disponível no core C: `pam start` o recusa) oferece `/live`, `/ready` e `/startup` sem passar pelo PHP. Use os dois juntos: o control plane prova que os processos estão de pé; o `/ready` da aplicação prova que o banco responde.
 
 ## Dimensionamento
 
@@ -100,7 +100,7 @@ O PHP do PAM não vaza por desenho, mas extensões e pacotes de terceiros podem.
 
 ## Proxy reverso e TLS
 
-O PAM termina TLS, HTTP/2 e HTTP/3 sozinho, mas um proxy dedicado continua útil para certificados automáticos, WAF e roteamento. Configure `trustedProxies` (ou `PAM_TRUSTED_PROXIES`) com os endereços do proxy para o IP do cliente vir de `X-Forwarded-For`.
+O PAM termina TLS e HTTP/2 sozinho (HTTP/3 não está disponível no core C), mas um proxy dedicado continua útil para certificados automáticos, WAF e roteamento. Configure `trustedProxies` (ou `PAM_TRUSTED_PROXIES`) com os endereços do proxy para o IP do cliente vir de `X-Forwarded-For`.
 
 Caddy:
 

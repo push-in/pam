@@ -1,7 +1,7 @@
 # Pam packages and extension model
 
 Pam deliberately separates its runtime from its application ecosystem. The `pam`
-binary owns PHP Embed, Tokio, native transports, asynchronous operations, worker
+binary owns PHP Embed, the C event loop, native transports, asynchronous operations, worker
 lifecycle and diagnostics. Composer owns every optional application feature.
 
 ## First-party packages
@@ -111,7 +111,7 @@ idempotent only when an existing mirror tag resolves to the exact expected split
 commit.
 
 `pam/core-api` remains the compatibility seam: packages constrain its version and
-check runtime ABI capabilities instead of depending on Pam's Rust implementation.
+check runtime ABI capabilities instead of depending on Pam's C implementation.
 
 Core API protocol 1 also defines non-HTTP transport providers for queues,
 pub/sub, streams, and RPC. Providers declare integer kinds/capabilities, payload
