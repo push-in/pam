@@ -435,9 +435,11 @@ Fixed in this round:
 
 ## Appendix: raw data
 
-Scripts are in the session scratch directory: `httpbench.sh`, `tlsbench.sh`,
-`wsbench.sh` with `x/wsbench.c`, `scriptbench.sh`, `tool/toolbench.sh`,
-`opsbench.py`, `laravel/laravelbench.sh`, `cpuphase.sh` and `report.py`.
+The driver scripts and the Laravel app lived in a throwaway scratch directory,
+which was removed after the run. The drivers were `httpbench.sh`,
+`tlsbench.sh`, `wsbench.sh` (with a small epoll C client), `scriptbench.sh`,
+`toolbench.sh`, `opsbench.py`, `laravelbench.sh`, `cpuphase.sh` and
+`report.py`. The lines below are their unprocessed output.
 
 Phase times (local time, UTC-3) with the load average before and after:
 
