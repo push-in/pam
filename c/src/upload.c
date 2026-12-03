@@ -1055,13 +1055,13 @@ static size_t decode_chunked(pamc_upload *u, const char *data, size_t length)
         case CH_TRAILER: {
             char ch = data[at++];
             if (u->chunk == CH_TRAILER && ++u->trailer_bytes > 8192) {
-                set_error(u, 400, "invalid chunked body");
+                set_error(u, 400, "request body was interrupted"); /* src/upload.rs Aborted */
                 break;
             }
             if (ch != '\n') {
                 if (u->line_length >= sizeof u->line - 1) {
                     if (u->chunk == CH_SIZE) {
-                        set_error(u, 400, "invalid chunked body");
+                        set_error(u, 400, "request body was interrupted"); /* src/upload.rs Aborted */
                     }
                     continue; /* long trailer lines are skipped */
                 }
@@ -1069,7 +1069,7 @@ static size_t decode_chunked(pamc_upload *u, const char *data, size_t length)
                 continue;
             }
             if (u->line_length == 0 || u->line[u->line_length - 1] != '\r') {
-                set_error(u, 400, "invalid chunked body");
+                set_error(u, 400, "request body was interrupted"); /* src/upload.rs Aborted */
                 break;
             }
             size_t line_length = u->line_length - 1;
@@ -1092,7 +1092,7 @@ static size_t decode_chunked(pamc_upload *u, const char *data, size_t length)
             }
             if (digits == 0 || digits >= 15
                 || (digits < line_length && u->line[digits] != ';' && u->line[digits] != ' ' && u->line[digits] != '\t')) {
-                set_error(u, 400, "invalid chunked body");
+                set_error(u, 400, "request body was interrupted"); /* src/upload.rs Aborted */
                 break;
             }
             if (size == 0) {
@@ -1115,13 +1115,13 @@ static size_t decode_chunked(pamc_upload *u, const char *data, size_t length)
         }
         case CH_DATA_CR:
             if (data[at++] != '\r') {
-                set_error(u, 400, "invalid chunked body");
+                set_error(u, 400, "request body was interrupted"); /* src/upload.rs Aborted */
             }
             u->chunk = CH_DATA_LF;
             continue;
         case CH_DATA_LF:
             if (data[at++] != '\n') {
-                set_error(u, 400, "invalid chunked body");
+                set_error(u, 400, "request body was interrupted"); /* src/upload.rs Aborted */
             }
             u->chunk = CH_SIZE;
             continue;
