@@ -73,7 +73,8 @@ final class Application
         if (is_file($name)) {
             return Process::replace(Paths::binary(), ['exec', $name, ...$args], Process::environment());
         }
-        if (self::isTooling($name)) {
+        // `run` is in the catalog, but src/main.rs never routed it: a script path.
+        if ($name !== 'run' && self::isTooling($name)) {
             throw new Fail("`{$name}` is not available in the C core yet");
         }
         // Not a tooling command: the reference CLI treats it as a script path.
