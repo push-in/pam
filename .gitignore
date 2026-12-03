@@ -1,4 +1,3 @@
-/target/
 /.pam-sdk/
 /playground/
 /.idea/
@@ -11,8 +10,7 @@
 /benchmarks/process-manager/pm2/node_modules/
 /fuzz/artifacts/
 /fuzz/coverage/
-/fuzz/target/
-**/.env
+/fuzz**/.env
 **/*.log
 **/.DS_Store
 /compat/composer-smoke/vendor/

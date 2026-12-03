@@ -49,8 +49,11 @@ class PhpDefaultPolicyTest(unittest.TestCase):
 
         self.assertNotIn("libphp8.4-embed", dockerfile)
         self.assertIn("libphp8.5-embed", dockerfile)
-        self.assertIn("phpize8.5", release)
-        self.assertIn("./configure --with-php-config=php-config8.5", release)
+        toolchain = (ROOT / ".github/scripts/install-c-build-deps.sh").read_text(encoding="utf-8")
+        self.assertIn(".github/scripts/install-c-build-deps.sh", release)
+        self.assertIn("php=${PHP_SERIES:-8.5}", toolchain)
+        self.assertNotIn("PHP_SERIES", release)
+        self.assertIn('./configure --with-php-config="php-config${php}"', toolchain)
 
 
 if __name__ == "__main__":

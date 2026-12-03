@@ -18,9 +18,7 @@ on:
       - 'packages/octane/**'
       - 'runtime/bootstrap.php'
       - 'runtime/laravel.php'
-      - 'src/server.rs'
-      - 'src/cluster.rs'
-      - 'src/balance.rs'
+      - 'c/src/**'
       - '.github/workflows/octane-readiness.yml'
 
 permissions:

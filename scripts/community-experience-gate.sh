@@ -5,7 +5,7 @@ set -euo pipefail
 # It intentionally creates every project outside the source checkout.
 
 surface=${1:-all}
-pam_bin=${PAM_BIN:-target/debug/pam}
+pam_bin=${PAM_BIN:-c/build/bin/pam}
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 owns_gate_root=0
 if [[ -n "${PAM_COMMUNITY_GATE_ROOT:-}" ]]; then

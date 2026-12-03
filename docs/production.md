@@ -702,7 +702,7 @@ segurança e o que configurar antes de expor a aplicação.
   no transporte e desconexões cancelam a Fiber/cleanup.
 - Mantenha `leakDetectionSampleRate` ativo em produção (por exemplo, `1024`) e
   ajuste `leakThresholdBytes` depois do aquecimento real da aplicação.
-- Rode `cargo test --test memory -- --nocapture` e um soak com o conjunto real de
+- Rode `c/tests/stress/soak.sh` (RSS por worker) e um soak com o conjunto real de
   pacotes Composer antes de cada release importante.
 
 ## Instalação como serviço ou container
@@ -822,17 +822,16 @@ caminho crítico normal.
 ## Gate de release
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-targets --all-features -- --test-threads=1
+scripts/build-c.sh cli-lint edge-test data-test cluster-test ws-test uring-test
+PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh
+c/tests/stress/run-all.sh quick
 compat/composer-smoke/vendor/bin/phpstan analyse -c compat/composer-smoke/phpstan.neon --no-progress
 compat/laravel-smoke/vendor/bin/phpstan analyse -c compat/laravel-smoke/phpstan.neon --no-progress
 compat/composer-smoke/vendor/bin/phpunit -c compat/composer-smoke/phpunit.xml
-./target/debug/pam test compat/composer-smoke --phpunit --colors=never
-./target/debug/pam test compat/composer-smoke --pest
-./target/debug/pam composer audit --working-dir=compat/composer-smoke --locked
-./target/debug/pam composer audit --working-dir=compat/laravel-smoke --locked
-cargo audit
+./c/build/bin/pam test compat/composer-smoke --phpunit --colors=never
+./c/build/bin/pam test compat/composer-smoke --pest
+./c/build/bin/pam composer audit --working-dir=compat/composer-smoke --locked
+./c/build/bin/pam composer audit --working-dir=compat/laravel-smoke --locked
 pam doctor
 ```
 

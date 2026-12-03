@@ -235,7 +235,7 @@ clean hosted comparison against PM2 that is documented in [docs/process-manager.
   a bearer token, and the token is removed from PHP worker environments.
 - **Least privilege on Desktop.** Commands must be registered, filesystem access is limited to named roots, and the
   local bridge uses a per-process token with origin checks.
-- **Audited.** CI runs `cargo audit`, `composer audit`, fuzzing, memory soak and Valgrind workflows.
+- **Audited.** CI runs `composer audit`, fuzzing of the C parsers, sanitizer builds, memory soak and Valgrind workflows.
 
 Report vulnerabilities privately as described in [SECURITY.md](../SECURITY.md).
 

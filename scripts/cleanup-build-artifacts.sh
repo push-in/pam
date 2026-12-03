@@ -4,7 +4,16 @@ set -euo pipefail
 root=${1:-.}
 root=$(cd "${root}" && pwd -P)
 paths=(
-  target
+  c/build
+  c/build-static
+  c/build-pgo
+  c/build-pgo-gen
+  c/build-asan
+  c/build-probe
+  c/third_party/php-static
+  c/third_party/php-static-pgo
+  c/third_party/php-static-pgo-gen
+  .pam-sdk
   .pam/cache
   .pam/phpunit-cache
   .pam-native/android/app/build
@@ -17,8 +26,7 @@ paths=(
   .pam-native/ios/App/DerivedData
   .pam-native/ios/App/build
   .pam-native/ios/HotReloadBundle
-  pam-native/target
-  native-sdk/target
+  pam-native/engine/build
 )
 
 for relative in "${paths[@]}"; do

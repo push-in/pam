@@ -191,7 +191,7 @@ Run the executable compatibility and memory contract before a release:
 
 ```bash
 pam composer install --working-dir=compat/laravel-smoke
-cargo test --test laravel -- --nocapture
+PAM_BIN=c/build/bin/pam python3 tests/laravel/run.py
 compat/laravel-smoke/vendor/bin/phpstan analyse \
   -c compat/laravel-smoke/phpstan.neon --no-progress
 ```

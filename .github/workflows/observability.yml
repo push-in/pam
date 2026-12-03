@@ -6,14 +6,12 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/observability.yml'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
+      - 'c/**'
+      - 'native/**'
       - 'compat/composer-smoke/composer.json'
       - 'compat/composer-smoke/composer.lock'
       - 'scripts/certify-otlp.sh'
       - 'scripts/otlp-evidence.py'
-      - 'src/otlp.rs'
-      - 'src/server.rs'
       - 'tests/fixtures/otel-collector.yaml'
 
 permissions:

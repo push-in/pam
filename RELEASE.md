@@ -6,18 +6,18 @@ its own [checklist](docs/octane-release-checklist.md).
 
 ## 1. Release PR
 
-- [ ] `Cargo.toml` and `Cargo.lock` carry the new PAM version, and the root
-      `CHANGELOG.md` has a dated `## X.Y.Z - YYYY-MM-DD` heading
-      (`scripts/package-release.sh validate-tag vX.Y.Z` checks both).
+- [ ] `PAMC_VERSION` in `c/src/pamc.h`, `Version::CURRENT` in
+      `c/cli/src/Version.php` and `PAM_VERSION` in `c/cli/src/Init/Scaffold.php`
+      carry the new PAM version, and the root `CHANGELOG.md` has a dated
+      `## X.Y.Z - YYYY-MM-DD` heading (`scripts/package-release.sh validate-tag
+      vX.Y.Z` checks all of them).
 - [ ] Every package that changed has a dated `## X.Y.Z - YYYY-MM-DD` heading in
       `packages/<dir>/CHANGELOG.md`, and the packages that depend on it require
       the new version (for example the skeleton's `pushinbr/nimbus` constraint).
 - [ ] The local path repository versions follow those headings by themselves:
-      `build.rs` reads the first released heading of each package changelog
-      into `local_package_versions.rs`, and `src/commands.rs` offers
-      `packages/*` to new projects at those versions. Do not edit versions by
-      hand there; the test `local_package_versions_follow_each_changelog` fails
-      when a changelog and the generated map disagree.
+      `pam init` (`c/cli/src/Init/Scaffold.php`) reads the first released
+      heading of each package changelog and offers `packages/*` to new
+      projects at those versions. Do not edit versions by hand.
 - [ ] New files in a package are in the split allowlist (`expected_files` in
       `verify_split`, `scripts/package-release.sh`). A file outside it fails
       **Verify <package>** on the tag, after the release is already built.

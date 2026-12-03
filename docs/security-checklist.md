@@ -111,11 +111,11 @@ param N workers.
 
 | Workflow | Quando | O quê |
 | --- | --- | --- |
-| `security.yml` | Todo PR, push na main e toda noite | `cargo deny` (advisories, licenças, bans, fontes), `composer audit`; fuzz de `http_request`, `multipart`, `native_headers`, `dispatch_envelope`, `page_cache_policy` e `shared_table` (120 s por alvo no PR, 30 min à noite); testes de integração com ASan + UBSan no Rust e no `native/`. À noite, Valgrind no caminho do servidor |
-| `codeql.yml` | Todo PR, push na main e semanal | CodeQL `security-extended` em C/C++ (`native/`), Rust e workflows |
+| `security.yml` | Todo PR, push na main e toda noite | `composer audit`; fuzz dos decodificadores JSON/base64 do core C e dos parsers de rede (HTTP/1, multipart, WebSocket) contra o build ASan + UBSan (mais longo à noite); cenários de regressão, abuso e abuso TLS com ASan + UBSan. À noite, Valgrind no caminho do servidor e soak de RSS |
+| `codeql.yml` | Todo PR, push na main e semanal | CodeQL `security-extended` em C/C++ (`c/`, `native/`) e workflows |
 | `perf.yml` | PR que toca runtime ou nativo | Base e PR no mesmo runner, rodadas alternadas, mediana; falha abaixo de -5% (consultivo enquanto a variação dos runners não é conhecida) |
 | `soak.yml` | Toda noite | 5 milhões de requisições mistas com id e headers variados; falha se o RSS + swap de um worker crescer mais de 4 MiB depois do aquecimento, se um worker for trocado ou se houver resposta fora de 2xx |
 
-Para rodar localmente: `scripts/soak.sh target/release/pam`,
-`scripts/perf-gate.sh base/pam candidato/pam`, `cargo +nightly fuzz run <alvo>`
-e `cargo deny check`.
+Para rodar localmente: `scripts/soak.sh c/build/bin/pam`,
+`scripts/perf-gate.sh base/c/build/bin/pam c/build/bin/pam`, `make -C c fuzz`
+e `c/tests/stress/run-all.sh quick`.
