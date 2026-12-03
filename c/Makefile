@@ -50,9 +50,9 @@ $(OBJ)/usage.c: src/usage.txt | $(OBJ)
 $(OBJ)/usage.o: $(OBJ)/usage.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# focused `pam help <command>` texts (c/help/*.txt)
-$(OBJ)/help.c: $(wildcard help/*.txt) tools/embed-help.sh | $(OBJ)
-	sh tools/embed-help.sh help > $@
+# focused `pam help <command>` texts (c/help/*.txt) and catalog summaries
+$(OBJ)/help.c: $(wildcard help/*.txt) cli/src/Catalog.php tools/embed-help.sh | $(OBJ)
+	sh tools/embed-help.sh help cli/src/Catalog.php > $@.tmp && mv $@.tmp $@
 
 $(OBJ)/help.o: $(OBJ)/help.c
 	$(CC) $(CFLAGS) -c $< -o $@

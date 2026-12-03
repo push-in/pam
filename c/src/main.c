@@ -31,13 +31,90 @@ extern const size_t pamc_usage_text_length;
 
 typedef struct { const char *name; const char *text; size_t length; } pamc_help_entry;
 extern const pamc_help_entry pamc_help_entries[];
+typedef struct { const char *name; const char *summary; } pamc_help_summary;
+extern const pamc_help_summary pamc_help_summaries[];
 
-/* Focused help goes to stderr, as the Rust CLI printed it. */
+static bool color_enabled(int fd);
+
+/* Writes a help page with the styles of terminal::print_command_help (brand
+ * title, muted summary, rule and descriptions, headings, commands, accented
+ * options) when stderr takes color; the page text itself is plain. */
+static void write_help_page(const char *text, size_t length)
+{
+    if (!color_enabled(STDERR_FILENO)) {
+        fwrite(text, 1, length, stderr);
+        return;
+    }
+    const char *section = "";
+    size_t section_length = 0;
+    for (const char *line = text, *end = text + length; line < end;) {
+        const char *newline = memchr(line, '\n', (size_t) (end - line));
+        int size = (int) ((newline == NULL ? end : newline) - line);
+        const char *gap = size > 6 ? memmem(line + 6, (size_t) size - 6, "  ", 2) : NULL;
+        if (line == text && size > 6 && strncmp(line, "PAM / ", 6) == 0 && gap != NULL) {
+            int title = (int) (gap - line);
+            fprintf(stderr, "\x1b[1;96m%.*s\x1b[0m  \x1b[2;37m%.*s\x1b[0m", title, line, size - title - 2, gap + 2);
+        } else if (size > 0 && strncmp(line, "\xe2\x94\x80", 3) == 0) {
+            fprintf(stderr, "\x1b[2;37m%.*s\x1b[0m", size, line);
+        } else if (size > 0 && line[0] != ' ') {
+            section = line;
+            section_length = (size_t) size;
+            fprintf(stderr, "\x1b[1;97m%.*s\x1b[0m", size, line);
+        } else if (size > 2 && section_length == 5 && strncmp(section, "USAGE", 5) == 0
+                   && strncmp(line, "  pam ", 6) == 0) {
+            fprintf(stderr, "  \x1b[1;96mpam\x1b[0m %.*s", size - 6, line + 6);
+        } else if (size > 34 && section_length == 7 && strncmp(section, "OPTIONS", 7) == 0 && line[33] == ' ') {
+            fprintf(stderr, "  \x1b[96m%.31s\x1b[0m \x1b[2;37m%.*s\x1b[0m", line + 2, size - 34, line + 34);
+        } else if (size > 2 && section_length == 8 && strncmp(section, "EXAMPLES", 8) == 0) {
+            fprintf(stderr, "  \x1b[1;96m%.*s\x1b[0m", size - 2, line + 2);
+        } else if (size > 2 && section_length == 8 && strncmp(section, "DISCOVER", 8) == 0) {
+            fprintf(stderr, "  \x1b[2;37m%.*s\x1b[0m", size - 2, line + 2);
+        } else {
+            fwrite(line, 1, (size_t) size, stderr);
+        }
+        if (newline == NULL) {
+            break;
+        }
+        fputc('\n', stderr);
+        line = newline + 1;
+    }
+}
+
+/* Focused help goes to stderr, as the Rust CLI printed it. A catalog command
+ * without a focused page gets the generic page of terminal::print_command_help. */
 bool pamc_print_command_help(const char *command)
 {
     for (const pamc_help_entry *entry = pamc_help_entries; entry->name != NULL; entry++) {
         if (strcmp(entry->name, command) == 0) {
-            fwrite(entry->text, 1, entry->length, stderr);
+            write_help_page(entry->text, entry->length);
+            return true;
+        }
+    }
+    for (const pamc_help_summary *entry = pamc_help_summaries; entry->name != NULL; entry++) {
+        if (strcmp(entry->name, command) == 0) {
+            char title[128];
+            size_t length = strlen(command);
+            if (length >= sizeof title) {
+                return false;
+            }
+            for (size_t i = 0; i <= length; i++) {
+                title[i] = command[i] >= 'a' && command[i] <= 'z' ? (char) (command[i] - 'a' + 'A') : command[i];
+            }
+            char page[1024];
+            int size = snprintf(page, sizeof page,
+                "PAM / %s  %s\n"
+                "────────────────────────────────────────────────────────────\n"
+                "\n"
+                "USAGE\n"
+                "  pam %s [options]\n"
+                "\n"
+                "DISCOVER\n"
+                "  Run the command without options for contextual guidance.\n",
+                title, entry->summary, command);
+            if (size < 0 || (size_t) size >= sizeof page) {
+                return false;
+            }
+            write_help_page(page, (size_t) size);
             return true;
         }
     }

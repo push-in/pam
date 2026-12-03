@@ -1,0 +1,8 @@
+PAM / DEPLOY:HISTORY  Inspect bounded deployment history
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam deploy:history [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
