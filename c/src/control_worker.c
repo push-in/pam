@@ -280,7 +280,7 @@ static void snapshot(pamc_cp_metrics *m, uint64_t active)
     memset(m, 0, sizeof *m);
     m->v[CPM_REQUESTS] = edge_stats.requests;
     m->v[CPM_ERRORS] = edge_stats.errors;
-    m->v[CPM_DISCONNECTS] = edge_stats.client_disconnect_cancellations;
+    m->v[CPM_DISCONNECTS] = pamc_request_disconnect_cancellations();
     m->v[CPM_ACTIVE] = active;
     m->v[CPM_DURATION_US] = edge_stats.duration_us_total;
     for (int i = 0; i < 11; i++) {
