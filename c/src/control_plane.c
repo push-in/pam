@@ -8,6 +8,15 @@
  * endpoint serves connections concurrently on epoll (Rust accepts one at a
  * time, polling every 20 ms) and waits for the whole request head (Rust
  * parses whatever its single read() returned).
+ *
+ * Worker lifecycle is approximated: Rust reads each worker's state from its
+ * pipe; here a worker publishes into a MAP_SHARED slot (control_worker.c).
+ * Starting until the worker's first publish, Ready, Draining from the drain
+ * hook, Busy when requests were in flight at the last publish (within 100 ms
+ * of a finished request, otherwise every second). "Deadline exceeded" is a
+ * heartbeat older than the worker's timeout (a stuck event loop); a slow
+ * request on a responsive loop is not flagged. Like Rust, desiredWorkers
+ * counts HTTP workers only while the list also holds task workers.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>

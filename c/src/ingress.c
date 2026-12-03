@@ -17,6 +17,12 @@
  * No route: 503 {"error":"no PAM worker pool matches this route"}.
  * Backend unreachable or reset before the response: 503
  * {"error":"PAM worker pool unavailable"}.
+ *
+ * Differences from Rust (axum + hyper): HTTP/1.1 only (no h2c prior
+ * knowledge), idle client connections close after 5 minutes, a request
+ * without a route but with a body closes the connection after the 503, and
+ * a close-delimited response closes the client connection instead of being
+ * re-chunked. A stale reused backend connection is retried once.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
