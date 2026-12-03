@@ -1,5 +1,5 @@
 # HTTP/3 checks (BASE, PORT, CASE_DIR from the runner).
-# PAM_E2E_EXPECT_H3=0: a build without QUIC (shared build on OpenSSL 3.0)
+# PAM_E2E_EXPECT_H3=0: a build without QUIC (make H3=0)
 # must serve no HTTP/3 and advertise no Alt-Svc.
 # HTTP/3 client: $CURL_H3, the host curl when it has HTTP3, or the
 # pam-curl-h3:local image (tests/e2e/docker/curl-h3.Dockerfile).

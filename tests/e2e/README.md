@@ -127,5 +127,5 @@ under `nice -n 10`, one job at a time. Results are printed and written to
 QUIC with a curl that has HTTP/3: `$CURL_H3`, the host's curl, or the
 `pam-curl-h3:local` image (`docker build -t pam-curl-h3:local -f
 tests/e2e/docker/curl-h3.Dockerfile tests/e2e/docker`). A C build without
-QUIC (the shared build on OpenSSL 3.0) runs it with `PAM_E2E_EXPECT_H3=0`,
+QUIC (`make H3=0`) runs it with `PAM_E2E_EXPECT_H3=0`,
 which checks that no Alt-Svc is advertised.
