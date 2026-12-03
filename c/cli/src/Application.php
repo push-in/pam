@@ -86,7 +86,7 @@ final class Application
     /** Built-in names the C binary routes here even when no PHP command implements them yet. */
     private static function isTooling(string $name): bool
     {
-        if (Catalog::isBuiltIn($name) || in_array($name, ['serve', 'heap', 'fibers', 'connections', 'trace', 'production', 'desktop', 'mobile', 'sign'], true)) {
+        if (Catalog::isBuiltIn($name) || in_array($name, ['heap', 'fibers', 'connections', 'trace', 'production', 'desktop', 'mobile', 'sign'], true)) {
             return true;
         }
         foreach (['make:', 'dashboard:', 'monit:', 'distribution:'] as $prefix) {
