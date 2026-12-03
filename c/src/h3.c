@@ -62,7 +62,7 @@
 #define RECV_BATCH 32
 #define RECV_ROUNDS 8
 #define RECV_SIZE 2048
-#define SEND_PACKETS 16
+#define SEND_PACKETS 16 /* packets per GSO send */
 #define TX_SIZE (SEND_PACKETS * NGTCP2_MAX_UDP_PAYLOAD_SIZE)
 #define MAX_CIDS 10
 #define INLINE_PARTS 4
@@ -145,6 +145,7 @@ struct h3_conn {
 
 static bool enabled;          /* tlsCert + tlsKey + http3 (and not a pool worker) */
 static bool tls_configured;
+static bool stats_enabled;    /* PAM_H3_STATS=1: per-connection transport counters on close */
 static bool advertise;        /* Alt-Svc on TCP responses */
 static bool bind_in_worker;   /* single-process cluster: each forked worker binds */
 static pamc_server_config cfg;
@@ -500,6 +501,15 @@ static void schedule_flush(h3_conn *c);
 static void conn_free(h3_conn *c)
 {
     pamc_timer_stop(&c->timer);
+    if (stats_enabled && c->quic != NULL) {
+        ngtcp2_conn_info info;
+        ngtcp2_conn_get_conn_info(c->quic, &info);
+        fprintf(stderr,
+                "pam: h3 stats %s:%u sent=%llu lost=%llu recv=%llu cwnd=%llu srtt_us=%llu\n",
+                c->remote_text, c->remote_port, (unsigned long long) info.pkt_sent, (unsigned long long) info.pkt_lost,
+                (unsigned long long) info.pkt_recv, (unsigned long long) info.cwnd,
+                (unsigned long long) (info.smoothed_rtt / 1000u));
+    }
     while (c->streams != NULL) {
         h3_stream *s = c->streams;
         if (s->active != NULL) {
@@ -558,6 +568,14 @@ static void conn_kill(h3_conn *c)
     }
 }
 
+static void schedule_flush(h3_conn *c);
+
+/*
+ * The loop's timers have millisecond resolution; ngtcp2's pacing and loss
+ * timers are sub-millisecond on fast paths. An expiry less than 1 ms away is
+ * served from the next loop iteration (deferred flush) instead of a timer, so
+ * a paced burst never waits a whole millisecond.
+ */
 static void conn_arm_timer(h3_conn *c)
 {
     if (c->dead) {
@@ -573,8 +591,12 @@ static void conn_arm_timer(h3_conn *c)
             return;
         }
         uint64_t now = now_ns();
-        uint64_t delta_ms = expiry <= now ? 0 : (expiry - now + 999999u) / 1000000u;
-        at_ms = pamc_now_ms() + delta_ms;
+        if (expiry < now + 1000000u) {
+            pamc_timer_stop(&c->timer);
+            schedule_flush(c);
+            return;
+        }
+        at_ms = pamc_now_ms() + (expiry - now) / 1000000u;
     }
     pamc_timer_start(&c->timer, at_ms);
 }
@@ -1729,22 +1751,28 @@ static void conn_write(h3_conn *c)
 }
 
 /* Flushes connections whose state changed outside the read path (PHP responses, drain). */
+static bool conn_expire(h3_conn *c);
+
 static void flush_dirty(void *data)
 {
     (void) data;
     flush_scheduled = false;
-    while (dirty_head != NULL) {
-        h3_conn *c = dirty_head;
-        dirty_head = c->next_dirty;
+    /* a connection dirtied again while flushing waits for the next iteration */
+    h3_conn *list = dirty_head;
+    dirty_head = NULL;
+    while (list != NULL) {
+        h3_conn *c = list;
+        list = c->next_dirty;
         c->next_dirty = NULL;
         c->dirty = false;
-        if (c->dead) {
-            conn_free(c);
-            continue;
+        if (!c->dead && !c->closing && !c->draining_period && ngtcp2_conn_get_expiry2(c->quic) <= now_ns()) {
+            conn_expire(c);
         }
-        dispatch_ready(c);
-        conn_write(c);
-        if (c->dead) {
+        if (!c->dead) {
+            dispatch_ready(c);
+            conn_write(c);
+        }
+        if (c->dead && !c->dirty) {
             conn_free(c);
         }
     }
@@ -1762,6 +1790,23 @@ static void schedule_flush(h3_conn *c)
     }
 }
 
+/* ngtcp2 timers (loss detection, ACK delay, idle, pacing); false when the connection ends */
+static bool conn_expire(h3_conn *c)
+{
+    int rv = ngtcp2_conn_handle_expiry(c->quic, now_ns());
+    if (rv == 0) {
+        return true;
+    }
+    ngtcp2_ccerr_set_liberr(&c->last_error, rv, NULL, 0);
+    if (rv == NGTCP2_ERR_IDLE_CLOSE) {
+        c->last_error.type = NGTCP2_CCERR_TYPE_IDLE_CLOSE;
+        conn_kill(c);
+    } else {
+        conn_close(c);
+    }
+    return false;
+}
+
 static void on_conn_timer(pamc_timer *timer)
 {
     h3_conn *c = timer->data;
@@ -1769,19 +1814,9 @@ static void on_conn_timer(pamc_timer *timer)
         conn_kill(c);
         return;
     }
-    int rv = ngtcp2_conn_handle_expiry(c->quic, now_ns());
-    if (rv != 0) {
-        if (rv == NGTCP2_ERR_IDLE_CLOSE) {
-            ngtcp2_ccerr_set_liberr(&c->last_error, rv, NULL, 0);
-            c->last_error.type = NGTCP2_CCERR_TYPE_IDLE_CLOSE;
-            conn_kill(c);
-            return;
-        }
-        ngtcp2_ccerr_set_liberr(&c->last_error, rv, NULL, 0);
-        conn_close(c);
-        return;
+    if (conn_expire(c)) {
+        schedule_flush(c);
     }
-    schedule_flush(c);
 }
 
 /* ---- input ---- */
@@ -2205,6 +2240,7 @@ static void h3_configure(const char *config_json, size_t length, const pamc_serv
 {
     cfg = *config;
     enabled = advertise = false;
+    stats_enabled = getenv("PAM_H3_STATS") != NULL;
     jdoc doc;
     if (!jdoc_parse(&doc, config_json, length)) {
         return;
