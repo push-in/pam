@@ -271,6 +271,7 @@ bool pamc_cluster_accept_turn(unsigned connections)
     atomic_store_explicit(&worker_slot->connections, connections, memory_order_relaxed);
     uint64_t now = pamc_cluster_monotonic_ms();
     atomic_store_explicit(&worker_slot->heartbeat_ms, now, memory_order_relaxed);
+    uint64_t own_last = atomic_load_explicit(&worker_slot->last_accept_us, memory_order_relaxed);
     for (size_t i = 0; i < balance_slot_count; i++) {
         pamc_worker_slot *other = &balance_slots[i];
         if (other == worker_slot || atomic_load_explicit(&other->accepting, memory_order_relaxed) == 0) {
@@ -280,11 +281,25 @@ bool pamc_cluster_accept_turn(unsigned connections)
         if (heartbeat == 0 || now > heartbeat + 150) {
             continue;
         }
-        if (atomic_load_explicit(&other->connections, memory_order_relaxed) < connections) {
+        uint32_t load = atomic_load_explicit(&other->connections, memory_order_relaxed);
+        /* equally loaded workers take turns: the one that accepted least
+         * recently goes first (short connections never raise a count) */
+        if (load < connections
+            || (load == connections && atomic_load_explicit(&other->last_accept_us, memory_order_relaxed) < own_last)) {
             return false;
         }
     }
     return true;
+}
+
+void pamc_cluster_accepted(void)
+{
+    if (worker_slot != NULL && accept_balanced) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        atomic_store_explicit(&worker_slot->last_accept_us,
+                              (uint64_t) now.tv_sec * 1000000u + (uint64_t) now.tv_nsec / 1000u, memory_order_relaxed);
+    }
 }
 
 void pamc_cluster_accept_stop(void)
@@ -773,6 +788,7 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
             balance_slots = boot_plan->slots;
             balance_slot_count = boot_plan->slot_count;
             atomic_store_explicit(&worker_slot->connections, 0, memory_order_relaxed);
+            atomic_store_explicit(&worker_slot->last_accept_us, 0, memory_order_relaxed);
             atomic_store_explicit(&worker_slot->accepting, 1, memory_order_relaxed);
             accept_balanced = true;
         }

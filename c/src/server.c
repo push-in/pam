@@ -157,6 +157,9 @@ static void on_accept(pamc_watch *watch, uint32_t events)
             }
             return; /* EAGAIN: next readiness event */
         }
+#ifdef __APPLE__
+        pamc_cluster_accepted();
+#endif
         if (pamc_balance_place(fd)) {
             continue; /* a less loaded sibling serves it */
         }

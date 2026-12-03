@@ -108,6 +108,8 @@ void pamc_cluster_heartbeat(void);
 /* Darwin accept balancing (prefork.c): publishes this worker's open
  * connections and answers whether it should accept the next one. */
 bool pamc_cluster_accept_turn(unsigned connections);
+/* This worker just accepted a connection. */
+void pamc_cluster_accepted(void);
 /* The worker stopped accepting (drain). */
 void pamc_cluster_accept_stop(void);
 #endif
