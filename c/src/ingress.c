@@ -101,6 +101,7 @@ typedef struct exchange {
     bool response_started; /* bytes of the backend response went to the client */
     bool rs_close_backend; /* backend said connection: close */
     bool client_http10;
+    bool expect_continue;  /* hyper writes 100 Continue when the body is first read */
     bool served;           /* a request was read: no HTTP/2 preface any more */
     nghttp2_session *h2;   /* P_H2: cleartext HTTP/2 with prior knowledge */
     bool h2_window_sent;
@@ -850,7 +851,7 @@ static void begin_request(exchange *x, const head *h)
         local_response(x, 400, "Bad Request", "", true);
         return;
     }
-    bool close_requested = false, keep_alive_requested = false, has_host = false;
+    bool close_requested = false, keep_alive_requested = false, has_host = false, expect = false;
     x->upgrade_requested = false;
     for (size_t i = 0; i < h->count; i++) {
         const header *y = &h->headers[i];
@@ -861,6 +862,8 @@ static void begin_request(exchange *x, const head *h)
             has_host = true;
         } else if (name_is(y, "upgrade")) {
             x->upgrade_requested = true;
+        } else if (name_is(y, "expect")) {
+            expect = y->value_length == 12 && strncasecmp(y->value, "100-continue", 12) == 0;
         }
     }
     x->client_keep_alive = !close_requested && (!http10 || keep_alive_requested);
@@ -900,6 +903,7 @@ static void begin_request(exchange *x, const head *h)
         park_backend(x); /* still reusable from its last exchange */
     }
     x->response_started = false;
+    x->expect_continue = expect && !http10 && !(mode == F_NONE || (mode == F_LENGTH && length == 0));
     x->rechunk = false;
     x->rs_close_backend = false;
     x->backend_reusable = false;
@@ -934,54 +938,111 @@ static bool begin_response(exchange *x, const head *h)
         return false;
     }
     bool informational = status >= 100 && status < 200 && status != 101;
-    if (x->head_request || status == 204 || status == 304 || (status >= 100 && status < 200)) {
-        mode = status == 101 ? F_TUNNEL : F_NONE;
-    }
-    bool backend_close = backend_http10;
-    bool says_close = false;
-    bool has_date = false;
-    rs->out_length = rs->out_sent = 0;
-    bool ok = out_str(rs, "HTTP/1.1") && out_add(rs, line + 8, h->first_length - 8) && out_str(rs, "\r\n");
-    for (size_t i = 0; ok && i < h->count; i++) {
-        const header *y = &h->headers[i];
-        if (name_is(y, "connection")) {
-            says_close |= has_token(y, "close");
-            backend_close |= says_close;
-            if (backend_http10 && has_token(y, "keep-alive")) {
-                backend_close = false;
-            }
-        } else if (name_is(y, "date")) {
-            has_date = true;
-        }
-        char name[256];
-        size_t n = y->name_length < sizeof name ? y->name_length : sizeof name;
-        for (size_t k = 0; k < n; k++) {
-            char c = y->name[k];
-            name[k] = c >= 'A' && c <= 'Z' ? (char) (c + 32) : c;
-        }
-        ok = out_add(rs, name, n) && out_add(rs, ": ", 2) && out_add(rs, y->value, y->value_length) && out_add(rs, "\r\n", 2);
-    }
-    if (ok && !has_date && !informational && status != 101) {
-        ok = out_str(rs, "date: ") && out_str(rs, date_header) && out_str(rs, "\r\n");
-    }
-    /* unknown length: hyper answers an HTTP/1.1 client chunked and keeps the connection */
-    x->rechunk = mode == F_CLOSE && !x->client_http10 && !informational;
-    if (ok && x->rechunk) {
-        ok = out_str(rs, "transfer-encoding: chunked\r\n");
-    }
-    ok = ok && out_str(rs, "\r\n");
-    if (!ok) {
-        return false;
-    }
-    x->response_started = true;
     if (informational) {
-        /* 100 Continue & co.: forwarded, the final response follows */
+        /* hyper's client skips interim responses (100 Continue & co.) */
         rs->mode = F_NONE;
         rs->head_done = true;
         rs->body_done = true;
         rs->chunk_state = -1; /* marks an interim head */
         return true;
     }
+    if (x->head_request || status == 204 || status == 304 || status == 101) {
+        mode = status == 101 ? F_TUNNEL : F_NONE;
+    }
+    /* hyper's server (Conn::enforce_version): an HTTP/1.0 client gets an
+     * HTTP/1.0 head, with `connection: keep-alive` added when it asked for it
+     * and the pool answered HTTP/1.1; an HTTP/1.1 client whose connection
+     * will close gets `connection: close` (inserted: it replaces the pool's
+     * value in place or comes last). A chunked answer to an HTTP/1.0 client
+     * (hyper would de-chunk it) keeps its HTTP/1.1 head. */
+    bool version10 = backend_http10 || (x->client_http10 && mode != F_CHUNKED);
+    const char *insert = NULL;
+    bool response_keep_alive = false;
+    for (size_t i = 0; i < h->count; i++) {
+        if (name_is(&h->headers[i], "connection") && has_token(&h->headers[i], "keep-alive")) {
+            response_keep_alive = true;
+        }
+    }
+    if (x->client_http10) {
+        if (!response_keep_alive) {
+            if (backend_http10) {
+                x->client_keep_alive = false;
+            } else if (x->client_keep_alive) {
+                insert = "keep-alive";
+            }
+        }
+    } else if (!x->client_keep_alive) {
+        insert = "close";
+    }
+    bool backend_close = backend_http10;
+    bool says_close = false;
+    bool has_date = false;
+    if (rs->out_sent == rs->out_length) {
+        rs->out_length = rs->out_sent = 0;
+    }
+    bool ok = out_str(rs, version10 ? "HTTP/1.0" : "HTTP/1.1") && out_add(rs, line + 8, h->first_length - 8) && out_str(rs, "\r\n");
+    bool inserted = false;
+    for (size_t i = 0; ok && i < h->count; i++) {
+        const header *y = &h->headers[i];
+        bool seen = false; /* HeaderMap order: a name's values are written together */
+        for (size_t j = 0; j < i && !seen; j++) {
+            seen = h->headers[j].name_length == y->name_length && strncasecmp(h->headers[j].name, y->name, y->name_length) == 0;
+        }
+        if (seen) {
+            continue;
+        }
+        for (size_t k = i; ok && k < h->count; k++) {
+            const header *z = &h->headers[k];
+            if (z->name_length != y->name_length || strncasecmp(z->name, y->name, y->name_length) != 0) {
+                continue;
+            }
+            const char *value = z->value;
+            size_t value_length = z->value_length;
+            if (name_is(z, "connection")) {
+                says_close |= has_token(z, "close");
+                backend_close |= has_token(z, "close");
+                if (backend_http10 && has_token(z, "keep-alive")) {
+                    backend_close = false;
+                }
+                if (insert != NULL) {
+                    if (inserted) {
+                        continue; /* HeaderMap::insert drops the other values */
+                    }
+                    inserted = true;
+                    value = insert;
+                    value_length = strlen(insert);
+                }
+            } else if (name_is(z, "date")) {
+                has_date = true;
+            }
+            char name[256];
+            size_t n = z->name_length < sizeof name ? z->name_length : sizeof name;
+            for (size_t c = 0; c < n; c++) {
+                char ch = z->name[c];
+                name[c] = ch >= 'A' && ch <= 'Z' ? (char) (ch + 32) : ch;
+            }
+            ok = out_add(rs, name, n) && out_add(rs, ": ", 2) && out_add(rs, value, value_length) && out_add(rs, "\r\n", 2);
+        }
+    }
+    if (insert != NULL && !inserted) {
+        ok = ok && out_str(rs, "connection: ") && out_str(rs, insert) && out_str(rs, "\r\n");
+    }
+    if (insert != NULL) {
+        says_close = strcmp(insert, "close") == 0; /* the value hyper writes decides */
+    }
+    /* unknown length: hyper answers HTTP/1.1 chunked and keeps the connection */
+    x->rechunk = mode == F_CLOSE && !version10;
+    if (ok && x->rechunk) {
+        ok = out_str(rs, "transfer-encoding: chunked\r\n");
+    }
+    if (ok && !has_date && status != 101) {
+        ok = out_str(rs, "date: ") && out_str(rs, date_header) && out_str(rs, "\r\n");
+    }
+    ok = ok && out_str(rs, "\r\n");
+    if (!ok) {
+        return false;
+    }
+    x->response_started = true;
     rs->mode = mode;
     rs->remaining = length;
     rs->head_done = true;
@@ -1422,6 +1483,13 @@ static bool pump(exchange *x)
                 continue;
             }
             if (x->backend.fd >= 0 && !x->backend_connecting) {
+                if (x->expect_continue) {
+                    x->expect_continue = false;
+                    if (!x->response_started && !out_str(rs, "HTTP/1.1 100 Continue\r\n\r\n")) {
+                        exchange_abort(x);
+                        return false;
+                    }
+                }
                 int moved = flush(rq, x->backend.fd);
                 if (moved < 0) {
                     if (x->phase == P_TUNNEL) {
