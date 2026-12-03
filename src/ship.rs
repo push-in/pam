@@ -161,7 +161,8 @@ pub fn package_server(
     fs::write(
         &checksum,
         format!(
-            "{digest:x}  {}\n",
+            "{}  {}\n",
+            crate::hex::encode_hex(&digest),
             archive.file_name().unwrap_or_default().to_string_lossy()
         ),
     )
@@ -310,7 +311,11 @@ pub fn package_product(
     let digest = Sha256::digest(&encoded);
     if let Err(error) = write_new_file(
         &checksum,
-        format!("{digest:x}  product-release.json\n").as_bytes(),
+        format!(
+            "{}  product-release.json\n",
+            crate::hex::encode_hex(&digest)
+        )
+        .as_bytes(),
     ) {
         let _ = fs::remove_file(&manifest);
         return Err(error);
@@ -762,7 +767,10 @@ fn bounded_regular_file(project: &Path, path: &Path, limit: u64) -> Result<Vec<u
 
 fn sha256_regular_file(project: &Path, path: &Path, limit: u64) -> Result<(String, u64), String> {
     let bytes = bounded_regular_file(project, path, limit)?;
-    Ok((format!("{:x}", Sha256::digest(&bytes)), bytes.len() as u64))
+    Ok((
+        crate::hex::encode_hex(&Sha256::digest(&bytes)),
+        bytes.len() as u64,
+    ))
 }
 
 fn verify_manifest_sidecar(
@@ -778,7 +786,10 @@ fn verify_manifest_sidecar(
             sidecar.display()
         ));
     }
-    let expected = format!("{:x}  {manifest_name}\n", Sha256::digest(bytes));
+    let expected = format!(
+        "{}  {manifest_name}\n",
+        crate::hex::encode_hex(&Sha256::digest(bytes))
+    );
     let actual =
         fs::read(sidecar).map_err(|error| format!("cannot read {}: {error}", sidecar.display()))?;
     if actual != expected.as_bytes() {
@@ -813,7 +824,7 @@ fn sha256_file(path: &Path) -> Result<(String, u64), String> {
             .checked_add(read as u64)
             .ok_or_else(|| format!("artifact is too large to index: {}", path.display()))?;
     }
-    Ok((format!("{:x}", digest.finalize()), size))
+    Ok((crate::hex::encode_hex(&digest.finalize()), size))
 }
 
 fn write_new_file(path: &Path, contents: &[u8]) -> Result<(), String> {

@@ -78,12 +78,12 @@ pub fn run(executable: &OsStr, arguments: impl Iterator<Item = OsString>) -> Res
         .map_err(|error| format!("system clock is before Unix epoch: {error}"))?
         .as_millis();
     let diagnostics_bytes = serde_json::to_vec(&diagnostics).map_err(|error| error.to_string())?;
-    let digest = format!("{:x}", Sha256::digest(&diagnostics_bytes));
+    let digest = crate::hex::encode_hex(&Sha256::digest(&diagnostics_bytes));
     let manager_digest = manager
         .as_ref()
         .map(|value| serde_json::to_vec(value).map_err(|error| error.to_string()))
         .transpose()?
-        .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+        .map(|bytes| crate::hex::encode_hex(&Sha256::digest(bytes)));
     let success = doctor.status.success() && manager_ok;
     let report = json!({
         "schemaVersion": 1,

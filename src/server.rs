@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use bytes::Buf;
 use futures_util::{SinkExt, StreamExt};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use quinn::crypto::rustls::QuicServerConfig;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use socket2::{Domain, Protocol, Socket, Type};
 
+use crate::hex::encode_hex;
 use crate::page_cache::policy::{Purge, RequestKey, UrlPattern};
 use crate::page_cache::{Flight, HitKind, Lookup, PageCache};
 use crate::php::{self, ServerConfig};
@@ -1568,7 +1569,7 @@ async fn run_async(mut config: ServerConfig) -> Result<(), ServerError> {
         let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(tls);
         let handshake = move |stream: tokio::net::TcpStream| {
             let accept = axum_server::accept::Accept::accept(&acceptor, stream, ());
-            async move { accept.await.map(|(stream, ())| stream) }
+            async move { accept.await.map(|(stream, _service)| stream) }
         };
         tokio::spawn(crate::http_serve::accept_loop(
             listener,
@@ -4538,16 +4539,6 @@ fn resume_signature(secret: &str, session_id: &str, expires: u64) -> Vec<u8> {
     hmac.update(b":");
     hmac.update(expires.to_string().as_bytes());
     hmac.finalize().into_bytes().to_vec()
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    output
 }
 
 fn decode_hex(value: &str) -> Option<Vec<u8>> {

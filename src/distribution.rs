@@ -1116,7 +1116,7 @@ fn hash_file(path: &Path, limit: u64) -> Result<String, String> {
         }
         digest.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(crate::hex::encode_hex(&digest.finalize()))
 }
 
 fn validate_relative_path(value: &str, label: &str) -> Result<(), String> {
@@ -1175,7 +1175,7 @@ fn valid_release_version(value: &str) -> bool {
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex::encode_hex(&Sha256::digest(bytes))
 }
 
 #[cfg(test)]
