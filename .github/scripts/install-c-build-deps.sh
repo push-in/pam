@@ -45,3 +45,16 @@ tar -xzf "${work}/timezonedb.tgz" -C "${work}/timezonedb" --strip-components=1
     make -j"$(nproc)"
     make install
 )
+
+# The io_uring backend needs the Linux 6.8 UAPI header (the portable release
+# builds in ubuntu:22.04, whose linux-libc-dev is 5.15). The header only
+# defines constants and structures; the backend probes the running kernel and
+# falls back to epoll on kernels without these features.
+if ! grep -q IORING_SETUP_SINGLE_ISSUER /usr/include/linux/io_uring.h 2>/dev/null; then
+    curl --fail --silent --show-error --location \
+        https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/linux/io_uring.h \
+        --output "${work}/io_uring.h"
+    printf '%s  %s\n' 56e3bcec1647ff0bfd1e88f8f760ee2a5573288087267b796368fb1c94182005 \
+        "${work}/io_uring.h" | sha256sum --check --strict
+    install -D -m 0644 "${work}/io_uring.h" /usr/local/include/linux/io_uring.h
+fi
