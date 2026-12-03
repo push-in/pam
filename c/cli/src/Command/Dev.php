@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pam\Cli\Command;
 
 use Pam\Cli\Command;
+use Pam\Cli\Fail;
 use Pam\Cli\Io;
 use Pam\Cli\Ops\Args;
 use Pam\Cli\Ops\DevWatcher;
@@ -13,6 +14,7 @@ use Pam\Cli\Ops\Executable;
 use Pam\Cli\Ops\Json;
 use Pam\Cli\Ops\Proc;
 use Pam\Cli\Ops\Term;
+use Pam\Cli\Project;
 
 /**
  * `pam dev [script.php] [arguments...]` (src/dev.rs, src/dev_event.rs and the
@@ -56,6 +58,17 @@ final class Dev implements Command
 
     public function run(array $args, Io $io): int
     {
+        // A PAM Desktop project delegates to its `desktop` package command:
+        // `pam dev [args]` runs `desktop dev [args or .]` (src/main.rs).
+        $project = Project::current();
+        if ($project !== null && $project->kind === Project::DESKTOP) {
+            foreach ($project->registeredCommands() as $command) {
+                if ($command->name === 'desktop') {
+                    return $command->run($project, ['dev', ...($args === [] ? ['.'] : $args)], $io);
+                }
+            }
+            throw new Fail('PAM Desktop is not installed; run `pam composer install` and retry `pam dev`');
+        }
         $script = array_shift($args) ?? 'index.php';
         if ($script === '--help' || $script === '-h') {
             return \Pam\Cli\Process::printHelp('dev') ? 0 : Proc::foreground([Executable::path(), 'help', 'dev']);

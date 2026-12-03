@@ -1186,6 +1186,12 @@ int cn_cmd_top(char **arguments, int count)
 
 int cn_cmd_dev(char **arguments, int count)
 {
+    /* Dev::run: a PAM Desktop project delegates to its `desktop` command. */
+    cn_project project;
+    int found = cn_project_current(&project);
+    if (found == CN_FALLBACK || (found == 1 && project.kind == 4 /* Project::DESKTOP */)) {
+        return CN_FALLBACK;
+    }
     const char *script = count > 0 ? arguments[0] : "index.php";
     if (strcmp(script, "--help") == 0 || strcmp(script, "-h") == 0) {
         fflush(stderr);
