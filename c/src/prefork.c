@@ -553,6 +553,10 @@ static int acquire_listener(const pamc_server_config *config, int channel)
     return fd;
 }
 
+/* HTTP/3 module (h3.c), when linked: TLS scheme and " http3=true" of the Rust READY line. */
+const char *pamc_h3_ready_label(void) __attribute__((weak));
+const char *pamc_h3_ready_scheme(void) __attribute__((weak));
+
 static void print_ready(int fd, unsigned id)
 {
     char address[200];
@@ -561,12 +565,14 @@ static void print_ready(int fd, unsigned id)
     }
     char worker[32];
     snprintf(worker, sizeof worker, " worker=%u", id);
+    const char *label = pamc_h3_ready_label != NULL ? pamc_h3_ready_label() : "";
+    const char *scheme = pamc_h3_ready_scheme != NULL ? pamc_h3_ready_scheme() : "http";
     if (pamc_cluster_color()) {
-        fprintf(stderr, "\x1b[1;92m● READY\x1b[0m \x1b[1;97mPam listening on\x1b[0m \x1b[1;96mhttp://%s\x1b[0m"
-                        "\x1b[2;37m%s\x1b[0m\x1b[2;37m\x1b[0m\n",
-                address, worker);
+        fprintf(stderr, "\x1b[1;92m● READY\x1b[0m \x1b[1;97mPam listening on\x1b[0m \x1b[1;96m%s://%s\x1b[0m"
+                        "\x1b[2;37m%s\x1b[0m\x1b[2;37m%s\x1b[0m\n",
+                scheme, address, worker, label);
     } else {
-        fprintf(stderr, "● READY Pam listening on http://%s%s\n", address, worker);
+        fprintf(stderr, "● READY Pam listening on %s://%s%s%s\n", scheme, address, worker, label);
     }
 }
 

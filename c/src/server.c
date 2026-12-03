@@ -262,10 +262,15 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     return pamc_request_engine_failed() ? PAMC_EX_SOFTWARE : 0;
 }
 
+/* HTTP/3 module (h3.c), when linked: TLS scheme and " http3=true" as in the Rust READY line. */
+const char *pamc_h3_ready_label(void) __attribute__((weak));
+const char *pamc_h3_ready_scheme(void) __attribute__((weak));
+
 int pamc_server_run(const pamc_server_config *config)
 {
     if (getenv("PAM_QUIET") == NULL) {
-        fprintf(stderr, "pam: serving http://%s:%u\n", config->host, config->port);
+        fprintf(stderr, "pam: serving %s://%s:%u%s\n", pamc_h3_ready_scheme != NULL ? pamc_h3_ready_scheme() : "http",
+                config->host, config->port, pamc_h3_ready_label != NULL ? pamc_h3_ready_label() : "");
     }
     if (config->workers > 1) {
         pamc_worker_count = config->workers;

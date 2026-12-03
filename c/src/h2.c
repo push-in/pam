@@ -818,7 +818,10 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
 {
     h2_stream *s = transport;
     h2_conn *c = s->conn;
-    pamc_hook_after_response(&s->input, head, parts, part_count, body_length, monotonic_us() - s->started_us);
+    uint64_t duration_us = monotonic_us() - s->started_us;
+    pamc_hook_after_response(&s->input, head, parts, part_count, body_length, duration_us);
+    /* telemetry, CORS, cache status and Alt-Svc headers, as on HTTP/1.1 */
+    head = pamc_hook_response_head(&s->input, head, false, duration_us);
     request_ended(s);
     if (s->closed || c->closed) {
         free(owned);
@@ -858,6 +861,7 @@ static bool responder_stream_start(void *transport, const pamc_response_head *he
     if (s->closed || c->closed) {
         return false;
     }
+    head = pamc_hook_response_head(&s->input, head, true, monotonic_us() - s->started_us);
     s->mode = MODE_STREAM;
     s->discard = s->head_only || no_body_status(head->status);
     if (!submit_head(s, head->status, head->headers, head->header_count, true, NULL, NULL, !s->discard)) {
@@ -908,6 +912,9 @@ static void responder_fail(void *transport, int status, const char *message)
 {
     h2_stream *s = transport;
     h2_conn *c = s->conn;
+    if (status != 0 && !s->response_started) {
+        pamc_hook_response_failed(&s->input, status, monotonic_us() - s->started_us);
+    }
     request_ended(s);
     if (s->closed || c->closed) {
         return;

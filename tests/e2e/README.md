@@ -118,3 +118,14 @@ under `nice -n 10`, one job at a time. Results are printed and written to
 - `-n` drops the bundled `php.ini` and the `conf.d` extensions.
 - `Response::streamOutput()` on a response with no headers returns 500 on the
   reference, so `http/streaming` sets a header first.
+- Over HTTP/3 the reference joins repeated `cookie` fields with `, ` and gives
+  PHP no `Host` (RFC 9114: `; ` and `:authority`); `http/tls-h3` accepts both.
+
+## HTTP/3
+
+`http/tls-h3` checks Alt-Svc on HTTP/1.1 and HTTP/2 and runs its requests over
+QUIC with a curl that has HTTP/3: `$CURL_H3`, the host's curl, or the
+`pam-curl-h3:local` image (`docker build -t pam-curl-h3:local -f
+tests/e2e/docker/curl-h3.Dockerfile tests/e2e/docker`). A C build without
+QUIC (the shared build on OpenSSL 3.0) runs it with `PAM_E2E_EXPECT_H3=0`,
+which checks that no Alt-Svc is advertised.
