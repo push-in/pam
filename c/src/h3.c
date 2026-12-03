@@ -63,7 +63,8 @@
 #define RECV_ROUNDS 8
 #define RECV_SIZE 2048
 #define SEND_PACKETS 16 /* packets per GSO send */
-#define WRITE_ROUNDS 4  /* GSO sends per connection per loop turn */
+#define WRITE_ROUNDS 4  /* GSO sends per connection per round-robin pass */
+#define WRITE_PASSES 64 /* passes over the connections with more to send per loop turn */
 #define TX_SIZE (SEND_PACKETS * NGTCP2_MAX_UDP_PAYLOAD_SIZE)
 #define MAX_CIDS 10
 #define INLINE_PARTS 4
@@ -1715,12 +1716,12 @@ static ngtcp2_ssize write_packet(ngtcp2_conn *conn, ngtcp2_path *path, ngtcp2_pk
     }
 }
 
-static void conn_write(h3_conn *c)
+/* Writes up to WRITE_ROUNDS GSO sends; true when the connection has more to send now. */
+static bool conn_write(h3_conn *c)
 {
     if (c->dead || c->closing || c->draining_period) {
-        return;
+        return false;
     }
-    /* a few GSO sends per turn, then the other connections get theirs (fairness, ACKs read sooner) */
     bool more = true;
     for (int rounds = 0; rounds < WRITE_ROUNDS; rounds++) {
         ngtcp2_path_storage ps;
@@ -1735,7 +1736,7 @@ static void conn_write(h3_conn *c)
                 ngtcp2_ccerr_set_liberr(&c->last_error, (int) n, NULL, 0);
             }
             conn_close(c);
-            return;
+            return false;
         }
         ngtcp2_conn_update_pkt_tx_time(c->quic, ts);
         if (n == 0) {
@@ -1749,15 +1750,54 @@ static void conn_write(h3_conn *c)
     if (draining && c->stream_count == 0 && c->http != NULL) {
         ngtcp2_ccerr_set_application_error(&c->last_error, NGHTTP3_H3_NO_ERROR, NULL, 0);
         conn_close(c);
-        return;
+        return false;
     }
     conn_arm_timer(c);
-    if (more) {
-        schedule_flush(c);
-    }
+    return more;
 }
 
 /* Flushes connections whose state changed outside the read path (PHP responses, drain). */
+/*
+ * Round-robin output: every connection of `list` (count entries) that still
+ * has packets to send after its first WRITE_ROUNDS sends gets further passes,
+ * one WRITE_ROUNDS slice each, so one large response does not delay the
+ * others. Leftovers after WRITE_PASSES continue on the next loop turn.
+ */
+static h3_conn **rr_list;
+static size_t rr_capacity;
+
+static void write_round_robin(size_t count)
+{
+    for (int pass = 0; pass < WRITE_PASSES && count > 0; pass++) {
+        size_t kept = 0;
+        for (size_t i = 0; i < count; i++) {
+            h3_conn *c = rr_list[i];
+            if (!c->dead && conn_write(c)) {
+                rr_list[kept++] = c;
+            }
+        }
+        count = kept;
+    }
+    for (size_t i = 0; i < count; i++) {
+        schedule_flush(rr_list[i]);
+    }
+}
+
+static bool rr_push(size_t *count, h3_conn *c)
+{
+    if (*count == rr_capacity) {
+        size_t capacity = rr_capacity == 0 ? 64 : rr_capacity * 2;
+        h3_conn **grown = realloc(rr_list, capacity * sizeof *grown);
+        if (grown == NULL) {
+            return false;
+        }
+        rr_list = grown;
+        rr_capacity = capacity;
+    }
+    rr_list[(*count)++] = c;
+    return true;
+}
+
 static bool conn_expire(h3_conn *c);
 
 static void flush_dirty(void *data)
@@ -1767,6 +1807,7 @@ static void flush_dirty(void *data)
     /* a connection dirtied again while flushing waits for the next iteration */
     h3_conn *list = dirty_head;
     dirty_head = NULL;
+    size_t pending = 0;
     while (list != NULL) {
         h3_conn *c = list;
         list = c->next_dirty;
@@ -1777,12 +1818,15 @@ static void flush_dirty(void *data)
         }
         if (!c->dead) {
             dispatch_ready(c);
-            conn_write(c);
+            if (conn_write(c) && !rr_push(&pending, c)) {
+                schedule_flush(c);
+            }
         }
         if (c->dead && !c->dirty) {
             conn_free(c);
         }
     }
+    write_round_robin(pending);
 }
 
 static void schedule_flush(h3_conn *c)
@@ -2076,6 +2120,7 @@ static void on_udp(pamc_watch *watch, uint32_t events)
             break;
         }
     }
+    size_t pending = 0;
     while (touched != NULL) {
         h3_conn *c = touched;
         touched = c->next_touched;
@@ -2083,12 +2128,15 @@ static void on_udp(pamc_watch *watch, uint32_t events)
         c->next_touched = NULL;
         if (!c->dead) {
             dispatch_ready(c);
-            conn_write(c);
+            if (conn_write(c) && !rr_push(&pending, c)) {
+                schedule_flush(c);
+            }
         }
         if (c->dead && !c->dirty) {
             conn_free(c);
         }
     }
+    write_round_robin(pending);
 }
 
 static void on_body_timer(pamc_timer *timer)
