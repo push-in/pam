@@ -1,10 +1,31 @@
 # Rust-free `pam` vs Rust `pam` vs Laravel stacks: benchmarks
 
-Measured on 2026-12-02 on branch `feat/rustless-cli` (head `9fa57072`).
-Every number is a median of 5 or more alternated A/B rounds, measured on one
-machine. The raw lines are in the appendix.
+Round 1 was measured on 2026-12-02 on branch `feat/rustless-cli` (head
+`9fa57072`); round 2, after the TLS, tooling and size work, on 2026-12-03
+(head `9a6e6322`). Every number is a median of 5 or more alternated A/B
+rounds, measured on one machine. The raw lines are in the appendix. The
+sections after "Round 2" are round 1 unless they say otherwise.
 
 ## TL;DR
+
+Round 2 (2026-12-03), C against the Rust 2.2.27 binary:
+
+- C is faster on every throughput row: HTTP/1.1 1.43x to 2.05x, h2c 1.20x
+  to 1.31x, WebSocket 1.20x to 1.28x, TLS 1.08x to 2.60x, Laravel 1.08x to
+  1.13x, scripts 1.20x to 3.03x. p50 and p99 are lower on every row except
+  Laravel `db`'s p50, which ties (see "Where C is still not better").
+- TLS with 1 worker, the main loss of round 1, now wins: keep-alive 1.41x
+  (was 0.72x), HTTP/2 1.36x (was 0.71x), handshakes 1.08x with a p99 of
+  2.9 ms against 7.8 ms (was 0.47x). Helper threads give one worker two
+  cores for TLS, and the static build moved to OpenSSL 3.5.
+- Memory: about half of Rust's (PSS 21 against 46 MB at 1 worker, 27 against
+  58 MB at 4).
+- Tooling: 59 of the 71 commands are as fast as the bare Rust binary or
+  faster; 12 lean PHP commands are at 0.88x to 0.99x (were 0.70x to 0.86x).
+- Size: `bin/pam` is 80.4 MB stripped against 12.5 MB; the server bundle is
+  smaller (114.8 against 136 MB).
+
+Round 1 (2026-12-02):
 
 - HTTP/1.1 and h2c: C is faster than Rust in every scenario, at 1, 4 and 8
   workers. The gain is 1.08x to 2.03x.
@@ -35,6 +56,179 @@ machine. The raw lines are in the appendix.
   - 1.06x to 1.15x over Rust `pam`
   - 1.4x to 1.6x over Octane on FrankenPHP
   - about 4x over PHP-FPM with nginx
+
+## Round 2 (2026-12-03): C vs Rust after the TLS, tooling and size work
+
+Branch `feat/rustless-cli` at `9a6e6322`, PGO+LTO static build
+(`c/build-pgo`) against the Rust 2.2.27 binary called directly (its
+launcher environment set, no launcher script). Same machine, CPU split and
+load tools as below.
+
+Method of this round:
+
+- Rows alternate C and Rust, rotating which goes first. Medians of 5 rounds
+  (9 for the Laravel row that was a close call), 3 for memory.
+- Other agents shared the notebook, so the 1-minute load was 4 to 31 (mostly 6 to 13). Each
+  row started only when fewer than 4 CPUs were busy (`quiet_gate`), and the
+  load is recorded on every raw line in the appendix.
+- `**` marks a row where C is not better on at least one column.
+
+### What changed
+
+| Commit | Change |
+|---|---|
+| `cc82d44f` | One set of session-ticket keys per process tree (drawn before the workers fork), so a session resumes on any worker; AES-128-GCM preferred over AES-256-GCM, as Mozilla's intermediate profile does (~10% more handshakes per client core). |
+| `7cb89966` | TLS on helper threads (`c/src/tls_offload.c`): a worker hands each accepted TLS socket to one of its helper threads, which runs the handshake and the record crypto and relays plaintext to the worker over a socketpair. A 1-worker server now uses about 2 cores for TLS, as Rust's tokio threads do. |
+| `92a9fef4`, `3d2da72d` | Helper threads only when a worker has 3 or more CPUs (2 helpers); handed-off handshakes start in arrival order, after the ready connections, at most 4 per loop turn. |
+| `9a6e6322` | Without helpers, the first handshake step runs from the loop instead of inside the accept burst. |
+| `dd5cbdc9` | The static SDK builds OpenSSL 3.5 LTS instead of linking Ubuntu's 3.0.2: full handshakes 8–15% cheaper, records 25% cheaper (in-memory handshake bench, server side). |
+| `2f19e6c4` | The static `pam` links as a position-dependent executable: no 105k relative relocations at start (about 1 ms per command). `STATIC_PIE=1` keeps full ASLR. |
+| `fb881a39` | The lean tooling engine runs without PCRE JIT and without the opcode checksum on every file-cache load (1.2M fewer instructions per command). |
+| `c53b1dcc` | PGO training covers TLS on the worker thread and on helper threads. |
+
+Evaluated and not kept (community first):
+
+- **aws-lc** (5.15.0): server handshakes cost 80–84 µs against 169 µs for
+  OpenSSL 3.5 and 184–199 µs for 3.0.2. PHP's openssl extension and curl in
+  the same static binary need OpenSSL itself, so aws-lc would be a second,
+  symbol-prefixed TLS library only for the server. With helper threads the
+  handshake rate already beats Rust at 1 and 4 workers, so the extra library
+  (and its build) was not worth it.
+- **mimalloc** (3.7.2): TLS +3–4%, tooling slower (more page faults).
+- **A bump allocator for the tooling engine's startup**: 2M fewer instructions
+  per command, but 50 more page faults; wall time unchanged, so it was
+  dropped.
+- **Transparent huge pages for the engine's arenas**: fewer faults, but with
+  `defrag=madvise` some runs stalled for milliseconds in compaction.
+- **`--gc-sections`**: 45 KB smaller; PHP and its libraries are not built
+  with per-function sections.
+
+### C vs Rust, every scenario
+
+HTTP/1.1 keep-alive (req/s)
+
+| Scenario | Workers | C | Rust | C/Rust | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| text | 1 | 97,418 | 68,249 | 1.43x | 0.661 | 0.900 | 0.765 | 1.490 | 5/5 |
+| text | 4 | 403,155 | 240,926 | 1.67x | 0.152 | 0.245 | 0.304 | 0.572 | 5/5 |
+| text | 8 | 524,576 | 256,099 | 2.05x | 0.113 | 0.239 | 0.212 | 0.405 | 5/5 |
+| json | 1 | 98,361 | 68,480 | 1.44x | 0.638 | 0.890 | 0.808 | 1.490 | 5/5 |
+| json | 4 | 361,830 | 243,006 | 1.49x | 0.167 | 0.258 | 0.326 | 0.438 | 5/5 |
+| json | 8 | 474,305 | 239,642 | 1.98x | 0.112 | 0.257 | 0.188 | 0.444 | 5/5 |
+
+h2c (req/s)
+
+| Scenario | Workers | C | Rust | C/Rust | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| text | 1 | 100,887 | 84,230 | 1.20x | - | - | - | - | 5/5 |
+| text | 4 | 418,536 | 318,783 | 1.31x | - | - | - | - | 5/5 |
+
+WebSocket echo (msg/s)
+
+| Scenario | Workers | C | Rust | C/Rust | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| c1 | 1 | 84,380 | 65,680 | 1.28x | 0.011 | 0.015 | 0.018 | 0.024 | 5/5 |
+| c64 | 1 | 194,586 | 161,844 | 1.20x | 0.324 | 0.389 | 0.401 | 0.483 | 5/5 |
+
+Laravel (req/s)
+
+| Scenario | Workers | C | Rust | C/Rust | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| text | 4 | 11,947 | 10,599 | 1.13x | 5.180 | 5.670 | 7.090 | 10.770 | 5/5 |
+| db | 4 | 7,719 | 7,147 | 1.08x | 8.340 | 8.290 | 10.050 | 15.950 | 5/5 ** |
+| db | 8 | 10,714 | 9,808 | 1.09x | 6.140 | 5.930 | 9.300 | 11.540 | 9/9 ** |
+
+Memory (MB, process tree)
+
+| State | C RSS | Rust RSS | C PSS | Rust PSS | Rust/C PSS |
+|---|---:|---:|---:|---:|---:|
+| w1-idle | 23.4 | 48.1 | 21.2 | 45.8 | 2.16x |
+| w1-loaded | 24.6 | 50.5 | 22.4 | 48.3 | 2.16x |
+| w4-idle | 102.0 | 157.0 | 27.3 | 57.8 | 2.12x |
+| w4-loaded | 105.9 | 161.2 | 30.7 | 60.4 | 1.97x |
+
+Scripts (ms)
+
+| Script | C | Rust binary | Rust/C |
+|---|---:|---:|---:|
+| `hello.php` | 9.66 | 29.28 | 3.03x |
+| `-r_echo1` | 10.24 | 28.98 | 2.83x |
+| `cpu.php_20` | 174.07 | 208.76 | 1.20x |
+
+TLS (`apps/tls/server.php`, EC P-256; `h1-handshake` is a full TLS 1.3
+handshake per request; h2bench reports no latency):
+
+| Scenario | Workers | C req/s | Rust req/s | C/Rust | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| h1-keepalive | 1 | 148,063 | 104,918 | 1.41x | 0.420 | 0.581 | 0.663 | 1.020 | 5/5 |
+| h1-keepalive | 4 | 269,480 | 220,300 | 1.22x | 0.207 | 0.272 | 0.406 | 0.940 | 5/5 |
+| h2-tls | 1 | 143,153 | 105,495 | 1.36x | - | - | - | - | 5/5 |
+| h2-tls | 4 | 320,309 | 232,975 | 1.37x | - | - | - | - | 5/5 |
+| h1-handshake | 1 | 8,375 | 7,746 | 1.08x | 1.420 | 4.830 | 2.880 | 7.760 | 5/5 |
+| h1-handshake | 4 | 10,422 | 4,010 | 2.60x | 1.360 | 5.160 | 5.910 | 12.340 | 5/5 |
+
+Tooling, the 71 read-only e2e commands, C against the bare Rust binary
+(the full list is in the appendix, "All 71 tooling commands, round 2"):
+
+| Group | Commands | C ms | Rust binary ms | C vs binary | Below 1.0x |
+|---|---:|---:|---:|---:|---:|
+| Answered in C (`--version`, help, completion, catalog texts) | 15 | 0.80–0.92 | 3.33–4.06 | 3.71–4.70x | 0 |
+| Lean PHP tooling (info, doctor, plan, logs, top, ...) | 49 | 3.11–4.25 | 3.21–4.13 | 0.88–1.22x (median 1.05x) | 12 |
+| Commands that run project code | 7 | 10.4–37.0 | 29.5–76.2 | 2.04–2.97x | 0 |
+
+Binary and bundle:
+
+| Artifact | C round 1 | C round 2 | Rust 2.2.27 |
+|---|---:|---:|---:|
+| `bin/pam` stripped | 81.9 MB | 80.4 MB | 12.5 MB ** |
+| Server bundle, stripped (binary, `lib`, CLI, runtime) | 116 MB | 114.8 MB | 136 MB |
+
+### Before and after for the four losses of round 1
+
+| Loss | Round 1 (C/Rust) | Round 2 (C/Rust) |
+|---|---|---|
+| TLS keep-alive, 1 worker | 0.72x | 1.41x |
+| HTTP/2 over TLS, 1 worker | 0.71x | 1.36x |
+| TLS handshakes, 1 worker | 0.47x | 1.08x, p99 2.9 ms against 7.8 ms |
+| Lean tooling vs the bare Rust binary | 0.70–0.86x | 0.88–1.22x (37 of 49 at or above 1.0x) |
+| `bin/pam` single file | 81.9 MB vs 12.5 MB | 80.4 MB vs 12.5 MB |
+| Laravel `db`, 8 workers, p50 | 7.19 vs 7.00 ms | 5.84 vs 5.95 ms (14 rounds over two runs; throughput 1.07x, p99 9.3 vs 11.4 ms) |
+
+### Where C is still not better (round 2)
+
+1. **12 of the 49 lean PHP tooling commands against the bare Rust binary**
+   (0.88x to 0.99x; worst `plan` and `plan --invalid`, then `clean
+   --dry-run`).
+   - Rust answers them natively; C starts a PHP engine with 16 modules and
+     loads the CLI's compiled code from the OPcache file cache (`plan` loads
+   819 KB of opcodes).
+   - What is left is mostly page faults: over 200 runs of `plan` (each
+     through a shell), C took about 1,040 page faults per run against 790
+     for Rust. The engine's persistent tables are 1.5 MB of heap and `plan`
+     uses 1 MB of request memory, each 4 KB page zeroed on first touch
+     (about 0.9 µs a page on this machine).
+   - Against the `pam` users run (the Rust launcher on PATH), C is faster on
+     all 71 (round 1: 1.01x to 1.25x on these, before the changes above).
+   - Closing it means porting those commands to C, as was done for
+     `--version`, help, completion and the catalog texts.
+2. **Laravel p50 is a tie, not a win** (`db` route; C is ahead on
+   throughput and p99 in every round).
+   - 8 workers: p50 6.14 against 5.93 ms in the 9-round run, 5.70 against
+     5.98 ms in a second 5-round run; 5.84 against 5.95 ms over all 14.
+   - 4 workers: 8.26 against 8.26 ms over 10 rounds.
+   - Why C's p50 moves between runs: each C worker owns its own
+     `SO_REUSEPORT` listener, so the kernel spreads the 64 keep-alive
+     connections over the workers by a hash of the client port. Counted
+     with `ss` during the run: C workers held 2 to 13 connections, Rust's 7
+     to 9. Laravel serves one request at a time per worker, so a draw with
+     crowded workers raises the median.
+   - A shared listener (as the Darwin port does) balanced them to 7–9 per
+     worker but did not lower the p50 over 5 rounds, and cost 6% on
+     `Connection: close` at 8 workers, so it was not adopted.
+3. **Single-file size**: `bin/pam` is 80.4 MB stripped against Rust's
+   12.5 MB, because it contains PHP, its 38 extensions, ICU's data (29.5 MB)
+   and libmagic's database (10.4 MB), which Rust ships as separate files.
+   The bundle a server installs is smaller: 114.8 MB against 136 MB.
 
 ## Machine and method
 
@@ -368,7 +562,10 @@ Memory is measured differently for each kind of stack:
 | 4 | 59 | 57 | 196 | 127 | 92 |
 | 8 | 69 | 69 | 209 | 168 | 113 |
 
-## Where C is not better, and why
+## Where C is not better, and why (round 1)
+
+Round 2 fixed items 1 and 5 and narrowed item 2; see "Where C is still not
+better (round 2)" above.
 
 1. **TLS with 1 worker** (HTTP/1.1 keep-alive 0.72x, HTTP/2 over TLS 0.71x,
    full handshakes 0.47x).
@@ -434,6 +631,1857 @@ Fixed in this round:
 - **Tooling startup**: `b269994d`, described above.
 
 ## Appendix: raw data
+
+### Round 2
+
+All 71 tooling commands, round 2 (C `build-pgo` against the bare Rust
+binary, medians of 5; `**` below 1.0x):
+
+| Command | C ms | Rust binary ms | C vs binary |
+|---|---:|---:|---:|
+| `--help` | 0.82 | 3.45 | 4.22x |
+| `--json-errors info --bogus` | 3.39 | 4.13 | 1.22x |
+| `--version` | 0.84 | 3.62 | 4.33x |
+| `-V` | 0.82 | 3.58 | 4.34x |
+| `apply pam.toml other.toml` | 3.61 | 3.62 | 1.00x |
+| `benchmark` | 3.27 | 3.21 | 0.98x ** |
+| `benchmark --help` | 3.58 | 3.75 | 1.05x |
+| `benchmark http://127.0.0.1:9/ --requests 0` | 3.52 | 3.71 | 1.06x |
+| `benchmark http://127.0.0.1:9/ --threads 4` | 3.54 | 3.69 | 1.04x |
+| `catalog --compat base.json candidate.json` | 3.41 | 3.94 | 1.16x |
+| `catalog --compat base.json candidate.json --json` | 3.56 | 3.51 | 0.98x ** |
+| `catalog --compat-schema` | 0.92 | 3.82 | 4.16x |
+| `catalog --json` | 0.87 | 3.65 | 4.21x |
+| `catalog --json extra` | 3.12 | 3.58 | 1.15x |
+| `catalog --schema` | 0.90 | 3.59 | 4.00x |
+| `catalog --validate bad.json` | 3.62 | 3.85 | 1.06x |
+| `catalog --validate base.json` | 3.40 | 3.57 | 1.05x |
+| `catalog --validate base.json --json` | 3.55 | 3.89 | 1.09x |
+| `clean --dry-run` | 3.90 | 3.52 | 0.90x ** |
+| `commands` | 3.50 | 3.93 | 1.13x |
+| `commands --json` | 3.51 | 3.68 | 1.05x |
+| `commands --names` | 3.38 | 3.83 | 1.13x |
+| `completion bash` | 0.90 | 3.46 | 3.85x |
+| `completion tcsh` | 3.33 | 3.71 | 1.11x |
+| `completion zsh` | 0.90 | 3.33 | 3.71x |
+| `connections server.php` | 10.35 | 29.83 | 2.88x |
+| `dev --help` | 3.40 | 3.52 | 1.04x |
+| `dev app` | 3.42 | 3.51 | 1.02x |
+| `doctor --bogus` | 3.38 | 3.49 | 1.03x |
+| `doctor --schema` | 3.57 | 3.60 | 1.01x |
+| `doctor --schema .` | 3.51 | 3.37 | 0.96x ** |
+| `doctor --validate inconsistent.json` | 3.57 | 3.67 | 1.03x |
+| `doctor --validate report.json` | 3.33 | 3.60 | 1.08x |
+| `doctor app` | 3.16 | 3.68 | 1.17x |
+| `extensions --json --toml` | 3.11 | 3.64 | 1.17x |
+| `extensions --no-dev --json app` | 34.70 | 74.77 | 2.15x |
+| `extensions --no-dev --toml app` | 36.20 | 73.78 | 2.04x |
+| `extensions app` | 36.97 | 76.22 | 2.06x |
+| `extensions stale` | 14.40 | 33.34 | 2.32x |
+| `fibers server.php` | 10.38 | 30.85 | 2.97x |
+| `frobnicate` | 0.85 | 3.46 | 4.05x |
+| `frobnicate` | 3.76 | 4.00 | 1.06x |
+| `help` | 0.81 | 3.82 | 4.70x |
+| `help distribution:desktop-report` | 0.83 | 3.48 | 4.20x |
+| `help distribution:sign` | 0.80 | 3.64 | 4.57x |
+| `help distribution:verify` | 0.87 | 4.06 | 4.66x |
+| `help self-update` | 0.82 | 3.83 | 4.65x |
+| `help start` | 0.83 | 3.54 | 4.28x |
+| `info` | 3.62 | 3.86 | 1.07x |
+| `info` | 4.06 | 4.01 | 0.99x ** |
+| `info --json` | 3.74 | 3.68 | 0.98x ** |
+| `logs --help` | 3.17 | 3.62 | 1.14x |
+| `logs ghost` | 3.72 | 4.07 | 1.09x |
+| `packages --json` | 3.73 | 3.68 | 0.99x ** |
+| `plan` | 4.16 | 3.68 | 0.88x ** |
+| `plan` | 4.25 | 3.79 | 0.89x ** |
+| `routes server.php` | 10.85 | 29.52 | 2.72x |
+| `support --manager --bogus` | 3.35 | 3.92 | 1.17x |
+| `support nosuch` | 3.37 | 3.28 | 0.97x ** |
+| `timeline` | 3.70 | 3.57 | 0.96x ** |
+| `timeline --help` | 3.40 | 3.66 | 1.08x |
+| `timeline snapshot.json` | 3.35 | 3.67 | 1.10x |
+| `timeline snapshot.json` | 3.64 | 3.81 | 1.05x |
+| `timeline snapshot.json --output trace.json` | 3.36 | 3.48 | 1.03x |
+| `top --frobnicate 1` | 3.35 | 3.85 | 1.15x |
+| `top --help` | 3.63 | 3.72 | 1.02x |
+| `top --iterations` | 3.61 | 3.53 | 0.98x ** |
+| `top --iterations 0` | 3.40 | 3.65 | 1.07x |
+| `top --lag-warn-ms 0` | 3.36 | 3.57 | 1.06x |
+| `top ftp://127.0.0.1:1 --iterations 1` | 3.40 | 3.67 | 1.08x |
+| `top http://127.0.0.1:1 http://127.0.0.1:2` | 3.49 | 3.56 | 1.02x |
+
+Round 2 drivers (`allbench.sh`, `tlsbench.sh`, `lvbench.sh`, `sanity.sh`,
+`membench.sh`, `toolbench.sh`) ran from a scratch directory. Every line
+carries the load average; `# gate` lines show the busy CPUs when a row
+started.
+
+<details><summary>Round 2 battery (HTTP, h2c, WS, Laravel, memory, scripts, tooling; its TLS rows were superseded by the run below)</summary>
+
+```
+# gate busy=3.1 load=10.01 waited=147s
+# start tls 2026-12-03T04:21:12Z load 10.01 13.18 12.72
+# gate busy=3.9 load=10.01 waited=1s
+tls r1 c w1 h1-keepalive 137937.18 436.00us 786.00us 0 cores 2.38 load 10.25 13.18 12.73
+tls r1 c w1 h1-handshake 8828.84 3.90ms 14.11ms 0 cores 2.15 load 10.25 13.18 12.73
+tls r1 c w1 h2-tls 124481 - - 0 cores 1.82 load 10.55 13.19 12.73
+# gate busy=3.5 load=9.90 waited=11s
+tls r1 rust w1 h1-keepalive 104559.00 598.00us 0.87ms 0 cores 1.90 load 9.99 12.94 12.66
+tls r1 rust w1 h1-handshake 8144.51 5.12ms 7.39ms 0 cores 1.09 load 9.99 12.94 12.66
+tls r1 rust w1 h2-tls 116261 - - 0 cores 1.94 load 9.83 12.85 12.63
+# gate busy=2.7 load=9.83 waited=1s
+tls r1 c0 w1 h1-keepalive 80514.05 783.00us 0.85ms 0 cores 0.98 load 9.52 12.74 12.60
+tls r1 c0 w1 h1-handshake 4773.65 6.62ms 8.98ms 0 cores 0.98 load 9.32 12.64 12.57
+tls r1 c0 w1 h2-tls 79437 - - 0 cores 0.99 load 9.32 12.64 12.57
+# gate busy=2.2 load=8.57 waited=6s
+tls r1 c w4 h1-keepalive 269846.40 173.00us 2.44ms 0 cores 6.09 load 9.08 12.42 12.49
+tls r1 c w4 h1-handshake 9378.56 1.56ms 14.70ms 0 cores 3.18 load 9.08 12.42 12.49
+tls r1 c w4 h2-tls 320232 - - 0 cores 6.77 load 10.12 12.58 12.54
+# gate busy=3.4 load=8.41 waited=36s
+tls r1 rust w4 h1-keepalive 220362.96 285.00us 1.05ms 0 cores 7.00 load 9.02 11.96 12.33
+tls r1 rust w4 h1-handshake 4039.62 5.37ms 11.26ms 0 cores 0.93 load 8.93 11.90 12.31
+tls r1 rust w4 h2-tls 226901 - - 0 cores 7.57 load 8.93 11.90 12.31
+# gate busy=1.5 load=9.63 waited=86s
+tls r1 c0 w4 h1-keepalive 277304.68 220.00us 374.00us 0 cores 3.84 load 9.66 11.46 12.12
+tls r1 c0 w4 h1-handshake 10840.28 1.35ms 11.85ms 0 cores 2.91 load 9.53 11.40 12.10
+tls r1 c0 w4 h2-tls 337980 - - 0 cores 3.88 load 9.73 11.41 12.10
+# gate busy=3.8 load=9.73 waited=1s
+tls r2 rust w1 h1-keepalive 107563.75 576.00us 816.00us 0 cores 1.91 load 9.67 11.37 12.08
+tls r2 rust w1 h1-handshake 8017.09 5.01ms 7.49ms 0 cores 1.11 load 9.67 11.37 12.08
+tls r2 rust w1 h2-tls 96419 - - 0 cores 1.94 load 9.53 11.32 12.06
+# gate busy=3.4 load=8.41 waited=41s
+tls r2 c0 w1 h1-keepalive 78226.51 805.00us 0.88ms 0 cores 0.98 load 7.97 10.69 11.81
+tls r2 c0 w1 h1-handshake 4398.91 7.22ms 10.42ms 0 cores 0.98 load 8.06 10.66 11.80
+tls r2 c0 w1 h2-tls 54129 - - 0 cores 0.98 load 8.06 10.66 11.80
+# gate busy=3.8 load=7.89 waited=6s
+tls r2 c w1 h1-keepalive 148157.12 408.00us 1.03ms 0 cores 2.46 load 8.46 10.66 11.78
+tls r2 c w1 h1-handshake 6947.01 4.84ms 16.03ms 0 cores 2.02 load 8.50 10.63 11.77
+tls r2 c w1 h2-tls 97583 - - 0 cores 1.88 load 8.50 10.63 11.77
+# gate busy=3.6 load=8.06 waited=1s
+tls r2 rust w4 h1-keepalive 214890.46 288.00us 466.00us 0 cores 7.19 load 8.30 10.51 11.72
+tls r2 rust w4 h1-handshake 3876.49 5.34ms 11.66ms 0 cores 0.89 load 8.30 10.51 11.72
+tls r2 rust w4 h2-tls 225382 - - 0 cores 7.60 load 8.91 10.60 11.74
+# gate busy=3.0 load=12.20 waited=36s
+tls r2 c0 w4 h1-keepalive 256258.17 190.00us 438.00us 0 cores 3.86 load 11.95 11.35 11.95
+tls r2 c0 w4 h1-handshake 10057.08 1.47ms 14.35ms 0 cores 3.02 load 12.03 11.38 11.96
+tls r2 c0 w4 h2-tls 270412 - - 0 cores 3.86 load 12.03 11.38 11.96
+# gate busy=3.7 load=12.03 waited=1s
+tls r2 c w4 h1-keepalive 257332.48 193.00us 3.19ms 0 cores 5.98 load 11.87 11.36 11.95
+tls r2 c w4 h1-handshake 8754.46 1.90ms 11.34ms 0 cores 2.83 load 11.88 11.37 11.95
+tls r2 c w4 h2-tls 324749 - - 0 cores 6.80 load 12.13 11.43 11.97
+# gate busy=3.9 load=9.91 waited=241s
+tls r3 c0 w1 h1-keepalive 86099.13 723.00us 1.22ms 0 cores 0.98 load 9.83 11.27 11.83
+tls r3 c0 w1 h1-handshake 5332.49 6.12ms 11.31ms 0 cores 0.98 load 9.83 11.27 11.83
+tls r3 c0 w1 h2-tls 82967 - - 0 cores 0.98 load 9.69 11.22 11.81
+# gate busy=3.8 load=9.31 waited=6s
+tls r3 c w1 h1-keepalive 142480.59 440.00us 658.00us 0 cores 2.32 load 9.45 11.11 11.77
+tls r3 c w1 h1-handshake 8876.94 4.39ms 11.49ms 0 cores 2.13 load 9.57 11.11 11.77
+tls r3 c w1 h2-tls 117548 - - 0 cores 1.86 load 9.57 11.11 11.77
+# gate busy=2.7 load=9.10 waited=11s
+tls r3 rust w1 h1-keepalive 99220.05 626.00us 1.14ms 0 cores 1.88 load 8.85 10.88 11.68
+tls r3 rust w1 h1-handshake 7791.08 4.87ms 7.45ms 0 cores 1.11 load 8.70 10.81 11.65
+tls r3 rust w1 h2-tls 114264 - - 0 cores 1.96 load 8.57 10.75 11.63
+# gate busy=3.7 load=8.57 waited=1s
+tls r3 c0 w4 h1-keepalive 314947.89 182.00us 303.00us 0 cores 3.83 load 9.00 10.80 11.64
+tls r3 c0 w4 h1-handshake 10520.23 1.37ms 12.53ms 0 cores 2.67 load 9.00 10.80 11.64
+tls r3 c0 w4 h2-tls 248922 - - 0 cores 3.89 load 9.32 10.84 11.65
+# gate busy=2.7 load=9.32 waited=1s
+tls r3 c w4 h1-keepalive 258042.19 209.00us 3.02ms 0 cores 6.11 load 10.02 10.96 11.68
+tls r3 c w4 h1-handshake 9010.50 1.56ms 10.04ms 0 cores 2.92 load 10.10 10.96 11.68
+tls r3 c w4 h2-tls 324537 - - 0 cores 7.05 load 10.10 10.96 11.68
+# gate busy=2.9 load=7.96 waited=42s
+tls r3 rust w4 h1-keepalive 201854.33 289.00us 2.58ms 0 cores 6.31 load 7.96 10.30 11.42
+tls r3 rust w4 h1-handshake 4383.42 4.99ms 10.52ms 0 cores 0.81 load 8.04 10.28 11.41
+tls r3 rust w4 h2-tls 237249 - - 0 cores 7.70 load 8.44 10.33 11.42
+# gate busy=3.2 load=8.44 waited=1s
+tls r4 c w1 h1-keepalive 135828.61 458.00us 772.00us 0 cores 2.39 load 8.32 10.27 11.40
+tls r4 c w1 h1-handshake 8985.32 4.22ms 11.65ms 0 cores 2.06 load 8.32 10.27 11.40
+tls r4 c w1 h2-tls 124902 - - 0 cores 1.86 load 8.86 10.35 11.42
+# gate busy=4.3 load=7.93 waited=31s
+tls r4 rust w1 h1-keepalive 106328.40 579.00us 0.93ms 0 cores 1.93 load 8.01 9.99 11.26
+tls r4 rust w1 h1-handshake 8637.25 4.17ms 6.61ms 0 cores 1.13 load 8.01 9.96 11.24
+tls r4 rust w1 h2-tls 98662 - - 0 cores 1.94 load 8.01 9.96 11.24
+# gate busy=3.2 load=8.01 waited=1s
+tls r4 c0 w1 h1-keepalive 75635.41 826.00us 0.97ms 0 cores 0.98 load 7.61 9.84 11.19
+tls r4 c0 w1 h1-handshake 4540.47 6.92ms 9.40ms 0 cores 0.98 load 11.00 10.51 11.40
+tls r4 c0 w1 h2-tls 74201 - - 0 cores 0.99 load 10.92 10.50 11.39
+# gate busy=3.1 load=7.95 waited=61s
+tls r4 c w4 h1-keepalive 278291.42 180.00us 3.12ms 0 cores 6.09 load 8.35 9.81 11.10
+tls r4 c w4 h1-handshake 9940.04 1.43ms 9.81ms 0 cores 2.98 load 8.35 9.81 11.10
+tls r4 c w4 h2-tls 319538 - - 0 cores 6.80 load 8.72 9.87 11.11
+# gate busy=0.9 load=8.72 waited=1s
+tls r4 rust w4 h1-keepalive 219839.08 302.00us 817.00us 0 cores 7.23 load 8.67 9.84 11.09
+tls r4 rust w4 h1-handshake 4173.77 5.15ms 11.67ms 0 cores 0.80 load 8.29 9.74 11.05
+tls r4 rust w4 h2-tls 216443 - - 0 cores 7.36 load 8.29 9.74 11.05
+# gate busy=2.7 load=7.87 waited=1s
+tls r4 c0 w4 h1-keepalive 259357.90 206.00us 372.00us 0 cores 3.83 load 7.87 9.63 11.01
+tls r4 c0 w4 h1-handshake 10119.08 1.40ms 13.66ms 0 cores 2.86 load 7.64 9.55 10.97
+tls r4 c0 w4 h2-tls 330635 - - 0 cores 3.86 load 7.59 9.51 10.95
+# gate busy=2.3 load=7.59 waited=1s
+tls r5 rust w1 h1-keepalive 96940.59 658.00us 795.00us 0 cores 1.87 load 7.30 9.41 10.91
+tls r5 rust w1 h1-handshake 7729.64 5.25ms 7.54ms 0 cores 1.09 load 7.30 9.41 10.91
+tls r5 rust w1 h2-tls 107499 - - 0 cores 1.95 load 7.20 9.36 10.89
+# gate busy=2.0 load=7.20 waited=1s
+tls r5 c0 w1 h1-keepalive 83490.60 743.00us 1.11ms 0 cores 0.98 load 7.18 9.32 10.87
+tls r5 c0 w1 h1-handshake 5050.23 6.27ms 8.73ms 0 cores 0.98 load 6.84 9.21 10.82
+tls r5 c0 w1 h2-tls 78161 - - 0 cores 0.98 load 6.84 9.21 10.82
+# gate busy=2.3 load=6.38 waited=1s
+tls r5 c w1 h1-keepalive 135577.05 457.00us 1.11ms 0 cores 2.39 load 6.38 9.08 10.77
+tls r5 c w1 h1-handshake 8339.12 4.38ms 13.61ms 0 cores 2.08 load 6.83 9.13 10.78
+tls r5 c w1 h2-tls 124819 - - 0 cores 1.86 load 6.68 9.06 10.75
+# gate busy=1.7 load=6.68 waited=1s
+tls r5 rust w4 h1-keepalive 211188.53 292.00us 1.16ms 0 cores 7.15 load 6.95 9.07 10.74
+tls r5 rust w4 h1-handshake 4264.24 4.41ms 10.44ms 0 cores 0.91 load 6.95 9.07 10.74
+tls r5 rust w4 h2-tls 212308 - - 0 cores 7.47 load 7.27 9.10 10.74
+# gate busy=1.3 load=7.27 waited=1s
+tls r5 c0 w4 h1-keepalive 259610.43 165.00us 459.00us 0 cores 3.87 load 7.33 9.09 10.73
+tls r5 c0 w4 h1-handshake 10684.03 1.36ms 9.92ms 0 cores 2.73 load 7.30 9.05 10.71
+tls r5 c0 w4 h2-tls 328198 - - 0 cores 3.88 load 7.30 9.05 10.71
+# gate busy=4.1 load=6.88 waited=1s
+tls r5 c w4 h1-keepalive 280470.53 188.00us 3.03ms 0 cores 6.39 load 6.88 8.93 10.66
+tls r5 c w4 h1-handshake 7013.05 2.18ms 3.29ms 0 cores 2.08 load 7.29 8.99 10.67
+tls r5 c w4 h2-tls 311434 - - 0 cores 6.95 load 7.43 8.99 10.66
+# gate busy=1.7 load=7.43 waited=1s
+# start laravel 2026-12-03T04:37:03Z load 7.43 8.99 10.66
+# gate busy=3.5 load=7.43 waited=1s
+laravel r1 c w8 db 10562.41 6.66ms 9.29ms 0 load 7.79 9.04 10.67
+# gate busy=1.5 load=7.79 waited=1s
+laravel r1 rust w8 db 9736.86 6.00ms 11.54ms 0 load 8.05 9.07 10.67
+# gate busy=4.4 load=7.64 waited=6s
+laravel r2 rust w8 db 9684.79 6.04ms 13.17ms 0 load 8.39 9.10 10.66
+# gate busy=3.3 load=8.39 waited=1s
+laravel r2 c w8 db 10464.44 6.14ms 12.64ms 0 load 8.44 9.10 10.65
+# gate busy=2.5 load=8.44 waited=1s
+laravel r3 c w8 db 10384.88 5.69ms 9.41ms 0 load 8.57 9.12 10.65
+# gate busy=2.6 load=8.20 waited=1s
+laravel r3 rust w8 db 9764.87 5.92ms 12.16ms 0 load 8.20 9.03 10.61
+# gate busy=5.4 load=7.95 waited=1s
+laravel r4 rust w8 db 9808.16 5.86ms 11.81ms 0 load 8.27 9.01 10.59
+# gate busy=2.5 load=8.01 waited=6s
+laravel r4 c w8 db 10714.42 7.37ms 8.98ms 0 load 8.33 9.00 10.57
+# gate busy=2.9 load=8.33 waited=1s
+laravel r5 c w8 db 10405.95 5.86ms 9.83ms 0 load 8.46 9.01 10.56
+# gate busy=2.1 load=8.46 waited=1s
+laravel r5 rust w8 db 9578.96 6.27ms 12.35ms 0 load 8.75 9.06 10.57
+# gate busy=3.1 load=11.10 waited=217s
+laravel r6 rust w8 db 10142.88 5.97ms 11.33ms 0 load 11.09 10.54 10.87
+# gate busy=3.6 load=11.09 waited=1s
+laravel r6 c w8 db 10805.67 6.49ms 9.05ms 0 load 11.33 10.60 10.89
+# gate busy=2.4 load=11.30 waited=36s
+laravel r7 c w8 db 11047.19 5.58ms 9.30ms 0 load 11.60 10.73 10.92
+# gate busy=3.4 load=10.17 waited=61s
+laravel r7 rust w8 db 10231.26 5.93ms 11.36ms 0 load 9.84 10.47 10.82
+# gate busy=3.7 load=8.31 waited=61s
+laravel r8 rust w8 db 10630.45 5.57ms 11.23ms 0 load 8.31 9.96 10.62
+# gate busy=4.1 load=7.97 waited=1s
+laravel r8 c w8 db 11220.28 6.20ms 9.00ms 0 load 8.45 9.93 10.61
+# gate busy=3.4 load=8.06 waited=11s
+laravel r9 c w8 db 11114.72 5.02ms 10.77ms 0 load 8.38 9.83 10.56
+# gate busy=3.1 load=8.38 waited=1s
+laravel r9 rust w8 db 10331.38 5.72ms 11.41ms 0 load 8.51 9.84 10.56
+# gate busy=3.0 load=7.98 waited=6s
+# start laravel4 2026-12-03T04:45:19Z load 7.98 9.71 10.52
+# gate busy=3.7 load=7.98 waited=1s
+laravel r1 c w4 text 11869.42 5.18ms 7.44ms 0 load 7.99 9.68 10.50
+laravel r1 c w4 db 7771.28 8.17ms 9.50ms 0 load 7.99 9.65 10.49
+# gate busy=2.9 load=7.99 waited=1s
+laravel r1 rust w4 text 10625.67 5.68ms 10.93ms 0 load 8.15 9.65 10.48
+laravel r1 rust w4 db 7276.66 8.26ms 15.95ms 0 load 8.06 9.61 10.47
+# gate busy=3.7 load=8.06 waited=1s
+laravel r2 rust w4 text 10455.00 5.67ms 11.00ms 0 load 8.05 9.58 10.45
+laravel r2 rust w4 db 7138.09 9.07ms 18.74ms 0 load 7.97 9.54 10.43
+# gate busy=6.1 load=7.97 waited=1s
+laravel r2 c w4 text 12028.14 5.36ms 7.33ms 0 load 8.13 9.55 10.43
+laravel r2 c w4 db 7704.69 8.47ms 9.99ms 0 load 8.84 9.67 10.47
+# gate busy=3.9 load=8.75 waited=26s
+laravel r3 c w4 text 12051.12 5.18ms 7.09ms 0 load 8.69 9.57 10.41
+laravel r3 c w4 db 7719.43 8.34ms 11.24ms 0 load 8.48 9.51 10.38
+# gate busy=1.0 load=8.48 waited=1s
+laravel r3 rust w4 text 10683.82 5.67ms 10.61ms 0 load 8.60 9.52 10.38
+laravel r3 rust w4 db 7140.37 8.29ms 15.81ms 0 load 8.60 9.52 10.38
+# gate busy=0.4 load=7.91 waited=1s
+laravel r4 rust w4 text 10598.88 5.62ms 10.77ms 0 load 7.92 9.34 10.31
+laravel r4 rust w4 db 7147.13 8.41ms 16.06ms 0 load 7.92 9.34 10.31
+# gate busy=0.1 load=7.28 waited=1s
+laravel r4 c w4 text 11947.32 4.90ms 6.89ms 0 load 7.28 9.18 10.26
+laravel r4 c w4 db 7559.91 7.95ms 16.20ms 0 load 7.26 9.15 10.24
+# gate busy=0.4 load=7.26 waited=1s
+laravel r5 c w4 text 11939.62 5.69ms 6.45ms 0 load 6.84 9.03 10.19
+laravel r5 c w4 db 7758.86 9.05ms 10.05ms 0 load 6.69 8.96 10.17
+# gate busy=0.6 load=6.69 waited=1s
+laravel r5 rust w4 text 10583.81 5.63ms 10.47ms 0 load 6.47 8.88 10.13
+laravel r5 rust w4 db 7391.14 8.20ms 15.81ms 0 load 6.52 8.85 10.12
+# gate busy=0.4 load=6.52 waited=1s
+# start sanity 2026-12-03T04:47:21Z load 6.52 8.85 10.12
+# gate busy=0.3 load=6.00 waited=1s
+http r1 c w1 text 104239.06 603.00us 699.00us 0 load 6.00 8.70 10.06
+http r1 c w1 json 102269.85 623.00us 688.00us 0 load 5.68 8.59 10.02
+h2c r1 c w1 text 101914 - - - load 5.62 8.53 9.99
+# gate busy=1.2 load=5.62 waited=1s
+http r1 c w4 text 384555.80 138.00us 344.00us 0 load 5.89 8.54 9.99
+http r1 c w4 json 383730.32 149.00us 311.00us 0 load 5.90 8.50 9.96
+h2c r1 c w4 text 418536 - - - load 5.91 8.45 9.94
+# gate busy=1.5 load=5.91 waited=1s
+http r1 c w8 text 524575.68 101.00us 212.00us 0 load 6.24 8.48 9.94
+http r1 c w8 json 394545.76 76.00us 175.00us 0 load 6.70 8.54 9.95
+# gate busy=2.3 load=6.70 waited=1s
+ws r1 c w1 c1 79858 0.012 0.018 0 load 6.16 8.40 9.90
+ws r1 c w1 c64 200928 0.317 0.352 0 load 6.16 8.40 9.90
+# gate busy=2.5 load=5.99 waited=1s
+http r1 rust w1 text 72926.44 827.00us 1.41ms 0 load 5.99 8.32 9.87
+http r1 rust w1 json 64312.79 0.95ms 1.59ms 0 load 5.67 8.22 9.83
+h2c r1 rust w1 text 84230 - - - load 5.45 8.13 9.79
+# gate busy=0.4 load=5.45 waited=1s
+http r1 rust w4 text 240925.52 245.00us 572.00us 0 load 5.42 8.08 9.76
+http r1 rust w4 json 243444.50 249.00us 409.00us 0 load 5.38 8.03 9.74
+h2c r1 rust w4 text 321187 - - - load 5.51 8.01 9.72
+# gate busy=0.6 load=5.51 waited=1s
+http r1 rust w8 text 260170.67 235.00us 357.00us 0 load 6.03 8.08 9.73
+http r1 rust w8 json 236062.40 257.00us 1.74ms 0 load 6.43 8.13 9.74
+# gate busy=2.2 load=6.43 waited=1s
+ws r1 rust w1 c1 64001 0.015 0.025 0 load 6.40 8.09 9.72
+ws r1 rust w1 c64 162210 0.389 0.483 0 load 6.77 8.14 9.73
+# gate busy=2.9 load=6.77 waited=1s
+http r2 rust w1 text 72164.94 848.00us 1.41ms 0 load 9.75 8.73 9.91
+http r2 rust w1 json 69264.86 0.88ms 1.47ms 0 load 9.75 8.73 9.91
+h2c r2 rust w1 text 84763 - - - load 10.81 8.97 9.98
+# gate busy=3.9 load=10.28 waited=16s
+http r2 rust w4 text 233621.49 245.00us 702.00us 0 load 10.34 8.99 9.97
+http r2 rust w4 json 244442.70 249.00us 438.00us 0 load 11.03 9.15 10.02
+h2c r2 rust w4 text 324692 - - - load 11.35 9.25 10.04
+# gate busy=3.2 load=11.35 waited=1s
+http r2 rust w8 text 258669.63 239.00us 372.00us 0 load 11.72 9.36 10.08
+http r2 rust w8 json 239642.12 261.00us 410.00us 0 load 12.31 9.52 10.12
+# gate busy=2.8 load=12.31 waited=1s
+ws r2 rust w1 c1 70380 0.013 0.022 0 load 12.76 9.66 10.17
+ws r2 rust w1 c64 161844 0.387 0.557 0 load 14.46 10.07 10.29
+# gate busy=2.6 load=14.46 waited=1s
+http r2 c w1 text 93667.42 678.00us 770.00us 0 load 14.35 10.12 10.31
+http r2 c w1 json 90529.46 696.00us 808.00us 0 load 13.84 10.08 10.30
+h2c r2 c w1 text 92885 - - - load 13.84 10.08 10.30
+# gate busy=3.3 load=11.86 waited=11s
+http r2 c w4 text 418712.23 155.00us 304.00us 0 load 11.63 9.82 10.20
+http r2 c w4 json 340633.33 167.00us 364.00us 0 load 11.63 9.82 10.20
+h2c r2 c w4 text 419584 - - - load 11.82 9.89 10.22
+# gate busy=3.3 load=10.99 waited=11s
+http r2 c w8 text 402301.78 119.00us 818.00us 0 load 11.31 9.86 10.21
+http r2 c w8 json 520676.42 114.00us 188.00us 0 load 11.61 9.95 10.24
+# gate busy=3.3 load=11.61 waited=1s
+ws r2 c w1 c1 81760 0.012 0.020 0 load 11.40 9.93 10.23
+ws r2 c w1 c64 185947 0.343 0.498 0 load 11.05 9.88 10.21
+# gate busy=3.5 load=13.29 waited=6s
+http r3 c w1 text 106222.67 596.00us 680.00us 0 load 14.06 10.58 10.43
+http r3 c w1 json 102909.14 620.00us 652.00us 0 load 15.34 10.90 10.54
+h2c r3 c w1 text 102548 - - - load 16.52 11.22 10.64
+# gate busy=2.6 load=17.43 waited=6s
+http r3 c w4 text 433750.85 152.00us 266.00us 0 load 18.84 11.89 10.87
+http r3 c w4 json 406568.96 134.00us 262.00us 0 load 18.84 11.89 10.87
+h2c r3 c w4 text 420976 - - - load 18.13 11.85 10.86
+# gate busy=3.7 load=15.09 waited=16s
+http r3 c w8 text 548984.37 104.00us 174.00us 0 load 14.37 11.39 10.73
+http r3 c w8 json 474305.34 112.00us 1.09ms 0 load 14.58 11.49 10.77
+# gate busy=2.9 load=14.58 waited=1s
+ws r3 c w1 c1 85663 0.011 0.018 0 load 17.01 12.04 10.95
+ws r3 c w1 c64 191827 0.332 0.439 0 load 16.37 11.99 10.94
+# gate busy=3.6 load=16.37 waited=1s
+http r3 rust w1 text 67008.62 0.91ms 1.56ms 0 load 20.51 12.92 11.25
+http r3 rust w1 json 68479.85 0.89ms 1.49ms 0 load 23.75 13.72 11.51
+h2c r3 rust w1 text 80593 - - - load 27.45 14.66 11.83
+# gate busy=3.4 load=27.45 waited=1s
+http r3 rust w4 text 260554.65 236.00us 388.00us 0 load 26.62 14.69 11.85
+http r3 rust w4 json 243006.38 258.00us 420.00us 0 load 25.45 14.65 11.86
+h2c r3 rust w4 text 318783 - - - load 25.45 14.65 11.86
+# gate busy=2.3 load=28.77 waited=1s
+http r3 rust w8 text 256098.99 240.00us 472.00us 0 load 28.77 15.52 12.15
+http r3 rust w8 json 240586.10 256.00us 444.00us 0 load 32.56 16.52 12.50
+# gate busy=2.3 load=30.83 waited=1s
+ws r3 rust w1 c1 66541 0.014 0.023 0 load 30.83 16.43 12.49
+ws r3 rust w1 c64 172721 0.360 0.454 0 load 30.92 16.69 12.59
+# gate busy=2.4 load=30.92 waited=1s
+http r4 rust w1 text 68248.95 0.90ms 1.49ms 0 load 28.93 16.51 12.56
+http r4 rust w1 json 70038.20 0.87ms 1.46ms 0 load 30.61 17.07 12.76
+h2c r4 rust w1 text 87590 - - - load 30.73 17.32 12.86
+# gate busy=3.0 load=30.73 waited=1s
+http r4 rust w4 text 251475.96 246.00us 411.00us 0 load 29.95 17.38 12.91
+http r4 rust w4 json 231107.48 261.00us 508.00us 0 load 28.59 17.31 12.91
+h2c r4 rust w4 text 306028 - - - load 27.18 17.20 12.90
+# gate busy=3.9 load=27.57 waited=6s
+http r4 rust w8 text 253958.81 237.00us 2.11ms 0 load 28.80 17.87 13.16
+http r4 rust w8 json 243013.87 255.00us 401.00us 0 load 30.10 18.32 13.33
+# gate busy=3.7 load=26.24 waited=11s
+ws r4 rust w1 c1 65680 0.015 0.024 0 load 24.46 17.65 13.19
+ws r4 rust w1 c64 156534 0.400 0.480 0 load 24.46 17.65 13.19
+# gate busy=3.3 load=22.98 waited=1s
+http r4 c w1 text 88602.74 663.00us 1.28ms 0 load 22.98 17.46 13.15
+http r4 c w1 json 93836.37 671.00us 1.09ms 0 load 21.94 17.33 13.14
+h2c r4 c w1 text 92571 - - - load 21.23 17.26 13.14
+# gate busy=3.8 load=15.36 waited=36s
+http r4 c w4 text 361889.33 163.00us 396.00us 0 load 15.01 16.16 12.94
+http r4 c w4 json 304346.90 210.00us 326.00us 0 load 15.09 16.16 12.95
+h2c r4 c w4 text 333934 - - - load 14.60 16.04 12.93
+# gate busy=3.0 load=14.60 waited=1s
+http r4 c w8 text 446945.74 124.00us 2.70ms 0 load 14.96 16.09 12.97
+http r4 c w8 json 498448.33 119.00us 186.00us 0 load 15.68 16.22 13.02
+# gate busy=2.7 load=15.68 waited=1s
+ws r4 c w1 c1 84380 0.011 0.019 0 load 14.67 16.00 12.97
+ws r4 c w1 c64 198922 0.319 0.368 0 load 14.67 16.00 12.97
+# gate busy=2.9 load=13.81 waited=1s
+http r5 c w1 text 97417.76 661.00us 765.00us 0 load 13.02 15.60 12.87
+http r5 c w1 json 98360.81 638.00us 837.00us 0 load 13.02 15.60 12.87
+h2c r5 c w1 text 100887 - - - load 12.46 15.44 12.84
+# gate busy=2.7 load=12.46 waited=1s
+http r5 c w4 text 403155.05 144.00us 302.00us 0 load 12.18 15.34 12.82
+http r5 c w4 json 361829.74 174.00us 329.00us 0 load 12.17 15.28 12.81
+h2c r5 c w4 text 396472 - - - load 11.84 15.16 12.79
+# gate busy=3.2 load=11.13 waited=6s
+http r5 c w8 text 527303.84 113.00us 171.00us 0 load 11.28 14.93 12.73
+http r5 c w8 json 403970.52 106.00us 1.67ms 0 load 11.34 14.88 12.73
+# gate busy=3.6 load=9.95 waited=16s
+ws r5 c w1 c1 86903 0.011 0.018 0 load 9.71 14.27 12.58
+ws r5 c w1 c64 194586 0.324 0.401 0 load 9.98 14.25 12.58
+# gate busy=2.9 load=9.98 waited=1s
+http r5 rust w1 text 64504.83 0.95ms 1.57ms 0 load 9.98 14.18 12.56
+http r5 rust w1 json 57171.30 1.09ms 1.85ms 0 load 9.98 14.11 12.55
+h2c r5 rust w1 text 74257 - - - load 9.98 14.11 12.55
+# gate busy=5.3 load=7.87 waited=51s
+http r5 rust w4 text 176052.26 353.00us 606.00us 0 load 7.87 12.87 12.22
+http r5 rust w4 json 173490.96 323.00us 659.00us 0 load 8.76 12.97 12.25
+h2c r5 rust w4 text 239985 - - - load 8.70 12.89 12.23
+# gate busy=7.5 load=7.91 waited=21s
+http r5 rust w8 text 250669.06 245.00us 405.00us 0 load 8.48 12.48 12.11
+http r5 rust w8 json 216901.03 268.00us 3.09ms 0 load 8.84 12.49 12.12
+# gate busy=6.3 load=7.99 waited=16s
+ws r5 rust w1 c1 45441 0.022 0.031 0 load 7.99 12.05 11.98
+ws r5 rust w1 c64 153391 0.407 0.576 0 load 8.07 12.00 11.96
+# gate busy=2.5 load=8.07 waited=1s
+# start memory 2026-12-03T04:58:35Z load 8.07 12.00 11.96
+# gate busy=3.9 load=7.83 waited=6s
+mem r1 c w1-idle 23.4 21.2 load 7.44
+mem r1 c w1-loaded 24.6 22.4 load 7.44
+# gate busy=3.2 load=7.24 waited=1s
+mem r1 c w4-idle 102.0 27.3 load 7.24
+mem r1 c w4-loaded 105.9 30.7 load 7.70
+# gate busy=6.0 load=7.70 waited=1s
+mem r1 rust w1-idle 48.0 45.8 load 7.70
+mem r1 rust w1-loaded 50.5 48.2 load 7.49
+# gate busy=3.0 load=7.49 waited=1s
+mem r1 rust w4-idle 158.3 57.8 load 7.49
+mem r1 rust w4-loaded 163.3 60.4 load 7.77
+# gate busy=3.5 load=7.77 waited=1s
+mem r2 rust w1-idle 48.1 45.8 load 7.47
+mem r2 rust w1-loaded 50.5 48.3 load 7.47
+# gate busy=8.8 load=7.83 waited=1s
+mem r2 rust w4-idle 157.0 57.8 load 7.83
+mem r2 rust w4-loaded 161.2 60.4 load 8.40
+# gate busy=3.3 load=8.29 waited=6s
+mem r2 c w1-idle 23.4 21.2 load 8.29
+mem r2 c w1-loaded 24.6 22.4 load 8.03
+# gate busy=4.3 load=7.95 waited=6s
+mem r2 c w4-idle 101.9 27.3 load 7.95
+mem r2 c w4-loaded 105.8 30.2 load 8.03
+# gate busy=2.8 load=8.03 waited=1s
+mem r3 c w1-idle 23.4 21.2 load 7.95
+mem r3 c w1-loaded 24.6 22.4 load 7.95
+# gate busy=4.2 load=7.79 waited=1s
+mem r3 c w4-idle 102.7 27.6 load 7.79
+mem r3 c w4-loaded 106.1 31.1 load 8.21
+# gate busy=3.1 load=7.85 waited=16s
+mem r3 rust w1-idle 48.2 46.1 load 7.85
+mem r3 rust w1-loaded 50.7 48.6 load 7.62
+# gate busy=1.8 load=7.62 waited=1s
+mem r3 rust w4-idle 156.4 58.0 load 7.62
+mem r3 rust w4-loaded 160.6 60.7 load 7.41
+# gate busy=1.2 load=7.41 waited=1s
+# start scripts 2026-12-03T05:00:21Z load 7.41 10.65 11.48
+# gate busy=1.1 load=7.41 waited=1s
+script r1 hello.php c 9.99
+script r1 hello.php rust 28.42
+script r1 -r_echo1 c 9.50
+script r1 -r_echo1 rust 27.82
+script r1 cpu.php_20 c 165.76
+script r1 cpu.php_20 rust 193.84
+# load 6.89 10.43 11.40
+# gate busy=2.9 load=6.89 waited=1s
+script r2 hello.php c 9.81
+script r2 hello.php rust 31.11
+script r2 -r_echo1 c 10.42
+script r2 -r_echo1 rust 30.01
+script r2 cpu.php_20 c 174.07
+script r2 cpu.php_20 rust 208.76
+# load 6.66 10.33 11.36
+# gate busy=1.9 load=6.66 waited=1s
+script r3 hello.php c 9.66
+script r3 hello.php rust 29.28
+script r3 -r_echo1 c 9.76
+script r3 -r_echo1 rust 28.37
+script r3 cpu.php_20 c 176.58
+script r3 cpu.php_20 rust 207.16
+# load 6.28 10.19 11.31
+# gate busy=1.0 load=6.28 waited=1s
+script r4 hello.php c 8.92
+script r4 hello.php rust 30.27
+script r4 -r_echo1 c 10.24
+script r4 -r_echo1 rust 28.98
+script r4 cpu.php_20 c 178.11
+script r4 cpu.php_20 rust 210.96
+# load 5.93 9.98 11.23
+# gate busy=1.2 load=5.93 waited=1s
+script r5 hello.php c 9.58
+script r5 hello.php rust 27.96
+script r5 -r_echo1 c 10.93
+script r5 -r_echo1 rust 30.05
+script r5 cpu.php_20 c 172.89
+script r5 cpu.php_20 rust 211.54
+# load 5.54 9.83 11.18
+# gate busy=0.3 load=5.54 waited=1s
+# start tooling 2026-12-03T05:00:55Z load 5.54 9.83 11.18
+# gate busy=1.6 load=5.54 waited=1s
+tool r1 cli-a-catalog-compat c 3.686 load 5.54
+tool r1 cli-a-catalog-compat rust 4.250 load 5.54
+# gate busy=1.8 load=5.25 waited=1s
+tool r1 cli-a-catalog-compat-json c 3.771 load 5.25
+tool r1 cli-a-catalog-compat-json rust 3.993 load 5.25
+# gate busy=1.7 load=5.25 waited=1s
+tool r1 cli-a-catalog-compat-schema c 0.918 load 5.25
+tool r1 cli-a-catalog-compat-schema rust 3.818 load 5.25
+# gate busy=0.6 load=5.25 waited=1s
+tool r1 cli-a-catalog-json c 0.867 load 5.25
+tool r1 cli-a-catalog-json rust 3.707 load 5.25
+# gate busy=1.0 load=5.25 waited=1s
+tool r1 cli-a-catalog-schema c 0.986 load 5.25
+tool r1 cli-a-catalog-schema rust 3.767 load 5.25
+# gate busy=2.1 load=5.25 waited=1s
+tool r1 cli-a-catalog-usage c 2.866 load 5.07
+tool r1 cli-a-catalog-usage rust 3.139 load 5.07
+# gate busy=4.3 load=5.07 waited=1s
+tool r1 cli-a-catalog-validate c 2.898 load 5.07
+tool r1 cli-a-catalog-validate rust 3.521 load 5.07
+# gate busy=2.1 load=5.07 waited=1s
+tool r1 cli-a-catalog-validate-invalid c 3.479 load 5.07
+tool r1 cli-a-catalog-validate-invalid rust 4.312 load 5.07
+# gate busy=2.0 load=5.07 waited=1s
+tool r1 cli-a-catalog-validate-json c 2.932 load 5.07
+tool r1 cli-a-catalog-validate-json rust 3.642 load 5.07
+# gate busy=2.2 load=5.07 waited=1s
+tool r1 cli-a-clean-dry-run c 3.149 load 5.07
+tool r1 cli-a-clean-dry-run rust 3.369 load 5.07
+# gate busy=0.8 load=4.67 waited=1s
+tool r1 cli-a-commands c 3.495 load 4.67
+tool r1 cli-a-commands rust 3.670 load 4.67
+# gate busy=0.9 load=4.67 waited=1s
+tool r1 cli-a-commands-json c 3.561 load 4.67
+tool r1 cli-a-commands-json rust 3.679 load 4.67
+# gate busy=0.7 load=4.67 waited=1s
+tool r1 cli-a-commands-names c 3.628 load 4.67
+tool r1 cli-a-commands-names rust 3.826 load 4.67
+# gate busy=1.2 load=4.67 waited=1s
+tool r1 cli-a-completion-bash c 0.924 load 4.67
+tool r1 cli-a-completion-bash rust 3.461 load 4.67
+# gate busy=1.2 load=4.37 waited=1s
+tool r1 cli-a-completion-error c 3.316 load 4.37
+tool r1 cli-a-completion-error rust 3.713 load 4.37
+# gate busy=0.7 load=4.37 waited=1s
+tool r1 cli-a-completion-zsh c 0.869 load 4.37
+tool r1 cli-a-completion-zsh rust 3.331 load 4.37
+# gate busy=0.5 load=4.37 waited=1s
+tool r1 cli-a-doctor-invalid-manifest c 3.152 load 4.37
+tool r1 cli-a-doctor-invalid-manifest rust 3.536 load 4.37
+# gate busy=0.8 load=4.37 waited=1s
+tool r1 cli-a-doctor-schema c 3.633 load 4.37
+tool r1 cli-a-doctor-schema rust 3.505 load 4.37
+# gate busy=2.9 load=4.10 waited=1s
+tool r1 cli-a-doctor-schema-alone c 3.202 load 4.10
+tool r1 cli-a-doctor-schema-alone rust 3.369 load 4.10
+# gate busy=1.0 load=4.10 waited=1s
+tool r1 cli-a-doctor-unknown-option c 3.517 load 4.10
+tool r1 cli-a-doctor-unknown-option rust 3.238 load 4.10
+# gate busy=0.8 load=4.10 waited=1s
+tool r1 cli-a-doctor-validate c 3.362 load 4.10
+tool r1 cli-a-doctor-validate rust 2.945 load 4.10
+# gate busy=3.3 load=4.10 waited=1s
+tool r1 cli-a-doctor-validate-invalid c 3.574 load 4.10
+tool r1 cli-a-doctor-validate-invalid rust 3.826 load 4.10
+# gate busy=7.9 load=4.33 waited=1s
+tool r1 cli-a-extensions c 38.116 load 4.33
+tool r1 cli-a-extensions rust 84.841 load 4.33
+# gate busy=9.7 load=4.33 waited=1s
+tool r1 cli-a-extensions-exclusive c 3.976 load 4.33
+tool r1 cli-a-extensions-exclusive rust 4.077 load 4.33
+# gate busy=7.9 load=4.33 waited=1s
+tool r1 cli-a-extensions-json c 39.755 load 4.95
+tool r1 cli-a-extensions-json rust 79.658 load 4.95
+# gate busy=7.9 load=4.95 waited=1s
+tool r1 cli-a-extensions-stale c 16.594 load 4.95
+tool r1 cli-a-extensions-stale rust 36.187 load 4.95
+# gate busy=7.5 load=4.95 waited=1s
+tool r1 cli-a-extensions-toml c 38.298 load 5.35
+tool r1 cli-a-extensions-toml rust 87.314 load 5.35
+# gate busy=1.4 load=5.35 waited=1s
+tool r1 cli-a-info c 3.559 load 5.35
+tool r1 cli-a-info rust 4.116 load 5.35
+# gate busy=0.2 load=5.35 waited=1s
+tool r1 cli-a-info-json c 3.197 load 5.35
+tool r1 cli-a-info-json rust 3.684 load 5.35
+# gate busy=1.6 load=5.08 waited=1s
+tool r1 cli-a-info-outside c 3.617 load 5.08
+tool r1 cli-a-info-outside rust 3.573 load 5.08
+# gate busy=2.8 load=5.08 waited=1s
+tool r1 cli-a-json-errors-tooling c 3.315 load 5.08
+tool r1 cli-a-json-errors-tooling rust 4.126 load 5.08
+# gate busy=0.5 load=5.08 waited=1s
+tool r1 cli-a-packages-json c 3.581 load 5.08
+tool r1 cli-a-packages-json rust 3.678 load 5.08
+# gate busy=0.8 load=5.08 waited=1s
+tool r1 cli-a-support-missing-target c 3.329 load 5.08
+tool r1 cli-a-support-missing-target rust 3.134 load 5.08
+# gate busy=2.5 load=4.92 waited=1s
+tool r1 cli-a-support-unknown-option c 3.348 load 4.92
+tool r1 cli-a-support-unknown-option rust 3.924 load 4.92
+# gate busy=2.9 load=4.92 waited=1s
+tool r1 cli-a-unknown-in-project c 3.404 load 4.92
+tool r1 cli-a-unknown-in-project rust 3.885 load 4.92
+# gate busy=3.1 load=4.92 waited=1s
+tool r1 cli-b-apply-args c 2.919 load 4.92
+tool r1 cli-b-apply-args rust 2.627 load 4.92
+# gate busy=1.5 load=4.92 waited=1s
+tool r1 cli-b-benchmark-bad-option c 2.496 load 4.92
+tool r1 cli-b-benchmark-bad-option rust 3.348 load 4.92
+# gate busy=1.0 load=4.68 waited=1s
+tool r1 cli-b-benchmark-help c 3.438 load 4.68
+tool r1 cli-b-benchmark-help rust 3.611 load 4.68
+# gate busy=1.1 load=4.68 waited=1s
+tool r1 cli-b-benchmark-missing-url c 3.419 load 4.68
+tool r1 cli-b-benchmark-missing-url rust 3.604 load 4.68
+# gate busy=1.3 load=4.68 waited=1s
+tool r1 cli-b-benchmark-zero c 3.556 load 4.68
+tool r1 cli-b-benchmark-zero rust 3.599 load 4.68
+# gate busy=0.8 load=4.68 waited=1s
+tool r1 cli-b-dev-directory c 3.422 load 4.68
+tool r1 cli-b-dev-directory rust 3.579 load 4.68
+# gate busy=1.0 load=4.68 waited=1s
+tool r1 cli-b-dev-help c 3.396 load 4.39
+tool r1 cli-b-dev-help rust 3.462 load 4.39
+# gate busy=0.8 load=4.39 waited=1s
+tool r1 cli-b-logs-help c 3.167 load 4.39
+tool r1 cli-b-logs-help rust 3.321 load 4.39
+# gate busy=0.9 load=4.39 waited=1s
+tool r1 cli-b-logs-unknown c 3.977 load 4.39
+tool r1 cli-b-logs-unknown rust 3.524 load 4.39
+# gate busy=0.6 load=4.39 waited=1s
+tool r1 cli-b-plan c 3.516 load 4.39
+tool r1 cli-b-plan rust 3.682 load 4.39
+# gate busy=1.5 load=4.39 waited=1s
+tool r1 cli-b-plan-invalid c 4.252 load 4.39
+tool r1 cli-b-plan-invalid rust 3.854 load 4.39
+# gate busy=1.4 load=4.20 waited=1s
+tool r1 cli-b-timeline-desktop-output c 3.719 load 4.20
+tool r1 cli-b-timeline-desktop-output rust 3.625 load 4.20
+# gate busy=1.5 load=4.20 waited=1s
+tool r1 cli-b-timeline-invalid-contract c 3.636 load 4.20
+tool r1 cli-b-timeline-invalid-contract rust 3.741 load 4.20
+# gate busy=2.4 load=4.20 waited=1s
+tool r1 cli-b-timeline-missing c 3.720 load 4.20
+tool r1 cli-b-timeline-missing rust 2.980 load 4.20
+# gate busy=2.8 load=4.20 waited=1s
+tool r1 cli-b-timeline-server c 3.220 load 4.20
+tool r1 cli-b-timeline-server rust 3.553 load 4.20
+# gate busy=2.4 load=4.02 waited=1s
+tool r1 cli-b-timeline-unknown-option c 3.299 load 4.02
+tool r1 cli-b-timeline-unknown-option rust 3.374 load 4.02
+# gate busy=3.3 load=4.02 waited=1s
+tool r1 cli-b-top-help c 3.757 load 4.02
+tool r1 cli-b-top-help rust 3.910 load 4.02
+# gate busy=3.7 load=4.02 waited=1s
+tool r1 cli-b-top-lag-warn-zero c 3.670 load 4.02
+tool r1 cli-b-top-lag-warn-zero rust 3.648 load 4.02
+# gate busy=6.1 load=4.02 waited=1s
+tool r1 cli-b-top-missing-value c 3.614 load 4.02
+tool r1 cli-b-top-missing-value rust 4.093 load 4.02
+# gate busy=3.6 load=3.94 waited=1s
+tool r1 cli-b-top-scheme c 3.312 load 3.94
+tool r1 cli-b-top-scheme rust 2.928 load 3.94
+# gate busy=1.3 load=3.94 waited=2s
+tool r1 cli-b-top-two-urls c 3.299 load 3.94
+tool r1 cli-b-top-two-urls rust 3.438 load 3.94
+# gate busy=1.5 load=3.94 waited=1s
+tool r1 cli-b-top-unknown-option c 3.346 load 3.94
+tool r1 cli-b-top-unknown-option rust 3.471 load 3.94
+# gate busy=1.6 load=3.94 waited=1s
+tool r1 cli-b-top-zero-iterations c 3.303 load 3.94
+tool r1 cli-b-top-zero-iterations rust 3.380 load 3.94
+# gate busy=2.6 load=3.70 waited=1s
+tool r1 cli-c-help-distribution-desktop-report c 0.893 load 3.70
+tool r1 cli-c-help-distribution-desktop-report rust 3.480 load 3.70
+# gate busy=1.0 load=3.70 waited=1s
+tool r1 cli-c-help-distribution-sign c 0.779 load 3.70
+tool r1 cli-c-help-distribution-sign rust 3.423 load 3.70
+# gate busy=1.2 load=3.70 waited=1s
+tool r1 cli-c-help-distribution-verify c 0.871 load 3.70
+tool r1 cli-c-help-distribution-verify rust 4.128 load 3.70
+# gate busy=1.7 load=3.70 waited=1s
+tool r1 cli-c-help-self-update c 0.824 load 3.70
+tool r1 cli-c-help-self-update rust 3.709 load 3.70
+# gate busy=1.6 load=3.70 waited=1s
+tool r1 cli-help c 0.817 load 3.70
+tool r1 cli-help rust 3.412 load 3.70
+# gate busy=1.3 load=3.49 waited=1s
+tool r1 cli-help-command c 0.770 load 3.49
+tool r1 cli-help-command rust 3.116 load 3.49
+# gate busy=2.9 load=3.49 waited=1s
+tool r1 cli-help-start c 0.866 load 3.49
+tool r1 cli-help-start rust 3.664 load 3.49
+# gate busy=1.9 load=3.49 waited=1s
+tool r1 cli-unknown-command c 0.842 load 3.49
+tool r1 cli-unknown-command rust 4.137 load 3.49
+# gate busy=0.9 load=3.49 waited=1s
+tool r1 cli-version c 0.831 load 3.49
+tool r1 cli-version rust 3.617 load 3.49
+# gate busy=2.9 load=3.21 waited=1s
+tool r1 cli-version-short c 0.799 load 3.21
+tool r1 cli-version-short rust 2.831 load 3.21
+# gate busy=8.1 load=3.21 waited=1s
+tool r1 cli-a-connections c 10.354 load 3.21
+tool r1 cli-a-connections rust 32.887 load 3.21
+# gate busy=5.3 load=3.21 waited=1s
+tool r1 cli-a-fibers c 14.280 load 3.21
+tool r1 cli-a-fibers rust 32.050 load 3.21
+# gate busy=5.6 load=3.75 waited=1s
+tool r1 cli-a-routes c 14.380 load 3.75
+tool r1 cli-a-routes rust 28.478 load 3.75
+# gate busy=2.4 load=3.75 waited=1s
+tool r2 cli-a-catalog-compat rust 3.944 load 3.75
+tool r2 cli-a-catalog-compat c 3.408 load 3.75
+# gate busy=1.6 load=3.75 waited=1s
+tool r2 cli-a-catalog-compat-json rust 3.122 load 3.75
+tool r2 cli-a-catalog-compat-json c 3.113 load 3.75
+# gate busy=8.3 load=3.75 waited=1s
+tool r2 cli-a-catalog-compat-schema rust 4.448 load 3.75
+tool r2 cli-a-catalog-compat-schema c 1.030 load 3.75
+# gate busy=2.7 load=4.09 waited=1s
+tool r2 cli-a-catalog-json rust 3.755 load 4.09
+tool r2 cli-a-catalog-json c 0.830 load 4.09
+# gate busy=1.3 load=4.09 waited=1s
+tool r2 cli-a-catalog-schema rust 3.590 load 4.09
+tool r2 cli-a-catalog-schema c 0.882 load 4.09
+# gate busy=1.5 load=4.09 waited=1s
+tool r2 cli-a-catalog-usage rust 3.583 load 4.09
+tool r2 cli-a-catalog-usage c 2.478 load 4.09
+# gate busy=2.1 load=4.09 waited=1s
+tool r2 cli-a-catalog-validate rust 3.568 load 4.09
+tool r2 cli-a-catalog-validate c 3.402 load 4.09
+# gate busy=1.1 load=3.84 waited=1s
+tool r2 cli-a-catalog-validate-invalid rust 3.527 load 3.84
+tool r2 cli-a-catalog-validate-invalid c 3.148 load 3.84
+# gate busy=2.7 load=3.84 waited=1s
+tool r2 cli-a-catalog-validate-json rust 5.083 load 3.84
+tool r2 cli-a-catalog-validate-json c 3.875 load 3.84
+# gate busy=4.7 load=3.84 waited=1s
+tool r2 cli-a-clean-dry-run rust 4.371 load 3.84
+tool r2 cli-a-clean-dry-run c 3.900 load 3.84
+# gate busy=14.4 load=3.84 waited=1s
+tool r2 cli-a-commands rust 4.218 load 3.84
+tool r2 cli-a-commands c 3.873 load 3.84
+# gate busy=6.8 load=4.10 waited=1s
+tool r2 cli-a-commands-json rust 3.675 load 4.10
+tool r2 cli-a-commands-json c 3.290 load 4.10
+# gate busy=0.7 load=4.10 waited=1s
+tool r2 cli-a-commands-names rust 3.438 load 4.10
+tool r2 cli-a-commands-names c 3.380 load 4.10
+# gate busy=0.2 load=4.10 waited=1s
+tool r2 cli-a-completion-bash rust 3.284 load 4.10
+tool r2 cli-a-completion-bash c 0.868 load 4.10
+# gate busy=0.8 load=4.10 waited=1s
+tool r2 cli-a-completion-error rust 3.523 load 4.10
+tool r2 cli-a-completion-error c 3.163 load 4.10
+# gate busy=1.4 load=4.01 waited=1s
+tool r2 cli-a-completion-zsh rust 3.616 load 4.01
+tool r2 cli-a-completion-zsh c 0.942 load 4.01
+# gate busy=2.6 load=4.01 waited=1s
+tool r2 cli-a-doctor-invalid-manifest rust 3.960 load 4.01
+tool r2 cli-a-doctor-invalid-manifest c 3.790 load 4.01
+# gate busy=2.0 load=4.01 waited=1s
+tool r2 cli-a-doctor-schema rust 3.601 load 4.01
+tool r2 cli-a-doctor-schema c 3.101 load 4.01
+# gate busy=0.6 load=4.01 waited=1s
+tool r2 cli-a-doctor-schema-alone rust 3.474 load 4.01
+tool r2 cli-a-doctor-schema-alone c 3.512 load 4.01
+# gate busy=0.9 load=4.01 waited=1s
+tool r2 cli-a-doctor-unknown-option rust 3.493 load 3.85
+tool r2 cli-a-doctor-unknown-option c 3.330 load 3.85
+# gate busy=2.0 load=3.85 waited=1s
+tool r2 cli-a-doctor-validate rust 3.704 load 3.85
+tool r2 cli-a-doctor-validate c 3.312 load 3.85
+# gate busy=0.3 load=3.85 waited=1s
+tool r2 cli-a-doctor-validate-invalid rust 2.872 load 3.85
+tool r2 cli-a-doctor-validate-invalid c 3.248 load 3.85
+# gate busy=0.7 load=3.85 waited=1s
+tool r2 cli-a-extensions rust 77.020 load 3.78
+tool r2 cli-a-extensions c 36.973 load 3.78
+# gate busy=0.4 load=3.78 waited=1s
+tool r2 cli-a-extensions-exclusive rust 3.228 load 3.78
+tool r2 cli-a-extensions-exclusive c 2.784 load 3.78
+# gate busy=1.2 load=3.78 waited=1s
+tool r2 cli-a-extensions-json rust 77.390 load 3.78
+tool r2 cli-a-extensions-json c 34.676 load 3.78
+# gate busy=1.1 load=3.64 waited=1s
+tool r2 cli-a-extensions-stale rust 32.123 load 3.64
+tool r2 cli-a-extensions-stale c 12.939 load 3.64
+# gate busy=0.6 load=3.64 waited=1s
+tool r2 cli-a-extensions-toml rust 80.086 load 3.64
+tool r2 cli-a-extensions-toml c 33.750 load 3.64
+# gate busy=1.3 load=3.35 waited=1s
+tool r2 cli-a-info rust 3.709 load 3.35
+tool r2 cli-a-info c 3.782 load 3.35
+# gate busy=1.0 load=3.35 waited=1s
+tool r2 cli-a-info-json rust 3.310 load 3.35
+tool r2 cli-a-info-json c 3.774 load 3.35
+# gate busy=0.6 load=3.35 waited=1s
+tool r2 cli-a-info-outside rust 3.857 load 3.35
+tool r2 cli-a-info-outside c 3.531 load 3.35
+# gate busy=1.3 load=3.35 waited=1s
+tool r2 cli-a-json-errors-tooling rust 3.483 load 3.35
+tool r2 cli-a-json-errors-tooling c 3.393 load 3.35
+# gate busy=1.8 load=3.16 waited=1s
+tool r2 cli-a-packages-json rust 3.571 load 3.16
+tool r2 cli-a-packages-json c 3.727 load 3.16
+# gate busy=0.9 load=3.16 waited=1s
+tool r2 cli-a-support-missing-target rust 3.248 load 3.16
+tool r2 cli-a-support-missing-target c 2.845 load 3.16
+# gate busy=1.2 load=3.16 waited=1s
+tool r2 cli-a-support-unknown-option rust 3.595 load 3.16
+tool r2 cli-a-support-unknown-option c 3.282 load 3.16
+# gate busy=1.6 load=3.16 waited=1s
+tool r2 cli-a-unknown-in-project rust 3.995 load 3.16
+tool r2 cli-a-unknown-in-project c 3.771 load 3.16
+# gate busy=1.8 load=2.98 waited=1s
+tool r2 cli-b-apply-args rust 3.620 load 2.98
+tool r2 cli-b-apply-args c 3.607 load 2.98
+# gate busy=0.8 load=2.98 waited=1s
+tool r2 cli-b-benchmark-bad-option rust 3.454 load 2.98
+tool r2 cli-b-benchmark-bad-option c 3.535 load 2.98
+# gate busy=0.7 load=2.98 waited=1s
+tool r2 cli-b-benchmark-help rust 3.658 load 2.98
+tool r2 cli-b-benchmark-help c 3.082 load 2.98
+# gate busy=0.2 load=2.98 waited=1s
+tool r2 cli-b-benchmark-missing-url rust 2.988 load 2.98
+tool r2 cli-b-benchmark-missing-url c 2.871 load 2.98
+# gate busy=0.3 load=2.75 waited=1s
+tool r2 cli-b-benchmark-zero rust 3.714 load 2.75
+tool r2 cli-b-benchmark-zero c 3.239 load 2.75
+# gate busy=0.7 load=2.75 waited=1s
+tool r2 cli-b-dev-directory rust 3.203 load 2.75
+tool r2 cli-b-dev-directory c 3.310 load 2.75
+# gate busy=0.6 load=2.75 waited=1s
+tool r2 cli-b-dev-help rust 3.469 load 2.75
+tool r2 cli-b-dev-help c 3.219 load 2.75
+# gate busy=0.3 load=2.75 waited=1s
+tool r2 cli-b-logs-help rust 3.624 load 2.75
+tool r2 cli-b-logs-help c 3.129 load 2.75
+# gate busy=1.2 load=2.75 waited=1s
+tool r2 cli-b-logs-unknown rust 3.488 load 2.68
+tool r2 cli-b-logs-unknown c 3.557 load 2.68
+# gate busy=1.7 load=2.68 waited=1s
+tool r2 cli-b-plan rust 3.094 load 2.68
+tool r2 cli-b-plan c 4.360 load 2.68
+# gate busy=2.6 load=2.68 waited=1s
+tool r2 cli-b-plan-invalid rust 3.792 load 2.68
+tool r2 cli-b-plan-invalid c 4.065 load 2.68
+# gate busy=0.6 load=2.68 waited=1s
+tool r2 cli-b-timeline-desktop-output rust 3.479 load 2.68
+tool r2 cli-b-timeline-desktop-output c 3.266 load 2.68
+# gate busy=1.6 load=2.68 waited=1s
+tool r2 cli-b-timeline-invalid-contract rust 3.846 load 2.68
+tool r2 cli-b-timeline-invalid-contract c 3.385 load 2.68
+# gate busy=0.8 load=2.63 waited=1s
+tool r2 cli-b-timeline-missing rust 3.324 load 2.63
+tool r2 cli-b-timeline-missing c 3.169 load 2.63
+# gate busy=0.9 load=2.63 waited=1s
+tool r2 cli-b-timeline-server rust 3.672 load 2.63
+tool r2 cli-b-timeline-server c 3.177 load 2.63
+# gate busy=0.2 load=2.63 waited=1s
+tool r2 cli-b-timeline-unknown-option rust 3.876 load 2.63
+tool r2 cli-b-timeline-unknown-option c 3.438 load 2.63
+# gate busy=0.7 load=2.63 waited=1s
+tool r2 cli-b-top-help rust 3.892 load 2.63
+tool r2 cli-b-top-help c 3.631 load 2.63
+# gate busy=2.1 load=2.58 waited=1s
+tool r2 cli-b-top-lag-warn-zero rust 3.560 load 2.58
+tool r2 cli-b-top-lag-warn-zero c 3.007 load 2.58
+# gate busy=0.5 load=2.58 waited=1s
+tool r2 cli-b-top-missing-value rust 3.533 load 2.58
+tool r2 cli-b-top-missing-value c 3.257 load 2.58
+# gate busy=0.4 load=2.58 waited=1s
+tool r2 cli-b-top-scheme rust 3.485 load 2.58
+tool r2 cli-b-top-scheme c 2.793 load 2.58
+# gate busy=2.6 load=2.58 waited=1s
+tool r2 cli-b-top-two-urls rust 4.051 load 2.58
+tool r2 cli-b-top-two-urls c 3.624 load 2.58
+# gate busy=2.5 load=2.61 waited=1s
+tool r2 cli-b-top-unknown-option rust 4.041 load 2.61
+tool r2 cli-b-top-unknown-option c 2.564 load 2.61
+# gate busy=1.9 load=2.61 waited=1s
+tool r2 cli-b-top-zero-iterations rust 3.688 load 2.61
+tool r2 cli-b-top-zero-iterations c 3.502 load 2.61
+# gate busy=0.7 load=2.61 waited=1s
+tool r2 cli-c-help-distribution-desktop-report rust 3.431 load 2.61
+tool r2 cli-c-help-distribution-desktop-report c 0.807 load 2.61
+# gate busy=1.0 load=2.61 waited=1s
+tool r2 cli-c-help-distribution-sign rust 3.758 load 2.61
+tool r2 cli-c-help-distribution-sign c 0.849 load 2.61
+# gate busy=1.2 load=2.48 waited=1s
+tool r2 cli-c-help-distribution-verify rust 3.099 load 2.48
+tool r2 cli-c-help-distribution-verify c 0.756 load 2.48
+# gate busy=1.1 load=2.48 waited=1s
+tool r2 cli-c-help-self-update rust 3.835 load 2.48
+tool r2 cli-c-help-self-update c 0.802 load 2.48
+# gate busy=0.8 load=2.48 waited=1s
+tool r2 cli-help rust 3.517 load 2.48
+tool r2 cli-help c 0.782 load 2.48
+# gate busy=0.8 load=2.48 waited=1s
+tool r2 cli-help-command rust 3.619 load 2.48
+tool r2 cli-help-command c 0.863 load 2.48
+# gate busy=0.7 load=2.48 waited=1s
+tool r2 cli-help-start rust 3.512 load 2.48
+tool r2 cli-help-start c 0.828 load 2.48
+# gate busy=0.9 load=2.36 waited=1s
+tool r2 cli-unknown-command rust 3.219 load 2.36
+tool r2 cli-unknown-command c 0.910 load 2.36
+# gate busy=0.9 load=2.36 waited=1s
+tool r2 cli-version rust 3.401 load 2.36
+tool r2 cli-version c 0.836 load 2.36
+# gate busy=0.9 load=2.36 waited=1s
+tool r2 cli-version-short rust 3.517 load 2.36
+tool r2 cli-version-short c 0.817 load 2.36
+# gate busy=1.1 load=2.36 waited=1s
+tool r2 cli-a-connections rust 29.827 load 2.26
+tool r2 cli-a-connections c 9.506 load 2.26
+# gate busy=1.3 load=2.26 waited=1s
+tool r2 cli-a-fibers rust 28.535 load 2.26
+tool r2 cli-a-fibers c 9.254 load 2.26
+# gate busy=0.9 load=2.26 waited=1s
+tool r2 cli-a-routes rust 29.515 load 2.26
+tool r2 cli-a-routes c 10.834 load 2.26
+# gate busy=1.5 load=2.26 waited=1s
+tool r3 cli-a-catalog-compat c 3.090 load 2.26
+tool r3 cli-a-catalog-compat rust 2.713 load 2.26
+# gate busy=0.6 load=2.15 waited=1s
+tool r3 cli-a-catalog-compat-json c 3.562 load 2.15
+tool r3 cli-a-catalog-compat-json rust 3.507 load 2.15
+# gate busy=0.2 load=2.15 waited=1s
+tool r3 cli-a-catalog-compat-schema c 0.944 load 2.15
+tool r3 cli-a-catalog-compat-schema rust 3.386 load 2.15
+# gate busy=0.6 load=2.15 waited=1s
+tool r3 cli-a-catalog-json c 0.855 load 2.15
+tool r3 cli-a-catalog-json rust 3.382 load 2.15
+# gate busy=0.5 load=2.15 waited=1s
+tool r3 cli-a-catalog-schema c 0.888 load 2.15
+tool r3 cli-a-catalog-schema rust 2.956 load 2.15
+# gate busy=0.4 load=2.06 waited=1s
+tool r3 cli-a-catalog-usage c 3.169 load 2.06
+tool r3 cli-a-catalog-usage rust 3.967 load 2.06
+# gate busy=0.4 load=2.06 waited=1s
+tool r3 cli-a-catalog-validate c 3.338 load 2.06
+tool r3 cli-a-catalog-validate rust 3.383 load 2.06
+# gate busy=2.2 load=2.06 waited=1s
+tool r3 cli-a-catalog-validate-invalid c 3.636 load 2.06
+tool r3 cli-a-catalog-validate-invalid rust 3.579 load 2.06
+# gate busy=2.3 load=2.06 waited=1s
+tool r3 cli-a-catalog-validate-json c 3.544 load 2.06
+tool r3 cli-a-catalog-validate-json rust 3.458 load 2.06
+# gate busy=0.2 load=1.90 waited=1s
+tool r3 cli-a-clean-dry-run c 3.400 load 1.90
+tool r3 cli-a-clean-dry-run rust 3.417 load 1.90
+# gate busy=0.2 load=1.90 waited=1s
+tool r3 cli-a-commands c 3.009 load 1.90
+tool r3 cli-a-commands rust 2.971 load 1.90
+# gate busy=0.2 load=1.90 waited=1s
+tool r3 cli-a-commands-json c 3.123 load 1.90
+tool r3 cli-a-commands-json rust 3.592 load 1.90
+# gate busy=1.1 load=1.90 waited=1s
+tool r3 cli-a-commands-names c 3.265 load 1.90
+tool r3 cli-a-commands-names rust 3.425 load 1.90
+# gate busy=0.3 load=1.90 waited=1s
+tool r3 cli-a-completion-bash c 0.904 load 1.82
+tool r3 cli-a-completion-bash rust 3.258 load 1.82
+# gate busy=0.8 load=1.82 waited=1s
+tool r3 cli-a-completion-error c 3.633 load 1.82
+tool r3 cli-a-completion-error rust 3.842 load 1.82
+# gate busy=2.7 load=1.82 waited=1s
+tool r3 cli-a-completion-zsh c 0.867 load 1.82
+tool r3 cli-a-completion-zsh rust 3.709 load 1.82
+# gate busy=1.5 load=1.82 waited=1s
+tool r3 cli-a-doctor-invalid-manifest c 2.888 load 1.82
+tool r3 cli-a-doctor-invalid-manifest rust 3.260 load 1.82
+# gate busy=0.3 load=1.82 waited=1s
+tool r3 cli-a-doctor-schema c 3.566 load 1.82
+tool r3 cli-a-doctor-schema rust 2.851 load 1.82
+# gate busy=1.6 load=1.68 waited=1s
+tool r3 cli-a-doctor-schema-alone c 3.724 load 1.68
+tool r3 cli-a-doctor-schema-alone rust 3.935 load 1.68
+# gate busy=1.4 load=1.68 waited=1s
+tool r3 cli-a-doctor-unknown-option c 3.384 load 1.68
+tool r3 cli-a-doctor-unknown-option rust 4.373 load 1.68
+# gate busy=0.8 load=1.68 waited=1s
+tool r3 cli-a-doctor-validate c 3.327 load 1.68
+tool r3 cli-a-doctor-validate rust 3.600 load 1.68
+# gate busy=0.6 load=1.68 waited=1s
+tool r3 cli-a-doctor-validate-invalid c 3.594 load 1.68
+tool r3 cli-a-doctor-validate-invalid rust 3.674 load 1.68
+# gate busy=0.9 load=1.62 waited=1s
+tool r3 cli-a-extensions c 37.317 load 1.62
+tool r3 cli-a-extensions rust 76.222 load 1.62
+# gate busy=1.0 load=1.62 waited=1s
+tool r3 cli-a-extensions-exclusive c 3.107 load 1.62
+tool r3 cli-a-extensions-exclusive rust 2.437 load 1.62
+# gate busy=1.3 load=1.62 waited=1s
+tool r3 cli-a-extensions-json c 31.784 load 1.73
+tool r3 cli-a-extensions-json rust 74.772 load 1.73
+# gate busy=1.9 load=1.73 waited=1s
+tool r3 cli-a-extensions-stale c 14.397 load 1.73
+tool r3 cli-a-extensions-stale rust 33.336 load 1.73
+# gate busy=1.9 load=1.73 waited=1s
+tool r3 cli-a-extensions-toml c 38.063 load 2.00
+tool r3 cli-a-extensions-toml rust 72.850 load 2.00
+# gate busy=3.4 load=2.00 waited=1s
+tool r3 cli-a-info c 4.183 load 2.00
+tool r3 cli-a-info rust 4.015 load 2.00
+# gate busy=2.7 load=2.00 waited=1s
+tool r3 cli-a-info-json c 3.742 load 2.00
+tool r3 cli-a-info-json rust 3.419 load 2.00
+# gate busy=1.9 load=2.00 waited=1s
+tool r3 cli-a-info-outside c 3.420 load 2.00
+tool r3 cli-a-info-outside rust 3.065 load 2.00
+# gate busy=2.2 load=2.00 waited=1s
+tool r3 cli-a-json-errors-tooling c 2.985 load 2.00
+tool r3 cli-a-json-errors-tooling rust 2.856 load 2.00
+# gate busy=1.2 load=2.00 waited=1s
+tool r3 cli-a-packages-json c 3.391 load 2.00
+tool r3 cli-a-packages-json rust 3.199 load 2.00
+# gate busy=1.8 load=2.00 waited=1s
+tool r3 cli-a-support-missing-target c 3.365 load 2.00
+tool r3 cli-a-support-missing-target rust 3.279 load 2.00
+# gate busy=0.4 load=1.92 waited=1s
+tool r3 cli-a-support-unknown-option c 3.155 load 1.92
+tool r3 cli-a-support-unknown-option rust 3.486 load 1.92
+# gate busy=0.4 load=1.92 waited=1s
+tool r3 cli-a-unknown-in-project c 3.249 load 1.92
+tool r3 cli-a-unknown-in-project rust 3.472 load 1.92
+# gate busy=1.1 load=1.92 waited=1s
+tool r3 cli-b-apply-args c 3.550 load 1.92
+tool r3 cli-b-apply-args rust 3.557 load 1.92
+# gate busy=1.1 load=1.92 waited=1s
+tool r3 cli-b-benchmark-bad-option c 3.589 load 1.92
+tool r3 cli-b-benchmark-bad-option rust 3.685 load 1.92
+# gate busy=2.3 load=1.92 waited=1s
+tool r3 cli-b-benchmark-help c 3.575 load 1.92
+tool r3 cli-b-benchmark-help rust 4.206 load 1.92
+# gate busy=2.0 load=2.08 waited=1s
+tool r3 cli-b-benchmark-missing-url c 3.268 load 2.08
+tool r3 cli-b-benchmark-missing-url rust 3.000 load 2.08
+# gate busy=0.4 load=2.08 waited=1s
+tool r3 cli-b-benchmark-zero c 3.371 load 2.08
+tool r3 cli-b-benchmark-zero rust 3.272 load 2.08
+# gate busy=0.2 load=2.08 waited=1s
+tool r3 cli-b-dev-directory c 3.141 load 2.08
+tool r3 cli-b-dev-directory rust 2.965 load 2.08
+# gate busy=0.2 load=2.08 waited=1s
+tool r3 cli-b-dev-help c 3.366 load 2.08
+tool r3 cli-b-dev-help rust 3.525 load 2.08
+# gate busy=0.9 load=2.08 waited=1s
+tool r3 cli-b-logs-help c 3.317 load 2.08
+tool r3 cli-b-logs-help rust 3.048 load 2.08
+# gate busy=0.3 load=2.08 waited=1s
+tool r3 cli-b-logs-unknown c 3.715 load 2.08
+tool r3 cli-b-logs-unknown rust 4.072 load 2.08
+# gate busy=1.6 load=2.08 waited=1s
+tool r3 cli-b-plan c 4.163 load 2.08
+tool r3 cli-b-plan rust 4.074 load 2.08
+# gate busy=1.3 load=2.08 waited=1s
+tool r3 cli-b-plan-invalid c 4.562 load 2.08
+tool r3 cli-b-plan-invalid rust 3.562 load 2.08
+# gate busy=0.9 load=1.91 waited=1s
+tool r3 cli-b-timeline-desktop-output c 3.363 load 1.91
+tool r3 cli-b-timeline-desktop-output rust 3.362 load 1.91
+# gate busy=1.0 load=1.91 waited=1s
+tool r3 cli-b-timeline-invalid-contract c 3.772 load 1.91
+tool r3 cli-b-timeline-invalid-contract rust 3.533 load 1.91
+# gate busy=2.2 load=1.91 waited=1s
+tool r3 cli-b-timeline-missing c 3.700 load 1.91
+tool r3 cli-b-timeline-missing rust 4.115 load 1.91
+# gate busy=1.1 load=1.91 waited=1s
+tool r3 cli-b-timeline-server c 3.348 load 1.91
+tool r3 cli-b-timeline-server rust 3.541 load 1.91
+# gate busy=0.7 load=1.76 waited=1s
+tool r3 cli-b-timeline-unknown-option c 3.397 load 1.76
+tool r3 cli-b-timeline-unknown-option rust 3.664 load 1.76
+# gate busy=0.6 load=1.76 waited=1s
+tool r3 cli-b-top-help c 3.535 load 1.76
+tool r3 cli-b-top-help rust 3.573 load 1.76
+# gate busy=1.3 load=1.76 waited=1s
+tool r3 cli-b-top-lag-warn-zero c 3.361 load 1.76
+tool r3 cli-b-top-lag-warn-zero rust 3.571 load 1.76
+# gate busy=1.2 load=1.76 waited=1s
+tool r3 cli-b-top-missing-value c 3.654 load 1.76
+tool r3 cli-b-top-missing-value rust 3.280 load 1.76
+# gate busy=1.3 load=1.62 waited=1s
+tool r3 cli-b-top-scheme c 3.586 load 1.62
+tool r3 cli-b-top-scheme rust 3.904 load 1.62
+# gate busy=1.2 load=1.62 waited=1s
+tool r3 cli-b-top-two-urls c 3.263 load 1.62
+tool r3 cli-b-top-two-urls rust 3.474 load 1.62
+# gate busy=0.6 load=1.62 waited=1s
+tool r3 cli-b-top-unknown-option c 2.819 load 1.62
+tool r3 cli-b-top-unknown-option rust 3.166 load 1.62
+# gate busy=0.6 load=1.62 waited=1s
+tool r3 cli-b-top-zero-iterations c 3.404 load 1.62
+tool r3 cli-b-top-zero-iterations rust 3.653 load 1.62
+# gate busy=0.9 load=1.62 waited=1s
+tool r3 cli-c-help-distribution-desktop-report c 0.804 load 1.62
+tool r3 cli-c-help-distribution-desktop-report rust 3.739 load 1.62
+# gate busy=0.8 load=1.49 waited=1s
+tool r3 cli-c-help-distribution-sign c 0.787 load 1.49
+tool r3 cli-c-help-distribution-sign rust 3.641 load 1.49
+# gate busy=2.1 load=1.49 waited=1s
+tool r3 cli-c-help-distribution-verify c 0.879 load 1.49
+tool r3 cli-c-help-distribution-verify rust 4.061 load 1.49
+# gate busy=1.8 load=1.49 waited=1s
+tool r3 cli-c-help-self-update c 0.875 load 1.49
+tool r3 cli-c-help-self-update rust 3.908 load 1.49
+# gate busy=1.2 load=1.49 waited=1s
+tool r3 cli-help c 0.787 load 1.49
+tool r3 cli-help rust 3.346 load 1.49
+# gate busy=0.9 load=1.37 waited=1s
+tool r3 cli-help-command c 0.804 load 1.37
+tool r3 cli-help-command rust 3.822 load 1.37
+# gate busy=0.8 load=1.37 waited=1s
+tool r3 cli-help-start c 0.818 load 1.37
+tool r3 cli-help-start rust 3.345 load 1.37
+# gate busy=0.2 load=1.37 waited=1s
+tool r3 cli-unknown-command c 0.849 load 1.37
+tool r3 cli-unknown-command rust 3.449 load 1.37
+# gate busy=0.6 load=1.37 waited=1s
+tool r3 cli-version c 0.817 load 1.37
+tool r3 cli-version rust 3.330 load 1.37
+# gate busy=0.5 load=1.34 waited=1s
+tool r3 cli-version-short c 0.824 load 1.34
+tool r3 cli-version-short rust 3.578 load 1.34
+# gate busy=1.4 load=1.34 waited=1s
+tool r3 cli-a-connections c 10.691 load 1.34
+tool r3 cli-a-connections rust 28.545 load 1.34
+# gate busy=0.7 load=1.34 waited=1s
+tool r3 cli-a-fibers c 9.834 load 1.34
+tool r3 cli-a-fibers rust 27.447 load 1.34
+# gate busy=2.4 load=1.34 waited=1s
+tool r3 cli-a-routes c 10.853 load 1.47
+tool r3 cli-a-routes rust 32.330 load 1.47
+# gate busy=1.6 load=1.47 waited=1s
+tool r4 cli-a-catalog-compat rust 3.546 load 1.47
+tool r4 cli-a-catalog-compat c 3.216 load 1.47
+# gate busy=0.3 load=1.47 waited=1s
+tool r4 cli-a-catalog-compat-json rust 2.986 load 1.47
+tool r4 cli-a-catalog-compat-json c 3.319 load 1.47
+# gate busy=1.0 load=1.47 waited=1s
+tool r4 cli-a-catalog-compat-schema rust 3.472 load 1.47
+tool r4 cli-a-catalog-compat-schema c 0.895 load 1.47
+# gate busy=1.2 load=1.67 waited=1s
+tool r4 cli-a-catalog-json rust 3.613 load 1.67
+tool r4 cli-a-catalog-json c 0.894 load 1.67
+# gate busy=0.3 load=1.67 waited=1s
+tool r4 cli-a-catalog-schema rust 3.305 load 1.67
+tool r4 cli-a-catalog-schema c 0.902 load 1.67
+# gate busy=0.6 load=1.67 waited=1s
+tool r4 cli-a-catalog-usage rust 3.254 load 1.67
+tool r4 cli-a-catalog-usage c 3.122 load 1.67
+# gate busy=2.2 load=1.67 waited=1s
+tool r4 cli-a-catalog-validate rust 4.076 load 1.67
+tool r4 cli-a-catalog-validate c 3.541 load 1.67
+# gate busy=1.4 load=1.67 waited=1s
+tool r4 cli-a-catalog-validate-invalid rust 3.849 load 1.70
+tool r4 cli-a-catalog-validate-invalid c 3.620 load 1.70
+# gate busy=1.8 load=1.70 waited=1s
+tool r4 cli-a-catalog-validate-json rust 3.890 load 1.70
+tool r4 cli-a-catalog-validate-json c 3.554 load 1.70
+# gate busy=0.8 load=1.70 waited=1s
+tool r4 cli-a-clean-dry-run rust 3.517 load 1.70
+tool r4 cli-a-clean-dry-run c 3.959 load 1.70
+# gate busy=2.5 load=1.70 waited=1s
+tool r4 cli-a-commands rust 3.993 load 1.70
+tool r4 cli-a-commands c 3.149 load 1.70
+# gate busy=1.3 load=1.70 waited=1s
+tool r4 cli-a-commands-json rust 3.760 load 1.70
+tool r4 cli-a-commands-json c 3.512 load 1.70
+# gate busy=0.9 load=1.64 waited=1s
+tool r4 cli-a-commands-names rust 3.965 load 1.64
+tool r4 cli-a-commands-names c 3.138 load 1.64
+# gate busy=1.3 load=1.64 waited=1s
+tool r4 cli-a-completion-bash rust 3.816 load 1.64
+tool r4 cli-a-completion-bash c 0.900 load 1.64
+# gate busy=2.6 load=1.64 waited=1s
+tool r4 cli-a-completion-error rust 4.591 load 1.64
+tool r4 cli-a-completion-error c 3.489 load 1.64
+# gate busy=4.2 load=1.64 waited=1s
+tool r4 cli-a-completion-zsh rust 3.320 load 1.64
+tool r4 cli-a-completion-zsh c 0.898 load 1.64
+# gate busy=3.9 load=1.91 waited=1s
+tool r4 cli-a-doctor-invalid-manifest rust 3.871 load 1.91
+tool r4 cli-a-doctor-invalid-manifest c 3.157 load 1.91
+# gate busy=4.5 load=1.91 waited=1s
+tool r4 cli-a-doctor-schema rust 4.267 load 1.91
+tool r4 cli-a-doctor-schema c 4.098 load 1.91
+# gate busy=2.3 load=1.91 waited=1s
+tool r4 cli-a-doctor-schema-alone rust 3.147 load 1.91
+tool r4 cli-a-doctor-schema-alone c 3.390 load 1.91
+# gate busy=1.9 load=1.91 waited=1s
+tool r4 cli-a-doctor-unknown-option rust 3.617 load 1.91
+tool r4 cli-a-doctor-unknown-option c 3.738 load 1.91
+# gate busy=1.9 load=2.00 waited=1s
+tool r4 cli-a-doctor-validate rust 3.913 load 2.00
+tool r4 cli-a-doctor-validate c 3.433 load 2.00
+# gate busy=1.9 load=2.00 waited=1s
+tool r4 cli-a-doctor-validate-invalid rust 3.575 load 2.00
+tool r4 cli-a-doctor-validate-invalid c 3.632 load 2.00
+# gate busy=2.3 load=2.00 waited=1s
+tool r4 cli-a-extensions rust 76.016 load 2.00
+tool r4 cli-a-extensions c 35.059 load 2.00
+# gate busy=1.7 load=2.00 waited=1s
+tool r4 cli-a-extensions-exclusive rust 3.763 load 2.00
+tool r4 cli-a-extensions-exclusive c 3.036 load 2.00
+# gate busy=2.0 load=2.00 waited=1s
+tool r4 cli-a-extensions-json rust 72.279 load 2.00
+tool r4 cli-a-extensions-json c 34.700 load 2.00
+# gate busy=1.2 load=1.92 waited=1s
+tool r4 cli-a-extensions-stale rust 35.657 load 1.92
+tool r4 cli-a-extensions-stale c 14.547 load 1.92
+# gate busy=1.7 load=1.92 waited=1s
+tool r4 cli-a-extensions-toml rust 71.088 load 1.92
+tool r4 cli-a-extensions-toml c 36.204 load 1.92
+# gate busy=0.8 load=1.77 waited=1s
+tool r4 cli-a-info rust 3.701 load 1.77
+tool r4 cli-a-info c 4.112 load 1.77
+# gate busy=5.4 load=1.77 waited=1s
+tool r4 cli-a-info-json rust 5.872 load 1.77
+tool r4 cli-a-info-json c 5.574 load 1.77
+# gate busy=7.2 load=1.77 waited=1s
+tool r4 cli-a-info-outside rust 4.593 load 1.77
+tool r4 cli-a-info-outside c 4.140 load 1.77
+# gate busy=5.0 load=1.77 waited=1s
+tool r4 cli-a-json-errors-tooling rust 4.577 load 1.77
+tool r4 cli-a-json-errors-tooling c 4.042 load 1.77
+# gate busy=4.9 load=1.77 waited=1s
+tool r4 cli-a-packages-json rust 4.414 load 2.11
+tool r4 cli-a-packages-json c 4.333 load 2.11
+# gate busy=4.6 load=2.11 waited=1s
+tool r4 cli-a-support-missing-target rust 4.634 load 2.11
+tool r4 cli-a-support-missing-target c 3.756 load 2.11
+# gate busy=5.3 load=2.11 waited=1s
+tool r4 cli-a-support-unknown-option rust 4.787 load 2.11
+tool r4 cli-a-support-unknown-option c 3.696 load 2.11
+# gate busy=4.5 load=2.11 waited=1s
+tool r4 cli-a-unknown-in-project rust 4.705 load 2.11
+tool r4 cli-a-unknown-in-project c 3.872 load 2.11
+# gate busy=5.0 load=2.11 waited=1s
+tool r4 cli-b-apply-args rust 4.704 load 2.50
+tool r4 cli-b-apply-args c 4.888 load 2.50
+# gate busy=6.0 load=2.50 waited=1s
+tool r4 cli-b-benchmark-bad-option rust 4.352 load 2.50
+tool r4 cli-b-benchmark-bad-option c 4.043 load 2.50
+# gate busy=2.6 load=2.50 waited=1s
+tool r4 cli-b-benchmark-help rust 3.750 load 2.50
+tool r4 cli-b-benchmark-help c 3.713 load 2.50
+# gate busy=0.3 load=2.50 waited=1s
+tool r4 cli-b-benchmark-missing-url rust 3.215 load 2.50
+tool r4 cli-b-benchmark-missing-url c 3.231 load 2.50
+# gate busy=1.1 load=2.50 waited=1s
+tool r4 cli-b-benchmark-zero rust 3.815 load 2.50
+tool r4 cli-b-benchmark-zero c 3.516 load 2.50
+# gate busy=2.0 load=2.54 waited=1s
+tool r4 cli-b-dev-directory rust 3.507 load 2.54
+tool r4 cli-b-dev-directory c 3.458 load 2.54
+# gate busy=1.3 load=2.54 waited=1s
+tool r4 cli-b-dev-help rust 4.075 load 2.54
+tool r4 cli-b-dev-help c 3.410 load 2.54
+# gate busy=0.9 load=2.54 waited=1s
+tool r4 cli-b-logs-help rust 3.623 load 2.54
+tool r4 cli-b-logs-help c 2.721 load 2.54
+# gate busy=0.9 load=2.54 waited=1s
+tool r4 cli-b-logs-unknown rust 4.112 load 2.54
+tool r4 cli-b-logs-unknown c 3.724 load 2.54
+# gate busy=1.0 load=2.33 waited=1s
+tool r4 cli-b-plan rust 3.542 load 2.33
+tool r4 cli-b-plan c 4.083 load 2.33
+# gate busy=1.2 load=2.33 waited=1s
+tool r4 cli-b-plan-invalid rust 2.312 load 2.33
+tool r4 cli-b-plan-invalid c 2.165 load 2.33
+# gate busy=1.2 load=2.33 waited=1s
+tool r4 cli-b-timeline-desktop-output rust 2.423 load 2.33
+tool r4 cli-b-timeline-desktop-output c 1.987 load 2.33
+# gate busy=1.1 load=2.33 waited=1s
+tool r4 cli-b-timeline-invalid-contract rust 3.813 load 2.33
+tool r4 cli-b-timeline-invalid-contract c 3.556 load 2.33
+# gate busy=0.9 load=2.15 waited=1s
+tool r4 cli-b-timeline-missing rust 3.569 load 2.15
+tool r4 cli-b-timeline-missing c 3.660 load 2.15
+# gate busy=0.7 load=2.15 waited=1s
+tool r4 cli-b-timeline-server rust 3.744 load 2.15
+tool r4 cli-b-timeline-server c 3.428 load 2.15
+# gate busy=0.8 load=2.15 waited=1s
+tool r4 cli-b-timeline-unknown-option rust 3.516 load 2.15
+tool r4 cli-b-timeline-unknown-option c 3.334 load 2.15
+# gate busy=0.8 load=2.15 waited=1s
+tool r4 cli-b-top-help rust 3.719 load 2.15
+tool r4 cli-b-top-help c 3.381 load 2.15
+# gate busy=1.3 load=1.97 waited=1s
+tool r4 cli-b-top-lag-warn-zero rust 3.105 load 1.97
+tool r4 cli-b-top-lag-warn-zero c 3.190 load 1.97
+# gate busy=1.1 load=1.97 waited=1s
+tool r4 cli-b-top-missing-value rust 2.655 load 1.97
+tool r4 cli-b-top-missing-value c 2.090 load 1.97
+# gate busy=1.6 load=1.97 waited=1s
+tool r4 cli-b-top-scheme rust 3.666 load 1.97
+tool r4 cli-b-top-scheme c 3.396 load 1.97
+# gate busy=0.7 load=1.97 waited=1s
+tool r4 cli-b-top-two-urls rust 3.560 load 1.97
+tool r4 cli-b-top-two-urls c 3.487 load 1.97
+# gate busy=0.9 load=1.97 waited=1s
+tool r4 cli-b-top-unknown-option rust 3.847 load 1.98
+tool r4 cli-b-top-unknown-option c 3.495 load 1.98
+# gate busy=0.5 load=1.98 waited=1s
+tool r4 cli-b-top-zero-iterations rust 3.292 load 1.98
+tool r4 cli-b-top-zero-iterations c 3.379 load 1.98
+# gate busy=0.7 load=1.98 waited=1s
+tool r4 cli-c-help-distribution-desktop-report rust 3.044 load 1.98
+tool r4 cli-c-help-distribution-desktop-report c 0.829 load 1.98
+# gate busy=0.5 load=1.98 waited=1s
+tool r4 cli-c-help-distribution-sign rust 3.212 load 1.98
+tool r4 cli-c-help-distribution-sign c 0.797 load 1.98
+# gate busy=0.2 load=1.98 waited=1s
+tool r4 cli-c-help-distribution-verify rust 3.339 load 1.98
+tool r4 cli-c-help-distribution-verify c 0.781 load 1.98
+# gate busy=0.9 load=1.82 waited=1s
+tool r4 cli-c-help-self-update rust 3.615 load 1.82
+tool r4 cli-c-help-self-update c 0.808 load 1.82
+# gate busy=1.0 load=1.82 waited=1s
+tool r4 cli-help rust 3.451 load 1.82
+tool r4 cli-help c 0.855 load 1.82
+# gate busy=2.6 load=1.82 waited=1s
+tool r4 cli-help-command rust 4.496 load 1.82
+tool r4 cli-help-command c 0.880 load 1.82
+# gate busy=2.2 load=1.82 waited=1s
+tool r4 cli-help-start rust 3.545 load 1.82
+tool r4 cli-help-start c 0.784 load 1.82
+# gate busy=0.8 load=1.83 waited=1s
+tool r4 cli-unknown-command rust 3.459 load 1.83
+tool r4 cli-unknown-command c 0.855 load 1.83
+# gate busy=0.9 load=1.83 waited=1s
+tool r4 cli-version rust 3.694 load 1.83
+tool r4 cli-version c 0.852 load 1.83
+# gate busy=1.5 load=1.83 waited=1s
+tool r4 cli-version-short rust 3.610 load 1.83
+tool r4 cli-version-short c 0.878 load 1.83
+# gate busy=1.7 load=1.83 waited=1s
+tool r4 cli-a-connections rust 28.090 load 1.83
+tool r4 cli-a-connections c 10.018 load 1.83
+# gate busy=1.0 load=1.69 waited=1s
+tool r4 cli-a-fibers rust 30.851 load 1.69
+tool r4 cli-a-fibers c 10.375 load 1.69
+# gate busy=1.7 load=1.69 waited=1s
+tool r4 cli-a-routes rust 28.939 load 1.69
+tool r4 cli-a-routes c 14.713 load 1.69
+# gate busy=4.9 load=1.69 waited=1s
+tool r5 cli-a-catalog-compat c 4.148 load 1.69
+tool r5 cli-a-catalog-compat rust 4.358 load 1.69
+# gate busy=4.5 load=1.87 waited=1s
+tool r5 cli-a-catalog-compat-json c 4.428 load 1.87
+tool r5 cli-a-catalog-compat-json rust 5.304 load 1.87
+# gate busy=3.8 load=1.87 waited=1s
+tool r5 cli-a-catalog-compat-schema c 0.894 load 1.87
+tool r5 cli-a-catalog-compat-schema rust 4.084 load 1.87
+# gate busy=2.2 load=1.87 waited=1s
+tool r5 cli-a-catalog-json c 0.895 load 1.87
+tool r5 cli-a-catalog-json rust 3.650 load 1.87
+# gate busy=0.7 load=1.87 waited=1s
+tool r5 cli-a-catalog-schema c 0.897 load 1.87
+tool r5 cli-a-catalog-schema rust 3.671 load 1.87
+# gate busy=1.1 load=1.72 waited=1s
+tool r5 cli-a-catalog-usage c 3.208 load 1.72
+tool r5 cli-a-catalog-usage rust 4.038 load 1.72
+# gate busy=6.0 load=1.72 waited=1s
+tool r5 cli-a-catalog-validate c 3.720 load 1.72
+tool r5 cli-a-catalog-validate rust 4.181 load 1.72
+# gate busy=5.1 load=1.72 waited=1s
+tool r5 cli-a-catalog-validate-invalid c 4.118 load 1.72
+tool r5 cli-a-catalog-validate-invalid rust 4.882 load 1.72
+# gate busy=5.5 load=1.72 waited=1s
+tool r5 cli-a-catalog-validate-json c 3.981 load 1.72
+tool r5 cli-a-catalog-validate-json rust 4.167 load 1.72
+# gate busy=5.7 load=1.72 waited=1s
+tool r5 cli-a-clean-dry-run c 4.311 load 1.98
+tool r5 cli-a-clean-dry-run rust 4.752 load 1.98
+# gate busy=5.2 load=1.98 waited=1s
+tool r5 cli-a-commands c 4.106 load 1.98
+tool r5 cli-a-commands rust 3.934 load 1.98
+# gate busy=5.4 load=1.98 waited=1s
+tool r5 cli-a-commands-json c 4.615 load 1.98
+tool r5 cli-a-commands-json rust 4.335 load 1.98
+# gate busy=5.6 load=1.98 waited=1s
+tool r5 cli-a-commands-names c 3.904 load 1.98
+tool r5 cli-a-commands-names rust 4.486 load 1.98
+# gate busy=1.1 load=1.98 waited=1s
+tool r5 cli-a-completion-bash c 0.900 load 2.07
+tool r5 cli-a-completion-bash rust 3.853 load 2.07
+# gate busy=1.8 load=2.07 waited=1s
+tool r5 cli-a-completion-error c 3.332 load 2.07
+tool r5 cli-a-completion-error rust 3.335 load 2.07
+# gate busy=1.4 load=2.07 waited=1s
+tool r5 cli-a-completion-zsh c 0.926 load 2.07
+tool r5 cli-a-completion-zsh rust 3.143 load 2.07
+# gate busy=1.9 load=2.07 waited=1s
+tool r5 cli-a-doctor-invalid-manifest c 3.317 load 2.07
+tool r5 cli-a-doctor-invalid-manifest rust 3.679 load 2.07
+# gate busy=1.8 load=2.07 waited=1s
+tool r5 cli-a-doctor-schema c 3.515 load 2.07
+tool r5 cli-a-doctor-schema rust 3.649 load 2.07
+# gate busy=1.2 load=1.90 waited=1s
+tool r5 cli-a-doctor-schema-alone c 3.653 load 1.90
+tool r5 cli-a-doctor-schema-alone rust 2.726 load 1.90
+# gate busy=0.3 load=1.90 waited=1s
+tool r5 cli-a-doctor-unknown-option c 2.815 load 1.90
+tool r5 cli-a-doctor-unknown-option rust 3.037 load 1.90
+# gate busy=0.7 load=1.90 waited=1s
+tool r5 cli-a-doctor-validate c 2.168 load 1.90
+tool r5 cli-a-doctor-validate rust 2.466 load 1.90
+# gate busy=0.7 load=1.90 waited=1s
+tool r5 cli-a-doctor-validate-invalid c 3.264 load 1.90
+tool r5 cli-a-doctor-validate-invalid rust 3.816 load 1.90
+# gate busy=1.1 load=1.75 waited=1s
+tool r5 cli-a-extensions c 31.342 load 1.75
+tool r5 cli-a-extensions rust 74.279 load 1.75
+# gate busy=1.9 load=1.75 waited=1s
+tool r5 cli-a-extensions-exclusive c 3.729 load 1.75
+tool r5 cli-a-extensions-exclusive rust 3.636 load 1.75
+# gate busy=2.7 load=1.75 waited=1s
+tool r5 cli-a-extensions-json c 36.979 load 1.93
+tool r5 cli-a-extensions-json rust 68.410 load 1.93
+# gate busy=0.9 load=1.93 waited=1s
+tool r5 cli-a-extensions-stale c 13.007 load 1.93
+tool r5 cli-a-extensions-stale rust 31.926 load 1.93
+# gate busy=0.9 load=1.93 waited=1s
+tool r5 cli-a-extensions-toml c 33.813 load 2.01
+tool r5 cli-a-extensions-toml rust 73.782 load 2.01
+# gate busy=2.1 load=2.01 waited=1s
+tool r5 cli-a-info c 4.064 load 2.01
+tool r5 cli-a-info rust 4.404 load 2.01
+# gate busy=1.7 load=2.01 waited=1s
+tool r5 cli-a-info-json c 3.580 load 2.01
+tool r5 cli-a-info-json rust 3.683 load 2.01
+# gate busy=4.2 load=2.33 waited=1s
+tool r5 cli-a-info-outside c 4.148 load 2.33
+tool r5 cli-a-info-outside rust 4.309 load 2.33
+# gate busy=4.7 load=2.33 waited=1s
+tool r5 cli-a-json-errors-tooling c 3.654 load 2.33
+tool r5 cli-a-json-errors-tooling rust 4.544 load 2.33
+# gate busy=6.4 load=2.33 waited=1s
+tool r5 cli-a-packages-json c 4.686 load 2.33
+tool r5 cli-a-packages-json rust 5.209 load 2.33
+# gate busy=7.0 load=2.33 waited=1s
+tool r5 cli-a-support-missing-target c 3.546 load 2.33
+tool r5 cli-a-support-missing-target rust 4.603 load 2.33
+# gate busy=6.2 load=2.33 waited=1s
+tool r5 cli-a-support-unknown-option c 4.275 load 2.55
+tool r5 cli-a-support-unknown-option rust 4.360 load 2.55
+# gate busy=5.7 load=2.55 waited=1s
+tool r5 cli-a-unknown-in-project c 3.764 load 2.55
+tool r5 cli-a-unknown-in-project rust 4.311 load 2.55
+# gate busy=6.0 load=2.55 waited=1s
+tool r5 cli-b-apply-args c 4.236 load 2.55
+tool r5 cli-b-apply-args rust 5.100 load 2.55
+# gate busy=4.2 load=2.55 waited=1s
+tool r5 cli-b-benchmark-bad-option c 3.369 load 2.55
+tool r5 cli-b-benchmark-bad-option rust 4.106 load 2.55
+# gate busy=5.1 load=2.55 waited=1s
+tool r5 cli-b-benchmark-help c 4.478 load 2.82
+tool r5 cli-b-benchmark-help rust 3.878 load 2.82
+# gate busy=5.4 load=2.82 waited=1s
+tool r5 cli-b-benchmark-missing-url c 3.975 load 2.82
+tool r5 cli-b-benchmark-missing-url rust 4.428 load 2.82
+# gate busy=5.4 load=2.82 waited=1s
+tool r5 cli-b-benchmark-zero c 4.457 load 2.82
+tool r5 cli-b-benchmark-zero rust 4.653 load 2.82
+# gate busy=5.6 load=2.82 waited=1s
+tool r5 cli-b-dev-directory c 3.892 load 2.82
+tool r5 cli-b-dev-directory rust 4.466 load 2.82
+# gate busy=5.2 load=2.82 waited=1s
+tool r5 cli-b-dev-help c 4.376 load 2.82
+tool r5 cli-b-dev-help rust 5.111 load 2.82
+# gate busy=6.7 load=3.00 waited=1s
+tool r5 cli-b-logs-help c 4.131 load 3.00
+tool r5 cli-b-logs-help rust 5.173 load 3.00
+# gate busy=6.2 load=3.00 waited=1s
+tool r5 cli-b-logs-unknown c 4.475 load 3.00
+tool r5 cli-b-logs-unknown rust 4.669 load 3.00
+# gate busy=5.2 load=3.00 waited=1s
+tool r5 cli-b-plan c 5.264 load 3.00
+tool r5 cli-b-plan rust 5.144 load 3.00
+# gate busy=7.2 load=3.00 waited=1s
+tool r5 cli-b-plan-invalid c 5.014 load 3.00
+tool r5 cli-b-plan-invalid rust 4.870 load 3.00
+# gate busy=5.4 load=3.16 waited=1s
+tool r5 cli-b-timeline-desktop-output c 4.366 load 3.16
+tool r5 cli-b-timeline-desktop-output rust 5.116 load 3.16
+# gate busy=6.6 load=3.16 waited=1s
+tool r5 cli-b-timeline-invalid-contract c 3.823 load 3.16
+tool r5 cli-b-timeline-invalid-contract rust 4.866 load 3.16
+# gate busy=6.1 load=3.16 waited=1s
+tool r5 cli-b-timeline-missing c 4.175 load 3.16
+tool r5 cli-b-timeline-missing rust 4.256 load 3.16
+# gate busy=5.8 load=3.16 waited=1s
+tool r5 cli-b-timeline-server c 4.526 load 3.16
+tool r5 cli-b-timeline-server rust 5.141 load 3.16
+# gate busy=6.9 load=3.39 waited=1s
+tool r5 cli-b-timeline-unknown-option c 4.522 load 3.39
+tool r5 cli-b-timeline-unknown-option rust 5.324 load 3.39
+# gate busy=6.5 load=3.39 waited=1s
+tool r5 cli-b-top-help c 4.109 load 3.39
+tool r5 cli-b-top-help rust 3.062 load 3.39
+# gate busy=6.4 load=3.39 waited=1s
+tool r5 cli-b-top-lag-warn-zero c 4.374 load 3.39
+tool r5 cli-b-top-lag-warn-zero rust 4.863 load 3.39
+# gate busy=6.6 load=3.39 waited=1s
+tool r5 cli-b-top-missing-value c 4.402 load 3.39
+tool r5 cli-b-top-missing-value rust 4.961 load 3.39
+# gate busy=6.8 load=3.68 waited=1s
+tool r5 cli-b-top-scheme c 4.443 load 3.68
+tool r5 cli-b-top-scheme rust 4.951 load 3.68
+# gate busy=6.8 load=3.68 waited=1s
+tool r5 cli-b-top-two-urls c 4.539 load 3.68
+tool r5 cli-b-top-two-urls rust 5.160 load 3.68
+# gate busy=5.6 load=3.68 waited=1s
+tool r5 cli-b-top-unknown-option c 3.722 load 3.68
+tool r5 cli-b-top-unknown-option rust 4.000 load 3.68
+# gate busy=4.5 load=3.68 waited=1s
+tool r5 cli-b-top-zero-iterations c 3.812 load 3.68
+tool r5 cli-b-top-zero-iterations rust 4.161 load 3.68
+# gate busy=4.7 load=3.70 waited=1s
+tool r5 cli-c-help-distribution-desktop-report c 0.925 load 3.70
+tool r5 cli-c-help-distribution-desktop-report rust 4.746 load 3.70
+# gate busy=4.6 load=3.70 waited=1s
+tool r5 cli-c-help-distribution-sign c 0.956 load 3.70
+tool r5 cli-c-help-distribution-sign rust 4.207 load 3.70
+# gate busy=4.9 load=3.70 waited=1s
+tool r5 cli-c-help-distribution-verify c 0.912 load 3.70
+tool r5 cli-c-help-distribution-verify rust 4.507 load 3.70
+# gate busy=4.6 load=3.70 waited=1s
+tool r5 cli-c-help-self-update c 0.958 load 3.70
+tool r5 cli-c-help-self-update rust 5.031 load 3.70
+# gate busy=6.0 load=3.89 waited=1s
+tool r5 cli-help c 1.005 load 3.89
+tool r5 cli-help rust 5.018 load 3.89
+# gate busy=5.8 load=3.89 waited=1s
+tool r5 cli-help-command c 0.814 load 3.89
+tool r5 cli-help-command rust 4.294 load 3.89
+# gate busy=4.7 load=3.89 waited=1s
+tool r5 cli-help-start c 0.852 load 3.89
+tool r5 cli-help-start rust 4.219 load 3.89
+# gate busy=4.6 load=3.89 waited=1s
+tool r5 cli-unknown-command c 1.006 load 3.89
+tool r5 cli-unknown-command rust 5.076 load 3.89
+# gate busy=6.9 load=4.06 waited=1s
+tool r5 cli-version c 0.930 load 4.06
+tool r5 cli-version rust 4.895 load 4.06
+# gate busy=6.0 load=4.06 waited=1s
+tool r5 cli-version-short c 0.953 load 4.06
+tool r5 cli-version-short rust 4.391 load 4.06
+# gate busy=5.3 load=4.06 waited=1s
+tool r5 cli-a-connections c 14.811 load 4.06
+tool r5 cli-a-connections rust 37.227 load 4.06
+# gate busy=5.0 load=4.06 waited=1s
+tool r5 cli-a-fibers c 14.499 load 4.21
+tool r5 cli-a-fibers rust 41.819 load 4.21
+# gate busy=5.3 load=4.21 waited=1s
+tool r5 cli-a-routes c 10.270 load 4.21
+tool r5 cli-a-routes rust 33.192 load 4.21
+# end 2026-12-03T05:08:39Z load 4.21 4.32 7.82
+```
+
+</details>
+
+<details><summary>Round 2 TLS, after `9a6e6322`</summary>
+
+```
+[heavy] slot 1: /tmp/claude-1000/-home-davidbalbino-Documentos-Pushin/cbc95cc8-e834-4b66-a583-f6019e2df28b/scratchpad/bench/tlsbench.sh 5 1 4 ka,hs,h2 c=@/home/davidbalbino/Documentos/Pushin/phast-norust/c/build-pgo/bin/pam rust=@/home/davidbalbino/.local/share/pam/v2.2.27-linux-x86_64/bin/pam
+# gate busy=2.0 load=6.03 waited=1s
+tls r1 c w1 h1-keepalive 148063.40 424.00us 1.51ms 0 cores 2.54 load 6.11 7.64 8.57
+tls r1 c w1 h1-handshake 8375.48 1.42ms 2.73ms 0 cores 2.15 load 6.34 7.66 8.57
+tls r1 c w1 h2-tls 134235 - - 0 cores 1.86 load 6.34 7.66 8.57
+# gate busy=2.0 load=6.34 waited=1s
+tls r1 rust w1 h1-keepalive 102800.62 581.00us 1.72ms 0 cores 1.89 load 6.15 7.60 8.54
+tls r1 rust w1 h1-handshake 8373.18 3.71ms 7.14ms 0 cores 1.14 load 6.06 7.56 8.53
+tls r1 rust w1 h2-tls 107351 - - 0 cores 1.96 load 6.06 7.56 8.53
+# gate busy=1.3 load=5.65 waited=1s
+tls r1 c w4 h1-keepalive 274403.74 207.00us 358.00us 0 cores 3.83 load 5.76 7.44 8.48
+tls r1 c w4 h1-handshake 10439.42 1.36ms 6.46ms 0 cores 2.86 load 5.76 7.44 8.48
+tls r1 c w4 h2-tls 330948 - - 0 cores 3.85 load 5.78 7.42 8.46
+# gate busy=1.2 load=5.78 waited=1s
+tls r1 rust w4 h1-keepalive 226164.13 269.00us 627.00us 0 cores 7.27 load 6.20 7.48 8.48
+tls r1 rust w4 h1-handshake 3948.40 5.34ms 12.99ms 0 cores 0.79 load 6.26 7.47 8.47
+tls r1 rust w4 h2-tls 239449 - - 0 cores 7.64 load 6.26 7.47 8.47
+# gate busy=1.2 load=6.26 waited=1s
+tls r2 rust w1 h1-keepalive 106258.58 574.00us 1.02ms 0 cores 1.90 load 6.08 7.41 8.44
+tls r2 rust w1 h1-handshake 7745.85 5.42ms 7.47ms 0 cores 1.11 load 6.00 7.37 8.43
+tls r2 rust w1 h2-tls 105495 - - 0 cores 1.94 load 5.84 7.31 8.40
+# gate busy=1.8 load=5.84 waited=1s
+tls r2 c w1 h1-keepalive 150708.52 418.00us 615.00us 0 cores 2.52 load 5.77 7.28 8.38
+tls r2 c w1 h1-handshake 8739.40 1.46ms 3.31ms 0 cores 2.15 load 5.77 7.28 8.38
+tls r2 c w1 h2-tls 149876 - - 0 cores 1.87 load 5.87 7.27 8.38
+# gate busy=1.2 load=5.87 waited=1s
+tls r2 rust w4 h1-keepalive 214564.63 261.00us 1.26ms 0 cores 7.00 load 6.20 7.32 8.38
+tls r2 rust w4 h1-handshake 4117.66 5.16ms 12.34ms 0 cores 0.80 load 6.18 7.29 8.37
+tls r2 rust w4 h2-tls 231699 - - 0 cores 7.49 load 6.18 7.29 8.37
+# gate busy=1.3 load=6.18 waited=1s
+tls r2 c w4 h1-keepalive 272113.85 170.00us 429.00us 0 cores 3.85 load 6.17 7.27 8.36
+tls r2 c w4 h1-handshake 10514.33 1.35ms 6.04ms 0 cores 2.91 load 6.15 7.25 8.35
+tls r2 c w4 h2-tls 281273 - - 0 cores 3.86 load 6.30 7.26 8.34
+# gate busy=3.1 load=6.30 waited=1s
+tls r3 c w1 h1-keepalive 134470.63 420.00us 705.00us 0 cores 2.55 load 6.60 7.31 8.35
+tls r3 c w1 h1-handshake 7581.61 1.76ms 4.38ms 0 cores 2.14 load 6.60 7.31 8.35
+tls r3 c w1 h2-tls 143153 - - 0 cores 1.88 load 6.39 7.25 8.33
+# gate busy=2.2 load=6.39 waited=1s
+tls r3 rust w1 h1-keepalive 99996.56 635.00us 1.04ms 0 cores 1.88 load 6.36 7.23 8.32
+tls r3 rust w1 h1-handshake 7663.25 4.83ms 8.14ms 0 cores 1.10 load 6.25 7.20 8.30
+tls r3 rust w1 h2-tls 106759 - - 0 cores 1.95 load 6.25 7.20 8.30
+# gate busy=1.2 load=6.25 waited=1s
+tls r3 c w4 h1-keepalive 258722.71 232.00us 406.00us 0 cores 3.79 load 6.23 7.18 8.29
+tls r3 c w4 h1-handshake 10422.13 1.34ms 5.91ms 0 cores 2.88 load 6.45 7.21 8.29
+tls r3 c w4 h2-tls 348419 - - 0 cores 3.87 load 6.50 7.20 8.28
+# gate busy=1.3 load=6.50 waited=1s
+tls r3 rust w4 h1-keepalive 226867.83 277.00us 420.00us 0 cores 7.33 load 6.94 7.28 8.30
+tls r3 rust w4 h1-handshake 4286.17 5.06ms 11.06ms 0 cores 0.84 load 6.94 7.28 8.30
+tls r3 rust w4 h2-tls 237034 - - 0 cores 7.59 load 7.42 7.38 8.33
+# gate busy=1.5 load=7.42 waited=1s
+tls r4 rust w1 h1-keepalive 107167.01 580.00us 0.86ms 0 cores 1.93 load 7.15 7.32 8.30
+tls r4 rust w1 h1-handshake 7709.06 5.07ms 7.76ms 0 cores 1.11 load 6.90 7.27 8.28
+tls r4 rust w1 h2-tls 104570 - - 0 cores 1.95 load 6.90 7.27 8.28
+# gate busy=1.3 load=6.42 waited=1s
+tls r4 c w1 h1-keepalive 139239.24 455.00us 532.00us 0 cores 2.47 load 6.42 7.16 8.24
+tls r4 c w1 h1-handshake 9238.11 1.41ms 2.88ms 0 cores 2.13 load 6.39 7.14 8.23
+tls r4 c w1 h2-tls 149484 - - 0 cores 1.88 load 6.36 7.12 8.22
+# gate busy=2.1 load=6.36 waited=1s
+tls r4 rust w4 h1-keepalive 220299.83 272.00us 0.94ms 0 cores 7.08 load 6.73 7.19 8.23
+tls r4 rust w4 h1-handshake 4010.16 5.28ms 12.84ms 0 cores 0.85 load 6.73 7.19 8.23
+tls r4 rust w4 h2-tls 232975 - - 0 cores 7.46 load 7.39 7.32 8.27
+# gate busy=4.1 load=7.39 waited=1s
+tls r4 c w4 h1-keepalive 243656.96 237.00us 442.00us 0 cores 3.82 load 7.68 7.38 8.28
+tls r4 c w4 h1-handshake 9487.72 1.45ms 5.87ms 0 cores 3.10 load 7.95 7.44 8.30
+tls r4 c w4 h2-tls 320309 - - 0 cores 3.85 load 7.95 7.44 8.30
+# gate busy=2.4 load=7.55 waited=1s
+tls r5 c w1 h1-keepalive 153896.37 400.00us 663.00us 0 cores 2.56 load 7.55 7.37 8.27
+tls r5 c w1 h1-handshake 8172.23 1.37ms 2.67ms 0 cores 2.11 load 7.83 7.43 8.28
+tls r5 c w1 h2-tls 133026 - - 0 cores 1.86 load 7.60 7.39 8.27
+# gate busy=2.2 load=7.60 waited=1s
+tls r5 rust w1 h1-keepalive 104918.02 596.00us 744.00us 0 cores 1.92 load 7.47 7.36 8.25
+tls r5 rust w1 h1-handshake 7856.59 4.83ms 7.76ms 0 cores 1.14 load 7.47 7.36 8.25
+tls r5 rust w1 h2-tls 103102 - - 0 cores 1.95 load 7.35 7.34 8.24
+# gate busy=2.3 load=7.35 waited=1s
+tls r5 c w4 h1-keepalive 269480.33 204.00us 369.00us 0 cores 3.81 load 7.57 7.38 8.25
+tls r5 c w4 h1-handshake 10029.67 1.39ms 5.22ms 0 cores 2.92 load 7.52 7.38 8.25
+tls r5 c w4 h2-tls 286480 - - 0 cores 3.84 load 7.52 7.38 8.25
+# gate busy=5.4 load=7.40 waited=1s
+tls r5 rust w4 h1-keepalive 170705.57 308.00us 2.38ms 0 cores 5.30 load 7.45 7.37 8.23
+tls r5 rust w4 h1-handshake 3635.38 4.71ms 11.32ms 0 cores 1.15 load 7.45 7.37 8.23
+tls r5 rust w4 h2-tls 224468 - - 0 cores 7.54 load 8.05 7.49 8.27
+```
+
+</details>
+
+<details><summary>Round 2 shared listener experiment (`shared`, not adopted) against per-worker `SO_REUSEPORT` listeners (`rp`, the default) and Rust; Laravel `lv-*` and `apps/http` `http-*` rows</summary>
+
+```
+[heavy] slot 1: /tmp/claude-1000/-home-davidbalbino/f0f3ea29-0781-4965-b74b-463c58e15081/scratchpad/shbench.sh
+# gate busy=2.6 load=16.13 waited=86s
+lv-w4-db r1 shared 7998.67 8.12ms 9.33ms 0 load 18.04
+lv-w4-text r1 shared 11313.92 5.74ms 6.58ms 0 load 18.60
+# gate busy=1.7 load=18.60 waited=1s
+http-w4-text r1 shared 388370.98 163.00us 284.00us 0 load 18.39
+http-w4-close r1 shared 68730.18 183.00us 0.95ms 0 load 19.80
+# gate busy=2.3 load=20.74 waited=51s
+lv-w8-db r1 shared 11236.06 5.55ms 6.79ms 0 load 24.45
+lv-w8-text r1 shared 15298.55 4.08ms 5.25ms 0 load 24.45
+# gate busy=2.4 load=31.43 waited=57s
+http-w8-text r1 shared 414062.92 78.00us 437.00us 0 load 31.43
+http-w8-close r1 shared 74721.47 177.00us 723.00us 0 load 30.19
+# gate busy=3.2 load=21.33 waited=66s
+lv-w4-db r1 rp 8127.18 7.57ms 11.31ms 0 load 21.33
+lv-w4-text r1 rp 11228.44 6.53ms 7.70ms 0 load 20.42
+# gate busy=2.6 load=24.17 waited=36s
+http-w4-text r1 rp 396654.95 160.00us 232.00us 0 load 24.63
+http-w4-close r1 rp 94298.16 206.00us 566.00us 0 load 24.82
+# gate busy=3.3 load=20.21 waited=66s
+lv-w8-db r1 rp 11506.07 5.70ms 7.63ms 0 load 22.60
+lv-w8-text r1 rp 15485.87 4.43ms 6.14ms 0 load 23.75
+# gate busy=3.3 load=9.80 waited=457s
+http-w8-text r1 rp 507722.78 128.00us 2.50ms 0 load 10.22
+http-w8-close r1 rp 87086.17 177.00us 737.00us 0 load 10.12
+# gate busy=3.0 load=9.55 waited=6s
+lv-w4-db r1 rust 7581.19 8.25ms 15.93ms 0 load 9.75
+lv-w4-text r1 rust 10079.72 6.06ms 11.79ms 0 load 9.69
+# gate busy=5.0 load=7.88 waited=31s
+http-w4-text r1 rust 268553.88 230.00us 346.00us 0 load 8.13
+http-w4-close r1 rust 89617.19 356.00us 1.01ms 0 load 8.36
+# gate busy=3.4 load=7.93 waited=6s
+lv-w8-db r1 rust 10280.40 5.87ms 10.92ms 0 load 8.34
+lv-w8-text r1 rust 13626.69 4.42ms 8.10ms 0 load 8.63
+# gate busy=2.8 load=8.68 waited=21s
+http-w8-text r1 rust 273028.05 226.00us 0.85ms 0 load 9.11
+http-w8-close r1 rust 83834.74 313.00us 0.86ms 0 load 9.98
+# gate busy=2.6 load=9.44 waited=11s
+lv-w4-db r2 rp 7965.26 8.85ms 12.34ms 0 load 9.25
+lv-w4-text r2 rp 11025.68 5.60ms 7.10ms 0 load 9.23
+# gate busy=3.4 load=9.23 waited=1s
+http-w4-text r2 rp 331055.43 168.00us 272.00us 0 load 9.29
+http-w4-close r2 rp 93133.51 211.00us 600.00us 0 load 9.27
+# gate busy=3.2 load=9.27 waited=1s
+lv-w8-db r2 rp 10582.83 5.45ms 11.55ms 0 load 9.40
+lv-w8-text r2 rp 15193.63 4.19ms 5.59ms 0 load 10.01
+# gate busy=2.9 load=10.01 waited=1s
+http-w8-text r2 rp 518154.29 124.00us 219.00us 0 load 10.33
+http-w8-close r2 rp 91595.99 167.00us 630.00us 0 load 10.33
+# gate busy=3.8 load=9.99 waited=1s
+lv-w4-db r2 rust 7480.08 8.81ms 17.74ms 0 load 9.99
+lv-w4-text r2 rust 10396.95 5.70ms 11.03ms 0 load 9.83
+# gate busy=3.9 load=9.83 waited=1s
+http-w4-text r2 rust 194845.80 260.00us 720.00us 0 load 9.52
+http-w4-close r2 rust 82419.23 439.00us 1.21ms 0 load 9.32
+# gate busy=2.4 load=9.32 waited=1s
+lv-w8-db r2 rust 9982.45 6.25ms 11.30ms 0 load 9.69
+lv-w8-text r2 rust 13516.12 4.50ms 8.01ms 0 load 10.04
+# gate busy=2.5 load=10.04 waited=1s
+http-w8-text r2 rust 265298.00 234.00us 374.00us 0 load 10.35
+http-w8-close r2 rust 85907.63 320.00us 1.14ms 0 load 10.01
+# gate busy=3.6 load=10.01 waited=1s
+lv-w4-db r2 shared 7737.09 8.27ms 9.27ms 0 load 9.93
+lv-w4-text r2 shared 11060.07 6.35ms 7.64ms 0 load 9.77
+# gate busy=3.4 load=9.77 waited=1s
+http-w4-text r2 shared 324899.28 195.00us 249.00us 0 load 9.87
+http-w4-close r2 shared 88631.55 206.00us 586.00us 0 load 9.96
+# gate busy=2.6 load=9.96 waited=1s
+lv-w8-db r2 shared 10587.30 7.21ms 8.85ms 0 load 10.04
+lv-w8-text r2 shared 14149.32 4.61ms 5.58ms 0 load 15.49
+# gate busy=2.4 load=13.79 waited=11s
+http-w8-text r2 shared 467451.00 115.00us 380.00us 0 load 13.73
+http-w8-close r2 shared 82205.23 163.00us 614.00us 0 load 13.51
+# gate busy=2.8 load=13.51 waited=1s
+lv-w4-db r3 rust 7522.44 7.84ms 14.83ms 0 load 13.15
+lv-w4-text r3 rust 10323.15 6.00ms 11.80ms 0 load 12.74
+# gate busy=2.5 load=12.74 waited=1s
+http-w4-text r3 rust 264941.92 234.00us 344.00us 0 load 12.20
+http-w4-close r3 rust 83711.90 440.00us 1.16ms 0 load 12.20
+# gate busy=1.9 load=11.38 waited=1s
+lv-w8-db r3 rust 10408.01 5.63ms 11.43ms 0 load 11.38
+lv-w8-text r3 rust 12863.66 4.77ms 8.72ms 0 load 11.27
+# gate busy=3.3 load=9.14 waited=36s
+http-w8-text r3 rust 256042.71 235.00us 2.41ms 0 load 9.14
+http-w8-close r3 rust 73212.74 360.00us 1.75ms 0 load 9.37
+# gate busy=2.8 load=9.65 waited=61s
+lv-w4-db r3 shared 7857.02 8.83ms 11.23ms 0 load 9.65
+lv-w4-text r3 shared 11373.94 5.77ms 6.60ms 0 load 9.68
+# gate busy=3.6 load=10.03 waited=71s
+http-w4-text r3 shared 388793.16 171.00us 262.00us 0 load 10.10
+http-w4-close r3 shared 92031.35 172.00us 540.00us 0 load 9.86
+# gate busy=3.7 load=9.23 waited=6s
+lv-w8-db r3 shared 11290.13 5.61ms 6.96ms 0 load 9.37
+lv-w8-text r3 shared 15396.48 4.11ms 5.16ms 0 load 9.42
+# gate busy=3.0 load=9.42 waited=1s
+http-w8-text r3 shared 521910.25 114.00us 0.87ms 0 load 9.79
+http-w8-close r3 shared 81526.25 167.00us 642.00us 0 load 9.88
+# gate busy=3.2 load=9.88 waited=1s
+lv-w4-db r3 rp 7299.97 7.87ms 20.85ms 0 load 9.89
+lv-w4-text r3 rp 10213.59 4.91ms 12.47ms 0 load 10.06
+# gate busy=3.7 load=8.26 waited=16s
+http-w4-text r3 rp 280154.90 184.00us 519.00us 0 load 8.64
+http-w4-close r3 rp 74052.77 268.00us 3.06ms 0 load 8.91
+# gate busy=2.6 load=8.91 waited=1s
+lv-w8-db r3 rp 10662.53 5.69ms 11.18ms 0 load 8.91
+lv-w8-text r3 rp 14334.87 5.01ms 6.57ms 0 load 9.40
+# gate busy=2.7 load=9.13 waited=6s
+http-w8-text r3 rp 437487.84 134.00us 2.78ms 0 load 9.68
+http-w8-close r3 rp 86190.55 181.00us 674.00us 0 load 9.63
+# gate busy=1.7 load=9.63 waited=1s
+lv-w4-db r4 shared 7872.68 8.07ms 13.38ms 0 load 9.41
+lv-w4-text r4 shared 11163.86 6.01ms 6.95ms 0 load 9.41
+# gate busy=3.1 load=8.98 waited=1s
+http-w4-text r4 shared 377861.79 162.00us 264.00us 0 load 8.98
+http-w4-close r4 shared 90012.94 170.00us 545.00us 0 load 8.90
+# gate busy=3.2 load=8.43 waited=1s
+lv-w8-db r4 shared 10639.30 5.95ms 7.43ms 0 load 8.43
+lv-w8-text r4 shared 13956.29 4.40ms 5.80ms 0 load 9.20
+# gate busy=2.9 load=9.02 waited=6s
+http-w8-text r4 shared 455599.17 133.00us 364.00us 0 load 9.58
+http-w8-close r4 shared 79124.89 160.00us 620.00us 0 load 9.45
+# gate busy=2.2 load=8.68 waited=11s
+lv-w4-db r4 rp 7668.73 7.94ms 17.73ms 0 load 8.55
+lv-w4-text r4 rp 10327.56 5.66ms 10.92ms 0 load 8.50
+# gate busy=3.8 load=8.14 waited=6s
+http-w4-text r4 rp 350305.49 171.00us 304.00us 0 load 8.37
+http-w4-close r4 rp 88432.69 237.00us 681.00us 0 load 8.34
+# gate busy=3.6 load=8.34 waited=1s
+lv-w8-db r4 rp 10998.82 5.82ms 8.09ms 0 load 8.63
+lv-w8-text r4 rp 14888.97 3.77ms 8.14ms 0 load 9.06
+# gate busy=2.5 load=8.90 waited=6s
+http-w8-text r4 rp 418168.34 78.00us 200.00us 0 load 9.07
+http-w8-close r4 rp 88811.90 169.00us 660.00us 0 load 8.82
+# gate busy=3.1 load=8.82 waited=1s
+lv-w4-db r4 rust 7513.74 7.88ms 15.58ms 0 load 8.68
+lv-w4-text r4 rust 10313.48 5.97ms 11.39ms 0 load 8.78
+# gate busy=3.1 load=8.16 waited=6s
+http-w4-text r4 rust 257657.46 240.00us 453.00us 0 load 8.23
+http-w4-close r4 rust 67895.21 506.00us 1.28ms 0 load 8.45
+# gate busy=3.5 load=7.98 waited=16s
+lv-w8-db r4 rust 10499.14 5.98ms 11.25ms 0 load 8.78
+lv-w8-text r4 rust 12979.72 4.62ms 10.47ms 0 load 8.78
+# gate busy=3.4 load=9.24 waited=21s
+http-w8-text r4 rust 271509.78 226.00us 352.00us 0 load 9.54
+http-w8-close r4 rust 84043.40 321.00us 1.26ms 0 load 9.54
+# gate busy=3.3 load=9.10 waited=1s
+lv-w4-db r5 rp 7433.52 8.60ms 14.58ms 0 load 9.10
+lv-w4-text r5 rp 11193.75 5.71ms 7.64ms 0 load 9.09
+# gate busy=2.2 load=9.09 waited=1s
+http-w4-text r5 rp 385227.11 157.00us 339.00us 0 load 9.00
+http-w4-close r5 rp 88609.02 238.00us 1.05ms 0 load 8.92
+# gate busy=2.5 load=8.92 waited=1s
+lv-w8-db r5 rp 10835.30 6.01ms 7.87ms 0 load 9.09
+lv-w8-text r5 rp 14749.89 4.10ms 6.40ms 0 load 9.48
+# gate busy=2.4 load=9.48 waited=1s
+http-w8-text r5 rp 401249.12 79.00us 1.27ms 0 load 10.08
+http-w8-close r5 rp 83207.83 188.00us 1.70ms 0 load 10.48
+# gate busy=2.8 load=7.65 waited=46s
+lv-w4-db r5 rust 7570.94 7.82ms 14.90ms 0 load 7.84
+lv-w4-text r5 rust 10379.79 5.94ms 11.44ms 0 load 7.93
+# gate busy=2.7 load=7.93 waited=1s
+http-w4-text r5 rust 257961.49 236.00us 466.00us 0 load 7.94
+http-w4-close r5 rust 72120.42 438.00us 1.21ms 0 load 7.70
+# gate busy=5.1 load=7.70 waited=1s
+lv-w8-db r5 rust 9873.39 6.14ms 11.90ms 0 load 8.13
+lv-w8-text r5 rust 12897.79 4.77ms 9.08ms 0 load 8.52
+# gate busy=3.9 load=8.52 waited=1s
+http-w8-text r5 rust 242392.64 240.00us 2.76ms 0 load 9.28
+http-w8-close r5 rust 81964.62 322.00us 1.09ms 0 load 9.82
+# gate busy=2.5 load=9.59 waited=6s
+lv-w4-db r5 shared 7946.02 9.27ms 10.95ms 0 load 9.54
+lv-w4-text r5 shared 11340.23 5.80ms 6.68ms 0 load 9.54
+# gate busy=1.5 load=8.94 waited=1s
+http-w4-text r5 shared 322647.29 156.00us 435.00us 0 load 8.86
+http-w4-close r5 shared 75082.95 327.00us 2.29ms 0 load 8.86
+# gate busy=1.9 load=8.18 waited=6s
+lv-w8-db r5 shared 11035.45 5.76ms 7.05ms 0 load 8.18
+lv-w8-text r5 shared 14710.74 4.31ms 5.61ms 0 load 8.40
+# gate busy=2.6 load=7.56 waited=6s
+http-w8-text r5 shared 440914.72 109.00us 187.00us 0 load 7.56
+http-w8-close r5 shared 83257.31 154.00us 589.00us 0 load 7.36
+```
+
+</details>
+
+### Round 1
 
 The driver scripts and the Laravel app lived in a throwaway scratch directory,
 which was removed after the run. The drivers were `httpbench.sh`,
