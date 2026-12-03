@@ -17,7 +17,7 @@
 #define MAX_PARKED_FDS 16
 #define MAX_RESPONSE_HEADERS 256
 
-typedef enum park_kind { PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED } park_kind;
+typedef enum park_kind { PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED, PARK_BUDGET } park_kind;
 
 struct pamc_request {
     const pamc_responder *responder;
@@ -44,6 +44,10 @@ struct pamc_request {
     const pamc_request_input *origin; /* the transport's input (hook scratch) */
     pamc_request_input queued_input;
     char *queued_strings;
+    /* request body budget (maxInflightBodyBytes), in KiB */
+    size_t budget;            /* held, or wanted while PARK_BUDGET */
+    bool budget_held;
+    pamc_request *budget_next, *budget_prev; /* PARK_BUDGET: the FIFO */
 };
 
 static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20,
@@ -54,6 +58,12 @@ static size_t live_requests;
 static size_t running_requests;
 static pamc_slot_waiter *queue_head, *queue_tail;
 static bool queue_scheduled;
+/* maxInflightBodyBytes: body KiB PHP holds and the requests waiting for it */
+static size_t budget_total, budget_used;
+static pamc_request *budget_head, *budget_tail;
+static bool budget_scheduled;
+static void budget_unlink(pamc_request *r);
+static void budget_release(pamc_request *r);
 static uint64_t sequence;
 static char prefix[24];
 static bool engine_failed;
@@ -65,6 +75,7 @@ void pamc_request_configure(const pamc_request_limits *configured)
     if (limits.max_concurrent_requests == 0) {
         limits.max_concurrent_requests = 4096;
     }
+    budget_total = limits.max_inflight_body_bytes == 0 ? 0 : (limits.max_inflight_body_bytes + 1023) / 1024;
     process_id = getpid(); /* configured in each worker after fork */
     snprintf(prefix, sizeof prefix, "c%d", (int) process_id);
 }
@@ -164,8 +175,11 @@ static void finish(pamc_request *r)
     r->finished = true;
     if (r->park == PARK_QUEUED) {
         leave_queue(&r->waiter);
+    } else if (r->park == PARK_BUDGET) {
+        budget_unlink(r);
     }
     unpark(r);
+    budget_release(r);
     live_requests--;
     pamc_control_execution_end(r->execution);
     if (r->running) {
@@ -182,7 +196,7 @@ static void finish(pamc_request *r)
 
 static void fail(pamc_request *r, int status, const char *message)
 {
-    bool cancel = !r->finished && r->park != PARK_QUEUED;
+    bool cancel = !r->finished && r->park != PARK_QUEUED && r->park != PARK_BUDGET;
     void *transport = r->transport;
     bool streaming = r->streaming;
     if (cancel) {
@@ -393,6 +407,10 @@ static void on_park_timer(pamc_timer *timer)
         fail(r, 503, "worker concurrent request limit reached");
         return;
     }
+    if (r->park == PARK_BUDGET) {
+        fail(r, 503, "worker request body budget exhausted");
+        return;
+    }
     if (pamc_now_ms() >= r->deadline) {
         fail(r, 504, "request execution exceeded its timeout");
         return;
@@ -498,7 +516,7 @@ void pamc_request_abandon(pamc_request *r)
         return;
     }
     r->transport = NULL;
-    if (r->park != PARK_QUEUED) {
+    if (r->park != PARK_QUEUED && r->park != PARK_BUDGET) {
         pam_php_cancel_http(r->id, r->id_length);
         check_engine();
     }
@@ -949,7 +967,7 @@ static void start_waiting_request(pamc_slot_waiter *waiter)
 
 /* Copies what a waiting request needs once the transport's buffers move on
  * (the body stays valid until the request ends, by contract). */
-static bool queue_request(pamc_request *r, const pamc_request_input *in)
+static bool copy_input(pamc_request *r, const pamc_request_input *in)
 {
     size_t size = in->method_length + in->target_length + in->header_count * sizeof(pamc_header_view)
                   + in->multipart_json_length + strlen(in->protocol_version) + strlen(in->scheme)
@@ -987,6 +1005,14 @@ static bool queue_request(pamc_request *r, const pamc_request_input *in)
 #undef COPY_BYTES
     r->queued_strings = strings;
     r->origin = in;
+    return true;
+}
+
+static bool queue_request(pamc_request *r, const pamc_request_input *in)
+{
+    if (!copy_input(r, in)) {
+        return false;
+    }
     r->park = PARK_QUEUED;
     r->waiter.run = start_waiting_request;
     pamc_request_slot_wait(&r->waiter);
@@ -1009,6 +1035,81 @@ static void start_queued(void *data)
         waiter->next = NULL;
         running_requests++;
         waiter->run(waiter);
+    }
+}
+
+/* ---- request body budget (src/server.rs reserve_body_budget) ---- */
+
+static void budget_unlink(pamc_request *r)
+{
+    if (r->budget_prev != NULL) {
+        r->budget_prev->budget_next = r->budget_next;
+    } else if (budget_head == r) {
+        budget_head = r->budget_next;
+    }
+    if (r->budget_next != NULL) {
+        r->budget_next->budget_prev = r->budget_prev;
+    } else if (budget_tail == r) {
+        budget_tail = r->budget_prev;
+    }
+    r->budget_next = r->budget_prev = NULL;
+}
+
+/* Reserves the body's share of the budget for as long as PHP holds the
+ * body. Past it the request waits (keeping its request slot), oldest first,
+ * up to the request timeout; a body larger than the whole budget waits until
+ * it runs alone. False when the request waits or failed. */
+static bool budget_take(pamc_request *r, const pamc_request_input *in)
+{
+    size_t need = (r->body_length + 1023) / 1024;
+    r->budget = need < budget_total ? need : budget_total;
+    if (budget_head == NULL && budget_used + r->budget <= budget_total) {
+        budget_used += r->budget;
+        r->budget_held = true;
+        return true;
+    }
+    if (in != &r->queued_input && !copy_input(r, in)) {
+        fail(r, 503, "server is out of memory");
+        return false;
+    }
+    r->park = PARK_BUDGET;
+    r->budget_prev = budget_tail;
+    if (budget_tail != NULL) {
+        budget_tail->budget_next = r;
+    } else {
+        budget_head = r;
+    }
+    budget_tail = r;
+    pamc_timer_start(&r->timer, pamc_now_ms() + limits.timeout_ms);
+    return false;
+}
+
+/* Starts the waiting requests the released budget admits (outside finish()). */
+static void start_budgeted(void *data)
+{
+    (void) data;
+    budget_scheduled = false;
+    pamc_clock_update();
+    while (budget_head != NULL && budget_used + budget_head->budget <= budget_total) {
+        pamc_request *r = budget_head;
+        budget_unlink(r);
+        pamc_timer_stop(&r->timer);
+        r->park = PARK_NONE;
+        budget_used += r->budget;
+        r->budget_held = true;
+        start_request(r, &r->queued_input, (pamc_request_input *) r->origin);
+    }
+}
+
+static void budget_release(pamc_request *r)
+{
+    if (!r->budget_held) {
+        return;
+    }
+    r->budget_held = false;
+    budget_used = budget_used >= r->budget ? budget_used - r->budget : 0;
+    if (budget_head != NULL && !budget_scheduled && pamc_defer(start_budgeted, NULL)) {
+        budget_scheduled = true;
     }
 }
 
@@ -1053,6 +1154,9 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
 {
     const pamc_responder *responder = r->responder;
     r->running = true; /* the caller took the slot */
+    if (budget_total > 0 && r->body_length > 0 && !r->budget_held && !budget_take(r, in)) {
+        return;
+    }
     r->deadline = pamc_now_ms() + limits.timeout_ms;
 
     const char *public_id = NULL, *incoming_trace = NULL;

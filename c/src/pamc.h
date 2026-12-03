@@ -67,6 +67,7 @@ typedef struct pamc_server_config {
     size_t max_response_bytes;
     size_t max_response_chunk_bytes;
     size_t max_concurrent_requests;
+    size_t max_inflight_body_bytes; /* request bodies PHP holds at once (0 = no limit) */
     unsigned workers; /* 0 = run in this process only */
 } pamc_server_config;
 

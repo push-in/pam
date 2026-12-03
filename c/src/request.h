@@ -89,6 +89,11 @@ typedef struct pamc_request_limits {
     /* PHP requests in flight per worker (maxConcurrentRequests); more wait
      * for a slot up to timeout_ms, then answer 503 (src/server.rs). */
     size_t max_concurrent_requests;
+    /* Request body bytes PHP may hold at once (suspended requests keep
+     * theirs; they count against the worker's single memory_limit). A
+     * request past it waits for budget up to timeout_ms, then answers 503
+     * (src/server.rs). 0: no limit. */
+    size_t max_inflight_body_bytes;
 } pamc_request_limits;
 
 void pamc_request_configure(const pamc_request_limits *limits);

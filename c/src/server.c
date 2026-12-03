@@ -58,6 +58,11 @@ int pamc_server_config_parse(const char *json, size_t length, pamc_server_config
     config->max_response_bytes = pamc_json_u64(json, length, "maxResponseBytes", &value) ? value : 256u * 1024u * 1024u;
     config->max_response_chunk_bytes = pamc_json_u64(json, length, "maxResponseChunkBytes", &value) ? value : 1024u * 1024u;
     config->max_concurrent_requests = pamc_json_u64(json, length, "maxConcurrentRequests", &value) && value > 0 ? value : 4096;
+    config->max_inflight_body_bytes = pamc_json_u64(json, length, "maxInflightBodyBytes", &value) ? value : 0;
+    const char *inflight = getenv("PAM_MAX_INFLIGHT_BODY_BYTES");
+    if (inflight != NULL && *inflight != '\0') {
+        config->max_inflight_body_bytes = (size_t) strtoull(inflight, NULL, 10);
+    }
     if (config->max_header_bytes < 1024) {
         config->max_header_bytes = 1024;
     }
@@ -263,6 +268,7 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
         .max_response_bytes = cfg.max_response_bytes,
         .max_response_chunk_bytes = cfg.max_response_chunk_bytes,
         .max_concurrent_requests = cfg.max_concurrent_requests,
+        .max_inflight_body_bytes = cfg.max_inflight_body_bytes,
     };
     pamc_request_configure(&limits);
     pamc_http1_configure(&cfg);
