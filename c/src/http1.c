@@ -29,7 +29,12 @@
 #define READ_BUFFER_SIZE (16 * 1024)
 #define MAX_REQUEST_HEADERS 256
 #define OUT_SLOTS 24
-#define KEEP_ALIVE_IDLE_MS 75000
+#define KEEP_ALIVE_IDLE_MS 75000 /* a connection that never sent a request */
+/* hyper's HTTP/1 limits (proto/h1/role.rs, io.rs): past them the head is
+ * refused before src/server.rs sees it */
+#define HYPER_MAX_HEADERS 100
+#define HYPER_MAX_URI 65534
+#define HYPER_MAX_HEAD (8192 + 4096 * 100)
 
 typedef struct connection {
     pamc_watch watch;
@@ -68,6 +73,11 @@ typedef struct connection {
     bool closed;
     bool want_write;
     bool peer_eof; /* the client sent FIN: no more input will arrive */
+    bool served;          /* answered a request: idle keep-alive ends after the header read timeout */
+    bool body_timed_out;  /* the body read deadline passed: answer 408 */
+    bool continue_sent;   /* 100 Continue already written for this request */
+    int minor;            /* HTTP/1.x minor version of the current request */
+    size_t head_scanned;  /* bytes of the pending head already searched */
     char remote[64];
     uint16_t remote_port;
     /* absolute deadlines of the request being read (0 = not started): a
@@ -343,11 +353,96 @@ static void simple_response(connection *c, int status, const char *message, bool
     connection_flush(c);
 }
 
+/* hyper's automatic answer to a head it cannot parse (proto/h1/role.rs
+ * on_error): no body, and the connection closes. */
+static void protocol_error(connection *c, int status)
+{
+    head_builder b = {.data = c->head, .capacity = sizeof c->head};
+    char line[160];
+    int n = snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\nconnection: close\r\ncontent-length: 0\r\n", status,
+                     reason_phrase(status));
+    head_append(&b, line, (size_t) n);
+    head_append_str(&b, date_header());
+    head_append(&b, "\r\n", 2);
+    c->close_after_write = true;
+    if (!queue_head(c, &b)) {
+        connection_close(c);
+        return;
+    }
+    connection_flush(c);
+}
+
+static void reset_read_state(connection *c)
+{
+    c->header_deadline = 0;
+    c->body_deadline = 0;
+    c->chunk_scan_at = 0;
+    c->chunk_scan_total = 0;
+    c->body_timed_out = false;
+    c->continue_sent = false;
+    c->head_scanned = 0;
+}
+
+/* The views of a parsed head (method, target, headers): errors answered
+ * before the body is read use them like a request PHP would see. */
+static void set_input(connection *c, const char *method, size_t method_length, const char *target, size_t target_length,
+                      size_t header_count, int minor)
+{
+    c->input = (pamc_request_input) {
+        .method = method,
+        .method_length = method_length,
+        .target = target,
+        .target_length = target_length,
+        .headers = c->headers,
+        .header_count = header_count,
+        .protocol_version = minor == 0 ? "1.0" : "1.1",
+        .scheme = c->scheme,
+        .remote_address = c->remote,
+        .remote_port = c->remote_port,
+    };
+    c->minor = minor;
+}
+
+static void responder_respond(void *transport, const pamc_response_head *head, const struct iovec *parts, int part_count,
+                              size_t body_length, char *owned);
+
+/* An error src/server.rs answers itself for a parsed head (431, 413, 408,
+ * PHP failures): JSON with the telemetry and CORS headers of any response.
+ * The caller sets c->active_consumed (what to skip) and close_after_write. */
+static void answer_error(connection *c, int status, const char *message, unsigned flags)
+{
+    pamc_error_reply reply;
+    pamc_error_reply_build(status, message, &reply);
+    if (reply.body == NULL) {
+        c->active_consumed = 0;
+        protocol_error(c, 503);
+        return;
+    }
+    c->input.answer_flags |= flags;
+    if (c->input.request_id[0] == '\0') {
+        pamc_request_identify(&c->input);
+    }
+    pamc_header_view headers[2];
+    size_t count = 0;
+    if (reply.content_type != NULL) {
+        headers[count++] = (pamc_header_view) {"content-type", 12, reply.content_type, strlen(reply.content_type)};
+    }
+    if (reply.retry_after != NULL) {
+        headers[count++] = (pamc_header_view) {"retry-after", 11, reply.retry_after, strlen(reply.retry_after)};
+    }
+    pamc_response_head head = {.status = status, .headers = headers, .header_count = count};
+    struct iovec part = {reply.body, reply.body_length};
+    reset_read_state(c);
+    pamc_timer_stop(&c->timer);
+    responder_respond(c, &head, &part, 1, reply.body_length, reply.body);
+}
+
 /* ---- request end bookkeeping ---- */
 
 static void request_ended(connection *c)
 {
     c->active = NULL;
+    c->served = true;
     free(c->body_copy);
     c->body_copy = NULL;
     c->in_offset += c->active_consumed;
@@ -399,6 +494,15 @@ static size_t declared_content_length(const pamc_response_head *head, size_t fal
     return fallback;
 }
 
+/* hyper's Connection header: `close` for an HTTP/1.1 connection that ends,
+ * `keep-alive` for an HTTP/1.0 one that stays; it comes before Date. */
+static void append_connection(head_builder *b, const connection *c, bool keep_alive)
+{
+    if (c->minor == 0 ? keep_alive : !keep_alive) {
+        head_append_str(b, keep_alive ? "connection: keep-alive\r\n" : "connection: close\r\n");
+    }
+}
+
 static void responder_respond(void *transport, const pamc_response_head *head, const struct iovec *parts, int part_count,
                               size_t body_length, char *owned)
 {
@@ -408,10 +512,10 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     uint64_t duration_us = monotonic_us() - c->started_us;
     pamc_hook_after_response(&c->input, head, parts, part_count, body_length, duration_us);
     head = pamc_hook_response_head(&c->input, head, false, duration_us);
-    request_ended(c);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
     char line[64];
-    int n = snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\n", head->status, reason_phrase(head->status));
+    int n = snprintf(line, sizeof line, "HTTP/1.%d %d %s\r\n", c->minor == 0 ? 0 : 1, head->status,
+                     reason_phrase(head->status));
     head_append(&b, line, (size_t) n);
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
@@ -436,12 +540,13 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
         n = snprintf(line, sizeof line, "content-length: %zu\r\n", length);
         head_append(&b, line, (size_t) n);
     }
+    append_connection(&b, c, keep_alive);
     head_append_str(&b, date_header());
-    if (!keep_alive) {
-        head_append_str(&b, "connection: close\r\n");
-    }
     head_append(&b, "\r\n", 2);
     c->close_after_write = c->close_after_write || !keep_alive;
+    /* the head is built: the request's views (header values echoed in it,
+     * an upload's copies) are no longer needed */
+    request_ended(c);
     if (!queue_head(c, &b)) {
         free(owned);
         simple_response(c, 500, "response headers too large", true);
@@ -495,7 +600,8 @@ static bool responder_stream_start(void *transport, const pamc_response_head *he
     head = pamc_hook_response_head(&c->input, head, true, monotonic_us() - c->started_us);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
     char line[64];
-    int n = snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\n", head->status, reason_phrase(head->status));
+    int n = snprintf(line, sizeof line, "HTTP/1.%d %d %s\r\n", c->minor == 0 ? 0 : 1, head->status,
+                     reason_phrase(head->status));
     head_append(&b, line, (size_t) n);
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
@@ -510,15 +616,16 @@ static bool responder_stream_start(void *transport, const pamc_response_head *he
         head_append(&b, "\r\n", 2);
     }
     bool no_body = head->status == 204 || head->status == 304 || (head->status >= 100 && head->status < 200);
-    c->chunked = !head->has_content_length && !no_body && !c->head_only;
+    bool delimited = head->has_content_length || no_body || c->head_only;
+    c->chunked = !delimited && c->minor == 1;
     c->discard_body = no_body || c->head_only;
     if (c->chunked) {
         head_append_str(&b, "transfer-encoding: chunked\r\n");
+    } else if (!delimited) {
+        keep_alive = false; /* HTTP/1.0 has no chunked coding: the close ends the body */
     }
+    append_connection(&b, c, keep_alive);
     head_append_str(&b, date_header());
-    if (!keep_alive) {
-        head_append_str(&b, "connection: close\r\n");
-    }
     head_append(&b, "\r\n", 2);
     c->keep_alive = keep_alive;
     if (!queue_head(c, &b)) {
@@ -570,15 +677,16 @@ static void responder_fail(void *transport, int status, const char *message)
 {
     connection *c = transport;
     bool streamed = c->streaming;
-    if (status != 0 && !streamed) {
-        pamc_hook_response_failed(&c->input, status, monotonic_us() - c->started_us);
-    }
-    request_ended(c);
     if (status == 0 || streamed) {
+        if (status != 0) {
+            pamc_hook_response_failed(&c->input, status, monotonic_us() - c->started_us);
+        }
+        request_ended(c);
         connection_close(c); /* the head is out: the only honest end is an abort */
         return;
     }
-    simple_response(c, status, message, true);
+    /* a server-made error, answered like src/server.rs answers it */
+    answer_error(c, status, message, 0);
 }
 
 static int responder_watchdog_socket(void *transport, int *http_minor)
@@ -656,6 +764,13 @@ static bool connection_flush(connection *c)
     release_output(c);
     update_interest(c);
     if (c->close_after_write && c->active == NULL) {
+        /* bytes the client already sent and nobody read turn the close into a
+         * reset that can destroy the answer in flight: read them away first */
+        if (c->io == &plain_io) {
+            char sink[16384];
+            for (int i = 0; i < 64 && recv(c->fd, sink, sizeof sink, MSG_DONTWAIT) > 0; i++) {
+            }
+        }
         connection_close(c);
         return false;
     }
@@ -675,15 +790,22 @@ static void on_timer(pamc_timer *timer)
         return;
     }
     if (c->upload != NULL) {
-        pamc_upload_end(c->upload); /* idle upload: 408 like src/upload.rs */
+        /* an idle upload: 408 like src/upload.rs */
+        pamc_upload *upload = c->upload;
         c->upload = NULL;
+        c->input = *pamc_upload_input(upload);
+        c->input.answer_flags = 0;
+        c->input.request_id[0] = '\0';
         c->in_offset = c->in_length;
-        simple_response(c, 408, "request body was not received before its timeout", true);
-    } else if (c->in_length > c->in_offset) {
-        simple_response(c, 408,
-                        c->body_deadline != 0 ? "request body was not received before its timeout" : "request read timed out",
-                        true);
+        c->active_consumed = 0;
+        c->close_after_write = true;
+        answer_error(c, 408, "request body was not received before its timeout", 0);
+        pamc_upload_end(upload);
+    } else if (c->body_deadline != 0) {
+        c->body_timed_out = true; /* the parser answers 408 with the request's views */
+        connection_try_parse(c);
     } else {
+        /* idle, or a head that never completed: hyper closes without an answer */
         connection_close(c);
     }
 }
@@ -863,8 +985,78 @@ static bool token_char(unsigned char ch)
     return ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
 }
 
+/* A bare LF in [from, to) of a head (a LF not preceded by CR). */
+static bool bare_lf(const char *head, size_t from, size_t to)
+{
+    for (const char *p = memchr(head + from, '\n', to - from); p != NULL;
+         p = (size_t) (p - head) + 1 < to ? memchr(p + 1, '\n', to - (size_t) (p - head) - 1) : NULL) {
+        if (p == head || p[-1] != '\r') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* `token` among the comma-separated values (ASCII case-insensitive). */
+static bool has_token(const char *value, size_t length, const char *token)
+{
+    size_t token_length = strlen(token);
+    size_t at = 0;
+    while (at <= length) {
+        const char *comma = memchr(value + at, ',', length - at);
+        size_t end = comma != NULL ? (size_t) (comma - value) : length;
+        size_t from = at, to = end;
+        while (from < to && (value[from] == ' ' || value[from] == '\t')) {
+            from++;
+        }
+        while (to > from && (value[to - 1] == ' ' || value[to - 1] == '\t')) {
+            to--;
+        }
+        if (to - from == token_length && strncasecmp(value + from, token, token_length) == 0) {
+            return true;
+        }
+        at = end + 1;
+    }
+    return false;
+}
+
+/* hyper's is_chunked_(): chunked is the final transfer coding. */
+static bool last_coding_is_chunked(const char *value, size_t length)
+{
+    size_t from = length;
+    while (from > 0 && value[from - 1] != ',') {
+        from--;
+    }
+    while (from < length && (value[from] == ' ' || value[from] == '\t')) {
+        from++;
+    }
+    size_t to = length;
+    while (to > from && (value[to - 1] == ' ' || value[to - 1] == '\t')) {
+        to--;
+    }
+    return to - from == 7 && strncasecmp(value + from, "chunked", 7) == 0;
+}
+
+/* src/server.rs header_bytes(): what maxHeaderBytes limits. */
+static size_t rust_header_bytes(const pamc_header_view *headers, size_t count)
+{
+    size_t total = 0;
+    for (size_t i = 0; i < count; i++) {
+        total += headers[i].name_length + headers[i].value_length + 4;
+    }
+    return total;
+}
+
+static int hex_value(char ch)
+{
+    return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+}
+
 /*
- * Decodes a chunked body into a new buffer. 1 done, 0 incomplete, -1 invalid.
+ * Decodes a chunked body into a new buffer (out == NULL: only measures it).
+ * 1 done, 0 incomplete, -1 invalid, -2 out of memory, -3 over the limit. Like hyper's decoder behind to_bytes()
+ * in src/server.rs, the limit counts the data that arrived (a large declared
+ * chunk waits for its bytes) and a chunk size is at most 64 bits.
  * *scan_at / *scan_total carry the validated prefix (a chunk boundary and the
  * body bytes before it) between calls, so a body trickled in small reads is
  * validated once instead of from the start on every read.
@@ -877,27 +1069,29 @@ static int decode_chunked(const char *data, size_t length, size_t limit, char **
     for (;;) {
         *scan_at = read_at; /* chunk boundary: everything before is valid */
         *scan_total = total;
-        const char *line_end = memmem(data + read_at, length - read_at, "\r\n", 2);
-        if (line_end == NULL) {
-            return length - read_at > 64 ? -1 : 0;
-        }
-        size_t size = 0;
-        const char *p = data + read_at;
+        size_t at = read_at;
+        uint64_t size = 0;
         int digits = 0;
-        while (p < line_end) {
-            char ch = *p;
-            int value = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
-            if (value < 0) {
-                break;
+        while (at < length && hex_value(data[at]) >= 0) {
+            if (++digits > 16) {
+                return -1; /* overflows 64 bits */
             }
-            if (++digits > 15) {
-                return -1;
-            }
-            size = size * 16 + (size_t) value;
-            p++;
+            size = size * 16 + (uint64_t) hex_value(data[at]);
+            at++;
         }
-        if (digits == 0 || (p < line_end && *p != ';' && *p != ' ' && *p != '\t')) {
+        if (at == length) {
+            return 0;
+        }
+        if (digits == 0 || (data[at] != '\r' && data[at] != ';' && data[at] != ' ' && data[at] != '\t')) {
             return -1;
+        }
+        const char *line_end = memmem(data + at, length - at, "\r\n", 2);
+        const char *newline = memchr(data + at, '\n', (line_end != NULL ? (size_t) (line_end - data) + 1 : length) - at);
+        if (newline != NULL && (line_end == NULL || newline != line_end + 1)) {
+            return -1; /* a bare LF in the size line or its extension */
+        }
+        if (line_end == NULL) {
+            return length - read_at > 16384 + 32 ? -1 : 0; /* hyper bounds chunk extensions */
         }
         read_at = (size_t) (line_end - data) + 2;
         if (size == 0) {
@@ -915,10 +1109,18 @@ static int decode_chunked(const char *data, size_t length, size_t limit, char **
             }
             break;
         }
-        if (total + size > limit) {
-            return -1;
+        size_t here = length - read_at;
+        uint64_t arrived = size < here ? size : here;
+        if (arrived > limit || total > limit - arrived) {
+            return -3;
         }
-        if (length - read_at < size + 2) {
+        if (here < size) {
+            return 0;
+        }
+        if (here - size < 2) {
+            if (here - size == 1 && data[read_at + size] != '\r') {
+                return -1;
+            }
             return 0;
         }
         if (data[read_at + size] != '\r' || data[read_at + size + 1] != '\n') {
@@ -927,9 +1129,13 @@ static int decode_chunked(const char *data, size_t length, size_t limit, char **
         total += size;
         read_at += size + 2;
     }
+    if (out == NULL) {
+        *consumed = read_at; /* measuring only */
+        return 1;
+    }
     char *body = malloc(total + 1);
     if (body == NULL) {
-        return -1;
+        return -2;
     }
     /* second pass: copy */
     size_t at = 0, used = 0;
@@ -952,6 +1158,7 @@ static int decode_chunked(const char *data, size_t length, size_t limit, char **
 
 static void send_continue(connection *c)
 {
+    c->continue_sent = true;
     static const char line[] = "HTTP/1.1 100 Continue\r\n\r\n";
     struct iovec iov = {(void *) line, sizeof line - 1};
     ssize_t ignored = c->io->writev(c->io_ctx, c->fd, &iov, 1);
@@ -1011,9 +1218,15 @@ static bool connection_upload_step(connection *c)
         int status = state == PAMC_UPLOAD_ERROR ? pamc_upload_error(c->upload, &message) : 500;
         char text[160];
         snprintf(text, sizeof text, "%s", message);
-        pamc_upload_end(c->upload);
+        pamc_upload *upload = c->upload;
         c->upload = NULL;
-        simple_response(c, status, text, true);
+        c->input = *pamc_upload_input(upload);
+        c->input.answer_flags = 0;
+        c->input.request_id[0] = '\0';
+        c->active_consumed = 0;
+        c->close_after_write = true;
+        answer_error(c, status, text, 0);
+        pamc_upload_end(upload);
         return false;
     }
     pamc_timer_stop(&c->timer);
@@ -1070,22 +1283,39 @@ static void connection_try_parse(connection *c)
             if (c->close_after_write || c->peer_eof) {
                 connection_close(c);
             } else {
-                pamc_timer_start(&c->timer, pamc_now_ms() + KEEP_ALIVE_IDLE_MS);
+                /* hyper's header read timer runs while a keep-alive connection
+                 * waits for its next request; a connection that never sent
+                 * one gets the longer idle limit (browser preconnects; hyper
+                 * never times those out at all) */
+                pamc_timer_start(&c->timer, pamc_now_ms() + (c->served ? cfg.header_read_timeout_ms : KEEP_ALIVE_IDLE_MS));
             }
             break;
         }
-        char *head_end = memmem(start, available, "\r\n\r\n", 4);
+        /* resume where the last pass stopped: a head trickled in byte by byte
+         * is not rescanned from its start (it may grow to HYPER_MAX_HEAD) */
+        size_t scan_from = c->head_scanned > 3 ? c->head_scanned - 3 : 0;
+        char *head_end = scan_from < available ? memmem(start + scan_from, available - scan_from, "\r\n\r\n", 4) : NULL;
+        size_t scan_end = head_end != NULL ? (size_t) (head_end - start) + 4 : available;
+        c->head_scanned = head_end != NULL ? (size_t) (head_end - start) : available;
+        if (bare_lf(start, scan_from, scan_end)) {
+            /* Deliberate difference from src/server.rs: hyper (httparse)
+             * takes a bare LF as a line end, but a front proxy that does not
+             * would see other headers (request smuggling). 400 like any
+             * malformed head. */
+            protocol_error(c, 400);
+            break;
+        }
         if (head_end == NULL) {
-            if (available >= cfg.max_header_bytes) {
-                simple_response(c, 431, "request header fields too large", true);
+            if (available >= HYPER_MAX_HEAD) {
+                protocol_error(c, 431); /* hyper's read buffer filled before the head ended */
             } else {
                 if (c->in_offset > 0 || c->in_length == c->in_capacity) {
                     /* make room for the rest of the header block */
                     memmove(c->in, start, available);
                     c->in_offset = 0;
                     c->in_length = available;
-                    if (c->in_length == c->in_capacity && !grow_input(c, cfg.max_header_bytes + 4)) {
-                        simple_response(c, 503, "server is out of memory", true);
+                    if (c->in_length == c->in_capacity && !grow_input(c, c->in_capacity * 2 < HYPER_MAX_HEAD ? c->in_capacity * 2 : HYPER_MAX_HEAD)) {
+                        protocol_error(c, 503);
                         break;
                     }
                 }
@@ -1097,14 +1327,10 @@ static void connection_try_parse(connection *c)
             break;
         }
         size_t head_length = (size_t) (head_end - start) + 4;
-        if (head_length > cfg.max_header_bytes) {
-            simple_response(c, 431, "request header fields too large", true);
-            break;
-        }
         char *line_end = memmem(start, head_length, "\r\n", 2);
         char *space = memchr(start, ' ', (size_t) (line_end - start));
         if (space == NULL || space == start) {
-            simple_response(c, 400, "malformed request line", true);
+            protocol_error(c, 400);
             break;
         }
         size_t method_length = (size_t) (space - start);
@@ -1116,23 +1342,30 @@ static void connection_try_parse(connection *c)
         char *space2 = memchr(target, ' ', (size_t) (line_end - target));
         if (!method_ok || space2 == NULL || space2 == target || line_end - space2 != 9 || memcmp(space2 + 1, "HTTP/1.", 7) != 0
             || (space2[8] != '0' && space2[8] != '1')) {
-            simple_response(c, 400, "malformed request line", true);
+            protocol_error(c, 400);
             break;
         }
         size_t target_length = (size_t) (space2 - target);
-        bool target_ok = target[0] == '/' || target[0] == '*' || strncasecmp(target, "http", 4) == 0;
+        bool target_ok = true;
         for (size_t i = 0; i < target_length && target_ok; i++) {
             unsigned char ch = (unsigned char) target[i];
             target_ok = ch > 32 && ch != 127;
         }
         if (!target_ok) {
-            simple_response(c, 400, "malformed request target", true);
+            protocol_error(c, 400);
+            break;
+        }
+        if (target_length > HYPER_MAX_URI) {
+            protocol_error(c, 414);
             break;
         }
         int minor = space2[8] - '0';
 
+        /* framing like hyper (proto/h1/role.rs): Transfer-Encoding wins over
+         * Content-Length (the connection then closes after the answer) */
         size_t header_count = 0, content_length = 0;
-        bool has_length = false, chunked = false, keep_alive = minor == 1, expect = false, bad = false;
+        bool has_length = false, chunked = false, has_te = false, keep_alive = minor == 1, expect = false, bad = false;
+        int bad_status = 400;
         char *p = line_end + 2;
         while (p < head_end + 2) {
             char *end = memmem(p, (size_t) (head_end + 2 - p), "\r\n", 2);
@@ -1155,9 +1388,10 @@ static void connection_try_parse(connection *c)
             if (bad) {
                 break;
             }
-            if (header_count >= cfg.max_headers || header_count >= MAX_REQUEST_HEADERS) {
-                simple_response(c, 431, "too many request headers", true);
-                goto done;
+            if (header_count >= HYPER_MAX_HEADERS) {
+                bad = true;
+                bad_status = 431; /* more headers than hyper parses */
+                break;
             }
             char *value = colon + 1;
             while (value < end && (*value == ' ' || *value == '\t')) {
@@ -1168,16 +1402,14 @@ static void connection_try_parse(connection *c)
                 value_end--;
             }
             for (char *v = value; v < value_end && !bad; v++) {
-                /* CTLs (NUL, bare CR or LF, ...) and DEL are invalid in a field
-                 * value; a bare LF would hide a header from this parser that a
-                 * proxy splitting on LF sees (request smuggling) */
+                /* CTLs (NUL, bare CR, ...) and DEL are invalid in a field value */
                 unsigned char ch = (unsigned char) *v;
                 bad = (ch < 0x20 && ch != '\t') || ch == 0x7f;
             }
             lowercase(p, name_length);
             pamc_header_view *h = &c->headers[header_count++];
             *h = (pamc_header_view) {p, name_length, value, (size_t) (value_end - value)};
-            if (name_length == 14 && memcmp(p, "content-length", 14) == 0) {
+            if (name_length == 14 && memcmp(p, "content-length", 14) == 0 && !has_te) {
                 char *digits_end = NULL;
                 if (value == value_end || *value < '0' || *value > '9' || value_end - value > 18) {
                     bad = true;
@@ -1191,30 +1423,50 @@ static void connection_try_parse(connection *c)
                 has_length = true;
                 content_length = parsed;
             } else if (name_length == 17 && memcmp(p, "transfer-encoding", 17) == 0) {
-                if (h->value_length == 7 && strncasecmp(value, "chunked", 7) == 0) {
-                    chunked = true;
-                } else {
-                    simple_response(c, 501, "unsupported transfer-encoding", true);
-                    goto done;
+                if (minor == 0) {
+                    bad = true; /* HTTP/1.0 cannot have Transfer-Encoding */
+                    break;
                 }
+                has_te = true;
+                has_length = false;
+                content_length = 0;
+                chunked = last_coding_is_chunked(value, (size_t) (value_end - value));
             } else if (name_length == 10 && memcmp(p, "connection", 10) == 0) {
-                if (memmem(value, h->value_length, "close", 5) != NULL || memmem(value, h->value_length, "Close", 5) != NULL) {
-                    keep_alive = false;
-                } else if (h->value_length >= 10 && strncasecmp(value, "keep-alive", 10) == 0) {
-                    keep_alive = true;
-                }
+                keep_alive = keep_alive ? !has_token(value, (size_t) (value_end - value), "close")
+                                        : has_token(value, (size_t) (value_end - value), "keep-alive");
             } else if (name_length == 6 && memcmp(p, "expect", 6) == 0) {
                 expect = h->value_length == 12 && strncasecmp(value, "100-continue", 12) == 0;
             }
             p = end + 2;
         }
-        if (bad || (chunked && has_length)) {
-            simple_response(c, 400, "malformed request headers", true);
+        if (bad || (has_te && !chunked)) {
+            protocol_error(c, bad ? bad_status : 400);
             break;
         }
-        if (minor == 0 && chunked) {
-            simple_response(c, 400, "chunked requests need HTTP/1.1", true);
-            break;
+        bool saw_length = false;
+        for (size_t i = 0; i < header_count && has_te && !saw_length; i++) {
+            saw_length = c->headers[i].name_length == 14 && memcmp(c->headers[i].name, "content-length", 14) == 0;
+        }
+        if (saw_length) {
+            keep_alive = false; /* Content-Length beside Transfer-Encoding: hyper closes afterwards */
+        }
+        if (c->body_deadline == 0) {
+            c->started_us = monotonic_us(); /* the request begins once its head is read (src/server.rs) */
+        }
+        /* the views of this request: the answers below (errors) and PHP use them */
+        set_input(c, start, method_length, target, target_length, header_count, minor);
+        c->keep_alive = keep_alive;
+        c->head_only = method_length == 4 && memcmp(start, "HEAD", 4) == 0;
+        if (header_count > cfg.max_headers || rust_header_bytes(c->headers, header_count) > cfg.max_header_bytes) {
+            /* src/server.rs answers this before reading the body */
+            size_t whole = chunked ? 0 : head_length + content_length;
+            bool skip = !chunked && whole <= available;
+            c->active_consumed = skip ? whole : 0;
+            if (!skip) {
+                c->close_after_write = true; /* its body is not here to skip */
+            }
+            answer_error(c, 431, "request headers exceed the configured limit", PAMC_ANSWER_NO_CORS);
+            continue;
         }
         {
             /* multipart uploads stream to temporary files (upload.c), bounded by post_max_size */
@@ -1225,7 +1477,7 @@ static void connection_try_parse(connection *c)
             if (pamc_upload_applies(&head)) {
                 c->upload = pamc_upload_begin(&head, has_length, content_length, chunked);
                 if (c->upload == NULL) {
-                    simple_response(c, 503, "server is out of memory", true);
+                    protocol_error(c, 503);
                     break;
                 }
                 c->keep_alive = keep_alive;
@@ -1237,10 +1489,6 @@ static void connection_try_parse(connection *c)
                 continue;
             }
         }
-        if (content_length > cfg.max_body_bytes) {
-            simple_response(c, 413, "request body exceeds the configured limit", true);
-            break;
-        }
         const char *body = head_end + 4;
         size_t body_available = available - head_length;
         size_t body_length = 0, consumed = 0;
@@ -1248,24 +1496,45 @@ static void connection_try_parse(connection *c)
         if (chunked) {
             int state = decode_chunked(body, body_available, cfg.max_body_bytes, &body_copy, &body_length, &consumed,
                                        &c->chunk_scan_at, &c->chunk_scan_total);
-            if (state < 0) {
-                simple_response(c, body_available > cfg.max_body_bytes ? 413 : 400, "invalid chunked body", true);
+            if (state == -2) {
+                protocol_error(c, 503);
                 break;
             }
+            if (state < 0) {
+                /* src/server.rs: any body error reads as "too large" (to_bytes);
+                 * a well-formed body already here is skipped like hyper drains it */
+                size_t skip = 0, scan_at = 0, scan_total = 0;
+                if (state == -3 && decode_chunked(body, body_available, SIZE_MAX, NULL, NULL, &skip, &scan_at, &scan_total) == 1) {
+                    c->active_consumed = head_length + skip;
+                } else {
+                    c->close_after_write = true;
+                    c->active_consumed = 0;
+                }
+                answer_error(c, 413, "request body exceeds the configured limit", 0);
+                continue;
+            }
             if (state == 0) {
-                if (expect && body_available == 0) {
+                if (c->body_timed_out) {
+                    c->close_after_write = true;
+                    c->active_consumed = 0;
+                    answer_error(c, 408, "request body was not received before its timeout", 0);
+                    continue;
+                }
+                if (expect && !c->continue_sent) {
                     send_continue(c);
                 }
                 size_t wanted = available + READ_BUFFER_SIZE;
-                if (wanted > head_length + cfg.max_body_bytes * 2 + 65536) {
-                    simple_response(c, 413, "request body exceeds the configured limit", true);
-                    break;
+                if (wanted > head_length + cfg.max_body_bytes * 8 + 65536) {
+                    c->close_after_write = true; /* chunk framing overhead past any sane body */
+                    c->active_consumed = 0;
+                    answer_error(c, 413, "request body exceeds the configured limit", 0);
+                    continue;
                 }
                 memmove(c->in, start, available);
                 c->in_offset = 0;
                 c->in_length = available;
                 if (c->in_length == c->in_capacity && !grow_input(c, wanted)) {
-                    simple_response(c, 503, "server is out of memory", true);
+                    protocol_error(c, 503);
                     break;
                 }
                 if (c->body_deadline == 0) {
@@ -1277,15 +1546,33 @@ static void connection_try_parse(connection *c)
             body = body_copy;
             consumed += head_length;
         } else {
+            if (content_length > cfg.max_body_bytes && body_available > cfg.max_body_bytes) {
+                /* like to_bytes() in src/server.rs: too large once more than
+                 * the limit arrived; the rest is skipped when already here */
+                bool whole = body_available >= content_length;
+                c->active_consumed = whole ? head_length + content_length : 0;
+                if (!whole) {
+                    c->close_after_write = true;
+                }
+                answer_error(c, 413, "request body exceeds the configured limit", 0);
+                continue;
+            }
             if (body_available < content_length) {
-                if (expect && body_available == 0) {
+                if (c->body_timed_out) {
+                    c->close_after_write = true;
+                    c->active_consumed = 0;
+                    answer_error(c, 408, "request body was not received before its timeout", 0);
+                    continue;
+                }
+                if (expect && !c->continue_sent) {
                     send_continue(c);
                 }
+                size_t wanted = head_length + (content_length > cfg.max_body_bytes ? cfg.max_body_bytes + 1 : content_length);
                 memmove(c->in, start, available);
                 c->in_offset = 0;
                 c->in_length = available;
-                if (!grow_input(c, head_length + content_length)) {
-                    simple_response(c, 503, "server is out of memory", true);
+                if (!grow_input(c, wanted)) {
+                    protocol_error(c, 503);
                     break;
                 }
                 if (c->body_deadline == 0) {
@@ -1298,10 +1585,7 @@ static void connection_try_parse(connection *c)
             consumed = head_length + content_length;
         }
         pamc_timer_stop(&c->timer);
-        c->header_deadline = 0;
-        c->body_deadline = 0;
-        c->chunk_scan_at = 0;
-        c->chunk_scan_total = 0;
+        reset_read_state(c);
         /* method and target end in spaces: terminate copies are not needed (lengths are passed) */
         c->active_consumed = consumed;
         c->body_copy = body_copy;
@@ -1337,8 +1621,7 @@ static void connection_try_parse(connection *c)
             .remote_port = c->remote_port,
         };
         c->input = input;
-        c->started_us = monotonic_us();
-        if (upgrade && !chunked && content_length == 0) {
+        if (upgrade && minor == 1 && !chunked && content_length == 0) {
             pamc_upgrade up = {
                 .fd = c->fd,
                 .io = c->io,
@@ -1364,7 +1647,6 @@ static void connection_try_parse(connection *c)
             c->close_after_write = true;
         }
     }
-done:
     c->parsing = false;
     if (c->peer_eof && !c->closed && c->active == NULL && c->out_count == 0) {
         /* every complete request was answered; the rest (half a head or a
