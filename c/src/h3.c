@@ -63,6 +63,7 @@
 #define RECV_ROUNDS 8
 #define RECV_SIZE 2048
 #define SEND_PACKETS 16 /* packets per GSO send */
+#define WRITE_ROUNDS 4  /* GSO sends per connection per loop turn */
 #define TX_SIZE (SEND_PACKETS * NGTCP2_MAX_UDP_PAYLOAD_SIZE)
 #define MAX_CIDS 10
 #define INLINE_PARTS 4
@@ -1719,7 +1720,9 @@ static void conn_write(h3_conn *c)
     if (c->dead || c->closing || c->draining_period) {
         return;
     }
-    for (int rounds = 0; rounds < 64; rounds++) {
+    /* a few GSO sends per turn, then the other connections get theirs (fairness, ACKs read sooner) */
+    bool more = true;
+    for (int rounds = 0; rounds < WRITE_ROUNDS; rounds++) {
         ngtcp2_path_storage ps;
         ngtcp2_path_storage_zero(&ps);
         ngtcp2_pkt_info pi;
@@ -1736,6 +1739,7 @@ static void conn_write(h3_conn *c)
         }
         ngtcp2_conn_update_pkt_tx_time(c->quic, ts);
         if (n == 0) {
+            more = false;
             break;
         }
         udp_send((const struct sockaddr *) &c->local, (const struct sockaddr *) &c->remote, c->remote_length, tx_buffer,
@@ -1748,6 +1752,9 @@ static void conn_write(h3_conn *c)
         return;
     }
     conn_arm_timer(c);
+    if (more) {
+        schedule_flush(c);
+    }
 }
 
 /* Flushes connections whose state changed outside the read path (PHP responses, drain). */
