@@ -43,6 +43,8 @@ runtime and verified Composer toolchain; product SDKs and plugins are project
 dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 
 ## Guides
+
+- [PAM runtime overview](overview.md)
 - [PAM runtime and Composer ecosystem](ecosystem.md)
 - [Composer packages and ecosystem boundaries](packages.md)
 - [CLI workflow and automation](cli.md)
@@ -53,7 +55,6 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 - [Production operations](production.md)
 - [Production security checklist and defaults](security-checklist.md)
 - [PAM Process Manager](process-manager.md)
-- [PAM runtime overview](overview.md)
 - [Cross-surface observability and OTLP certification](observability.md)
 - [Product semantic screenshot evidence](product-visual-evidence.md)
 - [Signed clean-host distribution evidence](distribution-evidence.md)
@@ -68,7 +69,7 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 - [Server transport plugins](server-transports.md)
 - [PHP version policy](php-version-policy.md)
 - [Package naming policy](package-naming-policy.md)
-	
+           
 PAM Native maintains its focused guides under
 [`pam-native/docs`](../pam-native/docs/README.md), including components,
 navigation, capabilities, performance, plugins, and release validation.
