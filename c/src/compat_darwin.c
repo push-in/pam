@@ -16,11 +16,11 @@
 #include <sys/proc_info.h>
 #include <sys/time.h>
 
-#include "darwin/sys/epoll.h"
-#include "darwin/sys/eventfd.h"
-#include "darwin/sys/prctl.h"
-#include "darwin/sys/random.h"
-#include "darwin/sys/signalfd.h"
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/prctl.h>
+#include <sys/random.h>
+#include <sys/signalfd.h>
 #include "loop_uring.h"
 
 #ifndef SOL_LOCAL
@@ -138,6 +138,18 @@ ssize_t pamc_compat_recvmsg(int fd, struct msghdr *message, int flags)
 {
     bool cloexec = (flags & MSG_CMSG_CLOEXEC) != 0;
     ssize_t got = (recvmsg)(fd, message, flags & ~MSG_CMSG_CLOEXEC);
+    if (got < 0 && errno == ECONNRESET) {
+        /* the SEQPACKET emulation: a datagram pair reports a closed peer as
+         * ECONNRESET where SEQPACKET reads end-of-file */
+        int type = 0;
+        socklen_t length = sizeof type;
+        if ((getsockopt)(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_DGRAM) {
+            message->msg_controllen = 0;
+            message->msg_flags = 0;
+            return 0;
+        }
+        errno = ECONNRESET;
+    }
     if (got >= 0 && cloexec && message->msg_controllen > 0) {
         for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(message); cmsg != NULL; cmsg = CMSG_NXTHDR(message, cmsg)) {
             if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) {
@@ -677,12 +689,16 @@ int signalfd(int fd, const sigset_t *mask, int flags)
         errno = EINVAL;
         return -1;
     }
+    /* a socket pair, not a pipe: with SO_NOSIGPIPE a handler that runs after
+     * the descriptor was closed gets EPIPE instead of raising SIGPIPE */
     int fds[2];
-    if (pipe(fds) != 0) {
+    if ((socketpair)(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
         return -1;
     }
-    set_nonblock(fds[1], true);
-    set_cloexec(fds[1], true);
+    socket_defaults(fds[0], 0);
+    socket_defaults(fds[1], SOCK_NONBLOCK | SOCK_CLOEXEC);
+    shutdown(fds[0], SHUT_WR);
+    shutdown(fds[1], SHUT_RD);
     set_cloexec(fds[0], (flags & SFD_CLOEXEC) != 0);
     set_nonblock(fds[0], (flags & SFD_NONBLOCK) != 0);
     struct sigaction action;

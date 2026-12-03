@@ -33,6 +33,7 @@ static int failures;
 
 static void test_eventfd(void)
 {
+    puts("eventfd");
     int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     CHECK(fd >= 0);
     uint64_t value = 0, one = 1;
@@ -53,6 +54,7 @@ static void test_eventfd(void)
 
 static void test_epoll(void)
 {
+    puts("epoll");
     int ep = epoll_create1(EPOLL_CLOEXEC);
     CHECK(ep >= 0);
     int fds[2];
@@ -111,6 +113,7 @@ static void test_epoll(void)
 
 static void test_signalfd(void)
 {
+    puts("signalfd");
     sigset_t mask;
     sigemptyset(&mask);
     sigaddset(&mask, SIGUSR1);
@@ -141,6 +144,7 @@ static void test_signalfd(void)
 
 static void test_seqpacket(void)
 {
+    puts("seqpacket");
     int pair[2];
     CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0);
     char big[1500];
@@ -175,13 +179,15 @@ static void test_seqpacket(void)
     close(pair[0]);
     struct pollfd p = {pair[1], POLLIN, 0};
     int ready = poll(&p, 1, 200);
-    ssize_t got = recv(pair[1], buffer, sizeof buffer, MSG_DONTWAIT);
-    printf("seqpacket-eof: poll=%d revents=0x%x recv=%zd errno=%d\n", ready, p.revents, got, got < 0 ? errno : 0);
+    CHECK(ready == 1);
+    struct msghdr eof = {.msg_iov = &(struct iovec) {buffer, sizeof buffer}, .msg_iovlen = 1};
+    CHECK(recvmsg(pair[1], &eof, MSG_DONTWAIT) == 0);
     close(pair[1]);
 }
 
 static void test_abstract_and_peercred(void)
 {
+    puts("abstract_and_peercred");
     int server = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     int n = snprintf(address.sun_path + 1, sizeof address.sun_path - 1, "pam-test-%d", (int) getpid());
@@ -206,6 +212,7 @@ static void test_abstract_and_peercred(void)
 
 static void test_memfd(void)
 {
+    puts("memfd");
     int fd = memfd_create("pam-table:test", MFD_CLOEXEC);
     CHECK(fd >= 0);
     CHECK(ftruncate(fd, 65536) == 0);
@@ -224,6 +231,7 @@ static void test_memfd(void)
 
 static void test_proc(void)
 {
+    puts("proc");
     char path[1024];
     ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
     CHECK(n > 0);
@@ -286,6 +294,7 @@ static void test_proc(void)
 
 static void test_pdeathsig(void)
 {
+    puts("pdeathsig");
     int report[2];
     CHECK(pipe(report) == 0);
     pid_t middle = fork();
@@ -328,6 +337,7 @@ static void test_pdeathsig(void)
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     test_eventfd();
     test_epoll();
     test_signalfd();
