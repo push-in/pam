@@ -1,7 +1,7 @@
 # Tooling commands answered in C without PHP (src/cli_native*.c), in the
 # engine and in the small front binary of the static bundle. Their data
 # tables come from the PHP sources (tools/cli-native-data.sh).
-CLI_NATIVE_SOURCES := cli_native.c cli_native_project.c
+CLI_NATIVE_SOURCES := cli_native.c cli_native_project.c cli_native_cmds.c
 SOURCES += $(CLI_NATIVE_SOURCES)
 FRONT_SOURCES += $(CLI_NATIVE_SOURCES)
 

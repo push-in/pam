@@ -1392,6 +1392,13 @@ static const struct { const char *name; cn_handler handler; } native_commands[] 
     {"clean", cn_cmd_clean},
     {"commands", cn_cmd_commands},
     {"packages", cn_cmd_packages},
+    {"doctor", cn_cmd_doctor},
+    {"support", cn_cmd_support},
+    {"catalog", cn_cmd_catalog},
+    {"benchmark", cn_cmd_benchmark},
+    {"top", cn_cmd_top},
+    {"dev", cn_cmd_dev},
+    {"timeline", cn_cmd_timeline},
 };
 
 /* Application::run before the built-in command: a project command of the

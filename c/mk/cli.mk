@@ -17,7 +17,8 @@ cli-layout: $(BUILD)/bin/pam
 # Outputs of the pure-text commands, printed without PHP (src/cli_text.c).
 # Sources newer than the texts make the binary fall back to PHP until the
 # next `make`.
-CLI_TEXT_SOURCES := cli/src/Catalog.php cli/src/Command/Completion.php cli/src/Doctor/CatalogDocument.php cli/src/Json.php
+CLI_TEXT_SOURCES := cli/src/Catalog.php cli/src/Command/Completion.php cli/src/Doctor/CatalogDocument.php cli/src/Json.php \
+                    cli/src/Command/Doctor.php cli/schemas/doctor-report.schema.json
 
 cli-text: $(BUILD)/share/pam/cli-text/catalog-json
 
