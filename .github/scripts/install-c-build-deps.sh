@@ -18,7 +18,10 @@ apt-get update
 apt-get install -y --no-install-recommends \
     ca-certificates curl git gnupg patchelf unzip zstd xz-utils file jq \
     build-essential pkg-config autoconf automake libtool cmake python3 wrk procps \
-    libssl-dev libbrotli-dev zlib1g-dev
+    libssl-dev libbrotli-dev zlib1g-dev \
+    libicu-dev
+# libicu-dev: the static bundle's src/icu_data.c includes ICU's headers; on
+# ubuntu:22.04 (the release container) they match the SDK's ICU 70.
 "${root}/.github/scripts/add-ondrej-php-ppa.sh"
 apt-get update
 apt-get install -y --no-install-recommends \
