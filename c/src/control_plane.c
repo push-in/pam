@@ -32,6 +32,9 @@
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -325,10 +328,21 @@ static bool take_snapshot(pamc_cp_snapshot *out)
     out->generation = snap_generation;
     out->desired_workers = snap_desired;
     out->count = snap_count;
-    out->workers = snap_count > 0 ? calloc(snap_count, sizeof *out->workers) : NULL;
-    if (snap_count > 0 && out->workers == NULL) {
-        pthread_mutex_unlock(&snapshot_lock);
-        return false;
+    /* one reusable buffer: only the services thread takes snapshots */
+    static pamc_cp_record *records;
+    static size_t records_capacity;
+    if (snap_count > records_capacity) {
+        pamc_cp_record *grown = realloc(records, snap_count * sizeof *records);
+        if (grown == NULL) {
+            pthread_mutex_unlock(&snapshot_lock);
+            return false;
+        }
+        records = grown;
+        records_capacity = snap_count;
+    }
+    out->workers = snap_count > 0 ? records : NULL;
+    if (snap_count > 0) {
+        memset(records, 0, snap_count * sizeof *records);
     }
     uint64_t now = pamc_cluster_monotonic_ms();
     for (size_t i = 0; i < snap_count; i++) {
@@ -373,6 +387,7 @@ typedef struct admin_conn {
     struct admin_conn *next, *prev;
     uint64_t deadline;
     bool writing;
+    bool registered; /* in the epoll set (only when a read or write would block) */
     size_t length;
     char *out;
     size_t out_length, sent;
@@ -397,9 +412,22 @@ static uint64_t mono_ms(void)
     return pamc_cluster_monotonic_ms();
 }
 
+static admin_conn *admin_spare[16]; /* recycled connection records (8 KiB each) */
+static size_t admin_spare_count;
+
+static void admin_watch(admin_conn *c, uint32_t events)
+{
+    struct epoll_event event = {.events = events, .data.ptr = c};
+    if (epoll_ctl(epoll_fd, c->registered ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, c->fd, &event) == 0) {
+        c->registered = true;
+    }
+}
+
 static void admin_close(admin_conn *c)
 {
-    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, c->fd, NULL);
+    if (c->registered) {
+        epoll_ctl(epoll_fd, EPOLL_CTL_DEL, c->fd, NULL);
+    }
     close(c->fd);
     if (c->prev != NULL) {
         c->prev->next = c->next;
@@ -411,7 +439,11 @@ static void admin_close(admin_conn *c)
     }
     admin_connection_count--;
     free(c->out);
-    free(c);
+    if (admin_spare_count < sizeof admin_spare / sizeof admin_spare[0]) {
+        admin_spare[admin_spare_count++] = c;
+    } else {
+        free(c);
+    }
 }
 
 static const char *reason_phrase(int status)
@@ -477,30 +509,49 @@ static void admin_respond(admin_conn *c)
     }
     pamc_cp_route(method != NULL ? method : "", path != NULL ? path : "", &snapshot, token_configured ? token_digest : NULL,
                   bearer, bearer_length, &response);
-    free(snapshot.workers);
     char head[320];
     int head_length = snprintf(head, sizeof head,
                                "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n%s"
                                "Connection: close\r\n\r\n",
                                response.status, reason_phrase(response.status), response.content_type, response.length,
                                response.status == 401 ? "WWW-Authenticate: Bearer realm=\"pam-control-plane\"\r\n" : "");
-    c->out = malloc((size_t) head_length + response.length);
+    /* write now: the socket buffer almost always takes the whole answer */
+    struct iovec iov[2] = {{head, (size_t) head_length}, {response.body, response.length}};
+    size_t total = (size_t) head_length + response.length;
+    ssize_t written;
+    do {
+        written = writev(c->fd, iov, response.length > 0 ? 2 : 1);
+    } while (written < 0 && errno == EINTR);
+    if (written == (ssize_t) total || (written < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+        free(response.body);
+        admin_close(c);
+        return;
+    }
+    size_t done = written > 0 ? (size_t) written : 0;
+    c->out = malloc(total - done);
     if (c->out == NULL) {
         free(response.body);
         admin_close(c);
         return;
     }
-    memcpy(c->out, head, (size_t) head_length);
-    if (response.length > 0) {
-        memcpy(c->out + head_length, response.body, response.length);
+    size_t at = 0;
+    if (done < (size_t) head_length) {
+        memcpy(c->out, head + done, (size_t) head_length - done);
+        at = (size_t) head_length - done;
+        done = 0;
+    } else {
+        done -= (size_t) head_length;
+    }
+    if (response.length > done) {
+        memcpy(c->out + at, response.body + done, response.length - done);
+        at += response.length - done;
     }
     free(response.body);
-    c->out_length = (size_t) head_length + response.length;
+    c->out_length = at;
     c->sent = 0;
     c->writing = true;
     c->deadline = mono_ms() + ADMIN_WRITE_TIMEOUT_MS;
-    struct epoll_event event = {.events = EPOLLOUT, .data.ptr = c};
-    epoll_ctl(epoll_fd, EPOLL_CTL_MOD, c->fd, &event);
+    admin_watch(c, EPOLLOUT);
 }
 
 static void admin_write(admin_conn *c)
@@ -529,6 +580,9 @@ static void admin_read(admin_conn *c)
             continue;
         }
         if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!c->registered) {
+                admin_watch(c, EPOLLIN);
+            }
             break;
         }
         if (got <= 0) {
@@ -562,7 +616,9 @@ static void admin_accept(void)
             }
             return;
         }
-        admin_conn *c = admin_connection_count < ADMIN_MAX_CONNECTIONS ? malloc(sizeof *c) : NULL;
+        admin_conn *c = admin_connection_count >= ADMIN_MAX_CONNECTIONS ? NULL
+                        : admin_spare_count > 0                    ? admin_spare[--admin_spare_count]
+                                                                   : malloc(sizeof *c);
         if (c == NULL) {
             close(fd);
             continue;
@@ -572,6 +628,7 @@ static void admin_accept(void)
         c->length = 0;
         c->out = NULL;
         c->writing = false;
+        c->registered = false;
         c->deadline = mono_ms() + ADMIN_READ_TIMEOUT_MS;
         c->prev = NULL;
         c->next = admin_connections;
@@ -580,12 +637,7 @@ static void admin_accept(void)
         }
         admin_connections = c;
         admin_connection_count++;
-        struct epoll_event event = {.events = EPOLLIN, .data.ptr = c};
-        if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &event) != 0) {
-            admin_close(c);
-            continue;
-        }
-        admin_read(c); /* TCP_DEFER_ACCEPT-like fast path: the request is usually there */
+        admin_read(c); /* the request is usually there already: epoll only if it is not */
     }
 }
 
@@ -609,6 +661,9 @@ static void admin_shutdown(void)
 {
     while (admin_connections != NULL) {
         admin_close(admin_connections);
+    }
+    while (admin_spare_count > 0) {
+        free(admin_spare[--admin_spare_count]);
     }
     if (admin_fd >= 0) {
         epoll_ctl(epoll_fd, EPOLL_CTL_DEL, admin_fd, NULL);
@@ -694,6 +749,8 @@ static int bind_listener(const char *text, struct sockaddr_storage *address, soc
     }
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    /* wake on the request bytes, not on the handshake: the request is then read without an epoll round */
+    setsockopt(fd, IPPROTO_TCP, TCP_DEFER_ACCEPT, &one, sizeof one);
     if (bind(fd, (struct sockaddr *) address, *length) != 0 || listen(fd, 1024) != 0) {
         int code = errno;
         close(fd);
