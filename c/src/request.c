@@ -72,7 +72,8 @@ static bool budget_scheduled;
 static void budget_unlink(pamc_request *r);
 static void budget_release(pamc_request *r);
 static uint64_t sequence;
-static char prefix[24];
+static char prefix[32];
+static void set_prefix(void);
 static bool engine_failed;
 static pid_t process_id; /* cached: getpid() was a syscall per request */
 
@@ -84,7 +85,26 @@ void pamc_request_configure(const pamc_request_limits *configured)
     }
     budget_total = limits.max_inflight_body_bytes == 0 ? 0 : (limits.max_inflight_body_bytes + 1023) / 1024;
     process_id = getpid(); /* configured in each worker after fork */
-    snprintf(prefix, sizeof prefix, "c%d", (int) process_id);
+    set_prefix();
+}
+
+/* Request ids are `<worker>-<pid>-<sequence>` like src/server.rs: the stable
+ * cluster slot (PAM_WORKER_ID, reused by a replacement) or `standalone`. */
+static void set_prefix(void)
+{
+    const char *worker = getenv("PAM_WORKER_ID");
+    snprintf(prefix, sizeof prefix, "%.12s-%d", worker != NULL && *worker != '\0' ? worker : "standalone",
+             (int) process_id);
+}
+
+size_t pamc_request_new_id(char *out, size_t size)
+{
+    if (prefix[0] == '\0') {
+        process_id = getpid();
+        set_prefix();
+    }
+    sequence++;
+    return (size_t) snprintf(out, size, "%s-%llu", prefix, (unsigned long long) sequence);
 }
 
 size_t pamc_request_live(void)
@@ -1331,15 +1351,10 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
         responder->fail(transport, 503, "server is out of memory");
         return;
     }
-    if (prefix[0] == '\0') {
-        process_id = getpid();
-        snprintf(prefix, sizeof prefix, "c%d", (int) process_id);
-    }
     r->responder = responder;
     r->transport = transport;
     pamc_timer_init(&r->timer, on_park_timer, r);
-    sequence++;
-    r->id_length = (size_t) snprintf(r->id, sizeof r->id, "%s-%llu", prefix, (unsigned long long) sequence);
+    r->id_length = pamc_request_new_id(r->id, sizeof r->id);
     r->body = in->body;
     r->body_length = in->body_length;
     live_requests++;

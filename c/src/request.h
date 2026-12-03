@@ -156,6 +156,9 @@ const pamc_request_input *pamc_request_held_input(const pamc_request *request);
 void pamc_request_run_held(pamc_request *request);
 bool pamc_request_take_held(pamc_request *request, const pamc_responder **responder, void **transport);
 
+/* Allocates the next `<worker>-<pid>-<sequence>` request id into out. */
+size_t pamc_request_new_id(char *out, size_t size);
+
 /* Live requests (diagnostics, leak tests, draining). */
 size_t pamc_request_live(void);
 

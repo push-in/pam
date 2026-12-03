@@ -170,7 +170,7 @@ static void edge_identity(pamc_request_input *in)
         memcpy(in->request_id, id->value, id->value_length);
         in->request_id[id->value_length] = '\0';
     } else {
-        snprintf(in->request_id, sizeof in->request_id, "c%d-e%llu", (int) getpid(), (unsigned long long) edge_sequence);
+        pamc_request_new_id(in->request_id, sizeof in->request_id);
     }
     make_traceparent(in, in->traceparent, sizeof in->traceparent);
 }
