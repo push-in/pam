@@ -74,6 +74,14 @@ bool pamc_hook_upgrade(const pamc_upgrade *upgrade);
  */
 bool pamc_hook_before_dispatch(pamc_request_input *input, const pamc_responder *responder, void *transport);
 
+/*
+ * pamc_request_dispatch() is about to run PHP for `input` (after
+ * before_dispatch let it through). Return true to hold the request instead:
+ * the module then resumes it with pamc_request_run_held() or answers it
+ * through pamc_request_take_held() (request.h).
+ */
+bool pamc_hook_hold(const pamc_request_input *input, pamc_request *request);
+
 /* A complete (non-streamed) response is about to be written: access log,
  * metrics, page cache store. Views are valid only during the call. */
 void pamc_hook_after_response(const pamc_request_input *input, const pamc_response_head *head, const struct iovec *parts,
@@ -110,6 +118,7 @@ typedef struct pamc_module {
     /* `input` is the transport's mutable request input: a module may write
      * its scratch fields (hook_words, client_address, remote_address). */
     bool (*before_dispatch)(const pamc_request_input *input, const pamc_responder *responder, void *transport);
+    bool (*hold)(const pamc_request_input *input, pamc_request *request);
     void (*after_response)(const pamc_request_input *input, const pamc_response_head *head, const struct iovec *parts,
                            int part_count, size_t body_length, uint64_t duration_us);
     void (*request_finished)(void);

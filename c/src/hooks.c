@@ -80,6 +80,12 @@ bool pamc_hook_before_dispatch(pamc_request_input *input, const pamc_responder *
     return false;
 }
 
+bool pamc_hook_hold(const pamc_request_input *input, pamc_request *request)
+{
+    EACH(hold) if (M->hold(input, request)) return true;
+    return false;
+}
+
 void pamc_hook_after_response(const pamc_request_input *input, const pamc_response_head *head, const struct iovec *parts,
                               int part_count, size_t body_length, uint64_t duration_us)
 {

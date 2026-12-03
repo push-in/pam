@@ -137,6 +137,25 @@ void pamc_request_slot_release(void);
  * the worker past its deadline, then makes the worker drain (server mode). */
 void pamc_request_start_watchdog(void);
 
+/* Calls ended(data) once when the request ends in any way (response, error,
+ * client gone); the transport may not have the response yet, so work that
+ * needs it is deferred. One callback per request. */
+void pamc_request_on_end(pamc_request *request, void (*ended)(void *data), void *data);
+
+/*
+ * Requests a module holds before PHP runs (hooks.h hold), e.g. page cache
+ * misses waiting for another request to fill the cache. A held request has
+ * no request slot or body budget. The module resumes each held request
+ * exactly once: run_held sends it to PHP like a new request (slot, budget,
+ * fresh timeout); take_held ends it and hands back its responder and
+ * transport, which the module answers through exactly once (false: the
+ * client is gone). held_input is the transport's input. Past the request timeout the
+ * request layer calls the on_end callback (the module lets go) and runs it.
+ */
+const pamc_request_input *pamc_request_held_input(const pamc_request *request);
+void pamc_request_run_held(pamc_request *request);
+bool pamc_request_take_held(pamc_request *request, const pamc_responder **responder, void **transport);
+
 /* Live requests (diagnostics, leak tests, draining). */
 size_t pamc_request_live(void);
 

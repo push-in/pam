@@ -20,7 +20,9 @@
 #define MAX_PARKED_FDS 16
 #define MAX_RESPONSE_HEADERS 256
 
-typedef enum park_kind { PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED, PARK_BUDGET } park_kind;
+typedef enum park_kind {
+    PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED, PARK_BUDGET, PARK_HELD
+} park_kind;
 
 struct pamc_request {
     const pamc_responder *responder;
@@ -51,6 +53,8 @@ struct pamc_request {
     size_t budget;            /* held, or wanted while PARK_BUDGET */
     bool budget_held;
     pamc_request *budget_next, *budget_prev; /* PARK_BUDGET: the FIFO */
+    void (*on_end)(void *data);
+    void *on_end_data;
 };
 
 static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20,
@@ -169,8 +173,9 @@ void pamc_request_slot_release(void)
     }
 }
 
-/* Ends the request: the transport is never called again after this. */
-static void finish(pamc_request *r)
+/* Ends the request: the transport is never called again after this.
+ * `counted`: a request PHP served (--max-requests). */
+static void end_request(pamc_request *r, bool counted)
 {
     if (r->finished) {
         return;
@@ -189,17 +194,29 @@ static void finish(pamc_request *r)
         r->running = false;
         pamc_request_slot_release();
     }
-    pamc_hook_request_finished();
+    if (counted) {
+        pamc_hook_request_finished();
+    }
     if (r->refs == 0) {
         /* parked watches may still have events in the current batch */
         pamc_release_later(release_request, r);
     }
     /* else: the last deferred call releases it */
+    if (r->on_end != NULL) {
+        void (*ended)(void *) = r->on_end;
+        r->on_end = NULL;
+        ended(r->on_end_data);
+    }
+}
+
+static void finish(pamc_request *r)
+{
+    end_request(r, true);
 }
 
 static void fail(pamc_request *r, int status, const char *message)
 {
-    bool cancel = !r->finished && r->park != PARK_QUEUED && r->park != PARK_BUDGET;
+    bool cancel = !r->finished && r->park != PARK_QUEUED && r->park != PARK_BUDGET && r->park != PARK_HELD;
     void *transport = r->transport;
     bool streaming = r->streaming;
     if (cancel) {
@@ -544,6 +561,16 @@ static void on_park_timer(pamc_timer *timer)
         fail(r, 503, "worker request body budget exhausted");
         return;
     }
+    if (r->park == PARK_HELD) {
+        /* src/server.rs: a collapsed miss waits at most the request timeout, then runs */
+        void (*ended)(void *) = r->on_end;
+        r->on_end = NULL;
+        if (ended != NULL) {
+            ended(r->on_end_data); /* the module lets go of it */
+        }
+        pamc_request_run_held(r);
+        return;
+    }
     if (pamc_now_ms() >= r->deadline) {
         fail(r, 504, "request execution exceeded its timeout");
         return;
@@ -649,11 +676,60 @@ void pamc_request_abandon(pamc_request *r)
         return;
     }
     r->transport = NULL;
+    if (r->park == PARK_HELD) {
+        end_request(r, false); /* PHP never saw it */
+        return;
+    }
     if (r->park != PARK_QUEUED && r->park != PARK_BUDGET) {
         pam_php_cancel_http(r->id, r->id_length);
         check_engine();
     }
     finish(r);
+}
+
+void pamc_request_on_end(pamc_request *r, void (*ended)(void *data), void *data)
+{
+    r->on_end = ended;
+    r->on_end_data = data;
+}
+
+const pamc_request_input *pamc_request_held_input(const pamc_request *r)
+{
+    return r->park == PARK_HELD && !r->finished ? r->origin : NULL;
+}
+
+static bool queue_request(pamc_request *r, const pamc_request_input *in);
+static void start_request(pamc_request *r, const pamc_request_input *in, pamc_request_input *scratch);
+
+/* A held request runs like a new one: it takes a request slot (or waits for
+ * one) and body budget only now, with a fresh timeout. */
+void pamc_request_run_held(pamc_request *r)
+{
+    if (r->finished || r->park != PARK_HELD) {
+        return;
+    }
+    pamc_timer_stop(&r->timer);
+    r->park = PARK_NONE;
+    r->on_end = NULL;
+    if (!pamc_request_slot_try()) {
+        if (!queue_request(r, r->origin)) {
+            fail(r, 503, "server is out of memory");
+        }
+        return;
+    }
+    start_request(r, r->origin, (pamc_request_input *) r->origin);
+}
+
+bool pamc_request_take_held(pamc_request *r, const pamc_responder **responder, void **transport)
+{
+    if (r->finished || r->park != PARK_HELD || r->transport == NULL) {
+        return false;
+    }
+    *responder = r->responder;
+    *transport = r->transport;
+    r->on_end = NULL;
+    end_request(r, false);
+    return true;
 }
 
 /* ---- streamed responses ---- */
@@ -1267,6 +1343,15 @@ void pamc_request_dispatch(const pamc_request_input *in, const pamc_responder *r
     r->body = in->body;
     r->body_length = in->body_length;
     live_requests++;
+    if (pamc_hook_hold(in, r)) {
+        /* a module resumes it (pamc_request_run_held / pamc_request_take_held)
+         * without a request slot or body budget meanwhile, like src/server.rs */
+        r->park = PARK_HELD;
+        r->origin = in; /* the transport keeps it while the request lives */
+        pamc_timer_start(&r->timer, pamc_now_ms() + limits.timeout_ms);
+        *handle = r;
+        return;
+    }
     if (!pamc_request_slot_try()) {
         if (!queue_request(r, in)) {
             r->finished = true;
