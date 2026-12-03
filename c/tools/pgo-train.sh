@@ -8,7 +8,8 @@
 #     pdo_sqlite) and a CPU-bound mix (arrays, strings, regex, JSON, objects)
 #   - HTTP: plain text, JSON, routing with parameters, query and POST JSON,
 #     under wrk, in one process (`pam server.php`) and with prefork workers
-#     and the tracing JIT (`pam start server.php --workers 2`)
+#     and the tracing JIT (`pam start server.php --workers 2`); HTTPS,
+#     HTTP/2 and HTTP/3 (h2load --h3 from the pam-h2load-h3:local image, if built)
 #   - WebSocket echo (text, acks, binary)
 #   - the e2e suite (tests/e2e/run.sh), unless E2E=0
 #
@@ -283,6 +284,18 @@ if openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 
             if [ -x "$h2bench" ]; then
                 nice -n 10 "$h2bench" -t2 -c8 -m8 -d"$WRK_SECONDS" "https://127.0.0.1:$PORT/json" >/dev/null 2>&1 ||
                     echo "   h2bench failed" >&2
+            fi
+            # HTTP/3 (static and PGO builds) with h2load from the pam-h2load-h3:local
+            # image (tests/e2e/docker/h2load-h3.Dockerfile), when it exists
+            if [ "$threads" = 0 ] && command -v docker >/dev/null &&
+                docker image inspect pam-h2load-h3:local >/dev/null 2>&1; then
+                printf '   http/3\n'
+                for args in "-c16 -m8 -n30000 /text" "-c32 -m1 -n10000 /json"; do
+                    read -r h3c h3m h3n h3path <<< "$args"
+                    docker run --rm --user "$(id -u):$(id -g)" --network host --cpus=2 --cpu-shares=256 \
+                        --memory=512m pam-h2load-h3:local --h3 -t2 "$h3c" "$h3m" "$h3n" "https://127.0.0.1:$PORT$h3path" \
+                        >/dev/null 2>&1 || echo "   h2load --h3 failed" >&2
+                done
             fi
         fi
         stop_server
