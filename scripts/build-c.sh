@@ -38,6 +38,7 @@ case $(uname -s) in
             }
             php_sdk=$(dirname "$(dirname "${php_config}")")
         fi
+        php_sdk=$(CDPATH='' cd -- "${php_sdk}" && pwd) # make runs in c/
         [ -f "${php_sdk}/lib/libphp.dylib" ] || {
             echo "build-c.sh: ${php_sdk} has no lib/libphp.dylib" >&2
             exit 69

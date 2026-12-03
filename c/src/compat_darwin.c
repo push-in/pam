@@ -23,6 +23,21 @@
 #include <sys/signalfd.h>
 #include "loop_uring.h"
 
+/* the real functions from here on (compat.h renames them for the core) */
+#undef socket
+#undef socketpair
+#undef bind
+#undef connect
+#undef getsockopt
+#undef recvmsg
+#undef open
+#undef fopen
+#undef opendir
+#undef readlink
+#undef syscall
+#undef pthread_condattr_setclock
+#undef pthread_cond_timedwait
+
 #ifndef SOL_LOCAL
 #define SOL_LOCAL 0
 #endif
@@ -65,7 +80,7 @@ static void socket_defaults(int fd, int flags)
 int pamc_compat_socket(int domain, int type, int protocol)
 {
     int flags = type & PAMC_SOCK_FLAGS;
-    int fd = (socket)(domain, type & ~PAMC_SOCK_FLAGS, protocol);
+    int fd = socket(domain, type & ~PAMC_SOCK_FLAGS, protocol);
     if (fd >= 0) {
         socket_defaults(fd, flags);
     }
@@ -82,7 +97,7 @@ int pamc_compat_socketpair(int domain, int type, int protocol, int pair[2])
          * boundaries and SCM_RIGHTS; the buffers bound the largest message */
         type = SOCK_DGRAM;
     }
-    if ((socketpair)(domain, type, protocol, pair) != 0) {
+    if (socketpair(domain, type, protocol, pair) != 0) {
         return -1;
     }
     for (int i = 0; i < 2; i++) {
@@ -98,7 +113,7 @@ int pamc_compat_socketpair(int domain, int type, int protocol, int pair[2])
 
 int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags)
 {
-    int accepted = (accept)(fd, address, length);
+    int accepted = accept(fd, address, length);
     if (accepted >= 0) {
         socket_defaults(accepted, flags);
     }
@@ -137,13 +152,13 @@ int dup3(int from, int to, int flags)
 ssize_t pamc_compat_recvmsg(int fd, struct msghdr *message, int flags)
 {
     bool cloexec = (flags & MSG_CMSG_CLOEXEC) != 0;
-    ssize_t got = (recvmsg)(fd, message, flags & ~MSG_CMSG_CLOEXEC);
+    ssize_t got = recvmsg(fd, message, flags & ~MSG_CMSG_CLOEXEC);
     if (got < 0 && errno == ECONNRESET) {
         /* the SEQPACKET emulation: a datagram pair reports a closed peer as
          * ECONNRESET where SEQPACKET reads end-of-file */
         int type = 0;
         socklen_t length = sizeof type;
-        if ((getsockopt)(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_DGRAM) {
+        if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_DGRAM) {
             message->msg_controllen = 0;
             message->msg_flags = 0;
             return 0;
@@ -254,11 +269,11 @@ int pamc_compat_bind(int fd, const struct sockaddr *address, socklen_t length)
             && ((const struct sockaddr_un *) address)->sun_path[0] == '\0') {
             return -1; /* private directory refused (errno set) */
         }
-        return (bind)(fd, address, length);
+        return bind(fd, address, length);
     }
     /* abstract names are unique per process: a file left by a crashed one goes */
     unlink(mapped.sun_path);
-    if ((bind)(fd, (struct sockaddr *) &mapped, mapped_length) != 0) {
+    if (bind(fd, (struct sockaddr *) &mapped, mapped_length) != 0) {
         return -1;
     }
     static bool registered;
@@ -283,9 +298,9 @@ int pamc_compat_connect(int fd, const struct sockaddr *address, socklen_t length
     struct sockaddr_un mapped;
     socklen_t mapped_length;
     if (map_abstract(address, length, &mapped, &mapped_length)) {
-        return (connect)(fd, (struct sockaddr *) &mapped, mapped_length);
+        return connect(fd, (struct sockaddr *) &mapped, mapped_length);
     }
-    return (connect)(fd, address, length);
+    return connect(fd, address, length);
 }
 
 int pamc_compat_getsockopt(int fd, int level, int name, void *value, socklen_t *length)
@@ -301,7 +316,7 @@ int pamc_compat_getsockopt(int fd, int level, int name, void *value, socklen_t *
         }
         pid_t pid = 0;
         socklen_t pid_length = sizeof pid;
-        if ((getsockopt)(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &pid_length) == 0) {
+        if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &pid_length) == 0) {
             credentials.pid = pid;
         }
         memcpy(value, &credentials, sizeof credentials);
@@ -323,7 +338,7 @@ int pamc_compat_getsockopt(int fd, int level, int name, void *value, socklen_t *
         *length = sizeof family;
         return 0;
     }
-    return (getsockopt)(fd, level, name, value, length);
+    return getsockopt(fd, level, name, value, length);
 }
 
 /* ---- /proc ---------------------------------------------------------------- */
@@ -431,7 +446,7 @@ int pamc_compat_open(const char *path, int flags, ...)
                 errno = ENOENT;
                 return -1;
             }
-            return (open)(real, flags, mode);
+            return open(real, flags, mode);
         }
         size_t length = strlen(path);
         if (length > 5 && strcmp(path + length - 5, "/stat") == 0) {
@@ -440,7 +455,7 @@ int pamc_compat_open(const char *path, int flags, ...)
         errno = ENOENT;
         return -1;
     }
-    return (open)(path, flags, mode);
+    return open(path, flags, mode);
 }
 
 FILE *pamc_compat_fopen(const char *path, const char *mode)
@@ -487,7 +502,7 @@ FILE *pamc_compat_fopen(const char *path, const char *mode)
         }
         return file;
     }
-    FILE *file = (fopen)(path, plain);
+    FILE *file = fopen(path, plain);
     if (file != NULL && cloexec) {
         set_cloexec(fileno(file), true);
     }
@@ -497,9 +512,9 @@ FILE *pamc_compat_fopen(const char *path, const char *mode)
 DIR *pamc_compat_opendir(const char *path)
 {
     if (path != NULL && (strcmp(path, "/proc/self/fd") == 0 || strcmp(path, "/proc/self/fd/") == 0)) {
-        return (opendir)("/dev/fd");
+        return opendir("/dev/fd");
     }
-    return (opendir)(path);
+    return opendir(path);
 }
 
 ssize_t pamc_compat_readlink(const char *path, char *buffer, size_t size)
@@ -519,7 +534,7 @@ ssize_t pamc_compat_readlink(const char *path, char *buffer, size_t size)
         memcpy(buffer, resolved, length);
         return (ssize_t) length;
     }
-    return (readlink)(path, buffer, size);
+    return readlink(path, buffer, size);
 }
 
 /* ---- syscall(2), randomness, threads, condition variables ---------------- */
@@ -549,6 +564,59 @@ ssize_t getrandom(void *buffer, size_t length, unsigned flags)
         done += chunk;
     }
     return (ssize_t) length;
+}
+
+int pamc_compat_condattr_setclock(pthread_condattr_t *attributes, clockid_t clock)
+{
+    (void) attributes;
+    (void) clock;
+    return 0;
+}
+
+/* Async-signal-safe (runs between fork and exec): no allocation. */
+int execvpe(const char *file, char *const argv[], char *const envp[])
+{
+    if (file == NULL || file[0] == '\0') {
+        errno = ENOENT;
+        return -1;
+    }
+    if (strchr(file, '/') != NULL) {
+        return execve(file, argv, envp);
+    }
+    const char *search = getenv("PATH");
+    if (search == NULL) {
+        search = "/usr/bin:/bin";
+    }
+    size_t file_length = strlen(file);
+    int failure = ENOENT;
+    for (const char *start = search;; ) {
+        const char *end = strchr(start, ':');
+        size_t length = end != NULL ? (size_t) (end - start) : strlen(start);
+        char path[PATH_MAX];
+        if (length + 1 + file_length < sizeof path) {
+            if (length == 0) {
+                path[0] = '.';
+                length = 1;
+            } else {
+                memcpy(path, start, length);
+            }
+            path[length] = '/';
+            memcpy(path + length + 1, file, file_length + 1);
+            execve(path, argv, envp);
+            if (errno == EACCES) {
+                failure = EACCES;
+            } else if (errno != ENOENT && errno != ENOTDIR) {
+                failure = errno;
+                break;
+            }
+        }
+        if (end == NULL) {
+            break;
+        }
+        start = end + 1;
+    }
+    errno = failure;
+    return -1;
 }
 
 int pamc_compat_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *deadline)
@@ -598,15 +666,15 @@ int memfd_create(const char *name, unsigned flags)
 
 static int loopback_event_socket(void)
 {
-    int fd = (socket)(AF_INET, SOCK_DGRAM, 0);
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         return -1;
     }
     struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     socklen_t length = sizeof address;
-    if ((bind)(fd, (struct sockaddr *) &address, sizeof address) != 0
+    if (bind(fd, (struct sockaddr *) &address, sizeof address) != 0
         || getsockname(fd, (struct sockaddr *) &address, &length) != 0
-        || (connect)(fd, (struct sockaddr *) &address, sizeof address) != 0) {
+        || connect(fd, (struct sockaddr *) &address, sizeof address) != 0) {
         close(fd);
         return -1;
     }
@@ -625,7 +693,7 @@ int eventfd(unsigned initval, int flags)
         snprintf(path, sizeof path, "%s/efd.%d.%u.%08x", directory, (int) getpid(), atomic_fetch_add(&counter, 1), nonce);
         if (mkfifo(path, 0600) == 0) {
             /* a FIFO opened read-write is its own reader and writer */
-            fd = (open)(path, O_RDWR | O_NONBLOCK);
+            fd = open(path, O_RDWR | O_NONBLOCK);
             unlink(path);
         }
     }
@@ -692,7 +760,7 @@ int signalfd(int fd, const sigset_t *mask, int flags)
     /* a socket pair, not a pipe: with SO_NOSIGPIPE a handler that runs after
      * the descriptor was closed gets EPIPE instead of raising SIGPIPE */
     int fds[2];
-    if ((socketpair)(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
         return -1;
     }
     socket_defaults(fds[0], 0);

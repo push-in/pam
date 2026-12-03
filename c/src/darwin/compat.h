@@ -118,6 +118,37 @@ static inline int sched_getaffinity(pid_t pid, size_t size, cpu_set_t *set)
     return -1;
 }
 
+/* POSIX.1-2008 timestamp names */
+#define st_atim st_atimespec
+#define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
+
+/* ---- glibc string helpers ---- */
+
+/* The message without locale; NULL for an unknown number. */
+static inline const char *strerrordesc_np(int error)
+{
+    const char *text = strerror(error);
+    return text == NULL || strncmp(text, "Unknown error", 13) == 0 ? NULL : text;
+}
+
+/* "TERM" for SIGTERM; NULL for an unknown number. */
+static inline const char *sigabbrev_np(int number)
+{
+    if (number <= 0 || number >= NSIG) {
+        return NULL;
+    }
+    static char names[NSIG][16];
+    if (names[number][0] == '\0') {
+        size_t i = 0;
+        for (const char *p = sys_signame[number]; *p != '\0' && i + 1 < sizeof names[number]; p++) {
+            names[number][i++] = (char) (*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p);
+        }
+        names[number][i] = '\0';
+    }
+    return names[number];
+}
+
 /* ---- wrapped functions ---- */
 
 int pamc_compat_socket(int domain, int type, int protocol);
@@ -137,24 +168,30 @@ int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags);
 int pipe2(int fds[2], int flags);
 int dup3(int from, int to, int flags);
 int memfd_create(const char *name, unsigned flags);
+/* glibc's execvpe: PATH search of the caller, environment `envp` */
+int execvpe(const char *file, char *const argv[], char *const envp[]);
 #define MFD_CLOEXEC 0x0001U
 #define MFD_ALLOW_SEALING 0x0002U
 
-#define socket(domain, type, protocol) pamc_compat_socket(domain, type, protocol)
-#define socketpair(domain, type, protocol, pair) pamc_compat_socketpair(domain, type, protocol, pair)
-#define bind(fd, address, length) pamc_compat_bind(fd, address, length)
-#define connect(fd, address, length) pamc_compat_connect(fd, address, length)
-#define getsockopt(fd, level, name, value, length) pamc_compat_getsockopt(fd, level, name, value, length)
-#define recvmsg(fd, message, flags) pamc_compat_recvmsg(fd, message, flags)
-#define open(...) pamc_compat_open(__VA_ARGS__)
-#define fopen(path, mode) pamc_compat_fopen(path, mode)
-#define opendir(path) pamc_compat_opendir(path)
-#define readlink(path, buffer, size) pamc_compat_readlink(path, buffer, size)
-#define syscall(...) pamc_compat_syscall(__VA_ARGS__)
+/* Object-like on purpose: a struct member with one of these names (the
+ * pam_pg vtable's ->connect) is renamed consistently in every translation
+ * unit instead of being expanded as a call. compat_darwin.c #undefs them. */
+#define socket pamc_compat_socket
+#define socketpair pamc_compat_socketpair
+#define bind pamc_compat_bind
+#define connect pamc_compat_connect
+#define getsockopt pamc_compat_getsockopt
+#define recvmsg pamc_compat_recvmsg
+#define open pamc_compat_open
+#define fopen pamc_compat_fopen
+#define opendir pamc_compat_opendir
+#define readlink pamc_compat_readlink
+#define syscall pamc_compat_syscall
 /* condition variables keep CLOCK_REALTIME on Darwin: deadlines given against
  * CLOCK_MONOTONIC (the only clock the core sets) are converted */
-#define pthread_condattr_setclock(attributes, clock) ((void) (attributes), (void) (clock), 0)
-#define pthread_cond_timedwait(cond, mutex, deadline) pamc_compat_cond_timedwait(cond, mutex, deadline)
+int pamc_compat_condattr_setclock(pthread_condattr_t *attributes, clockid_t clock);
+#define pthread_condattr_setclock pamc_compat_condattr_setclock
+#define pthread_cond_timedwait pamc_compat_cond_timedwait
 
 #endif /* __APPLE__ */
 #endif
