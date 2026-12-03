@@ -157,6 +157,9 @@ int cn_cmd_dev(char **arguments, int count);
 int cn_cmd_timeline(char **arguments, int count);
 int cn_cmd_plan(char **arguments, int count);
 int cn_cmd_apply(char **arguments, int count);
+int cn_cmd_completion(char **arguments, int count);
+int cn_cmd_extensions(char **arguments, int count);
+int cn_cmd_logs(char **arguments, int count);
 
 extern const char *cn_version(void);
 

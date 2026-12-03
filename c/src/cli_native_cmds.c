@@ -178,6 +178,7 @@ static bool c_array(const jn *value, const char *name)
 
 static bool c_integer(const jn *value, const char *name, long long *out)
 {
+    *out = 0;
     if (value == NULL || value->type != JN_INT || value->integer < 0) {
         return contract_fail("%s must be a non-negative integer", name);
     }
@@ -389,7 +390,7 @@ static bool validate_report(const jn *root)
     long long number;
     long long result;
     long long exit_code;
-    bool healthy;
+    bool healthy = false;
     if (!c_object(root, "report") || !exact_keys(root, keys, 12, "report")) {
         return false;
     }
@@ -476,6 +477,154 @@ static int validate_report_file(const char *path)
     return 0;
 }
 
+/* Project::validVersion() */
+static bool valid_version(const char *value, size_t length)
+{
+    const char *dash = memchr(value, '-', length);
+    size_t core = dash == NULL ? length : (size_t) (dash - value);
+    int parts = 1;
+    size_t part = 0;
+    for (size_t i = 0; i < core; i++) {
+        if (value[i] == '.') {
+            if (part == 0) {
+                return false;
+            }
+            parts++;
+            part = 0;
+        } else if (value[i] >= '0' && value[i] <= '9') {
+            part++;
+        } else {
+            return false;
+        }
+    }
+    if (parts != 3 || part == 0) {
+        return false;
+    }
+    if (dash == NULL) {
+        return true;
+    }
+    /* /^[A-Za-z0-9.\-]+$/: a final newline is allowed */
+    const char *pre = dash + 1;
+    size_t rest = length - core - 1;
+    if (rest > 0 && pre[rest - 1] == '\n') {
+        rest--;
+    }
+    if (rest == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < rest; i++) {
+        char c = pre[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* trim($text) === '' */
+static bool php_trim_empty(const char *text, size_t length)
+{
+    for (size_t i = 0; i < length; i++) {
+        if (memchr(" \t\n\r\v", text[i], 6) == NULL) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Doctor: resolveTarget(), Project::discover() and Project::validate() up to
+ * pam.json; the audit itself (and every later check) runs in PHP. */
+static int doctor_validate_project(const char *target)
+{
+    if (!cn_plain_path(target)) {
+        return CN_FALLBACK;
+    }
+    char resolved[PATH_MAX];
+    if (!cn_realpath(target, resolved)) {
+        return CN_FALLBACK;
+    }
+    cn_project project;
+    if (cn_project_discover(resolved, &project) != 1) {
+        return CN_FALLBACK;
+    }
+    char path[4096];
+    cn_join(path, project.root, "pam.json");
+    if (!cn_is_file(path)) {
+        return CN_FALLBACK;
+    }
+    size_t length;
+    char *text = cn_read_file(path, &length, (size_t) 64 << 20);
+    if (text == NULL) {
+        return CN_FALLBACK;
+    }
+    jn *manifest = jn_parse(text, length, 512);
+    if (manifest == NULL) {
+        return CN_FALLBACK;
+    }
+    bool object = manifest->type == JN_OBJECT;
+    const jn *schema = object ? jn_get(manifest, "schema") : NULL;
+    if (schema == NULL || schema->type != JN_INT || schema->integer < 0) {
+        return cn_fail(CN_E_COMMAND, "pam.json schema must be the integer 1");
+    }
+    if (schema->integer != 1) {
+        return cn_fail(CN_E_COMMAND, "unsupported pam.json schema %lld; expected 1", schema->integer);
+    }
+    const jn *kind = jn_get(manifest, "type");
+    if (kind == NULL || kind->type != JN_INT || kind->integer < 0) {
+        return cn_fail(CN_E_COMMAND, "pam.json type must be an integer from 1 through 6");
+    }
+    if (kind->integer != project.kind) {
+        return cn_fail(CN_E_COMMAND, "pam.json type %lld does not match the discovered %s project type %d", kind->integer,
+            cn_project_label(project.kind), project.kind);
+    }
+    if (project.kind == 6) {
+        const jn *workspace = jn_get(manifest, "workspace");
+        bool members = workspace != NULL && workspace->type == JN_OBJECT;
+        const jn *surfaces = members ? jn_get(workspace, "surfaceCodes") : NULL;
+        bool listed = surfaces != NULL && surfaces->type == JN_ARRAY && surfaces->length == 3;
+        for (size_t i = 0; listed && i < 3; i++) {
+            listed = surfaces->items[i]->type == JN_INT && surfaces->items[i]->integer == (long long) i + 1;
+        }
+        if (!listed) {
+            return cn_fail(CN_E_COMMAND, "product workspace surfaceCodes must be the integer array [1, 2, 3]");
+        }
+        const jn *contract = jn_get(workspace, "contractPath");
+        if (contract == NULL || contract->type != JN_STRING || contract->length != 18
+            || memcmp(contract->string, "packages/contracts", 18) != 0) {
+            return cn_fail(CN_E_COMMAND, "product workspace contractPath must be packages/contracts");
+        }
+        char contracts[4096];
+        cn_join(contracts, project.root, "packages/contracts");
+        if (!cn_exists(contracts) && !cn_is_link(contracts)) {
+            return cn_fail(CN_E_COMMAND, "cannot inspect product workspace contracts %s: No such file or directory (os error 2)", contracts);
+        }
+        if (cn_is_link(contracts) || !cn_is_dir(contracts)) {
+            return cn_fail(CN_E_COMMAND, "product workspace contracts must be a real project-local directory");
+        }
+    }
+    const jn *name = jn_get(manifest, "name");
+    if (name == NULL || name->type != JN_STRING || php_trim_empty(name->string, name->length)) {
+        return cn_fail(CN_E_COMMAND, "pam.json name must be a non-empty string");
+    }
+    if (!cn_utf8_valid(name->string, name->length)) {
+        return CN_FALLBACK;
+    }
+    if (cn_utf8_length(name->string, name->length) > 80 || strcspn(name->string, "\n\r") < strlen(name->string)
+        || strlen(name->string) != name->length) {
+        return cn_fail(CN_E_COMMAND, "pam.json name must be safe and at most 80 characters");
+    }
+    if (jn_has(manifest, "version")) {
+        const jn *version = jn_get(manifest, "version");
+        if (version->type != JN_STRING || !valid_version(version->string, version->length)) {
+            return cn_fail(CN_E_COMMAND, "pam.json version must use MAJOR.MINOR.PATCH SemVer");
+        }
+        if (version->length > 64) {
+            return cn_fail(CN_E_COMMAND, "pam.json version must be at most 64 bytes");
+        }
+    }
+    return CN_FALLBACK; /* composer.json, the registered commands, the audit */
+}
+
 int cn_cmd_doctor(char **arguments, int count)
 {
     bool fix = false;
@@ -531,7 +680,10 @@ int cn_cmd_doctor(char **arguments, int count)
         cn_printf(&cn_out, "Doctor report valid (schema 1): %s\n", validate);
         return 0;
     }
-    return CN_FALLBACK;
+    if (fix || ci || json) {
+        return CN_FALLBACK;
+    }
+    return doctor_validate_project(target == NULL ? "." : target);
 }
 
 int cn_cmd_support(char **arguments, int count)
@@ -926,8 +1078,50 @@ int cn_cmd_benchmark(char **arguments, int count)
     return CN_FALLBACK; /* the benchmark itself */
 }
 
+/* HttpEndpoint::parse(): the error message, or NULL when the URL parses. */
+static const char *endpoint_error(const char *url)
+{
+    if (strncmp(url, "http://", 7) != 0) {
+        return "benchmark currently requires an http:// URL";
+    }
+    const char *rest = url + 7;
+    size_t authority = strcspn(rest, "/");
+    const char *colon = NULL;
+    for (size_t i = 0; i < authority; i++) {
+        if (rest[i] == ':') {
+            colon = rest + i;
+        }
+    }
+    size_t host = authority;
+    if (colon != NULL) {
+        /* /^\+?\d{1,5}$/ (a final newline allowed), then (int) <= 65535 */
+        const char *port = colon + 1;
+        size_t length = authority - (size_t) (port - rest);
+        const char *p = port;
+        if (p < port + length && *p == '+') {
+            p++;
+        }
+        size_t digits = 0;
+        while (p + digits < port + length && p[digits] >= '0' && p[digits] <= '9') {
+            digits++;
+        }
+        size_t tail = (size_t) (port + length - (p + digits));
+        long value = 0;
+        for (size_t i = 0; i < digits && i < 5; i++) {
+            value = value * 10 + (p[i] - '0');
+        }
+        if (digits < 1 || digits > 5 || !(tail == 0 || (tail == 1 && p[digits] == '\n')) || value > 65535) {
+            return "invalid benchmark URL port";
+        }
+        host = (size_t) (colon - rest);
+    }
+    return host == 0 ? "benchmark URL host is empty" : NULL;
+}
+
 int cn_cmd_top(char **arguments, int count)
 {
+    const char *address = "http://127.0.0.1:3010";
+    bool json = false;
     bool address_set = false;
     long long iterations = 10;
     long long interval = 1000;
@@ -935,12 +1129,14 @@ int cn_cmd_top(char **arguments, int count)
     for (int i = 0; i < count; i++) {
         const char *option = arguments[i];
         if (strcmp(option, "--json") == 0) {
+            json = true;
             continue;
         }
         if (option[0] != '-') {
             if (address_set) {
                 return cn_fail(CN_E_COMMAND, "top accepts only one admin URL");
             }
+            address = option;
             address_set = true;
             continue;
         }
@@ -973,6 +1169,17 @@ int cn_cmd_top(char **arguments, int count)
     }
     if (iterations == 0 || interval == 0 || lag == 0) {
         return cn_fail(CN_E_COMMAND, "top iterations, interval, and lag warning must be positive");
+    }
+    /* HttpEndpoint::parse(rtrim($address, '/') . '/' . ...) */
+    size_t length = strlen(address);
+    while (length > 0 && address[length - 1] == '/') {
+        length--;
+    }
+    char *url = cn_strdup_printf("%.*s/%s", (int) length, address, json ? "diagnostics" : "metrics");
+    const char *error = endpoint_error(url);
+    free(url);
+    if (error != NULL) {
+        return cn_fail(CN_E_COMMAND, "%s", error);
     }
     return CN_FALLBACK; /* the admin endpoint */
 }
@@ -1011,6 +1218,7 @@ static bool timeline_fail(const char *message)
 /* Timeline::unsigned */
 static bool snapshot_unsigned(const jn *value, const char *field, long long *out)
 {
+    *out = 0;
     const jn *number = value != NULL && value->type == JN_OBJECT && value->length > 0 ? jn_get(value, field) : NULL;
     if (number == NULL || number->type != JN_INT || number->integer < 0) {
         timeline_error = cn_strdup_printf("diagnostic snapshot requires unsigned integer %s", field);
@@ -1293,4 +1501,180 @@ int cn_cmd_timeline(char **arguments, int count)
     }
     cn_printf(&cn_out, "Wrote bounded performance timeline to %s.\n", output);
     return 0;
+}
+
+/* ---- completion, extensions, logs ------------------------------------------ */
+
+int cn_cmd_completion(char **arguments, int count)
+{
+    if (count > 1) {
+        return cn_fail(CN_E_COMMAND, "completion accepts one shell");
+    }
+    if (count == 1) {
+        static const char *const shells[] = {"bash", "zsh", "fish", "powershell"};
+        for (size_t i = 0; i < 4; i++) {
+            if (strcmp(arguments[0], shells[i]) == 0) {
+                return CN_FALLBACK; /* the scripts: cli_text.c */
+            }
+        }
+    }
+    return cn_fail(CN_E_COMMAND, "completion requires bash, zsh, fish, or powershell");
+}
+
+int cn_cmd_extensions(char **arguments, int count)
+{
+    bool json = false;
+    bool toml = false;
+    bool target = false;
+    for (int i = 0; i < count; i++) {
+        const char *argument = arguments[i];
+        if (strcmp(argument, "--no-dev") == 0) {
+            continue;
+        } else if (strcmp(argument, "--json") == 0) {
+            json = true;
+        } else if (strcmp(argument, "--toml") == 0) {
+            toml = true;
+        } else if (argument[0] == '-') {
+            return cn_fail(CN_E_COMMAND, "unknown extensions option: %s", argument);
+        } else if (!target) {
+            target = true;
+        } else {
+            return cn_fail(CN_E_COMMAND, "extensions accepts at most one project path");
+        }
+    }
+    if (json && toml) {
+        return cn_fail(CN_E_COMMAND, "extensions --json and --toml are mutually exclusive");
+    }
+    return CN_FALLBACK; /* ExtensionProfile::derive */
+}
+
+/* Validate::name(): /^[A-Za-z0-9._-]+$/ (a final newline allowed), 1-64 bytes. */
+static bool valid_application_name(const char *name)
+{
+    size_t length = strlen(name);
+    size_t body = length > 0 && name[length - 1] == '\n' ? length - 1 : length;
+    if (length == 0 || length > 64 || body == 0 || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return false;
+    }
+    return strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == body;
+}
+
+/* mkdir($path, 0777, true) */
+static bool make_directories(const char *path)
+{
+    char buffer[4096];
+    if (snprintf(buffer, sizeof buffer, "%s", path) >= (int) sizeof buffer) {
+        return false;
+    }
+    for (char *p = buffer + 1; *p != '\0'; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(buffer, 0777) != 0 && errno != EEXIST) {
+                return false;
+            }
+            *p = '/';
+        }
+    }
+    return mkdir(buffer, 0777) == 0;
+}
+
+/* Paths::load(): the state directory with its secured subdirectories, or an
+ * error message (CN_FALLBACK status for failures PHP words from the OS). */
+static int manager_paths(char *base, size_t size)
+{
+    const char *state = getenv("PAM_MANAGER_STATE_DIR");
+    const char *xdg = getenv("XDG_STATE_HOME");
+    const char *home = getenv("HOME");
+    if (state != NULL && state[0] != '\0') {
+        snprintf(base, size, "%s", state);
+    } else if (xdg != NULL && xdg[0] != '\0') {
+        snprintf(base, size, "%s/pam", xdg);
+    } else if (home != NULL && home[0] != '\0') {
+        snprintf(base, size, "%s/.local/state/pam", home);
+    } else {
+        return cn_fail(CN_E_COMMAND, "cannot locate PAM state; set XDG_STATE_HOME");
+    }
+    static const char *const directories[] = {"applications", "runtime", "logs", "deployments", "traffic", "history"};
+    for (size_t i = 0; i < 6; i++) {
+        char path[4096];
+        if (snprintf(path, sizeof path, "%s/%s", base, directories[i]) >= (int) sizeof path) {
+            return CN_FALLBACK;
+        }
+        if (!cn_is_dir(path) && !make_directories(path) && !cn_is_dir(path)) {
+            return CN_FALLBACK;
+        }
+        if (cn_is_link(path) || chmod(path, 0700) != 0) {
+            return CN_FALLBACK;
+        }
+    }
+    return 0;
+}
+
+/* Logs::run() and Manager::logs() up to Records::byName(): the errors before
+ * an existing record is read. */
+int cn_cmd_logs(char **arguments, int count)
+{
+    if (count == 0 || arguments[0][0] == '-') {
+        if (cn_exists("logs") || cn_is_link("logs")) {
+            return CN_FALLBACK;
+        }
+        return cn_fail(CN_E_SCRIPT_UNAVAILABLE, "cannot open logs: No such file or directory (os error 2)");
+    }
+    const char *name = NULL;
+    for (int i = 0; i < count; i++) {
+        const char *argument = arguments[i];
+        if (strcmp(argument, "--lines") == 0 || strcmp(argument, "--query") == 0) {
+            const char *value = i + 1 < count ? arguments[++i] : NULL;
+            if (value == NULL) {
+                return cn_fail(CN_E_COMMAND, "%s requires a value", argument);
+            }
+            if (!cn_utf8_valid(value, strlen(value))) {
+                return cn_fail(CN_E_COMMAND, "%s requires UTF-8", argument);
+            }
+            if (argument[2] == 'l') {
+                if (strchr(value, '\n') != NULL) {
+                    return CN_FALLBACK;
+                }
+                if (parse_unsigned(value, false) <= 0) {
+                    return cn_fail(CN_E_COMMAND, "--lines requires a positive integer");
+                }
+            }
+        } else if (strcmp(argument, "--errors") == 0 || strcmp(argument, "--both") == 0 || strcmp(argument, "--follow") == 0
+            || strcmp(argument, "-f") == 0 || strcmp(argument, "--json") == 0 || strcmp(argument, "--include-rotated") == 0) {
+            continue;
+        } else if (argument[0] == '-') {
+            return cn_fail(CN_E_COMMAND, "unknown logs option: %s", argument);
+        } else if (name != NULL) {
+            return cn_fail(CN_E_COMMAND, "logs accepts one application name");
+        } else {
+            name = argument;
+        }
+    }
+    if (name == NULL) {
+        return cn_fail(CN_E_COMMAND, "logs requires an application name");
+    }
+    if (!valid_application_name(name)) {
+        return cn_fail(CN_E_COMMAND, "application name must contain 1-64 ASCII letters, digits, '.', '-' or '_'");
+    }
+    char base[4096];
+    int status = manager_paths(base, sizeof base);
+    if (status != 0) {
+        return status;
+    }
+    char *record = cn_strdup_printf("%s/applications/%s.json", base, name);
+    struct stat info;
+    if (lstat(record, &info) == 0) {
+        free(record);
+        return CN_FALLBACK; /* the record and the logs */
+    }
+    const char *reason = errno == ENOENT ? "No such file or directory (os error 2)"
+        : errno == EACCES ? "Permission denied (os error 13)"
+        : errno == ENOTDIR ? "Not a directory (os error 20)" : NULL;
+    if (reason == NULL) {
+        free(record);
+        return CN_FALLBACK;
+    }
+    status = cn_fail(CN_E_COMMAND, "cannot read application record %s: %s", record, reason);
+    free(record);
+    return status;
 }

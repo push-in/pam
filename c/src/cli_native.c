@@ -1401,6 +1401,9 @@ static const struct { const char *name; cn_handler handler; } native_commands[] 
     {"timeline", cn_cmd_timeline},
     {"plan", cn_cmd_plan},
     {"apply", cn_cmd_apply},
+    {"completion", cn_cmd_completion},
+    {"extensions", cn_cmd_extensions},
+    {"logs", cn_cmd_logs},
 };
 
 /* Application::run before the built-in command: a project command of the
