@@ -380,6 +380,7 @@ int pamc_runtime_load(void)
             fprintf(stderr, "pam: runtime bootstrap %s failed with status %d\n", runtime_files[i], status);
             return status;
         }
+        pam_php_forget_included_file(path); /* runtime, not application code (src/php.rs eval'd it) */
     }
     return 0;
 }

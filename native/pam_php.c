@@ -1058,6 +1058,20 @@ int pam_php_eval(
 }
 
 /*
+ * The PAM runtime prelude is required from files (so OPcache keeps its
+ * opcodes), but it is part of the runtime, not of the application: the Rust
+ * launcher eval'd it from strings and get_included_files() never listed it.
+ */
+void pam_php_forget_included_file(const char *filename)
+{
+    char resolved[MAXPATHLEN];
+
+    if (pam_initialized && VCWD_REALPATH(filename, resolved) != NULL) {
+        zend_hash_str_del(&EG(included_files), resolved, strlen(resolved));
+    }
+}
+
+/*
  * php-cli runs the main script before anything else, so get_included_files()
  * starts with it. PAM preloads the Composer autoloader first; without this
  * the main script was listed after the autoloader's files, and tools that
