@@ -851,6 +851,9 @@ int main(int argc, char **argv)
     if (strcmp(command, "cache:purge") == 0 && pamc_cache_purge_main != NULL) {
         return pamc_cache_purge_main(argc - index - 1, argv + index + 1);
     }
+    if (strcmp(command, "__traffic_proxy") == 0 && pamc_traffic_proxy_main != NULL) {
+        return pamc_traffic_proxy_main(argc - index - 1, argv + index + 1);
+    }
     bool exec_command = false;
     if (strcmp(command, "exec") == 0) {
         const char *isolated = getenv("PAM_EXEC_ISOLATED");

@@ -100,6 +100,8 @@ int pamc_start_main(int argc, char **argv);
 bool pamc_enable_server_opcache(void);
 /* `pam cache:purge` (edge module; absent without it). */
 int pamc_cache_purge_main(int argc, char **argv) __attribute__((weak));
+/* `pam __traffic_proxy` (traffic module; absent without it). */
+int pamc_traffic_proxy_main(int argc, char **argv) __attribute__((weak));
 /* Called by the worker loop every tick: liveness for the master's watchdog. */
 void pamc_cluster_heartbeat(void);
 
