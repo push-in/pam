@@ -43,6 +43,18 @@ PHP_DIST := $(STATIC_PHP)/dist
 
 SOURCES += static_lazy.c
 
+# ICU's data is share/pam/icu/icudt<N>l.dat, not part of the engine
+# (src/icu_data.c): libicudata.a's single object, copied out byte for byte.
+SOURCES += icu_data.c
+STATIC_PHP_ARCHIVES := $(filter-out libicudata.a,$(STATIC_PHP_ARCHIVES))
+ICU_DATA_OBJECT := $(shell ar t $(STATIC_PHP)/lib/libicudata.a 2>/dev/null)
+ICU_DATA_FILE := $(BUILD)/share/pam/icu/$(ICU_DATA_OBJECT:_dat.o=.dat)
+all: $(ICU_DATA_FILE)
+$(ICU_DATA_FILE): $(STATIC_PHP)/lib/libicudata.a
+	mkdir -p $(dir $@)
+	cd $(dir $@) && ar x $(abspath $<) $(ICU_DATA_OBJECT) && \
+	  objcopy -O binary -j .rodata $(ICU_DATA_OBJECT) $(notdir $@).tmp && rm -f $(ICU_DATA_OBJECT) && \
+	  mv $(notdir $@).tmp $(notdir $@)
 $(OBJ)/static_extensions.o: override CFLAGS += -DPAMC_STATIC_PHP=1 $(PHP_CFLAGS)
 # TLS code against the SDK's OpenSSL headers (SDKs from before OpenSSL 3.5
 # have none: the system's 3.0 headers, same ABI)
@@ -81,7 +93,7 @@ $(BUILD)/link-stubs:
 	for lib in $(STATIC_PHP_STUBS); do echo '/* linked statically (c/mk/static.mk) */' > $@/$$lib; done
 
 # Bundle layout: PHP and everything linked with it is libexec/pam-engine
-# (80 MB stripped); bin/pam is a small C binary (main.c built with PAMC_FRONT) that
+# (51 MB stripped, ICU data apart); bin/pam is a small C binary (main.c built with PAMC_FRONT) that
 # answers --version, help and the tooling commands done in C, and execs the
 # engine for anything else with the same arguments (about 0.08 ms). The
 # engine finds the install root as bin/pam does (both sit one directory
