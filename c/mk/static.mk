@@ -3,18 +3,21 @@
 #
 #   tools/build-static-php.sh                      # once: third_party/php-static
 #   make STATIC_PHP=$PWD/third_party/php-static    # -> build-static/bin/pam
-#   make STATIC_PHP=... STATIC_PIE=0                # -> build-static-nopie, ~1 ms faster
+#   make STATIC_PHP=... STATIC_PIE=1                # -> build-static-pie, ~1 ms slower
 #
-# Also pass the build directory (BUILD=build-static or build-static-nopie) on
+# Also pass the build directory (BUILD=build-static or build-static-pie) on
 # the command line: mk files included before this one expand $(BUILD) and
 # $(OBJ) when they are read (cli-b.mk's PHP include flags, cli.mk's layout),
 # so a BUILD chosen here comes too late for them.
 #
-# STATIC_PIE=0 links a position-dependent executable: the ~100k relative
-# relocations of PHP's and ICU's pointer tables disappear (and with them the
-# copy-on-write faults of those pages), at the price of a fixed address for
-# the executable image (no ASLR for pam's own code; libraries, heap and stack
-# stay randomized). The default keeps PIE.
+# The default (STATIC_PIE=0) links a position-dependent executable. As a PIE,
+# the ~105k relative relocations of PHP's, ICU's and OpenSSL's pointer
+# tables write to 480 pages at every start: 480 copy-on-write faults, about
+# 1.1 ms of kernel time, which made every PHP tooling command slower than
+# the Rust `pam` (whose commands are native). The price is a fixed address
+# for the executable image: no ASLR for pam's own code and data, while the
+# shared libraries, heap, stack and mmap areas stay randomized.
+# STATIC_PIE=1 keeps full ASLR.
 #
 # Without STATIC_PHP nothing here applies and the shared build is unchanged
 # (static_extensions.c then lists no extension).
@@ -23,9 +26,9 @@ SOURCES += static_extensions.c
 ifdef STATIC_PHP
 include $(STATIC_PHP)/static-php.mk
 
-STATIC_PIE ?= 1
+STATIC_PIE ?= 0
 ifeq ($(origin BUILD),file)
-BUILD := $(if $(filter 0,$(STATIC_PIE)),build-static-nopie,build-static)
+BUILD := $(if $(filter 1,$(STATIC_PIE)),build-static-pie,build-static)
 endif
 OBJ := $(BUILD)/obj
 
@@ -40,6 +43,11 @@ PHP_DIST := $(STATIC_PHP)/dist
 
 SOURCES += static_lazy.c
 $(OBJ)/static_extensions.o: override CFLAGS += -DPAMC_STATIC_PHP=1 $(PHP_CFLAGS)
+# TLS code against the SDK's OpenSSL headers (SDKs from before OpenSSL 3.5
+# have none: the system's 3.0 headers, same ABI)
+ifneq ($(wildcard $(STATIC_PHP)/include/openssl/ssl.h),)
+$(OBJ)/tls.o $(OBJ)/tls_offload.o: override CFLAGS += -I$(STATIC_PHP)/include
+endif
 
 # Everything goes into EXTRA_LIBS (not LDFLAGS), so a command-line LDFLAGS
 # such as the ASan build's keeps the static link intact. The Makefile's own
