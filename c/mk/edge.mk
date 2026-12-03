@@ -7,7 +7,8 @@ EDGE_SOURCES := edge_util.c edge_cache_policy.c edge_cache.c edge_compress.c edg
 SOURCES += $(EDGE_SOURCES)
 # libssl, libcrypto and libz are already loaded by libphp (same files from
 # PHP_DIST); brotli's encoder is linked statically (PHP_DIST ships no encoder).
-BROTLI_STATIC ?= $(wildcard /usr/lib/x86_64-linux-gnu/libbrotlienc.a) $(wildcard /usr/lib/x86_64-linux-gnu/libbrotlicommon.a)
+BROTLI_LIBDIR ?= /usr/lib/$(shell $(CC) -dumpmachine)
+BROTLI_STATIC ?= $(wildcard $(BROTLI_LIBDIR)/libbrotlienc.a) $(wildcard $(BROTLI_LIBDIR)/libbrotlicommon.a)
 EXTRA_LIBS += -l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(BROTLI_STATIC)
 
 # C unit tests of the page cache, policy, client address and OTLP payload.
@@ -19,7 +20,7 @@ edge-test: $(BUILD)/edge_test
 $(BUILD)/edge_test: $(EDGE_TEST_SOURCES) src/edge.h
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(EDGE_TEST_SOURCES) -o $@ $(LDFLAGS) -Wl,-rpath,$(PHP_DIST)/lib -L$(PHP_DIST)/lib \
-		-l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(wildcard /usr/lib/x86_64-linux-gnu/libbrotlidec.a) $(BROTLI_STATIC) \
+		-l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(wildcard $(BROTLI_LIBDIR)/libbrotlidec.a) $(BROTLI_STATIC) \
 		-lpthread -lm
 
 .PHONY: edge-test
