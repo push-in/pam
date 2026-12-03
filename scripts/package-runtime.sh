@@ -100,13 +100,21 @@ tar \
     -C pam-native -cf - . |
     tar -C "${package_root}/share/pam/native" -xf -
 
-# Runs from any directory and through symlinks (~/.local/bin/pam): the C core
-# resolves its install root from its own executable and sets PAM_HOME, PHPRC,
-# PHP_INI_SCAN_DIR, PAM_EXTENSION_DIR and PATH itself.
+# The launcher of earlier releases, minus LD_LIBRARY_PATH (every ELF has a
+# RUNPATH): the C core would derive the same defaults from its own path, but
+# the launcher keeps pinning them, so a PHPRC or PHP_INI_SCAN_DIR exported by
+# the host never reaches PAM and PAM_PHP_INI_SCAN_DIR still adds directories.
 cat > "${package_root}/bin/pam-run" <<'LAUNCHER'
 #!/bin/sh
-PAM_LAUNCHER=$(readlink -f -- "$0") || exit 127
-exec "${PAM_LAUNCHER%/*}/pam" "$@"
+set -eu
+PAM_LAUNCHER=$(readlink -f -- "$0")
+PAM_INSTALL_ROOT=$(CDPATH= cd -- "$(dirname -- "$PAM_LAUNCHER")/.." && pwd)
+export PAM_HOME="$PAM_INSTALL_ROOT/share/pam"
+export PAM_EXTENSION_DIR="$PAM_INSTALL_ROOT/lib/php/extensions"
+export PHPRC="$PAM_INSTALL_ROOT/etc/php.ini"
+export PHP_INI_SCAN_DIR="$PAM_INSTALL_ROOT/etc/conf.d${PAM_PHP_INI_SCAN_DIR:+:$PAM_PHP_INI_SCAN_DIR}"
+export PATH="$PAM_INSTALL_ROOT/bin:$PATH"
+exec "$PAM_INSTALL_ROOT/bin/pam" "$@"
 LAUNCHER
 chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
 cp "${package_root}/bin/pam-run" "${package_root}/bin/php"

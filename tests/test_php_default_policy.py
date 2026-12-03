@@ -26,11 +26,22 @@ class PhpDefaultPolicyTest(unittest.TestCase):
         skeleton = json.loads(
             (ROOT / "packages/skeleton/composer.json").read_text(encoding="utf-8")
         )
-        commands = (ROOT / "src/commands.rs").read_text(encoding="utf-8")
+        # `pam init`/`pam new` scaffolding lives in the PHP tooling and its
+        # file templates.
+        scaffold = (ROOT / "c/cli/src/Init/Scaffold.php").read_text(encoding="utf-8")
+        templates = [
+            path.read_text(encoding="utf-8")
+            for path in sorted((ROOT / "c/cli/templates").rglob("composer.json"))
+        ]
 
         self.assertEqual(skeleton["require"]["php"], "^8.5")
-        self.assertNotIn('"php": "^8.4"', commands)
-        self.assertGreaterEqual(commands.count('"php": "^8.5"'), 3)
+        self.assertNotIn("'php' => '^8.4'", scaffold)
+        self.assertGreaterEqual(scaffold.count("'php' => '^8.5'"), 3)
+        self.assertGreater(len(templates), 0)
+        for template in templates:
+            self.assertNotIn('"php": "^8.4"', template)
+            if '"php": "^' in template:
+                self.assertIn('"php": "^8.5"', template)
 
     def test_release_and_container_builds_embed_php_85(self) -> None:
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

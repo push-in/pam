@@ -25,7 +25,7 @@ while (($# > 0)); do
     esac
 done
 
-for command in python3 curl shasum tar make perl xcrun xcodebuild cargo rustup lipo; do
+for command in python3 curl shasum tar make perl xcrun xcodebuild lipo; do
     command -v "${command}" >/dev/null || {
         echo "Required iOS build command is missing: ${command}" >&2
         exit 1
@@ -222,19 +222,47 @@ build_php_slice() {
     )
 }
 
-build_engine_slice() {
-    local target=$1
-    rustup target add "${target}"
-    cargo build --locked --release --manifest-path "${pam_root}/pam-native/Cargo.toml" \
-        -p pam-native-engine --target "${target}"
+# The PAM Native engine is portable C11 (pam-native engine/src), compiled
+# here with the flags of its Android build and of pam-native's
+# scripts/build-ios-engine.sh: no FMA contraction, no fast math.
+engine_archive() {
+    printf '%s/engine/%s/libpam_native_engine.a' "${build_root}" "$1"
 }
 
-# tvOS targets are Rust tier 3: nightly builds their standard library.
-build_tvos_engine_slice() {
+build_engine_slice() {
     local target=$1
-    rustup toolchain install nightly --profile minimal --component rust-src
-    cargo +nightly build --locked --release --manifest-path "${pam_root}/pam-native/Cargo.toml" \
-        -p pam-native-engine --target "${target}" -Z build-std=std,panic_abort
+    local sdk clang_target
+    case ${target} in
+        aarch64-apple-ios) sdk=iphoneos; clang_target=arm64-apple-ios${ios_minimum} ;;
+        aarch64-apple-ios-sim) sdk=iphonesimulator; clang_target=arm64-apple-ios${ios_minimum}-simulator ;;
+        x86_64-apple-ios) sdk=iphonesimulator; clang_target=x86_64-apple-ios${ios_minimum}-simulator ;;
+        aarch64-apple-tvos) sdk=appletvos; clang_target=arm64-apple-tvos${tvos_minimum} ;;
+        aarch64-apple-tvos-sim) sdk=appletvsimulator; clang_target=arm64-apple-tvos${tvos_minimum}-simulator ;;
+        x86_64-apple-tvos) sdk=appletvsimulator; clang_target=x86_64-apple-tvos${tvos_minimum}-simulator ;;
+        *) echo "Unknown engine slice: ${target}" >&2; return 1 ;;
+    esac
+    local engine_root=${pam_root}/pam-native
+    test -d "${engine_root}/engine/src" || {
+        echo "The PAM Native checkout has no C engine (engine/src): ${engine_root}" >&2
+        return 1
+    }
+    local archive
+    archive=$(engine_archive "${target}")
+    local objects=${archive%/*}/obj
+    rm -rf -- "${objects}" "${archive}"
+    mkdir -p "${objects}"
+    local source
+    for source in "${engine_root}"/engine/src/*.c; do
+        xcrun --sdk "${sdk}" clang -target "${clang_target}" -std=c11 -O3 \
+            -ffp-contract=off -fno-fast-math \
+            -I"${engine_root}/engine/include" -I"${engine_root}/native" \
+            -c "${source}" -o "${objects}/$(basename "${source}" .c).o"
+    done
+    xcrun libtool -static -o "${archive}" "${objects}"/*.o
+}
+
+build_tvos_engine_slice() {
+    build_engine_slice "$1"
 }
 
 build_macos_embed_sdk() {
@@ -361,7 +389,7 @@ if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-simulator ]]; then
     tv_architectures=()
     if [[ ${slice_selector} == tvos ]]; then
         php_slices+=(-library "${build_root}/install-tvos-device-arm64/lib/libphp.a" -headers "${build_root}/install-tvos-device-arm64/include")
-        engine_slices+=(-library "${pam_root}/pam-native/target/aarch64-apple-tvos/release/libpam_native_engine.a" -headers "${pam_root}/pam-native/native")
+        engine_slices+=(-library "$(engine_archive aarch64-apple-tvos)" -headers "${pam_root}/pam-native/native")
         tv_architectures+=("tvos-arm64")
     fi
     simulator_php=()
@@ -371,9 +399,9 @@ if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-simulator ]]; then
         simulator_php+=("${build_root}/install-tvos-simulator-${arch}/lib/libphp.a")
         simulator_headers=${simulator_headers:-${build_root}/install-tvos-simulator-${arch}/include}
         if [[ ${arch} == arm64 ]]; then
-            simulator_engine+=("${pam_root}/pam-native/target/aarch64-apple-tvos-sim/release/libpam_native_engine.a")
+            simulator_engine+=("$(engine_archive aarch64-apple-tvos-sim)")
         else
-            simulator_engine+=("${pam_root}/pam-native/target/x86_64-apple-tvos/release/libpam_native_engine.a")
+            simulator_engine+=("$(engine_archive x86_64-apple-tvos)")
         fi
     done
     lipo -create "${simulator_php[@]}" -output "${tv_simulator}/php/libphp.a"
@@ -416,8 +444,8 @@ if [[ ${slice_selector} == all || ${slice_selector} == ios ]]; then
         "${build_root}/install-simulator-x86_64/lib/libphp.a" \
         -output "${simulator}/php/libphp.a"
     lipo -create \
-        "${pam_root}/pam-native/target/aarch64-apple-ios-sim/release/libpam_native_engine.a" \
-        "${pam_root}/pam-native/target/x86_64-apple-ios/release/libpam_native_engine.a" \
+        "$(engine_archive aarch64-apple-ios-sim)" \
+        "$(engine_archive x86_64-apple-ios)" \
         -output "${simulator}/engine/libpam_native_engine.a"
     rm -rf -- "${destination}/PamPhp.xcframework" "${destination}/PamNativeEngine.xcframework"
     xcodebuild -create-xcframework \
@@ -425,7 +453,7 @@ if [[ ${slice_selector} == all || ${slice_selector} == ios ]]; then
         -library "${simulator}/php/libphp.a" -headers "${build_root}/install-simulator-arm64/include" \
         -output "${destination}/PamPhp.xcframework"
     xcodebuild -create-xcframework \
-        -library "${pam_root}/pam-native/target/aarch64-apple-ios/release/libpam_native_engine.a" -headers "${pam_root}/pam-native/native" \
+        -library "$(engine_archive aarch64-apple-ios)" -headers "${pam_root}/pam-native/native" \
         -library "${simulator}/engine/libpam_native_engine.a" -headers "${pam_root}/pam-native/native" \
         -output "${destination}/PamNativeEngine.xcframework"
     python3 - "${destination}/runtime.json" <<PY

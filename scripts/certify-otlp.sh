@@ -5,7 +5,6 @@ repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 collector_image='ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector:0.157.0@sha256:4019ce4d7e7791a1a255fffb2f407af66d5017cc65543469ba565c4f47f795b8'
 results=${PAM_OTLP_EVIDENCE_DIR:-"${repository}/artifacts/otlp"}
 container="pam-otel-cert-${$}"
-target_created=0
 image_present=0
 server_pid=''
 
@@ -21,9 +20,6 @@ cleanup() {
     docker container rm --force "${container}" >/dev/null 2>&1 || true
     if [[ "${image_present}" -eq 0 ]]; then
         docker image rm "${collector_image}" >/dev/null 2>&1 || true
-    fi
-    if [[ "${target_created}" -eq 1 ]]; then
-        cargo clean --target-dir "${target_dir}" >/dev/null 2>&1 || true
     fi
 }
 trap cleanup EXIT INT TERM
@@ -45,10 +41,8 @@ done
 if [[ -n "${PAM_BIN:-}" ]]; then
     pam_bin=${PAM_BIN}
 else
-    target_dir=$(mktemp -d /tmp/pam-otel-target.XXXXXX)
-    target_created=1
-    CARGO_TARGET_DIR="${target_dir}" cargo build --manifest-path "${repository}/Cargo.toml" --locked
-    pam_bin="${target_dir}/debug/pam"
+    "${repository}/scripts/build-c.sh"
+    pam_bin="${repository}/c/build/bin/pam"
 fi
 
 docker run --detach --name "${container}" \

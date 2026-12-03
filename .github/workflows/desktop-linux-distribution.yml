@@ -231,10 +231,8 @@ jobs:
           cat certification/validated.env >>"${GITHUB_ENV}"
       - name: Build the offline PAM evidence signer
         run: |
-          .github/scripts/add-ondrej-php-ppa.sh
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libphp8.5-embed php8.5-dev
-          cargo build --locked
+          .github/scripts/install-c-build-deps.sh
+          scripts/build-c.sh
       - name: Sign and independently verify Desktop host certification
         env:
           PAM_EVIDENCE_KEY: ${{ secrets.evidence_key }}
@@ -291,9 +289,9 @@ jobs:
                 {checkCode: 6, resultCode: 1, durationMillis: $signatureMillis},
                 {checkCode: 7, resultCode: 1, durationMillis: 1}
               ]}' >certification/draft.json
-          target/debug/pam distribution:sign certification/draft.json \
+          c/build/bin/pam distribution:sign certification/draft.json \
             --key "${key_file}" --output certification/distribution.json
-          target/debug/pam distribution:verify certification/distribution.json --json \
+          c/build/bin/pam distribution:verify certification/distribution.json --json \
             >certification/verification.json
           test "$(jq -r '.resultCode' certification/verification.json)" = 1
           test "$(jq -r '.surfaceCode' certification/verification.json)" = 3

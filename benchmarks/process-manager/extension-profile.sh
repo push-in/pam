@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 results=${PAM_RECOVERY_EXTENSION_RESULTS:-"${root}/benchmarks/process-manager/results/extension-profile"}
 rounds=${PAM_RECOVERY_EXTENSION_ROUNDS:-${PAM_RECOVERY_ROUNDS:-10}}
-pam_binary=${PAM_BENCH_BINARY:-"${root}/target/release/pam"}
+pam_binary=${PAM_BENCH_BINARY:-"${root}/c/build/bin/pam"}
 
 [[ ! -L ${results} ]] || { printf 'refusing symlink extension-profile results directory\n' >&2; exit 1; }
 [[ ! -e ${results} ]] || { printf 'refusing to overwrite extension-profile evidence: %s\n' "${results}" >&2; exit 1; }

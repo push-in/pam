@@ -52,11 +52,14 @@ jobs:
             sudo apt-get update \
               && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
                 build-essential clang-14 imagemagick libclang-14-dev libfontconfig1-dev \
-                libphp8.5-embed php8.5-dev pkg-config xdotool xvfb x11-utils \
+                pkg-config xdotool xvfb x11-utils \
               && break
             test "${attempt}" = 3 && exit 1
             sleep 30
           done
+      - name: Install the C toolchain and the PHP Embed SDK
+        timeout-minutes: 15
+        run: .github/scripts/install-c-build-deps.sh
       - name: Build PAM and the real Servo host
         env:
           # mozangle's bindgen must load the libclang that matches the clang
@@ -66,14 +69,16 @@ jobs:
           LIBCLANG_PATH: /usr/lib/llvm-14/lib
           CLANG_PATH: /usr/bin/clang-14
         run: |
-          cargo build --locked
+          scripts/build-c.sh
+          # PAM Desktop is still Rust at the pinned commit (its C port lands
+          # in push-in/pam-desktop); only the host is built with cargo.
           cargo build --locked --manifest-path pam-desktop/Cargo.toml \
             -p pam-desktop
           test "$("${PAM_DESKTOP_BINARY}" --version)" = 'pam-desktop 1.2.1'
       - name: Generate and install a clean Product Desktop workspace
         run: |
           fixture=${RUNNER_TEMP}/pam-product-desktop-visual
-          target/debug/pam init "${fixture}" \
+          c/build/bin/pam init "${fixture}" \
             --template product \
             --name 'PAM Product Visual' \
             --application-id app.pam.productvisual \
@@ -132,10 +137,10 @@ jobs:
             kill -TERM "${host_pid}"
             wait "${host_pid}" || test "$?" = 143
             test -s "${captures}/product-desktop-${mode}.png"
-            target/debug/pam desktop visual accept "${app}" \
+            c/build/bin/pam desktop visual accept "${app}" \
               --name "product.${mode}" \
               --actual "artifacts/screenshots/product-desktop-${mode}.png"
-            target/debug/pam desktop visual verify "${app}" \
+            c/build/bin/pam desktop visual verify "${app}" \
               --name "product.${mode}" \
               --actual "artifacts/screenshots/product-desktop-${mode}.png"
           }

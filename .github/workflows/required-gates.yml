@@ -20,13 +20,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          components: rustfmt
-      - name: Validate locked Rust graph
-        run: cargo metadata --locked --format-version=1 >/dev/null
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
+          php-version: '8.5'
+          coverage: none
+      - name: Lint the PHP tooling of the C core
+        run: make -C c cli-lint
+      - name: Check the shell scripts of the build and release
+        run: |
+          for script in scripts/*.sh c/tools/*.sh c/tests/stress/*.sh tests/e2e/run.sh \
+            .github/scripts/*.sh install.sh install-macos.sh runtime-builder/*/build.sh; do
+            bash -n "${script}"
+          done
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh
@@ -114,7 +119,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
@@ -122,7 +126,6 @@ jobs:
           coverage: none
       - name: Validate dependency graphs before audit
         run: |
-          cargo metadata --locked --format-version=1 >/dev/null
           composer install --working-dir=compat/composer-smoke --dry-run --no-interaction --prefer-dist
           composer install --working-dir=compat/laravel-smoke --dry-run --no-interaction --prefer-dist
           composer install --working-dir=packages/nimbus --dry-run --no-interaction --prefer-dist

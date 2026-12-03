@@ -7,7 +7,7 @@ RESULTS="${PAM_OVERLOAD_RESULTS:-$ROOT/benchmarks/octane/results/overload}"
 PORT="${PAM_OVERLOAD_PORT:-38100}"
 CONCURRENCY="${PAM_OVERLOAD_CONCURRENCY:-32}"
 QUEUE_CAPACITY="${PAM_OVERLOAD_QUEUE_CAPACITY:-1}"
-PAM_BINARY="${PAM_OVERLOAD_BINARY:-$ROOT/target/release/pam}"
+PAM_BINARY="${PAM_OVERLOAD_BINARY:-$ROOT/c/build/bin/pam}"
 SERVER_PID=""
 WORK=""
 
@@ -27,7 +27,7 @@ trap cleanup EXIT INT TERM
 mkdir -p "$RESULTS"
 find "$RESULTS" -maxdepth 1 -type f -delete
 WORK="$(mktemp -d)"
-[[ -x "$PAM_BINARY" ]] || cargo build --locked --release --manifest-path "$ROOT/Cargo.toml"
+[[ -x "$PAM_BINARY" ]] || "$ROOT/scripts/build-c.sh"
 "$PAM_BINARY" "$ROOT/benchmarks/octane/prepare-fixture.php"
 
 (

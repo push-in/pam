@@ -14,7 +14,7 @@ $read = static function (string $path): ?string {
 
     return is_string($value) ? trim($value) : null;
 };
-$pamBinary = getenv('PAM_BENCH_BINARY') ?: $root.'/target/release/pam';
+$pamBinary = getenv('PAM_BENCH_BINARY') ?: $root.'/c/build/bin/pam';
 $frankenImage = getenv('PAM_BENCH_FRANKEN_IMAGE') ?: '';
 $swooleImage = getenv('PAM_BENCH_SWOOLE_IMAGE') ?: '';
 $environment = static function (string $name, string $default): string {

@@ -66,8 +66,8 @@ jobs:
         runtime: ${{ fromJSON(needs.plan.outputs.runtimes) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      # build.sh links the engine too; only PamPhp.xcframework is published
-      # (pam-native releases ship their own prebuilt engine).
+      # build.sh compiles the C engine too; only PamPhp.xcframework is
+      # published (pam-native releases ship their own engine).
       - name: Check out PAM Native for the engine slices
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -75,9 +75,6 @@ jobs:
           ref: main
           path: pam-native
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
       - name: Build the verified PHP XCFramework
         run: runtime-builder/ios/build.sh --php "${{ matrix.runtime }}" ios
       - name: Package pam-ios-runtime-${{ matrix.runtime }}
