@@ -11,6 +11,11 @@
 #   - libraries Ubuntu ships without an archive (PCRE2 10.47 from the PPA,
 #     Oniguruma, libxslt/libexslt, libzip) are built from upstream sources at
 #     the bundle's versions;
+#   - OpenSSL is the upstream 3.5 LTS instead of Ubuntu's 3.0.2 (3.0 reached
+#     its end of life in September 2026, and 3.5 runs a TLS 1.3 handshake
+#     15-20% faster). The Ubuntu archives built against 3.0 (curl, libssh,
+#     libpq, libzip) link unchanged: OpenSSL keeps the ABI within 3.x.
+#     OPENSSLDIR stays Ubuntu's /usr/lib/ssl (CA store, openssl.cnf);
 #   - Kerberos (gssapi_krb5) and p11-kit stay shared (Ubuntu has no archive),
 #     and so does SASL (Ubuntu's archive embeds every plugin and their
 #     database clients, unlike the shared library); libavif and libheif stay
@@ -78,6 +83,7 @@ ONIG_VERSION=6.9.7.1
 XSLT_VERSION=1.1.34
 LIBZIP_VERSION=1.7.3
 TIMEZONEDB_VERSION=2026.3
+OPENSSL_VERSION=3.5.10
 
 # Ubuntu 22.04 packages providing the static archives and headers. libgd
 # 2.3.3 comes from the ondrej/php PPA like in the bundle; libxml2 and liblzma
@@ -146,6 +152,7 @@ fetch "https://github.com/kkos/oniguruma/releases/download/v$ONIG_VERSION/onig-$
 fetch "https://download.gnome.org/sources/libxslt/${XSLT_VERSION%.*}/libxslt-$XSLT_VERSION.tar.xz"
 fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz"
 fetch "https://pecl.php.net/get/timezonedb-$TIMEZONEDB_VERSION.tgz"
+fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
 
 # --- 2. Ubuntu static archives ---------------------------------------------
 if ! step_done debs; then
@@ -195,6 +202,18 @@ rm -rf "$WORK/pcre2-$PCRE2_VERSION"
 fi
 mark_done pcre2
 
+if ! step_done openssl-$OPENSSL_VERSION; then
+log "building OpenSSL $OPENSSL_VERSION"
+tar -xzf "$SRC/openssl-$OPENSSL_VERSION.tar.gz" -C "$WORK"
+# Ubuntu's own defines: security level 2 by default, no dlclose of providers.
+(cd "$WORK/openssl-$OPENSSL_VERSION" &&
+    ./Configure linux-x86_64 no-shared no-tests no-docs no-apps --prefix="$PREFIX" --libdir=lib \
+    --openssldir=/usr/lib/ssl $BASE_CFLAGS -DOPENSSL_TLS_SECURITY_LEVEL=2 -DOPENSSL_USE_NODELETE >/dev/null &&
+    nice_make build_libs >/dev/null 2>&1 && make install_dev >/dev/null)
+rm -rf "$WORK/openssl-$OPENSSL_VERSION"
+fi
+mark_done openssl-$OPENSSL_VERSION
+
 if ! step_done onig; then
 log "building Oniguruma $ONIG_VERSION"
 tar -xzf "$SRC/onig-$ONIG_VERSION.tar.gz" -C "$WORK"
@@ -233,8 +252,8 @@ tar -xJf "$SRC/libzip-$LIBZIP_VERSION.tar.xz" -C "$WORK"
     -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
     -DZLIB_INCLUDE_DIR="$SYSROOT/usr/include" -DZLIB_LIBRARY="$SYSLIB/libz.a" \
     -DBZIP2_INCLUDE_DIR="$SYSROOT/usr/include" -DBZIP2_LIBRARIES="$SYSLIB/libbz2.a" \
-    -DOPENSSL_INCLUDE_DIR="$SYSROOT/usr/include" -DOPENSSL_CRYPTO_LIBRARY="$SYSLIB/libcrypto.a" \
-    -DOPENSSL_SSL_LIBRARY="$SYSLIB/libssl.a" >/dev/null 2>&1 &&
+    -DOPENSSL_INCLUDE_DIR="$PREFIX/include" -DOPENSSL_CRYPTO_LIBRARY="$PREFIX/lib/libcrypto.a" \
+    -DOPENSSL_SSL_LIBRARY="$PREFIX/lib/libssl.a" >/dev/null 2>&1 &&
     nice_make >/dev/null 2>&1 && make install >/dev/null)
 rm -rf "$WORK/libzip-$LIBZIP_VERSION"
 # configure checks of ext/zip link with pkg-config flags: use the shared one.
@@ -341,6 +360,8 @@ rm -rf "$OUT"
 mkdir -p "$OUT/lib" "$OUT/include" "$OUT/dist/lib/php/extensions" "$OUT/dist/etc/conf.d"
 cp "$WORK/php-out/lib/libphp.a" "$OUT/lib/"
 cp -a "$WORK/php-out/include/php" "$OUT/include/"
+# the C core's TLS code compiles against the OpenSSL it links (c/mk/static.mk)
+cp -a "$PREFIX/include/openssl" "$OUT/include/"
 missing=""
 for archive in $ARCHIVES; do
     for dir in "$PREFIX/lib" "$SYSLIB"; do
@@ -361,7 +382,7 @@ comm -12 <(defined "$OUT/lib/libargon2.a") <(defined "$OUT/lib/libsodium.a") |
 objcopy --redefine-syms="$WORK/sodium-renames.txt" "$OUT/lib/libsodium.a"
 # Every avif/heif import of libgd, and every GSS-API, p11-kit and SASL import
 # of the archives, must have a lazy trampoline.
-lazy_listed=$(grep -oE 'X\(LAZY_[A-Z]+, [A-Za-z0-9_]+\)' "$repo/c/src/static_lazy.c" | sed 's/.*, //; s/)//' | sort -u)
+lazy_listed=$(grep -oE 'X\(LAZY_[A-Z0-9]+, [A-Za-z0-9_]+\)' "$repo/c/src/static_lazy.c" | sed 's/.*, //; s/)//' | sort -u)
 lazy_needed=$( (nm -u "$OUT/lib/libgd.a" | awk '$2 ~ /^(avif|heif_)/ {print $2}'
     for archive in $ARCHIVES; do nm -u "$OUT/lib/$archive" 2>/dev/null; done |
         awk '$2 ~ /^(gss_|p11_kit_|sasl_)/ {print $2}') | sort -u)
