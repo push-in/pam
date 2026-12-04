@@ -380,14 +380,15 @@ class Runner:
         return text
 
     @staticmethod
-    def mask_kept(text):
-        """Masks the differences kept on purpose (KEPT_TEXT); returns (text, reasons hit)."""
+    def mask_kept(c_text, rust_text):
+        """Masks the differences kept on purpose (KEPT_TEXT) on both sides; returns (c, rust, reasons that differed)."""
         hits = []
         for pattern, replacement, reason in KEPT_TEXT:
-            text, count = pattern.subn(replacement, text)
-            if count:
+            if [m.group(0) for m in pattern.finditer(c_text)] != [m.group(0) for m in pattern.finditer(rust_text)]:
                 hits.append(reason)
-        return text, hits
+            c_text = pattern.sub(replacement, c_text)
+            rust_text = pattern.sub(replacement, rust_text)
+        return c_text, rust_text, hits
 
     def run_side(self, case, side):
         base = os.path.join(self.root, "cases", case["id"], side)
@@ -463,14 +464,11 @@ class Runner:
                     verdict = "b:kept"
                     c["kept"] = [reason]
         if verdict == "a:text":
-            masked = []
-            for side in (c, rust):
-                out, hits_out = self.mask_kept(side["stdout"])
-                err, hits_err = self.mask_kept(side["stderr"])
-                masked.append((out, err, hits_out + hits_err))
-            if masked[0][:2] == masked[1][:2]:
+            c_out, rust_out, hits_out = self.mask_kept(c["stdout"], rust["stdout"])
+            c_err, rust_err, hits_err = self.mask_kept(c["stderr"], rust["stderr"])
+            if c_out == rust_out and c_err == rust_err:
                 verdict = "a:kept"
-                c["kept"] = sorted(set(masked[0][2] + masked[1][2]))
+                c["kept"] = sorted(set(hits_out + hits_err))
         return {**case, "verdict": verdict, "c": c, "rust": rust}
 
 
