@@ -845,6 +845,9 @@ int main(int argc, char **argv)
         if (index + 1 >= argc) {
             return pamc_fail(PAMC_E_COMMAND, "-r requires PHP code");
         }
+        if (pamc_cli_project_first(NULL)) {
+            return run_tooling(argv + index, argc - index); /* reports the registration error */
+        }
         return run_code(argv[index + 1], argv + index + 2, argc - index - 2);
     }
     if (strcmp(command, "start") == 0 || (strcmp(command, "cache:purge") == 0 && pamc_cache_purge_main != NULL)) {
@@ -884,6 +887,9 @@ int main(int argc, char **argv)
         return status >= 0 ? status : run_tooling(argv + index, argc - index);
     }
 
+    if (pamc_cli_project_first(NULL)) {
+        return run_tooling(argv + index - (exec_command ? 1 : 0), argc - index + (exec_command ? 1 : 0));
+    }
     char script[PATH_MAX];
     int failed = resolve_script(command, script);
     if (failed != 0) {

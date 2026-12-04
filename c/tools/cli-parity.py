@@ -172,9 +172,6 @@ KEPT_TEXT = [
 ]
 # Behavior differences kept on purpose: (context regex, argv regex, reason) -> verdict "b:kept".
 KEPT_BEHAVIOR = [
-    (re.compile(r"^broken$"), re.compile(r'^\["(-r|exec|hello\.php)"'),
-     "running a PHP script (`pam file.php`, `exec`, `-r`) does not validate the project's pam.json command "
-     "registrations (Rust failed with them): no project discovery or JSON parse on the script start path"),
 ]
 # Implementation caches, not user-visible output: the C core keeps an opcache file cache.
 IGNORED_HOME = re.compile(r"^\.cache(/pam(/opcache-[^/]+(/.*)?)?)?$")

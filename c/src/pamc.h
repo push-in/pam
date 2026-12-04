@@ -164,7 +164,9 @@ int pamc_cli_native(char **arguments, int argument_count);
  * because the project's pam.json registrations are invalid (every command
  * failed then) or name this command, or a PAM Native project may forward
  * `start` to its `dev` command. Installed package registrations are left to
- * the command itself, so a plain project costs one pam.json parse. */
+ * the command itself, so a plain project costs one pam.json parse.
+ * NULL `name`: a PHP script (`pam file.php`, `exec`, `-r`), which the Rust
+ * CLI also refused while the project's registrations were invalid. */
 bool pamc_cli_project_first(const char *name);
 /* Lean PHP for the tooling CLI: only the extensions c/cli uses, no runtime prelude. */
 extern bool pamc_tooling_lean;

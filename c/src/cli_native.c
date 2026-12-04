@@ -1392,7 +1392,10 @@ bool pamc_cli_project_first(const char *name)
     if (found == 0) {
         return false;
     }
-    if (found == CN_FALLBACK || (project.kind == 2 && strcmp(name, "start") == 0)) {
+    if (found == CN_FALLBACK) {
+        return name != NULL; /* a script runs unless the project is known to be broken */
+    }
+    if (name != NULL && project.kind == 2 && strcmp(name, "start") == 0) {
         return true;
     }
     char manifest[4096];
@@ -1417,7 +1420,7 @@ bool pamc_cli_project_first(const char *name)
         return true;
     }
     for (int i = 0; i < count; i++) {
-        if (strcmp(list[i].name, name) == 0
+        if ((name != NULL && strcmp(list[i].name, name) == 0)
             || (listed(cnd_catalog_names, list[i].name) && !listed(cnd_package_overridable, list[i].name))) {
             return true;
         }
