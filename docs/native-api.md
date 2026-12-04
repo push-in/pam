@@ -55,7 +55,7 @@ A fronteira core/shim é uma tabela de ponteiros de função
 (`native/pam_shared.h`) que o core C entrega ao shim antes de iniciar o PHP. O
 core C trata linhas como bytes opacos; o shim converte valores PHP antes de o
 core pegar um lock e depois de soltá-lo, então um erro do PHP (memory_limit,
-exceção) nunca deixa um lock compartilhado preso. Buffers devolvidos pelo Rust
+exceção) nunca deixa um lock compartilhado preso. Buffers devolvidos pelo core C
 (resultados de task, varreduras) são liberados com `free_buffer` e mensagens de
 erro com `free_string`.
 

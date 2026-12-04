@@ -61,6 +61,8 @@ We rewrote a 37-screen Electron point-of-sale app in PAM Desktop and diffed ever
 
 PAM Runtime serves Laravel and plain PHP from preforked workers with a shared OPcache. Against FrankenPHP and OpenSwoole it won **11 of 12** throughput scenarios.
 
+The runtime is plain C and PHP, with no Rust: a 1 MB C launcher (`bin/pam`) answers the tooling commands itself and hands everything else to a C engine that embeds PHP 8.5 (`libexec/pam-engine`). The engine serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket and TLS from its own event loop. The [C vs Rust benchmarks](docs/benchmarks-rustless.md) compare it with the last Rust release.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/server-benchmark-dark.svg">
   <img src=".github/assets/server-benchmark-light.svg" width="880" alt="p99 latency: 14 ms on PAM, 26 to 37 ms before prefork. Memory with 8 workers: 167 MB on PAM, 535 MB with a per-process OPcache.">

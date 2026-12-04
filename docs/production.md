@@ -2,7 +2,7 @@
 
 ## Instalação do runtime
 
-Hosts que usam uma release oficial não instalam PHP, Composer, Rust ou headers.
+Hosts que usam uma release oficial não instalam PHP, Composer, compilador ou headers.
 O artefato contém o binário PAM, a `libphp` privada exata, extensões comuns e uma
 árvore INI isolada. O host não precisa ter PHP configurado em `/etc/php`. Para uma
 instalação de sistema:
@@ -506,7 +506,7 @@ Veja também a [matriz cross-surface e a certificação reproduzível do Collect
 
 ## Cache de página na borda (edge page cache)
 
-O PAM traz um cache de página completo dentro da camada HTTP em Rust/Tokio:
+O PAM traz um cache de página completo dentro da camada HTTP em C:
 uma resposta armazenada é servida sem entrar no PHP (sem slot, sem Laravel),
 como um Varnish embutido. É opt-in em dois níveis: o servidor precisa de
 `responseCache: true` e cada resposta precisa pedir cache com headers padrão.
@@ -622,7 +622,7 @@ hot path.
 ### I/O cooperativo e isolamento
 
 `Pam\Http\Client` e `Pam\Redis\Client` usam as primitivas de socket do PAM:
-DNS, connect, read e write suspendem somente a Fiber atual enquanto Tokio atende
+DNS, connect, read e write suspendem somente a Fiber atual enquanto o event loop atende
 outras requisições. O cliente Redis implementa RESP2, pipeline, autenticação,
 seleção de database, limites de resposta, timeout e cancelamento; respostas
 malformadas ou excessivas encerram a conexão.
@@ -633,7 +633,7 @@ processo limitados, fila limitada, timeout e limite de resultado. DSN,
 credenciais, SQL e parâmetros seguem pelo stdin, não pela linha de comando, e a
 Fiber aguarda cooperativamente. Esse pool privilegia isolamento e responsividade;
 para consultas pequenas e de altíssimo volume, continue usando o pool persistente
-do driver Laravel até existir um protocolo de banco totalmente nativo no Tokio.
+do driver Laravel até existir um protocolo de banco totalmente nativo no event loop.
 
 `Pam\Task\ProcessPool` permanece disponível para CPU, ferramentas externas e
 outros trabalhos bloqueantes, também com concorrência e output limitados.
