@@ -22,7 +22,7 @@ PHASES = OrderedDict([
     ("tls", ("TLS (`apps/tls`, EC P-256; h1-handshake sends Connection: close; h2-tls via h2bench)", "req/s", True, True)),
     ("ws", ("WebSocket echo (wsbench, one message in flight per connection)", "msg/s", True, True)),
     ("wsidle", ("WebSocket idle connections (1 worker)", "KB or MB", False, False)),
-    ("admin", ("Admin plane (`--admin-address`, wrk -t2 -c64)", "req/s", True, True)),
+    ("admin", ("Admin plane (`--admin-address`, wrk -t4 -c64, one connection per request)", "req/s", True, True)),
     ("ingress", ("Ingress (`--ingress-address --pool web=N@*`; h2c is answered 503 by both, by design)", "req/s", True, True)),
     ("laravel", ("Laravel 13 benchmark app (`pam start pam.php`, local SQLite, wrk -t2 -c64)", "req/s", True, True)),
     ("ops", ("`pam start` operations (ms)", "ms", False, False)),
