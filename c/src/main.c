@@ -728,8 +728,10 @@ int main(int argc, char **argv)
         printf("pam %s\n", PAMC_VERSION);
         return 0;
     }
+    /* engine flags (-r, -n, -c, -d, -f, -) are parsed by the engine before any
+     * project command lookup: never answer them here */
     if (is_tooling_command(command)
-        || (is_command_name(command) && access(command, F_OK) != 0 && inside_project())) {
+        || (command[0] != '-' && is_command_name(command) && access(command, F_OK) != 0 && inside_project())) {
         int status = native_tooling(argv + index, argc - index);
         if (status >= 0) {
             return status;
