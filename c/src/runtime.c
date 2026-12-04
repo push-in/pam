@@ -111,10 +111,13 @@ static void prepare_opcache(bool file_cache_only)
     /* the lean tooling engine runs only c/cli: no PCRE JIT (its first compile
      * costs ~0.3 ms, more than the CLI's regexes ever save) and no checksum of
      * the cached opcodes on every load (~0.1 ms; PHP writes them with O_EXCL
-     * under an exclusive lock and rejects short files) */
+     * under an exclusive lock and rejects short files). Project code records
+     * its compile-time diagnostics (deprecations, warnings) with the opcodes,
+     * so a script loaded from the file cache reports them on every run, as a
+     * fresh compile does (the Rust pam had no file cache). */
     snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=%d\n%s%s", directory,
              file_cache_only ? 1 : 0,
-             file_cache_only ? "pcre.jit=0\nopcache.file_cache_consistency_checks=0\n" : "",
+             file_cache_only ? "pcre.jit=0\nopcache.file_cache_consistency_checks=0\n" : "opcache.record_warnings=1\n",
              current == NULL ? "" : current);
     setenv("PAM_INI_ENTRIES", entries, 1);
     free(entries);

@@ -16,6 +16,9 @@ final class Application
     /** Commands resolved before project-registered commands, as in main.rs. */
     private const BEFORE_PROJECT = ['completion', 'catalog'];
 
+    /** Commands the C engine runs itself once project commands are resolved (src/main.c). */
+    private const ENGINE_COMMANDS = ['start', 'cache:purge'];
+
     public function __construct(private readonly Registry $registry, private readonly Io $io)
     {
     }
@@ -56,6 +59,14 @@ final class Application
                     }
                 }
             }
+        }
+
+        // The engine runs these itself; it asked first because the project could register or forward them.
+        if (in_array($name, self::ENGINE_COMMANDS, true)) {
+            $environment = Process::environment();
+            $environment['PAM_PROJECT_CHECKED'] = '1';
+            $prefix = $this->io->jsonErrors() ? ['--json-errors'] : [];
+            return Process::replace(Paths::binary(), [...$prefix, $name, ...$args], $environment);
         }
 
         $command = $this->registry->find($name);

@@ -728,8 +728,10 @@ int main(int argc, char **argv)
         printf("pam %s\n", PAMC_VERSION);
         return 0;
     }
+    /* engine flags (-r, -n, -c, -d, -f, -) are parsed by the engine before any
+     * project command lookup: never answer them here */
     if (is_tooling_command(command)
-        || (is_command_name(command) && access(command, F_OK) != 0 && inside_project())) {
+        || (command[0] != '-' && is_command_name(command) && access(command, F_OK) != 0 && inside_project())) {
         int status = native_tooling(argv + index, argc - index);
         if (status >= 0) {
             return status;
@@ -844,6 +846,15 @@ int main(int argc, char **argv)
             return pamc_fail(PAMC_E_COMMAND, "-r requires PHP code");
         }
         return run_code(argv[index + 1], argv + index + 2, argc - index - 2);
+    }
+    if (strcmp(command, "start") == 0 || (strcmp(command, "cache:purge") == 0 && pamc_cache_purge_main != NULL)) {
+        /* PAM_PROJECT_CHECKED: the PHP CLI already resolved project commands and handed the command back */
+        bool checked = getenv("PAM_PROJECT_CHECKED") != NULL;
+        unsetenv("PAM_PROJECT_CHECKED");
+        if (!checked && pamc_cli_project_first(command)) {
+            int status = native_tooling(argv + index, argc - index);
+            return status >= 0 ? status : run_tooling(argv + index, argc - index);
+        }
     }
     if (strcmp(command, "start") == 0) {
         return pamc_start_main(argc - index - 1, argv + index + 1);
