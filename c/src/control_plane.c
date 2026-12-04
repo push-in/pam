@@ -534,12 +534,44 @@ static void admin_respond(admin_conn *c)
     }
     pamc_cp_route(method != NULL ? method : "", path != NULL ? path : "", &snapshot, token_configured ? token_digest : NULL,
                   bearer, bearer_length, &response);
+    /* HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n[WWW-Authenticate]
+     * Connection: close\r\n\r\n, assembled without printf (every probe pays for it) */
     char head[320];
-    int head_length = snprintf(head, sizeof head,
-                               "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n%s"
-                               "Connection: close\r\n\r\n",
-                               response.status, reason_phrase(response.status), response.content_type, response.length,
-                               response.status == 401 ? "WWW-Authenticate: Bearer realm=\"pam-control-plane\"\r\n" : "");
+    int head_length = 0;
+    {
+        static const char challenge[] = "WWW-Authenticate: Bearer realm=\"pam-control-plane\"\r\n";
+        const char *reason = reason_phrase(response.status);
+        size_t type_length = strlen(response.content_type);
+        if (type_length > 128) {
+            type_length = 128;
+        }
+        char digits[24];
+        int n = 0;
+        size_t value = response.length;
+        do {
+            digits[sizeof digits - 1 - n++] = (char) ('0' + value % 10);
+            value /= 10;
+        } while (value != 0);
+        size_t at = 0;
+#define HEAD_ADD(text, size) (memcpy(head + at, (text), (size)), at += (size))
+        HEAD_ADD("HTTP/1.1 ", 9);
+        head[at++] = (char) ('0' + response.status / 100 % 10);
+        head[at++] = (char) ('0' + response.status / 10 % 10);
+        head[at++] = (char) ('0' + response.status % 10);
+        head[at++] = ' ';
+        HEAD_ADD(reason, strlen(reason));
+        HEAD_ADD("\r\nContent-Type: ", 16);
+        HEAD_ADD(response.content_type, type_length);
+        HEAD_ADD("\r\nContent-Length: ", 18);
+        HEAD_ADD(digits + sizeof digits - n, (size_t) n);
+        HEAD_ADD("\r\nCache-Control: no-store\r\n", 27);
+        if (response.status == 401) {
+            HEAD_ADD(challenge, sizeof challenge - 1);
+        }
+        HEAD_ADD("Connection: close\r\n\r\n", 21);
+#undef HEAD_ADD
+        head_length = (int) at;
+    }
     /* write now: the socket buffer almost always takes the whole answer */
     struct iovec iov[2] = {{head, (size_t) head_length}, {response.body, response.length}};
     size_t total = (size_t) head_length + response.length;

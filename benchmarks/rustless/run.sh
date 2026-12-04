@@ -26,7 +26,7 @@
 # their exact PID (TERM, then KILL after 10 s).
 #
 # Other knobs (environment): HTTP_WORKERS="1 4 8" H2C_WORKERS="1 4" TLS_WORKERS="1 4"
-# WS_WORKERS="1" ADMIN_WORKERS=4 INGRESS_WORKERS="1 4" LARAVEL_WORKERS="4 8"
+# WS_WORKERS="1" ADMIN_WORKERS="1 4" ADMIN_WRK_THREADS=4 INGRESS_WORKERS="1 4" LARAVEL_WORKERS="4 8"
 # LARAVEL_ROUTES="text db" OPS_WORKERS=4 WS_IDLE_CONNS=5000 HTTP_IDLE_CONNS=2000
 # HF_WARMUP=3 HF_RUNS=12 TOOL_WARMUP=2 TOOL_RUNS=10 BENCH_PORT=19180 H3=auto|0
 # LARAVEL_APP=DIR (default ~/.cache/pam-rustless-bench/laravel, built by laravel/setup.sh).
@@ -78,7 +78,8 @@ HTTP_WORKERS=${HTTP_WORKERS:-1 4 8}
 H2C_WORKERS=${H2C_WORKERS:-1 4}
 TLS_WORKERS=${TLS_WORKERS:-1 4}
 WS_WORKERS=${WS_WORKERS:-1}
-ADMIN_WORKERS=${ADMIN_WORKERS:-4}
+ADMIN_WORKERS=${ADMIN_WORKERS:-1 4}
+ADMIN_WRK_THREADS=${ADMIN_WRK_THREADS:-4}
 INGRESS_WORKERS=${INGRESS_WORKERS:-1 4}
 LARAVEL_WORKERS=${LARAVEL_WORKERS:-4 8}
 LARAVEL_ROUTES=${LARAVEL_ROUTES:-text db}
@@ -215,7 +216,7 @@ app_copy() { # app name -> fresh copy in WORK
 to_ms() { awk -v v="$1" 'BEGIN{ if (v ~ /us$/) printf "%.3f", v/1000; else if (v ~ /ms$/) printf "%.3f", v+0; else if (v ~ /s$/) printf "%.3f", v*1000; else print "-" }'; }
 wrk_run() {
     local out rps p50 p99 err
-    out=$(client wrk -t2 -c64 -d"${DUR}s" --latency "$@" 2>&1)
+    out=$(client wrk -t"${WRK_T:-2}" -c64 -d"${DUR}s" --latency "$@" 2>&1)
     echo "$out" >> "$LOGS/wrk.log"
     rps=$(awk '/^Requests\/sec:/ {print $2}' <<< "$out")
     p50=$(awk '$1 == "50%" {print $2}' <<< "$out")
@@ -223,7 +224,7 @@ wrk_run() {
     err=$(awk '/Socket errors:/ {gsub(",", ""); s += $4 + $6 + $8 + $10} /Non-2xx or 3xx/ {s += $5} END {print s + 0}' <<< "$out")
     echo "${rps:--} $(to_ms "${p50:-x}") $(to_ms "${p99:-x}") $err"
 }
-wrk_warm() { client wrk -t2 -c64 -d1s "$@" > /dev/null 2>&1; }
+wrk_warm() { client wrk -t"${WRK_T:-2}" -c64 -d1s "$@" > /dev/null 2>&1; }
 
 # h2_run [h2bench args] URL -> "RPS FAILED NON2XX"
 h2_run() {
@@ -441,18 +442,23 @@ phase_wsidle() {
 }
 
 phase_admin() {
-    local impl=$1 dir r ep w=$ADMIN_WORKERS
+    local impl=$1 dir r ep w
+    # one connection per request (the admin plane closes after each answer):
+    # wrk -t2 tops out near 74k connections/s here, so the client gets 4 threads
+    local WRK_T=$ADMIN_WRK_THREADS
     dir=$(app_copy http)
-    start_server "$impl" "$dir" "admin" start server.php --workers "$w" --admin-address "127.0.0.1:$ADMIN_PORT" || return 0
-    if ! wait_url "http://127.0.0.1:$ADMIN_PORT/ready"; then note "admin $impl did not start"; stop_server; return 0; fi
-    wait_url "http://127.0.0.1:$PORT/" > /dev/null
-    for ep in live ready metrics diagnostics; do
-        gate
-        wrk_warm "http://127.0.0.1:$ADMIN_PORT/$ep"
-        r=$(wrk_run "http://127.0.0.1:$ADMIN_PORT/$ep")
-        emit admin "$impl" "$w" "$ep" $r
+    for w in $ADMIN_WORKERS; do
+        start_server "$impl" "$dir" "admin-w$w" start server.php --workers "$w" --admin-address "127.0.0.1:$ADMIN_PORT" || continue
+        if ! wait_url "http://127.0.0.1:$ADMIN_PORT/ready"; then note "admin $impl w$w did not start"; stop_server; continue; fi
+        wait_url "http://127.0.0.1:$PORT/" > /dev/null
+        for ep in live ready metrics diagnostics; do
+            gate
+            wrk_warm "http://127.0.0.1:$ADMIN_PORT/$ep"
+            r=$(wrk_run "http://127.0.0.1:$ADMIN_PORT/$ep")
+            emit admin "$impl" "$w" "$ep" $r
+        done
+        stop_server
     done
-    stop_server
 }
 
 phase_ingress() {

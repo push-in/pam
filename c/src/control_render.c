@@ -130,6 +130,9 @@ static void cb_u64(cbuf *b, uint64_t value)
     cb_add(b, digits, u64_text(digits, value));
 }
 
+/* A string literal, without strlen. */
+#define CB_LIT(b, text) cb_add((b), (text), sizeof(text) - 1)
+
 /* printf("%.6f") for the non-negative values of the metrics, without printf
  * when x * 1e6 is clearly away from a rounding tie (then the integer nearest
  * to it is the correctly rounded result, like Rust's {:.6}). */
@@ -184,6 +187,23 @@ static void cb_pool_name(cbuf *b, const char *name, const char *label)
 /* serde_json string escaping. */
 static void cb_json_string(cbuf *b, const char *text)
 {
+    /* fast path: nothing to escape (pool names usually) */
+    size_t plain = 0;
+    while (text[plain] != '\0' && (unsigned char) text[plain] >= 0x20 && text[plain] != '"' && text[plain] != '\\') {
+        plain++;
+    }
+    if (text[plain] == '\0') {
+        cb_reserve(b, plain + 2);
+        if (b->failed) {
+            return;
+        }
+        b->data[b->length] = '"';
+        memcpy(b->data + b->length + 1, text, plain);
+        b->data[b->length + 1 + plain] = '"';
+        b->length += plain + 2;
+        b->data[b->length] = '\0';
+        return;
+    }
     cb_add(b, "\"", 1);
     for (const unsigned char *p = (const unsigned char *) text; *p != '\0'; p++) {
         switch (*p) {
@@ -335,23 +355,42 @@ static bool render_health(const pamc_cp_snapshot *s, bool healthy, cbuf *b)
             return false;
         }
     }
-    cb_printf(b,
-              "{\"schemaVersion\":1,\"surfaceCode\":1,\"resultCode\":%d,\"healthy\":%s,\"generation\":%llu,"
-              "\"desiredWorkers\":%zu,\"readyWorkers\":%zu,\"workers\":[",
-              healthy ? 1 : 2, healthy ? "true" : "false", (unsigned long long) s->generation, s->desired_workers,
-              ready_count(s));
+    /* hand-assembled (no printf): the probes hit this path on every request */
+    cb_reserve(b, 160 + s->count * 96);
+    if (healthy) {
+        CB_LIT(b, "{\"schemaVersion\":1,\"surfaceCode\":1,\"resultCode\":1,\"healthy\":true,\"generation\":");
+    } else {
+        CB_LIT(b, "{\"schemaVersion\":1,\"surfaceCode\":1,\"resultCode\":2,\"healthy\":false,\"generation\":");
+    }
+    cb_u64(b, s->generation);
+    CB_LIT(b, ",\"desiredWorkers\":");
+    cb_u64(b, s->desired_workers);
+    CB_LIT(b, ",\"readyWorkers\":");
+    cb_u64(b, ready_count(s));
+    CB_LIT(b, ",\"workers\":[");
     for (size_t i = 0; i < s->count; i++) {
         const pamc_cp_record *w = &s->workers[i];
-        cb_printf(b, "%s{\"id\":%u,\"generation\":%llu,\"pid\":%u,\"pool\":", i == 0 ? "" : ",", w->id,
-                  (unsigned long long) w->generation, w->pid);
+        if (i == 0) {
+            CB_LIT(b, "{\"id\":");
+        } else {
+            CB_LIT(b, ",{\"id\":");
+        }
+        cb_u64(b, w->id);
+        CB_LIT(b, ",\"generation\":");
+        cb_u64(b, w->generation);
+        CB_LIT(b, ",\"pid\":");
+        cb_u64(b, w->pid);
+        CB_LIT(b, ",\"pool\":");
         if (w->pool != NULL) {
             cb_json_string(b, w->pool);
         } else {
-            cb_str(b, "null");
+            CB_LIT(b, "null");
         }
-        cb_printf(b, ",\"state\":%u}", w->state);
+        CB_LIT(b, ",\"state\":");
+        cb_u64(b, w->state);
+        CB_LIT(b, "}");
     }
-    cb_str(b, "]}");
+    CB_LIT(b, "]}");
     return !b->failed;
 }
 
@@ -401,25 +440,47 @@ static bool render_diagnostics(const pamc_cp_snapshot *s, cbuf *b)
             }
         }
     }
-    cb_printf(b,
-              "{\"schemaVersion\":1,\"surfaceCode\":1,\"resultCode\":1,\"generation\":%llu,\"desiredWorkers\":%zu,"
-              "\"readyWorkers\":%zu,\"workers\":[",
-              (unsigned long long) s->generation, s->desired_workers, ready);
+    /* hand-assembled (no printf), like the health bodies */
+    cb_reserve(b, 160 + s->count * 256);
+    CB_LIT(b, "{\"schemaVersion\":1,\"surfaceCode\":1,\"resultCode\":1,\"generation\":");
+    cb_u64(b, s->generation);
+    CB_LIT(b, ",\"desiredWorkers\":");
+    cb_u64(b, s->desired_workers);
+    CB_LIT(b, ",\"readyWorkers\":");
+    cb_u64(b, ready);
+    CB_LIT(b, ",\"workers\":[");
     for (size_t i = 0; i < s->count; i++) {
         const pamc_cp_record *w = &s->workers[i];
         uint64_t samples = m(w, CPM_LAG_SAMPLES);
-        cb_printf(b, "%s{\"workerId\":%u,\"generation\":%llu,\"pid\":%u,\"pool\":", i == 0 ? "" : ",", w->id,
-                  (unsigned long long) w->generation, w->pid);
+        if (i == 0) {
+            CB_LIT(b, "{\"workerId\":");
+        } else {
+            CB_LIT(b, ",{\"workerId\":");
+        }
+        cb_u64(b, w->id);
+        CB_LIT(b, ",\"generation\":");
+        cb_u64(b, w->generation);
+        CB_LIT(b, ",\"pid\":");
+        cb_u64(b, w->pid);
+        CB_LIT(b, ",\"pool\":");
         cb_json_string(b, w->pool != NULL ? w->pool : "default");
-        cb_printf(b,
-                  ",\"lifecycleCode\":%u,\"resultCode\":%d,\"currentLagMicros\":%llu,\"maxLagMicros\":%llu,"
-                  "\"averageLagMicros\":%llu,\"lagSampleCount\":%llu}",
-                  w->state, worker_ready(w) ? 1 : 2, (unsigned long long) m(w, CPM_LAG_US),
-                  (unsigned long long) m(w, CPM_LAG_MAX_US),
-                  (unsigned long long) (samples == 0 ? 0 : m(w, CPM_LAG_TOTAL_US) / samples),
-                  (unsigned long long) samples);
+        CB_LIT(b, ",\"lifecycleCode\":");
+        cb_u64(b, w->state);
+        if (worker_ready(w)) {
+            CB_LIT(b, ",\"resultCode\":1,\"currentLagMicros\":");
+        } else {
+            CB_LIT(b, ",\"resultCode\":2,\"currentLagMicros\":");
+        }
+        cb_u64(b, m(w, CPM_LAG_US));
+        CB_LIT(b, ",\"maxLagMicros\":");
+        cb_u64(b, m(w, CPM_LAG_MAX_US));
+        CB_LIT(b, ",\"averageLagMicros\":");
+        cb_u64(b, samples == 0 ? 0 : m(w, CPM_LAG_TOTAL_US) / samples);
+        CB_LIT(b, ",\"lagSampleCount\":");
+        cb_u64(b, samples);
+        CB_LIT(b, "}");
     }
-    cb_str(b, "]}");
+    CB_LIT(b, "]}");
     return !b->failed;
 }
 
