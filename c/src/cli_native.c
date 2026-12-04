@@ -1385,6 +1385,46 @@ int cn_registered_commands(const cn_project *project, cn_command **commands)
     return count;
 }
 
+bool pamc_cli_project_first(const char *name)
+{
+    cn_project project;
+    int found = cn_project_current(&project);
+    if (found == 0) {
+        return false;
+    }
+    if (found == CN_FALLBACK || (project.kind == 2 && strcmp(name, "start") == 0)) {
+        return true;
+    }
+    char manifest[4096];
+    cn_join(manifest, project.root, "pam.json");
+    if (!cn_is_file(manifest)) {
+        return false;
+    }
+    size_t length;
+    char *text = cn_read_file(manifest, &length, SIZE_MAX / 2);
+    if (text == NULL) {
+        return true;
+    }
+    jn *data = jn_parse(text, length, 512);
+    free(text);
+    if (data == NULL) {
+        return true;
+    }
+    const jn *declared = data->type == JN_OBJECT ? jn_get(data, "commands") : NULL;
+    cn_command *list = NULL;
+    int count = 0;
+    if (declared != NULL && !collect_commands(declared, project.root, &list, &count)) {
+        return true;
+    }
+    for (int i = 0; i < count; i++) {
+        if (strcmp(list[i].name, name) == 0
+            || (listed(cnd_catalog_names, list[i].name) && !listed(cnd_package_overridable, list[i].name))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* ---- dispatch ----------------------------------------------------------- */
 
 static const struct { const char *name; cn_handler handler; } native_commands[] = {

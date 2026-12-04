@@ -159,6 +159,13 @@ bool pamc_print_command_help(const char *command);
 int pamc_cli_text(char **arguments, int argument_count);
 /* Tooling commands answered in C (cli_native*.c): exit status, or -1 to run the PHP command. */
 int pamc_cli_native(char **arguments, int argument_count);
+/* Application::run before the engine's own `start` / `cache:purge` (the Rust
+ * CLI looked up project commands first): true when the PHP CLI must answer,
+ * because the project's pam.json registrations are invalid (every command
+ * failed then) or name this command, or a PAM Native project may forward
+ * `start` to its `dev` command. Installed package registrations are left to
+ * the command itself, so a plain project costs one pam.json parse. */
+bool pamc_cli_project_first(const char *name);
 /* Lean PHP for the tooling CLI: only the extensions c/cli uses, no runtime prelude. */
 extern bool pamc_tooling_lean;
 /* Undoes the environment the static build's constructors set for linked-in
