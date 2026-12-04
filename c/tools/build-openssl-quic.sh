@@ -10,6 +10,9 @@
 #   c/tools/build-openssl-quic.sh [OUT]   (default c/third_party/openssl-quic)
 #   SRC=dir  where the tarball is cached (default OUT/src)
 #   JOBS=n   parallel jobs (default 4)
+#   OPENSSL_TARGET=name   OpenSSL Configure target for a cross build (e.g.
+#            linux-aarch64, with CC/AR/RANLIB naming the cross toolchain);
+#            default: ./config detects the host
 set -euo pipefail
 
 OPENSSL_VERSION=3.5.10
@@ -39,7 +42,12 @@ tar -xzf "$tarball" -C "$work"
 cd "$work/openssl-$OPENSSL_VERSION"
 # Ubuntu's defaults (CA store and openssl.cnf in /usr/lib/ssl, security
 # level 2), position independent for the PIE `pam`, libraries only.
-./config no-shared no-tests no-docs no-apps -fPIC --prefix="$OUT" --libdir=lib \
+if [ -n "${OPENSSL_TARGET:-}" ]; then
+    configure=(./Configure "$OPENSSL_TARGET")
+else
+    configure=(./config)
+fi
+"${configure[@]}" no-shared no-tests no-docs no-apps -fPIC --prefix="$OUT" --libdir=lib \
     --openssldir=/usr/lib/ssl -DOPENSSL_TLS_SECURITY_LEVEL=2 -DOPENSSL_USE_NODELETE >/dev/null
 nice -n 10 make -j"$JOBS" build_libs >/dev/null
 make install_dev >/dev/null
