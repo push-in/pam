@@ -10,6 +10,8 @@ paths=(
   c/build-pgo-gen
   c/build-asan
   c/build-probe
+  c/build-static-asan
+  c/build-static-probe
   c/third_party/php-static
   c/third_party/php-static-pgo
   c/third_party/php-static-pgo-gen
