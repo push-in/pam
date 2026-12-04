@@ -598,13 +598,30 @@ static int acquire_listener(const pamc_server_config *config, int channel)
     setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
     pamc_worker_message reply;
     int fd = -1;
-    if (pamc_cluster_send(channel, &message, sizeof message, -1) != 0
-        || pamc_cluster_receive(channel, &reply, sizeof reply, &fd, 0) != (ssize_t) sizeof reply) {
-        fprintf(stderr, "pam: cannot adopt a listener for %s: %s\n", address, strerror(errno));
+    const char *step = "send";
+    int error = 0;
+    if (pamc_cluster_send(channel, &message, sizeof message, -1) != 0) {
+        error = errno;
+    } else {
+        step = "reply";
+        ssize_t got = pamc_cluster_receive(channel, &reply, sizeof reply, &fd, 0);
+        error = got < 0 ? errno : got == (ssize_t) sizeof reply ? 0 : EPROTO;
+    }
+    if (error != 0) {
         if (fd >= 0) {
             close(fd);
         }
+#ifdef __APPLE__
+        /* workers share the master's one listener (registry_claim): a socket
+         * of its own would split the port and strand connections */
+        fprintf(stderr, "pam: cannot adopt the listener for %s (%s: %s); the worker exits\n", address, step,
+                strerror(error));
+        return -1;
+#else
+        (void) step;
+        fprintf(stderr, "pam: cannot adopt a listener for %s: %s\n", address, strerror(error));
         return pamc_server_listen_socket(config);
+#endif
     }
     if (reply.ok && fd >= 0) {
         int flags = fcntl(fd, F_GETFL);
@@ -622,10 +639,28 @@ static int acquire_listener(const pamc_server_config *config, int channel)
     }
     message.type = PAMC_W_REGISTER;
     int ignored = -1;
-    if (pamc_cluster_send(channel, &message, sizeof message, fd) != 0
-        || pamc_cluster_receive(channel, &reply, sizeof reply, &ignored, 0) != (ssize_t) sizeof reply || !reply.ok) {
+    step = "send";
+    error = 0;
+    if (pamc_cluster_send(channel, &message, sizeof message, fd) != 0) {
+        error = errno;
+    } else {
+        step = "reply";
+        ssize_t got = pamc_cluster_receive(channel, &reply, sizeof reply, &ignored, 0);
+        error = got < 0 ? errno : got == (ssize_t) sizeof reply ? 0 : EPROTO;
+    }
+    if (error != 0 || !reply.ok) {
+#ifdef __APPLE__
+        fprintf(stderr, "pam: cannot hand the listener for %s to the master (%s: %s); the worker exits\n", address,
+                step, error != 0 ? strerror(error) : "refused");
+        close(fd);
+        if (ignored >= 0) {
+            close(ignored);
+        }
+        return -1;
+#else
         fprintf(stderr, "pam: cannot hand the listener for %s to the master: %s\n", address,
-                errno != 0 ? strerror(errno) : "refused");
+                error != 0 ? strerror(error) : "refused");
+#endif
     }
 #ifdef __APPLE__
     if (ignored >= 0 && reply.ok) {

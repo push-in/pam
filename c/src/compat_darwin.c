@@ -385,6 +385,24 @@ static int text_descriptor(const char *text)
 static atomic_int helper_threads; /* compat threads of helper_owner (excluded from Threads:) */
 static atomic_int helper_owner;
 
+/* A thread draining a dispatch queue: its libdispatch queue slot is set. */
+static bool dispatch_thread(thread_act_t thread)
+{
+    /* suspended, the thread cannot exit and free the slot while it is read */
+    if (thread_suspend(thread) != KERN_SUCCESS) {
+        return false;
+    }
+    bool draining = false;
+    thread_identifier_info_data_t info;
+    mach_msg_type_number_t count = THREAD_IDENTIFIER_INFO_COUNT;
+    if (thread_info(thread, THREAD_IDENTIFIER_INFO, (thread_info_t) &info, &count) == KERN_SUCCESS
+        && info.dispatch_qaddr != 0) {
+        draining = *(void *volatile *) (uintptr_t) info.dispatch_qaddr != NULL;
+    }
+    thread_resume(thread);
+    return draining;
+}
+
 static int thread_count(void)
 {
     thread_act_array_t threads;
@@ -392,10 +410,11 @@ static int thread_count(void)
     if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
         return -1;
     }
-    /* Idle libdispatch workqueue threads (system frameworks start them: the
-     * curl extension's proxy lookup, directory services) sit parked in
-     * __workq_kernreturn: they hold no lock and do not survive fork(), so
-     * they do not count. A workqueue thread running a work item does. */
+    /* libdispatch workqueue threads (system frameworks start them: the curl
+     * extension's proxy lookup, directory services) do not count: idle ones
+     * sit parked in __workq_kernreturn, busy ones run a dispatch queue item
+     * (their queue slot is set). They never run PHP code, do not survive
+     * fork(), and libdispatch resets its state in the child. */
     static uintptr_t parked_entry;
     if (parked_entry == 0) {
         parked_entry = (uintptr_t) dlsym(RTLD_DEFAULT, "__workq_kernreturn");
@@ -419,6 +438,8 @@ static int thread_count(void)
             }
 #endif
             if (pc >= parked_entry && pc < parked_entry + 32) {
+                parked++;
+            } else if (dispatch_thread(threads[i])) {
                 parked++;
             }
         }
