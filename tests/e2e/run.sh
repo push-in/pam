@@ -287,6 +287,7 @@ start_server_once() {
         make_certificate "$dir" || { echo "openssl could not create a certificate" > "$dir/server.log"; return 1; }
     fi
     SERVER_PORT=$(free_port) || { echo "no free port" > "$dir/server.log"; return 1; }
+    args=("${args[@]//@PORT@/$SERVER_PORT}") # `args` may name the port (`--ingress-address 127.0.0.1:@PORT@`)
     # optional `env` file: KEY=VALUE lines; @DIR@ expands to the case work dir
     local -a case_env=()
     if [ -f "$dir/env" ]; then

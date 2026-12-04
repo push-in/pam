@@ -349,7 +349,9 @@ def stream_done(stream):
 
 
 def h2c_section(port, cluster):
-    """h2c with prior knowledge on the ingress (Rust: hyper's auto server, then a hyper HTTP/1 client)."""
+    """h2c with prior knowledge on the ingress, proxied to the pools as HTTP/1.1. Deliberately not Rust's
+    transcript: Rust 2.2.27 (hyper's auto server, then an HTTP/1-only hyper client) answered every routed
+    stream 503 "client error (UserUnsupportedVersion)"."""
     try:
         c = H2Raw(port)
         log("h2c initial -> " + str(c.describe(c.read(lambda f: sum(1 for x in f if x[0] == 8) >= 1))))
@@ -361,10 +363,11 @@ def h2c_section(port, cluster):
         log("h2c GET /pool -> " + str(c.describe(c.read(stream_done(3)))))
         c.headers(5, [(":method", "POST"), (":path", "/echo"), (":scheme", "http"), (":" + authority[0], authority[1]),
                       ("content-length", "5")], False)
-        log("h2c POST /echo (body pending) -> " + str(c.describe(c.read(stream_done(5)))))
+        log("h2c POST /echo (body pending) -> " + str(c.describe(c.read(stream_done(5), limit=0.3))))
         c.send(0, 1, 5, b"hello")
+        log("h2c POST /echo body -> " + str(c.describe(c.read(stream_done(5)))))
         c.send(6, 0, 0, b"12345678")
-        log("h2c body after the answer, PING -> " + str(c.describe(c.read(lambda f: any(x[0] == 6 for x in f)))))
+        log("h2c PING -> " + str(c.describe(c.read(lambda f: any(x[0] == 6 for x in f)))))
         c.headers(7, [(":method", "GET"), (":path", "/chunks"), (":scheme", "http"), (":" + authority[0], authority[1])], True)
         log("h2c GET /chunks -> " + str(c.describe(c.read(stream_done(7)))))
         c.close()

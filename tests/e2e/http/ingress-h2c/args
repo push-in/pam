@@ -1,0 +1,1 @@
+start server.php --ingress-address 127.0.0.1:@PORT@ --pool web=1@* --startup-timeout 10000
