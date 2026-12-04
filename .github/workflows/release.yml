@@ -118,7 +118,10 @@ jobs:
           # x86_64 ships the static PHP build with PGO + LTO (the benchmarked
           # build, docs/benchmarks-rustless.md); c/tools/build-static-php.sh
           # is x86_64-only, so aarch64 ships the shared build (libphp.so in
-          # lib/, the same layout as earlier releases).
+          # lib/, the same layout as earlier releases). Both ship HTTP/3 on
+          # OpenSSL 3.5: the static SDK's on x86_64, a private static copy
+          # (c/tools/build-openssl-quic.sh, c/mk/h3.mk) linked into the
+          # aarch64 pam's C code; the package smoke below serves HTTP/3.
           - runner: ubuntu-24.04
             target: linux-x86_64
             variant: pgo
@@ -212,7 +215,16 @@ jobs:
           archive="dist/pam-${PAM_VERSION}-${PAM_TARGET}.tar.gz"
           smoke=$(mktemp -d)
           tar -xzf "${archive}" -C "${smoke}"
-          test "$("${smoke}/pam-${PAM_VERSION}-${PAM_TARGET}/bin/pam-run" --version)" = "pam ${PAM_VERSION#v}"
+          packaged="${smoke}/pam-${PAM_VERSION}-${PAM_TARGET}/bin/pam-run"
+          test "$("${packaged}" --version)" = "pam ${PAM_VERSION#v}"
+          # ICU from the package (share/pam/icu in the static bundle, lib/ in
+          # the shared one): a locale-aware format, not the root fallback.
+          "${packaged}" -r 'echo intl_get_error_code(), " ", (new NumberFormatter("pt_BR", NumberFormatter::CURRENCY))->formatCurrency(1234.5, "BRL");' |
+            grep -Eq '^0 R\$.{1,3}1\.234,50$'
+          # The shipped binary serves HTTP/1.1, workers and HTTP/3 on both
+          # targets (aarch64: the shared build's private OpenSSL 3.5, c/mk/h3.mk).
+          CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" PAM_BIN="${packaged}" \
+            tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h3)$'
           rm -rf -- "${smoke}"
       - name: Attest release archive
         if: github.event.repository.visibility == 'public'
