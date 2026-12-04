@@ -1,0 +1,5 @@
+# Cleartext HTTP/2 on the pool ingress: prior knowledge is proxied to the
+# pools like HTTP/1.1 (same headers, streaming, cancellation, limits);
+# `Upgrade: h2c` is served as HTTP/1.1. Rust 2.2.27 answered every h2c
+# request 503 (test.py checks that against the reference).
+SCRIPT test.py

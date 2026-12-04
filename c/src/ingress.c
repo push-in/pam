@@ -19,12 +19,19 @@
  * {"error":"PAM worker pool unavailable"}.
  *
  * Like Rust (axum::serve + hyper-util's legacy client): no idle timeout on
- * client connections, h2c with prior knowledge on the same port (answered 503,
- * see the HTTP/2 section), a close-delimited response goes to an HTTP/1.1
- * client chunked (the connection stays open), and a request the pool closed
- * on after it was sent is answered 503, not retried. Pool errors are logged
- * with hyper-util's texts ("client error (Connect)", "client error
- * (SendRequest)").
+ * client connections, a close-delimited response goes to an HTTP/1.1 client
+ * chunked (the connection stays open), and a request the pool closed on after
+ * it was sent is answered 503, not retried. Pool errors are logged with
+ * hyper-util's texts ("client error (Connect)", "client error
+ * (SendRequest)"). `Upgrade: h2c` is not taken (hyper's server ignores it):
+ * such a request is proxied as HTTP/1.1.
+ *
+ * Cleartext HTTP/2 with prior knowledge (h2c) on the same port is proxied:
+ * every stream becomes an HTTP/1.1 request to its pool, through the same
+ * routing, header rewriting, keep-alive pool and limits as an HTTP/1.1
+ * client (see the HTTP/2 section). Rust 2.2.27 accepted the connection but
+ * answered every routed h2c request 503 (its HTTP/1-only client refused
+ * HTTP/2 requests: "client error (UserUnsupportedVersion)").
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -54,11 +61,9 @@
 /* hyper-util's legacy client errors, as Rust logs them ("client error ({kind:?})") */
 #define ERROR_CONNECT "client error (Connect)"
 #define ERROR_SEND "client error (SendRequest)"
-#define ERROR_VERSION "client error (UserUnsupportedVersion)"
 #define POOL_IDLE_MAX 1024
-#define H2_RESET_OPEN_REQUESTS 1 /* see h2_on_frame_send */
 
-enum { K_LISTENER = CP_KIND_INGRESS, K_CLIENT, K_BACKEND };
+enum { K_LISTENER = CP_KIND_INGRESS, K_CLIENT, K_BACKEND, K_STREAM_BACKEND };
 enum { F_NONE, F_LENGTH, F_CHUNKED, F_CLOSE, F_TUNNEL };
 enum { CS_SIZE, CS_EXT, CS_SIZE_LF, CS_DATA, CS_DATA_CR, CS_DATA_LF, CS_TRAILER_START, CS_TRAILER, CS_END_LF };
 enum { P_HEAD, P_PROXY, P_TUNNEL, P_LOCAL, P_CLOSING, P_H2 };
@@ -107,6 +112,27 @@ typedef struct exchange {
     nghttp2_session *h2;   /* P_H2: cleartext HTTP/2 with prior knowledge */
     bool h2_window_sent;
     bool h2_goaway;
+    bool h2_wake;          /* P_H2: a stream has work (see stream.wake) */
+    bool h2_dirty;         /* P_H2: frames to send once the epoll batch is over */
+    bool h2_pumping;
+    struct exchange *streams;    /* P_H2: the proxied streams */
+    struct exchange *spares;     /* P_H2: finished streams kept with their idle pool connection */
+    uint32_t spare_count;
+    struct exchange *dirty_next; /* P_H2: the list of dirty connections */
+    /* An HTTP/2 stream is an exchange too, without a client socket: its
+     * request goes through begin_request, its rq.out holds the bytes for the
+     * pool and its rs.out the request fields until begin_request, then the
+     * response payload for DATA frames. */
+    struct exchange *parent;     /* the h2c connection, NULL for a client connection */
+    struct exchange *sibling;
+    int32_t stream_id;
+    uint32_t field_count;        /* request header fields received so far */
+    size_t unconsumed;           /* DATA bytes not yet returned to the flow-control windows */
+    bool fields_too_large;
+    bool rq_chunked_out;         /* the body goes to the pool chunked (no content-length) */
+    bool body_eof;               /* the response payload in rs.out is complete */
+    bool deferred;               /* the DATA provider waits for payload */
+    bool wake;
     bool rechunk;          /* a close-delimited response goes out chunked (hyper) */
     bool dead;             /* freed after the current epoll batch */
     uint64_t idle_since;
@@ -255,8 +281,13 @@ static bool out_str(flow *f, const char *text)
     return out_add(f, text, strlen(text));
 }
 
-/* Classifies newly read bytes as body of the current message. */
-static void classify(flow *f)
+struct exchange;
+/* Takes the payload of a classified span (an HTTP/2 stream's response). */
+typedef bool (*payload_sink)(struct exchange *x, const char *data, size_t length);
+
+/* Classifies newly read bytes as body of the current message. With a sink,
+ * the payload (without chunk framing) is also handed to it. */
+static void classify(flow *f, payload_sink sink, struct exchange *x)
 {
     if (!f->head_done || f->body_done) {
         return;
@@ -268,6 +299,10 @@ static void classify(flow *f)
         return;
     case F_LENGTH: {
         uint64_t take = available < f->remaining ? available : f->remaining;
+        if (sink != NULL && take > 0 && !sink(x, f->buf + f->start + f->forward, (size_t) take)) {
+            f->error = true;
+            return;
+        }
         f->forward += (size_t) take;
         f->remaining -= take;
         f->body_done = f->remaining == 0;
@@ -275,6 +310,10 @@ static void classify(flow *f)
     }
     case F_CLOSE:
     case F_TUNNEL:
+        if (sink != NULL && available > 0 && !sink(x, f->buf + f->start + f->forward, available)) {
+            f->error = true;
+            return;
+        }
         f->forward += available;
         f->body_done = f->eof;
         return;
@@ -328,6 +367,10 @@ static void classify(flow *f)
             break;
         case CS_DATA: {
             uint64_t take = available - i < f->remaining ? available - i : f->remaining;
+            if (sink != NULL && !sink(x, p + i, (size_t) take)) {
+                f->error = true;
+                return;
+            }
             i += (size_t) take;
             f->remaining -= take;
             if (f->remaining == 0) {
@@ -472,6 +515,18 @@ typedef struct head {
     size_t length; /* bytes including the blank line */
 } head;
 
+/* RFC 9110 tchar: the bytes of a field name. */
+#define TC(c) [c] = true
+static const bool TCHAR[256] = {
+    TC('!'), TC('#'), TC('$'), TC('%'), TC('&'), TC('\''), TC('*'), TC('+'), TC('-'), TC('.'), TC('^'), TC('_'), TC('`'), TC('|'),
+    TC('~'), TC('0'), TC('1'), TC('2'), TC('3'), TC('4'), TC('5'), TC('6'), TC('7'), TC('8'), TC('9'), TC('A'), TC('B'), TC('C'),
+    TC('D'), TC('E'), TC('F'), TC('G'), TC('H'), TC('I'), TC('J'), TC('K'), TC('L'), TC('M'), TC('N'), TC('O'), TC('P'), TC('Q'),
+    TC('R'), TC('S'), TC('T'), TC('U'), TC('V'), TC('W'), TC('X'), TC('Y'), TC('Z'), TC('a'), TC('b'), TC('c'), TC('d'), TC('e'),
+    TC('f'), TC('g'), TC('h'), TC('i'), TC('j'), TC('k'), TC('l'), TC('m'), TC('n'), TC('o'), TC('p'), TC('q'), TC('r'), TC('s'),
+    TC('t'), TC('u'), TC('v'), TC('w'), TC('x'), TC('y'), TC('z'),
+};
+#undef TC
+
 /* 1: parsed, 0: incomplete, -1: malformed, -2: too many headers / too large. */
 static int parse_head(const char *data, size_t length, head *h)
 {
@@ -480,11 +535,17 @@ static int parse_head(const char *data, size_t length, head *h)
         i++; /* leading empty lines before a request line are ignored */
     }
     const char *end = NULL;
-    for (size_t k = i; k + 1 < length; k++) {
-        if (data[k] == '\n' && (data[k + 1] == '\n' || (data[k + 1] == '\r' && k + 2 < length && data[k + 2] == '\n'))) {
-            end = data + k;
+    const char *limit = length > 0 ? data + length - 1 : data; /* a blank line needs one more byte */
+    for (const char *scan = data + i; scan < limit;) {
+        const char *nl = memchr(scan, '\n', (size_t) (limit - scan));
+        if (nl == NULL) {
             break;
         }
+        if (nl[1] == '\n' || (nl[1] == '\r' && nl + 2 < data + length && nl[2] == '\n')) {
+            end = nl;
+            break;
+        }
+        scan = nl + 1;
     }
     if (end == NULL) {
         return length >= MAX_HEAD ? -2 : 0;
@@ -514,8 +575,7 @@ static int parse_head(const char *data, size_t length, head *h)
                 return -1;
             }
             for (const char *q = p; q < colon; q++) {
-                unsigned char c = (unsigned char) *q;
-                if (c <= ' ' || c >= 127 || strchr("\"(),/:;<=>?@[\\]{}", c) != NULL) {
+                if (!TCHAR[(unsigned char) *q]) {
                     return -1;
                 }
             }
@@ -698,8 +758,19 @@ static void park_backend(exchange *x)
     x->backend_reused = false;
 }
 
+static void stream_free(exchange *s);
+
 static void exchange_free(exchange *x)
 {
+    x->dead = true;
+    while (x->streams != NULL) {
+        stream_free(x->streams); /* the client is gone: in-flight requests are cancelled */
+    }
+    while (x->spares != NULL) {
+        exchange *spare = x->spares;
+        x->spares = spare->sibling;
+        stream_free(spare); /* its idle pool connection goes back to the pool */
+    }
     if (x->h2 != NULL) {
         nghttp2_session_del(x->h2);
         x->h2 = NULL;
@@ -772,9 +843,15 @@ static bool connect_backend(exchange *x, int route)
     return true;
 }
 
+static void stream_local(exchange *s, int status, const char *body);
+
 /* A response the ingress writes itself (503, 400, 431). */
 static void local_response(exchange *x, int status, const char *reason, const char *body, bool close_connection)
 {
+    if (x->parent != NULL) {
+        stream_local(x, status, body);
+        return;
+    }
     flow *f = &x->rs;
     flow_next(f);
     char head[256];
@@ -1133,124 +1210,548 @@ static void update_interest(exchange *x)
 
 /* ---- cleartext HTTP/2 (prior knowledge) ----
  *
- * Rust's ingress is axum::serve (hyper's auto server: HTTP/1.1 and h2c with
- * prior knowledge on one port) in front of hyper-util's legacy client, which
- * speaks HTTP/1 to the pools and refuses a request whose version is HTTP/2
- * after it checked a pool connection out: every routed h2c request is
- * answered 503 {"error":"PAM worker pool unavailable"} and logged as
- * "client error (UserUnsupportedVersion)", or "client error (Connect)" when
- * the pool cannot be reached. The connection itself behaves like hyper's
- * (h2 crate) server: same SETTINGS, window and replies.
+ * hyper's auto server takes the HTTP/2 preface on the same port, and the
+ * connection behaves like hyper's (h2 crate) server: same SETTINGS (without
+ * RFC 8441's extended CONNECT: the pools speak HTTP/1.1), windows and
+ * replies. Every stream is proxied as one HTTP/1.1 request:
+ *
+ *  - Its head (:method, :path, the fields, :authority as host when the client
+ *    sent no host, cookie fields joined with "; ") becomes an HTTP/1.1 head
+ *    that goes through begin_request like an HTTP/1.1 client's: same routes,
+ *    x-pam-worker-pool / x-forwarded-* rewriting, local 503s, 431 past
+ *    MAX_HEADERS fields or MAX_HEAD bytes, and the same backend keep-alive
+ *    pool (a stream takes a pool connection for its exchange only).
+ *  - A body without content-length goes to the pool chunked. Received DATA
+ *    goes back to the flow-control windows once the pool took it (at most
+ *    H2_LOW_WATER still pending), so a slow pool stalls the client's stream.
+ *  - The response head becomes HEADERS (lowercase names, connection-specific
+ *    fields dropped, date added when missing); the payload (de-chunked) goes
+ *    out as DATA as it arrives, the pool is not read while H2_HIGH_WATER
+ *    bytes wait for the client.
+ *  - A stream the client resets, or a connection it closes, closes the pool
+ *    connections of its unfinished exchanges (hyper drops the request
+ *    future, the worker sees the disconnect). A pool that fails before the
+ *    response head: 503 as for HTTP/1.1; after it: RST_STREAM INTERNAL_ERROR.
+ *  - nghttp2 callbacks record state and mark streams; streams move after
+ *    nghttp2_session_mem_recv() returned. A pool event moves its stream and
+ *    marks the connection, whose frames are written once per epoll batch
+ *    (pamc_ingress_reap).
  */
 
 #define H2_PREFACE "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 #define H2_PREFACE_LENGTH 24
 #define H2_WINDOW 1048576 /* hyper's default stream and connection windows */
+#define H2_LOW_WATER (16 * 1024)
+#define H2_HIGH_WATER (64 * 1024)
+#define H2_SPARES 32 /* finished streams a connection keeps for the next ones */
 
-static const char UNAVAILABLE_BODY[] = "{\"error\":\"PAM worker pool unavailable\"}";
-static const char NO_ROUTE_BODY[] = "{\"error\":\"no PAM worker pool matches this route\"}";
+static exchange *dirty_list; /* h2c connections with frames to write after the batch */
 
-typedef struct h2_stream {
-    size_t path_length;
-    bool too_long;
-    const char *body;
-    size_t body_length, body_sent;
-    char path[];
-} h2_stream;
-
-#define H2_PATH_MAX 8192
-
-/* hyper-util checks a pool connection out before it looks at the version. */
-static bool pool_reachable(int route)
+static void mark_dirty(exchange *x)
 {
-    route_pool *rp = &routes[route];
-    while (rp->idle_count > 0) {
-        idle_conn *idle = &rp->idle[rp->idle_count - 1];
-        char probe;
-        ssize_t peeked = recv(idle->fd, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
-        if (peeked < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            return true;
-        }
-        close(idle->fd);
-        rp->idle_count--;
+    if (!x->h2_dirty && !x->h2_pumping && !x->dead) {
+        x->h2_dirty = true;
+        x->dirty_next = dirty_list;
+        dirty_list = x;
     }
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        return false;
-    }
-    int rc = connect(fd, (const struct sockaddr *) &rp->pool->address, sizeof rp->pool->address);
-    if (rc != 0 && errno == EINPROGRESS) {
-        struct pollfd wait = {.fd = fd, .events = POLLOUT};
-        int error = 0;
-        socklen_t length = sizeof error;
-        rc = poll(&wait, 1, 100) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0 ? 0 : -1;
-    }
-    if (rc != 0) {
-        close(fd);
-        return false;
-    }
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-    if (rp->idle_count < POOL_IDLE_MAX && !draining) {
-        rp->idle[rp->idle_count++] = (idle_conn){fd, now_ms()}; /* the pool keeps it, like hyper's */
-    } else {
-        close(fd);
-    }
-    return true;
 }
 
-static ssize_t h2_read_body(nghttp2_session *session, int32_t stream_id, uint8_t *buf, size_t length, uint32_t *flags,
-                            nghttp2_data_source *source, void *user_data)
+static void stream_wake(exchange *s)
+{
+    s->wake = true;
+    s->parent->h2_wake = true;
+}
+
+/* Appends to an out buffer whose sent prefix may be dropped first. */
+static bool out_append(flow *f, const char *data, size_t length)
+{
+    if (f->out_sent > 0 && f->out_length + length > f->out_cap) {
+        memmove(f->out, f->out + f->out_sent, f->out_length - f->out_sent);
+        f->out_length -= f->out_sent;
+        f->out_sent = 0;
+    }
+    return out_add(f, data, length);
+}
+
+/* Gives the DATA the stream received back to the flow-control windows. */
+static void stream_consume(exchange *s)
+{
+    exchange *x = s->parent;
+    if (s->unconsumed > 0 && x != NULL && x->h2 != NULL && !x->dead) {
+        nghttp2_session_consume(x->h2, s->stream_id, s->unconsumed);
+        mark_dirty(x);
+    }
+    s->unconsumed = 0;
+}
+
+/* The rest of the request body will not reach the pool. */
+static void stream_drop_request(exchange *s)
+{
+    s->rq.out_length = s->rq.out_sent = 0;
+    stream_consume(s);
+}
+
+static void stream_free(exchange *s)
+{
+    exchange *x = s->parent;
+    if (x != NULL) {
+        for (exchange **link = &x->streams; *link != NULL; link = &(*link)->sibling) {
+            if (*link == s) {
+                *link = s->sibling;
+                break;
+            }
+        }
+        if (x->h2 != NULL) {
+            nghttp2_session_set_stream_user_data(x->h2, s->stream_id, NULL);
+        }
+        stream_consume(s);
+    }
+    if (s->backend_reusable) {
+        park_backend(s); /* a finished exchange: idle and clean */
+    } else {
+        close_backend(s); /* unfinished: its pool connection is void (the worker sees the client leave) */
+    }
+    flow_release(&s->rq);
+    flow_release(&s->rs);
+    s->parent = NULL;
+    s->dead = true;
+    s->next = graveyard;
+    graveyard = s;
+}
+
+/* nghttp2 closed the stream: keep it as a spare when its exchange finished
+ * cleanly, otherwise free it (a reset by the client cancels the exchange). */
+static void stream_close(exchange *s)
+{
+    exchange *x = s->parent;
+    if (s->phase != P_CLOSING || s->backend.fd < 0 || !s->backend_reusable || draining || x->spare_count >= H2_SPARES) {
+        stream_free(s);
+        return;
+    }
+    for (exchange **link = &x->streams; *link != NULL; link = &(*link)->sibling) {
+        if (*link == s) {
+            *link = s->sibling;
+            break;
+        }
+    }
+    nghttp2_session_set_stream_user_data(x->h2, s->stream_id, NULL);
+    stream_consume(s);
+    flow_next(&s->rq);
+    flow_next(&s->rs);
+    s->rq.out_length = s->rq.out_sent = 0;
+    s->rs.out_length = s->rs.out_sent = 0;
+    s->rq.body_done = s->rs.eof = s->rs.error = s->rq.error = false;
+    s->stream_id = 0;
+    s->field_count = 0;
+    s->fields_too_large = s->rq_chunked_out = s->body_eof = s->deferred = s->wake = false;
+    s->phase = P_HEAD;
+    s->sibling = x->spares;
+    x->spares = s;
+    x->spare_count++;
+}
+
+static void stream_interest(exchange *s)
+{
+    if (s->backend.fd < 0) {
+        return;
+    }
+    flow *rq = &s->rq, *rs = &s->rs;
+    uint32_t events = 0;
+    if (s->phase != P_PROXY) {
+        events = EPOLLIN | EPOLLRDHUP; /* idle: anything the pool sends or a close drops it */
+    } else if (s->backend_connecting) {
+        events = EPOLLOUT;
+    } else {
+        if (rq->out_sent < rq->out_length) {
+            events |= EPOLLOUT;
+        }
+        if (!rs->eof && rs->out_length - rs->out_sent < H2_HIGH_WATER && !(rs->buf != NULL && rs->end == rs->cap && rs->start == 0)) {
+            events |= EPOLLIN | EPOLLRDHUP;
+        }
+    }
+    watch(&s->backend, events);
+}
+
+/* DATA frames from the payload waiting in rs.out. */
+static ssize_t stream_read_body(nghttp2_session *session, int32_t stream_id, uint8_t *buf, size_t length, uint32_t *flags,
+                                nghttp2_data_source *source, void *user_data)
 {
     (void) session;
     (void) stream_id;
     (void) user_data;
-    h2_stream *st = source->ptr;
-    size_t left = st->body_length - st->body_sent;
-    size_t n = left < length ? left : length;
-    memcpy(buf, st->body + st->body_sent, n);
-    st->body_sent += n;
-    if (st->body_sent == st->body_length) {
+    exchange *s = source->ptr;
+    flow *rs = &s->rs;
+    size_t available = rs->out_length - rs->out_sent;
+    if (available == 0 && !s->body_eof) {
+        s->deferred = true;
+        return NGHTTP2_ERR_DEFERRED;
+    }
+    size_t n = available < length ? available : length;
+    memcpy(buf, rs->out + rs->out_sent, n);
+    rs->out_sent += n;
+    if (rs->out_sent == rs->out_length) {
+        rs->out_sent = rs->out_length = 0;
+    }
+    if (s->body_eof && rs->out_length == 0) {
         *flags |= NGHTTP2_DATA_FLAG_EOF;
+    }
+    if (available >= H2_HIGH_WATER && available - n < H2_HIGH_WATER && s->backend.fd >= 0) {
+        stream_wake(s); /* room again: read the pool */
     }
     return (ssize_t) n;
 }
 
-static void h2_answer(exchange *x, int32_t stream_id, h2_stream *st)
+static bool stream_payload(exchange *s, const char *data, size_t length)
 {
-    const char *query = memchr(st->path, '?', st->path_length);
-    size_t path_length = query != NULL ? (size_t) (query - st->path) : st->path_length;
-    int route = st->too_long ? -1 : match_route(st->path, path_length);
-    if (route < 0) {
-        st->body = NO_ROUTE_BODY;
-        st->body_length = sizeof NO_ROUTE_BODY - 1;
-    } else {
-        fprintf(stderr, "pam: pool %s unavailable: %s\n", routes[route].pool->name,
-                pool_reachable(route) ? ERROR_VERSION : ERROR_CONNECT);
-        st->body = UNAVAILABLE_BODY;
-        st->body_length = sizeof UNAVAILABLE_BODY - 1;
+    return out_append(&s->rs, data, length);
+}
+
+#define NV(n, v, l) {(uint8_t *) (n), (uint8_t *) (v), sizeof(n) - 1, (l), NGHTTP2_NV_FLAG_NONE}
+
+/* local_response for a stream (400, 431, 503). */
+static void stream_local(exchange *s, int status, const char *body)
+{
+    exchange *x = s->parent;
+    s->phase = P_LOCAL;
+    s->backend_reusable = false;
+    close_backend(s);
+    stream_drop_request(s);
+    flow *rs = &s->rs;
+    rs->out_length = rs->out_sent = 0;
+    rs->head_done = rs->body_done = true;
+    s->body_eof = true;
+    size_t length = strlen(body);
+    if (!out_add(rs, body, length)) {
+        nghttp2_submit_rst_stream(x->h2, NGHTTP2_FLAG_NONE, s->stream_id, NGHTTP2_INTERNAL_ERROR);
+        s->phase = P_CLOSING;
+        return;
     }
-    char length_text[16];
-    snprintf(length_text, sizeof length_text, "%zu", st->body_length);
-#define NV(n, v) {(uint8_t *) (n), (uint8_t *) (v), sizeof(n) - 1, strlen(v), NGHTTP2_NV_FLAG_NONE}
-    nghttp2_nv headers[] = {NV(":status", "503"), NV("content-type", "application/json"), NV("content-length", length_text),
-                            NV("date", date_header)};
+    char status_text[8], length_text[24];
+    snprintf(status_text, sizeof status_text, "%d", status);
+    snprintf(length_text, sizeof length_text, "%zu", length);
+    nghttp2_nv headers[4];
+    size_t count = 0;
+    headers[count++] = (nghttp2_nv) NV(":status", status_text, strlen(status_text));
+    if (length > 0) {
+        headers[count++] = (nghttp2_nv) NV("content-type", "application/json", 16);
+    }
+    headers[count++] = (nghttp2_nv) NV("content-length", length_text, strlen(length_text));
+    headers[count++] = (nghttp2_nv) NV("date", date_header, strlen(date_header));
+    nghttp2_data_provider provider = {.source.ptr = s, .read_callback = stream_read_body};
+    nghttp2_submit_response(x->h2, s->stream_id, headers, count, length > 0 ? &provider : NULL);
+    mark_dirty(x);
+}
+
+/* The pool's response head: 1 submitted, 0 interim (skipped), -1 unusable. */
+static int stream_begin_response(exchange *s, const head *h)
+{
+    flow *rs = &s->rs;
+    const char *line = h->first;
+    if (h->first_length < 12 || memcmp(line, "HTTP/1.", 7) != 0 || line[8] != ' ') {
+        return -1;
+    }
+    int status = (line[9] - '0') * 100 + (line[10] - '0') * 10 + (line[11] - '0');
+    if (status < 100 || status > 999) {
+        return -1;
+    }
+    int mode = F_NONE;
+    uint64_t length = 0;
+    if (!framing(h, false, &mode, &length)) {
+        return -1;
+    }
+    if (status < 200) {
+        return status == 101 ? -1 : 0; /* no upgrade on a stream; interim heads are skipped (hyper's client) */
+    }
+    if (s->head_request || status == 204 || status == 304) {
+        mode = F_NONE;
+    }
+    bool backend_http10 = line[7] == '0';
+    bool backend_close = backend_http10;
+    bool has_date = false;
+    char status_text[4] = {line[9], line[10], line[11], '\0'};
+    nghttp2_nv nva[MAX_HEADERS + 2];
+    size_t count = 0;
+    nva[count++] = (nghttp2_nv) NV(":status", status_text, 3);
+    for (size_t i = 0; i < h->count; i++) {
+        const header *y = &h->headers[i];
+        if (name_is(y, "connection")) {
+            backend_close |= has_token(y, "close");
+            if (backend_http10 && has_token(y, "keep-alive")) {
+                backend_close = false;
+            }
+            continue;
+        }
+        if (name_is(y, "keep-alive") || name_is(y, "proxy-connection") || name_is(y, "transfer-encoding") || name_is(y, "upgrade")
+            || (name_is(y, "te") && !(y->value_length == 8 && strncasecmp(y->value, "trailers", 8) == 0))) {
+            continue; /* connection-specific: not valid in HTTP/2 */
+        }
+        has_date |= name_is(y, "date");
+        /* the head is in rs.buf, consumed right after: lowercase in place */
+        char *name = (char *) y->name;
+        for (size_t c = 0; c < y->name_length; c++) {
+            if (name[c] >= 'A' && name[c] <= 'Z') {
+                name[c] = (char) (name[c] + 32);
+            }
+        }
+        nva[count++] = (nghttp2_nv){(uint8_t *) name, (uint8_t *) y->value, y->name_length, y->value_length, NGHTTP2_NV_FLAG_NONE};
+    }
+    if (!has_date) {
+        nva[count++] = (nghttp2_nv) NV("date", date_header, strlen(date_header));
+    }
+    rs->mode = mode;
+    rs->remaining = length;
+    rs->head_done = true;
+    rs->body_done = mode == F_NONE;
+    s->body_eof = rs->body_done;
+    s->rs_close_backend = backend_close;
+    s->response_started = true;
+    nghttp2_data_provider provider = {.source.ptr = s, .read_callback = stream_read_body};
+    return nghttp2_submit_response(s->parent->h2, s->stream_id, nva, count, mode == F_NONE ? NULL : &provider) == 0 ? 1 : -1;
+}
+
 #undef NV
-    nghttp2_data_provider provider = {.source.ptr = st, .read_callback = h2_read_body};
-    nghttp2_submit_response(x->h2, stream_id, headers, sizeof headers / sizeof headers[0], &provider);
+
+/* Moves one stream's exchange with its pool forward. Never frees it: only
+ * nghttp2's stream close (or the connection's end) does. */
+static void stream_step(exchange *s)
+{
+    exchange *x = s->parent;
+    flow *rq = &s->rq, *rs = &s->rs;
+    if (s->phase == P_PROXY && s->backend.fd >= 0 && !s->backend_connecting) {
+        if (rq->out_sent < rq->out_length && flush(rq, s->backend.fd) < 0) {
+            rs->eof = true; /* the pool closed: whatever it answered decides below */
+            stream_drop_request(s);
+        }
+        if (rq->out_sent == rq->out_length) {
+            rq->out_sent = rq->out_length = 0;
+        }
+        if (s->unconsumed > 0 && rq->out_length - rq->out_sent <= H2_LOW_WATER) {
+            stream_consume(s);
+        }
+    }
+    if (s->phase == P_PROXY && !rs->head_done) {
+        while (rs->start < rs->end) {
+            head h;
+            int parsed = parse_head(rs->buf + rs->start, rs->end - rs->start, &h);
+            if (parsed == 0) {
+                break;
+            }
+            int begun = parsed < 0 ? -1 : stream_begin_response(s, &h);
+            if (begun < 0) {
+                unavailable(s, ERROR_SEND);
+                goto done;
+            }
+            rs->start += h.length;
+            if (begun == 1) {
+                break;
+            }
+        }
+        if (!rs->head_done && rs->eof) {
+            /* closed before a response (hyper: IncompleteMessage; not retried once sent) */
+            unavailable(s, ERROR_SEND);
+            goto done;
+        }
+    }
+    if (s->phase == P_PROXY && rs->head_done) {
+        if (!rs->body_done && rs->out_length - rs->out_sent < H2_HIGH_WATER) {
+            classify(rs, stream_payload, s);
+            rs->start += rs->forward;
+            rs->forward = 0;
+            if (rs->start == rs->end) {
+                rs->start = rs->end = 0;
+            }
+            if (rs->error || (!rs->body_done && rs->eof && rs->start == rs->end)) {
+                /* malformed or truncated: the client must not take it as complete */
+                s->backend_reusable = false;
+                close_backend(s);
+                stream_drop_request(s);
+                nghttp2_submit_rst_stream(x->h2, NGHTTP2_FLAG_NONE, s->stream_id, NGHTTP2_INTERNAL_ERROR);
+                s->phase = P_CLOSING;
+                goto done;
+            }
+        }
+        if (rs->body_done) {
+            s->body_eof = true;
+            bool request_done = rq->body_done && rq->out_sent == rq->out_length;
+            s->backend_reusable = request_done && !s->rs_close_backend && rs->mode != F_CLOSE && !rs->eof && rs->start == rs->end;
+            if (!s->backend_reusable) {
+                close_backend(s);
+            } /* else it stays attached for the next stream (stream_close) */
+            if (!request_done) {
+                stream_drop_request(s);
+            }
+            s->phase = P_CLOSING; /* the payload left in rs.out still goes out */
+        }
+        if (s->deferred && (rs->out_length > rs->out_sent || s->body_eof)) {
+            s->deferred = false;
+            nghttp2_session_resume_data(x->h2, s->stream_id);
+        }
+    }
+done:
+    stream_interest(s);
+    mark_dirty(x);
+}
+
+static void on_stream_backend(exchange *s, uint32_t events)
+{
+    if (s->phase != P_PROXY) {
+        /* an idle attached pool connection closed or sent bytes out of turn */
+        s->backend_reusable = false;
+        close_backend(s);
+        return;
+    }
+    if (s->backend_connecting) {
+        if (!(events & (EPOLLOUT | EPOLLERR | EPOLLHUP))) {
+            return;
+        }
+        int error = 0;
+        socklen_t length = sizeof error;
+        getsockopt(s->backend.fd, SOL_SOCKET, SO_ERROR, &error, &length);
+        if (error != 0) {
+            unavailable(s, ERROR_CONNECT);
+            return;
+        }
+        s->backend_connecting = false;
+    }
+    if ((events & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) && s->phase == P_PROXY && fill(&s->rs, s->backend.fd) < 0) {
+        s->rs.eof = true;
+    }
+    stream_step(s);
+}
+
+/* The request head is in: turn it into an HTTP/1.1 head for begin_request. */
+static void stream_begin(exchange *s, bool end_stream)
+{
+    if (s->fields_too_large) {
+        local_response(s, 431, "Request Header Fields Too Large", "", true);
+        return;
+    }
+    /* rs.out holds the fields as name\0value\0 pairs (h2_on_header). The
+     * head built here points into it: begin_request only resets rs.out's
+     * length (flow_next) and writes the upstream head to rq.out, and every
+     * local response it gives ends it. */
+    flow *rs = &s->rs;
+    size_t method = 0, method_length = 0, path = 0, path_length = 0, authority = 0, authority_length = 0;
+    bool has_method = false, has_path = false, has_authority = false, has_host = false, has_length = false;
+    size_t cookies = 0, regular = 0;
+    for (size_t p = 0; p < rs->out_length;) {
+        const char *name = rs->out + p;
+        size_t name_length = strlen(name);
+        size_t value = p + name_length + 1;
+        size_t value_length = strlen(rs->out + value);
+        p = value + value_length + 1;
+        if (name[0] == ':') {
+            if (name_length == 7 && memcmp(name, ":method", 7) == 0) {
+                method = value, method_length = value_length, has_method = true;
+            } else if (name_length == 5 && memcmp(name, ":path", 5) == 0) {
+                path = value, path_length = value_length, has_path = true;
+            } else if (name_length == 10 && memcmp(name, ":authority", 10) == 0) {
+                authority = value, authority_length = value_length, has_authority = true;
+            }
+            continue;
+        }
+        regular++;
+        has_host |= name_length == 4 && memcmp(name, "host", 4) == 0;
+        has_length |= name_length == 14 && memcmp(name, "content-length", 14) == 0;
+        cookies += name_length == 6 && memcmp(name, "cookie", 6) == 0;
+    }
+    if (!has_method || !has_path) {
+        local_response(s, 400, "Bad Request", "", true); /* CONNECT: no tunnels through the pools */
+        return;
+    }
+    size_t fields_end = rs->out_length;
+    /* the request line, then the cookie fields joined (RFC 9113 8.2.3) */
+    size_t line = rs->out_length;
+    bool ok = out_add(rs, rs->out + method, method_length) && out_add(rs, " ", 1) && out_add(rs, rs->out + path, path_length)
+              && out_add(rs, " HTTP/1.1", 9);
+    size_t line_length = rs->out_length - line;
+    size_t cookie = rs->out_length;
+    if (ok && cookies > 1) {
+        bool first = true;
+        for (size_t p = 0; ok && p < fields_end;) {
+            const char *name = rs->out + p;
+            size_t name_length = strlen(name);
+            size_t value = p + name_length + 1;
+            size_t value_length = strlen(rs->out + value);
+            p = value + value_length + 1;
+            if (name_length == 6 && memcmp(name, "cookie", 6) == 0) {
+                ok = (first || out_add(rs, "; ", 2)) && out_add(rs, rs->out + value, value_length);
+                first = false;
+            }
+        }
+    }
+    size_t cookie_length = rs->out_length - cookie;
+    if (!ok) {
+        local_response(s, 503, "Service Unavailable", "{\"error\":\"PAM worker pool unavailable\"}", true);
+        return;
+    }
+    s->rq_chunked_out = !end_stream && !has_length;
+    size_t extra = (cookies > 1) + (!has_host && has_authority) + s->rq_chunked_out;
+    if (regular - (cookies > 1 ? cookies : 0) + extra > MAX_HEADERS) {
+        local_response(s, 431, "Request Header Fields Too Large", "", true);
+        return;
+    }
+    /* rs.out is final: point into it */
+    const char *base = rs->out;
+    head h;
+    h.first = base + line;
+    h.first_length = line_length;
+    h.count = 0;
+    h.length = 0;
+    for (size_t p = 0; p < fields_end;) {
+        const char *name = base + p;
+        size_t name_length = strlen(name);
+        const char *value = name + name_length + 1;
+        size_t value_length = strlen(value);
+        p = (size_t) (value + value_length + 1 - base);
+        if (name[0] == ':' || (cookies > 1 && name_length == 6 && memcmp(name, "cookie", 6) == 0)) {
+            continue;
+        }
+        h.headers[h.count++] = (header){name, value, name_length, value_length};
+    }
+    if (cookies > 1) {
+        h.headers[h.count++] = (header){"cookie", base + cookie, 6, cookie_length};
+    }
+    if (!has_host && has_authority) {
+        h.headers[h.count++] = (header){"host", base + authority, 4, authority_length};
+    }
+    if (s->rq_chunked_out) {
+        h.headers[h.count++] = (header){"transfer-encoding", "chunked", 17, 7};
+    }
+    begin_request(s, &h);
+    s->expect_continue = false;
+    if (s->phase == P_PROXY) {
+        stream_wake(s);
+    }
 }
 
 static int h2_on_begin_headers(nghttp2_session *session, const nghttp2_frame *frame, void *user_data)
 {
-    (void) user_data;
+    exchange *x = user_data;
     if (frame->hd.type != NGHTTP2_HEADERS || frame->headers.cat != NGHTTP2_HCAT_REQUEST) {
         return 0;
     }
-    h2_stream *st = calloc(1, sizeof *st + H2_PATH_MAX);
-    if (st == NULL) {
-        return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    exchange *s = x->spares;
+    if (s != NULL) {
+        /* a finished stream, with its pool connection still attached (begin_request reuses it) */
+        x->spares = s->sibling;
+        x->spare_count--;
+    } else {
+        s = calloc(1, sizeof *s);
+        if (s == NULL) {
+            return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+        }
+        s->client = (peer){{K_CLIENT}, -1, 0};
+        s->backend = (peer){{K_STREAM_BACKEND}, -1, 0};
+        s->route = -1;
     }
-    nghttp2_session_set_stream_user_data(session, frame->hd.stream_id, st);
+    s->phase = P_HEAD;
+    s->parent = x;
+    s->stream_id = frame->hd.stream_id;
+    memcpy(s->peer_ip, x->peer_ip, sizeof s->peer_ip);
+    s->sibling = x->streams;
+    x->streams = s;
+    nghttp2_session_set_stream_user_data(session, frame->hd.stream_id, s);
     return 0;
 }
 
@@ -1259,30 +1760,76 @@ static int h2_on_header(nghttp2_session *session, const nghttp2_frame *frame, co
 {
     (void) flags;
     (void) user_data;
-    if (frame->hd.type != NGHTTP2_HEADERS || frame->headers.cat != NGHTTP2_HCAT_REQUEST) {
+    if (frame->hd.type != NGHTTP2_HEADERS) {
         return 0;
     }
-    h2_stream *st = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
-    if (st != NULL && name_length == 5 && memcmp(name, ":path", 5) == 0) {
-        if (value_length > H2_PATH_MAX) {
-            st->too_long = true;
-        } else {
-            memcpy(st->path, value, value_length);
-            st->path_length = value_length;
-        }
+    exchange *s = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
+    if (s == NULL || s->phase != P_HEAD || s->fields_too_large) {
+        return 0; /* trailers are not forwarded (hyper's HTTP/1 client drops them) */
     }
+    if (s->field_count >= MAX_HEADERS + 8 || s->rs.out_length + name_length + value_length + 2 > MAX_HEAD) {
+        s->fields_too_large = true;
+        return 0;
+    }
+    /* collected in rs.out, unused until the response (see stream_begin) */
+    if (!out_add(&s->rs, (const char *) name, name_length) || !out_add(&s->rs, "", 1)
+        || !out_add(&s->rs, (const char *) value, value_length) || !out_add(&s->rs, "", 1)) {
+        return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    }
+    s->field_count++;
     return 0;
 }
 
 static int h2_on_frame_recv(nghttp2_session *session, const nghttp2_frame *frame, void *user_data)
 {
-    exchange *x = user_data;
-    if (frame->hd.type == NGHTTP2_HEADERS && frame->headers.cat == NGHTTP2_HCAT_REQUEST) {
-        h2_stream *st = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
-        if (st != NULL) {
-            h2_answer(x, frame->hd.stream_id, st); /* hyper runs the service once the head is in */
-        }
+    (void) user_data;
+    if (frame->hd.type != NGHTTP2_HEADERS && frame->hd.type != NGHTTP2_DATA) {
+        return 0;
     }
+    exchange *s = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
+    if (s == NULL) {
+        return 0;
+    }
+    bool end_stream = (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) != 0;
+    if (frame->hd.type == NGHTTP2_HEADERS && frame->headers.cat == NGHTTP2_HCAT_REQUEST) {
+        stream_begin(s, end_stream);
+        return 0;
+    }
+    if (end_stream && s->phase == P_PROXY && !s->rq.body_done) {
+        if (s->rq_chunked_out && !out_append(&s->rq, "0\r\n\r\n", 5)) {
+            return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+        }
+        s->rq.body_done = true;
+        stream_wake(s);
+    }
+    return 0;
+}
+
+static int h2_on_data_chunk_recv(nghttp2_session *session, uint8_t flags, int32_t stream_id, const uint8_t *data, size_t length,
+                                 void *user_data)
+{
+    (void) flags;
+    (void) user_data;
+    exchange *s = nghttp2_session_get_stream_user_data(session, stream_id);
+    if (s == NULL || s->phase != P_PROXY || s->rq.body_done) {
+        nghttp2_session_consume(session, stream_id, length); /* answered already: discarded */
+        return 0;
+    }
+    flow *rq = &s->rq;
+    bool ok;
+    if (s->rq_chunked_out) {
+        char size[24];
+        int n = snprintf(size, sizeof size, "%zx\r\n", length);
+        ok = out_append(rq, size, (size_t) n) && out_add(rq, (const char *) data, length) && out_add(rq, "\r\n", 2);
+    } else {
+        ok = out_append(rq, (const char *) data, length);
+    }
+    if (!ok) {
+        nghttp2_session_consume(session, stream_id, length);
+        return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    }
+    s->unconsumed += length;
+    stream_wake(s);
     return 0;
 }
 
@@ -1291,8 +1838,7 @@ static int h2_on_frame_send(nghttp2_session *session, const nghttp2_frame *frame
     (void) user_data;
     /* answered while the request body is still open: hyper's h2 resets the
      * stream with NO_ERROR (RFC 9113 8.1) once the response ended */
-    if ((frame->hd.type == NGHTTP2_DATA || frame->hd.type == NGHTTP2_HEADERS) && (frame->hd.flags & NGHTTP2_FLAG_END_STREAM)
-        && H2_RESET_OPEN_REQUESTS) {
+    if ((frame->hd.type == NGHTTP2_DATA || frame->hd.type == NGHTTP2_HEADERS) && (frame->hd.flags & NGHTTP2_FLAG_END_STREAM)) {
         int state = nghttp2_session_get_stream_remote_close(session, frame->hd.stream_id);
         if (state == 0) {
             nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, frame->hd.stream_id, NGHTTP2_NO_ERROR);
@@ -1305,8 +1851,10 @@ static int h2_on_stream_close(nghttp2_session *session, int32_t stream_id, uint3
 {
     (void) error_code;
     (void) user_data;
-    free(nghttp2_session_get_stream_user_data(session, stream_id));
-    nghttp2_session_set_stream_user_data(session, stream_id, NULL);
+    exchange *s = nghttp2_session_get_stream_user_data(session, stream_id);
+    if (s != NULL) {
+        stream_close(s);
+    }
     return 0;
 }
 
@@ -1321,6 +1869,7 @@ static bool h2_start(exchange *x)
         nghttp2_session_callbacks_set_on_begin_headers_callback(h2_callbacks, h2_on_begin_headers);
         nghttp2_session_callbacks_set_on_header_callback(h2_callbacks, h2_on_header);
         nghttp2_session_callbacks_set_on_frame_recv_callback(h2_callbacks, h2_on_frame_recv);
+        nghttp2_session_callbacks_set_on_data_chunk_recv_callback(h2_callbacks, h2_on_data_chunk_recv);
         nghttp2_session_callbacks_set_on_frame_send_callback(h2_callbacks, h2_on_frame_send);
         nghttp2_session_callbacks_set_on_stream_close_callback(h2_callbacks, h2_on_stream_close);
     }
@@ -1329,6 +1878,7 @@ static bool h2_start(exchange *x)
         return false;
     }
     nghttp2_option_set_max_reserved_remote_streams(option, 0);
+    nghttp2_option_set_no_auto_window_update(option, 1); /* see stream_consume */
     int rc = nghttp2_session_server_new2(&x->h2, h2_callbacks, x, option);
     nghttp2_option_del(option);
     if (rc != 0) {
@@ -1341,7 +1891,6 @@ static bool h2_start(exchange *x)
         {NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, H2_WINDOW},
         {NGHTTP2_SETTINGS_MAX_FRAME_SIZE, 16384},
         {NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE, 16384},
-        {NGHTTP2_SETTINGS_ENABLE_CONNECT_PROTOCOL, 1},
     };
     nghttp2_submit_settings(x->h2, NGHTTP2_FLAG_NONE, settings, sizeof settings / sizeof settings[0]);
     x->phase = P_H2;
@@ -1349,10 +1898,12 @@ static bool h2_start(exchange *x)
     return true;
 }
 
-/* Feeds the client's bytes, queues nghttp2's output. False: x was freed. */
+/* Feeds the client's bytes, moves the marked streams, queues nghttp2's
+ * output. False: x was freed. */
 static bool h2_pump(exchange *x)
 {
     flow *rq = &x->rq, *rs = &x->rs;
+    x->h2_pumping = true;
     if (rq->start < rq->end) {
         ssize_t used = nghttp2_session_mem_recv(x->h2, (const uint8_t *) rq->buf + rq->start, rq->end - rq->start);
         if (used < 0) {
@@ -1374,7 +1925,16 @@ static bool h2_pump(exchange *x)
         nghttp2_submit_goaway(x->h2, NGHTTP2_FLAG_NONE, nghttp2_session_get_last_proc_stream_id(x->h2), NGHTTP2_NO_ERROR,
                               NULL, 0);
     }
-    for (;;) {
+    for (int round = 0; round < 64; round++) {
+        if (x->h2_wake) {
+            x->h2_wake = false;
+            for (exchange *s = x->streams; s != NULL; s = s->sibling) {
+                if (s->wake) {
+                    s->wake = false;
+                    stream_step(s);
+                }
+            }
+        }
         if (rs->out_sent == rs->out_length) {
             rs->out_sent = rs->out_length = 0;
         }
@@ -1398,14 +1958,18 @@ static bool h2_pump(exchange *x)
             exchange_abort(x);
             return false;
         }
-        if (moved == 0 || rs->out_sent < rs->out_length || !nghttp2_session_want_write(x->h2)) {
+        if (rs->out_sent < rs->out_length || (!x->h2_wake && (moved == 0 || !nghttp2_session_want_write(x->h2)))) {
             break;
         }
     }
+    x->h2_pumping = false;
     bool output_left = rs->out_sent < rs->out_length;
     if (!output_left && (rq->eof || (!nghttp2_session_want_read(x->h2) && !nghttp2_session_want_write(x->h2)))) {
         exchange_free(x);
         return false;
+    }
+    if (x->h2_wake) {
+        mark_dirty(x);
     }
     update_interest(x);
     return true;
@@ -1473,7 +2037,7 @@ static bool pump(exchange *x)
             return false;
         }
         if (x->phase == P_PROXY || x->phase == P_TUNNEL) {
-            classify(rq);
+            classify(rq, NULL, NULL);
             if (rq->error) {
                 x->close_after = true;
                 if (!x->response_started) {
@@ -1550,7 +2114,7 @@ static bool pump(exchange *x)
                     }
                 }
             } else {
-                classify(rs);
+                classify(rs, NULL, NULL);
             }
             if (rs->error) {
                 exchange_abort(x);
@@ -1723,6 +2287,15 @@ static void on_accept(void)
 
 void pamc_ingress_reap(void)
 {
+    while (dirty_list != NULL) {
+        exchange *x = dirty_list;
+        dirty_list = x->dirty_next;
+        x->dirty_next = NULL;
+        x->h2_dirty = false;
+        if (!x->dead && x->h2 != NULL) {
+            h2_pump(x);
+        }
+    }
     while (graveyard != NULL) {
         exchange *x = graveyard;
         graveyard = x->next;
@@ -1747,6 +2320,13 @@ void pamc_ingress_event(cp_handle *handle, uint32_t events)
         exchange *x = (exchange *) ((char *) handle - offsetof(exchange, backend));
         if (!x->dead && x->backend.fd >= 0) {
             on_backend(x, events);
+        }
+        break;
+    }
+    case K_STREAM_BACKEND: {
+        exchange *s = (exchange *) ((char *) handle - offsetof(exchange, backend));
+        if (!s->dead && s->backend.fd >= 0) {
+            on_stream_backend(s, events);
         }
         break;
     }
