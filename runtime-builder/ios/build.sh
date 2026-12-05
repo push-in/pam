@@ -329,6 +329,24 @@ build_engine_slice() {
     xcrun libtool -static -o "${archive}" "${objects}"/*.o
 }
 
+# The marker `pam mobile` compares with its pam-native sources (SDK version,
+# protocol and engine fingerprints), as pam-native's scripts/build-ios-engine.sh
+# writes it: without it the CLI looks for a prebuilt engine release asset.
+write_engine_marker() {
+    local engine_root=${pam_root}/pam-native
+    local version protocol engine
+    version=$(sed -n "s/.*SDK_VERSION = '\\([^']*\\)'.*/\\1/p" "${engine_root}/packages/native/src/Protocol.php")
+    test -n "${version}" || {
+        echo "Cannot read SDK_VERSION from ${engine_root}/packages/native/src/Protocol.php" >&2
+        return 1
+    }
+    protocol=$(shasum -a 256 "${engine_root}/engine/include/pam_native_keys.h" | cut -c1-16)
+    engine=$(cd "${engine_root}" && find engine/include engine/src native/pam_native_engine.h -type f \
+        | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16)
+    printf '%s\nprotocol=%s\nengine=%s\n' "${version}" "${protocol}" "${engine}" \
+        >"$1/pam-native-engine-version"
+}
+
 build_tvos_engine_slice() {
     build_engine_slice "$1"
 }
@@ -500,6 +518,7 @@ if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-simulator ]]; then
     rm -rf -- "${tv_destination}/PamPhp.xcframework" "${tv_destination}/PamNativeEngine.xcframework"
     xcodebuild -create-xcframework "${php_slices[@]}" -output "${tv_destination}/PamPhp.xcframework"
     xcodebuild -create-xcframework "${engine_slices[@]}" -output "${tv_destination}/PamNativeEngine.xcframework"
+    write_engine_marker "${tv_destination}/PamNativeEngine.xcframework"
     python3 - "${tv_destination}/runtime.json" "${tv_architectures[*]}" <<PY
 import json
 import sys
@@ -544,6 +563,7 @@ if [[ ${slice_selector} == all || ${slice_selector} == ios ]]; then
         -library "$(engine_archive aarch64-apple-ios)" -headers "${pam_root}/pam-native/native" \
         -library "${simulator}/engine/libpam_native_engine.a" -headers "${pam_root}/pam-native/native" \
         -output "${destination}/PamNativeEngine.xcframework"
+    write_engine_marker "${destination}/PamNativeEngine.xcframework"
     python3 - "${destination}/runtime.json" <<PY
 import json
 manifest = {
