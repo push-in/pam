@@ -396,9 +396,11 @@ static void client_to_app(relay *r)
     }
 }
 
-static void app_to_client(relay *r)
+/* Worker data -> TLS records in relay->out. true when it took any. */
+static bool app_to_client(relay *r)
 {
     char plain[RECORD_SIZE];
+    bool took = false;
     while (!r->app_eof && !r->failed && r->out_length - r->out_offset < RELAY_LIMIT) {
         ssize_t got = recv(r->app, plain, sizeof plain, 0);
         if (got < 0) {
@@ -406,7 +408,7 @@ static void app_to_client(relay *r)
                 continue;
             }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                return;
+                return took;
             }
             r->app_eof = true;
             break;
@@ -419,8 +421,9 @@ static void app_to_client(relay *r)
         ERR_clear_error();
         if (SSL_write_ex(r->ssl, plain, (size_t) got, &written) != 1 || written != (size_t) got) {
             r->failed = true; /* the BIO never blocks: a short write is fatal */
-            return;
+            return took;
         }
+        took = true;
     }
     if (r->app_eof && !r->shutdown_sent && !r->failed) {
         r->shutdown_sent = true;
@@ -428,6 +431,7 @@ static void app_to_client(relay *r)
         SSL_shutdown(r->ssl); /* close_notify; never waits for the client's */
         r->deadline_ms = now_ms() + LINGER_MS;
     }
+    return took;
 }
 
 /*
@@ -436,6 +440,9 @@ static void app_to_client(relay *r)
  * share one send. The session tickets written at the end of the handshake
  * wait for the response when the request came with the client's Finished
  * (rustls does the same): the client then gets one segment less to read.
+ * They wait only for the worker's first bytes: once any arrived they all go
+ * out, since the worker may need more from the client before it answers (an
+ * HTTP/2 upload past the initial window waits for SETTINGS/WINDOW_UPDATE).
  */
 static void relay_pump(relay *r)
 {
@@ -468,8 +475,8 @@ static void relay_pump(relay *r)
     }
     r->forwarded = false;
     client_to_app(r);
-    app_to_client(r);
-    hold = hold && r->forwarded && !r->app_eof && !r->client_eof && !r->failed;
+    bool replied = app_to_client(r);
+    hold = hold && r->forwarded && !replied && !r->app_eof && !r->client_eof && !r->failed;
     if (!hold && !r->failed && !flush_out(r)) {
         r->failed = true;
     }

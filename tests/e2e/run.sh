@@ -574,8 +574,8 @@ run_request_block() {
             rm -f "$rdir/body" "$rdir/headers"
             local version
             read -r status version < <("${curl_base[@]}" "${args[@]}" "$base$path" 2>"$rdir/curl.err")
-            # no response at all: curl's own error explains the failure
-            [ "${status:-000}" != 000 ] || http_fail "curl: $(tail -c 300 "$rdir/curl.err" | tr '\n' ' ')"
+            # no response at all (unless expected): curl's own error explains the failure
+            [ "${status:-000}" != 000 ] || [ "$(block_value status || true)" = 000 ] || http_fail "curl: $(tail -c 300 "$rdir/curl.err" | tr '\n' ' ')"
             check_protocol "${version:-}"
             [ -f "$rdir/body" ] || : > "$rdir/body"
             [ -f "$rdir/headers" ] || : > "$rdir/headers"
