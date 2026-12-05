@@ -19,8 +19,8 @@ edge-test: $(BUILD)/edge_test
 
 $(BUILD)/edge_test: $(EDGE_TEST_SOURCES) src/edge.h
 	mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(EDGE_TEST_SOURCES) -o $@ $(LDFLAGS) -Wl,-rpath,$(PHP_DIST)/lib -L$(PHP_DIST)/lib \
-		-l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(wildcard $(BROTLI_LIBDIR)/libbrotlidec.a) $(BROTLI_STATIC) \
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(EDGE_TEST_SOURCES) $(TEST_COMPAT) -o $@ $(LDFLAGS) \
+		$(TEST_SSL) $(TEST_ZLIB) $(wildcard $(BROTLI_LIBDIR)/libbrotlidec.a) $(BROTLI_STATIC) \
 		-lpthread -lm
 
 .PHONY: edge-test

@@ -20,6 +20,13 @@ LDFLAGS += -Wl,-O1 -Wl,--as-needed -Wl,-rpath,'$$ORIGIN/../lib'
 BUILD := build
 OBJ := $(BUILD)/obj
 SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c hooks.c install_root.c
+# Link inputs of the C unit tests (mk/*.mk): OpenSSL, libcrypto and zlib from
+# PHP_DIST; mk/darwin.inc swaps them for the SDK's static OpenSSL, the system
+# zlib and the Darwin layer (TEST_COMPAT).
+TEST_SSL = -Wl,-rpath,$(PHP_DIST)/lib -L$(PHP_DIST)/lib -l:libssl.so.3 -l:libcrypto.so.3
+TEST_CRYPTO = -Wl,-rpath,$(PHP_DIST)/lib -L$(PHP_DIST)/lib -l:libcrypto.so.3
+TEST_ZLIB = -l:libz.so.1
+TEST_COMPAT =
 # feature modules add themselves here (one file per module, no edits to this Makefile)
 -include mk/*.mk
 # 0 drops native/fiber_stack_pool.c (macOS, mk/darwin.inc)

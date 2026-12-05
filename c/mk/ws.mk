@@ -10,7 +10,7 @@ ws-test: $(BUILD)/bin/ws_test
 
 $(BUILD)/bin/ws_test: tests/ws_test.c $(OBJ)/ws_util.o $(OBJ)/jsondom.o
 	mkdir -p $(BUILD)/bin
-	$(CC) $(CFLAGS) $(WARN) -Isrc tests/ws_test.c $(OBJ)/ws_util.o $(OBJ)/jsondom.o -o $@ \
-	    $(LDFLAGS) $(PHP_DIST)/lib/libcrypto.so.3
+	$(CC) $(CFLAGS) $(WARN) -Isrc tests/ws_test.c $(OBJ)/ws_util.o $(OBJ)/jsondom.o $(TEST_COMPAT) -o $@ \
+	    $(LDFLAGS) $(TEST_CRYPTO)
 
 .PHONY: ws-test

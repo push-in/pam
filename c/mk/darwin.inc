@@ -31,6 +31,17 @@ EXTRA_LIBS := $(filter-out -l:% %.a,$(EXTRA_LIBS)) \
               $(wildcard $(OPENSSL_PREFIX)/lib/libssl.a $(OPENSSL_PREFIX)/lib/libcrypto.a) \
               $(DARWIN_DEPS)/lib/libnghttp2.a $(DARWIN_DEPS)/lib/libbrotlienc.a $(DARWIN_DEPS)/lib/libbrotlicommon.a
 
+# The C unit tests link the SDK's static OpenSSL, the system zlib, the static
+# brotli decoder (c/tools/build-darwin-deps.sh) and the Darwin layer.
+BROTLI_LIBDIR := $(DARWIN_DEPS)/lib
+BROTLI_STATIC := $(DARWIN_DEPS)/lib/libbrotlienc.a $(DARWIN_DEPS)/lib/libbrotlicommon.a
+TEST_SSL = $(OPENSSL_PREFIX)/lib/libssl.a $(OPENSSL_PREFIX)/lib/libcrypto.a
+TEST_CRYPTO = $(OPENSSL_PREFIX)/lib/libcrypto.a
+TEST_ZLIB = -lz
+TEST_COMPAT = $(OBJ)/compat_darwin.o
+$(BUILD)/edge_test $(BUILD)/tests/shared_test $(BUILD)/tests/pg_test $(BUILD)/tests/upload_test \
+$(BUILD)/bin/cluster_tasks_test $(BUILD)/bin/control-test $(BUILD)/bin/ws_test: $(OBJ)/compat_darwin.o
+
 darwin-compat-test: $(BUILD)/tests/darwin_compat_test
 	$(BUILD)/tests/darwin_compat_test
 

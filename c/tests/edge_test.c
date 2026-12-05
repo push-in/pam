@@ -1046,22 +1046,22 @@ static edge_headers *app_headers(int response, test_headers *h)
 }
 
 /* Observed fields: scheme|host|path|query|forwarded|cookie|authorization|tenant|language */
-enum { O_SCHEME, O_HOST, O_PATH, O_QUERY, O_FORWARDED, O_COOKIE, O_AUTHORIZATION, O_TENANT, O_LANGUAGE, O_COUNT };
+enum { OBS_SCHEME, OBS_HOST, OBS_PATH, OBS_QUERY, OBS_FORWARDED, OBS_COOKIE, OBS_AUTHORIZATION, OBS_TENANT, OBS_LANGUAGE, OBS_COUNT };
 
-static void observed_text(char fields[O_COUNT][160], int response, bool blank_unvaried, edge_buf *out)
+static void observed_text(char fields[OBS_COUNT][160], int response, bool blank_unvaried, edge_buf *out)
 {
-    bool varies[O_COUNT] = {0};
+    bool varies[OBS_COUNT] = {0};
     if (response == R_VARY_TENANT) {
-        varies[O_TENANT] = true;
+        varies[OBS_TENANT] = true;
     } else if (response == R_VARY_LANGUAGE_TENANT) {
-        varies[O_TENANT] = varies[O_LANGUAGE] = true;
+        varies[OBS_TENANT] = varies[OBS_LANGUAGE] = true;
     } else if (response == R_VARY_COOKIE) {
-        varies[O_COOKIE] = true;
+        varies[OBS_COOKIE] = true;
     } else if (response == R_VARY_AUTHORIZATION) {
-        varies[O_AUTHORIZATION] = true;
+        varies[OBS_AUTHORIZATION] = true;
     }
-    for (int i = 0; i < O_COUNT; i++) {
-        bool blank = blank_unvaried && i >= O_COOKIE && !varies[i];
+    for (int i = 0; i < OBS_COUNT; i++) {
+        bool blank = blank_unvaried && i >= OBS_COOKIE && !varies[i];
         edge_buf_printf(out, "%s\x02", blank ? "_" : fields[i]);
     }
 }
@@ -1113,14 +1113,14 @@ static void run_model(uint64_t seed, int operations, const model_config *model, 
         }
         test_headers request = {0};
         size_t count = 0;
-        char fields[O_COUNT][160];
+        char fields[OBS_COUNT][160];
         memset(fields, 0, sizeof fields);
         struct { const char *name; const char *const *values; size_t value_count; size_t percent; int field; } maybe[] = {
-            {"cookie", (const char *const[]) {"session=alice", "session=bob", "session=carol; theme=dark", ""}, 4, 40, O_COOKIE},
-            {"authorization", (const char *const[]) {"Bearer alice", "Bearer bob", "Basic Y2Fyb2w6eA=="}, 3, 25, O_AUTHORIZATION},
-            {"x-tenant", (const char *const[]) {"acme", "globex", "ACME"}, 3, 40, O_TENANT},
-            {"accept-language", (const char *const[]) {"en", "pt-BR", "en, pt"}, 3, 40, O_LANGUAGE},
-            {"x-forwarded-host", (const char *const[]) {"evil.test", "example.com"}, 2, 10, O_FORWARDED},
+            {"cookie", (const char *const[]) {"session=alice", "session=bob", "session=carol; theme=dark", ""}, 4, 40, OBS_COOKIE},
+            {"authorization", (const char *const[]) {"Bearer alice", "Bearer bob", "Basic Y2Fyb2w6eA=="}, 3, 25, OBS_AUTHORIZATION},
+            {"x-tenant", (const char *const[]) {"acme", "globex", "ACME"}, 3, 40, OBS_TENANT},
+            {"accept-language", (const char *const[]) {"en", "pt-BR", "en, pt"}, 3, 40, OBS_LANGUAGE},
+            {"x-forwarded-host", (const char *const[]) {"evil.test", "example.com"}, 2, 10, OBS_FORWARDED},
             {"accept-encoding", (const char *const[]) {"gzip", "br", "identity"}, 3, 40, -1},
         };
         for (size_t m = 0; m < sizeof maybe / sizeof maybe[0]; m++) {
@@ -1149,16 +1149,16 @@ static void run_model(uint64_t seed, int operations, const model_config *model, 
         }
         request.view.items = request.items;
         request.view.count = count;
-        snprintf(fields[O_SCHEME], sizeof fields[0], "%s", scheme);
+        snprintf(fields[OBS_SCHEME], sizeof fields[0], "%s", scheme);
         for (size_t i = 0; i <= strlen(host); i++) {
             char c = host[i];
-            fields[O_HOST][i] = (char) (c >= 'A' && c <= 'Z' ? c + 32 : c);
+            fields[OBS_HOST][i] = (char) (c >= 'A' && c <= 'Z' ? c + 32 : c);
         }
-        snprintf(fields[O_PATH], sizeof fields[0], "%s", path);
+        snprintf(fields[OBS_PATH], sizeof fields[0], "%s", path);
         edge_buf php = {0};
         edge_buf_reserve(&php, 0);
         php_query(query, &php);
-        snprintf(fields[O_QUERY], sizeof fields[0], "%s", php.data);
+        snprintf(fields[OBS_QUERY], sizeof fields[0], "%s", php.data);
         edge_buf_free(&php);
         const char *method = chance(10) ? "HEAD" : "GET";
         if (edge_request_key(&config.requests, method, strlen(method), scheme, host, strlen(host), path, strlen(path),
@@ -1175,9 +1175,9 @@ static void run_model(uint64_t seed, int operations, const model_config *model, 
             CHECK(storable(response));
             edge_buf served = {0}, expected = {0};
             /* stored observed text, then re-blank both with this response's Vary */
-            char stored_fields[O_COUNT][160];
+            char stored_fields[OBS_COUNT][160];
             const char *at = stored;
-            for (int i = 0; i < O_COUNT; i++) {
+            for (int i = 0; i < OBS_COUNT; i++) {
                 const char *end = strchr(at, '\x02');
                 snprintf(stored_fields[i], sizeof stored_fields[i], "%.*s", (int) (end - at), at);
                 at = end + 1;
@@ -1190,12 +1190,12 @@ static void run_model(uint64_t seed, int operations, const model_config *model, 
                 fprintf(stderr, "  served %s\n  wanted %s\n", served.data, expected.data);
             }
             if (!config.requests.allow_cookies) {
-                CHECK(strcmp(fields[O_COOKIE], "None") == 0);
-                CHECK(strcmp(stored_fields[O_COOKIE], "None") == 0);
+                CHECK(strcmp(fields[OBS_COOKIE], "None") == 0);
+                CHECK(strcmp(stored_fields[OBS_COOKIE], "None") == 0);
             }
             if (!config.requests.allow_authorization) {
-                CHECK(strcmp(fields[O_AUTHORIZATION], "None") == 0);
-                CHECK(strcmp(stored_fields[O_AUTHORIZATION], "None") == 0);
+                CHECK(strcmp(fields[OBS_AUTHORIZATION], "None") == 0);
+                CHECK(strcmp(stored_fields[OBS_AUTHORIZATION], "None") == 0);
             }
             edge_rendered rendered;
             CHECK(edge_cache_render(cache, entry, "HIT", &request.view, now, &rendered));

@@ -68,6 +68,7 @@ archive libnghttp2 "$nghttp2"/lib/*.c
 FLAGS="-I$brotli/c/include"
 archive libbrotlicommon "$brotli"/c/common/*.c
 archive libbrotlienc "$brotli"/c/enc/*.c
+archive libbrotlidec "$brotli"/c/dec/*.c   # the edge unit test decodes
 cp -R "$brotli/c/include/brotli" "$OUT/include/"
 cp "$nghttp2"/lib/includes/nghttp2/*.h "$OUT/include/nghttp2/"
 printf 'nghttp2 %s\nbrotli %s\narchs %s\n' "$NGHTTP2_VERSION" "$BROTLI_VERSION" "$ARCHS" > "$OUT/BUILD-INFO"
