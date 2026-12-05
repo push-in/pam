@@ -17,7 +17,7 @@ use Pam\Cli\Project;
 final class Scaffold
 {
     /** Version written as `replace` for source-checkout PAM Native packages (PAMC_VERSION). */
-    private const PAM_VERSION = '3.0.0-dev';
+    private const PAM_VERSION = '3.0.0';
 
     public static function raw(string $directory, bool $socket): void
     {

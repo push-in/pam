@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+## 3.0.0 - 2026-12-05
+
+PAM is C and PHP only. The Rust implementation (the `pam` crate, `Cargo.*`, `build.rs`,
+`deny.toml`, `fuzz/` and every `.rs` file) is removed; building, testing and releasing PAM needs
+a C compiler, the PHP Embed SDK and Composer, and no Rust toolchain. The major version marks the
+new implementation and the new release archive layout; the command line, `pam.json`, the PHP
+APIs and the HTTP behaviour stay those of 2.2.28 (CLI parity harness `c/tools/cli-parity.py`:
+2,951 argument lists, no difference in stdout, stderr, exit code or written files besides 23
+reworded `pam doctor` texts).
+
+- The runtime is the C core in `c/src` with the PHP Embed SAPI: HTTP/1.1, HTTP/2 (TLS and h2c),
+  HTTP/3, TLS, WebSocket, the cluster supervisor, the admin plane, the ingress and the process
+  manager. The CLI is PHP (`c/cli`) running inside it; the hot tooling commands are answered in
+  C. Against Rust 2.2.27 it is faster on every measured row (HTTP/1.1 1.03x to 1.98x, HTTP/3
+  1.35x to 1.73x, TLS up to 2.59x, WebSocket 1.22x to 1.30x, Laravel 1.05x to 1.08x, tooling
+  2.5x to 13.7x, `pam start` reload 3.68x) and uses 1.3x to 1.8x less memory; see
+  `docs/benchmarks-rustless.md`.
+- **Release archive layout:** on Linux x86_64, `bin/pam` is a ~1 MB C front, PHP is linked into
+  `libexec/pam-engine` (static PHP 8.5 with PGO and LTO) and ICU's data is
+  `share/pam/icu`; there is no `lib/libphp.so` in that archive any more. Linux aarch64 keeps the
+  shared layout (`lib/libphp.so`), macOS ships `bin/pam` with `lib/libphp.dylib`. `bin/pam-run`
+  and `bin/php` stay the entry points.
+- HTTP/3 ships on every target: OpenSSL 3.5 is linked statically (a private copy on Linux
+  aarch64, the PHP SDK's on macOS).
+- **Behaviour change:** an h2c request on the ingress (`--ingress-address`) is proxied to the
+  pool over HTTP/2. The Rust ingress answered every h2c stream with 503.
+- The 2.2.28 fixes are part of the C runtime and CLI: bundled PHP configuration in `pam build`,
+  probes run from `/`, `sources` for `pam format` and `pam lint`, `pam dev` stops its runtime on
+  `SIGTERM`/`SIGHUP` (and with `PR_SET_PDEATHSIG` on Linux), task workers in `desiredWorkers`,
+  `bin/pam-run` in `pam startup` units, the symlinked `pam start` entry resolved per generation
+  and CORS preflights passed to the application unless `corsOrigins` is set.
+- The bundled PAM Native SDK is 1.55.0 (the C engine): the Android runtime bundle carries the
+  PHP runtimes only and every app compiles the engine with CMake; `pam init` reads a local
+  SDK's version from `Protocol::SDK_VERSION`.
+- CI: `release-build.yml` builds, tests and packages the release matrix (linux-x86_64,
+  linux-aarch64, macos-arm64, macos-x86_64, unit tests and the full e2e suite on each, and an
+  HTTP/1.1, h2 and HTTP/3 smoke of each archive). `release.yml` calls it on the tag and attests
+  the archives in its own job (the attestations keep `release.yml` as signer workflow);
+  `platform-validation.yml` calls it on pull requests and installs every archive on a clean
+  runner, without attesting or publishing anything.
+- `compat/laravel-smoke` locks Laravel 13.45 (`laravel/framework` advisories below 13.44.1).
 - Nimbus 0.8.1 adds generic extension points: `App::aliasMiddleware()` (route middleware
   `name:a,b`), `ArcanoManager::observe()` with `Database\EntityObserver` (entities written by
   `entityManager()`), and `AuthRoutes(extensions: [...])`. New packages on top of them, all 0.8.0:
