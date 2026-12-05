@@ -910,12 +910,13 @@ size_t edge_cache_purge(edge_cache *cache, const edge_purge *purges, size_t coun
 /* Creates the directories above `path`; on failure `copy` holds the parent. */
 static int mkdir_parents(const char *path, char *copy, size_t size)
 {
-    if (strlen(path) >= size) {
+    size_t length = strlen(path);
+    if (length >= size) {
         errno = ENAMETOOLONG;
         snprintf(copy, size, "%s", path);
         return -1;
     }
-    strcpy(copy, path);
+    memcpy(copy, path, length + 1);
     char *slash = strrchr(copy, '/');
     if (slash == NULL || slash == copy) {
         return 0;
