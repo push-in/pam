@@ -47,10 +47,23 @@ Push the `vX.Y.Z` tag from the merged release commit on `main`.
 
 ## 3. Mirrors and Packagist
 
-- [ ] After the GitHub release exists, publish the splits:
-      `gh workflow run composer-packages.yml -R push-in/pam -f release_tag=vX.Y.Z -f publish=true`.
-      Packages released on their own use **Independent Composer package release**
-      (`composer-package-release.yml`), in dependency order.
+Each mirror has its own version line (for example `pushinbr/nimbus` 0.x while
+PAM is 3.x). The PAM tag only picks the monorepo commit to split; a mirror is
+tagged with its package version, the first dated heading of
+`packages/<dir>/CHANGELOG.md`, and never with the PAM tag.
+
+- [ ] Dry run first. Locally: `scripts/package-release.sh plan --remote` lists
+      every mirror, the tag it would get and whether that version already
+      exists (`skip (exists)`). In CI:
+      `gh workflow run composer-packages.yml -R push-in/pam -f release_tag=vX.Y.Z -f publish=false`
+      writes the same plan to the run summary. No mirror may show the PAM tag
+      unless its own changelog says that version.
+- [ ] Only packages with a new dated changelog heading show `publish`. Then
+      run the same command with `-f publish=true`. Mirrors that already have
+      their version are skipped untouched; a mirror whose `main` has commits
+      the split does not have fails without pushing (reconcile it first, never
+      force it). Packages released on their own use **Independent Composer
+      package release** (`composer-package-release.yml`), in dependency order.
 - [ ] Check that Packagist shows the new tags (`composer show -a pushinbr/<name>`);
       trigger an update from the Packagist package page if a webhook missed it.
 - [ ] Run a public Composer dry run of the skeleton
@@ -60,7 +73,8 @@ Push the `vX.Y.Z` tag from the merged release commit on `main`.
 ## Security settings on the mirrors
 
 Mirrors are pure split outputs (the `main` branch is fast-forwarded to the
-split commit), so workflows and `SECURITY.md` live in `packages/<dir>/` in this
+split commit; do not merge pull requests on a mirror, or its `main` diverges
+from the split and the next publication stops), so workflows and `SECURITY.md` live in `packages/<dir>/` in this
 repository. Dependabot alerts, secret scanning with push protection and private
 vulnerability reporting are enabled on each mirror; reports are redirected to
 `push-in/pam` by each package's `SECURITY.md`.
