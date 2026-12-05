@@ -58,6 +58,77 @@ validate_map() {
     if grep -Fq 'secrets[' "${repository_root}"/.github/workflows/*.yml; then
         fail "workflows must reference secrets explicitly, not with secrets[...]"
     fi
+
+    # Each mirror has its own SemVer line. The PAM release tag selects the
+    # monorepo commit to split; it must never become a mirror tag (the PAM
+    # v3.0.0 release once tagged every 0.x Nimbus mirror v3.0.0).
+    local bulk_workflow="${repository_root}/.github/workflows/composer-packages.yml"
+    grep -Fq 'refs/tags/${PACKAGE_TAG}' "${bulk_workflow}" ||
+        fail "composer-packages.yml must tag each mirror with its own package version"
+    if grep -Eq 'refs/tags/(\$\{?(RELEASE_TAG|release_tag)|\$\{\{ *(inputs|needs)[.a-z_]*release_tag)' "${bulk_workflow}"; then
+        fail "composer-packages.yml must never push the PAM release tag to a mirror"
+    fi
+}
+
+# vX.Y.Z of the first dated release heading of the package changelog: the
+# package's own version, the same one `pam init` offers for packages/*.
+package_version() {
+    local package_name=$1
+    local package_path
+    package_path=$(package_field "${package_name}" path)
+    local changelog="${repository_root}/${package_path}/CHANGELOG.md"
+    test -f "${changelog}" ||
+        fail "${package_name} has no ${package_path}/CHANGELOG.md to read its version from"
+
+    local version
+    version=$(
+        sed -n -E 's/^## \[?v?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)\]? - [0-9]{4}-[0-9]{2}-[0-9]{2}$/\1/p' \
+            "${changelog}" | head -n 1
+    )
+    test -n "${version}" ||
+        fail "${package_name} changelog has no dated release heading"
+    printf 'v%s\n' "${version}"
+}
+
+# The bulk matrix: every package with the tag of its own version.
+release_matrix() {
+    validate_map
+    local entries='[]' package_name tag
+    for package_name in $(jq -r '.packages[].name' "${package_map}"); do
+        tag=$(package_version "${package_name}")
+        validate_package_tag "${package_name}" "${tag}" >/dev/null
+        entries=$(
+            jq -c \
+                --arg package_name "${package_name}" \
+                --arg tag "${tag}" \
+                --slurpfile map "${package_map}" \
+                '. + [$map[0].packages[] | select(.name == $package_name) | . + {tag: $tag}]' \
+                <<<"${entries}"
+        )
+    done
+    printf '%s\n' "${entries}"
+}
+
+# Dry run of a bulk publication: which mirror gets which tag. With
+# --remote, versions a mirror already has are reported as skipped.
+release_plan() {
+    local check_remote=${1:-}
+    local owner matrix
+    owner=$(jq -er '.owner' "${package_map}")
+    matrix=$(release_matrix)
+    printf '| Package | Mirror | Tag | Action |\n|---|---|---|---|\n'
+    while IFS=$'\t' read -r package_name repository_name tag; do
+        local action=publish
+        if test "${check_remote}" = --remote; then
+            require_command git
+            if git ls-remote --exit-code --tags \
+                "https://github.com/${owner}/${repository_name}.git" \
+                "refs/tags/${tag}" >/dev/null 2>&1; then
+                action='skip (exists)'
+            fi
+        fi
+        printf '| %s | %s | %s | %s |\n' "${package_name}" "${repository_name}" "${tag}" "${action}"
+    done < <(jq -r '.[] | [.name, .repository, .tag] | @tsv' <<<"${matrix}")
 }
 
 validate_packages() {
@@ -256,8 +327,17 @@ command_name=${1:-}
 case "${command_name}" in
     matrix)
         require_command jq
-        validate_map
-        jq -c '.packages' "${package_map}"
+        release_matrix
+        ;;
+    package-version)
+        test "$#" -eq 2 || fail "usage: $0 package-version <composer-package>"
+        require_command jq
+        package_version "$2"
+        ;;
+    plan)
+        test "$#" -le 2 || fail "usage: $0 plan [--remote]"
+        require_command jq
+        release_plan "${2:-}"
         ;;
     package-matrix)
         test "$#" -eq 2 || fail "usage: $0 package-matrix <composer-package>"
@@ -287,6 +367,6 @@ case "${command_name}" in
         verify_split "$2" "$3"
         ;;
     *)
-        fail "usage: $0 {matrix|package-matrix|validate|validate-tag|validate-package-tag|split|verify-split}"
+        fail "usage: $0 {matrix|package-version|plan|package-matrix|validate|validate-tag|validate-package-tag|split|verify-split}"
         ;;
 esac

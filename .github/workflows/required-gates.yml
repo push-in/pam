@@ -123,6 +123,7 @@ jobs:
           scripts/package-release.sh validate-package-tag pushinbr/nimbus v0.1.0
           scripts/package-release.sh validate-package-tag pushinbr/nimbus-skeleton v0.1.0
           scripts/package-release.sh validate-package-tag pushinbr/nimbus-rector v0.1.0
+          scripts/test-package-release-tags.sh
           scripts/package-release.sh validate-package-tag pushinbr/nimbus v0.8.0
           scripts/package-release.sh validate-package-tag pushinbr/nimbus-full v0.8.0
           test "$(scripts/package-release.sh package-matrix pushinbr/nimbus | jq 'length')" -eq 1
