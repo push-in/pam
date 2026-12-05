@@ -224,6 +224,9 @@ final class Bundle
     /** The libphp the binary loads, from `ldd` (null when PHP is linked in). */
     private static function linkedPhpLibrary(string $executable): ?string
     {
+        if (PHP_OS_FAMILY === 'Darwin') {
+            return self::linkedPhpDylib($executable);
+        }
         $result = Runtime::capture(['ldd', $executable], null, 1 << 20);
         if ($result['code'] === -1) {
             throw Runtime::fail('cannot inspect linked libraries with ldd: ' . $result['stderr']);
@@ -243,6 +246,42 @@ final class Bundle
             $path = preg_split('/\s+/', trim($parts[1]))[0] ?? '';
             $real = $path === '' ? null : Files::canonical($path);
             return $real !== null && is_file($real) ? $real : null;
+        }
+        return null;
+    }
+
+    /**
+     * macOS: the libphp.dylib `otool -L` lists, resolved like dyld does for
+     * the paths PAM links with (@rpath is @loader_path/../lib, c/mk/darwin.inc).
+     */
+    private static function linkedPhpDylib(string $executable): ?string
+    {
+        $result = Runtime::capture(['otool', '-L', $executable], null, 1 << 20);
+        if ($result['code'] === -1) {
+            throw Runtime::fail('cannot inspect linked libraries with otool: ' . $result['stderr']);
+        }
+        if ($result['code'] !== 0) {
+            throw Runtime::fail('otool failed: ' . $result['stderr']);
+        }
+        $directory = dirname($executable);
+        foreach (array_slice(explode("\n", $result['stdout']), 1) as $line) {
+            $path = preg_split('/\s+\(/', trim($line), 2)[0] ?? '';
+            if (!str_starts_with(basename($path), 'libphp')) {
+                continue;
+            }
+            $candidates = match (true) {
+                str_starts_with($path, '@rpath/') => [$directory . '/../lib/' . substr($path, 7), $directory . '/' . substr($path, 7)],
+                str_starts_with($path, '@loader_path/') => [$directory . '/' . substr($path, 13)],
+                str_starts_with($path, '@executable_path/') => [$directory . '/' . substr($path, 17)],
+                default => [$path],
+            };
+            foreach ($candidates as $candidate) {
+                $real = Files::canonical($candidate);
+                if ($real !== null && is_file($real)) {
+                    return $real;
+                }
+            }
+            return null;
         }
         return null;
     }

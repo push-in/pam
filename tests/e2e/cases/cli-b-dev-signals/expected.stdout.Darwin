@@ -1,0 +1,3 @@
+SIGTERM: up=yes exit=0 port released=yes last event=8
+SIGHUP: up=yes exit=0 port released=yes last event=8
+SIGKILL: exit=137 port released=yes
