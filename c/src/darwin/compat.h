@@ -126,6 +126,13 @@ static inline int sched_getaffinity(pid_t pid, size_t size, cpu_set_t *set)
 
 /* ---- glibc string helpers ---- */
 
+/* glibc's explicit_bzero: a memset the compiler cannot drop (secrets). */
+static inline void explicit_bzero(void *buffer, size_t length)
+{
+    void *(*const volatile wipe)(void *, int, size_t) = memset;
+    wipe(buffer, 0, length);
+}
+
 /* The message without locale; NULL for an unknown number. */
 static inline const char *strerrordesc_np(int error)
 {

@@ -186,12 +186,34 @@ jobs:
           ref: 766dfb0bcd53bc94f13580742485b9f617713201
           path: pam-native
           persist-credentials: false
+      # Pull requests reuse the PHP runtimes of an identical builder and SDK
+      # (the slow part of this job); a release always builds them afresh.
+      - name: Restore the iOS and macOS PHP runtimes (pull requests)
+        id: runtime-cache
+        if: ${{ !inputs.release }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            runtime/macos
+            runtime/ios
+            runtime/tvos
+          key: php-runtimes-${{ matrix.target }}-${{ hashFiles('runtime-builder/ios/**', 'runtime/catalog.json') }}-766dfb0bcd53bc94f13580742485b9f617713201
       - name: Build verified iOS and macOS PHP runtimes
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
         env:
           PAM_RUNTIME_SLICE: ${{ matrix.target == 'macos-arm64' && 'all' || 'macos' }}
         run: |
           runtime-builder/ios/build.sh --php 8.4 "${PAM_RUNTIME_SLICE}"
           runtime-builder/ios/build.sh --php 8.5 "${PAM_RUNTIME_SLICE}"
+      - name: Save the iOS and macOS PHP runtimes (pull requests)
+        if: ${{ !inputs.release && steps.runtime-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            runtime/macos
+            runtime/ios
+            runtime/tvos
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Build PAM for macOS
         env:
           PAM_UPDATE_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_EVIDENCE_KEY_SHA256 }}
