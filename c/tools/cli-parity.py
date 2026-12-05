@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """CLI parity harness: runs the same argv against the C `pam` and the Rust
-reference `pam` 2.2.27 and compares stdout, stderr, exit code and the files
+reference `pam` (a 2.2.x release) and compares stdout, stderr, exit code and the files
 each run wrote.
 
 The argument list is generated from the command catalog (c/cli/src/Catalog.php),
@@ -366,7 +366,7 @@ class Runner:
         for root in self.install_roots:
             text = text.replace(root, "<PAMROOT>")
         text = text.replace(self.root, "<ROOT>")
-        text = re.sub(r"(?<![\w.])v?(3\.0\.0-dev|2\.2\.27)(?![\w.])", "<VER>", text)
+        text = re.sub(r"(?<![\w.])v?(3\.0\.0-dev|2\.2\.\d+)(?![\w.])", "<VER>", text)
         text = re.sub(r"powered by (C|Rust) \+ Embed SAPI\s*", "powered by <IMPL> + Embed SAPI ", text)
         text = re.sub(r" +<VER>│", " <VER>│", text)
         text = re.sub(r" +│", " │", text)
