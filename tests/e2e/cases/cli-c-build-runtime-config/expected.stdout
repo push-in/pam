@@ -1,0 +1,6 @@
+build exit=0
+etc/php.ini bundled
+etc/conf.d/20-precision.ini bundled
+lib/php/extensions/sample.so bundled
+manifest {"phpIni":"etc/php.ini","phpIniScanDirs":["etc/conf.d"],"phpExtensionDir":"lib/php/extensions"}
+bundle exit=0 output=77M|11|extensions

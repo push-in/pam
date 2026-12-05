@@ -1,0 +1,8 @@
+PAM / OCTANE:RELOAD  Start a new PAM Octane generation and drain the old workers.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam octane:reload
+
+EXAMPLES
+  $ pam octane:reload

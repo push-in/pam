@@ -1,0 +1,10 @@
+{
+    "name": "app/product-contracts",
+    "description": "Shared integer-backed contracts for the PAM product workspace.",
+    "version": "1.0.0",
+    "type": "library",
+    "license": "proprietary",
+    "require": {"php": "^8.5"},
+    "autoload": {"psr-4": {"Product\\Contracts\\": "src/"}},
+    "config": {"platform": {"php": "8.5.0"}, "platform-check": true, "sort-packages": true}
+}

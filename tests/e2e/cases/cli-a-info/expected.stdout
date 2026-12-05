@@ -1,0 +1,20 @@
+PAM / PROJECT
+────────────────────────────────────────────────────────────
+
+  Type  PAM Runtime
+  Root  <CASE>
+  Manifest  pam.json
+  PAM  2.2.27
+  Name  demo
+  Version  1.2.3
+
+DEVELOPMENT
+  Artifacts  7 B across 1 files
+  Dev budget  8.0 GiB · state code 1
+  Location  <CASE>
+
+NEXT
+  pam doctor
+  pam dev
+  pam test
+  pam build

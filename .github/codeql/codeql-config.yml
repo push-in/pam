@@ -1,7 +1,8 @@
 name: PAM CodeQL configuration
 
 # Integration tests start servers and print the responses they assert on;
-# rust/log-injection flags every such print. Production code under src/,
-# native/, runtime/, fuzz/ and the workflows stays analysed.
+# log-injection queries flag every such print. Production code under c/,
+# native/, runtime/ and the workflows stays analysed.
 paths-ignore:
   - tests
+  - c/tests

@@ -1,0 +1,8 @@
+
+    <p-screen title="__APP_NAME__" subtitle="Your native PHP application is ready.">
+        <p-card title="Persistent PHP, native UI" subtitle="Type below: the greeting is rendered by PHP.">
+            <p-text-field p-model="$name" label="Your name" placeholder="Ada" clearable="true" />
+            <Text>{{ $name === '' ? 'Hello!' : 'Hello, '.$name.'!' }}</Text>
+            <p-btn label="Native taps: {{ $count }}" block="true" @press="increment" />
+        </p-card>
+    </p-screen>

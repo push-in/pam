@@ -19,7 +19,7 @@ LOAD_CPUSET="${PAM_BENCH_LOAD_CPUSET:-$CPU_SPLIT-$((LOGICAL_CPUS - 1))}"
 export PAM_BENCH_SERVER_CPUSET="$SERVER_CPUSET"
 export PAM_BENCH_LOAD_CPUSET="$LOAD_CPUSET"
 FRANKEN_THREADS=$((WORKERS + 1))
-PAM_BINARY="${PAM_BENCH_BINARY:-$ROOT/target/release/pam}"
+PAM_BINARY="${PAM_BENCH_BINARY:-$ROOT/c/build/bin/pam}"
 export PAM_BENCH_BINARY="$PAM_BINARY"
 FRANKEN_IMAGE="dunglas/frankenphp@sha256:c27a8112bba186ceb309030d356a3474fba1fe66a1855d665cf5e447adf58eaf"
 export PAM_BENCH_FRANKEN_IMAGE="$FRANKEN_IMAGE"
@@ -232,7 +232,7 @@ mkdir -p "$RESULTS"
 find "$RESULTS" -maxdepth 1 -type f -delete
 
 if [[ ! -x "$PAM_BINARY" ]]; then
-    cargo build --release --manifest-path "$ROOT/Cargo.toml"
+    "$ROOT/scripts/build-c.sh"
 fi
 "$PAM_BINARY" "$ROOT/benchmarks/octane/prepare-fixture.php"
 php "$ROOT/benchmarks/octane/metadata.php" "$RESULTS"

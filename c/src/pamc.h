@@ -1,0 +1,182 @@
+/*
+ * PAM C core: the `pam` executable without Rust.
+ *
+ * Process model (Linux): every worker is a single-threaded process that owns
+ * one PHP engine and one event loop. Workers share nothing; the kernel
+ * balances connections between them with SO_REUSEPORT. PHP runs inline on the
+ * loop thread, so a request never crosses a thread or a queue.
+ */
+#ifndef PAMC_H
+#define PAMC_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <sys/types.h>
+
+#include "../../native/pam.h"
+
+#define PAMC_VERSION "3.0.0"
+
+#define PAMC_EX_USAGE 64
+#define PAMC_EX_NOINPUT 66
+#define PAMC_EX_SOFTWARE 70
+
+/* ---- runtime.c: PHP lifecycle ---------------------------------------- */
+
+typedef struct pamc_runtime_options {
+    const char *script;       /* absolute path of the main script, or logical name */
+    char **arguments;         /* script arguments (argv after the script) */
+    int argument_count;
+    bool preload_composer;
+    /* Servers that fork workers: OPcache in shared memory (one segment for
+     * every forked worker), no one-shot file cache. */
+    bool shared_opcache;
+} pamc_runtime_options;
+
+/* Starts PHP, loads Composer autoload (when found) and the PAM runtime. */
+int pamc_runtime_start(const pamc_runtime_options *options);
+/* The two halves of pamc_runtime_start: the bare engine (a prefork zygote
+ * forks from here), then Composer autoload and the PAM runtime prelude. */
+int pamc_runtime_start_engine(const pamc_runtime_options *options);
+int pamc_runtime_load(void);
+/* Epoch milliseconds when pamc_runtime_load() finished Composer autoload
+ * (worker startup phases, as StartupMilestones in src/php.rs). */
+extern uint64_t pamc_runtime_composer_ready_ms;
+/* Runs the main script; returns its exit status. */
+int pamc_runtime_execute(const char *script);
+/* Runs inline code (`pam -r`); returns its exit status. */
+int pamc_runtime_eval(const char *code, size_t length);
+/* JSON server configuration registered by the script, or NULL (caller frees). */
+char *pamc_runtime_server_config(size_t *length);
+void pamc_runtime_stop(void);
+/* Ends the request (output, shutdown functions, destructors) without the
+ * module shutdown, for a process that exits next: tooling commands. */
+void pamc_runtime_finish(void);
+/* Root of the installation (directory that holds bin/, lib/, share/). */
+const char *pamc_install_root(void);
+
+/* ---- server.c: event loop + HTTP/1.1 --------------------------------- */
+
+typedef struct pamc_server_config {
+    char host[256];
+    uint16_t port;
+    size_t max_body_bytes;
+    size_t max_header_bytes;
+    size_t max_headers;
+    uint64_t request_timeout_ms;
+    uint64_t header_read_timeout_ms;
+    uint64_t body_read_timeout_ms; /* request body (idle, for uploads) like src/server.rs */
+    size_t max_connections;
+    size_t max_response_bytes;
+    size_t max_response_chunk_bytes;
+    size_t max_concurrent_requests;
+    size_t max_inflight_body_bytes; /* request bodies PHP holds at once (0 = no limit) */
+    unsigned workers; /* 0 = run in this process only */
+} pamc_server_config;
+
+int pamc_server_config_parse(const char *json, size_t length, pamc_server_config *config);
+/* Serves until SIGINT/SIGTERM (in this process or through cluster workers). */
+int pamc_server_run(const pamc_server_config *config);
+/* Worker body: event loop on a listener (inherited_fd >= 0, or a new SO_REUSEPORT socket). */
+int pamc_server_serve(const pamc_server_config *config, int inherited_fd);
+int pamc_server_listen_socket(const pamc_server_config *config);
+/* Graceful drain of this worker (finish in-flight requests, then exit the loop). */
+void pamc_server_request_drain(void);
+/* A connection closed: resumes accepting when maxConnections paused it. */
+void pamc_server_connection_closed(void);
+/* 0-based index of this worker (cluster.c sets it before serving). */
+extern unsigned pamc_worker_index;
+/* Workers serving this application (0 when unknown: one process). */
+extern unsigned pamc_worker_count;
+
+/* ---- cluster.c: worker supervision ------------------------------------ */
+
+/* Forks config->workers workers from this booted process and supervises them. */
+int pamc_cluster_run_workers(const pamc_server_config *config);
+/* `pam start`: the multi-worker cluster master (start.c). */
+int pamc_start_main(int argc, char **argv);
+/* Server OPcache/JIT ini entries (src/main.rs enable_server_opcache). */
+bool pamc_enable_server_opcache(void);
+/* `pam cache:purge` (edge module; absent without it). */
+int pamc_cache_purge_main(int argc, char **argv) __attribute__((weak));
+/* `pam __traffic_proxy` (traffic module; absent without it). */
+int pamc_traffic_proxy_main(int argc, char **argv) __attribute__((weak));
+/* Called by the worker loop every tick: liveness for the master's watchdog. */
+void pamc_cluster_heartbeat(void);
+#ifdef __APPLE__
+/* Darwin accept balancing (prefork.c): publishes this worker's open
+ * connections and answers whether it should accept the next one. */
+bool pamc_cluster_accept_turn(unsigned connections);
+/* This worker just accepted a connection. */
+void pamc_cluster_accepted(void);
+/* The worker stopped accepting (drain). */
+void pamc_cluster_accept_stop(void);
+#endif
+
+/* ---- balance.c: least-connections hand-off between sibling cluster workers ---- */
+struct sockaddr;
+typedef void (*pamc_balance_adopt_cb)(int fd, const struct sockaddr *address, unsigned address_length);
+/* Joins the sibling table (cluster workers only); `adopt` serves a received connection. */
+bool pamc_balance_start(pamc_balance_adopt_cb adopt);
+/* This worker's open connections changed. */
+void pamc_balance_publish(size_t open);
+/* Hands an accepted connection to a less loaded sibling: true when it left (fd closed). */
+bool pamc_balance_place(int fd);
+/* Task workers: while this one runs a task, connections queued on `listen_fd`
+ * go to an idle sibling (a relay thread; the loop's thread stays the owner). */
+void pamc_balance_relay(int listen_fd);
+/* Draining: siblings stop handing connections here. */
+void pamc_balance_withdraw(void);
+void pamc_balance_stop(void);
+
+/* ---- json.c: tiny reader for flat configuration objects --------------- */
+
+bool pamc_json_string(const char *json, size_t length, const char *key, char *out, size_t out_size);
+bool pamc_json_u64(const char *json, size_t length, const char *key, uint64_t *out);
+
+/* ---- cli output ------------------------------------------------------- */
+
+typedef enum pamc_error_kind {
+    PAMC_E_SCRIPT_UNAVAILABLE = 1,
+    PAMC_E_NOT_A_FILE = 2,
+    PAMC_E_DEVELOPMENT = 3,
+    PAMC_E_CLUSTER = 4,
+    PAMC_E_COMMAND = 5,
+    PAMC_E_DOCTOR = 6,
+    PAMC_E_RUNTIME = 7,
+    PAMC_E_SERVER = 8,
+} pamc_error_kind;
+
+/* Prints the CLI error envelope (text or JSON) and returns the exit code. */
+int pamc_fail(pamc_error_kind kind, const char *format, ...) __attribute__((format(printf, 2, 3)));
+extern bool pamc_json_errors;
+/* Loads the pam_cli helper extension (inotify, spawn, ...) into the next PHP startup; tooling only. */
+extern bool pamc_cli_helpers;
+/* Shared-bundle extensions linked into a static `pam` (NULL-terminated; empty in the shared build). */
+extern const char *const pamc_static_extensions[];
+bool pamc_static_extension(const char *name);
+/* Writes the focused `pam help <command>` text to stderr; false when there is none. */
+bool pamc_print_command_help(const char *command);
+/* `pam completion` / `pam catalog` texts without PHP (cli_text.c): exit status, or -1 to run the PHP command. */
+int pamc_cli_text(char **arguments, int argument_count);
+/* Tooling commands answered in C (cli_native*.c): exit status, or -1 to run the PHP command. */
+int pamc_cli_native(char **arguments, int argument_count);
+/* Application::run before the engine's own `start` / `cache:purge` (the Rust
+ * CLI looked up project commands first): true when the PHP CLI must answer,
+ * because the project's pam.json registrations are invalid (every command
+ * failed then) or name this command, or a PAM Native project may forward
+ * `start` to its `dev` command. Installed package registrations are left to
+ * the command itself, so a plain project costs one pam.json parse.
+ * NULL `name`: a PHP script (`pam file.php`, `exec`, `-r`), which the Rust
+ * CLI also refused while the project's registrations were invalid. */
+bool pamc_cli_project_first(const char *name);
+/* Lean PHP for the tooling CLI: only the extensions c/cli uses, no runtime prelude. */
+extern bool pamc_tooling_lean;
+/* Undoes the environment the static build's constructors set for linked-in
+ * libraries (static_extensions.c); main() calls it first. */
+void pamc_restore_environment(void);
+/* Static build: registers the lean module list (0, or -1 on failure); 1 when not applicable. */
+int pamc_register_tooling_extensions(void);
+
+#endif

@@ -1,0 +1,12 @@
+PAM / APPLY  Recompute and execute the pam.toml reconciliation plan.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam apply [pam.toml] [--json]
+
+OPTIONS
+  --json                          Emit stable mode and action codes
+
+EXAMPLES
+  $ pam apply
+  $ pam apply pam.toml --json

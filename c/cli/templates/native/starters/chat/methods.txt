@@ -1,0 +1,8 @@
+public function send(): void
+    {
+        if (trim($this->message) === '') {
+            return;
+        }
+        $this->messages[] = ['id' => count($this->messages) + 1, 'text' => trim($this->message)];
+        $this->message = '';
+    }

@@ -1,0 +1,722 @@
+#!/usr/bin/env python3
+"""Black-box Laravel contract for the `pam` binary (port of tests/laravel.rs).
+
+Usage:
+    PAM_BIN=/path/to/pam python3 tests/laravel/run.py [scenario ...]
+
+Requires `$PAM_BIN composer install --working-dir=compat/laravel-smoke
+--no-interaction --prefer-dist` first. PAM_LARAVEL_COMPAT_ROOT overrides the
+Laravel app root. Only throwaway SQLite files (or :memory:) in temp dirs are
+used; inherited DB_*/REDIS_* variables are dropped so no real database can be
+reached. Servers bind 127.0.0.1 on free ports and are stopped by exact PID.
+Prints one PASS/FAIL line per scenario; exits 1 on any failure.
+"""
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+APP_KEY = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+REPO = Path(__file__).resolve().parents[2]
+ARTISAN_TIMEOUT = 300
+SCRUBBED_PREFIXES = ("DB_", "REDIS_", "DATABASE_", "MYSQL_", "PG", "MEMCACHED_")
+
+
+def pam_bin():
+    value = os.environ.get("PAM_BIN")
+    if not value:
+        sys.exit("PAM_BIN must point at the pam binary")
+    return value
+
+
+def laravel_root():
+    value = os.environ.get("PAM_LARAVEL_COMPAT_ROOT")
+    return Path(value) if value else REPO / "compat/laravel-smoke"
+
+
+def base_env():
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(SCRUBBED_PREFIXES)
+    }
+
+
+def laravel_env(database, observers):
+    env = base_env()
+    env.update(
+        {
+            "APP_NAME": "Pam Laravel Compatibility",
+            "APP_ENV": "testing",
+            "APP_DEBUG": "false",
+            "APP_KEY": APP_KEY,
+            "APP_URL": "http://127.0.0.1",
+            "LOG_CHANNEL": "stderr",
+            "CACHE_STORE": "array",
+            "SESSION_DRIVER": "array",
+            "DB_CONNECTION": "sqlite",
+            "DB_DATABASE": str(database),
+            "QUEUE_CONNECTION": "database",
+            "FILESYSTEM_DISK": "local",
+            "SCOUT_DRIVER": "collection",
+            "TELESCOPE_ENABLED": "true" if observers else "false",
+            "PULSE_ENABLED": "true" if observers else "false",
+        }
+    )
+    return env
+
+
+def run_artisan(root, database, arguments):
+    return subprocess.run(
+        [pam_bin(), "artisan", *arguments],
+        cwd=root,
+        env=laravel_env(database, False),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=ARTISAN_TIMEOUT,
+    )
+
+
+def out(output):
+    return "stdout={} stderr={}".format(
+        output.stdout.decode(errors="replace"), output.stderr.decode(errors="replace")
+    )
+
+
+def check(condition, message=""):
+    if not condition:
+        text = str(message)
+        if len(text) > 4000:
+            text = text[:4000] + "...[truncated]"
+        raise AssertionError(text)
+
+
+def request(port, method, path, body="", headers=()):
+    data = body.encode()
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+        stream.settimeout(5)
+        head = (
+            f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
+            f"Content-Length: {len(data)}\r\n"
+        )
+        for name, value in headers:
+            head += f"{name}: {value}\r\n"
+        stream.sendall(head.encode() + b"\r\n" + data)
+        chunks = []
+        while True:
+            chunk = stream.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8")
+
+
+def response_body(response):
+    head, separator, body = response.partition("\r\n\r\n")
+    check(separator, "HTTP response must contain a header boundary")
+    return body
+
+
+def response_cookies(response):
+    cookies = []
+    for line in response.splitlines():
+        name, separator, value = line.partition(":")
+        if separator and name.lower() == "set-cookie":
+            cookies.append(value.strip().split(";")[0])
+    return cookies
+
+
+def resident_bytes(pid):
+    with open(f"/proc/{pid}/status") as status:
+        for line in status:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024
+    raise AssertionError("VmRSS should be present")
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class LaravelProcess:
+    def __init__(self, max_response_bytes=None, observers=False):
+        root = laravel_root()
+        check(
+            (root / "vendor/autoload.php").is_file(),
+            "install compat/laravel-smoke dependencies before running the Laravel contract",
+        )
+        optional_packages = (root / "vendor/laravel/socialite").is_dir() or (
+            root / "vendor/laravel/horizon"
+        ).is_dir()
+        self.port = free_port()
+        self.storage = Path(tempfile.mkdtemp(prefix=f"pam-laravel-storage-{os.getpid()}-{self.port}-"))
+        self.log = Path(tempfile.mkstemp(prefix="pam-laravel-stderr-", suffix=".log")[1])
+        self.child = None
+        try:
+            self.database = self.storage / "observers.sqlite" if observers else None
+            if self.database is not None:
+                self.database.touch()
+                for arguments in (
+                    ["migrate", "--force", "--no-interaction"],
+                    ["migrate", "--path=vendor/laravel/telescope/database/migrations", "--force", "--no-interaction"],
+                    ["migrate", "--path=vendor/laravel/pulse/database/migrations", "--force", "--no-interaction"],
+                ):
+                    migration = run_artisan(root, self.database, arguments)
+                    check(migration.returncode == 0, out(migration))
+            env = laravel_env(self.database if self.database is not None else ":memory:", observers)
+            env["PAM_LARAVEL_SMOKE_PORT"] = str(self.port)
+            env["PAM_LARAVEL_STORAGE_PATH"] = str(self.storage)
+            if optional_packages:
+                env["APP_DEBUG"] = "true"
+            if max_response_bytes is not None:
+                env["PAM_LARAVEL_MAX_RESPONSE_BYTES"] = str(max_response_bytes)
+            with open(self.log, "wb") as log:
+                self.child = subprocess.Popen(
+                    [pam_bin(), "pam.php"],
+                    cwd=root,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=log,
+                )
+            self.wait_until_ready()
+        except BaseException:
+            self.close()
+            raise
+
+    def stderr_tail(self):
+        try:
+            return self.log.read_bytes()[-3000:].decode(errors="replace")
+        except OSError:
+            return ""
+
+    def wait_until_ready(self):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                if '{"message":"pong"}' in request(self.port, "GET", "/api/ping"):
+                    return
+            except (OSError, UnicodeDecodeError):
+                pass
+            status = self.child.poll()
+            if status is not None:
+                raise AssertionError(f"Laravel on Pam exited during boot with {status}: {self.stderr_tail()}")
+            time.sleep(0.04)
+        raise AssertionError(f"Laravel on Pam did not become ready: {self.stderr_tail()}")
+
+    def stop(self):
+        if self.child is None or self.child.poll() is not None:
+            return
+        os.kill(self.child.pid, signal.SIGINT)  # exact PID we spawned
+        try:
+            self.child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.child.kill()
+            self.child.wait(timeout=5)
+
+    def close(self):
+        self.stop()
+        shutil.rmtree(self.storage, ignore_errors=True)
+        try:
+            self.log.unlink()
+        except OSError:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        if kind is not None and not isinstance(value, KeyboardInterrupt):
+            tail = self.stderr_tail()
+            if tail and value is not None and value.args:
+                value.args = (f"{value.args[0]}\n--- pam stderr tail ---\n{tail}",) + value.args[1:]
+        self.close()
+        return False
+
+
+# --------------------------------------------------------------------------
+# Scenarios
+# --------------------------------------------------------------------------
+
+
+def runs_artisan_with_real_cli_identity_and_arguments():
+    root = laravel_root()
+    output = run_artisan(root, ":memory:", ["--version"])
+    check(output.returncode == 0, out(output))
+    check("Laravel Framework" in output.stdout.decode(errors="replace"), out(output))
+
+    runtime = run_artisan(root, ":memory:", ["pam:runtime", "argument-compatible"])
+    check(runtime.returncode == 0, out(runtime))
+    contract = json.loads(runtime.stdout.strip())
+    check(contract["sapi"] == "cli", contract)
+    check(contract["console"] is True, contract)
+    check(contract["value"] == "argument-compatible", contract)
+    check(contract["binary"] == "pam", contract)
+    check(contract["stdin"] is True, contract)
+    check(contract["stdout"] is True, contract)
+    check(contract["stderr"] is True, contract)
+
+    routes = run_artisan(root, ":memory:", ["route:list", "--path=api", "--except-vendor"])
+    check(routes.returncode == 0, out(routes))
+    check("api/ping" in routes.stdout.decode(errors="replace"), out(routes))
+
+    commands_output = run_artisan(root, ":memory:", ["list", "--raw"])
+    check(commands_output.returncode == 0, out(commands_output))
+    commands = commands_output.stdout.decode(errors="replace")
+    for command in (
+        "livewire:publish",
+        "pulse:check",
+        "reverb:start",
+        "sanctum:prune-expired",
+        "scout:flush",
+        "telescope:prune",
+    ):
+        check(command in commands, f"missing {command}: {commands}")
+    if (root / "vendor/laravel/horizon").is_dir():
+        check("horizon" in commands, f"missing horizon: {commands}")
+
+    schedule = run_artisan(root, ":memory:", ["schedule:list"])
+    check(schedule.returncode == 0, out(schedule))
+    check("pam:schedule-probe" in schedule.stdout.decode(errors="replace"), out(schedule))
+
+
+def runs_migrations_and_a_real_database_queue_through_artisan():
+    root = laravel_root()
+    directory = tempfile.mkdtemp(prefix="pam-laravel-artisan-")
+    try:
+        database = Path(directory) / f"pam-laravel-artisan-{os.getpid()}-contract.sqlite"
+        database.touch()
+
+        migration = run_artisan(root, database, ["migrate", "--force", "--no-interaction"])
+        check(migration.returncode == 0, out(migration))
+
+        status = run_artisan(root, database, ["migrate:status", "--no-interaction"])
+        check(status.returncode == 0, out(status))
+        check("create_pam_compatibility_tables" in status.stdout.decode(errors="replace"), out(status))
+
+        seeded = run_artisan(root, database, ["pam:queue-seed", "queue-compatible"])
+        check(seeded.returncode == 0, out(seeded))
+
+        worked = run_artisan(
+            root, database, ["queue:work", "database", "--once", "--no-interaction", "--tries=1"]
+        )
+        check(worked.returncode == 0, out(worked))
+
+        result = run_artisan(root, database, ["pam:queue-result"])
+        check(result.returncode == 0, out(result))
+        check("queue-compatible" in result.stdout.decode(errors="replace"), out(result))
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def rejects_unsafe_laravel_intra_worker_concurrency():
+    env = base_env()
+    env["PAM_LARAVEL_SMOKE_PORT"] = str(free_port())
+    env["PAM_LARAVEL_MAX_CONCURRENT_REQUESTS"] = "2"
+    try:
+        output = subprocess.run(
+            [pam_bin(), "pam.php"],
+            cwd=laravel_root(),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError(
+            "unsafe Laravel configuration was not rejected (still running after 30s): "
+            + (error.stderr or b"").decode(errors="replace")
+        )
+    check(output.returncode != 0, out(output))
+    stderr = output.stderr.decode(errors="replace")
+    check("Laravel requires maxConcurrentRequests=1 per worker" in stderr, stderr)
+
+
+def supports_laravel_database_cache_auth_validation_files_and_web_state():
+    with LaravelProcess() as pam:
+        port = pam.port
+        packages = request(port, "GET", "/api/packages")
+        check(packages.startswith("HTTP/1.1 200"), packages)
+        for package in ("inertia", "livewire", "pulse", "reverb", "sanctum", "scout", "telescope"):
+            check(f'"{package}":true' in packages, packages)
+        for optional in ("horizon", "socialite"):
+            if (laravel_root() / f"vendor/laravel/{optional}").is_dir():
+                check(f'"{optional}":true' in packages, packages)
+        if '"socialite":true' in packages:
+            socialite = request(port, "GET", "/api/socialite-redirect")
+            check(socialite.startswith("HTTP/1.1 200"), socialite)
+            redirect = json.loads(response_body(socialite)).get("redirect")
+            check(isinstance(redirect, str) and "github.com/login/oauth/authorize" in redirect, socialite)
+
+        storage = request(port, "GET", "/api/storage-path")
+        check(storage.startswith("HTTP/1.1 200"), storage)
+        check("pam-laravel-storage-" in storage, f"custom storage path was not applied: {storage}")
+
+        token_response = request(port, "POST", "/api/sanctum/token", "", [("accept", "application/json")])
+        check(token_response.startswith("HTTP/1.1 200"), token_response)
+        token = json.loads(response_body(token_response))["token"]
+        check(isinstance(token, str), token_response)
+        authorization = f"Bearer {token}"
+        sanctum_user = request(
+            port, "GET", "/api/sanctum/user", "",
+            [("accept", "application/json"), ("authorization", authorization)],
+        )
+        check(sanctum_user.startswith("HTTP/1.1 200"), sanctum_user)
+        check('"email":"pam@example.test"' in sanctum_user, sanctum_user)
+        sanctum_anonymous = request(port, "GET", "/api/sanctum/user", "", [("accept", "application/json")])
+        check(sanctum_anonymous.startswith("HTTP/1.1 401"), sanctum_anonymous)
+
+        scout = request(port, "GET", "/api/scout/PAM")
+        check(scout.startswith("HTTP/1.1 200"), scout)
+        check('"pam@example.test"' in scout, scout)
+
+        inertia = request(port, "GET", "/inertia-contract")
+        check(inertia.startswith("HTTP/1.1 200"), inertia)
+        check("inertia-compatible" in inertia, inertia)
+        check("data-page=" in inertia, inertia)
+
+        livewire = request(port, "GET", "/livewire-contract")
+        check(livewire.startswith("HTTP/1.1 200"), livewire)
+        check("livewire-compatible:0" in livewire, livewire)
+        check("wire:snapshot" in livewire, livewire)
+
+        authenticated = request(port, "GET", "/api/auth", "", [("authorization", "Bearer pam-secret")])
+        check('{"authenticated":true,"id":42}' in authenticated, authenticated)
+        anonymous = request(port, "GET", "/api/auth")
+        check('{"authenticated":false,"id":null}' in anonymous, anonymous)
+
+        json_headers = [("content-type", "application/json"), ("accept", "application/json")]
+        valid = request(port, "POST", "/api/validate", '{"email":"pam@example.test","count":2}', json_headers)
+        check(valid.startswith("HTTP/1.1 200"), valid)
+        check('"email":"pam@example.test"' in valid, valid)
+        invalid = request(port, "POST", "/api/validate", '{"email":"invalid","count":0}', json_headers)
+        check(invalid.startswith("HTTP/1.1 422"), invalid)
+
+        cached = request(port, "PUT", "/api/cache/persistent")
+        check('{"value":"persistent"}' in cached, cached)
+        cached_next = request(port, "GET", "/api/cache")
+        check('{"value":"persistent"}' in cached_next, cached_next)
+
+        first_row = request(port, "POST", "/api/database/first")
+        check('{"count":1,"latest":"first"}' in first_row, first_row)
+        second_row = request(port, "POST", "/api/database/second")
+        check('{"count":2,"latest":"second"}' in second_row, second_row)
+
+        job = request(port, "POST", "/api/sync-job/dispatched")
+        check('{"value":"dispatched"}' in job, job)
+
+        for value in ("first-context", "second-context"):
+            injected = request(port, "GET", f"/api/container-injection/{value}")
+            check(f'{{"event":"{value}","bus":"{value}"}}' in injected, injected)
+
+        changed_locale = request(port, "GET", "/api/locale/pt_BR")
+        check('{"application":"pt_BR","translator":"pt_BR"}' in changed_locale, changed_locale)
+        default_locale = request(port, "GET", "/api/locale")
+        check(
+            '{"application":"en","translator":"en"}' in default_locale,
+            f"request locale leaked into the next request: {default_locale}",
+        )
+
+        filesystem = request(port, "PUT", "/api/filesystem/storage-compatible")
+        check('{"contents":"storage-compatible"}' in filesystem, filesystem)
+
+        boundary = "pam-laravel-boundary"
+        upload_body = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\ncontract\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"proof.txt\"\r\n"
+            f"Content-Type: text/plain\r\n\r\nuploaded-content\r\n--{boundary}--\r\n"
+        )
+        uploaded = request(
+            port, "POST", "/api/upload", upload_body,
+            [("content-type", f"multipart/form-data; boundary={boundary}"), ("accept", "application/json")],
+        )
+        check(uploaded.startswith("HTTP/1.1 200"), uploaded)
+        check('"description":"contract"' in uploaded, uploaded)
+        check('"name":"proof.txt"' in uploaded, uploaded)
+        check('"contents":"uploaded-content"' in uploaded, uploaded)
+
+        first_session = request(port, "GET", "/session")
+        check('{"count":1}' in first_session, first_session)
+        session_cookies = [c for c in response_cookies(first_session) if "_session=" in c.lower()]
+        check(session_cookies, f"Laravel should issue a session cookie: {first_session}")
+        session_cookie = session_cookies[0]
+        second_session = request(port, "GET", "/session", "", [("cookie", session_cookie)])
+        check('{"count":2}' in second_session, second_session)
+        isolated_session = request(port, "GET", "/session")
+        check('{"count":1}' in isolated_session, isolated_session)
+
+        csrf = request(port, "GET", "/csrf", "", [("cookie", session_cookie)])
+        csrf_token = json.loads(response_body(csrf))["token"]
+        check(isinstance(csrf_token, str), csrf)
+        accepted = request(port, "POST", "/csrf", "", [("cookie", session_cookie), ("x-csrf-token", csrf_token)])
+        check(accepted.startswith("HTTP/1.1 200"), accepted)
+        check('{"accepted":true}' in accepted, accepted)
+        rejected = request(port, "POST", "/csrf")
+        check(rejected.startswith("HTTP/1.1 419"), rejected)
+
+        cookie = request(port, "GET", "/cookie")
+        check(cookie.startswith("HTTP/1.1 200"), cookie)
+        check(any(value.startswith("pam_laravel=") for value in response_cookies(cookie)), cookie)
+
+        pam.stop()
+
+
+def records_real_requests_with_telescope_and_pulse_enabled():
+    with LaravelProcess(observers=True) as pam:
+        for request_number in range(8):
+            value = f"observer-{request_number}"
+            cached = request(pam.port, "PUT", f"/api/cache/{value}")
+            check(cached.startswith("HTTP/1.1 200"), cached)
+            database = request(pam.port, "POST", f"/api/database/{value}")
+            check(database.startswith("HTTP/1.1 200"), database)
+
+        pam.stop()
+        check(pam.database is not None, "observer contract should use a persistent SQLite database")
+        observed = run_artisan(laravel_root(), pam.database, ["pam:observer-counts"])
+        check(observed.returncode == 0, out(observed))
+        counts = json.loads(observed.stdout.strip())
+
+        def positive(value):
+            return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+        check(positive(counts.get("telescope")), out(observed))
+        check(positive(counts.get("pulse")), out(observed))
+
+
+def package_lifecycle_request(port, request_number, authorization, session_cookie):
+    kind = request_number % 4
+    if kind == 0:
+        return request(port, "GET", "/api/ping")
+    if kind == 1:
+        return request(port, "GET", "/livewire-contract", "", [("cookie", session_cookie)])
+    if kind == 2:
+        return request(port, "GET", "/inertia-contract", "", [("cookie", session_cookie)])
+    return request(
+        port, "GET", "/api/sanctum/user", "",
+        [("accept", "application/json"), ("authorization", authorization)],
+    )
+
+
+def serves_laravel_with_isolated_requests_and_bounded_memory():
+    with LaravelProcess() as pam:
+        port = pam.port
+        # response()->send() sends a raw `HTTP/1.1 200 OK` status line; the
+        # end-of-request reset must not raise a warning (PHP 8.5) that
+        # Laravel's error handler turns into a 500, for this request or the next.
+        for _ in range(2):
+            sent = request(port, "GET", "/api/send")
+            check(sent.startswith("HTTP/1.1 200"), sent)
+            check(response_body(sent).startswith("sent"), sent)
+            nxt = request(port, "GET", "/api/ping")
+            check('{"message":"pong"}' in nxt, nxt)
+
+        response = request(
+            port, "POST", "/api/echo", '{"value":"works"}',
+            [("content-type", "application/json"), ("x-pam-test", "yes")],
+        )
+        check('{"value":"works","header":"yes"}' in response, response)
+
+        state = request(port, "GET", "/api/state/secret")
+        check('{"value":"secret"}' in state, state)
+        nxt = request(port, "GET", "/api/state")
+        check('{"leaked":false}' in nxt, nxt)
+
+        suspended_result = {}
+
+        def hold():
+            try:
+                suspended_result["response"] = request(port, "GET", "/api/hold/isolated")
+            except BaseException as error:  # surfaced after join
+                suspended_result["error"] = error
+
+        suspended = threading.Thread(target=hold, daemon=True)
+        suspended.start()
+        time.sleep(0.075)
+        # Laravel must never interleave inside a worker: a request that arrives
+        # while another one is suspended waits for the slot and runs afterwards.
+        queued_at = time.monotonic()
+        queued = request(port, "GET", "/api/ping")
+        check(queued.startswith("HTTP/1.1 200"), queued)
+        check(
+            time.monotonic() - queued_at >= 0.100,
+            "the queued request ran while the suspended request held the worker",
+        )
+        suspended.join(timeout=15)
+        check(not suspended.is_alive(), "suspended request did not finish")
+        if "error" in suspended_result:
+            raise suspended_result["error"]
+        check('{"value":"isolated"}' in suspended_result["response"], suspended_result["response"])
+        nxt = request(port, "GET", "/api/state")
+        check('{"leaked":false}' in nxt, nxt)
+
+        token_response = request(port, "POST", "/api/sanctum/token", "", [("accept", "application/json")])
+        token = json.loads(response_body(token_response))["token"]
+        check(isinstance(token, str), token_response)
+        authorization = f"Bearer {token}"
+        session = request(port, "GET", "/session")
+        session_cookies = [c for c in response_cookies(session) if "_session=" in c.lower()]
+        check(session_cookies, session)
+        session_cookie = session_cookies[0]
+
+        for request_number in range(256):
+            response = package_lifecycle_request(port, request_number, authorization, session_cookie)
+            check(response.startswith("HTTP/1.1 200"), response)
+        baseline = resident_bytes(pam.child.pid)
+        high_water = baseline
+        for request_number in range(1, 2001):
+            response = package_lifecycle_request(port, request_number, authorization, session_cookie)
+            check(response.startswith("HTTP/1.1 200"), response)
+            if request_number % 4 == 1:
+                check("livewire-compatible:0" in response, response)
+            if request_number % 250 == 0:
+                high_water = max(high_water, resident_bytes(pam.child.pid))
+        final_rss = resident_bytes(pam.child.pid)
+        allowed_growth = 24 * 1024 * 1024
+        print(
+            f"  Laravel RSS: baseline={baseline // 1048576} MiB, high={high_water // 1048576} MiB, "
+            f"final={final_rss // 1048576} MiB",
+            file=sys.stderr,
+        )
+        check(
+            max(final_rss - baseline, 0) <= allowed_growth,
+            f"Laravel RSS grew from {baseline} to {final_rss} bytes (high water {high_water})",
+        )
+        pam.stop()
+
+
+def streams_laravel_responses_progressively_and_preserves_binary_ranges():
+    with LaravelProcess() as pam:
+        with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
+            stream.settimeout(0.175)
+            stream.sendall(b"GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            started = time.monotonic()
+            progressive = b""
+            while b"pam-stream-first|" not in progressive:
+                try:
+                    read = stream.recv(8 * 1024)
+                except socket.timeout:
+                    raise AssertionError(
+                        f"read timed out (175ms) before the first chunk after "
+                        f"{time.monotonic() - started:.3f}s: {progressive[:500]!r}"
+                    )
+                check(read, "stream ended before its first chunk")
+                progressive += read
+            check(
+                time.monotonic() - started < 0.225,
+                "Laravel buffered the streamed response instead of flushing its first chunk "
+                f"({time.monotonic() - started:.3f}s)",
+            )
+            stream.settimeout(3)
+            while True:
+                read = stream.recv(65536)
+                if not read:
+                    break
+                progressive += read
+            check(b"|pam-stream-last" in progressive, "stream did not contain its final chunk")
+            check(len(progressive) >= 128 * 1024, len(progressive))
+
+        # PHP blocking between chunks (usleep) must not hold the first one back.
+        with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
+            stream.settimeout(5)
+            started = time.monotonic()
+            stream.sendall(b"GET /api/stream-blocking HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            blocking = b""
+            first_chunk = None
+            while True:
+                read = stream.recv(8 * 1024)
+                if not read:
+                    break
+                blocking += read
+                if first_chunk is None and b"pam-blocking-first|" in blocking:
+                    first_chunk = time.monotonic() - started
+            complete = time.monotonic() - started
+        check(first_chunk is not None, "the blocking stream never sent its first chunk")
+        check(b"|pam-blocking-last" in blocking, blocking.decode(errors="replace"))
+        check(complete >= 0.650, f"{complete:.3f}s")
+        check(first_chunk < 0.400, f"first chunk after {first_chunk:.3f}s, complete after {complete:.3f}s")
+
+        ranged = request(pam.port, "GET", "/api/download", "", [("range", "bytes=5-9")])
+        check(ranged.startswith("HTTP/1.1 206"), ranged)
+        check("content-range: bytes 5-9/37" in ranged.lower(), ranged)
+        check(response_body(ranged).encode() == b"56789", ranged)
+
+        head = request(pam.port, "HEAD", "/api/download")
+        check(head.startswith("HTTP/1.1 200"), head)
+        check("content-length: 37" in head.lower(), head)
+        check(response_body(head) == "", head)
+        pam.stop()
+
+
+def cancels_disconnected_streams_and_enforces_response_limits():
+    with LaravelProcess() as pam:
+        stream = socket.create_connection(("127.0.0.1", pam.port), timeout=5)
+        try:
+            stream.settimeout(2)
+            stream.sendall(b"GET /api/stream-unbounded HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            check(len(stream.recv(8 * 1024)) > 0, "no data from the unbounded stream")
+        finally:
+            stream.close()
+
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                if request(pam.port, "GET", "/api/ping").startswith("HTTP/1.1 200"):
+                    break
+            except (OSError, UnicodeDecodeError):
+                pass
+            check(time.monotonic() < deadline, "a disconnected client retained the Laravel request slot")
+            time.sleep(0.02)
+        pam.stop()
+
+    with LaravelProcess(max_response_bytes=128 * 1024) as limited:
+        oversized = request(limited.port, "GET", "/api/oversized")
+        check(oversized.startswith("HTTP/1.1 500"), oversized)
+        check("x" * 1024 not in oversized, "oversized application data leaked into the error response")
+        healthy = request(limited.port, "GET", "/api/ping")
+        check(healthy.startswith("HTTP/1.1 200"), healthy)
+        limited.stop()
+
+
+SCENARIOS = [
+    runs_artisan_with_real_cli_identity_and_arguments,
+    runs_migrations_and_a_real_database_queue_through_artisan,
+    rejects_unsafe_laravel_intra_worker_concurrency,
+    supports_laravel_database_cache_auth_validation_files_and_web_state,
+    records_real_requests_with_telescope_and_pulse_enabled,
+    serves_laravel_with_isolated_requests_and_bounded_memory,
+    streams_laravel_responses_progressively_and_preserves_binary_ranges,
+    cancels_disconnected_streams_and_enforces_response_limits,
+]
+
+
+def main():
+    pam_bin()
+    selected = set(sys.argv[1:])
+    failures = 0
+    for scenario in SCENARIOS:
+        if selected and scenario.__name__ not in selected:
+            continue
+        started = time.monotonic()
+        try:
+            scenario()
+        except Exception as error:  # noqa: BLE001 - report every scenario
+            failures += 1
+            message = f"{type(error).__name__}: {error}"
+            print(f"FAIL {scenario.__name__} ({time.monotonic() - started:.1f}s)\n  {message}", flush=True)
+        else:
+            print(f"PASS {scenario.__name__} ({time.monotonic() - started:.1f}s)", flush=True)
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

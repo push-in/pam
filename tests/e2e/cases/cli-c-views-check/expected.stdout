@@ -1,0 +1,30 @@
+$ pam views:check
+[exit 0]
+nimbus-views check cwd=site
+
+$ pam views:check views --strict
+[exit 0]
+nimbus-views check views --strict cwd=site
+
+$ pam views:check broken
+[exit 1]
+nimbus-views check broken cwd=site
+
+$ pam views:check
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] no composer.json found from .
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam views:check
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] ./vendor/pushinbr/nimbus-view/bin/nimbus-views is missing; views:check needs pushinbr/nimbus-view (Nimbus 0.8 or newer) installed with `pam composer require pushinbr/nimbus-view`
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam views:check views
+[exit 0]
+nimbus-view checker check views cwd=split
+

@@ -1,0 +1,4 @@
+PHP Fatal error:  Uncaught RuntimeException: boom from e2e in <CASE>/throw.php:3
+Stack trace:
+#0 {main}
+  thrown in <CASE>/throw.php on line 3

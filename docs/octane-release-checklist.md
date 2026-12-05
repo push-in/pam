@@ -28,15 +28,14 @@ not performed by repository scripts.
 ## Every release
 
 1. Replace `Unreleased` in `packages/octane/CHANGELOG.md` with the release date.
-2. Ensure the version heading matches `Cargo.toml` and the `vX.Y.Z` tag.
+2. Ensure the version heading matches `PAMC_VERSION` (`c/src/pamc.h`) and the `vX.Y.Z` tag.
 3. Run:
 
    ```bash
    composer --working-dir=packages/octane verify
    scripts/package-release.sh validate
-   cargo fmt --all -- --check
-   cargo clippy --locked --all-targets --all-features -- -D warnings
-   cargo test --locked --all-targets --all-features -- --test-threads=1
+   scripts/build-c.sh cli-lint edge-test data-test cluster-test ws-test uring-test
+   PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh
    PAM_SOAK_DURATION=30m benchmarks/octane/soak.sh
    ```
 

@@ -13,14 +13,17 @@ documentation fixes, benchmarks and focused pull requests are welcome.
 
 ## Local setup
 
-Runtime contributors need Rust 1.88+, PHP 8.5 Embed development headers, a C
-toolchain and Composer 2. Inspect manifests and lockfiles before changing or
-installing dependencies. Run the relevant dry-run first.
+PAM is C (the core in `c/` and `native/`) plus PHP (the tooling in `c/cli`).
+Runtime contributors need a C toolchain, the PHP 8.5 Embed SDK (`libphp8.5-embed`
+and `php8.5-dev` from ppa:ondrej/php; `.github/scripts/install-c-build-deps.sh`
+installs everything CI uses) and Composer 2. Inspect manifests and lockfiles
+before changing or installing dependencies. Run the relevant dry-run first.
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-targets --all-features -- --test-threads=1
+scripts/build-c.sh                                   # c/build/bin/pam
+scripts/build-c.sh cli-lint edge-test data-test cluster-test ws-test uring-test
+PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh      # conformance suite
+c/tests/stress/run-all.sh quick                      # stress smoke
 ```
 
 For PAM Octane:
@@ -29,7 +32,7 @@ For PAM Octane:
 composer install --working-dir=packages/octane --dry-run
 composer install --working-dir=packages/octane
 composer --working-dir=packages/octane verify
-cargo test --locked --test cluster --test server -- --test-threads=1
+PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh --filter '^(cluster|http:)'
 ```
 
 Run `scripts/package-release.sh validate` after changing a Composer package or

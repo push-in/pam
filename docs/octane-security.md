@@ -45,24 +45,25 @@ Redis and databases are separate trust boundaries.
 Run:
 
 ```bash
-cargo test
+PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh
 php packages/octane/vendor/bin/phpunit --configuration packages/octane/phpunit.xml
-cargo test protocol_tests
+c/tests/stress/run-all.sh quick
 PAM_SOAK_DURATION=30m benchmarks/octane/soak.sh
 ```
 
-The scheduled security workflow audits locked Rust and Composer dependencies,
-runs memory/Laravel contracts, executes native shutdown under Valgrind, and
-runs a time-bounded, coverage-guided libFuzzer campaign against the exact
-dispatch-envelope parser used in production. A deterministic malformed corpus
-also runs in the ordinary Rust suite for fast regression feedback. HTTP, Redis
+The security workflow audits locked Composer dependencies, fuzzes the C core's
+JSON and base64 decoders and its network parsers (HTTP/1, multipart,
+WebSocket) against an ASan + UBSan build, runs the regression, abuse and TLS
+abuse scenarios under the sanitizers and, nightly, the server path under
+Valgrind and an RSS soak. HTTP, Redis
 and isolated PDO integration tests verify that slow I/O does not block another
 request.
 
-Run the fuzzer locally with nightly Rust and `cargo-fuzz` 0.13.2:
+Run the fuzzers locally:
 
 ```bash
-cargo fuzz run dispatch_envelope -- -max_total_time=120 -timeout=5
+make -C c fuzz FUZZ_ITERATIONS=2000000
+c/tests/stress/run-netfuzz.sh 20000 1
 ```
 
 ## Residual risks

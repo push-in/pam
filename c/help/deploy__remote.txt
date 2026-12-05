@@ -1,0 +1,20 @@
+PAM / DEPLOY:REMOTE  Ship the app over ssh/rsync, install, migrate and activate it with pam deploy.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam deploy:remote [user@host] [options]
+
+OPTIONS
+  --init                          Create shared/.env and install pam-<name>.service
+  --path DIR                      Release root on the server (default pam-apps/<name>)
+  --name NAME                     Process-manager name (default: pam.json name)
+  --workers N                     Workers of the first pam up
+  --health-check-url URL          Readiness URL of the first pam up
+  --keep N                        Releases kept on the server (default 5)
+  --pam PATH                      The pam executable on the server
+  --dry-run                       Print the ssh and rsync commands only
+
+EXAMPLES
+  $ pam deploy:remote deploy@app.example.com --init
+  $ pam deploy:remote deploy@app.example.com --workers 4
+  $ pam deploy:remote --dry-run

@@ -1,0 +1,289 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App;
+
+use Pam\Native\Attributes\State;
+use Pam\Native\Component;
+use Pam\Native\Http\Http;
+use Pam\Native\Http\HttpResponse;
+use Pam\Native\Storage\Storage;
+use Pam\Native\Sync\Mutation;
+use Pam\Native\Sync\OfflineMutationQueue;
+use Product\Contracts\ProductMutation;
+use Product\Contracts\ProductMutationReceipt;
+use Product\Contracts\ProductSnapshot;
+use Product\Contracts\ProductSurface;
+use Product\Contracts\ReadinessState;
+
+final class Hello extends Component
+{
+    private const MAX_PENDING_MUTATIONS = 32;
+
+    #[State]
+    public string $headline = '';
+
+    #[State]
+    public int $refreshCount = 0;
+
+    #[State]
+    public int $serverStateCode = 3;
+
+    #[State]
+    public string $serverHeadline = 'Server not checked yet';
+
+    #[State]
+    public string $serverLabel = 'Offline';
+
+    #[State]
+    public string $serverTone = 'danger';
+
+    #[State]
+    public string $syncMessage = 'Start the Server, then verify the shared contract.';
+
+    #[State]
+    public bool $syncing = false;
+
+    #[State]
+    public bool $outboxLoaded = false;
+
+    #[State]
+    public int $pendingMutations = 0;
+
+    #[State]
+    public string $mutationMessage = 'Loading the private native outbox…';
+
+    private OfflineMutationQueue $outbox;
+
+    public function boot(): void
+    {
+        $this->outbox = new OfflineMutationQueue;
+        // Template expressions read state, not method calls.
+        $this->headline = $this->snapshot()->headline;
+    }
+
+    public function mount(): void
+    {
+        try {
+            Storage::get('product.outbox.v1', function (?string $snapshot): void {
+                try {
+                    if ($snapshot !== null) {
+                        $this->outbox = OfflineMutationQueue::restore($snapshot);
+                    }
+                    $this->mutationMessage = 'Offline outbox ready.';
+                } catch (\Throwable) {
+                    $this->outbox = new OfflineMutationQueue;
+                    $this->mutationMessage = 'Invalid outbox was isolated; a clean queue is ready.';
+                }
+                $this->outboxLoaded = true;
+                $this->updatePendingMutations();
+                $this->replayReadyMutation();
+            });
+        } catch (\Throwable) {
+            $this->outboxLoaded = true;
+            $this->mutationMessage = 'Native storage is unavailable; check-in was not queued.';
+        }
+    }
+
+    public function resumed(): void
+    {
+        if ($this->outboxLoaded) {
+            $this->replayReadyMutation();
+        }
+    }
+
+    public function refresh(): void
+    {
+        if ($this->syncing) {
+            return;
+        }
+
+        $this->syncing = true;
+        $this->refreshCount++;
+        $this->syncMessage = 'Checking the Server…';
+        $endpoint = getenv('PAM_PRODUCT_SERVER_URL') ?: 'http://127.0.0.1:3000/api/status';
+
+        try {
+            Http::request(
+                method: 'GET',
+                url: $endpoint,
+                callback: function (HttpResponse $response): void {
+                    try {
+                        if (!$response->successful() || strlen($response->body) > 65_536) {
+                            throw new \RuntimeException('Server is unavailable.');
+                        }
+
+                        $payload = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+                        if (!is_array($payload)) {
+                            throw new \UnexpectedValueException('Server returned an invalid document.');
+                        }
+
+                        $snapshot = ProductSnapshot::fromArray($payload);
+                        if ($snapshot->surface !== ProductSurface::Server) {
+                            throw new \UnexpectedValueException('Server returned the wrong product surface.');
+                        }
+
+                        $this->showServer($snapshot->state, $snapshot->headline);
+                        $this->syncMessage = 'Verified contract v'.$snapshot->version->value.' from Server surface 1.';
+                    } catch (\Throwable) {
+                        $this->showServer(ReadinessState::Offline, 'Server unavailable or incompatible');
+                        $this->syncMessage = 'Check PAM_PRODUCT_SERVER_URL and the Server contract version.';
+                    } finally {
+                        $this->syncing = false;
+                    }
+                },
+                headers: ['Accept' => 'application/json'],
+                timeoutMs: 5_000,
+            );
+        } catch (\Throwable) {
+            $this->showServer(ReadinessState::Offline, 'Server request could not start');
+            $this->syncMessage = 'Check PAM_PRODUCT_SERVER_URL and the Native network policy.';
+            $this->syncing = false;
+        }
+    }
+
+    public function queueCheckIn(): void
+    {
+        if (!$this->outboxLoaded) {
+            $this->mutationMessage = 'Wait for the offline outbox to finish loading.';
+            return;
+        }
+
+        try {
+            if ($this->pendingMutations >= self::MAX_PENDING_MUTATIONS) {
+                throw new \OverflowException('Product outbox is full.');
+            }
+            $key = 'check-in:'.bin2hex(random_bytes(16));
+            $mutation = ProductMutation::checkIn($key);
+            $this->outbox->enqueue($key, 'product.check-in', $mutation->toArray());
+            $this->updatePendingMutations();
+            $this->mutationMessage = 'Check-in persisted; attempting delivery.';
+            $this->persistOutbox(function (): void {
+                $this->replayReadyMutation();
+            });
+        } catch (\Throwable) {
+            $this->mutationMessage = 'Check-in could not be queued safely.';
+        }
+    }
+
+    private function replayReadyMutation(): int
+    {
+        $mutation = $this->outbox->ready(self::nowMs(), 1)[0] ?? null;
+        if (!$mutation instanceof Mutation) {
+            return 0;
+        }
+
+        $this->outbox->sending($mutation->id);
+        $endpoint = getenv('PAM_PRODUCT_MUTATION_URL') ?: 'http://127.0.0.1:3000/api/check-ins';
+        try {
+            Http::json(
+                method: 'POST',
+                url: $endpoint,
+                data: $mutation->payload,
+                callback: function (HttpResponse $response) use ($mutation): void {
+                    try {
+                        if (!$response->successful() || strlen($response->body) > 65_536) {
+                            throw new \RuntimeException('Mutation delivery failed.');
+                        }
+                        $payload = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+                        if (!is_array($payload)) {
+                            throw new \UnexpectedValueException('Mutation receipt is invalid.');
+                        }
+                        $receipt = ProductMutationReceipt::fromArray($payload);
+                        if (!hash_equals($mutation->key, $receipt->idempotencyKey)) {
+                            throw new \UnexpectedValueException('Mutation receipt key does not match.');
+                        }
+                        $this->outbox->applied($mutation->id);
+                        $this->outbox->prune();
+                        $this->mutationMessage = 'Check-in accepted by Server.';
+                    } catch (\Throwable) {
+                        $this->outbox->retry($mutation->id, self::nowMs(), 'delivery');
+                        $this->mutationMessage = 'Offline: check-in retained for bounded retry.';
+                    }
+                    $this->updatePendingMutations();
+                    $this->persistOutbox(function (): void {
+                        $this->replayReadyMutation();
+                    });
+                },
+                headers: ['Idempotency-Key' => $mutation->key],
+                timeoutMs: 5_000,
+            );
+        } catch (\Throwable) {
+            $this->outbox->retry($mutation->id, self::nowMs(), 'transport');
+            $this->mutationMessage = 'Offline: check-in retained for bounded retry.';
+            $this->updatePendingMutations();
+            $this->persistOutbox();
+        }
+
+        return $mutation->id;
+    }
+
+    private function showServer(ReadinessState $state, string $headline): void
+    {
+        $this->serverStateCode = $state->value;
+        $this->serverHeadline = $headline;
+        [$this->serverLabel, $this->serverTone] = match ($state) {
+            ReadinessState::Operational => ['Operational', 'success'],
+            ReadinessState::Degraded => ['Degraded', 'warning'],
+            ReadinessState::Offline => ['Offline', 'danger'],
+        };
+    }
+
+    private function persistOutbox(?\Closure $stored = null): void
+    {
+        Storage::set('product.outbox.v1', $this->outbox->export(), $stored);
+    }
+
+    private function updatePendingMutations(): void
+    {
+        $snapshot = json_decode($this->outbox->export(), true, flags: JSON_THROW_ON_ERROR);
+        $mutations = is_array($snapshot['mutations'] ?? null) ? $snapshot['mutations'] : [];
+        $this->pendingMutations = count(array_filter(
+            $mutations,
+            static fn (mixed $item): bool => is_array($item)
+                && is_int($item['status'] ?? null)
+                && !in_array($item['status'], [3, 6], true),
+        ));
+    }
+
+    private static function nowMs(): int
+    {
+        return (int) floor(microtime(true) * 1_000);
+    }
+
+    public function snapshot(): ProductSnapshot
+    {
+        return ProductSnapshot::operational(ProductSurface::Native);
+    }
+}
+?>
+
+<template>
+    <p-screen
+        title="{{ $headline }}"
+        subtitle="One typed PHP contract across every PAM runtime."
+    >
+        <View class="contract">
+            <p-badge label="Contract v1 · Native surface 2" tone="info" />
+        </View>
+        <p-card title="Server state · code {{ $serverStateCode }}" subtitle="{{ $serverHeadline }}">
+            <p-badge label="{{ $serverLabel }}" tone="{{ $serverTone }}" />
+            <Text class="note" testId="product-sync">{{ $syncMessage }}</Text>
+        </p-card>
+        <p-btn label="Sync Server · {{ $refreshCount }}" block="true" testId="product-refresh" @press="refresh" />
+        <p-card title="Offline outbox · {{ $pendingMutations }} pending">
+            <Text class="note" testId="product-outbox">{{ $mutationMessage }}</Text>
+        </p-card>
+        <p-btn label="Queue resilient check-in" variant="outlined" block="true" testId="product-check-in" @press="queueCheckIn" />
+    </p-screen>
+</template>
+
+<style scoped>
+    .contract { flex-direction: row; }
+    .note { font-size: 15px; line-height: 22px; color: var(--p-text-muted); }
+
+    @media (prefers-color-scheme: dark) {
+        .note { color: var(--p-text-muted-dark); }
+    }
+</style>

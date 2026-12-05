@@ -9,12 +9,9 @@ name: Performance gate
 on:
   pull_request:
     paths:
-      - 'src/**'
+      - 'c/**'
       - 'native/**'
       - 'runtime/**'
-      - 'build.rs'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
       - 'benchmarks/soak/**'
       - 'scripts/perf-gate.sh'
       - '.github/workflows/perf.yml'
@@ -33,10 +30,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     continue-on-error: true
-    env:
-      # Same profile for both builds; thin LTO keeps the two builds short.
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -46,38 +39,38 @@ jobs:
         run: |
           base="${{ github.event.pull_request.base.sha || 'origin/main' }}"
           git worktree add --detach "${RUNNER_TEMP}/base" "${base}"
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
           tools: composer:v2
           coverage: none
-      - name: Install PHP Embed and wrk
-        timeout-minutes: 12
-        run: |
-          .github/scripts/add-ondrej-php-ppa.sh
-          timeout 120s sudo apt-get update -o Acquire::Retries=3
-          timeout 300s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y libphp8.5-embed php8.5-dev wrk
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: perf
+      - name: Install the C toolchain, the PHP Embed SDK and wrk
+        timeout-minutes: 15
+        run: .github/scripts/install-c-build-deps.sh
       - name: Build base and head
+        id: build
         run: |
-          # Separate target directories: build.rs output (the native library)
-          # of one tree must never be reused for the other.
-          mkdir -p "${RUNNER_TEMP}/bin"
-          (cd "${RUNNER_TEMP}/base" && cargo build --locked --release)
-          cp "${RUNNER_TEMP}/base/target/release/pam" "${RUNNER_TEMP}/bin/pam-base"
-          cargo build --locked --release
-          cp target/release/pam "${RUNNER_TEMP}/bin/pam-head"
+          # Both trees link the same PHP bundle, so only the C core differs.
+          php_dist="${RUNNER_TEMP}/php-bundle"
+          scripts/build-php-bundle.sh "${php_dist}"
+          PHP_DIST="${php_dist}" scripts/build-c.sh
+          if test -x "${RUNNER_TEMP}/base/scripts/build-c.sh"; then
+            (cd "${RUNNER_TEMP}/base" && PHP_DIST="${php_dist}" scripts/build-c.sh)
+            echo "compare=true" >>"${GITHUB_OUTPUT}"
+          else
+            echo "The base predates the C core; nothing to compare." >>"${GITHUB_STEP_SUMMARY}"
+            echo "compare=false" >>"${GITHUB_OUTPUT}"
+          fi
       - name: Install the benchmark application's dependencies
         run: composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist
       - name: Benchmark
+        if: steps.build.outputs.compare == 'true'
         env:
           SERVER_CPUS: '0-1'
           LOAD_CPUS: '2-3'
           OUT: ${{ runner.temp }}/perf-out
-        run: scripts/perf-gate.sh "${RUNNER_TEMP}/bin/pam-base" "${RUNNER_TEMP}/bin/pam-head"
+        # Each binary runs in place: the C core finds share/pam next to it.
+        run: scripts/perf-gate.sh "${RUNNER_TEMP}/base/c/build/bin/pam" "${GITHUB_WORKSPACE}/c/build/bin/pam"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

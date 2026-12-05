@@ -1,148 +1,123 @@
 #!/bin/sh
+# Package a C `pam` build directory as the Linux release archive
+#
+#   pam-<version>-<target>/
+#     bin/pam                 the C core (shared PHP), or the small static front
+#     libexec/pam-engine      the static build's engine (PHP linked in)
+#     share/pam/icu           the static build's ICU data
+#     bin/pam-run, bin/php    launchers (regular files: installers reject links)
+#     lib/                    libphp.so + extensions (shared build) or the
+#                             libraries the static build loads lazily
+#     etc/php.ini, etc/conf.d
+#     share/pam/cli           the PHP tooling (c/cli)
+#     share/pam/cli-text      pre-rendered completion and catalog texts
+#     share/pam/runtime       the runtime prelude, catalog.json, ios-runtimes.json
+#     share/pam/native        the pinned PAM Native SDK (./pam-native checkout)
+#     share/pam/install.sh, share/pam/update-authority.json   self-update
+#
+# <build-directory> is c/build (shared), c/build-static or c/build-pgo: the
+# layout `make` leaves there (with links into the checkout) is copied with
+# every link resolved.
 
 set -eu
 
 test "$#" -eq 4 || {
-    echo "Usage: package-runtime.sh <pam-binary> <version> <target> <output-directory>" >&2
+    echo "Usage: package-runtime.sh <c-build-directory> <version> <target> <output-directory>" >&2
     exit 64
 }
 
-pam_binary=$1
+build_directory=$1
 pam_version=$2
 pam_target=$3
 output_directory=$4
 package="pam-${pam_version}-${pam_target}"
 package_root="${output_directory}/${package}"
+repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-test -x "${pam_binary}" || {
-    echo "PAM binary is not executable: ${pam_binary}" >&2
+test -x "${build_directory}/bin/pam" || {
+    echo "PAM binary is not executable: ${build_directory}/bin/pam" >&2
     exit 66
 }
-
-php_library=$(ldd "${pam_binary}" | awk '/libphp/{print $3; exit}')
-test -f "${php_library}" || {
-    echo "The PHP Embed library linked by PAM could not be found." >&2
+for required in lib etc share/pam/cli/bin/pam-cli.php share/pam/cli-text/catalog-json \
+    share/pam/runtime/bootstrap.php share/pam/install.sh share/pam/update-authority.json; do
+    test -e "${build_directory}/${required}" || {
+        echo "The C build layout is incomplete (run make): ${build_directory}/${required}" >&2
+        exit 66
+    }
+done
+test -d pam-native/engine || test -d pam-native/native || {
+    echo "Pam Native SDK source is missing from the release checkout (./pam-native)." >&2
+    exit 66
+}
+command -v patchelf >/dev/null 2>&1 || {
+    echo "patchelf is required to package the runtime." >&2
     exit 69
 }
 
-php_api=$(php-config --phpapi)
-extension_directory="/usr/lib/php/${php_api}"
-if test ! -d "${extension_directory}"; then
-    extension_directory=$(php-config --extension-dir)
-fi
-test -d "${extension_directory}" || {
-    echo "PHP extension directory could not be found." >&2
-    exit 69
-}
-
+rm -rf "${package_root}"
 mkdir -p \
     "${package_root}/bin" \
-    "${package_root}/etc/conf.d" \
-    "${package_root}/lib/php/extensions" \
     "${package_root}/share/pam/native" \
     "${package_root}/share/pam/runtime"
 
-cp "${pam_binary}" "${package_root}/bin/pam"
-cp "${php_library}" "${package_root}/lib/libphp.so"
+cp "${build_directory}/bin/pam" "${package_root}/bin/pam"
+# Debug sections only: .dynsym stays, PHP's symbols remain exported for dl()
+# and FFI.
+strip --strip-debug "${package_root}/bin/pam"
+# The static bundle: bin/pam is a small C front that execs libexec/pam-engine
+# (PHP and everything linked with it) and ICU's data is share/pam/icu.
+if test -e "${build_directory}/libexec/pam-engine"; then
+    mkdir -p "${package_root}/libexec"
+    cp "${build_directory}/libexec/pam-engine" "${package_root}/libexec/pam-engine"
+    strip --strip-debug "${package_root}/libexec/pam-engine"
+    chmod 0755 "${package_root}/libexec/pam-engine"
+fi
+if test -d "${build_directory}/share/pam/icu"; then
+    cp -RL "${build_directory}/share/pam/icu" "${package_root}/share/pam/icu"
+fi
+cp -RL "${build_directory}/lib" "${package_root}/lib"
+cp -RL "${build_directory}/etc" "${package_root}/etc"
+mkdir -p "${package_root}/etc/conf.d"
 
-test -f pam-native/Cargo.toml || {
-    echo "Pam Native SDK source is missing from the release checkout." >&2
-    exit 66
-}
+# Tooling: the PHP sources, schemas and templates (not its tests).
+mkdir -p "${package_root}/share/pam/cli"
+for part in bin src schemas templates; do
+    cp -RL "${build_directory}/share/pam/cli/${part}" "${package_root}/share/pam/cli/${part}"
+done
+cp -RL "${build_directory}/share/pam/cli-text" "${package_root}/share/pam/cli-text"
+cp -L "${build_directory}/share/pam/install.sh" "${build_directory}/share/pam/update-authority.json" \
+    "${package_root}/share/pam/"
+# The cli-text files must stay newer than the PHP sources they were rendered
+# from (cli_text.c falls back to PHP otherwise): copy preserves nothing, so
+# touch them after the sources.
+touch "${package_root}"/share/pam/cli-text/*
+
+# Runtime prelude and catalogs; the per-platform PHP SDKs under runtime/
+# (android, ios, macos) are build inputs, not part of the CLI bundle.
+cp -L "${build_directory}"/share/pam/runtime/*.php "${package_root}/share/pam/runtime/"
+cp "${repository_root}/runtime/catalog.json" "${package_root}/share/pam/runtime/catalog.json"
+# Where pam-native downloads each verified iOS PHP runtime (URL + SHA-256).
+cp "${repository_root}/runtime/ios-runtimes.json" "${package_root}/share/pam/runtime/ios-runtimes.json"
+
 tar \
     --exclude='./target' \
     --exclude='./examples' \
     --exclude='./runtime-builder' \
     --exclude='*/build' \
+    --exclude='*/build-*' \
     --exclude='*/.gradle' \
     --exclude='*/.kotlin' \
     --exclude='*/.cxx' \
     --exclude='*/local.properties' \
+    --exclude='./.git' \
     -C pam-native -cf - . |
     tar -C "${package_root}/share/pam/native" -xf -
-cp runtime/catalog.json "${package_root}/share/pam/runtime/catalog.json"
-# Where pam-native downloads each verified iOS PHP runtime (URL + SHA-256);
-# the macOS slot itself stays empty.
-cp runtime/ios-runtimes.json "${package_root}/share/pam/runtime/ios-runtimes.json"
 
-copy_dependencies() {
-    ldd "$1" | awk '$2 == "=>" { print $1 "|" $3 }' |
-        while IFS='|' read -r library_name library_path; do
-            case "${library_name}" in
-                libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|\
-                libresolv.so.*|libutil.so.*|libanl.so.*|libnss_*.so.*)
-                    continue
-                    ;;
-            esac
-
-            test "${library_path}" != "not" && test -f "${library_path}" || {
-                echo "Runtime dependency not found for $1: ${library_name}" >&2
-                exit 69
-            }
-
-            bundled_library="${package_root}/lib/${library_name}"
-            test -f "${bundled_library}" && continue
-            cp -L "${library_path}" "${bundled_library}"
-            copy_dependencies "${bundled_library}"
-        done
-}
-
-cat > "${package_root}/etc/php.ini" <<'EOF'
-expose_php=Off
-display_errors=Off
-log_errors=On
-variables_order=GPCS
-zend.assertions=-1
-EOF
-
-# This is the reviewed extension surface shipped by PAM. It does not inherit
-# arbitrary extensions enabled on the build machine.
-modules='timezonedb opcache bcmath calendar ctype curl dom exif ffi fileinfo ftp gd gettext iconv intl mbstring mysqlnd mysqli pdo pdo_mysql pdo_pgsql pdo_sqlite pgsql phar posix shmop simplexml soap sockets sqlite3 sysvmsg sysvsem sysvshm tokenizer xml xmlreader xmlwriter xsl zip'
-priority=10
-for module in ${modules}; do
-    module_file="${extension_directory}/${module}.so"
-    test -f "${module_file}" || continue
-    cp "${module_file}" "${package_root}/lib/php/extensions/${module}.so"
-    if test "${module}" = opcache; then
-        directive="zend_extension=\${PAM_EXTENSION_DIR}/${module}.so"
-    else
-        directive="extension=\${PAM_EXTENSION_DIR}/${module}.so"
-    fi
-    copy_dependencies "${package_root}/lib/php/extensions/${module}.so"
-    printf '%s\n' "${directive}" > \
-        "${package_root}/etc/conf.d/$(printf '%02d' "${priority}")-${module}.ini"
-    priority=$((priority + 1))
-done
-
-copy_dependencies "${package_root}/bin/pam"
-copy_dependencies "${package_root}/lib/libphp.so"
-
-# Every bundled ELF finds its bundled dependencies through its own RUNPATH,
-# so the launcher needs no LD_LIBRARY_PATH. An exported LD_LIBRARY_PATH leaks
-# into every process PAM starts (curl, git, a package's host tool) and makes
-# the host's programs load PAM's private libraries: on a newer distribution
-# than the build host, `curl` then fails with "undefined symbol".
-command -v patchelf >/dev/null 2>&1 || {
-    echo "patchelf is required to package the runtime." >&2
-    exit 69
-}
-patchelf --set-rpath '$ORIGIN/../lib' "${package_root}/bin/pam"
-for bundled_library in "${package_root}"/lib/*.so*; do
-    patchelf --set-rpath '$ORIGIN' "${bundled_library}"
-done
-for extension in "${package_root}"/lib/php/extensions/*.so; do
-    patchelf --set-rpath '$ORIGIN/../..' "${extension}"
-done
-for elf in "${package_root}/bin/pam" "${package_root}"/lib/*.so* \
-    "${package_root}"/lib/php/extensions/*.so; do
-    if env -u LD_LIBRARY_PATH ldd "${elf}" | grep -q 'not found'; then
-        echo "Bundled dependency not resolvable without LD_LIBRARY_PATH: ${elf}" >&2
-        env -u LD_LIBRARY_PATH ldd "${elf}" | grep 'not found' >&2
-        exit 69
-    fi
-done
-
-cat > "${package_root}/bin/pam-run" <<'EOF'
+# The launcher of earlier releases, minus LD_LIBRARY_PATH (every ELF has a
+# RUNPATH): the C core would derive the same defaults from its own path, but
+# the launcher keeps pinning them, so a PHPRC or PHP_INI_SCAN_DIR exported by
+# the host never reaches PAM and PAM_PHP_INI_SCAN_DIR still adds directories.
+cat > "${package_root}/bin/pam-run" <<'LAUNCHER'
 #!/bin/sh
 set -eu
 PAM_LAUNCHER=$(readlink -f -- "$0")
@@ -153,13 +128,38 @@ export PHPRC="$PAM_INSTALL_ROOT/etc/php.ini"
 export PHP_INI_SCAN_DIR="$PAM_INSTALL_ROOT/etc/conf.d${PAM_PHP_INI_SCAN_DIR:+:$PAM_PHP_INI_SCAN_DIR}"
 export PATH="$PAM_INSTALL_ROOT/bin:$PATH"
 exec "$PAM_INSTALL_ROOT/bin/pam" "$@"
-EOF
+LAUNCHER
 chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
 cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
 
-cp LICENSE LICENSING.md README.md "${package_root}/"
+for elf in "${package_root}/bin/pam" "${package_root}/libexec/pam-engine"; do
+    # A fully static ELF (the small front) has no dynamic section to patch.
+    test -f "${elf}" || continue
+    if readelf -d "${elf}" 2>/dev/null | grep -q NEEDED; then
+        patchelf --set-rpath '$ORIGIN/../lib' "${elf}"
+    fi
+done
+for elf in "${package_root}/bin/pam" "${package_root}/libexec/pam-engine" "${package_root}"/lib/*.so* \
+    "${package_root}"/lib/php/extensions/*.so; do
+    test -f "${elf}" || continue
+    if env -u LD_LIBRARY_PATH ldd "${elf}" 2>&1 | grep -q 'not found'; then
+        echo "Bundled dependency not resolvable without LD_LIBRARY_PATH: ${elf}" >&2
+        env -u LD_LIBRARY_PATH ldd "${elf}" | grep 'not found' >&2
+        exit 69
+    fi
+done
+
+# The installers reject archives with links or special files.
+if find "${package_root}" ! -type f ! -type d -print -quit | grep -q .; then
+    echo "The package contains a link or special file:" >&2
+    find "${package_root}" ! -type f ! -type d >&2
+    exit 70
+fi
+
+cp "${repository_root}/LICENSE" "${repository_root}/LICENSING.md" "${repository_root}/README.md" "${package_root}/"
 tar -C "${output_directory}" -czf "${output_directory}/${package}.tar.gz" "${package}"
 (
     cd "${output_directory}"
     sha256sum "${package}.tar.gz" > "${package}.tar.gz.sha256"
 )
+echo "Packaged ${output_directory}/${package}.tar.gz"

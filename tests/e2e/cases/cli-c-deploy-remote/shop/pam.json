@@ -1,0 +1,1 @@
+{"schema": 1, "type": 1, "name": "shop", "deploy": {"host": "deploy@app.example.test", "workers": 4, "keep": 3, "healthCheckUrl": "http://127.0.0.1:8000/health"}}

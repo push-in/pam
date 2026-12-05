@@ -1,0 +1,11 @@
+# 10 parallel requests that each suspend for 300 ms. Run sequentially this
+# would take 3 s; concurrent fibers finish well under the limit.
+PARALLEL 10 /slow
+status 200
+body slow-done
+max-total-ms 2000
+
+# 10 parallel fast requests.
+PARALLEL 10 /fast
+status 200
+contains fast-

@@ -1,0 +1,10 @@
+
+    <p-screen :title="title()" subtitle="A tabs starter. Each tab is one PHP branch.">
+        <p-tabs p-model="$tab" :options="['home' => 'Home', 'search' => 'Search', 'profile' => 'Profile']" />
+        <p-empty-state p-if="$tab === 'home'" icon="info" title="Home" text="Build your home screen here." />
+        <p-empty-state p-else-if="$tab === 'search'" icon="search" title="Search" text="Results will appear here." />
+        <p-section p-else title="Profile">
+            <p-list-item title="Account" subtitle="Signed in" chevron="true" />
+            <p-list-item title="Notifications" chevron="true" :divider="false" />
+        </p-section>
+    </p-screen>

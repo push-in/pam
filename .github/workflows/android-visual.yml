@@ -67,10 +67,6 @@ jobs:
         with:
           php-version: '8.5'
           coverage: none
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: android-product-visual
       - name: Install Android build dependencies
         run: |
           # Retries a corrupt or truncated SDK download instead of failing the job.
@@ -92,12 +88,15 @@ jobs:
           export PAM_VERSION
           for attempt in 1 2 3; do sh /tmp/pam-install.sh && break; test "${attempt}" = 3 && exit 1; sleep 30; done
           echo "${HOME}/.local/bin" >>"${GITHUB_PATH}"
+      - name: Install the C toolchain and the PHP Embed SDK
+        timeout-minutes: 15
+        run: .github/scripts/install-c-build-deps.sh
       - name: Build the PAM CLI from this checkout (the Product template under test)
-        run: cargo build --locked
+        run: scripts/build-c.sh
       - name: Generate the Product workspace and build its debug app
         run: |
           fixture=${RUNNER_TEMP}/pam-product-visual
-          target/debug/pam init "${fixture}" \
+          c/build/bin/pam init "${fixture}" \
             --template product \
             --name 'PAM Product Visual' \
             --application-id "${PAM_PRODUCT_APPLICATION_ID}" \

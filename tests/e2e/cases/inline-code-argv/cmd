@@ -1,0 +1,1 @@
+-r 'echo $argc, " ", json_encode($argv, JSON_UNESCAPED_SLASHES), "\n";' alpha beta

@@ -1,0 +1,20 @@
+# File::write (atomic and plain) and File::read through native file operations.
+GET /round-trip
+status 200
+body {"atomic":2014,"first":true,"plain":8,"second":"replaced","empty":0,"third":"","leftovers":[]}
+
+GET /read-missing
+status 200
+body {"error":"cannot inspect \/nonexistent-pam-e2e\/file.txt: No such file or directory (os error 2)"}
+
+GET /write-missing
+status 200
+body {"error":"cannot write \/nonexistent-pam-e2e\/file.txt: No such file or directory (os error 2)"}
+
+GET /write-missing-atomic
+status 200
+body {"error":"cannot create \/nonexistent-pam-e2e\/.file.txt.pam-<ID>: No such file or directory (os error 2)"}
+
+GET /read-directory
+status 200
+body {"error":"cannot read \/: Is a directory (os error 21)"}

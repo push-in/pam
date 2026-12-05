@@ -1,0 +1,76 @@
+$ pam init app --template web --no-install --no-interaction
+
+● PROJECT ONLINE
+────────────────────────────────────────────────────────────
+  Preset       Web · login
+  Directory    app
+  Next         cd app && pam dev index.php
+exit 0
+app/.env - <varies>
+app/.env.example - 7aff11e340d7b96fa8de0f3f0f821e69
+app/.gitignore - b0eabd5bc274273cd44d052b2152302b
+app/app/
+app/app/Auth/
+app/app/Auth/Users.php - b465d20a65604505eb0b1cdc88c1c666
+app/app/Controllers/
+app/app/Controllers/DashboardController.php - 72c134991ea369b637c36884f60849fe
+app/app/Controllers/Form.php - 9465b62fd6d16ca2c5861833ebb682f4
+app/app/Controllers/LoginController.php - 3867e96744e74e7f1bcb7b4fded1e1d3
+app/app/Controllers/PasswordResetController.php - 656136acf2ac39011c425112f9d1ecf1
+app/app/Controllers/RegisterController.php - c2d5f32447f0bdd3ebb2976c32309827
+app/app/Middleware/
+app/app/Middleware/Authenticate.php - b8874e325ed37443282a236614c1fdc4
+app/app/Models/
+app/app/Models/User.php - bff13aabd3047c595f1c00540ff0ea42
+app/app/Providers/
+app/app/Providers/AppServiceProvider.php - 485ba4dca8751117297d0c432337c95f
+app/bin/
+app/bin/migrate x 3aedb5006e89c5f56f846cd18b404c48
+app/bin/nimbus x 19eb4a137a26ffb1180b56f1023ef195
+app/bootstrap/
+app/bootstrap/app.php - 08c1dcc64978e5ab2248b3a474ced31e
+app/composer.json - 01429bdb3c4da9b67a0e3d846443fd5b
+app/database/
+app/database/factories/
+app/database/factories/UserFactory.php - d36cd192b70af976086bdd0f1e8d43da
+app/database/migrations/
+app/database/migrations/<DATE>_0_0_default_create_users.php - <varies>
+app/database/seeders/
+app/database/seeders/DatabaseSeeder.php - 5f12d1518c24448700f6252222230836
+app/index.php - 7c75e3d86322c0144ad6c1ad1c141a40
+app/lang/
+app/lang/en/
+app/lang/en/app.php - 59ef730c2d853c1ca2fc8469706d6269
+app/lang/en/auth.php - d783cf3a94036977f518bf5194ef3a0e
+app/lang/en/dashboard.php - e73e2fefa3e26f259fbe7fac69966dc1
+app/lang/en/passwords.php - cf2a9d62272369c2793db80dcef25d8a
+app/lang/en/validation.php - cc4c028293c75a97089d175c4a921200
+app/lang/pt_BR/
+app/lang/pt_BR/app.php - 06dcabd03776826bdd8d7d1933979894
+app/lang/pt_BR/auth.php - 1a69053b24d9f2dabd884ee81590489e
+app/lang/pt_BR/dashboard.php - a203a8a274d73f7a8355e281cbb5ca86
+app/lang/pt_BR/passwords.php - 7c0f07de6f15fd927896926246bc4c28
+app/lang/pt_BR/validation.php - 855310e979437f094a6748fa0700d355
+app/pam.json - 2ce6934f0aa4e11aacde6df111e3b1d8
+app/phpunit.xml - 91e09a8a0b9c4240921344be461702d8
+app/resources/
+app/resources/views/
+app/resources/views/auth/
+app/resources/views/auth/forgot-password.nim.php - 0575010ac46ae695a9ff6f3745d5db8f
+app/resources/views/auth/login.nim.php - dd6100be7cf3ec9719e34085dc453970
+app/resources/views/auth/register.nim.php - 91ec9012397cd806c244584c13befb1a
+app/resources/views/auth/reset-password.nim.php - 70fa89887eb4e0818c2f9756fb03d2cd
+app/resources/views/components/
+app/resources/views/components/field.nim.php - 9af41e4e1a920cb05bb61a42362b72ca
+app/resources/views/components/layout.nim.php - 4b25847c61c25df0c040338e1afbc486
+app/resources/views/components/status.nim.php - 0ada3f02344bc9cac227ed4f2ccbe809
+app/resources/views/dashboard.nim.php - eaeda8659966dd9565bd1e0cbfb73d88
+app/routes.php - 2e1d27954134a3e809f136f66bb1df68
+app/storage/
+app/tests/
+app/tests/Browser.php - 75494d8bf7319d576c71476561114701
+app/tests/Feature/
+app/tests/Feature/AuthenticationTest.php - 270fd0167c9a2e54b012945ac717e603
+app/tests/Feature/PasswordResetTest.php - 80b2efee1b486982f41d9f8cae559ddc
+app/tests/Feature/RegistrationTest.php - 60fd5a2487d9df83fe2ec081d83f8249
+app/tests/TestCase.php - 50522859c3d8c13f946d71d9e11ec9a4

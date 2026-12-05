@@ -1,0 +1,68 @@
+$ pam release --check
+[exit 0]
+PAM release gate for PAM Runtime
+
+$ pam doctor --ci
+doctor gate: --ci color=never
+
+$ pam lint
+lint gate
+
+$ pam test
+test gate: --suite unit
+
+Release checks passed; no distributable was created.
+[stderr]
+test gate diagnostics on stderr
+
+$ pam release --check
+[exit 0]
+PAM release gate for PAM Native
+
+$ pam doctor --ci
+doctor gate: --ci color=never
+
+$ pam lint
+lint gate
+
+$ pam test
+test gate: --suite unit
+
+$ pam sign
+sign gate: package=1 args=
+
+Release checks passed; no distributable was created.
+[stderr]
+test gate diagnostics on stderr
+
+$ pam release --check
+[exit 70]
+PAM release gate for PAM Runtime
+
+$ pam doctor --ci
+doctor gate: --ci color=never
+
+$ pam lint
+lint gate failing with 3
+[stderr]
+× ERROR [PAM-E005] release gate `pam lint` failed with exit status: 3
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam release --check
+[exit 0]
+PAM release gate for PAM Runtime
+
+$ pam doctor --ci
+doctor gate: --ci color=never
+
+$ pam lint
+lint gate
+
+$ pam test
+test gate: --suite unit
+
+Release checks passed; no distributable was created.
+[stderr]
+test gate diagnostics on stderr
+

@@ -126,7 +126,7 @@ jobs:
       - name: Validate the manifest
         run: composer validate --strict --no-check-publish $(test -f composer.lock || echo --no-check-lock)
       - name: Offer the monorepo packages through a local path repository
-        # Same rule as build.rs: each package is offered at the first released
+        # Same rule as pam init (c/cli/src/Init/Scaffold.php): each package is offered at the first released
         # `## X.Y.Z` header of its CHANGELOG.md, so a release PR that bumps a
         # constraint resolves before the new version reaches Packagist.
         run: |

@@ -2,7 +2,7 @@
 
 ## Instalação do runtime
 
-Hosts que usam uma release oficial não instalam PHP, Composer, Rust ou headers.
+Hosts que usam uma release oficial não instalam PHP, Composer, compilador ou headers.
 O artefato contém o binário PAM, a `libphp` privada exata, extensões comuns e uma
 árvore INI isolada. O host não precisa ter PHP configurado em `/etc/php`. Para uma
 instalação de sistema:
@@ -370,7 +370,11 @@ urlencoded, corpos crus) e não se aplica a multipart.
 Pam pode terminar TLS/HTTP2 e QUIC/HTTP3 diretamente, mas um proxy dedicado
 continua útil para certificados automatizados, WAF e roteamento. HTTP/3 exige que
 TCP e UDP estejam liberados na porta configurada; mantenha `http3 => false` quando
-o ambiente não expuser UDP. Configure `trustedProxies` somente com endereços ou faixas CIDR
+o ambiente não expuser UDP. Toda resposta TCP com TLS anuncia o HTTP/3 com
+`alt-svc: h3=":PORTA"; ma=86400`. Respostas HTTP/3 trazem `content-length` (quando o
+tamanho é conhecido) e `date`, como HTTP/1.1 e HTTP/2 (RFC 9110/9114); cookies repetidos
+chegam ao PHP unidos por `; ` e `:authority` vira o header `Host` (RFC 9114 §4.2.1).
+Configure `trustedProxies` somente com endereços ou faixas CIDR
 realmente confiáveis (`['10.0.0.0/8', '172.16.0.1']`), ou pela variável `PAM_TRUSTED_PROXIES`
 (separada por vírgula, somada à opção). Headers encaminhados por peers não confiáveis são
 ignorados. Com o peer confiável, o cliente é a entrada de `X-Forwarded-For` mais à direita que não
@@ -379,6 +383,13 @@ são IP param a busca no último proxy confiável. `*` confia em qualquer peer e
 
 Certificado e chave são relidos somente quando um novo worker inicia. Após renovar
 arquivos, envie SIGHUP ao master.
+
+O handshake e a criptografia TLS rodam em threads auxiliares de cada worker
+quando sobram CPUs para ele (2 threads com 3 ou mais CPUs por worker; com
+menos, o TLS fica na thread do worker). `PAM_TLS_THREADS=N` (0 a 16)
+fixa o número; `0` mantém o TLS na thread do worker. As chaves de session
+ticket são as mesmas em todos os workers, então a retomada de sessão funciona
+entre eles.
 
 ## Health e métricas
 
@@ -504,7 +515,7 @@ Veja também a [matriz cross-surface e a certificação reproduzível do Collect
 
 ## Cache de página na borda (edge page cache)
 
-O PAM traz um cache de página completo dentro da camada HTTP em Rust/Tokio:
+O PAM traz um cache de página completo dentro da camada HTTP em C:
 uma resposta armazenada é servida sem entrar no PHP (sem slot, sem Laravel),
 como um Varnish embutido. É opt-in em dois níveis: o servidor precisa de
 `responseCache: true` e cada resposta precisa pedir cache com headers padrão.
@@ -620,7 +631,7 @@ hot path.
 ### I/O cooperativo e isolamento
 
 `Pam\Http\Client` e `Pam\Redis\Client` usam as primitivas de socket do PAM:
-DNS, connect, read e write suspendem somente a Fiber atual enquanto Tokio atende
+DNS, connect, read e write suspendem somente a Fiber atual enquanto o event loop atende
 outras requisições. O cliente Redis implementa RESP2, pipeline, autenticação,
 seleção de database, limites de resposta, timeout e cancelamento; respostas
 malformadas ou excessivas encerram a conexão.
@@ -631,7 +642,7 @@ processo limitados, fila limitada, timeout e limite de resultado. DSN,
 credenciais, SQL e parâmetros seguem pelo stdin, não pela linha de comando, e a
 Fiber aguarda cooperativamente. Esse pool privilegia isolamento e responsividade;
 para consultas pequenas e de altíssimo volume, continue usando o pool persistente
-do driver Laravel até existir um protocolo de banco totalmente nativo no Tokio.
+do driver Laravel até existir um protocolo de banco totalmente nativo no event loop.
 
 `Pam\Task\ProcessPool` permanece disponível para CPU, ferramentas externas e
 outros trabalhos bloqueantes, também com concorrência e output limitados.
@@ -705,7 +716,7 @@ segurança e o que configurar antes de expor a aplicação.
   no transporte e desconexões cancelam a Fiber/cleanup.
 - Mantenha `leakDetectionSampleRate` ativo em produção (por exemplo, `1024`) e
   ajuste `leakThresholdBytes` depois do aquecimento real da aplicação.
-- Rode `cargo test --test memory -- --nocapture` e um soak com o conjunto real de
+- Rode `c/tests/stress/soak.sh` (RSS por worker) e um soak com o conjunto real de
   pacotes Composer antes de cada release importante.
 
 ## Instalação como serviço ou container
@@ -830,17 +841,16 @@ caminho crítico normal.
 ## Gate de release
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-targets --all-features -- --test-threads=1
+scripts/build-c.sh cli-lint edge-test data-test cluster-test ws-test uring-test
+PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh
+c/tests/stress/run-all.sh quick
 compat/composer-smoke/vendor/bin/phpstan analyse -c compat/composer-smoke/phpstan.neon --no-progress
 compat/laravel-smoke/vendor/bin/phpstan analyse -c compat/laravel-smoke/phpstan.neon --no-progress
 compat/composer-smoke/vendor/bin/phpunit -c compat/composer-smoke/phpunit.xml
-./target/debug/pam test compat/composer-smoke --phpunit --colors=never
-./target/debug/pam test compat/composer-smoke --pest
-./target/debug/pam composer audit --working-dir=compat/composer-smoke --locked
-./target/debug/pam composer audit --working-dir=compat/laravel-smoke --locked
-cargo audit
+./c/build/bin/pam test compat/composer-smoke --phpunit --colors=never
+./c/build/bin/pam test compat/composer-smoke --pest
+./c/build/bin/pam composer audit --working-dir=compat/composer-smoke --locked
+./c/build/bin/pam composer audit --working-dir=compat/laravel-smoke --locked
 pam doctor
 ```
 

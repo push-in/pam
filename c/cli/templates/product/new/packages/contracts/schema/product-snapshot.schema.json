@@ -1,0 +1,14 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://pam.dev/schemas/product-snapshot-v1.json",
+    "title": "PAM Product Snapshot v1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["versionCode", "surfaceCode", "stateCode", "headline"],
+    "properties": {
+        "versionCode": {"type": "integer", "const": 1},
+        "surfaceCode": {"type": "integer", "enum": [1, 2, 3]},
+        "stateCode": {"type": "integer", "enum": [1, 2, 3]},
+        "headline": {"type": "string", "minLength": 1, "maxLength": 120}
+    }
+}

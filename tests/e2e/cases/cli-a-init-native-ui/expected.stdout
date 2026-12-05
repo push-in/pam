@@ -1,0 +1,20 @@
+$ pam init app --template native-ui --application-id com.acme.shop --name Acme Shop --starter chat --platform android,android-tv --no-install
+
+● PROJECT ONLINE
+────────────────────────────────────────────────────────────
+  Preset       Mobile · Official UI
+  Directory    app
+  Next         cd app && pam dev .
+exit 0
+app/.gitignore - 55782d776723780259c652bb0b219646
+app/.vscode/
+app/.vscode/settings.json - abe5f051fb808508de1c431317343c81
+app/composer.json - 35f6fff8b1dac5adf4fdff199c277ad5
+app/index.php - 0b403b9628c04bb65fe690c64d14c3cb
+app/pam-native.json - fab13b310e95bcd4e558be14efa13dc3
+app/pam.json - 56ed48cf591d1c07213489a9060830ed
+app/phpunit.xml - c87b5ddad51060a2c6070ef312f05993
+app/src/
+app/src/Hello.pam - e300b5f953ab342f591069ab4381c9e7
+app/tests/
+app/tests/ApplicationTest.php - 67be8b546979777eb206c5a1e4da10de

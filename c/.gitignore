@@ -1,0 +1,12 @@
+build/
+build-static/
+build-static-nopie/
+third_party/php-static/
+build-asan/
+build-probe/
+build-static-asan/
+build-static-probe/
+build-pgo*/
+third_party/php-static-*/
+third_party/openssl-quic/
+third_party/darwin-deps/

@@ -20,10 +20,14 @@ class ControlPlaneDiagnosticsContractTest(unittest.TestCase):
         top = json.loads(
             (ROOT / "docs/schemas/top-sample.schema.json").read_text(encoding="utf-8")
         )
-        control = (ROOT / "src/control_plane.rs").read_text(encoding="utf-8")
-        worker_state = (ROOT / "src/worker_state.rs").read_text(encoding="utf-8")
-        commands = (ROOT / "src/commands.rs").read_text(encoding="utf-8")
-        main = (ROOT / "src/main.rs").read_text(encoding="utf-8")
+        # The C core: control_plane.c serves, control_render.c renders.
+        control = "".join(
+            (ROOT / name).read_text(encoding="utf-8")
+            for name in ("c/src/control_plane.c", "c/src/control_render.c")
+        )
+        control_h = (ROOT / "c/src/control.h").read_text(encoding="utf-8")
+        start = (ROOT / "c/src/start.c").read_text(encoding="utf-8")
+        commands = (ROOT / "c/src/cli_native_cmds.c").read_text(encoding="utf-8")
         docs = (ROOT / "docs/production.md").read_text(encoding="utf-8")
 
         self.assertEqual(diagnostics["properties"]["schemaVersion"]["const"], 1)
@@ -48,14 +52,14 @@ class ControlPlaneDiagnosticsContractTest(unittest.TestCase):
         self.assertEqual(top["properties"]["diagnostics"]["$ref"], "control-plane-diagnostics.schema.json")
         self.assertIn('"/diagnostics"', control)
         self.assertIn('WWW-Authenticate: Bearer realm=\\"pam-control-plane\\"', control)
-        self.assertIn("Sha256::digest(candidate.as_bytes())", control)
-        self.assertIn(".env_remove(ADMIN_TOKEN_ENV)", (ROOT / "src/cluster.rs").read_text(encoding="utf-8"))
-        self.assertIn(".env_remove(ADMIN_TOKEN_FILE_ENV)", (ROOT / "src/cluster.rs").read_text(encoding="utf-8"))
-        self.assertIn("PAM_ADMIN_TOKEN_FILE", (ROOT / "src/admin_auth.rs").read_text(encoding="utf-8"))
-        self.assertIn("Starting = 1", worker_state)
-        self.assertIn('if json { "diagnostics" } else { "metrics" }', commands)
-        self.assertIn("parse_control_plane_diagnostics(&body)", commands)
-        self.assertIn('option == "--json"', main)
+        self.assertIn("pamc_admin_token_matches", control)
+        self.assertIn("SHA256(data, length, out)", control)
+        self.assertIn('unsetenv("PAM_ADMIN_TOKEN")', start)
+        self.assertIn('unsetenv("PAM_ADMIN_TOKEN_FILE")', start)
+        self.assertIn('"PAM_ADMIN_TOKEN_FILE"', control)
+        self.assertIn("CP_STARTING = 1", control_h)
+        self.assertIn('json ? "diagnostics" : "metrics"', commands)
+        self.assertIn('"--json"', commands)
         self.assertIn("pam-top.ndjson", docs)
 
 

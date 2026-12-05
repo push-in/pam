@@ -9,7 +9,7 @@ WORKERS="${PAM_SOAK_WORKERS:-4}"
 CONNECTIONS="${PAM_SOAK_CONNECTIONS:-256}"
 THREADS="${PAM_SOAK_THREADS:-4}"
 DURATION="${PAM_SOAK_DURATION:-30m}"
-PAM_BINARY="${PAM_SOAK_BINARY:-$ROOT/target/release/pam}"
+PAM_BINARY="${PAM_SOAK_BINARY:-$ROOT/c/build/bin/pam}"
 SERVER_PID=""
 SAMPLER_PID=""
 
@@ -25,7 +25,7 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "$RESULTS"
 find "$RESULTS" -maxdepth 1 -type f -delete
-[[ -x "$PAM_BINARY" ]] || cargo build --release --manifest-path "$ROOT/Cargo.toml"
+[[ -x "$PAM_BINARY" ]] || "$ROOT/scripts/build-c.sh"
 "$PAM_BINARY" "$ROOT/benchmarks/octane/prepare-fixture.php"
 
 (

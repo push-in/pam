@@ -1,0 +1,3 @@
+arguments=["install","--no-interaction"]
+composer-mode=1
+sapi=cli

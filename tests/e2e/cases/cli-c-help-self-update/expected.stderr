@@ -1,0 +1,14 @@
+PAM / SELF-UPDATE  Install a release authorized by PAM's pinned distribution identity.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam self-update [vMAJOR.MINOR.PATCH] [options]
+
+OPTIONS
+  --check                         Verify and report an authorized newer release
+  --allow-downgrade               Authorize one explicit version older than the installed PAM
+
+EXAMPLES
+  $ pam self-update --check
+  $ pam self-update v2.0.0
+  $ pam self-update v1.0.0 --allow-downgrade

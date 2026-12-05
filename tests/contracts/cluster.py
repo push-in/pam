@@ -1,0 +1,1067 @@
+"""Ports of tests/cluster.rs (`pam start` supervision, recycling, reloads)
+on tests/fixtures/server.php.
+
+C-core adaptations, each kept as close to the Rust harness as possible:
+- The Rust harness always passed --admin-address and waited for the admin
+  /ready. The C core refuses --admin-address ("not available in the C core
+  yet"): every cluster first tries it, and when refused records that and
+  starts without it; readiness is then "N workers and /ping answers". Tests
+  whose assertions need the admin plane report GAP-C.
+- Workers: the Rust harness took the master's children, expanding a child
+  marked `__zygote`. The C zygote is a forked child with no marker, so a
+  direct child of the master that has children of its own is the zygote
+  (its children are the workers); a childless direct child (the single
+  worker of --workers 1) counts when it holds the port's listening socket,
+  which a zygote never does.
+- x-request-id is `c<pid>-<seq>` in the C core (Rust: `<worker>-<process>-..`);
+  the worker and process identity of a response are both its PID.
+"""
+
+import os
+import re
+import signal
+import socket
+import threading
+import time
+
+from lib import (Proc, eq, ensure, fixture, free_port, proc_children, process_is_running, remove,
+                 require_vendor, run_threads, short, temporary_path, test, text)
+import lib
+
+REFUSED = "not available in the C core"
+
+
+class ClusterProcess:
+    def __init__(self, context, max_requests, workers, request_timeout_ms=None, failed_generation=None,
+                 environment=None, extra=None):
+        require_vendor()
+        self.context = context
+        self.workers = workers
+        self.port = free_port()
+        self.admin_port = free_port()
+        self.admin = True
+        self.admin_refusal = ""
+        arguments = extra if extra is not None else [
+            "--workers", str(workers), "--max-requests", str(max_requests), "--graceful-timeout", "1000",
+            "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+        ]
+        env = {"PAM_TEST_PORT": str(self.port)}
+        if request_timeout_ms is not None:
+            env["PAM_TEST_REQUEST_TIMEOUT"] = str(request_timeout_ms)
+        if failed_generation is not None:
+            env["PAM_TEST_FAIL_GENERATION"] = str(failed_generation)
+        env.update(environment or {})
+        base = [lib.BIN, "start", fixture("server.php")] + arguments
+        self.proc = Proc(base + ["--admin-address", "127.0.0.1:%d" % self.admin_port], env=env, log_name="cluster")
+        context.defer(self.proc.cleanup)
+        # The C core refuses --admin-address before booting anything.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not self.proc.exited():
+            time.sleep(0.02)
+        if self.proc.exited() and REFUSED in self.proc.log_tail():
+            self.admin = False
+            self.admin_refusal = next(
+                (line.strip() for line in self.proc.log_tail().splitlines() if REFUSED in line), REFUSED
+            )
+            self.proc.cleanup()
+            self.proc = Proc(base, env=env, log_name="cluster")
+            context.defer(self.proc.cleanup)
+        self.wait_for_workers(workers)
+
+    # -- process tree -----------------------------------------------------
+
+    def children(self):
+        listeners = listening_inodes(self.port)
+        workers = set()
+        for pid in proc_children(self.proc.pid):
+            grandchildren = proc_children(pid)
+            if grandchildren:
+                workers.update(grandchildren)  # a zygote: its children are the workers
+            elif socket_inodes(pid) & listeners:
+                workers.add(pid)  # a worker forked by the master itself (--workers 1)
+        return workers
+
+    def signal(self, number):
+        os.kill(self.proc.pid, number)
+
+    def stop(self):
+        if self.proc.exited():
+            return
+        self.signal(signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if self.proc.exited():
+                self.proc.stop()
+                return
+            time.sleep(0.025)
+        self.proc.stop()
+        raise AssertionError("Pam cluster did not stop gracefully within 5 s: %s" % self.proc.log_tail(600))
+
+    # -- requests ---------------------------------------------------------
+
+    def wait_for_workers(self, workers):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if len(self.children()) == workers and self.request()[0]:
+                if not self.admin or self.admin_request("/ready").startswith("HTTP/1.1 200 OK"):
+                    return
+            if self.proc.exited():
+                raise AssertionError("Pam cluster exited before becoming ready: %s" % self.proc.log_tail())
+            time.sleep(0.025)
+        raise AssertionError(
+            "Pam cluster did not become ready (%d of %d workers): %s"
+            % (len(self.children()), workers, self.proc.log_tail())
+        )
+
+    def request(self):
+        return self.request_path("/ping?query=cluster")
+
+    def request_path(self, path):
+        """(ok, response): ok only for an `HTTP/1.1 200 OK` answer (2 s read timeout)."""
+        try:
+            stream = socket.create_connection(("127.0.0.1", self.port), timeout=2)
+        except OSError as error:
+            return False, str(error)
+        try:
+            stream.settimeout(2)
+            stream.sendall(("GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path).encode())
+            chunks = []
+            while True:
+                data = stream.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        except OSError as error:
+            return False, str(error)
+        finally:
+            stream.close()
+        response = text(b"".join(chunks))
+        return response.startswith("HTTP/1.1 200 OK"), response
+
+    def raw_request(self, request):
+        return text(lib.raw_request(self.port, request, timeout=30))
+
+    def admin_request(self, path):
+        try:
+            return text(
+                lib.raw_request(
+                    self.admin_port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path, 5
+                )
+            )
+        except OSError as error:
+            return str(error)
+
+    def request_with_retry(self):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            ok, response = self.request()
+            if ok:
+                return response
+            time.sleep(0.02)
+        raise AssertionError("cluster did not return a successful response")
+
+    def gap_if_no_admin(self, what):
+        if not self.admin:
+            self.context.gap("%s needs the admin control plane; `pam start --admin-address` is refused: %s"
+                             % (what, self.admin_refusal))
+
+
+def listening_inodes(port):
+    """Inodes of the TCP sockets listening on `port`."""
+    inodes = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table) as handle:
+                lines = handle.read().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split()
+            if fields[3] == "0A" and int(fields[1].rsplit(":", 1)[1], 16) == port:
+                inodes.add(int(fields[9]))
+    return inodes
+
+
+def socket_inodes(pid):
+    inodes = set()
+    try:
+        entries = os.listdir("/proc/%d/fd" % pid)
+    except OSError:
+        return inodes
+    for entry in entries:
+        try:
+            target = os.readlink("/proc/%d/fd/%s" % (pid, entry))
+        except OSError:
+            continue
+        if target.startswith("socket:["):
+            inodes.add(int(target[8:-1]))
+    return inodes
+
+
+def request_identity(response):
+    request_id = None
+    for line in response.split("\r\n"):
+        if line.lower().startswith("x-request-id:"):
+            request_id = line.split(":", 1)[1].strip()
+            break
+    ensure(request_id is not None, "cluster response should contain x-request-id: %s" % short(response))
+    parts = request_id.split("-")
+    return parts[0], parts[1]
+
+
+@test
+def kills_workers_when_the_master_is_killed(context):
+    cluster = ClusterProcess(context, 1000, 2)
+    workers = cluster.children()
+    eq(len(workers), 2, "workers %r" % workers)
+    cluster.signal(signal.SIGKILL)
+    cluster.proc.popen.wait(10)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(process_is_running(pid) for pid in workers):
+        time.sleep(0.02)
+    alive = [pid for pid in workers if process_is_running(pid)]
+    ensure(not alive, "workers survived their killed PAM master: %r" % alive)
+
+
+@test
+def watchdog_replaces_a_worker_stuck_inside_php(context):
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=100)
+    original = cluster.children()
+    eq(len(original), 1, "workers %r" % original)
+    # The transport answers the blocked request itself (the PHP thread is
+    # stuck), closes the connection and recycles the worker.
+    blocked = cluster.raw_request("GET /block HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    ensure(blocked.startswith("HTTP/1.1 504"), "GET /block: %s" % short(blocked))
+    ensure("connection: close" in blocked.lower(), "GET /block without Connection: close: %s" % short(blocked))
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        current = cluster.children()
+        if len(current) == 1 and current.isdisjoint(original) and cluster.request()[0]:
+            cluster.stop()
+            return
+        time.sleep(0.02)
+    raise AssertionError("watchdog did not replace the stuck worker (workers %r -> %r)" % (original, cluster.children()))
+
+
+@test
+def failed_reload_keeps_the_healthy_generation(context):
+    cluster = ClusterProcess(context, 1000, 2, failed_generation=2)
+    original = cluster.children()
+    cluster.signal(signal.SIGHUP)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        ok, response = cluster.request()
+        ensure(ok, "failed reload interrupted traffic: %s" % short(response))
+        time.sleep(0.02)
+    eq(cluster.children(), original, "workers after a failed reload")
+    if cluster.admin:
+        ready = cluster.admin_request("/ready")
+        ensure(ready.startswith("HTTP/1.1 200 OK"), ready)
+        ensure('"generation":1' in ready, ready)
+    else:
+        cluster.gap_if_no_admin('admin /ready reporting "generation":1')
+    cluster.stop()
+
+
+@test
+def recycles_a_worker_whose_engine_hit_a_fatal_error(context):
+    cluster = ClusterProcess(context, 1000, 2)
+    before = cluster.children()
+    eq(len(before), 2, "workers %r" % before)
+    # The fatal request itself fails, but the poisoned worker must be
+    # replaced instead of answering every later request with a 500.
+    cluster.request_path("/engine-fatal")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        children = cluster.children()
+        if len(children) == 2 and children != before:
+            break
+        time.sleep(0.025)
+    after = cluster.children()
+    eq(len(after), 2, "workers %r" % after)
+    ensure(after != before, "the failed worker was not recycled (%r)" % after)
+    for _ in range(20):
+        response = cluster.request_with_retry()
+        ensure(response.startswith("HTTP/1.1 200"), short(response))
+    cluster.stop()
+
+
+@test
+def a_raw_status_line_fails_neither_the_request_nor_the_next_one(context):
+    # Symfony's Response::send() sends `HTTP/1.1 200 OK` with header(); the
+    # end-of-request reset must not warn about it, or an error handler turns
+    # it into a 500.
+    cluster = ClusterProcess(context, 1000, 1, environment={"PAM_TEST_STRICT_ERRORS": "1"})
+    original = cluster.children()
+    for _ in range(3):
+        sent = cluster.raw_request("GET /status-line HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        ensure(sent.startswith("HTTP/1.1 200"), "GET /status-line: %s" % short(sent))
+        ensure(sent.endswith("status-line"), "GET /status-line: %s" % short(sent))
+        created = cluster.raw_request("GET /response-code HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        ensure(created.startswith("HTTP/1.1 201"), "GET /response-code: %s" % short(created))
+        ensure(created.endswith("created"), "GET /response-code: %s" % short(created))
+    eq(cluster.children(), original, "the worker was recycled")
+    cluster.stop()
+
+
+def upload_request(path, size):
+    body = (
+        "--pam\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\n" + "a" * size + "\r\n--pam--\r\n"
+    )
+    return (
+        "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
+        "Content-Type: multipart/form-data; boundary=pam\r\nContent-Length: %d\r\n\r\n%s" % (path, len(body), body)
+    )
+
+
+def wait_for_files(directory, expected, what):
+    deadline = time.monotonic() + 15
+    while True:
+        files = os.listdir(directory)
+        if len(files) == expected:
+            return
+        ensure(time.monotonic() < deadline, "%s: %r" % (what, files))
+        time.sleep(0.025)
+
+
+@test
+def deletes_the_uploads_of_requests_cut_by_a_deadline_or_a_killed_worker(context):
+    uploads = temporary_path("upload-test")
+    os.makedirs(uploads)
+    context.defer(lambda: remove(uploads))
+    ini = "upload_tmp_dir=%s\n" % uploads
+
+    # The PHP thread is blocked past the deadline: 504, then the worker exits
+    # without the request ever ending.
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=300, environment={"PAM_INI_ENTRIES": ini})
+    timed_out = cluster.raw_request(upload_request("/upload-block", 512 * 1024))
+    ensure(timed_out.startswith("HTTP/1.1 504"), "POST /upload-block: %s" % short(timed_out))
+    wait_for_files(uploads, 0, "a timed-out request left its upload")
+    cluster.stop()
+
+    # The worker is killed while PHP holds the upload.
+    cluster = ClusterProcess(context, 1000, 1, environment={"PAM_INI_ENTRIES": ini})
+    worker = next(iter(cluster.children()))
+    request = upload_request("/upload-block", 512 * 1024).encode()
+
+    def client():
+        stream = socket.create_connection(("127.0.0.1", cluster.port), timeout=30)
+        try:
+            try:
+                stream.sendall(request)
+                while stream.recv(65536):
+                    pass
+            except OSError:
+                pass
+        finally:
+            stream.close()
+
+    thread = threading.Thread(target=client, daemon=True)
+    thread.start()
+    wait_for_files(uploads, 1, "the upload was not streamed to disk")
+    ensure(worker in cluster.children(), "worker %d is not a worker of this cluster" % worker)
+    os.kill(worker, signal.SIGKILL)
+    wait_for_files(uploads, 0, "a killed worker left its upload")
+    thread.join(35)
+    ensure(not thread.is_alive(), "the upload client never finished")
+    cluster.stop()
+    os.rmdir(uploads)
+
+
+@test
+def recycles_workers_make_before_break_without_dropping_requests(context):
+    # Tiny limits recycle each worker many times while clients keep sending
+    # requests without retrying: every request must still succeed.
+    cluster = ClusterProcess(context, 40, 2, environment={"PAM_TEST_RATE_LIMIT": "0"})
+    seen = set()
+    lock = threading.Lock()
+    deadline = time.monotonic() + 20
+
+    def client():
+        failures, processes, sent = [], set(), 0
+        while True:
+            with lock:
+                enough = len(seen) >= 4
+            if not (sent < 150 or (not enough and time.monotonic() < deadline)):
+                break
+            sent += 1
+            ok, response = cluster.request()
+            if ok:
+                process = request_identity(response)[1]
+                with lock:
+                    seen.add(process)
+                processes.add(process)
+            else:
+                failures.append((response.splitlines() or [""])[0])
+        return failures, processes
+
+    failures, processes = [], set()
+    for client_failures, client_processes in run_threads([client] * 4, timeout=90):
+        failures.extend(client_failures)
+        processes.update(client_processes)
+    ensure(not failures, "dropped requests (%d): %r" % (len(failures), failures[:10]))
+    ensure(len(processes) > 2, "workers were not recycled: %r" % processes)
+    cluster.stop()
+
+
+@test
+def exposes_independent_health_and_aggregate_metrics(context):
+    cluster = ClusterProcess(context, 1000, 2)
+    cluster.request_with_retry()
+    if not cluster.admin:
+        # Every assertion of this test reads the admin plane (/live,
+        # /startup, /ready, /metrics and `pam top <admin url>`).
+        cluster.stop()
+        raise lib.Gap("`pam start --admin-address` is refused: %s" % cluster.admin_refusal)
+    for path in ("/live", "/startup", "/ready"):
+        response = cluster.admin_request(path)
+        ensure(response.startswith("HTTP/1.1 200 OK"), "%s: %s" % (path, response))
+        ensure('"healthy":true' in response, "%s: %s" % (path, response))
+        ensure('"readyWorkers":2' in response, "%s: %s" % (path, response))
+    deadline = time.monotonic() + 1
+    while True:
+        metrics = cluster.admin_request("/metrics")
+        if "pam_http_active_requests 0" in metrics:
+            break
+        ensure(time.monotonic() < deadline, "cluster active-request gauge remained stale: %s" % metrics)
+        time.sleep(0.02)
+    ensure(metrics.startswith("HTTP/1.1 200 OK"), metrics)
+    for needle in ("pam_cluster_ready 1", "pam_cluster_workers 2", "pam_http_requests_total",
+                   "pam_http_errors_total 0", "# TYPE pam_http_request_duration_seconds histogram",
+                   'pam_http_request_duration_seconds_bucket{le="+Inf"}'):
+        ensure(needle in metrics, "%s missing: %s" % (needle, metrics))
+
+    def metric_value(response, name):
+        for line in response.splitlines():
+            if line.startswith(name + " "):
+                try:
+                    return int(line[len(name) + 1:])
+                except ValueError:
+                    return 0
+        return 0
+
+    baseline = metric_value(metrics, "pam_http_requests_total")
+    for _ in range(10):
+        cluster.request_with_retry()
+    deadline = time.monotonic() + 2
+    while True:
+        flushed = cluster.admin_request("/metrics")
+        if (metric_value(flushed, "pam_http_requests_total") >= baseline + 10
+                and metric_value(flushed, "pam_http_active_requests") == 0):
+            break
+        ensure(time.monotonic() < deadline, "cluster metrics did not flush after traffic stopped: %s" % flushed)
+        time.sleep(0.02)
+    code, stdout, stderr = lib.run_pam(
+        ["top", "http://127.0.0.1:%d" % cluster.admin_port, "--iterations", "1", "--interval-ms", "1"]
+    )
+    ensure(code == 0, text(stderr))
+    ensure("pam_http_requests_total" in text(stdout), text(stdout))
+    cluster.stop()
+
+
+def read_keep_alive_response(stream):
+    data = b""
+    while True:
+        chunk = stream.recv(4096)
+        ensure(len(chunk) > 0, "connection closed before a full response")
+        data += chunk
+        end = data.find(b"\r\n\r\n")
+        if end < 0:
+            continue
+        head = data[:end].decode("latin-1").lower()
+        length = None
+        for line in head.split("\r\n"):
+            if line.startswith("content-length:"):
+                try:
+                    length = int(line.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+        ensure(length is not None, "response should declare its content length: %s" % short(data))
+        if len(data) >= end + 4 + length:
+            return text(data)
+
+
+@test
+def balances_keep_alive_connections_between_workers(context):
+    workers, per_worker = 4, 10
+    cluster = ClusterProcess(context, 1000000, workers)
+    connections = []
+    try:
+        for _ in range(workers * per_worker):
+            stream = socket.create_connection(("127.0.0.1", cluster.port), timeout=5)
+            stream.settimeout(5)
+            connections.append(stream)
+        owners = []
+        for round_number in range(2):
+            for index, stream in enumerate(connections):
+                stream.sendall(b"GET /ping?query=balance HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                response = read_keep_alive_response(stream)
+                ensure(response.startswith("HTTP/1.1 200 OK"), short(response))
+                worker = request_identity(response)[0]
+                if round_number == 0:
+                    owners.append(worker)
+                else:
+                    # A connection, moved or not, stays with the worker serving it.
+                    eq(worker, owners[index], "owner of connection %d" % index)
+        counts = {}
+        for owner in owners:
+            counts[owner] = counts.get(owner, 0) + 1
+        eq(len(counts), workers, "workers owning connections %r" % counts)
+        ensure(max(counts.values()) - min(counts.values()) <= 4, "unbalanced connections: %r" % counts)
+    finally:
+        for stream in connections:
+            stream.close()
+    cluster.stop()
+
+
+# --------------------------------------------------------------------------
+# Remaining tests/cluster.rs ports
+
+
+def wait_for_reload(cluster, previous_workers, deadline_seconds, expected_generation=2):
+    """Waits until the reload activated. Rust: admin /ready reports
+    `"generation":N`. Without the admin plane (refused by the C core) the
+    observable equivalent is a full set of workers disjoint from the ones
+    serving before SIGHUP; the generation check itself is recorded as GAP-C."""
+    deadline = time.monotonic() + deadline_seconds
+    if cluster.admin:
+        while '"generation":%d' % expected_generation not in cluster.admin_request("/ready"):
+            ensure(time.monotonic() < deadline, "the reload did not activate")
+            time.sleep(0.025)
+        return
+    cluster.gap_if_no_admin('admin /ready reporting "generation":%d' % expected_generation)
+    while True:
+        current = cluster.children()
+        if len(current) == cluster.workers and current.isdisjoint(previous_workers):
+            return
+        ensure(time.monotonic() < deadline, "the reload did not activate (workers %r -> %r)"
+               % (previous_workers, current))
+        time.sleep(0.025)
+
+
+def response_calls(response):
+    return lib.response_json(response.encode("latin-1", "replace") if isinstance(response, str) else response)[
+        "calls"]
+
+
+@test
+def recycles_workers_after_the_request_limit(context):
+    cluster = ClusterProcess(context, 3, 2)
+    workers, processes = set(), set()
+    # A recycling worker quiesces its SO_REUSEPORT listener briefly, so
+    # recycling is observed over time rather than at an exact request count,
+    # and SO_REUSEPORT may send a short run of connections to one slot.
+    deadline = time.monotonic() + 5
+    while (len(processes) < 3 or len(workers) < 2) and time.monotonic() < deadline:
+        response = cluster.request_with_retry()
+        worker, process = request_identity(response)
+        workers.add(worker)
+        processes.add(process)
+        time.sleep(0.02)
+    eq(workers, {"1", "2"}, "worker slots")
+    ensure(len(processes) >= 3, "workers were not recycled: %r" % processes)
+    cluster.stop()
+
+
+@test
+def recovers_crashed_workers_and_keeps_serving_during_reload(context):
+    cluster = ClusterProcess(context, 1000, 2)
+    initial = cluster.children()
+    eq(len(initial), 2, "workers %r" % initial)
+    crashed = next(iter(initial))
+    os.kill(crashed, signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        children = cluster.children()
+        if len(children) == 2 and crashed not in children:
+            break
+        time.sleep(0.025)
+    recovered = cluster.children()
+    eq(len(recovered), 2, "workers after the crash %r" % recovered)
+    ensure(crashed not in recovered, "the crashed worker %d is still listed" % crashed)
+    cluster.request_with_retry()
+
+    cluster.signal(signal.SIGHUP)
+    deadline = time.monotonic() + 1.2
+    while time.monotonic() < deadline:
+        response = cluster.request_with_retry()
+        ensure('"query":"cluster"' in response, short(response))
+        time.sleep(0.02)
+    reloaded = cluster.children()
+    eq(len(reloaded), 2, "workers after the reload %r" % reloaded)
+    ensure(reloaded.isdisjoint(recovered), "the reload kept workers: %r -> %r" % (recovered, reloaded))
+    cluster.stop()
+
+
+@test
+def sigterm_finishes_in_flight_requests_and_reports_draining(context):
+    cluster = ClusterProcess(context, 1000, 2)
+    result = {}
+
+    def slow():
+        stream = socket.create_connection(("127.0.0.1", cluster.port), timeout=5)
+        try:
+            stream.settimeout(5)
+            stream.sendall(b"GET /drain-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            result["response"] = text(lib.read_to_end(stream))
+        finally:
+            stream.close()
+
+    thread = threading.Thread(target=slow, daemon=True)
+    thread.start()
+    # The request is inside PHP (sleeping 400 ms) when the master is told to stop.
+    time.sleep(0.15)
+    cluster.signal(signal.SIGTERM)
+    thread.join(10)
+    ensure(not thread.is_alive(), "the in-flight request never finished")
+    response = result.get("response", "")
+    ensure(response.startswith("HTTP/1.1 200 OK"), "GET /drain-slow: %s" % short(response))
+    # PHP saw the drain through pam_draining(), so readiness can answer 503.
+    ensure('"draining":true' in response, "GET /drain-slow: %s" % short(response))
+    try:
+        status = cluster.proc.popen.wait(5)
+    except Exception:  # noqa: BLE001
+        raise AssertionError("the master did not exit after draining: %s" % cluster.proc.log_tail(600))
+    eq(status, 0, "graceful shutdown exit status (log: %s)" % cluster.proc.log_tail(600))
+
+
+@test
+def reloads_under_load_without_failed_requests(context):
+    # Clients send without retrying while the cluster reloads three times:
+    # every single request must succeed.
+    cluster = ClusterProcess(context, 1000000, 2, environment={"PAM_TEST_RATE_LIMIT": "0"})
+    original = cluster.children()
+    stop = threading.Event()
+
+    def client():
+        sent, failures = 0, []
+        while not stop.is_set():
+            sent += 1
+            ok, response = cluster.request()
+            if not ok:
+                failures.append((response.splitlines() or [""])[0])
+        return sent, failures
+
+    def driver():
+        for _ in range(3):
+            time.sleep(0.7)
+            cluster.signal(signal.SIGHUP)
+        time.sleep(1.0)
+        stop.set()
+        return 0, []
+
+    sent, failures = 0, []
+    for client_sent, client_failures in run_threads([client] * 4 + [driver], timeout=60)[:4]:
+        sent += client_sent
+        failures.extend(client_failures)
+    ensure(not failures, "%d of %d requests failed: %r" % (len(failures), sent, failures[:10]))
+    ensure(sent > 200, "the load generator sent only %d requests" % sent)
+    ensure(cluster.children().isdisjoint(original), "the reloads did not replace the workers")
+    cluster.stop()
+
+
+@test
+def recycled_workers_and_reloads_reuse_the_listeners_the_master_keeps(context):
+    cluster = ClusterProcess(context, 30, 2, environment={"PAM_TEST_RATE_LIMIT": "0"})
+    listeners = listening_inodes(cluster.port)
+    eq(len(listeners), 2, "one listener per worker (%r)" % listeners)
+    # The master holds every listener, so no recycle or reload closes one.
+    ensure(listeners <= socket_inodes(cluster.proc.pid),
+           "the master does not hold the listeners %r (holds %r)" % (listeners, socket_inodes(cluster.proc.pid)))
+
+    first_workers = cluster.children()
+    deadline = time.monotonic() + 20
+    while cluster.children() <= first_workers:
+        ensure(time.monotonic() < deadline, "workers were not recycled")
+        cluster.request()
+    while len(cluster.children()) != 2:
+        ensure(time.monotonic() < deadline, "the recycled worker did not exit")
+        time.sleep(0.025)
+    before_reload = cluster.children()
+    cluster.signal(signal.SIGHUP)
+    wait_for_reload(cluster, before_reload, 10)
+    cluster.request_with_retry()
+    # Recycled and reloaded workers adopted the same two sockets. Workers of
+    # the first generation may still be draining (they no longer hold one).
+    eq(listening_inodes(cluster.port), listeners, "listening sockets after the reload")
+    deadline = time.monotonic() + 10
+    while True:
+        workers = cluster.children()
+        held = [len(socket_inodes(worker) & listeners) for worker in workers]
+        if len(workers) == 2 and all(count == 1 for count in held):
+            break
+        ensure(time.monotonic() < deadline, "workers %r hold %r of the master's listeners" % (workers, held))
+        time.sleep(0.025)
+    cluster.stop()
+
+
+@test
+def propagates_tagged_cache_purges_to_every_worker(context):
+    # Rust: start_with_cache() boots (and stops) a plain cluster first, then
+    # a 2-worker cluster with the fixture's response cache on /cached.
+    ClusterProcess(context, 1000, 2).stop()
+    cluster = ClusterProcess(
+        context, 1000, 2,
+        environment={"PAM_TEST_RESPONSE_CACHE": "1", "PAM_TEST_CACHE_TTL": "30000"},
+        extra=["--workers", "2", "--max-requests", "1000", "--startup-timeout", "10000"],
+    )
+    warmed = set()
+    for _ in range(40):
+        ok, response = cluster.request_path("/cached")
+        ensure(ok, "GET /cached: %s" % short(response))
+        warmed.add(request_identity(response)[0])
+        eq(response_calls(response), 1, "calls (%s)" % short(response))
+        if len(warmed) == 2:
+            break
+    eq(len(warmed), 2, "both worker caches must be warmed")
+
+    purge = cluster.raw_request(
+        "POST /__pam/cache/purge HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        "Authorization: Bearer pam-test-cache-purge-secret-32-bytes\r\nContent-Type: application/json\r\n"
+        "Content-Length: 17\r\nConnection: close\r\n\r\n{\"tag\":\"catalog\"}"
+    )
+    ensure(purge.startswith("HTTP/1.1 200"), "POST /__pam/cache/purge: %s" % short(purge))
+    time.sleep(0.15)
+
+    refreshed = set()
+    for _ in range(40):
+        ok, response = cluster.request_path("/cached")
+        ensure(ok, "GET /cached: %s" % short(response))
+        refreshed.add(request_identity(response)[0])
+        eq(response_calls(response), 2, "calls after the purge (%s)" % short(response))
+        if len(refreshed) == 2:
+            break
+    eq(len(refreshed), 2, "purge must reach both workers")
+    cluster.stop()
+
+
+def fork_probe(cluster):
+    ok, response = cluster.request_path("/fork")
+    ensure(ok, "GET /fork: %s" % short(response))
+    return lib.response_json(response.encode("utf-8"))
+
+
+def fork_probes(cluster, workers):
+    """Samples /fork until `workers` distinct worker PIDs answered, keeping
+    every response in order."""
+    probes, pids = [], set()
+    deadline = time.monotonic() + 10
+    while len(pids) < workers:
+        ensure(time.monotonic() < deadline, "only %d workers answered" % len(pids))
+        probe = fork_probe(cluster)
+        pids.add(probe["pid"])
+        probes.append(probe)
+    return probes
+
+
+def oom_score_adj(pid):
+    with open("/proc/%d/oom_score_adj" % pid) as handle:
+        return int(handle.read().strip())
+
+
+def read_file(path):
+    try:
+        with open(path) as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+@test
+def post_boot_zygote_forks_isolated_workers_from_the_booted_application(context):
+    directory = temporary_path("post-boot")
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    log = os.path.join(directory, "fork.log")
+    # A connection the application opens while booting and never closes.
+    peer = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    peer.bind(("127.0.0.1", 0))
+    peer.listen(16)
+    context.defer(peer.close)
+    peer_port = peer.getsockname()[1]
+    connections = []
+    received_event = threading.Event()
+
+    def acceptor():
+        while True:
+            try:
+                stream, _ = peer.accept()
+            except OSError:
+                return
+
+            def reader(stream=stream):
+                stream.settimeout(30)
+                data, closed = b"", False
+                try:
+                    while True:
+                        chunk = stream.recv(65536)
+                        if not chunk:
+                            closed = True
+                            break
+                        data += chunk
+                except OSError:
+                    closed = False
+                finally:
+                    stream.close()
+                connections.append((closed, data))
+                received_event.set()
+
+            threading.Thread(target=reader, daemon=True).start()
+
+    threading.Thread(target=acceptor, daemon=True).start()
+
+    workers = 4
+    cluster = ClusterProcess(
+        context, 1000, workers,
+        environment={
+            "PAM_PREFORK_BOOT": "app", "PAM_TEST_FORK": "1", "PAM_TEST_FORK_LOG": log,
+            "PAM_TEST_BOOT_SOCKET_PORT": str(peer_port),
+        },
+    )
+    # The zygote closed the boot connection before forking: its peer sees
+    # EOF without a single byte, and no worker ever writes into it.
+    ensure(received_event.wait(10), "the boot-time connection was never closed")
+    closed, received = connections[0]
+    ensure(closed and received == b"", "boot connection: closed=%r received=%r" % (closed, received))
+
+    probes = fork_probes(cluster, workers)
+    boot_pid = probes[0]["bootPid"]
+    first_by_pid, requests_by_pid = {}, {}
+    for probe in probes:
+        pid = probe["pid"]
+        ensure(pid != boot_pid, "workers must not be the zygote: %r" % probe)
+        eq(probe["bootPid"], boot_pid, "booted once: %r" % probe)
+        eq(probe["forked"], True, "forked: %r" % probe)
+        eq(probe["socket"], "failed", "a worker wrote into a boot-time connection")
+        # Each worker has its own offset in files opened while booting.
+        seen = requests_by_pid.get(pid, 0)
+        eq(probe["offset"], seen * 5, "offset: %r" % probe)
+        eq(probe["chunk"], probe["expected"], "a shared file offset: %r" % probe)
+        requests_by_pid[pid] = seen + 1
+        first_by_pid.setdefault(pid, probe)
+    for key in ("mt", "rand", "lcg", "uniqid", "shuffle"):
+        values = {json_text(probe[key]) for probe in first_by_pid.values()}
+        eq(len(values), workers, "workers drew the same %s: %r" % (key, values))
+    # The OOM killer prefers a worker over the zygote all workers depend on.
+    for pid in first_by_pid:
+        eq(oom_score_adj(pid), min(oom_score_adj(boot_pid) + 300, 1000), "oom_score_adj of worker %d" % pid)
+    workers_seen = {probe["worker"] for probe in first_by_pid.values()}
+    eq(len(workers_seen), workers, "PAM_WORKER_ID values %r" % workers_seen)
+
+    log_text = read_file(log)
+    before = [line for line in log_text.splitlines() if line.startswith("before:")]
+    eq(before, ["before:%d" % boot_pid], "fork log %r" % log_text)
+    after = len([line for line in log_text.splitlines() if line.startswith("after:")])
+    eq(after, workers, "after-fork hooks (log %r)" % log_text)
+
+    # A recycled or crashed worker is forked again from the same booted
+    # zygote, in milliseconds, and the before-fork hooks do not run again.
+    victim = next(iter(first_by_pid))
+    ensure(victim in cluster.children(), "probe pid %d is not a worker of this cluster" % victim)
+    os.kill(victim, signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while victim in cluster.children() or len(cluster.children()) < workers:
+        ensure(time.monotonic() < deadline, "the killed worker was not replaced")
+        time.sleep(0.01)
+    replacement = fork_probes(cluster, workers)
+    ensure(all(probe["bootPid"] == boot_pid for probe in replacement), "replacement probes %r" % replacement)
+    log_text = read_file(log)
+    eq(len([line for line in log_text.splitlines() if line.startswith("before:")]), 1, "before-fork hooks")
+
+    # A reload boots a fresh zygote from the current code.
+    cluster.signal(signal.SIGHUP)
+    deadline = time.monotonic() + 10
+    if not cluster.admin:
+        cluster.gap_if_no_admin('admin /ready reporting "generation":2')
+    while True:
+        ensure(time.monotonic() < deadline, "the reload did not activate")
+        ready = cluster.admin_request("/ready") if cluster.admin else ""
+        if not cluster.admin or (ready.startswith("HTTP/1.1 200") and '"generation":2' in ready):
+            ok, response = cluster.request_path("/fork")
+            if ok and lib.response_json(response.encode("utf-8"))["bootPid"] != boot_pid:
+                break
+        time.sleep(0.025)
+    log_text = read_file(log)
+    eq(len([line for line in log_text.splitlines() if line.startswith("before:")]), 2, "before-fork hooks (%r)"
+       % log_text)
+    cluster.stop()
+
+
+def json_text(value):
+    import json
+    return json.dumps(value)
+
+
+@test
+def post_boot_zygote_falls_back_to_pre_boot_forking_with_a_log_line(context):
+    directory = temporary_path("post-boot-fallback")
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    log = os.path.join(directory, "fork.log")
+    cluster = ClusterProcess(
+        context, 1000, 2,
+        environment={
+            "PAM_PREFORK_BOOT": "app", "PAM_TEST_FORK": "1", "PAM_TEST_FORK_FAIL_IN_ZYGOTE": "1",
+            "PAM_TEST_FORK_LOG": log,
+        },
+    )
+    probes = fork_probes(cluster, 2)
+    for probe in probes:
+        # Pre-boot workers boot the application themselves.
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "bootPid: %r" % probe)
+    cluster.stop()
+    # Rust redirected the master's stderr to a file; the Proc log holds it.
+    output = cluster.proc.log_tail(1 << 20)
+    ensure("post-boot zygote disabled (the application" in output and "falling back to pre-boot forking" in output,
+           "master output: %s" % output[-2000:])
+    ensure("before:" not in read_file(log), "before-fork hooks ran: %r" % read_file(log))
+
+
+def websocket_welcome(port, path="/ws"):
+    """Minimal RFC 6455 client: upgrades and returns (status line, first text frame)."""
+    import base64
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        stream.settimeout(5)
+        key = base64.b64encode(os.urandom(16)).decode()
+        stream.sendall((
+            "GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (path, port, key)
+        ).encode())
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = stream.recv(4096)
+            ensure(chunk, "websocket upgrade closed: %r" % data)
+            data += chunk
+        head, rest = data.split(b"\r\n\r\n", 1)
+        status = head.split(b"\r\n", 1)[0].decode("latin-1")
+
+        def need(size):
+            nonlocal rest
+            while len(rest) < size:
+                chunk = stream.recv(4096)
+                ensure(chunk, "websocket closed mid-frame")
+                rest += chunk
+            value, rest = rest[:size], rest[size:]
+            return value
+
+        header = need(2)
+        length = header[1] & 0x7F
+        if length == 126:
+            length = int.from_bytes(need(2), "big")
+        elif length == 127:
+            length = int.from_bytes(need(8), "big")
+        payload = need(length)
+        mask = os.urandom(4)
+        stream.sendall(bytes([0x88, 0x80]) + mask)  # Close, no payload
+        return status, payload.decode("utf-8", "replace")
+    finally:
+        stream.close()
+
+
+@test
+def routes_requests_to_isolated_specialized_pools(context):
+    require_vendor()
+    port, admin_port = free_port(), free_port()
+    base = [lib.BIN, "start", fixture("server.php"), "--ingress-address", "127.0.0.1:%d" % port,
+            "--pool", "api=1@/api,/a/very-long-prefix", "--pool", "admin=1@/api/admin", "--pool", "web=1@*",
+            "--startup-timeout", "3000"]
+    env = {"PAM_TEST_PORT": "3000"}
+    proc = Proc(base + ["--admin-address", "127.0.0.1:%d" % admin_port], env=env, log_name="pools")
+    context.defer(proc.cleanup)
+    admin = True
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and not proc.exited():
+        time.sleep(0.02)
+    if proc.exited() and REFUSED in proc.log_tail():
+        refusal = next((line.strip() for line in proc.log_tail().splitlines() if REFUSED in line), REFUSED)
+        proc.cleanup()
+        if "--admin-address" not in refusal or "--ingress-address" in refusal or "--pool" in refusal:
+            raise lib.Gap("pools need `pam start --ingress-address/--pool`: %s" % refusal)
+        admin = False
+        context.gap("admin /ready, /metrics and SIGHUP generation need the admin plane: %s" % refusal)
+        proc = Proc(base, env=env, log_name="pools")
+        context.defer(proc.cleanup)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not proc.exited():
+            time.sleep(0.02)
+        if proc.exited() and REFUSED in proc.log_tail():
+            refusal = next((line.strip() for line in proc.log_tail().splitlines() if REFUSED in line), REFUSED)
+            raise lib.Gap("pools need `pam start --ingress-address/--pool`: %s" % refusal)
+
+    def request_path(path):
+        try:
+            response = text(lib.raw_request(
+                port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path, timeout=2))
+        except OSError as error:
+            return False, str(error)
+        return response.startswith("HTTP/1.1 200 OK"), response
+
+    def admin_request(path):
+        try:
+            return text(lib.raw_request(
+                admin_port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path, timeout=5))
+        except OSError as error:
+            return str(error)
+
+    def wait_for_path(path, expected, seconds):
+        deadline = time.monotonic() + seconds
+        last = ""
+        while time.monotonic() < deadline:
+            _, response = request_path(path)
+            if expected in response:
+                return response
+            last = response
+            ensure(not proc.exited(), "Pam cluster exited while waiting for %s: %s" % (path, proc.log_tail()))
+            time.sleep(0.025)
+        raise AssertionError("Pam cluster did not serve %s with %s: %s" % (path, expected, short(last)))
+
+    # wait_for_workers(3): three pool workers, /ping answers, /ready 200.
+    deadline = time.monotonic() + 15
+    while True:
+        ok = request_path("/ping?query=cluster")[0]
+        if ok and (not admin or admin_request("/ready").startswith("HTTP/1.1 200 OK")):
+            break
+        ensure(not proc.exited(), "Pam cluster exited before becoming ready: %s" % proc.log_tail())
+        ensure(time.monotonic() < deadline, "Pam cluster did not become ready: %s" % proc.log_tail())
+        time.sleep(0.025)
+
+    api = request_path("/api/pool")[1]
+    web = request_path("/pool")[1]
+    ensure('"pool":"api"' in api, short(api))
+    ensure('"pool":"web"' in web, short(web))
+    admin_pool = request_path("/api/admin/pool")[1]
+    ensure('"pool":"admin"' in admin_pool, short(admin_pool))
+
+    if admin:
+        ready = admin_request("/ready")
+        snapshot = lib.response_json(ready.encode("utf-8"))
+        api_pid = next(worker for worker in snapshot["workers"] if worker["pool"] == "api")["pid"]
+        # A crash in the API heap must not interrupt the independent web pool.
+        os.kill(api_pid, signal.SIGKILL)
+        ensure('"pool":"web"' in request_path("/pool")[1], "the web pool was interrupted")
+        wait_for_path("/api/pool", '"pool":"api"', 5)
+        deadline = time.monotonic() + 2
+        while True:
+            metrics = admin_request("/metrics")
+            if 'pam_pool_http_requests_total{pool="api"}' in metrics:
+                break
+            ensure(time.monotonic() < deadline, "pool metrics were not published: %s" % metrics)
+            time.sleep(0.02)
+        ensure('pam_pool_workers{pool="api"} 1' in metrics, metrics)
+        ensure('pam_pool_workers{pool="web"} 1' in metrics, metrics)
+
+    os.kill(proc.pid, signal.SIGHUP)
+    deadline = time.monotonic() + 5
+    while admin and time.monotonic() < deadline:
+        response = admin_request("/ready")
+        if '"generation":2' in response and response.startswith("HTTP/1.1 200"):
+            break
+        time.sleep(0.025)
+    wait_for_path("/api/pool", '"pool":"api"', 5)
+    wait_for_path("/pool", '"pool":"web"', 5)
+    status, welcome = websocket_welcome(port)
+    ensure(" 101 " in status + " ", "websocket upgrade: %s" % status)
+    ensure("welcome" in welcome, welcome)

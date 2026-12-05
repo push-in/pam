@@ -8,7 +8,9 @@ Classic PHP boots the interpreter, loads Composer, builds your framework, runs o
 request and throws it all away. Then it does it again.
 
 **PAM keeps it.** The Zend Engine and your Composer application boot once inside a
-supervised Rust + Tokio process. Rust handles the network, timers, TLS and async I/O.
+supervised C process. The C core handles the network, timers, TLS and async I/O.
+PAM is written in C and PHP only (the core in `c/src`, the CLI in `c/cli`); it has
+no Rust code and needs no Rust toolchain.
 Each request runs in its own PHP Fiber against an application that is already warm.
 The same runtime then powers native Android, iOS and desktop apps written in PHP.
 
@@ -29,13 +31,13 @@ Composer. Laravel stays Laravel. Your code stays PHP.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-dark.svg">
-  <img src="assets/readme/architecture-light.svg" width="960" alt="PAM architecture: a supervised master runs worker processes; in each worker Rust and Tokio own the network and I/O while the Zend Engine keeps the Composer application in memory and runs each request in a Fiber; Composer packages add HTTP, Laravel, Native and Desktop.">
+  <img src="assets/readme/architecture-light.svg" width="960" alt="PAM architecture: a supervised master runs worker processes; in each worker the C core owns the network and I/O while the Zend Engine keeps the Composer application in memory and runs each request in a Fiber; Composer packages add HTTP, Laravel, Native and Desktop.">
 </picture>
 
 - **Boot once.** PHP Embed starts with the real process arguments. Composer and your
   entrypoint load a single time, and your routes and callbacks register before the listeners open.
 - **Fibers, not threads.** Each request runs in an isolated Fiber. A native wait such as a socket,
-  timer, HTTP call or process suspends to Tokio and resumes the same Fiber with the result.
+  timer, HTTP call or process suspends to the event loop and resumes the same Fiber with the result.
   One Zend NTS engine belongs to one worker thread, and nothing calls into PHP from a foreign thread.
 - **Clean between requests.** Request state is cleaned up deterministically, and allocator caches are released on a schedule.
 - **A small core.** The runtime owns execution, processes, transports and async I/O. Routing,
@@ -49,7 +51,7 @@ Read [Architecture](architecture.md), [Async runtime](async-runtime.md) and the 
 | Capability | What ships |
 | --- | --- |
 | Protocols | HTTP/1.1, HTTP/2 over ALPN, HTTP/3 over QUIC on the same port (with `Alt-Svc`), RFC 6455 WebSocket with compression and resumable sessions |
-| TLS | Rustls, verified TLS in the built-in HTTP client, redirect credential stripping |
+| TLS | OpenSSL, verified TLS in the built-in HTTP client, redirect credential stripping |
 | Limits | Body, header, response and chunk caps; header/body/request deadlines; slowloris defense; token-bucket rate limiting; CORS; trusted proxies |
 | Streaming | SSE and chunked responses with bounded queues, backpressure and cancellation |
 | PHP | Composer, PSR-7/15/17 bridges, PSR-3 logging, Pest and PHPUnit through `pam test`, Amp/Revolt through Fibers |
@@ -59,7 +61,6 @@ Read [Architecture](architecture.md), [Async runtime](async-runtime.md) and the 
 $app->listen(443, '0.0.0.0', [
     'tlsCert' => '/etc/pam/fullchain.pem',
     'tlsKey' => '/etc/pam/private-key.pem',
-    'http3' => true,
     'maxBodyBytes' => 2 * 1024 * 1024,
     'requestTimeoutMs' => 30_000,
     'rateLimitPerSecond' => 200,
@@ -86,7 +87,7 @@ framework stays warm. Artisan is still Artisan: `pam artisan migrate`, `pam arti
 The executable compatibility matrix covers **Laravel 12 and 13** with SQLite, MySQL, PostgreSQL,
 Redis, queues, Sanctum, Scout, Livewire, Inertia, Reverb, Telescope and Pulse.
 
-Already on Octane? Keep Octane's lifecycle and swap in PAM's Rust transport:
+Already on Octane? Keep Octane's lifecycle and swap in PAM's native transport:
 
 ```bash
 pam composer require laravel/octane pushinbr/pam-octane
@@ -141,7 +142,7 @@ Read the [Process manager](process-manager.md) guide.
 <p align="center"><sub>The public <a href="https://github.com/push-in/pam-native/tree/main/examples/showcase">PAM Native showcase</a> running on an Android phone. Every control is a real Android View.</sub></p>
 
 PAM Native has no DOM, no web view and no JavaScript runtime between your state and the
-platform. PHP describes the UI. Rust validates it, diffs it and lays it out with Yoga. Kotlin and Swift then
+platform. PHP describes the UI. The C engine validates it, diffs it and lays it out with Yoga. Kotlin and Swift then
 commit only the changed views on the UI thread.
 
 ```php
@@ -171,7 +172,7 @@ final class Counter extends Component
 ```
 
 ```text
-native tap → PHP action → #[State] change → Rust diff → UI-thread commit
+native tap → PHP action → #[State] change → C diff → UI-thread commit
 ```
 
 PAM Native includes native stacks, tabs, drawers, sheets and gestures; recycled lists built for
@@ -235,7 +236,7 @@ clean hosted comparison against PM2 that is documented in [docs/process-manager.
   a bearer token, and the token is removed from PHP worker environments.
 - **Least privilege on Desktop.** Commands must be registered, filesystem access is limited to named roots, and the
   local bridge uses a per-process token with origin checks.
-- **Audited.** CI runs `cargo audit`, `composer audit`, fuzzing, memory soak and Valgrind workflows.
+- **Audited.** CI runs `composer audit`, fuzzing of the C parsers, sanitizer builds, memory soak and Valgrind workflows.
 
 Report vulnerabilities privately as described in [SECURITY.md](../SECURITY.md).
 

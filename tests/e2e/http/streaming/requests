@@ -1,0 +1,24 @@
+# Generator-backed chunked response.
+GET /chunks
+status 200
+body chunk-0\nchunk-1\nchunk-2\n
+header transfer-encoding: chunked
+header content-type: text/plain
+
+# Chunks with async delays in between.
+GET /chunks-delayed
+status 200
+body tick-0\ntick-1\ntick-2\n
+header transfer-encoding: chunked
+
+# echo output streamed through streamOutput().
+GET /output
+status 200
+body line 0\nline 1\nline 2\nline 3\n
+
+# Server-sent events.
+GET /sse
+status 200
+body data: first\n\ndata: {"n":2}\n\n
+header content-type: text/event-stream
+header cache-control: no-cache

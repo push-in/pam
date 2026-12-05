@@ -62,34 +62,29 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
           tools: composer:v2
-      - name: Install PHP Embed toolchain
-        timeout-minutes: 12
+      - name: Install the C toolchain and the PHP Embed SDK
+        timeout-minutes: 15
         run: |
-          .github/scripts/add-ondrej-php-ppa.sh
           sudo sed -i \
             's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
             /etc/apt/apt-mirrors.txt
-          timeout 120s sudo apt-get update \
-            -o Acquire::Retries=3 \
-            -o Acquire::http::Timeout=30 \
-            -o Acquire::https::Timeout=30
-          timeout 300s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            -o Dpkg::Options::=--force-confnew \
-            libphp8.5-embed \
-            php8.5-dev \
-            php8.5-mysql \
-            php8.5-pgsql \
-            php8.5-redis
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: laravel-${{ matrix.laravel }}
+          .github/scripts/install-c-build-deps.sh
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y php8.5-redis
       - name: Build PAM for Composer and Artisan lifecycle hooks
-        run: cargo build --locked
+        run: |
+          scripts/build-c.sh
+          # The bundle ships no redis extension: these runs use the host's
+          # Embed configuration (phpredis included), like a development build.
+          launcher="${RUNNER_TEMP}/pam-host-ini/pam"
+          mkdir -p "$(dirname "${launcher}")"
+          printf '#!/bin/sh\nexport PHPRC=/etc/php/8.5/embed/php.ini\nexport PHP_INI_SCAN_DIR=/etc/php/8.5/embed/conf.d\nexec %s "$@"\n' \
+            "${GITHUB_WORKSPACE}/c/build/bin/pam" >"${launcher}"
+          chmod +x "${launcher}"
+          printf 'PAM_BIN=%s\n' "${launcher}" >>"${GITHUB_ENV}"
       - name: Resolve the Laravel compatibility matrix
         working-directory: compat/laravel-smoke
         env:
@@ -108,12 +103,12 @@ jobs:
               --no-interaction \
               --no-progress
           fi
-          ../../target/debug/pam artisan package:discover
+          "${PAM_BIN}" artisan package:discover
           composer validate --strict
       - name: Validate PAM against Laravel
         run: |
-          cargo fmt --all -- --check
-          cargo test --locked --test laravel -- --nocapture --test-threads=1
+          composer install --working-dir=compat/laravel-smoke --no-interaction --prefer-dist
+          python3 tests/laravel/run.py
           compat/laravel-smoke/vendor/bin/phpstan analyse \
             -c compat/laravel-smoke/phpstan.neon \
             --no-progress
@@ -135,55 +130,55 @@ jobs:
           DB_DATABASE=pam \
           DB_USERNAME=root \
           DB_PASSWORD=pam \
-            ../../target/debug/pam artisan migrate:fresh --force --no-interaction
+            "${PAM_BIN}" artisan migrate:fresh --force --no-interaction
           DB_CONNECTION=mysql \
           DB_HOST=127.0.0.1 \
           DB_PORT=3306 \
           DB_DATABASE=pam \
           DB_USERNAME=root \
           DB_PASSWORD=pam \
-            ../../target/debug/pam artisan pam:queue-seed mysql-compatible
+            "${PAM_BIN}" artisan pam:queue-seed mysql-compatible
           DB_CONNECTION=mysql \
           DB_HOST=127.0.0.1 \
           DB_PORT=3306 \
           DB_DATABASE=pam \
           DB_USERNAME=root \
           DB_PASSWORD=pam \
-            ../../target/debug/pam artisan queue:work database --once --tries=1
+            "${PAM_BIN}" artisan queue:work database --once --tries=1
           DB_CONNECTION=mysql \
           DB_HOST=127.0.0.1 \
           DB_PORT=3306 \
           DB_DATABASE=pam \
           DB_USERNAME=root \
           DB_PASSWORD=pam \
-            ../../target/debug/pam artisan pam:queue-result | grep mysql-compatible
+            "${PAM_BIN}" artisan pam:queue-result | grep mysql-compatible
           DB_CONNECTION=pgsql \
           DB_HOST=127.0.0.1 \
           DB_PORT=5432 \
           DB_DATABASE=pam \
           DB_USERNAME=pam \
           DB_PASSWORD=pam \
-            ../../target/debug/pam artisan migrate:fresh --force --no-interaction
+            "${PAM_BIN}" artisan migrate:fresh --force --no-interaction
           DB_CONNECTION=pgsql \
           DB_HOST=127.0.0.1 \
           DB_PORT=5432 \
           DB_DATABASE=pam \
           DB_USERNAME=pam \
           DB_PASSWORD=pam \
-            ../../target/debug/pam artisan pam:queue-seed pgsql-compatible
+            "${PAM_BIN}" artisan pam:queue-seed pgsql-compatible
           DB_CONNECTION=pgsql \
           DB_HOST=127.0.0.1 \
           DB_PORT=5432 \
           DB_DATABASE=pam \
           DB_USERNAME=pam \
           DB_PASSWORD=pam \
-            ../../target/debug/pam artisan queue:work database --once --tries=1
+            "${PAM_BIN}" artisan queue:work database --once --tries=1
           DB_CONNECTION=pgsql \
           DB_HOST=127.0.0.1 \
           DB_PORT=5432 \
           DB_DATABASE=pam \
           DB_USERNAME=pam \
           DB_PASSWORD=pam \
-            ../../target/debug/pam artisan pam:queue-result | grep pgsql-compatible
-          ../../target/debug/pam artisan pam:cache-roundtrip redis redis-compatible |
+            "${PAM_BIN}" artisan pam:queue-result | grep pgsql-compatible
+          "${PAM_BIN}" artisan pam:cache-roundtrip redis redis-compatible |
             grep redis-compatible

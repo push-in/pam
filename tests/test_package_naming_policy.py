@@ -36,12 +36,24 @@ class PackageNamingPolicyTest(unittest.TestCase):
             self.assertIn(replacement, manifest["require"])
 
     def test_new_project_template_uses_only_product_owned_names(self) -> None:
-        commands = (ROOT / "src/commands.rs").read_text(encoding="utf-8")
+        # `pam init`/`pam new` scaffolding lives in the PHP tooling and its
+        # file templates.
+        scaffold = (ROOT / "c/cli/src/Init/Scaffold.php").read_text(encoding="utf-8")
+        templates = [
+            path.read_text(encoding="utf-8", errors="replace")
+            for path in sorted((ROOT / "c/cli/templates").rglob("*"))
+            if path.is_file()
+        ]
         skeleton = json.loads(
             (ROOT / "packages/skeleton/composer.json").read_text(encoding="utf-8")
         )
 
-        self.assertNotIn('"pushinbr/pam-testing"', commands)
+        self.assertNotIn("'pushinbr/pam-testing'", scaffold)
+        self.assertNotIn('"pushinbr/pam-testing"', scaffold)
+        for template in templates:
+            self.assertNotIn('"pushinbr/pam-testing"', template)
+        self.assertIn("'pushinbr/pam-http-testing' => 'http-testing',", scaffold)
+        self.assertIn("'pushinbr/pam-http-psr' => 'http-psr',", scaffold)
         self.assertIn("pushinbr/pam-http-testing", skeleton["require-dev"])
         self.assertIn("pushinbr/pam-http-psr", skeleton["require"])
 

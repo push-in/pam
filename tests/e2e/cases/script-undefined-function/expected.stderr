@@ -1,0 +1,4 @@
+PHP Fatal error:  Uncaught Error: Call to undefined function this_function_does_not_exist() in <CASE>/undefined.php:3
+Stack trace:
+#0 {main}
+  thrown in <CASE>/undefined.php on line 3

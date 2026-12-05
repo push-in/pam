@@ -10,7 +10,7 @@ class VisualWorkflowContractTest(unittest.TestCase):
     def test_ios_capture_is_a_fatal_validated_cli_gate(self) -> None:
         workflow = (ROOT / ".github/workflows/ios-native.yml").read_text(encoding="utf-8")
         capture = (
-            '"${GITHUB_WORKSPACE}/target/debug/pam" ios:screenshot . '
+            '"${GITHUB_WORKSPACE}/c/build/bin/pam" ios:screenshot . '
             "\\\n              --output artifacts/screenshots/ios-simulator.png"
         )
 
@@ -75,6 +75,7 @@ class VisualWorkflowContractTest(unittest.TestCase):
 
         self.assertIn("c89ea15a78eb3509a8611e42302c867c3c09bbbf", workflow)
         self.assertIn("cargo build --locked --manifest-path pam-desktop/Cargo.toml", workflow)
+        self.assertIn("scripts/build-c.sh", workflow)
         self.assertIn("--no-dev --no-interaction --prefer-dist --dry-run", workflow)
         self.assertIn("Xvfb", workflow)
         self.assertIn("xdotool search --onlyvisible --pid", workflow)

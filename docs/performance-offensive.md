@@ -7,17 +7,19 @@ bounded queues and backpressure preserve predictable latency under load.
 ## Optimized builds
 
 ```bash
-scripts/build-performance.sh release
-scripts/build-performance.sh pgo
-scripts/build-performance.sh bolt
+scripts/build-release-linux.sh shared v<version> linux-x86_64 dist   # c/build
+scripts/build-release-linux.sh static v<version> linux-x86_64 dist   # c/build-static
+scripts/build-release-linux.sh pgo v<version> linux-x86_64 dist      # c/build-pgo
 ```
 
-`release` uses fat LTO and one codegen unit. `pgo` builds an instrumented PAM,
-trains it with canonical CLI/runtime work, merges profiles with
-`llvm-profdata`, and rebuilds from that evidence. `bolt` is available when
-Linux x86_64 and LLVM BOLT tools are installed; it reorders the linked binary
-from an instrumented training run. The dedicated performance profile retains
-line tables for `perf`, Instruments, and flamegraphs.
+`shared` links the C core to the bundled `libphp.so`. `static` links PHP and
+every bundled extension into `pam` (c/tools/build-static-php.sh), which
+removes the dlopen and relocation work of each start. `pgo` builds PHP and the
+core instrumented, trains them with c/tools/pgo-train.sh (tooling commands,
+scripts, HTTP, WebSocket and the e2e suite), then rebuilds both with the
+profile and link-time optimization; it is the Linux x86_64 release build. The
+recipe and its measurements are in c/mk/pgo.mk and
+docs/benchmarks-rustless.md.
 
 ## Regression evidence
 

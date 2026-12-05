@@ -1,0 +1,45 @@
+{
+    "schemaVersion": 1,
+    "themes": [
+        {
+            "modeCode": 1,
+            "name": "light",
+            "colors": {
+                "background": "#f8fafc",
+                "surface": "#ffffff",
+                "surfaceRaised": "#ffffff",
+                "foreground": "#0f172a",
+                "mutedForeground": "#475569",
+                "border": "#cbd5e1",
+                "primary": "#166534",
+                "onPrimary": "#ffffff",
+                "success": "#15803d",
+                "warning": "#854d0e",
+                "danger": "#b91c1c",
+                "focus": "#166534"
+            }
+        },
+        {
+            "modeCode": 2,
+            "name": "dark",
+            "colors": {
+                "background": "#0b1120",
+                "surface": "#111827",
+                "surfaceRaised": "#182235",
+                "foreground": "#f8fafc",
+                "mutedForeground": "#cbd5e1",
+                "border": "#475569",
+                "primary": "#4ade80",
+                "onPrimary": "#052e16",
+                "success": "#4ade80",
+                "warning": "#fbbf24",
+                "danger": "#fb7185",
+                "focus": "#68ded2"
+            }
+        }
+    ],
+    "spacing": [4, 8, 12, 16, 24, 32, 48],
+    "radii": [8, 12, 16, 24],
+    "motionMs": [150, 240, 360],
+    "minimumTouchTarget": 48
+}

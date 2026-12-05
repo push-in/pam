@@ -3,7 +3,7 @@
 ## Modelo
 
 Uma requisição HTTP vive em uma Fiber raiz. Operações Pam suspendem essa Fiber e
-entregam ao Tokio um envelope tipado. O event loop aguarda sem bloquear a Zend
+entregam ao event loop C um envelope tipado. O event loop aguarda sem bloquear a Zend
 Engine, então outras requisições do mesmo worker podem progredir. A retomada leva o
 resultado para a mesma Fiber, preservando contexto e blocos `try/finally`.
 
@@ -19,7 +19,7 @@ $health = (new Client(timeout: 3.0))->get('https://example.com/health');
 $job = Command::run([PHP_BINARY, '-r', 'echo "ready";'], timeout: 2.0);
 ```
 
-DNS usa o resolver Tokio, arquivos usam a fila bloqueante do runtime, processos
+DNS (`getaddrinfo`) e arquivos usam o pool de threads do runtime, processos
 recebem argv sem shell e output limitado, e sinais usam o watcher nativo. Todas as
 operações respeitam o menor valor entre seu timeout e o deadline da requisição.
 
@@ -35,7 +35,7 @@ $socket->close();
 ```
 
 `Readable` e `Writable` limitam cada bloco pelo `highWaterMark`. Em respostas, a
-fila Rust é limitada por `responseStreamQueueCapacity`; se o cliente estiver
+fila do runtime é limitada por `responseStreamQueueCapacity`; se o cliente estiver
 lento, o envio aguarda e o generator PHP não produz chunks ilimitados.
 `maxResponseBytes` limita o total e `maxResponseChunkBytes` limita cada operação;
 se um stream ultrapassar o total depois de enviar headers, o transporte é encerrado
@@ -52,8 +52,8 @@ $app->get('/events', static function ($request, $response) {
 });
 ```
 
-Desconexão do cliente cancela a Fiber e executa cleanup. HTTP/1.1, HTTP/2 e
-HTTP/3 recebem os chunks incrementalmente.
+Desconexão do cliente cancela a Fiber e executa cleanup. HTTP/1.1 e HTTP/2
+recebem os chunks incrementalmente.
 
 O adaptador Laravel aplica o mesmo canal a `StreamedResponse` e
 `BinaryFileResponse`, preservando downloads parciais (`Range`), `HEAD`, operações
@@ -80,5 +80,5 @@ Request/Response em singletons: mantenha estado request-local no scope ou no
 
 Futures Amp/Revolt são aceitos por `Pam\Async\await()`. A ponte executa o driver
 Revolt fornecido pelo pacote para preservar compatibilidade, mas não o converte em
-Tokio. Use a ponte para bibliotecas Composer e as APIs nativas acima no caminho de
+event loop nativo. Use a ponte para bibliotecas Composer e as APIs nativas acima no caminho de
 maior concorrência.

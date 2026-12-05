@@ -13,7 +13,8 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertIn('export PAM_HOME="$PAM_INSTALL_ROOT/share/pam"', linux)
         self.assertIn('export PATH="$PAM_INSTALL_ROOT/bin:$PATH"', linux)
         self.assertIn('cp "${package_root}/bin/pam-run" "${package_root}/bin/php"', linux)
-        self.assertIn("modules='timezonedb opcache ", linux)
+        bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
+        self.assertIn("modules='timezonedb opcache ", bundle)
         self.assertIn('export PAM_HOME="${pam_install_root}/share/pam"', macos)
         self.assertIn('export PATH="${pam_install_root}/bin:${PATH}"', macos)
         self.assertIn('cp "${package_root}/bin/pam-run" "${package_root}/bin/php"', macos)
@@ -132,23 +133,36 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
             2,
         )
 
-        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn("timezonedb-2026.3.tgz", release)
+        release = (ROOT / ".github/workflows/release-build.yml").read_text(encoding="utf-8")
+        self.assertIn(".github/scripts/install-c-build-deps.sh", release)
+        toolchain = (ROOT / ".github/scripts/install-c-build-deps.sh").read_text(encoding="utf-8")
+        self.assertIn("timezonedb-2026.3.tgz", toolchain)
         self.assertIn(
             "4b6cbc1f3fe7aebf9e2d9f00469afb4a050c8b196f18b1e637fda4b33df17dd1",
-            release,
+            toolchain,
         )
-        self.assertIn("phpize8.5", release)
+        self.assertIn('"phpize${php}"', toolchain)
+        self.assertIn("php=${PHP_SERIES:-8.5}", toolchain)
+        # The static build compiles the same pinned timezonedb into PHP.
+        static_php = (ROOT / "c/tools/build-static-php.sh").read_text(encoding="utf-8")
+        self.assertIn("TIMEZONEDB_VERSION=2026.3", static_php)
 
     def test_release_cannot_publish_before_distribution_certification(self) -> None:
-        workflow = (ROOT / ".github/workflows/release.yml").read_text(
-            encoding="utf-8"
+        # release.yml builds every target through the reusable release-build.yml.
+        workflow = "".join(
+            (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+            for name in ("release.yml", "release-build.yml")
         )
 
         self.assertIn("uses: ./.github/workflows/runtime-distribution.yml", workflow)
         self.assertIn("release-preflight:", workflow)
         self.assertIn("Validate release authority before expensive builds", workflow)
-        self.assertEqual(workflow.count("needs: release-preflight"), 4)
+        self.assertEqual(workflow.count("needs: release-preflight"), 3)
+        # Every target is built by the reusable release-build.yml and attested
+        # here, so the attestations name release.yml as their signer workflow.
+        self.assertIn("uses: ./.github/workflows/release-build.yml", workflow)
+        self.assertIn("needs: [build, attest]", workflow)
+        self.assertNotIn("actions/attest", (ROOT / ".github/workflows/release-build.yml").read_text(encoding="utf-8"))
         self.assertIn('test -n "${PAM_EVIDENCE_KEY}"', workflow)
         self.assertIn(
             'tagged_revision=$(git rev-parse "refs/tags/${PAM_RELEASE_TAG}^{commit}")',

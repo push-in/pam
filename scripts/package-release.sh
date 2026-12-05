@@ -135,27 +135,22 @@ validate_release_tag() {
     [[ "${release_tag}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]] ||
         fail "release tag must use SemVer with a v prefix: ${release_tag}"
 
+    # The C core is the only implementation: c/src/pamc.h holds the version
+    # `pam --version` prints, and the PHP tooling repeats it.
     local runtime_version
-    runtime_version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "${repository_root}/Cargo.toml" | head -n 1)
-    test -n "${runtime_version}" || fail "unable to read the runtime version from Cargo.toml"
+    runtime_version=$(sed -n 's/^#define PAMC_VERSION "\([^"]*\)"$/\1/p' "${repository_root}/c/src/pamc.h" | head -n 1)
+    test -n "${runtime_version}" || fail "unable to read PAMC_VERSION from c/src/pamc.h"
     test "v${runtime_version}" = "${release_tag}" ||
-        fail "tag ${release_tag} does not match Cargo.toml version ${runtime_version}"
+        fail "tag ${release_tag} does not match PAMC_VERSION ${runtime_version}"
 
-    local lock_version
-    lock_version=$(
-        awk '
-            $0 == "name = \"pam\"" {
-                getline
-                value = $0
-                sub(/^version = \"/, "", value)
-                sub(/\"$/, "", value)
-                print value
-                exit
-            }
-        ' "${repository_root}/Cargo.lock"
-    )
-    test "${lock_version}" = "${runtime_version}" ||
-        fail "Cargo.lock PAM version ${lock_version} does not match ${runtime_version}"
+    local tooling_version
+    tooling_version=$(sed -n "s/^ *public const CURRENT = '\([^']*\)';$/\1/p" "${repository_root}/c/cli/src/Version.php" | head -n 1)
+    test "${tooling_version}" = "${runtime_version}" ||
+        fail "c/cli/src/Version.php CURRENT ${tooling_version} does not match ${runtime_version}"
+    local scaffold_version
+    scaffold_version=$(sed -n "s/^ *private const PAM_VERSION = '\([^']*\)';$/\1/p" "${repository_root}/c/cli/src/Init/Scaffold.php" | head -n 1)
+    test "${scaffold_version}" = "${runtime_version}" ||
+        fail "c/cli/src/Init/Scaffold.php PAM_VERSION ${scaffold_version} does not match ${runtime_version}"
 
     local release_heading="## ${runtime_version} - "
     grep -Eq "^${release_heading}[0-9]{4}-[0-9]{2}-[0-9]{2}$" \

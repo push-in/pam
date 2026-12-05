@@ -1,0 +1,282 @@
+name: Release build
+
+# The release matrix (linux-x86_64, linux-aarch64, macos-arm64, macos-x86_64):
+# build, test and package every target. `release.yml` calls it on a tag with
+# `release: true` (tag validation); `platform-validation.yml`
+# calls it on pull requests with `release: false`, so every target of the next
+# release is built and tested before the merge without publishing anything.
+# Both check out the ref of the calling event (the tag, or the pull request's
+# merge commit) and upload the archives as workflow artifacts `pam-<target>` only; the
+# release attests them in release.yml, so the attestations keep release.yml
+# as their signer workflow.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version tag the binaries must report (vX.Y.Z or vX.Y.Z-dev)
+        required: true
+        type: string
+      release:
+        description: Validate that the tag matches the runtime version
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x86_64 ships the static PHP build with PGO + LTO (the benchmarked
+          # build, docs/benchmarks-rustless.md): bin/pam is a small C front,
+          # libexec/pam-engine the engine with PHP linked in, share/pam/icu the
+          # ICU data. c/tools/build-static-php.sh is x86_64-only, so aarch64
+          # ships the shared build (libphp.so in lib/). Both ship HTTP/3 on
+          # OpenSSL 3.5: the static SDK's on x86_64, a private static copy
+          # (c/tools/build-openssl-quic.sh, c/mk/h3.mk) linked into the
+          # aarch64 pam's C code; the package smoke below serves HTTP/3.
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+            variant: pgo
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+            variant: shared
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    container:
+      image: ubuntu:22.04
+    steps:
+      - name: Prepare the portable build environment
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            ca-certificates curl git gnupg patchelf software-properties-common \
+            sudo unzip zstd
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Validate tag matches the runtime version
+        if: inputs.release
+        env:
+          PAM_RELEASE_TAG: ${{ inputs.version }}
+        run: scripts/package-release.sh validate-tag "${PAM_RELEASE_TAG}"
+      - name: Check out the pinned PAM Native SDK
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: push-in/pam-native
+          ref: 766dfb0bcd53bc94f13580742485b9f617713201
+          path: pam-native
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          tools: composer:v2
+      - name: Install the C toolchain and the PHP Embed SDK
+        run: .github/scripts/install-c-build-deps.sh
+      - name: Validate locked Composer dependencies
+        run: |
+          composer validate --strict --working-dir=compat/composer-smoke
+          composer validate --strict --working-dir=compat/laravel-smoke
+          composer validate --strict --no-check-lock --working-dir=packages/octane
+      - name: Install locked Composer test dependencies
+        run: |
+          composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist --dry-run
+          composer install --working-dir=compat/laravel-smoke --no-interaction --prefer-dist --dry-run
+          composer install --working-dir=packages/octane --no-interaction --prefer-dist --dry-run
+          composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist
+          composer install --working-dir=compat/laravel-smoke --no-interaction --prefer-dist
+          composer install --working-dir=packages/octane --no-interaction --prefer-dist
+      - name: Test, analyze, and build
+        env:
+          PAM_UPDATE_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_EVIDENCE_KEY_SHA256 }}
+          PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_NEXT_EVIDENCE_KEY_SHA256 }}
+        run: |
+          printf '%s' "${PAM_UPDATE_SIGNING_IDENTITY_SHA256}" | grep -Eq '^[0-9a-f]{64}$'
+          if test -n "${PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256}"; then
+            printf '%s' "${PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256}" | grep -Eq '^[0-9a-f]{64}$'
+            test "${PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256}" != "${PAM_UPDATE_SIGNING_IDENTITY_SHA256}"
+          fi
+          scripts/build-c.sh
+          ./c/build/bin/pam docs:generate docs/cli-reference.md --check
+          python3 -m json.tool docs/schemas/pam.schema.json >/dev/null
+          python3 -m json.tool docs/schemas/distribution-evidence.schema.json >/dev/null
+          python3 -m json.tool docs/schemas/desktop-platform-verification.schema.json >/dev/null
+          python3 scripts/check-docs.py
+          scripts/build-c.sh cli-lint edge-test data-test cluster-test ws-test uring-test
+          CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")"
+          export CURL_H3
+          PAM_BIN="${PWD}/c/build/bin/pam" tests/e2e/run.sh
+          compat/composer-smoke/vendor/bin/phpstan analyse -c compat/composer-smoke/phpstan.neon --no-progress
+          compat/laravel-smoke/vendor/bin/phpstan analyse -c compat/laravel-smoke/phpstan.neon --no-progress
+          composer --working-dir=packages/octane verify
+          scripts/package-release.sh validate
+          ./c/build/bin/pam test compat/composer-smoke --phpunit --colors=never
+          ./c/build/bin/pam test compat/composer-smoke --pest --colors=never
+      - name: Build, verify and package the release runtime
+        env:
+          PAM_TARGET: ${{ matrix.target }}
+          PAM_VARIANT: ${{ matrix.variant }}
+          PAM_VERSION: ${{ inputs.version }}
+          PAM_UPDATE_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_EVIDENCE_KEY_SHA256 }}
+          PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_NEXT_EVIDENCE_KEY_SHA256 }}
+        run: |
+          # Fails unless `pam --version` prints the release tag.
+          scripts/build-release-linux.sh "${PAM_VARIANT}" "${PAM_VERSION}" "${PAM_TARGET}" dist
+          archive="dist/pam-${PAM_VERSION}-${PAM_TARGET}.tar.gz"
+          smoke=$(mktemp -d)
+          tar -xzf "${archive}" -C "${smoke}"
+          packaged="${smoke}/pam-${PAM_VERSION}-${PAM_TARGET}/bin/pam-run"
+          test "$("${packaged}" --version)" = "pam ${PAM_VERSION#v}"
+          # ICU from the package (share/pam/icu in the static bundle, lib/ in
+          # the shared one): a locale-aware format, not the root fallback.
+          "${packaged}" -r 'echo intl_get_error_code(), " ", (new NumberFormatter("pt_BR", NumberFormatter::CURRENCY))->formatCurrency(1234.5, "BRL");' |
+            grep -Eq '^0 R\$.{1,3}1\.234,50$'
+          # The shipped binary serves HTTP/1.1, workers, h2 and HTTP/3 on both
+          # targets (aarch64: the shared build's private OpenSSL 3.5, c/mk/h3.mk).
+          CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" PAM_BIN="${packaged}" \
+            tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h2|tls-h3)$'
+          rm -rf -- "${smoke}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pam-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove regenerable build artifacts
+        if: always()
+        run: scripts/cleanup-build-artifacts.sh
+
+  build-macos:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: macos-arm64
+          - runner: macos-15-intel
+            target: macos-x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Validate tag matches the runtime version
+        if: inputs.release
+        env:
+          PAM_RELEASE_TAG: ${{ inputs.version }}
+        run: scripts/package-release.sh validate-tag "${PAM_RELEASE_TAG}"
+      - name: Check out the pinned PAM Native SDK
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: push-in/pam-native
+          ref: 766dfb0bcd53bc94f13580742485b9f617713201
+          path: pam-native
+          persist-credentials: false
+      # Pull requests reuse the PHP runtimes of an identical builder and SDK
+      # (the slow part of this job); a release always builds them afresh.
+      - name: Restore the iOS and macOS PHP runtimes (pull requests)
+        id: runtime-cache
+        if: ${{ !inputs.release }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            runtime/macos
+            runtime/ios
+            runtime/tvos
+          key: php-runtimes-${{ matrix.target }}-${{ hashFiles('runtime-builder/ios/**', 'runtime/catalog.json') }}-766dfb0bcd53bc94f13580742485b9f617713201
+      - name: Build verified iOS and macOS PHP runtimes
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        env:
+          PAM_RUNTIME_SLICE: ${{ matrix.target == 'macos-arm64' && 'all' || 'macos' }}
+        run: |
+          runtime-builder/ios/build.sh --php 8.4 "${PAM_RUNTIME_SLICE}"
+          runtime-builder/ios/build.sh --php 8.5 "${PAM_RUNTIME_SLICE}"
+      - name: Save the iOS and macOS PHP runtimes (pull requests)
+        if: ${{ !inputs.release && steps.runtime-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            runtime/macos
+            runtime/ios
+            runtime/tvos
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+      - name: Build PAM for macOS
+        env:
+          PAM_UPDATE_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_EVIDENCE_KEY_SHA256 }}
+          PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_NEXT_EVIDENCE_KEY_SHA256 }}
+          PAM_VERSION: ${{ inputs.version }}
+        run: |
+          printf '%s' "${PAM_UPDATE_SIGNING_IDENTITY_SHA256}" | grep -Eq '^[0-9a-f]{64}$'
+          if test -n "${PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256}"; then
+            printf '%s' "${PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256}" | grep -Eq '^[0-9a-f]{64}$'
+            test "${PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256}" != "${PAM_UPDATE_SIGNING_IDENTITY_SHA256}"
+          fi
+          php_config=$(find runtime/macos/8.5.* -type f -path '*/bin/php-config' -print -quit)
+          test -n "${php_config}"
+          php_sdk=$(dirname "$(dirname "${php_config}")")
+          PHP_SDK="${php_sdk}" scripts/build-c.sh
+          printf 'PAM_MACOS_PHP_SDK=%s\n' "${php_sdk}" >>"${GITHUB_ENV}"
+          test "$(c/build/bin/pam --version)" = "pam ${PAM_VERSION#v}"
+      - name: Test the C core on macOS
+        run: |
+          # The end-to-end harness and the pinned-download checks use GNU
+          # coreutils (tests/e2e/README.md): timeout, date +%s%N, sha256sum.
+          # Only this step and the packaged smoke see them, not the packaging.
+          if ! gnubin="$(brew --prefix coreutils 2>/dev/null)/libexec/gnubin" || [ ! -x "${gnubin}/timeout" ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install coreutils
+            gnubin="$(brew --prefix coreutils)/libexec/gnubin"
+          fi
+          printf 'PAM_GNUBIN=%s\n' "${gnubin}" >>"${GITHUB_ENV}"
+          export PATH="${gnubin}:${PATH}"
+          timeout 5 true
+          test "$(date +%N)" != N
+          PHP_SDK="${PAM_MACOS_PHP_SDK}" scripts/build-c.sh edge-test data-test cluster-test control-test ws-test
+          CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")"
+          printf 'CURL_H3=%s\n' "${CURL_H3}" >>"${GITHUB_ENV}"
+          export CURL_H3
+          # pamd's socket lives under the case's HOME: macOS's per-user
+          # TMPDIR (/var/folders/...) would pass the 104-byte sun_path limit.
+          TMPDIR=/tmp PAM_BIN="${PWD}/c/build/bin/pam" tests/e2e/run.sh
+      - name: Package relocatable macOS runtime
+        env:
+          PAM_TARGET: ${{ matrix.target }}
+          PAM_VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p dist
+          scripts/package-runtime-macos.sh \
+            c/build "${PAM_MACOS_PHP_SDK}" \
+            "${PAM_VERSION}" "${PAM_TARGET}" dist
+          archive=$(find dist -maxdepth 1 -name '*.tar.gz' -print -quit)
+          test -n "${archive}"
+          extract_root=${RUNNER_TEMP}/pam-macos-smoke
+          mkdir -p "${extract_root}"
+          tar -xzf "${archive}" -C "${extract_root}"
+          packaged="${extract_root}/pam-${PAM_VERSION}-${PAM_TARGET}/bin/pam-run"
+          test "$("${packaged}" --version)" = "pam ${PAM_VERSION#v}"
+          # The relocatable package (bin/pam + lib/libphp.dylib, no link to
+          # the build tree) serves HTTP/1.1, workers, h2 and HTTP/3.
+          mv c/build c/build.packaging
+          status=0
+          PATH="${PAM_GNUBIN}:${PATH}" PAM_BIN="${packaged}" tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h2|tls-h3)$' || status=$?
+          mv c/build.packaging c/build
+          test "${status}" = 0
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: pam-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove regenerable build artifacts
+        if: always()
+        run: scripts/cleanup-build-artifacts.sh

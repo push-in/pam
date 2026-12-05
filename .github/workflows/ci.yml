@@ -13,7 +13,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: push-in/pam-native
-          ref: 2f33d0c44707b9a527cd458f12f51138934ddc44
+          ref: 766dfb0bcd53bc94f13580742485b9f617713201
           path: pam-native
           persist-credentials: false
       - name: Check out the pinned PAM Native plugin kit
@@ -32,30 +32,25 @@ jobs:
           ref: 14413700c1379eb48cdacec8f35fe60f1c45b631
           path: ecosystem/pam-native-plugin-kit
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
-        with:
-          components: clippy,rustfmt
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
           tools: composer:v2
-      - name: Install PHP Embed development package
-        timeout-minutes: 12
+      - name: Install the C toolchain and the PHP Embed SDK
+        timeout-minutes: 15
         run: |
-          .github/scripts/add-ondrej-php-ppa.sh
           sudo sed -i \
             's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
             /etc/apt/apt-mirrors.txt
-          timeout 120s sudo apt-get update \
-            -o Acquire::Retries=3 \
-            -o Acquire::http::Timeout=30 \
-            -o Acquire::https::Timeout=30
-          timeout 300s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            -o Dpkg::Options::=--force-confnew \
-            libphp8.5-embed php8.5-dev php8.5-bcmath php8.5-curl php8.5-gd \
-            php8.5-intl php8.5-mbstring php8.5-mysql php8.5-pgsql \
-            php8.5-sqlite3 php8.5-xml php8.5-zip patchelf
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          sudo apt-get update -o Acquire::Retries=3
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y valgrind
+          .github/scripts/install-c-build-deps.sh
+      - name: Build the C core
+        run: |
+          printf 'PHP_DIST=%s\n' "${GITHUB_WORKSPACE}/.pam-sdk/php-bundle" >>"${GITHUB_ENV}"
+          printf 'PHP_INCLUDE=%s\n' "$(php-config --include-dir)" >>"${GITHUB_ENV}"
+          scripts/build-c.sh
+          test "$(c/build/bin/pam --version)" = "pam $(sed -n 's/^#define PAMC_VERSION "\(.*\)"$/\1/p' c/src/pamc.h)"
       - name: Validate locked Composer dependencies
         run: |
           composer validate --strict --working-dir=compat/composer-smoke
@@ -73,11 +68,9 @@ jobs:
         run: |
           composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist
           composer install --working-dir=compat/laravel-smoke --no-interaction --prefer-dist
-      - name: Format
+      - name: Contracts and generated docs
         run: |
-          bash -n scripts/build-performance.sh
-          cargo fmt --all -- --check
-          cargo run --locked -- docs:generate docs/cli-reference.md --check
+          ./c/build/bin/pam docs:generate docs/cli-reference.md --check
           python3 -m json.tool docs/schemas/pam.schema.json >/dev/null
           python3 -m json.tool docs/schemas/product-release.schema.json >/dev/null
           python3 -m json.tool docs/schemas/doctor-report.schema.json >/dev/null
@@ -108,29 +101,49 @@ jobs:
             tests.test_runtime_distribution_workflow \
             tests.test_visual_workflows
       - name: Lint
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - name: Rust and integration tests
         run: |
-          cargo test --locked --all-targets --all-features -- --test-threads=1
-          # Every cluster contract again with workers forked from a booted application.
-          PAM_PREFORK_BOOT=app cargo test --locked --test cluster -- --test-threads=1
-          cargo test --locked --manifest-path pam-native/Cargo.toml
+          scripts/build-c.sh cli-lint
+          make -C c -j"$(nproc)" CFLAGS='-O2 -g -pipe -Werror' BUILD=build-werror
+      - name: C unit, PHP tooling and PAM Native tests
+        run: |
+          scripts/build-c.sh edge-test data-test cluster-test ws-test uring-test
+          for test_script in c/cli/tests/*-test.php; do
+            ./c/build/bin/pam "${test_script}"
+          done
+          sh c/cli/tests/self-update-test.sh
+          make -C pam-native/engine -j"$(nproc)" test
           php pam-native/packages/native/tests/run.php
+      - name: HTTP/3 test client
+        run: echo "CURL_H3=$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" >> "${GITHUB_ENV}"
+      - name: End-to-end conformance suite
+        run: PAM_BIN="${GITHUB_WORKSPACE}/c/build/bin/pam" tests/e2e/run.sh
+      - name: Black-box contracts ported from the Rust integration tests
+        env:
+          PAM_BIN: ${{ github.workspace }}/c/build/bin/pam
+          PAM_CONTRACTS_STRICT: '1'
+        run: |
+          # server::answers_http2_limit_and_timeout_errors_like_http1 drives
+          # HTTP/2 frames with the h2 package; strict mode fails on its skip.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-h2
+          python3 tests/contracts/run.py
+      - name: Stress smoke (fuzz, regressions, abuse, TLS abuse, soak, valgrind)
+        timeout-minutes: 25
+        run: c/tests/stress/run-all.sh quick
       - name: Produce and consume portable CLI catalog evidence
         env:
           PAM_CATALOG_EVIDENCE: artifacts/cli-catalog
         run: |
           mkdir -p "${PAM_CATALOG_EVIDENCE}"
-          ./target/debug/pam catalog --json >"${PAM_CATALOG_EVIDENCE}/catalog.json"
-          ./target/debug/pam catalog --schema >"${PAM_CATALOG_EVIDENCE}/schema.json"
-          ./target/debug/pam catalog --compat-schema \
+          ./c/build/bin/pam catalog --json >"${PAM_CATALOG_EVIDENCE}/catalog.json"
+          ./c/build/bin/pam catalog --schema >"${PAM_CATALOG_EVIDENCE}/schema.json"
+          ./c/build/bin/pam catalog --compat-schema \
             >"${PAM_CATALOG_EVIDENCE}/compatibility-schema.json"
           cp docs/contracts/cli-catalog-v1.json \
             "${PAM_CATALOG_EVIDENCE}/baseline.json"
-          ./target/debug/pam catalog --validate \
+          ./c/build/bin/pam catalog --validate \
             "${PAM_CATALOG_EVIDENCE}/catalog.json" --json \
             >"${PAM_CATALOG_EVIDENCE}/verification.json"
-          ./target/debug/pam catalog --compat \
+          ./c/build/bin/pam catalog --compat \
             "${PAM_CATALOG_EVIDENCE}/baseline.json" \
             "${PAM_CATALOG_EVIDENCE}/catalog.json" --json \
             >"${PAM_CATALOG_EVIDENCE}/compatibility.json"
@@ -199,45 +212,45 @@ jobs:
             >"${RUNNER_TEMP}/pam-doctor-project/pam.json"
           printf '%s' 'bounded-artifact' \
             >"${RUNNER_TEMP}/pam-doctor-project/target/debug/probe.bin"
-          ./target/debug/pam doctor tests/fixtures/hello.php --json \
+          ./c/build/bin/pam doctor tests/fixtures/hello.php --json \
             >"${PAM_DOCTOR_EVIDENCE}/runtime.json"
-          ./target/debug/pam doctor "${RUNNER_TEMP}/pam-doctor-project" --json \
+          ./c/build/bin/pam doctor "${RUNNER_TEMP}/pam-doctor-project" --json \
             >"${PAM_DOCTOR_EVIDENCE}/project.json"
-          ./target/debug/pam doctor --schema \
+          ./c/build/bin/pam doctor --schema \
             >"${PAM_DOCTOR_EVIDENCE}/schema.json"
-          ./target/debug/pam doctor --validate \
+          ./c/build/bin/pam doctor --validate \
             "${PAM_DOCTOR_EVIDENCE}/runtime.json"
-          ./target/debug/pam doctor --validate \
+          ./c/build/bin/pam doctor --validate \
             "${PAM_DOCTOR_EVIDENCE}/project.json"
           support_project="${RUNNER_TEMP}/pam-support-private-project"
-          ./target/debug/pam init "${support_project}" \
+          ./c/build/bin/pam init "${support_project}" \
             --template product --no-install --no-interaction
           printf '%s' 'source-file-secret-must-not-leak' \
             >"${support_project}/apps/server/private-source.php"
           export PAM_SUPPORT_PRIVATE_VALUE='environment-secret-must-not-leak'
           set +e
-          ./target/debug/pam support "${support_project}" \
+          ./c/build/bin/pam support "${support_project}" \
             --output "${PAM_DOCTOR_EVIDENCE}/support-product.json" \
             >"${PAM_DOCTOR_EVIDENCE}/support-product.log" 2>&1
           support_status=$?
           set -e
           test "${support_status}" -eq 0 -o "${support_status}" -eq 1
           test "$(stat -c %a "${PAM_DOCTOR_EVIDENCE}/support-product.json")" = 600
-          if ./target/debug/pam support "${support_project}" \
+          if ./c/build/bin/pam support "${support_project}" \
             --output "${PAM_DOCTOR_EVIDENCE}/support-product.json" \
             >"${PAM_DOCTOR_EVIDENCE}/support-overwrite.log" 2>&1; then
             echo "support report unexpectedly overwrote existing evidence" >&2
             exit 1
           fi
-          ./target/debug/pam support tests/fixtures/hello.php \
+          ./c/build/bin/pam support tests/fixtures/hello.php \
             >"${PAM_DOCTOR_EVIDENCE}/support-runtime.json"
           PAM_MANAGER_STATE_DIR="${RUNNER_TEMP}/pam-support-manager-state" \
           PAM_MANAGER_RUNTIME_DIR="${RUNNER_TEMP}/pam-support-manager-runtime" \
-            ./target/debug/pam support tests/fixtures/hello.php --manager \
+            ./c/build/bin/pam support tests/fixtures/hello.php --manager \
             >"${PAM_DOCTOR_EVIDENCE}/support-manager.json"
           PAM_MANAGER_STATE_DIR="${RUNNER_TEMP}/pam-support-manager-state" \
           PAM_MANAGER_RUNTIME_DIR="${RUNNER_TEMP}/pam-support-manager-runtime" \
-            ./target/debug/pam daemon stop
+            ./c/build/bin/pam daemon stop
           python3 - "${PAM_DOCTOR_EVIDENCE}" "${support_project}" "${HOME}" <<'PY'
           import hashlib
           import json
@@ -309,29 +322,27 @@ jobs:
         run: compat/composer-smoke/vendor/bin/phpunit -c compat/composer-smoke/phpunit.xml
       - name: Embed SAPI compatibility tests
         run: |
-          ./target/debug/pam test compat/composer-smoke --phpunit -c phpunit.xml
-          ./target/debug/pam test compat/composer-smoke --pest
+          ./c/build/bin/pam test compat/composer-smoke --phpunit -c phpunit.xml
+          ./c/build/bin/pam test compat/composer-smoke --pest
       - name: Create, install, and execute the PAM API starter
         env:
           COMPOSER_PROCESS_TIMEOUT: 0
         run: |
           starter="${RUNNER_TEMP}/pam-api-starter"
-          ./target/debug/pam init "${starter}" \
+          ./c/build/bin/pam init "${starter}" \
             --template api --no-install --no-interaction
           composer validate --strict --no-check-publish "${starter}/composer.json"
           composer install --working-dir="${starter}" \
             --dry-run --no-interaction --prefer-dist
           composer install --working-dir="${starter}" \
             --no-interaction --prefer-dist
-          ./target/debug/pam test "${starter}" --phpunit -c phpunit.xml
-      - name: Build release binary
-        run: cargo build --locked --release
+          ./c/build/bin/pam test "${starter}" --phpunit -c phpunit.xml
       - name: Smoke test isolated runtime bundle
         run: |
           runtime_dist=$(mktemp -d)
           trap 'rm -rf -- "$runtime_dist"' EXIT
           ./scripts/package-runtime.sh \
-            target/release/pam ci linux-x86_64 "$runtime_dist"
+            c/build ci linux-x86_64 "$runtime_dist"
           test -f "$runtime_dist/pam-ci-linux-x86_64/share/pam/native/android/settings.gradle.kts"
           test -f "$runtime_dist/pam-ci-linux-x86_64/share/pam/native/packages/native/composer.json"
           test -f "$runtime_dist/pam-ci-linux-x86_64/share/pam/runtime/catalog.json"

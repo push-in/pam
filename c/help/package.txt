@@ -1,0 +1,13 @@
+PAM / PACKAGE  Create a versioned platform distributable and SHA-256 checksum.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam package [options]
+
+OPTIONS
+  --entry FILE                    Server entry point; inferred by project type
+  --output DIR                    Artifact directory; default: dist
+
+EXAMPLES
+  $ pam package
+  $ pam package --entry public/index.php --output artifacts

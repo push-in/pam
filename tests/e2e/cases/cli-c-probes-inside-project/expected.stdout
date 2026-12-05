@@ -1,0 +1,2 @@
+extensions exit=0 ready=true
+doctor cli-inspection-failed=false PAM-E005=false

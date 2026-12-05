@@ -1,0 +1,354 @@
+name: Platform validation
+
+# Builds, tests and packages every release target (linux-x86_64,
+# linux-aarch64, macos-arm64, macos-x86_64) with the same reusable workflow as
+# the release, then exercises each archive like a clean host: install, launch,
+# upgrade and rollback against the latest published release, and a signed
+# distribution manifest with a throwaway key; the Android runtimes and the
+# community first-run journeys (raw, http, Laravel, PAM Native on an Android
+# emulator) as the release runs them. Nothing is attested or published.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'c/**'
+      - 'native/**'
+      - 'runtime/**'
+      - 'runtime-builder/**'
+      - 'scripts/**'
+      - 'tests/e2e/**'
+      - 'install.sh'
+      - 'install-macos.sh'
+      - '.github/scripts/**'
+      - '.github/workflows/platform-validation.yml'
+      - '.github/workflows/release-build.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/runtime-distribution.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Read the source version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          version=$(sed -n 's/^#define PAMC_VERSION "\([^"]*\)"$/\1/p' c/src/pamc.h | head -n 1)
+          test -n "${version}"
+          printf 'version=v%s\n' "${version}" >>"${GITHUB_OUTPUT}"
+
+  build:
+    name: Build and test every release target
+    needs: version
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      release: false
+
+  clean-host:
+    name: Clean host ${{ matrix.target }}
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+          - runner: macos-15
+            target: macos-arm64
+          - runner: macos-15-intel
+            target: macos-x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pam-${{ matrix.target }}
+          path: candidate
+      - name: Download the latest published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          baseline_tag=$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName)
+          mkdir -p baseline
+          gh release download "${baseline_tag}" --repo "${GITHUB_REPOSITORY}" \
+            --pattern "pam-${baseline_tag}-${{ matrix.target }}.tar.gz" --dir baseline
+      - name: Install, launch, upgrade, roll back and sign
+        env:
+          PAM_VERSION: ${{ needs.version.outputs.version }}
+          PAM_TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          candidate_archive=$(find candidate -maxdepth 1 -name '*.tar.gz' -print -quit)
+          baseline_archive=$(find baseline -maxdepth 1 -name '*.tar.gz' -print -quit)
+          test "$(basename "${candidate_archive}")" = "pam-${PAM_VERSION}-${PAM_TARGET}.tar.gz"
+          mkdir -p clean-host/candidate clean-host/baseline clean-host/install
+          tar -xzf "${baseline_archive}" -C clean-host/baseline
+          tar -xzf "${candidate_archive}" -C clean-host/candidate
+          candidate_root=$(cd "$(find clean-host/candidate -mindepth 1 -maxdepth 1 -type d -print -quit)" && pwd)
+          baseline_root=$(cd "$(find clean-host/baseline -mindepth 1 -maxdepth 1 -type d -print -quit)" && pwd)
+          if find "${candidate_root}" -type l -print -quit | grep -q .; then
+            echo "the package contains symbolic links" >&2
+            exit 1
+          fi
+          du -sh "${candidate_root}" "${baseline_root}"
+          ls -l "${candidate_root}/bin" "${candidate_root}/lib" "${candidate_root}"/libexec 2>/dev/null || true
+          test "$("${candidate_root}/bin/pam-run" --version)" = "pam ${PAM_VERSION#v}"
+          test "$("${candidate_root}/bin/pam-run" -r 'echo 204;')" = 204
+          test "$("${candidate_root}/bin/php" -r 'echo PHP_MAJOR_VERSION;')" = 8
+          "${candidate_root}/bin/pam-run" -r \
+            '$modules = get_loaded_extensions(); sort($modules, SORT_STRING); echo implode(PHP_EOL, $modules), PHP_EOL;' \
+            >clean-host/loaded-modules.txt 2>clean-host/module-load.stderr
+          cat clean-host/module-load.stderr
+          case ${PAM_TARGET} in
+            linux-*)
+              quote=$(printf '\047')
+              timezone_warning="PHP Warning:  PHP Startup: Invalid date.timezone value ${quote}UTC${quote}, using ${quote}UTC${quote} instead in Unknown on line 0"
+              test "$(wc -l <clean-host/module-load.stderr)" -le 1
+              if test -s clean-host/module-load.stderr; then
+                grep -Fx "${timezone_warning}" clean-host/module-load.stderr
+              fi
+              grep -Fx timezonedb clean-host/loaded-modules.txt
+              ;;
+            *) test ! -s clean-host/module-load.stderr ;;
+          esac
+          for module in Core json openssl pcntl sodium; do
+            grep -Fx "${module}" clean-host/loaded-modules.txt
+          done
+          # The modules of the previous release are still there.
+          "${baseline_root}/bin/pam-run" -r \
+            '$modules = get_loaded_extensions(); sort($modules, SORT_STRING); echo implode(PHP_EOL, $modules), PHP_EOL;' \
+            >clean-host/baseline-modules.txt 2>/dev/null
+          missing=$(comm -23 <(LC_ALL=C sort -u clean-host/baseline-modules.txt) <(LC_ALL=C sort -u clean-host/loaded-modules.txt))
+          if test -n "${missing}"; then
+            printf 'modules of the previous release missing from the candidate:\n%s\n' "${missing}" >&2
+            exit 1
+          fi
+          # Upgrade and roll back through a `current` symlink.
+          ln -s "${baseline_root}" clean-host/install/current
+          ln -s "${candidate_root}" clean-host/install/next
+          case ${PAM_TARGET} in
+            macos-*) mv -fh clean-host/install/next clean-host/install/current ;;
+            *) mv -Tf clean-host/install/next clean-host/install/current ;;
+          esac
+          test "$(clean-host/install/current/bin/pam-run --version)" = "pam ${PAM_VERSION#v}"
+          test "$(clean-host/install/current/bin/pam-run -r 'echo 204;')" = 204
+          ln -s "${baseline_root}" clean-host/install/previous
+          case ${PAM_TARGET} in
+            macos-*) mv -fh clean-host/install/previous clean-host/install/current ;;
+            *) mv -Tf clean-host/install/previous clean-host/install/current ;;
+          esac
+          test "$(clean-host/install/current/bin/pam-run -r 'echo 204;')" = 204
+          # A distribution manifest signed and verified by the candidate
+          # (throwaway key: the release signs with the protected one).
+          umask 077
+          mkdir -p certification/files
+          cp "${candidate_archive}" certification/files/candidate.tar.gz
+          cp "${baseline_archive}" certification/files/baseline.tar.gz
+          sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
+          cp clean-host/loaded-modules.txt certification/files/dependency-inventory.sha256
+          # provenance: canonical `SHA-256  path` lines of small evidence files
+          printf '%s  %s\n' "$(sha certification/files/dependency-inventory.sha256)" files/dependency-inventory.sha256 \
+            >certification/files/provenance-inventory.sha256
+          openssl rand -base64 32 >"${RUNNER_TEMP}/evidence.key"
+          bytes() { wc -c <"$1" | tr -d ' '; }
+          now=$(date +%s)
+          case ${PAM_TARGET} in
+            linux-*) platform=1 ;;
+            *) platform=2 ;;
+          esac
+          case ${PAM_TARGET} in
+            *-x86_64) architecture=1 ;;
+            *) architecture=2 ;;
+          esac
+          jq -n \
+            --arg revision "${GITHUB_SHA}" --arg baselineRevision "${GITHUB_SHA}" \
+            --arg releaseVersion "${PAM_VERSION}" --arg hostImage "${ImageOS:-runner}@${ImageVersion:-0}" \
+            --arg artifactSha "$(sha certification/files/candidate.tar.gz)" \
+            --arg baselineSha "$(sha certification/files/baseline.tar.gz)" \
+            --arg inventorySha "$(sha certification/files/dependency-inventory.sha256)" \
+            --arg provenanceInventorySha "$(sha certification/files/provenance-inventory.sha256)" \
+            --argjson generatedAtUnixMs "$((now * 1000))" \
+            --argjson issuedAtUnix "${now}" --argjson expiresAtUnix "$((now + 2678400))" \
+            --argjson artifactBytes "$(bytes certification/files/candidate.tar.gz)" \
+            --argjson baselineBytes "$(bytes certification/files/baseline.tar.gz)" \
+            --argjson inventoryBytes "$(bytes certification/files/dependency-inventory.sha256)" \
+            --argjson provenanceInventoryBytes "$(bytes certification/files/provenance-inventory.sha256)" \
+            --argjson installedBytes 1 --argjson platform "${platform}" --argjson architecture "${architecture}" \
+            '{schemaVersion: 1, releaseVersion: $releaseVersion,
+              issuedAtUnix: $issuedAtUnix, expiresAtUnix: $expiresAtUnix,
+              surfaceCode: 1, platformCode: $platform,
+              architectureCode: $architecture, packageCode: 1,
+              revision: $revision, baselineRevision: $baselineRevision, hostImage: $hostImage,
+              generatedAtUnixMs: $generatedAtUnixMs,
+              artifact: {path: "files/candidate.tar.gz", sha256: $artifactSha, bytes: $artifactBytes},
+              baselineArtifact: {path: "files/baseline.tar.gz", sha256: $baselineSha, bytes: $baselineBytes},
+              dependencyInventory: {path: "files/dependency-inventory.sha256", sha256: $inventorySha, bytes: $inventoryBytes},
+              provenanceInventory: {path: "files/provenance-inventory.sha256", sha256: $provenanceInventorySha, bytes: $provenanceInventoryBytes},
+              installedBytes: $installedBytes, launchMillis: 1, firstSuccessMillis: 1,
+              checks: [range(1; 8) | {checkCode: ., resultCode: 1, durationMillis: 1}]}' >certification/draft.json
+          "${candidate_root}/bin/pam-run" distribution:sign certification/draft.json \
+            --key "${RUNNER_TEMP}/evidence.key" --output certification/distribution.json
+          "${candidate_root}/bin/pam-run" distribution:verify certification/distribution.json --json \
+            >certification/verification.json
+          test "$(jq -r '.resultCode' certification/verification.json)" = 1
+      - name: Serve a PHP file from the installed package over HTTP/1.1 and h2
+        run: |
+          set -eu
+          candidate_root=$(cd "$(find clean-host/candidate -mindepth 1 -maxdepth 1 -type d -print -quit)" && pwd)
+          site=$(mktemp -d)
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 \
+            -keyout "${site}/key.pem" -out "${site}/cert.pem" 2>/dev/null
+          cat >"${site}/hello.php" <<'PHP'
+          <?php
+          use Pam\Http\Request;
+          use Pam\Http\Response;
+          use Pam\Http\Server;
+          Server::create(static fn (Request $request, Response $response): Response =>
+              $response->send('hello ' . ($_SERVER['SERVER_PROTOCOL'] ?? '?') . ' ' . PHP_VERSION))
+              ->listen(18089, '127.0.0.1', ['tlsCert' => __DIR__ . '/cert.pem', 'tlsKey' => __DIR__ . '/key.pem']);
+          PHP
+          sed -i.bak 's/^          //' "${site}/hello.php"
+          "${candidate_root}/bin/pam-run" "${site}/hello.php" >"${site}/serve.log" 2>&1 &
+          server=$!
+          ready=0
+          for _ in $(seq 1 150); do
+            if curl -sk --http1.1 https://127.0.0.1:18089/ >/dev/null 2>&1; then ready=1; break; fi
+            sleep 0.1
+          done
+          status=0
+          if test "${ready}" = 1; then
+            h1=$(curl -sk --http1.1 https://127.0.0.1:18089/hello)
+            h2=$(curl -sk --http2 -w ' %{http_version}' https://127.0.0.1:18089/hello)
+            printf '%s\n%s\n' "${h1}" "${h2}"
+            case ${h1} in "hello HTTP/1.1 8."*) ;; *) status=1 ;; esac
+            case ${h2} in "hello HTTP/2"*" 2") ;; *) status=1 ;; esac
+          else
+            status=1
+          fi
+          kill "${server}" 2>/dev/null || true
+          wait "${server}" 2>/dev/null || true
+          cat "${site}/serve.log"
+          test "${status}" = 0
+
+  android-runtime:
+    name: Build verified Android runtimes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: push-in/pam-native
+          ref: 766dfb0bcd53bc94f13580742485b9f617713201
+          path: pam-native
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Install pinned Android NDK
+        run: sdkmanager "ndk;27.1.12297006"
+      - name: Build both PHP release lines
+        # The PAM Native engine is C (pam-native engine/src): every Android
+        # app compiles it with CMake, so no prebuilt engine is shipped.
+        run: |
+          runtime-builder/android/build.sh --php 8.4 all
+          runtime-builder/android/build.sh --php 8.5 all
+      - name: Package the verified runtime bundle
+        run: scripts/package-android-runtime.sh pam-native dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pam-android-runtime
+          path: |
+            dist/pam-android-runtime.tar.gz
+            dist/pam-android-runtime.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove regenerable build artifacts
+        if: always()
+        run: scripts/cleanup-build-artifacts.sh
+
+  community-first-run:
+    name: Create and run every clean community starter
+    needs: [build, android-runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pam-linux-x86_64
+          path: candidate-pam
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pam-android-runtime
+          path: candidate-runtime
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Enable KVM for the community emulator
+        run: |
+          sudo usermod -aG kvm "$USER"
+          sudo chmod 666 /dev/kvm
+      - name: Assemble the exact candidate toolchain
+        run: |
+          pam_archive=$(find candidate-pam -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
+          test -n "${pam_archive}"
+          mkdir -p "${RUNNER_TEMP}/pam-candidate"
+          tar -xzf "${pam_archive}" -C "${RUNNER_TEMP}/pam-candidate"
+          pam_bin=$(find "${RUNNER_TEMP}/pam-candidate" -type f -path '*/bin/pam-run' -print -quit)
+          test -x "${pam_bin}"
+          (cd candidate-runtime && sha256sum --check pam-android-runtime.tar.gz.sha256)
+          # bin/pam-run always exports PAM_HOME=<install>/share/pam, so the
+          # candidate Android runtime must live there. Installing it anywhere
+          # else makes PAM Native fall back to the runtime of the previous
+          # published release instead of certifying this candidate.
+          pam_home=$(CDPATH= cd -- "$(dirname -- "${pam_bin}")/../share/pam" && pwd)
+          test -f "${pam_home}/runtime/catalog.json"
+          tar -xzf candidate-runtime/pam-android-runtime.tar.gz -C "${pam_home}"
+          cmp runtime/catalog.json "${pam_home}/runtime/catalog.json"
+          jq -r '.releases | keys[]' "${pam_home}/runtime/catalog.json" | while IFS= read -r runtime_id; do
+            test -f "${pam_home}/runtime/android/${runtime_id}/x86_64/lib/libphp.a"
+          done
+          printf 'PAM_BIN=%s\n' "${pam_bin}" >>"${GITHUB_ENV}"
+          printf 'PAM_HOME=%s\n' "${pam_home}" >>"${GITHUB_ENV}"
+          # Never let a missing runtime be repaired from the latest public
+          # release: any repair must come from this candidate artifact.
+          printf 'PAM_RELEASE_BASE_URL=file://%s\n' "${GITHUB_WORKSPACE}/candidate-runtime" >>"${GITHUB_ENV}"
+      - name: Prove every documented pam init and pam dev journey
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          PAM_COMMUNITY_GATE_TIMEOUT_SECONDS: '1200'
+        with:
+          api-level: 36
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: scripts/community-experience-gate.sh all
+      - name: Remove regenerable build artifacts
+        if: always()
+        run: scripts/cleanup-build-artifacts.sh

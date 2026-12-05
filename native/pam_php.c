@@ -1059,6 +1059,20 @@ int pam_php_eval(
 }
 
 /*
+ * The PAM runtime prelude is required from files (so OPcache keeps its
+ * opcodes), but it is part of the runtime, not of the application: the Rust
+ * launcher eval'd it from strings and get_included_files() never listed it.
+ */
+void pam_php_forget_included_file(const char *filename)
+{
+    char resolved[MAXPATHLEN];
+
+    if (pam_initialized && VCWD_REALPATH(filename, resolved) != NULL) {
+        zend_hash_str_del(&EG(included_files), resolved, strlen(resolved));
+    }
+}
+
+/*
  * php-cli runs the main script before anything else, so get_included_files()
  * starts with it. PAM preloads the Composer autoloader first; without this
  * the main script was listed after the autoloader's files, and tools that
@@ -1095,12 +1109,15 @@ int pam_php_execute_file(const char *filename, int primary)
         return PAM_INITIALIZATION_FAILURE;
     }
 
+    /* Declared before the try block (its address escapes, so a bailout cannot
+     * clobber it): the handle and its stream are destroyed even after exit(). */
+    zend_file_handle script;
+    zend_stream_init_filename(&script, filename);
+
     zend_first_try {
-        zend_file_handle script;
         if (primary) {
             pam_list_primary_script_first(filename);
         }
-        zend_stream_init_filename(&script, filename);
         CG(skip_shebang) = 1;
         pam_reset_sapi_response(200);
 
@@ -1115,6 +1132,7 @@ int pam_php_execute_file(const char *filename, int primary)
     } zend_catch {
         exit_code = EG(exit_status);
     } zend_end_try();
+    zend_destroy_file_handle(&script);
 
     return exit_code;
 }

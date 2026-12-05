@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "stateCode": 2,
+  "ready": false,
+  "includeDev": false,
+  "projectRoot": "<CASE>/app",
+  "manifestSha256": "ed301412a919cace611fb04a0aad9112252ac7ec79c0ea9b4447169bb9da54b9",
+  "lockSha256": "a1b7916b0c2b033963485dd8498e526f4153da076908c028beb7f1019d29418a",
+  "lockContentHash": "694028ed41d60e3ad5cec9886e70e86c",
+  "requirements": [
+    {
+      "extension": "ctype",
+      "sources": [
+        {
+          "sourceCode": 3,
+          "package": "acme/lib",
+          "constraint": "*"
+        }
+      ]
+    },
+    {
+      "extension": "gd",
+      "sources": [
+        {
+          "sourceCode": 3,
+          "package": "acme/two",
+          "constraint": "*"
+        }
+      ]
+    },
+    {
+      "extension": "intl",
+      "sources": [
+        {
+          "sourceCode": 1,
+          "package": "root",
+          "constraint": "*"
+        }
+      ]
+    },
+    {
+      "extension": "json",
+      "sources": [
+        {
+          "sourceCode": 1,
+          "package": "root",
+          "constraint": "*"
+        }
+      ]
+    },
+    {
+      "extension": "mbstring",
+      "sources": [
+        {
+          "sourceCode": 1,
+          "package": "root",
+          "constraint": "*"
+        }
+      ]
+    },
+    {
+      "extension": "zip",
+      "sources": [
+        {
+          "sourceCode": 3,
+          "package": "acme/lib",
+          "constraint": "^1"
+        },
+        {
+          "sourceCode": 3,
+          "package": "acme/two",
+          "constraint": "*"
+        }
+      ]
+    }
+  ],
+  "providedExtensions": [
+    "polyfill"
+  ],
+  "builtinExtensions": [
+    "ctype",
+    "json",
+    "mbstring"
+  ],
+  "selectedExtensions": [],
+  "missingExtensions": [
+    "gd",
+    "intl",
+    "zip"
+  ],
+  "arguments": []
+}

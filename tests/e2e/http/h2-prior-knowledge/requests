@@ -1,0 +1,37 @@
+# Cleartext HTTP/2 with prior knowledge (h2c) next to HTTP/1.1 on one port.
+GET /info
+status 200
+protocol 2
+body HTTP/2 scheme=http
+
+GET /info
+curl-arg --http1.1
+status 200
+protocol 1.1
+body HTTP/1.1 scheme=http
+
+POST /upload-size
+data-size 1048576
+status 200
+body {"bytes":1048576,"md5":"7202826a7791073fe2787f0c94603278"}
+
+GET /chunks-delayed
+status 200
+protocol 2
+body tick-0\ntick-1\ntick-2\n
+
+PARALLEL 10 /slow
+status 200
+body slow-done
+protocol 2
+max-connects 1
+max-total-ms 2000
+
+# A truncated preface and a bogus one must not take the worker down.
+RAW PRI * HTTP/2.0\r\n
+
+RAW PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x04\xff\xff\xff\xff\xff\xff
+
+GET /
+status 200
+body ok

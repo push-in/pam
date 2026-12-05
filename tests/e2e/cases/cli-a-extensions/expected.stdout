@@ -1,0 +1,8 @@
+Composer PHP extension profile (schema 1)
+Project: <CASE>/app
+Requirements: 9
+Built into PHP: json, sodium
+Provided by packages: polyfill
+Dynamic selection: ctype, gd, intl, mbstring, pdo_sqlite, zip
+Missing: xdebug
+Install the missing extensions and run `pam extensions` again.

@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] timeline requires a diagnostic snapshot path or - for standard input
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
