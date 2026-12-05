@@ -1062,12 +1062,24 @@ static void serve_client(int fd)
     send_reply(fd, "OK\n", segment_fd);
 }
 
+/* pamc_shared_cluster_prepare returns once the server thread runs its loop:
+ * the master forks the zygote right after, and a fork while the new thread is
+ * still starting (allocating its thread state) can hand the child an
+ * allocator lock nobody will release (seen with ASan's allocator). */
+static pthread_mutex_t server_start_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t server_start_cond = PTHREAD_COND_INITIALIZER;
+static bool server_started;
+
 static void *server_main(void *data)
 {
     (void) data;
     sigset_t all;
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, NULL); /* signals belong to the supervisor's main thread */
+    pthread_mutex_lock(&server_start_lock);
+    server_started = true;
+    pthread_cond_signal(&server_start_cond);
+    pthread_mutex_unlock(&server_start_lock);
     for (;;) {
         int fd = accept4(server.listen_fd, NULL, NULL, SOCK_CLOEXEC);
         if (fd < 0) {
@@ -1136,6 +1148,11 @@ void pamc_shared_cluster_prepare(unsigned workers)
         server.listen_fd = -1;
         return;
     }
+    pthread_mutex_lock(&server_start_lock);
+    while (!server_started) {
+        pthread_cond_wait(&server_start_cond, &server_start_lock);
+    }
+    pthread_mutex_unlock(&server_start_lock);
     pthread_atfork(server_prepare_fork, server_parent_fork, server_child_fork);
     server.active = true;
 }
