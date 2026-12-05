@@ -44,7 +44,8 @@ not performed by repository scripts.
 5. Create and push the signed `vX.Y.Z` tag. Wait for runtime release assets and
    attestations to finish.
 6. Dispatch `Composer packages` with `publish=true` and verify the immutable
-   `push-in/pam-octane` tag.
+   `push-in/pam-octane` tag (the package's own version, never the PAM tag; see
+   RELEASE.md step 3).
 7. Confirm the new version is installable from Packagist.
 8. Dispatch `PAM Octane public release smoke` for the same tag and package version.
 9. Test a staging application with its real extensions, database, Redis and
