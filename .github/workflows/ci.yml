@@ -121,7 +121,11 @@ jobs:
         env:
           PAM_BIN: ${{ github.workspace }}/c/build/bin/pam
           PAM_CONTRACTS_STRICT: '1'
-        run: python3 tests/contracts/run.py
+        run: |
+          # server::answers_http2_limit_and_timeout_errors_like_http1 drives
+          # HTTP/2 frames with the h2 package; strict mode fails on its skip.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-h2
+          python3 tests/contracts/run.py
       - name: Stress smoke (fuzz, regressions, abuse, TLS abuse, soak, valgrind)
         timeout-minutes: 25
         run: c/tests/stress/run-all.sh quick

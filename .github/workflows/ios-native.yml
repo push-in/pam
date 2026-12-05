@@ -131,11 +131,11 @@ jobs:
           test -x "${php_config}"
           php_sdk=$(CDPATH= cd -- "$(dirname "$(dirname "${php_config}")")" && pwd)
           PHP_SDK="${php_sdk}" scripts/build-c.sh
-          # The PAM Native CLI is PHP (packages/native/bin/pam-native).
+          # The PAM Native CLI is PHP (packages/native/bin/pam-native) and runs
+          # as is. PAM_NATIVE_CLI would make that wrapper start the named
+          # executable instead: pointing it at the wrapper itself recursed until
+          # posix_spawn failed with EAGAIN.
           test -f pam-native/packages/native/bin/pam-native
-          printf 'PAM_NATIVE_CLI=%s\n' \
-            "${GITHUB_WORKSPACE}/pam-native/packages/native/bin/pam-native" \
-            >>"${GITHUB_ENV}"
       - name: Generate isolated iOS application fixture
         run: |
           fixture=${RUNNER_TEMP}/pam-ios-fixture
