@@ -478,6 +478,28 @@ static int resolve_script(const char *argument, char *resolved)
     if (realpath(argument, resolved) == NULL) {
         return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(errno), errno);
     }
+    /* Absolute, but with symlinks kept: the workers of every generation
+     * resolve the entry again, so a SIGHUP after a deploy switched a `current`
+     * symlink boots the new release instead of the one pinned at start. */
+    if (argument[0] == '/') {
+        if (snprintf(resolved, PATH_MAX, "%s", argument) >= PATH_MAX) {
+            return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(ENAMETOOLONG), ENAMETOOLONG);
+        }
+        return 0;
+    }
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof cwd) == NULL) {
+        return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(errno), errno);
+    }
+    while (argument[0] == '.' && argument[1] == '/') {
+        argument += 2;
+        while (argument[0] == '/') {
+            argument++;
+        }
+    }
+    if (snprintf(resolved, PATH_MAX, "%s%s%s", cwd, strcmp(cwd, "/") == 0 ? "" : "/", argument) >= PATH_MAX) {
+        return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(ENAMETOOLONG), ENAMETOOLONG);
+    }
     return 0;
 }
 

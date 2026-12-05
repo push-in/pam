@@ -1,0 +1,1 @@
+start current/index.php --workers 1 --graceful-timeout 1000 --startup-timeout 10000

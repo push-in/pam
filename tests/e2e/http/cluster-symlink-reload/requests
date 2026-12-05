@@ -1,0 +1,4 @@
+# The release `current` points to at start.
+GET /
+status 200
+body release-a
