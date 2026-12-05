@@ -550,9 +550,10 @@ def recycles_workers_after_the_request_limit(context):
     cluster = ClusterProcess(context, 3, 2)
     workers, processes = set(), set()
     # A recycling worker quiesces its SO_REUSEPORT listener briefly, so
-    # recycling is observed over time rather than at an exact request count.
+    # recycling is observed over time rather than at an exact request count,
+    # and SO_REUSEPORT may send a short run of connections to one slot.
     deadline = time.monotonic() + 5
-    while len(processes) < 3 and time.monotonic() < deadline:
+    while (len(processes) < 3 or len(workers) < 2) and time.monotonic() < deadline:
         response = cluster.request_with_retry()
         worker, process = request_identity(response)
         workers.add(worker)
