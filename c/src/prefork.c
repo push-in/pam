@@ -494,12 +494,12 @@ static size_t reopen_regular_files(void)
 }
 
 /* fork(2) copies only the calling thread: refuse unless the kernel reports one. */
-static bool ensure_single_threaded(char *error, size_t size)
+static long count_threads(char *error, size_t size)
 {
     FILE *file = fopen("/proc/self/status", "re");
     if (file == NULL) {
         snprintf(error, size, "cannot verify the zygote thread count: %s", strerror(errno));
-        return false;
+        return -2;
     }
     char line[256];
     long threads = -1;
@@ -510,8 +510,25 @@ static bool ensure_single_threaded(char *error, size_t size)
         }
     }
     fclose(file);
+    return threads;
+}
+
+static bool ensure_single_threaded(char *error, size_t size)
+{
+    long threads = count_threads(error, size);
+#ifdef __APPLE__
+    /* a libdispatch worker between a queue item and its park reads as a
+     * thread for a moment: look again before giving up the zygote */
+    for (int attempt = 0; attempt < 40 && threads > 1; attempt++) {
+        usleep(5000);
+        threads = count_threads(error, size);
+    }
+#endif
     if (threads == 1) {
         return true;
+    }
+    if (threads == -2) {
+        return false;
     }
     if (threads < 0) {
         snprintf(error, size, "cannot verify the zygote thread count");
