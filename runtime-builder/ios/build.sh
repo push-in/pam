@@ -68,8 +68,8 @@ php_extensions=${runtime_values_array[6]}
 
 # The iOS slices link the PAM Native engine: fail before the long PHP build
 # instead of after it when that checkout is missing.
-if [[ ${slice_selector} != macos && ! -f ${pam_root}/pam-native/Cargo.toml ]]; then
-    echo "PAM Native checkout is missing: expected ${pam_root}/pam-native/Cargo.toml" >&2
+if [[ ${slice_selector} != macos && ! -d ${pam_root}/pam-native/engine/src ]]; then
+    echo "PAM Native checkout is missing: expected the C engine in ${pam_root}/pam-native/engine/src" >&2
     exit 1
 fi
 
