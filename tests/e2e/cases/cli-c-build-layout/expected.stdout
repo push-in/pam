@@ -22,10 +22,13 @@ launcher:
 set -eu
 PAM_BUNDLE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export LD_LIBRARY_PATH="$PAM_BUNDLE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PAM_EXTENSION_DIR="$PAM_BUNDLE/lib/php/extensions"
+export PHPRC="$PAM_BUNDLE/etc/php.ini"
+export PHP_INI_SCAN_DIR="$PAM_BUNDLE/etc/conf.d${PAM_PHP_INI_SCAN_DIR:+:$PAM_PHP_INI_SCAN_DIR}"
 exec "$PAM_BUNDLE/bin/pam" "$PAM_BUNDLE/app/public/index.php" "$@"
 
 manifest:
-  keys: pamVersion, target, entry, phpLibrary, files
+  keys: pamVersion, target, entry, phpLibrary, phpIni, phpIniScanDirs, phpExtensionDir, files
   pamVersion: <VERSION>
   target: x86_64-linux
   entry: public/index.php
@@ -37,7 +40,7 @@ manifest:
   app/public/index.php 103e09a77df510d7445bc7bf205337874b4bf1690fb05c2b2f9173c555723e19
   app/src/greeting.php e93e89d1e8131a0bd31e5a37bf9bd8ab138ca194422dbb01f4f81ee499885572
   bin/pam <BINARY>
-  bin/pam-run 8a4c41f4c10f898cdd68d667f1ff62faff7dfc20c0bfabcea0e332bee246c035
+  bin/pam-run fb46fd7fc3b1ab912e7cb9c442b7a5e95a3dd48442ebb1ab4afff06ccf7e6935
   every listed file matches: yes
   bin/pam matches the running binary: yes
   manifest ends with newline: no
