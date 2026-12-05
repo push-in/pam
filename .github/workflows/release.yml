@@ -79,7 +79,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: push-in/pam-native
-          ref: 2f33d0c44707b9a527cd458f12f51138934ddc44
+          ref: 766dfb0bcd53bc94f13580742485b9f617713201
           path: pam-native
           persist-credentials: false
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4

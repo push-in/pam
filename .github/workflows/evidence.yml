@@ -59,7 +59,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: push-in/pam-native
-          ref: 2f33d0c44707b9a527cd458f12f51138934ddc44
+          ref: 766dfb0bcd53bc94f13580742485b9f617713201
           path: pam-native
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0

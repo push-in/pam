@@ -64,7 +64,9 @@ cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
 
 copy_dependencies() {
-    ldd "$1" | awk '$2 == "=>" { print $1 "|" $3 }' |
+    # Without LD_PRELOAD: a tracer (CodeQL) preloads its own library into
+    # every process, and ldd would list it as a dependency to bundle.
+    env -u LD_PRELOAD ldd "$1" | awk '$2 == "=>" { print $1 "|" $3 }' |
         while IFS='|' read -r library_name library_path; do
             case "${library_name}" in
                 libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|\
@@ -126,9 +128,9 @@ for extension in "${bundle_root}"/lib/php/extensions/*.so; do
     patchelf --set-rpath '$ORIGIN/../..' "${extension}"
 done
 for elf in "${bundle_root}"/lib/*.so* "${bundle_root}"/lib/php/extensions/*.so; do
-    if env -u LD_LIBRARY_PATH ldd "${elf}" | grep -q 'not found'; then
+    if env -u LD_LIBRARY_PATH -u LD_PRELOAD ldd "${elf}" | grep -q 'not found'; then
         echo "Bundled dependency not resolvable without LD_LIBRARY_PATH: ${elf}" >&2
-        env -u LD_LIBRARY_PATH ldd "${elf}" | grep 'not found' >&2
+        env -u LD_LIBRARY_PATH -u LD_PRELOAD ldd "${elf}" | grep 'not found' >&2
         exit 69
     fi
 done
