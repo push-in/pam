@@ -22,8 +22,10 @@ CLI_TEXT_SOURCES := cli/src/Catalog.php cli/src/Command/Completion.php cli/src/D
 
 cli-text: $(BUILD)/share/pam/cli-text/catalog-json
 
+# Under ASan (build-asan) the one-shot tooling PHP exits without freeing its
+# persistent tables, on purpose: LeakSanitizer must not fail the build for it.
 $(BUILD)/share/pam/cli-text/catalog-json: $(BUILD)/bin/pam $(CLI_TEXT_SOURCES) tools/cli-text.sh | layout
-	sh tools/cli-text.sh $(BUILD)/bin/pam $(BUILD)/share/pam/cli-text
+	ASAN_OPTIONS=$${ASAN_OPTIONS:+$$ASAN_OPTIONS:}detect_leaks=0 sh tools/cli-text.sh $(BUILD)/bin/pam $(BUILD)/share/pam/cli-text
 
 # php -l on every tooling source, the command table check and the local
 # pam-native version test (any PHP >= 8.2 CLI on PATH)
