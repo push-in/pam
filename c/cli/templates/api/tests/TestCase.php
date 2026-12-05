@@ -10,7 +10,7 @@ abstract class TestCase extends \Nimbus\Testing\TestCase
 {
     protected function createApplication(): App
     {
-        $app = require dirname(__DIR__) . '/bootstrap/app.php';
+        $app = require dirname(__DIR__).'/bootstrap/app.php';
 
         return $app;
     }

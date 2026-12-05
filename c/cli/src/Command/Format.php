@@ -30,6 +30,6 @@ final class Format implements Command
                 $paths[] = $argument;
             }
         }
-        return Quality::format($project->root, $check, $paths === [] ? ['src'] : $paths);
+        return Quality::format($project->root, $check, $paths === [] ? Quality::defaultSources($project->root) : $paths);
     }
 }

@@ -25,7 +25,8 @@ final class Quality
         $gates = 0;
         if (self::formatter($project, true, []) !== null) {
             $gates++;
-            $status = self::pam($project, ['format', '--check', 'src']);
+            // `pam format` resolves the project's source directories itself.
+            $status = self::pam($project, ['format', '--check']);
             if ($status !== 0) {
                 return $status;
             }
@@ -45,6 +46,83 @@ final class Quality
             ? 'No optional formatter or static analyzer is installed; project contracts passed.'
             : 'Quality contracts passed. PHPStan is not installed; static analysis was skipped.');
         return 0;
+    }
+
+    /**
+     * Source paths `pam format` and `pam lint` check when none are given:
+     * `sources` in pam.json, else the existing PSR-4 directories of
+     * composer.json (`autoload` and `autoload-dev`), else `src/` or `app/`.
+     * An empty result lets the formatter apply its own default.
+     *
+     * @return list<string>
+     */
+    public static function defaultSources(string $project): array
+    {
+        $read = static function (string $name) use ($project): ?array {
+            $source = @file_get_contents(Paths::join($project, $name));
+            $value = $source === false ? null : json_decode($source, true);
+            return is_array($value) ? $value : null;
+        };
+        // Relative paths inside the project only: no absolute path, no `..`.
+        $relative = static function (mixed $path): ?string {
+            if (!is_string($path)) {
+                return null;
+            }
+            $trimmed = rtrim($path, '/');
+            if ($trimmed === '') {
+                return '.';
+            }
+            if ($trimmed[0] === '/' || str_contains($trimmed, "\0")) {
+                return null;
+            }
+            foreach (explode('/', $trimmed) as $component) {
+                if ($component === '..') {
+                    return null;
+                }
+            }
+            return $trimmed;
+        };
+        $sources = [];
+
+        $declared = $read('pam.json')['sources'] ?? null;
+        if (is_array($declared)) {
+            foreach ($declared as $path) {
+                $path = $relative($path);
+                if ($path !== null && !in_array($path, $sources, true)) {
+                    $sources[] = $path;
+                }
+            }
+            if ($sources !== []) {
+                return $sources;
+            }
+        }
+
+        $manifest = $read('composer.json');
+        foreach (['autoload', 'autoload-dev'] as $section) {
+            $mappings = $manifest[$section]['psr-4'] ?? null;
+            if (!is_array($mappings)) {
+                continue;
+            }
+            foreach ($mappings as $value) {
+                foreach (is_array($value) ? $value : [$value] as $path) {
+                    $path = $relative($path);
+                    if ($path === null || $path === 'vendor' || str_starts_with($path, 'vendor/')
+                        || !is_dir(Paths::join($project, $path)) || in_array($path, $sources, true)) {
+                        continue;
+                    }
+                    $sources[] = $path;
+                }
+            }
+        }
+
+        if ($sources === []) {
+            foreach (['src', 'app'] as $fallback) {
+                if (is_dir(Paths::join($project, $fallback))) {
+                    return [$fallback];
+                }
+            }
+        }
+        return $sources;
     }
 
     public static function outdated(string $project, bool $direct): int

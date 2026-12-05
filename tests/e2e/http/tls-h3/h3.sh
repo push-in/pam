@@ -48,6 +48,9 @@ case $out in
 esac
 
 [ "$(q -o /dev/null -w '%{http_code} %{size_download}' -I "$U/")" = "200 0" ] || fail "HEAD"
+# no corsOrigins: a CORS preflight over HTTP/3 reaches the application too
+out=$(q -X OPTIONS -H 'Origin: https://app.example' -H 'Access-Control-Request-Method: PUT' -w ' %{http_code}' "$U/")
+[ "$out" = "ok 200" ] || fail "preflight: $out"
 [ "$(q -o /dev/null -w '%{http_code} %{size_download}' "$U/empty")" = "204 0" ] || fail "204"
 [ "$(q -w ' %{http_code}' "$U/missing")" = "not found 404" ] || fail "404"
 

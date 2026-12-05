@@ -20,7 +20,11 @@ $ pam views:check
 $ pam views:check
 [exit 70]
 [stderr]
-× ERROR [PAM-E005] ./vendor/pushinbr/nimbus/bin/nimbus-views is missing; views:check needs pushinbr/nimbus 0.3 or newer installed with `pam composer install`
+× ERROR [PAM-E005] ./vendor/pushinbr/nimbus-view/bin/nimbus-views is missing; views:check needs pushinbr/nimbus-view (Nimbus 0.8 or newer) installed with `pam composer require pushinbr/nimbus-view`
   Fix: run `pam --help` or `pam help <command>` for valid usage
   Verify: pam --help
+
+$ pam views:check views
+[exit 0]
+nimbus-view checker check views cwd=split
 

@@ -18,12 +18,16 @@ use Pam\Cli\Io;
  *
  *     app/                      the project (minus .git, .pam, .env, node_modules, target)
  *     bin/pam                   the C binary
- *     bin/pam-run               launcher: bin/pam app/<entry>
+ *     bin/pam-run               launcher: bin/pam app/<entry>, with the bundle's
+ *                               PHPRC, PHP_INI_SCAN_DIR and PAM_EXTENSION_DIR
  *     lib/                      libphp and the libraries/extensions next to it
  *                               (a static pam: only the libraries left shared)
- *     etc/php.ini, etc/conf.d/  the runtime ini and extension list
+ *     etc/php.ini, etc/conf.d/  the php.ini and scan directories PAM runs with
+ *                               (PHPRC / PHP_INI_SCAN_DIR, else the install's)
+ *     lib/php/extensions/       PAM_EXTENSION_DIR, else the install's
  *     share/pam/runtime/*.php   the PAM runtime prelude
- *     manifest.json             pamVersion, target, entry, phpLibrary, files (sha256)
+ *     manifest.json             pamVersion, target, entry, phpLibrary, phpIni,
+ *                               phpIniScanDirs, phpExtensionDir, files (sha256)
  */
 final class Bundle
 {
@@ -79,17 +83,16 @@ final class Bundle
             $phpLibraryManifest = 'embedded';
         }
         if (is_dir($installRoot . '/etc')) {
-            self::copyTree($installRoot . '/etc', $output . '/etc');
+            self::copyTree($installRoot . '/etc', $output . '/etc', ['php.ini', 'conf.d']);
         }
+        $runtime = self::bundleRuntime(self::runtimeConfiguration($installRoot), $output);
         self::copyRuntime($installRoot, $output . '/share/pam/runtime');
 
         if (str_contains($entry, "'")) {
             throw Runtime::fail('build entry cannot contain a single quote');
         }
         $launcher = $binaries . '/pam-run';
-        $script = "#!/bin/sh\nset -eu\nPAM_BUNDLE=\$(CDPATH= cd -- \"\$(dirname -- \"\$0\")/..\" && pwd)\n"
-            . "export LD_LIBRARY_PATH=\"\$PAM_BUNDLE/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"\n"
-            . "exec \"\$PAM_BUNDLE/bin/pam\" \"\$PAM_BUNDLE/app/{$entry}\" \"\$@\"\n";
+        $script = self::launcher($runtime, $entry);
         if (@file_put_contents($launcher, $script) === false) {
             throw Runtime::fail("cannot write {$launcher}: " . Runtime::osError(dirname($launcher)));
         }
@@ -102,6 +105,9 @@ final class Bundle
             'target' => Runtime::target(),
             'entry' => $entry,
             'phpLibrary' => $phpLibraryManifest,
+            'phpIni' => $runtime['phpIni'],
+            'phpIniScanDirs' => $runtime['scanDirs'],
+            'phpExtensionDir' => $runtime['extensionDir'],
             'files' => self::files($output),
         ];
         if (@file_put_contents($output . '/manifest.json', Json::encode($manifest)) === false) {
@@ -113,6 +119,106 @@ final class Bundle
         $io->out('  ' . $io->muted(str_pad('Output', 12)) . ' ' . $output . "\n");
         $io->out('  ' . $io->muted(str_pad('Launch', 12)) . ' ' . $output . "/bin/pam-run\n");
         return 0;
+    }
+
+    /**
+     * The PHP configuration the running PAM uses: PHPRC, PHP_INI_SCAN_DIR and
+     * PAM_EXTENSION_DIR when exported (the distribution's bin/pam-run does),
+     * else the install layout (etc/php.ini, etc/conf.d, lib/php/extensions).
+     *
+     * @return array{phpIni: ?string, scanDirs: list<string>, extensionDir: ?string}
+     */
+    private static function runtimeConfiguration(string $installRoot): array
+    {
+        $phprc = getenv('PHPRC');
+        if (is_string($phprc) && $phprc !== '') {
+            $phpIni = is_dir($phprc) ? $phprc . '/php.ini' : $phprc;
+        } else {
+            $phpIni = $installRoot . '/etc/php.ini';
+        }
+        $scan = getenv('PHP_INI_SCAN_DIR');
+        // An empty PHP_INI_SCAN_DIR disables scanning on purpose.
+        $scanDirs = is_string($scan) ? explode(':', $scan) : [$installRoot . '/etc/conf.d'];
+        $extensionDir = getenv('PAM_EXTENSION_DIR');
+        if (!is_string($extensionDir) || $extensionDir === '') {
+            $extensionDir = $installRoot . '/lib/php/extensions';
+        }
+        return [
+            'phpIni' => is_file($phpIni) ? $phpIni : null,
+            'scanDirs' => array_values(array_filter($scanDirs, static fn (string $path): bool => $path !== '' && is_dir($path))),
+            'extensionDir' => is_dir($extensionDir) ? $extensionDir : null,
+        ];
+    }
+
+    /**
+     * Copies that configuration into the bundle; returns the bundle-relative paths.
+     *
+     * @param array{phpIni: ?string, scanDirs: list<string>, extensionDir: ?string} $runtime
+     * @return array{phpIni: ?string, scanDirs: list<string>, extensionDir: ?string}
+     */
+    private static function bundleRuntime(array $runtime, string $output): array
+    {
+        $bundled = ['phpIni' => null, 'scanDirs' => [], 'extensionDir' => null];
+        if ($runtime['extensionDir'] !== null) {
+            // Replace what the lib/ copy brought along: exactly the extensions PAM runs with.
+            self::removeTree($output . '/lib/php/extensions');
+            self::copyTree($runtime['extensionDir'], $output . '/lib/php/extensions');
+            $bundled['extensionDir'] = 'lib/php/extensions';
+        }
+        if ($runtime['phpIni'] !== null) {
+            if (!is_dir($output . '/etc') && !@mkdir($output . '/etc', 0755, true)) {
+                throw Runtime::fail("cannot create {$output}/etc: " . Runtime::osError($output));
+            }
+            self::copyFile($runtime['phpIni'], $output . '/etc/php.ini', 0644);
+            $bundled['phpIni'] = 'etc/php.ini';
+        }
+        foreach ($runtime['scanDirs'] as $index => $directory) {
+            $relative = $index === 0 ? 'etc/conf.d' : 'etc/conf.d-' . ($index + 1);
+            self::copyTree($directory, $output . '/' . $relative);
+            $bundled['scanDirs'][] = $relative;
+        }
+        return $bundled;
+    }
+
+    /**
+     * bin/pam-run: pins the bundle's libraries and PHP configuration, so a
+     * PHPRC or PHP_INI_SCAN_DIR of the host never reaches the bundle;
+     * PAM_PHP_INI_SCAN_DIR still adds directories, as in a distribution.
+     *
+     * @param array{phpIni: ?string, scanDirs: list<string>, extensionDir: ?string} $runtime
+     */
+    private static function launcher(array $runtime, string $entry): string
+    {
+        $script = "#!/bin/sh\nset -eu\nPAM_BUNDLE=\$(CDPATH= cd -- \"\$(dirname -- \"\$0\")/..\" && pwd)\n"
+            . "export LD_LIBRARY_PATH=\"\$PAM_BUNDLE/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"\n";
+        if ($runtime['extensionDir'] !== null) {
+            $script .= "export PAM_EXTENSION_DIR=\"\$PAM_BUNDLE/{$runtime['extensionDir']}\"\n";
+        }
+        if ($runtime['phpIni'] !== null) {
+            $script .= "export PHPRC=\"\$PAM_BUNDLE/{$runtime['phpIni']}\"\n";
+        }
+        if ($runtime['phpIni'] !== null || $runtime['scanDirs'] !== []) {
+            $directories = implode(':', array_map(static fn (string $directory): string => '$PAM_BUNDLE/' . $directory, $runtime['scanDirs']));
+            $script .= "export PHP_INI_SCAN_DIR=\"{$directories}\${PAM_PHP_INI_SCAN_DIR:+:\$PAM_PHP_INI_SCAN_DIR}\"\n";
+        }
+        return $script . "exec \"\$PAM_BUNDLE/bin/pam\" \"\$PAM_BUNDLE/app/{$entry}\" \"\$@\"\n";
+    }
+
+    private static function removeTree(string $path): void
+    {
+        if (is_link($path) || is_file($path)) {
+            @unlink($path);
+            return;
+        }
+        if (!is_dir($path)) {
+            return;
+        }
+        foreach (scandir($path) ?: [] as $name) {
+            if ($name !== '.' && $name !== '..') {
+                self::removeTree($path . '/' . $name);
+            }
+        }
+        @rmdir($path);
     }
 
     /** The libphp the binary loads, from `ldd` (null when PHP is linked in). */

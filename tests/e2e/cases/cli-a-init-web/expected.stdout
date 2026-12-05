@@ -29,7 +29,7 @@ app/bin/migrate x 3aedb5006e89c5f56f846cd18b404c48
 app/bin/nimbus x 19eb4a137a26ffb1180b56f1023ef195
 app/bootstrap/
 app/bootstrap/app.php - 08c1dcc64978e5ab2248b3a474ced31e
-app/composer.json - 960b41035abd7c977566f330cfa57293
+app/composer.json - 01429bdb3c4da9b67a0e3d846443fd5b
 app/database/
 app/database/factories/
 app/database/factories/UserFactory.php - d36cd192b70af976086bdd0f1e8d43da
@@ -51,7 +51,7 @@ app/lang/pt_BR/auth.php - 1a69053b24d9f2dabd884ee81590489e
 app/lang/pt_BR/dashboard.php - a203a8a274d73f7a8355e281cbb5ca86
 app/lang/pt_BR/passwords.php - 7c0f07de6f15fd927896926246bc4c28
 app/lang/pt_BR/validation.php - 855310e979437f094a6748fa0700d355
-app/pam.json - 25712fd0684de16423f35691ce80b55c
+app/pam.json - 2ce6934f0aa4e11aacde6df111e3b1d8
 app/phpunit.xml - 91e09a8a0b9c4240921344be461702d8
 app/resources/
 app/resources/views/

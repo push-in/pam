@@ -72,3 +72,5 @@ step(['views:check', 'views', '--strict'], "{$case}/site");
 step(['views:check', 'broken'], "{$case}/site");
 step(['views:check'], "{$case}/site/views");
 step(['views:check'], "{$case}/bare");
+// Nimbus 0.8 ships the checker in pushinbr/nimbus-view, preferred over the core's.
+step(['views:check', 'views'], "{$case}/split");

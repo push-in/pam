@@ -24,6 +24,12 @@ OPTIONS /api/items
 status 200
 body OPTIONS /api/items
 
+# Without Origin it is not a CORS preflight: it reaches PHP too.
+OPTIONS /api/items
+request-header Access-Control-Request-Method: POST
+status 200
+body OPTIONS /api/items
+
 # Allowed origin on a PHP response.
 GET /api/items
 request-header Origin: https://app.test

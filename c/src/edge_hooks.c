@@ -889,8 +889,11 @@ static bool edge_before_dispatch(const pamc_request_input *input, const pamc_res
         answer_json_error(in, responder, transport, 429, "Too Many Requests", "rate limit exceeded", &retry, F_NO_CORS);
         return true;
     }
-    if (in->method_length == 7 && memcmp(in->method, "OPTIONS", 7) == 0
-        && edge_header_has(&headers, "access-control-request-method")) {
+    /* The transport answers a CORS preflight only with the runtime CORS policy
+     * (corsOrigins); otherwise the preflight reaches the application, whose own
+     * CORS middleware decides the methods, headers, credentials and max age. */
+    if (edge_cfg.cors_origins.count > 0 && in->method_length == 7 && memcmp(in->method, "OPTIONS", 7) == 0
+        && edge_header_has(&headers, "origin") && edge_header_has(&headers, "access-control-request-method")) {
         answer(in, responder, transport, 204, NULL, 0, NULL, NULL, 0, 0);
         return true;
     }

@@ -62,8 +62,9 @@ polls it with curl for up to 10 s, runs the requests, then stops only the PID it
 started (TERM, then KILL after 5 s).
 
 Optional files: `args` replaces the `server.php` argument list (for example
-`start server.php --workers 2`; `@PORT@` becomes the case port), and `check.sh` runs after the requests from
-the case directory with `SERVER_PID` and `SERVER_PORT` set, for scenarios the
+`start server.php --workers 2`; `@PORT@` becomes the case port and `@ADMIN_PORT@` a second free
+port), and `check.sh` runs after the requests from
+the case directory with `SERVER_PID`, `SERVER_PORT` and `ADMIN_PORT` set, for scenarios the
 request blocks cannot express (signals, reloads). A non-zero exit fails the
 case; the script may stop the server itself.
 

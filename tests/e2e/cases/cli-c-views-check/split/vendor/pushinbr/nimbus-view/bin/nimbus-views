@@ -1,0 +1,2 @@
+<?php
+echo "nimbus-view checker ", implode(" ", array_slice($argv, 1)), " cwd=", basename(getcwd()), "\n";

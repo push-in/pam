@@ -1,0 +1,1 @@
+start server.php --workers 1 --task-workers 1 --startup-timeout 10000 --graceful-timeout 1000 --admin-address 127.0.0.1:@ADMIN_PORT@

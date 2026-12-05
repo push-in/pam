@@ -9,7 +9,7 @@
  *       (stream_select() works on it; fread() returns raw inotify events).
  *   pam_cli_inotify_add_watch(resource $inotify, string $path, int $mask): int|false
  *   pam_cli_inotify_rm_watch(resource $inotify, int $descriptor): bool
- *   pam_cli_spawn(array $argv, ?array $env, ?string $cwd, array $stdio, bool $newSession = false): int|false
+ *   pam_cli_spawn(array $argv, ?array $env, ?string $cwd, array $stdio, bool $newSession = false, int $parentDeathSignal = 0): int|false
  *       (spawn.c)
  *   pam_cli_set_child_subreaper(): bool
  *       prctl(PR_SET_CHILD_SUBREAPER): pamd adopts the masters it starts.
@@ -69,6 +69,7 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_MASK_EX(arginfo_pam_cli_spawn, 0, 4, MAY_BE_LONG
     ZEND_ARG_TYPE_INFO(0, cwd, IS_STRING, 1)
     ZEND_ARG_TYPE_INFO(0, stdio, IS_ARRAY, 0)
     ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, newSession, _IS_BOOL, 0, "false")
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, parentDeathSignal, IS_LONG, 0, "0")
 ZEND_END_ARG_INFO()
 
 /* The inotify descriptor behind a stream argument, or -1 (with a TypeError/warning raised). */

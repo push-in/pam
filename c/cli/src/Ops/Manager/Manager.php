@@ -941,7 +941,7 @@ final class Manager
         if ($executable === false) {
             throw new \RuntimeException('cannot resolve PAM executable: No such file or directory (os error 2)');
         }
-        $unit = self::systemdUnit($executable);
+        $unit = self::systemdUnit(self::serviceLauncher($executable));
         $out = Term::stdout($io);
         if (!$install) {
             $out->write($unit);
@@ -958,6 +958,28 @@ final class Manager
         $out->line("Installed {$path}");
         $out->line('Enable with: systemctl --user enable --now pamd.service');
         return 0;
+    }
+
+    /**
+     * systemd starts the service with a bare environment. A PAM distribution
+     * keeps `bin/pam-run` next to `bin/pam` to export its PHP configuration
+     * (`PHPRC`, `PHP_INI_SCAN_DIR`, `PAM_EXTENSION_DIR`), so the unit runs the
+     * launcher, as the installed `pam` command does, whenever it exists.
+     */
+    public static function serviceLauncher(string $executable): string
+    {
+        $directory = dirname($executable);
+        $candidates = [$directory . '/pam-run'];
+        if (basename($executable) === 'pam-engine') {
+            // The engine of a split distribution lives in libexec/.
+            $candidates[] = dirname($directory) . '/bin/pam-run';
+        }
+        foreach ($candidates as $launcher) {
+            if (is_file($launcher)) {
+                return $launcher;
+            }
+        }
+        return $executable;
     }
 
     public static function systemdUnit(string $executable): string

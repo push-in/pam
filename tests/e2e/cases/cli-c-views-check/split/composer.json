@@ -1,0 +1,1 @@
+{"name": "acme/split", "require": {"pushinbr/nimbus": "^0.8", "pushinbr/nimbus-view": "^0.8"}}

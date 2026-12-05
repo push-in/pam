@@ -27,12 +27,15 @@ cli-text: $(BUILD)/share/pam/cli-text/catalog-json
 $(BUILD)/share/pam/cli-text/catalog-json: $(BUILD)/bin/pam $(CLI_TEXT_SOURCES) tools/cli-text.sh | layout
 	ASAN_OPTIONS=$${ASAN_OPTIONS:+$$ASAN_OPTIONS:}detect_leaks=0 sh tools/cli-text.sh $(BUILD)/bin/pam $(BUILD)/share/pam/cli-text
 
-# php -l on every tooling source, the command table check and the local
-# pam-native version test (any PHP >= 8.2 CLI on PATH)
+# php -l on every tooling source, the command table check, the local
+# pam-native version, format sources and local packages tests (any PHP >= 8.2 CLI on PATH)
 PHP_LINT ?= php
 cli-lint:
 	@find cli/bin cli/src -name '*.php' -print0 | xargs -0 -n1 $(PHP_LINT) -l >/dev/null
 	@$(PHP_LINT) cli/tests/registry-test.php
 	@$(PHP_LINT) cli/tests/native-package-version-test.php
+	@$(PHP_LINT) cli/tests/quality-sources-test.php
+	@$(PHP_LINT) cli/tests/local-packages-test.php
+	@$(PHP_LINT) cli/tests/startup-unit-test.php
 
 .PHONY: cli-layout cli-text cli-lint

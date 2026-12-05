@@ -14,6 +14,13 @@ use Pam\Cli\Process;
  */
 final class ExtensionProfile
 {
+    /**
+     * `pam -r` preloads the Composer autoloader of the project around its
+     * working directory. The probes run PHP without the project's extensions
+     * on purpose, so inside a project Composer's platform check would abort them.
+     */
+    private const NEUTRAL_DIRECTORY = '/';
+
     public const STATE_READY = 1;
     public const STATE_MISSING_REQUIRED_EXTENSION = 2;
     public const STATE_NO_DYNAMIC_EXTENSIONS_REQUIRED = 3;
@@ -67,7 +74,7 @@ final class ExtensionProfile
             // which drops empty values; a missing directory scans nothing too.
             $environment['PHP_INI_SCAN_DIR'] = '/nonexistent/pam-no-ini-scan';
         }
-        $output = Process::capture([Paths::binary(), '-r', self::MODULE_INVENTORY_SCRIPT], null, $environment);
+        $output = Process::capture([Paths::binary(), '-r', self::MODULE_INVENTORY_SCRIPT], self::NEUTRAL_DIRECTORY, $environment);
         if ($output['code'] !== 0) {
             throw new Fail(sprintf(
                 'PHP extension inventory failed with status exit status: %d: %s',
@@ -125,7 +132,7 @@ final class ExtensionProfile
         }
         $environment = Process::environment();
         unset($environment['PAM_INI_ENTRIES']);
-        $output = Process::capture([Paths::binary(), '-r', self::CONTENT_HASH_SCRIPT, $manifestPath], null, $environment);
+        $output = Process::capture([Paths::binary(), '-r', self::CONTENT_HASH_SCRIPT, $manifestPath], self::NEUTRAL_DIRECTORY, $environment);
         if ($output['code'] !== 0 || strlen($output['stdout']) > 64) {
             throw new Fail('Composer content-hash verification failed: ' . trim($output['stderr']));
         }

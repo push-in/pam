@@ -143,7 +143,10 @@ PHP;
         $environment = Process::environment();
         unset($environment['PHPRC']);
         $environment['PHP_INI_SCAN_DIR'] = '';
-        $output = Process::capture([$php, '-n', '-r', self::CLI_SOURCE], null, $environment);
+        // Away from the project: when `php` is PAM's own launcher, `-r` preloads
+        // the Composer autoloader of the working directory, and its platform
+        // check fails with `-n`.
+        $output = Process::capture([$php, '-n', '-r', self::CLI_SOURCE], '/', $environment);
         if ($output['code'] !== 0) {
             throw new Fail("PHP CLI inspection failed: {$output['stderr']}");
         }

@@ -478,6 +478,28 @@ static int resolve_script(const char *argument, char *resolved)
     if (realpath(argument, resolved) == NULL) {
         return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(errno), errno);
     }
+    /* Absolute, but with symlinks kept: the workers of every generation
+     * resolve the entry again, so a SIGHUP after a deploy switched a `current`
+     * symlink boots the new release instead of the one pinned at start. */
+    if (argument[0] == '/') {
+        if (snprintf(resolved, PATH_MAX, "%s", argument) >= PATH_MAX) {
+            return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(ENAMETOOLONG), ENAMETOOLONG);
+        }
+        return 0;
+    }
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof cwd) == NULL) {
+        return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(errno), errno);
+    }
+    while (argument[0] == '.' && argument[1] == '/') {
+        argument += 2;
+        while (argument[0] == '/') {
+            argument++;
+        }
+    }
+    if (snprintf(resolved, PATH_MAX, "%s%s%s", cwd, strcmp(cwd, "/") == 0 ? "" : "/", argument) >= PATH_MAX) {
+        return pamc_fail(PAMC_E_SCRIPT_UNAVAILABLE, "cannot open %s: %s (os error %d)", argument, strerror(ENAMETOOLONG), ENAMETOOLONG);
+    }
     return 0;
 }
 
@@ -1951,7 +1973,9 @@ static void publish_health(bool live, bool startup_complete, worker_list list)
                                                 w->task ? -1 : (int) pamc_pool_for_worker(w->id)};
         }
     }
-    pamc_control_publish(live, startup_complete, generation, opts.workers, records, count);
+    /* Every process the master supervises: startup and reloads wait for the
+     * HTTP and the task workers, so readiness does too. */
+    pamc_control_publish(live, startup_complete, generation, opts.workers + opts.task_workers, records, count);
 }
 
 /* `PAM_PREFORK_BOOT=app` forks workers from a booted application, `engine`
