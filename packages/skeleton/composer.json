@@ -27,7 +27,7 @@
     "require-dev": {
         "fakerphp/faker": "^1.24",
         "laravel/pint": "^1.30",
-        "phpunit/phpunit": "^12.5",
+        "phpunit/phpunit": "^13.4",
         "psy/psysh": "^0.12",
         "pushinbr/pam-http-testing": "^1.0"
     },
