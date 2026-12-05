@@ -25,7 +25,7 @@ $app->post('/api/v1/echo', static fn (Request $request, Response $response) => $
 $ws = SocketServer::create();
 $ws->on('connection', static function (Socket $socket) use ($ws): void {
     $socket->emit('welcome', [
-        'message' => 'Conectado ao Pam Socket!',
+        'message' => 'Connected to PAM Socket!',
         'sessionId' => $socket->id,
         'resumeToken' => $socket->resumeToken,
     ]);
