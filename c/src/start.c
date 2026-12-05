@@ -1897,11 +1897,16 @@ static bool write_state_file(char *error, size_t size)
                                              "composerMillis", "runtimeBootstrapMillis", "applicationMillis"};
         size_t p95 = (count * 95 + 99) / 100;
         p95 = p95 > 0 ? p95 - 1 : 0;
-        size_t used = (size_t) snprintf(phase_summary, sizeof phase_summary, "{\n");
+        size_t used = 0;
+        int written = snprintf(phase_summary, sizeof phase_summary, "{\n");
+        used = written > 0 && (size_t) written < sizeof phase_summary ? (size_t) written : sizeof phase_summary - 1;
         for (size_t p = 0; p < 6; p++) {
             qsort(phases[p], count, sizeof phases[p][0], compare_u64);
-            used += (size_t) snprintf(phase_summary + used, sizeof phase_summary - used, "    \"%s\": %llu%s\n", names[p],
-                                      (unsigned long long) phases[p][p95], p < 5 ? "," : "");
+            written = snprintf(phase_summary + used, sizeof phase_summary - used, "    \"%s\": %llu%s\n", names[p],
+                               (unsigned long long) phases[p][p95], p < 5 ? "," : "");
+            /* clamp: a truncated summary stays NUL-terminated inside the buffer */
+            used = written > 0 && (size_t) written < sizeof phase_summary - used ? used + (size_t) written
+                                                                              : sizeof phase_summary - 1;
         }
         snprintf(phase_summary + used, sizeof phase_summary - used, "  }");
     }

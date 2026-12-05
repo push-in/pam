@@ -1097,15 +1097,14 @@ static const char *endpoint_error(const char *url)
         /* /^\+?\d{1,5}$/ (a final newline allowed), then (int) <= 65535 */
         const char *port = colon + 1;
         size_t length = authority - (size_t) (port - rest);
-        const char *p = port;
-        if (p < port + length && *p == '+') {
-            p++;
-        }
+        /* offsets into port[0, length), not pointer arithmetic compared to its base */
+        size_t start = length > 0 && port[0] == '+' ? 1 : 0;
+        const char *p = port + start;
         size_t digits = 0;
-        while (p + digits < port + length && p[digits] >= '0' && p[digits] <= '9') {
+        while (start + digits < length && p[digits] >= '0' && p[digits] <= '9') {
             digits++;
         }
-        size_t tail = (size_t) (port + length - (p + digits));
+        size_t tail = length - start - digits;
         long value = 0;
         for (size_t i = 0; i < digits && i < 5; i++) {
             value = value * 10 + (p[i] - '0');
