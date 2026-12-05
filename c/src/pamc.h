@@ -123,6 +123,9 @@ bool pamc_balance_start(pamc_balance_adopt_cb adopt);
 void pamc_balance_publish(size_t open);
 /* Hands an accepted connection to a less loaded sibling: true when it left (fd closed). */
 bool pamc_balance_place(int fd);
+/* Task workers: while this one runs a task, connections queued on `listen_fd`
+ * go to an idle sibling (a relay thread; the loop's thread stays the owner). */
+void pamc_balance_relay(int listen_fd);
 /* Draining: siblings stop handing connections here. */
 void pamc_balance_withdraw(void);
 void pamc_balance_stop(void);

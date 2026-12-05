@@ -24,9 +24,14 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -49,6 +54,27 @@ static int inbox = -1, outbox = -1;
 static pamc_watch inbox_watch;
 static bool draining;
 static pamc_balance_adopt_cb adopt;
+
+/*
+ * Task workers run one task at a time and PHP holds the loop meanwhile, so a
+ * connection the kernel queues on a busy task worker waited for it even with
+ * a sibling idle. While busy, a relay thread takes such connections and
+ * places them with an idle sibling (the accept-time hand-off of a worker
+ * whose loop keeps running). One that finds no sibling after all goes back
+ * to the loop through `returned`.
+ */
+static struct {
+    pthread_t thread;
+    bool running;
+    int listen_fd;
+    int wake[2]; /* the loop's end: [0] watched, [1] written by the relay */
+    pamc_watch watch;
+    pthread_mutex_t lock;
+    pthread_cond_t busy;
+    bool stop;
+    int returned[64];
+    size_t returned_count;
+} relay = {.listen_fd = -1, .wake = {-1, -1}, .lock = PTHREAD_MUTEX_INITIALIZER, .busy = PTHREAD_COND_INITIALIZER};
 
 static socklen_t inbox_address(struct sockaddr_un *address, size_t slot, uint32_t pid)
 {
@@ -215,6 +241,11 @@ void pamc_balance_publish(size_t open)
 {
     if (table != NULL) {
         atomic_store_explicit(&table[own_index].connections, (uint32_t) open, memory_order_relaxed);
+        if (relay.running && open > 0) {
+            pthread_mutex_lock(&relay.lock);
+            pthread_cond_signal(&relay.busy);
+            pthread_mutex_unlock(&relay.lock);
+        }
     }
 }
 
@@ -278,6 +309,140 @@ bool pamc_balance_place(int fd)
     return true;
 }
 
+static bool idle_sibling(void)
+{
+    for (size_t i = 0; i < table_count; i++) {
+        pamc_worker_slot *slot = &table[i];
+        if (i != own_index && atomic_load_explicit(&slot->accepting, memory_order_acquire) != 0
+            && atomic_load_explicit(&slot->group, memory_order_relaxed) == own_group
+            && atomic_load_explicit(&slot->generation, memory_order_relaxed) == own_generation
+            && atomic_load_explicit(&slot->pid, memory_order_acquire) != 0
+            && atomic_load_explicit(&slot->connections, memory_order_relaxed) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void *relay_main(void *data)
+{
+    (void) data;
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, NULL); /* signals belong to the loop's thread */
+    pthread_mutex_lock(&relay.lock);
+    while (!relay.stop) {
+        if (atomic_load_explicit(&table[own_index].connections, memory_order_relaxed) == 0) {
+            pthread_cond_wait(&relay.busy, &relay.lock);
+            continue;
+        }
+        pthread_mutex_unlock(&relay.lock);
+        struct pollfd ready = {.fd = relay.listen_fd, .events = POLLIN};
+        bool queued = poll(&ready, 1, 20) > 0 && (ready.revents & POLLIN);
+        if (queued && !draining && idle_sibling()) {
+            int fd = accept4(relay.listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if (fd >= 0 && !pamc_balance_place(fd)) {
+                /* the sibling got busy meanwhile: the loop serves it */
+                pthread_mutex_lock(&relay.lock);
+                bool kept = relay.returned_count < sizeof relay.returned / sizeof relay.returned[0];
+                if (kept) {
+                    relay.returned[relay.returned_count++] = fd;
+                }
+                pthread_mutex_unlock(&relay.lock);
+                char byte = 0;
+                if (!kept) {
+                    close(fd);
+                } else if (write(relay.wake[1], &byte, 1) < 0) {
+                    /* the pipe is full: the loop is already woken */
+                }
+            }
+        } else if (queued) {
+            /* every sibling is busy too: the first one free takes it */
+            struct timespec pause = {0, 2000000};
+            nanosleep(&pause, NULL);
+        }
+        pthread_mutex_lock(&relay.lock);
+    }
+    pthread_mutex_unlock(&relay.lock);
+    return NULL;
+}
+
+static void on_relay_returned(pamc_watch *watch, uint32_t events)
+{
+    (void) events;
+    char drain[64];
+    while (read(watch->fd, drain, sizeof drain) > 0) {
+    }
+    for (;;) {
+        pthread_mutex_lock(&relay.lock);
+        int fd = relay.returned_count > 0 ? relay.returned[--relay.returned_count] : -1;
+        pthread_mutex_unlock(&relay.lock);
+        if (fd < 0) {
+            return;
+        }
+        struct sockaddr_storage address;
+        socklen_t address_length = sizeof address;
+        if (getpeername(fd, (struct sockaddr *) &address, &address_length) != 0) {
+            close(fd);
+            continue;
+        }
+        adopt(fd, (struct sockaddr *) &address, (unsigned) address_length);
+    }
+}
+
+/* A process forked while running a task (pcntl_fork, a spawn) has no relay. */
+static void relay_after_fork(void)
+{
+    relay.running = false;
+    pthread_mutex_init(&relay.lock, NULL);
+    pthread_cond_init(&relay.busy, NULL);
+}
+
+void pamc_balance_relay(int listen_fd)
+{
+    if (table == NULL || relay.running || getenv("PAM_TASK_WORKER") == NULL) {
+        return;
+    }
+    if (pipe2(relay.wake, O_NONBLOCK | O_CLOEXEC) != 0) {
+        return;
+    }
+    relay.listen_fd = listen_fd;
+    relay.stop = false;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 64 * 1024);
+    bool started = pthread_create(&relay.thread, &attributes, relay_main, NULL) == 0;
+    pthread_attr_destroy(&attributes);
+    if (!started) {
+        close(relay.wake[0]);
+        close(relay.wake[1]);
+        relay.wake[0] = relay.wake[1] = -1;
+        return;
+    }
+    relay.running = true;
+    pthread_atfork(NULL, NULL, relay_after_fork);
+    pamc_watch_init(&relay.watch, relay.wake[0], on_relay_returned, NULL);
+    pamc_watch_set(&relay.watch, PAMC_READ);
+}
+
+static void relay_stop(void)
+{
+    if (!relay.running) {
+        return;
+    }
+    pthread_mutex_lock(&relay.lock);
+    relay.stop = true;
+    pthread_cond_signal(&relay.busy);
+    pthread_mutex_unlock(&relay.lock);
+    pthread_join(relay.thread, NULL);
+    relay.running = false;
+    pamc_watch_stop(&relay.watch);
+    on_relay_returned(&relay.watch, 0); /* serve what it handed back; nothing more comes */
+    close(relay.wake[0]);
+    close(relay.wake[1]);
+    relay.wake[0] = relay.wake[1] = -1;
+}
+
 void pamc_balance_withdraw(void)
 {
     if (table != NULL) {
@@ -292,6 +457,7 @@ void pamc_balance_stop(void)
         return;
     }
     pamc_balance_withdraw();
+    relay_stop();
     pamc_watch_stop(&inbox_watch);
     close(inbox);
     close(outbox);
@@ -313,6 +479,7 @@ bool pamc_balance_place(int fd)
     (void) fd;
     return false;
 }
+void pamc_balance_relay(int listen_fd) { (void) listen_fd; }
 void pamc_balance_withdraw(void) {}
 void pamc_balance_stop(void) {}
 

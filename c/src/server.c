@@ -121,26 +121,38 @@ static void serve_accepted(int fd, const struct sockaddr *address, unsigned addr
     pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections());
 }
 
+/* Accepted connections this worker keeps, served once the backlog is empty:
+ * a request served at accept time runs PHP before the next accept4, so a
+ * connection queued behind it could not be placed with an idle sibling (a
+ * task worker runs one task at a time: two tasks of one batch ran in turn). */
+static struct {
+    int fd;
+    socklen_t address_length;
+    struct sockaddr_storage address;
+} kept[256];
+
 static void on_accept(pamc_watch *watch, uint32_t events)
 {
     (void) events;
+    size_t count = 0;
     for (int accepted = 0; accepted < 256; accepted++) {
-        if (pamc_http1_connections() + pamc_hook_connections() >= cfg.max_connections) {
+        size_t open = pamc_http1_connections() + pamc_hook_connections() + count;
+        if (open >= cfg.max_connections) {
             /* past the limit connections wait in the kernel queue (or reach a
              * sibling) instead of running this worker out of descriptors;
              * pamc_server_connection_closed() resumes accepting */
             pamc_watch_stop(watch);
             accept_paused = true;
-            return;
+            break;
         }
         struct sockaddr_storage address;
         socklen_t address_length = sizeof address;
 #ifdef __APPLE__
-        if (!pamc_cluster_accept_turn((unsigned) (pamc_http1_connections() + pamc_hook_connections()))) {
+        if (!pamc_cluster_accept_turn((unsigned) open)) {
             /* a less loaded sibling takes it; look again shortly */
             pamc_watch_stop(watch);
             pamc_timer_start(&accept_timer, pamc_now_ms() + 2);
-            return;
+            break;
         }
 #endif
         int fd = accept4(watch->fd, (struct sockaddr *) &address, &address_length, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -155,15 +167,26 @@ static void on_accept(pamc_watch *watch, uint32_t events)
                 pamc_watch_stop(watch);
                 pamc_timer_start(&accept_timer, pamc_now_ms() + 100);
             }
-            return; /* EAGAIN: next readiness event */
+            break; /* EAGAIN: next readiness event */
         }
 #ifdef __APPLE__
         pamc_cluster_accepted();
 #endif
+        pamc_balance_publish(open); /* the kept ones count before they are served */
         if (pamc_balance_place(fd)) {
             continue; /* a less loaded sibling serves it */
         }
-        serve_accepted(fd, (struct sockaddr *) &address, address_length);
+        kept[count].fd = fd;
+        kept[count].address_length = address_length;
+        memcpy(&kept[count].address, &address, sizeof address);
+        count++;
+    }
+    if (count > 0) {
+        /* busy from now on: siblings (and a task worker's relay) see it */
+        pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections() + count);
+    }
+    for (size_t i = 0; i < count; i++) {
+        serve_accepted(kept[i].fd, (struct sockaddr *) &kept[i].address, kept[i].address_length);
     }
 }
 
@@ -305,7 +328,9 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     pamc_timer_init(&tick_timer, on_tick, NULL);
     pamc_timer_init(&accept_timer, on_accept_timer, NULL);
     pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
-    pamc_balance_start(serve_accepted);
+    if (pamc_balance_start(serve_accepted)) {
+        pamc_balance_relay(listen_fd);
+    }
     pamc_hook_worker_started(pamc_worker_index);
 
     pamc_loop_run(&stop_loop);
