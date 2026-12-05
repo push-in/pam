@@ -54,9 +54,9 @@ PAM Desktop has an independent acceptance harness in its repository:
 scripts/certify-desktop-otlp.sh
 ```
 
-It runs an ignored Rust integration test against the same immutable Collector,
+It runs PAM Desktop's integration test against the same immutable Collector,
 checks the exported span and static command name in Collector output, and
-removes its container, downloaded image and temporary Cargo target at exit. CI
+removes its container, downloaded image and temporary build tree at exit. CI
 verifies the Collector's Sigstore identity before running the harness.
 
 ## Online architecture and remaining boundary

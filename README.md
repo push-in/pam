@@ -13,7 +13,8 @@
 # The native runtime for PHP.
 
 **Servers, desktop and mobile from one PHP codebase.**<br>
-No Electron. No Node. No browser in the middle.
+No Electron. No Node. No browser in the middle.<br>
+Pure C and PHP: no Rust anywhere in the runtime or its build.
 
 [![Latest release](https://img.shields.io/github/v/release/push-in/pam?label=runtime&color=f53003)](https://github.com/push-in/pam/releases/latest)
 [![PAM Desktop on Packagist](https://img.shields.io/packagist/v/pushinbr/pam-desktop?label=pushinbr%2Fpam-desktop&color=e3a008)](https://packagist.org/packages/pushinbr/pam-desktop)
@@ -61,7 +62,7 @@ We rewrote a 37-screen Electron point-of-sale app in PAM Desktop and diffed ever
 
 PAM Runtime serves Laravel and plain PHP from preforked workers with a shared OPcache. Against FrankenPHP and OpenSwoole it won **11 of 12** throughput scenarios.
 
-The runtime is plain C and PHP, with no Rust: a 1 MB C launcher (`bin/pam`) answers the tooling commands itself and hands everything else to a C engine that embeds PHP 8.5 (`libexec/pam-engine`). The engine serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket and TLS from its own event loop. The [C vs Rust benchmarks](docs/benchmarks-rustless.md) compare it with the last Rust release.
+The runtime is plain C and PHP, with no Rust: a 1 MB C launcher (`bin/pam`) answers the tooling commands itself and hands everything else to a C engine that embeds PHP 8.5 (`libexec/pam-engine` on Linux x86_64, `lib/libphp` on Linux arm64 and macOS). Building it takes a C compiler and the PHP Embed SDK; there is no Cargo or Rust toolchain. The engine serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket and TLS from its own event loop. The [C vs Rust benchmarks](docs/benchmarks-rustless.md) compare it with the last Rust release.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/server-benchmark-dark.svg">

@@ -9,6 +9,8 @@ request and throws it all away. Then it does it again.
 
 **PAM keeps it.** The Zend Engine and your Composer application boot once inside a
 supervised C process. The C core handles the network, timers, TLS and async I/O.
+PAM is written in C and PHP only (the core in `c/src`, the CLI in `c/cli`); it has
+no Rust code and needs no Rust toolchain.
 Each request runs in its own PHP Fiber against an application that is already warm.
 The same runtime then powers native Android, iOS and desktop apps written in PHP.
 
