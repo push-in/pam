@@ -110,7 +110,7 @@ COMPOSER_JSON = json.dumps({"name": "parity/fixture", "require": {"php": ">=8.3"
 FIXTURES = {
     "proj": {
         "pam.json": json.dumps({
-            "$schema": "https://push-in.github.io/pam-docs/schemas/pam.schema.json",
+            "$schema": "https://pamphp.com/schemas/pam.schema.json",
             "name": "parity-fixture", "schema": 1, "type": 1, "version": "0.1.0",
             "commands": {
                 "desktop": {"bin": "bin/desktop", "description": "PAM Desktop"},

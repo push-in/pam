@@ -96,7 +96,7 @@ final class Project
             $name = 'pam-project';
         }
         $source = Json::pretty([
-            '$schema' => 'https://push-in.github.io/pam-docs/schemas/pam.schema.json',
+            '$schema' => 'https://pamphp.com/schemas/pam.schema.json',
             'name' => $name,
             'schema' => 1,
             'type' => $this->kind,

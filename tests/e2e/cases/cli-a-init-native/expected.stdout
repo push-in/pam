@@ -12,7 +12,7 @@ app/.vscode/settings.json - abe5f051fb808508de1c431317343c81
 app/composer.json - bbab609df11d1d0aefb318516e5ba5b7
 app/index.php - 4ab2e6ef20e88775a168436756750211
 app/pam-native.json - 9a83fe4ccc594426a82bae760542a9ad
-app/pam.json - 5b8fbcabbc99ef70ab9d60ec7338901d
+app/pam.json - 05d870894b197bc217b3144d60af6e2d
 app/phpunit.xml - c87b5ddad51060a2c6070ef312f05993
 app/src/
 app/src/Hello.php - 08c173374a7f3c60844f1de228420fa8

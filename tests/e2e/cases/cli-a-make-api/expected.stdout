@@ -63,7 +63,7 @@ app/bin/
 app/bin/nimbus x 19eb4a137a26ffb1180b56f1023ef195
 app/bootstrap/
 app/bootstrap/app.php - f6b20d58dbaeddf708da355564cf2507
-app/composer.json - 28959b905183e2bd722f9a57129f4d97
+app/composer.json - 5ccc2bae1d3ffd9fd32877f501fbdf4a
 app/database/
 app/database/factories/
 app/database/factories/UserFactory.php - 6ece15bf245fce119becd892654b235d
@@ -71,7 +71,7 @@ app/database/migrations/
 app/database/migrations/<DATE>_0_0_default_create_users_table.php - <varies>
 app/database/seeders/
 app/index.php - e925a3dafc42b4d4fd5ce113a220d214
-app/pam.json - 25712fd0684de16423f35691ce80b55c
+app/pam.json - 2ce6934f0aa4e11aacde6df111e3b1d8
 app/phpunit.xml - c4e72c77919753d64dabdb9611d1e97c
 app/resources/
 app/resources/views/
@@ -80,4 +80,4 @@ app/resources/views/products/index.nim.php - 560bca15940b9936f189902f15594ceb
 app/routes.php - 53f5fce1d28e92e277e821686492f5f9
 app/tests/
 app/tests/ApplicationTest.php - 769d47f3b7abd6d900555e928a3a9a21
-app/tests/TestCase.php - ed639e8e9e7b223a495c0ab832e5d145
+app/tests/TestCase.php - be887538b5b82bdf6fb274267fef9702

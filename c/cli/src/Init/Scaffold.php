@@ -52,7 +52,11 @@ final class Scaffold
     /** Sessions, CSRF, views, login, registration and password reset (src/web_starter.rs). */
     public static function web(string $directory): void
     {
-        $manifest = self::nimbusComposerManifest(false, ['symfony/mailer' => '^7.3', 'symfony/translation' => '^7.3']);
+        $manifest = self::nimbusComposerManifest(false, [
+            'pushinbr/nimbus-view' => '^0.8',
+            'symfony/mailer' => '^7.3',
+            'symfony/translation' => '^7.3',
+        ]);
         $manifest['description'] = 'A web application powered by Nimbus and the PAM runtime.';
         $manifest['scripts']['migrate'] = 'pam exec bin/migrate';
         $manifest['scripts']['views:check'] = 'pam views:check';
@@ -271,7 +275,7 @@ final class Scaffold
             default => Project::PRODUCT,
         };
         $manifest = [
-            '$schema' => 'https://push-in.github.io/pam-docs/schemas/pam.schema.json',
+            '$schema' => 'https://pamphp.com/schemas/pam.schema.json',
             'schema' => 1,
             'type' => $kind,
             'name' => Options::fileName($directory) ?? 'pam-project',
@@ -394,7 +398,7 @@ final class Scaffold
     /** The Composer manifest shared by the Nimbus starters (`api` and `web`). */
     private static function nimbusComposerManifest(bool $socket, array $extra): array
     {
-        $require = ['php' => '^8.5', 'pushinbr/arcano' => '^0.2.9', 'pushinbr/nimbus' => '^0.7'];
+        $require = ['php' => '^8.5', 'pushinbr/arcano' => '^0.2.9', 'pushinbr/nimbus' => '^0.8'];
         if ($socket) {
             $require['pushinbr/pam-socket'] = '^1.1';
         }
@@ -451,6 +455,13 @@ final class Scaffold
             'pushinbr/pam-socket' => 'socket',
             'pushinbr/pam-http-testing' => 'http-testing',
         ];
+        // Nimbus 0.8: the optional integrations are packages of their own.
+        foreach ([
+            'admin', 'broadcasting', 'notifications-push', 'notifications-webhook', 'openapi', 'otel',
+            'profiler', 'redis', 'sentry', 'socialite', 'tenancy', 'view', 'permission', '2fa', 'audit', 'full',
+        ] as $integration) {
+            $packages["pushinbr/nimbus-{$integration}"] = "nimbus-{$integration}";
+        }
         foreach ($packages as $name => $folder) {
             $changelog = @file_get_contents("{$root}/packages/{$folder}/CHANGELOG.md");
             if ($changelog !== false && preg_match('/^## \[?v?(\d+\.\d+\.\d+)/m', $changelog, $match) === 1) {
