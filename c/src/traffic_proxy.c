@@ -461,22 +461,32 @@ static bool optional_u64(const jnode *node, int64_t max)
 /* read_config() + validate_config(): false with a message on any contract violation. */
 static bool load_config(const char *path, config *out, char *error, size_t error_size)
 {
+    /* open first (no symlink, no FIFO wait), then check the opened file: no stat/open race */
     struct stat st;
-    if (lstat(path, &st) != 0) {
-        snprintf(error, error_size, "cannot read traffic config %s: %s (os error %d)", path, strerror(errno), errno);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0 && errno == ELOOP) {
+        snprintf(error, error_size, "invalid traffic config %s", path);
+        return false;
+    }
+    if (fd < 0 || fstat(fd, &st) != 0) {
+        int code = errno;
+        if (fd >= 0) {
+            close(fd);
+        }
+        snprintf(error, error_size, "cannot read traffic config %s: %s (os error %d)", path, strerror(code), code);
         return false;
     }
     if (!S_ISREG(st.st_mode) || st.st_size > MAX_CONFIG_BYTES) {
+        close(fd);
         snprintf(error, error_size, "invalid traffic config %s", path);
         return false;
     }
     char text[MAX_CONFIG_BYTES + 1];
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    ssize_t got = fd < 0 ? -1 : read(fd, text, sizeof text - 1);
-    if (fd >= 0) {
-        close(fd);
-    }
+    ssize_t got = read(fd, text, sizeof text - 1);
+    int read_error = errno;
+    close(fd);
     if (got < 0) {
+        errno = read_error;
         snprintf(error, error_size, "cannot read traffic config %s: %s (os error %d)", path, strerror(errno), errno);
         return false;
     }
