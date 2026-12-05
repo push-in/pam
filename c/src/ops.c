@@ -520,19 +520,27 @@ static char *run_file_read(const job *j)
 {
     const char *path = j->text;
     char reason[160];
-    struct stat info;
-    if (stat(path, &info) != 0) {
-        ops_os_error(reason, sizeof reason, errno);
-        return ops_error_json("cannot inspect %s: %s", path, reason);
-    }
-    if ((uint64_t) info.st_size > j->limit) {
-        return ops_error_json("file %s exceeds the configured byte limit", path);
-    }
     /* O_NONBLOCK: a FIFO without a writer must not pin a helper thread forever */
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
-        ops_os_error(reason, sizeof reason, errno);
+        int code = errno;
+        ops_os_error(reason, sizeof reason, code);
+        /* keep the stat-first wording for a path that does not resolve */
+        if (code == ENOENT || code == ENOTDIR || code == ELOOP || code == ENAMETOOLONG) {
+            return ops_error_json("cannot inspect %s: %s", path, reason);
+        }
         return ops_error_json("cannot read %s: %s", path, reason);
+    }
+    /* size of the opened file: no stat/open race */
+    struct stat info;
+    if (fstat(fd, &info) != 0) {
+        ops_os_error(reason, sizeof reason, errno);
+        close(fd);
+        return ops_error_json("cannot inspect %s: %s", path, reason);
+    }
+    if ((uint64_t) info.st_size > j->limit) {
+        close(fd);
+        return ops_error_json("file %s exceeds the configured byte limit", path);
     }
     /* read at most limit + 1 bytes: a file that grows (or /dev/zero) is refused, never buffered */
     size_t capacity = (size_t) info.st_size + 1 < j->limit + 1 ? (size_t) info.st_size + 1 : j->limit + 1;
