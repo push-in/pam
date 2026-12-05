@@ -27,7 +27,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/curl-h3.XXXXXX")
 trap 'rm -rf "${work}"' EXIT
 fetch() {
     curl -fsSL --retry 3 -o "${work}/$2" "$1"
-    printf '%s  %s\n' "$3" "${work}/$2" | sha256sum --check --strict >&2
+    # sha256sum is GNU on Linux and BSD on macOS 15 (no long options)
+    printf '%s  %s\n' "$3" "${work}/$2" | sha256sum -c - >&2
     tar -xJf "${work}/$2" -C "${work}"
 }
 fetch https://github.com/ngtcp2/nghttp3/releases/download/v1.19.0/nghttp3-1.19.0.tar.xz nghttp3.tar.xz \
