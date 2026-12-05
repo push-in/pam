@@ -106,7 +106,12 @@ $manifest = json_decode(file_get_contents("{$output}/manifest.json"), true);
 echo "\nmanifest:\n";
 echo '  keys: ', implode(', ', array_keys($manifest)), "\n";
 echo '  pamVersion: ', preg_match('/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/', $manifest['pamVersion']) ? '<VERSION>' : $manifest['pamVersion'], "\n";
-echo "  target: {$manifest['target']}\n  entry: {$manifest['entry']}\n  phpLibrary: " . ($phpLibraryShipped ? '<PHP_LIBRARY>' : $manifest['phpLibrary']) . "\n";
+// The target is the build host's <arch>-<os> (x86_64 or aarch64): checked against
+// the machine, printed normalized so the case runs on every architecture.
+$machine = php_uname('m') === 'arm64' ? 'aarch64' : php_uname('m');
+$os = PHP_OS_FAMILY === 'Darwin' ? 'macos' : strtolower(PHP_OS_FAMILY);
+$target = $manifest['target'] === "{$machine}-{$os}" ? "<ARCH>-{$os}" : $manifest['target'];
+echo "  target: {$target}\n  entry: {$manifest['entry']}\n  phpLibrary: " . ($phpLibraryShipped ? '<PHP_LIBRARY>' : $manifest['phpLibrary']) . "\n";
 $paths = array_column($manifest['files'], 'path');
 $sorted = $paths;
 sort($sorted, SORT_STRING);

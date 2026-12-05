@@ -30,7 +30,7 @@ exec "$PAM_BUNDLE/bin/pam" "$PAM_BUNDLE/app/public/index.php" "$@"
 manifest:
   keys: pamVersion, target, entry, phpLibrary, phpIni, phpIniScanDirs, phpExtensionDir, files
   pamVersion: <VERSION>
-  target: x86_64-linux
+  target: <ARCH>-linux
   entry: public/index.php
   phpLibrary: <PHP_LIBRARY>
   files sorted: yes
