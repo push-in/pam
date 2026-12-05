@@ -477,13 +477,15 @@ phase_ingress() {
         wrk_warm "${u}json"
         r=$(wrk_run "${u}json")
         emit ingress "$impl" "$w" h1-json $r
-        # h2c: both ingresses answer every routed h2c request 503 by design (hyper's
-        # legacy client refuses HTTP/2 to the pools); this measures that path.
+        # h2c: the C ingress proxies each stream to the pool (200 from PHP); the Rust
+        # ingress answers every routed h2c request 503 without reaching the pool
+        # (hyper's legacy client refuses HTTP/2 to the pools), so its number is
+        # that local error path, not served traffic.
         gate
         client "$H2BENCH" -t2 -c16 -m16 -d 1 "$u" > /dev/null 2>&1
         r=$(h2_run "$u")
         set -- $r
-        emit ingress "$impl" "$w" h2c-503 "$1" - - "$2"
+        emit ingress "$impl" "$w" h2c "$1" - - "$2"
         set -- "$impl"
         stop_server
     done
