@@ -162,10 +162,12 @@ jobs:
           mkdir -p certification/files
           cp "${candidate_archive}" certification/files/candidate.tar.gz
           cp "${baseline_archive}" certification/files/baseline.tar.gz
-          cp clean-host/loaded-modules.txt certification/files/dependency-inventory.sha256
-          cp clean-host/loaded-modules.txt certification/files/provenance-inventory.sha256
-          openssl rand -base64 32 >"${RUNNER_TEMP}/evidence.key"
           sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
+          cp clean-host/loaded-modules.txt certification/files/dependency-inventory.sha256
+          # provenance: canonical `SHA-256  path` lines of small evidence files
+          printf '%s  %s\n' "$(sha certification/files/dependency-inventory.sha256)" files/dependency-inventory.sha256 \
+            >certification/files/provenance-inventory.sha256
+          openssl rand -base64 32 >"${RUNNER_TEMP}/evidence.key"
           bytes() { wc -c <"$1" | tr -d ' '; }
           now=$(date +%s)
           case ${PAM_TARGET} in
