@@ -29,10 +29,26 @@ function runtimePid(): int
     return is_file('runtime.pid') ? (int) file_get_contents('runtime.pid') : 0;
 }
 
+// An exited runtime whose supervisor was killed is reparented to PID 1; in a
+// container whose init never reaps (GitHub Actions `container:` jobs) it stays
+// a zombie, which posix_kill() still reaches. A zombie has exited.
+function running(int $pid): bool
+{
+    if (!posix_kill($pid, 0)) {
+        return false;
+    }
+    $stat = @file_get_contents("/proc/{$pid}/stat");
+    if ($stat === false) {
+        return true;
+    }
+    $state = substr($stat, strrpos($stat, ')') + 2, 1);
+    return $state !== 'Z' && $state !== 'X';
+}
+
 function released(int $port, int $runtime): bool
 {
     for ($i = 0; $i < 200; $i++) {
-        if (!listening($port) && ($runtime === 0 || !posix_kill($runtime, 0))) {
+        if (!listening($port) && ($runtime === 0 || !running($runtime))) {
             return true;
         }
         usleep(40000);
@@ -58,7 +74,7 @@ foreach (['SIGTERM' => SIGTERM, 'SIGHUP' => SIGHUP, 'SIGKILL' => SIGKILL] as $na
     $code = proc_close($dev);
     $runtime = runtimePid();
     $free = released($port, $runtime);
-    if (!$free && $runtime > 0) {
+    if (!$free && $runtime > 0 && running($runtime)) {
         posix_kill($runtime, SIGKILL); // the runtime this case started, by its own PID
     }
     $events = [];

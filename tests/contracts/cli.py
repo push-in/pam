@@ -1301,7 +1301,7 @@ def initializes_a_project_without_overwriting_files(context):
     data = json.loads(manifest)
     eq(data.get("description"), "A PHP application powered by the PAM runtime.", "description")
     eq(data.get("license"), "proprietary", "license")
-    eq(data["require"].get("pushinbr/nimbus"), "^0.7", "pushinbr/nimbus")
+    eq(data["require"].get("pushinbr/nimbus"), "^0.8", "pushinbr/nimbus")
     eq(data["require-dev"].get("laravel/pint"), "^1.30", "laravel/pint")
     eq(data["require-dev"].get("fakerphp/faker"), "^1.24", "fakerphp/faker")
     eq(data["require"].get("pushinbr/arcano"), "^0.2.9", "pushinbr/arcano")
@@ -1331,8 +1331,9 @@ def initializes_the_web_starter_with_login_views_and_tests(context):
     eq(len(migrations), 1, "migrations %r" % migrations)
     ensure(migrations[0].endswith("_0_0_default_create_users.php"), migrations[0])
     manifest = _read_json(os.path.join(directory, "composer.json"))
-    eq(manifest["require"].get("pushinbr/nimbus"), "^0.7", "pushinbr/nimbus")
+    eq(manifest["require"].get("pushinbr/nimbus"), "^0.8", "pushinbr/nimbus")
     eq(manifest["require"].get("symfony/translation"), "^7.3", "symfony/translation")
+    eq(manifest["require"].get("pushinbr/nimbus-view"), "^0.8", "pushinbr/nimbus-view")
     eq(manifest["require"].get("symfony/mailer"), "^7.3", "symfony/mailer")
     ensure("APP_KEY=base64:" in _read(os.path.join(directory, ".env")), ".env has no APP_KEY")
     eq(_read_json(os.path.join(directory, "pam.json")).get("type"), 1, "pam.json type")
@@ -1363,7 +1364,7 @@ def initializes_raw_and_socket_presets_without_composer(context):
     manifest = _read(os.path.join(api, "composer.json"))
     ensure("pushinbr/pam-socket" in manifest, manifest)
     data = json.loads(manifest)
-    eq(data["require"].get("pushinbr/nimbus"), "^0.7", "pushinbr/nimbus")
+    eq(data["require"].get("pushinbr/nimbus"), "^0.8", "pushinbr/nimbus")
     eq(data["require"].get("pushinbr/pam-socket"), "^1.1", "pushinbr/pam-socket")
 
 

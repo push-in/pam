@@ -64,11 +64,15 @@ cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
 
 copy_dependencies() {
-    # Without LD_PRELOAD: a tracer (CodeQL) preloads its own library into
-    # every process, and ldd would list it as a dependency to bundle.
+    # A tracer (CodeQL) preloads its own library into every process, ldd
+    # included, and re-adds LD_PRELOAD on exec: ldd lists it by path, while
+    # every NEEDED entry is a bare soname. Only sonames are bundled.
     env -u LD_PRELOAD ldd "$1" | awk '$2 == "=>" { print $1 "|" $3 }' |
         while IFS='|' read -r library_name library_path; do
             case "${library_name}" in
+                */*)
+                    continue
+                    ;;
                 libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|\
                 libresolv.so.*|libutil.so.*|libanl.so.*|libnss_*.so.*|libphp*.so*)
                     continue
