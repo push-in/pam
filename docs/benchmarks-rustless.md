@@ -1,12 +1,18 @@
 # Rust-free `pam` vs Rust `pam` vs Laravel stacks: benchmarks
 
-Round 1 was measured on 2026-12-02 on branch `feat/rustless-cli` (head
+Round 4 was measured on 2026-12-05 on `norust/remove-rust` with the harness in `benchmarks/rustless/`. Round 1 was measured on 2026-12-02 on branch `feat/rustless-cli` (head
 `9fa57072`); round 2, after the TLS, tooling and size work, on 2026-12-03
 (head `9a6e6322`). Every number is a median of 5 or more alternated A/B
 rounds, measured on one machine. The raw lines are in the appendix. The
 sections after "Round 2" are round 1 unless they say otherwise.
 
 ## TL;DR
+
+Round 4 (2026-12-05, `norust/remove-rust`, no Rust in the tree), C against
+the Rust 2.2.27 binary: faster on every served-traffic row (HTTP/1.1,
+h2c, HTTP/3, TLS, WebSocket, admin, ingress, Laravel, scripts, all 71
+tooling commands, `pam start` operations), less memory everywhere, and a
+0.95 MB `bin/pam`. Details in "Round 4" below.
 
 Round 3 (2026-12-03, `a7539fff`), C against the Rust 2.2.27 binary:
 
@@ -68,6 +74,184 @@ Round 1 (2026-12-02):
   - 1.06x to 1.15x over Rust `pam`
   - 1.4x to 1.6x over Octane on FrankenPHP
   - about 4x over PHP-FPM with nginx
+
+## Round 4 (2026-12-05): the release candidate on `norust/remove-rust`
+
+Branch `norust/remove-rust` at `4522f966` (no Rust left in the tree): the
+PGO+LTO static bundle `c/build-pgo` (core profile retrained with
+`c/tools/pgo-train.sh` after the last core change) against the Rust 2.2.27
+binary. The harness is now in the repository: `benchmarks/rustless/run.sh
+--c c/build-pgo/bin/pam --rounds 5` (alternated C/Rust order, medians of 5
+rounds, 3 s per measurement, servers on CPUs 1-4,6-9 and load generators on
+0,5,10,11, every line with its load average; no line was dropped, the load
+stayed under 5). Raw lines and the generated report:
+`benchmarks/rustless/results/2026-12-05-raw.txt` and `-report.md`. The CPU
+governor was `powersave` (round 3: `performance`), so absolute numbers are
+lower than round 3 on both sides; the ratios are what compares.
+
+### What changed since round 3
+
+| Change | Effect |
+|---|---|
+| Connection balancing between sibling workers (`3ca17fa8`) | Laravel p50 below Rust's at 4 and 8 workers |
+| Admin responses assembled without `printf` (`ec1e6d4e`) | admin plane 1.11x to 1.24x (was 0.96x to 1.08x) |
+| h2c on the ingress proxied to the pools (`aad31dba`) | Rust answers every ingress h2c stream 503; C serves them |
+| CLI parity harness (`c/tools/cli-parity.py`): 2,951 argument lists | 0 differences from Rust 2.2.27 in stdout, stderr, exit code and written files, besides 23 deliberate `doctor` texts |
+
+### Summary
+
+- C wins every served-traffic row: HTTP/1.1 1.03x to 1.98x, h2c 1.17x to
+  1.23x, HTTP/3 1.35x to 1.73x, TLS 1.08x to 2.59x, WebSocket 1.22x to
+  1.30x, admin 1.11x to 1.24x, ingress HTTP/1.1 1.44x to 1.57x, Laravel
+  1.05x to 1.08x with lower p50 and p99 on every Laravel row.
+- Scripts 1.41x to 3.30x; the 71 read-only tooling commands 2.50x to 13.7x
+  against the bare Rust binary (2.55x to 20.1x against the launcher).
+- `pam start`: ready 1.38x, reload 3.68x, stop 5.21x faster. Memory 1.32x
+  to 1.80x lower; an idle WebSocket costs 3.7 KB against 19.1 KB.
+- `bin/pam` 0.95 MB against 12.5 MB. The packaged Linux x86_64 release
+  (`scripts/package-runtime.sh`) is 98 MB unpacked (59 MB `.tar.gz`)
+  against 136 MB.
+- Not comparable, kept for the record: the ingress `h2c` row at 1 worker
+  (84,478 against 179,736 req/s). Rust never reaches the pool there: it
+  answers 503 at once, while C proxies each stream to the single PHP worker,
+  whose own HTTP/1.1 limit is 87k req/s. Against Rust's best served ingress
+  traffic (HTTP/1.1, 57,016 req/s) C's h2c is 1.48x; at 4 workers C's
+  served h2c beats Rust's 503s too (1.05x).
+- PHP-FPM + nginx and Octane/FrankenPHP were not measured again (they run
+  in Docker); round 1 has them: C `pam` about 4x FPM and 1.4x to 1.6x
+  Octane.
+
+#### HTTP/1.1 keep-alive (`apps/http`, wrk -t2 -c64; `close` sends Connection: close)
+
+| Scenario | Workers | C | Rust | C adv. | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| text | 1 | 87,043 | 59,760 | 1.46x | 0.733 | 1.030 | 0.767 | 1.700 | 0/0 | 5/5 |
+| json | 1 | 74,489 | 52,584 | 1.42x | 0.860 | 1.170 | 0.890 | 1.940 | 0/0 | 5/5 |
+| close | 1 | 46,751 | 36,289 | 1.29x | 1.320 | 1.590 | 1.430 | 2.290 | 0/0 | 5/5 |
+| text | 4 | 345,275 | 220,287 | 1.57x | 0.163 | 0.285 | 0.279 | 0.392 | 0/0 | 5/5 |
+| json | 4 | 297,742 | 192,757 | 1.54x | 0.207 | 0.320 | 0.251 | 0.472 | 0/0 | 5/5 |
+| close | 4 | 75,750 | 73,005 | 1.04x | 0.243 | 0.417 | 0.665 | 0.990 | 0/0 | 5/5 |
+| text | 8 | 457,754 | 237,103 | 1.93x | 0.114 | 0.264 | 0.197 | 0.395 | 0/0 | 5/5 |
+| json | 8 | 412,663 | 208,691 | 1.98x | 0.148 | 0.298 | 0.192 | 0.459 | 0/0 | 5/5 |
+| close | 8 | 75,036 | 73,006 | 1.03x | 0.214 | 0.382 | 0.656 | 0.827 | 0/0 | 5/5 |
+
+#### h2c (h2bench -t2 -c16 -m16)
+
+| Scenario | Workers | C | Rust | C adv. | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|
+| text | 1 | 84,767 | 72,192 | 1.17x | 0/0 | 5/5 |
+| text | 4 | 337,565 | 275,305 | 1.23x | 0/0 | 5/5 |
+
+#### HTTP/3 (h2load --h3 -t2 -c16 -m16)
+
+| Scenario | Workers | C | Rust | C adv. | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| text | 1 | 124,165 | 92,180 | 1.35x | 2.005 | 2.843 | 3.824 | 3.970 | 0/0 | 5/5 |
+| text | 4 | 268,901 | 155,703 | 1.73x | 0.604 | 1.191 | 1.450 | 2.733 | 0/0 | 5/5 |
+
+#### TLS (`apps/tls`, EC P-256; h1-handshake sends Connection: close; h2-tls via h2bench)
+
+| Scenario | Workers | C | Rust | C adv. | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| h1-keepalive | 1 | 126,356 | 93,196 | 1.36x | 0.497 | 0.673 | 0.534 | 0.767 | 0/0 | 5/5 |
+| h1-handshake | 1 | 8,463 | 7,385 | 1.15x | 1.760 | 4.240 | 3.280 | 7.550 | 0/0 | 5/5 |
+| h2-tls | 1 | 121,177 | 99,927 | 1.21x | - | - | - | - | 0/0 | 5/5 |
+| h1-keepalive | 4 | 222,652 | 205,384 | 1.08x | 0.228 | 0.304 | 0.344 | 0.427 | 0/0 | 5/5 |
+| h1-handshake | 4 | 8,497 | 3,282 | 2.59x | 1.760 | 6.590 | 2.410 | 13.790 | 0/0 | 5/5 |
+| h2-tls | 4 | 268,815 | 232,872 | 1.15x | - | - | - | - | 0/0 | 5/5 |
+
+#### WebSocket echo (wsbench, one message in flight per connection)
+
+| Scenario | Workers | C | Rust | C adv. | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| c1 | 1 | 55,538 | 45,500 | 1.22x | 0.018 | 0.022 | 0.022 | 0.028 | 0/0 | 5/5 |
+| c64 | 1 | 171,108 | 131,462 | 1.30x | 0.373 | 0.473 | 0.393 | 0.562 | 0/0 | 5/5 |
+
+#### WebSocket idle connections (1 worker)
+
+| Scenario | Workers | C | Rust | C adv. | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|
+| ws5000-kb-per-conn | 1 | 3.73 | 19.1 | 5.12x | 0/0 | 5/5 |
+| ws5000-base-mb | 1 | 38.6 | 62.3 | 1.61x | 0/0 | 5/5 |
+| ws5000-held-mb | 1 | 56.8 | 155.7 | 2.74x | 0/0 | 5/5 |
+
+#### Admin plane (`--admin-address`, wrk -t4 -c64, one connection per request)
+
+| Scenario | Workers | C | Rust | C adv. | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| live | 1 | 112,361 | 101,183 | 1.11x | 0.273 | 0.559 | 0.494 | 0.713 | 0/0 | 5/5 |
+| ready | 1 | 112,182 | 101,037 | 1.11x | 0.274 | 0.561 | 0.494 | 0.702 | 0/0 | 5/5 |
+| metrics | 1 | 91,263 | 77,211 | 1.18x | 0.633 | 0.760 | 0.765 | 0.920 | 0/0 | 5/5 |
+| diagnostics | 1 | 111,814 | 98,070 | 1.14x | 0.358 | 0.582 | 0.506 | 0.715 | 0/0 | 5/5 |
+| live | 4 | 111,004 | 96,588 | 1.15x | 0.411 | 0.591 | 0.535 | 0.739 | 0/0 | 5/5 |
+| ready | 4 | 110,838 | 95,709 | 1.16x | 0.421 | 0.598 | 0.553 | 0.736 | 0/0 | 5/5 |
+| metrics | 4 | 81,532 | 65,564 | 1.24x | 0.717 | 0.900 | 0.850 | 1.020 | 0/0 | 5/5 |
+| diagnostics | 4 | 104,595 | 90,779 | 1.15x | 0.527 | 0.633 | 0.653 | 0.771 | 0/0 | 5/5 |
+
+#### Ingress (`--ingress-address --pool web=N@*`; h2c: C proxies to the pool, Rust answers 503 without reaching it)
+
+| Scenario | Workers | C | Rust | C adv. | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| h1-text | 1 | 83,504 | 57,016 | 1.46x | 0.761 | 1.120 | 0.798 | 1.200 | 0/0 | 5/5 |
+| h1-json | 1 | 72,375 | 50,344 | 1.44x | 0.880 | 1.270 | 0.910 | 1.340 | 0/0 | 5/5 |
+| h2c ** | 1 | 84,478 | 179,736 | 0.47x | - | - | - | - | 0/0 | 5/5 |
+| h1-text | 4 | 111,421 | 70,999 | 1.57x | 0.572 | 0.860 | 0.601 | 1.330 | 0/0 | 5/5 |
+| h1-json | 4 | 110,673 | 70,962 | 1.56x | 0.576 | 0.860 | 0.603 | 1.350 | 0/0 | 5/5 |
+| h2c | 4 | 188,133 | 179,666 | 1.05x | - | - | - | - | 0/0 | 5/5 |
+
+#### Laravel 13 benchmark app (`pam start pam.php`, local SQLite, wrk -t2 -c64)
+
+| Scenario | Workers | C | Rust | C adv. | C p50 ms | Rust p50 ms | C p99 ms | Rust p99 ms | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| text | 4 | 8,133 | 7,570 | 1.07x | 7.630 | 7.640 | 9.490 | 14.040 | 0/0 | 5/5 |
+| db | 4 | 5,625 | 5,344 | 1.05x | 9.960 | 11.000 | 13.930 | 20.670 | 0/0 | 5/5 |
+| text | 8 | 11,271 | 10,434 | 1.08x | 5.520 | 5.840 | 7.130 | 10.230 | 0/0 | 5/5 |
+| db | 8 | 8,142 | 7,735 | 1.05x | 7.550 | 7.930 | 9.640 | 13.790 | 0/0 | 5/5 |
+
+#### `pam start` operations (ms)
+
+| Scenario | Workers | C | Rust | C adv. | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|
+| ready_ms | 4 | 29.700 | 40.900 | 1.38x | 0/0 | 5/5 |
+| reload_ms | 4 | 55.400 | 204.0 | 3.68x | 0/0 | 5/5 |
+| stop_ms | 4 | 31.400 | 163.6 | 5.21x | 0/0 | 5/5 |
+
+#### Memory (MB, server process tree; KB per idle keep-alive HTTP connection)
+
+| Scenario | Workers | C | Rust | C adv. | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|
+| direct-idle-rss | 1 | 28.4 | 47.9 | 1.69x | 0/0 | 5/5 |
+| direct-idle-pss | 1 | 26.1 | 41.9 | 1.61x | 0/0 | 5/5 |
+| direct-loaded-rss | 1 | 29.5 | 50.5 | 1.71x | 0/0 | 5/5 |
+| direct-loaded-pss | 1 | 27.3 | 44.5 | 1.63x | 0/0 | 5/5 |
+| w1-idle-rss | 1 | 38.6 | 62.3 | 1.61x | 0/0 | 5/5 |
+| w1-idle-pss | 1 | 29.6 | 46.8 | 1.58x | 0/0 | 5/5 |
+| w1-loaded-rss | 1 | 40.6 | 65.2 | 1.61x | 0/0 | 5/5 |
+| w1-loaded-pss | 1 | 31.6 | 49.6 | 1.57x | 0/0 | 5/5 |
+| w4-idle-rss | 4 | 108.4 | 152.9 | 1.41x | 0/0 | 5/5 |
+| w4-idle-pss | 4 | 31.0 | 55.7 | 1.80x | 0/0 | 5/5 |
+| w4-loaded-rss | 4 | 121.7 | 160.5 | 1.32x | 0/0 | 5/5 |
+| w4-loaded-pss | 4 | 35.5 | 58.8 | 1.66x | 0/0 | 5/5 |
+| http2000-kb-per-conn | 1 | 17.9 | 20.0 | 1.12x | 0/0 | 5/5 |
+| http2000-base-mb | 1 | 38.6 | 62.4 | 1.62x | 0/0 | 5/5 |
+| http2000-held-mb | 1 | 73.7 | 101.6 | 1.38x | 0/0 | 5/5 |
+
+#### Scripts (hyperfine median, ms)
+
+| Scenario | Workers | C | Rust | Rust launcher | C adv. | C adv. vs launcher | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| hello.php | - | 9.355 | 30.841 | 32.658 | 3.30x | 3.49x | 0/0 | 5/5 |
+| -r_echo1 | - | 9.305 | 30.727 | 32.582 | 3.30x | 3.50x | 0/0 | 5/5 |
+| cpu.php_20 | - | 58.805 | 82.998 | 85.009 | 1.41x | 1.45x | 0/0 | 5/5 |
+
+#### Binary and bundle size (MB, stripped)
+
+| Scenario | Workers | C | Rust | C adv. | errors C/R | n C/R |
+|---|---:|---:|---:|---:|---:|---:|
+| bin-pam | - | 0.95 | 12.5 | 13.16x | 0/0 | 1/1 |
+| engine | - | 53.2 | - | - | 0/0 | 1/0 |
+| share-icu | - | 29.5 | - | - | 0/0 | 1/0 |
+| bundle | - | 118.8 | 135.8 | 1.14x | 0/0 | 1/1 |
 
 ## Round 3 (2026-12-03): every scenario, after the tooling port and the bundle split
 
