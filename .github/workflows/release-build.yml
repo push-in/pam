@@ -243,7 +243,9 @@ jobs:
           CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")"
           printf 'CURL_H3=%s\n' "${CURL_H3}" >>"${GITHUB_ENV}"
           export CURL_H3
-          PAM_BIN="${PWD}/c/build/bin/pam" tests/e2e/run.sh
+          # pamd's socket lives under the case's HOME: macOS's per-user
+          # TMPDIR (/var/folders/...) would pass the 104-byte sun_path limit.
+          TMPDIR=/tmp PAM_BIN="${PWD}/c/build/bin/pam" tests/e2e/run.sh
       - name: Package relocatable macOS runtime
         env:
           PAM_TARGET: ${{ matrix.target }}
