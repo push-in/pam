@@ -5,7 +5,7 @@
 # Tag of each digest: debian:bookworm-slim.
 ARG PHP_EMBED_VERSION=8.5.13-3+debsuryorg12.1+1
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS build
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS build
 ARG PHP_EMBED_VERSION
 
 RUN apt-get update \
@@ -42,7 +42,7 @@ RUN scripts/build-c.sh \
     && patchelf --set-rpath '$ORIGIN/../lib' /opt/pam/bin/pam \
     && /opt/pam/bin/pam --version
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tini \
