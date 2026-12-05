@@ -288,6 +288,12 @@ start_server_once() {
     fi
     SERVER_PORT=$(free_port) || { echo "no free port" > "$dir/server.log"; return 1; }
     args=("${args[@]//@PORT@/$SERVER_PORT}") # `args` may name the port (`--ingress-address 127.0.0.1:@PORT@`)
+    ADMIN_PORT=
+    case " ${args[*]} " in
+        *@ADMIN_PORT@*) # a second free port, for `--admin-address 127.0.0.1:@ADMIN_PORT@`
+            ADMIN_PORT=$(free_port) || { echo "no free admin port" > "$dir/server.log"; return 1; }
+            args=("${args[@]//@ADMIN_PORT@/$ADMIN_PORT}") ;;
+    esac
     # optional `env` file: KEY=VALUE lines; @DIR@ expands to the case work dir
     local -a case_env=()
     if [ -f "$dir/env" ]; then
@@ -625,7 +631,7 @@ http_case() {
     # (signals, reloads); it gets SERVER_PID/SERVER_PORT and may stop the server.
     if [ -f "$src/check.sh" ] && [ ${#HTTP_ERRORS[@]} -eq 0 ]; then
         local check_output
-        if ! check_output=$(cd "$dir" && SERVER_PID=$SERVER_PID SERVER_PORT=$SERVER_PORT bash "$src/check.sh" 2>&1); then
+        if ! check_output=$(cd "$dir" && SERVER_PID=$SERVER_PID SERVER_PORT=$SERVER_PORT ADMIN_PORT=$ADMIN_PORT bash "$src/check.sh" 2>&1); then
             HTTP_ERRORS+=("check.sh: $(printf '%s' "$check_output" | tail -n 5 | tr '\n' '|')")
         fi
         requests=$((requests + 1))

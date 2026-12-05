@@ -1951,7 +1951,9 @@ static void publish_health(bool live, bool startup_complete, worker_list list)
                                                 w->task ? -1 : (int) pamc_pool_for_worker(w->id)};
         }
     }
-    pamc_control_publish(live, startup_complete, generation, opts.workers, records, count);
+    /* Every process the master supervises: startup and reloads wait for the
+     * HTTP and the task workers, so readiness does too. */
+    pamc_control_publish(live, startup_complete, generation, opts.workers + opts.task_workers, records, count);
 }
 
 /* `PAM_PREFORK_BOOT=app` forks workers from a booted application, `engine`

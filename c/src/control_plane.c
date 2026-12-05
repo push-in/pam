@@ -14,8 +14,8 @@
  * published ones into the snapshot on its 100 ms supervision tick
  * (set_cluster_health; a worker without a record is not listed), and
  * "deadline exceeded" is Busy with the oldest PHP execution's deadline passed
- * when the admin request comes. Like Rust, desiredWorkers counts HTTP workers
- * only while the list also holds task workers.
+ * when the admin request comes. desiredWorkers counts the HTTP and the task
+ * workers, so /ready answers 200 once all of them are up (PAM 2.2.28).
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
