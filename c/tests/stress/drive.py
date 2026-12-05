@@ -104,7 +104,7 @@ def main():
     results["disconnects"] = 3 * k
     bad = 0
     for raw in (b"GET / HTTP/1.1\r\nx-a: \x01\r\n\r\n", b"\x00\x01garbage\r\n\r\n",
-                b"POST /size HTTP/1.1\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n",
+                b"POST /size HTTP/1.1\r\ncontent-length: 5\r\ncontent-length: 6\r\n\r\nhello",
                 b"POST /size HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n\r\n"):
         for _ in range(max(n // 40, 3)):
             s = connect(port)
