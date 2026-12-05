@@ -56,7 +56,11 @@ class PhpDefaultPolicyTest(unittest.TestCase):
 
     def test_release_and_container_builds_embed_php_85(self) -> None:
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        # release.yml builds every target through the reusable release-build.yml.
+        release = "".join(
+            (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+            for name in ("release.yml", "release-build.yml")
+        )
 
         self.assertNotIn("libphp8.4-embed", dockerfile)
         self.assertIn("libphp8.5-embed", dockerfile)
