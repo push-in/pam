@@ -35,7 +35,7 @@ update-alternatives --set phpize "/usr/bin/phpize${php}" 2>/dev/null || true
 # The pinned portable timezone database (PECL timezonedb).
 work=$(mktemp -d)
 trap 'rm -rf -- "${work}"' EXIT
-curl --fail --silent --show-error --location \
+curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 \
     https://pecl.php.net/get/timezonedb-2026.3.tgz --output "${work}/timezonedb.tgz"
 printf '%s  %s\n' 4b6cbc1f3fe7aebf9e2d9f00469afb4a050c8b196f18b1e637fda4b33df17dd1 \
     "${work}/timezonedb.tgz" | sha256sum --check --strict
@@ -54,7 +54,7 @@ tar -xzf "${work}/timezonedb.tgz" -C "${work}/timezonedb" --strip-components=1
 # defines constants and structures; the backend probes the running kernel and
 # falls back to epoll on kernels without these features.
 if ! grep -q IORING_SETUP_SINGLE_ISSUER /usr/include/linux/io_uring.h 2>/dev/null; then
-    curl --fail --silent --show-error --location \
+    curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 \
         https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/linux/io_uring.h \
         --output "${work}/io_uring.h"
     printf '%s  %s\n' 56e3bcec1647ff0bfd1e88f8f760ee2a5573288087267b796368fb1c94182005 \
