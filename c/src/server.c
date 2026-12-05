@@ -121,10 +121,12 @@ static void serve_accepted(int fd, const struct sockaddr *address, unsigned addr
     pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections());
 }
 
-/* Accepted connections this worker keeps, served once the backlog is empty:
- * a request served at accept time runs PHP before the next accept4, so a
- * connection queued behind it could not be placed with an idle sibling (a
- * task worker runs one task at a time: two tasks of one batch ran in turn). */
+/* A task worker keeps the connections it accepts and serves them once its
+ * backlog is empty: a task served at accept time runs PHP before the next
+ * accept4, so a second task queued behind it could not be placed with an idle
+ * sibling (two tasks of one batch ran in turn). HTTP workers serve each
+ * connection as they accept it. */
+static bool task_worker;
 static struct {
     int fd;
     socklen_t address_length;
@@ -175,6 +177,10 @@ static void on_accept(pamc_watch *watch, uint32_t events)
         pamc_balance_publish(open); /* the kept ones count before they are served */
         if (pamc_balance_place(fd)) {
             continue; /* a less loaded sibling serves it */
+        }
+        if (!task_worker) {
+            serve_accepted(fd, (struct sockaddr *) &address, address_length);
+            continue;
         }
         kept[count].fd = fd;
         kept[count].address_length = address_length;
@@ -328,7 +334,8 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     pamc_timer_init(&tick_timer, on_tick, NULL);
     pamc_timer_init(&accept_timer, on_accept_timer, NULL);
     pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
-    if (pamc_balance_start(serve_accepted)) {
+    task_worker = getenv("PAM_TASK_WORKER") != NULL;
+    if (pamc_balance_start(serve_accepted) && task_worker) {
         pamc_balance_relay(listen_fd);
     }
     pamc_hook_worker_started(pamc_worker_index);
