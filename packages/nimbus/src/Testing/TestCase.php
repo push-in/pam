@@ -22,13 +22,12 @@ use Nimbus\Http\Client\Response as HttpResponse;
 use Nimbus\Http\Client\ResponseSequence;
 use Nimbus\Jobs\QueueFake;
 use Nimbus\Mail\MailFake;
-use Nimbus\Broadcasting\BroadcastFake;
 use Nimbus\Storage\Disk;
 
 /**
  * PHPUnit base for application tests: a fresh, booted application per test, JSON request
  * helpers, database assertions and fakes. Add the RefreshDatabase trait to migrate and roll
- * each test back. The `Queue`, `Event`, `Mail`, `Storage` and `Broadcast` facades of this
+ * each test back. The `Queue`, `Event`, `Mail` and `Storage` facades of this
  * namespace (and `Http::fake()`) bind their fakes into the test's application.
  *
  * Requires phpunit/phpunit.
@@ -154,11 +153,6 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
     protected function fakeStorage(?string $disk = null): Disk
     {
         return Storage::fake($disk);
-    }
-
-    protected function fakeBroadcasts(): BroadcastFake
-    {
-        return Broadcast::fake();
     }
 
     /**

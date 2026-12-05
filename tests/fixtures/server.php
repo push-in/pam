@@ -32,6 +32,12 @@ $app->get('/ping', static fn (Request $request, Response $response) => $response
     'message' => 'pong',
     'query' => $request->getQuery('query'),
 ]));
+$app->options('/preflight', static fn (Request $request, Response $response) => $response
+    ->status(204)
+    ->header('Access-Control-Allow-Origin', 'https://app.example')
+    ->header('Access-Control-Allow-Methods', 'PUT')
+    ->header('X-Preflight', 'application')
+    ->send(''));
 $app->get('/managed-env', static fn (Request $request, Response $response) => $response->json([
     'value' => getenv('PAM_TEST_MANAGED_ENV') ?: null,
 ]));
@@ -430,7 +436,7 @@ $ws->on('connection', static function (Socket $socket) use ($ws): void {
 });
 
 $options = [
-    'corsOrigins' => ['https://app.example'],
+    'corsOrigins' => getenv('PAM_TEST_NO_CORS') === '1' ? [] : ['https://app.example'],
     'bodyReadTimeoutMs' => (int) (getenv('PAM_TEST_BODY_READ_TIMEOUT') ?: 100),
     'headerReadTimeoutMs' => 100,
     'maxBodyBytes' => 1024,

@@ -17,6 +17,7 @@ use Arcano\ORM\Schema;
 use Arcano\ORM\SchemaInterface;
 use Arcano\ORM\Select;
 use Arcano\ORM\Select\Repository;
+use Arcano\ORM\Select\ScopeInterface;
 use Nimbus\Container\Container;
 use Nimbus\Transactions\TransactionManager;
 
@@ -34,6 +35,9 @@ final class ArcanoManager implements TransactionManager
     private \WeakMap $selects;
 
     private SchemaInterface $schema;
+
+    /** @var list<EntityObserver> */
+    private array $observers = [];
 
     /** @param SchemaInterface|array<array-key, array<int, mixed>> $schema */
     public function __construct(
@@ -91,11 +95,36 @@ final class ArcanoManager implements TransactionManager
     }
 
     /**
-     * A new unit of work over the identity map of the current request.
+     * A new unit of work over the identity map of the current request. With observers
+     * registered (`observe()`), they see the entities it writes after each successful run().
      */
     public function entityManager(): EntityManagerInterface
     {
-        return new EntityManager($this->orm());
+        return $this->observers === []
+            ? new EntityManager($this->orm())
+            : new ObservedEntityManager($this->orm(), $this->observers);
+    }
+
+    /**
+     * Reports the entities written through `entityManager()` (and `firstOrCreate()`,
+     * `createOrFirst()`, `updateOrCreate()`) to `$observer` after each successful run: created,
+     * updated (at least one changed field) or deleted, with the values before and after.
+     * An observer class is registered once. Register them at boot, not per request.
+     */
+    public function observe(EntityObserver $observer): void
+    {
+        foreach ($this->observers as $registered) {
+            if ($registered::class === $observer::class) {
+                return;
+            }
+        }
+        $this->observers[] = $observer;
+    }
+
+    /** @return list<EntityObserver> */
+    public function observers(): array
+    {
+        return $this->observers;
     }
 
     /**
@@ -211,35 +240,43 @@ final class ArcanoManager implements TransactionManager
     }
 
     /**
-     * Limits every select of the role to the current tenant and stamps the tenant on
-     * new entities. Reads and writes fail without an active TenantContext.
+     * Gives every select of the role a scope and, optionally, a mapper (which must extend the
+     * role's current mapper). pushinbr/nimbus-tenancy protects tenant roles through it
+     * (`ArcanoTenancy::protect()`); soft deletes or row-level rules can use it the same way.
+     *
+     * @param class-string<Mapper>|null $mapper
      */
-    public function protectTenant(string $role, string $column = 'tenant_id'): void
+    public function scopeRole(string $role, ScopeInterface $scope, ?string $mapper = null): void
     {
-        if ($this->container === null) {
-            throw new \LogicException('Tenant protection requires the application container.');
-        }
         if (!$this->schema instanceof Schema) {
-            throw new \LogicException('Tenant protection requires an Arcano\\ORM\\Schema.');
+            throw new \LogicException('Role scopes require an Arcano\\ORM\\Schema.');
         }
         $schema = $this->schema->toArray();
         $resolved = $this->schema->resolveAlias($role) ?? $role;
         if (!isset($schema[$resolved])) {
             throw new \InvalidArgumentException("{$role} is not an Arcano role.");
         }
-        $mapper = $schema[$resolved][SchemaInterface::MAPPER] ?? Mapper::class;
-        if ($mapper !== Mapper::class && $mapper !== ArcanoTenantMapper::class && !is_subclass_of($mapper, ArcanoTenantMapper::class)) {
-            throw new \LogicException("The {$role} mapper must extend " . ArcanoTenantMapper::class . '.');
+        if ($mapper !== null) {
+            $current = $schema[$resolved][SchemaInterface::MAPPER] ?? Mapper::class;
+            if ($current !== Mapper::class && $current !== $mapper && !(is_string($current) && is_subclass_of($current, $mapper))) {
+                throw new \LogicException("The {$role} mapper must extend {$mapper}.");
+            }
+            if ($current === Mapper::class) {
+                $schema[$resolved][SchemaInterface::MAPPER] = $mapper;
+            }
         }
-        if ($mapper === Mapper::class) {
-            $schema[$resolved][SchemaInterface::MAPPER] = ArcanoTenantMapper::class;
-        }
-        $schema[$resolved][SchemaInterface::SCOPE] = new ArcanoTenantScope($this->container, $column);
+        $schema[$resolved][SchemaInterface::SCOPE] = $scope;
         $this->schema = new Schema($schema);
 
         // ORMs built with the previous schema are dropped.
         $this->orms = new \WeakMap();
         $this->selects = new \WeakMap();
+    }
+
+    /** The application container the manager was built with, if any. */
+    public function container(): ?Container
+    {
+        return $this->container;
     }
 
     public function releaseCurrentRequest(): void

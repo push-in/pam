@@ -4,8 +4,9 @@
     "type": "metapackage",
     "license": "Apache-2.0",
     "keywords": ["compatibility", "http", "pam", "psr"],
-    "homepage": "https://github.com/push-in/pam-psr",
+    "homepage": "https://pamphp.com/packages/psr/",
     "support": {
+        "docs": "https://pamphp.com/packages/psr/",
         "issues": "https://github.com/push-in/pam-psr/issues",
         "source": "https://github.com/push-in/pam-psr"
     },

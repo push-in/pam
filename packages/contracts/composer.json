@@ -9,8 +9,9 @@
         "php",
         "runtime"
     ],
-    "homepage": "https://github.com/push-in/pam",
+    "homepage": "https://pamphp.com/packages/contracts/",
     "support": {
+        "docs": "https://pamphp.com/packages/contracts/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/pam-contracts"
     },

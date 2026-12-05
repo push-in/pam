@@ -7,12 +7,12 @@ namespace Nimbus\Tests\Database;
 use Arcano\ORM\Mapper\Mapper;
 use Arcano\ORM\ORM;
 use Arcano\ORM\Schema;
+use Arcano\ORM\Select\QueryBuilder;
+use Arcano\ORM\Select\ScopeInterface;
 use Nimbus\Container\Container;
 use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Database\ArcanoManager;
 use Nimbus\Database\ArcanoQueryLogger;
-use Nimbus\Database\ArcanoTenantMapper;
-use Nimbus\Database\ArcanoTenantScope;
 use Nimbus\Database\DatabaseHealthCheck;
 use Nimbus\Database\QueryBudget;
 use Nimbus\Database\QueryBudgetViolation;
@@ -22,15 +22,12 @@ use Nimbus\Http\JsonResource;
 use Nimbus\Pagination\Paginator;
 use Pam\Http\Request;
 use Pam\Http\Response;
-use Nimbus\Tenancy\TenantContext;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 #[CoversClass(ArcanoDatabaseProvider::class)]
 #[CoversClass(ArcanoManager::class)]
 #[CoversClass(ArcanoQueryLogger::class)]
-#[CoversClass(ArcanoTenantMapper::class)]
-#[CoversClass(ArcanoTenantScope::class)]
 #[CoversClass(QueryMonitor::class)]
 #[CoversClass(Paginator::class)]
 final class ArcanoManagerTest extends TestCase
@@ -208,58 +205,37 @@ final class ArcanoManagerTest extends TestCase
         $manager->releaseCurrentRequest();
     }
 
-    public function testTenantRolesAreStampedAndIsolated(): void
-    {
-        [$manager, , $container] = self::environment();
-        $manager->protectTenant('arcano_record');
 
-        $container->beginScope();
-        $container->scopedInstance(TenantContext::class, new TenantContext(new ArcanoTestTenant('tenant-a')));
-        $record = new ArcanoRecord();
-        $record->title = 'A';
-        $manager->entityManager()->persist($record)->run();
-        self::assertSame('tenant-a', $record->tenant_id);
-        self::assertSame(['A'], self::titles($manager));
-        $container->endScope();
-        $manager->releaseCurrentRequest();
-
-        $container->beginScope();
-        $container->scopedInstance(TenantContext::class, new TenantContext(new ArcanoTestTenant('tenant-b')));
-        $record = new ArcanoRecord();
-        $record->title = 'B';
-        $manager->entityManager()->persist($record)->run();
-        self::assertSame(['B'], self::titles($manager));
-        self::assertNull($manager->repository(ArcanoRecord::class)->findByPK(1));
-        $container->endScope();
-        $manager->releaseCurrentRequest();
-    }
-
-    public function testTenantRolesFailClosedWithoutTenantContext(): void
+    public function testRoleScopesFilterEverySelect(): void
     {
         [$manager] = self::environment();
-        $manager->protectTenant(ArcanoRecord::class);
+        foreach (['A', 'B'] as $title) {
+            $record = new ArcanoRecord();
+            $record->tenant_id = 't';
+            $record->title = $title;
+            $manager->entityManager()->persist($record)->run();
+        }
+        $manager->releaseCurrentRequest();
 
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('active TenantContext');
-        $manager->repository(ArcanoRecord::class)->findAll();
+        $manager->scopeRole('arcano_record', new ArcanoTitleScope('B'));
+
+        self::assertSame(['B'], self::titles($manager));
+        $manager->releaseCurrentRequest();
     }
 
-    public function testTenantRolesRejectCrossTenantAssignment(): void
+    public function testRoleScopesCheckTheRoleAndTheMapper(): void
     {
         [$manager, , $container] = self::environment();
-        $manager->protectTenant(ArcanoRecord::class);
-        $container->beginScope();
-        $container->scopedInstance(TenantContext::class, new TenantContext(new ArcanoTestTenant('tenant-a')));
-        $record = new ArcanoRecord();
-        $record->title = 'Invalid';
-        $record->tenant_id = 'tenant-b';
+        self::assertSame($container, $manager->container());
 
         try {
-            $this->expectException(\LogicException::class);
-            $manager->entityManager()->persist($record)->run();
-        } finally {
-            $container->endScope();
+            $manager->scopeRole('missing', new ArcanoTitleScope('A'));
+            self::fail('Unknown roles are rejected.');
+        } catch (\InvalidArgumentException) {
         }
+        $manager->scopeRole(ArcanoRecord::class, new ArcanoTitleScope('A'), ArcanoTitleMapper::class);
+        $this->expectException(\LogicException::class);
+        $manager->scopeRole(ArcanoRecord::class, new ArcanoTitleScope('A'), ArcanoOtherMapper::class);
     }
 
     /** @return list<string> */
@@ -347,16 +323,24 @@ class ArcanoRecord
     public string $title = '';
 }
 
-final readonly class ArcanoTestTenant implements \Nimbus\Tenancy\Tenant
+final readonly class ArcanoTitleScope implements ScopeInterface
 {
-    public function __construct(private string $id)
+    public function __construct(private string $title)
     {
     }
 
-    public function identifier(): string
+    public function apply(QueryBuilder $query): void
     {
-        return $this->id;
+        $query->where('title', $this->title);
     }
+}
+
+class ArcanoTitleMapper extends Mapper
+{
+}
+
+class ArcanoOtherMapper extends Mapper
+{
 }
 
 final readonly class PaginatedUser extends JsonResource

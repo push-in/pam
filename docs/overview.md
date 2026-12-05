@@ -94,7 +94,7 @@ pam octane:start
 
 The bridge adds route-aware worker pools, cooperative Fiber HTTP/Redis clients, bounded PDO and
 process pools, and an opt-in response cache with tags, collapse and stale-while-revalidate.
-See the [Laravel guide](https://push-in.github.io/pam-docs/laravel/overview/), the
+See the [Laravel guide](https://pamphp.com/laravel/overview/), the
 [Octane package](../packages/octane/README.md) and the [Octane security contract](octane-security.md).
 
 ## Process manager
@@ -176,14 +176,14 @@ native tap → PHP action → #[State] change → C diff → UI-thread commit
 PAM Native includes native stacks, tabs, drawers, sheets and gestures; recycled lists built for
 10,000+ rows; hot reload that keeps navigation and focus where the platform allows; UI-thread animations; and a typed
 plugin SDK for your own Kotlin and Swift modules. Start with `pam init orbit --template native`, then
-read the [Native docs](https://push-in.github.io/pam-docs/native/overview/) and the
+read the [Native docs](https://pamphp.com/native/overview/) and the
 [pam-native repository](https://github.com/push-in/pam-native).
 
 ## PAM Desktop
 
 PHP components with the same syntax as PAM Native drive **GTK 4 on Linux, AppKit on macOS and Win32 + Direct2D
 on Windows**, with no web view, Electron or Node.js. Rust lays out and diffs the tree, so every control is a
-platform view. See the [Desktop docs](https://push-in.github.io/pam-docs/desktop/overview/) and the
+platform view. See the [Desktop docs](https://pamphp.com/desktop/overview/) and the
 [pam-desktop repository](https://github.com/push-in/pam-desktop).
 
 ## The ecosystem
@@ -252,4 +252,4 @@ Report vulnerabilities privately as described in [SECURITY.md](../SECURITY.md).
 - **Server hosts are Linux and macOS.** On Windows, use WSL for server projects.
 
 Start with staging, soak tests, representative traffic and a tested rollback plan. Read the
-[project status](https://push-in.github.io/pam-docs/project/status/) before production use.
+[project status](https://pamphp.com/project/status/) before production use.

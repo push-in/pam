@@ -1,5 +1,7 @@
 # pushinbr/pam-contracts
 
+[Documentation](https://pamphp.com/packages/contracts/)
+
 Small, versioned contracts for packages that extend Pam. It contains the HTTP
 application and middleware contracts, service providers, stability values and
 native runtime compatibility checks. It also defines the protocol-1 provider
@@ -15,7 +17,7 @@ add the package through PAM's Composer toolchain:
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 60 --max-filesize 1048576 -fsSL \
-    https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+    https://pamphp.com/install | sh
 
 pam doctor
 cd my-app

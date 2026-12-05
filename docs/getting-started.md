@@ -12,7 +12,7 @@ You install PAM once and use `pam` for the rest of the project lifecycle.
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout 15 --max-time 60 --max-filesize 1048576 \
   --fail --silent --show-error --location \
-  https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+  https://pamphp.com/install | sh
 ```
 
 ```bash

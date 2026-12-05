@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Nimbus\Notifications;
 
 use Nimbus\Notifications\Mail\MailMessage;
-use Nimbus\Notifications\Push\PushMessage;
-use Nimbus\Notifications\Webhook\WebhookMessage;
 
 /**
  * A message for one or more notifiables. `via()` names the channels; each channel
- * renders the notification with its `to*()` method.
+ * renders the notification with its `to*()` method. The core channels are `mail` and
+ * `database`; the `push` (`toPush()`) and `webhook` (`toWebhook()`) channels come with
+ * pushinbr/nimbus-notifications-push and pushinbr/nimbus-notifications-webhook.
  */
 abstract class Notification
 {
@@ -22,21 +22,10 @@ abstract class Notification
         throw self::notRenderable('mail', 'toMail');
     }
 
-    public function toPush(Notifiable $notifiable): PushMessage
-    {
-        throw self::notRenderable('push', 'toPush');
-    }
-
     /** @return array<string, mixed> JSON-serializable data stored in the notifications table. */
     public function toDatabase(Notifiable $notifiable): array
     {
         throw self::notRenderable('database', 'toDatabase');
-    }
-
-    /** @return WebhookMessage|array<string, mixed> */
-    public function toWebhook(Notifiable $notifiable): WebhookMessage|array
-    {
-        throw self::notRenderable('webhook', 'toWebhook');
     }
 
     /** Stable type stored by the database channel and sent as the webhook event. */
@@ -57,7 +46,8 @@ abstract class Notification
         return 0;
     }
 
-    private static function notRenderable(string $channel, string $method): \LogicException
+    /** The error of a channel whose `to*()` method the notification does not implement. */
+    public static function notRenderable(string $channel, string $method): \LogicException
     {
         return new \LogicException(sprintf(
             'The notification is sent through the %s channel but does not implement %s().',

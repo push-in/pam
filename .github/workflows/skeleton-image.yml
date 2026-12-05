@@ -19,6 +19,8 @@ on:
       - packages/nimbus/src/**
       - packages/nimbus/composer.json
       - packages/nimbus/CHANGELOG.md
+      - packages/nimbus-otel/src/**
+      - packages/nimbus-sentry/src/**
       - deploy/helm/**
       - scripts/stage-skeleton-image.py
       - .github/workflows/skeleton-image.yml

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Nimbus\Tests\PHPStan\Fixtures;
 
-use Nimbus\Profiler\DebugEntryType;
 use Nimbus\Validation\FormRequest;
 use Nimbus\Validation\Rule;
 
@@ -18,7 +17,7 @@ final class StoreOrderRequest extends FormRequest
             'gift' => ['boolean'],
             'note' => ['string'],
             'tags' => ['array'],
-            'status' => ['required', Rule::enum(DebugEntryType::class)],
+            'status' => ['required', Rule::enum(OrderStatus::class)],
         ];
     }
 }

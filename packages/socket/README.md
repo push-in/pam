@@ -1,5 +1,7 @@
 # pushinbr/pam-socket
 
+[Documentation](https://pamphp.com/packages/socket/)
+
 Event-oriented socket APIs for Pam's native WebSocket transport, including
 authentication, rooms, broadcasts, acknowledgements and Redis Streams/NATS
 adapters.
@@ -13,7 +15,7 @@ the package through PAM's Composer toolchain:
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 60 --max-filesize 1048576 -fsSL \
-    https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+    https://pamphp.com/install | sh
 
 pam doctor
 cd my-app

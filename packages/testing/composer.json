@@ -4,8 +4,9 @@
     "type": "metapackage",
     "license": "Apache-2.0",
     "keywords": ["compatibility", "http", "pam", "testing"],
-    "homepage": "https://github.com/push-in/pam-testing",
+    "homepage": "https://pamphp.com/packages/testing/",
     "support": {
+        "docs": "https://pamphp.com/packages/testing/",
         "issues": "https://github.com/push-in/pam-testing/issues",
         "source": "https://github.com/push-in/pam-testing"
     },

@@ -11,8 +11,6 @@ use Nimbus\Health\HealthEndpoints;
 use Nimbus\Health\HealthRegistry;
 use Nimbus\Health\HealthResult;
 use Nimbus\Health\HealthState;
-use Nimbus\Redis\Connection;
-use Nimbus\Redis\RedisHealthCheck;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -21,7 +19,6 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(HealthEndpoints::class)]
 #[CoversClass(DrainState::class)]
 #[CoversClass(HealthRegistry::class)]
-#[CoversClass(RedisHealthCheck::class)]
 final class HealthEndpointsTest extends TestCase
 {
     public function testLivenessIgnoresDependenciesAndDraining(): void
@@ -93,15 +90,6 @@ final class HealthEndpointsTest extends TestCase
         self::assertSame(\RuntimeException::class, $body['checks']['broken']['details']['error']);
     }
 
-    public function testRedisCheckPings(): void
-    {
-        $up = new RedisHealthCheck(new FakeRedis('PONG'));
-        $down = new RedisHealthCheck(new FakeRedis(new \RuntimeException('down')));
-
-        self::assertSame(HealthState::Healthy, $up->check()->state);
-        self::assertSame(HealthState::Unhealthy, $down->check()->state);
-    }
-
     private static function notDraining(): DrainState
     {
         return new DrainState(null, static fn (): bool => false);
@@ -137,20 +125,5 @@ final class HealthEndpointsTest extends TestCase
         self::assertSame(['no-store'], $result['headers']['cache-control'] ?? null);
         /** @var array{status: string, checks: array<string, array{state: int, details: array<string, scalar|null>}>} $body */
         return [$result['status'], $body];
-    }
-}
-
-final readonly class FakeRedis implements Connection
-{
-    public function __construct(private string|\Throwable $reply)
-    {
-    }
-
-    public function command(array $arguments): mixed
-    {
-        if ($this->reply instanceof \Throwable) {
-            throw $this->reply;
-        }
-        return $this->reply;
     }
 }

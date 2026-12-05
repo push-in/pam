@@ -9,7 +9,7 @@ use Nimbus\Cache\Cache;
 use Nimbus\Http\Client\Http;
 
 /**
- * The application the `Queue`, `Event`, `Mail`, `Storage` and `Broadcast` test facades
+ * The application the `Queue`, `Event`, `Mail`, `Storage` (and package: `Broadcast`) test facades
  * bind their fakes into. `TestCase` begins and ends it around every test; call
  * `begin()`/`end()` yourself when you do not extend it.
  */

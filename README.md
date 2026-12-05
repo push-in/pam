@@ -21,7 +21,7 @@ No Electron. No Node. No browser in the middle.
 [![CI](https://img.shields.io/github/actions/workflow/status/push-in/pam/ci.yml?branch=main&label=ci)](https://github.com/push-in/pam/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/push-in/pam?color=1f6feb)](LICENSE)
 
-[Quick start](#quick-start) · [Docs](https://push-in.github.io/pam-docs/introduction/) · [Benchmarks](#why-pam) · [Ecosystem](#ecosystem) · [Community](#community)
+[Quick start](#quick-start) · [Docs](https://pamphp.com/introduction/) · [Benchmarks](#why-pam) · [Ecosystem](#ecosystem) · [Community](#community)
 
 </div>
 
@@ -85,7 +85,7 @@ The runtime is plain C and PHP, with no Rust: a 1 MB C launcher (`bin/pam`) answ
 
 ```sh
 # 1. install PAM (one time)
-curl -fsSL https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+curl -fsSL https://pamphp.com/install | sh
 ```
 
 <sub>`pam` lands in `~/.local/bin` (add it to `PATH` if needed). There is no `php` on `PATH`: use `pam script.php` and `pam composer ...`. Desktop apps on Debian/Ubuntu need GTK 4: `sudo apt install libgtk-4-1 gstreamer1.0-plugins-good`.</sub>
@@ -185,7 +185,7 @@ cd my-app && pam composer install && pam exec bin/migrate && pam dev
 <a id="community"></a>
 ## <picture><img src=".github/assets/icons/heart.svg" width="22" height="22" alt=""></picture> Community
 
-| [**Docs**](https://push-in.github.io/pam-docs/introduction/) | [**Discussions**](https://github.com/push-in/pam/discussions) | [**Contributing**](CONTRIBUTING.md) |
+| [**Docs**](https://pamphp.com/introduction/) | [**Discussions**](https://github.com/push-in/pam/discussions) | [**Contributing**](CONTRIBUTING.md) |
 | --- | --- | --- |
 | Guides, API and recipes | Ask, share, show what you built | How to set up, test and send a change |
 

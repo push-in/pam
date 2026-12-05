@@ -9,15 +9,18 @@
         "php",
         "skeleton"
     ],
-    "homepage": "https://github.com/push-in/pam",
+    "homepage": "https://pamphp.com/packages/skeleton/",
     "support": {
+        "docs": "https://pamphp.com/packages/skeleton/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/nimbus-skeleton"
     },
     "require": {
         "php": "^8.5",
         "pushinbr/arcano": "^0.2.9",
-        "pushinbr/nimbus": "^0.7",
+        "pushinbr/nimbus": "^0.8",
+        "pushinbr/nimbus-otel": "^0.8",
+        "pushinbr/nimbus-sentry": "^0.8",
         "pushinbr/pam-http-psr": "^1.0",
         "pushinbr/pam-socket": "^1.1"
     },

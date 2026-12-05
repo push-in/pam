@@ -258,8 +258,10 @@ As violações usam o enum inteiro `QueryBudgetViolation`, estável para relató
 Proteja os papéis que pertencem a um tenant uma vez no boot:
 
 ```php
-$arcano->protectTenant(Order::class);              // coluna tenant_id
-$arcano->protectTenant(Invoice::class, 'company_id');
+use Nimbus\Tenancy\ArcanoTenancy;                 // pushinbr/nimbus-tenancy
+
+ArcanoTenancy::protect($arcano, Order::class);              // coluna tenant_id
+ArcanoTenancy::protect($arcano, Invoice::class, 'company_id');
 ```
 
 Os selects ficam limitados ao tenant atual, entidades novas recebem a chave dele, e leitura e escrita falham sem um `TenantContext` ativo (resolvido pelo `ResolveTenantMiddleware`).

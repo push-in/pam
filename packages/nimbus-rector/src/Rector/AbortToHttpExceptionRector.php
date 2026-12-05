@@ -28,7 +28,7 @@ use Symplify\RuleDocGenerator\ValueObject\RuleDefinition;
 final class AbortToHttpExceptionRector extends AbstractRector
 {
     /** HTTP status => [ProblemCode case, default message]. */
-    private const array STATUSES = [
+    private const STATUSES = [
         401 => ['Unauthenticated', 'Unauthenticated.'],
         403 => ['Forbidden', 'Forbidden.'],
         404 => ['NotFound', 'Not Found.'],

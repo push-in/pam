@@ -171,7 +171,38 @@ jobs:
           tools: composer:v2
       - name: Configure the package-scoped mirror key
         env:
-          DEPLOY_KEY: ${{ secrets[matrix.deploySecret] }}
+          # Explicit references: indexing the secrets context dynamically would expose every
+          # repository and organization secret to the runner. Every deploySecret
+          # of packages/packages.json must appear here (package-release.sh validate).
+          DEPLOY_KEY: >-
+            ${{
+            matrix.deploySecret == 'PAM_CORE_API_DEPLOY_KEY' && secrets.PAM_CORE_API_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_DEPLOY_KEY' && secrets.NIMBUS_DEPLOY_KEY
+            || matrix.deploySecret == 'PAM_SOCKET_DEPLOY_KEY' && secrets.PAM_SOCKET_DEPLOY_KEY
+            || matrix.deploySecret == 'PAM_HTTP_PSR_DEPLOY_KEY' && secrets.PAM_HTTP_PSR_DEPLOY_KEY
+            || matrix.deploySecret == 'PAM_HTTP_TESTING_DEPLOY_KEY' && secrets.PAM_HTTP_TESTING_DEPLOY_KEY
+            || matrix.deploySecret == 'PAM_PSR_BRIDGE_DEPLOY_KEY' && secrets.PAM_PSR_BRIDGE_DEPLOY_KEY
+            || matrix.deploySecret == 'PAM_TESTING_DEPLOY_KEY' && secrets.PAM_TESTING_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_SKELETON_DEPLOY_KEY' && secrets.NIMBUS_SKELETON_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_RECTOR_DEPLOY_KEY' && secrets.NIMBUS_RECTOR_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_ADMIN_DEPLOY_KEY' && secrets.NIMBUS_ADMIN_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_BROADCASTING_DEPLOY_KEY' && secrets.NIMBUS_BROADCASTING_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_NOTIFICATIONS_PUSH_DEPLOY_KEY' && secrets.NIMBUS_NOTIFICATIONS_PUSH_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_NOTIFICATIONS_WEBHOOK_DEPLOY_KEY' && secrets.NIMBUS_NOTIFICATIONS_WEBHOOK_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_OPENAPI_DEPLOY_KEY' && secrets.NIMBUS_OPENAPI_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_OTEL_DEPLOY_KEY' && secrets.NIMBUS_OTEL_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_PROFILER_DEPLOY_KEY' && secrets.NIMBUS_PROFILER_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_REDIS_DEPLOY_KEY' && secrets.NIMBUS_REDIS_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_SENTRY_DEPLOY_KEY' && secrets.NIMBUS_SENTRY_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_SOCIALITE_DEPLOY_KEY' && secrets.NIMBUS_SOCIALITE_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_TENANCY_DEPLOY_KEY' && secrets.NIMBUS_TENANCY_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_VIEW_DEPLOY_KEY' && secrets.NIMBUS_VIEW_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_PERMISSION_DEPLOY_KEY' && secrets.NIMBUS_PERMISSION_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_2FA_DEPLOY_KEY' && secrets.NIMBUS_2FA_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_AUDIT_DEPLOY_KEY' && secrets.NIMBUS_AUDIT_DEPLOY_KEY
+            || matrix.deploySecret == 'NIMBUS_FULL_DEPLOY_KEY' && secrets.NIMBUS_FULL_DEPLOY_KEY
+            || ''
+            }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

@@ -42,6 +42,7 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
           queries: security-extended
       - name: Install the C toolchain and the PHP Embed SDK
         if: matrix.build-mode == 'manual'

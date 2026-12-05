@@ -6,6 +6,8 @@
 
 Boot Laravel once. Keep Octane's trusted lifecycle. Let PAM own the runtime.
 
+[Documentation](https://pamphp.com/laravel/octane/)
+
 </div>
 
 PAM Octane connects PAM's native HTTP transport directly to Laravel Octane's
@@ -44,7 +46,7 @@ and the bridge from inside the Laravel application:
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 60 --max-filesize 1048576 -fsSL \
-    https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+    https://pamphp.com/install | sh
 
 pam doctor
 cd my-laravel-app

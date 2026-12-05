@@ -54,6 +54,9 @@ export default defineConfig({
         items: [
           { text: 'Autenticação', link: '/autenticacao' },
           { text: 'Autorização (Gate e policies)', link: '/autorizacao' },
+          { text: 'Papéis e permissões', link: '/permissoes' },
+          { text: 'Dois fatores e passkeys', link: '/dois-fatores' },
+          { text: 'Auditoria', link: '/auditoria' },
           { text: 'Hash, Crypt e cabeçalhos', link: '/seguranca' },
         ],
       },
@@ -84,6 +87,7 @@ export default defineConfig({
           { text: 'Deploy', link: '/deploy' },
           { text: 'Operação em produção', link: '/operacao' },
           { text: 'Desempenho', link: '/desempenho' },
+          { text: 'Núcleo enxuto e pacotes', link: '/core-enxuto' },
           { text: 'Migração do Laravel', link: '/migracao-laravel' },
           { text: 'Regras Rector', link: 'https://github.com/push-in/pam/tree/main/packages/nimbus-rector' },
         ],

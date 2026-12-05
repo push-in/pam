@@ -29,14 +29,14 @@ use Symplify\RuleDocGenerator\ValueObject\RuleDefinition;
  */
 final class RouteFacadeToRouterRector extends AbstractRector
 {
-    private const array FACADES = ['Illuminate\Support\Facades\Route', 'Route'];
+    private const FACADES = ['Illuminate\Support\Facades\Route', 'Route'];
 
-    private const array METHODS = [
+    private const METHODS = [
         'get', 'post', 'put', 'patch', 'delete', 'options', 'head',
         'prefix', 'middleware', 'resource', 'apiResource',
     ];
 
-    private const array AUTH_MIDDLEWARE = ['auth', 'auth:sanctum', 'auth:api'];
+    private const AUTH_MIDDLEWARE = ['auth', 'auth:sanctum', 'auth:api'];
 
     public function getRuleDefinition(): RuleDefinition
     {

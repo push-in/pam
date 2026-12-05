@@ -13,5 +13,15 @@
         <!-- Nimbus' PHPStan extension (phpstan/src) implements interfaces that ship only
              inside phpstan.phar, which BetterReflection cannot read. Not public API. -->
         <ignored-regex>#"PHPStan\\[A-Za-z\\]+" could not be found in the located source#</ignored-regex>
+        <!-- 0.8: the optional integrations moved to the pushinbr/nimbus-* packages with the same
+             namespaces (CHANGELOG 0.8.0, UPGRADE.md "From 0.7 to 0.8"). -->
+        <ignored-regex>#Nimbus\\(Admin|Broadcasting|OpenApi|Profiler|Redis|Sentry|Telemetry|Tenancy|View|Auth\\OAuth|Notifications\\Push|Notifications\\Webhook)\\#</ignored-regex>
+        <ignored-regex>#Nimbus\\(Jobs\\RedisJobQueue|Scheduling\\RedisSchedulerLock|Middleware\\ResolveTenantMiddleware|Database\\ArcanoTenantScope|Database\\ArcanoTenantMapper|Testing\\Broadcast)\b#</ignored-regex>
+        <ignored-regex>#Nimbus\\App\#(openApi|docs)\(\)#</ignored-regex>
+        <ignored-regex>#Nimbus\\Database\\ArcanoManager\#protectTenant\(\)#</ignored-regex>
+        <ignored-regex>#Nimbus\\Testing\\TestCase\#fakeBroadcasts\(\)#</ignored-regex>
+        <ignored-regex>#\#(toPush|toWebhook)\(\)( \(inherited from Nimbus\\Notifications\\Notification\))? was removed#</ignored-regex>
+        <ignored-regex>#Nimbus\\Metrics\\RequestMetrics\#__construct\(\)#</ignored-regex>
+        <ignored-regex>#Nimbus\\Auth\\AuthRoutes\#__construct\(\)#</ignored-regex>
     </baseline>
 </roave-bc-check>
