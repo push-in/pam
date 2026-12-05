@@ -13,7 +13,8 @@
 #   --launcher PATH  Rust launcher, used for the Rust servers (default ~/.local/bin/pam)
 #   --rounds N       rounds (default 5)
 #   --phases LIST    comma list (default all): size,http,h2c,h3,tls,ws,wsidle,admin,
-#                    ingress,laravel,script,tool,ops,mem
+#                    ingress,laravel,stacks,script,tool,ops,mem (stacks: Laravel on
+#                    PHP-FPM + nginx and Octane/FrankenPHP in Docker against Rust and C)
 #   --duration S     wrk/h2bench/wsbench seconds per measurement (default 3)
 #   --quick          validation pass: 1 s runs, short hyperfine, fewer idle connections
 #   --out DIR        output directory (default ~/.cache/pam-rustless-bench/results/<UTC time>)
@@ -30,6 +31,9 @@
 # LARAVEL_ROUTES="text db" OPS_WORKERS=4 WS_IDLE_CONNS=5000 HTTP_IDLE_CONNS=2000
 # HF_WARMUP=3 HF_RUNS=12 TOOL_WARMUP=2 TOOL_RUNS=10 BENCH_PORT=19180 H3=auto|0
 # LARAVEL_APP=DIR (default ~/.cache/pam-rustless-bench/laravel, built by laravel/setup.sh).
+# STACKS_APP=DIR (default ~/.cache/pam-rustless-bench/laravel-stacks, setup.sh --octane)
+# STACKS_CPUS=1,3,6,8 FPM_IMAGE=php:8.5.13-fpm NGINX_IMAGE=nginx:1-alpine
+# OCTANE_IMAGE=pam-bench-frankenphp:1.14.0-php8.5.13 (laravel/stacks/frankenphp.Dockerfile).
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -40,7 +44,7 @@ C_BIN=""
 RUST_BIN=$HOME/.local/share/pam/v2.2.27-linux-x86_64/bin/pam
 LAUNCHER=$HOME/.local/bin/pam
 ROUNDS=5
-PHASES=size,http,h2c,h3,tls,ws,wsidle,admin,ingress,laravel,script,tool,ops,mem
+PHASES=size,http,h2c,h3,tls,ws,wsidle,admin,ingress,laravel,stacks,script,tool,ops,mem
 DUR=3
 QUICK=0
 OUT=""
@@ -55,7 +59,7 @@ while [ $# -gt 0 ]; do
         --duration) DUR=$2; shift ;;
         --quick) QUICK=1 ;;
         --out) OUT=$2; shift ;;
-        -h | --help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -99,6 +103,12 @@ NICE=${BENCH_NICE:-0}
 GATE_LOAD=${GATE_LOAD:-10}
 GATE_WAIT=${GATE_WAIT:-300}
 LARAVEL_APP=${LARAVEL_APP:-$BENCH_CACHE/laravel}
+STACKS_APP=${STACKS_APP:-$BENCH_CACHE/laravel-stacks}
+STACKS_CPUS=${STACKS_CPUS:-1,3,6,8}
+FPM_IMAGE=${FPM_IMAGE:-php:8.5.13-fpm}
+NGINX_IMAGE=${NGINX_IMAGE:-nginx:1-alpine}
+OCTANE_IMAGE=${OCTANE_IMAGE:-pam-bench-frankenphp:1.14.0-php8.5.13}
+FPM_PORT=$((PORT + 4))
 H3=${H3:-auto}
 H3_IMAGE=${H3_IMAGE:-pam-h2load-h3:local}
 
@@ -199,8 +209,8 @@ stop_server() {
     wait "$pid" 2> /dev/null
     return 0
 }
-trap 'stop_server' EXIT
-trap 'stop_server; exit 130' INT TERM
+trap 'stop_server; stack_down' EXIT
+trap 'stop_server; stack_down; exit 130' INT TERM
 
 app_copy() { # app name -> fresh copy in WORK
     local d=$WORK/apps/$1
@@ -522,6 +532,137 @@ phase_laravel() {
     done
 }
 
+# ---- Laravel stacks: PHP-FPM + nginx and Octane/FrankenPHP (Docker) against
+# Rust and C `pam`, on one app (laravel/setup.sh --octane) and one CPU budget:
+# every stack is pinned to STACKS_CPUS (default 1,3,6,8: four physical cores);
+# the containers also get --cpus=4 --cpu-shares=256 --memory=4g. Memory is
+# measured with the server idle after the routes: PSS of the process tree for
+# `pam`, `docker stats` (cgroup usage) summed over the containers otherwise.
+
+STACKS_STATE=""
+STACK_CONTAINERS=()
+stacks_check() {
+    [ -n "$STACKS_STATE" ] && return
+    STACKS_STATE=0
+    if ! timeout 10 docker info > /dev/null 2>&1; then
+        note "stacks not measured: docker unavailable"
+        return
+    fi
+    local img
+    for img in "$FPM_IMAGE" "$NGINX_IMAGE" "$OCTANE_IMAGE"; do
+        if ! timeout 10 docker image inspect "$img" > /dev/null 2>&1; then
+            note "stacks not measured: docker image $img unavailable (laravel/stacks/frankenphp.Dockerfile builds the Octane one)"
+            return
+        fi
+    done
+    if [ ! -f "$STACKS_APP/.bench-ready" ]; then
+        if ! "$HERE/laravel/setup.sh" --octane "$STACKS_APP" >> "$LOGS/laravel-setup.log" 2>&1; then
+            note "stacks not measured: setup failed (see logs/laravel-setup.log)"
+            return
+        fi
+    fi
+    STACKS_STATE=1
+}
+
+# docker_up NAME ARGS...: one container of a stack, removed by stack_down.
+docker_up() {
+    local name=$1
+    shift
+    timeout 10 docker rm -f "$name" > /dev/null 2>&1
+    STACK_CONTAINERS+=("$name")
+    timeout 60 docker run -d --name "$name" --network host --user "$(id -u):$(id -g)" \
+        --cpuset-cpus="$STACKS_CPUS" --cpus=4 --cpu-shares=256 --memory=4g --memory-swap=4g \
+        -v "$STACKS_APP:$STACKS_APP" -v "$HERE/laravel/stacks/php.ini:/usr/local/etc/php/conf.d/zz-bench.ini:ro" \
+        "$@" > /dev/null 2>> "$LOGS/docker.log"
+}
+
+stack_down() {
+    local name
+    for name in "${STACK_CONTAINERS[@]}"; do
+        timeout 10 docker logs "$name" >> "$LOGS/stack-$name.log" 2>&1
+        timeout 30 docker rm -f "$name" > /dev/null 2>&1
+    done
+    STACK_CONTAINERS=()
+    stop_server
+}
+
+# stack_up IMPL WORKERS: c and rust as in phase_laravel; fpm and octane in Docker.
+stack_up() {
+    local impl=$1 w=$2 conf=$WORK/stacks
+    case $impl in
+        c | rust)
+            SERVER_CPUS=$STACKS_CPUS start_server "$impl" "$STACKS_APP" "stacks-w$w" start pam.php --workers "$w"
+            ;;
+        fpm)
+            mkdir -p "$conf/fpm.d"
+            sed -e "s#@APP@#$STACKS_APP#g" -e "s#@PORT@#$PORT#g" -e "s#@FPM_PORT@#$FPM_PORT#g" \
+                "$HERE/laravel/stacks/nginx.conf" > "$conf/nginx.conf"
+            printf '[global]\nerror_log = /proc/self/fd/2\ndaemonize = no\n[www]\nlisten = 127.0.0.1:%s\npm = static\npm.max_children = %s\nclear_env = no\ncatch_workers_output = yes\n' \
+                "$FPM_PORT" "$w" > "$conf/fpm.d/www.conf"
+            docker_up pam-bench-fpm -v "$conf/fpm.d:/usr/local/etc/php-fpm.d:ro" "$FPM_IMAGE" php-fpm &&
+                docker_up pam-bench-nginx -v "$conf/nginx.conf:/etc/nginx/nginx.conf:ro" --entrypoint nginx \
+                    "$NGINX_IMAGE" -g 'daemon off;'
+            ;;
+        octane)
+            docker_up pam-bench-octane -w "$STACKS_APP" -e XDG_CONFIG_HOME=/tmp/caddy -e XDG_DATA_HOME=/tmp/caddy \
+                "$OCTANE_IMAGE" php artisan octane:frankenphp --host=127.0.0.1 --port="$PORT" \
+                --admin-port="$((PORT + 3))" --workers="$w"
+            ;;
+    esac
+}
+
+# stack_wait URL: up to 30 s for a 2xx (containers have no SERVER_PID)
+stack_wait() {
+    local i
+    for i in $(seq 1 300); do
+        curl -s -o /dev/null --max-time 1 -f "$1" && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+stack_mem_mb() {
+    local impl=$1 name total=0 v
+    case $impl in
+        c | rust)
+            v=$(tree_kb "$SERVER_PID")
+            awk -v k="${v##* }" 'BEGIN{printf "%.1f", k/1024}'
+            ;;
+        *)
+            for name in "${STACK_CONTAINERS[@]}"; do
+                v=$(timeout 30 docker stats --no-stream --format '{{.MemUsage}}' "$name" | awk '{
+                    v = $1; m = 1
+                    if (v ~ /GiB$/) m = 1024; else if (v ~ /KiB$/) m = 1 / 1024; else if (v ~ /B$/ && v !~ /iB$/) m = 1 / 1048576
+                    gsub(/[A-Za-z]+$/, "", v); printf "%.3f", v * m }')
+                total=$(awk -v a="$total" -v b="${v:-0}" 'BEGIN{print a + b}')
+            done
+            awk -v t="$total" 'BEGIN{printf "%.1f", t}'
+            ;;
+    esac
+}
+
+phase_stacks() {
+    local impl=$1 w r route
+    stacks_check
+    [ "$STACKS_STATE" = 1 ] || return 0
+    for w in $LARAVEL_WORKERS; do
+        if ! stack_up "$impl" "$w" || ! stack_wait "http://127.0.0.1:$PORT/api/text"; then
+            note "stacks $impl w$w did not start"
+            stack_down
+            continue
+        fi
+        for route in $LARAVEL_ROUTES; do
+            gate
+            wrk_warm "http://127.0.0.1:$PORT/api/$route"
+            r=$(wrk_run "http://127.0.0.1:$PORT/api/$route")
+            emit stacks "$impl" "$w" "$route" $r
+        done
+        sleep 2
+        emit stacks "$impl" "$w" mem-mb "$(stack_mem_mb "$impl")" - - 0
+        stack_down
+    done
+}
+
 # Rust bare binary with the launcher's environment, as shell assignments.
 RUST_ENV="PAM_HOME=$(printf %q "$RUST_ROOT/share/pam") PAM_EXTENSION_DIR=$(printf %q "$RUST_ROOT/lib/php/extensions") PHPRC=$(printf %q "$RUST_ROOT/etc/php.ini") PHP_INI_SCAN_DIR=$(printf %q "$RUST_ROOT/etc/conf.d") PATH=$(printf %q "$RUST_ROOT/bin:$PATH")"
 
@@ -645,17 +786,18 @@ phase_size() {
 
 # ---- main --------------------------------------------------------------------
 
+has_phase() { [[ ",$PHASES," == *",$1,"* ]]; }
 build_tools
 {
     echo "# pam rustless benchmark $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "# c: $C_BIN ($("$C_BIN" --version 2>&1 | head -n 1))"
     echo "# rust: $RUST_BIN ($("$LAUNCHER" --version 2>&1 | head -n 1)), launcher $LAUNCHER"
     echo "# git: $(git -C "$REPO" rev-parse --short HEAD 2> /dev/null) rounds=$ROUNDS duration=${DUR}s quick=$QUICK phases=$PHASES"
-    echo "# cpus: server $SERVER_CPUS client $CLIENT_CPUS nice +$NICE; $(nproc) threads; governor $(cat /sys/devices/system/cpu/cpu1/cpufreq/scaling_governor 2> /dev/null)"
+    echo "# cpus: server $SERVER_CPUS (stacks $STACKS_CPUS) client $CLIENT_CPUS nice +$NICE; $(nproc) threads; governor $(cat /sys/devices/system/cpu/cpu1/cpufreq/scaling_governor 2> /dev/null) epp $(cat /sys/devices/system/cpu/cpu1/cpufreq/energy_performance_preference 2> /dev/null)"
+    has_phase stacks && echo "# stacks: $FPM_IMAGE, $NGINX_IMAGE, $OCTANE_IMAGE (Octane --max-requests default 500), app $STACKS_APP"
     echo "# tools: $(wrk --version 2>&1 | head -n 1 | cut -d' ' -f1-2), $(hyperfine --version)"
 } | tee -a "$RAW"
 
-has_phase() { [[ ",$PHASES," == *",$1,"* ]]; }
 ROUND=0
 if has_phase size; then phase_size; fi
 for ROUND in $(seq 1 "$ROUNDS"); do
@@ -667,6 +809,12 @@ for ROUND in $(seq 1 "$ROUNDS"); do
             "phase_$phase" "$impl"
         done
     done
+    # Laravel stacks: C, Rust, FPM and Octane, the first one rotating by round
+    if has_phase stacks; then
+        note "start stacks round $ROUND $(date -u +%H:%M:%S) load $(loadavg)"
+        stacks=(c rust fpm octane)
+        for i in 0 1 2 3; do phase_stacks "${stacks[$(((i + ROUND - 1) % 4))]}"; done
+    fi
     # one-shot phases rotate C, Rust binary and launcher inside hyperfine
     for phase in script tool; do
         has_phase "$phase" || continue

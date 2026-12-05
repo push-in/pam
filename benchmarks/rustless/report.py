@@ -7,7 +7,9 @@ Lines with a 1-minute load above --max-load are dropped. Each table cell is the
 median over the kept rounds. "C adv." is C/Rust where higher is better
 (throughput) and Rust/C where lower is better (time, memory, size): above 1.00x
 C is better. Rows where C is not better (advantage below 1.02x, or a worse p50
-or p99) are marked ** and listed at the end.
+or p99) are marked ** and listed at the end. The `stacks` phase (Laravel on C,
+Rust, PHP-FPM + nginx and Octane/FrankenPHP) gets its own tables, with C against
+each of the other three.
 """
 
 import argparse
@@ -25,6 +27,7 @@ PHASES = OrderedDict([
     ("admin", ("Admin plane (`--admin-address`, wrk -t4 -c64, one connection per request)", "req/s", True, True)),
     ("ingress", ("Ingress (`--ingress-address --pool web=N@*`; h2c: C proxies to the pool, Rust answers 503 without reaching it)", "req/s", True, True)),
     ("laravel", ("Laravel 13 benchmark app (`pam start pam.php`, local SQLite, wrk -t2 -c64)", "req/s", True, True)),
+    ("stacks", ("Laravel stacks (same app with laravel/octane, every stack on the same 4 CPUs, wrk -t2 -c64)", "req/s", True, True)),
     ("ops", ("`pam start` operations (ms)", "ms", False, False)),
     ("mem", ("Memory (MB, server process tree; KB per idle keep-alive HTTP connection)", "MB", False, False)),
     ("script", ("Scripts (hyperfine median, ms)", "ms", False, False)),
@@ -54,6 +57,47 @@ def fmt(value, unit):
     if unit == "ms":
         return "%.3f" % value if value < 100 else "%.1f" % value
     return "%.2f" % value if value < 10 else "%.1f" % value
+
+
+STACKS = (("c", "C pam"), ("rust", "Rust pam"), ("fpm", "PHP-FPM + nginx"), ("octane", "Octane + FrankenPHP"))
+
+
+def stacks_tables(title, rows, losses):
+    """Throughput/latency and idle memory of the four Laravel stacks."""
+    out = ["## " + title, ""]
+    cols = ["Workers", "Route"] + [n + " req/s" for _, n in STACKS] + ["C/Rust", "C/Octane", "C/FPM", "n"]
+    out += ["| " + " | ".join(cols) + " |", "|---:|---|" + "---:|" * (len(cols) - 2)]
+    lat = ["| Workers | Route | " + " | ".join(n + " p50 / p99 ms" for _, n in STACKS) + " | errors C/R/FPM/Oct |",
+           "|---:|---|" + "---:|" * (len(STACKS) + 1)]
+    mem = ["| Workers | " + " | ".join(n + " MB" for _, n in STACKS) + " |", "|---:|" + "---:|" * len(STACKS)]
+    for (scenario, workers), cells in rows.items():
+        med = {k: {f: median(cells[k][f]) if k in cells else None for f in ("v", "p50", "p99")} for k, _ in STACKS}
+        if scenario == "mem-mb":
+            mem.append("| %s | %s |" % (workers, " | ".join(fmt(med[k]["v"], "MB") for k, _ in STACKS)))
+            continue
+        ratios, reasons = [], []
+        for other, name in (("rust", "Rust"), ("octane", "Octane"), ("fpm", "FPM")):
+            a, b = med["c"]["v"], med[other]["v"]
+            r = a / b if a and b else None
+            ratios.append("-" if r is None else "%.2fx" % r)
+            if r is not None and r < TIE:
+                reasons.append("%s %.2fx" % (name, r))
+            for key in ("p50", "p99"):
+                x, y = med["c"][key], med[other][key]
+                if x is not None and y is not None and x > y * TIE:
+                    reasons.append("%s %s %.3f vs %.3f ms" % (name, key, x, y))
+        label = scenario + (" **" if reasons else "")
+        if reasons:
+            losses.append("stacks `%s` w%s: %s" % (scenario, workers, "; ".join(reasons)))
+        n = "/".join(str(len(cells[k]["v"])) if k in cells else "0" for k, _ in STACKS)
+        out.append("| %s | %s | %s | %s | %s |" % (workers, label, " | ".join(fmt(med[k]["v"], "req/s") for k, _ in STACKS),
+                                                    " | ".join(ratios), n))
+        errs = "/".join(str(int(sum(cells[k]["err"]))) if k in cells else "0" for k, _ in STACKS)
+        lat.append("| %s | %s | %s | %s |" % (workers, scenario, " | ".join(
+            "%s / %s" % (fmt(med[k]["p50"], "ms"), fmt(med[k]["p99"], "ms")) for k, _ in STACKS), errs))
+    out += [""] + lat + ["", "Idle memory after the routes (PSS of the `pam` process tree; cgroup usage from"
+                         " `docker stats`, summed over nginx and PHP-FPM):", ""] + mem + [""]
+    return out
 
 
 def main():
@@ -96,6 +140,9 @@ def main():
     for phase, (title, unit, higher, latency) in PHASES.items():
         rows = data.get(phase)
         if not rows:
+            continue
+        if phase == "stacks":
+            out += stacks_tables(title, rows, losses)
             continue
         launcher = any("launcher" in cells for cells in rows.values())
         cols = ["Scenario", "Workers", "C", "Rust"]

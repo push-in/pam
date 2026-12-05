@@ -12,7 +12,9 @@ Round 4 (2026-12-05, `norust/remove-rust`, no Rust in the tree), C against
 the Rust 2.2.27 binary: faster on every served-traffic row (HTTP/1.1,
 h2c, HTTP/3, TLS, WebSocket, admin, ingress, Laravel, scripts, all 71
 tooling commands, `pam start` operations), less memory everywhere, and a
-0.95 MB `bin/pam`. Details in "Round 4" below.
+0.95 MB `bin/pam`. Laravel on the same 4 CPUs: C `pam` is 1.30x to 1.50x
+Octane/FrankenPHP and 3.42x to 3.71x PHP-FPM + nginx, with lower p50 and p99
+than both; PHP-FPM still uses less memory. Details in "Round 4" below.
 
 Round 3 (2026-12-03, `a7539fff`), C against the Rust 2.2.27 binary:
 
@@ -117,9 +119,10 @@ lower than round 3 on both sides; the ratios are what compares.
   whose own HTTP/1.1 limit is 87k req/s. Against Rust's best served ingress
   traffic (HTTP/1.1, 57,016 req/s) C's h2c is 1.48x; at 4 workers C's
   served h2c beats Rust's 503s too (1.05x).
-- PHP-FPM + nginx and Octane/FrankenPHP were not measured again (they run
-  in Docker); round 1 has them: C `pam` about 4x FPM and 1.4x to 1.6x
-  Octane.
+- Laravel stacks, measured again (see "Laravel stacks (round 4)"): C `pam`
+  1.30x to 1.50x Octane/FrankenPHP and 3.42x to 3.71x PHP-FPM + nginx, with
+  lower p50 and p99 on every row; idle memory 88–106 MB against Octane's
+  132–140 MB and PHP-FPM's 55–66 MB (FPM is the one stack that uses less).
 
 #### HTTP/1.1 keep-alive (`apps/http`, wrk -t2 -c64; `close` sends Connection: close)
 
@@ -252,6 +255,68 @@ lower than round 3 on both sides; the ratios are what compares.
 | engine | - | 53.2 | - | - | 0/0 | 1/0 |
 | share-icu | - | 29.5 | - | - | 0/0 | 1/0 |
 | bundle | - | 118.8 | 135.8 | 1.14x | 0/0 | 1/1 |
+
+### Laravel stacks (round 4): PHP-FPM vs Octane vs Rust `pam` vs C `pam`
+
+Measured on 2026-12-05 at `64bacb2d` with `benchmarks/rustless/run.sh --c
+c/build-pgo/bin/pam --phases stacks --rounds 5` (the round 1 roles in the
+harness now; raw lines and report:
+`benchmarks/rustless/results/2026-12-05-stacks-raw.txt` and
+`-stacks-report.md`). Medians of 5 rounds, 3 s per measurement after a 1 s
+warm-up, wrk -t2 -c64 on CPUs 0,5,10,11, the stack started first rotating
+each round. CPU governor `powersave` (intel_pstate, EPP
+`balance_performance`, turbo on), load under 5.3 on every line, no errors.
+
+- One app for all four stacks: the round 4 Laravel 13.45 app plus
+  laravel/octane 2.26 (`benchmarks/rustless/laravel/setup.sh --octane`),
+  routes `/api/text` and `/api/db` (Eloquent on the 1000-row SQLite file).
+- One CPU budget: every stack is pinned to CPUs 1,3,6,8 (four physical
+  cores), because the Docker stacks run with `--cpus=4 --cpu-shares=256
+  --memory=4g`; `pam` gets the same four CPUs through `taskset`. (The raw
+  header's `server 1-4,6-9` is the other phases' set; the stacks phase does
+  not use it.) Absolute numbers are therefore not comparable with the
+  8-CPU Laravel table above.
+- PHP 8.5.13 everywhere, OPcache with `validate_timestamps=0` and the
+  tracing JIT (128M), as `pam start` sets it
+  (`benchmarks/rustless/laravel/stacks/php.ini`).
+- PHP-FPM + nginx: `php:8.5.13-fpm` (NTS, `pm = static`, `max_children` =
+  workers) behind `nginx:1-alpine` (1.31.10, one FastCGI connection per
+  request, access log off), host network.
+- Octane + FrankenPHP: `dunglas/frankenphp:1.14.0-php8.5.13` plus `pcntl`
+  (`laravel/stacks/frankenphp.Dockerfile`), `php artisan octane:frankenphp
+  --workers N` with Octane's default `--max-requests` (500), as in round 1.
+- Rust `pam` 2.2.27 (through its launcher) and C `pam` (`c/build-pgo`):
+  `pam start pam.php --workers N`.
+- The FPM variant with upstream keep-alive of round 1 was not measured again.
+
+| Workers | Route | C pam req/s | Rust pam req/s | PHP-FPM + nginx req/s | Octane + FrankenPHP req/s | C/Rust | C/Octane | C/FPM |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 | text | 8,203 | 7,483 | 2,210 | 5,451 | 1.10x | 1.50x | 3.71x |
+| 4 | db | 5,671 | 5,270 | 1,656 | 4,089 | 1.08x | 1.39x | 3.42x |
+| 8 | text | 8,057 | 7,294 | 2,208 | 5,578 | 1.10x | 1.44x | 3.65x |
+| 8 | db | 5,656 | 5,154 | 1,648 | 4,355 | 1.10x | 1.30x | 3.43x |
+
+| Workers | Route | C pam p50 / p99 ms | Rust pam p50 / p99 ms | PHP-FPM + nginx p50 / p99 ms | Octane + FrankenPHP p50 / p99 ms |
+|---:|---|---:|---:|---:|---:|
+| 4 | text | 7.22 / 9.28 | 7.81 / 14.11 | 28.64 / 31.29 | 11.64 / 16.31 |
+| 4 | db | 10.87 / 13.66 | 10.92 / 20.81 | 38.17 / 40.45 | 15.40 / 19.81 |
+| 8 | text | 6.82 / 14.60 | 8.13 / 16.71 | 28.66 / 31.95 | 11.11 / 23.36 |
+| 8 | db | 11.16 / 18.81 | 12.29 / 23.01 | 38.23 / 43.07 | 14.35 / 26.09 |
+
+Idle memory after the routes (MB; PSS of the `pam` process tree, `docker
+stats` cgroup usage for the Docker stacks, nginx plus PHP-FPM summed):
+
+| Workers | C pam | Rust pam | PHP-FPM + nginx | Octane + FrankenPHP |
+|---:|---:|---:|---:|---:|
+| 4 | 87.8 | 125.2 | 54.8 | 131.7 |
+| 8 | 106.4 | 153.0 | 66.0 | 140.0 |
+
+- C is ahead of every stack on throughput, p50 and p99 in every row.
+- With 4 CPUs, 8 workers do not add throughput for any stack: the CPUs are
+  the limit.
+- Where C is not better: memory against PHP-FPM (1.6x as much), as in
+  round 1. FPM's workers hold no application between requests; `pam` and
+  Octane keep Laravel booted in every worker.
 
 ## Round 3 (2026-12-03): every scenario, after the tooling port and the bundle split
 
@@ -895,7 +960,9 @@ Other builds, for reference:
     92 MB.
   - The repo's `runtime/android` is 55 MB.
 
-## Laravel: PHP-FPM vs Octane vs Rust `pam` vs C `pam`
+## Laravel: PHP-FPM vs Octane vs Rust `pam` vs C `pam` (round 1)
+
+Round 4 measured these stacks again; see "Laravel stacks (round 4)".
 
 The app:
 

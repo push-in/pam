@@ -3,11 +3,15 @@
 # ~/.cache/pam-rustless-bench/laravel): Laravel 13 skeleton + pushinbr/pam-laravel,
 # the overlay (controller, model, routes/api.php, pam.php), a throwaway SQLite
 # file with 1000 rows, production .env, optimized autoloader and Laravel caches.
-#   benchmarks/rustless/laravel/setup.sh [DIR]
+#   benchmarks/rustless/laravel/setup.sh [--octane] [DIR]
+# --octane also installs laravel/octane (the app every stack of run.sh's `stacks`
+# phase serves: PHP-FPM, Octane/FrankenPHP, Rust and C `pam`).
 # Needs network on the first run (composer). Uses the host `php` for composer
 # and artisan. Never touches any database but DIR/database/bench.sqlite.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
+OCTANE=0
+if [ "${1:-}" = --octane ]; then OCTANE=1; shift; fi
 DIR=${1:-${BENCH_CACHE:-$HOME/.cache/pam-rustless-bench}/laravel}
 if [ -f "$DIR/.bench-ready" ]; then
     echo "laravel app ready: $DIR"
@@ -19,6 +23,7 @@ export COMPOSER_NO_INTERACTION=1
 composer create-project --no-scripts --prefer-dist --quiet laravel/laravel:^13.0 "$DIR"
 cd "$DIR"
 composer require --no-scripts --quiet pushinbr/pam-laravel
+if [ "$OCTANE" = 1 ]; then composer require --no-scripts --quiet laravel/octane; fi
 cp -a "$HERE/overlay/." "$DIR/"
 # Laravel 11+ skeletons register no API routes: add routes/api.php (prefix /api).
 if ! grep -q "routes/api.php" bootstrap/app.php; then
