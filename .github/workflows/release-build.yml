@@ -228,15 +228,17 @@ jobs:
           test "$(c/build/bin/pam --version)" = "pam ${PAM_VERSION#v}"
       - name: Test the C core on macOS
         run: |
-          # GNU-style sha256sum for the pinned-download checks of the
-          # HTTP/3 curl and OpenSSL builders.
-          if ! command -v sha256sum >/dev/null; then
-            mkdir -p "${RUNNER_TEMP}/shim"
-            printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"${RUNNER_TEMP}/shim/sha256sum"
-            chmod 0755 "${RUNNER_TEMP}/shim/sha256sum"
-            export PATH="${RUNNER_TEMP}/shim:${PATH}"
-            printf '%s\n' "${RUNNER_TEMP}/shim" >>"${GITHUB_PATH}"
+          # The end-to-end harness and the pinned-download checks use GNU
+          # coreutils (tests/e2e/README.md): timeout, date +%s%N, sha256sum.
+          # Only this step and the packaged smoke see them, not the packaging.
+          if ! gnubin="$(brew --prefix coreutils 2>/dev/null)/libexec/gnubin" || [ ! -x "${gnubin}/timeout" ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install coreutils
+            gnubin="$(brew --prefix coreutils)/libexec/gnubin"
           fi
+          printf 'PAM_GNUBIN=%s\n' "${gnubin}" >>"${GITHUB_ENV}"
+          export PATH="${gnubin}:${PATH}"
+          timeout 5 true
+          test "$(date +%N)" != N
           PHP_SDK="${PAM_MACOS_PHP_SDK}" scripts/build-c.sh edge-test data-test cluster-test control-test ws-test
           CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")"
           printf 'CURL_H3=%s\n' "${CURL_H3}" >>"${GITHUB_ENV}"
@@ -262,7 +264,7 @@ jobs:
           # the build tree) serves HTTP/1.1, workers, h2 and HTTP/3.
           mv c/build c/build.packaging
           status=0
-          PAM_BIN="${packaged}" tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h2|tls-h3)$' || status=$?
+          PATH="${PAM_GNUBIN}:${PATH}" PAM_BIN="${packaged}" tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h2|tls-h3)$' || status=$?
           mv c/build.packaging c/build
           test "${status}" = 0
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
