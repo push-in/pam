@@ -114,7 +114,6 @@ jobs:
     needs: release-preflight
     uses: ./.github/workflows/release-build.yml
     with:
-      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
       version: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
       release: true
 
