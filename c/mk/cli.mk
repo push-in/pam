@@ -36,5 +36,6 @@ cli-lint:
 	@$(PHP_LINT) cli/tests/native-package-version-test.php
 	@$(PHP_LINT) cli/tests/quality-sources-test.php
 	@$(PHP_LINT) cli/tests/local-packages-test.php
+	@$(PHP_LINT) cli/tests/startup-unit-test.php
 
 .PHONY: cli-layout cli-text cli-lint
