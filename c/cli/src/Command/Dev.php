@@ -25,7 +25,7 @@ use Pam\Cli\Project;
  * (SIGINT, then SIGKILL after 2 s).
  *
  * The loop blocks in stream_select() on the inotify descriptor and a
- * self-pipe written by the signal handlers (SIGCHLD, SIGINT, SIGTERM), so an
+ * self-pipe written by the signal handlers (SIGCHLD, SIGINT, SIGTERM, SIGHUP), so an
  * idle session uses no CPU. With PAM_DEV_EVENTS=1|json|jsonl, versioned
  * `@pam-event {json}` lines go to stderr.
  */
@@ -181,7 +181,9 @@ final class Dev implements Command
         $environment = getenv();
         $environment['PAM_DEV_CHILD'] = '1';
         try {
-            return Proc::spawn([Executable::path(), $script, ...$arguments], $environment);
+            // On Linux the kernel sends the runtime SIGTERM if this supervisor dies
+            // without stopping it (SIGKILL, crash), so it never keeps the port as an orphan.
+            return Proc::spawn([Executable::path(), $script, ...$arguments], $environment, null, [], false, SIGTERM);
         } catch (\RuntimeException $error) {
             throw new \RuntimeException("cannot start the Pam development process: {$error->getMessage()}");
         }
@@ -228,8 +230,12 @@ final class Dev implements Command
             $this->stopped = true;
             $wake();
         };
+        // SIGTERM (systemd, `kill`, container runtimes) and SIGHUP (closed
+        // terminal) stop the runtime like Ctrl+C: their default action would
+        // end the supervisor alone and leave the runtime orphaned on its port.
         pcntl_signal(SIGINT, static fn () => $stop());
         pcntl_signal(SIGTERM, static fn () => $stop());
+        pcntl_signal(SIGHUP, static fn () => $stop());
     }
 
     private function emit(int $event, string $root, array|\stdClass $data): void

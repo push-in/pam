@@ -28,10 +28,10 @@ final class Proc
      * @param array<int, string|resource|null> $stdio 0..2: null inherits, a path opens it, a stream is used as is
      * @throws \RuntimeException when the program cannot be started
      */
-    public static function spawn(array $argv, ?array $env = null, ?string $cwd = null, array $stdio = [], bool $newSession = false): int
+    public static function spawn(array $argv, ?array $env = null, ?string $cwd = null, array $stdio = [], bool $newSession = false, int $parentDeathSignal = 0): int
     {
         if (function_exists('pam_cli_spawn')) {
-            $pid = @pam_cli_spawn($argv, $env, $cwd, $stdio, $newSession);
+            $pid = @pam_cli_spawn($argv, $env, $cwd, $stdio, $newSession, $parentDeathSignal);
             if (!is_int($pid)) {
                 $message = error_get_last()['message'] ?? 'unknown error';
                 $at = strpos($message, 'cannot ');

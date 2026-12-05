@@ -1,13 +1,17 @@
 /*
  * pam_cli_spawn(): start a child process for the PHP CLI commands.
  *
- *   pam_cli_spawn(array $argv, ?array $env, ?string $cwd, array $stdio, bool $newSession = false): int|false
+ *   pam_cli_spawn(array $argv, ?array $env, ?string $cwd, array $stdio, bool $newSession = false,
+ *                 int $parentDeathSignal = 0): int|false
  *
  * - $argv: the program (searched in PATH when it has no slash) and its arguments.
  * - $env: name => value for the child, or null to inherit this process environment.
  * - $stdio: entries 0, 1 and 2, each one of: missing/null (inherit), a path
  *   (0 opens it for reading, 1 and 2 append to it, created 0600), or a stream.
  * - $newSession: setsid() in the child, detaching it from the terminal.
+ * - $parentDeathSignal: on Linux, the signal the kernel sends the child when
+ *   this process dies (PR_SET_PDEATHSIG); if this process is already gone
+ *   when the child starts, the child does not exec. Ignored elsewhere.
  *
  * Every descriptor above stderr is close-on-exec in the child, so a detached
  * daemon never keeps the caller's pipes (or PHP's STDOUT duplicates) open.
@@ -21,6 +25,9 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/syscall.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -86,7 +93,8 @@ static void mark_descriptors_cloexec(void)
 }
 
 /* Child side between fork and exec: only async-signal-safe calls. */
-static void spawn_child(char **argv, char **envp, const char *cwd, const int stdio[3], bool new_session, int report)
+static void spawn_child(char **argv, char **envp, const char *cwd, const int stdio[3], bool new_session,
+                        int parent_death_signal, pid_t parent, int report)
 {
     sigset_t empty;
     sigemptyset(&empty);
@@ -100,7 +108,20 @@ static void spawn_child(char **argv, char **envp, const char *cwd, const int std
     }
     sigprocmask(SIG_SETMASK, &empty, NULL);
     int error = 0;
-    if (new_session && setsid() < 0) {
+#ifdef __linux__
+    if (parent_death_signal > 0) {
+        if (prctl(PR_SET_PDEATHSIG, parent_death_signal) != 0) {
+            error = errno;
+        } else if (getppid() != parent) {
+            /* The parent died before prctl: nobody would ever stop this child. */
+            error = ESRCH;
+        }
+    }
+#else
+    (void) parent_death_signal;
+    (void) parent;
+#endif
+    if (error == 0 && new_session && setsid() < 0) {
         error = errno;
     }
     if (error == 0 && cwd != NULL && chdir(cwd) != 0) {
@@ -151,14 +172,20 @@ ZEND_FUNCTION(pam_cli_spawn)
     zend_string *cwd = NULL;
     HashTable *stdio_table;
     bool new_session = false;
-    ZEND_PARSE_PARAMETERS_START(4, 5)
+    zend_long parent_death_signal = 0;
+    ZEND_PARSE_PARAMETERS_START(4, 6)
         Z_PARAM_ARRAY_HT(argv_table)
         Z_PARAM_ARRAY_HT_OR_NULL(env_table)
         Z_PARAM_PATH_STR_OR_NULL(cwd)
         Z_PARAM_ARRAY_HT(stdio_table)
         Z_PARAM_OPTIONAL
         Z_PARAM_BOOL(new_session)
+        Z_PARAM_LONG(parent_death_signal)
     ZEND_PARSE_PARAMETERS_END();
+    if (parent_death_signal < 0 || parent_death_signal >= NSIG) {
+        zend_argument_value_error(6, "must be 0 or a signal number");
+        RETURN_THROWS();
+    }
 
     uint32_t argument_count = zend_hash_num_elements(argv_table);
     if (argument_count == 0 || argument_count > SPAWN_MAX_ARGUMENTS) {
@@ -230,9 +257,11 @@ ZEND_FUNCTION(pam_cli_spawn)
         failed = true;
     }
     if (!failed) {
+        pid_t parent = getpid();
         pid = fork();
         if (pid == 0) {
-            spawn_child(argv, envp, cwd != NULL ? ZSTR_VAL(cwd) : NULL, stdio, new_session, report[1]);
+            spawn_child(argv, envp, cwd != NULL ? ZSTR_VAL(cwd) : NULL, stdio, new_session,
+                        (int) parent_death_signal, parent, report[1]);
         }
         if (pid < 0) {
             php_error_docref(NULL, E_WARNING, "cannot fork: %s", strerror(errno));
