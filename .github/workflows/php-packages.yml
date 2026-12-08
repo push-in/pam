@@ -119,6 +119,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        env:
+          # A failed tool download must stop here: without it the step passes
+          # and a later step runs whatever page was saved as the phpstan binary.
+          fail-fast: true
         with:
           php-version: ${{ matrix.php }}
           tools: composer:v2, phpstan:2.1.33
