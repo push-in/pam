@@ -5,6 +5,8 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.3 - 2026-12-08
+
 ### Fixed
 
 - `composer verify` failed on PHP 8.5 and later with three public API changes
