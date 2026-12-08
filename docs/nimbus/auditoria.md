@@ -66,7 +66,11 @@ Para cada `persist()`/`delete()` que passa por `ArcanoManager::entityManager()` 
 | `updated` | `old` e `attributes`: só os campos que mudaram; sem mudança, nenhuma entrada |
 | `deleted` | `old`: os campos antes de apagar |
 
-`password`, `password_hash`, `remember_token`, `two_factor_secret`, `two_factor_recovery_codes`, `api_token`, `token_hash` e `secret` nunca são gravados, diga a entidade o que disser. Entidades alcançadas só por cascata (relações) não geram entrada; persista-as explicitamente se precisar delas no log.
+As entradas usam os nomes das propriedades da entidade (`customerEmail`). As listas de `auditExclude()` e `auditMask()` aceitam o nome da coluna, como no exemplo, ou o da propriedade: `customer_email` e `customerEmail` pegam o mesmo campo de `#[Column(name: 'customer_email')] public string $customerEmail`. Sem o schema do Arcano, a coluna é o snake_case da propriedade.
+
+`password`, `password_hash`, `remember_token`, `two_factor_secret`, `two_factor_recovery_codes`, `api_token`, `token_hash` e `secret` nunca são gravados, diga a entidade o que disser: o filtro compara o nome da propriedade e o da coluna sem `_` e sem diferença de maiúsculas, então `passwordHash`, `apiToken` e `twoFactorSecret` também ficam de fora. Entidades alcançadas só por cascata (relações) não geram entrada; persista-as explicitamente se precisar delas no log.
+
+Até a 0.8.0, com propriedades camelCase, esses segredos e os campos pedidos pela coluna em `auditExclude()`/`auditMask()` eram gravados. Depois de atualizar para a 0.8.1, rode `bin/nimbus audit:scrub` (seção "Retenção e limpeza", abaixo) e troque os tokens e segredos que possam ter ficado no `activity_log`.
 
 Quem prefere herança pode estender `Nimbus\Audit\AuditedEntity`, que só usa o trait.
 
@@ -107,11 +111,18 @@ $entry->attributes();   // valores depois
 
 Os resultados vêm do mais novo para o mais antigo, até 1.000 por chamada.
 
-## Retenção
+## Retenção e limpeza
 
 ```bash
 bin/nimbus audit:prune --days=365            # apaga o que tem mais de 365 dias
 bin/nimbus audit:prune --days=30 --log=debug
 ```
 
-Agende no `Schedule` do app para rodar diariamente.
+Agende o `audit:prune` no `Schedule` do app para rodar diariamente.
+
+```bash
+bin/nimbus audit:scrub --dry-run             # conta as entradas que mudariam, sem gravar
+bin/nimbus audit:scrub                       # aplica as regras atuais às entradas já gravadas
+```
+
+O `audit:scrub` passa pelo `old` e pelo `attributes` de cada entrada: tira os segredos e os campos excluídos pela entidade e troca por `***` os mascarados, com as mesmas regras da gravação. Rodar de novo não muda nada. As propriedades de entradas manuais (`withProperties()`) ficam como estão.

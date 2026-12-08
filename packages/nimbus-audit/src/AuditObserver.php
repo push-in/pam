@@ -47,7 +47,16 @@ final class AuditObserver implements EntityObserver
     /** Whether the entity's class or a parent uses `Auditable`. */
     public static function isAuditable(object $entity): bool
     {
-        $class = $entity::class;
+        return self::isAuditableClass($entity::class);
+    }
+
+    /**
+     * Whether the class or a parent uses `Auditable`.
+     *
+     * @param class-string $class
+     */
+    public static function isAuditableClass(string $class): bool
+    {
         if (isset(self::$auditable[$class])) {
             return self::$auditable[$class];
         }
