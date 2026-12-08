@@ -1,9 +1,13 @@
 name: C build dependencies
 description: >-
   Runs .github/scripts/install-c-build-deps.sh (C toolchain and PHP Embed SDK)
-  with the downloaded .deb files cached between runs. apt still resolves and
-  verifies every package against the signed indexes; the cache only saves the
-  download, which is the slow part (ppa:ondrej/php).
+  with the downloaded .deb files cached between runs; the download is the slow
+  part (ppa:ondrej/php). apt accepts a .deb that is already in its archive
+  directory on its size alone, so every restored file is checked against the
+  SHA256 of the signed indexes first and dropped (then downloaded again) when
+  it does not match. Only runs on main save the cache, and each workflow has
+  its own key, so a pull request or another workflow cannot seed the packages
+  a main run installs.
 inputs:
   php-series:
     description: PHP release line passed to the install script as PHP_SERIES
@@ -25,9 +29,9 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/c-build-debs
-        key: c-build-debs-${{ runner.os }}-${{ runner.arch }}-php${{ inputs.php-series }}-${{ hashFiles('.github/scripts/install-c-build-deps.sh', '.github/scripts/add-ondrej-php-ppa.sh') }}-${{ steps.key.outputs.week }}
+        key: c-build-debs-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-php${{ inputs.php-series }}-${{ hashFiles('.github/scripts/install-c-build-deps.sh', '.github/scripts/add-ondrej-php-ppa.sh') }}-${{ steps.key.outputs.week }}
         restore-keys: |
-          c-build-debs-${{ runner.os }}-${{ runner.arch }}-php${{ inputs.php-series }}-
+          c-build-debs-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-php${{ inputs.php-series }}-
     - name: Install
       shell: bash
       env:
@@ -42,8 +46,15 @@ runs:
             'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/99pam-ci >/dev/null
         restored=0
         if compgen -G "${cache}/*.deb" >/dev/null; then
+            # Check the restored files against the indexes of every source
+            # the install uses (the PPA included) before apt can see them.
+            .github/scripts/add-ondrej-php-ppa.sh
+            sudo apt-get update
+            "${GITHUB_ACTION_PATH}/verify-cached-debs.sh" "${cache}"
             restored=$(find "${cache}" -maxdepth 1 -name '*.deb' | wc -l)
-            sudo cp -- "${cache}"/*.deb /var/cache/apt/archives/
+            if [ "${restored}" -gt 0 ]; then
+                sudo cp -- "${cache}"/*.deb /var/cache/apt/archives/
+            fi
         fi
         started=$(date +%s)
         .github/scripts/install-c-build-deps.sh
