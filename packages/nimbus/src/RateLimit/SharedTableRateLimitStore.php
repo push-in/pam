@@ -9,8 +9,10 @@ use Pam\Shared\Table;
 /**
  * Token buckets in a named PAM shared table (`Pam\Shared\Table`), so every worker of the
  * cluster spends the same budget and the buckets survive worker recycling. The table has a
- * fixed number of rows: when it is full, idle buckets are swept, and a new key that still finds
- * no room is refused, like MemoryRateLimitStore.
+ * fixed number of rows. When it is full, a new key drops the idle buckets and, when that frees
+ * less than 1/64 of the rows, the least recently used ones, like MemoryRateLimitStore: a new
+ * client always gets a bucket, and a flood of new keys costs one scan of the table per 1/64 of
+ * its rows.
  *
  * Two workers may read the same bucket at once and both spend from it; the overshoot is at most
  * one request per concurrent worker, which is what a throttle needs. Use RedisRateLimitStore to
@@ -25,6 +27,8 @@ final class SharedTableRateLimitStore implements RateLimitStore
     private readonly Table $table;
 
     private int $consumed = 0;
+
+    private float $warnedAt = -INF;
 
     public function __construct(
         ?Table $table = null,
@@ -84,22 +88,48 @@ final class SharedTableRateLimitStore implements RateLimitStore
             }
             return true;
         }
-        // Full table: drop idle buckets and try once more.
-        $this->sweep($now);
+        // Full table: make room for a batch of new keys and try once more.
+        $this->sweep($now, max(1, intdiv($this->rows, 64)));
         return $this->table->set($key, $values);
     }
 
-    private function sweep(float $now): void
+    /**
+     * Drops the idle buckets and, when they are fewer than `$atLeast`, the least recently used
+     * buckets still in use up to that number.
+     */
+    private function sweep(float $now, int $atLeast = 0): void
     {
         $threshold = $now - $this->idleTtlSeconds;
         $idle = [];
+        $inUse = [];
         foreach ($this->table as $key => $row) {
-            if ((float) ($row['updated_at'] ?? 0.0) < $threshold) {
+            $updatedAt = (float) ($row['updated_at'] ?? 0.0);
+            if ($updatedAt < $threshold) {
                 $idle[] = (string) $key;
+            } elseif ($atLeast > 0) {
+                $inUse[(string) $key] = $updatedAt;
             }
         }
         foreach ($idle as $key) {
             $this->table->del($key);
+        }
+        $missing = $atLeast - count($idle);
+        if ($missing <= 0) {
+            return;
+        }
+        asort($inUse);
+        $dropped = 0;
+        foreach (array_keys(array_slice($inUse, 0, $missing, true)) as $key) {
+            $dropped += $this->table->del((string) $key) ? 1 : 0;
+        }
+        if ($dropped > 0 && $now - $this->warnedAt >= 60.0) {
+            $this->warnedAt = $now;
+            error_log(sprintf(
+                'Nimbus SharedTableRateLimitStore: the shared table is full (%d rows), so %d buckets still in use '
+                    . 'were dropped to admit new keys. Give the store more rows if this is regular traffic.',
+                $this->rows,
+                $dropped,
+            ));
         }
     }
 }

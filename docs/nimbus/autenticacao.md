@@ -216,8 +216,32 @@ $sessionRevocations = new SessionRevocations($oneTime);
 
 - Tokens de reset e verificação são de uso único, expiram (uma hora e um dia por padrão) e substituem o token anterior do usuário.
 - O link sai pelas [Notificações](./notificacoes.md) com `send()`, nunca pela fila, para o token não entrar no payload de jobs. Passe `notification:` para personalizar o `MailMessage`.
-- Cada usuário recebe no máximo um e-mail por minuto, e toda rota tem limite por IP.
+- Cada usuário recebe no máximo um e-mail por minuto, e toda rota tem limite por cliente (abaixo).
 - A senha nova é gravada com `Nimbus\Security\Hash`.
+
+### Limite por cliente
+
+As rotas do `AuthRoutes`, inclusive as de `social:` e de `extensions:`, dividem um limite por cliente: uma requisição por segundo, com rajada de `throttleBurst` (10). A chave vem de `ClientIpResolver::rateLimitKey()`:
+
+- IPv4: o próprio endereço.
+- IPv6: a rede /56 do endereço (`2001:db8:ab:cd00::/56`). Um único host costuma receber um /64 inteiro, e uma casa ou empresa pequena um /56 ou um /48; contar por endereço daria a um só cliente milhões de chaves.
+- IPv4 escrito como IPv6 (`::ffff:192.0.2.1`, ou `64:ff9b::192.0.2.1` de um tradutor NAT64) conta como o IPv4, sem agrupar.
+
+O prefixo e os proxies confiáveis vêm do `ClientIpResolver` passado em `clientIp:`:
+
+```php
+use Nimbus\Http\ClientIpResolver;
+
+(new AuthRoutes(
+    passwords: $passwords,
+    throttleStore: new RedisRateLimitStore($redis),
+    clientIp: new ClientIpResolver(trustedProxies: ['10.0.0.0/8'], ipv6Prefix: 64),
+))->register($app, '/auth');
+```
+
+- `ipv6Prefix` aceita de 32 a 128. Use 64 quando muitos usuários chegam por uma operadora móvel que dá um /64 a cada aparelho. Use 128 atrás de um tradutor NAT46 ou SIIT com prefixo próprio, em que cada endereço IPv6 é um cliente IPv4.
+- `trustedProxies` só é necessário fora do PAM. No PAM, o `trustedProxies` do runtime já entrega o cliente em `REMOTE_ADDR`.
+- Os stores padrão (a tabela compartilhada do PAM e, fora dele, a memória do processo) guardam até 65.536 buckets. Cheios, descartam primeiro os buckets ociosos e depois os usados há mais tempo, para um cliente novo sempre ter vaga. Quando precisam descartar buckets ainda em uso, registram um aviso no log, no máximo um por minuto: é sinal de que o store está pequeno para o tráfego. O `RedisRateLimitStore` não tem esse teto.
 
 ## Login web por sessão
 

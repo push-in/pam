@@ -41,8 +41,9 @@ final readonly class ThrottleRequestsMiddleware implements MiddlewareInterface
     }
 
     /**
-     * `$maxAttempts` per `$decayMinutes`, counted per authenticated principal or client IP
-     * and per route.
+     * `$maxAttempts` per `$decayMinutes`, counted per route and per authenticated principal or,
+     * without one, per client (`ClientIpResolver::rateLimitKey()`: the IPv4 address or the IPv6
+     * /56 network).
      */
     public static function perMinutes(Container $container, int $maxAttempts, int $decayMinutes = 1, string $prefix = ''): self
     {
@@ -136,10 +137,10 @@ final readonly class ThrottleRequestsMiddleware implements MiddlewareInterface
         $ip = $this->container->has(\Nimbus\Http\ClientIpResolver::class)
             ? $this->container->get(\Nimbus\Http\ClientIpResolver::class)
             : null;
-        if ($ip instanceof \Nimbus\Http\ClientIpResolver) {
-            return 'ip:' . $ip->resolve($request);
+        if (!$ip instanceof \Nimbus\Http\ClientIpResolver) {
+            $ip = new \Nimbus\Http\ClientIpResolver();
         }
-        return 'ip:' . (is_string($_SERVER['REMOTE_ADDR'] ?? null) ? $_SERVER['REMOTE_ADDR'] : 'unknown');
+        return 'ip:' . $ip->rateLimitKey($request);
     }
 
     private function tooManyAttempts(

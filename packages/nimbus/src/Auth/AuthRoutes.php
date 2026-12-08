@@ -27,11 +27,13 @@ use Pam\Http\Response;
  * - the routes of each of `$extensions` under the account path itself, such as the
  *   `/two-factor/...` routes of pushinbr/nimbus-2fa.
  *
- * Every route is throttled per client IP through a `RateLimitMiddleware`. Without a
- * `$throttleStore`, the limit lives in a PAM shared table, which every worker of the server
- * shares; outside PAM it falls back to one in-memory store per process and, in production, warns
- * once (pass a `RedisRateLimitStore` to share the limit across machines). The reset and
- * verification flows also throttle each user's e-mails.
+ * Every route is throttled per client through a `RateLimitMiddleware`, keyed by
+ * `$clientIp->rateLimitKey()`: the IPv4 address, or the IPv6 network (a /56 unless the
+ * `ClientIpResolver` is given another prefix). Without a `$throttleStore`, the limit lives in a
+ * PAM shared table, which every worker of the server shares; outside PAM it falls back to one
+ * in-memory store per process and, in production, warns once (pass a `RedisRateLimitStore` to
+ * share the limit across machines). The reset and verification flows also throttle each user's
+ * e-mails.
  *
  * `POST /password/forgot` answers the same 202 whether or not the address exists, and never
  * sooner than `$forgotPasswordMinimumMilliseconds`: with `PasswordResets(queue: ...)` the e-mail
@@ -86,7 +88,7 @@ final readonly class AuthRoutes
             requestsPerSecond: 1,
             burst: $this->throttleBurst,
             store: $this->throttleStore ?? self::defaultThrottleStore(),
-            keyResolver: fn (Request $request): string => 'auth:' . $this->clientIp->resolve($request),
+            keyResolver: fn (Request $request): string => 'auth:' . $this->clientIp->rateLimitKey($request),
         );
         if ($this->passwords !== null) {
             $app->post($path . '/password/forgot', $this->forgotPassword(...))

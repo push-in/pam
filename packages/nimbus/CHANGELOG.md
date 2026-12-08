@@ -3,7 +3,16 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
-## Unreleased
+## 0.8.2 - 2026-12-08
+
+### Added
+
+- `ClientIpResolver::rateLimitKey()` and the resolver's `ipv6Prefix` option (32 to 128 bits, 56 by default): the client as a rate-limit key, an IPv4 address as is and an IPv6 address as its network (`2001:db8:ab:cd00::/56`). IPv4 addresses written as IPv6 (`::ffff:192.0.2.1`, `64:ff9b::192.0.2.1`) count as the IPv4 address.
+
+### Fixed
+
+- Rate-limit keys group IPv6 addresses by prefix: the `AuthRoutes` throttle, the default key of `RateLimitMiddleware` and the per-client key of `throttle()` use `ClientIpResolver::rateLimitKey()` instead of the full address.
+- When `MemoryRateLimitStore` or `SharedTableRateLimitStore` is full, a new key takes the place of the idle buckets and then of the least recently used ones, at least 1/64 of the store at a time. A warning is logged, at most once a minute and without client addresses, when buckets still in use are dropped.
 
 ## 0.8.3 - 2026-12-08
 
