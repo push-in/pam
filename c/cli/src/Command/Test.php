@@ -18,12 +18,14 @@ use Pam\Cli\Ship\Release;
  * `pam test [target] [--pest|--phpunit] [runner arguments...]`
  * (the `test` branch of src/main.rs and commands::test).
  *
- * When composer.json declares a `test` script, it runs that script through
- * `pam composer run-script test`, the `composer test` convention (like
- * `npm test`). Otherwise, or with --pest/--phpunit, it runs the project's
- * Pest (preferred) or PHPUnit binary inside PAM from the Composer root, in a
- * child `pam <runner>` so this CLI process stays clean. At the root of a
- * product workspace it runs the tests of every surface and the contract test.
+ * Without runner arguments, when composer.json declares a `test` script, it
+ * runs that script through `pam composer run-script test`, the `composer test`
+ * convention (like `npm test`). With runner arguments or --pest/--phpunit it
+ * runs the project's Pest (preferred) or PHPUnit binary inside PAM from the
+ * Composer root, in a child `pam <runner>` so this CLI process stays clean:
+ * Composer would append the arguments to every command of a list script. At
+ * the root of a product workspace it runs the tests of every surface and the
+ * contract test.
  */
 final class Test implements Command
 {
@@ -72,15 +74,18 @@ final class Test implements Command
             throw Errors::command('choose only one of --pest or --phpunit');
         }
         $args = array_values(array_filter($args, static fn (string $argument): bool => $argument !== '--phpunit' && $argument !== '--pest'));
-        if (!$forcePhpunit && !$forcePest && getenv(self::SCRIPT_GUARD) === false && self::hasTestScript($project['manifest'])) {
-            return self::composerScript($project['root'], $args);
+        $script = getenv(self::SCRIPT_GUARD) === false && self::hasTestScript($project['manifest']);
+        if ($script && $args === [] && !$forcePhpunit && !$forcePest) {
+            return self::composerScript($project['root']);
         }
         $pest = "{$project['vendor']}/pestphp/pest/bin/pest";
         $phpunit = "{$project['vendor']}/phpunit/phpunit/phpunit";
         $usingPest = !$forcePhpunit && ($forcePest || is_file($pest));
         $runner = !$forcePhpunit && $usingPest ? $pest : $phpunit;
         if (!is_file($runner)) {
-            throw Errors::command("no test runner found in {$project['vendor']}; install Pest or PHPUnit with Composer, or declare a `test` script in composer.json");
+            throw Errors::command($script
+                ? "no test runner found in {$project['vendor']}; runner arguments need Pest or PHPUnit, and `pam test` without them runs the `test` script of composer.json"
+                : "no test runner found in {$project['vendor']}; install Pest or PHPUnit with Composer, or declare a `test` script in composer.json");
         }
         if ($usingPest && !in_array('--fail-on-empty-test-suite', $args, true)) {
             $args[] = '--fail-on-empty-test-suite';
@@ -116,23 +121,16 @@ final class Test implements Command
     }
 
     /**
-     * `pam composer run-script --timeout=0 test [-- arguments...]` from the
-     * Composer root. Composer appends the arguments to the script; the
+     * `pam composer run-script --timeout=0 test` from the Composer root. The
      * timeout is off because a test suite may run longer than Composer's
      * default of 300 seconds.
-     *
-     * @param list<string> $args
      */
-    private static function composerScript(string $root, array $args): int
+    private static function composerScript(string $root): int
     {
         $environment = getenv();
         $environment[self::SCRIPT_GUARD] = '1';
-        $command = [Executable::path(), 'composer', 'run-script', '--timeout=0', 'test'];
-        if ($args !== []) {
-            $command = [...$command, '--', ...$args];
-        }
         try {
-            return Proc::foreground($command, $environment, $root);
+            return Proc::foreground([Executable::path(), 'composer', 'run-script', '--timeout=0', 'test'], $environment, $root);
         } catch (\RuntimeException $error) {
             throw Errors::command($error->getMessage());
         }

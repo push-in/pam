@@ -7,13 +7,14 @@ A project fresh from `pam init` passes its own `pam lint`, `pam test` and
 `api`. The `product` template passes `pam lint` and `pam test`; its release check still stops
 at the formatter of the native app.
 
-- **Behaviour change:** `pam test` runs the `test` script of `composer.json` when the project
-  declares one, the convention of `composer test`. It goes through `pam composer run-script
-  test` without Composer's 300-second timeout, and runner arguments go to the script. In a
-  Laravel project this runs `artisan config:clear` and `artisan test`. `--pest` or `--phpunit`
-  still runs that runner directly, and a script that calls `pam test` gets the runner. The
-  `desktop` template, which tests with `php tests/HomeScreenTest.php`, used to fail with
-  `PAM-E005 no test runner found`.
+- **Behaviour change:** without runner arguments, `pam test` runs the `test` script of
+  `composer.json` when the project declares one, the convention of `composer test`, through
+  `pam composer run-script test` without Composer's 300-second timeout. In a Laravel project
+  this runs `artisan config:clear` and `artisan test`. With runner arguments
+  (`pam test --filter UserTest`), `--pest` or `--phpunit`, it still runs Pest or PHPUnit
+  directly, as before: Composer would append the arguments to every command of a list script.
+  A script that calls `pam test` gets the runner. The `desktop` template, which tests with
+  `php tests/HomeScreenTest.php`, used to fail with `PAM-E005 no test runner found`.
 - At the root of a product workspace, `pam test` runs the tests of `apps/server`,
   `apps/native` and `apps/desktop`, then the contract test, as `pam release --check` does. It
   used to fail with `no composer.json found`.

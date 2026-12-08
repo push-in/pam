@@ -3,25 +3,43 @@ $ pam test
 [exit 0]
 composer ["run-script","--timeout=0","test"] in app guard=1
 
-## runner arguments go to the script
+## runner arguments run the runner
 $ pam test --filter Example
-[exit 0]
-composer ["run-script","--timeout=0","test","--","--filter","Example"] in app guard=1
-
-## --phpunit runs PHPUnit, not the script
-$ pam test --phpunit --filter Example
 [exit 4]
 phpunit ["--filter","Example"] in app
+
+## --phpunit runs PHPUnit, not the script
+$ pam test --phpunit
+[exit 4]
+phpunit [] in app
 
 ## inside the script, pam test runs the runner
+$ pam test
+[exit 4]
+phpunit [] in app
+
+## a list script runs through Composer
+$ pam test
+[exit 0]
+composer ["run-script","--timeout=0","test"] in list guard=1
+
+## runner arguments never reach a list script
 $ pam test --filter Example
 [exit 4]
-phpunit ["--filter","Example"] in app
+phpunit ["--filter","Example"] in list
 
 ## an empty test script falls back to the runner
 $ pam test
 [exit 4]
 phpunit [] in plain
+
+## runner arguments without a runner explain the script
+$ pam test --filter Example
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] no test runner found in <CASE>/script-only/vendor; runner arguments need Pest or PHPUnit, and `pam test` without them runs the `test` script of composer.json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
 
 ## a product workspace tests every surface, then the contract
 $ pam test

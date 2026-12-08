@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
-// `pam test` and the `test` script of composer.json: the script runs through
-// `pam composer run-script` (a fake Composer here) with the arguments after
-// `--`; --phpunit/--pest and PAM_TEST_COMPOSER_SCRIPT run the runner instead.
-// At the root of a product workspace it tests every surface, then the contract.
+// `pam test` and the `test` script of composer.json: without runner arguments
+// the script runs through `pam composer run-script` (a fake Composer here);
+// runner arguments, --phpunit/--pest and PAM_TEST_COMPOSER_SCRIPT run the
+// runner instead, since Composer would append the arguments to every command
+// of a list script. At the root of a product workspace it tests every
+// surface, then the contract.
 $bin = is_link('/proc/self/exe') ? readlink('/proc/self/exe') : PHP_BINARY; // PHP_BINARY: macOS has no /proc
 $case = getcwd();
 
@@ -69,14 +71,24 @@ $app = "{$case}/app";
 write("{$app}/composer.json", manifest(['require' => new stdClass(), 'scripts' => ['test' => 'phpunit']]));
 write("{$app}/vendor/phpunit/phpunit/phpunit", $runner);
 step('the test script runs through Composer', ['test'], $app, $composer);
-step('runner arguments go to the script', ['test', '--filter', 'Example'], $app, $composer);
-step('--phpunit runs PHPUnit, not the script', ['test', '--phpunit', '--filter', 'Example'], $app, $composer);
-step('inside the script, pam test runs the runner', ['test', '--filter', 'Example'], $app, [...$composer, 'PAM_TEST_COMPOSER_SCRIPT' => '1']);
+step('runner arguments run the runner', ['test', '--filter', 'Example'], $app, $composer);
+step('--phpunit runs PHPUnit, not the script', ['test', '--phpunit'], $app, $composer);
+step('inside the script, pam test runs the runner', ['test'], $app, [...$composer, 'PAM_TEST_COMPOSER_SCRIPT' => '1']);
+
+$list = "{$case}/list";
+write("{$list}/composer.json", manifest(['require' => new stdClass(), 'scripts' => ['test' => ['@php clear.php --ansi', '@php tests.php']]]));
+write("{$list}/vendor/phpunit/phpunit/phpunit", $runner);
+step('a list script runs through Composer', ['test'], $list, $composer);
+step('runner arguments never reach a list script', ['test', '--filter', 'Example'], $list, $composer);
 
 $plain = "{$case}/plain";
 write("{$plain}/composer.json", manifest(['require' => new stdClass(), 'scripts' => ['test' => []]]));
 write("{$plain}/vendor/phpunit/phpunit/phpunit", $runner);
 step('an empty test script falls back to the runner', ['test'], $plain, $composer);
+
+$scriptOnly = "{$case}/script-only";
+write("{$scriptOnly}/composer.json", manifest(['require' => new stdClass(), 'scripts' => ['test' => '@php tests/run.php']]));
+step('runner arguments without a runner explain the script', ['test', '--filter', 'Example'], $scriptOnly, $composer);
 
 $product = "{$case}/product";
 write("{$product}/pam.json", manifest(['schema' => 1, 'type' => 6, 'name' => 'shop', 'version' => '1.0.0', 'workspace' => [

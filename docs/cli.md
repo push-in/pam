@@ -43,11 +43,12 @@ Laravel, `4` Desktop, and `5` raw runtime. Legacy discovery from
 the API template); otherwise `src/` or `app/`.
 
 `pam test` runs the `test` script of `composer.json` when the project declares
-one, the convention of `composer test`; its arguments go to the script.
-`--pest` or `--phpunit` runs that runner directly. Without a script, it runs
-Pest or else PHPUnit from `vendor/`. At the root of a product workspace it runs
-the tests of `apps/server`, `apps/native` and `apps/desktop`, then the contract
-test, as `pam release --check` does.
+one, the convention of `composer test`. With runner arguments (`pam test
+--filter UserTest`), `--pest` or `--phpunit`, or without a script, it runs Pest
+or else PHPUnit from `vendor/` directly: Composer would append the arguments to
+every command of a script written as a list. At the root of a product workspace
+it runs the tests of `apps/server`, `apps/native` and `apps/desktop`, then the
+contract test, as `pam release --check` does.
 
 `pam dev` stops its PHP runtime on Ctrl+C, `SIGTERM` and `SIGHUP`. On Linux the
 runtime also receives `SIGTERM` if the supervisor dies without stopping it, so it
