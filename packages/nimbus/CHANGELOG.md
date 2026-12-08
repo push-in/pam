@@ -5,6 +5,17 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+### Fixed
+
+- `composer verify` failed on PHP 8.5 and later with three public API changes
+  that did not exist (`Session::current()`, `Session::enter()`,
+  `Translator::default()`). Reflection on PHP 8.5 reports `self` and `parent`
+  as class names where PHP 8.4 reports the keywords. `bin/api-compat` now
+  records a type naming the declaring class as `self` and `parent` as the
+  parent class name on every PHP version, and reads baselines written either
+  way. `api-surface.json` changes in one entry (`TaggedCache::tags()` returns
+  `self`); the public API does not change.
+
 ## 0.8.2 - 2026-12-08
 
 ### Security

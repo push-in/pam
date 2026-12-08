@@ -325,7 +325,9 @@ symbols/members, signature changes, new interface methods, newly abstract/final
 contracts and enum changes as incompatibilities. Run `bin/api-compat update`
 after approving a compatible public addition. A breaking baseline update is
 reserved for an intentional major version whose migration guide and changelog
-are ready.
+are ready. Types are recorded the same way on every supported PHP version (a
+type naming the declaring class as `self`, `parent` as the parent class name),
+so the update writes the same baseline whichever version runs it.
 
 The same reviewed baseline generates the complete
 [public API reference](docs/PUBLIC-API.md). `composer verify` rejects stale

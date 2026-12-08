@@ -6746,7 +6746,7 @@
                     "final": false,
                     "abstract": false,
                     "returnsReference": false,
-                    "return": "Nimbus\\Cache\\TaggedCache",
+                    "return": "self",
                     "parameters": [
                         {
                             "name": "tags",
