@@ -112,11 +112,12 @@ ArcanoTenancy::protect($arcano, Invoice::class, 'company_id');
 
 Para cada papel protegido:
 
-- todo `select()` recebe `WHERE <coluna> = <identificador do tenant>`;
+- toda consulta (`select()`, `repository()` e as relações que carregam o papel) recebe `WHERE <coluna> = <identificador do tenant>`;
 - uma entidade nova recebe a coluna do tenant atual ao ser gravada;
+- update e delete só alcançam entidades do tenant atual, levam a coluna do tenant no `WHERE` e recusam mudar a entidade de tenant;
 - leitura e escrita sem `TenantContext` ativo lançam `LogicException`, em vez de devolver dados de todos os tenants.
 
-A coluna precisa existir na tabela; declare-a na entidade e na migration. Um papel com mapper próprio precisa estender `Nimbus\Database\ArcanoTenantMapper`. `ArcanoTenancy::protect()` usa o `ArcanoManager::scopeRole()` do núcleo e exige o `ArcanoManager` montado pelo `ArcanoServiceProvider` (com o container da aplicação).
+A coluna precisa existir na tabela; declare-a na entidade e na migration. A propriedade pode ter outro nome (`#[Column(name: 'tenant_id')] public ?string $tenantId`): `protect()` aceita o nome da coluna ou o da propriedade, e uma coluna que o papel não mapeia falha na primeira gravação. Use `pushinbr/nimbus-tenancy` 0.8.1 ou mais novo, que exige o `pushinbr/nimbus` 0.8.2: antes deles, o `select()` não aplicava o escopo e o update não conferia o tenant. Um papel com mapper próprio precisa estender `Nimbus\Database\ArcanoTenantMapper`. `ArcanoTenancy::protect()` usa o `ArcanoManager::scopeRole()` do núcleo e exige o `ArcanoManager` montado pelo `ArcanoServiceProvider` (com o container da aplicação).
 
 Fora de uma requisição (jobs, comandos, tinker), não há `TenantContext`. Um job de um tenant leva o identificador no payload e abre o escopo antes de tocar entidades protegidas:
 
