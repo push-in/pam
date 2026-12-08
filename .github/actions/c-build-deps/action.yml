@@ -71,7 +71,7 @@ runs:
         mkdir -p -- "${cache}"
         find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp -t "${cache}" -- {} +
     - name: Save downloaded packages
-      if: steps.restore.outputs.cache-hit != 'true'
+      if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/c-build-debs
