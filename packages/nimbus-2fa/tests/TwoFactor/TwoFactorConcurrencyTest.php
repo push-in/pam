@@ -82,6 +82,32 @@ final class TwoFactorConcurrencyTest extends TestCase
         self::assertTrue($this->twoFactor->verify('user:1', $this->code($enrollment)), 'The lock ends and the count starts over.');
     }
 
+    public function testConcurrentRecoveryCodesCannotExceedTheSubjectLockout(): void
+    {
+        $enrollment = $this->twoFactor->enable('user:3', 'user:3');
+        $codes = $this->twoFactor->confirm('user:3', $this->code($enrollment));
+        self::assertIsArray($codes);
+        // A batch of recovery code guesses sent at once; the last one is a real recovery code.
+        $guesses = array_map(static fn (int $guess): string => sprintf('QAQA-QAQA-QAQA-%04d', $guess), range(1, self::ATTEMPTS - 1));
+        $guesses[] = $codes[0];
+
+        $results = $this->concurrently(array_map(
+            fn (string $code): \Closure => fn (): bool => $this->twoFactor->useRecoveryCode('user:3', $code),
+            $guesses,
+        ));
+
+        self::assertSame(
+            array_fill(0, self::ATTEMPTS, false),
+            $results,
+            sprintf('A subject that locks after 10 wrong codes accepted recovery code guess #%d of %d.', (int) array_search(true, $results, true) + 1, self::ATTEMPTS),
+        );
+        self::assertSame($this->now + 900, $this->twoFactor->lockedUntil('user:3'), 'The spent attempts lock the subject.');
+        self::assertSame(count($codes), $this->twoFactor->remainingRecoveryCodes('user:3'), 'No recovery code was spent.');
+        $this->now += 901;
+        self::assertTrue($this->twoFactor->useRecoveryCode('user:3', $codes[0]), 'The lock ends and the recovery code works.');
+        self::assertSame(count($codes) - 1, $this->twoFactor->remainingRecoveryCodes('user:3'));
+    }
+
     public function testConcurrentCodesCannotExceedTheChallengeAttempts(): void
     {
         $enrollment = $this->enroll('user:2');
