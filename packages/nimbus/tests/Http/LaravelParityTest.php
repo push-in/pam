@@ -161,6 +161,31 @@ final class LaravelParityTest extends TestCase
         self::addToAssertionCount(6);
     }
 
+    public function testInlineThrottleCountsAnIpv6NetworkAsOneClient(): void
+    {
+        $remoteAddress = $_SERVER['REMOTE_ADDR'] ?? null;
+        try {
+            $app = new App(discoverPackages: false);
+            $app->post('/login', static fn (): array => ['ok' => true])->throttle(3, 1);
+            $client = new TestClient($app);
+            $login = static function (string $address) use ($client): int {
+                $_SERVER['REMOTE_ADDR'] = $address;
+                return $client->postJson('/login')->status();
+            };
+
+            $statuses = [];
+            for ($host = 1; $host <= 20; ++$host) {
+                $statuses[] = $login(sprintf('2001:db8:ab:cd%02x::%x', $host, $host));
+            }
+
+            self::assertSame([200 => 3, 429 => 17], array_count_values($statuses));
+            self::assertSame(200, $login('2001:db8:ab:ce00::1'), 'The next /56 is another client.');
+            self::assertSame(200, $login('::ffff:203.0.113.9'), 'IPv4 clients are never grouped.');
+        } finally {
+            $_SERVER['REMOTE_ADDR'] = $remoteAddress;
+        }
+    }
+
     public function testLimitsCanBeUnlimitedOrAnswerTheirOwnResponse(): void
     {
         $app = new App(discoverPackages: false);
