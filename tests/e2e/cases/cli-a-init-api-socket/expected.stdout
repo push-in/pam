@@ -7,7 +7,7 @@ $ pam new app --template http --socket --no-install
   Next         cd app && pam composer install && pam dev index.php
 exit 0
 app/.env.example - 93ff01eb1078f1068c69a163476b872b
-app/.gitignore - 6097930c2a1b53439111e8c1a70a5fb9
+app/.gitignore - 1a37cb3b17430fabc235355f50406abb
 app/app/
 app/app/Controllers/
 app/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0

@@ -35,6 +35,12 @@ without `--no-install`, gives a working application.
   provide: the `product` README runs `pam packages/contracts/tests/contract.php`, the
   `desktop` test script and the product's native `theme` script use Composer's `@php`, and
   the usage lines of `bin/migrate` and `bin/nimbus` say `pam exec`.
+- `pam deploy:remote --init` forces production values in the `shared/.env` it creates from
+  `.env.example`: `APP_ENV=production`, `APP_DEBUG=false` (added when the file has `APP_`
+  variables, like `APP_KEY`), `LOG_LEVEL=info` instead of `debug`, and
+  `SESSION_SECURE_COOKIE=true` whether or not the line exists. The server prints what was
+  forced. A server that already has `shared/.env` keeps it, so check `APP_DEBUG` there.
+- The `api` template's `.gitignore` also ignores `/.env`, as the `web` template does.
 - The `laravel` template keeps the key order and layout of Laravel's `composer.json` when it
   adds the `pam:dev` and `pam:start` scripts. Sorting the keys reordered `require`, which made
   the lock's content-hash stale, so `pam lint` (`composer validate --strict`) failed and every

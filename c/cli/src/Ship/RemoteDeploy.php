@@ -75,8 +75,8 @@ final class RemoteDeploy
                 [$remoteRoot, $pam] = self::probe($deploy);
             }
             $unit = self::systemdUnit($deploy->name, $remoteRoot, $pam);
-            $environment = self::productionEnvironment($root, $deploy->dryRun);
-            $steps[] = self::ssh($deploy->host, self::initScript($deploy, $unit, $environment));
+            [$environment, $forced] = self::productionEnvironment($root, $deploy->dryRun);
+            $steps[] = self::ssh($deploy->host, self::initScript($deploy, $unit, $environment, $forced));
         }
         $steps[] = self::ssh($deploy->host, self::prepareScript($deploy, $release));
         $steps[] = self::rsync($deploy, $root, $release);
@@ -275,10 +275,12 @@ final class RemoteDeploy
             SCRIPT;
     }
 
-    public static function initScript(self $deploy, string $unit, string $environment): string
+    /** @param list<string> $forced what productionEnvironmentFrom() set, listed when the file is created */
+    public static function initScript(self $deploy, string $unit, string $environment, array $forced = []): string
     {
         $service = "pam-{$deploy->name}.service";
         $path = self::shellQuote($deploy->path);
+        $created = $forced === [] ? '' : ' with ' . implode(', ', $forced);
         return <<<SCRIPT
             set -eu
             mkdir -p -- {$path}/releases {$path}/shared/storage {$path}/state
@@ -286,7 +288,7 @@ final class RemoteDeploy
                 umask 077
                 cat > {$path}/shared/.env <<'PAM_ENV_FILE'
             {$environment}PAM_ENV_FILE
-                echo "Created {$path}/shared/.env; review it before the first request."
+                echo "Created {$path}/shared/.env{$created}; review it before the first request."
             fi
             mkdir -p "\$HOME/.config/systemd/user"
             cat > "\$HOME/.config/systemd/user/{$service}" <<'PAM_UNIT'
@@ -314,8 +316,12 @@ final class RemoteDeploy
             . "NoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=default.target\n";
     }
 
-    /** `.env.example` with a fresh APP_KEY, secure cookies and PAM_ENV=production. */
-    private static function productionEnvironment(string $root, bool $dryRun): string
+    /**
+     * `.env.example` with production values (see productionEnvironmentFrom()).
+     *
+     * @return array{0: string, 1: list<string>}
+     */
+    private static function productionEnvironment(string $root, bool $dryRun): array
     {
         $example = @file_get_contents($root . '/.env.example');
         return self::productionEnvironmentFrom(
@@ -324,28 +330,65 @@ final class RemoteDeploy
         );
     }
 
-    public static function productionEnvironmentFrom(string $example, callable $key): string
+    /**
+     * The production `.env` written by `--init`: `.env.example` with a fresh
+     * APP_KEY, APP_ENV=production and APP_DEBUG=false (added when a variable
+     * is named `APP_*`), LOG_LEVEL=info instead of debug, secure session
+     * cookies and PAM_ENV=production; every other line is kept. Also returns
+     * what was forced, without the key itself, for the message on the server.
+     *
+     * @return array{0: string, 1: list<string>}
+     */
+    public static function productionEnvironmentFrom(string $example, callable $key): array
     {
+        $forced = ['APP_ENV' => 'production', 'APP_DEBUG' => 'false', 'SESSION_SECURE_COOKIE' => 'true'];
+        $lines = self::lines($example);
+        // A Laravel or Nimbus application: some variable is named APP_*.
+        $application = array_filter($lines, static fn (string $line): bool => preg_match('/^APP_[A-Z0-9_]*=/', $line) === 1) !== [];
         $environment = '';
-        $hasKey = false;
-        foreach (self::lines($example) as $line) {
-            if (str_starts_with($line, 'APP_KEY=')) {
-                $hasKey = true;
+        $seen = [];
+        $set = [];
+        foreach ($lines as $line) {
+            $name = strstr($line, '=', true);
+            if ($name === 'APP_KEY') {
+                $seen[$name] = true;
                 $environment .= 'APP_KEY=' . $key() . "\n";
-            } elseif (str_starts_with($line, 'SESSION_SECURE_COOKIE=')) {
-                $environment .= "SESSION_SECURE_COOKIE=true\n";
-            } elseif (!str_starts_with($line, 'PAM_ENV=')) {
+            } elseif ($name !== false && isset($forced[$name])) {
+                $seen[$name] = true;
+                $environment .= "{$name}={$forced[$name]}\n";
+                $set[$name] = true;
+            } elseif ($line === 'LOG_LEVEL=debug') {
+                $environment .= "LOG_LEVEL=info\n";
+                $set['LOG_LEVEL'] = true;
+            } elseif ($name !== 'PAM_ENV') {
                 $environment .= $line . "\n";
             }
         }
-        if (!$hasKey && str_contains($example, 'APP_')) {
+        if ($application && !isset($seen['APP_KEY'])) {
+            $seen['APP_KEY'] = true;
             $environment .= 'APP_KEY=' . $key() . "\n";
+        }
+        foreach ($forced as $name => $value) {
+            if (!isset($seen[$name]) && ($application || $name === 'SESSION_SECURE_COOKIE')) {
+                $environment .= "{$name}={$value}\n";
+                $set[$name] = true;
+            }
         }
         $environment .= "PAM_ENV=production\n";
         if (in_array('PAM_ENV_FILE', self::lines($environment), true)) {
             throw Runtime::fail('.env.example cannot contain the line PAM_ENV_FILE');
         }
-        return $environment;
+        $summary = [];
+        foreach (['APP_ENV' => 'production', 'APP_DEBUG' => 'false', 'LOG_LEVEL' => 'info', 'SESSION_SECURE_COOKIE' => 'true'] as $name => $value) {
+            if (isset($set[$name])) {
+                $summary[] = "{$name}={$value}";
+            }
+        }
+        $summary[] = 'PAM_ENV=production';
+        if (isset($seen['APP_KEY'])) {
+            $summary[] = 'a new APP_KEY';
+        }
+        return [$environment, $summary];
     }
 
     /** Rust `str::lines` (splits on \n, strips one trailing \r per line). @return list<string> */

@@ -42,7 +42,7 @@ app/apps/native/tests/ApplicationTest.php - 67be8b546979777eb206c5a1e4da10de
 app/apps/native/tests/HelloTest.php - b17ec9cbcff2730ba645729cc4e7d69a
 app/apps/server/
 app/apps/server/.env.example - 93ff01eb1078f1068c69a163476b872b
-app/apps/server/.gitignore - 6097930c2a1b53439111e8c1a70a5fb9
+app/apps/server/.gitignore - 1a37cb3b17430fabc235355f50406abb
 app/apps/server/app/
 app/apps/server/app/Controllers/
 app/apps/server/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
