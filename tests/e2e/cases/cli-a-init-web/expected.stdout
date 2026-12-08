@@ -4,7 +4,7 @@ $ pam init app --template web --no-install --no-interaction
 ────────────────────────────────────────────────────────────
   Preset       Web · login
   Directory    app
-  Next         cd app && pam dev index.php
+  Next         cd app && pam composer install && pam exec bin/migrate && pam dev index.php
 exit 0
 app/.env - <varies>
 app/.env.example - 7aff11e340d7b96fa8de0f3f0f821e69
@@ -25,8 +25,8 @@ app/app/Models/User.php - bff13aabd3047c595f1c00540ff0ea42
 app/app/Providers/
 app/app/Providers/AppServiceProvider.php - 44f573a79e9f033eafc5a86055555250
 app/bin/
-app/bin/migrate x 3aedb5006e89c5f56f846cd18b404c48
-app/bin/nimbus x 19eb4a137a26ffb1180b56f1023ef195
+app/bin/migrate x e8d57f9a4eb6bf49b3ea85cf56747351
+app/bin/nimbus x 05e9f5c8d849b7640a6eece6beb46952
 app/bootstrap/
 app/bootstrap/app.php - 08c1dcc64978e5ab2248b3a474ced31e
 app/composer.json - 01429bdb3c4da9b67a0e3d846443fd5b
