@@ -69,7 +69,7 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 - [Server transport plugins](server-transports.md)
 - [PHP version policy](php-version-policy.md)
 - [Package naming policy](package-naming-policy.md)
-           
+
 PAM Native maintains its focused guides under
 [`pam-native/docs`](../pam-native/docs/README.md), including components,
 navigation, capabilities, performance, plugins, and release validation.
