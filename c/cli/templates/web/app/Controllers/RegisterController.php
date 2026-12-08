@@ -16,8 +16,7 @@ final readonly class RegisterController
     public function __construct(
         private Users $users,
         private SessionAuthenticator $sessions,
-    ) {
-    }
+    ) {}
 
     public function show(): View
     {
@@ -50,6 +49,7 @@ final readonly class RegisterController
         }
 
         $this->sessions->login($this->users->create($name, $email, $password));
+
         return Redirect::to('/dashboard');
     }
 }

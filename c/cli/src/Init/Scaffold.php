@@ -338,7 +338,9 @@ final class Scaffold
         }
         $manifest['scripts']['pam:dev'] = 'pam dev pam.php';
         $manifest['scripts']['pam:start'] = 'pam start pam.php';
-        Paths::write($composer, Json::pretty(Json::sorted($manifest)) . "\n");
+        // Keep Laravel's key order and Composer's layout: the lock's content-hash
+        // depends on the order of `require`, so sorting would make the lock stale.
+        Paths::write($composer, json_encode($manifest, Json::FLAGS | JSON_PRETTY_PRINT) . "\n");
         self::writeProjectManifest($directory, Options::LARAVEL, $options);
     }
 

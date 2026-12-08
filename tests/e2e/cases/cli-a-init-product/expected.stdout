@@ -60,7 +60,7 @@ app/apps/server/pam.json - 426fff4902af38621825ca9534e4aadf
 app/apps/server/phpunit.xml - c4e72c77919753d64dabdb9611d1e97c
 app/apps/server/routes.php - 53f5fce1d28e92e277e821686492f5f9
 app/apps/server/tests/
-app/apps/server/tests/ApplicationTest.php - ab1f33e08b6ae5846781c762e1910c09
+app/apps/server/tests/ApplicationTest.php - 3bd0d9286f17ad4865d1955f1d88a4ac
 app/apps/server/tests/TestCase.php - be887538b5b82bdf6fb274267fef9702
 app/packages/
 app/packages/contracts/

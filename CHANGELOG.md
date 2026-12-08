@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+A project fresh from `pam init` passes its own `pam lint`, `pam test` and
+`pam release --check` with the `web`, `laravel` and `desktop` templates, as with `raw` and
+`api`. The `product` template passes `pam lint` and `pam test`; its release check still stops
+at the formatter of the native app.
+
+- **Behaviour change:** `pam test` runs the `test` script of `composer.json` when the project
+  declares one, the convention of `composer test`. It goes through `pam composer run-script
+  test` without Composer's 300-second timeout, and runner arguments go to the script. In a
+  Laravel project this runs `artisan config:clear` and `artisan test`. `--pest` or `--phpunit`
+  still runs that runner directly, and a script that calls `pam test` gets the runner. The
+  `desktop` template, which tests with `php tests/HomeScreenTest.php`, used to fail with
+  `PAM-E005 no test runner found`.
+- At the root of a product workspace, `pam test` runs the tests of `apps/server`,
+  `apps/native` and `apps/desktop`, then the contract test, as `pam release --check` does. It
+  used to fail with `no composer.json found`.
+- The `product` template's server test uses `Nimbus\Testing\TestClient`. It imported
+  `Pam\Testing\TestClient`, which no package provides, and failed with two errors.
+- The `web` template and the `product` template's server test pass Pint with the default
+  preset of the generated project (style only).
+- The `laravel` template keeps the key order and layout of Laravel's `composer.json` when it
+  adds the `pam:dev` and `pam:start` scripts. Sorting the keys reordered `require`, which made
+  the lock's content-hash stale, so `pam lint` (`composer validate --strict`) failed and every
+  `composer install` warned that the lock file was out of date.
+
 ## 3.0.0 - 2026-12-05
 
 PAM is C and PHP only. The Rust implementation (the `pam` crate, `Cargo.*`, `build.rs`,

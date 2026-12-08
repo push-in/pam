@@ -1,0 +1,59 @@
+## the test script runs through Composer
+$ pam test
+[exit 0]
+composer ["run-script","--timeout=0","test"] in app guard=1
+
+## runner arguments go to the script
+$ pam test --filter Example
+[exit 0]
+composer ["run-script","--timeout=0","test","--","--filter","Example"] in app guard=1
+
+## --phpunit runs PHPUnit, not the script
+$ pam test --phpunit --filter Example
+[exit 4]
+phpunit ["--filter","Example"] in app
+
+## inside the script, pam test runs the runner
+$ pam test --filter Example
+[exit 4]
+phpunit ["--filter","Example"] in app
+
+## an empty test script falls back to the runner
+$ pam test
+[exit 4]
+phpunit [] in plain
+
+## a product workspace tests every surface, then the contract
+$ pam test
+[exit 0]
+
+$ (cd apps/server && pam test)
+composer ["run-script","--timeout=0","test"] in server guard=1
+
+$ (cd apps/native && pam test)
+composer ["run-script","--timeout=0","test"] in native guard=1
+
+$ (cd apps/desktop && pam test)
+composer ["run-script","--timeout=0","test"] in desktop guard=1
+
+$ (cd . && pam packages/contracts/tests/contract.php)
+contract verified
+
+## a failing surface stops the run with its status
+$ pam test
+[exit 5]
+
+$ (cd apps/server && pam test)
+composer ["run-script","--timeout=0","test"] in server guard=1
+
+$ (cd apps/native && pam test)
+composer ["run-script","--timeout=0","test"] in native guard=1
+
+## runner arguments need a surface
+$ pam test --filter Example
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] run `pam test` with a path or runner arguments from apps/server, apps/native or apps/desktop
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+

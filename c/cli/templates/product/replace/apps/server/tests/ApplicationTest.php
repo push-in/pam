@@ -3,9 +3,9 @@
 declare(strict_types=1);
 
 use Nimbus\App;
+use Nimbus\Testing\TestClient;
 use Pam\Http\Request;
 use Pam\Http\Response;
-use Pam\Testing\TestClient;
 use PHPUnit\Framework\TestCase;
 use Product\Contracts\ProductMutation;
 use Product\Contracts\ProductMutationReceipt;
@@ -35,16 +35,17 @@ final class ApplicationTest extends TestCase
         $app->post('/api/check-ins', static function (Request $request, Response $response): Response {
             try {
                 $payload = $request->json();
-                if (!is_array($payload)) {
-                    throw new \UnexpectedValueException;
+                if (! is_array($payload)) {
+                    throw new UnexpectedValueException;
                 }
                 $mutation = ProductMutation::fromArray($payload);
                 $key = $request->getHeader('idempotency-key');
-                if (!is_string($key) || !hash_equals($mutation->idempotencyKey, $key)) {
-                    throw new \UnexpectedValueException;
+                if (! is_string($key) || ! hash_equals($mutation->idempotencyKey, $key)) {
+                    throw new UnexpectedValueException;
                 }
+
                 return $response->json(ProductMutationReceipt::accepted($mutation)->toArray(), 202);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 return $response->json(['message' => 'Invalid product mutation.'], 422);
             }
         });
