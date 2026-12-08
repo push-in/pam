@@ -21,6 +21,10 @@ pam composer require pushinbr/nimbus-admin
 Admin::panel($app, '/admin')->resource(ProductAdmin::class);
 ```
 
+Fields whose property or column is a credential (`Nimbus\Database\EntityFields::SECRETS`:
+`password_hash`, `remember_token`, `api_token`, `two_factor_secret` and the rest, in any
+spelling such as `apiToken`) never reach the panel, whatever the column type or the resource.
+
 Documentation: [docs/nimbus/admin.md](https://github.com/push-in/pam/blob/main/docs/nimbus/admin.md).
 
 ## Development
