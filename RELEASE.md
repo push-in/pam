@@ -48,7 +48,7 @@ Push the `vX.Y.Z` tag from the merged release commit on `main`.
 ## 3. Mirrors and Packagist
 
 Each mirror has its own version line (for example `pushinbr/nimbus` 0.x while
-PAM is 3.x). The PAM tag only picks the monorepo commit to split; a mirror is
+PAM is 2.2.x). The PAM tag only picks the monorepo commit to split; a mirror is
 tagged with its package version, the first dated heading of
 `packages/<dir>/CHANGELOG.md`, and never with the PAM tag.
 
