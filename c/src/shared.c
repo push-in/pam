@@ -9,12 +9,12 @@
  * committed as rows are written.
  *
  * Concurrency: each bucket belongs to one stripe. A stripe lock is a word
- * holding its owner's thread id; an operation holds at most one stripe and
- * never calls back into PHP while holding it. Free rows form a tagged
- * lock-free stack.
+ * holding its owner's thread id (process id on Darwin); an operation holds at
+ * most one stripe and never calls back into PHP while holding it. Free rows
+ * form a tagged lock-free stack.
  *
  * Crash safety: a worker can die at any instruction (SIGKILL, OOM). A waiter
- * that finds a stripe owned by a dead thread takes it over and repairs it:
+ * that finds a stripe owned by a dead owner takes it over and repairs it:
  * rows whose write was interrupted are dropped, broken chains are cut and the
  * stripe count is recomputed. A row allocated but never linked by a dead
  * writer is reclaimed by a full collection when the table runs out of rows.
@@ -266,13 +266,19 @@ static void on_fork_child(void) { __atomic_add_fetch(&fork_generation, 1, __ATOM
 static void register_atfork(void) { pthread_atfork(NULL, NULL, on_fork_child); }
 
 /* Kernel thread id: unique system-wide, so threads of one process exclude
- * each other and a dead owner is detectable. Refreshed after fork. */
+ * each other and a dead owner is detectable. Refreshed after fork.
+ * Darwin has no thread id that kill() accepts (pthread_threadid_np is not a
+ * pid), so there the owner is the process id. */
 static uint32_t current_owner(void)
 {
     pthread_once(&atfork_once, register_atfork);
     uint32_t generation = __atomic_load_n(&fork_generation, __ATOMIC_RELAXED);
     if (owner_generation != generation || owner_id == 0) {
+#ifdef __APPLE__
+        owner_id = (uint32_t) getpid();
+#else
         owner_id = (uint32_t) syscall(SYS_gettid);
+#endif
         owner_generation = generation;
     }
     return owner_id;
@@ -286,9 +292,18 @@ static bool process_alive(uint32_t id)
     return errno != ESRCH;
 }
 
+#ifdef __APPLE__
+/* A lock held by `owner` can be taken over when its process is gone. Held
+ * under this process's own id, it belongs to another of its threads, which is
+ * alive: wait for it like any other waiter. (Only a dead holder whose pid this
+ * process got again would look alive; Darwin hands pids out in increasing
+ * order up to 99999 before reusing one.) */
+static bool owner_lost(uint32_t owner, uint32_t me) { return owner != me && !process_alive(owner); }
+#else
 /* A lock held by `owner` can be taken over when its owner is gone, or when it
  * is this very thread (a lock leaked by a crash of a previous holder of this id). */
 static bool owner_lost(uint32_t owner, uint32_t me) { return owner == me || !process_alive(owner); }
+#endif
 
 static void cpu_relax(void)
 {

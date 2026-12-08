@@ -613,11 +613,7 @@ ssize_t pamc_compat_readlink(const char *path, char *buffer, size_t size)
 
 long pamc_compat_syscall(long number, ...)
 {
-    if (number == SYS_gettid) {
-        uint64_t id = 0;
-        pthread_threadid_np(NULL, &id);
-        return (long) id;
-    }
+    (void) number;
     /* SYS_pidfd_open and anything else: callers have fallbacks */
     errno = ENOSYS;
     return -1;
