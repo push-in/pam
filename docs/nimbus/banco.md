@@ -264,7 +264,7 @@ ArcanoTenancy::protect($arcano, Order::class);              // coluna tenant_id
 ArcanoTenancy::protect($arcano, Invoice::class, 'company_id');
 ```
 
-Os selects ficam limitados ao tenant atual, entidades novas recebem a chave dele, e leitura e escrita falham sem um `TenantContext` ativo (resolvido pelo `ResolveTenantMiddleware`).
+Os selects (`select()`, `repository()` e relações) ficam limitados ao tenant atual, entidades novas recebem a chave dele, update e delete só alcançam entidades do tenant atual, e leitura e escrita falham sem um `TenantContext` ativo (resolvido pelo `ResolveTenantMiddleware`). Detalhes em [Multi-tenant](./tenancy.md#proteger-entidades-no-arcano).
 
 ## Health check
 

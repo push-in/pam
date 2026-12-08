@@ -24,33 +24,68 @@ final readonly class ArcanoTenantScope implements ScopeInterface
         }
     }
 
+    /** The tenant column, as given to {@see \Nimbus\Tenancy\ArcanoTenancy::protect()}. */
+    public function column(): string
+    {
+        return $this->column;
+    }
+
     public function apply(QueryBuilder $query): void
     {
-        $query->where($this->column, $this->context()->tenant->identifier());
+        $query->where($this->column, $this->tenant());
     }
 
     /**
-     * Stamps the current tenant on the data of a new entity.
+     * Stamps the current tenant on the data of a new entity. `$field` is the entity field
+     * mapped to the tenant column (the column name when omitted).
      */
-    public function assign(State $state): void
+    public function assign(State $state, ?string $field = null): void
     {
-        $tenant = $this->context()->tenant->identifier();
-        $current = $state->getData()[$this->column] ?? null;
-        if ($current !== null && !is_string($current) && !is_int($current) && !$current instanceof \Stringable) {
-            throw new \LogicException('The existing tenant key must be string-compatible.');
-        }
-        if ($current !== null && (string) $current !== $tenant) {
+        $field ??= $this->column;
+        $tenant = $this->tenant();
+        $current = $state->getData()[$field] ?? null;
+        if ($current !== null && self::key($current) !== $tenant) {
             throw new \LogicException('A tenant-protected entity cannot be assigned to another tenant.');
         }
-        $state->register($this->column, $tenant);
+        $state->register($field, $tenant);
     }
 
-    private function context(): TenantContext
+    /**
+     * Checks an entity loaded from the database before it is updated or deleted: its stored
+     * tenant key must be the current tenant. Returns that key, which also scopes the statement.
+     */
+    public function owned(mixed $stored): int|string|\Stringable
+    {
+        $tenant = $this->tenant();
+        if ((!is_string($stored) && !is_int($stored) && !$stored instanceof \Stringable) || (string) $stored !== $tenant) {
+            throw new \LogicException('A tenant-protected entity of another tenant cannot be changed or deleted.');
+        }
+        return $stored;
+    }
+
+    /** Refuses an update that moves an entity to another tenant (or to none). */
+    public function keep(mixed $current): void
+    {
+        $tenant = $this->tenant();
+        if ((!is_string($current) && !is_int($current) && !$current instanceof \Stringable) || (string) $current !== $tenant) {
+            throw new \LogicException('A tenant-protected entity cannot be moved to another tenant.');
+        }
+    }
+
+    private function tenant(): string
     {
         $context = $this->container->scopedValue(TenantContext::class);
         if (!$context instanceof TenantContext) {
             throw new \LogicException('A tenant-protected Arcano operation requires an active TenantContext.');
         }
-        return $context;
+        return $context->tenant->identifier();
+    }
+
+    private static function key(mixed $value): string
+    {
+        if (!is_string($value) && !is_int($value) && !$value instanceof \Stringable) {
+            throw new \LogicException('The existing tenant key must be string-compatible.');
+        }
+        return (string) $value;
     }
 }
