@@ -5,7 +5,8 @@
 A project fresh from `pam init` passes its own `pam lint`, `pam test` and
 `pam release --check` with the `web`, `laravel` and `desktop` templates, as with `raw` and
 `api`. The `product` template passes `pam lint` and `pam test`; its release check still stops
-at the formatter of the native app.
+at the formatter of the native app. Following the `Next` line that `pam init` prints, with or
+without `--no-install`, gives a working application.
 
 - **Behaviour change:** without runner arguments, `pam test` runs the `test` script of
   `composer.json` when the project declares one, the convention of `composer test`, through
@@ -22,6 +23,18 @@ at the formatter of the native app.
   `Pam\Testing\TestClient`, which no package provides, and failed with two errors.
 - The `web` template and the `product` template's server test pass Pint with the default
   preset of the generated project (style only).
+- The `web` template's first sign-up works: `pam init` runs `bin/migrate` after installing the
+  packages. Registration and login used to answer HTTP 500 (`no such table: users`) until the
+  database was migrated by hand.
+- After `pam init --no-install`, the `Next` line lists the steps left, so that it can be pasted
+  as is: `pam composer install &&` for every template with `composer.json`, plus
+  `pam exec bin/migrate` for `web` and `pam composer run-script post-create-project-cmd`
+  (application key, SQLite database, migrations) for `laravel`. Following it used to stop at
+  `Class "Nimbus\App" not found`.
+- Generated texts and scripts no longer need `php` on `PATH`, which the PAM installer does not
+  provide: the `product` README runs `pam packages/contracts/tests/contract.php`, the
+  `desktop` test script and the product's native `theme` script use Composer's `@php`, and
+  the usage lines of `bin/migrate` and `bin/nimbus` say `pam exec`.
 - The `laravel` template keeps the key order and layout of Laravel's `composer.json` when it
   adds the `pam:dev` and `pam:start` scripts. Sorting the keys reordered `require`, which made
   the lock's content-hash stale, so `pam lint` (`composer validate --strict`) failed and every

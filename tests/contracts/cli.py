@@ -1534,7 +1534,7 @@ def initializes_a_bounded_cross_surface_product_workspace(context):
     eq(_read_json(path("apps/native/pam-native.json"))["theme"].get("tokens"), "src/theme.css", "theme.tokens")
     native_composer = _read_json(path("apps/native/composer.json"))
     eq(native_composer["require"].get("pushinbr/pam-native-ui"), "^2.2", "pushinbr/pam-native-ui")
-    eq(native_composer["scripts"].get("theme"), "php ../../packages/contracts/bin/theme-css.php > src/theme.css",
+    eq(native_composer["scripts"].get("theme"), "@php ../../packages/contracts/bin/theme-css.php > src/theme.css",
        "scripts.theme")
     code, stdout, stderr = run_pam([path("packages/contracts/bin/theme-css.php")])
     _ok(code, stdout, stderr, "theme-css.php")

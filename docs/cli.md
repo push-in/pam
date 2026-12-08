@@ -278,15 +278,19 @@ only signed-in users reach. Users are an Arcano entity (`app/Models/User.php`)
 hashed with `Nimbus\Security\Hash`; texts come from `lang/pt_BR` and `lang/en`
 (`/locale/en` switches the session). `bootstrap/app.php` builds the application
 for `index.php`, `bin/migrate` and the tests, and reads `.env`, which `pam init`
-creates with a random `APP_KEY`. No JavaScript is required.
+creates with a random `APP_KEY`. No JavaScript is required. `pam init` also
+installs the Composer packages and runs `bin/migrate` (SQLite in
+`storage/database.sqlite` by default), so the first sign-up works right away.
 
 ```bash
 cd my-app
-pam composer install
-pam exec bin/migrate          # SQLite in storage/database.sqlite by default
-pam test                      # feature tests on in-memory SQLite
 pam dev index.php
+pam test                      # feature tests on in-memory SQLite
+pam exec bin/migrate          # after adding a migration
 ```
+
+With `--no-install`, run `pam composer install && pam exec bin/migrate` first;
+the `Next` line that `pam init` prints lists the steps left for every template.
 
 ## Checking views
 

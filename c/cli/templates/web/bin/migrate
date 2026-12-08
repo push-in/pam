@@ -3,7 +3,7 @@
 
 declare(strict_types=1);
 
-// Usage: bin/migrate [migrate|rollback [steps]|status|cache|seed]
+// Usage: pam exec bin/migrate [migrate|rollback [steps]|status|cache|seed]
 // `pam deploy:remote` runs `bin/migrate` on every release.
 
 use Database\Seeders\DatabaseSeeder;

@@ -148,6 +148,9 @@ final class Init implements Command
         } elseif (is_file(Paths::join($directory, 'composer.json'))) {
             Scaffold::composer($directory, ['install', '--no-interaction']);
         }
+        if ($options->template === Options::WEB) {
+            Scaffold::migrate($directory);
+        }
         if ($options->template === Options::MOBILE_UI) {
             Scaffold::copyNativeUiFonts($directory);
         }
@@ -252,13 +255,21 @@ final class Init implements Command
             default => 'Product · Server + Native + Desktop',
         };
         $directory = $options->directory;
+        // Without --no-install every step below already ran; with it, "Next"
+        // lists the ones left, in order, so that it can be pasted as is.
+        $install = $options->install ? '' : 'pam composer install && ';
         $next = match (true) {
             $template === Options::PRODUCT => "cd {$directory} && read README.md",
             $template === Options::DESKTOP && $options->install => "cd {$directory} && pam desktop dev",
             $template === Options::DESKTOP => "cd {$directory} && pam composer install && pam desktop init && pam desktop dev",
-            $template === Options::MOBILE, $template === Options::MOBILE_UI => "cd {$directory} && pam dev .",
-            $template === Options::LARAVEL => "cd {$directory} && pam dev pam.php",
-            default => "cd {$directory} && pam dev index.php",
+            $template === Options::MOBILE, $template === Options::MOBILE_UI => "cd {$directory} && {$install}pam dev .",
+            $template === Options::LARAVEL && $options->install => "cd {$directory} && pam dev pam.php",
+            // create-project ran with --no-scripts: no APP_KEY, no SQLite database, no migrations.
+            $template === Options::LARAVEL => "cd {$directory} && pam composer install && pam composer run-script post-create-project-cmd && pam dev pam.php",
+            $template === Options::WEB && $options->install => "cd {$directory} && pam dev index.php",
+            $template === Options::WEB => "cd {$directory} && pam composer install && pam exec bin/migrate && pam dev index.php",
+            $template === Options::RAW => "cd {$directory} && pam dev index.php",
+            default => "cd {$directory} && {$install}pam dev index.php",
         };
         $io->line();
         $io->line($io->success('● PROJECT ONLINE'));

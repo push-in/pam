@@ -95,7 +95,7 @@ final class Scaffold
                 'dev' => ['Composer\\Config::disableProcessTimeout', 'pam-desktop dev'],
                 'start' => 'pam-desktop run',
                 'build' => 'pam-desktop build',
-                'test' => 'php tests/HomeScreenTest.php',
+                'test' => '@php tests/HomeScreenTest.php',
             ],
             'config' => ['platform-check' => true, 'sort-packages' => true],
         ]);
@@ -353,6 +353,19 @@ final class Scaffold
         }
     }
 
+    /**
+     * `pam exec bin/migrate` in a new web project, so that its first sign-up
+     * finds the users table (the Laravel template migrates in its own
+     * post-create-project-cmd).
+     */
+    public static function migrate(string $directory): void
+    {
+        $status = Process::run([Paths::binary(), 'exec', 'bin/migrate'], $directory);
+        if ($status !== 0) {
+            throw new Fail("`pam exec bin/migrate` exited with status {$status}");
+        }
+    }
+
     /** Instrument Sans files shipped by PAM Native UI (existing files are kept). */
     public static function copyNativeUiFonts(string $directory): void
     {
@@ -576,7 +589,7 @@ final class Scaffold
         Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
         $path = Paths::join($native, 'composer.json');
         $document = Json::decode(Paths::read($path), $path);
-        $document['scripts']['theme'] = 'php ../../packages/contracts/bin/theme-css.php > src/theme.css';
+        $document['scripts']['theme'] = '@php ../../packages/contracts/bin/theme-css.php > src/theme.css';
         Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
     }
 

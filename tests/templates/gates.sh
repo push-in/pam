@@ -7,9 +7,10 @@
 # Composer installs in a temporary directory outside the checkout, then
 # `pam lint`, `pam test` and `pam release --check` in the new project, prints
 # one row of exit codes per template and the log tail of the first failing
-# step. `NAME+socket` adds `--socket`. Exits 1 when any step fails. Needs
-# network access for Composer; `desktop` needs GTK 4 on Linux for
-# `pam desktop init`.
+# step. `NAME+socket` adds `--socket`. For `web`, init also fails when
+# `pam exec bin/migrate status` lists a pending migration. Exits 1 when any
+# step fails. Needs network access for Composer; `desktop` needs GTK 4 on
+# Linux for `pam desktop init`.
 set -uo pipefail
 
 pam_bin=${PAM_BIN:-c/build/bin/pam}
@@ -39,6 +40,12 @@ for entry in "${templates[@]}"; do
   (cd "${root}" && "${pam_bin}" init "${project##*/}" --template "${template}" ${options[@]+"${options[@]}"} --no-interaction) \
     >"${logs}/init.log" 2>&1
   status=$?
+  # The web template migrates its database in `pam init`: its first sign-up
+  # needs the users table.
+  if [[ ${status} -eq 0 && "${template}" == web ]]; then
+    (cd "${project}" && "${pam_bin}" exec bin/migrate status) >>"${logs}/init.log" 2>&1 \
+      && ! grep -q ' pending$' "${logs}/init.log" || status=1
+  fi
   codes+=("${status}")
   [[ ${status} -eq 0 ]] || failure=init
   for step in lint test release; do
