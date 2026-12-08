@@ -28,7 +28,7 @@ PAM_MANAGER_STATE_DIR=ROOT/state PAM_MANAGER_RUNTIME_DIR=ROOT/state/run pam roll
 
 Na primeira vez, `--init` também:
 
-- cria `ROOT/shared/.env` a partir do `.env.example` quando o servidor não tem um, com `APP_KEY` novo, `SESSION_SECURE_COOKIE=true` e `PAM_ENV=production`;
+- cria `ROOT/shared/.env` a partir do `.env.example` quando o servidor não tem um, com valores de produção: `APP_KEY` novo, `APP_ENV=production` e `APP_DEBUG=false` (acrescentados quando o arquivo tem variáveis `APP_`), `LOG_LEVEL=info` no lugar de `debug`, `SESSION_SECURE_COOKIE=true` e `PAM_ENV=production`. O servidor lista o que foi forçado;
 - instala e inicia `~/.config/systemd/user/pam-<nome>.service`, que roda o `pamd` do app com estado em `ROOT/state` e traz o app de volta depois de um reboot. `loginctl enable-linger` mantém o serviço rodando sem sessão de login.
 
 ### Opções

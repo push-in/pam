@@ -42,7 +42,7 @@ final class Scaffold
         foreach (['routes.php', 'app/Controllers/PingController.php'] as $path) {
             Paths::writeNew(Paths::join($directory, $path), self::template('api/' . $path));
         }
-        Paths::writeNew(Paths::join($directory, '.gitignore'), "/vendor/\n/.pam/\n");
+        Paths::writeNew(Paths::join($directory, '.gitignore'), "/vendor/\n/.pam/\n/.env\n");
         Paths::writeNew(Paths::join($directory, '.env.example'), "PAM_PORT=3000\n");
         foreach (['phpunit.xml', 'tests/TestCase.php', 'tests/ApplicationTest.php'] as $path) {
             Paths::writeNew(Paths::join($directory, $path), self::template('api/' . $path));
