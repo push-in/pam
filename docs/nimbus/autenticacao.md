@@ -225,7 +225,7 @@ As rotas do `AuthRoutes`, inclusive as de `social:` e de `extensions:`, dividem 
 
 - IPv4: o próprio endereço.
 - IPv6: a rede /56 do endereço (`2001:db8:ab:cd00::/56`). Um único host costuma receber um /64 inteiro, e uma casa ou empresa pequena um /56 ou um /48; contar por endereço daria a um só cliente milhões de chaves.
-- IPv4 escrito como IPv6 (`::ffff:192.0.2.1`, ou `64:ff9b::192.0.2.1` de um tradutor NAT64) conta como o IPv4, sem agrupar.
+- IPv4 escrito como IPv6 (`::ffff:192.0.2.1`, ou `64:ff9b::192.0.2.1` de um tradutor NAT64 ou SIIT) conta como o IPv4, sem agrupar.
 
 O prefixo e os proxies confiáveis vêm do `ClientIpResolver` passado em `clientIp:`:
 
