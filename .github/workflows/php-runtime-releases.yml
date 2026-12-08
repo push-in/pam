@@ -1,0 +1,57 @@
+name: PHP runtime releases
+
+# Opens an issue when php.net has a PHP patch release newer than a channel of
+# the mobile runtime catalog (runtime/catalog.json). Dispatch it with the
+# outdated test catalog to see the alert.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      catalog:
+        description: Catalog to compare (tests/fixtures/php-runtime-releases/outdated-catalog.json proves the alert)
+        required: false
+        default: runtime/catalog.json
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: php-runtime-releases
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Compare runtime/catalog.json with php.net
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Compare the catalog with php.net
+        id: check
+        env:
+          CATALOG: ${{ inputs.catalog || 'runtime/catalog.json' }}
+        run: |
+          set +e
+          python3 scripts/check-php-runtime-releases.py --catalog "${CATALOG}" --markdown >"${RUNNER_TEMP}/report.md"
+          status=$?
+          set -e
+          cat "${RUNNER_TEMP}/report.md"
+          # 2 means the check itself failed (php.net unreachable or an unexpected answer).
+          test "${status}" -le 1
+          echo "behind=$([ "${status}" -eq 1 ] && echo true || echo false)" >>"${GITHUB_OUTPUT}"
+      - name: Open or update the tracking issue
+        if: steps.check.outputs.behind == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: 'Mobile runtime catalog: a newer PHP patch release is out'
+        run: |
+          number=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')
+          if [ -n "${number}" ]; then
+            gh issue comment "${number}" --repo "${GITHUB_REPOSITORY}" --body-file "${RUNNER_TEMP}/report.md"
+          else
+            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${TITLE}" --body-file "${RUNNER_TEMP}/report.md"
+          fi
