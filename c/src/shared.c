@@ -791,6 +791,16 @@ void pamc_table_test_wedge(pamc_table *t, const char *key, size_t key_length, ui
     STORE(&stripe_at(t, stripe_of(t, bucket))->lock, dead_owner);
 }
 
+void pamc_table_test_lock(pamc_table *t, const char *key, size_t key_length)
+{
+    lock_stripe(t, stripe_of(t, bucket_of(t, table_hash(t, key, key_length))));
+}
+
+void pamc_table_test_unlock(pamc_table *t, const char *key, size_t key_length)
+{
+    unlock_stripe(t, stripe_of(t, bucket_of(t, table_hash(t, key, key_length))));
+}
+
 /* ---- mappings ---- */
 
 static bool map_anonymous(size_t length, mapping *out, char **error)
