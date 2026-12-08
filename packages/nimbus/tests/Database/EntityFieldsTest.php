@@ -1,0 +1,84 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nimbus\Tests\Database;
+
+use Arcano\ORM\Mapper\Mapper;
+use Arcano\ORM\Schema;
+use Nimbus\Database\EntityFields;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\TestCase;
+
+#[CoversClass(EntityFields::class)]
+final class EntityFieldsTest extends TestCase
+{
+    public function testEverySpellingOfASecretMatches(): void
+    {
+        foreach (EntityFields::SECRETS as $secret) {
+            $camel = lcfirst(str_replace('_', '', ucwords($secret, '_')));
+            foreach ([$secret, $camel, strtoupper($secret), str_replace('_', '-', $secret)] as $spelling) {
+                self::assertTrue(EntityFields::isSecret($spelling), $spelling);
+            }
+        }
+        self::assertTrue(EntityFields::isSecret('totpSecret'));
+        self::assertTrue(EntityFields::isSecret('twoFactorRecoveryCodes'));
+        self::assertSame('apitoken', EntityFields::normalize('API-Token'));
+    }
+
+    public function testOtherNamesAreNotSecrets(): void
+    {
+        foreach (['id', 'email', 'title', 'secretary', 'tokens', 'token', 'password_changed_at', 'recovery_email', 'api_token_last_used_at'] as $name) {
+            self::assertFalse(EntityFields::isSecret($name), $name);
+        }
+    }
+
+    public function testAFieldIsASecretByItsPropertyOrItsColumn(): void
+    {
+        self::assertTrue(EntityFields::isSecretField('apiToken'));
+        self::assertTrue(EntityFields::isSecretField('key', ['key' => 'api_token']), 'A secret column behind another property name.');
+        self::assertTrue(EntityFields::isSecretField('secret', ['secret' => 'value']), 'A secret property over another column.');
+        self::assertFalse(EntityFields::isSecretField('title', ['title' => 'title']));
+        self::assertFalse(EntityFields::isSecretField('apiTokenLastUsedAt'));
+    }
+
+    public function testTheColumnOfAFieldComesFromTheSchemaOrSnakeCase(): void
+    {
+        self::assertSame('email_address', EntityFields::column('email', ['email' => 'email_address']));
+        self::assertSame('customer_email', EntityFields::column('customerEmail'));
+        self::assertSame('two_factor_recovery_codes', EntityFields::column('twoFactorRecoveryCodes', ['id' => 'id']));
+        self::assertSame('id', EntityFields::column('id'));
+    }
+
+    public function testColumnsReadsTheCompiledSchema(): void
+    {
+        if (!class_exists(Schema::class)) {
+            self::markTestSkipped('pushinbr/arcano is not installed.');
+        }
+        $schema = new Schema([
+            'account' => [
+                Schema::ENTITY => \stdClass::class,
+                Schema::MAPPER => Mapper::class,
+                Schema::DATABASE => 'default',
+                Schema::TABLE => 'accounts',
+                Schema::PRIMARY_KEY => 'id',
+                Schema::COLUMNS => ['id' => 'id', 'apiToken' => 'api_token', 'customerEmail' => 'customer_email'],
+            ],
+            'note' => [
+                Schema::MAPPER => Mapper::class,
+                Schema::DATABASE => 'default',
+                Schema::TABLE => 'notes',
+                Schema::PRIMARY_KEY => 'id',
+                Schema::COLUMNS => ['id', 'body'],
+            ],
+        ]);
+
+        self::assertSame(
+            ['id' => 'id', 'apiToken' => 'api_token', 'customerEmail' => 'customer_email'],
+            EntityFields::columns($schema, 'account'),
+        );
+        self::assertSame(['id' => 'id', 'body' => 'body'], EntityFields::columns($schema, 'note'), 'A list of columns names its own properties.');
+        self::assertSame([], EntityFields::columns($schema, 'missing'));
+        self::assertSame([], EntityFields::columns($schema, ''));
+    }
+}
