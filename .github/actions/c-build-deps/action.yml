@@ -1,0 +1,67 @@
+name: C build dependencies
+description: >-
+  Runs .github/scripts/install-c-build-deps.sh (C toolchain and PHP Embed SDK)
+  with the downloaded .deb files cached between runs. apt still resolves and
+  verifies every package against the signed indexes; the cache only saves the
+  download, which is the slow part (ppa:ondrej/php).
+inputs:
+  php-series:
+    description: PHP release line passed to the install script as PHP_SERIES
+    required: false
+    default: '8.5'
+  extra-packages:
+    description: Space-separated apt packages installed after the SDK
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Cache key
+      id: key
+      shell: bash
+      run: printf 'week=%s\n' "$(date -u +%G-W%V)" >>"${GITHUB_OUTPUT}"
+    - name: Restore downloaded packages
+      id: restore
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/c-build-debs
+        key: c-build-debs-${{ runner.os }}-${{ runner.arch }}-php${{ inputs.php-series }}-${{ hashFiles('.github/scripts/install-c-build-deps.sh', '.github/scripts/add-ondrej-php-ppa.sh') }}-${{ steps.key.outputs.week }}
+        restore-keys: |
+          c-build-debs-${{ runner.os }}-${{ runner.arch }}-php${{ inputs.php-series }}-
+    - name: Install
+      shell: bash
+      env:
+        PHP_SERIES: ${{ inputs.php-series }}
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        cache="${RUNNER_TEMP}/c-build-debs"
+        printf '%s\n' 'APT::Keep-Downloaded-Packages "true";' \
+            'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
+            'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/99pam-ci >/dev/null
+        restored=0
+        if compgen -G "${cache}/*.deb" >/dev/null; then
+            restored=$(find "${cache}" -maxdepth 1 -name '*.deb' | wc -l)
+            sudo cp -- "${cache}"/*.deb /var/cache/apt/archives/
+        fi
+        started=$(date +%s)
+        .github/scripts/install-c-build-deps.sh
+        if [ -n "${EXTRA_PACKAGES}" ]; then
+            # shellcheck disable=SC2086 # a list of package names
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ${EXTRA_PACKAGES}
+        fi
+        printf 'c-build-deps: %ss, %s cached packages restored (exact key: %s)\n' \
+            "$(( $(date +%s) - started ))" "${restored}" "${CACHE_HIT:-false}"
+        # Drop downloads that the current indexes no longer list, so a cache
+        # restored from an older week does not keep growing.
+        sudo apt-get autoclean -y >/dev/null
+        rm -rf -- "${cache}"
+        mkdir -p -- "${cache}"
+        find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp -t "${cache}" -- {} +
+    - name: Save downloaded packages
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/c-build-debs
+        key: ${{ steps.restore.outputs.cache-primary-key }}
