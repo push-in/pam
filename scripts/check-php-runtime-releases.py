@@ -7,9 +7,15 @@ with the catalog's phpVersion. A newer patch release is reported with its date
 and the SHA-256 of its .tar.xz, which a new catalog entry needs.
 
 Exit status: 0 when every channel is current, 1 when a channel is behind
-php.net, 2 when the check itself could not run. With --markdown the report is
-an issue body; --releases-dir reads <channel>.json files instead of php.net,
-for tests and for dispatching the check against a test catalog offline.
+php.net, 2 when the check itself could not run (php.net unreachable, an answer
+of an unexpected shape, or any other error), so a failure never reads as an
+outdated catalog. With --markdown the report is an issue body; --releases-dir
+reads <channel>.json files instead of php.net, for tests and for dispatching
+the check against a test catalog offline.
+
+Only validated values from php.net reach the report: the version (digits),
+the SHA-256 (64 hex digits) and the date ("19 Nov 2026"); anything else is
+reported as "(not listed)".
 """
 
 import argparse
@@ -22,7 +28,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RELEASES_URL = "https://www.php.net/releases/index.php?json&version={channel}"
 MAX_RESPONSE_BYTES = 1 << 20
-VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+VERSION = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+RELEASE_DATE = re.compile(r"[0-9]{1,2} [A-Z][a-z]{2} [0-9]{4}")
+NOT_LISTED = "(not listed)"
 
 
 class CheckError(Exception):
@@ -30,7 +39,7 @@ class CheckError(Exception):
 
 
 def parse_version(value: object) -> tuple[int, int, int]:
-    match = VERSION.match(value) if isinstance(value, str) else None
+    match = VERSION.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         raise CheckError(f"not a PHP release version: {value!r}")
     major, minor, patch = (int(part) for part in match.groups())
@@ -65,12 +74,18 @@ def latest_release(channel: str, releases_dir: Path | None) -> dict:
 
 
 def tarball_sha256(release: dict) -> str:
-    for source in release.get("source", []):
+    sources = release.get("source")
+    for source in sources if isinstance(sources, list) else []:
         if isinstance(source, dict) and str(source.get("filename", "")).endswith(".tar.xz"):
-            digest = str(source.get("sha256", ""))
-            if re.fullmatch(r"[0-9a-f]{64}", digest):
+            digest = source.get("sha256")
+            if isinstance(digest, str) and SHA256.fullmatch(digest):
                 return digest
-    return "(not listed)"
+    return NOT_LISTED
+
+
+def release_date(release: dict) -> str:
+    date = release.get("date")
+    return date if isinstance(date, str) and RELEASE_DATE.fullmatch(date) else NOT_LISTED
 
 
 def check(catalog_path: Path, releases_dir: Path | None) -> list[dict]:
@@ -97,7 +112,7 @@ def check(catalog_path: Path, releases_dir: Path | None) -> list[dict]:
             "runtime_id": runtime_id,
             "current": current,
             "latest": latest,
-            "date": str(upstream.get("date", "")),
+            "date": release_date(upstream),
             "sha256": tarball_sha256(upstream),
             "behind": parse_version(latest) > parse_version(current),
         })
@@ -141,10 +156,14 @@ def main() -> int:
     arguments = parser.parse_args()
     try:
         results = check(arguments.catalog, arguments.releases_dir)
+        output = report(results, arguments.markdown)
     except CheckError as error:
         print(f"PHP runtime release check failed: {error}", file=sys.stderr)
         return 2
-    sys.stdout.write(report(results, arguments.markdown))
+    except Exception as error:  # noqa: BLE001 (exit 1 is reserved for "behind")
+        print(f"PHP runtime release check failed: {type(error).__name__}: {error}", file=sys.stderr)
+        return 2
+    sys.stdout.write(output)
     return 1 if any(result["behind"] for result in results) else 0
 
 
