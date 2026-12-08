@@ -12,18 +12,18 @@ use Pam\Contracts\Package\ServiceProviderInterface;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
 
 /**
- * Discovered from composer.json (`extra.pam.providers`): registers `audit:prune` (with
- * symfony/console) and, at boot, binds an `AuditLog` over the application's Arcano
- * connections unless the application bound its own (bind one before boot to record IP
- * addresses or user agents), makes it the default of `activity()`, and registers
- * `AuditObserver` on the `ArcanoManager`. Without Arcano it does nothing.
+ * Discovered from composer.json (`extra.pam.providers`): registers `audit:prune` and
+ * `audit:scrub` (with symfony/console) and, at boot, binds an `AuditLog` over the
+ * application's Arcano connections unless the application bound its own (bind one before
+ * boot to record IP addresses or user agents), makes it the default of `activity()`, and
+ * registers `AuditObserver` on the `ArcanoManager`. Without Arcano it does nothing.
  */
 final class AuditServiceProvider implements ServiceProviderInterface
 {
     public function register(ApplicationInterface $application): void
     {
         if ($application instanceof App && class_exists(SymfonyCommand::class)) {
-            $application->commands([Console\PruneCommand::class]);
+            $application->commands([Console\PruneCommand::class, Console\ScrubCommand::class]);
         }
     }
 

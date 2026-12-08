@@ -16,8 +16,7 @@ final readonly class LoginController
     public function __construct(
         private Users $users,
         private SessionAuthenticator $sessions,
-    ) {
-    }
+    ) {}
 
     public function show(Request $request): View|Redirect
     {
@@ -34,6 +33,7 @@ final readonly class LoginController
             return Form::back($session, '/login', ['email' => [__('auth.failed')]], $form, ['email']);
         }
         $this->sessions->login($user);
+
         return Redirect::to('/dashboard');
     }
 
@@ -41,6 +41,7 @@ final readonly class LoginController
     {
         $this->sessions->logout();
         $session->flash('status', __('auth.logged_out'));
+
         return Redirect::to('/login');
     }
 }

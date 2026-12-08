@@ -1848,7 +1848,14 @@ namespace Pam\Internal {
                 $parsedBody = [];
                 parse_str($body, $parsedBody);
             } elseif (str_starts_with($normalizedContentType, 'application/json') && $body !== '') {
-                $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+                // A body that is not JSON is the client's error, and the application
+                // answers it (Request::json() still throws). As in PSR-7, the parsed
+                // body is then null; the raw body stays available.
+                try {
+                    $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+                } catch (\JsonException) {
+                    $decoded = null;
+                }
                 $parsedBody = is_array($decoded) ? $decoded : null;
             } elseif ($multipart !== null) {
                 // The transport already streamed the body: files are on disk.

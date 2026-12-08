@@ -4,15 +4,15 @@ $ pam init app --no-install --no-interaction
 ────────────────────────────────────────────────────────────
   Preset       API
   Directory    app
-  Next         cd app && pam dev index.php
+  Next         cd app && pam composer install && pam dev index.php
 exit 0
 app/.env.example - 93ff01eb1078f1068c69a163476b872b
-app/.gitignore - 6097930c2a1b53439111e8c1a70a5fb9
+app/.gitignore - 1a37cb3b17430fabc235355f50406abb
 app/app/
 app/app/Controllers/
 app/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
 app/bin/
-app/bin/nimbus x 19eb4a137a26ffb1180b56f1023ef195
+app/bin/nimbus x 05e9f5c8d849b7640a6eece6beb46952
 app/bootstrap/
 app/bootstrap/app.php - f6b20d58dbaeddf708da355564cf2507
 app/composer.json - 5ccc2bae1d3ffd9fd32877f501fbdf4a

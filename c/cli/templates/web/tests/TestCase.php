@@ -14,8 +14,8 @@ abstract class TestCase extends \Nimbus\Testing\TestCase
 
     protected function createApplication(): App
     {
-        $app = require dirname(__DIR__) . '/bootstrap/app.php';
-        $this->notifications = new NotificationFake();
+        $app = require dirname(__DIR__).'/bootstrap/app.php';
+        $this->notifications = new NotificationFake;
         $app->container()->instance(NotificationDispatcher::class, $this->notifications);
 
         return $app;

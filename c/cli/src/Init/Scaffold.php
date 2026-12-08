@@ -42,7 +42,7 @@ final class Scaffold
         foreach (['routes.php', 'app/Controllers/PingController.php'] as $path) {
             Paths::writeNew(Paths::join($directory, $path), self::template('api/' . $path));
         }
-        Paths::writeNew(Paths::join($directory, '.gitignore'), "/vendor/\n/.pam/\n");
+        Paths::writeNew(Paths::join($directory, '.gitignore'), "/vendor/\n/.pam/\n/.env\n");
         Paths::writeNew(Paths::join($directory, '.env.example'), "PAM_PORT=3000\n");
         foreach (['phpunit.xml', 'tests/TestCase.php', 'tests/ApplicationTest.php'] as $path) {
             Paths::writeNew(Paths::join($directory, $path), self::template('api/' . $path));
@@ -95,7 +95,7 @@ final class Scaffold
                 'dev' => ['Composer\\Config::disableProcessTimeout', 'pam-desktop dev'],
                 'start' => 'pam-desktop run',
                 'build' => 'pam-desktop build',
-                'test' => 'php tests/HomeScreenTest.php',
+                'test' => '@php tests/HomeScreenTest.php',
             ],
             'config' => ['platform-check' => true, 'sort-packages' => true],
         ]);
@@ -338,7 +338,9 @@ final class Scaffold
         }
         $manifest['scripts']['pam:dev'] = 'pam dev pam.php';
         $manifest['scripts']['pam:start'] = 'pam start pam.php';
-        Paths::write($composer, Json::pretty(Json::sorted($manifest)) . "\n");
+        // Keep Laravel's key order and Composer's layout: the lock's content-hash
+        // depends on the order of `require`, so sorting would make the lock stale.
+        Paths::write($composer, json_encode($manifest, Json::FLAGS | JSON_PRETTY_PRINT) . "\n");
         self::writeProjectManifest($directory, Options::LARAVEL, $options);
     }
 
@@ -348,6 +350,19 @@ final class Scaffold
         $status = Process::run([Paths::binary(), 'composer', ...$arguments], $directory);
         if ($status !== 0) {
             throw new Fail("Composer exited with status {$status}");
+        }
+    }
+
+    /**
+     * `pam exec bin/migrate` in a new web project, so that its first sign-up
+     * finds the users table (the Laravel template migrates in its own
+     * post-create-project-cmd).
+     */
+    public static function migrate(string $directory): void
+    {
+        $status = Process::run([Paths::binary(), 'exec', 'bin/migrate'], $directory);
+        if ($status !== 0) {
+            throw new Fail("`pam exec bin/migrate` exited with status {$status}");
         }
     }
 
@@ -574,7 +589,7 @@ final class Scaffold
         Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
         $path = Paths::join($native, 'composer.json');
         $document = Json::decode(Paths::read($path), $path);
-        $document['scripts']['theme'] = 'php ../../packages/contracts/bin/theme-css.php > src/theme.css';
+        $document['scripts']['theme'] = '@php ../../packages/contracts/bin/theme-css.php > src/theme.css';
         Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
     }
 

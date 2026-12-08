@@ -29,12 +29,19 @@ remote payload.
 
 ## Run
 
+Each command runs from this workspace root. After `pam init --no-install`,
+first run `pam composer install` in `apps/server`, `apps/native` and
+`apps/desktop`.
+
 ```bash
 cd apps/server && pam dev index.php
 cd apps/native && pam dev
 cd apps/desktop && pam desktop dev
-php packages/contracts/tests/contract.php
+pam packages/contracts/tests/contract.php
 ```
+
+`pam test` from this root runs the tests of the three applications, then
+`packages/contracts/tests/contract.php`.
 
 Native defaults to `http://127.0.0.1:3000/api/status`. Override it when the
 Server uses another origin (Android Emulator commonly reaches the development

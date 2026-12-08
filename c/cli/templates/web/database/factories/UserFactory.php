@@ -22,7 +22,7 @@ final class UserFactory extends Factory
             'email' => $this->faker->unique()->safeEmail(),
             // Hashing is slow on purpose; every factory user shares one hash of "password".
             'password' => self::$password ??= Hash::make('password'),
-            'createdAt' => new \DateTimeImmutable(),
+            'createdAt' => new \DateTimeImmutable,
         ];
     }
 }

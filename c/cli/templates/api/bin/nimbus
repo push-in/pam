@@ -3,7 +3,7 @@
 
 declare(strict_types=1);
 
-// Usage: bin/nimbus tinker [--execute=code]. Loads bootstrap/app.php of this project.
+// Usage: pam exec bin/nimbus tinker [--execute=code]. Loads bootstrap/app.php of this project.
 chdir(dirname(__DIR__));
 $_composer_autoload_path = dirname(__DIR__) . '/vendor/autoload.php';
 if (!is_file($_composer_autoload_path)) {

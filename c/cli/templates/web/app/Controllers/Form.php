@@ -13,9 +13,7 @@ use Pam\Http\Request;
 final class Form
 {
     /** @param array<string, string> $fields */
-    private function __construct(private array $fields)
-    {
-    }
+    private function __construct(private array $fields) {}
 
     public static function from(Request $request): self
     {
@@ -25,6 +23,7 @@ final class Form
                 $fields[$name] = $value;
             }
         }
+
         return new self($fields);
     }
 
@@ -40,13 +39,14 @@ final class Form
     }
 
     /**
-     * @param array<string, list<string>> $errors
-     * @param list<string> $keep Fields flashed back as old input (never passwords).
+     * @param  array<string, list<string>>  $errors
+     * @param  list<string>  $keep  Fields flashed back as old input (never passwords).
      */
     public static function back(Session $session, string $to, array $errors, self $form, array $keep = []): Redirect
     {
         $session->flashErrors($errors);
         $session->flashInput(array_intersect_key($form->fields, array_flip($keep)));
+
         return Redirect::to($to);
     }
 }

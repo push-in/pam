@@ -29,7 +29,12 @@ use Pam\Http\Request;
  */
 final class AuditLog
 {
-    /** Fields never recorded from entities, whatever the entity says. */
+    /**
+     * Fields never recorded from entities, whatever the entity says. A field matches by its
+     * property name or its column name (`passwordHash` and `password_hash` alike), and also by
+     * the normalized name (lowercase, without `_` or `-`), so no spelling of these secrets is
+     * recorded.
+     */
     public const array ALWAYS_EXCLUDED = [
         'password',
         'password_hash',
@@ -45,10 +50,27 @@ final class AuditLog
 
     private const string TABLE = 'activity_log';
 
+    /** ALWAYS_EXCLUDED, normalized: lowercase, without `_` or `-`. */
+    private const array SECRETS = [
+        'password' => true,
+        'passwordhash' => true,
+        'remembertoken' => true,
+        'twofactorsecret' => true,
+        'twofactorrecoverycodes' => true,
+        'apitoken' => true,
+        'tokenhash' => true,
+        'secret' => true,
+    ];
+
+    private const int SCRUB_BATCH = 500;
+
     private static ?self $default = null;
 
     /** @var \Closure(): int */
     private readonly \Closure $clock;
+
+    /** @var array<string, array<string, string>> Column name by entity field, by role. */
+    private array $columns = [];
 
     /** @param (\Closure(): int)|null $clock */
     public function __construct(
@@ -87,12 +109,19 @@ final class AuditLog
      * values on creation, the changed fields before and after on update, the old values on
      * deletion; `$exclude` fields are left out and `$mask` fields recorded as `***`.
      *
+     * The entries are keyed by the entity's field (property) names. A name in `$exclude`,
+     * `$mask` or ALWAYS_EXCLUDED matches a field by its property name or by its column name
+     * (`#[Column(name: 'customer_email')] $customerEmail` matches `customer_email` and
+     * `customerEmail`); without the Arcano schema, the column name is the snake_case of the
+     * property name.
+     *
      * @param list<string> $exclude
      * @param list<string> $mask
      * @return int|null The entry id; null when every changed field is excluded.
      */
     public function recordChange(EntityChange $change, array $exclude = [], array $mask = [], string $logName = 'default'): ?int
     {
+        $columns = $this->columnsOf($change->role);
         $excluded = array_flip([...self::ALWAYS_EXCLUDED, ...$exclude]);
         $masked = array_flip($mask);
         $fields = match ($change->type->value) {
@@ -100,16 +129,19 @@ final class AuditLog
             'created' => array_map('strval', array_keys($change->after)),
             default => array_map('strval', array_keys($change->before)),
         };
-        $fields = array_values(array_filter($fields, static fn (string $field): bool => !isset($excluded[$field])));
+        $fields = array_values(array_filter(
+            $fields,
+            static fn (string $field): bool => !self::hidden($field, $columns, $excluded),
+        ));
         if ($fields === [] && $change->type->value === 'updated') {
             return null;
         }
         $properties = [];
         if ($change->type->value !== 'created') {
-            $properties['old'] = self::values($change->before, $fields, $masked);
+            $properties['old'] = self::values($change->before, $fields, $masked, $columns);
         }
         if ($change->type->value !== 'deleted') {
-            $properties['attributes'] = self::values($change->after, $fields, $masked);
+            $properties['attributes'] = self::values($change->after, $fields, $masked, $columns);
         }
         return $this->write(
             $logName,
@@ -162,6 +194,68 @@ final class AuditLog
             $query->where('log_name', $logName);
         }
         return $query->run();
+    }
+
+    /**
+     * Applies the current rules to the entity changes already in the log: in the `old` and
+     * `attributes` of every entry, secrets and the fields the entity excludes are removed and
+     * the fields it masks become `***`, matched by property and column name as `recordChange()`
+     * does. Entries written by 0.8.0 kept secrets of fields named differently from their
+     * column (`passwordHash`). Idempotent.
+     *
+     * @param bool $dryRun Count the entries that would change, without writing.
+     * @return array{changed: int, scanned: int}
+     */
+    public function scrub(bool $dryRun = false): array
+    {
+        $db = $this->db();
+        $changed = 0;
+        $scanned = 0;
+        $last = 0;
+        /** @var array<string, array{list<string>, list<string>}> $lists */
+        $lists = [];
+        do {
+            $rows = $db->select(['id', 'subject_type', 'properties'])->from(self::TABLE)
+                ->where('id', '>', $last)->orderBy('id')->limit(self::SCRUB_BATCH)->fetchAll();
+            $first = $last;
+            $updates = [];
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $last = self::int($row['id'] ?? null);
+                ++$scanned;
+                $properties = is_string($row['properties'] ?? null)
+                    ? json_decode($row['properties'], true, 64, JSON_INVALID_UTF8_SUBSTITUTE)
+                    : null;
+                if (!is_array($properties)) {
+                    continue;
+                }
+                $type = self::string($row['subject_type'] ?? null) ?? '';
+                [$exclude, $mask] = $lists[$type] ??= $this->entityLists($type);
+                $clean = $properties;
+                foreach (['old', 'attributes'] as $section) {
+                    if (is_array($clean[$section] ?? null)) {
+                        $clean[$section] = $this->scrubbed($type, $clean[$section], $exclude, $mask);
+                    }
+                }
+                if ($clean !== $properties) {
+                    ++$changed;
+                    $updates[$last] = $clean;
+                }
+            }
+            if (!$dryRun && $updates !== []) {
+                $db->transaction(static function () use ($db, $updates): void {
+                    foreach ($updates as $id => $properties) {
+                        $db->update(self::TABLE, ['properties' => json_encode(
+                            $properties,
+                            JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE,
+                        )], ['id' => $id])->run();
+                    }
+                });
+            }
+        } while (count($rows) === self::SCRUB_BATCH && $last > $first);
+        return ['changed' => $changed, 'scanned' => $scanned];
     }
 
     /**
@@ -273,20 +367,147 @@ final class AuditLog
      * @param array<string, mixed> $values
      * @param list<string> $fields
      * @param array<string, int> $masked
+     * @param array<string, string> $columns
      * @return array<string, mixed>
      */
-    private static function values(array $values, array $fields, array $masked): array
+    private static function values(array $values, array $fields, array $masked, array $columns): array
     {
         $kept = [];
         foreach ($fields as $field) {
             $value = $values[$field] ?? null;
             $kept[$field] = match (true) {
-                isset($masked[$field]) => self::MASK,
+                self::listed($field, $columns, $masked) => self::MASK,
                 $value === null, is_scalar($value) => $value,
                 default => EntityChange::normalize($value),
             };
         }
         return $kept;
+    }
+
+    /**
+     * Recorded values of one entry section under the current rules (for `scrub()`); the keys
+     * stay as decoded, so an entry that needs no change compares equal.
+     *
+     * @param array<mixed> $values
+     * @param list<string> $exclude
+     * @param list<string> $mask
+     * @return array<mixed>
+     */
+    private function scrubbed(string $role, array $values, array $exclude, array $mask): array
+    {
+        $columns = $this->columnsOf($role);
+        $excluded = array_flip([...self::ALWAYS_EXCLUDED, ...$exclude]);
+        $masked = array_flip($mask);
+        $kept = [];
+        foreach ($values as $key => $value) {
+            $field = (string) $key;
+            if (!self::hidden($field, $columns, $excluded)) {
+                $kept[$key] = self::listed($field, $columns, $masked) ? self::MASK : $value;
+            }
+        }
+        return $kept;
+    }
+
+    /**
+     * Whether a field is never recorded: a secret by its normalized property or column name,
+     * or excluded by either name.
+     *
+     * @param array<string, string> $columns
+     * @param array<string, int> $excluded
+     */
+    private static function hidden(string $field, array $columns, array $excluded): bool
+    {
+        $column = $columns[$field] ?? self::snake($field);
+        return self::listed($field, $columns, $excluded) || self::secret($field) || self::secret($column);
+    }
+
+    /**
+     * Whether `$names` holds the field's property name or its column name.
+     *
+     * @param array<string, string> $columns
+     * @param array<string, int> $names
+     */
+    private static function listed(string $field, array $columns, array $names): bool
+    {
+        return isset($names[$field]) || isset($names[$columns[$field] ?? self::snake($field)]);
+    }
+
+    private static function secret(string $name): bool
+    {
+        return isset(self::SECRETS[strtolower(str_replace(['_', '-'], '', $name))]);
+    }
+
+    private static function snake(string $name): string
+    {
+        return strtolower((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])/', '_', $name));
+    }
+
+    /**
+     * Column name by entity field of a role, from the Arcano schema (`#[Column(name:)]`);
+     * empty without Arcano or for an unknown role, and the callers fall back to snake_case.
+     *
+     * @return array<string, string>
+     */
+    private function columnsOf(string $role): array
+    {
+        if ($this->arcano === null || $role === '') {
+            return [];
+        }
+        if (isset($this->columns[$role])) {
+            return $this->columns[$role];
+        }
+        try {
+            $defined = $this->arcano->orm()->getSchema()->define($role, SchemaInterface::COLUMNS);
+        } catch (\Throwable) {
+            $defined = null;
+        }
+        $columns = [];
+        foreach (is_array($defined) ? $defined : [] as $field => $column) {
+            if (is_string($column)) {
+                $columns[is_int($field) ? $column : (string) $field] = $column;
+            }
+        }
+        return $this->columns[$role] = $columns;
+    }
+
+    /**
+     * `auditExclude()` and `auditMask()` of the entity behind a subject type (an Arcano role or,
+     * without Arcano, a class name), for `scrub()`; empty when it is not an `Auditable` entity.
+     *
+     * @return array{list<string>, list<string>}
+     */
+    private function entityLists(string $type): array
+    {
+        $class = null;
+        if ($type !== '' && $this->arcano !== null) {
+            try {
+                $entity = $this->arcano->orm()->getSchema()->define($type, SchemaInterface::ENTITY);
+                $class = is_string($entity) && class_exists($entity) ? $entity : null;
+            } catch (\Throwable) {
+                $class = null;
+            }
+        } elseif ($type !== '' && class_exists($type)) {
+            $class = $type;
+        }
+        // Only an Auditable class is instantiated (without its constructor) to read its lists.
+        if ($class === null || !AuditObserver::isAuditableClass($class)) {
+            return [[], []];
+        }
+        try {
+            $entity = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
+            return [
+                self::names(method_exists($entity, 'auditExclude') ? $entity->auditExclude() : []),
+                self::names(method_exists($entity, 'auditMask') ? $entity->auditMask() : []),
+            ];
+        } catch (\Throwable) {
+            return [[], []];
+        }
+    }
+
+    /** @return list<string> */
+    private static function names(mixed $value): array
+    {
+        return is_array($value) ? array_values(array_filter($value, is_string(...))) : [];
     }
 
     /**

@@ -136,7 +136,7 @@ cd my-api && pam dev
 
 ```sh
 pam init my-app --template web
-cd my-app && pam composer install && pam exec bin/migrate && pam dev
+cd my-app && pam dev
 ```
 
 </details>

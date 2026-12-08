@@ -24,19 +24,29 @@ ROOT = Path(__file__).resolve().parent.parent
 SKELETON = ROOT / "packages" / "skeleton"
 PACKAGES = ROOT / "packages"
 NIMBUS_PARTS = ("src", "resources", "database", "bin", "composer.json", "LICENSE")
+# Unreleased sections that only ever need a patch release.
+PATCH_SECTIONS = frozenset({"Fixed", "Security"})
 
 
 def package_version(directory: Path) -> str:
-    """The latest released version, or its next minor when Unreleased has entries."""
+    """The latest released version, or the next one when Unreleased has entries.
+
+    The next version is a patch when every Unreleased section is Fixed or
+    Security, otherwise a minor. On 0.x a minor leaves the ^0.x constraints of
+    the skeleton and of the other packages, so a fix must not be staged as one.
+    """
     changelog = (directory / "CHANGELOG.md").read_text(encoding="utf-8")
     released = re.search(r"^## (\d+)\.(\d+)\.(\d+)", changelog, re.MULTILINE)
     if released is None:
         raise SystemExit(f"{directory.relative_to(ROOT)}/CHANGELOG.md has no released version")
     major, minor, patch = (int(part) for part in released.groups())
     unreleased = re.search(r"^## Unreleased\s*$(.*?)^## ", changelog, re.MULTILINE | re.DOTALL)
-    if unreleased is not None and unreleased.group(1).strip():
-        return f"{major}.{minor + 1}.0"
-    return f"{major}.{minor}.{patch}"
+    if unreleased is None or not unreleased.group(1).strip():
+        return f"{major}.{minor}.{patch}"
+    sections = set(re.findall(r"^### +(\w+)", unreleased.group(1), re.MULTILINE))
+    if sections and sections <= PATCH_SECTIONS:
+        return f"{major}.{minor}.{patch + 1}"
+    return f"{major}.{minor + 1}.0"
 
 
 def main() -> int:

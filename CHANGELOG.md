@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+A project fresh from `pam init` passes its own `pam lint`, `pam test` and
+`pam release --check` with the `web`, `laravel` and `desktop` templates, as with `raw` and
+`api`. The `product` template passes `pam lint` and `pam test`; its release check still stops
+at the formatter of the native app. Following the `Next` line that `pam init` prints, with or
+without `--no-install`, gives a working application.
+
+- **Behaviour change:** without runner arguments, `pam test` runs the `test` script of
+  `composer.json` when the project declares one, the convention of `composer test`, through
+  `pam composer run-script test` without Composer's 300-second timeout. In a Laravel project
+  this runs `artisan config:clear` and `artisan test`. With runner arguments
+  (`pam test --filter UserTest`), `--pest` or `--phpunit`, it still runs Pest or PHPUnit
+  directly, as before: Composer would append the arguments to every command of a list script.
+  A script that calls `pam test` gets the runner. The `desktop` template, which tests with
+  `php tests/HomeScreenTest.php`, used to fail with `PAM-E005 no test runner found`.
+- At the root of a product workspace, `pam test` runs the tests of `apps/server`,
+  `apps/native` and `apps/desktop`, then the contract test, as `pam release --check` does. It
+  used to fail with `no composer.json found`.
+- The `product` template's server test uses `Nimbus\Testing\TestClient`. It imported
+  `Pam\Testing\TestClient`, which no package provides, and failed with two errors.
+- The `web` template and the `product` template's server test pass Pint with the default
+  preset of the generated project (style only).
+- The `web` template's first sign-up works: `pam init` runs `bin/migrate` after installing the
+  packages. Registration and login used to answer HTTP 500 (`no such table: users`) until the
+  database was migrated by hand.
+- After `pam init --no-install`, the `Next` line lists the steps left, so that it can be pasted
+  as is: `pam composer install &&` for every template with `composer.json`, plus
+  `pam exec bin/migrate` for `web` and `pam composer run-script post-create-project-cmd`
+  (application key, SQLite database, migrations) for `laravel`. Following it used to stop at
+  `Class "Nimbus\App" not found`.
+- Generated texts and scripts no longer need `php` on `PATH`, which the PAM installer does not
+  provide: the `product` README runs `pam packages/contracts/tests/contract.php`, the
+  `desktop` test script and the product's native `theme` script use Composer's `@php`, and
+  the usage lines of `bin/migrate` and `bin/nimbus` say `pam exec`.
+- `pam deploy:remote --init` forces production values in the `shared/.env` it creates from
+  `.env.example`: `APP_ENV=production`, `APP_DEBUG=false` (added when the file has `APP_`
+  variables, like `APP_KEY`), `LOG_LEVEL=info` instead of `debug`, and
+  `SESSION_SECURE_COOKIE=true` whether or not the line exists. The server prints what was
+  forced. A server that already has `shared/.env` keeps it, so check `APP_DEBUG` there.
+- The `api` template's `.gitignore` also ignores `/.env`, as the `web` template does.
+- A request sent as `application/json` whose body is not valid JSON reaches the application.
+  Its parsed body is `null` (`$_POST` is empty, as in PSR-7), the raw body is kept and
+  `Request::json()` still throws, so the application answers it: Nimbus `Input`, `FormRequest`
+  and the account routes answer 422. It used to end in HTTP 500 before the application ran.
+- The `laravel` template keeps the key order and layout of Laravel's `composer.json` when it
+  adds the `pam:dev` and `pam:start` scripts. Sorting the keys reordered `require`, which made
+  the lock's content-hash stale, so `pam lint` (`composer validate --strict`) failed and every
+  `composer install` warned that the lock file was out of date.
 - **Security:** the mobile runtime catalog (`runtime/catalog.json`) moves to PHP 8.5.13 and 8.4.28,
   the security releases of 2026-11-19, in place of 8.5.12 and 8.4.27. The release builds the
   Android runtimes from it, and the iOS PHP runtime workflow publishes `runtime-ios-8.5.13-r1`
