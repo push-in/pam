@@ -41,6 +41,10 @@ without `--no-install`, gives a working application.
   `SESSION_SECURE_COOKIE=true` whether or not the line exists. The server prints what was
   forced. A server that already has `shared/.env` keeps it, so check `APP_DEBUG` there.
 - The `api` template's `.gitignore` also ignores `/.env`, as the `web` template does.
+- A request sent as `application/json` whose body is not valid JSON reaches the application.
+  Its parsed body is `null` (`$_POST` is empty, as in PSR-7), the raw body is kept and
+  `Request::json()` still throws, so the application answers it: Nimbus `Input`, `FormRequest`
+  and the account routes answer 422. It used to end in HTTP 500 before the application ran.
 - The `laravel` template keeps the key order and layout of Laravel's `composer.json` when it
   adds the `pam:dev` and `pam:start` scripts. Sorting the keys reordered `require`, which made
   the lock's content-hash stale, so `pam lint` (`composer validate --strict`) failed and every
