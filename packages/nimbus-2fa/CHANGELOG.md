@@ -4,7 +4,7 @@ All notable changes to `pushinbr/nimbus-2fa` are documented here. The package fo
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
-## Unreleased
+## 0.8.1 - 2026-12-08
 
 ### Security
 
