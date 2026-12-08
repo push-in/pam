@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nimbus\TwoFactor;
 
+use Arcano\Database\Injection\Expression;
+use Arcano\Database\Query\UpdateQuery;
 use Nimbus\Security\Crypt;
 use OTPHP\TOTP;
 
@@ -17,6 +19,8 @@ use OTPHP\TOTP;
  * - Codes are compared in constant time; `$window` steps of clock drift are accepted each way.
  * - Recovery codes have 80 random bits; only their SHA-256 is stored and each works once.
  * - `$maxFailures` consecutive wrong codes lock the subject for `$lockSeconds`, across workers.
+ *   Each attempt is counted with a conditional update before its code is checked, so concurrent
+ *   requests cannot check more than `$maxFailures` codes between two locks.
  */
 final readonly class TwoFactor
 {
@@ -122,13 +126,13 @@ final readonly class TwoFactor
     public function verify(string $subject, #[\SensitiveParameter] string $code): bool
     {
         $row = $this->row($subject);
-        if ($row === null || !$row['confirmed'] || $this->locked($row)) {
+        if ($row === null || !$row['confirmed'] || !$this->reserveAttempt($subject)) {
             return false;
         }
         if ($this->acceptCode($subject, $row, $code)) {
             return true;
         }
-        $this->recordFailure($subject, $row);
+        $this->lockIfExhausted($subject);
         return false;
     }
 
@@ -136,7 +140,7 @@ final readonly class TwoFactor
     public function useRecoveryCode(string $subject, #[\SensitiveParameter] string $code): bool
     {
         $row = $this->row($subject);
-        if ($row === null || !$row['confirmed'] || $this->locked($row)) {
+        if ($row === null || !$row['confirmed'] || !$this->reserveAttempt($subject)) {
             return false;
         }
         $hash = hash('sha256', self::normalizeRecoveryCode($code));
@@ -151,7 +155,7 @@ final readonly class TwoFactor
             $remaining[] = $stored;
         }
         if (!$found) {
-            $this->recordFailure($subject, $row);
+            $this->lockIfExhausted($subject);
             return false;
         }
         // Compare-and-swap: a concurrent use of the same code updates nothing.
@@ -230,20 +234,39 @@ final readonly class TwoFactor
         ])->where('subject', $subject)->where('totp_last_step', '<', $matched)->run() === 1;
     }
 
-    /** @param array{failed_attempts: int, locked_until: ?int} $row */
-    private function recordFailure(string $subject, array $row): void
+    /**
+     * Counts an attempt before its code is checked: the conditional update only succeeds while the
+     * subject is not locked and has attempts left, so concurrent requests cannot check more codes
+     * than `$maxFailures` (a right code resets the count).
+     */
+    private function reserveAttempt(string $subject): bool
     {
-        $failures = $row['failed_attempts'] + 1;
-        $values = $failures >= $this->maxFailures
-            ? ['failed_attempts' => 0, 'locked_until' => $this->store->now() + $this->lockSeconds]
-            : ['failed_attempts' => $failures];
-        $this->store->db()->update('two_factor_credentials', $values, ['subject' => $subject])->run();
+        $now = $this->store->now();
+        $reserved = $this->store->db()->update('two_factor_credentials', [
+            'failed_attempts' => new Expression('failed_attempts + 1'),
+            'updated_at' => $now,
+        ])
+            ->where('subject', $subject)
+            ->where('failed_attempts', '<', $this->maxFailures)
+            ->where(static function (UpdateQuery $query) use ($now): void {
+                $query->where('locked_until', null)->orWhere('locked_until', '<=', $now);
+            })
+            ->run() === 1;
+        if (!$reserved) {
+            $this->lockIfExhausted($subject);
+        }
+        return $reserved;
     }
 
-    /** @param array{locked_until: ?int} $row */
-    private function locked(array $row): bool
+    /** Locks the subject for `$lockSeconds` once its attempts are spent without a right code. */
+    private function lockIfExhausted(string $subject): void
     {
-        return $row['locked_until'] !== null && $row['locked_until'] > $this->store->now();
+        $now = $this->store->now();
+        $this->store->db()->update('two_factor_credentials', [
+            'failed_attempts' => 0,
+            'locked_until' => $now + $this->lockSeconds,
+            'updated_at' => $now,
+        ])->where('subject', $subject)->where('failed_attempts', '>=', $this->maxFailures)->run();
     }
 
     /**

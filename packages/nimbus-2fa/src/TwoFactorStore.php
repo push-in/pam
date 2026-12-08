@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nimbus\TwoFactor;
 
 use Arcano\Database\DatabaseInterface;
+use Arcano\Database\Injection\Expression;
 use Nimbus\Database\ArcanoDatabaseProvider;
 
 /**
@@ -88,7 +89,38 @@ final readonly class TwoFactorStore
         ];
     }
 
-    /** Counts a failed attempt; returns false (and deletes the challenge) once `$maximum` is reached. */
+    /**
+     * Counts an attempt on a live challenge before its code is checked. The conditional update
+     * only succeeds while fewer than `$maximum` attempts were made, so concurrent requests cannot
+     * check more codes than that; returns false (and deletes the challenge) once none is left.
+     */
+    public function reserveChallengeAttempt(string $id, int $maximum): bool
+    {
+        $reserved = $this->db()->update('two_factor_challenges', ['attempts' => new Expression('attempts + 1')])
+            ->where('id', $id)
+            ->where('attempts', '<', $maximum)
+            ->where('expires_at', '>=', $this->now())
+            ->run() === 1;
+        if (!$reserved) {
+            $this->deleteChallenge($id);
+        }
+        return $reserved;
+    }
+
+    /** After a wrong code: deletes the challenge once `$maximum` attempts were made; true while it is still usable. */
+    public function challengeHasAttemptsLeft(string $id, int $maximum): bool
+    {
+        $this->db()->delete('two_factor_challenges')->where('id', $id)->where('attempts', '>=', $maximum)->run();
+        return $this->db()->select(['id'])->from('two_factor_challenges')->where('id', $id)->limit(1)->fetchAll() !== [];
+    }
+
+    /**
+     * Counts a failed attempt; returns false (and deletes the challenge) once `$maximum` is reached.
+     *
+     * @deprecated Counts from the `$attempts` read before the code was checked, so concurrent requests
+     *             can check more codes than `$maximum`; use reserveChallengeAttempt() before checking a
+     *             code and challengeHasAttemptsLeft() after a wrong one.
+     */
     public function failChallenge(string $id, int $attempts, int $maximum): bool
     {
         if ($attempts + 1 >= $maximum) {

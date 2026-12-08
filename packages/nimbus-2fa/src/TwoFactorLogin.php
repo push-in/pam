@@ -19,7 +19,9 @@ use Nimbus\Validation\ValidationException;
  * and the tokens are issued (with the abilities of the first step) only by `complete()` or
  * `completeWithPasskey()`. A challenge is single use, expires after `$challengeSeconds` and
  * is dropped after `$maxAttempts` wrong codes; wrong codes also count towards the subject's
- * lockout in `TwoFactor`. Subjects without a second factor get their tokens directly.
+ * lockout in `TwoFactor`. Each attempt is counted before its code is checked, so concurrent
+ * requests cannot check more codes than `$maxAttempts`. Subjects without a second factor get
+ * their tokens directly.
  */
 final readonly class TwoFactorLogin implements LoginTokenIssuer
 {
@@ -96,16 +98,18 @@ final readonly class TwoFactorLogin implements LoginTokenIssuer
         if ($this->twoFactor->lockedUntil($subject) !== null) {
             throw new HttpException(429, ProblemCode::RateLimited, 'Too many wrong codes; try again later.');
         }
-        $valid = match (true) {
-            $code !== null && $code !== '' => $this->twoFactor->verify($subject, $code),
-            $recoveryCode !== null && $recoveryCode !== '' => $this->twoFactor->useRecoveryCode($subject, $recoveryCode),
+        $field = match (true) {
+            $code !== null && $code !== '' => 'code',
+            $recoveryCode !== null && $recoveryCode !== '' => 'recovery_code',
             default => throw new ValidationException(['code' => ['A code or a recovery code is required.']]),
         };
+        $this->reserveAttempt($challenge);
+        $valid = $field === 'code'
+            ? $this->twoFactor->verify($subject, (string) $code)
+            : $this->twoFactor->useRecoveryCode($subject, (string) $recoveryCode);
         if (!$valid) {
-            if (!$this->twoFactor->store()->failChallenge($challenge['id'], $challenge['attempts'], $this->maxAttempts)) {
-                throw new HttpException(401, ProblemCode::Unauthenticated, 'The login challenge expired; sign in again.');
-            }
-            throw new ValidationException([$code !== null && $code !== '' ? 'code' : 'recovery_code' => ['The code is not valid.']]);
+            $this->failAttempt($challenge);
+            throw new ValidationException([$field => ['The code is not valid.']]);
         }
         return $this->issue($challenge);
     }
@@ -131,13 +135,38 @@ final readonly class TwoFactorLogin implements LoginTokenIssuer
     {
         $challenge = $this->challenge($challengeToken);
         $passkeys = $this->passkeys ?? throw new HttpException(404, ProblemCode::NotFound, 'Passkeys are not enabled.');
+        $this->reserveAttempt($challenge);
         if ($passkeys->authenticate($passkeyToken, $credentialJson, $challenge['subject']) === null) {
-            if (!$this->twoFactor->store()->failChallenge($challenge['id'], $challenge['attempts'], $this->maxAttempts)) {
-                throw new HttpException(401, ProblemCode::Unauthenticated, 'The login challenge expired; sign in again.');
-            }
+            $this->failAttempt($challenge);
             throw new ValidationException(['credential' => ['The passkey could not be verified.']]);
         }
         return $this->issue($challenge);
+    }
+
+    /**
+     * Counts the attempt before its code is checked.
+     *
+     * @param array{id: string, subject: string, payload: array<string, mixed>, attempts: int} $challenge
+     * @throws HttpException 401 when the challenge has no attempt left.
+     */
+    private function reserveAttempt(array $challenge): void
+    {
+        if (!$this->twoFactor->store()->reserveChallengeAttempt($challenge['id'], $this->maxAttempts)) {
+            throw new HttpException(401, ProblemCode::Unauthenticated, 'The login challenge expired; sign in again.');
+        }
+    }
+
+    /**
+     * After a wrong code: drops the challenge when that was its last attempt.
+     *
+     * @param array{id: string, subject: string, payload: array<string, mixed>, attempts: int} $challenge
+     * @throws HttpException 401 when the challenge is gone.
+     */
+    private function failAttempt(array $challenge): void
+    {
+        if (!$this->twoFactor->store()->challengeHasAttemptsLeft($challenge['id'], $this->maxAttempts)) {
+            throw new HttpException(401, ProblemCode::Unauthenticated, 'The login challenge expired; sign in again.');
+        }
     }
 
     /** @return array{id: string, subject: string, payload: array<string, mixed>, attempts: int} */

@@ -90,7 +90,7 @@ Todas sob `{caminho da conta}/two-factor` e com o throttle por IP das rotas de c
 - Cada código é aceito uma vez: o passo de tempo aceito fica gravado e a atualização é condicional (`totp_last_step < passo`), então dois workers não aceitam o mesmo código. Um código de passo anterior ao último aceito também é recusado.
 - A comparação dos códigos é em tempo constante (`hash_equals`), com tolerância de um passo (30 s) para cada lado.
 - Os códigos de recuperação têm 80 bits aleatórios (`XXXX-XXXX-XXXX-XXXX`); só o SHA-256 fica no banco, e o uso é compare-and-swap.
-- Dez códigos errados seguidos bloqueiam o sujeito por 15 minutos em todos os workers (contador no banco). Cada desafio de login aceita 5 tentativas e vence em 5 minutos.
+- Dez códigos errados seguidos bloqueiam o sujeito por 15 minutos em todos os workers (contador no banco). Cada desafio de login aceita 5 tentativas e vence em 5 minutos. Cada tentativa é contada antes de o código ser conferido, então requisições simultâneas não conferem mais códigos do que esses limites.
 - O `challenge_token` e os tokens das cerimônias de passkey têm 256 bits e só o SHA-256 fica no banco; cada um é de uso único (quem apaga a linha é quem emite os tokens).
 - Passkeys pedem atestação `none`, verificam origem (`WEBAUTHN_ORIGINS`), RP ID, assinatura e contador. Erros da biblioteca não vão para a resposta.
 
