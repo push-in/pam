@@ -1,0 +1,46 @@
+# Invalid JSON: no parsed body, the raw body is intact.
+POST /parsed
+request-header Content-Type: application/json
+data not json
+status 200
+body {"parsed":[],"raw":"not json"}
+
+# The application answers the invalid body itself.
+POST /json
+request-header Content-Type: application/json
+data not json
+status 422
+body {"message":"The request body must be JSON."}
+
+# A route that does not exist still answers 404.
+GET /nope
+request-header Content-Type: application/json
+data {
+status 404
+body not found: /nope
+
+# JSON that is not an object or an array is not a parsed body.
+POST /parsed
+request-header Content-Type: application/json
+data "x"
+status 200
+body {"parsed":[],"raw":"\\"x\\""}
+
+POST /parsed
+request-header Content-Type: application/json
+data 1
+status 200
+body {"parsed":[],"raw":"1"}
+
+# An empty JSON body.
+POST /parsed
+request-header Content-Type: application/json
+status 200
+body {"parsed":[],"raw":""}
+
+# A JSON object with a charset parameter is parsed.
+POST /parsed
+request-header Content-Type: application/json; charset=utf-8
+data {"a":1,"b":[true,null]}
+status 200
+body {"parsed":{"a":1,"b":[true,null]},"raw":"{\\"a\\":1,\\"b\\":[true,null]}"}
