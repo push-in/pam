@@ -46,7 +46,7 @@ try {
         fwrite(STDOUT, 'Updated api-surface.json with ' . count($current['symbols']) . " symbols.\n");
         exit(0);
     }
-    $baseline = readBaseline($baselinePath);
+    $baseline = canonicalSnapshot(readBaseline($baselinePath));
     $changes = compareSnapshots($baseline, $current);
     if ($changes !== []) {
         fwrite(STDERR, "Public API compatibility check failed:\n");
@@ -178,7 +178,7 @@ function reflectSymbol(ReflectionClass $symbol): array
         foreach ($method->getParameters() as $parameter) {
             $parameters[] = [
                 'name' => $parameter->getName(),
-                'type' => reflectionType($parameter->getType()),
+                'type' => reflectionType($parameter->getType(), $symbol),
                 'byReference' => $parameter->isPassedByReference(),
                 'variadic' => $parameter->isVariadic(),
                 'optional' => $parameter->isOptional(),
@@ -193,7 +193,7 @@ function reflectSymbol(ReflectionClass $symbol): array
             'final' => $method->isFinal(),
             'abstract' => $method->isAbstract(),
             'returnsReference' => $method->returnsReference(),
-            'return' => reflectionType($method->getReturnType()),
+            'return' => reflectionType($method->getReturnType(), $symbol),
             'parameters' => $parameters,
         ];
     }
@@ -207,7 +207,7 @@ function reflectSymbol(ReflectionClass $symbol): array
         $properties[$property->getName()] = [
             'static' => $property->isStatic(),
             'readonly' => $property->isReadOnly(),
-            'type' => reflectionType($property->getType()),
+            'type' => reflectionType($property->getType(), $symbol),
         ];
     }
     ksort($properties, SORT_STRING);
@@ -252,21 +252,119 @@ function reflectSymbol(ReflectionClass $symbol): array
     return $surface;
 }
 
-function reflectionType(?ReflectionType $type): ?string
+/**
+ * Renders a declared type the same way on every supported PHP version.
+ *
+ * PHP 8.5 reflection resolves self and parent to class names while PHP 8.4
+ * returns the keywords, so the snapshot spells them canonically: the declaring
+ * class is always self (also where the source names the class) and parent is
+ * the parent class name.
+ *
+ * @param ReflectionClass<object> $scope
+ */
+function reflectionType(?ReflectionType $type, ReflectionClass $scope): ?string
 {
     if ($type === null) {
         return null;
     }
     if ($type instanceof ReflectionNamedType) {
-        return ($type->allowsNull() && $type->getName() !== 'mixed' && $type->getName() !== 'null' ? '?' : '')
-            . $type->getName();
+        $parent = $scope->getParentClass();
+        $name = canonicalTypeName($type->getName(), $scope->getName(), $parent === false ? null : $parent->getName());
+        return ($type->allowsNull() && $name !== 'mixed' && $name !== 'null' ? '?' : '') . $name;
     }
     if (!$type instanceof ReflectionUnionType && !$type instanceof ReflectionIntersectionType) {
         throw new RuntimeException('Unsupported reflection type.');
     }
-    $types = array_map(static fn (ReflectionType $nested): string => reflectionType($nested) ?? '', $type->getTypes());
+    $types = array_map(
+        static fn (ReflectionType $nested): string => reflectionType($nested, $scope) ?? '',
+        $type->getTypes(),
+    );
     sort($types, SORT_STRING);
     return implode($type instanceof ReflectionIntersectionType ? '&' : '|', $types);
+}
+
+function canonicalTypeName(string $name, string $class, ?string $parent): string
+{
+    $keyword = strtolower($name);
+    if ($keyword === 'self' || strcasecmp($name, $class) === 0) {
+        return 'self';
+    }
+    return $keyword === 'parent' && $parent !== null ? $parent : $name;
+}
+
+/**
+ * Brings a type string of a baseline written by any PHP version (or by an
+ * older checker) to the canonical form of reflectionType(). Members are
+ * sorted again because canonical names can sort differently.
+ */
+function canonicalTypeString(string $type, string $class, ?string $parent): string
+{
+    if (str_starts_with($type, '?')) {
+        return '?' . canonicalTypeName(substr($type, 1), $class, $parent);
+    }
+    $members = [];
+    foreach (explode('|', $type) as $member) {
+        $parts = array_map(
+            static fn (string $part): string => canonicalTypeName($part, $class, $parent),
+            explode('&', $member),
+        );
+        sort($parts, SORT_STRING);
+        $members[] = implode('&', $parts);
+    }
+    sort($members, SORT_STRING);
+    return implode('|', $members);
+}
+
+/**
+ * Rewrites every type of a baseline in canonical form, so that a baseline
+ * written on another PHP version or by an older checker compares equal.
+ *
+ * @param array{schema: int, symbols: array<string, array<string, mixed>>} $snapshot
+ * @return array{schema: int, symbols: array<string, array<string, mixed>>}
+ */
+function canonicalSnapshot(array $snapshot): array
+{
+    foreach ($snapshot['symbols'] as $name => $symbol) {
+        $parent = $symbol['parent'] ?? null;
+        $canonical = static fn (mixed $type): mixed => is_string($type)
+            ? canonicalTypeString($type, $name, is_string($parent) ? $parent : null)
+            : $type;
+        $methods = $symbol['methods'] ?? null;
+        if (is_array($methods)) {
+            foreach ($methods as $method => $definition) {
+                if (!is_array($definition)) {
+                    continue;
+                }
+                if (array_key_exists('return', $definition)) {
+                    $definition['return'] = $canonical($definition['return']);
+                }
+                $parameters = $definition['parameters'] ?? null;
+                if (is_array($parameters)) {
+                    foreach ($parameters as $index => $parameter) {
+                        if (is_array($parameter) && array_key_exists('type', $parameter)) {
+                            $parameter['type'] = $canonical($parameter['type']);
+                            $parameters[$index] = $parameter;
+                        }
+                    }
+                    $definition['parameters'] = $parameters;
+                }
+                $methods[$method] = $definition;
+            }
+            $symbol['methods'] = $methods;
+        }
+        $properties = $symbol['properties'] ?? null;
+        if (is_array($properties)) {
+            foreach ($properties as $property => $definition) {
+                if (is_array($definition) && array_key_exists('type', $definition)) {
+                    $definition['type'] = $canonical($definition['type']);
+                    $properties[$property] = $definition;
+                }
+            }
+            $symbol['properties'] = $properties;
+        }
+        $snapshot['symbols'][$name] = $symbol;
+    }
+    return $snapshot;
 }
 
 /** @return bool|float|int|string|null|array<mixed> */
@@ -420,10 +518,6 @@ function compareMethods(array &$changes, string $symbol, array $before, array $a
         foreach (['static', 'abstract', 'returnsReference', 'return'] as $field) {
             $oldValue = $oldMethod[$field] ?? null;
             $newValue = $newMethod[$field] ?? null;
-            if ($field === 'return') {
-                $oldValue = canonicalMethodReturn($oldValue, $symbol);
-                $newValue = canonicalMethodReturn($newValue, $symbol);
-            }
             if ($oldValue !== $newValue) {
                 $changes[] = change(PublicApiChangeCode::ChangedMember, $path, "method {$field} changed");
             }
@@ -446,11 +540,6 @@ function compareMethods(array &$changes, string $symbol, array $before, array $a
             }
         }
     }
-}
-
-function canonicalMethodReturn(mixed $returnType, string $declaringClass): mixed
-{
-    return $returnType === 'self' ? $declaringClass : $returnType;
 }
 
 /**
