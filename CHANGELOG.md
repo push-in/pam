@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Security:** the mobile runtime catalog (`runtime/catalog.json`) moves to PHP 8.5.13 and 8.4.28,
+  the security releases of 2026-11-19, in place of 8.5.12 and 8.4.27. The release builds the
+  Android runtimes from it, and the iOS PHP runtime workflow publishes `runtime-ios-8.5.13-r1`
+  and `runtime-ios-8.4.28-r1`. PAM Native picks them up through `PAM_RUNTIME_RELEASE_TAG`.
+- `scripts/check-php-runtime-releases.py` compares the catalog with php.net's releases and exits 1
+  when a channel is behind, with the new tarball's SHA-256 in its report (`--markdown`).
+
 ## 3.0.0 - 2026-12-05
 
 PAM is C and PHP only. The Rust implementation (the `pam` crate, `Cargo.*`, `build.rs`,
