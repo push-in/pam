@@ -5,6 +5,16 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-08
+
+### Security
+
+- `ArcanoManager::select()` did not apply the scope of a scoped role (`scopeRole()`, which
+  `pushinbr/nimbus-tenancy` uses to protect tenant roles). The scope filtered `repository()`
+  queries and relation loads, but not `select()`, the query API of the docs, nor the lookups of
+  `firstOrCreate()`, `createOrFirst()` and `updateOrCreate()`, which go through it. Every
+  `select()` of a scoped role now runs under its scope.
+
 ## 0.8.1 - 2026-12-02
 
 Generic extension points for the auth packages (`pushinbr/nimbus-permission`,

@@ -80,8 +80,9 @@ final class ArcanoManager implements TransactionManager
     {
         $orm = $this->orm();
         if ($this->schema->define($this->schema->resolveAlias($role) ?? $role, SchemaInterface::SCOPE) !== null) {
-            // Scoped roles (tenants, soft deletes) build their query from scratch every time.
-            return new Select($orm, $role);
+            // Scoped roles (tenants, soft deletes) build their query from scratch every time, under
+            // the scope of the role as repositories do: a Select does not mount it by itself.
+            return (new Select($orm, $role))->scope($orm->getSource($role)->getScope());
         }
         // Clones of one prototype per ORM share its loader until they change it and the cached
         // statements of their query shapes, so a repeated query skips the loader build and compile.
@@ -240,9 +241,10 @@ final class ArcanoManager implements TransactionManager
     }
 
     /**
-     * Gives every select of the role a scope and, optionally, a mapper (which must extend the
-     * role's current mapper). pushinbr/nimbus-tenancy protects tenant roles through it
-     * (`ArcanoTenancy::protect()`); soft deletes or row-level rules can use it the same way.
+     * Gives every query of the role a scope (`select()`, `repository()` and the relations that
+     * load the role) and, optionally, a mapper (which must extend the role's current mapper).
+     * pushinbr/nimbus-tenancy protects tenant roles through it (`ArcanoTenancy::protect()`);
+     * soft deletes or row-level rules can use it the same way.
      *
      * @param class-string<Mapper>|null $mapper
      */

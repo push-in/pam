@@ -219,7 +219,26 @@ final class ArcanoManagerTest extends TestCase
 
         $manager->scopeRole('arcano_record', new ArcanoTitleScope('B'));
 
-        self::assertSame(['B'], self::titles($manager));
+        self::assertSame(['B'], self::titles($manager->repository(ArcanoRecord::class)->findAll()));
+        // select() is the query API of the docs: the role scope applies there too, by class and
+        // by role, whatever the query shape (record A has id 1).
+        foreach ([ArcanoRecord::class, 'arcano_record'] as $role) {
+            self::assertSame(['B'], self::titles($manager->select($role)->fetchAll()));
+            self::assertSame(['B'], self::titles($manager->select($role)->orderBy('id')->limit(5)->fetchAll()));
+            self::assertNull($manager->select($role)->wherePK(1)->fetchOne());
+            self::assertNull($manager->select($role)->where('title', 'A')->fetchOne());
+            self::assertSame(1, $manager->select($role)->count());
+        }
+        $request = new Request('GET', '/records', [], [], '');
+        self::assertSame(1, Paginator::paginate($manager->select(ArcanoRecord::class), $request)->meta['total']);
+        self::assertSame(['B'], self::titles(Paginator::cursor($manager->select(ArcanoRecord::class), $request)->items));
+        // updateOrCreate() (and firstOrCreate()) look up through select(): the row outside the
+        // scope is neither returned nor updated.
+        $updated = $manager->updateOrCreate(ArcanoRecord::class, ['title' => 'A'], ['tenant_id' => 'u']);
+        self::assertInstanceOf(ArcanoRecord::class, $updated);
+        self::assertNotSame(1, $updated->id);
+        $rows = $manager->database()->query('SELECT tenant_id FROM arcano_records WHERE id = 1')->fetchAll();
+        self::assertSame('t', $rows[0]['tenant_id'] ?? null);
         $manager->releaseCurrentRequest();
     }
 
@@ -238,11 +257,14 @@ final class ArcanoManagerTest extends TestCase
         $manager->scopeRole(ArcanoRecord::class, new ArcanoTitleScope('A'), ArcanoOtherMapper::class);
     }
 
-    /** @return list<string> */
-    private static function titles(ArcanoManager $manager): array
+    /**
+     * @param iterable<mixed> $records
+     * @return list<string>
+     */
+    private static function titles(iterable $records): array
     {
         $titles = [];
-        foreach ($manager->repository(ArcanoRecord::class)->findAll() as $record) {
+        foreach ($records as $record) {
             self::assertInstanceOf(ArcanoRecord::class, $record);
             $titles[] = $record->title;
         }
