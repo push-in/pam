@@ -13,16 +13,15 @@ use Nimbus\Security\Hash;
 /** The users table, as seen by the login, registration and password reset screens. */
 final readonly class Users implements AuthUserProvider
 {
-    public function __construct(private ArcanoManager $arcano)
-    {
-    }
+    public function __construct(private ArcanoManager $arcano) {}
 
     public function find(string $id): ?User
     {
-        if (!ctype_digit($id)) {
+        if (! ctype_digit($id)) {
             return null;
         }
         $user = $this->arcano->select(User::class)->wherePK((int) $id)->fetchOne();
+
         return $user instanceof User ? $user : null;
     }
 
@@ -34,6 +33,7 @@ final readonly class Users implements AuthUserProvider
     public function findByEmail(string $email): ?User
     {
         $user = $this->arcano->select(User::class)->where('email', self::normalize($email))->fetchOne();
+
         return $user instanceof User ? $user : null;
     }
 
@@ -48,23 +48,25 @@ final readonly class Users implements AuthUserProvider
         if ($valid && $user !== null && Hash::needsRehash($user->password)) {
             $this->updatePassword($user, Hash::make($password));
         }
+
         return $valid ? $user : null;
     }
 
     public function create(string $name, string $email, #[\SensitiveParameter] string $password): User
     {
-        $user = new User();
+        $user = new User;
         $user->name = $name;
         $user->email = self::normalize($email);
         $user->password = Hash::make($password);
-        $user->createdAt = new \DateTimeImmutable();
+        $user->createdAt = new \DateTimeImmutable;
         $this->arcano->entityManager()->persist($user)->run();
+
         return $user;
     }
 
     public function updatePassword(AuthUser $user, string $passwordHash): void
     {
-        if (!$user instanceof User) {
+        if (! $user instanceof User) {
             return;
         }
         $user->password = $passwordHash;
@@ -73,10 +75,10 @@ final readonly class Users implements AuthUserProvider
 
     public function markEmailAsVerified(AuthUser $user): void
     {
-        if (!$user instanceof User) {
+        if (! $user instanceof User) {
             return;
         }
-        $user->emailVerifiedAt = new \DateTimeImmutable();
+        $user->emailVerifiedAt = new \DateTimeImmutable;
         $this->arcano->entityManager()->persist($user)->run();
     }
 

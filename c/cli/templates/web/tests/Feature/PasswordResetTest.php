@@ -26,7 +26,7 @@ final class PasswordResetTest extends TestCase
         $path = (string) parse_url($sent[0]->url, PHP_URL_PATH);
         $token = rawurldecode(substr($path, strlen('/reset-password/')));
 
-        $browser->get($path)->assertOk()->assertSee('value="' . $token . '"', false);
+        $browser->get($path)->assertOk()->assertSee('value="'.$token.'"', false);
         $browser->post('/reset-password', [
             'token' => $token,
             'password' => 'new-password',

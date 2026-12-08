@@ -12,9 +12,7 @@ final class Browser
 {
     private string $token = '';
 
-    public function __construct(private TestClient $client)
-    {
-    }
+    public function __construct(private TestClient $client) {}
 
     public function get(string $path): TestResponse
     {
@@ -27,6 +25,7 @@ final class Browser
         if ($this->token === '') {
             $this->get('/login');
         }
+
         return $this->remember($this->client->post($path, $form + ['_token' => $this->token]));
     }
 
@@ -43,6 +42,7 @@ final class Browser
             $this->client = $this->client->withCookiesFrom($response);
         }
         $this->token = $cookies['XSRF-TOKEN'] ?? $this->token;
+
         return $response;
     }
 }

@@ -74,16 +74,29 @@ final class Release
             ['apps/server', ['lint']],
             ['apps/native', ['lint']],
             ['apps/desktop', ['lint']],
-            ['apps/server', ['test']],
-            ['apps/native', ['test']],
-            ['apps/desktop', ['test']],
-            ['.', ['packages/contracts/tests/contract.php']],
+            ...self::productTestCommands(),
         ];
         if (!$checkOnly) {
             $commands[] = ['.', ['package']];
             $commands[] = ['.', ['release:verify']];
         }
         return $commands;
+    }
+
+    /**
+     * The tests of a product workspace, run from its root by `pam test` and
+     * by the release gate: each surface, then the cross-surface contract.
+     *
+     * @return list<array{0: string, 1: list<string>}>
+     */
+    public static function productTestCommands(): array
+    {
+        return [
+            ['apps/server', ['test']],
+            ['apps/native', ['test']],
+            ['apps/desktop', ['test']],
+            ['.', ['packages/contracts/tests/contract.php']],
+        ];
     }
 
     /** @return list<list<string>> */

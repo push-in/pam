@@ -20,8 +20,7 @@ final readonly class Authenticate implements MiddlewareInterface
     public function __construct(
         private SessionAuthenticator $sessions,
         private Container $container,
-    ) {
-    }
+    ) {}
 
     public function process(Request $request, Response $response, RequestHandlerInterface $next): Response
     {
@@ -32,6 +31,7 @@ final readonly class Authenticate implements MiddlewareInterface
         $this->container
             ->scopedInstance(Principal::class, $principal)
             ->scopedInstance(AuthContext::class, new AuthContext($principal));
+
         return $next->handle($request, $response);
     }
 }

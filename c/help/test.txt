@@ -4,10 +4,16 @@ PAM / TEST  Run the project's test suite inside the Pam Embed SAPI.
 USAGE
   pam test [path] [options] [runner arguments...]
 
+  Without runner arguments, runs the `test` script of composer.json when
+  the project declares one. Otherwise, or with runner arguments, runs Pest
+  or PHPUnit from vendor/. At the root of a product workspace, runs the
+  tests of every app and the contract.
+
 OPTIONS
   --pest                          Force the Pest runner
   --phpunit                       Force the PHPUnit runner
 
 EXAMPLES
   $ pam test
+  $ pam test --filter RuntimeTest
   $ pam test . --pest --filter RuntimeTest

@@ -12,9 +12,7 @@ use Pam\Http\Request;
 
 final readonly class PasswordResetController
 {
-    public function __construct(private PasswordResets $passwords)
-    {
-    }
+    public function __construct(private PasswordResets $passwords) {}
 
     public function request(): View
     {
@@ -31,6 +29,7 @@ final readonly class PasswordResetController
         // The same answer for every address, so the form does not reveal who has an account.
         $this->passwords->sendResetLink(strtolower($email));
         $session->flash('status', __('passwords.sent'));
+
         return Redirect::to('/forgot-password');
     }
 
@@ -44,7 +43,7 @@ final readonly class PasswordResetController
         $form = Form::from($request);
         $token = $form->string('token');
         $password = $form->secret('password');
-        $back = '/reset-password/' . rawurlencode($token);
+        $back = '/reset-password/'.rawurlencode($token);
         if ($password !== $form->secret('password_confirmation')) {
             return Form::back($session, $back, ['password' => [__('validation.confirmed')]], $form);
         }
@@ -53,10 +52,11 @@ final readonly class PasswordResetController
         } catch (\InvalidArgumentException) {
             return Form::back($session, $back, ['password' => [__('validation.password', ['min' => 8])]], $form);
         }
-        if (!$reset) {
+        if (! $reset) {
             return Form::back($session, '/forgot-password', ['email' => [__('passwords.token')]], $form);
         }
         $session->flash('status', __('passwords.reset'));
+
         return Redirect::to('/login');
     }
 }

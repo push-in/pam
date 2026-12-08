@@ -1,3 +1,3 @@
-× ERROR [PAM-E005] no test runner found in <CASE>/vendor; install Pest or PHPUnit with Composer
+× ERROR [PAM-E005] no test runner found in <CASE>/vendor; install Pest or PHPUnit with Composer, or declare a `test` script in composer.json
   Fix: run `pam --help` or `pam help <command>` for valid usage
   Verify: pam --help
