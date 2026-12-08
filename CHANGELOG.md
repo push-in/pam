@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 3.0.1 - 2026-12-08
+
+Security and first-run fixes: `pam deploy:remote --init` writes production values in the
+server's `.env`, a request whose JSON body is invalid reaches the application instead of ending
+in HTTP 500, and a project fresh from `pam init` passes its own checks.
+
 A project fresh from `pam init` passes its own `pam lint`, `pam test` and
 `pam release --check` with the `web`, `laravel` and `desktop` templates, as with `raw` and
 `api`. The `product` template passes `pam lint` and `pam test`; its release check still stops
