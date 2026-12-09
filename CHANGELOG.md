@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `pam help <command>` answers for every command that `pam --help` lists. `heap`, `fibers`,
+  `connections`, `trace`, `sign`, `production`, `desktop`, `mobile` and the `make:*` generators
+  had no page and failed with `PAM-E005`, whose Fix line suggested the same command. A command of
+  a family without a page of its own (`make:controller`, `production:certify`) shows the family's
+  page. The e2e case `cli-help-every-command` fails when a listed command has no help.
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no

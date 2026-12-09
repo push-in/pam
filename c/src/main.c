@@ -77,9 +77,28 @@ static void write_help_page(const char *text, size_t length)
     }
 }
 
+static bool print_named_help(const char *command);
+
 /* Focused help goes to stderr, as the Rust CLI printed it. A catalog command
- * without a focused page gets the generic page of terminal::print_command_help. */
+ * without a focused page gets the generic page of terminal::print_command_help.
+ * A family member without a page of its own (make:controller, make:*,
+ * production:certify) gets its family's page. */
 bool pamc_print_command_help(const char *command)
+{
+    if (print_named_help(command)) {
+        return true;
+    }
+    const char *colon = strchr(command, ':');
+    char family[64];
+    if (colon == NULL || colon == command || (size_t) (colon - command) >= sizeof family) {
+        return false;
+    }
+    memcpy(family, command, (size_t) (colon - command));
+    family[colon - command] = '\0';
+    return print_named_help(family);
+}
+
+static bool print_named_help(const char *command)
 {
     for (const pamc_help_entry *entry = pamc_help_entries; entry->name != NULL; entry++) {
         if (strcmp(entry->name, command) == 0) {

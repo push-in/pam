@@ -1,0 +1,13 @@
+PAM / HEAP  Print the memory section of the runtime diagnostics.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam heap [script.php] [arguments...]
+
+  Boots the application script (default: index.php) with diagnostics on
+  (PAM_DIAGNOSTICS=1) and prints the memory section of its runtime
+  diagnostics as JSON. `pam diagnostics` prints every section.
+
+EXAMPLES
+  $ pam heap
+  $ pam heap public/index.php

@@ -1,0 +1,13 @@
+PAM / TRACE  Capture trace diagnostics of the application.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam trace [script.php] [arguments...]
+
+  Boots the application script (default: index.php) with tracing on
+  (PAM_TRACE=1) and prints its runtime diagnostics, the trace included, as
+  JSON. `pam profile` captures performance data instead.
+
+EXAMPLES
+  $ pam trace
+  $ pam trace public/index.php
