@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Black-box Symfony contract for the `pam` binary: APP_RUNTIME_MODE.
+
+Usage:
+    PAM_BIN=/path/to/pam python3 tests/symfony/run.py [scenario ...]
+
+Requires `$PAM_BIN composer install --working-dir=compat/symfony-smoke
+--no-interaction --prefer-dist` first. PAM_SYMFONY_COMPAT_ROOT overrides the
+application root. The application is FrameworkBundle 8.1.11, affected by
+CVE-2026-133762: with APP_RUNTIME_MODE unset, the embed SAPI counts as the
+CLI, and a production error response carries the whole exception. Servers
+bind 127.0.0.1 on free ports and are stopped by exact PID.
+Prints one PASS/FAIL line per scenario; exits 1 on any failure.
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SECRET = "s3cr3t-pam-symfony-smoke"
+# What the dump of the failing route carries: the class, the message, the
+# file and the application's path.
+LEAKS = ("RuntimeException", "pam-smoke-boom", "Kernel.php", "symfony-smoke", SECRET)
+
+
+def pam_bin():
+    value = os.environ.get("PAM_BIN")
+    if not value:
+        sys.exit("PAM_BIN must point at the pam binary")
+    return value
+
+
+def symfony_root():
+    value = os.environ.get("PAM_SYMFONY_COMPAT_ROOT")
+    return Path(value) if value else REPO / "compat/symfony-smoke"
+
+
+def check(condition, message=""):
+    if not condition:
+        raise AssertionError(message)
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def request(port, path):
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as stream:
+        stream.settimeout(10)
+        stream.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+        chunks = []
+        while True:
+            chunk = stream.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
+def body(response):
+    _, separator, rest = response.partition("\r\n\r\n")
+    check(separator, f"no header boundary: {response[:200]}")
+    return rest
+
+
+class SymfonyProcess:
+    """`pam server.php` in production mode, kernel booted at start (or on the
+    first request with boot="lazy")."""
+
+    def __init__(self, boot="eager", runtime_mode=None):
+        self.port = free_port()
+        self.var = tempfile.TemporaryDirectory(prefix="pam-symfony-")
+        env = {key: value for key, value in os.environ.items() if key != "APP_RUNTIME_MODE"}
+        env.update({
+            "APP_ENV": "prod",
+            "APP_DEBUG": "0",
+            "APP_SECRET": SECRET,
+            "PAM_PORT": str(self.port),
+            "PAM_SMOKE_VAR": self.var.name,
+            "PAM_SMOKE_BOOT": boot,
+        })
+        if runtime_mode is not None:
+            env["APP_RUNTIME_MODE"] = runtime_mode
+        self.log = tempfile.TemporaryFile()
+        self.process = subprocess.Popen(
+            [pam_bin(), "server.php"],
+            cwd=symfony_root(),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+        )
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            check(self.process.poll() is None, f"pam exited: {self.output()}")
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.5):
+                    return
+            except OSError:
+                time.sleep(0.1)
+        raise AssertionError(f"pam did not listen on {self.port}: {self.output()}")
+
+    def output(self):
+        self.log.seek(0)
+        return self.log.read().decode("utf-8", "replace")[-3000:]
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.log.close()
+        self.var.cleanup()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        self.close()
+
+
+def mode(port):
+    response = request(port, "/mode")
+    check(response.startswith("HTTP/1.1 200"), response)
+    return json.loads(body(response))
+
+
+def serves_production_errors_as_a_web_worker():
+    # Whether the kernel boots at start or on the first request, every request
+    # says web=1&worker=1, and the 500 of a failing route is the generic page:
+    # no exception class, message, file or secret. Without APP_RUNTIME_MODE
+    # the response was the whole exception, dumped for a terminal.
+    for boot in ("eager", "lazy"):
+        with SymfonyProcess(boot) as pam:
+            failed = request(pam.port, "/boom")
+            check(failed.startswith("HTTP/1.1 500"), f"boot={boot}: {failed[:300]}")
+            leaked = [needle for needle in LEAKS if needle in failed]
+            check(not leaked, f"boot={boot}: the error response carries {leaked}: {body(failed)[:400]}")
+            check(
+                mode(pam.port) == {"server": "web=1&worker=1", "web": True, "worker": 1},
+                f"boot={boot}: the request's runtime mode: {mode(pam.port)}",
+            )
+
+
+def keeps_the_runtime_mode_the_application_sets():
+    # The application's own APP_RUNTIME_MODE wins (here from the process
+    # environment): Pam adds the variable only when the application has none.
+    with SymfonyProcess(runtime_mode="web=0") as pam:
+        check(
+            mode(pam.port) == {"server": "web=0", "web": False, "worker": 0},
+            f"the application's web=0 was not kept: {mode(pam.port)}",
+        )
+
+
+def leaves_scripts_and_their_children_in_cli_mode():
+    # Only HTTP requests get the variable, in $_SERVER: a script run by `pam`
+    # or `pam exec`, and the processes it starts, see none.
+    with tempfile.TemporaryDirectory(prefix="pam-symfony-script-") as directory:
+        script = Path(directory) / "probe.php"
+        script.write_text(
+            "<?php\n"
+            "echo json_encode([getenv('APP_RUNTIME_MODE'), $_SERVER['APP_RUNTIME_MODE'] ?? null,"
+            " $_ENV['APP_RUNTIME_MODE'] ?? null, trim((string) shell_exec('printenv APP_RUNTIME_MODE'))]);\n"
+        )
+        env = {key: value for key, value in os.environ.items() if key != "APP_RUNTIME_MODE"}
+        for command in ([pam_bin(), str(script)], [pam_bin(), "exec", str(script)]):
+            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+            check(result.returncode == 0, f"{command[1:]}: {result.stdout}{result.stderr}")
+            seen = json.loads(result.stdout.strip().splitlines()[-1])
+            check(seen == [False, None, None, ""], f"{command[1:]} saw APP_RUNTIME_MODE: {seen}")
+
+
+SCENARIOS = [
+    serves_production_errors_as_a_web_worker,
+    keeps_the_runtime_mode_the_application_sets,
+    leaves_scripts_and_their_children_in_cli_mode,
+]
+
+
+def main():
+    pam_bin()
+    selected = set(sys.argv[1:])
+    failures = 0
+    for scenario in SCENARIOS:
+        if selected and scenario.__name__ not in selected:
+            continue
+        started = time.monotonic()
+        try:
+            scenario()
+        except Exception as error:  # noqa: BLE001 - report every scenario
+            failures += 1
+            print(f"FAIL {scenario.__name__} ({time.monotonic() - started:.1f}s)\n  {type(error).__name__}: {error}", flush=True)
+        else:
+            print(f"PASS {scenario.__name__} ({time.monotonic() - started:.1f}s)", flush=True)
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()
