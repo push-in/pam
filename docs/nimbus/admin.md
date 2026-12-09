@@ -60,6 +60,17 @@ O painel lê o schema compilado e os atributos `#[Column]` da entidade:
 
 Coluna `nullable` aceita vazio; coluna sem `default` e não nula é obrigatória. Propriedades `password*`, `remember_token` e `secret` ficam fora da lista e do formulário. Os atributos de validação do Nimbus na entidade (`#[Max]`, `#[Min]`, `#[Email]`, `#[In]`...) viram regras do campo.
 
+### Datas, horas e fuso
+
+O `<input type="datetime-local">` não tem fuso, então o painel usa o mesmo fuso para mostrar o valor e para ler o que foi digitado:
+
+- **`datetime`** é um instante. A lista e o formulário mostram o valor no fuso do app (`date_default_timezone_get()`, que vem do `date.timezone` ou de `date_default_timezone_set()`), e o formulário lê o que foi digitado nesse fuso. O Arcano converte e grava no fuso da conexão ([`DB_TIMEZONE`](./banco.md#conexao), UTC por padrão).
+- **`date` e `time`** são valores de calendário. Ficam no fuso da conexão, o mesmo em que o Arcano lê e grava, então o dia gravado não depende do fuso do app.
+- **Segundos:** o formulário mostra os segundos quando o valor tem segundos, e salvar não os descarta.
+- **`time` em propriedade `DateTimeImmutable`** (o cast padrão do Arcano para colunas `time`): recebe o horário digitado no dia que a propriedade já tinha, ou em 1970-01-01 num registro novo.
+
+Salvar um formulário sem mexer nesses campos grava os mesmos valores, inclusive quando o recurso valida com uma classe `Input`.
+
 ## Personalizar um recurso
 
 ```php

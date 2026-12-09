@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- macOS: shared tables (`Pam\Shared\Table`, and Nimbus's `SharedTableRateLimitStore` and
+  `SharedTableMetricStore` built on it) no longer lose updates when workers or threads write
+  the same stripe at once. A stripe's lock was recorded under a Darwin thread id, which is no
+  pid, so `kill()` reported its live holder as dead and a waiter took the lock over after about
+  a millisecond, entering the critical section together with the holder. On macOS the lock is
+  now recorded under the process id. Linux is unchanged.
+
+## 2.2.29 - 2026-12-08
+
+PAM stays on the 2.2.x line. This release carries the C runtime that was briefly tagged
+3.0.0 on 2026-12-05; that tag is withdrawn and 2.2.29 replaces it. The command line,
+`pam.json`, the PHP APIs and the HTTP behaviour are those of 2.2.28.
+
 A project fresh from `pam init` passes its own `pam lint`, `pam test` and
 `pam release --check` with the `web`, `laravel` and `desktop` templates, as with `raw` and
 `api`. The `product` template passes `pam lint` and `pam test`; its release check still stops
@@ -56,12 +69,12 @@ without `--no-install`, gives a working application.
 - `scripts/check-php-runtime-releases.py` compares the catalog with php.net's releases and exits 1
   when a channel is behind, with the new tarball's SHA-256 in its report (`--markdown`).
 
-## 3.0.0 - 2026-12-05
+### C runtime (first tagged as 3.0.0 on 2026-12-05, withdrawn)
 
 PAM is C and PHP only. The Rust implementation (the `pam` crate, `Cargo.*`, `build.rs`,
 `deny.toml`, `fuzz/` and every `.rs` file) is removed; building, testing and releasing PAM needs
-a C compiler, the PHP Embed SDK and Composer, and no Rust toolchain. The major version marks the
-new implementation and the new release archive layout; the command line, `pam.json`, the PHP
+a C compiler, the PHP Embed SDK and Composer, and no Rust toolchain. The release archive layout is
+new (see below); the command line, `pam.json`, the PHP
 APIs and the HTTP behaviour stay those of 2.2.28 (CLI parity harness `c/tools/cli-parity.py`:
 2,951 argument lists, no difference in stdout, stderr, exit code or written files besides 23
 reworded `pam doctor` texts).

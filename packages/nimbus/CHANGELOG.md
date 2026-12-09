@@ -7,6 +7,15 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## 0.8.3 - 2026-12-08
 
+### Security
+
+- Rate-limit keys group IPv6 addresses by prefix: the `AuthRoutes` throttle, the default key of `RateLimitMiddleware` and the per-client key of `throttle()` use `ClientIpResolver::rateLimitKey()` instead of the full address. A client that rotates addresses inside its own IPv6 network (a /64 has 2^64 of them) no longer gets a fresh limit for each address.
+- When `MemoryRateLimitStore` or `SharedTableRateLimitStore` is full, a new key takes the place of the idle buckets and then of the least recently used ones, at least 1/64 of the store at a time. A warning is logged, at most once a minute and without client addresses, when buckets still in use are dropped. A full store used to answer 429 to every new client.
+
+### Added
+
+- `ClientIpResolver::rateLimitKey()` and the resolver's `ipv6Prefix` option (32 to 128 bits, 56 by default): the client as a rate-limit key, an IPv4 address as is and an IPv6 address as its network (`2001:db8:ab:cd00::/56`). IPv4 addresses written as IPv6 (`::ffff:192.0.2.1`, `64:ff9b::192.0.2.1`) count as the IPv4 address.
+
 ### Fixed
 
 - `composer verify` failed on PHP 8.5 and later with three public API changes

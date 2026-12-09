@@ -20,3 +20,30 @@
    fun:strncmp
    fun:is_dst
 }
+# OPcache's file cache (on for one-shot runs, prepare_opcache in c/src/runtime.c)
+# stores each compiled script with one writev() to the cache file it has just
+# created (O_CREAT|O_EXCL, 0600). PHP never sets, and never reads back, the
+# padding and unused fields of the serialized script (vector[1]) and the 4
+# bytes of tail padding of the zend_file_cache_metainfo header on the stack
+# (vector[0]), whose checksum is computed over the script, unset bytes
+# included. PHP marks both buffers as initialised for MemorySanitizer
+# (zend_file_cache_script_store):
+# https://github.com/php/php-src/blob/php-8.5.13/ext/opcache/zend_file_cache.c#L1191-L1197
+# Valgrind report upstream: https://bugs.php.net/bug.php?id=75353
+# That writev() is the only one in libphp.so, so a writev() called straight
+# from libphp.so is this one; vector[2] (the string table) and every writev()
+# made by pam's own code are still reported.
+{
+   libphp-opcache-file-cache-writev-header-padding
+   Memcheck:Param
+   writev(vector[0])
+   fun:writev
+   obj:*/libphp.so
+}
+{
+   libphp-opcache-file-cache-writev-script-padding
+   Memcheck:Param
+   writev(vector[1])
+   fun:writev
+   obj:*/libphp.so
+}

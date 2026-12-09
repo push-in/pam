@@ -1874,7 +1874,8 @@ final readonly class Nimbus\Http\ClientIpResolver
 
 ### Methods
 
-- `public __construct(array $trustedProxies = []): mixed`
+- `public __construct(array $trustedProxies = [], int $ipv6Prefix = 56): mixed`
+- `public rateLimitKey(Pam\Http\Request $request): string`
 - `public resolve(Pam\Http\Request $request): string`
 - `public trusts(string $address): bool`
 

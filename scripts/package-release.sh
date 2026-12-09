@@ -61,7 +61,7 @@ validate_map() {
 
     # Each mirror has its own SemVer line. The PAM release tag selects the
     # monorepo commit to split; it must never become a mirror tag (the PAM
-    # v3.0.0 release once tagged every 0.x Nimbus mirror v3.0.0).
+    # withdrawn v3.0.0 tag once tagged every 0.x Nimbus mirror v3.0.0).
     local bulk_workflow="${repository_root}/.github/workflows/composer-packages.yml"
     grep -Fq 'refs/tags/${PACKAGE_TAG}' "${bulk_workflow}" ||
         fail "composer-packages.yml must tag each mirror with its own package version"
