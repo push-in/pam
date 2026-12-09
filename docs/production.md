@@ -336,7 +336,7 @@ atômica (`ln -s releases/N current.next && mv -T current.next current`) e envia
    repassando conexões a irmãos ativos, e então o worker solta a sua cópia; o
    socket segue aberto no master e no substituto (sem master, o worker esvazia
    a fila do kernel antes de fechar).
-   O accept roda nas threads de I/O, nunca atrás da thread do PHP.
+   O accept roda no loop do worker, a mesma thread do PHP.
 4. O master espera a drenagem até `--graceful-timeout` e então mata o processo.
 
 Os listeners pertencem ao master. Cada worker de um cluster registra o seu
@@ -351,12 +351,15 @@ worker cai e vai esperar backoff antes de reiniciar, e no shutdown.
 
 ### Threads e pilhas por worker
 
-- Por padrão (`PAM_IO_THREADS=0`) cada worker serve HTTP e roda o PHP na mesma
-  thread. `PAM_IO_THREADS=1..16` traz de volta threads de I/O separadas, que
-  continuam aceitando e respondendo conexões enquanto o PHP está bloqueado; use
-  em aplicações com chamadas bloqueantes (veja o
-  [modo inline](security-checklist.md#modo-inline-pam_io_threads0)). Listeners
-  TLS sempre usam threads de I/O.
+- Cada worker serve HTTP e roda o PHP na mesma thread: uma chamada bloqueante
+  segura as outras conexões do worker até voltar ou até o prazo da requisição
+  (veja o [modo inline](security-checklist.md#modo-inline)). `PAM_IO_THREADS`
+  não tem efeito desde a 2.2.29; de 2.2.25 a 2.2.28 trazia threads de I/O
+  separadas.
+- TLS roda na thread do worker, a não ser que o worker tenha 3 ou mais CPUs
+  (CPUs disponíveis divididas pelos workers): aí 2 threads auxiliares fazem o
+  handshake e a criptografia, e o worker recebe a conexão já em texto claro.
+  `PAM_TLS_THREADS=N` (0 a 16) fixa o número.
 - Toda requisição roda numa Fiber. No Linux o Pam guarda até
   `PAM_FIBER_STACK_POOL_CAPACITY` (padrão 8) pilhas C de Fiber liberadas e as
   devolve à próxima Fiber do mesmo tamanho, já com guard page: sem `mmap`,
