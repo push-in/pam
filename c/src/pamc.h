@@ -81,6 +81,14 @@ int pamc_server_run(const pamc_server_config *config);
 /* Worker body: event loop on a listener (inherited_fd >= 0, or a new SO_REUSEPORT socket). */
 int pamc_server_serve(const pamc_server_config *config, int inherited_fd);
 int pamc_server_listen_socket(const pamc_server_config *config);
+/* The same socket without the message: -1 with *os_error set to the errno of
+ * the socket, bind or listen call that failed, or to 0 for a host that does
+ * not resolve (that one is printed). */
+int pamc_server_open_listener(const pamc_server_config *config, int *os_error);
+/* PAM-E008 for a port pam cannot listen on, as PAM 2.2.28 printed it. */
+int pamc_server_fail_listen(const pamc_server_config *config, int os_error);
+/* The "pam: serving <url>" line, unless PAM_QUIET: only once pam listens. */
+void pamc_server_announce(const pamc_server_config *config);
 /* Graceful drain of this worker (finish in-flight requests, then exit the loop). */
 void pamc_server_request_drain(void);
 /* A connection closed: resumes accepting when maxConnections paused it. */
@@ -107,6 +115,9 @@ int pamc_cluster_run_workers(const pamc_server_config *config);
 extern int pamc_cluster_ready_fd;
 /* A cluster.c worker reports that its listener is up (a no-op elsewhere). */
 void pamc_cluster_report_ready(void);
+/* A cluster worker that could not listen tells the supervisor the errno
+ * instead of printing it; false when it is not a cluster worker. */
+bool pamc_cluster_report_listen_error(int os_error);
 /* `pam start`: the multi-worker cluster master (start.c). */
 int pamc_start_main(int argc, char **argv);
 /* Server OPcache/JIT ini entries (src/main.rs enable_server_opcache). */
