@@ -114,7 +114,7 @@ final class AuthAndIdempotencyTest extends TestCase
         $app->handle($this->idempotentRequest('{"amount":10}'), new Response());
         // The first request stored its response and still holds the key when the repeat
         // missed the record and then failed to reserve it.
-        self::assertNotNull($store->inner->acquire('order-1', 60));
+        self::assertNotNull($store->inner->acquire(self::anonymousKey('order-1'), 60));
         $store->missNextLookup = true;
 
         $repeat = $app->handle($this->idempotentRequest('{"amount":10}'), new Response())->export();
@@ -135,7 +135,51 @@ final class AuthAndIdempotencyTest extends TestCase
 
         self::assertSame(1, $calls->count);
         self::assertSame(['true'], $repeat['headers']['idempotency-replayed']);
-        self::assertNotNull($store->inner->acquire('order-1', 60), 'the repeat released its reservation');
+        self::assertNotNull($store->inner->acquire(self::anonymousKey('order-1'), 60), 'the repeat released its reservation');
+    }
+
+    public function testACancelledRequestLeavesItsKeyReservedWithoutTouchingTheStore(): void
+    {
+        $store = new RacingIdempotencyStore(new MemoryIdempotencyStore());
+        $app = new App(discoverPackages: false);
+        $calls = 0;
+        $app->post('/orders', static function () use (&$calls): Response {
+            ++$calls;
+            // The client left: the runtime throws its cancellation into the Fiber and never
+            // resumes it, so the middleware must not start store I/O on the way out.
+            throw new \Pam\Internal\HttpRequestCancelled('client disconnected');
+        })->middleware(new IdempotencyMiddleware($store));
+
+        try {
+            $app->handle($this->idempotentRequest('{"amount":10}'), new Response());
+            self::fail('The cancellation must reach the runtime.');
+        } catch (\Pam\Internal\HttpRequestCancelled) {
+        }
+        $repeat = $app->handle($this->idempotentRequest('{"amount":10}'), new Response())->export();
+
+        self::assertSame(0, $store->releases, 'no store call on the cancellation path');
+        self::assertNull($store->inner->acquire(self::anonymousKey('order-1'), 60), 'the lease still holds the key');
+        self::assertSame(409, $repeat['status']);
+        self::assertSame(['1'], $repeat['headers']['retry-after']);
+        self::assertSame(1, $calls);
+    }
+
+    public function testAnAnonymousKeyCannotReachAnotherScope(): void
+    {
+        $app = new App(discoverPackages: false);
+        $calls = 0;
+        $app->post('/orders', static function (Request $request, Response $response) use (&$calls): Response {
+            ++$calls;
+            return $response->json(['sequence' => $calls], 201);
+        })->middleware(new IdempotencyMiddleware(new MemoryIdempotencyStore()));
+        $victim = new Request('POST', '/orders', [], ['idempotency-key' => ['order-1'], 'authorization' => ['Bearer alice']], '{"amount":10}');
+        $app->handle($victim, new Response());
+
+        $spelled = substr(hash('sha256', 'authorization:Bearer alice'), 0, 32) . ':order-1';
+        $anonymous = $app->handle(new Request('POST', '/orders', [], ['idempotency-key' => [$spelled]], '{"amount":10}'), new Response())->export();
+
+        self::assertSame(2, $calls, "the anonymous request ran on its own, it did not get alice's stored response");
+        self::assertArrayNotHasKey('idempotency-replayed', $anonymous['headers']);
     }
 
     public function testAStoreThatCannotReserveKeysKeepsRunningRepeatsAndWarns(): void
@@ -201,6 +245,11 @@ final class AuthAndIdempotencyTest extends TestCase
         return [$app, $calls, $store];
     }
 
+    private static function anonymousKey(string $key): string
+    {
+        return substr(hash('sha256', ''), 0, 32) . ':' . $key;
+    }
+
     private function idempotentRequest(string $body): Request
     {
         return new Request('POST', '/orders', [], ['idempotency-key' => ['order-1']], $body);
@@ -236,6 +285,8 @@ final class RacingIdempotencyStore implements IdempotencyStore, IdempotencyLock
 {
     public bool $missNextLookup = false;
 
+    public int $releases = 0;
+
     public function __construct(public readonly MemoryIdempotencyStore $inner)
     {
     }
@@ -261,6 +312,7 @@ final class RacingIdempotencyStore implements IdempotencyStore, IdempotencyLock
 
     public function release(string $key, string $token): void
     {
+        ++$this->releases;
         $this->inner->release($key, $token);
     }
 }

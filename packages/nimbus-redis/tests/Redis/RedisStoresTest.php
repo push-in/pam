@@ -102,7 +102,9 @@ final class RedisStoresTest extends TestCase
     public function testConcurrentRepeatsThroughRedisRunTheHandlerOnce(): void
     {
         $redis = $this->redisOrSkip();
-        $redis->command(['DEL', 'nimbus:test:idempotency:pay-1', 'nimbus:test:idempotency:lock:pay-1']);
+        // Anonymous requests share one scope, whose prefix every key carries.
+        $scoped = substr(hash('sha256', ''), 0, 32) . ':pay-1';
+        $redis->command(['DEL', 'nimbus:test:idempotency:' . $scoped, 'nimbus:test:idempotency:lock:' . $scoped]);
         $app = new App(discoverPackages: false);
         $calls = 0;
         $app->post('/pay', static function (Request $request, Response $response) use (&$calls): Response {
@@ -128,7 +130,8 @@ final class RedisStoresTest extends TestCase
         self::assertSame(201, $charged['status']);
         self::assertSame(['true'], $replay['headers']['idempotency-replayed']);
         self::assertSame(2, $calls);
-        self::assertSame(0, $redis->command(['EXISTS', 'nimbus:test:idempotency:lock:pay-1']), 'no reservation is left behind');
+        self::assertSame(1, $redis->command(['EXISTS', 'nimbus:test:idempotency:' . $scoped]), 'the response is stored under the scoped key');
+        self::assertSame(0, $redis->command(['EXISTS', 'nimbus:test:idempotency:lock:' . $scoped]), 'no reservation is left behind');
     }
 
     private function redisOrSkip(): SocketConnection

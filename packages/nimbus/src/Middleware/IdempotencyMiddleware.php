@@ -65,10 +65,9 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
             throw new HttpException(422, ProblemCode::ValidationFailed, 'Idempotency-Key is invalid.');
         }
 
-        $scope = $this->scope($request);
-        if ($scope !== '') {
-            $key = substr(hash('sha256', $scope), 0, 32) . ':' . $key;
-        }
+        // Every key carries its scope's prefix, anonymous ones too: an anonymous key can then
+        // never spell another scope's key, nor the `lock:` key of a reservation.
+        $key = substr(hash('sha256', $this->scope($request)), 0, 32) . ':' . $key;
         $fingerprint = hash('sha256', $request->method . "\n" . $request->path . "\n" . $request->body());
         $existing = $this->store->get($key, time());
         if ($existing !== null) {
@@ -91,13 +90,30 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
         try {
             // A holder that finished just before this reservation left its response behind.
             $finished = $this->store->get($key, time());
-            if ($finished !== null) {
-                return $this->replay($finished, $fingerprint, $response);
+            $result = $finished !== null
+                ? $this->replay($finished, $fingerprint, $response)
+                : $this->run($key, $fingerprint, $request, $response, $next);
+        } catch (\Throwable $error) {
+            // When the client leaves, the runtime throws its cancellation into this Fiber once and
+            // never resumes it: store I/O here would suspend the Fiber for good, holding a
+            // connection. The lease frees the key after lockSeconds instead.
+            if (!self::cancelled($error)) {
+                $this->store->release($key, $token);
             }
-            return $this->run($key, $fingerprint, $request, $response, $next);
-        } finally {
-            $this->store->release($key, $token);
+            throw $error;
         }
+        $this->store->release($key, $token);
+        return $result;
+    }
+
+    private static function cancelled(\Throwable $error): bool
+    {
+        for ($cause = $error; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause::class === 'Pam\\Internal\\HttpRequestCancelled') {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function replay(IdempotencyRecord $record, string $fingerprint, Response $response): Response

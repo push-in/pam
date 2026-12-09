@@ -7,7 +7,8 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ### Fixed
 
-- `IdempotencyMiddleware` reserves the `Idempotency-Key` while the first request runs. A repeat that arrives meanwhile gets `409 Conflict` with `Retry-After: 1` (draft-ietf-httpapi-idempotency-key-header) instead of running the handler again; repeats after it get the stored response. Until now every concurrent repeat ran the handler, even in a single worker whose handler waits on I/O. The reservation is a lease of `lockSeconds` (60 by default, a new constructor argument), and a handler that throws releases it so the next repeat runs.
+- `IdempotencyMiddleware` reserves the `Idempotency-Key` while the first request runs. A repeat that arrives meanwhile gets `409 Conflict` with `Retry-After: 1` (draft-ietf-httpapi-idempotency-key-header) instead of running the handler again; repeats after it get the stored response. Until now every concurrent repeat ran the handler, even in a single worker whose handler waits on I/O. The reservation is a lease of `lockSeconds` (60 by default, a new constructor argument), and a handler that throws releases it so the next repeat runs. When the client disconnects, the runtime's cancellation leaves the key reserved until the lease ends, with no store call on that path: store I/O there would suspend the cancelled Fiber for good, holding a Redis connection.
+- Anonymous `Idempotency-Key`s get their scope prefix like every other key, so an anonymous key can no longer address another scope's record or reservation. A repeat of an anonymous request stored before the upgrade runs once more.
 
 ### Added
 

@@ -130,10 +130,11 @@ $router->post('payments', [PaymentController::class, 'store'])
 
 Com `required: true` (padrão), a falta do cabeçalho responde `422`. A resposta repetida traz o cabeçalho `idempotency-replayed: true`. A mesma chave com outro método, caminho ou corpo responde `409` (`Conflict`), para que um cliente não reaproveite uma chave em outra operação.
 
-Enquanto a primeira requisição com uma chave roda, a chave fica reservada. Uma repetição que chega nesse meio-tempo (o app que refaz por timeout, o duplo clique) recebe `409` com `Retry-After: 1` e não executa o handler, como pede o draft da IETF `draft-ietf-httpapi-idempotency-key-header`. Depois, a repetição recebe a resposta gravada.
+Enquanto a primeira requisição com uma chave roda, a chave fica reservada. Uma repetição que chega nesse meio-tempo (o duplo clique, o SDK que refaz) recebe `409` com `Retry-After: 1` e não executa o handler, como pede o draft da IETF `draft-ietf-httpapi-idempotency-key-header`. Depois, a repetição recebe a resposta gravada.
 
 - A reserva é um lease de `lockSeconds` (60 por padrão): um worker que morre no meio libera a chave quando o lease vence. Use um valor maior que o tempo do handler mais lento da rota.
 - Se o handler lançar exceção, a reserva é liberada e nada é gravado, então a próxima repetição executa de novo.
+- Se o cliente desconectar (o timeout de um SDK, por exemplo), o PAM cancela o handler no ponto em que ele estiver, e a chave fica reservada até o lease vencer: repetições recebem `409`. Depois do lease, uma repetição executa o handler de novo, e a primeira execução pode ter parado em qualquer ponto (o gateway pode ter cobrado). Por isso, repasse a mesma `Idempotency-Key` ao provedor de pagamento: os gateways aceitam chave de idempotência, e essa é a proteção para a repetição que chega depois do lease.
 - O `RedisIdempotencyStore` reserva com `SET NX EX` e libera só o próprio lease (compare-and-delete), entre todos os workers e servidores. O `MemoryIdempotencyStore` reserva só dentro do worker.
 - Um store próprio que não implemente `Nimbus\Idempotency\IdempotencyLock` continua funcionando sem reserva, e o middleware registra um aviso ao ser criado: repetições concorrentes podem executar o handler de novo.
 
