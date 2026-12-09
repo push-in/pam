@@ -6,7 +6,8 @@ the PAM runtime.
 ## Start here
 
 This skeleton creates an application for the PAM Runtime; it does not include
-the runtime itself. Install PAM first, then create the project through PAM:
+the runtime itself. Install PAM first, then create the project through PAM's
+Composer:
 
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
@@ -14,16 +15,18 @@ curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     https://pamphp.com/install | sh
 
 pam doctor
-pam init my-app
+pam composer create-project pushinbr/nimbus-skeleton my-app
 cd my-app
-pam composer install
 mkdir -p storage && touch storage/database.sqlite
 export DB_CONNECTION=sqlite DB_DATABASE=$PWD/storage/database.sqlite
 pam composer migrate
 pam composer dev
 ```
 
-The API starts at `http://127.0.0.1:3000`.
+The API starts at `http://127.0.0.1:3000` (`pam composer dev` runs
+`pam dev index.php`; set `PAM_PORT` to change the port). `pam init my-app --template api`
+creates a smaller API starter from the PAM CLI; this skeleton is the full one,
+with Arcano, the products slice, health checks and the production image.
 
 The starter demonstrates the structured Nimbus path: a named
 controller method orchestrates a service and returns a JSON Resource. Closures
@@ -75,8 +78,7 @@ pam composer test
 migrates an in-memory SQLite database and rolls back what it wrote. `ProductFactory` builds
 products with Faker; `pam composer seed` runs `database/seeders/DatabaseSeeder.php`.
 
-The generated application and this published skeleton share the same source
-files:
+A project created from this skeleton has these files:
 
 ```text
 app/
@@ -91,7 +93,7 @@ app/
 database/{migrations,factories,seeders}/
 tests/{ApplicationTest.php,bootstrap.php}
 bootstrap/app.php               # builds and returns the App (no listen)
-bin/nimbus                      # bin/nimbus tinker
+bin/nimbus                      # pam bin/nimbus tinker
 routes.php                      # every route, in one file
 index.php
 ```
@@ -109,9 +111,9 @@ $router->controller(ProductController::class, function (RouteRegistrar $router):
 
 `bootstrap/app.php` installs secure response headers and boots Arcano from
 environment configuration (`DB_*`); `index.php` validates typed configuration
-and listens. `bin/nimbus tinker` opens a PsySH shell with `$app`, `$container`,
+and listens. `pam bin/nimbus tinker` opens a PsySH shell with `$app`, `$container`,
 `$arcano` and `$orm` over the same application
-(`bin/nimbus tinker --execute='$orm->getRepository(App\Models\Product::class)->findAll()'`).
+(`pam bin/nimbus tinker --execute='$orm->getRepository(App\Models\Product::class)->findAll()'`).
 The entities in `app/Models` are compiled into `var/cache/arcano-schema.php`;
 the cache is rebuilt when an entity changes, except with `PAM_ENV=production`.
 
