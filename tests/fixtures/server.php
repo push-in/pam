@@ -277,6 +277,30 @@ $app->get('/native-cleanup', static function (Request $request, Response $respon
     }
     return $response->send('late');
 });
+// Per-request state cleared at the end of a finally whose first step is slow
+// native I/O (a log flush over the network, a session write): a timeout in
+// that call must not hand the state to the next client (push-in/pam-team#338).
+final class RequestOwner
+{
+    public static ?string $owner = null;
+}
+$app->get('/owner-slow-cleanup', static function (Request $request, Response $response): Response {
+    RequestOwner::$owner = 'alice';
+    try {
+        return $response->send('done');
+    } finally {
+        $pipes = [];
+        $child = proc_open(['/bin/sleep', '3'], [], $pipes);
+        if (is_resource($child)) {
+            proc_close($child);
+        }
+        RequestOwner::$owner = null;
+    }
+});
+$app->get('/owner', static fn (Request $request, Response $response) => $response->json([
+    'owner' => RequestOwner::$owner,
+    'query' => $request->getQuery('query'),
+]));
 $app->get('/status-line', static function (Request $request, Response $response): Response {
     // Symfony's Response::send() sends a raw status line, then flushes.
     header('HTTP/1.1 200 OK');

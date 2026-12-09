@@ -721,6 +721,26 @@ def a_native_call_past_the_deadline_gets_the_exception_when_it_returns(context):
 
 
 @test
+def a_timeout_in_cleanup_never_hands_the_request_state_to_a_held_client(context):
+    # The handler sets per-request state and clears it at the end of a finally
+    # whose first step is a native call that outlasts the deadline. The
+    # Pam\Http\RequestTimedOut thrown when that call returns skips the rest of
+    # the finally, and no bailout follows. Another client's request that the
+    # worker holds must not run on what is left: it gets 503 with Retry-After
+    # (the worker drains), or it runs after a cleanup that finished. Never the
+    # first client's state. (SEG on push-in/pam-team#338.)
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/owner-slow-cleanup", "/owner?query=held")
+    ensure(answers[0].startswith("HTTP/1.1 504"), "GET /owner-slow-cleanup: %s\n%s" % (short(answers[0]), tail))
+    held = answers[1]
+    ensure('"owner":"alice"' not in held, "the held request got the first client's state: %s\n%s" % (short(held), tail))
+    refused = held.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in held.lower()
+    clean = held.startswith("HTTP/1.1 200") and '"owner":null' in held and '"query":"held"' in held
+    ensure(refused or clean, "the held request: %s\n%s" % (short(held), tail))
+    ensure(gone is not None and gone < 6.0, "the stuck worker lived %s s after the request\n%s"
+           % ("over 20" if gone is None else "%.1f" % gone, tail))
+
+
+@test
 def failed_reload_keeps_the_healthy_generation(context):
     cluster = ClusterProcess(context, 1000, 2, failed_generation=2)
     original = cluster.children()
