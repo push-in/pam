@@ -24,6 +24,7 @@ use Nimbus\Jobs\JobCodec;
 use Nimbus\Jobs\JobDispatcher;
 use Nimbus\Jobs\QueueFake;
 use Nimbus\Events\EventHooks;
+use Nimbus\Http\HttpException;
 use Nimbus\Redis\Connection;
 use Nimbus\Testing\TestClient;
 use Nimbus\Tests\Events\Fixtures\OrderStatusChanged;
@@ -179,25 +180,144 @@ final class BroadcastingTest extends TestCase
         self::assertSame(['channel_data' => ['user_id' => '1', 'user_info' => []]], $broadcaster->authorizeSocket('presence-a', '1', ['user_id' => '1', 'user_info' => []]));
     }
 
-    public function testPamSocketBroadcasterEmitsToRoomsAndJoinsAuthorizedSockets(): void
+    public function testPamSocketBroadcasterEmitsToRooms(): void
     {
-        $log = [];
-        $broadcaster = new PamSocketBroadcaster(
-            static function (string $room, string $event, array $payload) use (&$log): void {
-                $log[] = ['emit', $room, $event, $payload];
-            },
-            static function (string $socket, string $room) use (&$log): void {
-                $log[] = ['join', $socket, $room];
-            },
-        );
+        [$broadcaster, $log] = self::pamSocket();
         (new BroadcastManager($broadcaster))->send([new Channel('news'), 'alerts'], 'posted', ['id' => 1]);
-        $broadcaster->authorizeSocket('presence-room', 'sock-1', ['user_id' => '7', 'user_info' => ['n' => 'A']]);
 
         self::assertSame([
             ['emit', 'news', 'posted', ['id' => 1]],
             ['emit', 'alerts', 'posted', ['id' => 1]],
-            ['join', 'sock-1', 'presence-room'],
-            ['emit', 'presence-room', 'presence:joined', ['user_id' => '7', 'user_info' => ['n' => 'A']]],
-        ], $log);
+        ], $log->entries);
+    }
+
+    public function testAuthorizingASocketSignsAndJoinsNothing(): void
+    {
+        [$broadcaster, $log] = self::pamSocket();
+
+        $private = $broadcaster->authorizeSocket('private-orders.9', 'socket-1');
+        $presence = $broadcaster->authorizeSocket('presence-room.3', 'socket-1', ['user_id' => '7', 'user_info' => ['n' => 'A']]);
+
+        self::assertMatchesRegularExpression('/^1000300\.[0-9a-f]{64}$/', $private['auth']);
+        self::assertSame('{"user_id":"7","user_info":{"n":"A"}}', $presence['channel_data'] ?? null);
+        // Nothing joins and nothing is emitted until the socket's own connection subscribes.
+        self::assertSame([], $log->entries);
+    }
+
+    public function testOnlyTheConnectionTheSignatureWasIssuedToJoins(): void
+    {
+        [$broadcaster, $log] = self::pamSocket();
+        $auth = $broadcaster->authorizeSocket('private-orders.9', 'socket-1')['auth'];
+
+        // Another connection cannot use socket-1's signature, nor join through the auth route.
+        self::assertNull($broadcaster->subscribe('socket-2', ['channel' => 'private-orders.9', 'auth' => $auth]));
+        self::assertSame([], $log->entries);
+
+        self::assertSame('private-orders.9', $broadcaster->subscribe('socket-1', ['channel' => 'private-orders.9', 'auth' => $auth]));
+        self::assertSame([['join', 'socket-1', 'private-orders.9']], $log->entries);
+    }
+
+    public function testForgedTamperedExpiredOrPublicSubscriptionsAreRefused(): void
+    {
+        $now = 1_000_000;
+        [$broadcaster, $log] = self::pamSocket(static function () use (&$now): int {
+            return $now;
+        });
+        $auth = $broadcaster->authorizeSocket('private-orders.9', 'socket-1')['auth'];
+        [$expires, $mac] = explode('.', $auth);
+
+        foreach ([
+            'other channel' => ['channel' => 'private-orders.8', 'auth' => $auth],
+            'later expiry' => ['channel' => 'private-orders.9', 'auth' => ($expires + 1000) . '.' . $mac],
+            'forged mac' => ['channel' => 'private-orders.9', 'auth' => $expires . '.' . str_repeat('0', 64)],
+            'public channel' => ['channel' => 'orders.9', 'auth' => $auth],
+            'presence data on a private channel' => ['channel' => 'private-orders.9', 'auth' => $auth, 'channel_data' => '{}'],
+            'no auth' => ['channel' => 'private-orders.9'],
+            'not an object' => 'private-orders.9',
+        ] as $case => $message) {
+            self::assertNull($broadcaster->subscribe('socket-1', $message), $case);
+        }
+
+        $now += PamSocketBroadcaster::SIGNATURE_LIFETIME + 1;
+        self::assertNull($broadcaster->subscribe('socket-1', ['channel' => 'private-orders.9', 'auth' => $auth]), 'expired');
+        self::assertSame([], $log->entries);
+    }
+
+    public function testASignatureCannotBeShiftedIntoAnotherChannel(): void
+    {
+        [$broadcaster, $log] = self::pamSocket();
+
+        // A socket id that carries a channel and an expiry is refused before anything is signed.
+        try {
+            $broadcaster->authorizeSocket('private-orders.9', 'socket-5:presence-admins:9999999999');
+            self::fail('A socket id with ":" was signed.');
+        } catch (HttpException $invalid) {
+            self::assertSame(422, $invalid->status);
+        }
+
+        // The fields are encoded apart, so member data cannot absorb the signed channel either.
+        $auth = $broadcaster->authorizeSocket('private-orders.9', 'socket-5')['auth'];
+        [$expires, $mac] = explode('.', $auth);
+        self::assertNull($broadcaster->subscribe('socket-5', [
+            'channel' => 'presence-admins',
+            'auth' => $expires . '.' . $mac,
+            'channel_data' => 'private-orders.9',
+        ]));
+        self::assertSame([], $log->entries);
+    }
+
+    public function testAPresenceSubscriptionJoinsAndAnnouncesTheSignedMember(): void
+    {
+        [$broadcaster, $log] = self::pamSocket();
+        $signed = $broadcaster->authorizeSocket('presence-room.3', 'socket-1', ['user_id' => '7', 'user_info' => ['n' => 'A']]);
+
+        $tampered = ['channel' => 'presence-room.3', 'auth' => $signed['auth'], 'channel_data' => '{"user_id":"1","user_info":{"n":"Admin"}}'];
+        self::assertNull($broadcaster->subscribe('socket-1', $tampered));
+        self::assertNull($broadcaster->subscribe('socket-1', ['channel' => 'presence-room.3', 'auth' => $signed['auth']]));
+
+        $message = ['channel' => 'presence-room.3', 'auth' => $signed['auth'], 'channel_data' => $signed['channel_data'] ?? ''];
+        self::assertSame('presence-room.3', $broadcaster->subscribe('socket-1', $message));
+        self::assertSame([
+            ['join', 'socket-1', 'presence-room.3'],
+            ['emit', 'presence-room.3', 'presence:joined', ['user_id' => '7', 'user_info' => ['n' => 'A']]],
+        ], $log->entries);
+    }
+
+    public function testTheAuthRouteAnswers422ForASocketIdThatIsNotAPamSocket(): void
+    {
+        $app = new App(discoverPackages: false);
+        [$broadcaster] = self::pamSocket();
+        $broadcasts = (new BroadcastManager($broadcaster))
+            ->channel('orders.{order}', static fn (Principal $user, string $order): bool => true);
+        $app->container()->instance(Authenticator::class, new HeaderAuthenticator());
+        $broadcasts->routes($app);
+        $client = new TestClient($app->boot());
+        $user = ['x-user' => 'u1'];
+
+        $client->postJson('/broadcasting/auth', ['socket_id' => 'socket-1', 'channel_name' => 'private-orders.9'], $user)->assertOk();
+        $client->postJson('/broadcasting/auth', ['socket_id' => 'a:b', 'channel_name' => 'private-orders.9'], $user)->assertStatus(422);
+    }
+
+    /**
+     * A PamSocketBroadcaster that records joins and emits instead of reaching the runtime.
+     *
+     * @param ?\Closure(): int $clock
+     * @return array{PamSocketBroadcaster, \stdClass}
+     */
+    private static function pamSocket(?\Closure $clock = null): array
+    {
+        $log = new \stdClass();
+        $log->entries = [];
+        $broadcaster = new PamSocketBroadcaster(
+            static function (string $room, string $event, array $payload) use ($log): void {
+                $log->entries[] = ['emit', $room, $event, $payload];
+            },
+            static function (string $socket, string $room) use ($log): void {
+                $log->entries[] = ['join', $socket, $room];
+            },
+            str_repeat('k', 32),
+            $clock ?? static fn (): int => 1_000_000,
+        );
+        return [$broadcaster, $log];
     }
 }

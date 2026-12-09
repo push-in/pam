@@ -208,9 +208,26 @@ $broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment
 
 `PusherBroadcaster::fromEnvironment()` lê `PUSHER_APP_ID`, `PUSHER_APP_KEY` e `PUSHER_APP_SECRET` (obrigatórias) e `PUSHER_HOST`, `PUSHER_PORT`, `PUSHER_SCHEME` (padrão `https`) e `PUSHER_APP_CLUSTER`. Para Soketi ou Reverb, aponte `PUSHER_HOST` e `PUSHER_PORT` para o servidor. Instale a biblioteca com `pam composer require pusher/pusher-php-server`.
 
-O `PamSocketBroadcaster` só funciona dentro do runtime PAM. Na autorização de um canal privado ou de presença, ele mesmo coloca o socket na sala, então o cliente nunca entra sozinho numa sala privada. Num canal de presença, a sala recebe `presence:joined` com os dados do membro.
+O `PamSocketBroadcaster` só funciona dentro do runtime PAM. Um canal privado ou de presença é assinado em dois passos, e só entra na sala a conexão para a qual a autorização foi emitida:
 
-> **Limitação atual do `PamSocketBroadcaster`:** um evento enviado fora de um handler WebSocket (num controller, num job ou na rota `/broadcasting/auth`) não chega aos sockets do mesmo nó, e a autorização feita pela rota HTTP não vincula a sala à conexão de quem pediu. Até a correção, use o `PusherBroadcaster` com Soketi ou Reverb (ou o Pusher) para tempo real com canais privados.
+1. a rota `/broadcasting/auth` confere o canal para o principal e devolve `auth`, uma assinatura (HMAC com chave derivada do `APP_KEY`, válida por 5 minutos) do `socket_id` e do canal; num canal de presença, devolve também `channel_data` com os dados do membro;
+2. o cliente manda `broadcasting:subscribe` com `channel`, `auth` (e `channel_data`) pela própria conexão WebSocket. O handler que `listen()` registra confere a assinatura com o id daquela conexão e só então a coloca na sala; num canal de presença, a sala recebe `presence:joined` com os dados assinados do membro.
+
+```php
+$broadcaster = new PamSocketBroadcaster();
+$broadcasts = BroadcastManager::install($app, $broadcaster);
+
+$ws = new \Pam\WS\Server();
+$ws->on('connection', static function (\Pam\WS\Socket $socket) use ($broadcaster): void {
+    // Emite broadcasting:connected com o socket_id que o cliente manda à rota de autorização,
+    // e trata broadcasting:subscribe e broadcasting:unsubscribe.
+    $broadcaster->listen($socket);
+});
+```
+
+A conexão recebe `broadcasting:subscribed` ou `broadcasting:subscription_error` com o `channel`. Canais públicos não passam por esse fluxo: o app coloca o socket na sala (`$socket->join()`).
+
+> **Limitação atual do `PamSocketBroadcaster`:** um evento enviado fora de um handler WebSocket (num controller ou num job) ainda não chega aos sockets do mesmo nó. Até a correção, use o `PusherBroadcaster` com Soketi ou Reverb (ou o Pusher) para eventos disparados por requisições HTTP.
 
 ### Enviar sem classe de evento
 

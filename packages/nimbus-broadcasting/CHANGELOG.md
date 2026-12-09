@@ -6,6 +6,24 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-08
+
+### Security
+
+- `PamSocketBroadcaster`: authorizing a private or presence channel no longer joins the socket named by
+  the request's `socket_id`. The auth route now answers `auth`, an HMAC of the socket id, the channel, an
+  expiry (5 minutes) and, on a presence channel, the member data (`channel_data`), under a key derived from
+  `APP_KEY`. Only the connection with that socket id joins the room, when it sends
+  `broadcasting:subscribe` with the signature; a `socket_id` that is not a PAM socket id is answered 422.
+
+### Changed
+
+- Clients of `PamSocketBroadcaster` must subscribe over their own connection: call
+  `$broadcaster->listen($socket)` in the WebSocket server's connection handler (it emits
+  `broadcasting:connected` with the `socket_id`), then send `broadcasting:subscribe` with `channel`, `auth`
+  and `channel_data` from the auth response. `presence:joined` is emitted when the connection joins, not
+  when the auth route answers. The constructor takes the signing key (default: APP_KEY) and a clock.
+
 ## 0.8.0 - 2026-12-02
 
 First release as a separate package. The code shipped inside `pushinbr/nimbus`
