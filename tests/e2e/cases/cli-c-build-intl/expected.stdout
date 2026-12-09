@@ -1,0 +1,6 @@
+build: exit 0
+ICU data of the installation in the bundle: yes
+launch (clean environment): exit 0
+intl error: 0
+currency: R$ 1.234,50
+date: 1 de janeiro de 1970

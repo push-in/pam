@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `pam build` with the Linux x86_64 release (the static build) ships ICU's data
+  (`share/pam/icu`, about 29 MB). The static engine keeps it apart from the binary and reads it
+  from the bundle's own `share/pam/icu`; 2.2.29 left it out, so in the bundle intl was loaded but
+  `NumberFormatter` and `IntlDateFormatter` threw `IntlException`, and the build reported
+  nothing (2.2.28 shipped ICU with its shared libraries). For a bundle built by 2.2.29, copy
+  `<installation>/share/pam/icu` to `<bundle>/share/pam/icu`. The other releases (Linux aarch64,
+  macOS) have no `share/pam/icu` and build the same bundles as before.
 - `pam start`: a request that blocks the PHP thread past `requestTimeoutMs` no longer resets the
   requests queued behind it. Its client still gets the 504, but the master then killed the
   worker at once and, counting that as a crash, closed the worker's listener for the restart
