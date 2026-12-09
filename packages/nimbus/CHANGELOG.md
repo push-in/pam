@@ -3,7 +3,7 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
-## Unreleased
+## 0.8.6 - 2026-12-09
 
 ### Security
 
