@@ -143,6 +143,24 @@ final class KernelTest extends TestCase
         self::assertFileExists($cache);
         self::assertStringContainsString('Schema cached:', $kernel->output());
 
+        // A cache directory that refuses writes fails the command instead of reporting a cache.
+        chmod(dirname($cache), 0555);
+        try {
+            if (!is_writable(dirname($cache))) {
+                $log = ini_set('error_log', $this->root . '/error.log');
+                try {
+                    $kernel->call('schema:cache');
+                    self::fail('schema:cache reported a cache it could not write.');
+                } catch (\RuntimeException $exception) {
+                    self::assertStringContainsString('Unable to delete', $exception->getMessage());
+                } finally {
+                    ini_set('error_log', $log === false ? '' : $log);
+                }
+            }
+        } finally {
+            chmod(dirname($cache), 0775);
+        }
+
         self::assertSame(0, $kernel->call('migrate:status'));
         self::assertStringContainsString('Pending', $kernel->output());
         self::assertSame(0, $kernel->call('migrate', ['--force' => true]));

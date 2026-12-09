@@ -81,7 +81,13 @@ final readonly class ArcanoSchemaCompiler
         }
         $schema = $this->compile($databases);
         if ($this->cacheFile !== null) {
-            $this->write($this->cacheFile, $schema);
+            try {
+                $this->write($this->cacheFile, $schema);
+            } catch (\RuntimeException $exception) {
+                // A read-only cache directory (an image built with another vendor/): serve the
+                // schema just compiled instead of failing the boot or keeping a stale one.
+                error_log('nimbus: the Arcano schema was compiled but not cached: ' . $exception->getMessage());
+            }
         }
         return $schema;
     }
@@ -128,8 +134,8 @@ final readonly class ArcanoSchemaCompiler
 
     public function clear(): void
     {
-        if ($this->cacheFile !== null && is_file($this->cacheFile)) {
-            unlink($this->cacheFile);
+        if ($this->cacheFile !== null && is_file($this->cacheFile) && !@unlink($this->cacheFile)) {
+            throw new \RuntimeException("Unable to delete {$this->cacheFile}.");
         }
     }
 
@@ -162,8 +168,12 @@ final readonly class ArcanoSchemaCompiler
     private function write(string $cacheFile, array $schema): void
     {
         $directory = dirname($cacheFile);
-        if (!is_dir($directory) && !mkdir($directory, 0775, true) && !is_dir($directory)) {
+        if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
             throw new \RuntimeException("Unable to create {$directory}.");
+        }
+        if (!is_writable($directory)) {
+            // tempnam() would fall back to the system temporary directory.
+            throw new \RuntimeException("Unable to write to {$directory}.");
         }
         $temporary = tempnam($directory, '.arcano-schema');
         if ($temporary === false) {
@@ -183,7 +193,7 @@ final readonly class ArcanoSchemaCompiler
     /**
      * The installed versions of the packages that generate the schema
      * (`pushinbr/arcano@<reference> pushinbr/nimbus@<reference>`), from Composer's
-     * in-memory InstalledVersions: no file is read.
+     * InstalledVersions (vendor/composer/installed.php, loaded once per process).
      */
     private static function fingerprint(): string
     {

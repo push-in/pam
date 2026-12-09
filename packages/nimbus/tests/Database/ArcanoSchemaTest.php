@@ -101,6 +101,23 @@ final class ArcanoSchemaTest extends TestCase
         self::assertSame($schema, (new ArcanoSchemaCompiler(self::ENTITIES, $cache, refresh: false))->schema($databases->manager()));
         self::assertSame($header, explode("\n", (string) file_get_contents($cache))[1]);
 
+        // A cache directory that refuses writes (an image built with another vendor/) gets the
+        // schema compiled now, a warning in the log and no failure.
+        file_put_contents($cache, "<?php\n// arcano-schema pushinbr/arcano@0000000 pushinbr/nimbus@0000000\n\nreturn ['cached' => []];\n");
+        chmod(dirname($cache), 0555);
+        $log = ini_set('error_log', $this->directory . '/error.log');
+        try {
+            // Root writes anyway: then there is no read-only directory to test.
+            if (!is_writable(dirname($cache))) {
+                self::assertSame($schema, (new ArcanoSchemaCompiler(self::ENTITIES, $cache, refresh: false))->schema($databases->manager()));
+                self::assertStringContainsString('the Arcano schema was compiled but not cached', (string) file_get_contents($this->directory . '/error.log'));
+                self::assertSame([], glob(dirname($cache) . '/.arcano-schema*') ?: []);
+            }
+        } finally {
+            ini_set('error_log', $log === false ? '' : $log);
+            chmod(dirname($cache), 0775);
+        }
+
         // With refresh, entity files newer than the cache rebuild it.
         file_put_contents($cache, "<?php\n{$header}\n\nreturn ['cached' => []];\n");
         touch($cache, 1);
