@@ -579,8 +579,14 @@ final class AdminController
     private function fields(string $slug, AdminResource $resource): array
     {
         if (!isset($this->fields[$slug])) {
+            $metadata = $this->metadata($resource);
             $fields = [];
-            foreach ($resource->fields($this->metadata($resource)->fields) as $name => $field) {
+            foreach ($resource->fields($metadata->fields) as $field) {
+                // Credentials stay out of the list, search, filters, sorting and form, and
+                // are never written, whatever the resource changed.
+                if ($metadata->secret($field->name)) {
+                    $field->hidden()->readonly()->sortable(false);
+                }
                 $fields[$field->name] = $field;
             }
             $this->fields[$slug] = $fields;

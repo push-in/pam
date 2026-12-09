@@ -12,6 +12,7 @@ use Nimbus\Container\Container;
 use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Database\ArcanoManager;
 use Nimbus\Database\EntityChange;
+use Nimbus\Database\EntityFields;
 use Nimbus\Http\ClientIpResolver;
 use Pam\Http\Request;
 
@@ -30,37 +31,16 @@ use Pam\Http\Request;
 final class AuditLog
 {
     /**
-     * Fields never recorded from entities, whatever the entity says. A field matches by its
-     * property name or its column name (`passwordHash` and `password_hash` alike), and also by
-     * the normalized name (lowercase, without `_` or `-`), so no spelling of these secrets is
-     * recorded.
+     * Fields never recorded from entities, whatever the entity says: the credential names of
+     * `Nimbus\Database\EntityFields::SECRETS`. A field matches by its property name or its column
+     * name (`passwordHash` and `password_hash` alike), and also by the normalized name
+     * (lowercase, without `_` or `-`), so no spelling of these secrets is recorded.
      */
-    public const array ALWAYS_EXCLUDED = [
-        'password',
-        'password_hash',
-        'remember_token',
-        'two_factor_secret',
-        'two_factor_recovery_codes',
-        'api_token',
-        'token_hash',
-        'secret',
-    ];
+    public const array ALWAYS_EXCLUDED = EntityFields::SECRETS;
 
     public const string MASK = '***';
 
     private const string TABLE = 'activity_log';
-
-    /** ALWAYS_EXCLUDED, normalized: lowercase, without `_` or `-`. */
-    private const array SECRETS = [
-        'password' => true,
-        'passwordhash' => true,
-        'remembertoken' => true,
-        'twofactorsecret' => true,
-        'twofactorrecoverycodes' => true,
-        'apitoken' => true,
-        'tokenhash' => true,
-        'secret' => true,
-    ];
 
     private const int SCRUB_BATCH = 500;
 
@@ -417,8 +397,7 @@ final class AuditLog
      */
     private static function hidden(string $field, array $columns, array $excluded): bool
     {
-        $column = $columns[$field] ?? self::snake($field);
-        return self::listed($field, $columns, $excluded) || self::secret($field) || self::secret($column);
+        return self::listed($field, $columns, $excluded) || EntityFields::isSecretField($field, $columns);
     }
 
     /**
@@ -429,17 +408,7 @@ final class AuditLog
      */
     private static function listed(string $field, array $columns, array $names): bool
     {
-        return isset($names[$field]) || isset($names[$columns[$field] ?? self::snake($field)]);
-    }
-
-    private static function secret(string $name): bool
-    {
-        return isset(self::SECRETS[strtolower(str_replace(['_', '-'], '', $name))]);
-    }
-
-    private static function snake(string $name): string
-    {
-        return strtolower((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])/', '_', $name));
+        return isset($names[$field]) || isset($names[EntityFields::column($field, $columns)]);
     }
 
     /**
@@ -457,15 +426,9 @@ final class AuditLog
             return $this->columns[$role];
         }
         try {
-            $defined = $this->arcano->orm()->getSchema()->define($role, SchemaInterface::COLUMNS);
+            $columns = EntityFields::columns($this->arcano->orm()->getSchema(), $role);
         } catch (\Throwable) {
-            $defined = null;
-        }
-        $columns = [];
-        foreach (is_array($defined) ? $defined : [] as $field => $column) {
-            if (is_string($column)) {
-                $columns[is_int($field) ? $column : (string) $field] = $column;
-            }
+            $columns = [];
         }
         return $this->columns[$role] = $columns;
     }

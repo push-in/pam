@@ -1,13 +1,21 @@
 name: Security
 
-# Every PR and push to main: dependency audits, short fuzzing of the C core's
-# parsers (JSON, base64, the HTTP/1, multipart and WebSocket surfaces over
-# the network) and the abuse scenarios against an AddressSanitizer +
-# UndefinedBehaviorSanitizer build. Nightly: longer fuzzing, plus Valgrind on
-# the server path.
+# Every push to main, and every PR that touches more than PHP packages or prose
+# docs: dependency audits, short fuzzing of the C core's parsers (JSON,
+# base64, the HTTP/1, multipart and WebSocket surfaces over the network) and
+# the abuse scenarios against an AddressSanitizer + UndefinedBehaviorSanitizer
+# build. Nightly: longer fuzzing, plus Valgrind on the server path.
 
 on:
+  # A pull request that only touches PHP packages or prose docs skips the C
+  # jobs below; Required security and PHP packages audit the package locks.
+  # Push to main runs them for every change.
   pull_request:
+    paths:
+      - '**'
+      - '!packages/**'
+      - '!docs/**'
+      - '!*.md'
   push:
     branches:
       - main

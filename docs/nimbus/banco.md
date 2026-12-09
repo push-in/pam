@@ -88,6 +88,21 @@ class Post
 }
 ```
 
+### Colunas e credenciais
+
+`Nimbus\Database\EntityFields` dá o nome da coluna de cada propriedade de um papel, com o `#[Column(name: ...)]` aplicado, e o piso de nomes de credencial que o painel admin nunca mostra e a auditoria nunca grava (`EntityFields::SECRETS`). A comparação vale para o nome da propriedade e para o da coluna, sem `_` ou `-` e sem diferença de maiúsculas:
+
+```php
+use Nimbus\Database\EntityFields;
+
+$columns = EntityFields::columns($arcano->orm()->getSchema(), 'user');  // ['apiToken' => 'api_token', ...]
+EntityFields::isSecretField('apiToken', $columns);  // true
+EntityFields::isSecret('twoFactorSecret');          // true
+EntityFields::column('publishedAt');                // 'published_at' (snake_case, sem o schema)
+```
+
+Use o mesmo piso em exportações, logs ou APIs genéricas sobre entidades.
+
 ## Consultar e gravar
 
 Resolva `Nimbus\Database\ArcanoManager` (no construtor do controller ou pelo container):

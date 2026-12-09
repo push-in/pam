@@ -5,6 +5,12 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.4 - 2026-12-08
+
+### Added
+
+- `Nimbus\Database\EntityFields`: the column name of each field of an Arcano role (`columns()`, `column()`) and the floor of credential field names that nimbus-admin never shows or edits and nimbus-audit never records (`SECRETS`, `isSecret()`, `isSecretField()`). A field matches by its property or its column name, compared lowercase and without `_` or `-`, so `apiToken` and `api_token` are the same name.
+
 ## 0.8.3 - 2026-12-08
 
 ### Security

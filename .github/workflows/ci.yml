@@ -5,7 +5,21 @@ on:
   push:
     branches:
       - main
+  # A pull request that only touches the Nimbus integration packages
+  # (packages/nimbus-*, gated by PHP packages) or prose docs (links checked by
+  # Required CI) skips this job; push to main runs it for every change. The
+  # docs/ files this job reads stay included: tests/test_ci_path_filters.py.
   pull_request:
+    paths:
+      - '**'
+      - '!packages/nimbus-*/**'
+      - '!docs/**'
+      - 'docs/cli-reference.md'
+      - 'docs/cli.md'
+      - 'docs/distribution-evidence.md'
+      - 'docs/production.md'
+      - 'docs/contracts/**'
+      - 'docs/schemas/**'
 
 permissions:
   contents: read
@@ -84,11 +98,11 @@ jobs:
           python3 -m json.tool docs/schemas/control-plane-health.schema.json >/dev/null
           python3 -m json.tool docs/schemas/top-sample.schema.json >/dev/null
           python3 -m json.tool docs/schemas/local-ecosystem-compatibility.schema.json >/dev/null
-          python3 scripts/check-docs.py
           python3 scripts/check-artifact-retention.py
           python3 -m unittest \
             tests.test_doctor_workflow \
             tests.test_support_workflow \
+            tests.test_ci_path_filters \
             tests.test_cli_catalog_contract \
             tests.test_control_plane_diagnostics_contract \
             tests.test_native_plugin_conformance \
@@ -99,6 +113,7 @@ jobs:
             tests.test_process_manager_evidence_workflow \
             tests.test_package_naming_policy \
             tests.test_php_default_policy \
+            tests.test_php_runtime_releases \
             tests.test_runtime_distribution_workflow \
             tests.test_visual_workflows
       - name: Lint

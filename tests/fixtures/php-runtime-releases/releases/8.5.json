@@ -1,0 +1,22 @@
+{
+    "announcement": true,
+    "tags": [
+        "security"
+    ],
+    "date": "19 Nov 2026",
+    "source": [
+        {
+            "filename": "php-8.5.13.tar.gz",
+            "name": "PHP 8.5.13 (tar.gz)",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "date": "19 Nov 2026"
+        },
+        {
+            "filename": "php-8.5.13.tar.xz",
+            "name": "PHP 8.5.13 (tar.xz)",
+            "sha256": "607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f",
+            "date": "19 Nov 2026"
+        }
+    ],
+    "version": "8.5.13"
+}
