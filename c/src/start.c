@@ -1710,10 +1710,27 @@ static bool supervise(void)
         uint64_t timeout = atomic_load_explicit(&slots[i].timeout_ms, memory_order_relaxed);
         if (!w->exited && w->ready && !w->recycle && !w->watchdog_fired && heartbeat > 0 && timeout > 0
             && now >= heartbeat + timeout + opts.watchdog_grace_ms + WORKER_SELF_TIMEOUT_ALLOWANCE_MS) {
-            fprintf(stderr, "pam: worker %u generation %llu exceeded the hard request deadline (unknown); killing it\n", w->id,
+            /* Make-before-break, as for --max-requests: the replacement takes
+             * this worker's listener and the connections waiting in it, then
+             * retires it (SIGTERM, SIGKILL after --graceful-timeout). Killing
+             * it at once released the listener for the crash backoff, and the
+             * kernel reset every connection waiting there. */
+            fprintf(stderr, "pam: worker %u generation %llu exceeded the hard request deadline; replacing it\n", w->id,
                     (unsigned long long) w->generation);
             w->watchdog_fired = true;
+            w->recycle = true;
+            w->deadline_ms = now + opts.graceful_timeout_ms;
+            /* Its siblings, the replacement first, stop handing it
+             * connections: its loop is stuck in PHP and would never serve
+             * them (the worker's own watchdog says so too). */
+            atomic_store_explicit(&slots[i].accepting, 0, memory_order_release);
+        }
+        if (w->watchdog_fired && !w->exited && now >= w->deadline_ms && !warming_for(w->pid)) {
+            /* No replacement got ready in time: the old way, a crash restart. */
+            fprintf(stderr, "pam: worker %u generation %llu is still stuck and has no replacement; killing it\n", w->id,
+                    (unsigned long long) w->generation);
             signal_worker(w, SIGKILL);
+            w->deadline_ms = UINT64_MAX;
         }
         if (w->exited) {
             char status[64];
@@ -1777,6 +1794,20 @@ static bool supervise(void)
         }
         if (!r->exited && r->ready) {
             worker *old = find_active(r->replaces);
+            if (old != NULL && old->watchdog_fired) {
+                /* One stuck worker per slot drains at a time: one stuck
+                 * earlier and still retiring is killed now, or a client that
+                 * keeps a handler blocking would pile them up, one more per
+                 * request deadline until --graceful-timeout ends. */
+                for (size_t j = 0; j < worker_capacity; j++) {
+                    worker *earlier = &workers[j];
+                    if (earlier->list == W_RETIRING && earlier->watchdog_fired && earlier->id == old->id
+                        && earlier->task == old->task) {
+                        signal_worker(earlier, SIGKILL);
+                        earlier->list = W_DOOMED;
+                    }
+                }
+            }
             if (old != NULL) {
                 signal_worker(old, SIGTERM);
                 old->list = W_RETIRING;

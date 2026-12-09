@@ -141,6 +141,8 @@ bool pamc_balance_place(int fd);
 void pamc_balance_relay(int listen_fd);
 /* Draining: siblings stop handing connections here. */
 void pamc_balance_withdraw(void);
+/* Only the shared "takes handed-off connections" flag, safe from any thread. */
+void pamc_balance_stop_taking(void);
 void pamc_balance_stop(void);
 
 /* ---- json.c: tiny reader for flat configuration objects --------------- */

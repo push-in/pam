@@ -779,6 +779,13 @@ static bool connection_flush(connection *c)
 
 /* ---- connection lifecycle ---- */
 
+/* Bytes the loop has not read yet (a request, or a TLS record). */
+static bool input_waiting(const connection *c)
+{
+    char byte;
+    return recv(c->fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) > 0;
+}
+
 static void on_timer(pamc_timer *timer)
 {
     connection *c = timer->data;
@@ -804,6 +811,13 @@ static void on_timer(pamc_timer *timer)
     } else if (c->body_deadline != 0) {
         c->body_timed_out = true; /* the parser answers 408 with the request's views */
         connection_try_parse(c);
+    } else if (c->header_deadline == 0 && input_waiting(c)) {
+        /* Idle past its limit only because the loop was held up (a handler
+         * kept the PHP thread, then was stopped): the client's next request
+         * waits unread in the socket. Read it; closing now reset the
+         * connection with that request. A head that stays incomplete still
+         * gets the header deadline. */
+        connection_readable(c);
     } else {
         /* idle, or a head that never completed: hyper closes without an answer */
         connection_close(c);

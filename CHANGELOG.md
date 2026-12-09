@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `pam start`: a request that blocks the PHP thread past `requestTimeoutMs` no longer resets the
+  requests queued behind it. Its client still gets the 504, but the master then killed the
+  worker at once and, counting that as a crash, closed the worker's listener for the restart
+  backoff: every connection waiting in it got a reset (with one worker, every request sent during
+  the block). The worker is now replaced make-before-break, as with `--max-requests`: the
+  replacement takes over the listener and serves those requests, and the stuck worker gets
+  `SIGTERM`, serves what it had accepted once PHP returns, and is killed only after
+  `--graceful-timeout`. A worker that drains on its own (the request watchdog, an engine failure)
+  also no longer takes that `SIGTERM` as a second, immediate-stop signal. A stuck worker also
+  stops taking connections from its siblings at once: with keep-alive clients, the replacement
+  used to hand it new ones, and a handler stuck in a CPU loop never served them. A slot keeps at
+  most one stuck worker draining: when its replacement gets stuck too, the earlier one is killed
+  at once, so a client that keeps a handler blocking cannot pile up processes. PAM 2.2.29 is
+  affected; 2.2.28 served those requests.
+- An idle HTTP/1.1 keep-alive connection whose next request arrived while the worker's loop was
+  held up (a handler kept the PHP thread past `headerReadTimeoutMs`) gets that request served.
+  The idle timeout used to close the connection when the loop came back, with the request unread,
+  and the client got a reset.
 - **Security:** PHP extension isolation tells the truth about builds that cannot isolate. The
   Linux x86_64 build links every PHP extension into `pam` (new in 2.2.29), and the macOS build
   into its `libphp`, so `--php-extension`, `--isolate-php-extensions` and the extension profile of

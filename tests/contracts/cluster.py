@@ -22,6 +22,7 @@ import re
 import shutil
 import signal
 import socket
+import http.client
 import threading
 import time
 
@@ -334,6 +335,152 @@ def extension_isolation_warns_when_every_extension_is_built_in(context):
     body, log = isolation_probe(context, built_in, hardening)
     ensure("[PAM-W001]" in log and "has no effect on this build" in log, "no PAM-W001 on a built-in build: %s" % log)
     ensure('"disabled":"curl_init"' in body, "the INI scan must stay on when nothing can be isolated: %s" % body)
+
+
+def queued_response(port, path):
+    """The answer to a request sent while another one blocks the worker: the
+    response, or the transport error that replaced it (a reset)."""
+    try:
+        return text(lib.raw_request(port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path,
+                                    timeout=30))
+    except OSError as error:
+        return "transport error: %r" % error
+
+
+def queued_keepalive_response(port, path):
+    """Like queued_response, but as browsers and HTTP client libraries send it:
+    HTTP/1.1 keep-alive (no Connection: close); reads one response."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        connection.request("GET", path)
+        answer = connection.getresponse()
+        headers = "".join("%s: %s\r\n" % (name, value) for name, value in answer.getheaders())
+        return "HTTP/1.1 %d %s\r\n%s\r\n%s" % (answer.status, answer.reason, headers, text(answer.read()))
+    except (OSError, http.client.HTTPException) as error:
+        return "transport error: %r" % error
+    finally:
+        connection.close()
+
+
+@test
+def requests_queued_behind_a_stuck_worker_are_answered_not_reset(context):
+    # A handler blocks the PHP thread past requestTimeoutMs: its client gets
+    # the 504, and the worker is replaced. The requests that arrived meanwhile,
+    # waiting in that worker's listener, must be served by the replacement or
+    # get a 503 with Retry-After, never a connection reset (2.2.29 killed the
+    # worker and released its listener, so the kernel reset every one).
+    # /block sleeps (a signal interrupts it); /spin is CPU-bound (nothing interrupts it).
+    for stuck, workers, keepalive in (("/block", 1, False), ("/block", 2, False), ("/spin", 1, False),
+                                      ("/spin", 2, False), ("/block", 1, True), ("/spin", 1, True)):
+        cluster = ClusterProcess(context, 1000, workers, request_timeout_ms=1000)
+        results = {}
+
+        def blocked():
+            results["blocked"] = queued_response(cluster.port, stuck)
+
+        blocker = threading.Thread(target=blocked)
+        blocker.start()
+        time.sleep(0.3)
+        # Staggered, as clients arrive: 0.3 s to 0.55 s after the stuck request.
+        queued = run_threads([
+            (lambda index=index: (time.sleep(0.05 * index), (queued_keepalive_response if keepalive else queued_response)(
+                cluster.port, "/ping?query=queued-%d" % index))[1])
+            for index in range(6)
+        ], timeout=60)
+        blocker.join(30)
+        blocked_response = results.get("blocked", "")
+        ensure(blocked_response.startswith("HTTP/1.1 504"), "%d worker(s), GET %s: %s"
+               % (workers, stuck, short(blocked_response)))
+        for index, response in enumerate(queued):
+            answered = response.startswith("HTTP/1.1 200") or (
+                response.startswith("HTTP/1.1 503") and "retry-after: 1" in response.lower()
+            )
+            ensure(answered, "%d worker(s) stuck in %s, queued %s request %d: %s\n%s"
+                   % (workers, stuck, "keep-alive" if keepalive else "Connection: close", index, short(response),
+                      cluster.proc.log_tail(1500)))
+        cluster.stop()
+
+
+@test
+def keeps_one_stuck_worker_per_slot_while_a_client_keeps_blocking_it(context):
+    # A handler that blocks past requestTimeoutMs and outlives the SIGTERM (a
+    # retry loop, CPU-bound work) keeps its worker until --graceful-timeout
+    # after the replacement is ready. A client that sends one such request per
+    # deadline must not pile up one more stuck worker in the slot each time.
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, extra=[
+        "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "15000",
+        "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+    ])
+    stop = threading.Event()
+
+    def blocking_client():
+        while not stop.is_set():
+            queued_response(cluster.port, "/block-retrying")
+
+    client = threading.Thread(target=blocking_client, daemon=True)
+    client.start()
+    peak = 0
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        peak = max(peak, len(cluster.children()))
+        time.sleep(0.1)
+    stop.set()
+    tail = cluster.proc.log_tail(1500)
+    # The stuck handlers outlive a graceful stop too: end the group.
+    cluster.proc.stop()
+    # The serving worker, the stuck one draining, and one more for the moment
+    # an earlier stuck one is killed.
+    ensure(peak <= 3, "%d processes in one worker slot\n%s" % (peak, tail))
+
+
+@test
+def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
+    # A client sends its next request on a keep-alive connection while the
+    # worker that owns the connection is stuck in PHP past requestTimeoutMs.
+    # The request waits unread in the socket. Once PHP returns, the worker
+    # must answer it while it drains, although the connection's idle limit
+    # (headerReadTimeoutMs, 100 ms in the fixture) passed meanwhile: the idle
+    # timer used to close the connection with the request unread, and the
+    # client got a reset.
+    # /block sleeps, and the master's SIGTERM ends the sleep.
+    for stuck in ("/block",):
+        cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, extra=[
+            "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "15000",
+            "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+        ])
+        held = http.client.HTTPConnection("127.0.0.1", cluster.port, timeout=8)
+        results = {}
+        try:
+            held.request("GET", "/ping?query=before")
+            first = held.getresponse()
+            eq(first.status, 200, "GET /ping before %s: %s" % (stuck, text(first.read())))
+            first.read()
+
+            def blocked():
+                results["blocked"] = queued_response(cluster.port, stuck)
+
+            blocker = threading.Thread(target=blocked)
+            blocker.start()
+            time.sleep(0.3)
+            # The worker owns this connection, and its loop is in PHP.
+            started = time.monotonic()
+            held.request("GET", "/ping?query=held")
+            try:
+                answer = held.getresponse()
+                outcome = "HTTP/1.1 %d %s" % (answer.status, text(answer.read()))
+            except (OSError, http.client.HTTPException) as error:
+                outcome = "transport error: %r" % error
+            waited = time.monotonic() - started
+            blocker.join(30)
+            tail = cluster.proc.log_tail(3000)
+            blocked_response = results.get("blocked", "")
+            ensure(blocked_response.startswith("HTTP/1.1 504"), "GET %s: %s" % (stuck, short(blocked_response)))
+            ensure(outcome.startswith("HTTP/1.1 200") and '"query":"held"' in outcome,
+                   "the request held by the worker stuck in %s: %s after %.1f s\n%s" % (stuck, short(outcome), waited, tail))
+            ensure(waited < 5, "the request held by the worker stuck in %s took %.1f s\n%s" % (stuck, waited, tail))
+        finally:
+            held.close()
+            cluster.stop()
 
 
 @test
