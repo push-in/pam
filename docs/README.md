@@ -31,7 +31,7 @@ The report contract is embedded and available offline with
 | Nimbus | API-first PHP framework for HTTP and realtime services | `pam init app --template api`, [docs (pt-BR)](nimbus/index.md) |
 | PAM Laravel | Laravel hosted by the persistent runtime | [`laravel.md`](laravel.md) |
 | PAM Octane | Laravel Octane on the PAM transport | [`../packages/octane/README.md`](../packages/octane/README.md) |
-| PAM Native | Android and iOS applications in PHP | [`../pam-native/README.md`](../pam-native/README.md) |
+| PAM Native | Android and iOS applications in PHP | [`push-in/pam-native`](https://github.com/push-in/pam-native/blob/main/README.md) |
 | PAM Desktop | Native desktop applications from PHP components (GTK 4, AppKit, Win32) | `pam init app --template desktop` |
 
 PAM Native is certified with real generated hosts on Android and iOS. The
@@ -71,7 +71,7 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 - [Package naming policy](package-naming-policy.md)
 
 PAM Native maintains its focused guides under
-[`pam-native/docs`](../pam-native/docs/README.md), including components,
+[`pam-native/docs`](https://github.com/push-in/pam-native/blob/main/docs/README.md), including components,
 navigation, capabilities, performance, plugins, and release validation.
 
 ## Concepts and internals

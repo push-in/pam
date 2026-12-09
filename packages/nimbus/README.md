@@ -175,6 +175,20 @@ Generated files can be edited, and migrations can be written by hand with the
 `Arcano\Migrations\Migration` table API. Generation requires every existing
 migration to have run, so the database reflects them.
 
+### Columns and credential fields
+
+`Nimbus\Database\EntityFields` gives the column of each property of a role
+(`#[Column(name: ...)]` applied) and the floor of credential field names that
+nimbus-admin never shows or edits and nimbus-audit never records
+(`EntityFields::SECRETS`). A field matches by its property or its column name,
+lowercase and without `_` or `-`:
+
+```php
+$columns = EntityFields::columns($arcano->orm()->getSchema(), 'user');
+EntityFields::isSecretField('apiToken', $columns);  // true (api_token)
+EntityFields::isSecret('twoFactorSecret');          // true
+```
+
 ### Transactions, budgets and tenants
 
 `ArcanoManager` is the `TransactionManager` of the application, and

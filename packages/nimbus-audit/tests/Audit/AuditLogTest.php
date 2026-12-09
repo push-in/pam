@@ -22,6 +22,7 @@ use Nimbus\Database\ArcanoManager;
 use Nimbus\Database\ArcanoMigrationManager;
 use Nimbus\Database\EntityChange;
 use Nimbus\Database\EntityChangeType;
+use Nimbus\Database\EntityFields;
 use Nimbus\Tests\Database\ArcanoTestDatabase;
 use Pam\Http\Request;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -262,6 +263,19 @@ final class AuditLogTest extends TestCase
             ['id' => 9, 'title' => 'Kept', 'customerEmail' => '***'],
             $log->forSubject('ledger', 9)[0]->attributes(),
         );
+    }
+
+    public function testTheFloorIsTheNimbusOneAndCoversTheTwoFactorColumns(): void
+    {
+        self::assertSame(EntityFields::SECRETS, AuditLog::ALWAYS_EXCLUDED);
+        $log = new AuditLog($this->databases, $this->container, clock: fn (): int => $this->now);
+        $log->recordChange(new EntityChange(EntityChangeType::Created, 'enrollment', new \stdClass(), [], [
+            'id' => 4,
+            'subject' => 'user-1',
+            'totpSecret' => 'SECRET-VALUE-1',
+            'recovery_codes' => 'SECRET-VALUE-2',
+        ]));
+        self::assertSame(['id' => 4, 'subject' => 'user-1'], $log->forSubject('enrollment', 4)[0]->attributes());
     }
 
     public function testScrubAppliesTheRulesToEntriesAlreadyRecorded(): void

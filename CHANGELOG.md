@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- macOS: shared tables (`Pam\Shared\Table`, and Nimbus's `SharedTableRateLimitStore` and
+  `SharedTableMetricStore` built on it) no longer lose updates when workers or threads write
+  the same stripe at once. A stripe's lock was recorded under a Darwin thread id, which is no
+  pid, so `kill()` reported its live holder as dead and a waiter took the lock over after about
+  a millisecond, entering the critical section together with the holder. On macOS the lock is
+  now recorded under the process id. Linux is unchanged.
 - `PAM_WORKERS=N pam script.php` stops with `PAM-E004` and exit 70 when a worker exits before
   it is ready, for example because it cannot listen on a port another program holds. The
   supervisor used to fork the worker again every 50 ms for as long as it ran (about 20 PHP

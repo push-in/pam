@@ -57,5 +57,8 @@ void pamc_table_collect(pamc_table *table);
 uint64_t pamc_table_hash(pamc_table *table, const char *key, size_t key_length);
 /* Simulates a writer that died holding the stripe of `key` (its lock word = dead_owner). */
 void pamc_table_test_wedge(pamc_table *table, const char *key, size_t key_length, uint32_t dead_owner);
+/* Takes and releases the stripe of `key` as an operation does, so a test can hold it. */
+void pamc_table_test_lock(pamc_table *table, const char *key, size_t key_length);
+void pamc_table_test_unlock(pamc_table *table, const char *key, size_t key_length);
 
 #endif

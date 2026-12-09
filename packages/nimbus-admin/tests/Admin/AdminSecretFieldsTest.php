@@ -1,0 +1,251 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nimbus\Tests\Admin;
+
+use Nimbus\Admin\Admin;
+use Nimbus\Admin\AdminController;
+use Nimbus\Admin\AdminField;
+use Nimbus\Admin\AdminResource;
+use Nimbus\Admin\EntityMetadata;
+use Nimbus\App;
+use Nimbus\Auth\Authenticator;
+use Nimbus\Auth\Principal;
+use Nimbus\Auth\SessionAuthenticator;
+use Nimbus\Database\ArcanoSchemaCompiler;
+use Nimbus\Database\ArcanoServiceProvider;
+use Nimbus\Database\DatabaseConfig;
+use Nimbus\Session\MemorySessionStore;
+use Nimbus\Session\SessionServiceProvider;
+use Nimbus\Testing\TestCase;
+use Nimbus\Testing\TestClient;
+use Nimbus\Testing\TestResponse;
+use Nimbus\Tests\Fixtures\Credentials\Account;
+use PHPUnit\Framework\Attributes\CoversClass;
+
+/**
+ * The credentials of an entity never reach the panel: camelCase properties, renamed columns
+ * and `text` or `json` columns included, and whatever a resource's `fields()` asks.
+ */
+#[CoversClass(EntityMetadata::class)]
+#[CoversClass(AdminController::class)]
+final class AdminSecretFieldsTest extends TestCase
+{
+    /** Credential fields of the Account fixture and the marker stored in each. */
+    private const array SECRETS = [
+        'passwordHash' => 'HASH-VALUE',
+        'rememberToken' => 'REMEMBER-VALUE',
+        'apiToken' => 'APITOKEN-VALUE',
+        'twoFactorSecret' => 'TOTPSECRET-VALUE',
+        'twoFactorRecoveryCodes' => 'RECOVERY-VALUE',
+        'secret' => 'SECRET-VALUE',
+        'authenticator' => 'AUTHENTICATOR-VALUE',
+        'backupCodes' => 'BACKUP-VALUE',
+    ];
+
+    /** `password*` fields that a `text`, `json` or `enum` column used to put on the panel. */
+    private const array PASSWORD_PREFIXED = ['passwordHistory', 'passwordReuse', 'passwordStrength'];
+
+    private string $path = '';
+
+    protected function setUp(): void
+    {
+        if (!class_exists(\Arcano\ORM\ORM::class)) {
+            self::markTestSkipped('pushinbr/arcano is not installed.');
+        }
+        $this->path = (string) tempnam(sys_get_temp_dir(), 'nimbus-admin-secrets');
+        parent::setUp();
+        $this->arcano()->database()->execute('CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+            . 'email TEXT NOT NULL, password_hash TEXT NOT NULL, remember_token TEXT, api_token TEXT, '
+            . 'two_factor_secret TEXT, two_factor_recovery_codes TEXT, secret TEXT, totp_secret TEXT, '
+            . 'recovery_codes TEXT, bio TEXT, settings TEXT, password_changed_at TEXT, password_history TEXT, '
+            . 'password_reuse TEXT, password_strength TEXT, password_version INTEGER)');
+        $account = new Account();
+        $account->email = 'ada@example.test';
+        $account->passwordHash = self::SECRETS['passwordHash'];
+        $account->rememberToken = self::SECRETS['rememberToken'];
+        $account->apiToken = self::SECRETS['apiToken'];
+        $account->twoFactorSecret = self::SECRETS['twoFactorSecret'];
+        $account->twoFactorRecoveryCodes = self::SECRETS['twoFactorRecoveryCodes'];
+        $account->secret = self::SECRETS['secret'];
+        $account->authenticator = self::SECRETS['authenticator'];
+        $account->backupCodes = [self::SECRETS['backupCodes']];
+        $account->bio = 'Mathematician';
+        $account->settings = ['theme' => 'dark'];
+        $account->passwordHistory = 'PWHISTORY-VALUE';
+        $account->passwordReuse = ['PWREUSE-VALUE'];
+        $account->passwordStrength = 'strong';
+        $account->passwordVersion = 7;
+        $this->arcano()->entityManager()->persist($account)->run();
+    }
+
+    protected function tearDown(): void
+    {
+        parent::tearDown();
+        @unlink($this->path);
+    }
+
+    public function testCredentialFieldsAreHiddenWhateverTheirTypeOrSpelling(): void
+    {
+        $fields = EntityMetadata::of($this->arcano()->orm()->getSchema(), Account::class)->fields;
+
+        foreach (array_keys(self::SECRETS) as $name) {
+            self::assertSame('password', $fields[$name]->type, $name);
+            self::assertFalse($fields[$name]->onList, $name);
+            self::assertFalse($fields[$name]->onForm, $name);
+            self::assertFalse($fields[$name]->searchable, $name);
+            self::assertFalse($fields[$name]->filterable, $name);
+        }
+        // Ordinary fields of the same types keep their widgets.
+        self::assertSame('email', $fields['email']->type);
+        self::assertSame('textarea', $fields['bio']->type);
+        self::assertSame('json', $fields['settings']->type);
+        self::assertSame('datetime', $fields['passwordChangedAt']->type);
+    }
+
+    public function testListAndFormNeverShowCredentials(): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test');
+        $form = $this->client()->get('/admin/accounts/1/edit')->assertOk()->assertSee('value="ada@example.test"', false);
+
+        foreach ([$list, $form] as $page) {
+            foreach (self::SECRETS as $name => $marker) {
+                self::assertStringNotContainsString($marker, $page->body(), $name);
+                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
+            }
+        }
+    }
+
+    public function testPasswordPrefixedFieldsAreHiddenByDefaultUnlessTheyHoldANumberOrADate(): void
+    {
+        $fields = EntityMetadata::of($this->arcano()->orm()->getSchema(), Account::class)->fields;
+        foreach (self::PASSWORD_PREFIXED as $name) {
+            self::assertSame('password', $fields[$name]->type, $name);
+            self::assertFalse($fields[$name]->onList, $name);
+            self::assertFalse($fields[$name]->onForm, $name);
+            self::assertFalse($fields[$name]->searchable, $name);
+        }
+        self::assertSame('number', $fields['passwordVersion']->type);
+        self::assertSame('datetime', $fields['passwordChangedAt']->type);
+
+        $this->actingAs(new CredentialsAdmin());
+        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test');
+        [$browser, $token] = $this->browser('/admin/accounts/1/edit');
+        $form = $browser->get('/admin/accounts/1/edit')->assertOk()->assertSee('name="passwordVersion"', false);
+        foreach ([$list, $form] as $page) {
+            self::assertStringNotContainsString('PWHISTORY-VALUE', $page->body());
+            self::assertStringNotContainsString('PWREUSE-VALUE', $page->body());
+            foreach (self::PASSWORD_PREFIXED as $name) {
+                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
+            }
+        }
+
+        // The default resource does not write them either.
+        $browser->post('/admin/accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test',
+            'passwordHistory' => 'ATTACKER', 'passwordReuse' => '["ATTACKER"]', 'passwordStrength' => 'weak'])
+            ->assertRedirect('/admin/accounts');
+        $row = $this->arcano()->database()->query('SELECT * FROM accounts WHERE id = 1')->fetchAll()[0] ?? [];
+        self::assertSame('grace@example.test', $row['email'] ?? null);
+        self::assertSame('PWHISTORY-VALUE', $row['password_history'] ?? null);
+        self::assertSame('["PWREUSE-VALUE"]', $row['password_reuse'] ?? null);
+        self::assertSame('strong', $row['password_strength'] ?? null);
+    }
+
+    public function testAResourceCannotShowSearchSortOrWriteCredentials(): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        $list = $this->client()->get('/admin/exposed-accounts')->assertOk()->assertSee('ada@example.test');
+        [$browser, $token] = $this->browser('/admin/exposed-accounts/1/edit');
+        $form = $browser->get('/admin/exposed-accounts/1/edit')->assertOk();
+        foreach ([$list, $form] as $page) {
+            foreach (self::SECRETS as $name => $marker) {
+                self::assertStringNotContainsString($marker, $page->body(), $name);
+            }
+        }
+
+        // Search matches no credential, and sorting or filtering by one is ignored.
+        $this->client()->get('/admin/exposed-accounts?q=APITOKEN')->assertOk()->assertDontSee('ada@example.test');
+        $this->client()->get('/admin/exposed-accounts?sort=apiToken&dir=asc')->assertOk()->assertDontSee('aria-sort="ascending"', false);
+        $this->client()->get('/admin/exposed-accounts?f[apiToken]=APITOKEN-VALUE')->assertOk()->assertSee('ada@example.test');
+
+        $written = array_map(static fn (string $marker): string => 'ATTACKER-' . $marker, self::SECRETS);
+        $browser->post('/admin/exposed-accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test', ...$written])
+            ->assertRedirect('/admin/exposed-accounts');
+        $browser->post('/admin/exposed-accounts', ['_token' => $token, 'email' => 'new@example.test', ...$written])
+            ->assertRedirect('/admin/exposed-accounts');
+
+        $rows = $this->arcano()->database()->query('SELECT * FROM accounts ORDER BY id')->fetchAll();
+        self::assertSame(['grace@example.test', 'new@example.test'], array_column($rows, 'email'));
+        self::assertSame(self::SECRETS['apiToken'], $rows[0]['api_token']);
+        self::assertSame(self::SECRETS['authenticator'], $rows[0]['totp_secret']);
+        self::assertStringNotContainsString('ATTACKER', (string) json_encode($rows));
+    }
+
+    protected function createApplication(): App
+    {
+        $app = new App(discoverPackages: false);
+        $app->provider(new ArcanoServiceProvider(
+            new DatabaseConfig('default', ['default' => ['driver' => 'sqlite', 'database' => $this->path, 'prefix' => '']]),
+            new ArcanoSchemaCompiler(dirname(__DIR__) . '/Fixtures/Credentials'),
+        ));
+        $app->provider(new SessionServiceProvider(new MemorySessionStore()));
+        $container = $app->container();
+        $container->instance(Authenticator::class, new SessionAuthenticator($container, static fn (string $id): ?Principal => null));
+        $app->gate()->define('viewAdmin', static fn (Principal $user): bool => $user instanceof CredentialsAdmin);
+        Admin::panel($app, '/admin', loginUrl: '/login')
+            ->resource(Account::class)
+            ->resource(ExposedAccountAdmin::class);
+        return $app;
+    }
+
+    /** @return array{TestClient, string} A client with the session of the page and its CSRF token. */
+    private function browser(string $page): array
+    {
+        $response = $this->client()->get($page)->assertOk();
+        return [$this->client()->withCookiesFrom($response), self::token($response)];
+    }
+
+    private static function token(TestResponse $response): string
+    {
+        preg_match('/name="_token" value="([a-f0-9]{40})"/', $response->body(), $match);
+        self::assertArrayHasKey(1, $match, 'The page has a CSRF field.');
+        return $match[1] ?? '';
+    }
+}
+
+/** A resource that tries to show, search, sort, filter and edit every field. */
+final class ExposedAccountAdmin extends AdminResource
+{
+    protected string $entity = Account::class;
+
+    public function slug(): string
+    {
+        return 'exposed-accounts';
+    }
+
+    public function fields(array $fields): array
+    {
+        foreach ($fields as $field) {
+            if ($field->type !== 'id') {
+                $field->onList()->onForm()->readonly(false)->searchable()->sortable()->filterable();
+            }
+        }
+        $fields['apiToken'] = AdminField::text('apiToken')->searchable()->sortable();
+        return $fields;
+    }
+}
+
+final readonly class CredentialsAdmin implements Principal
+{
+    public function identifier(): string
+    {
+        return 'root';
+    }
+
+    public function can(string $ability): bool
+    {
+        return true;
+    }
+}
