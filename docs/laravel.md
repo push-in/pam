@@ -115,9 +115,17 @@ providers and routes once. For each request Pam:
 8. destroys the sandbox and restores the root application.
 
 This model protects framework state between requests, and follows the request
-listeners of Laravel Octane. Two differences remain: the `array` cache store keeps
-its entries for the life of the worker, and props shared with `Inertia::share()` on
-a factory the application resolved at boot stay shared. Application code must still
+listeners of Laravel Octane. Two differences remain:
+
+- The `array` cache store keeps its entries for the life of the worker, and every
+  request the worker serves shares them: a value one request stores there is read
+  by the next request, whoever sent it. Never store a user's data in it, even
+  through `Cache::memo()`, which writes to the store underneath. Keep what belongs
+  to one request on the request, in `once()` or in a scoped binding.
+- Props shared with `Inertia::share()` on a factory the application resolved at
+  boot stay shared.
+
+Application code must still
 avoid retaining a request, user, tenant or response in global/static state, or on
 the application a service provider captured at boot (`$this->app`). Worker
 recycling remains a production safety boundary for third-party packages.
