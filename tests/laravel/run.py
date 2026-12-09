@@ -1137,22 +1137,25 @@ def stops_a_timed_out_request_without_leaking_it_to_the_next():
     # a call (which pam start's JIT compiles): after its page's sections went
     # into the shared view factory, or with its transaction open. Request B
     # comes meanwhile, on a keep-alive connection the worker already served.
-    # The deadline interrupt throws Pam\Http\RequestTimedOut into A: the view
-    # factory flushes the sections and the bridge rolls the transaction back,
-    # so B gets its own page on a clean connection. The fatal error of
-    # max_execution_time skipped both: B got Alice's page, and ran inside her
-    # transaction (push-in/pam-team#338). pam-laravel's guards stay off, as in
-    # an app without it.
+    # The deadline interrupt throws Pam\Http\RequestTimedOut into A, and A
+    # gets 504. The fatal error of max_execution_time skipped every finally:
+    # B got Alice's page, and ran inside her transaction (push-in/pam-team#338).
+    # A finally the exception runs can itself be cut short, so the worker runs
+    # no more PHP after it: B gets 503 with Retry-After and retries on a fresh
+    # worker (ADR 0019). Here pam runs one process, which the drain stops, so
+    # the retry is not part of the scenario; nothing A wrote in its transaction
+    # may reach the database. pam-laravel's guards stay off, as in an app
+    # without it.
     env = {
         "PAM_LARAVEL_REQUEST_TIMEOUT_MS": "1000",
         "PAM_LARAVEL_STATE_GUARD": "false",
         "PAM_LARAVEL_OBSERVABILITY": "false",
     }
     cases = (
-        ("GET", "/timeout/page/alice", "/timeout/page/bob", None, "page of bob: nothing private", "ALICE"),
-        ("POST", "/api/transaction/spinning", "/api/transaction", True, '{"level":0,"values":[]}', "spinning"),
+        ("GET", "/timeout/page/alice", "/timeout/page/bob", None, "ALICE"),
+        ("POST", "/api/transaction/spinning", "/api/transaction", True, "spinning"),
     )
-    for method, stuck, held, database, expected, leaked in cases:
+    for method, stuck, held, database, leaked in cases:
         with LaravelProcess(database=database, extra_env=env) as pam:
             keep_alive = socket.create_connection(("127.0.0.1", pam.port), timeout=10)
             stuck_client = socket.create_connection(("127.0.0.1", pam.port), timeout=10)
@@ -1170,12 +1173,18 @@ def stops_a_timed_out_request_without_leaking_it_to_the_next():
                 keep_alive.close()
                 stuck_client.close()
             check(stuck_answer.startswith("HTTP/1.1 504"), f"{stuck}: {stuck_answer[:300]}")
-            status_line = held_answer.partition("\r\n")[0]
-            body = held_answer.partition("\r\n\r\n")[2]
+            head, _, body = held_answer.partition("\r\n\r\n")
+            status_line = head.partition("\r\n")[0]
             check(
-                status_line.startswith("HTTP/1.1 200") and expected in body and leaked not in body,
-                f"the request after {stuck} on the same worker: {status_line} {body[:400]}",
+                status_line.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in head.lower() + "\r\n"
+                and leaked not in body,
+                f"the request after {stuck} on the same worker: {head[:400]} {body[:400]}",
             )
+            if database:
+                pam.stop()
+                items = run_artisan(laravel_root(), pam.database, ["pam:items"])
+                check(items.returncode == 0, out(items))
+                check(items.stdout.strip() == b"[]", f"rows after {stuck}: {out(items)}")
 
 
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
