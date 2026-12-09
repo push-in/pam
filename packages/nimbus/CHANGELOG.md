@@ -11,6 +11,12 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 - `RateLimiter::increment()` no longer rewrites the counter with `put()` after the first hit, which could drop increments made in between. A window starts with the first hit and later hits never extend it.
 - The count uses the new `Nimbus\Cache\WindowCounter` (`incrementWindow()`) and `Repository::incrementWindow()`, a fixed-window counter that creates and increments in one step. `MemoryStore` implements it; with a store that does not, `Repository` falls back to `add()` and `increment()`.
 
+### Fixed
+
+- `IdempotencyMiddleware` reserves the `Idempotency-Key` while the first request runs. A repeat that arrives meanwhile gets `409 Conflict` with `Retry-After: 1` (draft-ietf-httpapi-idempotency-key-header) instead of running the handler again; repeats after it get the stored response. Until now every concurrent repeat ran the handler, even in a single worker whose handler waits on I/O. The reservation is a lease of `lockSeconds` (60 by default, a new constructor argument), and a handler that throws releases it so the next repeat runs. When the client disconnects, the runtime's cancellation leaves the key reserved until the lease ends, with no store call on that path: store I/O there would suspend the cancelled Fiber for good, holding a Redis connection.
+- Anonymous `Idempotency-Key`s get their scope prefix like every other key, so an anonymous key can no longer address another scope's record or reservation. A repeat of an anonymous request stored before the upgrade runs once more.
+- The reservation uses the new optional `Nimbus\Idempotency\IdempotencyLock` (`acquire()`, `release()`), an interface for idempotency stores that can reserve a key. `MemoryIdempotencyStore` implements it within its worker. A store without it keeps the unreserved behavior, and the middleware logs a warning when it is created.
+
 ## 0.8.5 - 2026-12-09
 
 ### Fixed

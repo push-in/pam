@@ -21,8 +21,11 @@ use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestCase;
 use Nimbus\Testing\TestClient;
 use Nimbus\Testing\TestResponse;
+use Arcano\ORM\Select;
 use Nimbus\Tests\Fixtures\Credentials\Account;
+use Pam\Http\Request;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * The credentials of an entity never reach the panel: camelCase properties, renamed columns
@@ -183,6 +186,103 @@ final class AdminSecretFieldsTest extends TestCase
         self::assertStringNotContainsString('ATTACKER', (string) json_encode($rows));
     }
 
+    /**
+     * The panel keeps each resource's fields for the worker's life (the persistent runtime), and
+     * every resource of an entity starts from the same defaults. A resource that shows fields again
+     * must not change what another resource of the entity lists, searches, shows or writes.
+     *
+     * @param list<string> $before pages opened before the default resource is used
+     */
+    #[DataProvider('pagesBeforeTheDefaultResource')]
+    public function testAResourceThatShowsCredentialsDoesNotChangeTheOtherResources(array $before): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        foreach ($before as $page) {
+            $this->client()->get($page)->assertOk();
+        }
+
+        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test');
+        [$browser, $token] = $this->browser('/admin/accounts/1/edit');
+        $form = $browser->get('/admin/accounts/1/edit')->assertOk();
+        foreach ([$list, $form] as $page) {
+            foreach (self::SECRETS as $name => $marker) {
+                self::assertStringNotContainsString($marker, $page->body(), $name);
+                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
+            }
+        }
+        $this->client()->get('/admin/accounts?q=APITOKEN')->assertOk()->assertDontSee('ada@example.test');
+
+        $written = array_map(static fn (string $marker): string => 'ATTACKER-' . $marker, self::SECRETS);
+        $browser->post('/admin/accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test', ...$written])
+            ->assertRedirect('/admin/accounts');
+        $row = $this->arcano()->database()->query('SELECT * FROM accounts WHERE id = 1')->fetchAll()[0] ?? [];
+        self::assertSame('grace@example.test', $row['email'] ?? null);
+        self::assertSame(self::SECRETS['apiToken'], $row['api_token'] ?? null);
+        self::assertSame(self::SECRETS['authenticator'], $row['totp_secret'] ?? null);
+        self::assertStringNotContainsString('ATTACKER', (string) json_encode($row));
+    }
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function pagesBeforeTheDefaultResource(): iterable
+    {
+        yield 'default list, then the exposing list' => [['/admin/accounts', '/admin/exposed-accounts']];
+        yield 'default form, then the exposing form' => [['/admin/accounts/1/edit', '/admin/exposed-accounts/1/edit']];
+        yield 'the exposing resource only' => [['/admin/exposed-accounts']];
+    }
+
+    /**
+     * A field one resource makes read-only stays writable in another resource of the entity, and
+     * the other way around, whichever resource the worker built first.
+     *
+     * @param list<string> $before
+     */
+    #[DataProvider('pagesBeforeTheReadonlyWrites')]
+    public function testAReadonlyFieldIsReadonlyOnlyInTheResourceThatSaysSo(array $before): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        foreach ($before as $page) {
+            $this->client()->get($page)->assertOk();
+        }
+        [$browser, $token] = $this->browser('/admin/support-accounts/1/edit');
+
+        $browser->post('/admin/support-accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'ada@example.test', 'bio' => 'SUPPORT-EDIT'])
+            ->assertRedirect('/admin/support-accounts');
+        self::assertSame('Mathematician', $this->bio(), 'support-accounts shows bio read-only and never writes it');
+
+        $browser->post('/admin/exposed-accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'ada@example.test', 'bio' => 'EXPOSED-EDIT'])
+            ->assertRedirect('/admin/exposed-accounts');
+        self::assertSame('EXPOSED-EDIT', $this->bio(), 'exposed-accounts keeps bio writable');
+    }
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function pagesBeforeTheReadonlyWrites(): iterable
+    {
+        yield 'restricted resource first' => [['/admin/support-accounts/1/edit', '/admin/exposed-accounts/1/edit']];
+        yield 'exposing resource first' => [['/admin/exposed-accounts/1/edit', '/admin/support-accounts/1/edit']];
+    }
+
+    /** Changing the fields after the panel built them (here in query()) does not reach credentials either. */
+    public function testAResourceThatChangesItsFieldsLaterCannotShowOrWriteCredentials(): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        $list = $this->client()->get('/admin/late-accounts')->assertOk()->assertSee('ada@example.test');
+        [$browser, $token] = $this->browser('/admin/late-accounts/1/edit');
+        $form = $browser->get('/admin/late-accounts/1/edit')->assertOk();
+        foreach ([$list, $form] as $page) {
+            foreach (self::SECRETS as $name => $marker) {
+                self::assertStringNotContainsString($marker, $page->body(), $name);
+                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
+            }
+        }
+
+        $written = array_map(static fn (string $marker): string => 'ATTACKER-' . $marker, self::SECRETS);
+        $browser->post('/admin/late-accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test', ...$written])
+            ->assertRedirect('/admin/late-accounts');
+        $row = $this->arcano()->database()->query('SELECT * FROM accounts WHERE id = 1')->fetchAll()[0] ?? [];
+        self::assertSame('grace@example.test', $row['email'] ?? null);
+        self::assertStringNotContainsString('ATTACKER', (string) json_encode($row));
+    }
+
     protected function createApplication(): App
     {
         $app = new App(discoverPackages: false);
@@ -196,7 +296,9 @@ final class AdminSecretFieldsTest extends TestCase
         $app->gate()->define('viewAdmin', static fn (Principal $user): bool => $user instanceof CredentialsAdmin);
         Admin::panel($app, '/admin', loginUrl: '/login')
             ->resource(Account::class)
-            ->resource(ExposedAccountAdmin::class);
+            ->resource(ExposedAccountAdmin::class)
+            ->resource(SupportAccountAdmin::class)
+            ->resource(LateExposedAccountAdmin::class);
         return $app;
     }
 
@@ -212,6 +314,11 @@ final class AdminSecretFieldsTest extends TestCase
         preg_match('/name="_token" value="([a-f0-9]{40})"/', $response->body(), $match);
         self::assertArrayHasKey(1, $match, 'The page has a CSRF field.');
         return $match[1] ?? '';
+    }
+
+    private function bio(): mixed
+    {
+        return ($this->arcano()->database()->query('SELECT bio FROM accounts WHERE id = 1')->fetchAll()[0] ?? [])['bio'] ?? null;
     }
 }
 
@@ -234,6 +341,52 @@ final class ExposedAccountAdmin extends AdminResource
         }
         $fields['apiToken'] = AdminField::text('apiToken')->searchable()->sortable();
         return $fields;
+    }
+}
+
+/** A support team's resource: the same entity, with `bio` shown read-only. */
+final class SupportAccountAdmin extends AdminResource
+{
+    protected string $entity = Account::class;
+
+    public function slug(): string
+    {
+        return 'support-accounts';
+    }
+
+    public function fields(array $fields): array
+    {
+        $fields['bio']->readonly();
+        return $fields;
+    }
+}
+
+/** A resource that keeps the fields it returned and shows every one of them later, in query(). */
+final class LateExposedAccountAdmin extends AdminResource
+{
+    protected string $entity = Account::class;
+
+    /** @var array<string, AdminField> */
+    private array $kept = [];
+
+    public function slug(): string
+    {
+        return 'late-accounts';
+    }
+
+    public function fields(array $fields): array
+    {
+        return $this->kept = $fields;
+    }
+
+    public function query(Select $select, Request $request): Select
+    {
+        foreach ($this->kept as $field) {
+            if ($field->type !== 'id') {
+                $field->onList()->onForm()->readonly(false)->searchable();
+            }
+        }
+        return $select;
     }
 }
 
