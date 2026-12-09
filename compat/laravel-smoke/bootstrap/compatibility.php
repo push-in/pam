@@ -11,6 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Foundation\Auth\User as AuthenticatableUser;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -55,7 +56,42 @@ final class PamLaravelCompatibilityServiceProvider extends ServiceProvider
         // Shared at boot, so Inertia's response factory lives on the root
         // application that every request is cloned from.
         \Inertia\Inertia::share('app', 'pam-laravel-compatibility');
+        // A prop object shared at boot: Inertia::scroll() keeps the value it
+        // resolved and renders it again.
+        \Inertia\Inertia::share('inbox', \Inertia\Inertia::scroll(
+            static fn (): LengthAwarePaginator => new LengthAwarePaginator(
+                [request()->hasSession() ? request()->session()->get('status', 'nothing') : 'nothing'],
+                1,
+                15,
+            ),
+        ));
+        // A service made at boot that keeps the factory it was injected with.
+        $this->app->singleton(PamLaravelToaster::class);
+        $this->app->make(PamLaravelToaster::class);
+        // Inertia's SSR gateway, made at boot; a middleware's $withoutSsr adds
+        // to its exclusions on every request.
+        \Inertia\Inertia::withoutSsr(['reports/*']);
     }
+}
+
+/** Shares a toast with the page being rendered through the factory it holds. */
+final class PamLaravelToaster
+{
+    public function __construct(private readonly \Inertia\ResponseFactory $inertia)
+    {
+    }
+
+    public function success(string $message): void
+    {
+        $this->inertia->share('toast', $message);
+    }
+}
+
+/** Excludes paths from SSR, as Inertia documents. */
+final class PamLaravelSsrMiddleware extends \Inertia\Middleware
+{
+    /** @var array<int, string> */
+    protected $withoutSsr = ['admin/*'];
 }
 
 /**

@@ -76,6 +76,7 @@ namespace Pam\Laravel {
             $application->forgetInstance('request');
             \Illuminate\Support\Facades\Request::clearResolvedInstance('request');
             unset($bootstrapRequest);
+            Sandbox::rememberBootState($application);
 
             return new self($application);
         }
@@ -464,18 +465,10 @@ namespace Pam\Laravel {
                 $sandbox->instance(\Illuminate\Contracts\Bus\Dispatcher::class, $bus);
                 $sandbox->instance(\Illuminate\Contracts\Bus\QueueingDispatcher::class, $bus);
             }
-            // Inertia's response factory, once the boot made it (an
-            // Inertia::share() in a service provider), keeps whatever a
-            // request shares, a flash message or the user, and the next
-            // request of the worker answered with it, whoever sent it. Each
-            // request gets a copy, with the props shared at boot; Octane's
-            // PrepareInertiaForNextOperation flushes those too.
-            if ($sandbox->resolved('Inertia\\ResponseFactory')) {
-                $sandbox->instance(
-                    'Inertia\\ResponseFactory',
-                    clone self::resolvedObject($sandbox, 'Inertia\\ResponseFactory'),
-                );
-            }
+            // Inertia keeps a request's shared props, root view, version and
+            // SSR exclusions on singletons the boot may have made, and the
+            // next request of the worker answered with them, whoever sent it.
+            self::resetBootState($root, $sandbox);
 
             $root->instance('request', $request);
             $sandbox->instance('request', $request);
@@ -512,6 +505,7 @@ namespace Pam\Laravel {
             } finally {
                 self::pointServicesAt($root);
                 self::clearRootState($root);
+                self::resetBootState($root);
                 $sandbox->flush();
                 \Illuminate\Container\Container::setInstance($root);
                 \Illuminate\Support\Facades\Facade::setFacadeApplication($root);
@@ -960,6 +954,121 @@ namespace Pam\Laravel {
             $application->forgetScopedInstances();
             $application->forgetInstance('request');
             \Illuminate\Support\Facades\Request::clearResolvedInstance('request');
+        }
+
+        /**
+         * Singletons whose state a request changes through a facade or an
+         * injected reference: Inertia's response factory (Inertia::share(),
+         * setRootView(), version()) and its SSR gateway (withoutSsr()).
+         */
+        private const BOOT_STATE_BINDINGS = [
+            'Inertia\\ResponseFactory',
+            'Inertia\\Ssr\\HttpGateway',
+        ];
+
+        /** @var \WeakMap<LaravelApplication, array<string, array{object, object}>>|null */
+        private static ?\WeakMap $bootStates = null;
+
+        /**
+         * Remember the state the boot left on the singletons a request
+         * changes in place, to put it back around every request.
+         */
+        public static function rememberBootState(LaravelApplication $root): void
+        {
+            $states = [];
+            foreach (self::BOOT_STATE_BINDINGS as $binding) {
+                if ($root->resolved($binding)) {
+                    $service = self::resolvedObject($root, $binding);
+                    $states[$binding] = [$service, self::copyBootState($service)];
+                }
+            }
+            self::$bootStates ??= new \WeakMap();
+            self::$bootStates[$root] = $states;
+        }
+
+        /**
+         * Put the boot's state back on those singletons. The object stays the
+         * same, so a service made at boot that holds it, as an injected
+         * ResponseFactory, shares into the request that is running, as under
+         * PHP-FPM, and into no later one. Inertia's prop objects shared at
+         * boot (Inertia::scroll(), defer(), optional()) keep what they
+         * resolved, so each request gets fresh copies of them. A singleton
+         * the boot did not make was made by a request, through the root
+         * container: it is forgotten, and the next request makes its own.
+         */
+        private static function resetBootState(LaravelApplication $root, LaravelApplication ...$copies): void
+        {
+            $states = self::$bootStates[$root] ?? [];
+            foreach (self::BOOT_STATE_BINDINGS as $binding) {
+                if (!$root->resolved($binding)) {
+                    continue;
+                }
+                [$service, $boot] = $states[$binding] ?? [null, null];
+                if ($boot !== null && $root->make($binding) === $service) {
+                    self::restoreState($service, $boot);
+                    continue;
+                }
+                foreach ([$root, ...$copies] as $application) {
+                    $application->forgetInstance($binding);
+                }
+            }
+        }
+
+        private static function copyBootState(object $service): object
+        {
+            $boot = clone $service;
+            self::restoreState($boot, $boot);
+
+            return $boot;
+        }
+
+        private static function restoreState(object $service, object $boot): void
+        {
+            for ($class = new \ReflectionClass($boot); $class !== false; $class = $class->getParentClass()) {
+                foreach ($class->getProperties() as $property) {
+                    if (
+                        $property->isStatic()
+                        || $property->isReadOnly()
+                        || $property->getDeclaringClass()->getName() !== $class->getName()
+                    ) {
+                        continue;
+                    }
+                    if (!$property->isInitialized($boot)) {
+                        $unset = \Closure::bind(
+                            function (string $name): void {
+                                unset($this->{$name});
+                            },
+                            $service,
+                            $class->getName(),
+                        );
+                        $unset($property->getName());
+                        continue;
+                    }
+                    $value = $property->getValue($boot);
+                    $property->setValue($service, is_array($value) ? self::copyInertiaProps($value) : $value);
+                }
+            }
+        }
+
+        /**
+         * @param array<array-key, mixed> $values
+         * @return array<array-key, mixed>
+         */
+        private static function copyInertiaProps(array $values): array
+        {
+            foreach ($values as $key => $value) {
+                if (is_array($value)) {
+                    $values[$key] = self::copyInertiaProps($value);
+                } elseif (
+                    is_object($value)
+                    && !$value instanceof \Closure
+                    && str_starts_with($value::class, 'Inertia\\')
+                ) {
+                    $values[$key] = clone $value;
+                }
+            }
+
+            return $values;
         }
 
         private static function callIfResolved(

@@ -2,13 +2,16 @@
 
 ## Unreleased
 
-- **Security:** a Laravel application served by `pam.php` whose service provider calls
-  `Inertia::share()` no longer hands one visitor's shared props to the next. That call makes
-  Inertia's response factory at boot, and every request of the worker used that one factory: a prop
-  that the page's middleware shares only with some visitors (a flash message, the signed-in user)
-  reached the next request, whoever sent it. Each request now works on a copy of the factory, so
-  what a request shares ends with it, and the props shared at boot stay (Laravel Octane flushes
-  those too).
+- **Security:** a Laravel application served by `pam.php` that makes Inertia's response factory at
+  boot (an `Inertia::share()` in a service provider) no longer hands one visitor's Inertia state to
+  the next. Every request of the worker used that one factory: a prop that the page's middleware
+  shares only with some visitors (a flash message, the signed-in user), or that a service made at
+  boot shares through the factory it holds, reached the next request, whoever sent it; an
+  `Inertia::scroll()` shared at boot rendered the first visitor's data to everyone; and a
+  middleware's `$withoutSsr` grew the SSR gateway's exclusions on every request. The factory and the
+  gateway now go back to their boot state around every request, and Inertia's prop objects shared at
+  boot are fresh copies in each one; the props shared at boot stay (Laravel Octane flushes those
+  too).
 
 ## 2.2.30 - 2026-12-09
 

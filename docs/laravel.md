@@ -106,9 +106,12 @@ transaction manager. Cookies queued without a path or domain take them from
    starts the translator and Carbon in the configured locale, and forgets the
    auth guards' users, the session store and the queued cookies, so a request
    whose cleanup never ran leaves nothing to this one. When the boot made
-   Inertia's response factory (an `Inertia::share()` in a service provider),
-   the request gets a copy of it: what the request shares (a flash message, the
-   user) ends with it, and the props shared at boot stay;
+   Inertia's response factory or SSR gateway (any `Inertia::` call in a service
+   provider, or a service injected with them), they go back to the state the
+   boot left them in: what a request shares (a flash message, the user, a
+   toast), its root view, version and SSR exclusions end with it, the props
+   shared at boot stay, and Inertia's prop objects shared at boot
+   (`Inertia::scroll()`, `Inertia::defer()`) are fresh copies in every request;
 4. handles the Laravel request and converts status, repeated headers, cookies and body;
 5. streams `StreamedResponse` and `BinaryFileResponse` incrementally through the bounded native queue, including `Range` and `HEAD` semantics;
 6. terminates the Laravel request after the response finishes or is cancelled;
@@ -131,6 +134,7 @@ transaction manager. Cookies queued without a path or domain take them from
    - mailers and notification channels;
    - Vite's preloaded assets, Livewire's per-request state, Scout engines and
      Socialite drivers;
+   - Inertia's response factory and SSR gateway, back to their boot state;
 8. destroys the sandbox and restores the root application.
 
 This model protects framework state between requests, and follows the request
@@ -145,6 +149,11 @@ listeners of Laravel Octane. What it does not reset:
   every later request, as under Octane: a `Gate::before()` or `Gate::define()`
   callback, a value passed to `View::share()`. Register them in a service
   provider.
+- Any other object shared at boot is the same object in every request: a
+  `Collection` passed to `Inertia::share()` or `View::share()` in a service
+  provider and changed in place by a request (a middleware that pushes the admin
+  links on it) reaches every later request. Share a closure, which runs in each
+  request, or change a copy.
 - A transaction opened outside Laravel's transaction counter (a raw `BEGIN`
   statement, `DB::getPdo()->beginTransaction()`) is not detected, so it is not
   rolled back.
