@@ -910,6 +910,11 @@ int main(int argc, char **argv)
             return status >= 0 ? status : run_tooling(argv + index, argc - index);
         }
     }
+    if ((strcmp(command, "start") == 0 || strcmp(command, "exec") == 0 || strcmp(command, "cache:purge") == 0)
+        && index + 1 < argc && (strcmp(argv[index + 1], "--help") == 0 || strcmp(argv[index + 1], "-h") == 0)
+        && pamc_print_command_help(command)) {
+        return 0; /* `pam <command> --help` is `pam help <command>` */
+    }
     if (strcmp(command, "start") == 0) {
         return pamc_start_main(argc - index - 1, argv + index + 1);
     }

@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 // Every command that `pam --help` lists has focused help: `pam help <command>`
-// exits 0 for each name of each line ("heap | fibers | connections",
-// "dashboard:start|status|stop" and "make:*" included). A command added to the
-// list without a page or a catalog summary fails here.
+// and `pam <command> --help` exit 0 for each name of each line ("heap |
+// fibers | connections", "dashboard:start|status|stop" and "make:*"
+// included), outside any project. `pam composer --help` is Composer's own
+// help. A command added to the list without a page or a catalog summary, or
+// one that runs instead of explaining itself, fails here.
 function run(array $arguments): array
 {
     $process = proc_open([PHP_BINARY, ...$arguments], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, ['NO_COLOR' => '1'] + getenv());
@@ -44,11 +46,20 @@ foreach (explode("\n", $usage) as $line) {
 }
 
 $missing = [];
+$flag = [];
 foreach (array_keys($names) as $name) {
     [$status, $output] = run(['help', $name]);
     if ($status !== 0) {
         $missing[] = "{$name}: " . strtok($output, "\n");
     }
+    if ($name === 'composer' || $name === 'make:*') {
+        continue;
+    }
+    [$status, $output] = run([$name, '--help']);
+    if ($status !== 0 || !str_starts_with($output, 'PAM / ')) {
+        $flag[] = "{$name} --help: " . strtok($output, "\n");
+    }
 }
 echo count($names) >= 40 ? "commands listed: at least 40\n" : 'commands listed: only ' . count($names) . "\n";
 echo $missing === [] ? "every listed command has focused help\n" : "without focused help:\n  " . implode("\n  ", $missing) . "\n";
+echo $flag === [] ? "every listed command explains itself with --help\n" : "--help not answered:\n  " . implode("\n  ", $flag) . "\n";

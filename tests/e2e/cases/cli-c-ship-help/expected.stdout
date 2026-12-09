@@ -57,32 +57,71 @@ DISCOVER
   Run the command without options for contextual guidance.
 
 $ pam help production
-[exit 70]
+[exit 0]
 [stderr]
-× ERROR [PAM-E005] no focused help is available for "production"
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
+PAM / PRODUCTION  Run the product-specific production certification suite.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam production certify [options]
+
+  Runs inside a PAM project whose packages provide production:certify
+  (pushinbr/pam-native does, for PAM Native apps). The options are those of
+  that command.
+
+EXAMPLES
+  $ pam production certify
 
 $ pam help sign
-[exit 70]
+[exit 0]
 [stderr]
-× ERROR [PAM-E005] no focused help is available for "sign"
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
+PAM / SIGN  Validate release-signing configuration.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam sign [options]
+
+  Provided by pushinbr/pam-native (its `sign` command): run it inside a PAM
+  Native project. Create one with `pam init --template native`.
+
+EXAMPLES
+  $ pam sign
 
 $ pam help desktop
-[exit 70]
+[exit 0]
 [stderr]
-× ERROR [PAM-E005] no focused help is available for "desktop"
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
+PAM / DESKTOP  Develop and diagnose a Pam Desktop app.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam desktop <command> [options]
+
+  Provided by pushinbr/pam-desktop: run it inside a Pam Desktop project,
+  where `pam desktop --help` lists the package's commands. Create one with
+  `pam init --template desktop`.
+
+EXAMPLES
+  $ pam init my-app --template desktop
+  $ cd my-app && pam desktop --help
 
 $ pam help mobile
-[exit 70]
+[exit 0]
 [stderr]
-× ERROR [PAM-E005] no focused help is available for "mobile"
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
+PAM / MOBILE  Build, run, profile, and extend a native app.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam mobile <command> [project] [options]
+
+  Provided by pushinbr/pam-native (its pam-native tool): run it inside a PAM
+  Native project, where `pam mobile --help` lists every command. Create one
+  with `pam init --template native`.
+
+EXAMPLES
+  $ pam mobile doctor
+  $ pam mobile dev
+  $ pam mobile build
+  $ pam mobile runtime:list
 
 $ pam help deploy:remote
 [exit 0]

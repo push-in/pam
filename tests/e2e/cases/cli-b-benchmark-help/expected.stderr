@@ -1,3 +1,12 @@
-× ERROR [PAM-E005] benchmark currently requires an http:// URL
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
+PAM / BENCHMARK  Measure HTTP throughput, success rate, and latency percentiles.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam benchmark <url> [options]
+
+OPTIONS
+  --requests N                    Total request count; default: 100
+  --concurrency N                 Parallel request count; default: 10
+
+EXAMPLES
+  $ pam benchmark http://127.0.0.1:3000/health --requests 1000 --concurrency 32

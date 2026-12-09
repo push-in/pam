@@ -139,11 +139,23 @@ $ pam desktop dev
   Verify: pam doctor
 
 $ pam mobile --help
-[exit 66]
+[exit 0]
 [stderr]
-× ERROR [PAM-E001] cannot open mobile: No such file or directory (os error 2)
-  Fix: check that the path exists and points to the intended file
-  Verify: pam doctor
+PAM / MOBILE  Build, run, profile, and extend a native app.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam mobile <command> [project] [options]
+
+  Provided by pushinbr/pam-native (its pam-native tool): run it inside a PAM
+  Native project, where `pam mobile --help` lists every command. Create one
+  with `pam init --template native`.
+
+EXAMPLES
+  $ pam mobile doctor
+  $ pam mobile dev
+  $ pam mobile build
+  $ pam mobile runtime:list
 
 $ pam octane:start --workers=2
 [exit 66]

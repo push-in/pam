@@ -6,7 +6,12 @@
   `connections`, `trace`, `sign`, `production`, `desktop`, `mobile` and the `make:*` generators
   had no page and failed with `PAM-E005`, whose Fix line suggested the same command. A command of
   a family without a page of its own (`make:controller`, `production:certify`) shows the family's
-  page. The e2e case `cli-help-every-command` fails when a listed command has no help.
+  page. `pam <command> --help` (or `-h`) shows the same page for every command the CLI routes,
+  outside a project too. It used to fail with "unknown option" or "cannot open --help", or ran the
+  command: `pam ps --help` started the process manager. A project or package command (pam-native's
+  `pam mobile --help`) still answers with its own help, `pam composer --help` is still Composer's,
+  and `run` outside a project is still a script path. The e2e case `cli-help-every-command` fails
+  when a listed command has no help or does not answer `--help`.
 
 ## 2.2.30 - 2026-12-09
 

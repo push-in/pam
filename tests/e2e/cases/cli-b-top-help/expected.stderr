@@ -1,3 +1,15 @@
-× ERROR [PAM-E005] --help requires a value
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
+PAM / TOP  Display live metrics from a Pam cluster control plane.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam top [admin-url] [options]
+
+OPTIONS
+  --iterations N                  Number of samples; default: 10
+  --interval-ms N                 Delay between samples; default: 1000
+  --lag-warn-ms N                 Highlight current worker lag at or above N; default: 10
+  --json                          Stream one versioned NDJSON object per sample
+
+EXAMPLES
+  $ pam top
+  $ pam top http://127.0.0.1:3010 --iterations 60 --lag-warn-ms 10
