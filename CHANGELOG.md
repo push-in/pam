@@ -14,6 +14,31 @@
   GHSA-r9hj-j2rw-4q3m, an out-of-bounds write when a pattern needs more of the growable JIT stack
   that `ext/pcre` uses than it holds. The 10.47 came from the PHP build that `setup-php` unpacks in
   the release container, outside apt; the build now installs PCRE2 from packages.sury.org by name.
+- **Security:** the static Linux x86_64 engine (new in 2.2.29) compiled libxslt 1.1.34 from its
+  upstream tarball, without the security fixes Ubuntu ships for that version, so an application
+  that runs `XSLTProcessor` on an untrusted stylesheet or document was exposed to
+  CVE-2021-30560, CVE-2023-40403, CVE-2024-55549, CVE-2025-24855 and CVE-2025-7424
+  (use-after-free, type confusion and memory disclosure in the worker). libxslt is now built from
+  Ubuntu jammy-security's source package `1.1.34-4ubuntu0.22.04.5`: upstream 1.1.34 with Ubuntu's
+  patch series applied in order. `LIBXSLT_DOTTED_VERSION` still reads 1.1.34; the static SDK's
+  `SOURCES` names the Ubuntu revision. PCRE2 goes from 10.47 to 10.49 (GHSA-r9hj-j2rw-4q3m /
+  CVE-2026-103111, reachable from `ext/pcre` with its JIT), Oniguruma from 6.9.7.1 to 6.9.10 and
+  libzip from 1.7.3 to 1.12.1.
+  PAM 2.2.28 used Ubuntu's patched shared libxslt. Still open in libxslt 1.1.34: CVE-2025-11731
+  (low, not yet fixed in jammy) and CVE-2025-10911 (no upstream fix).
+- Build: the static Linux x86_64 engine is built only from upstream sources that match a pinned
+  SHA-256 (PHP, PCRE2, Oniguruma, libxslt, libzip, OpenSSL), a cached file included.
+  A missing or different hash stops `c/tools/build-static-php.sh` before anything is compiled;
+  before, it compiled whatever the download or the source cache held. Each hash comes from the
+  upstream's own publication or signature, from Ubuntu's signed Sources index (libxslt), or,
+  where there is none, from a second download. A source can name fallback URLs. The
+  static SDK lists what it was built from in `SOURCES`, with the Ubuntu package versions.
+  `c/tools/test-static-php-sources.sh` checks the refusal without a compiler or the network.
+- The static Linux x86_64 engine no longer builds in the PECL `timezonedb` extension: PHP uses
+  the newer of its own timezone database and the extension's, and the pinned 2026.3 had fallen
+  behind PHP 8.5.13's 2026.6, so it changed nothing. `timezone_version_get()` reports PHP's
+  database, and `get_loaded_extensions()` has one entry less. The Linux aarch64 build keeps the
+  extension, now at 2026.6.
 
 ## 2.2.30 - 2026-12-09
 

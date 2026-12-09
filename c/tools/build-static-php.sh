@@ -9,8 +9,10 @@
 #   - static archives come from the Ubuntu -dev packages (`apt-get download`,
 #     no root needed, nothing is installed);
 #   - libraries Ubuntu ships without an archive (PCRE2, see PCRE2_VERSION,
-#     Oniguruma, libxslt/libexslt, libzip) are built from upstream sources at
-#     the bundle's versions;
+#     Oniguruma, libxslt/libexslt, libzip) are built from source: upstream
+#     releases, except libxslt, which is Ubuntu jammy-security's source
+#     package (upstream 1.1.34 with Ubuntu's CVE patches; libxslt 1.1.44 and
+#     later need libxml2 2.15, and the engine links jammy's 2.9.13);
 #   - OpenSSL is the upstream 3.5 LTS instead of Ubuntu's 3.0.2 (3.0 reached
 #     its end of life in September 2026, and 3.5 runs a TLS 1.3 handshake
 #     15-20% faster). The Ubuntu archives built against 3.0 (curl, libssh,
@@ -31,6 +33,23 @@
 #   JOBS=n         make -j (default 6)
 #   KEEP_WORK=1    keep the scratch directory (and resume an interrupted build)
 #   SRC_CACHE=dir  where downloaded sources are kept (default WORK/src)
+#   VERIFY_SOURCES_ONLY=1  stop once every upstream source is downloaded and
+#                  matches its pinned SHA-256 (c/tools/test-static-php-sources.sh)
+#
+# Every source has a pinned SHA-256 (*_SHA256 below), checked for a cached
+# file too: a missing or different hash stops the build before anything is
+# compiled. Where the upstream publishes one, the hash is its own (php.net,
+# OpenSSL's .sha256, Oniguruma's .sha256) or was checked against its GPG
+# signature (PCRE2). libxslt's two files carry the hashes of jammy-security's
+# Sources index, verified through the archive's signed InRelease. libzip
+# publishes none: its hash is the same from libzip.org and from the GitHub
+# release, downloaded twice. OUT/SOURCES lists what was used.
+#
+# The PECL timezonedb is not built in: PHP uses the newer of its own bundled
+# database and the extension's, and a pinned extension goes stale (2026.3
+# against PHP 8.5.13's 2026.6). The shared aarch64 bundle keeps it
+# (.github/scripts/install-c-build-deps.sh), because PHP there comes from
+# packages that read the system's zoneinfo.
 #
 # Optional profile-guided and link-time optimization of PHP itself (the
 # libraries keep their plain -O2 builds; the default build is unchanged):
@@ -78,12 +97,21 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 
 PHP_VERSION=8.5.13
-PCRE2_VERSION=10.47
-ONIG_VERSION=6.9.7.1
+PHP_SHA256=607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f
+PCRE2_VERSION=10.49
+PCRE2_SHA256=53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384
+ONIG_VERSION=6.9.10
+ONIG_SHA256=2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05
+# libxslt: the orig tarball and Ubuntu's debian/ directory of jammy-security's
+# libxslt 1.1.34-4ubuntu0.22.04.5 (its patch series is applied in order).
 XSLT_VERSION=1.1.34
-LIBZIP_VERSION=1.7.3
-TIMEZONEDB_VERSION=2026.3
+XSLT_UBUNTU=4ubuntu0.22.04.5
+XSLT_SHA256=98b1bd46d6792925ad2dfe9a87452ea2adebf69dcb9919ffd55bf926a7f93f7f
+XSLT_DEBIAN_SHA256=76d7caee2003cc8a22efa91f08355eb862a61e084230f3af1174a19f5d4c766a
+LIBZIP_VERSION=1.12.1
+LIBZIP_SHA256=c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913
 OPENSSL_VERSION=3.5.10
+OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 # Ubuntu 22.04 packages providing the static archives and headers. libgd
 # 2.3.3 comes from packages.sury.org like in the bundle; libxml2 and liblzma
@@ -139,26 +167,81 @@ mkdir -p "$SRC" "$SYSROOT" "$PREFIX/lib" "$PREFIX/include" "$DEV"
 step_done() { [ -f "$WORK/.done-$1" ]; }
 mark_done() { touch "$WORK/.done-$1"; }
 
+# fetch URL SHA256 [FALLBACK_URL...]: the file in SRC, downloaded unless
+# cached (from the first URL that serves it), and only if it matches SHA256
+# (a cached file too). A mismatch is an error, never a warning: the file
+# stays for inspection, to be removed by hand.
 fetch() {
-    local url=$1 file=$SRC/${1##*/}
-    [ -f "$file" ] || curl -fsSL --retry 3 -o "$file" "$url"
+    local url=$1 sha256=${2:-} file=$SRC/${1##*/} source
+    if [[ ! $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+        echo "build-static-php: no pinned SHA-256 for ${file##*/}" >&2
+        exit 1
+    fi
+    if [ ! -f "$file" ]; then
+        for source in "$url" "${@:3}"; do
+            if curl -fsSL --retry 3 -o "$file.part" "$source"; then
+                url=$source
+                break
+            fi
+            rm -f "$file.part"
+        done
+        [ -f "$file.part" ] || { echo "build-static-php: cannot download ${file##*/}" >&2; exit 1; }
+        mv "$file.part" "$file"
+    fi
+    if ! printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --strict --status; then
+        echo "build-static-php: $file does not match its pinned SHA-256 $sha256 ($url); remove it to download it again" >&2
+        exit 1
+    fi
+    printf '%s %s %s\n' "${file##*/}" "$sha256" "$url" >> "$WORK/sources.txt"
+}
+
+# apply_series DIR: the patches DIR/series lists, in order, from the source
+# tree (quilt's format: one patch per line, `#` comments it out). A patch that
+# does not apply stops the build. Debian's series also edits configure.ac and
+# Makefile.am files, which its build regenerates with autoreconf. Here the
+# shipped configure and Makefile.in stay: touched after the patches, they are
+# newer than their inputs, so make never reruns autotools.
+apply_series() {
+    local dir=$1 line
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%%#*}
+        line=${line%% *}
+        [ -n "$line" ] || continue
+        # explicit: the caller's `&&` list turns `set -e` off in here
+        patch -p1 --forward --silent < "$dir/$line" ||
+            { echo "build-static-php: $dir/$line does not apply" >&2; return 1; }
+    done < "$dir/series"
+    touch aclocal.m4 && touch configure config.h.in && find . -name Makefile.in -exec touch {} +
 }
 
 # --- 1. sources -------------------------------------------------------------
 log "fetching sources"
-fetch "https://www.php.net/distributions/php-$PHP_VERSION.tar.xz"
-fetch "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2_VERSION/pcre2-$PCRE2_VERSION.tar.bz2"
-fetch "https://github.com/kkos/oniguruma/releases/download/v$ONIG_VERSION/onig-$ONIG_VERSION.tar.gz"
-fetch "https://download.gnome.org/sources/libxslt/${XSLT_VERSION%.*}/libxslt-$XSLT_VERSION.tar.xz"
-fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz"
-fetch "https://pecl.php.net/get/timezonedb-$TIMEZONEDB_VERSION.tgz"
-fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
+: > "$WORK/sources.txt"
+fetch "https://www.php.net/distributions/php-$PHP_VERSION.tar.xz" "$PHP_SHA256"
+fetch "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2_VERSION/pcre2-$PCRE2_VERSION.tar.bz2" "$PCRE2_SHA256"
+fetch "https://github.com/kkos/oniguruma/releases/download/v$ONIG_VERSION/onig-$ONIG_VERSION.tar.gz" "$ONIG_SHA256"
+# The archive pool drops a revision's files soon after a newer one supersedes
+# it (jammy's release pocket keeps the orig tarball); Launchpad keeps every
+# published file, but its librarian can fail.
+xslt_pool=http://archive.ubuntu.com/ubuntu/pool/main/libx/libxslt
+xslt_launchpad=https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/libxslt/$XSLT_VERSION-$XSLT_UBUNTU
+fetch "$xslt_pool/libxslt_$XSLT_VERSION.orig.tar.gz" "$XSLT_SHA256" \
+    "$xslt_launchpad/libxslt_$XSLT_VERSION.orig.tar.gz"
+fetch "$xslt_pool/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz" "$XSLT_DEBIAN_SHA256" \
+    "$xslt_launchpad/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz"
+fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz" "$LIBZIP_SHA256"
+fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" "$OPENSSL_SHA256"
+if [ "${VERIFY_SOURCES_ONLY:-0}" = 1 ]; then
+    log "every source matches its pinned SHA-256"
+    exit 0
+fi
 
 # --- 2. Ubuntu static archives ---------------------------------------------
 if ! step_done debs; then
 log "downloading Ubuntu -dev packages"
 mkdir -p "$WORK/debs"
 (cd "$WORK/debs" && apt-get download $DEBS >/dev/null)
+(cd "$WORK/debs" && ls -1 -- *.deb) > "$WORK/debs.txt" # for OUT/SOURCES
 for deb in "$WORK"/debs/*.deb; do
     dpkg-deb -x "$deb" "$SYSROOT"
 done
@@ -224,10 +307,12 @@ rm -rf "$WORK"/onig-*/
 fi
 mark_done onig
 
-if ! step_done xslt; then
-log "building libxslt $XSLT_VERSION"
-tar -xJf "$SRC/libxslt-$XSLT_VERSION.tar.xz" -C "$WORK"
-(cd "$WORK/libxslt-$XSLT_VERSION" &&
+if ! step_done xslt-$XSLT_UBUNTU; then
+log "building libxslt $XSLT_VERSION-$XSLT_UBUNTU"
+rm -rf "$WORK/libxslt-$XSLT_VERSION"
+tar -xzf "$SRC/libxslt_$XSLT_VERSION.orig.tar.gz" -C "$WORK"
+tar -xJf "$SRC/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz" -C "$WORK/libxslt-$XSLT_VERSION"
+(cd "$WORK/libxslt-$XSLT_VERSION" && apply_series debian/patches &&
     CFLAGS="$BASE_CFLAGS" LIBGCRYPT_CFLAGS="-I$SYSROOT/usr/include" LIBGCRYPT_LIBS="-lgcrypt -lgpg-error" \
     ./configure --prefix="$PREFIX" --disable-shared --enable-static --without-python --without-debugger \
     --with-crypto --with-libxml-include-prefix="$SYSROOT/usr/include/libxml2" \
@@ -237,7 +322,7 @@ tar -xJf "$SRC/libxslt-$XSLT_VERSION.tar.xz" -C "$WORK"
     make install-pkgconfigDATA >/dev/null)
 rm -rf "$WORK/libxslt-$XSLT_VERSION"
 fi
-mark_done xslt
+mark_done xslt-$XSLT_UBUNTU
 
 if ! step_done libzip; then
 log "building libzip $LIBZIP_VERSION"
@@ -249,7 +334,7 @@ tar -xJf "$SRC/libzip-$LIBZIP_VERSION.tar.xz" -C "$WORK"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DENABLE_OPENSSL=ON -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_COMMONCRYPTO=OFF \
     -DENABLE_WINDOWS_CRYPTO=OFF -DENABLE_BZIP2=ON -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF \
-    -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
+    -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_OSSFUZZ=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
     -DZLIB_INCLUDE_DIR="$SYSROOT/usr/include" -DZLIB_LIBRARY="$SYSLIB/libz.a" \
     -DBZIP2_INCLUDE_DIR="$SYSROOT/usr/include" -DBZIP2_LIBRARIES="$SYSLIB/libbz2.a" \
     -DOPENSSL_INCLUDE_DIR="$PREFIX/include" -DOPENSSL_CRYPTO_LIBRARY="$PREFIX/lib/libcrypto.a" \
@@ -297,9 +382,6 @@ rm -rf "$WORK/php-out"
 rm -rf "$PHPSRC"
 log "building PHP $PHP_VERSION"
 tar -xJf "$SRC/php-$PHP_VERSION.tar.xz" -C "$WORK"
-tar -xzf "$SRC/timezonedb-$TIMEZONEDB_VERSION.tgz" -C "$WORK"
-mv "$WORK/timezonedb-$TIMEZONEDB_VERSION" "$PHPSRC/ext/timezonedb"
-rm -f "$WORK/package.xml"
 # Debian/ondrej defaults that the shared bundle reports.
 sed -i 's#PHP_INI_ENTRY("session.save_path",\s*"",#PHP_INI_ENTRY("session.save_path", "/var/lib/php/sessions",#' \
     "$PHPSRC/ext/session/session.c"
@@ -326,7 +408,7 @@ PHP_CONFIGURE=(
     --disable-all --disable-rpath --enable-option-checking=fatal
     --with-openssl --with-external-pcre --with-pcre-jit --with-zlib --enable-filter --enable-session
     --enable-pcntl --with-sodium --with-libxml --with-password-argon2 --with-mhash
-    --enable-timezonedb --enable-bcmath --enable-calendar --enable-ctype --with-curl --enable-dom
+    --enable-bcmath --enable-calendar --enable-ctype --with-curl --enable-dom
     --enable-exif --with-ffi --enable-fileinfo --enable-ftp --enable-gd
     --with-external-gd --with-gettext --with-iconv --enable-intl --enable-mbstring --enable-mysqlnd
     --with-mysqli=mysqlnd --enable-pdo --with-pdo-mysql=mysqlnd --with-pdo-pgsql --with-pdo-sqlite
@@ -440,6 +522,14 @@ done
 rm -f "$OUT/dist/lib/libphp.a"
 ar rc "$OUT/dist/lib/libphp.a"
 printf '%s\n' "PHP $PHP_VERSION static SDK" "built from: $PHP_DIST" "date: $(date -u +%FT%TZ)" > "$OUT/BUILD-INFO"
+# What the SDK was built from: the upstream sources with their SHA-256, and
+# the Ubuntu packages (verified by apt) with their versions.
+{
+    echo "# upstream source, SHA-256, URL"
+    cat "$WORK/sources.txt"
+    echo "# Ubuntu packages"
+    cat "$WORK/debs.txt" 2>/dev/null || echo "(not recorded: WORK was kept from an older build)"
+} > "$OUT/SOURCES"
 [ -z "$PHP_OPT_FLAGS" ] || echo "PHP optimization flags: $PHP_OPT_FLAGS" >> "$OUT/BUILD-INFO"
 log "done"
 du -sh "$OUT"

@@ -8,14 +8,15 @@ here makes get_loaded_extensions() of the static build identical.
 
 Usage: static-module-order.py main/internal_functions.c [order-file]
 The optional order file holds one extension name per line (as printed by
-get_loaded_extensions()); the default is the v2.2.27 bundle's order.
+get_loaded_extensions()); the default is the v2.2.27 bundle's order without
+timezonedb, which the static build does not compile (PHP's own database is newer).
 """
 import re
 import sys
 
 DEFAULT_ORDER = (
     "Core,date,lexbor,openssl,pcre,zlib,filter,hash,json,uri,Zend OPcache,pcntl,random,"
-    "Reflection,SPL,session,standard,sodium,libxml,timezonedb,bcmath,calendar,ctype,curl,dom,"
+    "Reflection,SPL,session,standard,sodium,libxml,bcmath,calendar,ctype,curl,dom,"
     "mbstring,FFI,fileinfo,ftp,gd,gettext,iconv,intl,exif,mysqlnd,mysqli,PDO,pdo_mysql,"
     "pdo_pgsql,pdo_sqlite,pgsql,Phar,posix,shmop,SimpleXML,soap,sockets,sqlite3,sysvmsg,"
     "sysvsem,sysvshm,tokenizer,xml,xmlreader,xmlwriter,xsl,zip"

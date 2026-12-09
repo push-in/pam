@@ -127,7 +127,11 @@ jobs:
               if test -s clean-host/module-load.stderr; then
                 grep -Fx "${timezone_warning}" clean-host/module-load.stderr
               fi
-              grep -Fx timezonedb clean-host/loaded-modules.txt
+              # Only the shared aarch64 bundle carries the PECL timezonedb; the
+              # static x86_64 engine uses PHP's own, newer database (ADR 0014).
+              if test "${PAM_TARGET}" = linux-aarch64; then
+                grep -Fx timezonedb clean-host/loaded-modules.txt
+              fi
               ;;
             *) test ! -s clean-host/module-load.stderr ;;
           esac
