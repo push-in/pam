@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pam.dev/schemas/cli-catalog-compatibility.schema.json",
+  "$id": "https://pamphp.com/schemas/cli-catalog-compatibility.schema.json",
   "title": "PAM CLI catalog compatibility report",
   "description": "Deterministic compatibility result for a validated baseline and candidate CLI catalog. Change codes are sequential integers: 1 command removed, 2 group changed, 3 JSON support removed.",
   "type": "object",

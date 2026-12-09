@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pam.dev/schemas/control-plane-diagnostics.schema.json",
+  "$id": "https://pamphp.com/schemas/control-plane-diagnostics.schema.json",
   "title": "PAM control-plane diagnostics",
   "type": "object",
   "additionalProperties": false,
