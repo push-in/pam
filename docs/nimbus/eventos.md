@@ -197,7 +197,7 @@ use Nimbus\Broadcasting\RedisBroadcaster;
 
 $broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment());   // Pusher, Soketi ou Reverb
 // ou: BroadcastManager::install($app, new RedisBroadcaster($redis, prefix: 'app:'));  // com pushinbr/nimbus-redis
-// ou: BroadcastManager::install($app, new PamSocketBroadcaster());  // veja a limitação abaixo
+// ou: BroadcastManager::install($app, new PamSocketBroadcaster());  // pam 2.2.30 ou mais novo, veja abaixo
 ```
 
 | Driver | Como entrega | Clientes |
@@ -229,7 +229,7 @@ A conexão recebe `broadcasting:subscribed` ou `broadcasting:subscription_error`
 
 Num canal de presença, o `presence:joined` (com `{"user_id", "user_info"}` do membro) chega à sala, inclusive à própria conexão que acabou de entrar, **antes** do `broadcasting:subscribed`. Um cliente que só passa a ouvir os eventos da sala depois do `subscribed` perde o próprio `presence:joined`. Registre os handlers da sala antes de mandar o `broadcasting:subscribe`.
 
-> **Limitação atual do `PamSocketBroadcaster`:** um evento enviado fora de um handler WebSocket (num controller ou num job) ainda não chega aos sockets do mesmo nó. Até a correção, use o `PusherBroadcaster` com Soketi ou Reverb (ou o Pusher) para eventos disparados por requisições HTTP.
+> **Requisito do `PamSocketBroadcaster`:** eventos enviados de requisições HTTP, jobs ou controllers chegam aos sockets do mesmo worker a partir do `pam` 2.2.30. Com mais de um worker ou nó, registre o adaptador Redis Streams ou NATS no servidor WebSocket (`$ws->adapter(...)`). Entre workers, o evento espera o próximo evento ou heartbeat do worker de destino, até `websocketHeartbeatMs` (15 s).
 
 ### Enviar sem classe de evento
 
