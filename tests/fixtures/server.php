@@ -220,6 +220,48 @@ $app->get('/exit-on-cancel', static function (Request $request, Response $respon
 $app->get('/in-flight', static function (Request $request, Response $response): Response {
     return $response->send((string) ($GLOBALS['pam_test_in_flight'] ?? 'clean'));
 });
+// Loops without any call: under pam start's opcache.jit=tracing the JIT
+// compiles them, and only its interrupt stub can stop them.
+final class StuckCleanup
+{
+    public static int $finallyRan = 0;
+}
+$app->get('/spin-pure', static function (Request $request, Response $response): Response {
+    $spins = 0;
+    while ($spins >= 0) {
+        $spins = ($spins + 1) & 0x3fffffff;
+    }
+    return $response->send('late');
+});
+$app->get('/spin-cleanup', static function (Request $request, Response $response): Response {
+    try {
+        $spins = 0;
+        while ($spins >= 0) {
+            $spins = ($spins + 1) & 0x3fffffff;
+        }
+    } finally {
+        StuckCleanup::$finallyRan++;
+    }
+    return $response->send('late');
+});
+$app->get('/cleanup-count', static fn (Request $request, Response $response) => $response->json([
+    'finallyRan' => StuckCleanup::$finallyRan,
+    'query' => $request->getQuery('query'),
+]));
+$app->get('/spin-swallowing', static function (Request $request, Response $response): Response {
+    // Swallows the timeout and goes on: only the fatal error stops it.
+    $spins = 0;
+    while ($spins >= 0) {
+        try {
+            while ($spins >= 0) {
+                $spins = ($spins + 1) & 0x3fffffff;
+            }
+        } catch (\Throwable) {
+            $spins = 0;
+        }
+    }
+    return $response->send('late');
+});
 $app->get('/status-line', static function (Request $request, Response $response): Response {
     // Symfony's Response::send() sends a raw status line, then flushes.
     header('HTTP/1.1 200 OK');

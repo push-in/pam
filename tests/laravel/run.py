@@ -1096,6 +1096,88 @@ def keeps_one_connection_for_every_service_after_a_failed_rollback():
         )
 
 
+def read_one_response(stream):
+    """One HTTP/1.1 response from a keep-alive connection (Content-Length or chunked)."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = stream.recv(65536)
+        check(chunk, f"the connection closed before a response: {data!r}")
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    fields = {}
+    for line in head.decode("latin-1").split("\r\n")[1:]:
+        name, _, value = line.partition(":")
+        fields[name.strip().lower()] = value.strip()
+    if "content-length" in fields:
+        length = int(fields["content-length"])
+        while len(body) < length:
+            chunk = stream.recv(65536)
+            check(chunk, "the connection closed inside a response body")
+            body += chunk
+    else:
+        while not body.endswith(b"0\r\n\r\n"):
+            chunk = stream.recv(65536)
+            check(chunk, "the connection closed inside a chunked body")
+            body += chunk
+    return head.decode("latin-1")
+
+
+def read_to_end(stream):
+    chunks = []
+    while True:
+        chunk = stream.recv(65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def stops_a_timed_out_request_without_leaking_it_to_the_next():
+    # requestTimeoutMs is 1000. Request A keeps the worker in a loop without
+    # a call (which pam start's JIT compiles): after its page's sections went
+    # into the shared view factory, or with its transaction open. Request B
+    # comes meanwhile, on a keep-alive connection the worker already served.
+    # The deadline interrupt throws Pam\Http\RequestTimedOut into A: the view
+    # factory flushes the sections and the bridge rolls the transaction back,
+    # so B gets its own page on a clean connection. The fatal error of
+    # max_execution_time skipped both: B got Alice's page, and ran inside her
+    # transaction (push-in/pam-team#338). pam-laravel's guards stay off, as in
+    # an app without it.
+    env = {
+        "PAM_LARAVEL_REQUEST_TIMEOUT_MS": "1000",
+        "PAM_LARAVEL_STATE_GUARD": "false",
+        "PAM_LARAVEL_OBSERVABILITY": "false",
+    }
+    cases = (
+        ("GET", "/timeout/page/alice", "/timeout/page/bob", None, "page of bob: nothing private", "ALICE"),
+        ("POST", "/api/transaction/spinning", "/api/transaction", True, '{"level":0,"values":[]}', "spinning"),
+    )
+    for method, stuck, held, database, expected, leaked in cases:
+        with LaravelProcess(database=database, extra_env=env) as pam:
+            keep_alive = socket.create_connection(("127.0.0.1", pam.port), timeout=10)
+            stuck_client = socket.create_connection(("127.0.0.1", pam.port), timeout=10)
+            try:
+                keep_alive.sendall(b"GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                check(read_one_response(keep_alive).startswith("HTTP/1.1 200"), "the first keep-alive request")
+                stuck_client.sendall(
+                    f"{method} {stuck} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
+                )
+                time.sleep(0.3)
+                keep_alive.sendall(f"GET {held} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+                held_answer = read_to_end(keep_alive)
+                stuck_answer = read_to_end(stuck_client)
+            finally:
+                keep_alive.close()
+                stuck_client.close()
+            check(stuck_answer.startswith("HTTP/1.1 504"), f"{stuck}: {stuck_answer[:300]}")
+            status_line = held_answer.partition("\r\n")[0]
+            body = held_answer.partition("\r\n\r\n")[2]
+            check(
+                status_line.startswith("HTTP/1.1 200") and expected in body and leaked not in body,
+                f"the request after {stuck} on the same worker: {status_line} {body[:400]}",
+            )
+
+
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
     with LaravelProcess() as pam:
         with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
@@ -1209,6 +1291,7 @@ SCENARIOS = [
     keeps_one_connection_for_every_service_after_a_failed_rollback,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
+    stops_a_timed_out_request_without_leaking_it_to_the_next,
 ]
 
 

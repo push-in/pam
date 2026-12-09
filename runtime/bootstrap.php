@@ -352,6 +352,17 @@ namespace Pam\Http {
     class RequestCancelled extends \RuntimeException
     {
     }
+
+    /**
+     * Thrown into PHP code that keeps the worker's thread past the request's
+     * `requestTimeoutMs` (a CPU loop, a retry loop around sleeps): the client has its 504
+     * already. It is an `\Error`, so `catch (\Exception)` lets it through, and the request's
+     * `finally` blocks and cleanups run. Code that swallows it and keeps the thread a second
+     * longer is stopped with a fatal error, and the worker then serves nothing more with PHP.
+     */
+    final class RequestTimedOut extends \Error
+    {
+    }
 }
 
 namespace Pam\WS {
@@ -1435,6 +1446,8 @@ namespace Pam\Internal {
                     self::mergeNativeHeaders($response);
                     $serialized = self::encodeHttpResponse($response->export());
                 }
+            } catch (\Pam\Http\RequestTimedOut $error) {
+                $serialized = self::timedOutResponse($error);
             } catch (HttpRequestCancelled $error) {
                 $serialized = self::encodeHttpResponse([
                     'status' => 499,
@@ -1809,6 +1822,31 @@ namespace Pam\Internal {
                 $chunks[] = $take($u32());
             }
             return compact('status', 'headers', 'body', 'chunks');
+        }
+
+        /**
+         * The 504 of a request whose code kept the thread past `requestTimeoutMs` and got
+         * `Pam\Http\RequestTimedOut` (an HTTP/1 client already has the watchdog's), logged
+         * with where the code was when it was stopped.
+         */
+        private static function timedOutResponse(\Pam\Http\RequestTimedOut $error): string
+        {
+            \Pam\Observability\Telemetry::log('error', 'Request stopped after its timeout', [
+                'exception' => $error::class,
+                'message' => $error->getMessage(),
+                'file' => $error->getFile(),
+                'line' => $error->getLine(),
+                'trace' => $error->getTraceAsString(),
+            ]);
+            return self::encodeHttpResponse([
+                'status' => 504,
+                'headers' => ['content-type' => ['application/json; charset=utf-8']],
+                'body' => json_encode(
+                    ['error' => 'Gateway Timeout', 'message' => 'request execution exceeded its timeout'],
+                    JSON_THROW_ON_ERROR,
+                ),
+                'chunks' => [],
+            ]);
         }
 
         private static function internalDispatchError(\Throwable $error): string

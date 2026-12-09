@@ -418,17 +418,28 @@ conta própria, e o worker passa a drenar. Uma requisição suspensa numa Fiber
 recebe o `504` no próprio prazo.
 
 Código PHP que segura a thread depois do prazo (um laço em CPU, um laço de
-retry em volta de `usleep()`) é parado como no `max_execution_time`: na
-próxima checagem de interrupção da VM (volta de laço, chamada de função,
-retorno de uma função interna), ele lança o erro fatal
-`Maximum execution time of N ms exceeded (requestTimeoutMs)`, que vai para o
-log com o arquivo, a linha e o stack trace de onde o handler estava. Como em
-qualquer erro fatal, os `finally` e os destrutores desse handler não rodam, e o
-worker atende o que já tinha, inclusive a próxima requisição de uma conexão
-keep-alive que chegou durante o bloqueio, e é trocado. Uma chamada nativa longa
-(um `sleep()` único, I/O bloqueante, uma extensão em C) não passa por essa
-checagem: ela termina com o `SIGTERM` abaixo, e o erro fatal vem quando ela
-volta.
+retry em volta de `usleep()`, um laço que o JIT do opcache compilou) é parado
+na próxima checagem de interrupção da VM (volta de laço, chamada de função,
+retorno de uma função interna):
+- **Primeiro, uma exceção.** O código recebe `Pam\Http\RequestTimedOut`, um
+  `\Error`: um `catch (\Exception)` não a pega, e os `finally` e as limpezas da
+  requisição rodam (o estado por requisição do framework, o rollback de uma
+  transação). O framework, ou o runtime num handler sem framework, registra a
+  exceção no log com o arquivo e a linha de onde o código estava. O worker
+  atende o que já tinha, inclusive a próxima requisição de uma conexão
+  keep-alive que chegou durante o bloqueio, num engine que a requisição parada
+  deixou limpo, e é trocado.
+- **Depois, o erro fatal.** Se o código engole a exceção (um
+  `catch (\Throwable)` dentro do laço) e segura a thread mais um segundo, ele
+  recebe o erro fatal do `max_execution_time`
+  (`Maximum execution time of N ms exceeded (requestTimeoutMs)`). Aí os
+  `finally` não rodam, e o worker não roda mais PHP.
+- O cliente recebe `504` nos dois casos, no HTTP/2 e no HTTP/3 também, seja
+  qual for a página que o framework montou a partir da exceção.
+
+Uma chamada nativa longa (um `sleep()` único, I/O bloqueante, uma extensão em
+C) não passa por essa checagem: ela termina com o `SIGTERM` abaixo, e a exceção
+vem quando ela volta.
 
 Com `pam start`, um worker que não volta do PHP até o prazo mais
 `--watchdog-grace` é trocado make-before-break, como no `--max-requests`:
