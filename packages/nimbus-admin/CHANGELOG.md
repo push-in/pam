@@ -6,6 +6,18 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-08
+
+### Security
+
+- Credential fields never reach the panel. A field whose property or column name is in `Nimbus\Database\EntityFields::SECRETS` (`password`, `password_hash`, `remember_token`, `api_token`, `token_hash`, `secret`, `two_factor_secret`, `two_factor_recovery_codes`, `totp_secret` and `recovery_codes`, in any spelling such as `apiToken`) is a hidden field whatever its column type: it stays out of the list, search, filters, sorting and form, and the panel never writes it, even when a resource's `fields()` shows it again. Up to 0.8.1 the panel compared a shorter list with property names only, so camelCase properties (`rememberToken`, `apiToken`, `twoFactorSecret`) and `text` or `json` columns (`secret`, `two_factor_recovery_codes`) were listed and editable. Panels that ran 0.8.0 or 0.8.1 over such entities should rotate those tokens and secrets.
+- Other fields whose property or column name starts with `password` (`passwordConfirmation`,
+  a `text` or `json` `password_history`) are hidden by default, as the documentation says,
+  unless they hold a number, a boolean, a date or a time (`passwordChangedAt`); a resource's
+  `fields()` can still show them. Up to 0.8.1 that rule came after the column types, so a
+  `text`, `json` or `enum` column named `password*` was listed and editable.
+- Requires `pushinbr/nimbus` 0.8.4, the first release with `EntityFields`.
+
 ## 0.8.1 - 2026-12-08
 
 ### Fixed

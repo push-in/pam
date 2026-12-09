@@ -19,7 +19,7 @@
     "require": {
         "php": "^8.4",
         "pushinbr/arcano": "^0.2.9",
-        "pushinbr/nimbus": "^0.8",
+        "pushinbr/nimbus": "^0.8.4",
         "pushinbr/nimbus-view": "^0.8"
     },
     "require-dev": {

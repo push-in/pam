@@ -81,6 +81,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Database\DatabaseHealthCheck`](#nimbusdatabasedatabasehealthcheck)
 - [`Nimbus\Database\EntityChange`](#nimbusdatabaseentitychange)
 - [`Nimbus\Database\EntityChangeType`](#nimbusdatabaseentitychangetype)
+- [`Nimbus\Database\EntityFields`](#nimbusdatabaseentityfields)
 - [`Nimbus\Database\EntityObserver`](#nimbusdatabaseentityobserver)
 - [`Nimbus\Database\Factory`](#nimbusdatabasefactory)
 - [`Nimbus\Database\Pgsql\AsyncPostgresDriver`](#nimbusdatabasepgsqlasyncpostgresdriver)
@@ -1502,6 +1503,24 @@ final enum Nimbus\Database\EntityChangeType implements BackedEnum, UnitEnum: str
 - `public static cases(): array`
 - `public static from(int|string $value): static`
 - `public static tryFrom(int|string $value): ?static`
+
+## `Nimbus\Database\EntityFields`
+
+```php
+final class Nimbus\Database\EntityFields
+```
+
+### Constants
+
+- `SECRETS = ["password","password_hash","remember_token","api_token","token_hash","secret","two_factor_secret","two_factor_recovery_codes","totp_secret","recovery_codes"]`
+
+### Methods
+
+- `public static column(string $field, array $columns = []): string`
+- `public static columns(Arcano\ORM\SchemaInterface $schema, string $role): array`
+- `public static isSecret(string $name): bool`
+- `public static isSecretField(string $field, array $columns = []): bool`
+- `public static normalize(string $name): string`
 
 ## `Nimbus\Database\EntityObserver`
 

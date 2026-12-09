@@ -6,6 +6,12 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-08
+
+### Changed
+
+- `AuditLog::ALWAYS_EXCLUDED` is `Nimbus\Database\EntityFields::SECRETS`, the floor nimbus-admin also applies, and the property and column matching comes from `EntityFields`. The floor adds `totp_secret` and `recovery_codes`, the columns of nimbus-2fa, so they are never recorded either. Requires `pushinbr/nimbus` 0.8.4, the first release with `EntityFields`.
+
 ## 0.8.1 - 2026-12-08
 
 ### Security
