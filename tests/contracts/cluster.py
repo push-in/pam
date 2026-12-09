@@ -484,6 +484,18 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
 
 
 @test
+def io_threads_variable_is_reported_once_by_the_master(context):
+    # PAM-W002 (no I/O threads since 2.2.29) comes from the master at boot,
+    # never from the zygote or a worker, and the workers serve as usual.
+    cluster = ClusterProcess(context, 1000, 2, environment={"PAM_IO_THREADS": "1"})
+    ok, response = cluster.request()
+    ensure(ok, "the cluster must serve with PAM_IO_THREADS set: %s" % short(response))
+    log = cluster.proc.log_tail(1 << 20)
+    eq(log.count("[PAM-W002]"), 1, "PAM-W002 lines (one, from the master) in %s" % log)
+    cluster.stop()
+
+
+@test
 def failed_reload_keeps_the_healthy_generation(context):
     cluster = ClusterProcess(context, 1000, 2, failed_generation=2)
     original = cluster.children()
