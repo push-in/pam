@@ -19,6 +19,7 @@ C-core adaptations, each kept as close to the Rust harness as possible:
 
 import os
 import re
+import shutil
 import signal
 import socket
 import threading
@@ -241,6 +242,98 @@ def watchdog_replaces_a_worker_stuck_inside_php(context):
             return
         time.sleep(0.02)
     raise AssertionError("watchdog did not replace the stuck worker (workers %r -> %r)" % (original, cluster.children()))
+
+
+ISOLATION_PROBE = """<?php
+declare(strict_types=1);
+\\Pam\\Http\\Server::create(static fn (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response)
+    => $response->json(['disabled' => ini_get('disable_functions'),
+        'pdo' => extension_loaded('pdo'), 'curl' => extension_loaded('curl')]))
+    ->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
+"""
+
+
+def isolation_probe(context, root, ini_directory, extra_env=None):
+    """`pam start --php-extension pdo` of the install at `root`, the INI scan
+    as the distribution launcher sets it (conf.d plus PAM_PHP_INI_SCAN_DIR):
+    the worker's disable_functions and the master's output."""
+    port = free_port()
+    script = temporary_path("isolation-probe.php")
+    with open(script, "w") as handle:
+        handle.write(ISOLATION_PROBE)
+    context.defer(lambda: remove(script))
+    env = {"PAM_TEST_PORT": str(port),
+           "PHP_INI_SCAN_DIR": "%s:%s" % (os.path.join(root, "etc", "conf.d"), ini_directory)}
+    env.update(extra_env or {})
+    proc = Proc([os.path.join(root, "bin", "pam"), "start", script, "--workers", "1", "--php-extension", "pdo"],
+                env=env, log_name="isolation")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            response = text(lib.raw_request(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 2))
+            if response.startswith("HTTP/1.1 200"):
+                proc.stop()
+                return response.split("\r\n\r\n", 1)[1], proc.log_tail(4000)
+        except OSError:
+            pass
+        if proc.exited():
+            break
+        time.sleep(0.05)
+    raise AssertionError("the isolation probe did not answer: %s" % proc.log_tail())
+
+
+@test
+def extension_isolation_warns_when_every_extension_is_built_in(context):
+    # The static Linux x86_64 and the macOS builds link every PHP extension
+    # into pam: --php-extension cannot leave one out. pam start says so
+    # (PAM-W001) and keeps the INI scan, so a disable_functions hardening in
+    # PAM_PHP_INI_SCAN_DIR still applies. A build with shared modules still
+    # isolates: no warning, and the scan is off.
+    hardening = temporary_path("isolation-ini")
+    os.makedirs(hardening)
+    context.defer(lambda: remove(hardening))
+    with open(os.path.join(hardening, "hardening.ini"), "w") as handle:
+        handle.write("disable_functions=curl_init\n")
+
+    root = os.path.dirname(os.path.dirname(os.path.realpath(lib.BIN)))
+    modules = os.path.join(root, "lib", "php", "extensions")
+    shared = os.path.isdir(modules) and any(name.endswith(".so") for name in os.listdir(modules))
+    body, log = isolation_probe(context, root, hardening)
+    if shared:
+        ensure('"disabled":""' in body, "shared modules: the isolated worker must not scan conf.d: %s\n%s" % (body, log))
+        ensure("PAM-W001" not in log, "shared modules: no PAM-W001 expected: %s" % log)
+        # The requested module comes from the install, by path: PHP's own
+        # extension_dir is where its build looked, not lib/php/extensions.
+        ensure('"pdo":true' in body, "shared modules: --php-extension pdo must load the install's pdo: %s\n%s" % (body, log))
+        ensure('"curl":false' in body, "shared modules: an extension that was not requested must stay out: %s" % body)
+    else:
+        # The packaged static or macOS build under test.
+        ensure("[PAM-W001]" in log, "no PAM-W001 on this built-in build: %s" % log)
+        ensure('"disabled":"curl_init"' in body, "the INI scan must stay on: %s" % body)
+
+    # The same install without a single shared module, like the static and
+    # the macOS layouts. Built from links, never by deleting: a dev build's
+    # lib and etc are themselves links into the PHP bundle it was built with.
+    built_in = temporary_path("isolation-built-in")
+    context.defer(lambda: remove(built_in))
+    os.makedirs(os.path.join(built_in, "bin"))
+    shutil.copy2(os.path.join(root, "bin", "pam"), os.path.join(built_in, "bin", "pam"))  # its install root
+    os.symlink(os.path.join(root, "share"), os.path.join(built_in, "share"))
+    if os.path.isdir(os.path.join(root, "libexec")):
+        # the static bundle's bin/pam is a front that execs libexec/pam-engine
+        os.symlink(os.path.join(root, "libexec"), os.path.join(built_in, "libexec"))
+    os.makedirs(os.path.join(built_in, "lib", "php", "extensions"))
+    for name in os.listdir(os.path.join(root, "lib")):
+        if name != "php":
+            os.symlink(os.path.join(root, "lib", name), os.path.join(built_in, "lib", name))
+    os.makedirs(os.path.join(built_in, "etc", "conf.d"))
+    for name in os.listdir(os.path.join(root, "etc")):
+        if name != "conf.d":
+            os.symlink(os.path.join(root, "etc", name), os.path.join(built_in, "etc", name))
+    body, log = isolation_probe(context, built_in, hardening)
+    ensure("[PAM-W001]" in log and "has no effect on this build" in log, "no PAM-W001 on a built-in build: %s" % log)
+    ensure('"disabled":"curl_init"' in body, "the INI scan must stay on when nothing can be isolated: %s" % body)
 
 
 @test

@@ -214,6 +214,27 @@ int pamc_fail(pamc_error_kind kind, const char *format, ...)
     return exit_code;
 }
 
+static const char *const warning_fix[] = {
+    [PAMC_W_EXTENSION_ISOLATION] = "Drop --php-extension, --isolate-php-extensions and the extension profile on this "
+                                   "build, and harden workers with disable_functions in an .ini file of "
+                                   "PAM_PHP_INI_SCAN_DIR (docs/process-manager.md).",
+};
+
+void pamc_warn(pamc_warning_kind kind, const char *format, ...)
+{
+    char message[1024];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(message, sizeof message, format, arguments);
+    va_end(arguments);
+    bool color = color_enabled(STDERR_FILENO);
+    const char *warning = color ? "\x1b[1;33m" : "";
+    const char *muted = color ? "\x1b[2m" : "";
+    const char *reset = color ? "\x1b[0m" : "";
+    fprintf(stderr, "%s! WARNING%s %s[PAM-W%03d]%s %s\n", warning, reset, muted, (int) kind, reset, message);
+    fprintf(stderr, "%s  Fix: %s%s\n", muted, warning_fix[kind], reset);
+}
+
 /* Banner on stderr, command list on stdout (as the Rust CLI printed them). */
 typedef struct { const char *command; const char *description; } usage_row;
 
