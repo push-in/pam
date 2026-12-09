@@ -9,10 +9,7 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 - `throttle()`, `rateLimit()`, `throttle:` and `RateLimiter::attempt()` count an attempt and decide on the count it got in one store operation, instead of checking the counter and counting in two. With `RedisCacheStore`, where every store call yields the request's Fiber, a concurrent burst passed the check before any attempt was counted: 30 concurrent logins against `throttle(3, 1)` ran the handler 30 times with one worker. They now run it 3 times, with one or eight workers and with 100 concurrent requests. A rejected attempt also counts, as in Laravel's `ThrottleRequestsWithRedis`, and `X-RateLimit-Remaining` reports the count each request got.
 - `RateLimiter::increment()` no longer rewrites the counter with `put()` after the first hit, which could drop increments made in between. A window starts with the first hit and later hits never extend it.
-
-### Added
-
-- `Nimbus\Cache\WindowCounter` (`incrementWindow()`) and `Repository::incrementWindow()`: a fixed-window counter that creates and increments in one step. `MemoryStore` implements it; with a store that does not, `Repository` falls back to `add()` and `increment()`.
+- The count uses the new `Nimbus\Cache\WindowCounter` (`incrementWindow()`) and `Repository::incrementWindow()`, a fixed-window counter that creates and increments in one step. `MemoryStore` implements it; with a store that does not, `Repository` falls back to `add()` and `increment()`.
 
 ## 0.8.5 - 2026-12-09
 
