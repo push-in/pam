@@ -20,9 +20,16 @@ use Nimbus\OpenApi\OpenApiDocs;
 
 OpenApiDocs::register($app);                                    // GET /docs e GET /docs/openapi.json
 OpenApiDocs::register($app, '/api/docs', 'Loja API', '2.1.0');  // caminho, título e versão
+OpenApiDocs::register($app, assetUrl: '/assets/scalar/standalone.js'); // a Scalar servida pelo próprio app
 ```
 
-`/docs/openapi.json` devolve o documento, gerado na primeira requisição e mantido enquanto o worker viver. `/docs` é uma página HTML que carrega a referência interativa da Scalar a partir do CDN jsDelivr. Em produção, proteja ou omita essas rotas se a API não for pública.
+`/docs/openapi.json` devolve o documento, gerado na primeira requisição e mantido enquanto o worker viver. As duas rotas do `OpenApiDocs` não entram nele.
+
+`/docs` é uma página HTML com a referência interativa da Scalar, numa versão exata (`OpenApiDocs::SCALAR_VERSION`) do CDN jsDelivr e com `integrity` (SRI): se o arquivo mudar, o navegador não o executa. A resposta traz uma `Content-Security-Policy` que só permite esse script: nada inline, conexões só com a própria origem e nenhuma moldura (`frame-ancestors 'none'`).
+
+Para não depender do CDN, sirva pelo app o `dist/browser/standalone.js` do pacote npm `@scalar/api-reference` e passe o caminho em `assetUrl` (a política passa a permitir `'self'`). Uma URL `https://` de outro host exige o `assetIntegrity` (`sha384-…`) do arquivo.
+
+A página roda na origem do app. Em produção, proteja ou omita essas rotas se a API não for pública. Num app com sessão por cookie (o template `web`, o `/admin`), prefira servir a documentação só em desenvolvimento ou numa origem separada.
 
 ## Gerar o documento e clientes
 
