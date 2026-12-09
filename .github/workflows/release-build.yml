@@ -140,6 +140,10 @@ jobs:
           # targets (aarch64: the shared build's private OpenSSL 3.5, c/mk/h3.mk).
           CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" PAM_BIN="${packaged}" \
             tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h2|tls-h3)$'
+          # PHP extension isolation on the shipped layout: PAM-W001 and the INI
+          # scan kept on the static x86_64 build, the requested modules loaded
+          # from the install on the shared aarch64 build.
+          PAM_BIN="${packaged}" python3 tests/contracts/run.py --filter 'extension_isolation_warns_when_every_extension_is_built_in'
           rm -rf -- "${smoke}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
