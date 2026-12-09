@@ -942,7 +942,9 @@ final class Manager
         if ($executable === false) {
             throw new \RuntimeException('cannot resolve PAM executable: No such file or directory (os error 2)');
         }
-        $unit = self::systemdUnit(self::serviceLauncher($executable));
+        $launcher = self::serviceLauncher($executable);
+        $link = self::installedLink($launcher);
+        $unit = self::systemdUnit($link ?? $launcher);
         $out = Term::stdout($io);
         if (!$install) {
             $out->write($unit);
@@ -957,8 +959,123 @@ final class Manager
         $path = "{$directory}/pamd.service";
         Fs::writePrivate($path, $unit);
         $out->line("Installed {$path}");
+        if ($link === null) {
+            $out->line("It runs {$launcher}: no pam link of the installer points to this release, so `pam self-update` does not move it.");
+        }
         $out->line('Enable with: systemctl --user enable --now pamd.service');
         return 0;
+    }
+
+    /**
+     * What `pam self-update` says once the new release is active: pamd and
+     * the masters it launched keep the binary they started with, and a unit
+     * written before 2.2.31 runs a versioned path. Nothing is restarted here
+     * (the operator picks the moment); the lines say what to run.
+     *
+     * @return list<string>
+     */
+    public static function updateNotice(): array
+    {
+        $home = getenv('HOME');
+        if (!is_string($home) || $home === '') {
+            return [];
+        }
+        // install.sh's activation link, whose target is the new release.
+        $bin = getenv('PAM_BIN_DIR');
+        $xdg = getenv('XDG_BIN_HOME');
+        $directory = is_string($bin) && $bin !== '' ? $bin : (is_string($xdg) && $xdg !== '' ? $xdg : "{$home}/.local/bin");
+        $active = realpath(rtrim($directory, '/') . '/pam');
+        $release = $active === false ? null : dirname($active, 2);
+        $lines = [];
+        try {
+            $pid = Daemon::request(Daemon::PING)['pid'];
+        } catch (\RuntimeException) {
+            $pid = null;
+        }
+        if (is_int($pid)) {
+            // Linux names the binary pamd runs; elsewhere a pamd that was
+            // already running cannot be the release just installed.
+            $binary = PHP_OS_FAMILY === 'Linux' ? @readlink("/proc/{$pid}/exe") : false;
+            $current = is_string($binary) && $release !== null && str_starts_with($binary, $release . '/');
+            if (!$current) {
+                $lines[] = "pamd (PID {$pid}) and the applications it manages keep the release they started with. To move them:";
+                $lines[] = '  pam daemon stop      (the applications keep running)';
+                $lines[] = '  pam restart <app>    (starts the new pamd; repeat for each application of `pam ps`)';
+            }
+        }
+        $unit = self::startupUnitPath();
+        $command = $unit !== null ? self::unitCommand($unit) : null;
+        if ($command !== null && !is_link($command)) {
+            $lines[] = "{$unit} runs {$command}, so pamd starts that release at boot. To follow updates:";
+            $lines[] = '  pam startup --install';
+        }
+        return $lines;
+    }
+
+    /** The program of a unit's ExecStart= line (systemdUnit()'s escaping undone), or null. */
+    public static function unitCommand(string $unit): ?string
+    {
+        $text = @file_get_contents($unit);
+        if (!is_string($text) || preg_match('/^ExecStart=(\S+)/m', $text, $match) !== 1) {
+            return null;
+        }
+        return str_replace('%%', '%', str_replace('\\x20', ' ', $match[1]));
+    }
+
+    /** The systemd user unit that `pam startup --install` writes. */
+    public static function startupUnitPath(): ?string
+    {
+        $home = getenv('HOME');
+        return is_string($home) && $home !== '' ? "{$home}/.config/systemd/user/pamd.service" : null;
+    }
+
+    /**
+     * The `pam` link the installer activates (install.sh: PAM_BIN_DIR, else
+     * XDG_BIN_HOME, else ~/.local/bin; then any PATH entry) when it runs
+     * $launcher. `pam self-update` repoints that link at the new release, so a
+     * unit that runs it starts the active release; the resolved path would
+     * keep the old one, and the installer deletes it two updates later.
+     */
+    public static function installedLink(string $launcher): ?string
+    {
+        $target = realpath($launcher);
+        if ($target === false) {
+            return null;
+        }
+        foreach (self::binDirectories() as $directory) {
+            $link = rtrim($directory, '/') . '/pam';
+            if (is_link($link) && realpath($link) === $target) {
+                return $link;
+            }
+        }
+        return null;
+    }
+
+    /** @return list<string> absolute directories, in install.sh's order, then PATH */
+    public static function binDirectories(): array
+    {
+        $candidates = [];
+        foreach (['PAM_BIN_DIR', 'XDG_BIN_HOME'] as $name) {
+            $value = getenv($name);
+            if (is_string($value) && $value !== '') {
+                $candidates[] = $value;
+            }
+        }
+        $home = getenv('HOME');
+        if (is_string($home) && $home !== '') {
+            $candidates[] = "{$home}/.local/bin";
+        }
+        $path = getenv('PATH');
+        foreach (is_string($path) ? explode(':', $path) : [] as $entry) {
+            $candidates[] = $entry;
+        }
+        $directories = [];
+        foreach ($candidates as $candidate) {
+            if (str_starts_with($candidate, '/') && !in_array($candidate, $directories, true)) {
+                $directories[] = $candidate;
+            }
+        }
+        return $directories;
     }
 
     /**

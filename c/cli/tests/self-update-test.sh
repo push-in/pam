@@ -118,6 +118,8 @@ run() {
         HOME="${work}/home" \
         PAM_INSTALL_DIR="${work}/install" \
         PAM_BIN_DIR="${work}/bin" \
+        PAM_MANAGER_STATE_DIR="${work}/manager" \
+        PAM_MANAGER_RUNTIME_DIR="${work}/manager-run" \
         CURL_CA_BUNDLE="${work}/server.pem" \
         PAM_RELEASE_API_URL="https://127.0.0.1:${port}/latest.json" \
         PAM_RELEASE_BASE_URL="https://127.0.0.1:${port}" \
@@ -149,8 +151,15 @@ expect "a build without a pinned identity refuses" 70 \
 run "${identity}" "v${current}"
 expect "the running release is already installed" 0 "PAM v${current} is already installed."
 
+# A boot unit written by PAM 2.2.30 or earlier names the release that wrote
+# it; the update says how to move it to the installer's link.
+mkdir -p "${work}/home/.config/systemd/user"
+printf '[Service]\nExecStart=%s __pamd\n' "${work}/install/v0.0.1-${target}/bin/pam-run" \
+    > "${work}/home/.config/systemd/user/pamd.service"
 run "${identity}"
 expect "install the discovered release" 0 "PAM update complete. The next command uses the new release."
+expect "the update names a boot unit pinned to an earlier release" 0 "pam startup --install"
+rm -f "${work}/home/.config/systemd/user/pamd.service"
 if test "$(readlink "${work}/bin/pam")" = "${work}/install/${version}-${target}/bin/pam-run" &&
     test "$("${work}/bin/pam" --version)" = "pam 9.9.9"; then
     pass "the release is activated in the temporary install root"

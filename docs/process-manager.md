@@ -396,11 +396,38 @@ remain attached directly to the invoking terminal by design.
 `pam startup --print` generates a hardened foreground systemd user unit. In an
 installed distribution the unit runs `bin/pam-run`, the launcher behind the
 `pam` command, so the daemon loads the distribution's `php.ini` and shared
-extensions even though systemd starts it with an empty environment.
+extensions even though systemd starts it with an empty environment. It runs the
+launcher through the `pam` link the installer activates (`PAM_BIN_DIR`, by
+default `~/.local/bin/pam`), so after `pam self-update` the daemon starts the
+new release at boot; a unit run by a release that no installer link points to
+names that release's path, and `pam startup --install` says so.
 `pam startup --install` writes it atomically to
 `~/.config/systemd/user/pamd.service` without changing unrelated configuration.
 Enable it explicitly with `systemctl --user enable --now pamd.service`. Run
 `pam save` first to select which applications return after login or reboot.
+
+## Updating PAM under managed applications
+
+`pamd` and the masters it launched keep running the binary they started with:
+`pam self-update` activates the new release for the next command, not for
+processes that are already running, and `pam restart <app>` alone still asks
+the old `pamd`, which starts the master with its own binary. To move managed
+applications to the new release:
+
+```bash
+pam daemon stop         # the applications keep serving
+pam restart billing     # starts the new pamd; repeat for each application of `pam ps`
+pam startup --install   # once, if the unit was written by PAM 2.2.30 or earlier
+```
+
+Each `pam restart` replaces the master, so plan it like any restart (a
+`pam reload` keeps the master and its binary). Units written by PAM 2.2.30 and
+earlier run the versioned path of the release that wrote them
+(`~/.local/share/pam/v2.2.x-<target>/bin/pam-run`): they start that release
+after a reboot, and once the installer has pruned it (it keeps the active
+release and the two before it) the daemon no longer starts at all. Since
+2.2.31, `pam self-update` ends by printing these steps when a running `pamd`
+or the installed unit still holds an earlier release.
 
 ## Declarative multi-service configuration
 
