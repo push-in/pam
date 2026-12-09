@@ -2283,7 +2283,7 @@ namespace Pam\Internal {
             if (preg_match('/^(\[[0-9A-Fa-f:.]+\]|[^:\[\]]+)(?::(\d{1,5}))?$/', $host, $authority) === 1) {
                 try {
                     $uri = $uri->withHost($authority[1])
-                        ->withPort(isset($authority[2]) && $authority[2] !== '' ? (int) $authority[2] : null);
+                        ->withPort(isset($authority[2]) ? (int) $authority[2] : null);
                 } catch (\InvalidArgumentException) {
                     $uri = $uri->withHost('localhost')->withPort(null);
                 }
