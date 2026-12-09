@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -1555,6 +1556,26 @@ def initializes_a_bounded_cross_surface_product_workspace(context):
     ensure(not os.path.exists(path("apps/desktop/app.php")), "apps/desktop/app.php exists")
     desktop_screen = _read(path("apps/desktop/src/Screens/Home/HomeScreen.pam.php"))
     for needle in ("extends Component", "ProductSurface::Desktop", "on:press=\"refresh\""):
+        ensure(needle in desktop_screen, "HomeScreen.pam.php: %r" % needle)
+    # Desktop paints with the same design tokens as Native (#375): src/theme.css, generated from the
+    # contract and imported by src/app.css; the screen declares no colors of its own.
+    desktop_theme = _read(path("apps/desktop/src/theme.css"))
+    ensure(desktop_theme.startswith("/* Generated from packages/contracts/design-tokens.json"), desktop_theme[:200])
+    for needle in ("    --accent: #166534;", "    --danger: #b91c1c;", "    --focus: #166534;",
+                   "@media (prefers-color-scheme: dark) {", "        --accent: #4ade80;", "        --danger: #fb7185;",
+                   "        --focus: #68ded2;"):
+        ensure(needle in desktop_theme, "desktop theme.css: %r" % needle)
+    eq(desktop_manifest["scripts"].get("theme"),
+       "@php ../../packages/contracts/bin/theme-css.php --desktop > src/theme.css", "desktop scripts.theme")
+    code, stdout, stderr = run_pam([path("packages/contracts/bin/theme-css.php"), "--desktop"])
+    _ok(code, stdout, stderr, "theme-css.php --desktop")
+    eq(text(stdout), desktop_theme, "generated desktop theme")
+    desktop_css = _read(path("apps/desktop/src/app.css"))
+    ensure('@import "theme.css";' in desktop_css, "app.css does not import theme.css")
+    for name, content in (("app.css", desktop_css), ("HomeScreen.pam.php", desktop_screen)):
+        ensure(not re.search(r"#[0-9A-Fa-f]{3,8}\b", content), "%s declares its own colors" % name)
+    for needle in ('class="surface-state {{ $serverTone }}"', "ReadinessState::Offline => ['Offline', 'danger']",
+                   "color: var(--danger)", "color: var(--focus)", "color: var(--on-accent)"):
         ensure(needle in desktop_screen, "HomeScreen.pam.php: %r" % needle)
     desktop_service = _read(path("apps/desktop/src/Services/ProductServer.php"))
     for needle in ("ProductSnapshot::fromArray($payload)", "$snapshot->surface !== ProductSurface::Server",
