@@ -1657,10 +1657,23 @@ static bool supervise(void)
         uint64_t timeout = atomic_load_explicit(&slots[i].timeout_ms, memory_order_relaxed);
         if (!w->exited && w->ready && !w->recycle && !w->watchdog_fired && heartbeat > 0 && timeout > 0
             && now >= heartbeat + timeout + opts.watchdog_grace_ms + WORKER_SELF_TIMEOUT_ALLOWANCE_MS) {
-            fprintf(stderr, "pam: worker %u generation %llu exceeded the hard request deadline (unknown); killing it\n", w->id,
+            /* Make-before-break, as for --max-requests: the replacement takes
+             * this worker's listener and the connections waiting in it, then
+             * retires it (SIGTERM, SIGKILL after --graceful-timeout). Killing
+             * it at once released the listener for the crash backoff, and the
+             * kernel reset every connection waiting there. */
+            fprintf(stderr, "pam: worker %u generation %llu exceeded the hard request deadline; replacing it\n", w->id,
                     (unsigned long long) w->generation);
             w->watchdog_fired = true;
+            w->recycle = true;
+            w->deadline_ms = now + opts.graceful_timeout_ms;
+        }
+        if (w->watchdog_fired && !w->exited && now >= w->deadline_ms && !warming_for(w->pid)) {
+            /* No replacement got ready in time: the old way, a crash restart. */
+            fprintf(stderr, "pam: worker %u generation %llu is still stuck and has no replacement; killing it\n", w->id,
+                    (unsigned long long) w->generation);
             signal_worker(w, SIGKILL);
+            w->deadline_ms = UINT64_MAX;
         }
         if (w->exited) {
             char status[64];

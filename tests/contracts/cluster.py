@@ -243,6 +243,50 @@ def watchdog_replaces_a_worker_stuck_inside_php(context):
     raise AssertionError("watchdog did not replace the stuck worker (workers %r -> %r)" % (original, cluster.children()))
 
 
+def queued_response(port, path):
+    """The answer to a request sent while another one blocks the worker: the
+    response, or the transport error that replaced it (a reset)."""
+    try:
+        return text(lib.raw_request(port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path,
+                                    timeout=30))
+    except OSError as error:
+        return "transport error: %r" % error
+
+
+@test
+def requests_queued_behind_a_stuck_worker_are_answered_not_reset(context):
+    # A handler blocks the PHP thread past requestTimeoutMs: its client gets
+    # the 504, and the worker is replaced. The requests that arrived meanwhile,
+    # waiting in that worker's listener, must be served by the replacement or
+    # get a 503 with Retry-After, never a connection reset (2.2.29 killed the
+    # worker and released its listener, so the kernel reset every one).
+    for workers in (1, 2):
+        cluster = ClusterProcess(context, 1000, workers, request_timeout_ms=1000)
+        results = {}
+
+        def blocked():
+            results["blocked"] = queued_response(cluster.port, "/block")
+
+        blocker = threading.Thread(target=blocked)
+        blocker.start()
+        time.sleep(0.3)
+        queued = run_threads([
+            (lambda index=index: queued_response(cluster.port, "/ping?query=queued-%d" % index))
+            for index in range(6)
+        ], timeout=60)
+        blocker.join(30)
+        blocked_response = results.get("blocked", "")
+        ensure(blocked_response.startswith("HTTP/1.1 504"), "%d worker(s), GET /block: %s"
+               % (workers, short(blocked_response)))
+        for index, response in enumerate(queued):
+            answered = response.startswith("HTTP/1.1 200") or (
+                response.startswith("HTTP/1.1 503") and "retry-after: 1" in response.lower()
+            )
+            ensure(answered, "%d worker(s), queued request %d: %s\n%s"
+                   % (workers, index, short(response), cluster.proc.log_tail(1500)))
+        cluster.stop()
+
+
 @test
 def failed_reload_keeps_the_healthy_generation(context):
     cluster = ClusterProcess(context, 1000, 2, failed_generation=2)

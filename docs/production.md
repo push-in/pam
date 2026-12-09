@@ -359,12 +359,20 @@ worker cai e vai esperar backoff antes de reiniciar, e no shutdown.
 `requestTimeoutMs` é um limite rígido. Uma requisição que o excede recebe
 `504 Gateway Timeout` com `Connection: close`, mesmo quando o handler bloqueia a
 thread do PHP (`sleep()`, loop, chamada bloqueante): o transporte responde por
-conta própria. O worker então é reciclado make-before-break; requisições que
-estavam na fila atrás dela no mesmo worker recebem `503` com `Retry-After: 1`, e o
-processo sai assim que as conexões drenam. O watchdog do master (`--watchdog-grace`
-mais 1 s) só mata um worker que não conseguiu responder sozinho, por exemplo um
-processo totalmente travado. Uma requisição suspensa numa Fiber recebe o `504` no
-próprio prazo.
+conta própria, e o worker passa a drenar. Uma requisição suspensa numa Fiber
+recebe o `504` no próprio prazo.
+
+Com `pam start`, um worker que não volta do PHP até o prazo mais
+`--watchdog-grace` é trocado make-before-break, como no `--max-requests`:
+- o master sobe um substituto, que assume o listener do worker com as conexões
+  que esperam nele. As requisições que chegaram durante o bloqueio são atendidas
+  pelo substituto, sem reset;
+- com o substituto pronto, o worker preso recebe `SIGTERM`, que interrompe um
+  `sleep()` em andamento. Quando o PHP volta, ele atende o que já tinha aceitado
+  e sai;
+- se ele não sair em `--graceful-timeout` (padrão 15 s), o master o mata com
+  `SIGKILL`. Sem substituto pronto nesse prazo (um boot que falha), o master
+  mata o worker preso e o reinicia como numa queda.
 
 ### Uploads
 
