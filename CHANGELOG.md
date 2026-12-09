@@ -2,15 +2,16 @@
 
 ## Unreleased
 
-- **Security:** a helper process an application starts at boot and talks to over pipes (`proc_open`)
-  is no longer shared by the workers of `pam start --workers N` (forked from the booted application
-  by default since 2.2.29) or of the `PAM_WORKERS=N` cluster. Each worker wrote into and read from
-  the same pipes, so a request could get the answer the helper gave to another request, from
-  another client (2.2.28 booted every worker and never forked a `PAM_WORKERS` script). By default
-  each worker now boots the application and starts its own helper. With `PAM_PREFORK_BOOT=app`,
-  and in the `PAM_WORKERS=N` cluster, a pipe the boot opened reads EOF and writes EPIPE in every
-  worker instead; a helper that exits when its stdin closes ends when the workers fork, so start it
-  in `Pam\Fork::afterFork()`, one per worker.
+- **Security:** a helper process an application starts at boot and talks to over pipes or a
+  pseudo-terminal (`proc_open`, also with its `pty` descriptors) is no longer shared by the workers
+  of `pam start --workers N` (forked from the booted application by default since 2.2.29) or of the
+  `PAM_WORKERS=N` cluster. Each worker wrote into and read from the same pipes, so a request could
+  get the answer the helper gave to another request, from another client (2.2.28 booted every worker
+  and never forked a `PAM_WORKERS` script). By default each worker now boots the application and
+  starts its own helper. With `PAM_PREFORK_BOOT=app`, and in the `PAM_WORKERS=N` cluster, a pipe or
+  pseudo-terminal the boot opened reads EOF and writes EPIPE in every worker instead; a helper that
+  exits when its stdin closes ends when the workers fork, so start it in `Pam\Fork::afterFork()`,
+  one per worker.
 - **Security:** an HTTP/1.1 request target that is not origin-form (`/path`), absolute-form
   (`http://host/path` or `https://host/path`) or `*` with `OPTIONS` is answered with 400, and an
   absolute-form target reaches PHP as its path and query with the `Host` header unchanged, as in

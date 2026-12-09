@@ -1086,6 +1086,53 @@ def post_boot_zygote_falls_back_when_the_boot_left_a_socket_pair_open(context):
 
 
 @test
+def post_boot_zygote_falls_back_when_the_boot_left_a_pseudo_terminal_open(context):
+    """The same helper over proc_open's 'pty' descriptors (Symfony
+    Process::setPty()) talks through the master of a pseudo-terminal, a
+    character device: shared by the workers, one request reads another's
+    answer, so it counts as a connection too."""
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers, environment=fork_environment(context, "boot-pty", PAM_TEST_BOOT_PIPE="pty"),
+    )
+    probes = fork_probes(cluster, workers)
+    if probes[0]["pipe"] == "unsupported":
+        cluster.stop()
+        raise lib.Skip("this PHP has no pseudo-terminal support in proc_open")
+    for probe in probes:
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "each worker boots: %r" % probe)
+        eq(probe["pipe"], "echoed", "each worker talks to its own helper: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote disabled (the application left " in output
+           and ": pseudo-terminal)" in output, "master output: %s" % output[-2000:])
+
+
+@test
+def post_boot_zygote_requested_closes_the_pseudo_terminal_the_boot_left_open(context):
+    """PAM_PREFORK_BOOT=app: the pseudo-terminal the boot opened reads EOF
+    and writes EPIPE in the workers (never another's data)."""
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers,
+        environment=fork_environment(context, "boot-pty-app", PAM_PREFORK_BOOT="app", PAM_TEST_BOOT_PIPE="pty"),
+    )
+    probes = fork_probes(cluster, workers)
+    if probes[0]["pipe"] == "unsupported":
+        cluster.stop()
+        raise lib.Skip("this PHP has no pseudo-terminal support in proc_open")
+    boot_pid = probes[0]["bootPid"]
+    for probe in probes:
+        eq(probe["forked"], True, "forked: %r" % probe)
+        eq(probe["bootPid"], boot_pid, "booted once: %r" % probe)
+        eq(probe["pipe"], "closed", "the boot helper's pseudo-terminal: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("closed a pseudo-terminal left open after boot (fd " in output, "master output: %s" % output[-2000:])
+
+
+@test
 def post_boot_zygote_without_boot_connections_forks_from_the_booted_application(context):
     """No connection, no pipe left open by the boot (a file is fine): the
     workers are forked from the booted application."""
