@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 2.2.31 - 2026-12-09
+
+This release stops a worker from serving PHP after a bailout: once a request left the engine
+through `exit`, `die`, `dd()` or a fatal error, the next requests on that worker ran on what it
+left behind, so a Laravel application served by `pam.php` could show one visitor's page to the
+next or run their writes inside an open transaction. The Linux builds take PHP from
+packages.sury.org and ship PCRE2 10.49 and libxslt with Ubuntu's security fixes, a busy port is
+`PAM-E008` again, the scripts of new projects run with PAM alone, and the process manager's boot
+unit follows `pam self-update`.
 
 - **Security:** Linux builds take PHP and its libraries from packages.sury.org/php: the Launchpad
   PPA they used (`ppa:ondrej/php`) is frozen since 2026-11-20 and gets no new PHP release. The
@@ -11,9 +19,10 @@
   images, and AVIF memory leaks: `imageavif()` no longer leaks the encoded image (163 kB per call
   for a 256x256 image with 2.2.29, so a long-running worker grew with every AVIF it wrote).
 - **Security:** the Linux aarch64 runtime bundles PCRE2 10.49 instead of 10.47. 10.49 fixes
-  GHSA-r9hj-j2rw-4q3m, an out-of-bounds write when a pattern needs more of the growable JIT stack
-  that `ext/pcre` uses than it holds. The 10.47 came from the PHP build that `setup-php` unpacks in
-  the release container, outside apt; the build now installs PCRE2 from packages.sury.org by name.
+  GHSA-r9hj-j2rw-4q3m / CVE-2026-103111, an out-of-bounds write when a pattern needs more of the
+  growable JIT stack that `ext/pcre` uses than it holds. The 10.47 came from the PHP build that
+  `setup-php` unpacks in the release container, outside apt; the build now installs PCRE2 from
+  packages.sury.org by name.
 - **Security:** the static Linux x86_64 engine (new in 2.2.29) compiled libxslt 1.1.34 from its
   upstream tarball, without the security fixes Ubuntu ships for that version, so an application
   that runs `XSLTProcessor` on an untrusted stylesheet or document was exposed to
@@ -48,6 +57,15 @@
   one per worker and `PAM-E004`. The cluster reports `PAM-E008` when every worker failed to
   listen; a worker that exits before it is ready for another reason still stops it with
   `PAM-E004`.
+- `PAM_WORKERS` clusters and the post-boot zygote close before forking only the sockets the
+  application opened, as they already did for pipes and terminals, and leave listeners open.
+  2.2.30 replaced every socket of the process: one its supervisor passed before the boot became
+  a fresh unconnected socket in every worker, a listener the boot opened stopped listening, and
+  on macOS every start printed `pam: cannot disconnect inherited socket … (connection to family
+  32)` for the sockets the system library opens before `main`. What the project's Composer
+  autoload opens (an autoload `files` entry with a global database client) counts as the
+  application's: it is closed before forking, and by default the zygote lets each worker boot
+  the application, as for a connection the script opens.
 - `pam init --template api` and `--template web` write `bin/nimbus` and `bin/migrate` with
   `#!/usr/bin/env pam`, so `bin/nimbus list` and `bin/migrate` run with PAM alone, as the
   official installer sets it up. They used `#!/usr/bin/env php` and failed with
