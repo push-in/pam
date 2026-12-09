@@ -14,12 +14,33 @@ Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application:
 
 ```bash
-pam composer require pushinbr/nimbus-broadcasting
+pam composer require pushinbr/nimbus-broadcasting pusher/pusher-php-server
 ```
 
 ```php
-$broadcasts = BroadcastManager::install($app, new PamSocketBroadcaster());
+$broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment()); // Pusher, Soketi or Reverb
 ```
+
+With `PamSocketBroadcaster` (PAM's own WebSocket server), the auth route only signs a private or presence
+subscription for a socket id; the client then sends `broadcasting:subscribe` with `channel`, `auth` (and
+`channel_data`) over its own connection, and the handler that `listen()` registers joins that connection to
+the room once the signature matches its socket id:
+
+```php
+$broadcaster = new PamSocketBroadcaster(); // signs with a key derived from APP_KEY
+$broadcasts = BroadcastManager::install($app, $broadcaster);
+
+$ws = new \Pam\WS\Server();
+$ws->on('connection', static fn (\Pam\WS\Socket $socket) => $broadcaster->listen($socket));
+```
+
+The connection gets `broadcasting:subscribed` or `broadcasting:subscription_error`. On a presence channel the room,
+the new member's own connection included, receives `presence:joined` (`{"user_id", "user_info"}`) before
+`broadcasting:subscribed`: register the room's handlers before sending `broadcasting:subscribe`.
+
+Current limitation: an event sent outside a WebSocket handler (a controller or a job) does not reach the
+sockets of the same node yet. Until it is fixed, use `PusherBroadcaster` with Soketi or Reverb (or Pusher) for
+events sent from HTTP requests.
 
 The package registers `BroadcastingServiceProvider` through Nimbus package discovery (`extra.pam.providers`); with
 `new App(discoverPackages: false)` register it with `$app->provider(...)`.

@@ -997,9 +997,12 @@ $broadcasts->routes($app);   // POST /broadcasting/auth, principal from the boun
 
 Drivers:
 
-- `PamSocketBroadcaster`: PAM's native WebSocket server. A channel is a room; authorizing a private
-  or presence channel joins the PAM socket (`socket_id`) to the room server-side. Fan-out across
-  workers and nodes comes from the socket server's Redis Streams or NATS adapter.
+- `PamSocketBroadcaster`: PAM's native WebSocket server. A channel is a room; the auth route signs a
+  private or presence subscription for the `socket_id`, and the socket's own connection joins the
+  room with `broadcasting:subscribe` (`listen()` in the connection handler). Fan-out across workers
+  and nodes comes from the socket server's Redis Streams or NATS adapter. Current limitation: events
+  sent outside a WebSocket handler do not reach the sockets of the same node yet; use
+  `PusherBroadcaster` with Soketi or Reverb for events sent from HTTP requests until it is fixed.
 - `PusherBroadcaster`: the Pusher protocol through `pusher/pusher-php-server` (suggested), for
   Pusher Channels or a compatible server (Soketi, Reverb) with pusher-js / Laravel Echo clients.
   `fromEnvironment()` reads `PUSHER_APP_ID`, `PUSHER_APP_KEY`, `PUSHER_APP_SECRET`, `PUSHER_HOST`,

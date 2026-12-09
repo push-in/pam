@@ -195,20 +195,41 @@ use Nimbus\Broadcasting\PamSocketBroadcaster;
 use Nimbus\Broadcasting\PusherBroadcaster;
 use Nimbus\Broadcasting\RedisBroadcaster;
 
-$broadcasts = BroadcastManager::install($app, new PamSocketBroadcaster());
-// ou: BroadcastManager::install($app, PusherBroadcaster::fromEnvironment());
+$broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment());   // Pusher, Soketi ou Reverb
 // ou: BroadcastManager::install($app, new RedisBroadcaster($redis, prefix: 'app:'));  // com pushinbr/nimbus-redis
+// ou: BroadcastManager::install($app, new PamSocketBroadcaster());  // veja a limitação abaixo
 ```
 
 | Driver | Como entrega | Clientes |
 | --- | --- | --- |
-| `PamSocketBroadcaster` | cada canal é uma sala do servidor WebSocket do PAM (`Pam\WS\Server::to($sala)->emit()`), distribuída entre workers e nós pelo adaptador Redis Streams ou NATS do servidor | cliente do PAM Socket |
 | `PusherBroadcaster` | API HTTP do Pusher, em lotes de 100 canais (`pusher/pusher-php-server`) | pusher-js, Laravel Echo |
 | `RedisBroadcaster` | `PUBLISH` de `{"event", "data", "socket"}` em cada canal | Laravel Echo Server, adaptador Redis do Soketi |
+| `PamSocketBroadcaster` | cada canal é uma sala do servidor WebSocket do PAM (`Pam\WS\Server::to($sala)->emit()`), distribuída entre workers e nós pelo adaptador Redis Streams ou NATS do servidor | cliente do PAM Socket |
 
 `PusherBroadcaster::fromEnvironment()` lê `PUSHER_APP_ID`, `PUSHER_APP_KEY` e `PUSHER_APP_SECRET` (obrigatórias) e `PUSHER_HOST`, `PUSHER_PORT`, `PUSHER_SCHEME` (padrão `https`) e `PUSHER_APP_CLUSTER`. Para Soketi ou Reverb, aponte `PUSHER_HOST` e `PUSHER_PORT` para o servidor. Instale a biblioteca com `pam composer require pusher/pusher-php-server`.
 
-O `PamSocketBroadcaster` só funciona dentro do runtime PAM. Na autorização de um canal privado ou de presença, ele mesmo coloca o socket na sala, então o cliente nunca entra sozinho numa sala privada. Num canal de presença, a sala recebe `presence:joined` com os dados do membro.
+O `PamSocketBroadcaster` só funciona dentro do runtime PAM. Um canal privado ou de presença é assinado em dois passos, e só entra na sala a conexão para a qual a autorização foi emitida:
+
+1. a rota `/broadcasting/auth` confere o canal para o principal e devolve `auth`, uma assinatura (HMAC com chave derivada do `APP_KEY`, válida por 5 minutos) do `socket_id` e do canal; num canal de presença, devolve também `channel_data` com os dados do membro;
+2. o cliente manda `broadcasting:subscribe` com `channel`, `auth` (e `channel_data`) pela própria conexão WebSocket. O handler que `listen()` registra confere a assinatura com o id daquela conexão e só então a coloca na sala; num canal de presença, a sala recebe `presence:joined` com os dados assinados do membro.
+
+```php
+$broadcaster = new PamSocketBroadcaster();
+$broadcasts = BroadcastManager::install($app, $broadcaster);
+
+$ws = new \Pam\WS\Server();
+$ws->on('connection', static function (\Pam\WS\Socket $socket) use ($broadcaster): void {
+    // Emite broadcasting:connected com o socket_id que o cliente manda à rota de autorização,
+    // e trata broadcasting:subscribe e broadcasting:unsubscribe.
+    $broadcaster->listen($socket);
+});
+```
+
+A conexão recebe `broadcasting:subscribed` ou `broadcasting:subscription_error` com o `channel`. Canais públicos não passam por esse fluxo: o app coloca o socket na sala (`$socket->join()`).
+
+Num canal de presença, o `presence:joined` (com `{"user_id", "user_info"}` do membro) chega à sala, inclusive à própria conexão que acabou de entrar, **antes** do `broadcasting:subscribed`. Um cliente que só passa a ouvir os eventos da sala depois do `subscribed` perde o próprio `presence:joined`. Registre os handlers da sala antes de mandar o `broadcasting:subscribe`.
+
+> **Limitação atual do `PamSocketBroadcaster`:** um evento enviado fora de um handler WebSocket (num controller ou num job) ainda não chega aos sockets do mesmo nó. Até a correção, use o `PusherBroadcaster` com Soketi ou Reverb (ou o Pusher) para eventos disparados por requisições HTTP.
 
 ### Enviar sem classe de evento
 
