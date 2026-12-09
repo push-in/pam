@@ -6,20 +6,30 @@ sizes. The verifier proves that real Native and Desktop captures visibly apply
 the same versioned theme anchors. It does not claim identical layout or complete
 WCAG conformance from color presence alone.
 
+Both applications of a Product workspace take their colors from
+`packages/contracts/design-tokens.json`: Native through `apps/native/src/theme.css`
+and Desktop through `apps/desktop/src/theme.css` (imported by `src/app.css`).
+After editing the tokens, run `pam composer theme` in both applications;
+`packages/contracts/tests/contract.php` fails while either file is out of date.
+
 Capture a deterministic Product state in the same light or dark mode on both
-surfaces. Native already exposes scoped Android and iOS screenshot commands;
-the Desktop PNG must come from its platform capture workflow:
+surfaces. Native exposes scoped Android and iOS screenshot commands. PAM Desktop
+has no screenshot command: capture its window with a platform tool. On Linux,
+under Xvfb, with the host that `pam desktop run` downloads for the installed
+`pushinbr/pam-desktop`:
 
 ```bash
 pam mobile screenshot apps/native \
   --output artifacts/screenshots/product-native-dark.png
 
-# Capture the PAM Desktop window with the platform driver into:
-# apps/desktop/artifacts/screenshots/product-desktop-dark.png
-
-pam desktop visual verify apps/desktop \
-  --name product.dark \
-  --actual artifacts/screenshots/product-desktop-dark.png
+Xvfb :99 -screen 0 1440x900x24 -nolisten tcp &
+# Dark mode without a desktop portal: the GTK setting the host follows.
+mkdir -p /tmp/gtk-dark/gtk-4.0
+printf '[Settings]\ngtk-application-prefer-dark-theme=1\n' > /tmp/gtk-dark/gtk-4.0/settings.ini
+(cd apps/desktop && DISPLAY=:99 GTK_USE_PORTAL=0 XDG_CONFIG_HOME=/tmp/gtk-dark pam desktop run --yes) &
+window=$(DISPLAY=:99 xdotool search --sync --onlyvisible --name 'PAM Desktop' | head -n 1)
+sleep 3 # the first frame
+import -display :99 -window "$window" apps/desktop/artifacts/screenshots/product-desktop-dark.png
 
 python3 scripts/product-visual-evidence.py \
   --tokens packages/contracts/design-tokens.json \
@@ -48,11 +58,9 @@ report proves semantic anchor presence in the supplied captures only. It must
 travel with those exact PNGs and does not replace keyboard, screen-reader,
 Dynamic Type, reduced-motion, forced-color, or manual platform review.
 
-Desktop protocol 6 deliberately leaves capture to an operating-system portal or
-test driver. The authenticated host's `visual verify` command then decodes the
-project-scoped PNG, rejects traversal and oversized inputs, and compares exact
-normalized RGBA pixels with the reviewed golden. The Product semantic verifier
-adds portable token-anchor checks across different Native/Desktop renderers.
+The Product semantic verifier is what compares the two surfaces: their
+renderers differ, so it checks token anchors rather than pixels. For Desktop it
+also is the decoder: it refuses a capture that is not a valid PNG.
 
 When the workspace contains the exact light and dark filenames shown by this
 guide, `pam package` indexes both reports, all four captures, and the shared
@@ -76,12 +84,15 @@ workflow definition is not execution evidence: Android certification begins
 only after a clean hosted run publishes both PNGs, their checksum file, audit,
 and bounded log artifact.
 
-The reusable `Desktop Product visual evidence` workflow pins PAM
-Desktop 1.2.1 by commit, builds the real Servo host, launches the generated
-Product application on an isolated Xvfb display and captures its window by host
-PID in both themes. Each PNG is decoded through `pam desktop visual`, hashed,
-and uploaded with bounded host/display logs. This is also only implemented
-automation until a hosted run publishes its artifacts.
+The reusable `Desktop Product visual evidence` workflow builds PAM from the
+commit, generates a clean Product workspace and installs `pushinbr/pam-desktop`
+from Packagist, as a user does (a Composer dry-run first). `pam desktop run --yes`
+then downloads that release's host, checks its published SHA-256 and runs the
+application with the PAM just built, on an isolated Xvfb display, once in light
+mode and once with the GTK dark setting. The window is captured by its title
+with ImageMagick; both PNGs are hashed and uploaded with bounded host and
+display logs. It certifies the released Desktop host and package, not a commit
+of push-in/pam-desktop.
 
 The scheduled/manual `Product cross-surface visual certification` workflow
 calls both reusable capture workflows and refuses to certify unless both

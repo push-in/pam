@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- `pam init --template product`: the Desktop app takes its colors from the workspace's design
+  tokens (`packages/contracts/design-tokens.json`), as the Native app already did. It had a
+  palette of its own (accent `#2F6B55` on `#F6F6F3`), so one workspace painted Native and Desktop
+  differently, and the cross-surface check of `docs/product-visual-evidence.md` failed on the
+  Desktop capture in both modes. `packages/contracts/bin/theme-css.php --desktop` writes
+  `apps/desktop/src/theme.css` (custom properties, the dark values under
+  `prefers-color-scheme: dark`), `src/app.css` imports it, and `composer theme` in `apps/desktop`
+  regenerates it; `packages/contracts/tests/contract.php` fails when it is out of date. The home
+  screen shows the Server state in its tone (danger when offline) and the contract badge in the
+  focus color, like the Native screen. An existing workspace keeps its files: copy
+  `packages/contracts/bin/theme-css.php`, `packages/contracts/tests/contract.php`,
+  `apps/desktop/src/theme.css`, `apps/desktop/src/app.css` and the home screen from a new one.
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no

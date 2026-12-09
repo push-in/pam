@@ -43,6 +43,11 @@ pam packages/contracts/tests/contract.php
 `pam test` from this root runs the tests of the three applications, then
 `packages/contracts/tests/contract.php`.
 
+Native and Desktop take their colors from `packages/contracts/design-tokens.json`
+(`src/theme.css` in each application). After editing the tokens, run
+`pam composer theme` in `apps/native` and in `apps/desktop`; the contract test
+fails while either theme is out of date.
+
 Native defaults to `http://127.0.0.1:3000/api/status`. Override it when the
 Server uses another origin (Android Emulator commonly reaches the development
 host through `http://10.0.2.2:3000/api/status`):
