@@ -399,6 +399,10 @@ void pamc_server_announce(const pamc_server_config *config)
  * cluster announces when its first worker is ready (cluster.c). */
 int pamc_server_run(const pamc_server_config *config)
 {
+    /* Before a PAM_WORKERS cluster forks and before any listener opens: one
+     * warning, not one per worker, and also when the port is busy (PAM-E008),
+     * because it is about the environment, not the bind. */
+    pamc_warn_io_threads();
     if (config->workers > 1) {
         pamc_worker_count = config->workers;
         return pamc_cluster_run_workers(config);

@@ -52,6 +52,51 @@ PING = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
 
 
 @test
+def io_threads_variable_is_reported_once_and_the_server_still_serves(context):
+    # PAM_IO_THREADS brought back separate I/O threads from 2.2.25 to 2.2.28;
+    # the C core has none. The process that opens the listener says so once
+    # (PAM-W002), a PAM_WORKERS cluster included (not once per worker), and
+    # serves as usual. 0, the old inline default, and an empty value are what
+    # the core does: no warning.
+    for value, workers, warned in (("1", None, True), ("4", "2", True), ("0", None, False), ("", "2", False)):
+        environment = {"PAM_IO_THREADS": value}
+        if workers is not None:
+            environment["PAM_WORKERS"] = workers
+        server = ServerProcess(context, environment)
+        case = "PAM_IO_THREADS=%r PAM_WORKERS=%s" % (value, workers)
+        response = server.http_request(PING)
+        ensure(first_line(response).startswith("HTTP/1.1 200"), "%s: /ping must answer: %s" % (case, short(response)))
+        log = server.proc.log_tail(1 << 20)
+        eq(log.count("[PAM-W002]"), 1 if warned else 0, "%s: PAM-W002 lines in %s" % (case, log))
+        if warned:
+            ensure("PAM_IO_THREADS has no effect since 2.2.29" in log and "Unset PAM_IO_THREADS" in log,
+                   "%s: the warning and its fix: %s" % (case, log))
+        server.proc.stop()
+
+
+@test
+def io_threads_warning_comes_before_a_busy_port_error(context):
+    # PAM-W002 is about the environment, not the bind: when another program
+    # holds the port, the warning still comes first, then PAM-E008 (exit 70).
+    require_vendor()
+    holder = socket.socket()
+    holder.bind(("127.0.0.1", 0))
+    holder.listen(1)
+    context.defer(holder.close)
+    port = holder.getsockname()[1]
+    proc = Proc([lib.BIN, fixture("server.php")], env={"PAM_TEST_PORT": str(port), "PAM_IO_THREADS": "1"},
+                log_name="server-port-busy")
+    context.defer(proc.cleanup)
+    ensure(poll_until(proc.exited, 15), "pam must stop when the port is busy: %s" % proc.log_tail())
+    log = proc.log_tail(1 << 20)
+    eq(proc.popen.returncode, 70, "exit code with the port busy: %s" % log)
+    warning, error = log.find("[PAM-W002]"), log.find("[PAM-E008]")
+    ensure(warning >= 0 and error > warning, "PAM-W002, then PAM-E008: %s" % log)
+    eq(log.count("[PAM-W002]"), 1, "PAM-W002 lines in %s" % log)
+    ensure("pam: serving" not in log, "no serving line on a busy port: %s" % log)
+
+
+@test
 def underscore_header_names_never_reach_server_variables(context):
     # x-forwarded_for would become HTTP_X_FORWARDED_FOR too and overwrite the
     # value the proxy set (audit M13). Names outside the fixed cache list
