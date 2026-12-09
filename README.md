@@ -26,10 +26,10 @@ Pure C and PHP: no Rust anywhere in the runtime or its build.
 
 </div>
 
-PAM is a Rust (Tokio) runtime that embeds PHP 8.5. It serves Laravel and plain PHP over HTTP and WebSockets, and renders native desktop (Linux, macOS, Windows) and mobile (Android, iOS) apps written in PHP.
+PAM is a C runtime that embeds PHP 8.5. It serves Laravel and plain PHP over HTTP and WebSockets, and renders native desktop (Linux, macOS, Windows) and mobile (Android, iOS) apps written in PHP.
 
 ```sh
-curl -fsSL https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+curl -fsSL https://pamphp.com/install | sh
 pam init my-app --template desktop
 cd my-app && pam desktop dev
 ```
