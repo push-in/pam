@@ -62,6 +62,13 @@ Server::create(static function (Request $request, Response $response) use ($ws):
             }
             $ws->to($room)->emit('from-http', ['text' => $text, 'pid' => $pid]);
             return $response->json(['pid' => $pid]);
+        case '/pid':
+            return $response->json(['pid' => $pid]);
+        case '/hold':
+            // Blocks the whole worker (usleep, not a fiber delay): a connection
+            // opened meanwhile can only be accepted by another worker.
+            usleep(min(2000, max(0, (int) $request->getQuery('ms', '0'))) * 1000);
+            return $response->json(['pid' => $pid]);
         default:
             return $response->send('ok');
     }
