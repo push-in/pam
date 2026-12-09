@@ -138,7 +138,7 @@ final class AdminController
             $rows[] = [
                 'id' => $id,
                 'title' => $resource->title($entity),
-                'cells' => array_map(fn (AdminField $field): string => $this->display($field, $entity), $listed),
+                'cells' => array_map(fn (AdminField $field): string => $this->display($field, $entity, $metadata), $listed),
                 'edit' => $this->allowed('update', $entity) ? $this->panel->url("{$slug}/" . rawurlencode($id) . '/edit') : null,
                 'delete' => $deletable ? $this->panel->url("{$slug}/" . rawurlencode($id)) : null,
             ];
@@ -289,7 +289,7 @@ final class AdminController
             }
             $value = $old !== null && !$field->readonly
                 ? self::scalar($old[$name] ?? null)
-                : ($entity === null ? '' : $this->formValue($field, $entity));
+                : ($entity === null ? '' : $this->formValue($field, $entity, $metadata));
             $inputs[] = [
                 'field' => $field,
                 'id' => 'field-' . $name,
@@ -336,12 +336,20 @@ final class AdminController
             foreach ($fields as $name => $field) {
                 if (property_exists($validated, $name)) {
                     $value = (new \ReflectionProperty($validated, $name))->getValue($validated);
-                    $values[$name] = $field->type === 'belongsTo' ? $this->cast($field, $value, $errors) : $value;
+                    $values[$name] = match (true) {
+                        $field->type === 'belongsTo' => $this->cast($field, $value, $errors, $entity, $metadata),
+                        // An Input reads a day at midnight of the application zone and keeps a
+                        // time of day as text: store them as the form does.
+                        $field->type === 'date' && $value instanceof \DateTimeInterface => $this->dayOrTime($field, $value->format('Y-m-d'), $entity, $metadata),
+                        $field->type === 'time' && is_string($value) && self::holdsDates($entity, $name) => $this->dayOrTime($field, $value, $entity, $metadata)
+                            ?? $this->reject($errors, $field),
+                        default => $value,
+                    };
                 }
             }
         } else {
             foreach ($fields as $name => $field) {
-                $values[$name] = $this->cast($field, $form[$name] ?? null, $errors);
+                $values[$name] = $this->cast($field, $form[$name] ?? null, $errors, $entity, $metadata);
             }
         }
         if ($errors !== []) {
@@ -368,7 +376,7 @@ final class AdminController
     }
 
     /** @param array<string, list<string>> $errors */
-    private function cast(AdminField $field, mixed $raw, array &$errors): mixed
+    private function cast(AdminField $field, mixed $raw, array &$errors, object $entity, EntityMetadata $metadata): mixed
     {
         $name = $field->name;
         $fail = function (string $key, array $replace = []) use (&$errors, $name, $field): null {
@@ -398,9 +406,9 @@ final class AdminController
             'decimal' => is_numeric($raw) ? (float) $raw : $fail('invalid'),
             'email' => filter_var($raw, FILTER_VALIDATE_EMAIL) !== false ? $raw : $fail('invalid'),
             'url' => filter_var($raw, FILTER_VALIDATE_URL) !== false && preg_match('#^https?://#i', $raw) === 1 ? $raw : $fail('invalid'),
-            'date' => self::date('Y-m-d', $raw) ?? $fail('invalid'),
-            'datetime' => self::date('Y-m-d\TH:i', $raw) ?? self::date('Y-m-d\TH:i:s', $raw) ?? $fail('invalid'),
-            'time' => preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $raw) === 1 ? $raw : $fail('invalid'),
+            'date', 'time' => $this->dayOrTime($field, $raw, $entity, $metadata) ?? $fail('invalid'),
+            'datetime' => self::date(strlen($raw) === 19 ? 'Y-m-d\TH:i:s' : 'Y-m-d\TH:i', $raw, $this->zone($field, $metadata))
+                ?? $fail('invalid'),
             'json' => json_validate($raw) ? json_decode($raw, true) : $fail('invalid'),
             'select' => array_key_exists($raw, $field->options)
                 ? ($field->enum !== null ? $field->enum::tryFrom(is_numeric($raw) && is_int(array_key_first($field->options)) ? (int) $raw : $raw) : $raw)
@@ -447,7 +455,7 @@ final class AdminController
         return $options;
     }
 
-    private function display(AdminField $field, object $entity): string
+    private function display(AdminField $field, object $entity, EntityMetadata $metadata): string
     {
         $value = self::read($entity, $field->name);
         if ($field->format !== null) {
@@ -459,11 +467,7 @@ final class AdminController
         return match (true) {
             $field->type === 'belongsTo' && is_object($value) => $this->panel->resourceFor($value::class)->title($value),
             is_bool($value) => $this->panel->text($value ? 'yes' : 'no'),
-            $value instanceof \DateTimeInterface => $value->format(match ($field->type) {
-                'date' => 'Y-m-d',
-                'time' => 'H:i',
-                default => 'Y-m-d H:i',
-            }),
+            $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, false),
             $value instanceof \BackedEnum => $field->options[$value->value] ?? (string) $value->value,
             $field->type === 'select' && (is_string($value) || is_int($value)) => $field->options[$value] ?? (string) $value,
             is_scalar($value) => mb_strimwidth((string) $value, 0, 80, '…'),
@@ -472,23 +476,83 @@ final class AdminController
         };
     }
 
-    private function formValue(AdminField $field, object $entity): string
+    private function formValue(AdminField $field, object $entity, EntityMetadata $metadata): string
     {
         $value = self::read($entity, $field->name);
         return match (true) {
             $value === null => '',
             $field->type === 'belongsTo' && is_object($value) => $this->identifier($value, $this->metadataOf($value::class)),
             is_bool($value) => $value ? '1' : '0',
-            $value instanceof \DateTimeInterface => $value->format(match ($field->type) {
-                'date' => 'Y-m-d',
-                'time' => 'H:i',
-                default => 'Y-m-d\TH:i',
-            }),
+            $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, true),
             $value instanceof \BackedEnum => (string) $value->value,
             is_scalar($value) => (string) $value,
             $value instanceof \Stringable => (string) $value,
             default => (string) json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
         };
+    }
+
+    /**
+     * The zone a date or time field is shown and read in, the same both ways. A datetime is an
+     * instant: the list and the form show it in the zone of the application
+     * (`date_default_timezone_get()`), and the form value is read back in that zone. A date and
+     * a time of day are calendar values: they stay in the zone of the database connection, the
+     * one Arcano reads and writes them in, so the stored day never moves.
+     */
+    private function zone(AdminField $field, EntityMetadata $metadata): \DateTimeZone
+    {
+        return $field->type === 'date' || $field->type === 'time'
+            ? $this->arcano->orm()->getSource($metadata->role)->getDatabase()->getDriver()->getTimezone()
+            : new \DateTimeZone(date_default_timezone_get());
+    }
+
+    /** A date or time as the list shows it, or as the value of its form input. */
+    private function dateText(AdminField $field, \DateTimeInterface $value, EntityMetadata $metadata, bool $input): string
+    {
+        $value = \DateTimeImmutable::createFromInterface($value)->setTimezone($this->zone($field, $metadata));
+        $format = match ($field->type) {
+            'date' => 'Y-m-d',
+            'time' => 'H:i',
+            default => $input ? 'Y-m-d\TH:i' : 'Y-m-d H:i',
+        };
+        // The input keeps the seconds when there are any, so saving the form does not drop them.
+        if ($input && $field->type !== 'date' && $value->format('s') !== '00') {
+            $format .= ':s';
+        }
+        return $value->format($format);
+    }
+
+    /**
+     * A day or a time of day typed in the form, as the entity stores it; null when the text is
+     * not one. A day is midnight of the connection zone. A time of day stays text, unless the
+     * property holds dates (Arcano reads `time` columns as DateTimeImmutable): then it is that
+     * time in the connection zone, on the day the property already has (1970-01-01 for a new
+     * value), so an untouched form writes back the same value.
+     */
+    private function dayOrTime(AdminField $field, string $text, object $entity, EntityMetadata $metadata): \DateTimeImmutable|string|null
+    {
+        $zone = $this->zone($field, $metadata);
+        if ($field->type === 'date') {
+            return self::date('Y-m-d', $text, $zone);
+        }
+        if (preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $text) !== 1) {
+            return null;
+        }
+        if (!self::holdsDates($entity, $field->name)) {
+            return $text;
+        }
+        $time = self::date(strlen($text) === 8 ? 'H:i:s' : 'H:i', $text, $zone);
+        $current = self::read($entity, $field->name);
+        return $time !== null && $current instanceof \DateTimeInterface
+            ? \DateTimeImmutable::createFromInterface($current)->setTimezone($zone)
+                ->setTime((int) $time->format('G'), (int) $time->format('i'), (int) $time->format('s'))
+            : $time;
+    }
+
+    /** @param array<string, list<string>> $errors */
+    private function reject(array &$errors, AdminField $field): null
+    {
+        $errors[$field->name][] = $this->panel->text('invalid', ['field' => $field->label]);
+        return null;
     }
 
     /** @return array{string, AdminResource} */
@@ -633,10 +697,25 @@ final class AdminController
         }
     }
 
-    private static function date(string $format, string $value): ?\DateTimeImmutable
+    private static function date(string $format, string $value, \DateTimeZone $zone): ?\DateTimeImmutable
     {
-        $date = \DateTimeImmutable::createFromFormat('!' . $format, $value);
+        $date = \DateTimeImmutable::createFromFormat('!' . $format, $value, $zone);
         return $date !== false && $date->format($format) === $value ? $date : null;
+    }
+
+    /** Whether the property is typed to hold dates and not text, like a `time` column read by Arcano. */
+    private static function holdsDates(object $entity, string $property): bool
+    {
+        if (!property_exists($entity, $property)) {
+            return false;
+        }
+        $type = (new \ReflectionProperty($entity, $property))->getType();
+        $names = array_map(
+            static fn (\ReflectionType $type): string => $type instanceof \ReflectionNamedType ? $type->getName() : '',
+            $type instanceof \ReflectionUnionType ? $type->getTypes() : ($type === null ? [] : [$type]),
+        );
+        return !in_array('string', $names, true)
+            && array_any($names, static fn (string $name): bool => is_a(\DateTimeImmutable::class, $name, true));
     }
 
     private static function scalar(mixed $value): string
