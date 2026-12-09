@@ -9,6 +9,7 @@ error of the caller (the adapter's LogicException for a channel it refuses)
 fails the emit that sent it before any socket gets the event, and pauses
 nothing.
 """
+import json
 import os
 import sys
 import time
@@ -39,8 +40,15 @@ def test(host, port):
     # Adapter up. A channel the adapter refuses fails that emit (500) only, and
     # the socket in that room does not get it: the next event is "up".
     emit(host, port, "refused", "x", expected=500)
+    # An empty event name is refused before it is published.
+    status, body = http_post(host, port, "/emit-empty?room=r&text=e")
+    check(status == 200 and json.loads(body)["refused"] is True, "empty event: %d %r" % (status, body))
     emit(host, port, "r", "up")
     check(c.expect_event("from-http", timeout=2)["text"] == "up", "event with the adapter up (not the refused one)")
+    with open("published.jsonl", encoding="utf-8") as handle:
+        published = [json.loads(line) for line in handle]
+    check([json.loads(payload)["event"] for _, payload in published] == ["from-http", "from-http"],
+          "published while up (the refused x, then up; never the empty event): %r" % published)
 
     # Adapter down: the first publish fails and pauses publishing; the second
     # emit and the WebSocket handler's emit are not published at all.

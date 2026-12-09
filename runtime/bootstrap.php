@@ -2619,6 +2619,9 @@ namespace Pam\Internal {
          */
         private static function publishDistributed(string $channel, string $event, mixed $data): void
         {
+            if ($event === '') {
+                throw new \InvalidArgumentException('Event cannot be empty.');
+            }
             if (self::$socketAdapter === null) {
                 return;
             }

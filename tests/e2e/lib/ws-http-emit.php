@@ -63,6 +63,13 @@ Server::create(static function (Request $request, Response $response) use ($ws):
         case '/kick':
             (new Socket((string) $request->getQuery('id', '')))->close('kicked over HTTP');
             return $response->json(['pid' => $pid]);
+        case '/emit-empty':
+            try {
+                $ws->to($room)->emit('', ['text' => $text]);
+            } catch (\InvalidArgumentException) {
+                return $response->json(['pid' => $pid, 'refused' => true]);
+            }
+            return $response->json(['pid' => $pid, 'refused' => false]);
         case '/emit-bad':
             try {
                 $ws->to($room)->emit('from-http', "\xff");

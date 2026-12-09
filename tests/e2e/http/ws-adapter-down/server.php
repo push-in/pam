@@ -8,12 +8,13 @@ declare(strict_types=1);
  * throw, as the built-in adapters do once their reconnect attempts fail. A
  * channel the adapter refuses (`room:refused`) is the caller's error: a
  * LogicException, like the built-in adapters' InvalidArgumentException for
- * an invalid channel.
+ * an invalid channel. Every publish() call is appended to published.jsonl.
  */
 final class FlakyAdapter implements \Pam\WS\Adapter
 {
     public function publish(string $channel, string $payload): void
     {
+        file_put_contents(__DIR__ . '/published.jsonl', json_encode([$channel, $payload]) . "\n", FILE_APPEND);
         if ($channel === 'room:refused') {
             throw new \InvalidArgumentException('The adapter refuses this channel.');
         }
