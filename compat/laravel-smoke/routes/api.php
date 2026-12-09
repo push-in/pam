@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -348,6 +349,30 @@ Route::post('/transaction/committed-after-abandoned', static function (): array 
 
     return ['abandoned_after_commit' => Cache::get('pam_abandoned_after_commit')];
 });
+
+// A query listener a request registers hears that request's queries, never
+// the next request's SQL and bindings. What it heard goes to the array cache
+// store, which every request of the worker shares.
+Route::get('/query-listener/listen', static function (): array {
+    Cache::forget('pam_heard_queries');
+    Event::listen(QueryExecuted::class, static function (QueryExecuted $query): void {
+        $heard = Cache::get('pam_heard_queries', []);
+        $heard = is_array($heard) ? $heard : [];
+        $heard[] = $query->sql . ' ' . json_encode($query->bindings);
+        Cache::put('pam_heard_queries', $heard);
+    });
+    DB::table('pam_items')->where('value', 'heard-by-its-own-request')->count();
+
+    return ['listening' => true];
+});
+
+Route::get('/query-listener/query/{value}', static fn (string $value): array => [
+    'count' => DB::table('pam_items')->where('value', $value)->count(),
+]);
+
+Route::get('/query-listener/heard', static fn (): array => [
+    'heard' => Cache::get('pam_heard_queries', []),
+]);
 
 // Every request's database connections report their transactions to the
 // manager that after-commit events wait on: an event dispatched in a

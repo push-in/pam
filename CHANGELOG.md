@@ -25,6 +25,12 @@
   and the worker also does it when a request arrives, as Laravel Octane does, so a request whose
   cleanup never ran leaves nothing to the next visitor. Applications with `pushinbr/pam-laravel`
   and its state guard on (the default) were not affected. PAM 2.2.28 and 2.2.29 are affected.
+- **Security:** in a Laravel application served by `pam.php`, a query listener that a request
+  registers (`Event::listen(QueryExecuted::class, …)`) no longer hears the SQL and bindings of
+  the next requests, whoever sends them. Database connections kept the event dispatcher of the
+  request that ended last; they now report to each request's own dispatcher, and between
+  requests to the worker's. Listeners registered at boot (Telescope, Pulse) still hear every
+  query. PAM 2.2.28 and 2.2.29 are affected.
 - A Laravel application served by `pam.php` runs after-commit work after the commit again.
   Once a request had opened a database connection, the connection kept that request's
   transaction manager, and every later request asked a new one. Their after-commit events

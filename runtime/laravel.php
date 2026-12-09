@@ -729,6 +729,18 @@ namespace Pam\Laravel {
                     $events->setContainer($application);
                 }
                 \Illuminate\Database\Eloquent\Model::setEventDispatcher($events);
+                // Connections opened earlier keep the dispatcher they were
+                // given. Each request's queries go to its own, and between
+                // requests to the root's: a query listener a request
+                // registered never hears the next request's SQL and bindings.
+                if ($application->resolved('db')) {
+                    $database = self::resolvedObject($application, 'db');
+                    if ($database instanceof \Illuminate\Database\DatabaseManager) {
+                        foreach ($database->getConnections() as $connection) {
+                            $connection->setEventDispatcher($events);
+                        }
+                    }
+                }
             }
 
             if ($application->resolved('validator')) {
@@ -856,11 +868,6 @@ namespace Pam\Laravel {
                     foreach ($database->getConnections() as $connection) {
                         if (!is_object($connection)) {
                             continue;
-                        }
-                        if (method_exists($connection, 'setEventDispatcher')) {
-                            $connection->setEventDispatcher(
-                                self::resolvedObject($application, 'events'),
-                            );
                         }
                         foreach ([
                             'flushQueryLog',

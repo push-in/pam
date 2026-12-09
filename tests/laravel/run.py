@@ -916,6 +916,28 @@ def never_runs_the_after_commit_work_of_an_abandoned_transaction():
         pam.stop()
 
 
+def keeps_query_listeners_to_their_own_request():
+    # A connection kept the event dispatcher of the request that ended last, so
+    # a query listener one request registered heard the next request's SQL and
+    # bindings, whoever sent it.
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        listening = request(port, "GET", "/api/query-listener/listen")
+        check('{"listening":true}' in listening, listening)
+        other = request(port, "GET", "/api/query-listener/query/another-visitors-secret")
+        check('{"count":0}' in other, other)
+        heard = request(port, "GET", "/api/query-listener/heard")
+        check("heard-by-its-own-request" in heard, f"the listener should hear its own request: {heard}")
+        check(
+            "another-visitors-secret" not in heard,
+            f"a query listener heard the next request's SQL and bindings: {heard}",
+        )
+        pam.stop()
+
+
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
     with LaravelProcess() as pam:
         with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
@@ -1023,6 +1045,7 @@ SCENARIOS = [
     rolls_back_the_transactions_a_request_leaves_open,
     forgets_the_previous_visitor_whatever_a_request_leaves,
     never_runs_the_after_commit_work_of_an_abandoned_transaction,
+    keeps_query_listeners_to_their_own_request,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
 ]

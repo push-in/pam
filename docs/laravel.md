@@ -100,12 +100,12 @@ transaction manager. Cookies queued without a path or domain take them from
 2. clones the booted application container into a request sandbox, which is the
    request's application: `app()`, the `App` facade, `app('app')` and an injected
    `Application` or `Container` all resolve to it;
-3. points the kernel, router, events, Bus pipeline, Eloquent, managers, facades,
-   validator/translator, authorization gate, pipeline hub, notification channels
-   and scoped bindings at that sandbox, starts the translator and Carbon in the
-   configured locale, and forgets the auth guards' users, the session store and
-   the queued cookies, so a request whose cleanup never ran leaves nothing to
-   this one;
+3. points the kernel, router, events, Bus pipeline, Eloquent, database
+   connections, managers, facades, validator/translator, authorization gate,
+   pipeline hub, notification channels and scoped bindings at that sandbox,
+   starts the translator and Carbon in the configured locale, and forgets the
+   auth guards' users, the session store and the queued cookies, so a request
+   whose cleanup never ran leaves nothing to this one;
 4. handles the Laravel request and converts status, repeated headers, cookies and body;
 5. streams `StreamedResponse` and `BinaryFileResponse` incrementally through the bounded native queue, including `Range` and `HEAD` semantics;
 6. terminates the Laravel request after the response finishes or is cancelled;
@@ -121,7 +121,10 @@ transaction manager. Cookies queued without a path or domain take them from
    - auth guards, including a guard resolved at boot;
    - queued cookies, and the session store's attributes and id;
    - views and the compiled-view cache of the Blade engine;
-   - query logs, log context and buffering log handlers;
+   - query logs, log context and buffering log handlers; database connections
+     report their queries to the root application's event dispatcher until the
+     next request, so a query listener a request registered never hears another
+     request's SQL and bindings;
    - mailers and notification channels;
    - Vite's preloaded assets, Livewire's per-request state, Scout engines and
      Socialite drivers;
