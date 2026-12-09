@@ -1,0 +1,7 @@
+# Aborted requests whose cleanup suspends again leave nothing pending.
+SCRIPT test.py
+
+# The worker still answers.
+GET /pending
+status 200
+contains "httpDispatches":1
