@@ -35,6 +35,15 @@ Artisan::command('pam:queue-result', function (): int {
     return Command::SUCCESS;
 })->purpose('Read the PAM Laravel queue compatibility result.');
 
+Artisan::command('pam:items', function (): int {
+    fwrite(STDOUT, json_encode(
+        DB::table('pam_items')->orderBy('id')->pluck('value')->all(),
+        JSON_THROW_ON_ERROR,
+    ) . PHP_EOL);
+
+    return Command::SUCCESS;
+})->purpose('List the committed PAM Laravel items, read on a connection of its own.');
+
 Artisan::command('pam:schedule-probe', function (): int {
     fwrite(STDOUT, 'scheduled' . PHP_EOL);
 

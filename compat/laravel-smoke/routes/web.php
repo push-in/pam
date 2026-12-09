@@ -2,8 +2,12 @@
 
 declare(strict_types=1);
 
+use Illuminate\Auth\GenericUser;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cookie;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Blade;
 use Inertia\Inertia;
@@ -15,6 +19,17 @@ Route::get('/session', static function (Request $request): array {
 
     return ['count' => $count];
 });
+
+Route::get('/session-id', static fn (Request $request): array => ['id' => $request->session()->getId()]);
+
+// A status message for the next request only: redirect()->with() flashes it.
+Route::get('/flash/redirect', static fn () => redirect('/flash/read')->with('status', 'saved'));
+
+Route::get('/flash/read', static fn (Request $request): array => ['status' => $request->session()->get('status')]);
+
+Route::get('/livewire-page', static fn () => response(Blade::render(
+    '<!DOCTYPE html><html><head><title>page</title></head><body><livewire:pam-laravel-compatibility /></body></html>',
+)));
 
 Route::get('/csrf', static fn (): array => ['token' => csrf_token()]);
 
@@ -31,3 +46,39 @@ Route::get('/inertia-contract', static fn () => Inertia::render('Compatibility',
 Route::get('/livewire-contract', static fn () => response(Blade::render(
     '<livewire:pam-laravel-compatibility />',
 )));
+
+// A visitor signs in, writes the session and queues a cookie, all on
+// services every request of the worker shares, and then leaves something
+// behind: an open transaction, one whose after-rollback callback throws (so
+// the rollback after the request fails), or a cancelled request whose cleanup
+// waits again. The next visitor, with no cookie, must get none of it.
+Route::get('/identity/sign-in/{left}', static function (string $left): array {
+    Auth::guard('web')->setUser(new GenericUser(['id' => 42, 'name' => 'alice']));
+    session()->put('owner', 'alice');
+    Cookie::queue('pam_remember', 'alice-remember-token', 5);
+    if ($left === 'cancelled') {
+        try {
+            \Pam\Async\delay(3.0);
+        } finally {
+            \Pam\Async\delay(0.2);
+        }
+    } elseif ($left === 'transaction' || $left === 'throwing-rollback') {
+        DB::beginTransaction();
+        if ($left === 'throwing-rollback') {
+            DB::afterRollBack(static function (): never {
+                throw new RuntimeException('The after-rollback callback failed.');
+            });
+        }
+    }
+
+    return ['left' => $left];
+});
+
+Route::get('/identity', static function (): array {
+    $user = Auth::guard('web')->user();
+
+    return [
+        'user' => $user?->getAuthIdentifier(),
+        'owner' => session('owner'),
+    ];
+});
