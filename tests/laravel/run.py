@@ -867,7 +867,7 @@ def resets_the_inertia_state_the_boot_made():
     # What a request changes on Inertia's objects made at boot stayed for the
     # next visitors (push-in/pam-team#250): an Inertia::scroll() shared at boot
     # rendered the first visitor's data to everyone, with one more mergeProps
-    # entry per page; a toast shared through the factory a boot service holds
+    # entry per page, and so did one wrapped in an Inertia::always(); a toast shared through the factory a boot service holds
     # reached the next visitors; and the SSR gateway's exclusions grew by a
     # middleware's $withoutSsr on every request.
     with LaravelProcess(
@@ -878,12 +878,17 @@ def resets_the_inertia_state_the_boot_made():
         visit_with(port, alice, "/inertia/flash")
         page = inertia_page(port, alice, "/inertia/page", "alice's page")
         check(page["props"]["inbox"]["data"] == ["saved-by-alice"], f"alice's inbox: {page['props']}")
+        check(page["props"]["wrapped"]["data"] == ["saved-by-alice"], f"alice's wrapped scroll: {page['props']}")
         merges = page.get("mergeProps")
         for visitor in ("bob", "carol"):
             other = inertia_page(port, {}, "/inertia/page", f"{visitor}'s page")
             check(
                 other["props"]["inbox"]["data"] == ["nothing"],
                 f"{visitor} got the first visitor's inbox: {other['props']['inbox']}",
+            )
+            check(
+                other["props"]["wrapped"]["data"] == ["nothing"],
+                f"{visitor} got the first visitor's wrapped scroll: {other['props']['wrapped']}",
             )
             check(other.get("mergeProps") == merges, f"{visitor}'s mergeProps grew: {other.get('mergeProps')}")
 

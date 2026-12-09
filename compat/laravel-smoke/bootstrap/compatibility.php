@@ -65,6 +65,14 @@ final class PamLaravelCompatibilityServiceProvider extends ServiceProvider
                 15,
             ),
         ));
+        // A scroll() wrapped in another Inertia prop keeps its own copy too.
+        \Inertia\Inertia::share('wrapped', \Inertia\Inertia::always(\Inertia\Inertia::scroll(
+            static fn (): LengthAwarePaginator => new LengthAwarePaginator(
+                [request()->hasSession() ? request()->session()->get('status', 'nothing') : 'nothing'],
+                1,
+                15,
+            ),
+        )));
         // A service made at boot that keeps the factory it was injected with.
         $this->app->singleton(PamLaravelToaster::class);
         $this->app->make(PamLaravelToaster::class);

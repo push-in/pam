@@ -7,11 +7,12 @@
   the next. Every request of the worker used that one factory: a prop that the page's middleware
   shares only with some visitors (a flash message, the signed-in user), or that a service made at
   boot shares through the factory it holds, reached the next request, whoever sent it; an
-  `Inertia::scroll()` shared at boot rendered the first visitor's data to everyone; and a
+  `Inertia::scroll()` shared at boot, even inside an `Inertia::always()`, rendered the first
+  visitor's data to everyone; and a
   middleware's `$withoutSsr` grew the SSR gateway's exclusions on every request. The factory and the
   gateway now go back to their boot state around every request, and Inertia's prop objects shared at
-  boot are fresh copies in each one; the props shared at boot stay (Laravel Octane flushes those
-  too).
+  boot, and the ones they hold, are fresh copies in each one; the props shared at boot stay
+  (Laravel Octane flushes those too).
 
 ## 2.2.30 - 2026-12-09
 

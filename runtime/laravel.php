@@ -1064,11 +1064,44 @@ namespace Pam\Laravel {
                     && !$value instanceof \Closure
                     && str_starts_with($value::class, 'Inertia\\')
                 ) {
-                    $values[$key] = clone $value;
+                    $values[$key] = self::copyInertiaProp($value);
                 }
             }
 
             return $values;
+        }
+
+        /**
+         * A copy of an Inertia prop object and of the Inertia prop objects it
+         * holds, as an Inertia::scroll() inside an Inertia::always().
+         */
+        private static function copyInertiaProp(object $prop): object
+        {
+            $copy = clone $prop;
+            for ($class = new \ReflectionClass($copy); $class !== false; $class = $class->getParentClass()) {
+                foreach ($class->getProperties() as $property) {
+                    if (
+                        $property->isStatic()
+                        || $property->isReadOnly()
+                        || $property->getDeclaringClass()->getName() !== $class->getName()
+                        || !$property->isInitialized($copy)
+                    ) {
+                        continue;
+                    }
+                    $value = $property->getValue($copy);
+                    if (is_array($value)) {
+                        $property->setValue($copy, self::copyInertiaProps($value));
+                    } elseif (
+                        is_object($value)
+                        && !$value instanceof \Closure
+                        && str_starts_with($value::class, 'Inertia\\')
+                    ) {
+                        $property->setValue($copy, self::copyInertiaProp($value));
+                    }
+                }
+            }
+
+            return $copy;
         }
 
         private static function callIfResolved(
