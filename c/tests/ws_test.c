@@ -119,6 +119,16 @@ static void test_resume(void)
     CHECK(!ws_resume_verify(secret, 32, "socket-3", 8, "x.00", 4, 0));
 }
 
+static void test_socket_ids(void)
+{
+    char first[WS_SOCKET_ID_SIZE], second[WS_SOCKET_ID_SIZE];
+    size_t length = ws_new_socket_id(first);
+    CHECK(length == 39 && strlen(first) == 39 && memcmp(first, "socket-", 7) == 0);
+    CHECK(strspn(first + 7, "0123456789abcdef") == 32);
+    CHECK(ws_safe_session_id(first, length)); /* resumable */
+    CHECK(ws_new_socket_id(second) == 39 && strcmp(first, second) != 0);
+}
+
 static void test_frames(void)
 {
     unsigned char head[10];
@@ -145,6 +155,7 @@ int main(void)
     test_utf8();
     test_handshake();
     test_resume();
+    test_socket_ids();
     test_frames();
     if (failures > 0) {
         fprintf(stderr, "ws_test: %d failure(s)\n", failures);

@@ -4,7 +4,8 @@
  * Parity with the Rust server (src/server.rs + yawc):
  * - `/ws` is the only upgrade path. Rejections: 400 (no key, version != 13,
  *   not an upgrade), 403 (origin), 503 (connection limit), 401 (resume).
- * - Each session gets `socket-N` (or the resumed id), a Connection event with
+ * - Each session gets an unguessable `socket-<32 hex>` id (or the resumed
+ *   id; the Rust server numbered them `socket-N`), a Connection event with
  *   the request context, Message/Binary events per message, a Tick event and
  *   a ping (8-byte big-endian epoch ms) every websocketHeartbeatMs, a close
  *   1001 "heartbeat timeout" when nothing was received for websocketTimeoutMs,
@@ -155,7 +156,6 @@ typedef struct ws_conn {
 static ws_conn *connections;  /* every connection of this worker */
 static size_t connection_count;
 static size_t session_count;
-static uint64_t socket_sequence;
 static uint64_t message_total, backpressure_total;
 static ws_conn *dirty_head;
 static ws_out *free_entries;
@@ -1618,9 +1618,13 @@ bool pamc_ws_upgrade(const pamc_upgrade *upgrade)
         memcpy(c->id, handshake.session, handshake.session_length);
         c->id_length = handshake.session_length;
     } else {
-        uint64_t n = cfg.workers > 1 ? (uint64_t) pamc_worker_index + 1 + socket_sequence * cfg.workers : socket_sequence + 1;
-        socket_sequence++;
-        c->id_length = (size_t) snprintf(c->id, sizeof c->id, "socket-%llu", (unsigned long long) n);
+        _Static_assert(sizeof c->id >= WS_SOCKET_ID_SIZE, "socket id buffer");
+        c->id_length = ws_new_socket_id(c->id);
+        if (c->id_length == 0) {
+            fputs("pam: WebSocket upgrade refused: no random bytes for the socket id\n", stderr);
+            free(c);
+            return false;
+        }
     }
     /* permessage-deflate, negotiated like yawc without window bits */
     bool server_no_context = false, client_no_context = false;

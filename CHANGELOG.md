@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Security:** WebSocket session ids are random (`socket-` and 32 hex digits from the kernel
+  CSPRNG) instead of the sequential `socket-1`, `socket-2`... An application that joins ids to
+  rooms or authorizes them can no longer be handed a guessed id of another client. Resumed
+  sessions keep their id.
 - macOS: shared tables (`Pam\Shared\Table`, and Nimbus's `SharedTableRateLimitStore` and
   `SharedTableMetricStore` built on it) no longer lose updates when workers or threads write
   the same stripe at once. A stripe's lock was recorded under a Darwin thread id, which is no
