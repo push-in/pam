@@ -281,7 +281,7 @@ namespace Pam\Http\Psr7 {
 
             public function withHost(string $host): UriInterface
             {
-                if (preg_match('/[\s\/?#@]/', $host) === 1) {
+                if (preg_match('/[\s\/\\\\?#@]/', $host) === 1) {
                     throw new \InvalidArgumentException('Invalid URI host.');
                 }
                 $clone = clone $this;

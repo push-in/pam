@@ -9,7 +9,8 @@
 - `Uri` percent-encodes the path, query, fragment and user information it is given, without
   encoding an existing `%XX` again: `withUserInfo('foo@evil.example')` no longer makes other
   parsers read `evil.example` as the host. The standard port of the scheme is reported as `null`
-  and left out of the authority, and a host with `@` is rejected.
+  and left out of the authority. A host with `@` or `\` is rejected: browsers read `\` as `/`,
+  PHP's `parse_url()` does not, so the two would see different hosts.
 - The `Host` header a request takes from its URI is `host[:port]`, without the user information.
 - `withHeader()`/`withAddedHeader()` with an empty list and `withParsedBody()` with a scalar throw
   `InvalidArgumentException` (the latter threw a `TypeError`).
