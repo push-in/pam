@@ -140,6 +140,8 @@ final class ProductAdmin extends AdminResource
 
 `pam make:admin Product` cria esse arquivo em `app/Admin/ProductAdmin.php`.
 
+Cada recurso recebe a sua cópia dos campos padrão. Dois recursos da mesma entidade (um da equipe de suporte com `role` em `readonly()`, outro do superadmin que edita tudo) não mudam os campos um do outro, mesmo na worker persistente do PAM, onde o painel monta os campos uma vez.
+
 Outros pontos de extensão:
 
 - `input()`: devolve uma classe `Input` que valida o formulário no lugar das regras dos campos; as propriedades com o nome dos campos são copiadas para a entidade.

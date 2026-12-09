@@ -320,9 +320,11 @@ final class AdminController
     {
         $form = FormData::parse($request);
         $metadata = $this->metadata($resource);
+        // fields() leaves credentials out already; the write checks again, so no later change
+        // to the field list can make one writable.
         $fields = array_filter(
             $this->fields($slug, $resource),
-            static fn (AdminField $field): bool => $field->onForm && !$field->readonly,
+            static fn (AdminField $field): bool => $field->onForm && !$field->readonly && !$metadata->secret($field->name),
         );
         $errors = [];
         $values = [];
@@ -580,12 +582,17 @@ final class AdminController
     {
         if (!isset($this->fields[$slug])) {
             $metadata = $this->metadata($resource);
+            // Every resource of the entity starts from the same defaults, kept for the worker's
+            // life: each one changes its own copies, so showing a field again or lifting
+            // `readonly` in one resource never reaches another.
+            $defaults = array_map(static fn (AdminField $field): AdminField => clone $field, $metadata->fields);
             $fields = [];
-            foreach ($resource->fields($metadata->fields) as $field) {
-                // Credentials stay out of the list, search, filters, sorting and form, and
-                // are never written, whatever the resource changed.
+            foreach ($resource->fields($defaults) as $field) {
+                // Credentials stay out of the list, search, filters, sorting and form, and are
+                // never written, whatever the resource changed, now or later: they are not
+                // panel fields at all.
                 if ($metadata->secret($field->name)) {
-                    $field->hidden()->readonly()->sortable(false);
+                    continue;
                 }
                 $fields[$field->name] = $field;
             }

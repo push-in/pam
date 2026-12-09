@@ -6,6 +6,10 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Fixed
+
+- `RedisIdempotencyStore` implements `Nimbus\Idempotency\IdempotencyLock` (nimbus 0.8.6): `IdempotencyMiddleware` reserves each key with `SET NX EX` and releases only its own lease through a compare-and-delete (`RedisLock`), across every worker and server. Twenty concurrent repeats of one payment now run the handler once, with 1 and with 8 workers, instead of twenty times. The release needs `pushinbr/nimbus` ^0.8.6.
+
 ## 0.8.0 - 2026-12-02
 
 First release as a separate package. The code shipped inside `pushinbr/nimbus`
