@@ -26,6 +26,16 @@ Pure C and PHP: no Rust anywhere in the runtime or its build.
 
 </div>
 
+PAM is a C runtime that embeds PHP 8.5. It serves Laravel and plain PHP over HTTP and WebSockets, and renders native desktop (Linux, macOS, Windows) and mobile (Android, iOS) apps written in PHP.
+
+```sh
+curl -fsSL https://pamphp.com/install | sh
+pam init my-app --template desktop
+cd my-app && pam desktop dev
+```
+
+<sub>Other templates (`laravel`, `http`, `web`, `native-ui`) are in the [quick start](#quick-start).</sub>
+
 <a id="see-it-launch"></a>
 ## <picture><img src=".github/assets/icons/play.svg" width="22" height="22" alt=""></picture> See it launch
 
@@ -141,11 +151,32 @@ cd my-app && pam dev
 
 </details>
 
-```html
-<Column class="card">
-  <Text class="title">Hello, {{ $name }}</Text>
-  <Button on:press="greet">Click</Button>
-</Column>
+A desktop screen is one `.pam.php` file: public properties are the state, public methods are the actions.
+
+```php
+<?php
+
+namespace App\Screens\Home;
+
+use Pam\Desktop\Component;
+
+final class HomeScreen extends Component
+{
+    public int $count = 0;
+
+    public function increment(): void
+    {
+        $this->count++;
+    }
+}
+?>
+
+<template>
+    <Column class="home">
+        <Text>Pressed {{ $count }} times</Text>
+        <Button label="Add one" on:press="increment" />
+    </Column>
+</template>
 ```
 
 <sub>Next: [Getting started](docs/getting-started.md) · [CLI reference](docs/cli-reference.md) · [Production](docs/production.md)</sub>
@@ -189,6 +220,8 @@ cd my-app && pam dev
 | [**Docs**](https://pamphp.com/introduction/) | [**Discussions**](https://github.com/push-in/pam/discussions) | [**Contributing**](CONTRIBUTING.md) |
 | --- | --- | --- |
 | Guides, API and recipes | Ask, share, show what you built | How to set up, test and send a change |
+
+<sub>First contribution? See the [good first issues](https://github.com/push-in/pam/issues?q=is%3Aopen+label%3A%22good+first+issue%22).</sub>
 
 <sub>Also: [Issues](https://github.com/push-in/pam/issues) · [Support](SUPPORT.md) · [Security](SECURITY.md) · [Governance](GOVERNANCE.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)</sub>
 
