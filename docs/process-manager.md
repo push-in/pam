@@ -235,8 +235,10 @@ cannot leave one out there: the workers keep all of them, `FFI`, `curl`, `soap`,
 `! WARNING [PAM-W001]` at boot when it gets `--php-extension`,
 `--isolate-php-extensions` or an extension profile, `pam doctor` shows the
 same warning, `pam extensions` does not recommend the arguments, and the
-`conf.d` scan stays on, unless a requested extension is a module the build
-does not contain. Harden those workers instead with `disable_functions` in an
+`conf.d` scan stays on. The scan only goes off when a requested extension is a
+shared module of the install rather than built in (a PECL `.so` added to it):
+`PAM_PHP_INI_SCAN_DIR` then no longer applies, and the warning says so.
+Harden those workers instead with `disable_functions` in an
 `.ini` file of a directory listed in `PAM_PHP_INI_SCAN_DIR`. PHP 8.5 has no
 `disable_classes`, so a class such as `SoapClient` cannot be removed through
 configuration: never `unserialize()` untrusted data without `allowed_classes`.

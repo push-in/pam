@@ -2302,7 +2302,9 @@ int pamc_start_main(int argc, char **argv)
             pamc_warn(PAMC_W_EXTENSION_ISOLATION,
                       "PHP extension isolation has no effect on this build: every PHP extension is built into pam, "
                       "so workers keep all of them%s",
-                      load_module ? "" : "; the INI scan (PAM_PHP_INI_SCAN_DIR) stays on");
+                      load_module ? "; a requested extension is a shared module of the install, so the INI scan "
+                                    "(PAM_PHP_INI_SCAN_DIR) is off"
+                                  : "; the INI scan (PAM_PHP_INI_SCAN_DIR) stays on");
         }
         if (load_module) {
             setenv("PHP_INI_SCAN_DIR", "", 1);
