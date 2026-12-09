@@ -99,11 +99,16 @@ jobs:
           python3 -m json.tool docs/schemas/top-sample.schema.json >/dev/null
           python3 -m json.tool docs/schemas/local-ecosystem-compatibility.schema.json >/dev/null
           python3 scripts/check-artifact-retention.py
+          python3 scripts/changelog-release.py --check
+          for package in packages/*/; do
+            if [ -d "${package}changelog.d" ]; then python3 scripts/changelog-release.py --check --dir "$package"; fi
+          done
           python3 -m unittest \
             tests.test_doctor_workflow \
             tests.test_support_workflow \
             tests.test_ci_path_filters \
             tests.test_android_runtime_bundle \
+            tests.test_changelog_release \
             tests.test_cli_catalog_contract \
             tests.test_control_plane_diagnostics_contract \
             tests.test_native_plugin_conformance \
