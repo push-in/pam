@@ -26,6 +26,12 @@ final class SchemaCacheCommand extends Command
             $databases->disconnectIdle();
         }
         $file = $compiler->cacheFile();
+        clearstatcache();
+        if ($file !== null && !is_file($file)) {
+            // schema() serves a schema it could not cache; this command exists to cache it.
+            $this->error("The schema was compiled but {$file} could not be written.");
+            return self::FAILURE;
+        }
         $this->info(sprintf('Schema cached: %d roles%s.', count($schema), $file === null ? '' : " in {$file}"));
         return self::SUCCESS;
     }

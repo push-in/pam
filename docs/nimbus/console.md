@@ -20,6 +20,8 @@ Com `symfony/console` instalado (`pam composer require symfony/console`), o `bin
 
 `schema:cache` e `schema:clear` usam o `ArcanoSchemaCompiler` passado ao `ArcanoServiceProvider`; funcionam num app sem pasta de migrations, que lê um banco existente. `--force` é aceito para scripts de deploy do Laravel; o Nimbus não pergunta nada.
 
+O cache guarda as versões instaladas do `pushinbr/arcano` e do `pushinbr/nimbus`, que geram o schema. Depois de um `pam composer update` que mude uma delas, o próximo uso recompila o schema, com ou sem `refresh`, sem precisar de `schema:clear`. Em produção, rode `schema:cache` no deploy para a compilação não atrasar a subida do servidor. Se o `var/cache` não aceitar escrita, o Nimbus usa o schema que acabou de compilar e registra um aviso no log, e o `schema:cache` termina com erro.
+
 ```bash
 pam exec bin/nimbus schema:cache
 pam exec bin/nimbus migrate --force

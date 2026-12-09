@@ -24,6 +24,7 @@ use Arcano\Schema\Generator\ResetTables;
 use Arcano\Schema\Generator\ValidateEntities;
 use Arcano\Schema\GeneratorInterface;
 use Arcano\Schema\Registry;
+use Composer\InstalledVersions;
 use Spiral\Attributes\AttributeReader;
 use Spiral\Tokenizer\Config\TokenizerConfig;
 use Spiral\Tokenizer\Tokenizer;
@@ -33,9 +34,18 @@ use Spiral\Tokenizer\Tokenizer;
  *
  * With $refresh the cache is rebuilt whenever a PHP file in the entity directories is
  * newer than it; production deployments compile once and pass $refresh = false.
+ * Either way, a cache written by other installed versions of pushinbr/arcano or
+ * pushinbr/nimbus, which generate the schema, is rebuilt: an update that changes the
+ * generated schema takes effect without `schema:clear`.
  */
 final readonly class ArcanoSchemaCompiler
 {
+    /** Packages whose code generates the schema: their installed versions key the cache. */
+    private const GENERATORS = ['pushinbr/arcano', 'pushinbr/nimbus'];
+
+    /** Second line of the cache file, followed by the generators' fingerprint. */
+    private const HEADER = '// arcano-schema ';
+
     /** @var non-empty-list<string> */
     private array $directories;
 
@@ -61,12 +71,23 @@ final readonly class ArcanoSchemaCompiler
      */
     public function schema(DatabaseProviderInterface $databases): array
     {
-        if ($this->cacheFile !== null && is_file($this->cacheFile) && !($this->refresh && $this->stale($this->cacheFile))) {
+        if (
+            $this->cacheFile !== null
+            && is_file($this->cacheFile)
+            && self::writtenByTheseGenerators($this->cacheFile)
+            && !($this->refresh && $this->stale($this->cacheFile))
+        ) {
             return self::load($this->cacheFile);
         }
         $schema = $this->compile($databases);
         if ($this->cacheFile !== null) {
-            $this->write($this->cacheFile, $schema);
+            try {
+                $this->write($this->cacheFile, $schema);
+            } catch (\RuntimeException $exception) {
+                // A read-only cache directory (an image built with another vendor/): serve the
+                // schema just compiled instead of failing the boot or keeping a stale one.
+                error_log('nimbus: the Arcano schema was compiled but not cached: ' . $exception->getMessage());
+            }
         }
         return $schema;
     }
@@ -113,8 +134,8 @@ final readonly class ArcanoSchemaCompiler
 
     public function clear(): void
     {
-        if ($this->cacheFile !== null && is_file($this->cacheFile)) {
-            unlink($this->cacheFile);
+        if ($this->cacheFile !== null && is_file($this->cacheFile) && !@unlink($this->cacheFile)) {
+            throw new \RuntimeException("Unable to delete {$this->cacheFile}.");
         }
     }
 
@@ -147,14 +168,18 @@ final readonly class ArcanoSchemaCompiler
     private function write(string $cacheFile, array $schema): void
     {
         $directory = dirname($cacheFile);
-        if (!is_dir($directory) && !mkdir($directory, 0775, true) && !is_dir($directory)) {
+        if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
             throw new \RuntimeException("Unable to create {$directory}.");
+        }
+        if (!is_writable($directory)) {
+            // tempnam() would fall back to the system temporary directory.
+            throw new \RuntimeException("Unable to write to {$directory}.");
         }
         $temporary = tempnam($directory, '.arcano-schema');
         if ($temporary === false) {
             throw new \RuntimeException("Unable to write to {$directory}.");
         }
-        file_put_contents($temporary, "<?php\n\nreturn " . var_export($schema, true) . ";\n");
+        file_put_contents($temporary, "<?php\n" . self::HEADER . self::fingerprint() . "\n\nreturn " . var_export($schema, true) . ";\n");
         chmod($temporary, 0644);
         if (!rename($temporary, $cacheFile)) {
             @unlink($temporary);
@@ -163,5 +188,36 @@ final readonly class ArcanoSchemaCompiler
         if (function_exists('opcache_invalidate')) {
             opcache_invalidate($cacheFile, true);
         }
+    }
+
+    /**
+     * The installed versions of the packages that generate the schema
+     * (`pushinbr/arcano@<reference> pushinbr/nimbus@<reference>`), from Composer's
+     * InstalledVersions (vendor/composer/installed.php, loaded once per process).
+     */
+    private static function fingerprint(): string
+    {
+        $parts = [];
+        foreach (self::GENERATORS as $package) {
+            $version = '-';
+            if (class_exists(InstalledVersions::class) && InstalledVersions::isInstalled($package)) {
+                $version = InstalledVersions::getReference($package) ?? InstalledVersions::getPrettyVersion($package) ?? '?';
+            }
+            $parts[] = $package . '@' . $version;
+        }
+        return implode(' ', $parts);
+    }
+
+    /** Whether the cache file was written with the generators installed now (its first two lines only). */
+    private static function writtenByTheseGenerators(string $cacheFile): bool
+    {
+        $handle = @fopen($cacheFile, 'r');
+        if ($handle === false) {
+            return false;
+        }
+        fgets($handle);
+        $header = fgets($handle);
+        fclose($handle);
+        return is_string($header) && rtrim($header, "\r\n") === self::HEADER . self::fingerprint();
     }
 }

@@ -5,6 +5,13 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.5 - 2026-12-09
+
+### Fixed
+
+- The Arcano schema cache (`ArcanoSchemaCompiler`, `var/cache/arcano-schema.php`) records the installed versions of `pushinbr/arcano` and `pushinbr/nimbus`, the packages that generate the schema, and a cache written by other versions is compiled again, with or without `refresh`. An update of either package that changes the generated schema took effect only after `schema:clear`, or after an entity changed with `refresh`; until then the application kept the old schema without a warning. With arcano 0.2.12, `date` and `time` columns kept the old `datetime` rule, so their values still moved a day outside UTC. A cache written by 0.8.4 or older is compiled once. Before using a cache, Nimbus reads only its first two lines; without `refresh` it still scans no entity directory.
+- When the cache directory refuses writes, the schema just compiled is used and a warning is logged, instead of failing the boot. `schema:clear` and `schema:cache` fail when they cannot delete or write the cache file; `schema:cache` used to report a cache it had not written.
+
 ## 0.8.4 - 2026-12-08
 
 ### Added
