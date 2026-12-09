@@ -36,8 +36,8 @@ update-alternatives --set phpize "/usr/bin/phpize${php}" 2>/dev/null || true
 work=$(mktemp -d)
 trap 'rm -rf -- "${work}"' EXIT
 curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 \
-    https://pecl.php.net/get/timezonedb-2026.3.tgz --output "${work}/timezonedb.tgz"
-printf '%s  %s\n' 4b6cbc1f3fe7aebf9e2d9f00469afb4a050c8b196f18b1e637fda4b33df17dd1 \
+    https://pecl.php.net/get/timezonedb-2026.6.tgz --output "${work}/timezonedb.tgz"
+printf '%s  %s\n' 17241d407602c04083b27d469b9c3362558bdac5e62b5940ac3dfdc430686d00 \
     "${work}/timezonedb.tgz" | sha256sum --check --strict
 mkdir -p "${work}/timezonedb"
 tar -xzf "${work}/timezonedb.tgz" -C "${work}/timezonedb" --strip-components=1

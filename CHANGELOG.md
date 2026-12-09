@@ -14,13 +14,18 @@
   PAM 2.2.28 used Ubuntu's patched shared libxslt. Still open in libxslt 1.1.34: CVE-2025-11731
   (low, not yet fixed in jammy) and CVE-2025-10911 (no upstream fix).
 - Build: the static Linux x86_64 engine is built only from upstream sources that match a pinned
-  SHA-256 (PHP, PCRE2, Oniguruma, libxslt, libzip, timezonedb, OpenSSL), a cached file included.
+  SHA-256 (PHP, PCRE2, Oniguruma, libxslt, libzip, OpenSSL), a cached file included.
   A missing or different hash stops `c/tools/build-static-php.sh` before anything is compiled;
   before, it compiled whatever the download or the source cache held. Each hash comes from the
   upstream's own publication or signature, from Ubuntu's signed Sources index (libxslt), or,
   where there is none, from a second download. A source can name fallback URLs. The
   static SDK lists what it was built from in `SOURCES`, with the Ubuntu package versions.
   `c/tools/test-static-php-sources.sh` checks the refusal without a compiler or the network.
+- The static Linux x86_64 engine no longer builds in the PECL `timezonedb` extension: PHP uses
+  the newer of its own timezone database and the extension's, and the pinned 2026.3 had fallen
+  behind PHP 8.5.13's 2026.6, so it changed nothing. `timezone_version_get()` reports PHP's
+  database, and `get_loaded_extensions()` has one entry less. The Linux aarch64 build keeps the
+  extension, now at 2026.6.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended

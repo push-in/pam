@@ -43,8 +43,13 @@
 # signature (PCRE2). libxslt's two files carry the hashes of jammy-security's
 # Sources index, verified through the archive's signed InRelease. libzip
 # publishes none: its hash is the same from libzip.org and from the GitHub
-# release, downloaded twice. timezonedb was checked against
-# .github/scripts/install-c-build-deps.sh. OUT/SOURCES lists what was used.
+# release, downloaded twice. OUT/SOURCES lists what was used.
+#
+# The PECL timezonedb is not built in: PHP uses the newer of its own bundled
+# database and the extension's, and a pinned extension goes stale (2026.3
+# against PHP 8.5.13's 2026.6). The shared aarch64 bundle keeps it
+# (.github/scripts/install-c-build-deps.sh), because PHP there comes from
+# packages that read the system's zoneinfo.
 #
 # Optional profile-guided and link-time optimization of PHP itself (the
 # libraries keep their plain -O2 builds; the default build is unchanged):
@@ -105,8 +110,6 @@ XSLT_SHA256=98b1bd46d6792925ad2dfe9a87452ea2adebf69dcb9919ffd55bf926a7f93f7f
 XSLT_DEBIAN_SHA256=76d7caee2003cc8a22efa91f08355eb862a61e084230f3af1174a19f5d4c766a
 LIBZIP_VERSION=1.12.1
 LIBZIP_SHA256=c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913
-TIMEZONEDB_VERSION=2026.3
-TIMEZONEDB_SHA256=4b6cbc1f3fe7aebf9e2d9f00469afb4a050c8b196f18b1e637fda4b33df17dd1
 OPENSSL_VERSION=3.5.10
 OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
@@ -227,7 +230,6 @@ fetch "$xslt_pool/libxslt_$XSLT_VERSION.orig.tar.gz" "$XSLT_SHA256" \
 fetch "$xslt_pool/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz" "$XSLT_DEBIAN_SHA256" \
     "$xslt_launchpad/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz"
 fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz" "$LIBZIP_SHA256"
-fetch "https://pecl.php.net/get/timezonedb-$TIMEZONEDB_VERSION.tgz" "$TIMEZONEDB_SHA256"
 fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" "$OPENSSL_SHA256"
 if [ "${VERIFY_SOURCES_ONLY:-0}" = 1 ]; then
     log "every source matches its pinned SHA-256"
@@ -380,9 +382,6 @@ rm -rf "$WORK/php-out"
 rm -rf "$PHPSRC"
 log "building PHP $PHP_VERSION"
 tar -xJf "$SRC/php-$PHP_VERSION.tar.xz" -C "$WORK"
-tar -xzf "$SRC/timezonedb-$TIMEZONEDB_VERSION.tgz" -C "$WORK"
-mv "$WORK/timezonedb-$TIMEZONEDB_VERSION" "$PHPSRC/ext/timezonedb"
-rm -f "$WORK/package.xml"
 # Debian/ondrej defaults that the shared bundle reports.
 sed -i 's#PHP_INI_ENTRY("session.save_path",\s*"",#PHP_INI_ENTRY("session.save_path", "/var/lib/php/sessions",#' \
     "$PHPSRC/ext/session/session.c"
@@ -409,7 +408,7 @@ PHP_CONFIGURE=(
     --disable-all --disable-rpath --enable-option-checking=fatal
     --with-openssl --with-external-pcre --with-pcre-jit --with-zlib --enable-filter --enable-session
     --enable-pcntl --with-sodium --with-libxml --with-password-argon2 --with-mhash
-    --enable-timezonedb --enable-bcmath --enable-calendar --enable-ctype --with-curl --enable-dom
+    --enable-bcmath --enable-calendar --enable-ctype --with-curl --enable-dom
     --enable-exif --with-ffi --enable-fileinfo --enable-ftp --enable-gd
     --with-external-gd --with-gettext --with-iconv --enable-intl --enable-mbstring --enable-mysqlnd
     --with-mysqli=mysqlnd --enable-pdo --with-pdo-mysql=mysqlnd --with-pdo-pgsql --with-pdo-sqlite
