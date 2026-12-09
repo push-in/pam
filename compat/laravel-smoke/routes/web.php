@@ -22,6 +22,11 @@ Route::get('/session', static function (Request $request): array {
 
 Route::get('/session-id', static fn (Request $request): array => ['id' => $request->session()->getId()]);
 
+// A status message for the next request only: redirect()->with() flashes it.
+Route::get('/flash/redirect', static fn () => redirect('/flash/read')->with('status', 'saved'));
+
+Route::get('/flash/read', static fn (Request $request): array => ['status' => $request->session()->get('status')]);
+
 Route::get('/livewire-page', static fn () => response(Blade::render(
     '<!DOCTYPE html><html><head><title>page</title></head><body><livewire:pam-laravel-compatibility /></body></html>',
 )));
