@@ -115,6 +115,7 @@ normalize() {
         -e 's/^(│  PAM  \/  PHP ALWAYS IN MEMORY) +v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?│$/\1 <VERSION>│/' \
         -e 's/^│  Persistent PHP runtime, powered by .* Embed SAPI +│$/│  Persistent PHP runtime <IMPLEMENTATION>│/' \
         -e "s/${WB_START}(pid|PID)([ =:]+)[0-9]+/\\1\\2<PID>/g" \
+        -e 's/(cannot listen on [^ ]+):[0-9]+:/\1:<PORT>:/' \
         -e "s/${WB_START}[0-9]+(\\.[0-9]+)? ?(ms|us|µs|ns)${WB_END}/<TIME>/g"
 }
 

@@ -9,10 +9,11 @@ use Pam\Http\Server;
 // Another program already listens on the port: a socket without SO_REUSEPORT,
 // held by a child process (a socket this script left open would be
 // disconnected before the workers fork). The cluster's workers cannot bind
-// it, so the supervisor must stop with PAM-E004 (exit 70) instead of forking
-// workers again until it is killed. The holder exits when the PAM process
-// that started it ends (it is reparented), not on stdin EOF: the pipes this
-// script opened at boot are closed before the workers fork.
+// it, so the supervisor must stop with PAM-E008 (exit 70), as PAM 2.2.28 did,
+// instead of forking workers again until it is killed, and without printing
+// "pam: serving" first. The holder exits when the PAM process that started
+// it ends (it is reparented), not on stdin EOF: the pipes this script opened
+// at boot are closed before the workers fork.
 $holder = proc_open(
     ['python3', '-I', '-c', 'import os, socket, time
 s = socket.socket()
