@@ -169,7 +169,7 @@ def free_port():
 
 
 class LaravelProcess:
-    def __init__(self, max_response_bytes=None, observers=False):
+    def __init__(self, max_response_bytes=None, observers=False, database_sessions=False):
         root = laravel_root()
         check(
             (root / "vendor/autoload.php").is_file(),
@@ -183,17 +183,21 @@ class LaravelProcess:
         self.log = Path(tempfile.mkstemp(prefix="pam-laravel-stderr-", suffix=".log")[1])
         self.child = None
         try:
-            self.database = self.storage / "observers.sqlite" if observers else None
+            self.database = self.storage / "pam.sqlite" if observers or database_sessions else None
             if self.database is not None:
                 self.database.touch()
-                for arguments in (
-                    ["migrate", "--force", "--no-interaction"],
-                    ["migrate", "--path=vendor/laravel/telescope/database/migrations", "--force", "--no-interaction"],
-                    ["migrate", "--path=vendor/laravel/pulse/database/migrations", "--force", "--no-interaction"],
-                ):
+                migrations = [["migrate", "--force", "--no-interaction"]]
+                if observers:
+                    migrations += [
+                        ["migrate", "--path=vendor/laravel/telescope/database/migrations", "--force", "--no-interaction"],
+                        ["migrate", "--path=vendor/laravel/pulse/database/migrations", "--force", "--no-interaction"],
+                    ]
+                for arguments in migrations:
                     migration = run_artisan(root, self.database, arguments)
                     check(migration.returncode == 0, out(migration))
             env = laravel_env(self.database if self.database is not None else ":memory:", observers)
+            if database_sessions:
+                env["SESSION_DRIVER"] = "database"
             env["PAM_LARAVEL_SMOKE_PORT"] = str(self.port)
             env["PAM_LARAVEL_STORAGE_PATH"] = str(self.storage)
             if optional_packages:
@@ -678,6 +682,27 @@ def resets_the_state_shared_services_keep_between_requests():
         pam.stop()
 
 
+def persists_every_visitors_database_session():
+    # SESSION_DRIVER=database, the driver of Laravel 11 and later and of
+    # `pam init --template laravel`. Every request shares the session
+    # handler; once it had written one session it took every new session for
+    # an existing row, so the UPDATE matched nothing and no later visitor
+    # kept a session (no login, a 419 on every form).
+    with LaravelProcess(database_sessions=True) as pam:
+        port = pam.port
+        cookies = {}
+        for visitor in ("first", "second", "third"):
+            started = request(port, "GET", "/session")
+            check('{"count":1}' in started, started)
+            session_cookies = [c for c in response_cookies(started) if "_session=" in c.lower()]
+            check(session_cookies, f"Laravel should issue a session cookie: {started}")
+            cookies[visitor] = session_cookies[0]
+        for visitor in ("first", "second", "third"):
+            again = request(port, "GET", "/session", "", [("cookie", cookies[visitor])])
+            check('{"count":2}' in again, f"the {visitor} visitor's database session was lost: {again}")
+        pam.stop()
+
+
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
     with LaravelProcess() as pam:
         with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
@@ -780,6 +805,7 @@ SCENARIOS = [
     serves_laravel_with_isolated_requests_and_bounded_memory,
     isolates_state_set_through_the_application_object,
     resets_the_state_shared_services_keep_between_requests,
+    persists_every_visitors_database_session,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
 ]

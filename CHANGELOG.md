@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Laravel application served by `pam.php` with `SESSION_DRIVER=database`, the session driver of
+  Laravel 11 and later and of `pam init --template laravel`, keeps its visitors' sessions again.
+  Every request shares the session handler, and once a worker had written one session, the handler
+  took every new session for an existing row: the `UPDATE` matched nothing, so no later visitor
+  kept a session (no login, a 419 on every form). The session store now starts each request with
+  that flag reset, as under Laravel Octane. PAM 2.2.28 and 2.2.29 are affected.
 - **Security:** a Laravel application served by `pam.php` (the `laravel` template) no longer
   carries state from one request into the next through the application object. The request
   sandbox still bound `app` to the root application that every request is cloned from, so the
