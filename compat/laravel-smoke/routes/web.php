@@ -43,6 +43,13 @@ Route::get('/inertia-contract', static fn () => Inertia::render('Compatibility',
     'message' => 'inertia-compatible',
 ]));
 
+// The middleware shares `flash` with the visitor who has one; the provider
+// shared `app` at boot (push-in/pam-team#250).
+Route::get('/inertia/flash', static fn () => redirect('/inertia/page')->with('status', 'saved-by-alice'));
+
+Route::get('/inertia/page', static fn () => Inertia::render('Shared'))
+    ->middleware(PamLaravelInertiaMiddleware::class);
+
 Route::get('/livewire-contract', static fn () => response(Blade::render(
     '<livewire:pam-laravel-compatibility />',
 )));

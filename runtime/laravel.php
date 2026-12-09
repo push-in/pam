@@ -464,6 +464,18 @@ namespace Pam\Laravel {
                 $sandbox->instance(\Illuminate\Contracts\Bus\Dispatcher::class, $bus);
                 $sandbox->instance(\Illuminate\Contracts\Bus\QueueingDispatcher::class, $bus);
             }
+            // Inertia's response factory, once the boot made it (an
+            // Inertia::share() in a service provider), keeps whatever a
+            // request shares, a flash message or the user, and the next
+            // request of the worker answered with it, whoever sent it. Each
+            // request gets a copy, with the props shared at boot; Octane's
+            // PrepareInertiaForNextOperation flushes those too.
+            if ($sandbox->resolved('Inertia\\ResponseFactory')) {
+                $sandbox->instance(
+                    'Inertia\\ResponseFactory',
+                    clone self::resolvedObject($sandbox, 'Inertia\\ResponseFactory'),
+                );
+            }
 
             $root->instance('request', $request);
             $sandbox->instance('request', $request);

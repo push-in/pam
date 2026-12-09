@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Security:** a Laravel application served by `pam.php` whose service provider calls
+  `Inertia::share()` no longer hands one visitor's shared props to the next. That call makes
+  Inertia's response factory at boot, and every request of the worker used that one factory: a prop
+  that the page's middleware shares only with some visitors (a flash message, the signed-in user)
+  reached the next request, whoever sent it. Each request now works on a copy of the factory, so
+  what a request shares ends with it, and the props shared at boot stay (Laravel Octane flushes
+  those too).
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no

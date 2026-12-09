@@ -52,6 +52,28 @@ final class PamLaravelCompatibilityServiceProvider extends ServiceProvider
             PamLaravelInjectedEvent::class,
             PamLaravelInjectedListener::class,
         );
+        // Shared at boot, so Inertia's response factory lives on the root
+        // application that every request is cloned from.
+        \Inertia\Inertia::share('app', 'pam-laravel-compatibility');
+    }
+}
+
+/**
+ * Shares the visitor's flash message only when there is one, as an app's
+ * HandleInertiaRequests does with flash, errors or the signed-in user.
+ */
+final class PamLaravelInertiaMiddleware extends \Inertia\Middleware
+{
+    /** @return array<array-key, mixed> */
+    public function share(Request $request): array
+    {
+        $shared = parent::share($request);
+        $status = $request->session()->get('status');
+        if ($status !== null) {
+            $shared['flash'] = $status;
+        }
+
+        return $shared;
     }
 }
 

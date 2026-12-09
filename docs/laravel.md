@@ -105,7 +105,10 @@ transaction manager. Cookies queued without a path or domain take them from
    pipeline hub, notification channels and scoped bindings at that sandbox,
    starts the translator and Carbon in the configured locale, and forgets the
    auth guards' users, the session store and the queued cookies, so a request
-   whose cleanup never ran leaves nothing to this one;
+   whose cleanup never ran leaves nothing to this one. When the boot made
+   Inertia's response factory (an `Inertia::share()` in a service provider),
+   the request gets a copy of it: what the request shares (a flash message, the
+   user) ends with it, and the props shared at boot stay;
 4. handles the Laravel request and converts status, repeated headers, cookies and body;
 5. streams `StreamedResponse` and `BinaryFileResponse` incrementally through the bounded native queue, including `Range` and `HEAD` semantics;
 6. terminates the Laravel request after the response finishes or is cancelled;
@@ -138,8 +141,6 @@ listeners of Laravel Octane. What it does not reset:
   by the next request, whoever sent it. Never store a user's data in it, even
   through `Cache::memo()`, which writes to the store underneath. Keep what belongs
   to one request on the request, in `once()` or in a scoped binding.
-- Props shared with `Inertia::share()` on a factory the application resolved at
-  boot stay shared.
 - What a request registers on a service the worker resolved at boot stays for
   every later request, as under Octane: a `Gate::before()` or `Gate::define()`
   callback, a value passed to `View::share()`. Register them in a service
