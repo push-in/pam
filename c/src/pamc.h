@@ -105,8 +105,9 @@ extern unsigned pamc_worker_count;
  * the script and before the modules configure. 0, or the exit status of a
  * failed hook (PAM-E004 reported). */
 int pamc_cluster_prepare_fork(void);
-/* Records the descriptors open before the script runs (prefork.c): the pipes
- * opened after it are the application's, closed before a cluster forks. */
+/* Records the descriptors open before the application's code runs (prefork.c;
+ * pamc_runtime_load() calls it before Composer's autoload): the sockets and
+ * pipes opened after it are the application's, closed before a cluster forks. */
 void pamc_fork_snapshot_boot(void);
 /* Forks config->workers workers from this booted process and supervises them.
  * A worker that exits before it is ready stops the cluster (PAM-E004). */

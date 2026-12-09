@@ -539,9 +539,11 @@ if (getenv('PAM_TEST_FORK') === '1') {
     mt_rand();
     lcg_value();
     $bootPid = getmypid();
-    $bootSocket = null;
+    // A connection the project's Composer autoload opened (see
+    // composer_autoload_app() in tests/contracts/cluster.py), or one opened here.
+    $bootSocket = $GLOBALS['pamTestAutoloadSocket'] ?? null;
     $bootSocketPort = getenv('PAM_TEST_BOOT_SOCKET_PORT');
-    if (is_string($bootSocketPort) && $bootSocketPort !== '') {
+    if ($bootSocket === null && is_string($bootSocketPort) && $bootSocketPort !== '') {
         $bootSocket = stream_socket_client("tcp://127.0.0.1:{$bootSocketPort}", $errorCode, $errorMessage, 2.0);
     }
     $bootFile = fopen(__FILE__, 'rb');
@@ -579,6 +581,9 @@ if (getenv('PAM_TEST_FORK') === '1') {
             $bootPipes = null;
         }
     }
+    // A listener the boot opens (PAM_TEST_BOOT_LISTENER=1): the workers share
+    // it, as they share the server's own.
+    $bootListener = getenv('PAM_TEST_BOOT_LISTENER') === '1' ? stream_socket_server('tcp://127.0.0.1:0') : null;
     \Pam\Fork::beforeFork(static function () use ($forkLog): void {
         file_put_contents($forkLog, 'before:' . getmypid() . "\n", FILE_APPEND | LOCK_EX);
     });
@@ -600,7 +605,7 @@ if (getenv('PAM_TEST_FORK') === '1') {
             usleep(10_000);
         }
     }
-    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile, $bootPipes, $bootPipeSupported): Response {
+    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile, $bootPipes, $bootPipeSupported, $bootListener): Response {
         $offset = ftell($bootFile);
         $chunk = fread($bootFile, 5);
         $written = $bootSocket === null ? null : @fwrite($bootSocket, "ping\n");
@@ -611,6 +616,7 @@ if (getenv('PAM_TEST_FORK') === '1') {
             $line = @fwrite($bootPipes[0], "{$token}\n") ? fgets($bootPipes[1]) : false;
             $pipe = $line === false ? 'closed' : (rtrim($line) === $token ? 'echoed' : 'crossed');
         }
+        $listener = $bootListener === null ? null : (int) substr((string) strrchr((string) stream_socket_get_name($bootListener, false), ':'), 1);
         return $response->json([
             'pid' => getmypid(),
             'bootPid' => $bootPid,
@@ -626,6 +632,7 @@ if (getenv('PAM_TEST_FORK') === '1') {
             'expected' => file_get_contents(__FILE__, false, null, (int) $offset, 5),
             'socket' => $written === null ? 'none' : ($written === false || $written === 0 ? 'failed' : 'written'),
             'pipe' => $pipe,
+            'listener' => $listener,
         ]);
     });
 }

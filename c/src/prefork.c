@@ -584,16 +584,16 @@ static bool close_terminal_in_place(int fd)
 }
 
 /*
- * Replaces every socket the booted application left open (except `keep`) by
- * a fresh unconnected socket of the same family and type, in place: the
- * descriptor stays valid for the PHP object that owns it, the connection is
- * closed once (here, before any worker exists) and a worker that uses it gets
- * "not connected" instead of sharing one connection. A pipe or a terminal
- * the boot opened (a helper started with proc_open) is closed the same way
- * (close_pipe_in_place, close_terminal_in_place). Copies of stdin, stdout
- * and stderr stay: the process output is shared on purpose. Used by the
- * post-boot zygote with PAM_PREFORK_BOOT=app and by the PAM_WORKERS cluster
- * (cluster.c).
+ * Replaces every socket the booted application opened and left open (except
+ * `keep` and listeners) by a fresh unconnected socket of the same family and
+ * type, in place: the descriptor stays valid for the PHP object that owns it,
+ * the connection is closed once (here, before any worker exists) and a worker
+ * that uses it gets "not connected" instead of sharing one connection. A
+ * pipe or a terminal the boot opened (a helper started with proc_open) is
+ * closed the same way (close_pipe_in_place, close_terminal_in_place). Copies
+ * of stdin, stdout and stderr stay: the process output is shared on purpose.
+ * Used by the post-boot zygote with PAM_PREFORK_BOOT=app and by the
+ * PAM_WORKERS cluster (cluster.c).
  */
 void pamc_fork_disconnect_sockets(int keep)
 {
@@ -616,7 +616,11 @@ void pamc_fork_disconnect_sockets(int keep)
             }
             continue;
         }
-        if (!S_ISSOCK(info.st_mode)) {
+        /* Only what the boot opened, as for pipes: a socket the process had
+         * before (one its supervisor passed, or the AF_SYSTEM sockets macOS's
+         * libSystem opens before main) is not the application's to close, and a
+         * listener is shared by the workers on purpose. */
+        if (!S_ISSOCK(info.st_mode) || !opened_by_boot(fd, &info) || socket_option(fd, SO_ACCEPTCONN) == 1) {
             continue;
         }
         char description[256];
@@ -1121,8 +1125,8 @@ static bool boot_application(int channel, char *reason, size_t size)
         snprintf(reason, size, "the runtime failed to start: PHP initialization failed with status %d", status);
         return false;
     }
-    /* PAM's runtime is up: what is open from here on is the application's. */
-    pamc_fork_snapshot_boot();
+    /* pamc_runtime_load() took the boot snapshot before Composer's autoload:
+     * what is open since is the application's. */
     status = pamc_runtime_execute(boot_plan->script);
     if (status != 0) {
         snprintf(reason, size, "the application boot exited with status %d", status);
