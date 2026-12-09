@@ -1020,6 +1020,61 @@ static bool has_token(const char *value, size_t length, const char *token)
     return false;
 }
 
+static bool ascii_alpha(char ch)
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+/*
+ * The request-target forms src/server.rs let through (hyper parses the target
+ * as an http::Uri), RFC 9112 section 3.2:
+ * - origin-form, "/path?query", and asterisk-form, "*": as they are;
+ * - absolute-form, "scheme://authority/path?query": its path and query ("/"
+ *   when the path is empty), while the Host header still names the host, as
+ *   in the Rust runtime. The "/" of an empty path takes the place of the
+ *   authority's last byte, which nothing reads after this;
+ * - anything else is refused (400): authority-form, "@host/x", ".suffix/x",
+ *   ":port/x", a bare word. PHP and applications build the URL as
+ *   scheme://Host + target, so such a target would choose its host or port
+ *   ("@evil.example/x" after "app.test" is the host evil.example).
+ */
+static bool request_target_form(char **target, size_t *length)
+{
+    char *value = *target;
+    size_t size = *length;
+    if (value[0] == '/' || (size == 1 && value[0] == '*')) {
+        return true;
+    }
+    /* scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), then "://" */
+    if (!ascii_alpha(value[0])) {
+        return false;
+    }
+    size_t at = 1;
+    while (at < size && (ascii_alpha(value[at]) || (value[at] >= '0' && value[at] <= '9') || value[at] == '+'
+                         || value[at] == '-' || value[at] == '.')) {
+        at++;
+    }
+    if (size - at < 3 || memcmp(value + at, "://", 3) != 0) {
+        return false;
+    }
+    size_t authority = at + 3, path = authority;
+    while (path < size && value[path] != '/' && value[path] != '?' && value[path] != '#') {
+        path++;
+    }
+    if (path == authority) {
+        return false; /* no host: "http:///x" */
+    }
+    if (path < size && value[path] == '/') {
+        *target = value + path;
+        *length = size - path;
+    } else {
+        value[path - 1] = '/';
+        *target = value + path - 1;
+        *length = size - path + 1;
+    }
+    return true;
+}
+
 /* hyper's is_chunked_(): chunked is the final transfer coding. */
 static bool last_coding_is_chunked(const char *value, size_t length)
 {
@@ -1357,6 +1412,10 @@ static void connection_try_parse(connection *c)
         }
         if (target_length > HYPER_MAX_URI) {
             protocol_error(c, 414);
+            break;
+        }
+        if (!request_target_form(&target, &target_length)) {
+            protocol_error(c, 400);
             break;
         }
         int minor = space2[8] - '0';
