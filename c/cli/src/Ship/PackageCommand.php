@@ -43,9 +43,12 @@ abstract class PackageCommand implements Command
             // Only the project's own directory names it: discovery climbs to the
             // ancestors, and an input or output directory inside another project
             // (`pam sign … ../other-app/build`) must not pick that project's command.
+            // Discovery starts from the absolute path, because the package's
+            // command runs from its project's root (and finds its SDK there),
+            // which a relative argument (`pam mobile doctor my-app`) left relative.
             $directory = realpath($argument);
-            $project = Project::discover($argument);
-            if ($project === null || $directory === false || $directory !== realpath($project->root)) {
+            $project = $directory === false ? null : Project::discover($directory);
+            if ($project === null || $directory !== realpath($project->root)) {
                 continue;
             }
             $command = $project->findCommand($name);

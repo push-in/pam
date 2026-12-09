@@ -1,0 +1,5 @@
+#!/bin/sh
+# A package executable runs in its project's root and finds its SDK through
+# PAM_NATIVE_HOME, which must not be relative to the caller's directory.
+printf 'mobile:%s\n' "$*"
+cat "$PAM_NATIVE_HOME/android/settings.gradle.kts"
