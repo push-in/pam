@@ -2,12 +2,17 @@
 
 ## Unreleased
 
+- **Security:** Linux builds take PHP and its libraries from packages.sury.org/php: the Launchpad
+  PPA they used (`ppa:ondrej/php`) is frozen since 2026-11-20 and gets no new PHP release. The
+  signing key is vendored and pinned by fingerprint (`15058500A0235D97F5D10063B188E2B695BD4743`),
+  and the PHP versions stay 8.5.13 and 8.4.28. libgd moves from 2.3.3-13 to 2.3.3-17 (`ext/gd`, in
+  the x86_64 engine and the aarch64 bundle), with the fixes for CVE-2026-9672, a use-after-free and
+  a crash when rotating palette images (`imagerotate()`), an uninitialized field when reading XPM
+  images, and AVIF memory leaks.
 - **Security:** the Linux aarch64 runtime bundles PCRE2 10.49 instead of 10.47. 10.49 fixes
   GHSA-r9hj-j2rw-4q3m, an out-of-bounds write when a pattern needs more of the growable JIT stack
-  that `ext/pcre` uses than it holds. Linux builds now take PHP and its libraries from
-  packages.sury.org/php: the Launchpad PPA they used (`ppa:ondrej/php`) is frozen since 2026-11-20
-  and gets no new PHP release. The signing key is vendored and pinned by fingerprint
-  (`15058500A0235D97F5D10063B188E2B695BD4743`), and the PHP versions stay 8.5.13 and 8.4.28.
+  that `ext/pcre` uses than it holds. The 10.47 came from the PHP build that `setup-php` unpacks in
+  the release container, outside apt; the build now installs PCRE2 from packages.sury.org by name.
 - **Security:** an HTTP/1.1 request target that is not origin-form (`/path`), absolute-form
   (`http://host/path` or `https://host/path`) or `*` with `OPTIONS` is answered with 400, and an
   absolute-form target reaches PHP as its path and query with the `Host` header unchanged, as in
