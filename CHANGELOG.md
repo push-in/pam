@@ -48,6 +48,10 @@
   one per worker and `PAM-E004`. The cluster reports `PAM-E008` when every worker failed to
   listen; a worker that exits before it is ready for another reason still stops it with
   `PAM-E004`.
+- `pam init --template api` and `--template web` write `bin/nimbus` and `bin/migrate` with
+  `#!/usr/bin/env pam`, so `bin/nimbus list` and `bin/migrate` run with PAM alone, as the
+  official installer sets it up. They used `#!/usr/bin/env php` and failed with
+  `env: 'php': No such file or directory` on a machine without a system PHP.
 
 ## 2.2.30 - 2026-12-09
 

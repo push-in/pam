@@ -38,8 +38,8 @@ return RectorConfig::configure()
 ```
 
 ```bash
-vendor/bin/rector process --dry-run   # review the diff
-vendor/bin/rector process
+pam vendor/bin/rector process --dry-run   # review the diff
+pam vendor/bin/rector process
 ```
 
 ## Upgrading to Nimbus 0.8
@@ -51,8 +51,8 @@ packages, with the same namespaces and class names. Find the ones the applicatio
 needs:
 
 ```bash
-vendor/bin/nimbus-packages            # lists them; exit code 1 when composer.json lacks some
-vendor/bin/nimbus-packages --write    # adds the missing ones to "require" (^0.8)
+pam vendor/bin/nimbus-packages            # lists them; exit code 1 when composer.json lacks some
+pam vendor/bin/nimbus-packages --write    # adds the missing ones to "require" (^0.8)
 pam composer update
 ```
 
@@ -115,7 +115,7 @@ Measured on `buck-log-intelligence` (29 routes, 11 controllers, 4 middleware):
 
 ```bash
 pam composer install
-vendor/bin/phpunit
+pam vendor/bin/phpunit
 ```
 
 Each rule has fixtures in `tests/Rector/Fixture/<rule>/*.php.inc` (input, `-----`,

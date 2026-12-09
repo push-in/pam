@@ -120,4 +120,4 @@ pam views:check
 pam views:check resources/admin-views 'App\Admin\Views'
 ```
 
-Compila todos os templates e imprime cada problema como `arquivo:linha: mensagem`; sai com `1` se algum falhar. Equivale a `vendor/bin/nimbus-views check`.
+Compila todos os templates e imprime cada problema como `arquivo:linha: mensagem`; sai com `1` se algum falhar. Equivale a `pam vendor/bin/nimbus-views check`.

@@ -105,7 +105,7 @@ $app->get('/reports', ReportController::class)->auth()->middleware('role_or_perm
 
 Cada verificação carrega papéis e permissões do sujeito uma vez por requisição; o resultado fica no escopo da requisição e não sobrevive a ela. Com um `Cache\Repository` compartilhado (Redis, banco), o resultado também fica no cache por `cacheSeconds` (300 por padrão) entre requisições e workers.
 
-Toda alteração feita por `Permissions` invalida os dois: a chave do cache compartilhado inclui uma versão que cada alteração incrementa. Alterações escritas direto nas tabelas precisam de `$permissions->forgetCachedPermissions()` ou `bin/nimbus permission:cache-reset`.
+Toda alteração feita por `Permissions` invalida os dois: a chave do cache compartilhado inclui uma versão que cada alteração incrementa. Alterações escritas direto nas tabelas precisam de `$permissions->forgetCachedPermissions()` ou `pam bin/nimbus permission:cache-reset`.
 
 ## Console
 

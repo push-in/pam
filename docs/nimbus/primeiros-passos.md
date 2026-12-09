@@ -25,7 +25,7 @@ Arquivos gerados:
 ```text
 index.php                           sobe o servidor: carrega bootstrap/app.php e chama listen()
 bootstrap/app.php                   monta e devolve o App, sem listen()
-bin/nimbus                          console: bin/nimbus tinker
+bin/nimbus                          console: pam bin/nimbus tinker
 routes.php                          todas as rotas
 app/Controllers/PingController.php
 database/{factories,migrations,seeders}/

@@ -1,4 +1,4 @@
-#!/usr/bin/env php
+#!/usr/bin/env pam
 <?php
 
 declare(strict_types=1);

@@ -49,8 +49,8 @@ names**: code that uses them keeps working once the package is required.
 
 ```bash
 pam composer require --dev pushinbr/nimbus-rector
-vendor/bin/nimbus-packages            # lists the packages the code uses and the missing ones
-vendor/bin/nimbus-packages --write    # adds the missing ones to composer.json
+pam vendor/bin/nimbus-packages            # lists the packages the code uses and the missing ones
+pam vendor/bin/nimbus-packages --write    # adds the missing ones to composer.json
 pam composer update
 ```
 
@@ -74,7 +74,7 @@ Or require everything 0.7 had with one package and trim later:
 
 ### 2. Rewrite the four calls that changed
 
-`vendor/bin/rector process` with `NimbusSetList::NIMBUS_08` (pushinbr/nimbus-rector 0.2)
+`pam vendor/bin/rector process` with `NimbusSetList::NIMBUS_08` (pushinbr/nimbus-rector 0.2)
 does these rewrites:
 
 | 0.7 | 0.8 |
@@ -116,7 +116,7 @@ apply. Each removed API needs a before/after snippet.
 
 Requirements: PHP >= ?, pushinbr/pam-contracts ^?, PAM runtime >= ?, pushinbr/arcano ^?.
 
-Automated part: `vendor/bin/rector process` with `NimbusSetList::UPGRADE_X_0` (if shipped).
+Automated part: `pam vendor/bin/rector process` with `NimbusSetList::UPGRADE_X_0` (if shipped).
 
 ### Removed APIs
 

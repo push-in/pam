@@ -299,7 +299,7 @@ Sequência de um pod que sai: o Kubernetes marca o pod como terminando e começa
 
 | Dado | Como | Teste de restauração |
 | --- | --- | --- |
-| PostgreSQL | Backup contínuo com WAL (pgBackRest, WAL-G ou o PITR do provedor) + `pg_dump` diário fora da região | Mensal: restaurar num banco novo, rodar `bin/migrate status` e as consultas críticas |
+| PostgreSQL | Backup contínuo com WAL (pgBackRest, WAL-G ou o PITR do provedor) + `pg_dump` diário fora da região | Mensal: restaurar num banco novo, rodar `pam bin/migrate status` e as consultas críticas |
 | MySQL | Binlog + snapshot (XtraBackup ou o do provedor) | Mensal, igual ao Postgres |
 | Redis | RDB/AOF só se ele guarda fila, sessão ou idempotência que não pode sumir; cache pode ser perdido | Subir uma réplica a partir do arquivo |
 | `storage`/arquivos | Object storage com versionamento e lifecycle; nunca só o `emptyDir` do pod | Baixar um objeto de uma versão antiga |

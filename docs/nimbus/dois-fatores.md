@@ -107,4 +107,4 @@ $twoFactor->useRecoveryCode('user:42', 'ABCD-EFGH-JKLM-NPQR');
 $twoFactor->disable('user:42');
 ```
 
-Desafios vencidos ficam na tabela até `bin/nimbus two-factor:prune` (agende diariamente).
+Desafios vencidos ficam na tabela até `pam bin/nimbus two-factor:prune` (agende diariamente).
