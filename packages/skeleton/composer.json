@@ -9,9 +9,9 @@
         "php",
         "skeleton"
     ],
-    "homepage": "https://pamphp.com/packages/skeleton/",
+    "homepage": "https://pamphp.com/packages/nimbus/",
     "support": {
-        "docs": "https://pamphp.com/packages/skeleton/",
+        "docs": "https://pamphp.com/packages/nimbus/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/nimbus-skeleton"
     },
@@ -43,6 +43,10 @@
         "sort-packages": true
     },
     "scripts": {
+        "dev": [
+            "Composer\\Config::disableProcessTimeout",
+            "pam dev index.php"
+        ],
         "test": "pam test . --phpunit -c phpunit.xml",
         "migrate": "@php bin/migrate",
         "seed": "@php bin/migrate seed",

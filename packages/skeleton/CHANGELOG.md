@@ -4,6 +4,17 @@ All notable changes to the Nimbus skeleton are documented in this file.
 
 ## Unreleased
 
+### Fixed
+- The README's "Start here" works as written with only PAM installed: it creates the project
+  with `pam composer create-project pushinbr/nimbus-skeleton my-app` (`pam init my-app` creates
+  the PAM CLI's smaller API starter, which has no `migrate` script), and `pam composer dev`
+  exists (it runs `pam dev index.php`, without Composer's process timeout).
+- `bin/nimbus` and `bin/migrate` start with `#!/usr/bin/env pam`, so they run directly where
+  PAM is the only PHP (the official installer puts only `pam` on `PATH`). The README runs them
+  as `pam bin/nimbus …`, which also works.
+- `homepage` and the documentation link point to the Nimbus page of pamphp.com instead of the
+  retired `pam-skeleton` guide.
+
 ## 0.5.0 - 2026-12-02
 
 ### Changed

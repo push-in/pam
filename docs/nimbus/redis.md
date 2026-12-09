@@ -60,6 +60,8 @@ $router->middleware('throttle:buck')->group(function ($router) { ... });
 - `Limit::none()` libera a requisição; `->response(fn (Request $r, Response $res, array $headers) => ...)` troca a resposta do `429`.
 - Acima do limite sai um `HttpException` `429` (`RateLimited`), no formato do renderer do app (`{"message": "Too Many Attempts."}` com o `LaravelErrorRenderer`).
 - Os contadores ficam no `Repository` de cache que o container tiver (`instance(Repository::class, ...)`), senão no `Cache::repository()`. Com `RedisCacheStore`, o limite vale para todos os workers e servidores.
+- Cada requisição conta e decide num passo só: o contador soma primeiro (`Repository::incrementWindow()`, um script Lua no `RedisCacheStore`) e a requisição passa só se o valor que ela recebeu está dentro do limite. Assim uma rajada concorrente não passa da checagem antes de ser contada: com `throttle(3, 1)`, 100 requisições simultâneas executam o handler 3 vezes, com 1 ou 8 workers. O primeiro hit abre a janela, e os seguintes nunca a estendem. Uma tentativa recusada também conta, como no `ThrottleRequestsWithRedis` do Laravel.
+- Um store de cache próprio conta de forma atômica se implementar `Nimbus\Cache\WindowCounter`; sem isso, o contador funciona, mas uma rajada concorrente pode ler o mesmo valor antes de somar.
 - Fora do HTTP, o mesmo `RateLimiter` tem `attempt()`, `hit()`, `tooManyAttempts()`, `remaining()`, `availableIn()` e `clear()`.
 
 ### Token bucket
@@ -130,6 +132,14 @@ $router->post('payments', [PaymentController::class, 'store'])
 
 Com `required: true` (padrão), a falta do cabeçalho responde `422`. A resposta repetida traz o cabeçalho `idempotency-replayed: true`. A mesma chave com outro método, caminho ou corpo responde `409` (`Conflict`), para que um cliente não reaproveite uma chave em outra operação.
 
+Enquanto a primeira requisição com uma chave roda, a chave fica reservada. Uma repetição que chega nesse meio-tempo (o duplo clique, o SDK que refaz) recebe `409` com `Retry-After: 1` e não executa o handler, como pede o draft da IETF `draft-ietf-httpapi-idempotency-key-header`. Depois, a repetição recebe a resposta gravada.
+
+- A reserva é um lease de `lockSeconds` (60 por padrão): um worker que morre no meio libera a chave quando o lease vence. Use um valor maior que o tempo do handler mais lento da rota.
+- Se o handler lançar exceção, a reserva é liberada e nada é gravado, então a próxima repetição executa de novo.
+- Se o cliente desconectar (o timeout de um SDK, por exemplo), o PAM cancela o handler no ponto em que ele estiver, e a chave fica reservada até o lease vencer: repetições recebem `409`. Depois do lease, uma repetição executa o handler de novo, e a primeira execução pode ter parado em qualquer ponto (o gateway pode ter cobrado). Por isso, repasse a mesma `Idempotency-Key` ao provedor de pagamento: os gateways aceitam chave de idempotência, e essa é a proteção para a repetição que chega depois do lease.
+- O `RedisIdempotencyStore` reserva com `SET NX EX` e libera só o próprio lease (compare-and-delete), entre todos os workers e servidores. O `MemoryIdempotencyStore` reserva só dentro do worker.
+- Um store próprio que não implemente `Nimbus\Idempotency\IdempotencyLock` continua funcionando sem reserva, e o middleware registra um aviso ao ser criado: repetições concorrentes podem executar o handler de novo.
+
 ## Stores próprios
 
 Os três middlewares recebem o store por interface. Para guardar em outro lugar, implemente:
@@ -139,5 +149,6 @@ Os três middlewares recebem o store por interface. Para guardar em outro lugar,
 | `Nimbus\RateLimit\RateLimitStore` | `consume(string $key, int $requestsPerSecond, int $capacity, float $now): RateLimitDecision` |
 | `Nimbus\Cache\ResponseCacheStore` | `get(string $key, int $now): ?CacheRecord`, `put(string $key, CacheRecord $record)`, `forget(string $key)` |
 | `Nimbus\Idempotency\IdempotencyStore` | `get(string $key, int $now): ?IdempotencyRecord`, `put(string $key, IdempotencyRecord $record)` |
+| `Nimbus\Idempotency\IdempotencyLock` (opcional, no mesmo store) | `acquire(string $key, int $leaseSeconds): ?string`, `release(string $key, string $token)` |
 
 `RateLimitDecision` traz `allowed`, `limit`, `remaining` e `retryAfterSeconds`, que viram os cabeçalhos da resposta. `consume()` precisa ser atômico entre workers; um `get` seguido de `put` deixa passar requisições a mais sob concorrência. `get()` dos outros dois devolve `null` para registros vencidos (`expiresAt` menor que `$now`).

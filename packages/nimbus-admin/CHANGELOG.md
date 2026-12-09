@@ -4,7 +4,22 @@ All notable changes to `pushinbr/nimbus-admin` are documented here. The package 
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
-## Unreleased
+## 0.8.3 - 2026-12-09
+
+### Security
+
+- Resources of the same entity no longer share their fields. The panel built every resource's
+  fields from the same `AdminField` objects, which it keeps for the worker's life, so in the
+  persistent PAM runtime a resource that showed fields again or lifted `readonly()` changed
+  the other resources of the entity too: once anyone opened such a resource, a restricted
+  resource listed and searched `api_token` and `totp_secret` values and wrote them on save,
+  and any field another resource made writable (a `role` the support resource shows
+  read-only) could be written through the restricted resource. Each resource now gets its own
+  copies of the default fields. Credentials are no longer panel fields at all, and saving
+  checks again that no credential is written, whatever a resource changes in its fields, then
+  or later. PHP-FPM, which builds the panel on every request, was not affected. Panels that
+  ran 0.8.2 or earlier with two resources over one entity, one of them showing fields again,
+  should rotate the API tokens and two-factor secrets of that entity.
 
 ## 0.8.2 - 2026-12-08
 

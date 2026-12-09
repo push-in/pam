@@ -1,8 +1,17 @@
 # Nimbus versioning, deprecation and support policy
 
 This policy takes effect with Nimbus 1.0.0. Until then the 0.x line follows
-the same rules except that a minor release may still change public API, always
-recorded in `CHANGELOG.md` and `UPGRADE.md`.
+the same rules, with two exceptions:
+
+- a minor release may still change public API, always recorded in
+  `CHANGELOG.md` and `UPGRADE.md`;
+- a patch release may add public API when a bug or security fix needs it, as
+  long as it only adds (a new, separate interface, a member of a `final`
+  class, an optional trailing parameter), changes no existing signature,
+  breaks no implementer and passes `composer api:compat`. Its changelog entry
+  is under "Fixed" or "Security" and names the new API. On 0.x, Composer's
+  `^0.8` does not accept 0.9.0, so a minor would keep such a fix from every
+  package and application that requires `^0.8`.
 
 ## Semantic Versioning
 
@@ -57,7 +66,7 @@ Inventory of the core by namespace (public symbols in `api-surface.json` / `@int
 | --- | ---: | ---: |
 | `Nimbus` | 8 | 7 |
 | `Nimbus\Auth` | 41 | 2 |
-| `Nimbus\Cache` | 13 | 0 |
+| `Nimbus\Cache` | 14 | 0 |
 | `Nimbus\Config` | 4 | 0 |
 | `Nimbus\Console` | 3 | 1 |
 | `Nimbus\Console\Commands` | 0 | 10 |
@@ -68,7 +77,7 @@ Inventory of the core by namespace (public symbols in `api-surface.json` / `@int
 | `Nimbus\Health` | 6 | 0 |
 | `Nimbus\Http` | 19 | 0 |
 | `Nimbus\Http\Client` | 13 | 0 |
-| `Nimbus\Idempotency` | 3 | 0 |
+| `Nimbus\Idempotency` | 4 | 0 |
 | `Nimbus\Jobs` | 19 | 0 |
 | `Nimbus\Lifecycle` | 1 | 0 |
 | `Nimbus\Mail` | 3 | 0 |

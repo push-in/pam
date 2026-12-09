@@ -61,6 +61,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Cache\Store`](#nimbuscachestore)
 - [`Nimbus\Cache\TagSet`](#nimbuscachetagset)
 - [`Nimbus\Cache\TaggedCache`](#nimbuscachetaggedcache)
+- [`Nimbus\Cache\WindowCounter`](#nimbuscachewindowcounter)
 - [`Nimbus\Config\ConfigDefinition`](#nimbusconfigconfigdefinition)
 - [`Nimbus\Config\ConfigType`](#nimbusconfigconfigtype)
 - [`Nimbus\Config\Configuration`](#nimbusconfigconfiguration)
@@ -139,6 +140,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Http\ResourceCollection`](#nimbushttpresourcecollection)
 - [`Nimbus\Http\Responsable`](#nimbushttpresponsable)
 - [`Nimbus\Http\ResponseSnapshot`](#nimbushttpresponsesnapshot)
+- [`Nimbus\Idempotency\IdempotencyLock`](#nimbusidempotencyidempotencylock)
 - [`Nimbus\Idempotency\IdempotencyRecord`](#nimbusidempotencyidempotencyrecord)
 - [`Nimbus\Idempotency\IdempotencyStore`](#nimbusidempotencyidempotencystore)
 - [`Nimbus\Idempotency\MemoryIdempotencyStore`](#nimbusidempotencymemoryidempotencystore)
@@ -1036,7 +1038,7 @@ final class Nimbus\Cache\MemoryResponseCacheStore implements Nimbus\Cache\Respon
 ## `Nimbus\Cache\MemoryStore`
 
 ```php
-final class Nimbus\Cache\MemoryStore implements Nimbus\Cache\Store
+final class Nimbus\Cache\MemoryStore implements Nimbus\Cache\Store, Nimbus\Cache\WindowCounter
 ```
 
 ### Methods
@@ -1047,6 +1049,7 @@ final class Nimbus\Cache\MemoryStore implements Nimbus\Cache\Store
 - `public forget(string $key): void`
 - `public get(string $key): mixed`
 - `public increment(string $key, int $by = 1): int`
+- `public incrementWindow(string $key, int $by, int $seconds): int`
 - `public put(string $key, mixed $value, ?int $seconds = null): void`
 
 ## `Nimbus\Cache\Repository`
@@ -1066,6 +1069,7 @@ class Nimbus\Cache\Repository
 - `public get(string $key, mixed $default = null): mixed`
 - `public has(string $key): bool`
 - `public increment(string $key, int $by = 1): int`
+- `public incrementWindow(string $key, int $by, int $seconds): int`
 - `public lock(string $name, int $seconds = 0, ?string $owner = null): Nimbus\Cache\Lock`
 - `public pull(string $key, mixed $default = null): mixed`
 - `public put(string $key, mixed $value, DateTimeInterface|int|null $ttl = null): void`
@@ -1126,6 +1130,16 @@ final class Nimbus\Cache\TaggedCache extends Nimbus\Cache\Repository
 - `public __construct(Nimbus\Cache\Store $store, Nimbus\Cache\TagSet $tags): mixed`
 - `public flush(): void`
 - `public tags(array|string $tags): self`
+
+## `Nimbus\Cache\WindowCounter`
+
+```php
+abstract interface Nimbus\Cache\WindowCounter
+```
+
+### Methods
+
+- `public incrementWindow(string $key, int $by, int $seconds): int`
 
 ## `Nimbus\Config\ConfigDefinition`
 
@@ -2178,7 +2192,7 @@ final readonly class Nimbus\Http\CookieCodec
 
 ### Methods
 
-- `public __construct(Nimbus\Security\Crypt $crypt, string $key): mixed`
+- `public __construct(Nimbus\Security\Crypt $crypt, string $key, array $previousKeys = []): mixed`
 - `public decrypt(string $name, string $payload): ?string`
 - `public encrypt(string $name, string $value): string`
 - `public static fromEnvironment(): self`
@@ -2440,6 +2454,17 @@ final readonly class Nimbus\Http\ResponseSnapshot
 - `public static capture(Pam\Http\Response $response): self`
 - `public restore(Pam\Http\Response $response): Pam\Http\Response`
 
+## `Nimbus\Idempotency\IdempotencyLock`
+
+```php
+abstract interface Nimbus\Idempotency\IdempotencyLock
+```
+
+### Methods
+
+- `public acquire(string $key, int $leaseSeconds): ?string`
+- `public release(string $key, string $token): void`
+
 ## `Nimbus\Idempotency\IdempotencyRecord`
 
 ```php
@@ -2470,14 +2495,16 @@ abstract interface Nimbus\Idempotency\IdempotencyStore
 ## `Nimbus\Idempotency\MemoryIdempotencyStore`
 
 ```php
-final class Nimbus\Idempotency\MemoryIdempotencyStore implements Nimbus\Idempotency\IdempotencyStore
+final class Nimbus\Idempotency\MemoryIdempotencyStore implements Nimbus\Idempotency\IdempotencyLock, Nimbus\Idempotency\IdempotencyStore
 ```
 
 ### Methods
 
 - `public __construct(int $maximumRecords = 10000): mixed`
+- `public acquire(string $key, int $leaseSeconds): ?string`
 - `public get(string $key, int $now): ?Nimbus\Idempotency\IdempotencyRecord`
 - `public put(string $key, Nimbus\Idempotency\IdempotencyRecord $record): void`
+- `public release(string $key, string $token): void`
 
 ## `Nimbus\Jobs\DatabaseJobQueue`
 
@@ -3073,7 +3100,7 @@ final readonly class Nimbus\Middleware\IdempotencyMiddleware implements Pam\Cont
 
 ### Methods
 
-- `public __construct(Nimbus\Idempotency\IdempotencyStore $store, int $ttlSeconds = 86400, bool $required = true, ?Nimbus\Container\Container $container = null): mixed`
+- `public __construct(Nimbus\Idempotency\IdempotencyStore $store, int $ttlSeconds = 86400, bool $required = true, ?Nimbus\Container\Container $container = null, int $lockSeconds = 60): mixed`
 - `public process(Pam\Http\Request $request, Pam\Http\Response $response, Pam\Contracts\Http\RequestHandlerInterface $next): Pam\Http\Response`
 
 ## `Nimbus\Middleware\MethodOverrideMiddleware`

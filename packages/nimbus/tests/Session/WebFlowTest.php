@@ -186,6 +186,56 @@ final class WebFlowTest extends TestCase
         new Cookie('a', 'b', sameSite: 'None', secure: false);
     }
 
+    public function testAValueTheApplicationEncryptsCannotPassForACookie(): void
+    {
+        $key = random_bytes(32);
+        $crypt = new Crypt($key);
+        $codec = new CookieCodec($crypt, $key);
+        // The application encrypts a value its user chose with its own Crypt (an id in a URL,
+        // say): before, sha256(name) . value decrypted as a valid "prefs" cookie.
+        $oracle = $crypt->encrypt(hash('sha256', 'prefs', true) . 'role=admin');
+
+        self::assertNull($codec->decrypt('prefs', $oracle));
+        self::assertNull($codec->decrypt('prefs', $crypt->encrypt('role=admin')));
+        self::assertSame('ok', $codec->decrypt('prefs', $codec->encrypt('prefs', 'ok')));
+        self::assertNull($codec->decrypt('other', $codec->encrypt('prefs', 'ok')), 'still bound to the name');
+    }
+
+    public function testCookiesFromEnvironmentUseTheirOwnKeysAndSurviveARotation(): void
+    {
+        $old = random_bytes(32);
+        $new = random_bytes(32);
+        $environment = ['APP_KEY' => getenv('APP_KEY'), 'APP_PREVIOUS_KEYS' => getenv('APP_PREVIOUS_KEYS')];
+        try {
+            putenv('APP_KEY=base64:' . base64_encode($old));
+            putenv('APP_PREVIOUS_KEYS');
+            $before = CookieCodec::fromEnvironment();
+            $written = $before->encrypt('prefs', 'compact');
+            self::assertNull(self::decryptOrNull(Crypt::fromEnvironment(), $written), "the application's Crypt cannot read a cookie");
+            self::assertNull($before->decrypt('prefs', Crypt::fromEnvironment()->encrypt('compact')));
+
+            putenv('APP_KEY=base64:' . base64_encode($new));
+            putenv('APP_PREVIOUS_KEYS=base64:' . base64_encode($old));
+            $after = CookieCodec::fromEnvironment();
+            self::assertSame('compact', $after->decrypt('prefs', $written), 'a cookie written before the rotation still reads');
+            self::assertSame('wide', $after->decrypt('prefs', $after->encrypt('prefs', 'wide')));
+            self::assertNull($before->decrypt('prefs', $after->encrypt('prefs', 'wide')), 'the old key cannot read new cookies');
+        } finally {
+            foreach ($environment as $name => $value) {
+                putenv($value === false ? $name : "{$name}={$value}");
+            }
+        }
+    }
+
+    private static function decryptOrNull(Crypt $crypt, string $payload): ?string
+    {
+        try {
+            return $crypt->decrypt($payload);
+        } catch (\Nimbus\Security\DecryptException) {
+            return null;
+        }
+    }
+
     public function testRedirectBackIgnoresForeignReferers(): void
     {
         $request = new Request('POST', '/x', [], ['referer' => ['https://evil.test/a'], 'host' => ['app.test']], '');
