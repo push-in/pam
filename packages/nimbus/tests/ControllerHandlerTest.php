@@ -24,14 +24,14 @@ final class ControllerHandlerTest extends TestCase
             '/acme/login',
             [],
             ['content-type' => ['application/json']],
-            '{"email":"dev@pam.dev"}',
+            '{"email":"dev@example.com"}',
         );
 
         $export = $app->handle($request, new Response())->export();
 
         self::assertSame(200, $export['status']);
         self::assertSame(
-            ['message' => 'authenticated:dev@pam.dev', 'tenant' => 'acme'],
+            ['message' => 'authenticated:dev@example.com', 'tenant' => 'acme'],
             json_decode($export['body'], true, 512, JSON_THROW_ON_ERROR),
         );
     }

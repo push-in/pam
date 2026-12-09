@@ -1,6 +1,6 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://pam.dev/schemas/product-snapshot-v1.json",
+    "$id": "https://pamphp.com/schemas/product-snapshot.schema.json",
     "title": "PAM Product Snapshot v1",
     "type": "object",
     "additionalProperties": false,

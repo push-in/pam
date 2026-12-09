@@ -45,15 +45,15 @@ final class LaravelParityTest extends TestCase
     public function testJsonEncodingDefaultsToUnescapedUnicodeAndSwitchesToLaravelBytes(): void
     {
         $app = new App(discoverPackages: false);
-        $app->get('/city', static fn (): array => ['city' => 'São Paulo', 'url' => 'https://pam.dev/a']);
+        $app->get('/city', static fn (): array => ['city' => 'São Paulo', 'url' => 'https://example.com/a']);
         $app->get('/resource', static fn (): JsonResource => new ParityCityResource('São Paulo'));
         $client = new TestClient($app);
 
-        self::assertSame('{"city":"São Paulo","url":"https:\/\/pam.dev\/a"}', $client->get('/city')->body());
+        self::assertSame('{"city":"São Paulo","url":"https:\/\/example.com\/a"}', $client->get('/city')->body());
         self::assertSame('application/json; charset=utf-8', $client->get('/city')->header('content-type'));
 
         JsonEncoding::use(JsonEncoding::LARAVEL);
-        self::assertSame('{"city":"S\\u00e3o Paulo","url":"https:\/\/pam.dev\/a"}', $client->get('/city')->body());
+        self::assertSame('{"city":"S\\u00e3o Paulo","url":"https:\/\/example.com\/a"}', $client->get('/city')->body());
         self::assertSame('{"data":{"city":"S\\u00e3o Paulo"}}', $client->get('/resource')->body());
 
         $app2 = new App(discoverPackages: false);

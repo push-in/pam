@@ -69,10 +69,10 @@ app/packages/contracts/bin/theme-css.php - 1fd13d49a932a88d61b34e61770281e0
 app/packages/contracts/composer.json - b41e1ffe0f3b419001efebf74e45573c
 app/packages/contracts/design-tokens.json - 74aa524400eef9ed8bafec8423caa1d1
 app/packages/contracts/schema/
-app/packages/contracts/schema/product-design-tokens.schema.json - 86070935036a46cf876ed00bce2814d8
-app/packages/contracts/schema/product-mutation-receipt.schema.json - c333e405dcb30bf240eaa94e3a421cda
-app/packages/contracts/schema/product-mutation.schema.json - 75b0034bf94c751bd1d31378572bcbfa
-app/packages/contracts/schema/product-snapshot.schema.json - b068188bd236e95c024c09cc8de775af
+app/packages/contracts/schema/product-design-tokens.schema.json - 3e18d9c1e6f2df8f8f4bb3b976079e37
+app/packages/contracts/schema/product-mutation-receipt.schema.json - 152d27a6a713ff717cd4fbc19b165b38
+app/packages/contracts/schema/product-mutation.schema.json - 12cb7fb8035cf876e7ddf10de3c98b62
+app/packages/contracts/schema/product-snapshot.schema.json - 03f68cd1eaa6a1dbb0bc73030223a42e
 app/packages/contracts/src/
 app/packages/contracts/src/ContractVersion.php - 594e87a4171c0be14784f371650282b6
 app/packages/contracts/src/MutationDeliveryState.php - 7a3d10673654c887932bc90f61570f2f

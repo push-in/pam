@@ -9,6 +9,8 @@ use Pam\Contracts\Http\RequestHandlerInterface;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use Nimbus\Http\ClientIpResolver;
+use Nimbus\Http\JsonEncoding;
+use Nimbus\Http\ProblemCode;
 use Nimbus\RateLimit\MemoryRateLimitStore;
 use Nimbus\RateLimit\RateLimitStore;
 
@@ -54,14 +56,17 @@ final class RateLimitMiddleware implements MiddlewareInterface
             ->header('x-ratelimit-limit', (string) $decision->limit)
             ->header('x-ratelimit-remaining', (string) $decision->remaining);
         if (!$decision->allowed) {
-            return $response
-                ->header('retry-after', (string) $decision->retryAfterSeconds)
-                ->json([
-                    'type' => 'https://pam.dev/problems/6',
+            return JsonEncoding::respond(
+                $response->header('retry-after', (string) $decision->retryAfterSeconds),
+                [
+                    'type' => ProblemCode::RateLimited->type(),
                     'title' => 'Too Many Requests',
                     'status' => 429,
-                    'code' => 6,
-                ], 429);
+                    'code' => ProblemCode::RateLimited->value,
+                ],
+                429,
+                contentType: 'application/problem+json; charset=utf-8',
+            );
         }
         return $next->handle($request, $response);
     }

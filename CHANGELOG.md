@@ -48,6 +48,13 @@
   answer `PAM-E005` with the package they need and the `pam init --template` that creates such
   a project; inside a project without the package, with `pam composer install` or
   `pam composer require`.
+- **Security:** the JSON Schemas name `https://pamphp.com/schemas/<file>` as their `$id`: the CLI
+  catalog schema (`pam catalog --compat-schema`), the schemas in `docs/schemas` and the four that
+  `pam init --template product` writes to `packages/contracts/schema`. They named a `.dev` domain
+  the project never registered, so whoever registered it would have controlled what an editor or
+  validator that resolves `$id` fetched. A test in the repository now fails on that name outside the
+  changelogs. Projects made with the product template can change the `$id` of their four schemas the
+  same way; nothing reads it at run time.
 
 ## 2.2.31 - 2026-12-09
 

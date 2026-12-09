@@ -11,7 +11,7 @@ use Pam\Http\Response;
  * The default renderer: RFC 9457 `application/problem+json` with the integer Nimbus `code`.
  *
  * ```json
- * {"type": "https://pam.dev/problems/4", "title": "Route not found.", "status": 404, "code": 4}
+ * {"type": "https://pamphp.com/problems/not-found/", "title": "Route not found.", "status": 404, "code": 4}
  * ```
  */
 final readonly class ProblemDetailsRenderer implements ErrorRenderer
@@ -22,7 +22,7 @@ final readonly class ProblemDetailsRenderer implements ErrorRenderer
             $response,
             [
                 ...$error->details,
-                'type' => 'https://pam.dev/problems/' . $error->problemCode->value,
+                'type' => $error->problemCode->type(),
                 'title' => $error->getMessage(),
                 'status' => $error->status,
                 'code' => $error->problemCode->value,

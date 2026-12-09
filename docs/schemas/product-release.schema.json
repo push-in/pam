@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pam.dev/schemas/product-release-v1.json",
+  "$id": "https://pamphp.com/schemas/product-release.schema.json",
   "title": "PAM Product Release Manifest v1",
   "type": "object",
   "additionalProperties": false,

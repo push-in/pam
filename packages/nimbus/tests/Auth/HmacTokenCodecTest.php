@@ -56,7 +56,7 @@ final class HmacTokenCodecTest extends TestCase
         $token = self::codec($time)->issue('user-42', []);
         $other = new HmacTokenCodec(
             str_repeat('s', 32),
-            'https://other.pam.dev',
+            'https://other.example',
             'other-api',
             clock: static function () use (&$time): int {
                 return $time;
@@ -69,7 +69,7 @@ final class HmacTokenCodecTest extends TestCase
     public function testItRequiresAProductionLengthSecret(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        new HmacTokenCodec('short', 'https://issuer.pam.dev', 'pam-api');
+        new HmacTokenCodec('short', 'https://issuer.example', 'pam-api');
     }
 
     public function testItRotatesKeysWithoutAcceptingUnknownKeyIdentifiers(): void
@@ -77,14 +77,14 @@ final class HmacTokenCodecTest extends TestCase
         $time = 1_800_000_000;
         $old = new HmacTokenCodec(
             str_repeat('o', 32),
-            'https://issuer.pam.dev',
+            'https://issuer.example',
             'pam-api',
             clock: static fn (): int => $time,
             keyIdentifier: '2026-01',
         );
         $new = new HmacTokenCodec(
             str_repeat('n', 32),
-            'https://issuer.pam.dev',
+            'https://issuer.example',
             'pam-api',
             clock: static fn (): int => $time,
             keyIdentifier: '2026-02',
@@ -121,7 +121,7 @@ final class HmacTokenCodecTest extends TestCase
     {
         return new HmacTokenCodec(
             str_repeat('s', 32),
-            'https://issuer.pam.dev',
+            'https://issuer.example',
             'pam-api',
             clock: static function () use (&$time): int {
                 return $time;
