@@ -2,13 +2,19 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -232,6 +238,221 @@ Route::get('/state/{value}', static function (string $value): array {
 Route::get('/state', static fn (): array => [
     'leaked' => app()->bound('pam.smoke.request-value')
         || app()->bound('pam.smoke.concurrent-value'),
+]);
+
+// The application object itself (the App facade, app('app') and an injected
+// Application) is the request's too: what a request binds or sets as its
+// locale through it is gone for the next one.
+Route::get('/application-state/{value}', static function (Application $application, string $value): array {
+    $binding = app('app');
+    if (!$binding instanceof Application) {
+        throw new UnexpectedValueException('The app binding is not an application.');
+    }
+    App::instance('pam.smoke.facade-value', $value);
+    $binding->instance('pam.smoke.binding-value', $value);
+    $application->instance('pam.smoke.injected-value', $value);
+
+    return [
+        'facade' => App::make('pam.smoke.facade-value'),
+        'binding' => $binding->make('pam.smoke.binding-value'),
+        'injected' => $application->make('pam.smoke.injected-value'),
+    ];
+});
+
+Route::get('/application-state', static fn (): array => [
+    'leaked' => array_values(array_filter(
+        ['pam.smoke.facade-value', 'pam.smoke.binding-value', 'pam.smoke.injected-value'],
+        static fn (string $key): bool => app()->bound($key),
+    )),
+    'sandbox' => App::getFacadeRoot() === app()
+        && app('app') === app()
+        && app(Application::class) === app()
+        && app(\Illuminate\Container\Container::class) === app(),
+]);
+
+Route::get('/port', static fn (Request $request): array => [
+    'port' => $request->getPort(),
+    'url' => url('/next'),
+]);
+
+// Without the session middleware, the session store is the one the
+// previous request used.
+Route::get('/session-id', static fn (): array => [
+    'id' => app(\Illuminate\Contracts\Session\Session::class)->getId(),
+]);
+
+// The API group has no cookie middleware, so a cookie queued here is never
+// sent with this response.
+Route::get('/queued-cookie/{value}', static function (string $value): array {
+    Cookie::queue('pam_queued', $value, 5);
+
+    return ['queued' => Cookie::hasQueued('pam_queued')];
+});
+
+// Transactions a request leaves open on the connection the worker shares:
+// returned before its commit, failed after beginTransaction(), and with the
+// connection lost, so that the rollback after the request fails as well.
+Route::post('/transaction/left-open', static function (): array {
+    DB::beginTransaction();
+    DB::table('pam_items')->insert(['value' => 'left-open', 'created_at' => now(), 'updated_at' => now()]);
+
+    return ['level' => DB::transactionLevel()];
+});
+
+Route::post('/transaction/failed', static function (): never {
+    DB::beginTransaction();
+    DB::table('pam_items')->insert(['value' => 'failed', 'created_at' => now(), 'updated_at' => now()]);
+
+    throw new RuntimeException('The request failed inside its transaction.');
+});
+
+Route::post('/transaction/lost', static function (): array {
+    DB::beginTransaction();
+    DB::table('pam_items')->insert(['value' => 'lost', 'created_at' => now(), 'updated_at' => now()]);
+    // The server goes away: the session, and its transaction, end with it.
+    (new ReflectionProperty(\Illuminate\Database\Connection::class, 'pdo'))->setValue(
+        DB::connection(),
+        new class () {
+            public function inTransaction(): bool
+            {
+                throw new PDOException('SQLSTATE[08006] [7] no connection to the server');
+            }
+        },
+    );
+
+    return ['level' => DB::transactionLevel()];
+});
+
+Route::get('/transaction', static fn (): array => [
+    'level' => DB::transactionLevel(),
+    'values' => DB::table('pam_items')->orderBy('id')->pluck('value')->all(),
+]);
+
+// A transaction left open with work for its commit, and an after-rollback
+// callback that throws: the rollback after the request fails, and the
+// abandoned transaction's after-commit work must never run, not even when a
+// later request commits on the same connection.
+Route::post('/transaction/abandoned', static function (): array {
+    Cache::forget('pam_abandoned_after_commit');
+    DB::beginTransaction();
+    DB::afterCommit(static function (): void {
+        Cache::put('pam_abandoned_after_commit', 'ran');
+    });
+    DB::afterRollBack(static function (): never {
+        throw new RuntimeException('The after-rollback callback failed.');
+    });
+
+    return ['level' => DB::transactionLevel()];
+});
+
+Route::post('/transaction/committed-after-abandoned', static function (): array {
+    DB::transaction(static fn (): int => DB::table('pam_items')->count());
+
+    return ['abandoned_after_commit' => Cache::get('pam_abandoned_after_commit')];
+});
+
+// A query listener a request registers hears that request's queries, never
+// the next request's SQL and bindings. What it heard goes to the array cache
+// store, which every request of the worker shares.
+Route::get('/query-listener/listen', static function (): array {
+    Cache::forget('pam_heard_queries');
+    Event::listen(QueryExecuted::class, static function (QueryExecuted $query): void {
+        $heard = Cache::get('pam_heard_queries', []);
+        $heard = is_array($heard) ? $heard : [];
+        $heard[] = $query->sql . ' ' . json_encode($query->bindings);
+        Cache::put('pam_heard_queries', $heard);
+    });
+    DB::table('pam_items')->where('value', 'heard-by-its-own-request')->count();
+
+    return ['listening' => true];
+});
+
+Route::get('/query-listener/query/{value}', static fn (string $value): array => [
+    'count' => DB::table('pam_items')->where('value', $value)->count(),
+]);
+
+Route::get('/query-listener/heard', static fn (): array => [
+    'heard' => Cache::get('pam_heard_queries', []),
+]);
+
+// A request with a query listener of its own leaves a transaction whose
+// rollback fails, so the bridge closes the connection. Services made before
+// keep the connection object (here the database queue; in an app also the
+// database session handler): they must go on using the connection every
+// request shares, with the current request's event dispatcher.
+Route::post('/query-listener/listen-and-abandon', static function (): array {
+    Cache::forget('pam_heard_queries');
+    Event::listen(QueryExecuted::class, static function (QueryExecuted $query): void {
+        $heard = Cache::get('pam_heard_queries', []);
+        $heard = is_array($heard) ? $heard : [];
+        $heard[] = $query->sql . ' ' . json_encode($query->bindings);
+        Cache::put('pam_heard_queries', $heard);
+    });
+    DB::beginTransaction();
+    DB::afterRollBack(static function (): never {
+        throw new RuntimeException('The after-rollback callback failed.');
+    });
+
+    return ['level' => DB::transactionLevel()];
+});
+
+// A job pushed inside a transaction that rolls back is never queued.
+Route::post('/queue/push-and-roll-back/{queue}', static function (string $queue): array {
+    try {
+        DB::transaction(static function () use ($queue): never {
+            Queue::connection('database')->pushRaw('{}', $queue);
+
+            throw new RuntimeException('Roll the transaction back.');
+        });
+    } catch (RuntimeException) {
+        // Expected: the transaction rolled back.
+    }
+
+    return ['jobs' => DB::table('jobs')->where('queue', $queue)->count()];
+});
+
+// Every request's database connections report their transactions to the
+// manager that after-commit events wait on: an event dispatched in a
+// transaction reaches its listeners once that transaction commits, and never
+// when it rolls back.
+Route::get('/after-commit', static function (): array {
+    $delivered = [];
+    Event::listen(
+        PamLaravelAfterCommitEvent::class,
+        static function (PamLaravelAfterCommitEvent $event) use (&$delivered): void {
+            $delivered[] = $event->transaction . '@' . DB::transactionLevel();
+        },
+    );
+
+    try {
+        DB::transaction(static function (): void {
+            Event::dispatch(new PamLaravelAfterCommitEvent('rolled-back'));
+
+            throw new RuntimeException('roll back');
+        });
+    } catch (RuntimeException) {
+    }
+    DB::transaction(static function (): void {
+        Event::dispatch(new PamLaravelAfterCommitEvent('committed'));
+    });
+
+    return ['delivered' => $delivered];
+});
+
+Route::get('/application-locale/{locale}', static function (string $locale): array {
+    App::setLocale($locale);
+
+    return [
+        'application' => App::getLocale(),
+        'translator' => trans()->getLocale(),
+        'carbon' => Carbon::getLocale(),
+    ];
+});
+
+Route::get('/application-locale', static fn (): array => [
+    'application' => App::getLocale(),
+    'translator' => trans()->getLocale(),
+    'carbon' => Carbon::getLocale(),
 ]);
 
 Route::get('/hold/{value}', static function (string $value): array {

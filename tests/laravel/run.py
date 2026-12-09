@@ -8,10 +8,16 @@ Requires `$PAM_BIN composer install --working-dir=compat/laravel-smoke
 --no-interaction --prefer-dist` first. PAM_LARAVEL_COMPAT_ROOT overrides the
 Laravel app root. Only throwaway SQLite files (or :memory:) in temp dirs are
 used; inherited DB_*/REDIS_* variables are dropped so no real database can be
-reached. Servers bind 127.0.0.1 on free ports and are stopped by exact PID.
+reached. PAM_LARAVEL_DATABASE_URLS opts into throwaway server databases as
+well: space-separated Laravel database URLs whose scheme names the connection
+(`mysql://root:pam@127.0.0.1:3306/pam pgsql://pam:pam@127.0.0.1:5432/pam`), on
+a loopback address or a Unix socket only. The scenarios that run on them start
+with `migrate:fresh`, which drops every table. Servers bind 127.0.0.1 on free
+ports and are stopped by exact PID.
 Prints one PASS/FAIL line per scenario; exits 1 on any failure.
 """
 
+import ipaddress
 import json
 import os
 import shutil
@@ -22,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 APP_KEY = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
@@ -71,7 +78,31 @@ def laravel_env(database, observers):
             "PULSE_ENABLED": "true" if observers else "false",
         }
     )
+    if "://" in str(database):
+        del env["DB_DATABASE"]
+        env["DB_CONNECTION"] = urllib.parse.urlsplit(str(database)).scheme
+        env["DB_URL"] = str(database)
     return env
+
+
+def is_local_server(host):
+    if host == "localhost" or host.startswith("/"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def database_urls():
+    # The scenarios drop every table of these databases, so only a server on
+    # this machine is accepted: a loopback address or a Unix socket path.
+    urls = os.environ.get("PAM_LARAVEL_DATABASE_URLS", "").split()
+    for url in urls:
+        host = urllib.parse.unquote(urllib.parse.urlsplit(url).hostname or "")
+        if not is_local_server(host):
+            sys.exit(f"PAM_LARAVEL_DATABASE_URLS accepts only loopback or Unix socket servers, not {host or url}")
+    return urls
 
 
 def run_artisan(root, database, arguments):
@@ -134,6 +165,26 @@ def response_cookies(response):
     return cookies
 
 
+def request_without_host(port, path):
+    # HTTP/1.0 lets a client (a load balancer's health check) omit Host.
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+        stream.settimeout(5)
+        stream.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+        chunks = []
+        while True:
+            chunk = stream.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8")
+
+
+def has_livewire_script(body):
+    # Livewire injects its script tag into a page with a component (minified
+    # unless APP_DEBUG is on).
+    return "/livewire.min.js" in body or "/livewire.js" in body
+
+
 def resident_bytes(pid):
     with open(f"/proc/{pid}/status") as status:
         for line in status:
@@ -149,7 +200,9 @@ def free_port():
 
 
 class LaravelProcess:
-    def __init__(self, max_response_bytes=None, observers=False):
+    def __init__(
+        self, max_response_bytes=None, observers=False, session_driver=None, extra_env=None, database=None
+    ):
         root = laravel_root()
         check(
             (root / "vendor/autoload.php").is_file(),
@@ -163,17 +216,30 @@ class LaravelProcess:
         self.log = Path(tempfile.mkstemp(prefix="pam-laravel-stderr-", suffix=".log")[1])
         self.child = None
         try:
-            self.database = self.storage / "observers.sqlite" if observers else None
+            # database: None (SQLite in memory, unless the observers or the
+            # session need tables), True (a migrated SQLite file), or a URL of
+            # PAM_LARAVEL_DATABASE_URLS.
+            if database is None and (observers or session_driver == "database"):
+                database = True
+            self.database = self.storage / "pam.sqlite" if database is True else database
             if self.database is not None:
-                self.database.touch()
-                for arguments in (
-                    ["migrate", "--force", "--no-interaction"],
-                    ["migrate", "--path=vendor/laravel/telescope/database/migrations", "--force", "--no-interaction"],
-                    ["migrate", "--path=vendor/laravel/pulse/database/migrations", "--force", "--no-interaction"],
-                ):
+                if database is True:
+                    self.database.touch()
+                    migrations = [["migrate", "--force", "--no-interaction"]]
+                else:
+                    migrations = [["migrate:fresh", "--force", "--no-interaction"]]
+                if observers:
+                    migrations += [
+                        ["migrate", "--path=vendor/laravel/telescope/database/migrations", "--force", "--no-interaction"],
+                        ["migrate", "--path=vendor/laravel/pulse/database/migrations", "--force", "--no-interaction"],
+                    ]
+                for arguments in migrations:
                     migration = run_artisan(root, self.database, arguments)
                     check(migration.returncode == 0, out(migration))
             env = laravel_env(self.database if self.database is not None else ":memory:", observers)
+            if session_driver is not None:
+                env["SESSION_DRIVER"] = session_driver
+            env.update(extra_env or {})
             env["PAM_LARAVEL_SMOKE_PORT"] = str(self.port)
             env["PAM_LARAVEL_STORAGE_PATH"] = str(self.storage)
             if optional_packages:
@@ -594,6 +660,377 @@ def serves_laravel_with_isolated_requests_and_bounded_memory():
         pam.stop()
 
 
+def isolates_state_set_through_the_application_object():
+    # The App facade, app('app') and an injected Application resolve to the
+    # request's sandbox, not to the root application every request is cloned
+    # from: what one request binds there, or sets as its locale, is gone for
+    # the next request (another client, no cookie).
+    with LaravelProcess() as pam:
+        port = pam.port
+        stored = request(port, "GET", "/api/application-state/tenant-a")
+        check(
+            '{"facade":"tenant-a","binding":"tenant-a","injected":"tenant-a"}' in stored,
+            stored,
+        )
+        nxt = request(port, "GET", "/api/application-state")
+        check(
+            '{"leaked":[],"sandbox":true}' in nxt,
+            f"application state leaked into the next request: {nxt}",
+        )
+
+        changed = request(port, "GET", "/api/application-locale/pt_BR")
+        check(
+            '{"application":"pt_BR","translator":"pt_BR","carbon":"pt_BR"}' in changed,
+            changed,
+        )
+        default = request(port, "GET", "/api/application-locale")
+        check(
+            '{"application":"en","translator":"en","carbon":"en"}' in default,
+            f"App::setLocale() leaked into the next request: {default}",
+        )
+        pam.stop()
+
+
+def resets_the_state_shared_services_keep_between_requests():
+    # The session store, the cookie jar and Livewire are shared by every
+    # request: the next request must not see the previous one's session id (a
+    # route without the session middleware reads the store as the last request
+    # left it) nor its queued cookies, and every page with a component gets
+    # Livewire's assets, not only the first. A request without a Host header
+    # still has a port.
+    with LaravelProcess() as pam:
+        port = pam.port
+        web = request(port, "GET", "/session-id")
+        check(web.startswith("HTTP/1.1 200"), web)
+        web_id = json.loads(response_body(web))["id"]
+        api = request(port, "GET", "/api/session-id")
+        check(api.startswith("HTTP/1.1 200"), api)
+        api_id = json.loads(response_body(api))["id"]
+        check(
+            isinstance(web_id, str) and isinstance(api_id, str) and api_id != web_id,
+            f"the next request saw the previous request's session id: {web_id} {api_id}",
+        )
+
+        # Every request queues cookies on the jar the worker shares: a cookie a
+        # request queued but did not send (the API group has no cookie
+        # middleware) never reaches the next client.
+        queued = request(port, "GET", "/api/queued-cookie/kept-in-the-jar")
+        check('{"queued":true}' in queued, queued)
+        nxt = request(port, "GET", "/session")
+        check(nxt.startswith("HTTP/1.1 200"), nxt)
+        check(
+            not any(cookie.startswith("pam_queued=") for cookie in response_cookies(nxt)),
+            f"the next client got a cookie the previous request queued: {nxt}",
+        )
+
+        # Without a Host header the port follows the scheme, as with one.
+        hostless = request_without_host(port, "/api/port")
+        check('"port":80' in response_body(hostless), hostless)
+
+        for page in ("first", "second"):
+            livewire = request(port, "GET", "/livewire-page")
+            check("livewire-compatible:0" in livewire, livewire)
+            check(
+                has_livewire_script(response_body(livewire)),
+                f"the {page} page with a component did not get Livewire's script: {livewire}",
+            )
+        pam.stop()
+
+
+def persists_every_visitors_session():
+    # Every request shares the session store and its handler. With
+    # SESSION_DRIVER=database, the driver of Laravel 11 and later and of
+    # `pam init --template laravel`, the handler took every new session for an
+    # existing row once it had written one, so the UPDATE matched nothing. With
+    # SESSION_DRIVER=cookie, it queued every session on the cookie jar of the
+    # request that made it, which no later response sent. Either way no later
+    # visitor kept a session (no login, a 419 on every form).
+    failures = []
+    for driver in ("database", "cookie", "file"):
+        try:
+            keeps_three_visitors_sessions_apart(driver)
+        except AssertionError as error:
+            failures.append(f"SESSION_DRIVER={driver}: {error}")
+    check(not failures, "\n".join(failures))
+
+
+def keeps_three_visitors_sessions_apart(driver):
+    with LaravelProcess(session_driver=driver) as pam:
+        port = pam.port
+        cookies = {}
+        names = {}
+        for visitor in ("first", "second", "third"):
+            started = request(port, "GET", "/session")
+            check('{"count":1}' in started, started)
+            cookies[visitor] = response_cookies(started)
+            check(
+                any("_session=" in cookie.lower() for cookie in cookies[visitor]),
+                f"Laravel should issue a session cookie: {started}",
+            )
+            names[visitor] = {cookie.split("=", 1)[0] for cookie in cookies[visitor]}
+        for visitor in ("first", "second", "third"):
+            again = request(port, "GET", "/session", "", [("cookie", "; ".join(cookies[visitor]))])
+            check('{"count":2}' in again, f"the {visitor} visitor's session was lost: {again}")
+            names[visitor] |= {cookie.split("=", 1)[0] for cookie in response_cookies(again)}
+        # The cookie driver names a session's cookie after its id: a response
+        # must never carry another visitor's.
+        common = {"XSRF-TOKEN"} | {name for name in set().union(*names.values()) if name.endswith("_session")}
+        for visitor, own in names.items():
+            for other, theirs in names.items():
+                check(
+                    other == visitor or not (own - common) & (theirs - common),
+                    f"the {visitor} and {other} visitors got the same session cookie: {names}",
+                )
+        pam.stop()
+
+
+def keeps_flashed_data_for_the_next_request():
+    # redirect()->with() (and session()->flash()) keep a status message for the
+    # next request of the same visitor only. A visitor who already had a
+    # session (any page before the redirect) lost it: the next request never
+    # saw it. Checked with every session driver and without pam-laravel's
+    # state guard, as in `pam init --template laravel`.
+    failures = []
+    for driver in ("database", "file", "cookie"):
+        try:
+            with LaravelProcess(
+                session_driver=driver,
+                extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+            ) as pam:
+                port = pam.port
+                jar = {}
+
+                def visit(path):
+                    response = request(port, "GET", path, "", [("cookie", "; ".join(f"{k}={v}" for k, v in jar.items()))])
+                    for cookie in response_cookies(response):
+                        name, _, value = cookie.partition("=")
+                        jar[name] = value
+                    return response
+
+                visit("/flash/read")  # the visitor's session exists before the redirect
+                redirected = visit("/flash/redirect")
+                check(redirected.startswith("HTTP/1.1 302"), redirected)
+                shown = visit("/flash/read")
+                check('{"status":"saved"}' in shown, f"the flashed status was lost after the redirect: {shown}")
+                again = visit("/flash/read")
+                check('{"status":null}' in again, f"the flashed status outlived the next request: {again}")
+                pam.stop()
+        except AssertionError as error:
+            failures.append(f"SESSION_DRIVER={driver}: {error}")
+    check(not failures, "\n".join(failures))
+
+
+def delivers_after_commit_events_only_after_the_commit():
+    # A database connection keeps the transaction manager it was made with.
+    # When a request opens it (pam-laravel's query listener opens it at boot,
+    # so it stays off here, as in an app without pam-laravel), after-commit
+    # events of every later request must wait on that manager too, or they
+    # reach their listeners inside the transaction, even one that rolls back.
+    with LaravelProcess(extra_env={"PAM_LARAVEL_OBSERVABILITY": "false"}) as pam:
+        for attempt in ("first", "second", "third"):
+            response = request(pam.port, "GET", "/api/after-commit")
+            check(
+                '{"delivered":["committed@0"]}' in response,
+                f"the {attempt} request delivered an after-commit event early: {response}",
+            )
+        pam.stop()
+
+
+def rolls_back_the_transactions_a_request_leaves_open():
+    # Every request of the worker shares the database connection. A
+    # transaction a request leaves open (it returned before its commit, or
+    # failed after beginTransaction()) held the next requests, from any
+    # client: they read its uncommitted rows, and their own commits were
+    # savepoints, lost when the worker stopped. pam-laravel's state guard
+    # rolls them back, so it stays off here, as in an app without pam-laravel.
+    # Runs on SQLite and on every database of PAM_LARAVEL_DATABASE_URLS.
+    failures = []
+    for database in (True, *database_urls()):
+        try:
+            leaves_transactions_open_then_commits(database)
+        except AssertionError as error:
+            name = "sqlite" if database is True else urllib.parse.urlsplit(database).scheme
+            failures.append(f"{name}: {error}")
+    check(not failures, "\n".join(failures))
+
+
+def leaves_transactions_open_then_commits(database):
+    connection = "sqlite" if database is True else urllib.parse.urlsplit(database).scheme
+    with LaravelProcess(database=database, extra_env={"PAM_LARAVEL_STATE_GUARD": "false"}) as pam:
+        port = pam.port
+        # The last one loses the connection, so the rollback fails too: the
+        # bridge disconnects, and the next request connects again.
+        for transaction, status in (("left-open", 200), ("failed", 500), ("lost", 200)):
+            left = request(port, "POST", f"/api/transaction/{transaction}")
+            check(left.startswith(f"HTTP/1.1 {status}"), left)
+            after = request(port, "GET", "/api/transaction")
+            check(
+                '{"level":0,"values":[]}' in after,
+                f"the request after the {transaction} transaction ran inside it: {after}",
+            )
+        committed = request(port, "POST", "/api/database/committed")
+        check('"latest":"committed"' in committed, committed)
+        items = run_artisan(laravel_root(), pam.database, ["pam:items"])
+        check(items.returncode == 0, out(items))
+        check(
+            items.stdout.strip() == b'["committed"]',
+            f"the commit did not reach the database: {out(items)}",
+        )
+        pam.stop()
+        warnings = [line for line in pam.log.read_text(errors="replace").splitlines() if "rolled back" in line]
+        expected = f"pam laravel: rolled back 1 open transaction level(s) left by a request on connection {connection}"
+        lost = f"{expected}; the rollback failed (PDOException), so the connection was closed"
+        check(
+            len(warnings) == 3
+            and all(line.endswith(expected) for line in warnings[:2])
+            and warnings[2].endswith(lost),
+            f"one warning per transaction left open, with no SQL and no value: {warnings}",
+        )
+
+
+def cancel_request(port, path, after):
+    # The client leaves while the handler waits: the worker cancels the request.
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+        stream.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+        time.sleep(after)
+
+
+def forgets_the_previous_visitor_whatever_a_request_leaves():
+    # A request leaves its visitor's login (the guard), session and queued
+    # cookies on services every request of the worker shares. The next
+    # visitor, with no cookie, must get none of them, whatever the request
+    # left: an open transaction, one whose after-rollback callback throws (the
+    # rollback after the request fails, which skipped the reset), or a
+    # cancelled request whose cleanup waits again. pam-laravel's state guard
+    # and query listener stay off, as in an app without pam-laravel.
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        for left in ("throwing-rollback", "transaction", "cancelled"):
+            signed_in = None
+            if left == "cancelled":
+                cancel_request(port, f"/identity/sign-in/{left}", 0.5)
+            else:
+                signed_in = request(port, "GET", f"/identity/sign-in/{left}")
+            nxt = request(port, "GET", "/identity")
+            check(nxt.startswith("HTTP/1.1 200"), f"after {left}: {nxt}")
+            check(
+                '{"user":null,"owner":null}' in nxt,
+                f"after a request that left {left}, the next visitor got its login or session: {nxt}",
+            )
+            check(
+                not any(cookie.startswith("pam_remember=") for cookie in response_cookies(nxt)),
+                f"after a request that left {left}, the next visitor got its queued cookie: {nxt}",
+            )
+            # The cleanup's failure is not the visitor's: the response stands.
+            if signed_in is not None:
+                check(signed_in.startswith("HTTP/1.1 200"), f"{left}: {signed_in}")
+                check(
+                    any(cookie.startswith("pam_remember=") for cookie in response_cookies(signed_in)),
+                    f"{left}: the visitor who signed in should get the queued cookie: {signed_in}",
+                )
+        pam.stop()
+        log = pam.log.read_text(errors="replace")
+        warnings = [line for line in log.splitlines() if "rolled back" in line]
+        expected = "pam laravel: rolled back 1 open transaction level(s) left by a request on connection sqlite"
+        check(
+            len(warnings) == 2
+            and warnings[0].endswith(f"{expected}; the rollback failed (RuntimeException), so the connection was closed")
+            and warnings[1].endswith(expected),
+            f"one warning per transaction left open, naming a failed rollback: {warnings}",
+        )
+        # The application's exception handler (LOG_CHANNEL=stderr) reports it.
+        check(
+            "The after-rollback callback failed." in log,
+            "the failed rollback should reach the application's exception handler",
+        )
+        # The cancelled request ran: it signed in and waited until its client left.
+        check("was cancelled" in log, "the signed-in request should be cancelled while it waits")
+
+
+def never_runs_the_after_commit_work_of_an_abandoned_transaction():
+    # The transaction manager every connection shares keeps the abandoned
+    # transaction when its rollback fails: its after-commit work ran on the
+    # next commit, in another client's request.
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        abandoned = request(port, "POST", "/api/transaction/abandoned")
+        for attempt in ("first", "second"):
+            committed = request(port, "POST", "/api/transaction/committed-after-abandoned")
+            check(
+                '{"abandoned_after_commit":null}' in committed,
+                f"the {attempt} commit after an abandoned transaction ran its after-commit work: {committed}",
+            )
+        check(abandoned.startswith("HTTP/1.1 200"), abandoned)
+        pam.stop()
+
+
+def keeps_query_listeners_to_their_own_request():
+    # A connection kept the event dispatcher of the request that ended last, so
+    # a query listener one request registered heard the next request's SQL and
+    # bindings, whoever sent it.
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        listening = request(port, "GET", "/api/query-listener/listen")
+        check('{"listening":true}' in listening, listening)
+        other = request(port, "GET", "/api/query-listener/query/another-visitors-secret")
+        check('{"count":0}' in other, other)
+        heard = request(port, "GET", "/api/query-listener/heard")
+        check("heard-by-its-own-request" in heard, f"the listener should hear its own request: {heard}")
+        check(
+            "another-visitors-secret" not in heard,
+            f"a query listener heard the next request's SQL and bindings: {heard}",
+        )
+        pam.stop()
+
+
+def keeps_one_connection_for_every_service_after_a_failed_rollback():
+    # When the rollback after a request fails, the bridge closes the
+    # connection. Services made before hold the connection object: the
+    # database queue, the database session handler. Purged from the manager,
+    # it stayed with them, outside it: it kept the event dispatcher of the
+    # request that failed, whose query listener then heard every later
+    # request's SQL and bindings (session ids and payloads, through the session
+    # handler), and it opened a database session of its own, outside the
+    # request's transaction: a job pushed in a transaction that rolled back
+    # stayed queued (on SQLite, a write before the push waited on the
+    # request's own lock until the request timed out).
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        # The queue takes its connection before the rollback fails.
+        warm = request(port, "POST", "/api/queue/push-and-roll-back/warm-up")
+        check('{"jobs":0}' in warm, warm)
+        left = request(port, "POST", "/api/query-listener/listen-and-abandon")
+        check(left.startswith("HTTP/1.1 200"), left)
+        pushed = request(port, "POST", "/api/queue/push-and-roll-back/another-visitors-secret")
+        check(
+            '{"jobs":0}' in pushed,
+            f"after a failed rollback, a job pushed in a transaction that rolled back stayed queued: {pushed}",
+        )
+        heard = request(port, "GET", "/api/query-listener/heard")
+        check(
+            "another-visitors-secret" not in heard,
+            f"after a failed rollback, that request's query listener heard a later request: {heard}",
+        )
+        pam.stop()
+        warnings = [line for line in pam.log.read_text(errors="replace").splitlines() if "rolled back" in line]
+        check(
+            len(warnings) == 1 and warnings[0].endswith("so the connection was closed"),
+            f"one warning, naming the failed rollback: {warnings}",
+        )
+
+
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
     with LaravelProcess() as pam:
         with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
@@ -694,6 +1131,16 @@ SCENARIOS = [
     supports_laravel_database_cache_auth_validation_files_and_web_state,
     records_real_requests_with_telescope_and_pulse_enabled,
     serves_laravel_with_isolated_requests_and_bounded_memory,
+    isolates_state_set_through_the_application_object,
+    resets_the_state_shared_services_keep_between_requests,
+    persists_every_visitors_session,
+    keeps_flashed_data_for_the_next_request,
+    delivers_after_commit_events_only_after_the_commit,
+    rolls_back_the_transactions_a_request_leaves_open,
+    forgets_the_previous_visitor_whatever_a_request_leaves,
+    never_runs_the_after_commit_work_of_an_abandoned_transaction,
+    keeps_query_listeners_to_their_own_request,
+    keeps_one_connection_for_every_service_after_a_failed_rollback,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
 ]

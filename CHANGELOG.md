@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+- A Laravel application served by `pam.php` with `SESSION_DRIVER=database`, the session driver of
+  Laravel 11 and later and of `pam init --template laravel`, keeps its visitors' sessions again.
+  Every request shares the session handler, and once a worker had written one session, the handler
+  took every new session for an existing row: the `UPDATE` matched nothing, so no later visitor
+  kept a session (no login, a 419 on every form). The session store now starts each request with
+  that flag reset, as under Laravel Octane. `SESSION_DRIVER=cookie` lost every session too: the
+  handler queued the session cookie on the cookie jar of the request that created the session
+  store, and no later response sent it. The worker now creates one cookie jar at boot, as Octane
+  does, and empties its queue after every request. `SESSION_DRIVER=file` was not affected.
+  PAM 2.2.28 and 2.2.29 are affected.
+- **Security:** a Laravel application served by `pam.php` rolls back a transaction that a request
+  leaves open: one it returned before committing, or one an exception interrupted after
+  `beginTransaction()`. Every request of the worker shares the connection, so the next
+  requests, from any client, ran inside that transaction: they read its uncommitted rows, and
+  their own commits only released savepoints, so what they wrote was lost when the worker
+  stopped. The log gets a warning that names the connection, with no SQL and no value. When the
+  rollback fails (the connection was lost, or an after-rollback callback threw), the failure goes
+  to the application's exception handler and into the warning, the worker closes the
+  connection, the next request reconnects, and the transaction's after-commit work never runs.
+  The reset of the visitor's login, session and queued cookies does not depend on the rollback,
+  and the worker also does it when a request arrives, as Laravel Octane does, so a request whose
+  cleanup never ran leaves nothing to the next visitor. Applications with `pushinbr/pam-laravel`
+  and its state guard on (the default) were not affected. PAM 2.2.28 and 2.2.29 are affected.
+- **Security:** in a Laravel application served by `pam.php`, a query listener that a request
+  registers (`Event::listen(QueryExecuted::class, …)`) no longer hears the SQL and bindings of
+  the next requests, whoever sends them. Database connections kept the event dispatcher of the
+  request that ended last; they now report to each request's own dispatcher, and between
+  requests to the worker's. Listeners registered at boot (Telescope, Pulse) still hear every
+  query. PAM 2.2.28 and 2.2.29 are affected.
+- A Laravel application served by `pam.php` runs after-commit work after the commit again.
+  Once a request had opened a database connection, the connection kept that request's
+  transaction manager, and every later request asked a new one. Their after-commit events
+  (`ShouldDispatchAfterCommit`) and jobs (`afterCommit()`) ran at once, inside the transaction,
+  and also when it rolled back. The worker now creates the transaction manager at boot, as
+  Laravel Octane does. Applications that open the connection at boot were not affected, such as
+  those with `pushinbr/pam-laravel` and its query listener on (the default).
+- **Security:** a Laravel application served by `pam.php` (the `laravel` template) no longer
+  carries state from one request into the next through the application object. The request
+  sandbox still bound `app` to the root application that every request is cloned from, so the
+  `App` facade, `app('app')` and an injected `Application` reached the root: `App::instance()`
+  and `App::setLocale()` in one request applied to every later request of that worker, whoever
+  sent it. The sandbox is now the request's `app`, and every request starts the translator and
+  Carbon in the configured locale. The session store also gets a new id after each request: a
+  route without the session middleware read the previous visitor's session id. Applications
+  served through Laravel Octane (`pushinbr/pam-octane`) were not affected.
+- The Laravel bridge resets what Laravel Octane's request listeners reset. Livewire's
+  per-request state no longer outlives a request, so every page with a component gets
+  Livewire's script, not only the first one a worker serves. The authorization gate, the
+  pipeline hub, the broadcast and notification managers, the database session handler and
+  Socialite work with the request's application. Buffering log handlers, mailers, notification
+  channels, Vite's preloaded assets, Scout engines, Socialite drivers and the Blade engine's
+  compiled-view cache are reset after each request, so an edited view recompiles. With
+  `route:cache`, the bridge no longer builds every route twice per request. A request without
+  a `Host` header gets the port of its scheme, so `url()` no longer returns `http://:/path`.
 - **Security:** an HTTP/1.1 request target that is not origin-form (`/path`), absolute-form
   (`http://host/path` or `https://host/path`) or `*` with `OPTIONS` is answered with 400, and an
   absolute-form target reaches PHP as its path and query with the `Host` header unchanged, as in

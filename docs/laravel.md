@@ -90,21 +90,70 @@ provisioned by `StateDirectory=pam`.
 ## Request lifecycle
 
 The worker boots `bootstrap/app.php`, Laravel's HTTP kernel, configuration,
-providers and routes once. For each request Pam:
+providers and routes once. Before the first request it also resolves the services
+every request shares, as Laravel Octane does: the auth, cache, database,
+filesystem, mail, queue and session managers, the cookie jar and the database
+transaction manager. Cookies queued without a path or domain take them from
+`config/session.php` as the worker loaded it. For each request Pam:
 
 1. creates an Illuminate request from the native request and isolated superglobals;
-2. clones the booted application container into a request sandbox;
-3. points the kernel, router, events, Bus pipeline, Eloquent, managers, facades,
-   validator/translator and scoped bindings at that sandbox;
+2. clones the booted application container into a request sandbox, which is the
+   request's application: `app()`, the `App` facade, `app('app')` and an injected
+   `Application` or `Container` all resolve to it;
+3. points the kernel, router, events, Bus pipeline, Eloquent, database
+   connections, managers, facades, validator/translator, authorization gate,
+   pipeline hub, notification channels and scoped bindings at that sandbox,
+   starts the translator and Carbon in the configured locale, and forgets the
+   auth guards' users, the session store and the queued cookies, so a request
+   whose cleanup never ran leaves nothing to this one;
 4. handles the Laravel request and converts status, repeated headers, cookies and body;
 5. streams `StreamedResponse` and `BinaryFileResponse` incrementally through the bounded native queue, including `Range` and `HEAD` semantics;
 6. terminates the Laravel request after the response finishes or is cancelled;
-7. flushes request facades, controllers, auth guards, queued cookies, views,
-   query logs, log context, locale-sensitive services and scoped bindings;
+7. flushes what the request left on shared services:
+   - transactions the request left open, rolled back with a warning that names
+     the connection (`pam laravel: rolled back 1 open transaction level(s) left
+     by a request on connection mysql`). When the rollback fails (a lost
+     connection, an after-rollback callback that throws), the exception goes to
+     the application's exception handler, the warning names its class, the
+     connection is closed and the next request reconnects, and the
+     transaction's after-commit work never runs. The steps below run anyway;
+   - request facades, controllers and scoped bindings;
+   - auth guards, including a guard resolved at boot;
+   - queued cookies, and the session store's attributes and id;
+   - views and the compiled-view cache of the Blade engine;
+   - query logs, log context and buffering log handlers; database connections
+     report their queries to the root application's event dispatcher until the
+     next request, so a query listener a request registered never hears another
+     request's SQL and bindings;
+   - mailers and notification channels;
+   - Vite's preloaded assets, Livewire's per-request state, Scout engines and
+     Socialite drivers;
 8. destroys the sandbox and restores the root application.
 
-This model protects framework state between requests. Application code must still
-avoid retaining a request, user, tenant or response in global/static state. Worker
+This model protects framework state between requests, and follows the request
+listeners of Laravel Octane. What it does not reset:
+
+- The `array` cache store keeps its entries for the life of the worker, and every
+  request the worker serves shares them: a value one request stores there is read
+  by the next request, whoever sent it. Never store a user's data in it, even
+  through `Cache::memo()`, which writes to the store underneath. Keep what belongs
+  to one request on the request, in `once()` or in a scoped binding.
+- Props shared with `Inertia::share()` on a factory the application resolved at
+  boot stay shared.
+- What a request registers on a service the worker resolved at boot stays for
+  every later request, as under Octane: a `Gate::before()` or `Gate::define()`
+  callback, a value passed to `View::share()`. Register them in a service
+  provider.
+- A transaction opened outside Laravel's transaction counter (a raw `BEGIN`
+  statement, `DB::getPdo()->beginTransaction()`) is not detected, so it is not
+  rolled back.
+- The rollback runs after the request terminates: what terminating callbacks
+  (Telescope, Pulse, an audit log) wrote on the same connection inside the
+  abandoned transaction is rolled back with it.
+
+Application code must still
+avoid retaining a request, user, tenant or response in global/static state, or on
+the application a service provider captured at boot (`$this->app`). Worker
 recycling remains a production safety boundary for third-party packages.
 
 Laravel's managers, facades, router and several third-party packages still contain
