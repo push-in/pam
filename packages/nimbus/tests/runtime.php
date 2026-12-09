@@ -42,9 +42,13 @@ namespace Pam\Contracts\Transport {
 namespace Pam\Observability {
     final class Telemetry
     {
+        /** @var list<array{level: string, message: string, context: array<string, mixed>}> what tests logged, outside the PAM runtime */
+        public static array $entries = [];
+
         /** @param array<string, mixed> $context */
         public static function log(string $level, string $message, array $context = []): void
         {
+            self::$entries[] = ['level' => $level, 'message' => $message, 'context' => $context];
         }
     }
 }
