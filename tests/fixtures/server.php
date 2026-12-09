@@ -262,6 +262,21 @@ $app->get('/spin-swallowing', static function (Request $request, Response $respo
     }
     return $response->send('late');
 });
+$app->get('/native-cleanup', static function (Request $request, Response $response): Response {
+    // One native call that outlasts the deadline and the fatal error's second
+    // of grace, and that no signal cuts short: proc_close() waits again after
+    // EINTR, so the master's SIGTERM does not end it.
+    try {
+        $pipes = [];
+        $child = proc_open(['/bin/sleep', '3'], [], $pipes);
+        if (is_resource($child)) {
+            proc_close($child);
+        }
+    } finally {
+        StuckCleanup::$finallyRan++;
+    }
+    return $response->send('late');
+});
 $app->get('/status-line', static function (Request $request, Response $response): Response {
     // Symfony's Response::send() sends a raw status line, then flushes.
     header('HTTP/1.1 200 OK');

@@ -1065,14 +1065,18 @@ static void pam_install_date_format(void)
  * catch-and-rethrow cleanups run (a framework's per-request state, a
  * transaction's rollback), and the worker stays fit to serve the requests it
  * already holds while it drains. Only when PHP still keeps the thread a grace
- * period later (the exception was swallowed) does the watchdog ask for the
- * second stage, a fatal error, as under max_execution_time: the dispatch
- * leaves through its bailout, and the worker runs no more PHP.
+ * period after the VM took the interrupt (the exception was swallowed) does
+ * the watchdog ask for the second stage, a fatal error, as under
+ * max_execution_time: the dispatch leaves through its bailout, and the worker
+ * runs no more PHP. The grace counts from pam_deadline_taken, not from the
+ * deadline: a native call that outlasted it has not seen the exception yet.
  *
  * The engine is NTS, so EG() is one process global; the flags are atomics,
  * stored from the other thread as PHP's own SIGPROF handler stores them.
  */
 static zend_atomic_int pam_deadline_interrupt;
+/* The VM took the interrupt asked for last (pam_php_interrupt_taken). */
+static zend_atomic_bool pam_deadline_taken;
 static unsigned long long pam_deadline_timeout_ms;
 static zend_atomic_bool *pam_vm_interrupt;
 static void (*pam_previous_interrupt_function)(zend_execute_data *execute_data);
@@ -1080,6 +1084,11 @@ static void (*pam_previous_interrupt_function)(zend_execute_data *execute_data);
 static void pam_interrupt_function(zend_execute_data *execute_data)
 {
     int stage = zend_atomic_int_exchange_ex(&pam_deadline_interrupt, PAM_INTERRUPT_NONE);
+    if (stage != PAM_INTERRUPT_NONE) {
+        /* PHP code runs: from now on it has the grace period to return. With
+         * an exception already in flight, that one unwinds the request. */
+        zend_atomic_bool_store_ex(&pam_deadline_taken, true);
+    }
     if (stage == PAM_INTERRUPT_THROW && EG(exception) == NULL) {
         /* Declared by the runtime prelude; looked up without autoloading, so
          * no PHP code runs inside the interrupt. */
@@ -1132,6 +1141,7 @@ static void pam_hook_interrupt(void)
 static void pam_install_interrupt(void)
 {
     zend_atomic_int_store_ex(&pam_deadline_interrupt, PAM_INTERRUPT_NONE);
+    zend_atomic_bool_store_ex(&pam_deadline_taken, false);
     pam_vm_interrupt = &EG(vm_interrupt);
 }
 
@@ -1154,13 +1164,22 @@ void pam_php_interrupt_request(unsigned long long timeout_ms, int stage)
     }
     /* published by the sequentially consistent store of the stage below */
     pam_deadline_timeout_ms = timeout_ms;
+    if (stage == PAM_INTERRUPT_THROW) {
+        zend_atomic_bool_store_ex(&pam_deadline_taken, false);
+    }
     zend_atomic_int_store_ex(&pam_deadline_interrupt, stage);
     zend_atomic_bool_store_ex(vm_interrupt, true);
+}
+
+int pam_php_interrupt_taken(void)
+{
+    return zend_atomic_bool_load_ex(&pam_deadline_taken) ? 1 : 0;
 }
 
 void pam_php_forget_interrupt(void)
 {
     zend_atomic_int_store_ex(&pam_deadline_interrupt, PAM_INTERRUPT_NONE);
+    zend_atomic_bool_store_ex(&pam_deadline_taken, false);
 }
 
 int pam_php_init(int argc, char **argv)

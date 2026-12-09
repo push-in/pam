@@ -701,6 +701,26 @@ def a_handler_that_swallows_the_timeout_is_stopped_by_a_fatal_error(context):
 
 
 @test
+def a_native_call_past_the_deadline_gets_the_exception_when_it_returns(context):
+    # The handler waits in one native call that outlasts the deadline and the
+    # second of grace, and that no signal cuts short. The grace counts from the
+    # VM taking the interrupt, not from the deadline: when the call returns,
+    # the code gets Pam\Http\RequestTimedOut, its finally runs, and the held
+    # request is served on an engine that stayed fit. Counted from the
+    # deadline, the fatal error came first: no finally, and a log saying the
+    # code kept running after an exception it never saw.
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/native-cleanup", "/cleanup-count?query=held")
+    ensure(answers[0].startswith("HTTP/1.1 504"), "GET /native-cleanup: %s\n%s" % (short(answers[0]), tail))
+    ensure("php_request_timeout_ignored" not in tail and "PHP Fatal error" not in tail,
+           "a fatal error stopped code that never saw the exception\n%s" % tail)
+    ensure(answers[1].startswith("HTTP/1.1 200") and '"finallyRan":1' in answers[1] and '"query":"held"' in answers[1],
+           "the held request after the native call: %s\n%s" % (short(answers[1]), tail))
+    # 3 s in the native call, then the exception and the held request.
+    ensure(gone is not None and gone < 6.0, "the stuck worker lived %s s after the request\n%s"
+           % ("over 20" if gone is None else "%.1f" % gone, tail))
+
+
+@test
 def failed_reload_keeps_the_healthy_generation(context):
     cluster = ClusterProcess(context, 1000, 2, failed_generation=2)
     original = cluster.children()

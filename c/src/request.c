@@ -464,8 +464,13 @@ static char *join_binary_body(const char *payload, size_t length, size_t *joined
  * that blocks the loop (sleep(), a call that never returns) is left. */
 #define HARD_TIMEOUT_GRACE_MS 100
 /* How long PHP code may keep the thread after Pam\Http\RequestTimedOut was
- * thrown (its finally blocks, a rollback) before the fatal error stops it. */
+ * thrown (its finally blocks, a rollback) before the fatal error stops it.
+ * It counts from the VM taking the interrupt: a native call that outlasts
+ * the deadline (a sleep(), a slow query) has not seen the exception yet, and
+ * gets it, not the fatal error, when it returns. */
 #define INTERRUPT_ESCALATION_MS 1000
+/* How often the watchdog looks whether the VM took the interrupt yet. */
+#define INTERRUPT_POLL_MS 50
 
 static pthread_mutex_t call_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -474,6 +479,8 @@ static struct {
     bool interrupted;
     /* ... and PHP has not returned since */
     bool overdue;
+    /* ... and the VM took the interrupt: escalate_at counts from then */
+    bool taken;
     uint64_t deadline;
     uint64_t escalate_at;
     int fd;
@@ -513,6 +520,7 @@ static bool call_exit(void)
     call.active = false;
     call.interrupted = false;
     call.overdue = false;
+    call.taken = false;
     /* the watchdog interrupts only while the call runs (under this lock): one
      * the VM did not take before PHP returned must not stop the next call */
     pam_php_forget_interrupt();
@@ -545,7 +553,9 @@ static void write_gateway_timeout(int fd, int minor)
 }
 
 /* Sleeps until the running call's deadline (a call that starts later has a
- * later one): one wake-up per timeout period, nothing per request. */
+ * later one): one wake-up per timeout period, nothing per request. Only while
+ * PHP sits in a native call past a deadline does it look every
+ * INTERRUPT_POLL_MS whether the VM took the interrupt. */
 static void *watchdog_main(void *data)
 {
     (void) data;
@@ -582,10 +592,16 @@ static void *watchdog_main(void *data)
             pam_php_interrupt_request((unsigned long long) limits.timeout_ms, PAM_INTERRUPT_THROW);
             call.interrupted = true;
             call.overdue = true;
-            call.escalate_at = now + INTERRUPT_ESCALATION_MS;
+            call.taken = false;
             continue;
         }
-        if (call.overdue && now >= call.escalate_at) {
+        if (call.overdue && !call.taken && pam_php_interrupt_taken()) {
+            /* PHP code runs again: the exception is thrown (or another one
+             * unwinds the request), and its cleanup has the grace period */
+            call.taken = true;
+            call.escalate_at = now + INTERRUPT_ESCALATION_MS;
+        }
+        if (call.overdue && call.taken && now >= call.escalate_at) {
             /* the exception was swallowed (a catch (\Throwable) in the loop):
              * stop it with a fatal error, as under max_execution_time; the
              * worker then runs no more PHP */
@@ -598,7 +614,7 @@ static void *watchdog_main(void *data)
             continue;
         }
         uint64_t until = call.active    ? call.deadline + HARD_TIMEOUT_GRACE_MS
-                         : call.overdue ? call.escalate_at
+                         : call.overdue ? (call.taken ? call.escalate_at : now + INTERRUPT_POLL_MS)
                                         : now + (limits.timeout_ms > 50 ? limits.timeout_ms : 50) + HARD_TIMEOUT_GRACE_MS;
         pthread_mutex_unlock(&call_lock);
         uint64_t sleep_ms = until > now ? until - now : 1;
