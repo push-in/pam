@@ -341,6 +341,56 @@ def keeps_one_stuck_worker_per_slot_while_a_client_keeps_blocking_it(context):
 
 
 @test
+def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
+    # A client sends its next request on a keep-alive connection while the
+    # worker that owns the connection is stuck in PHP past requestTimeoutMs.
+    # The request waits unread in the socket. Once PHP returns, the worker
+    # must answer it while it drains, although the connection's idle limit
+    # (headerReadTimeoutMs, 100 ms in the fixture) passed meanwhile: the idle
+    # timer used to close the connection with the request unread, and the
+    # client got a reset.
+    # /block sleeps, and the master's SIGTERM ends the sleep.
+    for stuck in ("/block",):
+        cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, extra=[
+            "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "15000",
+            "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+        ])
+        held = http.client.HTTPConnection("127.0.0.1", cluster.port, timeout=8)
+        results = {}
+        try:
+            held.request("GET", "/ping?query=before")
+            first = held.getresponse()
+            eq(first.status, 200, "GET /ping before %s: %s" % (stuck, text(first.read())))
+            first.read()
+
+            def blocked():
+                results["blocked"] = queued_response(cluster.port, stuck)
+
+            blocker = threading.Thread(target=blocked)
+            blocker.start()
+            time.sleep(0.3)
+            # The worker owns this connection, and its loop is in PHP.
+            started = time.monotonic()
+            held.request("GET", "/ping?query=held")
+            try:
+                answer = held.getresponse()
+                outcome = "HTTP/1.1 %d %s" % (answer.status, text(answer.read()))
+            except (OSError, http.client.HTTPException) as error:
+                outcome = "transport error: %r" % error
+            waited = time.monotonic() - started
+            blocker.join(30)
+            tail = cluster.proc.log_tail(3000)
+            blocked_response = results.get("blocked", "")
+            ensure(blocked_response.startswith("HTTP/1.1 504"), "GET %s: %s" % (stuck, short(blocked_response)))
+            ensure(outcome.startswith("HTTP/1.1 200") and '"query":"held"' in outcome,
+                   "the request held by the worker stuck in %s: %s after %.1f s\n%s" % (stuck, short(outcome), waited, tail))
+            ensure(waited < 5, "the request held by the worker stuck in %s took %.1f s\n%s" % (stuck, waited, tail))
+        finally:
+            held.close()
+            cluster.stop()
+
+
+@test
 def failed_reload_keeps_the_healthy_generation(context):
     cluster = ClusterProcess(context, 1000, 2, failed_generation=2)
     original = cluster.children()

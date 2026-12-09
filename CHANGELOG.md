@@ -16,6 +16,10 @@
   most one stuck worker draining: when its replacement gets stuck too, the earlier one is killed
   at once, so a client that keeps a handler blocking cannot pile up processes. PAM 2.2.29 is
   affected; 2.2.28 served those requests.
+- An idle HTTP/1.1 keep-alive connection whose next request arrived while the worker's loop was
+  held up (a handler kept the PHP thread past `headerReadTimeoutMs`) gets that request served.
+  The idle timeout used to close the connection when the loop came back, with the request unread,
+  and the client got a reset.
 - **Security:** an HTTP/1.1 request target that is not origin-form (`/path`), absolute-form
   (`http://host/path` or `https://host/path`) or `*` with `OPTIONS` is answered with 400, and an
   absolute-form target reaches PHP as its path and query with the `Host` header unchanged, as in
