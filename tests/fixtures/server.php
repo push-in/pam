@@ -492,16 +492,37 @@ if (getenv('PAM_TEST_FORK') === '1') {
     $bootFile = fopen(__FILE__, 'rb');
     // Unbuffered: every fread() uses the kernel file offset.
     stream_set_read_buffer($bootFile, 0);
-    // A helper the application starts at boot and talks to over pipes, or over
-    // socket pairs with PAM_TEST_BOOT_PIPE=socket.
+    // A helper the application starts at boot and talks to over pipes, over
+    // socket pairs with PAM_TEST_BOOT_PIPE=socket, or over a pseudo-terminal
+    // with PAM_TEST_BOOT_PIPE=pty (echo off, then a "ready" line).
     $bootPipes = null;
     $bootPipe = getenv('PAM_TEST_BOOT_PIPE');
-    if ($bootPipe === '1' || $bootPipe === 'socket') {
-        $bootHelper = proc_open(
-            ['python3', '-I', '-u', '-c', "import sys\nfor line in sys.stdin:\n    sys.stdout.write(line)\n    sys.stdout.flush()"],
-            $bootPipe === 'socket' ? [0 => ['socket'], 1 => ['socket']] : [0 => ['pipe', 'r'], 1 => ['pipe', 'w']],
-            $bootPipes,
-        );
+    $bootPipeSupported = true;
+    if ($bootPipe === '1' || $bootPipe === 'socket' || $bootPipe === 'pty') {
+        $echo = "import sys\nfor line in sys.stdin:\n    sys.stdout.write(line)\n    sys.stdout.flush()";
+        if ($bootPipe === 'pty') {
+            // proc_open leaves its copy of the terminal's master open in the
+            // helper: close it, or the helper never sees the hangup.
+            $echo = "import os, sys, termios\nos.closerange(3, 65536)\nmode = termios.tcgetattr(0)\nmode[3] &= ~termios.ECHO\n"
+                . "termios.tcsetattr(0, termios.TCSANOW, mode)\nsys.stdout.write('ready\\n')\nsys.stdout.flush()\n" . $echo;
+        }
+        try {
+            $bootHelper = proc_open(
+                ['python3', '-I', '-u', '-c', $echo],
+                match ($bootPipe) {
+                    'socket' => [0 => ['socket'], 1 => ['socket']],
+                    'pty' => [0 => ['pty'], 1 => ['pty']],
+                    default => [0 => ['pipe', 'r'], 1 => ['pipe', 'w']],
+                },
+                $bootPipes,
+            );
+            if ($bootPipe === 'pty') {
+                fgets($bootPipes[1]); // "ready": the helper turned the echo off
+            }
+        } catch (\ValueError) {
+            $bootPipeSupported = false; // a PHP built without pseudo-terminal support
+            $bootPipes = null;
+        }
     }
     \Pam\Fork::beforeFork(static function () use ($forkLog): void {
         file_put_contents($forkLog, 'before:' . getmypid() . "\n", FILE_APPEND | LOCK_EX);
@@ -524,12 +545,12 @@ if (getenv('PAM_TEST_FORK') === '1') {
             usleep(10_000);
         }
     }
-    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile, $bootPipes): Response {
+    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile, $bootPipes, $bootPipeSupported): Response {
         $offset = ftell($bootFile);
         $chunk = fread($bootFile, 5);
         $written = $bootSocket === null ? null : @fwrite($bootSocket, "ping\n");
         // A token through the boot helper: echoed back, or EOF/EPIPE once the pipe was closed before the fork.
-        $pipe = 'none';
+        $pipe = $bootPipeSupported ? 'none' : 'unsupported';
         if ($bootPipes !== null) {
             $token = bin2hex(random_bytes(8));
             $line = @fwrite($bootPipes[0], "{$token}\n") ? fgets($bootPipes[1]) : false;

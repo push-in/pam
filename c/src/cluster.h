@@ -126,9 +126,9 @@ void pamc_cluster_describe_status(int status, char *out, size_t size);
  * Forking a booted application (the post-boot zygote of `pam start` and the
  * PAM_WORKERS cluster of cluster.c): before the first fork, run the
  * `Pam\Fork` prepare hooks and disconnect every socket the application left
- * open, and close every pipe its boot opened (except `keep`); in each worker,
- * reopen the inherited regular files and run the `Pam\Fork` forked hooks. A
- * phase returns 0 or the failing status.
+ * open, and close every pipe and terminal its boot opened (except `keep`); in
+ * each worker, reopen the inherited regular files and run the `Pam\Fork`
+ * forked hooks. A phase returns 0 or the failing status.
  *
  * pamc_fork_snapshot_boot() (pamc.h) records the descriptors open before
  * the application boots (PAM's own, those a supervisor passed): what the boot
