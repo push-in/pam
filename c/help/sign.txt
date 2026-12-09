@@ -5,7 +5,8 @@ USAGE
   pam sign [options]
 
   Provided by pushinbr/pam-native (its `sign` command): run it inside a PAM
-  Native project. Create one with `pam init --template native`.
+  Native project, or name the project's directory from outside it. Create
+  one with `pam init --template native`.
 
 EXAMPLES
   $ pam sign

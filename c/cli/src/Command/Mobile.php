@@ -13,4 +13,14 @@ final class Mobile extends PackageCommand
     {
         return ['mobile'];
     }
+
+    protected static function package(): string
+    {
+        return 'pushinbr/pam-native';
+    }
+
+    protected static function template(): string
+    {
+        return 'native';
+    }
 }

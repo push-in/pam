@@ -5,7 +5,8 @@ USAGE
   pam desktop <command> [options]
 
   Provided by pushinbr/pam-desktop: run it inside a Pam Desktop project,
-  where `pam desktop --help` lists the package's commands. Create one with
+  where `pam desktop --help` lists the package's commands, or name the
+  project's directory from outside it. Create one with
   `pam init --template desktop`.
 
 EXAMPLES

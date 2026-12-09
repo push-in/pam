@@ -12,6 +12,12 @@
   `pam mobile --help`) still answers with its own help, `pam composer --help` is still Composer's,
   and `run` outside a project is still a script path. The e2e case `cli-help-every-command` fails
   when a listed command has no help or does not answer `--help`.
+- `pam mobile`, `pam desktop` and `pam sign` outside a project no longer take their own name for
+  a PHP script ("cannot open mobile"). Naming the project's directory runs its command from
+  anywhere, as the pam-native docs write it (`pam mobile doctor path/to/app`). Without one, they
+  answer `PAM-E005` with the package they need and the `pam init --template` that creates such
+  a project; inside a project without the package, with `pam composer install` or
+  `pam composer require`.
 
 ## 2.2.30 - 2026-12-09
 

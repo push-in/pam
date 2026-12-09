@@ -13,4 +13,14 @@ final class OctaneStatus extends PackageCommand
     {
         return ['octane:status'];
     }
+
+    protected static function package(): string
+    {
+        return 'pushinbr/pam-octane';
+    }
+
+    protected static function template(): string
+    {
+        return 'laravel';
+    }
 }

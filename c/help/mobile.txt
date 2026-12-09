@@ -5,11 +5,13 @@ USAGE
   pam mobile <command> [project] [options]
 
   Provided by pushinbr/pam-native (its pam-native tool): run it inside a PAM
-  Native project, where `pam mobile --help` lists every command. Create one
-  with `pam init --template native`.
+  Native project, where `pam mobile --help` lists every command, or name the
+  project's directory from outside it. Create one with
+  `pam init --template native`.
 
 EXAMPLES
   $ pam mobile doctor
   $ pam mobile dev
   $ pam mobile build
   $ pam mobile runtime:list
+  $ pam mobile doctor path/to/app

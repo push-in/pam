@@ -13,4 +13,14 @@ final class OctaneReload extends PackageCommand
     {
         return ['octane:reload'];
     }
+
+    protected static function package(): string
+    {
+        return 'pushinbr/pam-octane';
+    }
+
+    protected static function template(): string
+    {
+        return 'laravel';
+    }
 }

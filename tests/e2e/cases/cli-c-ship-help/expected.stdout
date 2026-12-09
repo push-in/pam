@@ -82,7 +82,8 @@ USAGE
   pam sign [options]
 
   Provided by pushinbr/pam-native (its `sign` command): run it inside a PAM
-  Native project. Create one with `pam init --template native`.
+  Native project, or name the project's directory from outside it. Create
+  one with `pam init --template native`.
 
 EXAMPLES
   $ pam sign
@@ -97,7 +98,8 @@ USAGE
   pam desktop <command> [options]
 
   Provided by pushinbr/pam-desktop: run it inside a Pam Desktop project,
-  where `pam desktop --help` lists the package's commands. Create one with
+  where `pam desktop --help` lists the package's commands, or name the
+  project's directory from outside it. Create one with
   `pam init --template desktop`.
 
 EXAMPLES
@@ -114,14 +116,16 @@ USAGE
   pam mobile <command> [project] [options]
 
   Provided by pushinbr/pam-native (its pam-native tool): run it inside a PAM
-  Native project, where `pam mobile --help` lists every command. Create one
-  with `pam init --template native`.
+  Native project, where `pam mobile --help` lists every command, or name the
+  project's directory from outside it. Create one with
+  `pam init --template native`.
 
 EXAMPLES
   $ pam mobile doctor
   $ pam mobile dev
   $ pam mobile build
   $ pam mobile runtime:list
+  $ pam mobile doctor path/to/app
 
 $ pam help deploy:remote
 [exit 0]
