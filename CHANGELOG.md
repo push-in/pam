@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `pam init --template api` and `--template web` write `bin/nimbus` and `bin/migrate` with
+  `#!/usr/bin/env pam`, so `bin/nimbus list` and `bin/migrate` run with PAM alone, as the
+  official installer sets it up. They used `#!/usr/bin/env php` and failed with
+  `env: 'php': No such file or directory` on a machine without a system PHP.
 - **Security:** `PAM_WORKERS=N pam script.php` forks its workers with the care `pam start` gives
   its post-boot zygote. Right after the script, the `Pam\Fork` prepare hooks (`pam_before_fork()`)
   run and every socket the application left open is disconnected; each worker then reopens its
