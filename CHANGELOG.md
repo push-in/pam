@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Security:** in PSR mode (`Runtime::registerPsrHandler`), the request URI is built from its
+  parts: the host and port come from the `Host` header alone, and the request target gives only
+  the path and the query. The runtime used to concatenate `scheme://`, the `Host` header and the
+  target, so a target such as `@evil.example/x` with `Host: app.test` reached the application
+  with `getUri()->getHost()` = `evil.example`. A `Host` header that is not a valid `host[:port]`
+  now falls back to `localhost`, as a missing one does. With `pushinbr/pam-http-psr` 1.0.1, a
+  request for `//evil.example/x` also reaches the application with the path `/evil.example/x`.
 - **Security:** `PAM_WORKERS=N pam script.php` forks its workers with the care `pam start` gives
   its post-boot zygote. Right after the script, the `Pam\Fork` prepare hooks (`pam_before_fork()`)
   run and every socket the application left open is disconnected; each worker then reopens its
