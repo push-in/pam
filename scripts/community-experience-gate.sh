@@ -274,13 +274,57 @@ init_mobile() {
   return 1
 }
 
+# The official installer puts only `pam` on PATH, with no system PHP. Run
+# the scripts a new project has the way its docs say: the generated
+# bin/nimbus and bin/migrate directly (#!/usr/bin/env pam), and Composer's
+# vendor/bin proxies (#!/usr/bin/env php) as `pam vendor/bin/<script>`.
+pam_only_journey() {
+  local bin=${gate_root}/pam-only-bin
+  local home=${gate_root}/pam-only-home
+  mkdir -p "${bin}" "${home}"
+  ln -sfn "${pam_bin}" "${bin}/pam"
+  local tool tool_path
+  for tool in sh bash env cat ls mkdir rm cp mv ln readlink dirname basename pwd sed grep awk \
+    head tail tr cut sort uname id chmod touch find xargs mktemp git unzip tar gzip curl; do
+    if tool_path=$(command -v "${tool}"); then
+      ln -sfn "${tool_path}" "${bin}/${tool}"
+    fi
+  done
+  if env -i "HOME=${home}" "PATH=${bin}" sh -c 'command -v php' >/dev/null; then
+    printf 'Community gate: php is on the PAM-only PATH\n' >&2
+    return 1
+  fi
+  local api=${gate_root}/pam-only-api
+  local web=${gate_root}/pam-only-web
+  pam_only_step "${gate_root}" pam init "${api}" --template api --no-interaction
+  pam_only_step "${api}" ./bin/nimbus list
+  pam_only_step "${api}" pam vendor/bin/phpunit --version
+  pam_only_step "${gate_root}" pam init "${web}" --template web --no-interaction
+  pam_only_step "${web}" ./bin/migrate
+  pam_only_step "${web}" ./bin/nimbus list
+  printf 'Community gate: generated scripts and vendor/bin run with PAM alone\n'
+}
+
+# pam_only_step <directory> <command...>: runs it there with the PAM-only
+# PATH and an empty HOME, and names the command when it fails.
+pam_only_step() {
+  local directory=$1
+  shift
+  if ! (cd "${directory}" && env -i "HOME=${gate_root}/pam-only-home" "PATH=${gate_root}/pam-only-bin" "$@"); then
+    printf 'Community gate: "%s" failed with PAM alone in %s\n' "$*" "${directory}" >&2
+    return 1
+  fi
+}
+
 case "${surface}" in
   raw) init_server raw raw-app ;;
   http) init_server http http-app ;;
   laravel) init_server laravel laravel-app ;;
   native|mobile) init_mobile native mobile-app dev.pam.communitygate ;;
   native-ui|mobile-ui) init_mobile native-ui native-ui-app dev.pam.communityuigate ;;
+  pam-only) pam_only_journey ;;
   all)
+    pam_only_journey
     init_server raw raw-app
     init_server http http-app
     init_server laravel laravel-app
@@ -288,7 +332,7 @@ case "${surface}" in
     init_mobile native-ui native-ui-app dev.pam.communityuigate
     ;;
   *)
-    printf 'Usage: %s [raw|http|laravel|native|native-ui|all]\n' "$0" >&2
+    printf 'Usage: %s [pam-only|raw|http|laravel|native|native-ui|all]\n' "$0" >&2
     exit 64
     ;;
 esac
