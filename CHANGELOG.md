@@ -8,6 +8,15 @@
   pid, so `kill()` reported its live holder as dead and a waiter took the lock over after about
   a millisecond, entering the critical section together with the holder. On macOS the lock is
   now recorded under the process id. Linux is unchanged.
+- A PAM Native app fresh from `pam init` (`native`, `native-ui` and the `apps/native` of
+  `product`) passes `pam format --check`: once the packages are installed, `pam init` runs
+  `pam format src`. The starter's `src/Hello.pam` is assembled from template parts and the
+  application name, and the formatter wraps its `p-screen` tag by length, so the six
+  `native-ui` starters and the `product` app failed the check with any name. A formatter that
+  exits non-zero prints a warning and keeps the project. After `pam init --no-install`, the
+  `Next` line reads `pam composer install && pam format src && pam dev .`, and the `product`
+  README lists `pam format src` in `apps/native`. `pam lint` of these apps also needs
+  `pushinbr/pam-native` 1.55.1, whose `pam format` without a path checks the project's sources.
 - **Security:** the mobile runtime catalog (`runtime/catalog.json`) moves to PHP 8.5.13 and 8.4.28,
   the security releases of 2026-11-19, in place of 8.5.12 and 8.4.27. The release builds the
   Android runtimes from it, and the iOS PHP runtime workflow publishes `runtime-ios-8.5.13-r1`

@@ -366,6 +366,22 @@ final class Scaffold
         }
     }
 
+    /**
+     * `pam format src` in a new PAM Native app once its packages are
+     * installed. The starter's `src/Hello.pam` is assembled from template
+     * parts and the application name, so whether a tag fits on one line
+     * depends on that name, and `pam lint` checks the layout. Returns the
+     * formatter's exit status, or null when the app has no PAM Native
+     * formatter or no `src/`.
+     */
+    public static function formatNativeSources(string $directory): ?int
+    {
+        if (!is_file(Paths::join($directory, 'vendor/bin/pam-native-format')) || !is_dir(Paths::join($directory, 'src'))) {
+            return null;
+        }
+        return Process::run([Paths::binary(), 'format', 'src'], $directory, null, 'cannot run `pam format`');
+    }
+
     /** Instrument Sans files shipped by PAM Native UI (existing files are kept). */
     public static function copyNativeUiFonts(string $directory): void
     {

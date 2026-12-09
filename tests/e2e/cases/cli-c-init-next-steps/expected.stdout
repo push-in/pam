@@ -17,6 +17,7 @@ $ pam init app3 --template native --no-interaction
 [exit 0]
 Next: cd app3 && pam dev .
 composer install --no-interaction in app3
+pam-native-format src in app3
 
 $ pam init app4 --template product --no-interaction
 [exit 0]
@@ -24,6 +25,7 @@ Next: cd app4 && read README.md
 composer install --no-interaction in server
 composer install --no-interaction in native
 composer install --no-interaction in desktop
+pam-native-format src in native
 
 $ pam init app5 --template api --no-install --no-interaction
 [exit 0]
@@ -32,6 +34,6 @@ no Composer call
 
 $ pam init app6 --template native --no-install --no-interaction
 [exit 0]
-Next: cd app6 && pam composer install && pam dev .
+Next: cd app6 && pam composer install && pam format src && pam dev .
 no Composer call
 

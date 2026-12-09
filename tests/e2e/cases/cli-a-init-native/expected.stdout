@@ -4,7 +4,7 @@ $ pam init app --template native --no-install --no-interaction
 ────────────────────────────────────────────────────────────
   Preset       Mobile · Core
   Directory    app
-  Next         cd app && pam composer install && pam dev .
+  Next         cd app && pam composer install && pam format src && pam dev .
 exit 0
 app/.gitignore - 55782d776723780259c652bb0b219646
 app/.vscode/

@@ -31,7 +31,7 @@ remote payload.
 
 Each command runs from this workspace root. After `pam init --no-install`,
 first run `pam composer install` in `apps/server`, `apps/native` and
-`apps/desktop`.
+`apps/desktop`, then `pam format src` in `apps/native`.
 
 ```bash
 cd apps/server && pam dev index.php
