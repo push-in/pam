@@ -79,6 +79,23 @@ int pamc_server_config_parse(const char *json, size_t length, pamc_server_config
 
 int pamc_server_listen_socket(const pamc_server_config *config)
 {
+    int error = 0;
+    int fd = pamc_server_open_listener(config, &error);
+    if (fd < 0 && error != 0) {
+        fprintf(stderr, "pam: cannot listen on %s:%u: %s\n", config->host, config->port, strerror(error));
+    }
+    return fd;
+}
+
+int pamc_server_fail_listen(const pamc_server_config *config, int os_error)
+{
+    return pamc_fail(PAMC_E_SERVER, "cannot listen on %s:%u: %s (os error %d)", config->host, config->port,
+                     strerror(os_error), os_error);
+}
+
+int pamc_server_open_listener(const pamc_server_config *config, int *os_error)
+{
+    *os_error = 0;
     struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE | AI_NUMERICSERV};
     struct addrinfo *addresses = NULL;
     char port[8];
@@ -110,7 +127,7 @@ int pamc_server_listen_socket(const pamc_server_config *config)
     }
     freeaddrinfo(addresses);
     if (fd < 0) {
-        fprintf(stderr, "pam: cannot listen on %s:%u: %s\n", config->host, config->port, strerror(error));
+        *os_error = error != 0 ? error : EADDRNOTAVAIL;
     }
     return fd;
 }
@@ -311,8 +328,13 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     if (pamc_loop_init() != 0) {
         return pamc_fail(PAMC_E_SERVER, "cannot create the event loop: %s", strerror(errno));
     }
-    listen_fd = inherited_fd >= 0 ? inherited_fd : pamc_server_listen_socket(&cfg);
+    int listen_error = 0;
+    listen_fd = inherited_fd >= 0 ? inherited_fd : pamc_server_open_listener(&cfg, &listen_error);
     if (listen_fd < 0) {
+        /* a cluster worker: the supervisor reports it once, as PAM-E008 */
+        if (listen_error != 0 && !pamc_cluster_report_listen_error(listen_error)) {
+            fprintf(stderr, "pam: cannot listen on %s:%u: %s\n", cfg.host, cfg.port, strerror(listen_error));
+        }
         pamc_loop_destroy();
         return PAMC_EX_SOFTWARE;
     }
@@ -364,15 +386,28 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
 const char *pamc_h3_ready_label(void) __attribute__((weak));
 const char *pamc_h3_ready_scheme(void) __attribute__((weak));
 
-int pamc_server_run(const pamc_server_config *config)
+void pamc_server_announce(const pamc_server_config *config)
 {
     if (getenv("PAM_QUIET") == NULL) {
         fprintf(stderr, "pam: serving %s://%s:%u%s\n", pamc_h3_ready_scheme != NULL ? pamc_h3_ready_scheme() : "http",
                 config->host, config->port, pamc_h3_ready_label != NULL ? pamc_h3_ready_label() : "");
     }
+}
+
+/* The serving line comes once pam listens: wrappers and deploy scripts wait
+ * for it, and a busy port answers PAM-E008 without it, as in PAM 2.2.28. The
+ * cluster announces when its first worker is ready (cluster.c). */
+int pamc_server_run(const pamc_server_config *config)
+{
     if (config->workers > 1) {
         pamc_worker_count = config->workers;
         return pamc_cluster_run_workers(config);
     }
-    return pamc_server_serve(config, -1);
+    int error = 0;
+    int fd = pamc_server_open_listener(config, &error);
+    if (fd < 0) {
+        return error != 0 ? pamc_server_fail_listen(config, error) : PAMC_EX_SOFTWARE;
+    }
+    pamc_server_announce(config);
+    return pamc_server_serve(config, fd);
 }

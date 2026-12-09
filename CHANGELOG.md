@@ -39,6 +39,15 @@
   behind PHP 8.5.13's 2026.6, so it changed nothing. `timezone_version_get()` reports PHP's
   database, and `get_loaded_extensions()` has one entry less. The Linux aarch64 build keeps the
   extension, now at 2026.6.
+- `pam script.php` and `PAM_WORKERS=N pam script.php` print `pam: serving <url>` only once they
+  listen: one process after it opens its listener, the cluster when its first worker is ready (on
+  macOS, once the shared listener opens). A wrapper or a deploy script that waits for that line
+  no longer takes a server that did not start for a ready one. A busy port exits with
+  `PAM-E008` (exit 70), `cannot listen on 127.0.0.1:8080: Address already in use (os error 98)`,
+  as in 2.2.28; 2.2.29 printed the serving line first, then a plain error, and in the cluster
+  one per worker and `PAM-E004`. The cluster reports `PAM-E008` when every worker failed to
+  listen; a worker that exits before it is ready for another reason still stops it with
+  `PAM-E004`.
 
 ## 2.2.30 - 2026-12-09
 
