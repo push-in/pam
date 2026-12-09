@@ -60,7 +60,8 @@
         "symfony/translation": "Translations from lang/ directories (Nimbus\\Translation\\Translator, __() and trans())."
     },
     "conflict": {
-        "pushinbr/arcano": "<0.2.3"
+        "pushinbr/arcano": "<0.2.3",
+        "pushinbr/nimbus-redis": "<0.8.1"
     },
     "autoload": {
         "psr-4": {
