@@ -540,6 +540,61 @@ def a_request_that_exits_leaves_nothing_to_the_requests_the_worker_holds(context
 
 
 @test
+def a_worker_stuck_in_cpu_serves_the_connections_it_holds_and_exits_at_once(context):
+    # With a connection limit the listener accepts at once (no TCP_DEFER_ACCEPT),
+    # so the one worker owns all three connections before any data. The first
+    # sends the CPU-bound /spin (10 s); 0.3 s later, with the worker stuck, the
+    # other two send GET /ping. The watchdog's interrupt stops the loop at the
+    # deadline: the worker reads and answers both GETs (200, or 503 with
+    # Retry-After), never with a reset, and its process is gone within 2 s of
+    # the deadline. Without it, the loop spun on until --graceful-timeout (3 s
+    # after the replacement is ready) killed the worker with both connections.
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, environment={
+        "PAM_TEST_MAX_CONNECTIONS": "64",
+    }, extra=[
+        "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "3000",
+        "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+    ])
+    try:
+        workers = cluster.children()
+        eq(len(workers), 1, "workers %r" % workers)
+        (stuck,) = tuple(workers)
+        sockets = [lib.connect(cluster.port, 10) for _ in range(3)]
+        time.sleep(0.2)  # the worker accepted all three
+        started = time.monotonic()
+        sockets[0].sendall(b"GET /spin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        time.sleep(0.3)  # the worker is stuck in /spin
+        for index, stream in enumerate(sockets[1:]):
+            stream.sendall(("GET /ping?query=held-%d HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                            "Connection: close\r\n\r\n" % index).encode("latin-1"))
+        answers = []
+        for stream in sockets:
+            try:
+                answers.append(text(lib.read_to_end(stream)))
+            except OSError as error:
+                answers.append("transport error: %r" % error)
+            finally:
+                stream.close()
+        gone = None
+        while time.monotonic() - started < 20:
+            if stuck not in cluster.children():
+                gone = time.monotonic() - started
+                break
+            time.sleep(0.05)
+        tail = cluster.proc.log_tail(3000)
+        ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin: %s" % short(answers[0]))
+        for index, answer in enumerate(answers[1:]):
+            served = (answer.startswith("HTTP/1.1 200") and ("held-%d" % index) in answer) or (
+                answer.startswith("HTTP/1.1 503") and "retry-after: 1" in answer.lower())
+            ensure(served, "GET /ping %d on a connection the stuck worker held: %s\n%s" % (index, short(answer), tail))
+        ensure(gone is not None and gone < 3.0,
+               "the stuck worker %d lived %s s after the request (deadline 1 s)\n%s"
+               % (stuck, "over 20" if gone is None else "%.1f" % gone, tail))
+    finally:
+        cluster.stop()
+
+
+@test
 def failed_reload_keeps_the_healthy_generation(context):
     cluster = ClusterProcess(context, 1000, 2, failed_generation=2)
     original = cluster.children()
