@@ -17,9 +17,10 @@ use Pam\Cli\Project;
  * `octane:*`). Application runs
  * the project's registered command first; this class is reached only when
  * none is registered:
- * - a project named among the arguments (`pam mobile doctor ../my-app`, as
- *   the pam-native docs write it) runs its own command, with that argument
- *   made absolute, because a package executable runs in its project's root;
+ * - a project named among the arguments by its own directory (`pam mobile
+ *   doctor ../my-app`, as the pam-native docs write it) runs its own command,
+ *   with that argument made absolute, because a package executable runs in its
+ *   project's root;
  * - a PHP script of that name still runs, as the Rust CLI did;
  * - anything else is PAM-E005, saying what is missing (`pam <name> --help`
  *   is answered before, by Application).
@@ -39,10 +40,17 @@ abstract class PackageCommand implements Command
             if ($argument === '' || $argument[0] === '-' || !is_dir($argument)) {
                 continue;
             }
+            // Only the project's own directory names it: discovery climbs to the
+            // ancestors, and an input or output directory inside another project
+            // (`pam sign … ../other-app/build`) must not pick that project's command.
+            $directory = realpath($argument);
             $project = Project::discover($argument);
-            $command = $project?->findCommand($name);
-            if ($project !== null && $command !== null) {
-                $args[$index] = (string) realpath($argument);
+            if ($project === null || $directory === false || $directory !== realpath($project->root)) {
+                continue;
+            }
+            $command = $project->findCommand($name);
+            if ($command !== null) {
+                $args[$index] = $directory;
                 return $command->run($project, $args, $io);
             }
         }
