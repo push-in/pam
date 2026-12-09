@@ -21,7 +21,7 @@ $attributes = new \Nimbus\View\AttributeBag(array_filter($common, static fn (mix
 @endforeach
 </select>
 @else
-<input type="{{ $inputType }}" value="{{ $field->type === 'password' ? '' : $value }}" @if ($field->maxLength !== null) maxlength="{{ $field->maxLength }}" @endif @if ($field->type === 'decimal') step="any" @endif @if ($field->type === 'number') step="1" inputmode="numeric" @endif {{ $attributes }}>
+<input type="{{ $inputType }}" value="{{ $field->type === 'password' ? '' : $value }}" @if (($field->type === 'datetime' || $field->type === 'time') && substr_count($value, ':') === 2) step="1" @endif @if ($field->maxLength !== null) maxlength="{{ $field->maxLength }}" @endif @if ($field->type === 'decimal') step="any" @endif @if ($field->type === 'number') step="1" inputmode="numeric" @endif {{ $attributes }}>
 @endif
 @endif
 @if ($field->help !== '')<p class="help" id="{{ $id }}-help">{{ $field->help }}</p>@endif
