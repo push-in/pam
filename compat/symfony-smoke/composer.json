@@ -1,0 +1,22 @@
+{
+    "name": "pam/symfony-runtime-mode-smoke",
+    "description": "A Symfony FrameworkBundle application served by Pam: the runtime mode its error rendering depends on.",
+    "type": "project",
+    "license": "Apache-2.0",
+    "require": {
+        "php": "^8.4",
+        "symfony/framework-bundle": "~8.1.12",
+        "symfony/string": "^8.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "PamSymfonySmoke\\": "src/"
+        }
+    },
+    "config": {
+        "platform-check": true,
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

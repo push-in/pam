@@ -24,6 +24,14 @@
   `! WARNING [PAM-W003]`, and offline the older copy still runs. `pam doctor` shows the Composer,
   its version and its source, and `pam doctor --json` reports them as `composer`;
   `pam doctor --validate` also takes reports without the field.
+- **Security:** a Symfony application served by `pam` no longer handles HTTP requests in CLI mode.
+  Every HTTP request's `$_SERVER` carries `APP_RUNTIME_MODE=web=1&worker=1`, as FrankenPHP's worker
+  mode sets it, unless the application set the variable (its environment or the `$_ENV` of its
+  `.env`). Without it, Symfony took the embed SAPI for the CLI, so FrameworkBundle rendered errors
+  for a terminal: before 7.4.24 and 8.1.12, a production error response carried the whole exception,
+  with its message, file and trace (CVE-2026-133762). The process environment does not get the
+  variable, so `pam exec`, `pam <script>` and child processes stay in CLI mode. Use FrameworkBundle
+  7.4.24 or 8.1.12 and later.
 
 ## 2.2.31 - 2026-12-09
 
