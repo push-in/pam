@@ -3,6 +3,13 @@ name: Product cross-surface visual certification
 on:
   schedule:
     - cron: '41 4 * * 3'
+  # A change to the Product template or to this certification proves itself.
+  pull_request:
+    paths:
+      - c/cli/templates/product/**
+      - scripts/product-visual-evidence.py
+      - .github/workflows/product-visual.yml
+      - .github/workflows/desktop-visual.yml
   workflow_dispatch:
 
 permissions:
@@ -73,22 +80,20 @@ jobs:
             --mode-code 2 \
             --output "${evidence}/artifacts/product-visual-dark.json"
       - name: Seal and verify the portable evidence bundle
-        env:
-          PAM_NATIVE_COMMIT: 766dfb0bcd53bc94f13580742485b9f617713201
-          PAM_DESKTOP_COMMIT: c89ea15a78eb3509a8611e42302c867c3c09bbbf
         run: |
           evidence=product-visual-evidence
+          # The packages each capture ran on, as Composer resolved them from Packagist.
           jq -n \
             --arg revision "${GITHUB_SHA}" \
-            --arg nativeCommit "${PAM_NATIVE_COMMIT}" \
-            --arg desktopCommit "${PAM_DESKTOP_COMMIT}" \
+            --slurpfile nativePackages visual/android/artifacts/native-packages.json \
+            --slurpfile desktopPackage visual/desktop/artifacts/desktop-package.json \
             --arg runUrl "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             '{
               schemaVersion: 1,
               resultCode: 1,
               revision: $revision,
-              nativeCommit: $nativeCommit,
-              desktopCommit: $desktopCommit,
+              nativePackages: $nativePackages[0],
+              desktopPackage: $desktopPackage[0],
               runUrl: $runUrl,
               modes: [
                 {modeCode: 1, report: "artifacts/product-visual-light.json"},
