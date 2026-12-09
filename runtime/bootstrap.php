@@ -2251,10 +2251,9 @@ namespace Pam\Internal {
             if (!class_exists(PsrServerRequest::class) || !class_exists(Pipeline::class)) {
                 throw new \LogicException('PSR-7 and PSR-15 Composer interfaces are required.');
             }
-            $host = $headers['host'][0] ?? 'localhost';
             $scheme = $_SERVER['REQUEST_SCHEME'] ?? 'http';
             $scheme = is_string($scheme) ? $scheme : 'http';
-            $uri = new PsrUri($scheme . '://' . $host . $target);
+            $uri = self::psrUri($scheme, $headers['host'][0] ?? 'localhost', $target);
             $request = new PsrServerRequest($method, $uri, $headers, new PsrStream($body), $_SERVER);
             $request = $request
                 ->withQueryParams($query)
@@ -2267,6 +2266,32 @@ namespace Pam\Internal {
             }
             $pipeline = new Pipeline($handler, self::$middleware);
             return $pipeline->handle($request);
+        }
+
+        /**
+         * The request's URI, built part by part: the authority comes from the
+         * Host header alone, and the target gives the path and the query. A
+         * concatenated `scheme://host` . target let a target such as
+         * `@evil.example/x` change the host the application saw (`app.test`
+         * became the user information). A Host header that is not a valid
+         * host[:port] falls back to `localhost`, as a missing one does.
+         */
+        private static function psrUri(string $scheme, string $host, string $target): \Psr\Http\Message\UriInterface
+        {
+            $uri = (new PsrUri())->withScheme($scheme);
+            $authority = [];
+            if (preg_match('/^(\[[0-9A-Fa-f:.]+\]|[^:\[\]]+)(?::(\d{1,5}))?$/', $host, $authority) === 1) {
+                try {
+                    $uri = $uri->withHost($authority[1])
+                        ->withPort(isset($authority[2]) && $authority[2] !== '' ? (int) $authority[2] : null);
+                } catch (\InvalidArgumentException) {
+                    $uri = $uri->withHost('localhost')->withPort(null);
+                }
+            } else {
+                $uri = $uri->withHost('localhost');
+            }
+            [$path, $query] = array_pad(explode('?', explode('#', $target, 2)[0], 2), 2, '');
+            return $uri->withPath($path)->withQuery($query);
         }
 
         /** @return array{status: int, headers: array<string, list<string>>, body: string, chunks: list<string>} */
