@@ -18,7 +18,7 @@ final class ValidationAndResourceTest extends TestCase
         $app = new App(discoverPackages: false);
         $app->post('/login', [LoginController::class, 'validated']);
 
-        $valid = $app->handle($this->request('{"email":"dev@pam.dev"}'), new Response())->export();
+        $valid = $app->handle($this->request('{"email":"dev@example.com"}'), new Response())->export();
         $invalid = $app->handle($this->request('{"email":"invalid"}'), new Response())->export();
 
         self::assertSame(200, $valid['status']);

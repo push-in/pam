@@ -47,6 +47,21 @@ final class RateLimitMiddlewareTest extends TestCase
         self::assertSame(['2001:db8:ab:cd00::/56', '203.0.113.9', '203.0.113.10'], array_keys($store->keys));
     }
 
+    public function testTheRefusalIsAProblemDocumentLikeEveryOtherError(): void
+    {
+        $client = $this->client(new RateLimitMiddleware(requestsPerSecond: 1, burst: 1, store: new FrozenClockRateLimitStore()));
+
+        $this->post($client, '203.0.113.20')->assertOk();
+        $this->post($client, '203.0.113.20')
+            ->assertStatus(429)
+            ->assertHeader('content-type', 'application/problem+json; charset=utf-8')
+            ->assertHeader('retry-after', '1')
+            ->assertJsonPath('type', 'https://pamphp.com/problems/rate-limited')
+            ->assertJsonPath('title', 'Too Many Requests')
+            ->assertJsonPath('status', 429)
+            ->assertJsonPath('code', ProblemCode::RateLimited->value);
+    }
+
     public function testAKeyResolverReplacesTheDefaultKey(): void
     {
         $store = new FrozenClockRateLimitStore();

@@ -311,7 +311,7 @@ Routing failures, `HttpException` instances and unexpected exceptions use one
 safe Problem Details envelope with `application/problem+json`:
 
 ```json
-{"type":"https://pam.dev/problems/5","title":"Version conflict.","status":409,"code":5}
+{"type":"https://pamphp.com/problems/conflict","title":"Version conflict.","status":409,"code":5}
 ```
 
 Exception details may add domain fields but cannot replace `type`, `title`,
@@ -1160,7 +1160,7 @@ Without the base class, `TestClient` offers the same requests over any `App`:
 ```php
 (new TestClient($app))
     ->withToken($token)
-    ->postJson('/login', ['email' => 'dev@pam.dev'])
+    ->postJson('/login', ['email' => 'dev@example.com'])
     ->assertSuccessful()
     ->assertJsonPath('data.status', 1);
 ```

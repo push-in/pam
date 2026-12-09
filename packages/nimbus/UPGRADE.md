@@ -22,6 +22,26 @@ every reported break; normal `composer verify` never regenerates it.
 `scripts/nimbus-bc-check.sh` runs `roave/backward-compatibility-check` against
 the last released tag as a second, independent check.
 
+## From 0.8.6 to 0.8.7
+
+**Problem `type` URIs moved to pamphp.com.** Every problem document (404, 405,
+429, validation, 500 and every `HttpException`) now carries
+`https://pamphp.com/problems/<slug>`, one documentation page per code:
+`validation-failed`, `unauthenticated`, `forbidden`, `not-found`, `conflict`,
+`rate-limited`, `timeout`, `internal-error`, `method-not-allowed`,
+`invalid-signature`, `payload-too-large`, `unsupported-media-type` and
+`csrf-token-mismatch`. The former `type` ended in `/problems/<code>` on a domain
+the project never registered: it never resolved, and whoever registered it
+would control the page every Nimbus error links to.
+
+- Clients that compare `code` need nothing. Code that compares `type` as a
+  string must use the new value; build it with `ProblemCode::X->type()`
+  (`ProblemCode::TYPE_BASE` plus `ProblemCode::X->slug()`) instead of repeating
+  the URL.
+- `RateLimitMiddleware`'s 429 is now `application/problem+json`, like every
+  other error, instead of `application/json`. Its body is unchanged apart from
+  `type`.
+
 ## From 0.8.0 to 0.8.1
 
 Additive release: nothing changes for applications that do not use the new extension

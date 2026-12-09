@@ -6,6 +6,9 @@ namespace Nimbus\Http;
 
 enum ProblemCode: int
 {
+    /** Where every problem `type` points (RFC 9457): one documentation page per code. */
+    public const string TYPE_BASE = 'https://pamphp.com/problems/';
+
     case ValidationFailed = 1;
     case Unauthenticated = 2;
     case Forbidden = 3;
@@ -19,4 +22,30 @@ enum ProblemCode: int
     case PayloadTooLarge = 11;
     case UnsupportedMediaType = 12;
     case CsrfTokenMismatch = 13;
+
+    /** The stable name of the problem's page, such as `not-found`. */
+    public function slug(): string
+    {
+        return match ($this) {
+            self::ValidationFailed => 'validation-failed',
+            self::Unauthenticated => 'unauthenticated',
+            self::Forbidden => 'forbidden',
+            self::NotFound => 'not-found',
+            self::Conflict => 'conflict',
+            self::RateLimited => 'rate-limited',
+            self::Timeout => 'timeout',
+            self::InternalError => 'internal-error',
+            self::MethodNotAllowed => 'method-not-allowed',
+            self::InvalidSignature => 'invalid-signature',
+            self::PayloadTooLarge => 'payload-too-large',
+            self::UnsupportedMediaType => 'unsupported-media-type',
+            self::CsrfTokenMismatch => 'csrf-token-mismatch',
+        };
+    }
+
+    /** The problem's RFC 9457 `type`: TYPE_BASE followed by the slug. */
+    public function type(): string
+    {
+        return self::TYPE_BASE . $this->slug();
+    }
 }
