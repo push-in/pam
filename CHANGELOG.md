@@ -10,6 +10,10 @@
   (`.evil.example/x` gave `app.test.evil.example`, `:1234/x` another port) while the `Host`
   header an application checks stayed `app.test`. HTTP/2 and HTTP/3 already refused such a
   `:path`.
+- **Security:** the path PHP routes on is the request target up to its `?`. It came from
+  `parse_url()`, which reads `//host/path` as a network-path reference: `GET //evil.example/admin`
+  was routed as `/admin` while `REQUEST_URI`, and any proxy in front that guards `/admin`, saw
+  `//evil.example/admin`. Targets that `parse_url()` could not parse no longer become `/`.
 - **Security:** `PAM_WORKERS=N pam script.php` forks its workers with the care `pam start` gives
   its post-boot zygote. Right after the script, the `Pam\Fork` prepare hooks (`pam_before_fork()`)
   run and every socket the application left open is disconnected; each worker then reopens its

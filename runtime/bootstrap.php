@@ -1304,8 +1304,7 @@ namespace Pam\Internal {
                         ? json_decode($context['multipartJson'], true, 31, JSON_THROW_ON_ERROR)
                         : null;
                 } else {
-                    $path = parse_url($target, PHP_URL_PATH) ?: '/';
-                    $queryString = (string) (parse_url($target, PHP_URL_QUERY) ?? '');
+                    [$path, $queryString] = self::splitTarget($target);
                     $headers = self::normalizeHeaders(
                         is_array($headers) ? $headers : self::decodeObject($headers, 512),
                     );
@@ -2189,7 +2188,7 @@ namespace Pam\Internal {
             $_SERVER = [
                 'REQUEST_METHOD' => $method,
                 'REQUEST_URI' => $target,
-                'QUERY_STRING' => $queryString ?? (string) (parse_url($target, PHP_URL_QUERY) ?? ''),
+                'QUERY_STRING' => $queryString ?? self::splitTarget($target)[1],
                 'SERVER_PROTOCOL' => 'HTTP/' . self::contextString($context, 'protocolVersion', '1.1'),
                 'REMOTE_ADDR' => self::contextString($context, 'remoteAddress', ''),
                 'REMOTE_PORT' => self::contextInt($context, 'remotePort', 0),
@@ -2267,6 +2266,22 @@ namespace Pam\Internal {
             }
             $pipeline = new Pipeline($handler, self::$middleware);
             return $pipeline->handle($request);
+        }
+
+        /**
+         * The path ("/" when empty) and the query of a request target, split at
+         * the first "?" ("#" ends it), as the extension does. Not parse_url():
+         * it reads "//host/x" as a network-path reference, so the routes saw
+         * "/x" for a target that REQUEST_URI and any proxy in front see as
+         * "//host/x".
+         *
+         * @return array{string, string}
+         */
+        private static function splitTarget(string $target): array
+        {
+            $target = explode('#', $target, 2)[0];
+            [$path, $query] = array_pad(explode('?', $target, 2), 2, '');
+            return [$path === '' || $path === '0' ? '/' : $path, $query];
         }
 
         /** @return array{status: int, headers: array<string, list<string>>, body: string, chunks: list<string>} */

@@ -8,6 +8,10 @@ app.test. Like the Rust runtime (hyper), the server answers 400 to every
 target that is not origin-form ("/..."), asterisk-form ("*") or absolute-form
 ("http://host/..."), and hands an absolute-form target to PHP as its path
 and query, with the Host header unchanged.
+
+The path PHP routes on is the target up to "?": "//evil.example/admin" is
+not the path "/admin" (parse_url() read it as a network-path reference, so a
+proxy that guards "/admin" let it through to the "/admin" route).
 """
 import json
 import os
@@ -45,6 +49,8 @@ def test(host, port):
 
     expected = {
         "/ok?a=1": ("/ok", "/ok?a=1"),
+        "//evil.example/admin": ("//evil.example/admin", "//evil.example/admin"),
+        "/f?a=1#frag": ("/f", "/f?a=1#frag"),
         "http://evil.example/x?a=1": ("/x", "/x?a=1"),
         "HTTPS://evil.example": ("/", "/"),
         "http://evil.example?q=1": ("/", "/?q=1"),
