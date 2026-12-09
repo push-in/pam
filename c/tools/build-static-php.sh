@@ -8,9 +8,11 @@
 #
 #   - static archives come from the Ubuntu -dev packages (`apt-get download`,
 #     no root needed, nothing is installed);
-#   - libraries Ubuntu ships without an archive (PCRE2 10.47 from the PPA,
-#     Oniguruma, libxslt/libexslt, libzip) are built from upstream sources at
-#     the bundle's versions;
+#   - libraries Ubuntu ships without an archive (PCRE2, see PCRE2_VERSION,
+#     Oniguruma, libxslt/libexslt, libzip) are built from source: upstream
+#     releases, except libxslt, which is Ubuntu jammy-security's source
+#     package (upstream 1.1.34 with Ubuntu's CVE patches; libxslt 1.1.44 and
+#     later need libxml2 2.15, and the engine links jammy's 2.9.13);
 #   - OpenSSL is the upstream 3.5 LTS instead of Ubuntu's 3.0.2 (3.0 reached
 #     its end of life in September 2026, and 3.5 runs a TLS 1.3 handshake
 #     15-20% faster). The Ubuntu archives built against 3.0 (curl, libssh,
@@ -34,12 +36,14 @@
 #   VERIFY_SOURCES_ONLY=1  stop once every upstream source is downloaded and
 #                  matches its pinned SHA-256 (c/tools/test-static-php-sources.sh)
 #
-# Every upstream source has a pinned SHA-256 (*_SHA256 below), checked for a
-# cached file too: a missing or different hash stops the build before
-# anything is compiled. Where the upstream publishes one, the hash is its own
-# (php.net, OpenSSL's .sha256, GNOME's .sha256sum, Oniguruma's .sha256) or
-# was checked against its GPG signature (PCRE2); libzip and timezonedb
-# publish none and were checked against Ubuntu's orig tarball and
+# Every source has a pinned SHA-256 (*_SHA256 below), checked for a cached
+# file too: a missing or different hash stops the build before anything is
+# compiled. Where the upstream publishes one, the hash is its own (php.net,
+# OpenSSL's .sha256, Oniguruma's .sha256) or was checked against its GPG
+# signature (PCRE2). libxslt's two files carry the hashes of jammy-security's
+# Sources index, verified through the archive's signed InRelease. libzip
+# publishes none: its hash is the same from libzip.org and from the GitHub
+# release, downloaded twice. timezonedb was checked against
 # .github/scripts/install-c-build-deps.sh. OUT/SOURCES lists what was used.
 #
 # Optional profile-guided and link-time optimization of PHP itself (the
@@ -89,14 +93,18 @@ WORK=$(cd "$WORK" && pwd)
 
 PHP_VERSION=8.5.13
 PHP_SHA256=607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f
-PCRE2_VERSION=10.47
-PCRE2_SHA256=47fe8c99461250d42f89e6e8fdaeba9da057855d06eb7fc08d9ca03fd08d7bc7
-ONIG_VERSION=6.9.7.1
-ONIG_SHA256=6444204b9c34e6eb6c0b23021ce89a0370dad2b2f5c00cd44c342753e0b204d9
+PCRE2_VERSION=10.49
+PCRE2_SHA256=53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384
+ONIG_VERSION=6.9.10
+ONIG_SHA256=2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05
+# libxslt: the orig tarball and Ubuntu's debian/ directory of jammy-security's
+# libxslt 1.1.34-4ubuntu0.22.04.5 (its patch series is applied in order).
 XSLT_VERSION=1.1.34
-XSLT_SHA256=28c47db33ab4daefa6232f31ccb3c65260c825151ec86ec461355247f3f56824
-LIBZIP_VERSION=1.7.3
-LIBZIP_SHA256=a60473ffdb7b4260c08bfa19c2ccea0438edac11193c3afbbb1f17fbcf6c6132
+XSLT_UBUNTU=4ubuntu0.22.04.5
+XSLT_SHA256=98b1bd46d6792925ad2dfe9a87452ea2adebf69dcb9919ffd55bf926a7f93f7f
+XSLT_DEBIAN_SHA256=76d7caee2003cc8a22efa91f08355eb862a61e084230f3af1174a19f5d4c766a
+LIBZIP_VERSION=1.12.1
+LIBZIP_SHA256=c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913
 TIMEZONEDB_VERSION=2026.3
 TIMEZONEDB_SHA256=4b6cbc1f3fe7aebf9e2d9f00469afb4a050c8b196f18b1e637fda4b33df17dd1
 OPENSSL_VERSION=3.5.10
@@ -156,17 +164,25 @@ mkdir -p "$SRC" "$SYSROOT" "$PREFIX/lib" "$PREFIX/include" "$DEV"
 step_done() { [ -f "$WORK/.done-$1" ]; }
 mark_done() { touch "$WORK/.done-$1"; }
 
-# fetch URL SHA256: the file in SRC, downloaded unless cached, and only if it
-# matches SHA256 (a cached file too). A mismatch is an error, never a
-# warning: the file stays for inspection, to be removed by hand.
+# fetch URL SHA256 [FALLBACK_URL...]: the file in SRC, downloaded unless
+# cached (from the first URL that serves it), and only if it matches SHA256
+# (a cached file too). A mismatch is an error, never a warning: the file
+# stays for inspection, to be removed by hand.
 fetch() {
-    local url=$1 sha256=${2:-} file=$SRC/${1##*/}
+    local url=$1 sha256=${2:-} file=$SRC/${1##*/} source
     if [[ ! $sha256 =~ ^[0-9a-f]{64}$ ]]; then
         echo "build-static-php: no pinned SHA-256 for ${file##*/}" >&2
         exit 1
     fi
     if [ ! -f "$file" ]; then
-        curl -fsSL --retry 3 -o "$file.part" "$url"
+        for source in "$url" "${@:3}"; do
+            if curl -fsSL --retry 3 -o "$file.part" "$source"; then
+                url=$source
+                break
+            fi
+            rm -f "$file.part"
+        done
+        [ -f "$file.part" ] || { echo "build-static-php: cannot download ${file##*/}" >&2; exit 1; }
         mv "$file.part" "$file"
     fi
     if ! printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --strict --status; then
@@ -176,13 +192,40 @@ fetch() {
     printf '%s %s %s\n' "${file##*/}" "$sha256" "$url" >> "$WORK/sources.txt"
 }
 
+# apply_series DIR: the patches DIR/series lists, in order, from the source
+# tree (quilt's format: one patch per line, `#` comments it out). A patch that
+# does not apply stops the build. Debian's series also edits configure.ac and
+# Makefile.am files, which its build regenerates with autoreconf. Here the
+# shipped configure and Makefile.in stay: touched after the patches, they are
+# newer than their inputs, so make never reruns autotools.
+apply_series() {
+    local dir=$1 line
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%%#*}
+        line=${line%% *}
+        [ -n "$line" ] || continue
+        # explicit: the caller's `&&` list turns `set -e` off in here
+        patch -p1 --forward --silent < "$dir/$line" ||
+            { echo "build-static-php: $dir/$line does not apply" >&2; return 1; }
+    done < "$dir/series"
+    touch aclocal.m4 && touch configure config.h.in && find . -name Makefile.in -exec touch {} +
+}
+
 # --- 1. sources -------------------------------------------------------------
 log "fetching sources"
 : > "$WORK/sources.txt"
 fetch "https://www.php.net/distributions/php-$PHP_VERSION.tar.xz" "$PHP_SHA256"
 fetch "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2_VERSION/pcre2-$PCRE2_VERSION.tar.bz2" "$PCRE2_SHA256"
 fetch "https://github.com/kkos/oniguruma/releases/download/v$ONIG_VERSION/onig-$ONIG_VERSION.tar.gz" "$ONIG_SHA256"
-fetch "https://download.gnome.org/sources/libxslt/${XSLT_VERSION%.*}/libxslt-$XSLT_VERSION.tar.xz" "$XSLT_SHA256"
+# The archive pool drops a revision's files soon after a newer one supersedes
+# it (jammy's release pocket keeps the orig tarball); Launchpad keeps every
+# published file, but its librarian can fail.
+xslt_pool=http://archive.ubuntu.com/ubuntu/pool/main/libx/libxslt
+xslt_launchpad=https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/libxslt/$XSLT_VERSION-$XSLT_UBUNTU
+fetch "$xslt_pool/libxslt_$XSLT_VERSION.orig.tar.gz" "$XSLT_SHA256" \
+    "$xslt_launchpad/libxslt_$XSLT_VERSION.orig.tar.gz"
+fetch "$xslt_pool/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz" "$XSLT_DEBIAN_SHA256" \
+    "$xslt_launchpad/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz"
 fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz" "$LIBZIP_SHA256"
 fetch "https://pecl.php.net/get/timezonedb-$TIMEZONEDB_VERSION.tgz" "$TIMEZONEDB_SHA256"
 fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" "$OPENSSL_SHA256"
@@ -262,10 +305,12 @@ rm -rf "$WORK"/onig-*/
 fi
 mark_done onig
 
-if ! step_done xslt; then
-log "building libxslt $XSLT_VERSION"
-tar -xJf "$SRC/libxslt-$XSLT_VERSION.tar.xz" -C "$WORK"
-(cd "$WORK/libxslt-$XSLT_VERSION" &&
+if ! step_done xslt-$XSLT_UBUNTU; then
+log "building libxslt $XSLT_VERSION-$XSLT_UBUNTU"
+rm -rf "$WORK/libxslt-$XSLT_VERSION"
+tar -xzf "$SRC/libxslt_$XSLT_VERSION.orig.tar.gz" -C "$WORK"
+tar -xJf "$SRC/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz" -C "$WORK/libxslt-$XSLT_VERSION"
+(cd "$WORK/libxslt-$XSLT_VERSION" && apply_series debian/patches &&
     CFLAGS="$BASE_CFLAGS" LIBGCRYPT_CFLAGS="-I$SYSROOT/usr/include" LIBGCRYPT_LIBS="-lgcrypt -lgpg-error" \
     ./configure --prefix="$PREFIX" --disable-shared --enable-static --without-python --without-debugger \
     --with-crypto --with-libxml-include-prefix="$SYSROOT/usr/include/libxml2" \
@@ -275,7 +320,7 @@ tar -xJf "$SRC/libxslt-$XSLT_VERSION.tar.xz" -C "$WORK"
     make install-pkgconfigDATA >/dev/null)
 rm -rf "$WORK/libxslt-$XSLT_VERSION"
 fi
-mark_done xslt
+mark_done xslt-$XSLT_UBUNTU
 
 if ! step_done libzip; then
 log "building libzip $LIBZIP_VERSION"
@@ -287,7 +332,7 @@ tar -xJf "$SRC/libzip-$LIBZIP_VERSION.tar.xz" -C "$WORK"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DENABLE_OPENSSL=ON -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_COMMONCRYPTO=OFF \
     -DENABLE_WINDOWS_CRYPTO=OFF -DENABLE_BZIP2=ON -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF \
-    -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
+    -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_OSSFUZZ=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
     -DZLIB_INCLUDE_DIR="$SYSROOT/usr/include" -DZLIB_LIBRARY="$SYSLIB/libz.a" \
     -DBZIP2_INCLUDE_DIR="$SYSROOT/usr/include" -DBZIP2_LIBRARIES="$SYSLIB/libbz2.a" \
     -DOPENSSL_INCLUDE_DIR="$PREFIX/include" -DOPENSSL_CRYPTO_LIBRARY="$PREFIX/lib/libcrypto.a" \

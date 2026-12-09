@@ -15,10 +15,11 @@ fail() {
     exit 1
 }
 
-# Every fetch passes its pinned hash variable, and every hash is 64 hex digits.
-unpinned=$(grep -E '^fetch "' "$script" | grep -vE '"\$[A-Z0-9]+_SHA256"$' || true)
+# Every fetch passes its pinned hash variable (fallback URLs follow it on the
+# next line), and every hash is 64 hex digits.
+unpinned=$(grep -E '^fetch "' "$script" | grep -vE '"\$[A-Z0-9_]+_SHA256"( \\)?$' || true)
 [ -z "$unpinned" ] || fail "fetch without a pinned SHA-256: $unpinned"
-bad=$(grep -E '^[A-Z0-9]+_SHA256=' "$script" | grep -vE '^[A-Z0-9]+_SHA256=[0-9a-f]{64}$' || true)
+bad=$(grep -E '^[A-Z0-9_]+_SHA256=' "$script" | grep -vE '^[A-Z0-9_]+_SHA256=[0-9a-f]{64}$' || true)
 [ -z "$bad" ] || fail "malformed SHA-256: $bad"
 
 # A tampered PHP tarball in the source cache (the first source fetched), and
@@ -37,4 +38,66 @@ grep -q "php-$php_version.tar.xz does not match its pinned SHA-256" <<< "$output
 [ ! -e "$work/curl.log" ] || fail "downloaded despite the mismatch: $(cat "$work/curl.log")"
 [ -f "$work/src/php-$php_version.tar.xz" ] || fail "the tampered file must stay for inspection"
 [ ! -e "$work/out" ] || fail "OUT was written"
-echo "static PHP sources: pinned SHA-256 for every source; a tampered tarball stops the build"
+
+# fetch() and apply_series(), loaded from the script, with a curl that serves
+# files from a directory and fails for any URL on the host "down".
+eval "$(sed -n '/^fetch() {/,/^}/p;/^apply_series() {/,/^}/p' "$script")"
+mkdir -p "$work/unit/src" "$work/unit/served"
+printf 'the real tarball\n' > "$work/unit/served/lib-1.0.tar.gz"
+good=$(sha256sum "$work/unit/served/lib-1.0.tar.gz" | cut -d' ' -f1)
+cat > "$work/bin/curl" <<CURL
+#!/bin/sh
+for url; do :; done
+case \$url in *//down/*) exit 22 ;; esac
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
+cp "$work/unit/served/\${url##*/}" "\$out"
+CURL
+chmod +x "$work/bin/curl"
+(
+    PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
+    : > "$WORK/sources.txt"
+    fetch "https://down/lib-1.0.tar.gz" "$good" "https://up/lib-1.0.tar.gz"
+    grep -qx "lib-1.0.tar.gz $good https://up/lib-1.0.tar.gz" "$WORK/sources.txt"
+) || fail "fetch did not fall back to the next URL"
+rm -f "$work/unit/src/lib-1.0.tar.gz"
+# shellcheck disable=SC2034 # SRC and WORK are read by the eval'd fetch()
+if (PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
+    fetch "https://down/lib-1.0.tar.gz" "$good" "https://down/again/lib-1.0.tar.gz") 2>/dev/null; then
+    fail "fetch succeeded with every URL down"
+fi
+[ ! -e "$work/unit/src/lib-1.0.tar.gz.part" ] || fail "a failed download left a .part file"
+# shellcheck disable=SC2034 # SRC and WORK are read by the eval'd fetch()
+if (PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
+    fetch "https://down/lib-1.0.tar.gz" "$(printf '%064d' 0)" "https://up/lib-1.0.tar.gz") 2>/dev/null; then
+    fail "a fallback URL skipped the SHA-256 check"
+fi
+
+# apply_series applies the listed patches in order, skips commented ones, and
+# stops on a patch that does not apply.
+tree=$work/unit/tree
+mkdir -p "$tree/debian/patches"
+printf 'one\n' > "$tree/file.c"
+printf 'AM_INIT_AUTOMAKE\n' > "$tree/configure.ac"
+touch "$tree/configure" "$tree/aclocal.m4" "$tree/config.h.in" "$tree/Makefile.in"
+cat > "$tree/debian/patches/first.patch" <<'PATCH'
+--- a/file.c
++++ b/file.c
+@@ -1 +1 @@
+-one
++two
+PATCH
+cat > "$tree/debian/patches/second.patch" <<'PATCH'
+--- a/file.c
++++ b/file.c
+@@ -1 +1 @@
+-two
++three
+PATCH
+printf 'first.patch\n#skipped.patch\n\nsecond.patch\n' > "$tree/debian/patches/series"
+(cd "$tree" && apply_series debian/patches) || fail "apply_series failed on a good series"
+[ "$(cat "$tree/file.c")" = three ] || fail "apply_series did not apply the series in order"
+[ "$tree/Makefile.in" -nt "$tree/configure.ac" ] || fail "Makefile.in is not newer than its inputs"
+if (cd "$tree" && apply_series debian/patches) >/dev/null 2>&1; then
+    fail "apply_series went on after a patch that does not apply"
+fi
+echo "static PHP sources: pinned SHA-256 for every source; a tampered tarball stops the build; fetch falls back to the next URL; the patch series applies in order"
