@@ -151,9 +151,10 @@ Octane faz antes da primeira requisição) e faz `fork` dos workers a partir des
 estado quente. Um worker fica pronto em poucos milissegundos e todas as páginas
 tocadas no boot ficam compartilhadas por copy-on-write.
 
-- `PAM_PREFORK_BOOT=app` liga o modo; `PAM_PREFORK_BOOT=engine` volta ao fork
-  pré-boot. O padrão é `app` para `artisan pam:octane` (`pam octane:start`) e
-  `engine` para os demais scripts.
+- O modo pós-boot é o padrão de todo script desde a 2.2.29. Um boot que deixou
+  conexões ou pipes abertos é a exceção: nesse caso o Pam volta sozinho ao fork
+  pré-boot (veja abaixo). `PAM_PREFORK_BOOT=app` força o pós-boot mesmo assim;
+  `PAM_PREFORK_BOOT=engine` volta ao fork pré-boot, como na 2.2.28.
 - Um `SIGHUP` (`pam octane:reload`) cria um zygote novo, que inicializa a
   aplicação a partir do código atual antes de forkar a nova geração; a geração
   anterior continua atendendo até a nova ficar pronta.
@@ -167,13 +168,32 @@ próprios sockets (por exemplo o das tabelas compartilhadas).
 
 O Pam trata de forma genérica o que não pode atravessar o `fork`:
 
-- **Conexões e listeners:** depois dos hooks `beforeFork`, todo socket que a
-  aplicação deixou aberto (MySQL, Redis, brokers, sockets crus, listeners) é
-  desconectado no zygote, uma vez, antes do primeiro fork: o descritor vira um
-  socket novo e desconectado, então o objeto PHP dono dele recebe "not
-  connected" no primeiro uso e reconecta, em vez de dois processos dividirem a
-  mesma conexão. Cada um gera uma linha de log
-  (`pam: post-boot zygote closed a connection to 127.0.0.1:3306 ...`).
+- **Conexões e pipes abertos no boot:** depois dos hooks `beforeFork`, o Pam
+  procura os sockets conectados (MySQL, Redis, um broker, um socket cru) e os
+  pipes (um processo auxiliar aberto com `proc_open`) que o boot deixou abertos.
+  - **No padrão,** se achar algum, cada worker faz o próprio boot, como na
+    2.2.28. A maioria dos clientes (PDO, streams) não reconecta sozinha, e um
+    pipe dividido entre workers entrega a uma requisição a resposta de outra. O
+    log diz qual fd achou:
+    `pam: post-boot zygote disabled (the application left 1 connection open after boot (fd 9: connection to 127.0.0.1:3306); ...)`.
+    Para continuar no pós-boot, abra a conexão no primeiro uso (ou feche-a num
+    `beforeFork`), ou reabra-a num `afterFork` e defina `PAM_PREFORK_BOOT=app`.
+  - **Com `PAM_PREFORK_BOOT=app`, no cluster do `PAM_WORKERS` e no padrão sem
+    nada aberto,** o Pam faz o fork a partir da aplicação e trata cada
+    descritor uma vez, antes do primeiro fork:
+    - todo socket, inclusive listeners e sockets sem conexão, vira um socket
+      novo e desconectado. O objeto PHP dono dele recebe "not connected" no
+      primeiro uso e precisa reconectar;
+    - o pipe aberto no boot vira uma ponta cujo outro lado já está fechado: ler
+      dá EOF, escrever dá EPIPE, e nenhum worker lê o dado de outro. Um
+      auxiliar que termina quando o stdin fecha termina no fork: abra-o num
+      `afterFork`, um por worker.
+
+    Cada um gera uma linha de log
+    (`pam: closed a connection to 127.0.0.1:3306 left open after boot (fd 9) before forking the workers; ...`).
+  - **Ficam como estão:** cópias de stdin, stdout e stderr (um `php://stderr`
+    aberto no boot), que todos os processos dividem de propósito, e os pipes
+    que o processo já tinha antes do boot (um pipe passado pelo supervisor).
 - **Arquivos:** cada worker reabre os arquivos regulares herdados
   (`/proc/self/fd/N`) e ganha offset e `flock` próprios. A saída do processo
   fica de fora: as constantes `STDOUT`/`STDERR` e um `php://stdout` ou
@@ -213,7 +233,8 @@ O Pam volta sozinho ao fork pré-boot, com uma linha
 `pam: post-boot zygote disabled (<motivo>); falling back to pre-boot forking`,
 quando o boot da aplicação falha ou sai com status diferente de zero, quando o
 script não inicia um servidor HTTP, quando um hook `beforeFork` lança exceção,
-quando o processo tem mais de uma thread depois do boot e quando há pools de
+quando o processo tem mais de uma thread depois do boot, quando o boot deixou
+conexões ou pipes abertos sem `PAM_PREFORK_BOOT=app` e quando há pools de
 runtime (`--pool`), que inicializam um runtime por pool.
 
 Medido (build release, Laravel 12 + Octane, MySQL 8.4 e Redis 7 em containers,

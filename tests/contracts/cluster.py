@@ -886,6 +886,12 @@ def post_boot_zygote_forks_isolated_workers_from_the_booted_application(context)
     eq(len([line for line in log_text.splitlines() if line.startswith("before:")]), 2, "before-fork hooks (%r)"
        % log_text)
     cluster.stop()
+    # Requested explicitly, the zygote closes the connection instead of
+    # falling back, and says that its client has to reconnect.
+    output = master_output(cluster)
+    ensure("closed a connection to 127.0.0.1:%d left open after boot (fd " % peer_port in output
+           and "the client that owns it must reconnect" in output and "post-boot zygote disabled" not in output,
+           "master output: %s" % output[-2000:])
 
 
 def json_text(value):
@@ -917,6 +923,203 @@ def post_boot_zygote_falls_back_to_pre_boot_forking_with_a_log_line(context):
     ensure("post-boot zygote disabled (the application" in output and "falling back to pre-boot forking" in output,
            "master output: %s" % output[-2000:])
     ensure("before:" not in read_file(log), "before-fork hooks ran: %r" % read_file(log))
+
+
+def boot_peer(context):
+    """A TCP peer the application connects to while booting; answers nothing."""
+    peer = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    peer.bind(("127.0.0.1", 0))
+    peer.listen(16)
+    context.defer(peer.close)
+    accepted = []
+
+    def acceptor():
+        while True:
+            try:
+                stream, _ = peer.accept()
+            except OSError:
+                return
+            accepted.append(stream)
+
+    threading.Thread(target=acceptor, daemon=True).start()
+    return peer.getsockname()[1]
+
+
+def master_output(cluster):
+    # Rust redirected the master's stderr to a file; the Proc log holds it.
+    return cluster.proc.log_tail(1 << 20)
+
+
+def fork_environment(context, name, **extra):
+    """PAM_TEST_FORK with its hook log in a private directory, plus `extra`."""
+    directory = temporary_path(name)
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    environment = {"PAM_TEST_FORK": "1", "PAM_TEST_FORK_LOG": os.path.join(directory, "fork.log")}
+    environment.update(extra)
+    return environment
+
+
+@test
+def post_boot_zygote_falls_back_when_the_boot_left_a_connection_open(context):
+    """By default a connection the boot left open keeps the workers booting
+    the application themselves, as 2.2.28 did: few clients reconnect on their
+    own, and closing it in the zygote failed every request."""
+    port = boot_peer(context)
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers,
+        environment=fork_environment(context, "boot-connection", PAM_TEST_BOOT_SOCKET_PORT=str(port)),
+    )
+    for probe in fork_probes(cluster, workers):
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "each worker boots: %r" % probe)
+        eq(probe["socket"], "written", "each worker writes into its own connection: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote disabled (the application left 1 connection open after boot (fd " in output
+           and ": connection to 127.0.0.1:%d)" % port in output and "PAM_PREFORK_BOOT=app" in output
+           and "falling back to pre-boot forking" in output, "master output: %s" % output[-2000:])
+
+
+def process_state(pid):
+    """The state letter of /proc/<pid>/stat ('Z' for a zombie), None once reaped."""
+    try:
+        with open("/proc/%d/stat" % pid) as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return None
+
+
+def parent_pid(pid):
+    with open("/proc/%d/stat" % pid) as handle:
+        return int(handle.read().rsplit(")", 1)[1].split()[1])
+
+
+@test
+def post_boot_zygote_fallback_survives_a_master_that_reads_it_late(context):
+    """The zygote falls back and exits with the master's spawn command unread
+    in its channel. Linux then reports ECONNRESET to the master before the
+    fallback message. A master stopped until the zygote is gone reads both
+    late and must still start the workers, each booting the application."""
+    port = boot_peer(context)
+    directory = temporary_path("late-fallback")
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    gate = os.path.join(directory, "gate")
+    driven = []
+
+    def drive():
+        deadline = time.monotonic() + 15
+        while not os.path.exists(gate + ".booting"):
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.01)
+        zygote = int(read_file(gate + ".booting"))
+        master = parent_pid(zygote)
+        time.sleep(0.3)  # the master sent the spawn command right after starting the zygote
+        os.kill(master, signal.SIGSTOP)
+        try:
+            with open(gate, "w"):
+                pass
+            while process_state(zygote) not in ("Z", None):  # exited, its channel closed
+                if time.monotonic() > deadline:
+                    return
+                time.sleep(0.01)
+            driven.append(zygote)
+        finally:
+            os.kill(master, signal.SIGCONT)
+
+    driver = threading.Thread(target=drive, daemon=True)
+    driver.start()
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers,
+        environment=fork_environment(context, "late-fallback", PAM_TEST_BOOT_SOCKET_PORT=str(port),
+                                     PAM_TEST_BOOT_GATE=gate),
+    )
+    driver.join(5)
+    ensure(driven, "the zygote never waited at the gate, or did not exit while the master was stopped")
+    for probe in fork_probes(cluster, workers):
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "each worker boots: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote disabled (the application left 1 connection open after boot" in output
+           and "PAM-E004" not in output, "master output: %s" % output[-2000:])
+
+
+@test
+def post_boot_zygote_falls_back_when_the_boot_left_a_pipe_open(context):
+    """A helper started at boot over proc_open pipes would be shared by every
+    worker (one request reading another's answer): by default each worker
+    boots, and starts, its own."""
+    workers = 2
+    cluster = ClusterProcess(context, 1000, workers, environment=fork_environment(context, "boot-pipe", PAM_TEST_BOOT_PIPE="1"))
+    for probe in fork_probes(cluster, workers):
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "each worker boots: %r" % probe)
+        eq(probe["pipe"], "echoed", "each worker talks to its own helper: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote disabled (the application left 2 connections open after boot (fd " in output
+           and ": pipe)" in output, "master output: %s" % output[-2000:])
+
+
+@test
+def post_boot_zygote_falls_back_when_the_boot_left_a_socket_pair_open(context):
+    """The same helper over proc_open's 'socket' descriptors talks through
+    socket pairs instead of pipes: they count as connections, and the log
+    says what they are."""
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers, environment=fork_environment(context, "boot-socket-pair", PAM_TEST_BOOT_PIPE="socket"),
+    )
+    for probe in fork_probes(cluster, workers):
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "each worker boots: %r" % probe)
+        eq(probe["pipe"], "echoed", "each worker talks to its own helper: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote disabled (the application left 2 connections open after boot (fd " in output
+           and ": connection to an unnamed unix socket)" in output, "master output: %s" % output[-2000:])
+
+
+@test
+def post_boot_zygote_without_boot_connections_forks_from_the_booted_application(context):
+    """No connection, no pipe left open by the boot (a file is fine): the
+    workers are forked from the booted application."""
+    workers = 2
+    cluster = ClusterProcess(context, 1000, workers, environment=fork_environment(context, "boot-plain"))
+    probes = fork_probes(cluster, workers)
+    boot_pid = probes[0]["bootPid"]
+    for probe in probes:
+        eq(probe["forked"], True, "forked: %r" % probe)
+        eq(probe["bootPid"], boot_pid, "booted once: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote ready" in output and "post-boot zygote disabled" not in output,
+           "master output: %s" % output[-2000:])
+
+
+@test
+def post_boot_zygote_requested_closes_the_pipes_the_boot_left_open(context):
+    """PAM_PREFORK_BOOT=app forks from the booted application anyway: a pipe
+    the boot opened reads EOF in the workers (never another's data)."""
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers,
+        environment=fork_environment(context, "boot-pipe-app", PAM_PREFORK_BOOT="app", PAM_TEST_BOOT_PIPE="1"),
+    )
+    probes = fork_probes(cluster, workers)
+    boot_pid = probes[0]["bootPid"]
+    for probe in probes:
+        eq(probe["forked"], True, "forked: %r" % probe)
+        eq(probe["bootPid"], boot_pid, "booted once: %r" % probe)
+        eq(probe["pipe"], "closed", "the boot helper's pipe: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("closed a pipe left open after boot (fd " in output, "master output: %s" % output[-2000:])
 
 
 def websocket_welcome(port, path="/ws"):

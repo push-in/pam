@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Security:** a helper process an application starts at boot and talks to over pipes (`proc_open`)
+  is no longer shared by the workers of `pam start --workers N` (forked from the booted application
+  by default since 2.2.29) or of the `PAM_WORKERS=N` cluster. Each worker wrote into and read from
+  the same pipes, so a request could get the answer the helper gave to another request, from
+  another client (2.2.28 booted every worker and never forked a `PAM_WORKERS` script). By default
+  each worker now boots the application and starts its own helper. With `PAM_PREFORK_BOOT=app`,
+  and in the `PAM_WORKERS=N` cluster, a pipe the boot opened reads EOF and writes EPIPE in every
+  worker instead; a helper that exits when its stdin closes ends when the workers fork, so start it
+  in `Pam\Fork::afterFork()`, one per worker.
 - A Laravel application served by `pam.php` with `SESSION_DRIVER=database`, the session driver of
   Laravel 11 and later and of `pam init --template laravel`, keeps its visitors' sessions again.
   Every request shares the session handler, and once a worker had written one session, the handler
@@ -69,6 +78,23 @@
   `parse_url()`, which reads `//host/path` as a network-path reference: `GET //evil.example/admin`
   was routed as `/admin` while `REQUEST_URI`, and any proxy in front that guards `/admin`, saw
   `//evil.example/admin`. Targets that `parse_url()` could not parse no longer become `/`.
+- `pam start --workers N` serves applications that open a connection at boot again, a
+  regression of 2.2.29. Since 2.2.29 the workers of every script are forked from the booted
+  application (the post-boot zygote) by default, and a connection the boot opened (a PDO or socket
+  client created at the top of the script) was swapped for an unconnected socket; most clients do
+  not reconnect on their own, so every request that used it failed. Now, when the boot leaves a
+  connected socket or a pipe open after the `Pam\Fork::beforeFork()` hooks, each worker boots the
+  application itself, as in 2.2.28, and the log names the descriptor: `pam: post-boot zygote
+  disabled (the application left 1 connection open after boot (fd 9: connection to
+  127.0.0.1:3306); open it on first use, or reopen it in Pam\Fork::afterFork() and set
+  PAM_PREFORK_BOOT=app); falling back to pre-boot forking` (a socket pair, such as `proc_open`'s
+  `socket` descriptors, shows as `an unnamed unix socket`). Listeners, files, copies of stdin,
+  stdout and stderr (a `php://stderr` stream opened at boot) and descriptors open before the boot
+  do not count. With `PAM_PREFORK_BOOT=app`, and in the `PAM_WORKERS=N` cluster, PAM forks anyway
+  and disconnects the socket as before; the log line no longer claims that workers reconnect on
+  first use. A zygote that falls back no longer fails the start with `PAM-E004 cannot start worker
+  1: the PHP zygote exited with exit status: 0` (or `closed its channel`) when the master reads its
+  channel only after the zygote exited.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended

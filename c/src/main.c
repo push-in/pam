@@ -446,6 +446,9 @@ static int run_script(const char *script, char **arguments, int argument_count)
         return pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
     }
     sanitize_package_command_environment();
+    /* What the script opens from here on is the application's: a cluster
+     * (PAM_WORKERS) closes its pipes before forking (pamc_cluster_prepare_fork). */
+    pamc_fork_snapshot_boot();
     status = pamc_runtime_execute(script);
     if (status == 0) {
         size_t length = 0;

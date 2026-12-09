@@ -492,6 +492,17 @@ if (getenv('PAM_TEST_FORK') === '1') {
     $bootFile = fopen(__FILE__, 'rb');
     // Unbuffered: every fread() uses the kernel file offset.
     stream_set_read_buffer($bootFile, 0);
+    // A helper the application starts at boot and talks to over pipes, or over
+    // socket pairs with PAM_TEST_BOOT_PIPE=socket.
+    $bootPipes = null;
+    $bootPipe = getenv('PAM_TEST_BOOT_PIPE');
+    if ($bootPipe === '1' || $bootPipe === 'socket') {
+        $bootHelper = proc_open(
+            ['python3', '-I', '-u', '-c', "import sys\nfor line in sys.stdin:\n    sys.stdout.write(line)\n    sys.stdout.flush()"],
+            $bootPipe === 'socket' ? [0 => ['socket'], 1 => ['socket']] : [0 => ['pipe', 'r'], 1 => ['pipe', 'w']],
+            $bootPipes,
+        );
+    }
     \Pam\Fork::beforeFork(static function () use ($forkLog): void {
         file_put_contents($forkLog, 'before:' . getmypid() . "\n", FILE_APPEND | LOCK_EX);
     });
@@ -501,10 +512,29 @@ if (getenv('PAM_TEST_FORK') === '1') {
     if (getenv('PAM_TEST_FORK_FAIL_IN_ZYGOTE') === '1' && getenv('PAM_WORKER_ID') === false) {
         throw new RuntimeException('Intentional boot failure in the zygote only');
     }
-    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile): Response {
+    // The post-boot zygote ends its boot only once the test creates this file
+    // (its pid is in "<file>.booting" meanwhile): the test can stop the master
+    // before the zygote decides.
+    $bootGate = getenv('PAM_TEST_BOOT_GATE');
+    if (is_string($bootGate) && $bootGate !== '' && getenv('PAM_WORKER_ID') === false && !is_file($bootGate)) {
+        file_put_contents($bootGate . '.tmp', (string) getmypid());
+        rename($bootGate . '.tmp', $bootGate . '.booting');
+        $deadline = microtime(true) + 20;
+        while (!is_file($bootGate) && microtime(true) < $deadline) {
+            usleep(10_000);
+        }
+    }
+    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile, $bootPipes): Response {
         $offset = ftell($bootFile);
         $chunk = fread($bootFile, 5);
         $written = $bootSocket === null ? null : @fwrite($bootSocket, "ping\n");
+        // A token through the boot helper: echoed back, or EOF/EPIPE once the pipe was closed before the fork.
+        $pipe = 'none';
+        if ($bootPipes !== null) {
+            $token = bin2hex(random_bytes(8));
+            $line = @fwrite($bootPipes[0], "{$token}\n") ? fgets($bootPipes[1]) : false;
+            $pipe = $line === false ? 'closed' : (rtrim($line) === $token ? 'echoed' : 'crossed');
+        }
         return $response->json([
             'pid' => getmypid(),
             'bootPid' => $bootPid,
@@ -519,6 +549,7 @@ if (getenv('PAM_TEST_FORK') === '1') {
             'chunk' => $chunk,
             'expected' => file_get_contents(__FILE__, false, null, (int) $offset, 5),
             'socket' => $written === null ? 'none' : ($written === false || $written === 0 ? 'failed' : 'written'),
+            'pipe' => $pipe,
         ]);
     });
 }

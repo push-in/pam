@@ -2780,13 +2780,16 @@ namespace Pam\Internal {
 namespace Pam {
     /**
      * Fork lifecycle of a post-boot zygote (`PAM_PREFORK_BOOT=app`, the
-     * default for Laravel Octane): the application boots once in the zygote
+     * default since PAM 2.2.29): the application boots once in the zygote
      * and every worker is forked from that booted state.
      *
      * PAM already resets what it can generically: PRNG seeds (mt_rand, rand,
-     * shuffle, lcg_value, uniqid), timers, inherited file offsets, and any
-     * socket still open at fork time is disconnected so no two processes ever
-     * share a connection. Frameworks register callbacks for the rest:
+     * shuffle, lcg_value, uniqid), timers and inherited file offsets. A
+     * connection or pipe the boot left open after beforeFork() makes every
+     * worker boot the application itself instead, unless PAM_PREFORK_BOOT=app
+     * is set: then any socket still open at fork time is disconnected and any
+     * pipe the boot opened is closed, so no two processes ever share one.
+     * Frameworks register callbacks for the rest:
      *
      *  - beforeFork(): runs once in the zygote before the first fork. Close
      *    connections cleanly here (database, Redis, brokers) so workers

@@ -1,9 +1,10 @@
 """Line echo backend for http/cluster-boot-connection: numbers its connections,
 answers `conn<N>:<line>` and records the count in backend.count. Prints its
-port, then exits when its stdin closes (every PAM process ended) or after 120 s."""
+port, then exits when the PAM process that started it ends (it is reparented)
+or after 120 s. Not on stdin EOF: the pipes the application opened at boot are
+closed before the workers fork."""
 import os
 import socket
-import sys
 import threading
 import time
 
@@ -33,8 +34,8 @@ def accept():
 
 
 threading.Thread(target=accept, daemon=True).start()
+parent = os.getppid()
 deadline = time.monotonic() + 120
-while time.monotonic() < deadline:
-    if sys.stdin.buffer.read(1) == b"":
-        break
+while time.monotonic() < deadline and os.getppid() == parent:
+    time.sleep(0.1)
 os._exit(0)
