@@ -15,7 +15,14 @@ name: PHP packages
 # come from runtime/*.php, which PHPStan scans but does not analyse.
 
 on:
+  # A pull request runs the package matrix when a package, the runtime classes
+  # PHPStan scans or this workflow changes; push to main runs it for every
+  # change, and the schedule weekly.
   pull_request:
+    paths:
+      - 'packages/**'
+      - 'runtime/**'
+      - '.github/workflows/php-packages.yml'
   push:
     branches:
       - main

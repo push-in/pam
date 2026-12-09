@@ -1,7 +1,14 @@
 name: Laravel compatibility
 
 on:
+  # A pull request that only touches PHP packages or prose docs skips the C
+  # jobs below; push to main runs them for every change.
   pull_request:
+    paths:
+      - '**'
+      - '!packages/**'
+      - '!docs/**'
+      - '!*.md'
   push:
     branches:
       - main
