@@ -15,7 +15,7 @@ documentation fixes, benchmarks and focused pull requests are welcome.
 
 PAM is C (the core in `c/` and `native/`) plus PHP (the tooling in `c/cli`).
 Runtime contributors need a C toolchain, the PHP 8.5 Embed SDK (`libphp8.5-embed`
-and `php8.5-dev` from ppa:ondrej/php; `.github/scripts/install-c-build-deps.sh`
+and `php8.5-dev` from packages.sury.org; `.github/scripts/install-c-build-deps.sh`
 installs everything CI uses) and Composer 2. Inspect manifests and lockfiles
 before changing or installing dependencies. Run the relevant dry-run first.
 

@@ -9,9 +9,9 @@
 #                    (c/build-pgo; the profile comes from c/tools/pgo-train.sh)
 #   target   linux-x86_64 | linux-aarch64
 #
-# Runs on Ubuntu 22.04 with the ondrej/php PPA: php8.X-dev, libphp8.X-embed
+# Runs on Ubuntu 22.04 with packages.sury.org/php: php8.X-dev, libphp8.X-embed
 # and the extension packages of scripts/build-php-bundle.sh installed. The
-# static variants also need the jammy and PPA apt sources (apt-get download),
+# static variants also need the jammy and sury apt sources (apt-get download),
 # cmake, autoconf and pkg-config; pgo needs wrk, curl and python3.
 # PAM_UPDATE_SIGNING_IDENTITY_SHA256 / PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256
 # are pinned into share/pam/update-authority.json (c/mk/cli-c.mk).

@@ -11,7 +11,7 @@
 #   make -C c PHP_DIST=<output> PHP_INCLUDE=$(php-config --include-dir)
 # and hand the same directory to c/tools/build-static-php.sh (PHP_DIST) for
 # the static build. Needs php-config, ldd and patchelf; runs on the Ubuntu
-# 22.04 + ondrej/php build image of the release workflow.
+# 22.04 + packages.sury.org build image of the release workflow.
 
 set -eu
 

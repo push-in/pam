@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs what scripts/build-release-linux.sh needs on Ubuntu 22.04 (the
 # release container) or 24.04 (CI runners): a C toolchain, the PHP Embed SDK
-# from ppa:ondrej/php with the extensions the bundle ships, the pinned
+# from packages.sury.org with the extensions the bundle ships, the pinned
 # timezonedb extension, the headers of the C core's direct dependencies, and
 # the tools of the static/PGO builds (apt-get download, cmake, wrk).
 #   PHP_SERIES=8.5   PHP release line
@@ -22,13 +22,18 @@ apt-get install -y --no-install-recommends \
     libicu-dev
 # libicu-dev: the static bundle's src/icu_data.c includes ICU's headers; on
 # ubuntu:22.04 (the release container) they match the SDK's ICU 70.
-"${root}/.github/scripts/add-ondrej-php-ppa.sh"
+"${root}/.github/scripts/add-sury-php-repo.sh"
 apt-get update
+# PCRE2 is named so it also comes from packages.sury.org: libphpX.Y-embed only
+# asks for libpcre2-8-0 >= 10.32, so apt keeps the installed one. In the release
+# container that is the libpcre2-8.so.0 setup-php's cached PHP build unpacks
+# into /usr/lib (outside dpkg), which the shared aarch64 bundle would ship.
 apt-get install -y --no-install-recommends \
     -o Dpkg::Options::=--force-confnew \
     "libphp${php}-embed" "php${php}-dev" "php${php}-cli" "php${php}-bcmath" "php${php}-curl" \
     "php${php}-gd" "php${php}-intl" "php${php}-mbstring" "php${php}-mysql" "php${php}-pgsql" \
-    "php${php}-sqlite3" "php${php}-xml" "php${php}-zip" "php${php}-soap"
+    "php${php}-sqlite3" "php${php}-xml" "php${php}-zip" "php${php}-soap" \
+    libpcre2-8-0 libpcre2-dev
 update-alternatives --set php-config "/usr/bin/php-config${php}" 2>/dev/null || true
 update-alternatives --set phpize "/usr/bin/phpize${php}" 2>/dev/null || true
 

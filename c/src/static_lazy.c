@@ -47,7 +47,6 @@ static const char *const lazy_library_names[LAZY_LIBRARY_COUNT] = {
 };
 
 #define PAMC_LAZY_SYMBOLS(X)                                                                                         \
-    X(LAZY_AVIF, avifAlloc)                                                                                          \
     X(LAZY_AVIF, avifDecoderCreate)                                                                                  \
     X(LAZY_AVIF, avifDecoderDestroy)                                                                                 \
     X(LAZY_AVIF, avifDecoderNextImage)                                                                               \
@@ -57,8 +56,8 @@ static const char *const lazy_library_names[LAZY_LIBRARY_COUNT] = {
     X(LAZY_AVIF, avifEncoderCreate)                                                                                  \
     X(LAZY_AVIF, avifEncoderDestroy)                                                                                 \
     X(LAZY_AVIF, avifEncoderFinish)                                                                                  \
-    X(LAZY_AVIF, avifFree)                                                                                           \
     X(LAZY_AVIF, avifImageCreate)                                                                                    \
+    X(LAZY_AVIF, avifImageDestroy)                                                                                   \
     X(LAZY_AVIF, avifImageRGBToYUV)                                                                                  \
     X(LAZY_AVIF, avifImageYUVToRGB)                                                                                  \
     X(LAZY_AVIF, avifResultToString)                                                                                 \

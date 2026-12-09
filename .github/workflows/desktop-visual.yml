@@ -46,8 +46,8 @@ jobs:
           key: desktop-product-visual
       - name: Install pinned host and capture prerequisites
         run: |
-          .github/scripts/add-ondrej-php-ppa.sh
-          # A mirror or PPA hiccup is retried; a missing package still fails.
+          .github/scripts/add-sury-php-repo.sh
+          # A mirror hiccup is retried; a missing package still fails.
           for attempt in 1 2 3; do
             sudo apt-get update \
               && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
