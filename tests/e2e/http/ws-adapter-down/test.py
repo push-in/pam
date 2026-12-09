@@ -6,7 +6,8 @@ neither fails: the runtime logs the failure once and stops publishing for a
 pause (1 s, growing to 30 s), as it pauses poll(). When the adapter is back,
 one line reports how many events reached only this worker meanwhile. An
 error of the caller (the adapter's LogicException for a channel it refuses)
-still fails the emit that sent it, and pauses nothing.
+fails the emit that sent it before any socket gets the event, and pauses
+nothing.
 """
 import os
 import sys
@@ -31,13 +32,15 @@ def emit(host, port, room, text, expected=200):
 def test(host, port):
     c = Client(host, port)
     c.expect_event("welcome")
-    c.send_event("join", "r")
-    check(c.expect_event("joined") == "r", "joined")
+    for room in ("r", "refused"):
+        c.send_event("join", room)
+        check(c.expect_event("joined") == room, "joined %s" % room)
 
-    # Adapter up. A channel the adapter refuses fails that emit (500) only.
+    # Adapter up. A channel the adapter refuses fails that emit (500) only, and
+    # the socket in that room does not get it: the next event is "up".
     emit(host, port, "refused", "x", expected=500)
     emit(host, port, "r", "up")
-    check(c.expect_event("from-http", timeout=2)["text"] == "up", "event with the adapter up")
+    check(c.expect_event("from-http", timeout=2)["text"] == "up", "event with the adapter up (not the refused one)")
 
     # Adapter down: the first publish fails and pauses publishing; the second
     # emit and the WebSocket handler's emit are not published at all.

@@ -2417,6 +2417,8 @@ namespace Pam\Internal {
 
         public static function broadcast(string $event, mixed $data): void
         {
+            // Published first: an event the adapter refuses reaches no socket.
+            self::publishDistributed('broadcast', $event, $data);
             self::queue(
                 OutboundTarget::Broadcast,
                 OutboundMessageKind::Event,
@@ -2424,11 +2426,12 @@ namespace Pam\Internal {
                 $event,
                 $data,
             );
-            self::publishDistributed('broadcast', $event, $data);
         }
 
         public static function emitToRoom(string $room, string $event, mixed $data): void
         {
+            // Published first: an event the adapter refuses reaches no socket.
+            self::publishDistributed('room:' . $room, $event, $data);
             self::queue(
                 OutboundTarget::Room,
                 OutboundMessageKind::Event,
@@ -2436,7 +2439,6 @@ namespace Pam\Internal {
                 $event,
                 $data,
             );
-            self::publishDistributed('room:' . $room, $event, $data);
         }
 
         public static function dispatchWs(int $eventKind, string $socketId, string $payload): string
@@ -2606,14 +2608,14 @@ namespace Pam\Internal {
         }
 
         /**
-         * Hands an event to the other workers and nodes. This worker's sockets
-         * already have it (queue()), so an adapter that fails (Redis or NATS
+         * Hands an event to the other workers and nodes, before queue() gives
+         * it to this worker's sockets. An adapter that fails (Redis or NATS
          * down) does not fail the emit() that sent it: the failure is logged
          * and publishing pauses from 1 s to 30 s, like drainAdapter(). Events
          * sent meanwhile reach this worker's sockets only; the line logged when
          * publishing works again counts them. A LogicException (a channel or
          * payload the adapter refuses) is the caller's error: it fails that
-         * emit() and pauses nothing.
+         * emit() before any socket gets the event, and pauses nothing.
          */
         private static function publishDistributed(string $channel, string $event, mixed $data): void
         {

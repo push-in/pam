@@ -20,7 +20,8 @@
   The failure is logged and publishing pauses from 1 s to 30 s, like the drain. Events sent
   meanwhile reach only that worker's sockets, and the `WebSocket adapter publish recovered`
   line counts them. A `LogicException` from the adapter (a channel or payload it refuses, such
-  as a channel over the built-in adapters' 512 bytes) still fails that emit and pauses nothing.
+  as a channel over the built-in adapters' 512 bytes) still fails that emit, now before any
+  socket gets the event, and pauses nothing.
 - WebSocket emits made while PHP serves an HTTP request reach the sockets:
   `Server::to($room)->emit()`, `Server::emit()`, `Socket::emit()` and `Socket::close()` from a
   controller, a job run in the request or nimbus-broadcasting's `PamSocketBroadcaster`. They
