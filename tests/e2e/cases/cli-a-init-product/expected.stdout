@@ -47,7 +47,7 @@ app/apps/server/app/
 app/apps/server/app/Controllers/
 app/apps/server/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
 app/apps/server/bin/
-app/apps/server/bin/nimbus x 05e9f5c8d849b7640a6eece6beb46952
+app/apps/server/bin/nimbus x 0f0095194f4ba699044dd4d100883595
 app/apps/server/bootstrap/
 app/apps/server/bootstrap/app.php - f6b20d58dbaeddf708da355564cf2507
 app/apps/server/composer.json - 6bedfa68175ff582e4801dacfaa10959
