@@ -1667,6 +1667,10 @@ static bool supervise(void)
             w->watchdog_fired = true;
             w->recycle = true;
             w->deadline_ms = now + opts.graceful_timeout_ms;
+            /* Its siblings, the replacement first, stop handing it
+             * connections: its loop is stuck in PHP and would never serve
+             * them (the worker's own watchdog says so too). */
+            atomic_store_explicit(&slots[i].accepting, 0, memory_order_release);
         }
         if (w->watchdog_fired && !w->exited && now >= w->deadline_ms && !warming_for(w->pid)) {
             /* No replacement got ready in time: the old way, a crash restart. */

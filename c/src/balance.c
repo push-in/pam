@@ -451,6 +451,15 @@ void pamc_balance_withdraw(void)
     }
 }
 
+/* Siblings stop handing connections to this worker; any thread may call it
+ * (the request watchdog, while the loop is stuck in PHP). */
+void pamc_balance_stop_taking(void)
+{
+    if (table != NULL) {
+        atomic_store_explicit(&table[own_index].accepting, 0, memory_order_release);
+    }
+}
+
 void pamc_balance_stop(void)
 {
     if (table == NULL) {
@@ -481,6 +490,7 @@ bool pamc_balance_place(int fd)
 }
 void pamc_balance_relay(int listen_fd) { (void) listen_fd; }
 void pamc_balance_withdraw(void) {}
+void pamc_balance_stop_taking(void) {}
 void pamc_balance_stop(void) {}
 
 #endif

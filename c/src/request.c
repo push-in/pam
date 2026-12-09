@@ -503,7 +503,12 @@ static void *watchdog_main(void *data)
                     "{\"level\":\"error\",\"event\":\"php_request_timeout\",\"requestId\":\"%s\",\"timeoutMs\":%llu,"
                     "\"message\":\"a request exceeded its hard deadline; answered 504 and recycling this worker\"}\n",
                     call.id, (unsigned long long) limits.timeout_ms);
-            /* the worker drains once PHP returns; a supervisor replaces it */
+            /* Siblings stop handing connections to a worker whose loop is
+             * stuck in PHP: with keep-alive clients, a replacement holding
+             * more connections passed new ones here, where nothing would
+             * serve them. The worker drains once PHP returns; a supervisor
+             * replaces it. */
+            pamc_balance_stop_taking();
             pamc_server_request_drain();
             continue;
         }
