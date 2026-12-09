@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Security:** in PSR mode (`Runtime::registerPsrHandler`), the request URI is built from its
+  parts: the host and port come from the `Host` header alone, and the request target gives only
+  the path and the query. The runtime used to concatenate `scheme://`, the `Host` header and the
+  target, so `Host: app.test@evil.example` reached the application with `getUri()->getHost()` =
+  `evil.example`, a `Host` ending in `#` or `?` moved the path out of `getPath()`, and a port
+  above 65535 failed the request with 500. In 2.2.29 the target `@evil.example/x` changed the
+  host as well; 2.2.30 already answers it with 400. A `Host` header that is not a valid
+  `host[:port]` now falls back to `localhost`, as a missing one does. With
+  `pushinbr/pam-http-psr` 1.0.1, a request for `//evil.example/x` also reaches the application
+  with the path `/evil.example/x`.
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no

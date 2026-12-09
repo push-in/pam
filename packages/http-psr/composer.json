@@ -23,6 +23,10 @@
         "psr/http-server-handler": "^1.0",
         "psr/http-server-middleware": "^1.0"
     },
+    "require-dev": {
+        "php-http/psr7-integration-tests": "^1.5",
+        "phpunit/phpunit": "^13.5"
+    },
     "autoload": {
         "files": [
             "src/psr.php"
@@ -31,7 +35,8 @@
     "scripts": {
         "test": [
             "@php -l src/psr.php",
-            "@php tests/run.php"
+            "@php tests/run.php",
+            "@php vendor/bin/phpunit"
         ]
     },
     "config": {
