@@ -310,6 +310,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Route Maven Central through Google's mirror
+        # repo.maven.apache.org answers runners 429 (board #167); this covers
+        # ~/.gradle and the Gradle home `pam mobile build` uses.
+        run: scripts/ci-gradle-mirror.sh
       - name: Enable KVM for the community emulator
         run: |
           sudo usermod -aG kvm "$USER"
