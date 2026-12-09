@@ -73,12 +73,28 @@ final class ArcanoSchemaTest extends TestCase
         self::assertArrayHasKey('author', $postRelations);
         self::assertFileExists($cache);
         self::assertSame($schema, require $cache);
+        // The second line names the installed versions of the packages that generate it.
+        $header = explode("\n", (string) file_get_contents($cache))[1];
+        self::assertMatchesRegularExpression('~^// arcano-schema pushinbr/arcano@\S+ pushinbr/nimbus@\S+$~', $header);
 
         // Without refresh the cache is trusted as it is.
-        file_put_contents($cache, "<?php\n\nreturn ['cached' => []];\n");
+        file_put_contents($cache, "<?php\n{$header}\n\nreturn ['cached' => []];\n");
         self::assertSame(['cached' => []], (new ArcanoSchemaCompiler(self::ENTITIES, $cache, refresh: false))->schema($databases->manager()));
 
+        // Other versions of arcano or nimbus may generate another schema: rebuilt, refresh or not.
+        foreach ([true, false] as $refresh) {
+            file_put_contents($cache, "<?php\n// arcano-schema pushinbr/arcano@0000000 pushinbr/nimbus@0000000\n\nreturn ['cached' => []];\n");
+            self::assertSame($schema, (new ArcanoSchemaCompiler(self::ENTITIES, $cache, refresh: $refresh))->schema($databases->manager()));
+            self::assertSame($header, explode("\n", (string) file_get_contents($cache))[1]);
+        }
+
+        // So is a cache written before the versions were recorded (nimbus 0.8.4 and older).
+        file_put_contents($cache, "<?php\n\nreturn ['cached' => []];\n");
+        self::assertSame($schema, (new ArcanoSchemaCompiler(self::ENTITIES, $cache, refresh: false))->schema($databases->manager()));
+        self::assertSame($header, explode("\n", (string) file_get_contents($cache))[1]);
+
         // With refresh, entity files newer than the cache rebuild it.
+        file_put_contents($cache, "<?php\n{$header}\n\nreturn ['cached' => []];\n");
         touch($cache, 1);
         clearstatcache();
         $rebuilt = (new ArcanoSchemaCompiler(self::ENTITIES, $cache))->schema($databases->manager());
