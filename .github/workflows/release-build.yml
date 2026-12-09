@@ -137,9 +137,11 @@ jobs:
           "${packaged}" -r 'echo intl_get_error_code(), " ", (new NumberFormatter("pt_BR", NumberFormatter::CURRENCY))->formatCurrency(1234.5, "BRL");' |
             grep -Eq '^0 R\$.{1,3}1\.234,50$'
           # The shipped binary serves HTTP/1.1, workers, h2 and HTTP/3 on both
-          # targets (aarch64: the shared build's private OpenSSL 3.5, c/mk/h3.mk).
+          # targets (aarch64: the shared build's private OpenSSL 3.5, c/mk/h3.mk),
+          # and runs the heavy extensions: on x86_64, AVIF goes through the
+          # libavif the engine loads on first call (c/src/static_lazy.c).
           CURL_H3="$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" PAM_BIN="${packaged}" \
-            tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h2|tls-h3)$'
+            tests/e2e/run.sh --filter '^(http:(basic|cluster-workers|tls-h2|tls-h3)|static-extensions)$'
           # PHP extension isolation on the shipped layout: PAM-W001 and the INI
           # scan kept on the static x86_64 build, the requested modules loaded
           # from the install on the shared aarch64 build.
