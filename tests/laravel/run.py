@@ -10,12 +10,14 @@ Laravel app root. Only throwaway SQLite files (or :memory:) in temp dirs are
 used; inherited DB_*/REDIS_* variables are dropped so no real database can be
 reached. PAM_LARAVEL_DATABASE_URLS opts into throwaway server databases as
 well: space-separated Laravel database URLs whose scheme names the connection
-(`mysql://root:pam@127.0.0.1:3306/pam pgsql://pam:pam@127.0.0.1:5432/pam`).
-The scenarios that run on them start with `migrate:fresh`, which drops every
-table. Servers bind 127.0.0.1 on free ports and are stopped by exact PID.
+(`mysql://root:pam@127.0.0.1:3306/pam pgsql://pam:pam@127.0.0.1:5432/pam`), on
+a loopback address or a Unix socket only. The scenarios that run on them start
+with `migrate:fresh`, which drops every table. Servers bind 127.0.0.1 on free
+ports and are stopped by exact PID.
 Prints one PASS/FAIL line per scenario; exits 1 on any failure.
 """
 
+import ipaddress
 import json
 import os
 import shutil
@@ -83,8 +85,24 @@ def laravel_env(database, observers):
     return env
 
 
+def is_local_server(host):
+    if host == "localhost" or host.startswith("/"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def database_urls():
-    return os.environ.get("PAM_LARAVEL_DATABASE_URLS", "").split()
+    # The scenarios drop every table of these databases, so only a server on
+    # this machine is accepted: a loopback address or a Unix socket path.
+    urls = os.environ.get("PAM_LARAVEL_DATABASE_URLS", "").split()
+    for url in urls:
+        host = urllib.parse.unquote(urllib.parse.urlsplit(url).hostname or "")
+        if not is_local_server(host):
+            sys.exit(f"PAM_LARAVEL_DATABASE_URLS accepts only loopback or Unix socket servers, not {host or url}")
+    return urls
 
 
 def run_artisan(root, database, arguments):
