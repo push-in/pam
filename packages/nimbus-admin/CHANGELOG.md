@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-08
+
 ### Fixed
 
 - Saving a form no longer moves its dates. The panel showed a `datetime` in the zone of the
