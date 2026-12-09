@@ -175,6 +175,21 @@ $app->get('/block', static function (Request $request, Response $response): Resp
     usleep(10_000_000);
     return $response->send('late');
 });
+$app->get('/spin', static function (Request $request, Response $response): Response {
+    // CPU-bound for 10 s: no system call that a signal would interrupt.
+    $end = hrtime(true) + 10_000_000_000;
+    while (hrtime(true) < $end) {
+    }
+    return $response->send('late');
+});
+$app->get('/block-retrying', static function (Request $request, Response $response): Response {
+    // A retry loop: a signal cuts one wait short, never the loop.
+    $until = microtime(true) + 10;
+    while (microtime(true) < $until) {
+        usleep(100_000);
+    }
+    return $response->send('late');
+});
 $app->get('/status-line', static function (Request $request, Response $response): Response {
     // Symfony's Response::send() sends a raw status line, then flushes.
     header('HTTP/1.1 200 OK');

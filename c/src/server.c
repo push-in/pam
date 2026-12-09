@@ -12,6 +12,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <malloc.h>
 #include <stdlib.h>
@@ -28,6 +29,10 @@
 static pamc_server_config cfg;
 static volatile int stop_loop;
 static volatile sig_atomic_t signals_received;
+/* A drain this worker asked for itself (--max-requests without a master, the
+ * request watchdog, an engine failure): the master's SIGTERM that retires it
+ * afterwards must not count as the second, immediate-stop signal. */
+static _Atomic int drain_requested;
 static int listen_fd = -1;
 static pamc_watch listen_watch;
 static pamc_timer tick_timer;
@@ -243,9 +248,7 @@ static void begin_drain(void)
 /* Asks this worker to drain and exit (used by --max-requests and reloads). */
 void pamc_server_request_drain(void)
 {
-    if (signals_received == 0) {
-        signals_received = 1;
-    }
+    atomic_store(&drain_requested, 1);
 }
 
 /*
@@ -285,7 +288,7 @@ static void on_tick(pamc_timer *timer)
         stop_loop = 1;
         return;
     }
-    if ((signals_received == 1 || pamc_request_engine_failed()) && drain_deadline == 0) {
+    if ((signals_received == 1 || atomic_load(&drain_requested) || pamc_request_engine_failed()) && drain_deadline == 0) {
         begin_drain();
     }
     if (drain_deadline != 0
