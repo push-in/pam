@@ -55,6 +55,20 @@ $app->get('/events', static function ($request, $response) {
 Desconexão do cliente cancela a Fiber e executa cleanup. HTTP/1.1 e HTTP/2
 recebem os chunks incrementalmente.
 
+## Cancelamento por desconexão
+
+Quando o cliente desconecta, o runtime lança `Pam\Http\RequestCancelled` no ponto
+em que a requisição espera (I/O, `Pam\Async\delay()`). Capture essa classe para
+separar "o cliente saiu" de "o handler falhou"; a classe interna
+`Pam\Internal\HttpRequestCancelled` a estende.
+
+Um cleanup que volta a esperar I/O (`finally`, `catch`, destrutor: liberar um lock,
+gravar a sessão, um rollback) recebe o cancelamento de novo a cada espera. O que
+ele já escreveu no socket chega ao servidor e o resto falha, então trate esse
+trabalho como melhor esforço: um lock com prazo, um banco que desfaz a transação
+quando a conexão fecha. Depois de 64 cancelamentos, o runtime esquece a requisição
+e o PHP fecha a Fiber à força.
+
 O adaptador Laravel aplica o mesmo canal a `StreamedResponse` e
 `BinaryFileResponse`, preservando downloads parciais (`Range`), `HEAD`, operações
 `Pam\Async` dentro do callback e a ordem correta de `Kernel::terminate()`.

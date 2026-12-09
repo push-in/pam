@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Security:** a request cancelled because its client disconnected no longer stays in the
+  worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
+  release, a session write, a rollback). The runtime threw its cancellation into the suspended
+  Fiber once and then forgot the request, so the Fiber, its stack and the sockets of that
+  cleanup stayed in the worker until it exited. Each aborted request could hold one Redis or
+  database connection for good (with Nimbus sessions in Redis, 100 aborted requests left 75
+  Redis connections open), enough to exhaust the server's connection limit. Every wait of
+  the cleanup is now cancelled too, up to 64 times; a request whose code still waits after
+  that is dropped and PHP force-closes its Fiber. I/O after a disconnect is best effort: what
+  the cleanup already wrote reaches the server, the rest fails.
+- `Pam\Http\RequestCancelled` is the exception the runtime throws into a request when its
+  client disconnects (the internal `Pam\Internal\HttpRequestCancelled` extends it), so code
+  can tell a client that left from a handler that failed without naming an internal class.
 - **Security:** `PAM_WORKERS=N pam script.php` forks its workers with the care `pam start` gives
   its post-boot zygote. Right after the script, the `Pam\Fork` prepare hooks (`pam_before_fork()`)
   run and every socket the application left open is disconnected; each worker then reopens its
