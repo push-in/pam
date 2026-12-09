@@ -320,6 +320,9 @@ def extension_isolation_warns_when_every_extension_is_built_in(context):
     os.makedirs(os.path.join(built_in, "bin"))
     shutil.copy2(os.path.join(root, "bin", "pam"), os.path.join(built_in, "bin", "pam"))  # its install root
     os.symlink(os.path.join(root, "share"), os.path.join(built_in, "share"))
+    if os.path.isdir(os.path.join(root, "libexec")):
+        # the static bundle's bin/pam is a front that execs libexec/pam-engine
+        os.symlink(os.path.join(root, "libexec"), os.path.join(built_in, "libexec"))
     os.makedirs(os.path.join(built_in, "lib", "php", "extensions"))
     for name in os.listdir(os.path.join(root, "lib")):
         if name != "php":
