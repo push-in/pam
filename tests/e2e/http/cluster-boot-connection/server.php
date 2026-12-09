@@ -22,8 +22,11 @@ if (!is_resource($process)) {
     fwrite(STDERR, "cannot start the backend\n");
     exit(1);
 }
-$backendInput = $pipes[0]; // open while any PAM process lives: the backend exits after the last
 $backendPort = (int) fgets($pipes[1]);
+// The pipes are done: a pipe left open at boot is closed before the workers
+// fork (the backend lives until the process that started it ends).
+fclose($pipes[0]);
+fclose($pipes[1]);
 $connect = static fn () => stream_socket_client('tcp://127.0.0.1:' . $backendPort, $errno, $error, 5);
 $backend = $connect();
 fwrite($backend, "boot\n");

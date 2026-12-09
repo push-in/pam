@@ -414,13 +414,138 @@ static void describe_socket(int fd, char *out, size_t size)
     }
 }
 
+/* The descriptors open before the application booted, by file (an fd number
+ * the boot closed and reused names another file). */
+typedef struct {
+    int fd;
+    dev_t device;
+    ino_t inode;
+} open_file;
+
+static open_file boot_snapshot[1024];
+static size_t boot_snapshot_count;
+static bool boot_snapshot_taken;
+
+void pamc_fork_snapshot_boot(void)
+{
+    int fds[1024];
+    size_t found = open_descriptors(fds, sizeof fds / sizeof fds[0]);
+    boot_snapshot_count = 0;
+    for (size_t i = 0; i < found; i++) {
+        struct stat info;
+        if (fstat(fds[i], &info) == 0) {
+            boot_snapshot[boot_snapshot_count++] = (open_file){fds[i], info.st_dev, info.st_ino};
+        }
+    }
+    boot_snapshot_taken = true;
+}
+
+/* Opened by the application's boot: not in the snapshot taken before it. */
+static bool opened_by_boot(int fd, const struct stat *info)
+{
+    if (!boot_snapshot_taken) {
+        return false;
+    }
+    for (size_t i = 0; i < boot_snapshot_count; i++) {
+        if (boot_snapshot[i].fd == fd && boot_snapshot[i].device == info->st_dev
+            && boot_snapshot[i].inode == info->st_ino) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The file behind stdin, stdout or stderr: a copy (php://stderr opened at
+ * boot is a dup of fd 2, a pipe under Docker or a socket under journald) is
+ * the process output every worker shares on purpose, not a connection. */
+static bool is_standard_stream(const struct stat *info)
+{
+    for (int fd = 0; fd <= 2; fd++) {
+        struct stat standard;
+        if (fstat(fd, &standard) == 0 && standard.st_dev == info->st_dev && standard.st_ino == info->st_ino) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* What workers must not share: a connected socket or a pipe. */
+static bool shared_connection(int fd, const struct stat *info, char *out, size_t size)
+{
+    if (is_standard_stream(info)) {
+        return false;
+    }
+    char address[200];
+    if (S_ISFIFO(info->st_mode)) {
+        snprintf(out, size, "pipe");
+        return true;
+    }
+    if (!S_ISSOCK(info->st_mode) || socket_option(fd, SO_ACCEPTCONN) == 1
+        || !socket_address(fd, true, address, sizeof address)) {
+        return false;
+    }
+    snprintf(out, size, "connection to %s", address);
+    return true;
+}
+
+size_t pamc_fork_boot_connections(int keep, char *out, size_t size)
+{
+    int fds[1024];
+    size_t found = open_descriptors(fds, sizeof fds / sizeof fds[0]);
+    size_t count = 0;
+    for (size_t i = 0; i < found; i++) {
+        int fd = fds[i];
+        struct stat info;
+        char description[256];
+        if (fd == keep || fstat(fd, &info) != 0 || !opened_by_boot(fd, &info)
+            || !shared_connection(fd, &info, description, sizeof description)) {
+            continue;
+        }
+        if (count == 0) {
+            snprintf(out, size, "fd %d: %s", fd, description);
+        }
+        count++;
+    }
+    return count;
+}
+
+/*
+ * A pipe end the boot opened becomes the same end of a fresh pipe whose other
+ * end is already closed, in place: a worker reading it gets EOF, writing it
+ * EPIPE (SIGPIPE is ignored), and never data meant for another worker.
+ */
+static bool close_pipe_in_place(int fd)
+{
+    int status_flags = fcntl(fd, F_GETFL);
+    int descriptor_flags = fcntl(fd, F_GETFD);
+    int ends[2];
+    if (status_flags < 0 || pipe2(ends, O_CLOEXEC) != 0) {
+        return false;
+    }
+    bool writer = (status_flags & O_ACCMODE) == O_WRONLY;
+    int kept = writer ? ends[1] : ends[0];
+    close(writer ? ends[0] : ends[1]);
+    if ((status_flags & O_NONBLOCK) != 0) {
+        fcntl(kept, F_SETFL, O_NONBLOCK);
+    }
+    int flags = descriptor_flags > 0 && (descriptor_flags & FD_CLOEXEC) != 0 ? O_CLOEXEC : 0;
+    int rc = dup3(kept, fd, flags);
+    int error = errno;
+    close(kept);
+    errno = error;
+    return rc >= 0;
+}
+
 /*
  * Replaces every socket the booted application left open (except `keep`) by
  * a fresh unconnected socket of the same family and type, in place: the
  * descriptor stays valid for the PHP object that owns it, the connection is
  * closed once (here, before any worker exists) and a worker that uses it gets
- * "not connected" and reconnects instead of sharing one connection. Used by
- * the post-boot zygote and by the PAM_WORKERS cluster (cluster.c).
+ * "not connected" instead of sharing one connection. A pipe the boot opened
+ * (a helper started with proc_open) is closed the same way
+ * (close_pipe_in_place). Copies of stdin, stdout and stderr stay: the
+ * process output is shared on purpose. Used by the post-boot zygote with
+ * PAM_PREFORK_BOOT=app and by the PAM_WORKERS cluster (cluster.c).
  */
 void pamc_fork_disconnect_sockets(int keep)
 {
@@ -429,7 +554,19 @@ void pamc_fork_disconnect_sockets(int keep)
     for (size_t i = 0; i < found; i++) {
         int fd = fds[i];
         struct stat info;
-        if (fd == keep || fstat(fd, &info) != 0 || !S_ISSOCK(info.st_mode)) {
+        if (fd == keep || fstat(fd, &info) != 0 || is_standard_stream(&info)) {
+            continue;
+        }
+        if (S_ISFIFO(info.st_mode) && opened_by_boot(fd, &info)) {
+            if (close_pipe_in_place(fd)) {
+                fprintf(stderr, "pam: closed a pipe left open after boot (fd %d) before forking the workers; "
+                                "the code that owns it must reopen it in each worker\n", fd);
+            } else {
+                fprintf(stderr, "pam: cannot close inherited pipe %d: %s\n", fd, strerror(errno));
+            }
+            continue;
+        }
+        if (!S_ISSOCK(info.st_mode)) {
             continue;
         }
         char description[256];
@@ -450,7 +587,8 @@ void pamc_fork_disconnect_sockets(int keep)
             fprintf(stderr, "pam: cannot disconnect inherited socket %d (%s): %s\n", fd, description, strerror(error));
             continue;
         }
-        fprintf(stderr, "pam: post-boot zygote closed a %s left open after boot (fd %d); workers reconnect on first use\n",
+        fprintf(stderr, "pam: closed a %s left open after boot (fd %d) before forking the workers; "
+                        "the client that owns it must reconnect\n",
                 description, fd);
     }
 }
@@ -933,6 +1071,8 @@ static bool boot_application(int channel, char *reason, size_t size)
         snprintf(reason, size, "the runtime failed to start: PHP initialization failed with status %d", status);
         return false;
     }
+    /* PAM's runtime is up: what is open from here on is the application's. */
+    pamc_fork_snapshot_boot();
     status = pamc_runtime_execute(boot_plan->script);
     if (status != 0) {
         snprintf(reason, size, "the application boot exited with status %d", status);
@@ -958,6 +1098,20 @@ static bool boot_application(int channel, char *reason, size_t size)
         return false;
     }
     if (!ensure_single_threaded(reason, size)) {
+        return false;
+    }
+    /* By default an application that keeps a connection or a helper pipe
+     * from its boot is booted by each worker, as before the post-boot zygote:
+     * its clients rarely reconnect on their own. PAM_PREFORK_BOOT=app forks it
+     * anyway and closes them (the application reconnects in Pam\Fork hooks).
+     * The before-fork hooks ran first: what they closed does not count. */
+    char found[256];
+    size_t connections = boot_plan->application_requested ? 0 : pamc_fork_boot_connections(channel, found, sizeof found);
+    if (connections > 0) {
+        snprintf(reason, size,
+                 "the application left %zu connection%s open after boot (%s); open %s on first use or reconnect in "
+                 "Pam\\Fork::afterFork(), then set PAM_PREFORK_BOOT=app",
+                 connections, connections == 1 ? "" : "s", found, connections == 1 ? "it" : "them");
         return false;
     }
     pamc_fork_disconnect_sockets(channel);

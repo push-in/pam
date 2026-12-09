@@ -1986,9 +1986,11 @@ static void publish_health(bool live, bool startup_complete, worker_list list)
 /* `PAM_PREFORK_BOOT=app` forks workers from a booted application, `engine`
  * from a bare engine. The C core boots the application in the zygote by
  * default; the zygote falls back to `engine` when the booted state cannot be
- * forked safely. */
-static bool prefork_application_mode(void)
+ * forked safely, or (unless `app` was asked for, *requested) when the boot
+ * left connections open. */
+static bool prefork_application_mode(bool *requested_application)
 {
+    *requested_application = false;
     const char *requested = getenv("PAM_PREFORK_BOOT");
     if (requested == NULL) {
         return true;
@@ -2016,6 +2018,7 @@ static bool prefork_application_mode(void)
     }
     for (size_t i = 0; application[i] != NULL; i++) {
         if (strcmp(value, application[i]) == 0) {
+            *requested_application = true;
             return true;
         }
     }
@@ -2139,11 +2142,14 @@ static int run_master(void)
     for (size_t i = 0; i < MAX_ZYGOTES; i++) {
         zygotes[i].channel = -1;
     }
+    bool application_requested = false;
+    bool application = prefork_application_mode(&application_requested);
     plan = (pamc_boot_plan){
         .script = opts.script,
         .arguments = opts.arguments,
         .argument_count = opts.argument_count,
-        .application = prefork_application_mode(),
+        .application = application,
+        .application_requested = application_requested,
         .master_pid = getpid(),
         .slots = slots,
         .slot_count = worker_capacity,
