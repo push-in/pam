@@ -190,6 +190,19 @@ $app->get('/block-retrying', static function (Request $request, Response $respon
     }
     return $response->send('late');
 });
+$app->get('/exit-in-request', static function (Request $request, Response $response): Response {
+    // Leaves through exit(): the finally never runs, so what the request set
+    // up stays in the engine (push-in/pam-team#361).
+    $GLOBALS['pam_test_in_flight'] = 'exit-in-request';
+    try {
+        exit(0);
+    } finally {
+        unset($GLOBALS['pam_test_in_flight']);
+    }
+});
+$app->get('/in-flight', static function (Request $request, Response $response): Response {
+    return $response->send((string) ($GLOBALS['pam_test_in_flight'] ?? 'clean'));
+});
 $app->get('/status-line', static function (Request $request, Response $response): Response {
     // Symfony's Response::send() sends a raw status line, then flushes.
     header('HTTP/1.1 200 OK');

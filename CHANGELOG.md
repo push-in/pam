@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Security:** once a request leaves the PHP engine through a bailout (`exit`, `die`, `dd()`, a
+  fatal error, the end of the memory), the worker runs no PHP for another request: the requests
+  it still holds get 503 with `Retry-After: 1`, and the client retries on the replacement. The
+  request that left skipped its `finally` blocks, so what it had set up stayed in the engine: with
+  a Laravel application served by `pam.php`, the next client on that worker got the previous
+  client's page (the shared view factory kept its sections) and ran inside its open database
+  transaction, whose rollback then took the next client's writes too. A `Pam\WS` event handler
+  that bailed out did not even make the worker drain: every later request ran on that engine.
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no

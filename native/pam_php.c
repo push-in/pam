@@ -1937,6 +1937,9 @@ int pam_php_dispatch_ws(
         }
     } zend_catch {
         status = FAILURE;
+        /* a WebSocket handler that bailed out leaves the engine as an HTTP
+         * one does: the worker drains and runs no more PHP (push-in/pam-team#361) */
+        pam_engine_bailed_out = true;
     } zend_end_try();
 
     for (size_t index = 0; index < 3; index++) {

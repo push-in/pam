@@ -484,6 +484,41 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
 
 
 @test
+def a_request_that_exits_leaves_nothing_to_the_requests_the_worker_holds(context):
+    # A handler leaves through exit(): its finally never runs, so what it set
+    # up stays in the engine (here a global; in a Laravel application the
+    # open transaction and the template sections of another client). The
+    # worker drains. A request it already holds on a keep-alive connection
+    # must not run PHP there: 503 with Retry-After, and the client retries on
+    # the replacement (push-in/pam-team#361).
+    cluster = ClusterProcess(context, 1000, 1)
+    held = http.client.HTTPConnection("127.0.0.1", cluster.port, timeout=8)
+    try:
+        held.request("GET", "/ping?query=before")
+        first = held.getresponse()
+        eq(first.status, 200, "GET /ping before the exit: %s" % text(first.read()))
+        first.read()
+        exited = queued_response(cluster.port, "/exit-in-request")
+        ensure(exited.startswith("HTTP/1.1 500"), "GET /exit-in-request: %s" % short(exited))
+        held.request("GET", "/in-flight")
+        retry = None
+        try:
+            answer = held.getresponse()
+            retry = answer.getheader("retry-after")
+            outcome = "HTTP/1.1 %d %s" % (answer.status, text(answer.read()))
+        except (OSError, http.client.HTTPException) as error:
+            outcome = "transport error: %r" % error
+        tail = cluster.proc.log_tail(2000)
+        ensure("exit-in-request" not in outcome,
+               "the held request ran on the engine the exit left: %s\n%s" % (short(outcome), tail))
+        ensure(outcome.startswith("HTTP/1.1 503") and retry == "1",
+               "the held request after the exit: %s (retry-after %r)\n%s" % (short(outcome), retry, tail))
+    finally:
+        held.close()
+        cluster.stop()
+
+
+@test
 def failed_reload_keeps_the_healthy_generation(context):
     cluster = ClusterProcess(context, 1000, 2, failed_generation=2)
     original = cluster.children()

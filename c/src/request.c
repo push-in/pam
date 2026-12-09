@@ -19,6 +19,8 @@
 
 #define MAX_PARKED_FDS 16
 #define MAX_RESPONSE_HEADERS 256
+/* What a request gets from a worker whose engine bailed out (refuse_after_bailout). */
+#define PAMC_ENGINE_FAILED_MESSAGE "worker is restarting after a fatal error"
 
 typedef enum park_kind {
     PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED, PARK_BUDGET, PARK_HELD
@@ -115,7 +117,8 @@ size_t pamc_request_live(void)
 
 bool pamc_request_engine_failed(void)
 {
-    return engine_failed;
+    /* also after a WebSocket handler's bailout, which ws.c dispatched */
+    return engine_failed || pam_php_engine_bailed_out();
 }
 
 void **pamc_request_ops_slot(pamc_request *request)
@@ -237,7 +240,8 @@ static void finish(pamc_request *r)
 
 static void fail(pamc_request *r, int status, const char *message)
 {
-    bool cancel = !r->finished && r->park != PARK_QUEUED && r->park != PARK_BUDGET && r->park != PARK_HELD;
+    bool cancel = !r->finished && r->park != PARK_QUEUED && r->park != PARK_BUDGET && r->park != PARK_HELD
+                  && !pamc_request_engine_failed();
     void *transport = r->transport;
     bool streaming = r->streaming;
     if (cancel) {
@@ -248,6 +252,35 @@ static void fail(pamc_request *r, int status, const char *message)
     if (transport != NULL) {
         r->responder->fail(transport, streaming ? 0 : status, message);
     }
+}
+
+/* A bailout (exit, die, a fatal error, the end of the memory) skipped the
+ * finally blocks of the request that left: what it set up is still in the
+ * engine (an open transaction, a template's sections, a login, globals). No
+ * other request runs PHP on it, nor does the cleanup of one that ends: the
+ * worker drains, and a client gets 503 with Retry-After and retries on the
+ * replacement (push-in/pam-team#361). */
+static bool engine_unusable(void)
+{
+    if (!engine_failed && pam_php_engine_bailed_out()) {
+        engine_failed = true; /* a WebSocket handler bailed out (ws.c) */
+    }
+    return engine_failed;
+}
+
+static bool refuse_after_bailout(pamc_request *r)
+{
+    if (!engine_unusable()) {
+        return false;
+    }
+    const pamc_responder *responder = r->responder;
+    void *transport = r->transport;
+    bool streaming = r->streaming;
+    finish(r);
+    if (transport != NULL) {
+        responder->fail(transport, streaming ? 0 : 503, PAMC_ENGINE_FAILED_MESSAGE);
+    }
+    return true;
 }
 
 static void check_engine(void)
@@ -560,6 +593,9 @@ void pamc_request_resume_json(pamc_request *r, const char *result)
         fail(r, 504, "request execution exceeded its timeout");
         return;
     }
+    if (refuse_after_bailout(r)) {
+        return;
+    }
     char *output = NULL;
     size_t output_length = 0;
     call_enter(r);
@@ -708,7 +744,7 @@ void pamc_request_abandon(pamc_request *r)
         end_request(r, false); /* PHP never saw it */
         return;
     }
-    if (r->park != PARK_QUEUED && r->park != PARK_BUDGET) {
+    if (r->park != PARK_QUEUED && r->park != PARK_BUDGET && !engine_unusable()) {
         pam_php_cancel_http(r->id, r->id_length);
         pamc_hook_after_php();
         disconnect_cancellations++;
@@ -1295,7 +1331,8 @@ void pamc_error_reply_build(int status, const char *message, pamc_error_reply *o
         text[at++] = '}';
         if (status == 503
             && (strcmp(message, "worker request body budget exhausted") == 0
-                || strcmp(message, "worker is restarting after a request timeout") == 0)) {
+                || strcmp(message, "worker is restarting after a request timeout") == 0
+                || strcmp(message, PAMC_ENGINE_FAILED_MESSAGE) == 0)) {
             out->retry_after = "1";
         }
     }
@@ -1510,6 +1547,9 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
 {
     const pamc_responder *responder = r->responder;
     r->running = true; /* the caller took the slot */
+    if (refuse_after_bailout(r)) {
+        return;
+    }
     if (budget_total > 0 && r->body_length > 0 && !r->budget_held && !budget_take(r, in)) {
         return;
     }
