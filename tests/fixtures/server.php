@@ -182,6 +182,14 @@ $app->get('/spin', static function (Request $request, Response $response): Respo
     }
     return $response->send('late');
 });
+$app->get('/block-retrying', static function (Request $request, Response $response): Response {
+    // A retry loop: a signal cuts one wait short, never the loop.
+    $until = microtime(true) + 10;
+    while (microtime(true) < $until) {
+        usleep(100_000);
+    }
+    return $response->send('late');
+});
 $app->get('/status-line', static function (Request $request, Response $response): Response {
     // Symfony's Response::send() sends a raw status line, then flushes.
     header('HTTP/1.1 200 OK');

@@ -12,7 +12,9 @@
   `--graceful-timeout`. A worker that drains on its own (the request watchdog, an engine failure)
   also no longer takes that `SIGTERM` as a second, immediate-stop signal. A stuck worker also
   stops taking connections from its siblings at once: with keep-alive clients, the replacement
-  used to hand it new ones, and a handler stuck in a CPU loop never served them. PAM 2.2.29 is
+  used to hand it new ones, and a handler stuck in a CPU loop never served them. A slot keeps at
+  most one stuck worker draining: when its replacement gets stuck too, the earlier one is killed
+  at once, so a client that keeps a handler blocking cannot pile up processes. PAM 2.2.29 is
   affected; 2.2.28 served those requests.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock

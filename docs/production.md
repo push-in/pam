@@ -373,6 +373,9 @@ Com `pam start`, um worker que não volta do PHP até o prazo mais
 - se ele não sair em `--graceful-timeout` (padrão 15 s), o master o mata com
   `SIGKILL`. Sem substituto pronto nesse prazo (um boot que falha), o master
   mata o worker preso e o reinicia como numa queda.
+- cada slot mantém no máximo um worker preso drenando. Se o substituto também
+  trava antes de o anterior sair, o anterior morre na hora com `SIGKILL`: um
+  cliente que manda uma requisição presa a cada prazo não empilha processos.
 
 ### Uploads
 

@@ -309,6 +309,38 @@ def requests_queued_behind_a_stuck_worker_are_answered_not_reset(context):
 
 
 @test
+def keeps_one_stuck_worker_per_slot_while_a_client_keeps_blocking_it(context):
+    # A handler that blocks past requestTimeoutMs and outlives the SIGTERM (a
+    # retry loop, CPU-bound work) keeps its worker until --graceful-timeout
+    # after the replacement is ready. A client that sends one such request per
+    # deadline must not pile up one more stuck worker in the slot each time.
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, extra=[
+        "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "15000",
+        "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+    ])
+    stop = threading.Event()
+
+    def blocking_client():
+        while not stop.is_set():
+            queued_response(cluster.port, "/block-retrying")
+
+    client = threading.Thread(target=blocking_client, daemon=True)
+    client.start()
+    peak = 0
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        peak = max(peak, len(cluster.children()))
+        time.sleep(0.1)
+    stop.set()
+    tail = cluster.proc.log_tail(1500)
+    # The stuck handlers outlive a graceful stop too: end the group.
+    cluster.proc.stop()
+    # The serving worker, the stuck one draining, and one more for the moment
+    # an earlier stuck one is killed.
+    ensure(peak <= 3, "%d processes in one worker slot\n%s" % (peak, tail))
+
+
+@test
 def failed_reload_keeps_the_healthy_generation(context):
     cluster = ClusterProcess(context, 1000, 2, failed_generation=2)
     original = cluster.children()

@@ -1741,6 +1741,20 @@ static bool supervise(void)
         }
         if (!r->exited && r->ready) {
             worker *old = find_active(r->replaces);
+            if (old != NULL && old->watchdog_fired) {
+                /* One stuck worker per slot drains at a time: one stuck
+                 * earlier and still retiring is killed now, or a client that
+                 * keeps a handler blocking would pile them up, one more per
+                 * request deadline until --graceful-timeout ends. */
+                for (size_t j = 0; j < worker_capacity; j++) {
+                    worker *earlier = &workers[j];
+                    if (earlier->list == W_RETIRING && earlier->watchdog_fired && earlier->id == old->id
+                        && earlier->task == old->task) {
+                        signal_worker(earlier, SIGKILL);
+                        earlier->list = W_DOOMED;
+                    }
+                }
+            }
             if (old != NULL) {
                 signal_worker(old, SIGTERM);
                 old->list = W_RETIRING;
