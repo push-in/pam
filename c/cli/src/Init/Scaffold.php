@@ -260,7 +260,7 @@ final class Scaffold
                 self::copyNew($new, $relative, $directory);
             }
         }
-        self::useProductThemeTokens($native);
+        self::useProductThemeTokens($native, $desktop);
     }
 
     /** `pam.json` of a new project. */
@@ -597,16 +597,19 @@ final class Scaffold
         self::replaceGenerated($path, Json::pretty(Json::sorted($manifest)) . "\n");
     }
 
-    private static function useProductThemeTokens(string $native): void
+    /** Native and Desktop take their colors from the contract's design tokens (`composer theme` regenerates them). */
+    private static function useProductThemeTokens(string $native, string $desktop): void
     {
         $path = Paths::join($native, 'pam-native.json');
         $document = Json::decode(Paths::read($path), $path);
         $document['theme'] = ['tokens' => 'src/theme.css'];
         Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
-        $path = Paths::join($native, 'composer.json');
-        $document = Json::decode(Paths::read($path), $path);
-        $document['scripts']['theme'] = '@php ../../packages/contracts/bin/theme-css.php > src/theme.css';
-        Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
+        foreach ([$native => '', $desktop => ' --desktop'] as $application => $flag) {
+            $path = Paths::join($application, 'composer.json');
+            $document = Json::decode(Paths::read($path), $path);
+            $document['scripts']['theme'] = "@php ../../packages/contracts/bin/theme-css.php{$flag} > src/theme.css";
+            Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
+        }
     }
 
     private static function replaceGenerated(string $path, string $contents): void

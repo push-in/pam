@@ -7,10 +7,10 @@ $ pam init app --template product --no-install --no-interaction
   Next         cd app && read README.md
 exit 0
 app/.gitignore - eff765347277cf4126accd1af1919924
-app/README.md - 707e47ec469054797fbe174950be8c12
+app/README.md - c15176335813bbbfd4ebaf2f632718fe
 app/apps/
 app/apps/desktop/
-app/apps/desktop/composer.json - a883bc3f369da6808a86c5c974a3d1d3
+app/apps/desktop/composer.json - db6aea0d4c64e2575f6eee2e4bf286d7
 app/apps/desktop/index.php - f131297f2890ef1735c645d2241469cf
 app/apps/desktop/pam.json - 4fcae272c5d06f09ad9a695f4ca94f5a
 app/apps/desktop/src/
@@ -19,12 +19,13 @@ app/apps/desktop/src/Navigation/AppRoute.php - 2d4c7a31ed5f5ca10ee9f9e35bd5c35d
 app/apps/desktop/src/Navigation/AppRouter.php - 5391d7135bd6e7fcda9550461e7fd62b
 app/apps/desktop/src/Screens/
 app/apps/desktop/src/Screens/Home/
-app/apps/desktop/src/Screens/Home/HomeScreen.pam.php - 485b56bdee1fa277ee99ac4cd4008610
+app/apps/desktop/src/Screens/Home/HomeScreen.pam.php - 657b1861d2c0db4b7077832ac2200a74
 app/apps/desktop/src/Services/
 app/apps/desktop/src/Services/ProductServer.php - 96ef4d091d20778d7fdc475663745af2
-app/apps/desktop/src/app.css - afc53f0207da98c29e2a0c5368677c22
+app/apps/desktop/src/app.css - 888acd5df197e2cc964446cf17af41fe
+app/apps/desktop/src/theme.css - 94ecaeee45d4f4b1047634a87e925ec3
 app/apps/desktop/tests/
-app/apps/desktop/tests/HomeScreenTest.php - f94cc80a4e42349c04a36ce3d01e23d4
+app/apps/desktop/tests/HomeScreenTest.php - e7826063cf8d8401c011e248b9266a7e
 app/apps/native/
 app/apps/native/.gitignore - 55782d776723780259c652bb0b219646
 app/apps/native/.vscode/
@@ -65,7 +66,7 @@ app/apps/server/tests/TestCase.php - be887538b5b82bdf6fb274267fef9702
 app/packages/
 app/packages/contracts/
 app/packages/contracts/bin/
-app/packages/contracts/bin/theme-css.php - 1fd13d49a932a88d61b34e61770281e0
+app/packages/contracts/bin/theme-css.php - cfe9df7c00912474dc38b9e044c13ad5
 app/packages/contracts/composer.json - b41e1ffe0f3b419001efebf74e45573c
 app/packages/contracts/design-tokens.json - 74aa524400eef9ed8bafec8423caa1d1
 app/packages/contracts/schema/
@@ -84,5 +85,5 @@ app/packages/contracts/src/ProductSnapshot.php - 3883a1d63310cb20b722fe11b7770b1
 app/packages/contracts/src/ProductSurface.php - 001cd5f235130bc429c717e182182273
 app/packages/contracts/src/ReadinessState.php - 0aca12f178b611c4d4dc2d6955102d6d
 app/packages/contracts/tests/
-app/packages/contracts/tests/contract.php - 587328e31a4401ce2d07d71485bba8df
+app/packages/contracts/tests/contract.php - 86e2cb2509c8ace9db741e39faae0f81
 app/pam.json - 1f7b130b364189b31a03ebe46173afe0
