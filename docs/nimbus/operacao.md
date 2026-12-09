@@ -21,7 +21,7 @@ Medição com `wrk -t4 -c32 -d20s` contra a fixture de 4 workers, `--max-request
 | keep-alive | 491.846 | 0 | 0 |
 | conexão nova por requisição | 314.905 | 0 | 0 |
 
-Os testes `reloads_under_load_without_failed_requests` e `sigterm_finishes_in_flight_requests_and_reports_draining` (`tests/cluster.rs`) repetem essa garantia sem retry a cada execução da CI.
+Os testes `reloads_under_load_without_failed_requests` e `sigterm_finishes_in_flight_requests_and_reports_draining` (`tests/contracts/cluster.py` do `push-in/pam`) repetem essa garantia sem retry a cada execução da CI.
 
 Para um app gerenciado pelo PAM (`pam up`), `pam reload NOME` envia o reload e `pam deploy` troca a release só depois que a nova responde.
 
