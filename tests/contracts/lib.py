@@ -131,7 +131,7 @@ def proc_children(pid):
 class Proc:
     """A PAM process started by this suite in a new session of its own."""
 
-    def __init__(self, argv, env=None, cwd=None, log_name="pam"):
+    def __init__(self, argv, env=None, cwd=None, log_name="pam", pass_fds=()):
         self.log_path = temporary_path(log_name + ".log")
         self.log = open(self.log_path, "wb")
         full_env = dict(os.environ)
@@ -149,6 +149,7 @@ class Proc:
             stdout=self.log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            pass_fds=pass_fds,
         )
         self.pid = self.popen.pid
         self.pgid = os.getpgid(self.pid)

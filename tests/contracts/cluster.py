@@ -35,7 +35,7 @@ REFUSED = "not available in the C core"
 
 class ClusterProcess:
     def __init__(self, context, max_requests, workers, request_timeout_ms=None, failed_generation=None,
-                 environment=None, extra=None):
+                 environment=None, extra=None, pass_fds=(), script=None):
         require_vendor()
         self.context = context
         self.workers = workers
@@ -53,8 +53,9 @@ class ClusterProcess:
         if failed_generation is not None:
             env["PAM_TEST_FAIL_GENERATION"] = str(failed_generation)
         env.update(environment or {})
-        base = [lib.BIN, "start", fixture("server.php")] + arguments
-        self.proc = Proc(base + ["--admin-address", "127.0.0.1:%d" % self.admin_port], env=env, log_name="cluster")
+        base = [lib.BIN, "start", script or fixture("server.php")] + arguments
+        self.proc = Proc(base + ["--admin-address", "127.0.0.1:%d" % self.admin_port], env=env, log_name="cluster",
+                         pass_fds=pass_fds)
         context.defer(self.proc.cleanup)
         # The C core refuses --admin-address before booting anything.
         deadline = time.monotonic() + 2
@@ -66,7 +67,7 @@ class ClusterProcess:
                 (line.strip() for line in self.proc.log_tail().splitlines() if REFUSED in line), REFUSED
             )
             self.proc.cleanup()
-            self.proc = Proc(base, env=env, log_name="cluster")
+            self.proc = Proc(base, env=env, log_name="cluster", pass_fds=pass_fds)
             context.defer(self.proc.cleanup)
         self.wait_for_workers(workers)
 
@@ -1455,6 +1456,147 @@ def post_boot_zygote_requested_closes_the_pipes_the_boot_left_open(context):
     cluster.stop()
     output = master_output(cluster)
     ensure("closed a pipe left open after boot (fd " in output, "master output: %s" % output[-2000:])
+
+
+@test
+def forking_keeps_inherited_sockets_and_the_listeners_the_boot_opened(context):
+    """Only what the boot opened is closed before the PAM_WORKERS cluster
+    forks: a connected socket the process had before it booted (one its
+    supervisor passed) is the same socket in every worker, a listener the
+    boot opened keeps listening, and no socket open before the boot is
+    touched (macOS's libSystem opens AF_SYSTEM sockets before main)."""
+    require_vendor()
+    workers = 2
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    context.defer(ours.close)
+    inherited = theirs.fileno()
+    inode = os.fstat(inherited).st_ino
+    server = ClusterProcess.__new__(ClusterProcess)
+    server.port = free_port()
+    environment = fork_environment(context, "boot-inherited", PAM_WORKERS=str(workers),
+                                   PAM_TEST_PORT=str(server.port), PAM_TEST_BOOT_LISTENER="1")
+    try:
+        proc = Proc([lib.BIN, fixture("server.php")], env=environment, log_name="cluster-inherited",
+                    pass_fds=(inherited,))
+    finally:
+        theirs.close()
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 10
+    while not server.request_path("/fork")[0]:
+        ensure(time.monotonic() < deadline and not proc.exited(), "the cluster did not answer: %s" % proc.log_tail())
+        time.sleep(0.05)
+    probes = fork_probes(server, workers)
+    if os.path.isdir("/proc/self/fd"):
+        for pid in {probe["pid"] for probe in probes}:
+            eq(os.readlink("/proc/%d/fd/%d" % (pid, inherited)), "socket:[%d]" % inode,
+               "fd %d of worker %d (the inherited socket)" % (inherited, pid))
+    listener = probes[0]["listener"]
+    ensure(isinstance(listener, int) and listener > 0, "the boot listener: %r" % probes[0])
+    with socket.create_connection(("127.0.0.1", listener), timeout=2):
+        pass
+    proc.stop()
+    output = proc.log_tail(1 << 20)
+    ensure("cannot disconnect" not in output and "left open after boot" not in output,
+           "cluster output: %s" % output[-2000:])
+
+
+def composer_autoload_app(context, name):
+    """A project whose Composer autoload opens a connection, as an autoload
+    "files" entry with a global database or cache client does: the runtime
+    requires vendor/autoload.php before the script. The script is the fixture
+    server, and the connection goes to PAM_TEST_AUTOLOAD_SOCKET_PORT."""
+    directory = temporary_path(name)
+    os.makedirs(os.path.join(directory, "vendor"))
+    context.defer(lambda: remove(directory))
+    with open(os.path.join(directory, "composer.json"), "w") as handle:
+        handle.write("{}\n")
+    with open(os.path.join(directory, "vendor", "autoload.php"), "w") as handle:
+        handle.write(
+            "<?php\n"
+            "(static function (): void {\n"
+            "    $port = getenv('PAM_TEST_AUTOLOAD_SOCKET_PORT');\n"
+            "    if (is_string($port) && $port !== '') {\n"
+            "        $GLOBALS['pamTestAutoloadSocket'] = stream_socket_client(\"tcp://127.0.0.1:{$port}\", $code, $message, 2.0);\n"
+            "    }\n"
+            "})();\n"
+        )
+    script = os.path.join(directory, "server.php")
+    quoted = "'" + fixture("server.php").replace("\\", "\\\\").replace("'", "\\'") + "'"
+    with open(script, "w") as handle:
+        handle.write("<?php\nrequire %s;\n" % quoted)
+    return script
+
+
+@test
+def forking_closes_a_connection_the_composer_autoload_opened(context):
+    """What the project's Composer autoload opens is the application's, like
+    what its script opens: the PAM_WORKERS cluster closes that connection
+    before forking, so no two workers share it (the boot snapshot is taken
+    before vendor/autoload.php is required)."""
+    require_vendor()
+    workers = 2
+    port = boot_peer(context)
+    script = composer_autoload_app(context, "autoload-connection")
+    server = ClusterProcess.__new__(ClusterProcess)
+    server.port = free_port()
+    environment = fork_environment(context, "autoload-connection", PAM_WORKERS=str(workers),
+                                   PAM_TEST_PORT=str(server.port), PAM_TEST_AUTOLOAD_SOCKET_PORT=str(port))
+    proc = Proc([lib.BIN, script], env=environment, log_name="cluster-autoload")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 10
+    while not server.request_path("/fork")[0]:
+        ensure(time.monotonic() < deadline and not proc.exited(), "the cluster did not answer: %s" % proc.log_tail())
+        time.sleep(0.05)
+    for probe in fork_probes(server, workers):
+        eq(probe["socket"], "failed", "a worker wrote into the connection the autoload opened: %r" % probe)
+    proc.stop()
+    output = proc.log_tail(1 << 20)
+    ensure("closed a connection to 127.0.0.1:%d left open after boot" % port in output,
+           "cluster output: %s" % output[-2000:])
+
+
+@test
+def post_boot_zygote_falls_back_when_the_composer_autoload_left_a_connection_open(context):
+    """By default the zygote counts a connection the project's Composer
+    autoload opened as one the boot left open: the workers boot the
+    application themselves, each with its own connection."""
+    port = boot_peer(context)
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers, script=composer_autoload_app(context, "autoload-zygote"),
+        environment=fork_environment(context, "autoload-zygote", PAM_TEST_AUTOLOAD_SOCKET_PORT=str(port)),
+    )
+    for probe in fork_probes(cluster, workers):
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "each worker boots: %r" % probe)
+        eq(probe["socket"], "written", "each worker writes into its own connection: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote disabled (the application left 1 connection open after boot (fd " in output
+           and ": connection to 127.0.0.1:%d)" % port in output, "master output: %s" % output[-2000:])
+
+
+@test
+def post_boot_zygote_requested_closes_the_connection_the_composer_autoload_opened(context):
+    """PAM_PREFORK_BOOT=app forks from the booted application anyway and
+    closes, before forking, the connection the Composer autoload opened."""
+    port = boot_peer(context)
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers, script=composer_autoload_app(context, "autoload-app"),
+        environment=fork_environment(context, "autoload-app", PAM_PREFORK_BOOT="app",
+                                     PAM_TEST_AUTOLOAD_SOCKET_PORT=str(port)),
+    )
+    probes = fork_probes(cluster, workers)
+    boot_pid = probes[0]["bootPid"]
+    for probe in probes:
+        eq(probe["forked"], True, "forked: %r" % probe)
+        eq(probe["bootPid"], boot_pid, "booted once: %r" % probe)
+        eq(probe["socket"], "failed", "a worker wrote into the connection the autoload opened: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("closed a connection to 127.0.0.1:%d left open after boot" % port in output,
+           "master output: %s" % output[-2000:])
 
 
 def websocket_welcome(port, path="/ws"):

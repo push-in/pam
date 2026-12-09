@@ -359,6 +359,10 @@ int pamc_runtime_load(void)
         return PAMC_EX_SOFTWARE;
     }
     loaded = true;
+    /* What runs from here on is the application's, Composer's autoload
+     * "files" included: a cluster or the post-boot zygote closes before
+     * forking the sockets and pipes it opens (pamc_fork_disconnect_sockets). */
+    pamc_fork_snapshot_boot();
     int status;
     if (load_composer) {
         char autoload[PATH_MAX];
