@@ -227,11 +227,10 @@ by `pam start` and `pam octane:start`, and declared in `pam.toml`:
 php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql", "opcache"]
 ```
 
-**Which builds can isolate.** Isolation unloads shared modules, so it works
-where PHP loads its extensions as modules: the Linux aarch64 build, and a
-`pam` built from source against a shared PHP bundle. The Linux x86_64 build and
-the macOS build link every extension into `pam`, so isolation cannot leave one
-out there: the workers keep all of them, `FFI`, `curl`, `soap`, `sockets` and
+**Which builds can isolate.** Isolation can only leave out extensions that
+PHP loads as shared modules, as the Linux aarch64 build ships them. The Linux
+x86_64 build and the macOS build link every extension into `pam`, so isolation
+cannot leave one out there: the workers keep all of them, `FFI`, `curl`, `soap`, `sockets` and
 `posix` included. On those builds `pam start` (and so `pam up`) prints
 `! WARNING [PAM-W001]` at boot when it gets `--php-extension`,
 `--isolate-php-extensions` or an extension profile, `pam doctor` shows the
