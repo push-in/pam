@@ -109,7 +109,7 @@ final class Init implements Command
         $created = !file_exists($directory);
         Paths::mkdir($directory);
         try {
-            $this->scaffold($options);
+            $this->scaffold($options, $io);
         } catch (Fail $error) {
             // A half-written project would make the retry fail with "not empty".
             if ($created) {
@@ -126,7 +126,7 @@ final class Init implements Command
         return 0;
     }
 
-    private function scaffold(Options $options): void
+    private function scaffold(Options $options, Io $io): void
     {
         $directory = $options->directory;
         match ($options->template) {
@@ -153,6 +153,15 @@ final class Init implements Command
         }
         if ($options->template === Options::MOBILE_UI) {
             Scaffold::copyNativeUiFonts($directory);
+        }
+        if (in_array($options->template, [Options::MOBILE, Options::MOBILE_UI, Options::PRODUCT], true)) {
+            $native = $options->template === Options::PRODUCT ? Paths::join($directory, 'apps/native') : $directory;
+            $status = Scaffold::formatNativeSources($native);
+            // The project is complete without it: only `pam lint` would report
+            // the layout, so a formatter failure must not remove the project.
+            if ($status !== null && $status !== 0) {
+                $io->errLine($io->warning("pam init: `pam format src` exited with status {$status} in {$native}; run it there before `pam lint`", true));
+            }
         }
         if ($options->template === Options::DESKTOP) {
             Scaffold::desktopInit($directory, $options);
@@ -258,11 +267,14 @@ final class Init implements Command
         // Without --no-install every step below already ran; with it, "Next"
         // lists the ones left, in order, so that it can be pasted as is.
         $install = $options->install ? '' : 'pam composer install && ';
+        $native = $template === Options::MOBILE || $template === Options::MOBILE_UI;
         $next = match (true) {
             $template === Options::PRODUCT => "cd {$directory} && read README.md",
             $template === Options::DESKTOP && $options->install => "cd {$directory} && pam desktop dev",
             $template === Options::DESKTOP => "cd {$directory} && pam composer install && pam desktop init && pam desktop dev",
-            $template === Options::MOBILE, $template === Options::MOBILE_UI => "cd {$directory} && {$install}pam dev .",
+            // `pam format src` lays out src/Hello.pam for the application name.
+            $native && $options->install => "cd {$directory} && pam dev .",
+            $native => "cd {$directory} && pam composer install && pam format src && pam dev .",
             $template === Options::LARAVEL && $options->install => "cd {$directory} && pam dev pam.php",
             // create-project ran with --no-scripts: no APP_KEY, no SQLite database, no migrations.
             $template === Options::LARAVEL => "cd {$directory} && pam composer install && pam composer run-script post-create-project-cmd && pam dev pam.php",

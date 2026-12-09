@@ -7,7 +7,7 @@ $ pam init app --template product --no-install --no-interaction
   Next         cd app && read README.md
 exit 0
 app/.gitignore - eff765347277cf4126accd1af1919924
-app/README.md - 777da899525b6da42af8ffee43849758
+app/README.md - 707e47ec469054797fbe174950be8c12
 app/apps/
 app/apps/desktop/
 app/apps/desktop/composer.json - a883bc3f369da6808a86c5c974a3d1d3
