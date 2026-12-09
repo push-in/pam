@@ -32,6 +32,8 @@ jobs:
             .github/scripts/*.sh install.sh install-macos.sh runtime-builder/*/build.sh; do
             bash -n "${script}"
           done
+      - name: Check the documentation links
+        run: python3 scripts/check-docs.py
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh
