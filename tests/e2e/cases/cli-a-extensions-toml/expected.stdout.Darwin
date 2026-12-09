@@ -1,0 +1,8 @@
+Composer PHP extension profile (schema 1)
+Project: <CASE>/app
+Requirements: 6
+Built into PHP: ctype, json, mbstring
+Provided by packages: polyfill
+Dynamic selection: 
+Missing: gd, intl, zip
+Install the missing extensions and run `pam extensions` again.

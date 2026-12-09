@@ -1,0 +1,32 @@
+$ pam traffic:set --help
+[stderr]
+× ERROR [PAM-E005] unknown traffic:set option: --help
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam traffic:status --help
+[stderr]
+× ERROR [PAM-E005] traffic:status requires one application name and optional --json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam deploy --help
+[stderr]
+× ERROR [PAM-E005] deploy requires NAME RELEASE_DIRECTORY and optional --json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam rollback --help
+[stderr]
+× ERROR [PAM-E005] unknown rollback option: --help
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam daemon stop
+pamd stopped (PID <PID>)
+[exit 0]
+

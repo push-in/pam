@@ -11,7 +11,7 @@ the runtime itself. Install PAM first, then create the project through PAM:
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 60 --max-filesize 1048576 -fsSL \
-    https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+    https://pamphp.com/install | sh
 
 pam doctor
 pam init my-app
@@ -49,7 +49,11 @@ retaining Nimbus' consistent `data` envelope.
 `GET /health` answers while the process is up; `GET /ready` checks the
 database and answers 503 while a worker drains (SIGTERM, reload), so load
 balancers stop sending it traffic. Metrics, OpenTelemetry and Sentry stay off
-until `NIMBUS_METRICS=1`, the `OTEL_*` variables or `SENTRY_DSN` are set.
+until `NIMBUS_METRICS=1`, the `OTEL_*` variables or `SENTRY_DSN` are set; they
+come from `pushinbr/nimbus-otel` and `pushinbr/nimbus-sentry`, the only Nimbus
+packages the skeleton requires besides the core. Views, Redis, broadcasting,
+OpenAPI and the other integrations are separate packages
+(`pam composer require pushinbr/nimbus-redis`, ...).
 
 The `Dockerfile` builds a production image on the official PAM release:
 dependencies without dev packages, warmed caches, and a distroless runtime that

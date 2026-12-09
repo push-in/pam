@@ -12,7 +12,7 @@ Before installing dependencies, inspect `composer.json` and `composer.lock`, run
 match the lockfile. Runtime changes also require:
 
 ```bash
-cargo test --locked --test cluster --test server -- --test-threads=1
+PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh --filter '^(cluster|http:)'
 ```
 
 Changes to request isolation, streaming or error handling must include a

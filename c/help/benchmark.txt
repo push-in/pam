@@ -1,0 +1,12 @@
+PAM / BENCHMARK  Measure HTTP throughput, success rate, and latency percentiles.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam benchmark <url> [options]
+
+OPTIONS
+  --requests N                    Total request count; default: 100
+  --concurrency N                 Parallel request count; default: 10
+
+EXAMPLES
+  $ pam benchmark http://127.0.0.1:3000/health --requests 1000 --concurrency 32

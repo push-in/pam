@@ -1,0 +1,8 @@
+# Two workers answer (the master forks them from one booted zygote).
+GET /
+status 200
+body ok
+
+PARALLEL 8 /
+status 200
+body ok

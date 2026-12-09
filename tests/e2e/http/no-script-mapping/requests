@@ -1,0 +1,40 @@
+# A path that names a PHP file in the project reaches the entry script.
+GET /evil.php
+status 200
+body entry /evil.php
+
+GET /public/evil.php
+status 200
+body entry /public/evil.php
+
+GET /public/index.php
+status 200
+body entry /public/index.php
+
+# Split-path shapes that a FastCGI front end could hand to PHP.
+GET /evil.php.jpg
+status 200
+body entry /evil.php.jpg
+
+GET /evil.php.jpg/x.php
+status 200
+body entry /evil.php.jpg/x.php
+
+GET /evil.jpg/.php
+status 200
+body entry /evil.jpg/.php
+
+GET /index.php/evil.php
+status 200
+body entry /index.php/evil.php
+
+# An uploaded `shell.php` lands in a temporary file outside the project, under a
+# random name, and requesting it afterwards still reaches the entry script.
+POST /upload
+form-file doc 64 shell.php
+status 200
+body {"doc":{"name":"shell.php","outside_project":true,"keeps_client_name":false}}
+
+GET /shell.php
+status 200
+body entry /shell.php

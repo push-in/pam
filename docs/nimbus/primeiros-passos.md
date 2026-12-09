@@ -5,7 +5,7 @@ Esta página cria uma API com o template `api`, roda o servidor de desenvolvimen
 ## Instalar o PAM
 
 ```bash
-curl -fsSL https://push-in.github.io/pam/install.sh | sh
+curl -fsSL https://pamphp.com/install | sh
 pam doctor
 ```
 

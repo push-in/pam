@@ -4,7 +4,7 @@ The API-first PHP framework for the PAM runtime: a Laravel-like application
 structure, one routes file, the Arcano ORM, and persistent PAM workers.
 
 **[Official documentation](https://github.com/push-in/nimbus#readme) ·
-[PAM introduction](https://push-in.github.io/pam-docs/introduction/) ·
+[PAM introduction](https://pamphp.com/introduction/) ·
 [Upgrade guide](UPGRADE.md) · [Changelog](CHANGELOG.md) ·
 [Architecture](docs/ARCHITECTURE.md) ·
 [Report an issue](https://github.com/push-in/pam/issues)**
@@ -12,7 +12,7 @@ structure, one routes file, the Arcano ORM, and persistent PAM workers.
 ## Start here
 
 Nimbus is a Composer package for the PAM runtime; it is not a standalone
-server. [Install PAM](https://push-in.github.io/pam-docs/getting-started/installation/)
+server. [Install PAM](https://pamphp.com/getting-started/installation/)
 first, open your application directory, and let PAM run Composer for you:
 
 ```bash
@@ -45,6 +45,36 @@ $app = new Nimbus\App();
 $app->routes(__DIR__ . '/routes.php');
 $app->listen(3000);
 ```
+
+## Core and packages
+
+`pushinbr/nimbus` is the core: HTTP, routing, container, configuration,
+validation, authentication and authorization, the Arcano integration, cache,
+jobs and scheduler, events, mail and database notifications, sessions,
+storage, translation and testing. Since 0.8 the optional integrations are
+separate packages with the same namespaces; add the ones the application uses:
+
+| Package | Contents |
+| --- | --- |
+| `pushinbr/nimbus-admin` | `Nimbus\Admin`: admin panel over Arcano entities |
+| `pushinbr/nimbus-broadcasting` | `Nimbus\Broadcasting`: PAM socket, Pusher and Redis broadcasting |
+| `pushinbr/nimbus-notifications-push` | `Nimbus\Notifications\Push`: APNs and FCM channel |
+| `pushinbr/nimbus-notifications-webhook` | `Nimbus\Notifications\Webhook`: signed webhook channel |
+| `pushinbr/nimbus-openapi` | `Nimbus\OpenApi`: OpenAPI document, `/docs`, typed clients |
+| `pushinbr/nimbus-otel` | `Nimbus\Telemetry`: metrics and OpenTelemetry |
+| `pushinbr/nimbus-profiler` | `Nimbus\Profiler`: profiler and debug panel |
+| `pushinbr/nimbus-redis` | `Nimbus\Redis` and the Redis cache, session, lock, queue and rate limit drivers |
+| `pushinbr/nimbus-sentry` | `Nimbus\Sentry`: exception reporting |
+| `pushinbr/nimbus-socialite` | `Nimbus\Auth\OAuth`: social login |
+| `pushinbr/nimbus-tenancy` | `Nimbus\Tenancy`: tenant resolution and Arcano tenant scopes |
+| `pushinbr/nimbus-view` | `Nimbus\View`: `*.nim.php` templates and `view()` |
+| `pushinbr/nimbus-permission` | `Nimbus\Permission`: roles, permissions, teams, `role:`/`permission:` middleware |
+| `pushinbr/nimbus-2fa` | `Nimbus\TwoFactor`: TOTP, recovery codes, passkeys and the login challenge |
+| `pushinbr/nimbus-audit` | `Nimbus\Audit`: activity log of entity changes and manual entries |
+| `pushinbr/nimbus-full` | the core and every package above |
+
+`vendor/bin/nimbus-packages` (from `pushinbr/nimbus-rector`) lists the packages an
+application's code needs; see [UPGRADE.md](UPGRADE.md).
 
 Standalone routes keep `[Controller::class, 'method']`; `where()`, `name()` and
 `middleware()` chain on any route.
@@ -145,12 +175,26 @@ Generated files can be edited, and migrations can be written by hand with the
 `Arcano\Migrations\Migration` table API. Generation requires every existing
 migration to have run, so the database reflects them.
 
+### Columns and credential fields
+
+`Nimbus\Database\EntityFields` gives the column of each property of a role
+(`#[Column(name: ...)]` applied) and the floor of credential field names that
+nimbus-admin never shows or edits and nimbus-audit never records
+(`EntityFields::SECRETS`). A field matches by its property or its column name,
+lowercase and without `_` or `-`:
+
+```php
+$columns = EntityFields::columns($arcano->orm()->getSchema(), 'user');
+EntityFields::isSecretField('apiToken', $columns);  // true (api_token)
+EntityFields::isSecret('twoFactorSecret');          // true
+```
+
 ### Transactions, budgets and tenants
 
 `ArcanoManager` is the `TransactionManager` of the application, and
 `DatabaseHealthCheck` and `QueryMonitor` budgets read its connections.
 Tenant-owned roles are protected once during boot with
-`$arcano->protectTenant(Order::class)`: selects are limited to the current
+`ArcanoTenancy::protect($arcano, Order::class)` (`pushinbr/nimbus-tenancy`): selects are limited to the current
 tenant, new entities get its key, and both fail closed without a `TenantContext`.
 
 ### Connections, health and query budgets
@@ -295,7 +339,9 @@ symbols/members, signature changes, new interface methods, newly abstract/final
 contracts and enum changes as incompatibilities. Run `bin/api-compat update`
 after approving a compatible public addition. A breaking baseline update is
 reserved for an intentional major version whose migration guide and changelog
-are ready.
+are ready. Types are recorded the same way on every supported PHP version (a
+type naming the declaring class as `self`, `parent` as the parent class name),
+so the update writes the same baseline whichever version runs it.
 
 The same reviewed baseline generates the complete
 [public API reference](docs/PUBLIC-API.md). `composer verify` rejects stale
@@ -339,8 +385,15 @@ $app->middleware(new RateLimitMiddleware(
 ```
 
 The middleware emits limit/remaining/retry headers and a Problem Details `429`
-response. Applications behind proxies must supply a key resolver that trusts
-only their explicitly configured proxy boundary.
+response. Without a `keyResolver`, the key is the client of `REMOTE_ADDR` through
+`ClientIpResolver::rateLimitKey()`: the IPv4 address, or the /56 network of an
+IPv6 address, since one IPv6 host usually holds a whole /64. Outside PAM, behind
+proxies, key by a resolver that trusts only your proxy boundary:
+`keyResolver: (new ClientIpResolver(['10.0.0.0/8']))->rateLimitKey(...)`.
+
+The default in-memory store keeps at most `maxBuckets` buckets (65,536). When it
+is full, a new key drops the idle buckets and then the least recently used ones,
+and a warning is logged, at most once a minute, when buckets still in use go.
 
 ## Signed bearer tokens
 
@@ -483,8 +536,9 @@ Reset and verification tokens are single-use, expire (one hour and one day by
 default) and replace the user's previous token. Links go out through the
 Notifications module with `send()`, never queued, so tokens stay out of job
 payloads; pass `notification:` to customise the `MailMessage`. Each user gets
-at most one e-mail a minute and every route is rate limited per client IP.
-New passwords are stored with `Nimbus\Security\Hash`.
+at most one e-mail a minute and every route is rate limited per client: the IPv4
+address or the IPv6 /56 network (`clientIp: new ClientIpResolver(ipv6Prefix: 64)`
+changes the prefix). New passwords are stored with `Nimbus\Security\Hash`.
 
 ### Gates and policies
 
@@ -1030,7 +1084,7 @@ $app->post('/users', [UserController::class, 'store'])
     ->input(StoreUserRequest::class)
     ->output(UserResource::class);
 
-$contract = $app->openApi('My API', '1.0.0');
+$contract = OpenApiGenerator::forApp($app, 'My API', '1.0.0'); // pushinbr/nimbus-openapi
 $openapi = $contract->toJson();
 $typescript = $contract->client(ClientLanguage::TypeScript);
 $kotlin = $contract->client(ClientLanguage::Kotlin);
@@ -1112,7 +1166,8 @@ Without the base class, `TestClient` offers the same requests over any `App`:
 
 The `Nimbus\Testing` facades bind recording fakes into the test's application (fake before the
 services that receive them are resolved); `TestCase` also offers them as `fakeQueue()`,
-`fakeEvents()`, `fakeMail()`, `fakeStorage()`, `fakeBroadcasts()` and `fakeHttp()`.
+`fakeEvents()`, `fakeMail()`, `fakeStorage()` and `fakeHttp()` (`fakeBroadcasts()` comes
+with the `FakesBroadcasts` trait of `pushinbr/nimbus-broadcasting`).
 
 ```php
 use Nimbus\Http\Client\Http;
@@ -1203,6 +1258,18 @@ peak memory and the exact regression budget. `composer verify` runs
 `benchmark:check` with intentionally conservative ceilings to catch severe
 regressions while avoiding hardware-specific marketing claims.
 
+## Evaluated packages
+
+Checked on Packagist on 2026-12-08 (downloads: total / last month).
+
+| Package | Downloads | License | Latest | Decision |
+| --- | --- | --- | --- | --- |
+| `mlocati/ip-lib` | 9.5M / 683k | MIT | 1.22.3 (2026-11-27) | Not used: it covers the IPv6 network of rate-limit keys (`ClientIpResolver::rateLimitKey()`), but the core takes no runtime dependency for an `inet_pton` mask that `ClientIpResolver` already applies to trusted proxy ranges. |
+| `darsyn/ip` | 2.3M / 56k | MIT | 6.1.0 (2026-11-20) | Not used, for the same reason. |
+| `symfony/http-foundation` | 1.07B / 41.5M | MIT | 8.2.0 (2026-11-27) | Not used: `IpUtils::anonymize($ip, 0, 9)` gives the /56, in whole bytes only, but would add an HTTP stack to the core. |
+| `s1lentium/iptools` | 7.4M / 179k | MIT | 1.2.0 (2022-08-17) | Not used: no release since 2022; needs ext-bcmath. |
+| `rlanvin/php-ip` | 977k / 40k | MIT | 3.0.0 (2022-03-02) | Not used: no release since 2022; needs ext-gmp. |
+
 ## License
 
 Free and open-source under the [Apache License 2.0](LICENSE). You may use,
@@ -1247,9 +1314,9 @@ Route parameters are available through `$request->route()`. A path that exists f
 
 ## Documentation and support
 
-- [PAM introduction](https://push-in.github.io/pam-docs/introduction/)
-- [Package ecosystem](https://push-in.github.io/pam-docs/packages/overview/)
-- [Runtime compatibility](https://push-in.github.io/pam-docs/runtime/compatibility/)
+- [PAM introduction](https://pamphp.com/introduction/)
+- [Package ecosystem](https://pamphp.com/packages/overview/)
+- [Runtime compatibility](https://pamphp.com/runtime/compatibility/)
 - [Report an issue](https://github.com/push-in/pam/issues)
 
 Report security vulnerabilities through GitHub private vulnerability reporting or the PAM security policy, not a public issue.

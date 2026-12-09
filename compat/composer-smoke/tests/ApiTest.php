@@ -336,21 +336,33 @@ final class ApiTest extends TestCase
         }
 
         $server = $_SERVER;
+        $log = (string) tempnam(sys_get_temp_dir(), 'pam-rate-limit-log');
+        $previousLog = ini_set('error_log', $log);
         try {
             $app = new App(discoverPackages: false);
-            $app->middleware(new RateLimitMiddleware(100, maxBuckets: 1));
+            $app->middleware(new RateLimitMiddleware(1, burst: 100, maxBuckets: 1));
             $app->get('/ping', static fn (Request $request, Response $response): Response =>
                 $response->json(['message' => 'pong']));
             $client = new TestClient($app);
 
             $_SERVER['REMOTE_ADDR'] = '192.0.2.1';
-            self::assertSame(200, $client->get('/ping')->status);
+            self::assertSame('99', $client->get('/ping')->header('x-ratelimit-remaining'));
+            self::assertSame('98', $client->get('/ping')->header('x-ratelimit-remaining'));
+            // One bucket at most: a new client takes the place of the least recently used one.
             $_SERVER['REMOTE_ADDR'] = '192.0.2.2';
-            self::assertSame(429, $client->get('/ping')->status);
+            self::assertSame(200, $client->get('/ping')->status);
+            $_SERVER['REMOTE_ADDR'] = '192.0.2.1';
+            self::assertSame('99', $client->get('/ping')->header('x-ratelimit-remaining'), 'The first bucket was dropped.');
+            clearstatcache(true, $log);
+            $logged = (string) file_get_contents($log);
+            self::assertStringContainsString('buckets still in use were dropped', $logged);
+            self::assertStringNotContainsString('192.0.2', $logged);
 
             $this->expectException(\InvalidArgumentException::class);
             (new Response())->header('x-safe', "value\r\nx-injected: true");
         } finally {
+            ini_set('error_log', $previousLog === false ? '' : $previousLog);
+            @unlink($log);
             $_SERVER = $server;
         }
     }

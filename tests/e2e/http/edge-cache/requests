@@ -1,0 +1,234 @@
+# First request runs PHP and stores the page (generated strong ETag).
+GET /page
+status 200
+body page 1
+header x-pam-cache: MISS
+header etag: "pam-0621a1c111cfd4554a172d9e"
+header age: 0
+header cache-control: public, s-maxage=60
+no-header x-pam-cache-tags
+
+# Served from the cache without PHP.
+GET /page
+status 200
+body page 1
+header x-pam-cache: HIT
+header etag: "pam-0621a1c111cfd4554a172d9e"
+
+# Ignored query parameters share the key.
+GET /page?utm_source=mail&utm_medium=x
+status 200
+body page 1
+header x-pam-cache: HIT
+
+# Plain query names are sorted: both orders share one key.
+GET /page?b=2&a=1
+status 200
+body page 2
+header x-pam-cache: MISS
+
+GET /page?a=1&b=2
+status 200
+body page 2
+header x-pam-cache: HIT
+
+# Conditional request answered by the cache.
+GET /page
+request-header If-None-Match: "pam-0621a1c111cfd4554a172d9e"
+status 304
+size 0
+header x-pam-cache: HIT
+header etag: "pam-0621a1c111cfd4554a172d9e"
+
+GET /page
+request-header If-None-Match: "other"
+status 200
+body page 1
+header x-pam-cache: HIT
+
+# Credentials bypass the cache by default.
+GET /page
+request-header Cookie: session=alice
+status 200
+body page 3
+header x-pam-cache: BYPASS
+no-header etag
+
+GET /page
+request-header Authorization: Bearer token
+status 200
+body page 4
+header x-pam-cache: BYPASS
+
+POST /page
+data x
+status 200
+body page 5
+header x-pam-cache: BYPASS
+
+# Vary partitions the stored variants.
+GET /vary
+request-header Accept-Language: en
+status 200
+body lang en 1
+header x-pam-cache: MISS
+
+GET /vary
+request-header Accept-Language: pt
+status 200
+body lang pt 2
+header x-pam-cache: MISS
+
+GET /vary
+request-header Accept-Language: en
+status 200
+body lang en 1
+header x-pam-cache: HIT
+
+GET /vary
+request-header Accept-Language: pt
+status 200
+body lang pt 2
+header x-pam-cache: HIT
+
+GET /vary
+status 200
+body lang - 3
+header x-pam-cache: MISS
+
+# Responses that do not opt in are never stored.
+GET /private
+status 200
+body private 1
+header x-pam-cache: MISS
+
+GET /private
+status 200
+body private 2
+header x-pam-cache: MISS
+
+GET /set-cookie
+status 200
+body cookie 1
+header set-cookie: session=abc
+
+GET /set-cookie
+status 200
+body cookie 2
+header x-pam-cache: MISS
+
+GET /plain
+status 200
+body plain 1
+header x-pam-cache: MISS
+no-header etag
+
+# Stale-while-revalidate: the stale copy is served while PHP refreshes it.
+GET /stale
+status 200
+body stale 1
+header x-pam-cache: MISS
+
+SLEEP 1300
+
+GET /stale
+status 200
+body stale 1
+header x-pam-cache: STALE
+
+SLEEP 400
+
+GET /stale
+status 200
+body stale 2
+header x-pam-cache: HIT
+
+# Compressed copies for clients that accept them.
+GET /big
+status 200
+size 2300
+header x-pam-cache: MISS
+
+SLEEP 300
+
+GET /big
+request-header Accept-Encoding: gzip
+status 200
+header x-pam-cache: HIT
+header content-encoding: gzip
+header vary: Accept-Encoding
+
+GET /big
+request-header Accept-Encoding: br, gzip
+status 200
+header content-encoding: br
+header etag: -br"
+
+GET /big
+status 200
+size 2300
+no-header content-encoding
+
+# Purge endpoint.
+GET /_pam/purge
+status 405
+body {"error":"Method Not Allowed","message":"cache purge requires POST"}
+
+POST /_pam/purge
+data {"tags":["pages"]}
+status 401
+body {"error":"Unauthorized","message":"invalid cache purge credentials"}
+
+POST /_pam/purge
+request-header Authorization: Bearer edge-cache-e2e-secret-0123456789abcdef
+data not json
+status 400
+body {"error":"Bad Request","message":"invalid purge JSON payload"}
+
+POST /_pam/purge
+request-header Authorization: Bearer edge-cache-e2e-secret-0123456789abcdef
+data {"tags":["bad tag!"]}
+status 400
+
+# Both /page variants carry the "pages" tag.
+POST /_pam/purge
+request-header Authorization: Bearer edge-cache-e2e-secret-0123456789abcdef
+request-header Content-Type: application/json
+data {"tags":["pages"]}
+status 200
+body {"purged":2}
+header cache-control: no-store
+
+GET /page
+status 200
+body page 6
+header x-pam-cache: MISS
+
+# URL purge drops every variant of the path.
+POST /_pam/purge
+request-header Authorization: Bearer edge-cache-e2e-secret-0123456789abcdef
+data {"url":"/vary"}
+status 200
+body {"purged":3}
+
+GET /vary
+request-header Accept-Language: en
+status 200
+body lang en 4
+header x-pam-cache: MISS
+
+# pam_cache_purge() from PHP.
+GET /purge-php
+status 200
+body 1
+
+GET /page
+status 200
+body page 7
+header x-pam-cache: MISS
+
+POST /_pam/purge
+request-header Authorization: Bearer edge-cache-e2e-secret-0123456789abcdef
+data {"all":true}
+status 200
+body {"purged":4}

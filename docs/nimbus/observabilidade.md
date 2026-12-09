@@ -71,6 +71,8 @@ Os observadores começam na ordem de registro e terminam na ordem inversa, antes
 
 ## Profiler
 
+> Pacote `pushinbr/nimbus-profiler` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-profiler`. Namespaces e classes não mudaram.
+
 `Nimbus\Profiler\MemoryProfiler` é um coletor limitado (até 500 requisições por padrão). Ligue só em desenvolvimento ou testes:
 
 ```php
@@ -87,6 +89,8 @@ $profiler->find($debugToken);   // pelo cabeçalho X-Debug-Token
 Guarda só método, caminho, status, duração, variação de memória e classe da falha; corpos e cabeçalhos nunca são retidos. O modo padrão, `Disabled`, não emite nada.
 
 ## Painel de debug
+
+> Pacote `pushinbr/nimbus-profiler` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-profiler`. Namespaces e classes não mudaram.
 
 `Nimbus\Profiler\DebugPanel` mostra, da mais nova para a mais antiga, as requisições, queries, jobs, exceções, e-mails e chamadas HTTP de saída do worker, cada uma ligada à requisição em que aconteceu. Fica em `/_debug` (HTML) e `/_debug/entries` (JSON).
 
@@ -167,5 +171,7 @@ $readiness = (new HealthRegistry())
 Uma verificação própria implementa `Nimbus\Health\HealthCheck` (`check(): HealthResult`). O `pam deploy` usa a URL de health (`--health-check-url`) para só trocar de release quando a nova responde.
 
 ## Métricas, traces e Sentry
+
+> `Telemetry` vem do pacote `pushinbr/nimbus-otel` e `SentryReporter` do `pushinbr/nimbus-sentry` (separados do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-otel pushinbr/nimbus-sentry`.
 
 `Nimbus\Telemetry\Telemetry::fromEnvironment()->install($app)` liga, conforme o ambiente, métricas Prometheus (`NIMBUS_METRICS=1`, rota `/metrics/app`), spans OpenTelemetry por requisição, query, job e chamada HTTP de saída (com o SDK `open-telemetry/sdk` configurado) e nada quando tudo está desligado. `Nimbus\Sentry\SentryReporter` reporta exceções ao Sentry com escopo isolado por requisição. Configuração, séries e alertas em [Operação em produção](./operacao.md#metricas-e-traces).

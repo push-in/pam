@@ -1,0 +1,8 @@
+{
+  "errorCode": 1,
+  "exitCode": 66,
+  "message": "cannot open missing.php: No such file or directory (os error 2)",
+  "remediation": "check that the path exists and points to the intended file",
+  "schema": 1,
+  "verificationCommand": "pam doctor"
+}

@@ -1,0 +1,277 @@
+{
+  "$defs": {
+    "action": {
+      "additionalProperties": false,
+      "properties": {
+        "actionCode": {
+          "enum": [
+            1,
+            2,
+            3
+          ],
+          "type": "integer"
+        },
+        "arguments": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "command": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "summary": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "verificationCommand": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "actionCode",
+        "summary",
+        "command",
+        "arguments",
+        "verificationCommand"
+      ],
+      "type": "object"
+    },
+    "artifactEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "files": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kindCode": {
+          "enum": [
+            1,
+            2
+          ],
+          "type": "integer"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kindCode",
+        "exists",
+        "bytes",
+        "files",
+        "complete"
+      ],
+      "type": "object"
+    },
+    "artifactFootprint": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/artifactEntry"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "files": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes",
+        "files",
+        "complete",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "project": {
+      "additionalProperties": false,
+      "properties": {
+        "developmentArtifacts": {
+          "$ref": "#/$defs/artifactFootprint"
+        },
+        "nextCommands": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "paths": {
+          "additionalProperties": false,
+          "properties": {
+            "composerManifest": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "manifest": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "nativeManifest": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "manifest",
+            "composerManifest",
+            "nativeManifest"
+          ],
+          "type": "object"
+        },
+        "root": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "typeCode": {
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "type": "integer"
+        },
+        "typeLabel": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "typeCode",
+        "typeLabel",
+        "paths",
+        "developmentArtifacts",
+        "nextCommands"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://pamphp.dev/schemas/doctor-report.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Stable machine-readable output of pam doctor --json. Integer codes are append-only within schema version 1.",
+  "properties": {
+    "diagnostics": {
+      "type": "string"
+    },
+    "errors": {
+      "type": "string"
+    },
+    "exitCode": {
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "healthy": {
+      "type": "boolean"
+    },
+    "nextActions": {
+      "items": {
+        "$ref": "#/$defs/action"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "type": "array"
+    },
+    "project": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/project"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "projectType": {
+      "enum": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        null
+      ],
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "resultCode": {
+      "description": "1 healthy; 2 unhealthy.",
+      "enum": [
+        1,
+        2
+      ],
+      "type": "integer"
+    },
+    "root": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema": {
+      "const": 1,
+      "deprecated": true,
+      "description": "Compatibility alias for schemaVersion."
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "target": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "schemaVersion",
+    "resultCode",
+    "healthy",
+    "exitCode",
+    "target",
+    "root",
+    "projectType",
+    "project",
+    "nextActions",
+    "diagnostics",
+    "errors"
+  ],
+  "title": "PAM Doctor report",
+  "type": "object"
+}

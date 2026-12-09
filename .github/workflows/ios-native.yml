@@ -36,7 +36,7 @@ jobs:
         include:
           - profile: php85-extensions
             php: '8.5'
-            runtime_id: 8.5.12-r1
+            runtime_id: 8.5.13-r1
             ios_minimum: '18.0'
             plugins: share-extension health media widgets intents live-activities
             foundation_extensions: PamShareExtension PamWidgets PamLiveActivities
@@ -54,7 +54,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: push-in/pam-native
-          ref: 2f33d0c44707b9a527cd458f12f51138934ddc44
+          ref: 766dfb0bcd53bc94f13580742485b9f617713201
           path: pam-native
           persist-credentials: false
       - name: Check out the iOS capability certification plugins
@@ -94,12 +94,6 @@ jobs:
           ref: 6458c5cf41861d23b69359de0baba56c6027e612
           path: certification-plugins/live-activities
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: pam-native-ios-runtime
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: ${{ matrix.php }}
@@ -112,7 +106,7 @@ jobs:
           path: |
             runtime/ios/${{ matrix.runtime_id }}
             runtime/macos/${{ matrix.runtime_id }}
-          key: pam-ios-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/catalog.json', 'runtime-builder/ios/build.sh', 'pam-native/Cargo.lock', 'pam-native/crates/**/Cargo.toml') }}-${{ matrix.cache_salt }}
+          key: pam-ios-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/catalog.json', 'runtime-builder/ios/build.sh', 'pam-native/engine/src/**', 'pam-native/engine/include/**', 'pam-native/native/pam_native_engine.h') }}-${{ matrix.cache_salt }}
       - name: Build verified PHP and engine XCFrameworks
         if: steps.runtime-cache.outputs.cache-hit != 'true'
         run: runtime-builder/ios/build.sh --php "${{ matrix.php }}" all
@@ -130,27 +124,22 @@ jobs:
           path: |
             runtime/ios/${{ matrix.runtime_id }}
             runtime/macos/${{ matrix.runtime_id }}
-          key: pam-ios-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/catalog.json', 'runtime-builder/ios/build.sh', 'pam-native/Cargo.lock', 'pam-native/crates/**/Cargo.toml') }}-${{ matrix.cache_salt }}
+          key: pam-ios-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/catalog.json', 'runtime-builder/ios/build.sh', 'pam-native/engine/src/**', 'pam-native/engine/include/**', 'pam-native/native/pam_native_engine.h') }}-${{ matrix.cache_salt }}
       - name: Build PAM CLI
         run: |
           php_config="runtime/macos/${{ matrix.runtime_id }}/bin/php-config"
           test -x "${php_config}"
           php_sdk=$(CDPATH= cd -- "$(dirname "$(dirname "${php_config}")")" && pwd)
-          PHP_CONFIG="${php_config}" \
-          PAM_PHP_LIB_DIR="${php_sdk}/lib" \
-            cargo build --locked
-          cargo build --locked \
-            --manifest-path pam-native/Cargo.toml \
-            --package pam-native-cli
-          test -x pam-native/target/debug/pam-native
-          printf 'PAM_NATIVE_CLI=%s\n' \
-            "${GITHUB_WORKSPACE}/pam-native/target/debug/pam-native" \
-            >>"${GITHUB_ENV}"
-          printf 'DYLD_LIBRARY_PATH=%s\n' "${php_sdk}/lib" >>"${GITHUB_ENV}"
+          PHP_SDK="${php_sdk}" scripts/build-c.sh
+          # The PAM Native CLI is PHP (packages/native/bin/pam-native) and runs
+          # as is. PAM_NATIVE_CLI would make that wrapper start the named
+          # executable instead: pointing it at the wrapper itself recursed until
+          # posix_spawn failed with EAGAIN.
+          test -f pam-native/packages/native/bin/pam-native
       - name: Generate isolated iOS application fixture
         run: |
           fixture=${RUNNER_TEMP}/pam-ios-fixture
-          target/debug/pam init "${fixture}" \
+          c/build/bin/pam init "${fixture}" \
             --template mobile --platform ios \
             --name 'PAM App' --application-id app.pam.hello \
             --no-install --no-interaction
@@ -191,7 +180,7 @@ jobs:
             --update-no-dev --no-interaction --prefer-dist
           (
             cd "${fixture}"
-            "${GITHUB_WORKSPACE}/target/debug/pam" audit . --json \
+            "${GITHUB_WORKSPACE}/c/build/bin/pam" audit . --json \
               >native-release-audit.json
           )
           test "$(jq -r '.schemaVersion' "${fixture}/native-release-audit.json")" = 1
@@ -200,8 +189,8 @@ jobs:
           test "$(jq -r '.counts.critical' "${fixture}/native-release-audit.json")" = 0
           (
             cd "${fixture}"
-            "${GITHUB_WORKSPACE}/target/debug/pam" ios:doctor .
-            "${GITHUB_WORKSPACE}/target/debug/pam" ios:prepare .
+            "${GITHUB_WORKSPACE}/c/build/bin/pam" ios:doctor .
+            "${GITHUB_WORKSPACE}/c/build/bin/pam" ios:prepare .
           )
           test -f "${fixture}/.pam-native/ios/App/PamNativeApp.xcodeproj/project.pbxproj"
           ! grep -R '__PAM_' "${fixture}/.pam-native/ios/App"
@@ -274,7 +263,7 @@ jobs:
           xcrun simctl bootstatus "${simulator}" -b
           (
             cd "${PAM_IOS_FIXTURE}"
-            "${GITHUB_WORKSPACE}/target/debug/pam" ios:run .
+            "${GITHUB_WORKSPACE}/c/build/bin/pam" ios:run .
           )
           app_container=$(xcrun simctl get_app_container "${simulator}" app.pam.hello app)
           test -d "${app_container}"
@@ -283,7 +272,7 @@ jobs:
           sleep 5
           (
             cd "${PAM_IOS_FIXTURE}"
-            "${GITHUB_WORKSPACE}/target/debug/pam" ios:screenshot . \
+            "${GITHUB_WORKSPACE}/c/build/bin/pam" ios:screenshot . \
               --output artifacts/screenshots/ios-simulator.png
           )
           test -s "${PAM_IOS_FIXTURE}/artifacts/screenshots/ios-simulator.png"

@@ -1,0 +1,3 @@
+× ERROR [PAM-E005] no supported formatter is installed; PAM recognizes pam-native-format, Laravel Pint, PHP-CS-Fixer, and PHPCBF
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

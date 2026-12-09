@@ -15,8 +15,6 @@ use Nimbus\Translation\Locale;
 use Nimbus\Translation\LocaleMiddleware;
 use Nimbus\Translation\TranslationServiceProvider;
 use Nimbus\Translation\Translator;
-use Nimbus\View\ViewFactory;
-use Nimbus\View\ViewServiceProvider;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
@@ -84,12 +82,11 @@ final class TranslatorTest extends TestCase
         self::assertSame('en', $translator->locale());
     }
 
-    public function testMiddlewareHelpersAndViews(): void
+    public function testMiddlewareAndHelpers(): void
     {
         $app = new App(discoverPackages: false);
         $app->provider(new SessionServiceProvider(new MemorySessionStore(), middleware: true));
         $app->provider(new TranslationServiceProvider(self::path(), 'en'));
-        $app->provider(new ViewServiceProvider(dirname(__DIR__) . '/Fixtures/views'));
         $app->get('/hello', static fn (): string => __('messages.welcome', ['name' => 'Ana']));
         $app->get('/apples', static fn (): string => trans_choice('messages.apples', 2));
         $app->get('/save', static fn (): string => trans('Save changes'));
@@ -97,7 +94,6 @@ final class TranslatorTest extends TestCase
             $session->put('locale', 'pt_BR');
             return 'ok';
         });
-        $app->get('/view', static fn (ViewFactory $views): string => $views->renderString("@lang('messages.welcome', ['name' => 'Bia']) {{ __('Save changes') }}"));
         $client = new TestClient($app);
 
         $client->get('/hello')->assertSee('Welcome, Ana!')->assertHeader('content-language', 'en');
@@ -106,7 +102,6 @@ final class TranslatorTest extends TestCase
         $client->get('/hello?lang=xx')->assertSee('Welcome, Ana!');
         $client->get('/apples', ['accept-language' => 'pt'])->assertSee('2 maçãs');
         $client->get('/save', ['accept-language' => 'pt'])->assertSee('Salvar alterações');
-        $client->get('/view', ['accept-language' => 'pt-BR'])->assertSee('Bem-vindo, Bia! Salvar alterações');
 
         $session = $client->get('/locale');
         $client->withCookiesFrom($session)->get('/hello', ['accept-language' => 'en'])->assertSee('Bem-vindo, Ana!');

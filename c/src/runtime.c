@@ -1,0 +1,455 @@
+/*
+ * PHP lifecycle for the C core.
+ *
+ * Differences from the Rust launcher, all for startup time:
+ *  - no shell launcher: the install layout (PHPRC, scan dir, extension dir)
+ *    is derived here from /proc/self/exe;
+ *  - the PAM runtime prelude is `require`d from share/pam/runtime instead of
+ *    eval'd from strings, so OPcache (and its file cache) keeps the compiled
+ *    opcodes between runs.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "pamc.h"
+#include "hooks.h"
+
+void pam_php_shutdown(void);
+
+static char **native_argv;
+static bool started;
+static bool loaded;
+static bool load_composer;
+
+/* Order matters: later files use classes of earlier ones (same as src/php.rs). */
+static const char *const runtime_files[] = {
+    "async.php", "io.php", "streams.php", "http_client.php", "redis.php", "tasks.php",
+    "database.php", "ws.php", "observability.php", "scope.php", "native.php", "shared.php",
+    "diagnostics.php", "bootstrap.php", "laravel.php", NULL,
+};
+
+
+static bool is_file(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode);
+}
+
+static void set_default_env(const char *name, const char *value)
+{
+    const char *current = getenv(name);
+    if (current == NULL || current[0] == '\0') {
+        setenv(name, value, 1);
+    }
+}
+
+static void make_directories(char *path)
+{
+    for (char *p = path + 1; *p != '\0'; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(path, 0700);
+            *p = '/';
+        }
+    }
+    mkdir(path, 0700);
+}
+
+/*
+ * OPcache file cache for one-shot runs: the runtime prelude and the app are
+ * compiled once and later runs load the opcodes from disk. Entries go first
+ * in PAM_INI_ENTRIES so the user's -d flags still win.
+ * PAM_OPCACHE_FILE_CACHE=0 disables it.
+ *
+ * Only the lean tooling engine, which runs nothing but c/cli, skips the SHM
+ * segment (opcache.file_cache_only=1, ~1.5 ms less per start). Project code
+ * keeps it: file-cache-only scripts live in request memory, compiled twice
+ * over on a cold cache, so a large app (PHPStan analysing a package) hit
+ * memory_limit where the Rust pam (no OPcache in the CLI) did not. With the
+ * SHM segment, compiled code stays out of memory_limit, and tools that tune
+ * OPcache themselves (PHPStan's restart) still see a setup they can tune.
+ */
+/* PAM_INI_ENTRIES as the user set it (-d flags): restored after PHP read it,
+ * so child processes never inherit the core's own OPcache settings. */
+static char *user_ini_entries;
+static bool user_ini_entries_set;
+
+static void prepare_opcache(bool file_cache_only)
+{
+    const char *original = getenv("PAM_INI_ENTRIES");
+    user_ini_entries_set = original != NULL;
+    free(user_ini_entries);
+    user_ini_entries = original != NULL ? strdup(original) : NULL;
+    const char *disabled = getenv("PAM_OPCACHE_FILE_CACHE");
+    if (disabled != NULL && strcmp(disabled, "0") == 0) {
+        return;
+    }
+    char directory[PATH_MAX];
+    const char *cache_home = getenv("XDG_CACHE_HOME");
+    const char *home = getenv("HOME");
+    if (cache_home != NULL && cache_home[0] == '/') {
+        snprintf(directory, sizeof directory, "%s/pam/opcache-%s", cache_home, PAMC_VERSION);
+    } else if (home != NULL && home[0] == '/') {
+        snprintf(directory, sizeof directory, "%s/.cache/pam/opcache-%s", home, PAMC_VERSION);
+    } else {
+        return;
+    }
+    make_directories(directory);
+    const char *current = getenv("PAM_INI_ENTRIES");
+    size_t length = strlen(directory) + (current == NULL ? 0 : strlen(current)) + 192;
+    char *entries = malloc(length);
+    if (entries == NULL) {
+        return;
+    }
+    /* the lean tooling engine runs only c/cli: no PCRE JIT (its first compile
+     * costs ~0.3 ms, more than the CLI's regexes ever save) and no checksum of
+     * the cached opcodes on every load (~0.1 ms; PHP writes them with O_EXCL
+     * under an exclusive lock and rejects short files). Project code records
+     * its compile-time diagnostics (deprecations, warnings) with the opcodes,
+     * so a script loaded from the file cache reports them on every run, as a
+     * fresh compile does (the Rust pam had no file cache). */
+    snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=%d\n%s%s", directory,
+             file_cache_only ? 1 : 0,
+             file_cache_only ? "pcre.jit=0\nopcache.file_cache_consistency_checks=0\n" : "opcache.record_warnings=1\n",
+             current == NULL ? "" : current);
+    setenv("PAM_INI_ENTRIES", entries, 1);
+    free(entries);
+}
+
+/*
+ * Lean tooling PHP in the shared build: no conf.d scan (one dlopen per
+ * extension), only the shared extensions c/cli needs; the rest it uses is
+ * built into libphp. Static builds register their lean module list instead
+ * (static_extensions.c). PHP_INI_SCAN_DIR is restored once PHP has read it,
+ * so the processes the tooling starts load every extension.
+ */
+static char *lean_scan_dir;
+static bool lean_scan_dir_set;
+
+static void prepare_lean_tooling(void)
+{
+    static const char *const extensions[] = { "ctype", "mbstring", "posix", NULL };
+    const char *scan_dir = getenv("PHP_INI_SCAN_DIR");
+    free(lean_scan_dir);
+    lean_scan_dir = scan_dir != NULL ? strdup(scan_dir) : NULL;
+    lean_scan_dir_set = true;
+    setenv("PHP_INI_SCAN_DIR", "", 1);
+    const char *directory = getenv("PAM_EXTENSION_DIR");
+    const char *current = getenv("PAM_INI_ENTRIES");
+    size_t length = (current == NULL ? 0 : strlen(current)) + 1;
+    char *entries = malloc(length + 3 * (PATH_MAX + 32));
+    if (directory == NULL || entries == NULL) {
+        free(entries);
+        return;
+    }
+    size_t used = (size_t) snprintf(entries, length + 1, "%s", current == NULL ? "" : current);
+    for (size_t i = 0; extensions[i] != NULL; i++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s/%s.so", directory, extensions[i]);
+        if (is_file(path)) {
+            used += (size_t) snprintf(entries + used, PATH_MAX + 32, "\nextension=%s\n", path);
+        }
+    }
+    setenv("PAM_INI_ENTRIES", entries, 1);
+    free(entries);
+}
+
+static void restore_lean_tooling(void)
+{
+    if (!lean_scan_dir_set) {
+        return;
+    }
+    if (lean_scan_dir != NULL) {
+        setenv("PHP_INI_SCAN_DIR", lean_scan_dir, 1);
+    } else {
+        unsetenv("PHP_INI_SCAN_DIR");
+    }
+    free(lean_scan_dir);
+    lean_scan_dir = NULL;
+    lean_scan_dir_set = false;
+}
+
+/* <root>/bin first on PATH, as bin/pam-run did: `php` there is pam, so Composer
+ * scripts and tools that run `php` stay on this runtime. */
+static void prepend_path(const char *root)
+{
+    char directory[PATH_MAX];
+    snprintf(directory, sizeof directory, "%s/bin", root);
+    const char *current = getenv("PATH");
+    size_t length = strlen(directory);
+    if (current != NULL && strncmp(current, directory, length) == 0 && (current[length] == ':' || current[length] == '\0')) {
+        return;
+    }
+    if (current == NULL || current[0] == '\0') {
+        setenv("PATH", directory, 1);
+        return;
+    }
+    size_t size = length + strlen(current) + 2;
+    char *path = malloc(size);
+    if (path == NULL) {
+        return;
+    }
+    snprintf(path, size, "%s:%s", directory, current);
+    setenv("PATH", path, 1);
+    free(path);
+}
+
+/* The variables bin/pam-run exported for the Rust binary. */
+static void prepare_environment(bool shared_opcache)
+{
+    if (!shared_opcache) {
+        prepare_opcache(pamc_tooling_lean);
+    }
+    const char *root = pamc_install_root();
+    if (root == NULL) {
+        return;
+    }
+    char path[PATH_MAX];
+    prepend_path(root);
+    snprintf(path, sizeof path, "%s/share/pam", root);
+    set_default_env("PAM_HOME", path);
+    snprintf(path, sizeof path, "%s/lib/php/extensions", root);
+    set_default_env("PAM_EXTENSION_DIR", path);
+    const char *ignore = getenv("PAM_INI_IGNORE");
+    if (ignore == NULL || strcmp(ignore, "1") != 0) {
+        snprintf(path, sizeof path, "%s/etc/php.ini", root);
+        if (getenv("PHPRC") == NULL && is_file(path)) {
+            setenv("PHPRC", path, 1);
+        }
+        if (getenv("PHP_INI_SCAN_DIR") == NULL) {
+            snprintf(path, sizeof path, "%s/etc/conf.d", root);
+            setenv("PHP_INI_SCAN_DIR", path, 1);
+        }
+    }
+    if (pamc_tooling_lean && pamc_static_extensions[0] == NULL) {
+        prepare_lean_tooling();
+    }
+}
+
+/* Nearest composer.json above the script whose vendor/autoload.php exists. */
+static bool find_composer_autoload(const char *script, char *autoload, size_t size)
+{
+    char directory[PATH_MAX];
+    struct stat info;
+    snprintf(directory, sizeof directory, "%s", script);
+    if (stat(directory, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        char *slash = strrchr(directory, '/');
+        if (slash == NULL) {
+            return false;
+        }
+        *slash = '\0';
+    }
+    for (;;) {
+        char manifest[PATH_MAX];
+        snprintf(manifest, sizeof manifest, "%s/composer.json", directory[0] == '\0' ? "" : directory);
+        if (is_file(manifest)) {
+            char vendor[PATH_MAX] = "vendor";
+            FILE *file = fopen(manifest, "rb");
+            if (file != NULL) {
+                char buffer[64 * 1024];
+                size_t length = fread(buffer, 1, sizeof buffer, file);
+                fclose(file);
+                char configured[PATH_MAX];
+                if (pamc_json_string(buffer, length, "vendor-dir", configured, sizeof configured)) {
+                    snprintf(vendor, sizeof vendor, "%s", configured);
+                }
+            }
+            if (vendor[0] == '/') {
+                snprintf(autoload, size, "%s/autoload.php", vendor);
+            } else {
+                snprintf(autoload, size, "%s/%s/autoload.php", directory, vendor);
+            }
+            if (is_file(autoload)) {
+                return true;
+            }
+        }
+        char *slash = strrchr(directory, '/');
+        if (slash == NULL || slash == directory) {
+            return false;
+        }
+        *slash = '\0';
+    }
+}
+
+/* `require` of a file through the engine, so OPcache can cache it. */
+static int require_file(const char *path, const char *label)
+{
+    char source[PATH_MAX + 64];
+    size_t length = 0;
+    source[length++] = ' ';
+    length += (size_t) snprintf(source + length, sizeof source - length, "require '");
+    for (const char *p = path; *p != '\0' && length + 4 < sizeof source; p++) {
+        if (*p == '\'' || *p == '\\') {
+            source[length++] = '\\';
+        }
+        source[length++] = *p;
+    }
+    length += (size_t) snprintf(source + length, sizeof source - length, "';");
+    return pam_php_eval(source, length, label);
+}
+
+int pamc_runtime_start_engine(const pamc_runtime_options *options)
+{
+    if (started) {
+        return PAMC_EX_SOFTWARE;
+    }
+    if (pam_native_abi_version() != PAM_NATIVE_ABI_VERSION) {
+        return PAMC_EX_SOFTWARE;
+    }
+    prepare_environment(options->shared_opcache);
+
+    char executable[PATH_MAX];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof executable - 1);
+    if (length <= 0) {
+        return PAMC_EX_SOFTWARE;
+    }
+    executable[length] = '\0';
+    /* PHP_BINARY is bin/pam, also behind the static bundle's small front */
+    static const char engine_suffix[] = "/libexec/pam-engine";
+    size_t suffix_length = sizeof engine_suffix - 1;
+    if ((size_t) length > suffix_length && strcmp(executable + length - suffix_length, engine_suffix) == 0) {
+        snprintf(executable + length - suffix_length, sizeof executable - ((size_t) length - suffix_length), "/bin/pam");
+        if (access(executable, X_OK) != 0) {
+            snprintf(executable + length - suffix_length, sizeof executable - ((size_t) length - suffix_length), "%s",
+                     engine_suffix);
+        }
+    }
+
+    int argc = options->argument_count + 2;
+    native_argv = calloc((size_t) argc + 1, sizeof(char *));
+    if (native_argv == NULL) {
+        return PAMC_EX_SOFTWARE;
+    }
+    native_argv[0] = strdup(executable);
+    native_argv[1] = strdup(options->script);
+    for (int i = 0; i < options->argument_count; i++) {
+        native_argv[i + 2] = options->arguments[i];
+    }
+
+    pamc_hook_before_php_init();
+    int status = pam_php_init(argc, native_argv);
+    /* PHP copied the ini entries: children see only the user's -d flags */
+    if (user_ini_entries_set && user_ini_entries != NULL) {
+        setenv("PAM_INI_ENTRIES", user_ini_entries, 1);
+    } else {
+        unsetenv("PAM_INI_ENTRIES");
+    }
+    restore_lean_tooling();
+    if (status != 0) {
+        pam_php_shutdown();
+        return status;
+    }
+    started = true;
+    load_composer = options->preload_composer;
+    return 0;
+}
+
+uint64_t pamc_runtime_composer_ready_ms;
+
+int pamc_runtime_load(void)
+{
+    if (!started || loaded) {
+        return PAMC_EX_SOFTWARE;
+    }
+    loaded = true;
+    int status;
+    if (load_composer) {
+        char autoload[PATH_MAX];
+        if (find_composer_autoload(native_argv[1], autoload, sizeof autoload)) {
+            status = require_file(autoload, "Composer autoload");
+            if (status != 0) {
+                fprintf(stderr, "pam: Composer autoload failed with status %d: %s\n", status, autoload);
+                return status;
+            }
+        }
+    }
+    struct timespec composer_ready;
+    clock_gettime(CLOCK_REALTIME, &composer_ready);
+    pamc_runtime_composer_ready_ms = (uint64_t) composer_ready.tv_sec * 1000u + (uint64_t) composer_ready.tv_nsec / 1000000u;
+
+    const char *runtime_directory = getenv("PAM_RUNTIME_DIR");
+    char directory[PATH_MAX];
+    if (runtime_directory == NULL || runtime_directory[0] == '\0') {
+        const char *root = pamc_install_root();
+        snprintf(directory, sizeof directory, "%s/share/pam/runtime", root == NULL ? "." : root);
+        runtime_directory = directory;
+    }
+    for (size_t i = 0; runtime_files[i] != NULL; i++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s/%s", runtime_directory, runtime_files[i]);
+        status = require_file(path, "Pam runtime bootstrap");
+        if (status != 0) {
+            fprintf(stderr, "pam: runtime bootstrap %s failed with status %d\n", runtime_files[i], status);
+            return status;
+        }
+        pam_php_forget_included_file(path); /* runtime, not application code (src/php.rs eval'd it) */
+    }
+    return 0;
+}
+
+int pamc_runtime_start(const pamc_runtime_options *options)
+{
+    int status = pamc_runtime_start_engine(options);
+    return status != 0 ? status : pamc_runtime_load();
+}
+
+static int normalize_status(int status)
+{
+    return status >= 0 && status <= 255 ? status : PAMC_EX_SOFTWARE;
+}
+
+int pamc_runtime_execute(const char *script)
+{
+    return normalize_status(pam_php_execute_file(script, 1));
+}
+
+int pamc_runtime_eval(const char *code, size_t length)
+{
+    return normalize_status(pam_php_eval(code, length, "Command line code"));
+}
+
+char *pamc_runtime_server_config(size_t *length)
+{
+    char *output = NULL;
+    size_t output_length = 0;
+    if (pam_php_server_config(&output, &output_length) != 0 || output == NULL) {
+        return NULL;
+    }
+    if (output_length == 4 && memcmp(output, "null", 4) == 0) {
+        pam_php_string_free(output);
+        return NULL;
+    }
+    *length = output_length;
+    return output;
+}
+
+void php_request_shutdown(void *dummy);
+
+void pamc_runtime_finish(void)
+{
+#if defined(__SANITIZE_ADDRESS__)
+    pamc_runtime_stop(); /* full teardown, so LeakSanitizer sees what is really lost */
+#else
+    if (started) {
+        php_request_shutdown(NULL);
+        started = false;
+        loaded = false;
+    }
+#endif
+}
+
+void pamc_runtime_stop(void)
+{
+    if (started) {
+        pam_php_shutdown();
+        started = false;
+        loaded = false;
+    }
+}

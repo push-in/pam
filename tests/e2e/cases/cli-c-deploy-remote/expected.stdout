@@ -1,0 +1,306 @@
+$ pam deploy:remote --dry-run
+[exit 0]
+ssh -o BatchMode=yes deploy@app.example.test -- 'bash -lc '\''set -eu
+mkdir -p -- pam-apps/shop/releases/<RELEASE> pam-apps/shop/shared/storage pam-apps/shop/state
+'\'''
+rsync -az --delete --exclude=/vendor/ --exclude=/.git/ --exclude=node_modules/ --exclude=/.pam/ --exclude=/.env --exclude=/storage/ --link-dest=../../current/ <CASE>/shop/ deploy@app.example.test:pam-apps/shop/releases/<RELEASE>/
+ssh -o BatchMode=yes deploy@app.example.test -- 'bash -lc '\''set -eu
+PAM=pam
+ROOT=$(cd -- pam-apps/shop && pwd -P)
+RELEASE="$ROOT/releases/<RELEASE>"
+cd -- "$RELEASE"
+ln -sfn "$ROOT/shared/storage" storage
+ENV_FILE=""
+if [ -f "$ROOT/shared/.env" ]; then
+    ln -sfn "$ROOT/shared/.env" .env
+    ENV_FILE="$ROOT/shared/.env"
+fi
+export PAM_ENV=production
+"$PAM" composer install --no-dev --optimize-autoloader --no-interaction --no-progress
+if [ -f bin/migrate ]; then
+    "$PAM" exec bin/migrate
+fi
+export PAM_MANAGER_STATE_DIR="$ROOT/state"
+export PAM_MANAGER_RUNTIME_DIR="$ROOT/state/run"
+if "$PAM" describe shop >/dev/null 2>&1; then
+    "$PAM" deploy shop "$RELEASE"
+elif [ -n "$ENV_FILE" ]; then
+    "$PAM" up --name shop --workers 4 --health-check-url http://127.0.0.1:8000/health --env-file "$ENV_FILE" index.php
+else
+    "$PAM" up --name shop --workers 4 --health-check-url http://127.0.0.1:8000/health index.php
+fi
+"$PAM" save >/dev/null
+ln -sfn "releases/<RELEASE>" "$ROOT/current.next"
+mv -T "$ROOT/current.next" "$ROOT/current"
+cd -- "$ROOT/releases"
+ls -1 | sort -r | tail -n +4 | while read -r old; do
+    [ "$old" = "<RELEASE>" ] || rm -rf -- "$old"
+done
+'\'''
+
+$ pam deploy:remote --dry-run --init ops@other.example.test --path /srv/shop --name shop-eu --pam bin/pam --keep 7
+[exit 0]
+ssh -o BatchMode=yes ops@other.example.test -- 'bash -lc '\''set -eu
+mkdir -p -- /srv/shop/releases /srv/shop/shared/storage /srv/shop/state
+if [ ! -f /srv/shop/shared/.env ]; then
+    umask 077
+    cat > /srv/shop/shared/.env <<'\''\'\'''\''PAM_ENV_FILE'\''\'\'''\''
+APP_NAME=Shop
+APP_ENV=production
+APP_KEY=<generated>
+APP_DEBUG=false
+LOG_LEVEL=info
+DB_DATABASE=storage/shop.sqlite
+SESSION_SECURE_COOKIE=true
+PAM_ENV=production
+PAM_ENV_FILE
+    echo "Created /srv/shop/shared/.env with APP_ENV=production, APP_DEBUG=false, LOG_LEVEL=info, SESSION_SECURE_COOKIE=true, PAM_ENV=production, a new APP_KEY; review it before the first request."
+fi
+mkdir -p "$HOME/.config/systemd/user"
+cat > "$HOME/.config/systemd/user/pam-shop-eu.service" <<'\''\'\'''\''PAM_UNIT'\''\'\'''\''
+[Unit]
+Description=PAM application shop-eu
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/shop
+Environment=PAM_ENV=production
+Environment=PAM_MANAGER_STATE_DIR=/srv/shop/state
+Environment=PAM_MANAGER_RUNTIME_DIR=/srv/shop/state/run
+ExecStart=/usr/local/bin/bin/pam __pamd
+ExecStop=/usr/local/bin/bin/pam daemon stop
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+PAM_UNIT
+systemctl --user daemon-reload
+systemctl --user enable --now pam-shop-eu.service
+loginctl enable-linger "$(id -un)" 2>/dev/null || echo "Run '\''\'\'''\''sudo loginctl enable-linger $(id -un)'\''\'\'''\'' so pam-shop-eu.service starts at boot without a login."
+'\'''
+ssh -o BatchMode=yes ops@other.example.test -- 'bash -lc '\''set -eu
+mkdir -p -- /srv/shop/releases/<RELEASE> /srv/shop/shared/storage /srv/shop/state
+'\'''
+rsync -az --delete --exclude=/vendor/ --exclude=/.git/ --exclude=node_modules/ --exclude=/.pam/ --exclude=/.env --exclude=/storage/ --link-dest=../../current/ <CASE>/shop/ ops@other.example.test:/srv/shop/releases/<RELEASE>/
+ssh -o BatchMode=yes ops@other.example.test -- 'bash -lc '\''set -eu
+PAM=bin/pam
+ROOT=$(cd -- /srv/shop && pwd -P)
+RELEASE="$ROOT/releases/<RELEASE>"
+cd -- "$RELEASE"
+ln -sfn "$ROOT/shared/storage" storage
+ENV_FILE=""
+if [ -f "$ROOT/shared/.env" ]; then
+    ln -sfn "$ROOT/shared/.env" .env
+    ENV_FILE="$ROOT/shared/.env"
+fi
+export PAM_ENV=production
+"$PAM" composer install --no-dev --optimize-autoloader --no-interaction --no-progress
+if [ -f bin/migrate ]; then
+    "$PAM" exec bin/migrate
+fi
+export PAM_MANAGER_STATE_DIR="$ROOT/state"
+export PAM_MANAGER_RUNTIME_DIR="$ROOT/state/run"
+if "$PAM" describe shop-eu >/dev/null 2>&1; then
+    "$PAM" deploy shop-eu "$RELEASE"
+elif [ -n "$ENV_FILE" ]; then
+    "$PAM" up --name shop-eu --workers 4 --health-check-url http://127.0.0.1:8000/health --env-file "$ENV_FILE" index.php
+else
+    "$PAM" up --name shop-eu --workers 4 --health-check-url http://127.0.0.1:8000/health index.php
+fi
+"$PAM" save >/dev/null
+ln -sfn "releases/<RELEASE>" "$ROOT/current.next"
+mv -T "$ROOT/current.next" "$ROOT/current"
+cd -- "$ROOT/releases"
+ls -1 | sort -r | tail -n +8 | while read -r old; do
+    [ "$old" = "<RELEASE>" ] || rm -rf -- "$old"
+done
+'\'''
+
+$ pam deploy:remote --init
+[exit 0]
+Deployed shop release <RELEASE> to deploy@app.example.test:pam-apps/shop
+
+ssh [-o] [BatchMode=yes] [deploy@app.example.test] [--] [bash -lc 'set -eu
+mkdir -p -- pam-apps/shop
+cd -- pam-apps/shop
+pwd -P
+command -v pam
+']
+ssh [-o] [BatchMode=yes] [deploy@app.example.test] [--] [bash -lc 'set -eu
+mkdir -p -- pam-apps/shop/releases pam-apps/shop/shared/storage pam-apps/shop/state
+if [ ! -f pam-apps/shop/shared/.env ]; then
+    umask 077
+    cat > pam-apps/shop/shared/.env <<'\''PAM_ENV_FILE'\''
+APP_NAME=Shop
+APP_ENV=production
+APP_KEY=base64:<KEY>
+APP_DEBUG=false
+LOG_LEVEL=info
+DB_DATABASE=storage/shop.sqlite
+SESSION_SECURE_COOKIE=true
+PAM_ENV=production
+PAM_ENV_FILE
+    echo "Created pam-apps/shop/shared/.env with APP_ENV=production, APP_DEBUG=false, LOG_LEVEL=info, SESSION_SECURE_COOKIE=true, PAM_ENV=production, a new APP_KEY; review it before the first request."
+fi
+mkdir -p "$HOME/.config/systemd/user"
+cat > "$HOME/.config/systemd/user/pam-shop.service" <<'\''PAM_UNIT'\''
+[Unit]
+Description=PAM application shop
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/home/deploy/pam-apps/shop
+Environment=PAM_ENV=production
+Environment=PAM_MANAGER_STATE_DIR=/srv/home/deploy/pam-apps/shop/state
+Environment=PAM_MANAGER_RUNTIME_DIR=/srv/home/deploy/pam-apps/shop/state/run
+ExecStart=/usr/local/bin/pam __pamd
+ExecStop=/usr/local/bin/pam daemon stop
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+PAM_UNIT
+systemctl --user daemon-reload
+systemctl --user enable --now pam-shop.service
+loginctl enable-linger "$(id -un)" 2>/dev/null || echo "Run '\''sudo loginctl enable-linger $(id -un)'\'' so pam-shop.service starts at boot without a login."
+']
+ssh [-o] [BatchMode=yes] [deploy@app.example.test] [--] [bash -lc 'set -eu
+mkdir -p -- pam-apps/shop/releases/<RELEASE> pam-apps/shop/shared/storage pam-apps/shop/state
+']
+rsync [-az] [--delete] [--exclude=/vendor/] [--exclude=/.git/] [--exclude=node_modules/] [--exclude=/.pam/] [--exclude=/.env] [--exclude=/storage/] [--link-dest=../../current/] [<CASE>/shop/] [deploy@app.example.test:pam-apps/shop/releases/<RELEASE>/]
+ssh [-o] [BatchMode=yes] [deploy@app.example.test] [--] [bash -lc 'set -eu
+PAM=pam
+ROOT=$(cd -- pam-apps/shop && pwd -P)
+RELEASE="$ROOT/releases/<RELEASE>"
+cd -- "$RELEASE"
+ln -sfn "$ROOT/shared/storage" storage
+ENV_FILE=""
+if [ -f "$ROOT/shared/.env" ]; then
+    ln -sfn "$ROOT/shared/.env" .env
+    ENV_FILE="$ROOT/shared/.env"
+fi
+export PAM_ENV=production
+"$PAM" composer install --no-dev --optimize-autoloader --no-interaction --no-progress
+if [ -f bin/migrate ]; then
+    "$PAM" exec bin/migrate
+fi
+export PAM_MANAGER_STATE_DIR="$ROOT/state"
+export PAM_MANAGER_RUNTIME_DIR="$ROOT/state/run"
+if "$PAM" describe shop >/dev/null 2>&1; then
+    "$PAM" deploy shop "$RELEASE"
+elif [ -n "$ENV_FILE" ]; then
+    "$PAM" up --name shop --workers 4 --health-check-url http://127.0.0.1:8000/health --env-file "$ENV_FILE" index.php
+else
+    "$PAM" up --name shop --workers 4 --health-check-url http://127.0.0.1:8000/health index.php
+fi
+"$PAM" save >/dev/null
+ln -sfn "releases/<RELEASE>" "$ROOT/current.next"
+mv -T "$ROOT/current.next" "$ROOT/current"
+cd -- "$ROOT/releases"
+ls -1 | sort -r | tail -n +4 | while read -r old; do
+    [ "$old" = "<RELEASE>" ] || rm -rf -- "$old"
+done
+']
+
+$ pam deploy:remote deploy@app.example.test
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] ssh failed with exit status: 9; the active release was not changed
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+ssh [-o] [BatchMode=yes] [deploy@app.example.test] [--] [bash -lc 'set -eu
+mkdir -p -- pam-apps/shop/releases/<RELEASE> pam-apps/shop/shared/storage pam-apps/shop/state
+']
+rsync [-az] [--delete] [--exclude=/vendor/] [--exclude=/.git/] [--exclude=node_modules/] [--exclude=/.pam/] [--exclude=/.env] [--exclude=/storage/] [--link-dest=../../current/] [<CASE>/shop/] [deploy@app.example.test:pam-apps/shop/releases/<RELEASE>/]
+ssh [-o] [BatchMode=yes] [deploy@app.example.test] [--] [bash -lc 'set -eu
+PAM=pam
+ROOT=$(cd -- pam-apps/shop && pwd -P)
+RELEASE="$ROOT/releases/<RELEASE>"
+cd -- "$RELEASE"
+ln -sfn "$ROOT/shared/storage" storage
+ENV_FILE=""
+if [ -f "$ROOT/shared/.env" ]; then
+    ln -sfn "$ROOT/shared/.env" .env
+    ENV_FILE="$ROOT/shared/.env"
+fi
+export PAM_ENV=production
+"$PAM" composer install --no-dev --optimize-autoloader --no-interaction --no-progress
+if [ -f bin/migrate ]; then
+    "$PAM" exec bin/migrate
+fi
+export PAM_MANAGER_STATE_DIR="$ROOT/state"
+export PAM_MANAGER_RUNTIME_DIR="$ROOT/state/run"
+if "$PAM" describe shop >/dev/null 2>&1; then
+    "$PAM" deploy shop "$RELEASE"
+elif [ -n "$ENV_FILE" ]; then
+    "$PAM" up --name shop --workers 4 --health-check-url http://127.0.0.1:8000/health --env-file "$ENV_FILE" index.php
+else
+    "$PAM" up --name shop --workers 4 --health-check-url http://127.0.0.1:8000/health index.php
+fi
+"$PAM" save >/dev/null
+ln -sfn "releases/<RELEASE>" "$ROOT/current.next"
+mv -T "$ROOT/current.next" "$ROOT/current"
+cd -- "$ROOT/releases"
+ls -1 | sort -r | tail -n +4 | while read -r old; do
+    [ "$old" = "<RELEASE>" ] || rm -rf -- "$old"
+done
+']
+
+$ pam deploy:remote --dry-run
+[exit 0]
+ssh -o BatchMode=yes deploy@app.example.test -- 'bash -lc '\''set -eu
+mkdir -p -- pam-apps/shop/releases/<RELEASE> pam-apps/shop/shared/storage pam-apps/shop/state
+'\'''
+rsync -az --delete --exclude=/vendor/ --exclude=/.git/ --exclude=node_modules/ --exclude=/.pam/ --exclude=/.env --exclude=/storage/ --link-dest=../../current/ <CASE>/shop/ deploy@app.example.test:pam-apps/shop/releases/<RELEASE>/
+ssh -o BatchMode=yes deploy@app.example.test -- 'bash -lc '\''set -eu
+PAM=pam
+ROOT=$(cd -- pam-apps/shop && pwd -P)
+RELEASE="$ROOT/releases/<RELEASE>"
+cd -- "$RELEASE"
+ln -sfn "$ROOT/shared/storage" storage
+ENV_FILE=""
+if [ -f "$ROOT/shared/.env" ]; then
+    ln -sfn "$ROOT/shared/.env" .env
+    ENV_FILE="$ROOT/shared/.env"
+fi
+export PAM_ENV=production
+"$PAM" composer install --no-dev --optimize-autoloader --no-interaction --no-progress
+if [ -f bin/migrate ]; then
+    "$PAM" exec bin/migrate
+fi
+export PAM_MANAGER_STATE_DIR="$ROOT/state"
+export PAM_MANAGER_RUNTIME_DIR="$ROOT/state/run"
+if "$PAM" describe shop >/dev/null 2>&1; then
+    "$PAM" deploy shop "$RELEASE"
+elif [ -n "$ENV_FILE" ]; then
+    "$PAM" up --name shop --workers 4 --health-check-url http://127.0.0.1:8000/health --env-file "$ENV_FILE" index.php
+else
+    "$PAM" up --name shop --workers 4 --health-check-url http://127.0.0.1:8000/health index.php
+fi
+"$PAM" save >/dev/null
+ln -sfn "releases/<RELEASE>" "$ROOT/current.next"
+mv -T "$ROOT/current.next" "$ROOT/current"
+cd -- "$ROOT/releases"
+ls -1 | sort -r | tail -n +4 | while read -r old; do
+    [ "$old" = "<RELEASE>" ] || rm -rf -- "$old"
+done
+'\'''
+
+$ pam deploy:remote
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] cannot run ssh: No such file or directory (os error 2)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+

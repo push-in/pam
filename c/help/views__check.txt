@@ -1,0 +1,9 @@
+PAM / VIEWS:CHECK  Compile every Nimbus *.nim.php view; exits 1 and prints file:line on errors.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam views:check [views directory] [component namespace]
+
+EXAMPLES
+  $ pam views:check
+  $ pam views:check resources/views 'App\Views'

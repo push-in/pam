@@ -1,0 +1,1 @@
+<?php echo "pint ", implode(" ", array_slice($argv, 1)), " autoload=", class_exists("Composer\\Autoload\\ClassLoader", false) ? "yes" : "no", "\n"; exit(3);

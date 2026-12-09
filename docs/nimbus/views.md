@@ -1,5 +1,7 @@
 # Views `.nim.php`
 
+> Pacote `pushinbr/nimbus-view` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-view`. Namespaces e classes não mudaram.
+
 O Nimbus tem um motor de templates próprio com a sintaxe do Blade. Os templates ficam em `resources/views/**/*.nim.php`, são compilados uma vez por worker em closures que montam a string de saída (sem output buffering, seguro com Fibers) e mantêm as linhas do arquivo de origem nas mensagens de erro (`ViewException` com arquivo e linha).
 
 ## Registrar

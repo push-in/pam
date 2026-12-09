@@ -10,8 +10,6 @@ use Nimbus\Cache\Lock;
 use Nimbus\Cache\LockTimeoutException;
 use Nimbus\Cache\MemoryStore;
 use Nimbus\Cache\Repository;
-use Nimbus\Redis\RedisCacheStore;
-use Nimbus\Redis\RedisLock;
 use Nimbus\Scheduling\CacheSchedulerLock;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -19,7 +17,6 @@ use PHPUnit\Framework\TestCase;
 
 #[CoversClass(Lock::class)]
 #[CoversClass(CacheLock::class)]
-#[CoversClass(RedisLock::class)]
 #[CoversClass(CacheSchedulerLock::class)]
 final class CacheLockTest extends TestCase
 {
@@ -32,7 +29,6 @@ final class CacheLockTest extends TestCase
     public static function repositories(): iterable
     {
         yield 'memory' => [new Repository(new MemoryStore())];
-        yield 'redis' => [new Repository(new RedisCacheStore(new FakeRedis()))];
     }
 
     #[DataProvider('repositories')]

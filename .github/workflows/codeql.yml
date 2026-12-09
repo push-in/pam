@@ -29,11 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # native/ is compiled by build.rs, so the C analysis traces a build.
+          # The C core (c/src, native/) is analysed from a traced build.
           - language: c-cpp
             build-mode: manual
-          - language: rust
-            build-mode: none
           - language: actions
             build-mode: none
     steps:
@@ -44,25 +42,14 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
           queries: security-extended
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
+      - name: Install the C toolchain and the PHP Embed SDK
         if: matrix.build-mode == 'manual'
-      - name: Install PHP Embed development package
+        run: .github/scripts/install-c-build-deps.sh
+      - name: Build the C core
         if: matrix.build-mode == 'manual'
-        run: |
-          .github/scripts/add-ondrej-php-ppa.sh
-          timeout 120s sudo apt-get update -o Acquire::Retries=3
-          timeout 300s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y libphp8.5-embed php8.5-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: matrix.build-mode == 'manual'
-        with:
-          key: codeql
-      - name: Build the native sources
-        if: matrix.build-mode == 'manual'
-        run: |
-          # Force build.rs to compile native/ even when the cache restored it.
-          touch native/pam_php.c
-          cargo build --locked
+        run: scripts/build-c.sh
       - uses: github/codeql-action/analyze@d2aacf54c2fbc910db8d7ec338fdb54ea48c692d # v3.39.4
         with:
           category: /language:${{ matrix.language }}

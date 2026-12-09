@@ -4,15 +4,14 @@ declare(strict_types=1);
 
 namespace Nimbus\Events;
 
-use Nimbus\Broadcasting\BroadcastManager;
-use Nimbus\Broadcasting\ShouldBroadcast;
 use Nimbus\Container\Container;
 use Nimbus\Jobs\JobDispatcher;
 
 /**
  * Calls the listeners of an event in registration order. Listener classes that implement
- * `ShouldQueue` are pushed to the bound `Jobs\JobDispatcher` instead, and events that
- * implement `Broadcasting\ShouldBroadcast` are handed to the bound `BroadcastManager`.
+ * `ShouldQueue` are pushed to the bound `Jobs\JobDispatcher` instead. After the listeners,
+ * the `EventHooks` bound in the container see the event (pushinbr/nimbus-broadcasting
+ * registers the one that broadcasts `ShouldBroadcast` events).
  */
 final class SyncEventDispatcher implements EventDispatcher
 {
@@ -58,10 +57,12 @@ final class SyncEventDispatcher implements EventDispatcher
             }
             $resolved($event);
         }
-        if ($event instanceof ShouldBroadcast && $this->container->has(BroadcastManager::class)) {
-            $broadcasts = $this->container->get(BroadcastManager::class);
-            if ($broadcasts instanceof BroadcastManager) {
-                $broadcasts->dispatch($event, $this->jobs());
+        if ($this->container->has(EventHooks::class)) {
+            $hooks = $this->container->get(EventHooks::class);
+            if ($hooks instanceof EventHooks) {
+                foreach ($hooks->all() as $hook) {
+                    $hook->dispatched($event, $this->container);
+                }
             }
         }
         return $event;

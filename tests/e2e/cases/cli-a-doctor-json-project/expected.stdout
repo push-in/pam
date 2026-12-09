@@ -1,0 +1,207 @@
+{
+    "diagnostics": "<diagnostics>",
+    "errors": "",
+    "exitCode": 0,
+    "healthy": true,
+    "nextActions": [
+        {
+            "actionCode": 1,
+            "arguments": [
+                "dev"
+            ],
+            "command": "pam dev",
+            "summary": "Start the contextual development session",
+            "verificationCommand": "pam doctor --json"
+        }
+    ],
+    "project": {
+        "developmentArtifacts": {
+            "bytes": 0,
+            "complete": true,
+            "entries": [
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": ".pam/cache"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": ".pam/phpunit-cache"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": ".pam-native/android"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": ".pam-native/ios"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": "target"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": "android/.gradle"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": "android/.kotlin"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": "android/build"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": "android/app/build"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": "android/plugin-api/build"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": "android/macrobenchmark/build"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": ".build"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 2,
+                    "path": "ios/.build"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": "scripts/__pycache__"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": "tests/__pycache__"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": "benchmarks/__pycache__"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": "benchmarks/package/__pycache__"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": ".pytest_cache"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": ".mypy_cache"
+                },
+                {
+                    "bytes": 0,
+                    "complete": true,
+                    "exists": false,
+                    "files": 0,
+                    "kindCode": 1,
+                    "path": ".ruff_cache"
+                }
+            ],
+            "files": 0
+        },
+        "nextCommands": [
+            "pam doctor",
+            "pam dev",
+            "pam test",
+            "pam build"
+        ],
+        "paths": {
+            "composerManifest": "<CASE>/app/composer.json",
+            "manifest": "<CASE>/app/pam.json",
+            "nativeManifest": "<CASE>/app/pam-native.json"
+        },
+        "root": "<CASE>/app",
+        "typeCode": 5,
+        "typeLabel": "PAM Runtime"
+    },
+    "projectType": 5,
+    "resultCode": 1,
+    "root": "<CASE>/app",
+    "schema": 1,
+    "schemaVersion": 1,
+    "target": "<CASE>/app"
+}
+exit=0 stderr=0

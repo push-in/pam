@@ -1,0 +1,58 @@
+$ pam up app.php --name demo --workers 1
+Started demo (PID <PID>, 1 workers)
+[exit 0]
+
+$ pam up app.php --name demo
+[stderr]
+× ERROR [PAM-E005] application "demo" is already online
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam ps
+NAME	STATUS	PID	WORKERS	DIRECTORY
+demo	online	<PID>	1	<CASE>/site
+[exit 0]
+
+$ pam status demo
+demo is online
+[exit 0]
+
+http: managed
+
+$ pam reload demo
+Application demo is reloading (PID <PID>)
+[exit 0]
+
+$ pam logs demo --errors --json --query never-logged
+{"entries":[],"name":"demo","query":"never-logged","schemaVersion":1,"truncated":false}
+[exit 0]
+
+$ pam stop demo
+Stopped demo
+[exit 0]
+
+$ pam ps
+NAME	STATUS	PID	WORKERS	DIRECTORY
+demo	stopped	<PID>	0	<CASE>/site
+[exit 0]
+
+$ pam status demo
+demo is stopped
+[exit 1]
+
+$ pam stop demo --json
+[exit 0]
+
+$ pam delete demo
+Deleted demo
+[exit 0]
+
+$ pam ps --json
+{"applications":[],"schemaVersion":1}
+[exit 0]
+
+$ pam daemon stop
+pamd stopped (PID <PID>)
+[exit 0]
+

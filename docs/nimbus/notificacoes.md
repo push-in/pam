@@ -107,6 +107,8 @@ Usa o `symfony/mailer` (`pam composer require symfony/mailer`). `MailChannel::fr
 
 ### Push
 
+> Pacote `pushinbr/nimbus-notifications-push` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-notifications-push`. Namespaces e classes não mudaram.
+
 Os destinos são objetos `PushTarget` ou strings `fcm:<token>` e `apns:<token>`.
 
 - **FCM**: HTTP v1 com conta de serviço (assertion RS256; o token OAuth2 fica em cache no worker até cinco minutos antes de expirar).
@@ -119,6 +121,8 @@ Tokens que o provedor diz não existirem mais vão para `onInvalidToken` em vez 
 Grava na tabela `notifications` da migration `database/migrations/20261119.000000_0_create_notifications.php` do pacote (copie para o diretório de migrations do app). `DatabaseNotifications` lista, conta não lidas, marca como lida ou não lida, apaga e limpa as antigas, sempre limitado ao destinatário.
 
 ### Webhook
+
+> Pacote `pushinbr/nimbus-notifications-webhook` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-notifications-webhook`. Namespaces e classes não mudaram.
 
 Faz POST de `{"id","event","created_at","data"}` com os cabeçalhos `Nimbus-Event`, `Nimbus-Delivery` (o ID da notificação, para o receptor descartar duplicadas) e `Nimbus-Signature: t=<unix>,v1=<HMAC-SHA256 hex de "t.corpo">`. O receptor confere com:
 

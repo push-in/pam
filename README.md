@@ -13,7 +13,8 @@
 # The native runtime for PHP.
 
 **Servers, desktop and mobile from one PHP codebase.**<br>
-No Electron. No Node. No browser in the middle.
+No Electron. No Node. No browser in the middle.<br>
+Pure C and PHP: no Rust anywhere in the runtime or its build.
 
 [![Latest release](https://img.shields.io/github/v/release/push-in/pam?label=runtime&color=f53003)](https://github.com/push-in/pam/releases/latest)
 [![PAM Desktop on Packagist](https://img.shields.io/packagist/v/pushinbr/pam-desktop?label=pushinbr%2Fpam-desktop&color=e3a008)](https://packagist.org/packages/pushinbr/pam-desktop)
@@ -21,7 +22,7 @@ No Electron. No Node. No browser in the middle.
 [![CI](https://img.shields.io/github/actions/workflow/status/push-in/pam/ci.yml?branch=main&label=ci)](https://github.com/push-in/pam/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/push-in/pam?color=1f6feb)](LICENSE)
 
-[Quick start](#quick-start) · [Docs](https://push-in.github.io/pam-docs/introduction/) · [Benchmarks](#why-pam) · [Ecosystem](#ecosystem) · [Community](#community)
+[Quick start](#quick-start) · [Docs](https://pamphp.com/introduction/) · [Benchmarks](#why-pam) · [Ecosystem](#ecosystem) · [Community](#community)
 
 </div>
 
@@ -71,6 +72,8 @@ We rewrote a 37-screen Electron point-of-sale app in PAM Desktop and diffed ever
 
 PAM Runtime serves Laravel and plain PHP from preforked workers with a shared OPcache. Against FrankenPHP and OpenSwoole it won **11 of 12** throughput scenarios.
 
+The runtime is plain C and PHP, with no Rust: a 1 MB C launcher (`bin/pam`) answers the tooling commands itself and hands everything else to a C engine that embeds PHP 8.5 (`libexec/pam-engine` on Linux x86_64, `lib/libphp` on Linux arm64 and macOS). Building it takes a C compiler and the PHP Embed SDK; there is no Cargo or Rust toolchain. The engine serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket and TLS from its own event loop. The [C vs Rust benchmarks](docs/benchmarks-rustless.md) compare it with the last Rust release.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/server-benchmark-dark.svg">
   <img src=".github/assets/server-benchmark-light.svg" width="880" alt="p99 latency: 14 ms on PAM, 26 to 37 ms before prefork. Memory with 8 workers: 167 MB on PAM, 535 MB with a per-process OPcache.">
@@ -93,7 +96,7 @@ PAM Runtime serves Laravel and plain PHP from preforked workers with a shared OP
 
 ```sh
 # 1. install PAM (one time)
-curl -fsSL https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+curl -fsSL https://pamphp.com/install | sh
 ```
 
 <sub>`pam` lands in `~/.local/bin` (add it to `PATH` if needed). There is no `php` on `PATH`: use `pam script.php` and `pam composer ...`. Desktop apps on Debian/Ubuntu need GTK 4: `sudo apt install libgtk-4-1 gstreamer1.0-plugins-good`.</sub>
@@ -143,7 +146,7 @@ cd my-api && pam dev
 
 ```sh
 pam init my-app --template web
-cd my-app && pam composer install && pam exec bin/migrate && pam dev
+cd my-app && pam dev
 ```
 
 </details>
@@ -214,7 +217,7 @@ final class HomeScreen extends Component
 <a id="community"></a>
 ## <picture><img src=".github/assets/icons/heart.svg" width="22" height="22" alt=""></picture> Community
 
-| [**Docs**](https://push-in.github.io/pam-docs/introduction/) | [**Discussions**](https://github.com/push-in/pam/discussions) | [**Contributing**](CONTRIBUTING.md) |
+| [**Docs**](https://pamphp.com/introduction/) | [**Discussions**](https://github.com/push-in/pam/discussions) | [**Contributing**](CONTRIBUTING.md) |
 | --- | --- | --- |
 | Guides, API and recipes | Ask, share, show what you built | How to set up, test and send a change |
 

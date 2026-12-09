@@ -1,0 +1,3 @@
+× ERROR [PAM-E004] --pool requires --ingress-address
+  Fix: run `pam doctor`, inspect worker logs, then retry the command
+  Verify: pam doctor --json

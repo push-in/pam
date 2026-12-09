@@ -139,7 +139,7 @@ def architecture(mode: str) -> str:
 
     W, H = 960, 560
     o.append(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" font-family="{FONT}" role="img" '
-             'aria-label="PAM architecture: a supervised master runs worker processes; in each worker Rust and Tokio own the network and I/O while the Zend Engine keeps the Composer application in memory and runs each request in a Fiber; Composer packages add HTTP, Laravel, Native and Desktop.">')
+             'aria-label="PAM architecture: a supervised master runs worker processes; in each worker the C core owns the network and I/O while the Zend Engine keeps the Composer application in memory and runs each request in a Fiber; Composer packages add HTTP, Laravel, Native and Desktop.">')
     o.append('<defs>'
              f'<marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="{c["line"]}"/></marker>'
              f'<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="{c["accent"]}"/></marker>'
@@ -155,7 +155,7 @@ def architecture(mode: str) -> str:
     box(260, 134, 660, 206, "Worker process", dashed=True)
     box(30, 200, 140, 74, "Clients", ["browsers · apps · APIs"])
     arrow(170, 237, 278, 237, "TCP · TLS · QUIC", ly=228)
-    box(280, 168, 270, 152, "Rust · Tokio", ["HTTP/1.1 · HTTP/2 · HTTP/3", "WebSocket · Rustls TLS", "timers · sockets · async I/O", "limits · backpressure · metrics"], accent=True)
+    box(280, 168, 270, 152, "C core · epoll / io_uring", ["HTTP/1.1 · HTTP/2 · HTTP/3", "WebSocket · OpenSSL TLS", "timers · sockets · async I/O", "limits · backpressure · metrics"], accent=True)
     box(670, 168, 230, 152, "Zend Engine · Embed SAPI", ["application booted once", "Composer autoloaded once"])
     for i in range(3):
         fx = 684 + i * 70
@@ -175,7 +175,7 @@ def architecture(mode: str) -> str:
     o.append(f'<text x="460" y="366" font-size="11" text-anchor="middle" fill="{c["muted"]}">server packages load once into the warm process</text>')
 
     # Rendering surfaces
-    box(490, 470, 200, 74, "Android Views · UIKit", ["PHP tree → Rust diff + Yoga", "→ UI-thread commit"])
+    box(490, 470, 200, 74, "Android Views · UIKit", ["PHP tree → C diff + Yoga", "→ UI-thread commit"])
     box(710, 470, 210, 74, "GTK 4 · AppKit · Win32", ["PAM Desktop 2.0 preview", "no web view in the path"])
     arrow(590, 436, 590, 468, "renders", lx=600, ly=456, anchor="start")
     arrow(815, 436, 815, 468, "renders", lx=825, ly=456, anchor="start")
@@ -197,9 +197,9 @@ def hero(mode: str) -> str:
     o.append(f'<text x="164" y="92" font-size="56" font-weight="800" letter-spacing="2" fill="{c["text"]}">PAM</text>')
     o.append(f'<text x="168" y="126" font-size="18" font-weight="600" fill="{c["accent"]}">PHP, Always in Memory</text>')
     o.append(f'<text x="480" y="78" font-size="20" font-weight="600" fill="{c["text"]}">Boot PHP once. Keep it warm.</text>')
-    o.append(f'<text x="480" y="106" font-size="14" fill="{c["muted"]}">A Rust + Tokio runtime that keeps the Zend Engine and</text>')
+    o.append(f'<text x="480" y="106" font-size="14" fill="{c["muted"]}">A C runtime that keeps the Zend Engine and</text>')
     o.append(f'<text x="480" y="126" font-size="14" fill="{c["muted"]}">your Composer app warm, then ships it to every surface.</text>')
-    pillars = [("Server", "HTTP/1.1 · 2 · 3 · WebSocket"), ("Laravel", "warm kernel · Octane bridge"),
+    pillars = [("Server", "HTTP/1.1 · 2 · WebSocket"), ("Laravel", "warm kernel · Octane bridge"),
                ("Android · iOS", "native views, no web view"), ("Desktop", "Linux · macOS · Windows")]
     for i, (title, sub) in enumerate(pillars):
         x = 40 + i * 224

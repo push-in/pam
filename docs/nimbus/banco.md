@@ -88,6 +88,21 @@ class Post
 }
 ```
 
+### Colunas e credenciais
+
+`Nimbus\Database\EntityFields` dá o nome da coluna de cada propriedade de um papel, com o `#[Column(name: ...)]` aplicado, e o piso de nomes de credencial que o painel admin nunca mostra e a auditoria nunca grava (`EntityFields::SECRETS`). A comparação vale para o nome da propriedade e para o da coluna, sem `_` ou `-` e sem diferença de maiúsculas:
+
+```php
+use Nimbus\Database\EntityFields;
+
+$columns = EntityFields::columns($arcano->orm()->getSchema(), 'user');  // ['apiToken' => 'api_token', ...]
+EntityFields::isSecretField('apiToken', $columns);  // true
+EntityFields::isSecret('twoFactorSecret');          // true
+EntityFields::column('publishedAt');                // 'published_at' (snake_case, sem o schema)
+```
+
+Use o mesmo piso em exportações, logs ou APIs genéricas sobre entidades.
+
 ## Consultar e gravar
 
 Resolva `Nimbus\Database\ArcanoManager` (no construtor do controller ou pelo container):
@@ -159,7 +174,7 @@ O PDO bloqueante continua sendo o padrão porque é mais rápido para queries cu
 ## Cliente Postgres nativo (`DB_DRIVER=pam-pg`)
 
 Dentro do PAM, `DB_DRIVER=pam-pg` troca o PDO pelo `Nimbus\Database\Pgsql\NativePostgresDriver`, que usa o
-cliente Postgres do próprio runtime (Rust, codec do `postgres-protocol`):
+cliente Postgres do próprio runtime (em C, `c/src/pg.c`):
 
 - cada statement é preparado uma vez por sessão e executado depois pelo nome, numa ida e volta;
 - os valores vão sempre como parâmetros do statement, nunca no texto do SQL;
@@ -258,11 +273,13 @@ As violações usam o enum inteiro `QueryBudgetViolation`, estável para relató
 Proteja os papéis que pertencem a um tenant uma vez no boot:
 
 ```php
-$arcano->protectTenant(Order::class);              // coluna tenant_id
-$arcano->protectTenant(Invoice::class, 'company_id');
+use Nimbus\Tenancy\ArcanoTenancy;                 // pushinbr/nimbus-tenancy
+
+ArcanoTenancy::protect($arcano, Order::class);              // coluna tenant_id
+ArcanoTenancy::protect($arcano, Invoice::class, 'company_id');
 ```
 
-Os selects ficam limitados ao tenant atual, entidades novas recebem a chave dele, e leitura e escrita falham sem um `TenantContext` ativo (resolvido pelo `ResolveTenantMiddleware`).
+Os selects (`select()`, `repository()` e relações) ficam limitados ao tenant atual, entidades novas recebem a chave dele, update e delete só alcançam entidades do tenant atual, e leitura e escrita falham sem um `TenantContext` ativo (resolvido pelo `ResolveTenantMiddleware`). Detalhes em [Multi-tenant](./tenancy.md#proteger-entidades-no-arcano).
 
 ## Health check
 

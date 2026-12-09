@@ -8,37 +8,17 @@ on:
     paths:
       - 'packages/octane/**'
       - 'runtime/**'
-      - 'src/cluster.rs'
-      - 'src/control_plane.rs'
-      - 'src/ingress.rs'
-      - 'src/main.rs'
-      - 'src/php.rs'
-      - 'src/protocol.rs'
-      - 'src/server.rs'
-      - 'src/worker_state.rs'
-      - 'tests/cluster.rs'
-      - 'tests/server.rs'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
+      - 'c/**'
+      - 'native/**'
+      - 'tests/e2e/**'
       - '.github/workflows/octane.yml'
   pull_request:
     paths:
       - 'packages/octane/**'
       - 'runtime/**'
-      - 'src/cluster.rs'
-      - 'src/control_plane.rs'
-      - 'src/ingress.rs'
-      - 'src/main.rs'
-      - 'src/php.rs'
-      - 'src/protocol.rs'
-      - 'src/server.rs'
-      - 'src/worker_state.rs'
-      - 'tests/cluster.rs'
-      - 'tests/server.rs'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
+      - 'c/**'
+      - 'native/**'
+      - 'tests/e2e/**'
       - '.github/workflows/octane.yml'
 
 permissions:
@@ -98,18 +78,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
           coverage: none
           tools: composer:v2
-      - name: Install PHP Embed development package
-        run: |
-          .github/scripts/add-ondrej-php-ppa.sh
-          sudo apt-get update
-          sudo apt-get install -y libphp8.5-embed php8.5-dev php8.5-sqlite3
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the C toolchain and the PHP Embed SDK
+        run: .github/scripts/install-c-build-deps.sh
       - name: Preflight package dependencies
         working-directory: packages/octane
         run: composer install --dry-run --no-interaction --prefer-dist
@@ -128,15 +103,18 @@ jobs:
       - name: Install native fixture dependencies
         working-directory: compat/composer-smoke
         run: composer install --no-interaction --prefer-dist
+      - name: HTTP/3 test client
+        run: echo "CURL_H3=$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" >> "${GITHUB_ENV}"
       - name: Build PAM and run native runtime contracts
         run: |
-          cargo build --locked
-          cargo test --locked --test cluster --test server -- --test-threads=1
-          PAM_PREFORK_BOOT=app cargo test --locked --test cluster -- --test-threads=1
+          scripts/build-c.sh
+          PAM_BIN="${GITHUB_WORKSPACE}/c/build/bin/pam" tests/e2e/run.sh --filter '^(cluster|http:)'
+          # Every cluster contract again with workers forked from a booted application.
+          PAM_PREFORK_BOOT=app PAM_BIN="${GITHUB_WORKSPACE}/c/build/bin/pam" tests/e2e/run.sh --filter '^(cluster|http:cluster)'
       - name: Serve Laravel through PAM Octane
         working-directory: packages/octane/tests/Fixtures/laravel
         run: |
-          ../../../../../target/debug/pam octane:start -- --host=127.0.0.1 --port=38080 >octane.log 2>&1 &
+          ../../../../../c/build/bin/pam octane:start -- --host=127.0.0.1 --port=38080 >octane.log 2>&1 &
           server_pid=$!
           trap 'kill -TERM "${server_pid}" 2>/dev/null || true; wait "${server_pid}" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 100); do

@@ -1,0 +1,8 @@
+# HTTP/3 (QUIC) next to HTTP/1.1 and HTTP/2 on a TLS server, as the Rust
+# server: Alt-Svc on every TCP response, the same routes over h3 (h3.sh).
+GET /
+status 200
+protocol 2
+body ok
+
+SCRIPT h3.sh

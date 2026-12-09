@@ -1,0 +1,19 @@
+PAM / CATALOG  Discover the same versioned command authority used by help, completions, and generated documentation.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam catalog <--json|--schema|--compat-schema|--validate FILE [--json]|--compat BASELINE CANDIDATE [--json]>
+
+OPTIONS
+  --json                          Emit the machine-readable CLI catalog
+  --schema                        Print its embedded Draft 2020-12 JSON Schema
+  --compat-schema                 Print the strict compatibility-report JSON Schema
+  --validate FILE                 Validate a bounded saved catalog offline
+  --compat BASELINE CANDIDATE     Reject breaking command catalog changes
+
+EXAMPLES
+  $ pam catalog --json
+  $ pam catalog --schema
+  $ pam catalog --compat-schema
+  $ pam catalog --validate catalog.json --json
+  $ pam catalog --compat previous.json candidate.json --json

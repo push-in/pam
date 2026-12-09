@@ -25,7 +25,7 @@ while (($# > 0)); do
     esac
 done
 
-for command in python3 curl shasum tar make perl xcrun xcodebuild cargo rustup lipo; do
+for command in python3 curl shasum tar make perl xcrun xcodebuild lipo; do
     command -v "${command}" >/dev/null || {
         echo "Required iOS build command is missing: ${command}" >&2
         exit 1
@@ -65,6 +65,13 @@ ios_minimum=${runtime_values_array[5]}
 # The PAM Native renderer runs on tvOS 15 and later.
 tvos_minimum=${PAM_TVOS_MINIMUM:-15.0}
 php_extensions=${runtime_values_array[6]}
+
+# The iOS slices link the PAM Native engine: fail before the long PHP build
+# instead of after it when that checkout is missing.
+if [[ ${slice_selector} != macos && ! -d ${pam_root}/pam-native/engine/src ]]; then
+    echo "PAM Native checkout is missing: expected the C engine in ${pam_root}/pam-native/engine/src" >&2
+    exit 1
+fi
 
 build_root=$(mktemp -d "${TMPDIR:-/tmp}/pam-php-ios.XXXXXX")
 trap '[[ -n ${PAM_KEEP_BUILD:-} ]] || rm -rf -- "${build_root}"' EXIT
@@ -115,6 +122,35 @@ build_macos_openssl() {
     test -f "${install}/lib/libssl.a"
     test -f "${install}/lib/libcrypto.a"
     macos_openssl_install=${install}
+}
+
+# libsodium for ext/sodium on macOS: the C CLI signs and verifies Ed25519
+# distribution evidence with it, as on Linux.
+sodium_version=1.0.20
+sodium_url=https://github.com/jedisct1/libsodium/releases/download/${sodium_version}-RELEASE/libsodium-${sodium_version}.tar.gz
+sodium_sha256=ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07cb3a18cc18d30ce19
+macos_sodium_install=
+
+build_macos_sodium() {
+    local host_arch=$1
+    local sdk_path=$2
+    local install=${build_root}/sodium-macos-${host_arch}
+    local archive=${build_root}/libsodium-${sodium_version}.tar.gz
+    curl --fail --location --retry 3 "${sodium_url}" --output "${archive}"
+    echo "${sodium_sha256}  ${archive}" | shasum -a 256 --check
+    rm -rf "${build_root}/libsodium-${sodium_version}"
+    tar -xf "${archive}" -C "${build_root}"
+    (
+        cd "${build_root}/libsodium-${sodium_version}"
+        CC="$(xcrun --sdk macosx --find clang)" \
+        CFLAGS="-O2 -fPIC -arch ${host_arch} -isysroot ${sdk_path}" \
+        ./configure --prefix="${install}" --disable-shared --enable-static \
+            --disable-dependency-tracking --with-pic
+        make -j"${PAM_BUILD_JOBS:-$(sysctl -n hw.logicalcpu)}"
+        make install
+    )
+    test -f "${install}/lib/libsodium.a"
+    macos_sodium_install=${install}
 }
 
 # iOS forbids the writable/executable memory transitions used by PHP's JIT.
@@ -183,6 +219,9 @@ build_php_slice() {
         ac_cv_func_arc4random_buf=no \
         ac_cv_func_getrandom=no \
         php_cv_sizeof_intmax_t=8 \
+        php_cv_shm_mmap_anon=${opcache_enabled} \
+        php_cv_shm_ipc=no \
+        php_cv_shm_mmap_posix=no \
         "${source_root}/configure" \
             --build="$(uname -m)-apple-darwin" \
             --host="${host}" \
@@ -220,21 +259,96 @@ build_php_slice() {
         make -j"${PAM_BUILD_JOBS:-$(sysctl -n hw.logicalcpu)}"
         make install
     )
+    verify_ios_opcache "${install}" "${name}"
+}
+
+# A cross build cannot run OPcache's shared memory probes, so Autoconf used to
+# report no SHM model and OPcache refused to start on devices. iOS supports
+# mmap(MAP_ANON | MAP_SHARED) (the configure cache values above). Fail the
+# build if OPcache, its SHM model or the file cache is missing, or if JIT
+# (forbidden by iOS code signing) slipped in.
+verify_ios_opcache() {
+    local install=$1
+    local name=$2
+    local config=${install}/include/php/main/php_config.h
+    if grep -q '^#define HAVE_JIT 1' "${config}"; then
+        echo "iOS ${name} PHP runtime must not enable the OPcache JIT." >&2
+        return 1
+    fi
+    [[ ${opcache_enabled} == yes ]] || return 0
+    if ! grep -q '^#define HAVE_SHM_MMAP_ANON 1' "${config}"; then
+        echo "iOS ${name} PHP runtime has no OPcache shared memory model." >&2
+        return 1
+    fi
+    # Read the symbol table first: `nm | grep -q` under pipefail fails the
+    # check when grep exits early and nm dies of SIGPIPE.
+    local symbols
+    symbols=$(nm -g "${install}/lib/libphp.a" 2>/dev/null)
+    if ! grep -q ' T _zend_file_cache_script_load$' <<<"${symbols}"; then
+        echo "iOS ${name} PHP runtime is missing the OPcache file cache." >&2
+        return 1
+    fi
+}
+
+# The PAM Native engine is portable C11 (pam-native engine/src), compiled
+# here with the flags of its Android build and of pam-native's
+# scripts/build-ios-engine.sh: no FMA contraction, no fast math.
+engine_archive() {
+    printf '%s/engine/%s/libpam_native_engine.a' "${build_root}" "$1"
 }
 
 build_engine_slice() {
     local target=$1
-    rustup target add "${target}"
-    cargo build --locked --release --manifest-path "${pam_root}/pam-native/Cargo.toml" \
-        -p pam-native-engine --target "${target}"
+    local sdk clang_target
+    case ${target} in
+        aarch64-apple-ios) sdk=iphoneos; clang_target=arm64-apple-ios${ios_minimum} ;;
+        aarch64-apple-ios-sim) sdk=iphonesimulator; clang_target=arm64-apple-ios${ios_minimum}-simulator ;;
+        x86_64-apple-ios) sdk=iphonesimulator; clang_target=x86_64-apple-ios${ios_minimum}-simulator ;;
+        aarch64-apple-tvos) sdk=appletvos; clang_target=arm64-apple-tvos${tvos_minimum} ;;
+        aarch64-apple-tvos-sim) sdk=appletvsimulator; clang_target=arm64-apple-tvos${tvos_minimum}-simulator ;;
+        x86_64-apple-tvos) sdk=appletvsimulator; clang_target=x86_64-apple-tvos${tvos_minimum}-simulator ;;
+        *) echo "Unknown engine slice: ${target}" >&2; return 1 ;;
+    esac
+    local engine_root=${pam_root}/pam-native
+    test -d "${engine_root}/engine/src" || {
+        echo "The PAM Native checkout has no C engine (engine/src): ${engine_root}" >&2
+        return 1
+    }
+    local archive
+    archive=$(engine_archive "${target}")
+    local objects=${archive%/*}/obj
+    rm -rf -- "${objects}" "${archive}"
+    mkdir -p "${objects}"
+    local source
+    for source in "${engine_root}"/engine/src/*.c; do
+        xcrun --sdk "${sdk}" clang -target "${clang_target}" -std=c11 -O3 \
+            -ffp-contract=off -fno-fast-math \
+            -I"${engine_root}/engine/include" -I"${engine_root}/native" \
+            -c "${source}" -o "${objects}/$(basename "${source}" .c).o"
+    done
+    xcrun libtool -static -o "${archive}" "${objects}"/*.o
 }
 
-# tvOS targets are Rust tier 3: nightly builds their standard library.
+# The marker `pam mobile` compares with its pam-native sources (SDK version,
+# protocol and engine fingerprints), as pam-native's scripts/build-ios-engine.sh
+# writes it: without it the CLI looks for a prebuilt engine release asset.
+write_engine_marker() {
+    local engine_root=${pam_root}/pam-native
+    local version protocol engine
+    version=$(sed -n "s/.*SDK_VERSION = '\\([^']*\\)'.*/\\1/p" "${engine_root}/packages/native/src/Protocol.php")
+    test -n "${version}" || {
+        echo "Cannot read SDK_VERSION from ${engine_root}/packages/native/src/Protocol.php" >&2
+        return 1
+    }
+    protocol=$(shasum -a 256 "${engine_root}/engine/include/pam_native_keys.h" | cut -c1-16)
+    engine=$(cd "${engine_root}" && find engine/include engine/src native/pam_native_engine.h -type f \
+        | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16)
+    printf '%s\nprotocol=%s\nengine=%s\n' "${version}" "${protocol}" "${engine}" \
+        >"$1/pam-native-engine-version"
+}
+
 build_tvos_engine_slice() {
-    local target=$1
-    rustup toolchain install nightly --profile minimal --component rust-src
-    cargo +nightly build --locked --release --manifest-path "${pam_root}/pam-native/Cargo.toml" \
-        -p pam-native-engine --target "${target}" -Z build-std=std,panic_abort
+    build_engine_slice "$1"
 }
 
 build_macos_embed_sdk() {
@@ -247,6 +361,7 @@ build_macos_embed_sdk() {
     sdk_path=$(xcrun --sdk macosx --show-sdk-path)
     build_macos_openssl "${host_arch}" "${sdk_path}"
     openssl_install=${macos_openssl_install}
+    build_macos_sodium "${host_arch}" "${sdk_path}"
     rm -rf -- "${install}"
     mkdir -p "${build}" "${install}"
     (
@@ -259,6 +374,8 @@ build_macos_embed_sdk() {
         CPPFLAGS="-arch ${host_arch} -isysroot ${sdk_path} -I${openssl_install}/include" \
         LDFLAGS="-arch ${host_arch} -isysroot ${sdk_path} -L${openssl_install}/lib" \
         PKG_CONFIG_PATH="${openssl_install}/lib/pkgconfig" \
+        LIBSODIUM_CFLAGS="-I${macos_sodium_install}/include" \
+        LIBSODIUM_LIBS="-L${macos_sodium_install}/lib -lsodium" \
         OPENSSL_CFLAGS="-I${openssl_install}/include" \
         OPENSSL_LIBS="-L${openssl_install}/lib -lssl -lcrypto" \
         LIBXML_CFLAGS="-I${sdk_path}/usr/include/libxml2" \
@@ -283,7 +400,7 @@ build_macos_embed_sdk() {
             --with-libxml --enable-dom --enable-xml --enable-xmlreader --enable-xmlwriter \
             --enable-simplexml --with-xsl \
             --without-pear --with-iconv="${sdk_path}/usr" --with-openssl \
-            --with-zlib --with-curl \
+            --with-zlib --with-curl --with-sodium \
             "${opcache_options[@]}" --with-pcre-jit=no; then
             tail -n 120 config.log >&2
             return 1
@@ -295,7 +412,24 @@ build_macos_embed_sdk() {
     test -f "${install}/lib/libphp.dylib"
     grep -q "^#define HAVE_OPENSSL_EXT 1" "${install}/include/php/main/php_config.h"
     grep -q "^#define HAVE_MBSTRING 1" "${install}/include/php/main/php_config.h"
+    grep -q "^#define HAVE_LIBSODIUMLIB 1" "${install}/include/php/main/php_config.h"
     xcrun install_name_tool -id @rpath/libphp.dylib "${install}/lib/libphp.dylib"
+    # The C `pam` (c/mk/darwin.inc) compiles its TLS code against the OpenSSL
+    # linked into libphp.dylib, and resolves it from there.
+    mkdir -p "${install}/openssl" "${install}/etc/conf.d"
+    cp -R "${openssl_install}/include" "${install}/openssl/include"
+    cp -R "${openssl_install}/lib" "${install}/openssl/lib"
+    rm -rf "${install}/openssl/lib/pkgconfig" "${install}/openssl/lib/cmake"
+    cat > "${install}/etc/php.ini" <<'INI'
+expose_php=Off
+display_errors=Off
+log_errors=On
+variables_order=GPCS
+zend.assertions=-1
+; The static OpenSSL looks for CA certificates in its build directory; every
+; macOS ships this bundle, so HTTPS from PHP verifies on a fresh Mac.
+openssl.cafile=/etc/ssl/cert.pem
+INI
     python3 - "${install}/runtime.json" <<PY
 import json
 manifest = {
@@ -361,7 +495,7 @@ if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-simulator ]]; then
     tv_architectures=()
     if [[ ${slice_selector} == tvos ]]; then
         php_slices+=(-library "${build_root}/install-tvos-device-arm64/lib/libphp.a" -headers "${build_root}/install-tvos-device-arm64/include")
-        engine_slices+=(-library "${pam_root}/pam-native/target/aarch64-apple-tvos/release/libpam_native_engine.a" -headers "${pam_root}/pam-native/native")
+        engine_slices+=(-library "$(engine_archive aarch64-apple-tvos)" -headers "${pam_root}/pam-native/native")
         tv_architectures+=("tvos-arm64")
     fi
     simulator_php=()
@@ -371,9 +505,9 @@ if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-simulator ]]; then
         simulator_php+=("${build_root}/install-tvos-simulator-${arch}/lib/libphp.a")
         simulator_headers=${simulator_headers:-${build_root}/install-tvos-simulator-${arch}/include}
         if [[ ${arch} == arm64 ]]; then
-            simulator_engine+=("${pam_root}/pam-native/target/aarch64-apple-tvos-sim/release/libpam_native_engine.a")
+            simulator_engine+=("$(engine_archive aarch64-apple-tvos-sim)")
         else
-            simulator_engine+=("${pam_root}/pam-native/target/x86_64-apple-tvos/release/libpam_native_engine.a")
+            simulator_engine+=("$(engine_archive x86_64-apple-tvos)")
         fi
     done
     lipo -create "${simulator_php[@]}" -output "${tv_simulator}/php/libphp.a"
@@ -384,6 +518,7 @@ if [[ ${slice_selector} == tvos || ${slice_selector} == tvos-simulator ]]; then
     rm -rf -- "${tv_destination}/PamPhp.xcframework" "${tv_destination}/PamNativeEngine.xcframework"
     xcodebuild -create-xcframework "${php_slices[@]}" -output "${tv_destination}/PamPhp.xcframework"
     xcodebuild -create-xcframework "${engine_slices[@]}" -output "${tv_destination}/PamNativeEngine.xcframework"
+    write_engine_marker "${tv_destination}/PamNativeEngine.xcframework"
     python3 - "${tv_destination}/runtime.json" "${tv_architectures[*]}" <<PY
 import json
 import sys
@@ -416,8 +551,8 @@ if [[ ${slice_selector} == all || ${slice_selector} == ios ]]; then
         "${build_root}/install-simulator-x86_64/lib/libphp.a" \
         -output "${simulator}/php/libphp.a"
     lipo -create \
-        "${pam_root}/pam-native/target/aarch64-apple-ios-sim/release/libpam_native_engine.a" \
-        "${pam_root}/pam-native/target/x86_64-apple-ios/release/libpam_native_engine.a" \
+        "$(engine_archive aarch64-apple-ios-sim)" \
+        "$(engine_archive x86_64-apple-ios)" \
         -output "${simulator}/engine/libpam_native_engine.a"
     rm -rf -- "${destination}/PamPhp.xcframework" "${destination}/PamNativeEngine.xcframework"
     xcodebuild -create-xcframework \
@@ -425,9 +560,10 @@ if [[ ${slice_selector} == all || ${slice_selector} == ios ]]; then
         -library "${simulator}/php/libphp.a" -headers "${build_root}/install-simulator-arm64/include" \
         -output "${destination}/PamPhp.xcframework"
     xcodebuild -create-xcframework \
-        -library "${pam_root}/pam-native/target/aarch64-apple-ios/release/libpam_native_engine.a" -headers "${pam_root}/pam-native/native" \
+        -library "$(engine_archive aarch64-apple-ios)" -headers "${pam_root}/pam-native/native" \
         -library "${simulator}/engine/libpam_native_engine.a" -headers "${pam_root}/pam-native/native" \
         -output "${destination}/PamNativeEngine.xcframework"
+    write_engine_marker "${destination}/PamNativeEngine.xcframework"
     python3 - "${destination}/runtime.json" <<PY
 import json
 manifest = {

@@ -1,0 +1,29 @@
+$ pam new app --template http --socket --no-install
+
+● PROJECT ONLINE
+────────────────────────────────────────────────────────────
+  Preset       API + Socket
+  Directory    app
+  Next         cd app && pam composer install && pam dev index.php
+exit 0
+app/.env.example - 93ff01eb1078f1068c69a163476b872b
+app/.gitignore - 1a37cb3b17430fabc235355f50406abb
+app/app/
+app/app/Controllers/
+app/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
+app/bin/
+app/bin/nimbus x 05e9f5c8d849b7640a6eece6beb46952
+app/bootstrap/
+app/bootstrap/app.php - f6b20d58dbaeddf708da355564cf2507
+app/composer.json - 708fdc8ca48eef83f7f64aeffa52460a
+app/database/
+app/database/factories/
+app/database/migrations/
+app/database/seeders/
+app/index.php - 670a3b4606bb75b484c1cd7555ec2657
+app/pam.json - 2ce6934f0aa4e11aacde6df111e3b1d8
+app/phpunit.xml - c4e72c77919753d64dabdb9611d1e97c
+app/routes.php - 53f5fce1d28e92e277e821686492f5f9
+app/tests/
+app/tests/ApplicationTest.php - 769d47f3b7abd6d900555e928a3a9a21
+app/tests/TestCase.php - be887538b5b82bdf6fb274267fef9702

@@ -1,0 +1,3 @@
+× ERROR [PAM-E002] app is not a file
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor

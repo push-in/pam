@@ -4,7 +4,7 @@ Nimbus é o framework PHP para APIs que roda sobre o runtime PAM. É o pacote Co
 
 A aplicação roda em workers persistentes do PAM: o código de boot (rotas, container, schema do ORM, templates) roda uma vez por worker, e cada requisição roda numa Fiber própria, com conexões de banco, identity map e valores `scoped` isolados.
 
-Requisitos: PAM instalado (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`) e PHP 8.5, que o próprio PAM embute.
+Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8.5, que o próprio PAM embute.
 
 ## Guia
 
@@ -38,6 +38,9 @@ Requisitos: PAM instalado (`curl -fsSL https://push-in.github.io/pam/install.sh 
 
 - [Autenticação](./autenticacao.md): bearer HMAC, tokens pessoais, refresh, JWT, OAuth, reset de senha, verificação de e-mail.
 - [Autorização com Gate e policies](./autorizacao.md)
+- [Papéis e permissões](./permissoes.md) (`pushinbr/nimbus-permission`): papéis, permissões, times, middleware `role:`/`permission:`.
+- [Dois fatores e passkeys](./dois-fatores.md) (`pushinbr/nimbus-2fa`): TOTP, códigos de recuperação, passkeys e o desafio no login.
+- [Auditoria](./auditoria.md) (`pushinbr/nimbus-audit`): log de atividade das entidades e entradas manuais.
 - [Hash, Crypt, CORS e cabeçalhos](./seguranca.md)
 
 **Segundo plano**
@@ -66,6 +69,7 @@ Requisitos: PAM instalado (`curl -fsSL https://push-in.github.io/pam/install.sh 
 
 ## Referências
 
+- [Núcleo enxuto e pacotes (0.8)](./core-enxuto.md): o que ficou no núcleo, os pacotes `pushinbr/nimbus-*`, os pontos de extensão e o peso antes e depois.
 - [API pública completa](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/PUBLIC-API.md), gerada a partir do `api-surface.json`.
 - [Changelog](https://github.com/push-in/pam/blob/main/packages/nimbus/CHANGELOG.md) e [guia de atualização](https://github.com/push-in/pam/blob/main/packages/nimbus/UPGRADE.md).
 - [Política de versões](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md): o que é API pública, ciclo de deprecação de uma minor, suporte da 1.x (correções de segurança por 18 meses depois da 2.0).

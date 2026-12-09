@@ -31,7 +31,7 @@ The report contract is embedded and available offline with
 | Nimbus | API-first PHP framework for HTTP and realtime services | `pam init app --template api`, [docs (pt-BR)](nimbus/index.md) |
 | PAM Laravel | Laravel hosted by the persistent runtime | [`laravel.md`](laravel.md) |
 | PAM Octane | Laravel Octane on the PAM transport | [`../packages/octane/README.md`](../packages/octane/README.md) |
-| PAM Native | Android and iOS applications in PHP | [`../pam-native/README.md`](../pam-native/README.md) |
+| PAM Native | Android and iOS applications in PHP | [`push-in/pam-native`](https://github.com/push-in/pam-native/blob/main/README.md) |
 | PAM Desktop | Native desktop applications from PHP components (GTK 4, AppKit, Win32) | `pam init app --template desktop` |
 
 PAM Native is certified with real generated hosts on Android and iOS. The
@@ -44,6 +44,7 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 
 ## Guides
 
+- [PAM runtime overview](overview.md)
 - [PAM runtime and Composer ecosystem](ecosystem.md)
 - [Composer packages and ecosystem boundaries](packages.md)
 - [CLI workflow and automation](cli.md)
@@ -61,11 +62,16 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 - [Control-plane health schema](schemas/control-plane-health.schema.json)
 - [`pam top` NDJSON sample schema](schemas/top-sample.schema.json)
 - [Delivery publication ledger](publication-ledger.md)
+- [DevTools snapshot protocol](devtools-protocol.md)
+- [Development session events](development-events.md)
+- [Development artifact retention](development-artifacts.md)
 - [Compatibility](compatibility.md)
 - [Server transport plugins](server-transports.md)
+- [PHP version policy](php-version-policy.md)
+- [Package naming policy](package-naming-policy.md)
 
 PAM Native maintains its focused guides under
-[`pam-native/docs`](../pam-native/docs/README.md), including components,
+[`pam-native/docs`](https://github.com/push-in/pam-native/blob/main/docs/README.md), including components,
 navigation, capabilities, performance, plugins, and release validation.
 
 ## Concepts and internals

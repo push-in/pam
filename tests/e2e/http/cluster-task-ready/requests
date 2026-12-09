@@ -1,0 +1,4 @@
+# One HTTP worker and one task worker serve.
+GET /
+status 200
+body ok

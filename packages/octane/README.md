@@ -2,20 +2,22 @@
 
 # PAM Octane
 
-### Laravel Octane, powered by Rust and Tokio.
+### Laravel Octane, powered by PAM's C core.
 
 Boot Laravel once. Keep Octane's trusted lifecycle. Let PAM own the runtime.
+
+[Documentation](https://pamphp.com/laravel/octane/)
 
 </div>
 
 PAM Octane connects PAM's native HTTP transport directly to Laravel Octane's
 worker. Octane continues to own application isolation, lifecycle events and
 request cleanup; PAM owns PHP Embed, networking, streaming, supervision and
-Tokio-powered infrastructure.
+C-core infrastructure.
 
 ```text
-HTTP → PAM / Tokio → PamClient → Octane Worker → Laravel
-HTTP ← PAM / Tokio ← PamClient ← Octane Worker ← Laravel
+HTTP → PAM / C core → PamClient → Octane Worker → Laravel
+HTTP ← PAM / C core ← PamClient ← Octane Worker ← Laravel
 ```
 
 ## Start here
@@ -44,7 +46,7 @@ and the bridge from inside the Laravel application:
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
     --connect-timeout 15 --max-time 60 --max-filesize 1048576 -fsSL \
-    https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+    https://pamphp.com/install | sh
 
 pam doctor
 cd my-laravel-app
@@ -82,7 +84,7 @@ callbacks for anything else your application must reset per process. Set
 for details and measurements.
 
 For public, anonymous read endpoints, PAM can serve an explicitly opted-in
-response from Rust without re-entering PHP. The cache is disabled until paths
+response from the C core without re-entering PHP. The cache is disabled until paths
 are listed, and authenticated or cookie-bearing requests always bypass it:
 
 ```dotenv
@@ -177,7 +179,7 @@ multiple supervised PAM workers instead of overriding that boundary.
 
 ## Edge page cache
 
-PAM can serve whole pages from Rust without entering PHP, like a Varnish in
+PAM can serve whole pages from the C core without entering PHP, like a Varnish in
 front of Laravel, with no extra process. It is opt-in: enable it, then mark the
 routes that are the same for every visitor.
 
@@ -344,7 +346,7 @@ pam octane:start \
   -- --host=0.0.0.0 --port=8000
 ```
 
-The Rust ingress streams HTTP and WebSocket traffic, uses segment-aware longest
+The C ingress streams HTTP and WebSocket traffic, uses segment-aware longest
 prefix routing, and keeps each pool's Laravel container, PHP heap, OPcache and
 restart boundary independent. Exactly one `*` fallback is required. Terminate
 TLS/HTTP3 at the edge when pools are enabled; internal traffic is loopback-only.

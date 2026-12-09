@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "resultCode": 1,
+  "operationCode": 3,
+  "projectTypeCode": 5,
+  "root": "<CASE>",
+  "bytes": 7,
+  "files": 1,
+  "entries": [
+    {
+      "path": ".pam/cache",
+      "kindCode": 1,
+      "existed": true,
+      "bytes": 7,
+      "files": 1,
+      "complete": true,
+      "removed": true
+    },
+    {
+      "path": ".pam/phpunit-cache",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": ".pam-native/android",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": ".pam-native/ios",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "target",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "android/.gradle",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "android/.kotlin",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "android/build",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "android/app/build",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "android/plugin-api/build",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "android/macrobenchmark/build",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": ".build",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "ios/.build",
+      "kindCode": 2,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "scripts/__pycache__",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "tests/__pycache__",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "benchmarks/__pycache__",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": "benchmarks/package/__pycache__",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": ".pytest_cache",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": ".mypy_cache",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    },
+    {
+      "path": ".ruff_cache",
+      "kindCode": 1,
+      "existed": false,
+      "bytes": 0,
+      "files": 0,
+      "complete": true,
+      "removed": false
+    }
+  ]
+}

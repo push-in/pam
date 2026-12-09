@@ -1,0 +1,26 @@
+.DEFAULT_GOAL := all
+
+# Edge features around PHP: page cache, metrics, access log, CORS, rate
+# limit, trusted proxies, telemetry headers, OTLP export (see src/edge.h).
+EDGE_SOURCES := edge_util.c edge_cache_policy.c edge_cache.c edge_compress.c edge_net.c edge_metrics.c edge_otlp.c \
+                edge_config.c edge_hooks.c edge_cli.c
+SOURCES += $(EDGE_SOURCES)
+# libssl, libcrypto and libz are already loaded by libphp (same files from
+# PHP_DIST); brotli's encoder is linked statically (PHP_DIST ships no encoder).
+BROTLI_LIBDIR ?= /usr/lib/$(shell $(CC) -dumpmachine)
+BROTLI_STATIC ?= $(wildcard $(BROTLI_LIBDIR)/libbrotlienc.a) $(wildcard $(BROTLI_LIBDIR)/libbrotlicommon.a)
+EXTRA_LIBS += -l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(BROTLI_STATIC)
+
+# C unit tests of the page cache, policy, client address and OTLP payload.
+EDGE_TEST_SOURCES := tests/edge_test.c src/edge_util.c src/edge_cache_policy.c src/edge_cache.c src/edge_compress.c \
+                     src/edge_net.c src/edge_otlp.c src/jsondom.c
+edge-test: $(BUILD)/edge_test
+	$(BUILD)/edge_test
+
+$(BUILD)/edge_test: $(EDGE_TEST_SOURCES) src/edge.h
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(EDGE_TEST_SOURCES) $(TEST_COMPAT) -o $@ $(LDFLAGS) \
+		$(TEST_SSL) $(TEST_ZLIB) $(wildcard $(BROTLI_LIBDIR)/libbrotlidec.a) $(BROTLI_STATIC) \
+		-lpthread -lm
+
+.PHONY: edge-test

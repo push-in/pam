@@ -1,0 +1,116 @@
+$ pam up --help
+[stderr]
+× ERROR [PAM-E005] unknown up option: --help
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam up --workers 0
+[stderr]
+× ERROR [PAM-E005] --workers requires a positive integer
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam up --workers
+[stderr]
+× ERROR [PAM-E005] --workers requires a value
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam up --task-workers many
+[stderr]
+× ERROR [PAM-E005] --task-workers requires a number or auto
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam up --log-retain 101
+[stderr]
+× ERROR [PAM-E005] --log-retain cannot exceed 100
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam up --health-check-url http://10.0.0.1:80/
+[stderr]
+× ERROR [PAM-E005] health check URL must target a loopback address
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam up --memory-warning-bytes 10 --memory-max-bytes 5
+[stderr]
+× ERROR [PAM-E005] application warning cannot exceed its hard limit
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam up --name ../escape
+[stderr]
+× ERROR [PAM-E005] application name must contain 1-64 ASCII letters, digits, '.', '-' or '_'
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam up a.php b.php
+[stderr]
+× ERROR [PAM-E005] pam up accepts at most one application target before `--`
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam ps --help
+[stderr]
+× ERROR [PAM-E005] ps accepts only --json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam status
+[stderr]
+× ERROR [PAM-E005] status requires an application name
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam status ghost
+[stderr]
+× ERROR [PAM-E005] cannot read application record <CASE>/state/applications/ghost.json: No such file or directory (os error 2)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam stop ghost extra
+[stderr]
+× ERROR [PAM-E005] stop requires one application name and optional --json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam scale ghost 0
+[stderr]
+× ERROR [PAM-E005] scale workers requires a positive integer
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam logs ghost --bogus
+[stderr]
+× ERROR [PAM-E005] unknown logs option: --bogus
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam daemon restart
+[stderr]
+× ERROR [PAM-E005] daemon requires one of: start, status, stop
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+[exit 70]
+
+$ pam daemon stop
+pamd stopped (PID <PID>)
+[exit 0]
+

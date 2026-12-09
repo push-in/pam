@@ -1,0 +1,22 @@
+PAM / OCTANE:START  Start Laravel Octane on PAM's Rust and Tokio runtime.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam octane:start [--workers N | --pool SPEC...] [--php-extension NAME...] [--host ADDRESS] [--port PORT]
+
+OPTIONS
+  --workers N                     Number of isolated Laravel workers
+  --max-requests N                Recycle workers after N requests
+  --task-workers N|auto           Workers for Octane::concurrently(), tasks and ticks
+  --php-extension NAME            Repeatable isolated PHP extension allowlist
+  --isolate-php-extensions        Isolate even when the explicit allowlist is empty
+  --admin-address IP:PORT         Control-plane address
+  --ingress-address IP:PORT       Public address for worker pools
+  --pool NAME=N@PREFIXES          Isolated route worker pool
+  --host ADDRESS                  Address to bind
+  --port PORT                     HTTP port
+
+EXAMPLES
+  $ pam octane:start --workers=8
+  $ pam octane:start --workers=8 --host=0.0.0.0 --port=8080
+  $ pam octane:start --ingress-address=0.0.0.0:8000 --pool=api=8@/api --pool=web=4@*

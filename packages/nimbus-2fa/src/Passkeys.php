@@ -1,0 +1,337 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nimbus\TwoFactor;
+
+use Symfony\Component\Serializer\Encoder\JsonEncode;
+use Symfony\Component\Serializer\Normalizer\AbstractObjectNormalizer;
+use Symfony\Component\Serializer\SerializerInterface;
+use Symfony\Component\Uid\Uuid;
+use Webauthn\AttestationStatement\AttestationStatementSupportManager;
+use Webauthn\AuthenticatorAssertionResponse;
+use Webauthn\AuthenticatorAssertionResponseValidator;
+use Webauthn\AuthenticatorAttestationResponse;
+use Webauthn\AuthenticatorAttestationResponseValidator;
+use Webauthn\AuthenticatorSelectionCriteria;
+use Webauthn\CeremonyStep\CeremonyStepManagerFactory;
+use Webauthn\CredentialRecord;
+use Webauthn\Denormalizer\WebauthnSerializerFactory;
+use Webauthn\PublicKeyCredential;
+use Webauthn\PublicKeyCredentialCreationOptions;
+use Webauthn\PublicKeyCredentialDescriptor;
+use Webauthn\PublicKeyCredentialParameters;
+use Webauthn\PublicKeyCredentialRequestOptions;
+use Webauthn\PublicKeyCredentialRpEntity;
+use Webauthn\PublicKeyCredentialUserEntity;
+use Webauthn\TrustPath\EmptyTrustPath;
+
+/**
+ * Passkeys (WebAuthn) through web-auth/webauthn-lib: registration and authentication
+ * ceremonies whose options are kept server-side as single-use challenges, and the stored
+ * credentials (`webauthn_credentials`: public key, signature counter, backup flags).
+ *
+ * The relying party is `$rpId` (the site's registrable domain) and `$allowedOrigins` the exact
+ * origins the browser may report (`https://app.example.com`). Registrations ask for no
+ * attestation (`none`), as passkey providers do. Failed ceremonies return null or throw
+ * `\InvalidArgumentException` with a generic message; the library's detail is not exposed.
+ */
+final class Passkeys
+{
+    private const string REGISTER = 'passkey-register';
+
+    private const string AUTHENTICATE = 'passkey-login';
+
+    private readonly SerializerInterface $serializer;
+
+    private readonly CeremonyStepManagerFactory $ceremonies;
+
+    /**
+     * @param list<string> $allowedOrigins
+     * @param positive-int $timeoutMilliseconds
+     */
+    public function __construct(
+        private readonly TwoFactorStore $store,
+        private readonly string $rpName,
+        private readonly string $rpId,
+        array $allowedOrigins,
+        private readonly int $timeoutMilliseconds = 60_000,
+        private readonly int $ttlSeconds = 300,
+        private readonly string $userVerification = AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_PREFERRED,
+    ) {
+        if (!class_exists(PublicKeyCredentialCreationOptions::class)) {
+            throw new \LogicException('Passkeys require web-auth/webauthn-lib: composer require web-auth/webauthn-lib.');
+        }
+        if ($rpId === '' || $allowedOrigins === [] || $ttlSeconds < 30) {
+            throw new \InvalidArgumentException('Passkeys need a relying party id, allowed origins and positive timeouts.');
+        }
+        $attestation = AttestationStatementSupportManager::create();
+        $this->serializer = (new WebauthnSerializerFactory($attestation))->create();
+        $this->ceremonies = new CeremonyStepManagerFactory();
+        $this->ceremonies->setAllowedOrigins($allowedOrigins);
+        $this->ceremonies->setAttestationStatementSupportManager($attestation);
+    }
+
+    /**
+     * Starts a registration: `options` go to `navigator.credentials.create({publicKey: ...})`
+     * (after base64url decoding of the binary fields, as WebAuthn JSON helpers do), `token`
+     * comes back with the result to `register()`.
+     *
+     * @return array{token: string, options: array<string, mixed>}
+     */
+    public function registrationOptions(string $subject, string $userName, string $displayName = ''): array
+    {
+        TwoFactorStore::assertSubject($subject);
+        $exclude = [];
+        foreach ($this->rows($subject) as $row) {
+            $exclude[] = PublicKeyCredentialDescriptor::create(
+                PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
+                self::decode(TwoFactorStore::string($row['credential_id'] ?? null)),
+                self::transports($row['transports'] ?? null),
+            );
+        }
+        $handle = $this->userHandle($subject) ?? random_bytes(32);
+        $options = PublicKeyCredentialCreationOptions::create(
+            PublicKeyCredentialRpEntity::create($this->rpName, $this->rpId),
+            PublicKeyCredentialUserEntity::create($userName === '' ? $subject : $userName, $handle, $displayName === '' ? $userName : $displayName),
+            random_bytes(32),
+            [PublicKeyCredentialParameters::createPk(-7), PublicKeyCredentialParameters::createPk(-257)],
+            AuthenticatorSelectionCriteria::create(
+                userVerification: $this->userVerification,
+                residentKey: AuthenticatorSelectionCriteria::RESIDENT_KEY_REQUIREMENT_PREFERRED,
+            ),
+            PublicKeyCredentialCreationOptions::ATTESTATION_CONVEYANCE_PREFERENCE_NONE,
+            $exclude,
+            $this->timeoutMilliseconds,
+        );
+        $json = $this->toJson($options);
+        $token = $this->store->createChallenge(self::REGISTER, $subject, ['options' => $json], $this->ttlSeconds);
+        return ['token' => $token, 'options' => self::decodeJson($json)];
+    }
+
+    /**
+     * Finishes a registration with the browser's `PublicKeyCredential` as JSON.
+     *
+     * @throws \InvalidArgumentException When the token or the credential is not valid.
+     */
+    public function register(string $subject, #[\SensitiveParameter] string $token, string $credentialJson, string $name = 'Passkey'): Passkey
+    {
+        $challenge = $this->store->challenge(self::REGISTER, $token);
+        if ($challenge === null || !hash_equals($challenge['subject'], $subject) || !$this->store->deleteChallenge($challenge['id'])) {
+            throw new \InvalidArgumentException('The passkey registration expired or is not valid.');
+        }
+        try {
+            $options = $this->serializer->deserialize(
+                TwoFactorStore::string($challenge['payload']['options'] ?? null),
+                PublicKeyCredentialCreationOptions::class,
+                'json',
+            );
+            $credential = $this->serializer->deserialize($credentialJson, PublicKeyCredential::class, 'json');
+            if (!$credential->response instanceof AuthenticatorAttestationResponse) {
+                throw new \InvalidArgumentException('Not a passkey registration.');
+            }
+            $record = AuthenticatorAttestationResponseValidator::create($this->ceremonies->creationCeremony())
+                ->check($credential->response, $options, $this->rpId);
+        } catch (\Throwable $error) {
+            throw new \InvalidArgumentException('The passkey could not be verified.', 0, $error);
+        }
+        $now = $this->store->now();
+        $name = mb_substr(trim($name) === '' ? 'Passkey' : trim($name), 0, 100);
+        $id = hash('sha256', $record->publicKeyCredentialId);
+        $this->store->db()->insert('webauthn_credentials')->values([
+            'id' => $id,
+            'credential_id' => self::encode($record->publicKeyCredentialId),
+            'subject' => $subject,
+            'name' => $name,
+            'user_handle' => self::encode($record->userHandle),
+            'public_key' => self::encode($record->credentialPublicKey),
+            'counter' => $record->counter,
+            'transports' => json_encode(array_values($record->transports), JSON_THROW_ON_ERROR),
+            'aaguid' => $record->aaguid->toRfc4122(),
+            'attestation_type' => mb_substr($record->attestationType, 0, 32),
+            'backup_eligible' => $record->backupEligible,
+            'backup_status' => $record->backupStatus,
+            'uv_initialized' => $record->uvInitialized,
+            'created_at' => $now,
+            'last_used_at' => null,
+        ])->run();
+        return new Passkey($id, $name, $now, null, $record->backupStatus);
+    }
+
+    /**
+     * Starts an authentication for a subject's passkeys (or any discoverable passkey when null):
+     * `options` go to `navigator.credentials.get({publicKey: ...})`.
+     *
+     * @return array{token: string, options: array<string, mixed>}
+     */
+    public function authenticationOptions(?string $subject = null): array
+    {
+        $allow = [];
+        if ($subject !== null) {
+            TwoFactorStore::assertSubject($subject);
+            foreach ($this->rows($subject) as $row) {
+                $allow[] = PublicKeyCredentialDescriptor::create(
+                    PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
+                    self::decode(TwoFactorStore::string($row['credential_id'] ?? null)),
+                    self::transports($row['transports'] ?? null),
+                );
+            }
+        }
+        $options = PublicKeyCredentialRequestOptions::create(
+            random_bytes(32),
+            $this->rpId,
+            $allow,
+            $this->userVerification,
+            $this->timeoutMilliseconds,
+        );
+        $json = $this->toJson($options);
+        $token = $this->store->createChallenge(self::AUTHENTICATE, $subject ?? '*', ['options' => $json], $this->ttlSeconds);
+        return ['token' => $token, 'options' => self::decodeJson($json)];
+    }
+
+    /**
+     * Verifies the browser's assertion and returns the passkey owner's subject; null when the
+     * token, the credential or the signature is not valid, or the passkey belongs to another
+     * subject than `$expectedSubject`. The signature counter and last use are updated.
+     */
+    public function authenticate(#[\SensitiveParameter] string $token, string $credentialJson, ?string $expectedSubject = null): ?string
+    {
+        $challenge = $this->store->challenge(self::AUTHENTICATE, $token);
+        if ($challenge === null || !$this->store->deleteChallenge($challenge['id'])) {
+            return null;
+        }
+        try {
+            $options = $this->serializer->deserialize(
+                TwoFactorStore::string($challenge['payload']['options'] ?? null),
+                PublicKeyCredentialRequestOptions::class,
+                'json',
+            );
+            $credential = $this->serializer->deserialize($credentialJson, PublicKeyCredential::class, 'json');
+            if (!$credential->response instanceof AuthenticatorAssertionResponse) {
+                return null;
+            }
+            $row = $this->store->db()->select()->from('webauthn_credentials')
+                ->where('id', hash('sha256', $credential->rawId))->limit(1)->fetchAll()[0] ?? null;
+            if (!is_array($row)) {
+                return null;
+            }
+            $owner = TwoFactorStore::string($row['subject'] ?? null);
+            if (($challenge['subject'] !== '*' && !hash_equals($challenge['subject'], $owner))
+                || ($expectedSubject !== null && !hash_equals($expectedSubject, $owner))
+            ) {
+                return null;
+            }
+            $record = CredentialRecord::create(
+                $credential->rawId,
+                PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
+                self::transports($row['transports'] ?? null),
+                TwoFactorStore::string($row['attestation_type'] ?? null),
+                EmptyTrustPath::create(),
+                Uuid::fromString(TwoFactorStore::string($row['aaguid'] ?? null)),
+                self::decode(TwoFactorStore::string($row['public_key'] ?? null)),
+                self::decode(TwoFactorStore::string($row['user_handle'] ?? null)),
+                TwoFactorStore::int($row['counter'] ?? null),
+                null,
+                self::bool($row['backup_eligible'] ?? null),
+                self::bool($row['backup_status'] ?? null),
+                self::bool($row['uv_initialized'] ?? null),
+            );
+            $checked = AuthenticatorAssertionResponseValidator::create($this->ceremonies->requestCeremony())
+                ->check($record, $credential->response, $options, $this->rpId, $credential->response->userHandle);
+        } catch (\Throwable) {
+            return null;
+        }
+        $this->store->db()->update('webauthn_credentials', [
+            'counter' => $checked->counter,
+            'backup_status' => $checked->backupStatus,
+            'uv_initialized' => $checked->uvInitialized,
+            'last_used_at' => $this->store->now(),
+        ], ['id' => hash('sha256', $credential->rawId)])->run();
+        return $owner;
+    }
+
+    /** Whether the subject has a passkey. */
+    public function has(string $subject): bool
+    {
+        return $subject !== '' && $this->store->db()->select(['id'])->from('webauthn_credentials')
+            ->where('subject', $subject)->limit(1)->fetchAll() !== [];
+    }
+
+    /** @return list<Passkey> */
+    public function list(string $subject): array
+    {
+        $passkeys = [];
+        foreach ($this->rows($subject) as $row) {
+            $passkeys[] = new Passkey(
+                TwoFactorStore::string($row['id'] ?? null),
+                TwoFactorStore::string($row['name'] ?? null),
+                TwoFactorStore::int($row['created_at'] ?? null),
+                ($row['last_used_at'] ?? null) === null ? null : TwoFactorStore::int($row['last_used_at']),
+                self::bool($row['backup_status'] ?? null),
+            );
+        }
+        return $passkeys;
+    }
+
+    public function delete(string $subject, string $id): bool
+    {
+        return $this->store->db()->delete('webauthn_credentials', ['subject' => $subject, 'id' => $id])->run() === 1;
+    }
+
+    /** @return list<array<array-key, mixed>> */
+    private function rows(string $subject): array
+    {
+        $rows = $this->store->db()->select()->from('webauthn_credentials')->where('subject', $subject)
+            ->orderBy('created_at')->fetchAll();
+        return array_values(array_filter($rows, is_array(...)));
+    }
+
+    private function userHandle(string $subject): ?string
+    {
+        $row = $this->store->db()->select(['user_handle'])->from('webauthn_credentials')
+            ->where('subject', $subject)->limit(1)->fetchAll()[0] ?? null;
+        return is_array($row) && is_string($row['user_handle'] ?? null) ? self::decode($row['user_handle']) : null;
+    }
+
+    private function toJson(object $options): string
+    {
+        return $this->serializer->serialize($options, 'json', [
+            AbstractObjectNormalizer::SKIP_NULL_VALUES => true,
+            JsonEncode::OPTIONS => JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES,
+        ]);
+    }
+
+    /** @return array<string, mixed> */
+    private static function decodeJson(string $json): array
+    {
+        $decoded = json_decode($json, true, 32, JSON_THROW_ON_ERROR);
+        $keyed = [];
+        foreach (is_array($decoded) ? $decoded : [] as $key => $value) {
+            $keyed[(string) $key] = $value;
+        }
+        return $keyed;
+    }
+
+    /** @return list<string> */
+    private static function transports(mixed $json): array
+    {
+        $decoded = is_string($json) ? json_decode($json, true, 4) : null;
+        return is_array($decoded) ? array_values(array_filter($decoded, is_string(...))) : [];
+    }
+
+    private static function bool(mixed $value): ?bool
+    {
+        return $value === null ? null : (bool) $value;
+    }
+
+    private static function encode(string $bytes): string
+    {
+        return rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
+    }
+
+    private static function decode(string $text): string
+    {
+        $decoded = base64_decode(strtr($text, '-_', '+/'), true);
+        return $decoded === false ? '' : $decoded;
+    }
+}

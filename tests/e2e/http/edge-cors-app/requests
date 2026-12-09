@@ -1,0 +1,16 @@
+# The application answers the preflight with its own CORS headers.
+OPTIONS /preflight
+request-header Origin: https://app.example
+request-header Access-Control-Request-Method: PUT
+request-header Access-Control-Request-Headers: content-type
+status 204
+header x-preflight: application
+header access-control-allow-methods: PUT
+header access-control-allow-origin: https://app.example
+
+OPTIONS /other
+request-header Origin: https://app.example
+request-header Access-Control-Request-Method: PUT
+status 200
+body OPTIONS /other
+no-header access-control-allow-origin

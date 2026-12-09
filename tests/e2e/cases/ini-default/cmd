@@ -1,0 +1,1 @@
+-r 'var_export([ini_get("zend.assertions"), ini_get("display_errors"), ini_get("memory_limit")]); echo "\n";'

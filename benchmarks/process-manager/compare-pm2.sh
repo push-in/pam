@@ -94,7 +94,7 @@ pm2_version=$("${pm2}" --version | tail -n 1)
 pm2_integrity=$(php -r '$v=json_decode(file_get_contents($argv[1]),true,flags:JSON_THROW_ON_ERROR); echo $v["packages"]["node_modules/pm2"]["integrity"];' "${pm2_root}/package-lock.json")
 printf '{"schema_version":1,"source":{"commit":"%s","dirty":%s,"dirty_scope":"tracked_files"},"host":{"kernel":%s},"tools":{"pam_sha256":"%s","pam_native_commit":"%s","pm2_version":"%s","pm2_integrity":"%s","php_version":"%s"},"parameters":{"rounds":%d,"restart_delay_millis":10,"poll_interval_millis":10,"crash_signal":9,"instances":1}}\n' \
     "${commit}" "${dirty}" "${kernel}" \
-    "$(sha256sum "${PAM_BENCH_BINARY:-${root}/target/release/pam}" | awk '{print $1}')" \
+    "$(sha256sum "${PAM_BENCH_BINARY:-${root}/c/build/bin/pam}" | awk '{print $1}')" \
     "${native_commit}" "${pm2_version}" "${pm2_integrity}" "$(php -r 'echo PHP_VERSION;')" "${rounds}" \
     >"${results}/metadata.json"
 

@@ -1,0 +1,69 @@
+# One file and a text field: streamed to a temporary file, visible through $_FILES.
+POST /upload
+form title=hello world
+form-file doc 1000 report.txt
+status 200
+body {"post":{"title":"hello world"},"files":{"doc":{"name":"report.txt","type":"text/plain","size":1000,"error":0,"uploaded":true,"sha1":"d18029169914eb41c018c957247c5d8751273973"}},"body":""}
+
+# Many files, PHP array field names and an empty file input.
+POST /upload
+form tags[]=a
+form tags[]=b
+form-file files[] 10 one.bin
+form-file files[] 20000 two.bin
+form-file files[] 300000 three.bin
+form-file single 1 x.bin
+status 200
+contains "post":{"tags":["a","b"]}
+contains "files":{"files":[{"name":"one.bin","type":"application/octet-stream","size":10,"error":0,"uploaded":true
+contains {"name":"two.bin","type":"application/octet-stream","size":20000,"error":0,"uploaded":true
+contains {"name":"three.bin","type":"application/octet-stream","size":300000,"error":0,"uploaded":true
+contains "single":{"name":"x.bin","type":"application/octet-stream","size":1,"error":0,"uploaded":true
+
+# A chunked multipart body is decoded while it streams.
+POST /upload
+request-header Transfer-Encoding: chunked
+form a=1
+form-file doc 70000 chunked.bin
+status 200
+contains {"post":{"a":"1"},"files":{"doc":{"name":"chunked.bin","type":"application/octet-stream","size":70000,"error":0,"uploaded":true
+
+# A file over upload_max_filesize (2M) is rejected with UPLOAD_ERR_INI_SIZE; the rest of the form survives.
+POST /upload
+form before=1
+form-file big 2200000 big.bin
+form after=2
+status 200
+body {"post":{"before":"1","after":"2"},"files":{"big":{"name":"big.bin","type":"application/octet-stream","size":0,"error":1,"uploaded":false,"sha1":null}},"body":""}
+
+# MAX_FILE_SIZE (form field) is applied too: UPLOAD_ERR_FORM_SIZE.
+POST /upload
+form MAX_FILE_SIZE=100
+form-file small 101 small.bin
+status 200
+body {"post":{"MAX_FILE_SIZE":"100"},"files":{"small":{"name":"small.bin","type":"application/octet-stream","size":0,"error":2,"uploaded":false,"sha1":null}},"body":""}
+
+# A body over post_max_size (8M) is not parsed: $_POST and $_FILES stay empty.
+POST /upload
+form field=value
+form-file huge 8500000 huge.bin
+status 200
+body {"post":[],"files":[],"body":""}
+
+# move_uploaded_file() keeps the file; the others are deleted after the request.
+POST /move
+form-file doc 4096 keep.bin
+status 200
+body {"moved":true,"size":4096}
+
+# No temporary upload is left behind.
+GET /temporary
+status 200
+body {"files":[]}
+
+# A client that aborts mid-upload leaves no temporary file.
+SCRIPT abort.sh
+
+GET /temporary
+status 200
+body {"files":[]}

@@ -1,0 +1,71 @@
+$ pam sign --platform android
+[exit 0]
+native: sign --platform android
+  cwd=app package=1 flag=unset
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam mobile run --device emulator
+[exit 0]
+native: run --device emulator
+  cwd=app package=1 flag=on
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam mobile fail
+[exit 4]
+native: fail
+  cwd=app package=1 flag=on
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam desktop dev .
+[exit 0]
+desktop script: desktop dev . binary=set
+
+$ pam octane:start --workers=2
+[exit 0]
+native: octane start --workers=2
+  cwd=app package=1 flag=unset
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam octane:stop
+[exit 0]
+native: octane stop
+  cwd=app package=1 flag=unset
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam octane:status
+[exit 0]
+native: octane status
+  cwd=app package=1 flag=unset
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam octane:reload
+[exit 0]
+native: octane reload
+  cwd=app package=1 flag=unset
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam production certify --fast
+[exit 0]
+native: production:certify --fast
+  cwd=app package=1 flag=unset
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam production certify fail
+[exit 4]
+native: production:certify fail
+  cwd=app package=1 flag=unset
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam sign
+[exit 0]
+native: sign
+  cwd=app package=1 flag=unset
+  phprc= scan_dir=[] ld= binary=set
+
+$ pam production nope
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] unknown production action: nope; expected certify
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+

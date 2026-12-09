@@ -20,8 +20,8 @@ on:
       - 'config/ecosystem-packages.json'
       - 'scripts/ecosystem-compatibility.py'
       - '.github/workflows/ecosystem-compatibility.yml'
-      - 'Cargo.toml'
-      - 'src/project.rs'
+      - 'c/src/pamc.h'
+      - 'c/cli/src/Project.php'
   schedule:
     - cron: '17 5 * * 1'
   workflow_dispatch:

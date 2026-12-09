@@ -1,5 +1,7 @@
 # pushinbr/nimbus-rector
 
+[Documentation](https://pamphp.com/basics/routing/)
+
 Rector rules that rewrite the mechanical part of a Laravel application for
 [Nimbus](../nimbus/README.md). The rest of the port (Eloquent models to Arcano
 entities, middleware, service providers, config) is manual and described in the
@@ -7,7 +9,7 @@ entities, middleware, service providers, config) is manual and described in the
 
 ## Start here
 
-Install PAM first (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`), then
+Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the rules to the application being ported:
 
 ```bash
@@ -39,6 +41,47 @@ return RectorConfig::configure()
 vendor/bin/rector process --dry-run   # review the diff
 vendor/bin/rector process
 ```
+
+## Upgrading to Nimbus 0.8
+
+Nimbus 0.8 keeps the base framework in `pushinbr/nimbus` and moves the optional
+integrations (admin, broadcasting, push and webhook notifications, OpenAPI,
+profiler, Sentry, OpenTelemetry, social login, views, Redis, tenancy) to their own
+packages, with the same namespaces and class names. Find the ones the application
+needs:
+
+```bash
+vendor/bin/nimbus-packages            # lists them; exit code 1 when composer.json lacks some
+vendor/bin/nimbus-packages --write    # adds the missing ones to "require" (^0.8)
+pam composer update
+```
+
+```text
+Packages extracted from pushinbr/nimbus in 0.8 that the code uses:
+  pushinbr/nimbus-openapi  missing   ->openApi() (bootstrap/app.php:21)
+  pushinbr/nimbus-redis    missing   Nimbus\Redis\RedisPool (app/Providers/AppServiceProvider.php:9) and 2 more
+  pushinbr/nimbus-view     ok        Nimbus\View\ViewServiceProvider (bootstrap/app.php:8)
+
+Missing: pam composer require pushinbr/nimbus-openapi pushinbr/nimbus-redis
+```
+
+Four core methods moved too. `NimbusSetList::NIMBUS_08` rewrites them:
+
+| Nimbus 0.7 | Nimbus 0.8 |
+| --- | --- |
+| `$app->openApi($title, $version)` | `OpenApiGenerator::forApp($app, $title, $version)` |
+| `$app->docs($path)` | `OpenApiDocs::register($app, $path)` |
+| `$arcano->protectTenant($role, $column)` | `ArcanoTenancy::protect($arcano, $role, $column)` |
+| `$this->fakeBroadcasts()` in a `TestCase` | `Broadcast::fake()` (or the `FakesBroadcasts` trait) |
+
+```php
+return RectorConfig::configure()
+    ->withPaths([__DIR__ . '/app', __DIR__ . '/bootstrap', __DIR__ . '/routes.php', __DIR__ . '/tests'])
+    ->withSets([NimbusSetList::NIMBUS_08]);
+```
+
+The receivers are matched by type (`Nimbus\App`, `Nimbus\Database\ArcanoManager`);
+when the type is unknown, by name (`$app`; `$arcano` or `$orm`).
 
 ## Rules of `NimbusSetList::LARAVEL_TO_NIMBUS`
 

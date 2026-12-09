@@ -1,0 +1,13 @@
+PAM / TIMELINE  Normalize a redacted DevTools snapshot into Chrome Trace Event JSON.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam timeline <snapshot.json|-> [options]
+
+OPTIONS
+  --output PATH                   Create a new timeline file instead of writing standard output
+
+EXAMPLES
+  $ pam diagnostics index.php > snapshot.json
+  $ pam timeline snapshot.json --output timeline.json
+  $ pam diagnostics index.php | timeline -

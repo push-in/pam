@@ -3,7 +3,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 results=${PAM_RECOVERY_RESULTS:-"${root}/benchmarks/process-manager/results"}
-pam_binary=${PAM_BENCH_BINARY:-"${root}/target/release/pam"}
+pam_binary=${PAM_BENCH_BINARY:-"${root}/c/build/bin/pam"}
 rounds=${PAM_RECOVERY_ROUNDS:-10}
 workers=${PAM_RECOVERY_WORKERS:-1}
 maximum_p95_millis=${PAM_RECOVERY_MAX_P95_MILLIS:-200}
@@ -59,7 +59,7 @@ for artifact in recovery.csv recovery-phases.csv resources.json metadata.json re
     }
 done
 if [[ ! -x ${pam_binary} ]]; then
-    cargo build --locked --release --manifest-path "${root}/Cargo.toml"
+    "${root}/scripts/build-c.sh"
 fi
 
 scratch=$(mktemp -d)

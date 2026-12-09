@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Installs what scripts/build-release-linux.sh needs on Ubuntu 22.04 (the
+# release container) or 24.04 (CI runners): a C toolchain, the PHP Embed SDK
+# from ppa:ondrej/php with the extensions the bundle ships, the pinned
+# timezonedb extension, the headers of the C core's direct dependencies, and
+# the tools of the static/PGO builds (apt-get download, cmake, wrk).
+#   PHP_SERIES=8.5   PHP release line
+set -euo pipefail
+
+php=${PHP_SERIES:-8.5}
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo --preserve-env=PHP_SERIES -- "$0" "$@"
+fi
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update
+apt-get install -y --no-install-recommends \
+    ca-certificates curl git gnupg patchelf unzip zstd xz-utils file jq \
+    build-essential pkg-config autoconf automake libtool cmake python3 wrk procps \
+    libssl-dev libbrotli-dev zlib1g-dev \
+    libicu-dev
+# libicu-dev: the static bundle's src/icu_data.c includes ICU's headers; on
+# ubuntu:22.04 (the release container) they match the SDK's ICU 70.
+"${root}/.github/scripts/add-ondrej-php-ppa.sh"
+apt-get update
+apt-get install -y --no-install-recommends \
+    -o Dpkg::Options::=--force-confnew \
+    "libphp${php}-embed" "php${php}-dev" "php${php}-cli" "php${php}-bcmath" "php${php}-curl" \
+    "php${php}-gd" "php${php}-intl" "php${php}-mbstring" "php${php}-mysql" "php${php}-pgsql" \
+    "php${php}-sqlite3" "php${php}-xml" "php${php}-zip" "php${php}-soap"
+update-alternatives --set php-config "/usr/bin/php-config${php}" 2>/dev/null || true
+update-alternatives --set phpize "/usr/bin/phpize${php}" 2>/dev/null || true
+
+# The pinned portable timezone database (PECL timezonedb).
+work=$(mktemp -d)
+trap 'rm -rf -- "${work}"' EXIT
+curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 \
+    https://pecl.php.net/get/timezonedb-2026.3.tgz --output "${work}/timezonedb.tgz"
+printf '%s  %s\n' 4b6cbc1f3fe7aebf9e2d9f00469afb4a050c8b196f18b1e637fda4b33df17dd1 \
+    "${work}/timezonedb.tgz" | sha256sum --check --strict
+mkdir -p "${work}/timezonedb"
+tar -xzf "${work}/timezonedb.tgz" -C "${work}/timezonedb" --strip-components=1
+(
+    cd "${work}/timezonedb"
+    "phpize${php}"
+    ./configure --with-php-config="php-config${php}"
+    make -j"$(nproc)"
+    make install
+)
+
+# The io_uring backend needs the Linux 6.8 UAPI header (the portable release
+# builds in ubuntu:22.04, whose linux-libc-dev is 5.15). The header only
+# defines constants and structures; the backend probes the running kernel and
+# falls back to epoll on kernels without these features.
+if ! grep -q IORING_SETUP_SINGLE_ISSUER /usr/include/linux/io_uring.h 2>/dev/null; then
+    curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 \
+        https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/linux/io_uring.h \
+        --output "${work}/io_uring.h"
+    printf '%s  %s\n' 56e3bcec1647ff0bfd1e88f8f760ee2a5573288087267b796368fb1c94182005 \
+        "${work}/io_uring.h" | sha256sum --check --strict
+    install -D -m 0644 "${work}/io_uring.h" /usr/local/include/linux/io_uring.h
+fi

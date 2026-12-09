@@ -1,0 +1,12 @@
+PAM / DISTRIBUTION:VERIFY  Verify signed clean-host distribution evidence without network access.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam distribution:verify <manifest.json> [--json]
+
+OPTIONS
+  --json                          Emit a stable machine-readable verification result
+
+EXAMPLES
+  $ pam distribution:verify evidence/distribution.json
+  $ pam distribution:verify evidence/distribution.json --json

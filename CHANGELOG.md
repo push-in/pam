@@ -2,6 +2,190 @@
 
 ## Unreleased
 
+- macOS: shared tables (`Pam\Shared\Table`, and Nimbus's `SharedTableRateLimitStore` and
+  `SharedTableMetricStore` built on it) no longer lose updates when workers or threads write
+  the same stripe at once. A stripe's lock was recorded under a Darwin thread id, which is no
+  pid, so `kill()` reported its live holder as dead and a waiter took the lock over after about
+  a millisecond, entering the critical section together with the holder. On macOS the lock is
+  now recorded under the process id. Linux is unchanged.
+- **Security:** the mobile runtime catalog (`runtime/catalog.json`) moves to PHP 8.5.13 and 8.4.28,
+  the security releases of 2026-11-19, in place of 8.5.12 and 8.4.27. The release builds the
+  Android runtimes from it, and the iOS PHP runtime workflow publishes `runtime-ios-8.5.13-r1`
+  and `runtime-ios-8.4.28-r1`. PAM Native picks them up through `PAM_RUNTIME_RELEASE_TAG`.
+- `scripts/check-php-runtime-releases.py` compares the catalog with php.net's releases and exits 1
+  when a channel is behind, with the new tarball's SHA-256 in its report (`--markdown`).
+
+## 2.2.29 - 2026-12-08
+
+PAM stays on the 2.2.x line. This release carries the C runtime that was briefly tagged
+3.0.0 on 2026-12-05; that tag is withdrawn and 2.2.29 replaces it. The command line,
+`pam.json`, the PHP APIs and the HTTP behaviour are those of 2.2.28.
+
+A project fresh from `pam init` passes its own `pam lint`, `pam test` and
+`pam release --check` with the `web`, `laravel` and `desktop` templates, as with `raw` and
+`api`. The `product` template passes `pam lint` and `pam test`; its release check still stops
+at the formatter of the native app. Following the `Next` line that `pam init` prints, with or
+without `--no-install`, gives a working application.
+
+- **Behaviour change:** without runner arguments, `pam test` runs the `test` script of
+  `composer.json` when the project declares one, the convention of `composer test`, through
+  `pam composer run-script test` without Composer's 300-second timeout. In a Laravel project
+  this runs `artisan config:clear` and `artisan test`. With runner arguments
+  (`pam test --filter UserTest`), `--pest` or `--phpunit`, it still runs Pest or PHPUnit
+  directly, as before: Composer would append the arguments to every command of a list script.
+  A script that calls `pam test` gets the runner. The `desktop` template, which tests with
+  `php tests/HomeScreenTest.php`, used to fail with `PAM-E005 no test runner found`.
+- At the root of a product workspace, `pam test` runs the tests of `apps/server`,
+  `apps/native` and `apps/desktop`, then the contract test, as `pam release --check` does. It
+  used to fail with `no composer.json found`.
+- The `product` template's server test uses `Nimbus\Testing\TestClient`. It imported
+  `Pam\Testing\TestClient`, which no package provides, and failed with two errors.
+- The `web` template and the `product` template's server test pass Pint with the default
+  preset of the generated project (style only).
+- The `web` template's first sign-up works: `pam init` runs `bin/migrate` after installing the
+  packages. Registration and login used to answer HTTP 500 (`no such table: users`) until the
+  database was migrated by hand.
+- After `pam init --no-install`, the `Next` line lists the steps left, so that it can be pasted
+  as is: `pam composer install &&` for every template with `composer.json`, plus
+  `pam exec bin/migrate` for `web` and `pam composer run-script post-create-project-cmd`
+  (application key, SQLite database, migrations) for `laravel`. Following it used to stop at
+  `Class "Nimbus\App" not found`.
+- Generated texts and scripts no longer need `php` on `PATH`, which the PAM installer does not
+  provide: the `product` README runs `pam packages/contracts/tests/contract.php`, the
+  `desktop` test script and the product's native `theme` script use Composer's `@php`, and
+  the usage lines of `bin/migrate` and `bin/nimbus` say `pam exec`.
+- `pam deploy:remote --init` forces production values in the `shared/.env` it creates from
+  `.env.example`: `APP_ENV=production`, `APP_DEBUG=false` (added when the file has `APP_`
+  variables, like `APP_KEY`), `LOG_LEVEL=info` instead of `debug`, and
+  `SESSION_SECURE_COOKIE=true` whether or not the line exists. The server prints what was
+  forced. A server that already has `shared/.env` keeps it, so check `APP_DEBUG` there.
+- The `api` template's `.gitignore` also ignores `/.env`, as the `web` template does.
+- A request sent as `application/json` whose body is not valid JSON reaches the application.
+  Its parsed body is `null` (`$_POST` is empty, as in PSR-7), the raw body is kept and
+  `Request::json()` still throws, so the application answers it: Nimbus `Input`, `FormRequest`
+  and the account routes answer 422. It used to end in HTTP 500 before the application ran.
+- The `laravel` template keeps the key order and layout of Laravel's `composer.json` when it
+  adds the `pam:dev` and `pam:start` scripts. Sorting the keys reordered `require`, which made
+  the lock's content-hash stale, so `pam lint` (`composer validate --strict`) failed and every
+  `composer install` warned that the lock file was out of date.
+
+### C runtime (first tagged as 3.0.0 on 2026-12-05, withdrawn)
+
+PAM is C and PHP only. The Rust implementation (the `pam` crate, `Cargo.*`, `build.rs`,
+`deny.toml`, `fuzz/` and every `.rs` file) is removed; building, testing and releasing PAM needs
+a C compiler, the PHP Embed SDK and Composer, and no Rust toolchain. The release archive layout is
+new (see below); the command line, `pam.json`, the PHP
+APIs and the HTTP behaviour stay those of 2.2.28 (CLI parity harness `c/tools/cli-parity.py`:
+2,951 argument lists, no difference in stdout, stderr, exit code or written files besides 23
+reworded `pam doctor` texts).
+
+- The runtime is the C core in `c/src` with the PHP Embed SAPI: HTTP/1.1, HTTP/2 (TLS and h2c),
+  HTTP/3, TLS, WebSocket, the cluster supervisor, the admin plane, the ingress and the process
+  manager. The CLI is PHP (`c/cli`) running inside it; the hot tooling commands are answered in
+  C. Against Rust 2.2.27 it is faster on every measured row (HTTP/1.1 1.03x to 1.98x, HTTP/3
+  1.35x to 1.73x, TLS up to 2.59x, WebSocket 1.22x to 1.30x, Laravel 1.05x to 1.08x, tooling
+  2.5x to 13.7x, `pam start` reload 3.68x) and uses 1.3x to 1.8x less memory; see
+  `docs/benchmarks-rustless.md`.
+- **Release archive layout:** on Linux x86_64, `bin/pam` is a ~1 MB C front, PHP is linked into
+  `libexec/pam-engine` (static PHP 8.5 with PGO and LTO) and ICU's data is
+  `share/pam/icu`; there is no `lib/libphp.so` in that archive any more. Linux aarch64 keeps the
+  shared layout (`lib/libphp.so`), macOS ships `bin/pam` with `lib/libphp.dylib`. `bin/pam-run`
+  and `bin/php` stay the entry points.
+- HTTP/3 ships on every target: OpenSSL 3.5 is linked statically (a private copy on Linux
+  aarch64, the PHP SDK's on macOS).
+- **Behaviour change:** an h2c request on the ingress (`--ingress-address`) is proxied to the
+  pool over HTTP/2. The Rust ingress answered every h2c stream with 503.
+- The 2.2.28 fixes are part of the C runtime and CLI: bundled PHP configuration in `pam build`,
+  probes run from `/`, `sources` for `pam format` and `pam lint`, `pam dev` stops its runtime on
+  `SIGTERM`/`SIGHUP` (and with `PR_SET_PDEATHSIG` on Linux), task workers in `desiredWorkers`,
+  `bin/pam-run` in `pam startup` units, the symlinked `pam start` entry resolved per generation
+  and CORS preflights passed to the application unless `corsOrigins` is set.
+- The bundled PAM Native SDK is 1.55.0 (the C engine): the Android runtime bundle carries the
+  PHP runtimes only and every app compiles the engine with CMake; `pam init` reads a local
+  SDK's version from `Protocol::SDK_VERSION`.
+- CI: `release-build.yml` builds, tests and packages the release matrix (linux-x86_64,
+  linux-aarch64, macos-arm64, macos-x86_64, unit tests and the full e2e suite on each, and an
+  HTTP/1.1, h2 and HTTP/3 smoke of each archive). `release.yml` calls it on the tag and attests
+  the archives in its own job (the attestations keep `release.yml` as signer workflow);
+  `platform-validation.yml` calls it on pull requests and installs every archive on a clean
+  runner, without attesting or publishing anything.
+- `compat/laravel-smoke` locks Laravel 13.45 (`laravel/framework` advisories below 13.44.1).
+- Nimbus 0.8.1 adds generic extension points: `App::aliasMiddleware()` (route middleware
+  `name:a,b`), `ArcanoManager::observe()` with `Database\EntityObserver` (entities written by
+  `entityManager()`), and `AuthRoutes(extensions: [...])`. New packages on top of them, all 0.8.0:
+  `pushinbr/nimbus-permission` (roles, permissions, teams, Gate hook, `role:`/`permission:`
+  middleware), `pushinbr/nimbus-2fa` (TOTP, recovery codes, passkeys, login challenge) and
+  `pushinbr/nimbus-audit` (activity log of entity changes). `pushinbr/nimbus-full` 0.8.1 requires
+  them. See `docs/nimbus/permissoes.md`, `dois-fatores.md` and `auditoria.md`.
+
+## 2.2.28 - 2026-12-02
+
+Runtime fixes found while documenting PAM 2.2.27.
+
+- `pam build` bundles the PHP configuration of the PAM that runs it: `etc/php.ini`, the
+  `conf.d` files that load the shared extensions, `lib/php/extensions/` and, in an installed
+  distribution, its private libraries. The bundle's `bin/pam-run` exports `PHPRC`,
+  `PHP_INI_SCAN_DIR` and `PAM_EXTENSION_DIR` for those copies, and `manifest.json` records
+  `phpIni`, `phpIniScanDirs` and `phpExtensionDir`. A bundle of the `api` template used to stop
+  at Composer's platform check (`PAM-E007`) because `pdo` and `tokenizer` were missing.
+- `pam extensions` and `pam doctor` work inside a project directory. Their PHP probes run
+  without the project's extensions, and `pam -r` from the project preloaded its autoloader,
+  whose platform check aborted them (`PAM-E005` for `pam extensions`, a failed PHP CLI
+  comparison in `pam doctor`). The probes now run from `/`.
+- `pam format` and `pam lint` check the project's own sources: `sources` in `pam.json` (new,
+  optional), else the existing PSR-4 directories of `composer.json`, else `src/` or `app/`.
+  They used to pass `src/`, which the API and web templates do not have.
+- `pam dev` stops its PHP runtime on `SIGTERM` and `SIGHUP` as it does on Ctrl+C, and on Linux
+  the runtime gets `SIGTERM` when the supervisor dies without stopping it. A `SIGTERM` used to
+  leave the runtime orphaned on its port.
+- The cluster control plane counts task workers in `desiredWorkers`, so `/ready` answers 200
+  once the HTTP and task workers are up. With `--task-workers` it used to answer 503 forever.
+- `pam startup --print` and `--install` write a unit that runs the distribution's `bin/pam-run`
+  launcher instead of `bin/pam`, so the daemon loads the distribution's `php.ini` and shared
+  extensions under systemd.
+- `pam start` keeps the entry path as given (absolute, symlinks unresolved), so the workers of
+  each generation resolve it again: a `SIGHUP` after a deploy switched a `current` symlink boots
+  the new release instead of the one resolved at start.
+- The API template's `tests/TestCase.php` passes `pam lint` (Pint `concat_space`).
+- Code scanning: the system time zone helper copies the zone name with a bounded `memcpy`
+  instead of `strcpy` (CodeQL `cpp/unbounded-write`; the length was already checked); the
+  Composer mirror workflows map each package's deploy key to an explicit `secrets.NAME` instead
+  of `secrets[matrix.deploySecret]`, which exposed every secret to the runner
+  (`actions/excessive-secrets-exposure`), and `scripts/package-release.sh validate` checks the
+  mapping covers `packages/packages.json`; CodeQL skips `tests/` through
+  `.github/codeql/codeql-config.yml` (`rust/log-injection` on test output).
+- **Behaviour change:** a CORS preflight (`OPTIONS` with `Origin` and
+  `Access-Control-Request-Method`) reaches the application unless `corsOrigins` is configured,
+  so application middleware such as Nimbus `CorsMiddleware` answers it. With `corsOrigins` the
+  transport still answers it with `204` as before. It used to answer every preflight, without
+  CORS headers when `corsOrigins` was empty.
+- iOS runtime: the cross-compiled PHP 8.5 slices had OPcache linked but no
+  shared memory model (Autoconf cannot run the SHM probes in a cross build), so
+  OPcache refused to start on devices and the Simulator. The builder now
+  declares `mmap(MAP_ANON)` (supported by iOS) and verifies every slice has
+  OPcache SHM and the file cache and no JIT.
+- `pam init` writes `pam.json` with `"$schema": "https://pamphp.com/schemas/pam.schema.json"`
+  (was the old `push-in.github.io/pam-docs` URL); the schema `$id` matches.
+- pam-contracts 1.2.0 is recorded in `packages/contracts/CHANGELOG.md` (transport contracts,
+  published from the `push-in/pam-contracts` mirror).
+- Nimbus 0.8, lean core: `pushinbr/nimbus` keeps the base framework and extension points; the
+  optional integrations moved to twelve packages with the same namespaces
+  (`pushinbr/nimbus-admin`, `-broadcasting`, `-notifications-push`, `-notifications-webhook`,
+  `-openapi`, `-otel`, `-profiler`, `-redis`, `-sentry`, `-socialite`, `-tenancy`, `-view`, all
+  0.8.0) plus the metapackage `pushinbr/nimbus-full`. See `docs/nimbus/core-enxuto.md` and
+  `packages/nimbus/UPGRADE.md`.
+- `pam init` requires `pushinbr/nimbus` `^0.8`; the web template also requires
+  `pushinbr/nimbus-view` `^0.8`. The local path repository offers every Nimbus package.
+- `pam views:check` runs `vendor/pushinbr/nimbus-view/bin/nimbus-views` (Nimbus 0.8) and falls back
+  to the checker of `pushinbr/nimbus` 0.3 to 0.7.
+- `pushinbr/nimbus-rector` 0.2.0: `vendor/bin/nimbus-packages` lists and adds the Nimbus packages
+  an application uses, and `NimbusSetList::NIMBUS_08` rewrites the calls that moved.
+- `pushinbr/nimbus-skeleton` 0.5.0 requires `pushinbr/nimbus` `^0.8`, `pushinbr/nimbus-otel` and
+  `pushinbr/nimbus-sentry`.
+- CI: `scripts/nimbus-boundary-check.php` fails when the Nimbus core references a package or a
+  package references one it does not require or suggest; every `nimbus-*` package is tested,
+  analysed at PHPStan max and audited in `PHP packages`.
+
 ## 2.2.27 - 2026-11-24
 
 - `pam init` requires `pushinbr/arcano` `^0.2.9` and `pushinbr/nimbus` `^0.7`.

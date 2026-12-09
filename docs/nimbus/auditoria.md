@@ -1,0 +1,128 @@
+# Auditoria
+
+> Pacote `pushinbr/nimbus-audit` (Nimbus 0.8.1 ou mais novo): `pam composer require pushinbr/nimbus-audit`. Referência de desenho: spatie/laravel-activitylog e owen-it/laravel-auditing.
+
+`Nimbus\Audit\AuditLog` grava um log de atividade na tabela `activity_log`: as alterações das entidades marcadas com o trait `Auditable` e as entradas manuais do app. Cada entrada tem o log (`default`, `billing`…), o evento, a descrição, o sujeito (tipo e id), o causador (identificador do principal autenticado), as propriedades em JSON e, se ligado, IP e user agent.
+
+## Tabela
+
+```php
+use Nimbus\Audit\AuditTablesMigration;
+
+$migrations->publish('create_activity_log', AuditTablesMigration::class);
+$migrations->migrate();
+```
+
+## Montagem
+
+O `AuditServiceProvider` (descoberto pelo `composer.json`) registra no boot, se o app usa o `ArcanoServiceProvider`, um `AuditLog` sobre as conexões do Arcano, o torna o padrão de `activity()` e registra o `AuditObserver` com `ArcanoManager::observe()`. Sem Arcano ele não faz nada.
+
+IP e user agent ficam desligados por padrão. Para ligar, registre a instância antes do boot:
+
+```php
+use Nimbus\Audit\AuditLog;
+use Nimbus\Database\ArcanoDatabaseProvider;
+use Nimbus\Database\ArcanoManager;
+use Nimbus\Http\ClientIpResolver;
+
+$container = $app->container();
+$container->instance(AuditLog::class, new AuditLog(
+    $container->get(ArcanoDatabaseProvider::class),
+    $container,
+    $container->get(ArcanoManager::class),
+    recordIpAddress: true,
+    recordUserAgent: true,
+    clientIp: new ClientIpResolver(['10.0.0.0/8']),   // proxies confiáveis
+));
+```
+
+## Entidades auditadas
+
+```php
+use Nimbus\Audit\Auditable;
+
+#[Entity(role: 'invoice', table: 'invoices')]
+class Invoice
+{
+    use Auditable;
+
+    public function auditExclude(): array
+    {
+        return ['internal_notes'];      // nunca gravados
+    }
+
+    public function auditMask(): array
+    {
+        return ['customer_email'];      // gravados como "***"
+    }
+}
+```
+
+Para cada `persist()`/`delete()` que passa por `ArcanoManager::entityManager()` (e por `firstOrCreate()`, `createOrFirst()` e `updateOrCreate()`), depois de um `run()` bem-sucedido:
+
+| Evento | `properties` |
+| --- | --- |
+| `created` | `attributes`: os campos gravados |
+| `updated` | `old` e `attributes`: só os campos que mudaram; sem mudança, nenhuma entrada |
+| `deleted` | `old`: os campos antes de apagar |
+
+As entradas usam os nomes das propriedades da entidade (`customerEmail`). As listas de `auditExclude()` e `auditMask()` aceitam o nome da coluna, como no exemplo, ou o da propriedade: `customer_email` e `customerEmail` pegam o mesmo campo de `#[Column(name: 'customer_email')] public string $customerEmail`. Sem o schema do Arcano, a coluna é o snake_case da propriedade.
+
+Os nomes de `Nimbus\Database\EntityFields::SECRETS` (`password`, `password_hash`, `remember_token`, `api_token`, `token_hash`, `secret`, `two_factor_secret`, `two_factor_recovery_codes`, `totp_secret` e `recovery_codes`, o mesmo piso do painel admin) nunca são gravados, diga a entidade o que disser: o filtro compara o nome da propriedade e o da coluna sem `_` e sem diferença de maiúsculas, então `passwordHash`, `apiToken` e `twoFactorSecret` também ficam de fora. `totp_secret` e `recovery_codes`, as colunas do nimbus-2fa, entraram no piso na 0.8.2. Entidades alcançadas só por cascata (relações) não geram entrada; persista-as explicitamente se precisar delas no log.
+
+Até a 0.8.0, com propriedades camelCase, esses segredos e os campos pedidos pela coluna em `auditExclude()`/`auditMask()` eram gravados. Depois de atualizar para a 0.8.1, rode `bin/nimbus audit:scrub` (seção "Retenção e limpeza", abaixo) e troque os tokens e segredos que possam ter ficado no `activity_log`.
+
+Quem prefere herança pode estender `Nimbus\Audit\AuditedEntity`, que só usa o trait.
+
+## Transações e falhas
+
+A entrada é gravada na mesma conexão da requisição, dentro da transação do app quando há uma: se o app faz rollback, a entrada some junto. Cada gravação roda numa transação própria, que vira savepoint dentro da do app, então uma gravação que falha não deixa a transação do app inutilizável (no Postgres um erro sem savepoint aborta a transação inteira). A falha vai para o log de erros com a classe da entidade e da exceção, sem valores, e não chega ao app; `new AuditObserver($log, failOnError: true)` faz a exceção subir.
+
+## Estado por requisição
+
+O causador, o IP e o user agent são lidos do escopo da requisição do container a cada gravação (`AuthContext` e `Request`). O `AuditLog` não guarda nada de uma requisição, então uma instância serve todas as requisições de um worker sem misturar causadores.
+
+## Entradas manuais
+
+```php
+use function Nimbus\Audit\activity;
+
+activity('billing')
+    ->performedOn($invoice)                // ou performedOn('invoice', 42)
+    ->withProperties(['total' => 1990])
+    ->event('sent')
+    ->log('Invoice sent');
+
+activity()->causedBy('system:nightly')->log('Reconciliation finished');
+```
+
+## Consultas
+
+```php
+$audit = $app->container()->get(AuditLog::class);
+
+$audit->forSubject($invoice);            // ou forSubject('invoice', 42)
+$audit->causedBy('user:42', limit: 100);
+$audit->inLog('billing');
+
+$entry->old();          // valores antes
+$entry->attributes();   // valores depois
+```
+
+Os resultados vêm do mais novo para o mais antigo, até 1.000 por chamada.
+
+## Retenção e limpeza
+
+```bash
+bin/nimbus audit:prune --days=365            # apaga o que tem mais de 365 dias
+bin/nimbus audit:prune --days=30 --log=debug
+```
+
+Agende o `audit:prune` no `Schedule` do app para rodar diariamente.
+
+```bash
+bin/nimbus audit:scrub --dry-run             # conta as entradas que mudariam, sem gravar
+bin/nimbus audit:scrub                       # aplica as regras atuais às entradas já gravadas
+```
+
+O `audit:scrub` passa pelo `old` e pelo `attributes` de cada entrada: tira os segredos e os campos excluídos pela entidade e troca por `***` os mascarados, com as mesmas regras da gravação. Rodar de novo não muda nada. As propriedades de entradas manuais (`withProperties()`) ficam como estão.

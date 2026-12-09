@@ -1,0 +1,1462 @@
+"""Ports of tests/server.rs (single-process server built on
+tests/fixtures/server.php)."""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import threading
+import time
+
+from lib import (Proc, Gap, Skip, c_core_refused, eq, ensure, first_line, fixture, free_port, poll_until,
+                 raw_request, remove, require_vendor, response_json, run_threads, short, temporary_path, test, text)
+import lib
+
+
+class ServerProcess:
+    def __init__(self, context, environment=None):
+        require_vendor()
+        self.port = free_port()
+        env = {"PAM_TEST_PORT": str(self.port)}
+        env.update(environment or {})
+        self.proc = Proc([lib.BIN, fixture("server.php")], env=env, log_name="server")
+        context.defer(self.proc.cleanup)
+        self.wait_until_ready()
+
+    def wait_until_ready(self):
+        # Rust: TCP connect within 5 s; the harness gives a booting C server 15 s.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                return
+            except OSError:
+                pass
+            if self.proc.exited():
+                if c_core_refused(self.proc.log_tail()):
+                    raise Gap(self.proc.log_tail(500).strip())
+                raise AssertionError("Pam server stopped before accepting connections: %s" % self.proc.log_tail())
+            time.sleep(0.02)
+        raise AssertionError("Pam server did not accept connections in time: %s" % self.proc.log_tail())
+
+    def http_request(self, request, timeout=30.0):
+        return raw_request(self.port, request, timeout)
+
+
+PING = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+
+
+@test
+def underscore_header_names_never_reach_server_variables(context):
+    # x-forwarded_for would become HTTP_X_FORWARDED_FOR too and overwrite the
+    # value the proxy set (audit M13). Names outside the fixed cache list
+    # still map normally (audit B1), and server mode hides PHP errors (B4).
+    server = ServerProcess(context)
+    for index in range(80):
+        response = server.http_request(
+            "GET /server-headers HTTP/1.1\r\nHost: 127.0.0.1\r\nx-junk-%d: 1\r\nConnection: close\r\n\r\n" % index
+        )
+        ensure(
+            response.startswith(b"HTTP/1.1 200 OK"),
+            "x-junk-%d: unexpected status line (%d response bytes): %s" % (index, len(response), short(response)),
+        )
+    response = server.http_request(
+        "GET /server-headers HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 203.0.113.9\r\n"
+        "X-Forwarded_For: 6.6.6.6\r\nX-Custom-Trace: abc\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n"
+    )
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), "unexpected status line: %s" % short(response))
+    body = response_json(response)
+    eq(body.get("forwardedFor"), "203.0.113.9", "forwardedFor")
+    eq(body.get("custom"), "abc", "custom")
+    eq(body.get("userAgent"), "probe", "userAgent")
+    eq(body.get("displayErrors"), "0", "displayErrors")
+
+
+@test
+def enforces_buffered_and_streaming_response_limits(context):
+    server = ServerProcess(
+        context, {"PAM_TEST_MAX_RESPONSE_BYTES": str(4 * 1024), "PAM_TEST_MAX_RESPONSE_CHUNK_BYTES": "1024"}
+    )
+    buffered = server.http_request("GET /oversized-response HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    ensure(buffered.startswith(b"HTTP/1.1 500"), "/oversized-response: %s" % short(buffered))
+    ensure(b"o" * 1024 not in buffered, "/oversized-response leaked the body: %s" % short(buffered))
+
+    chunk = server.http_request("GET /oversized-chunk HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    ensure(chunk.startswith(b"HTTP/1.1 500"), "/oversized-chunk: %s" % short(chunk))
+    ensure(b"c" * 1024 not in chunk, "/oversized-chunk leaked the chunk: %s" % short(chunk))
+
+    total = server.http_request("GET /over-total-stream HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    ensure(total.startswith(b"HTTP/1.1 200"), "/over-total-stream: %s" % short(total))
+    body = total.split(b"\r\n\r\n", 1)[1]
+    streamed = body.count(b"s")
+    ensure(1 <= streamed <= 4 * 1024, "/over-total-stream streamed %d 's' bytes (expected 1..=4096)" % streamed)
+    ensure(
+        not total.endswith(b"0\r\n\r\n"),
+        "an over-limit stream must terminate as an HTTP body error, not a clean last chunk: ...%r" % total[-80:],
+    )
+
+
+@test
+def bounds_request_bodies_held_by_php_to_the_worker_memory_limit(context):
+    # Every PHP request of a worker shares one memory_limit, and a fatal
+    # "Allowed memory size exhausted" recycles the worker with every request
+    # in flight. Bodies held by suspended requests must not get there.
+    size = 2 * 1024 * 1024
+    server = ServerProcess(
+        context,
+        {
+            "PAM_TEST_MAX_BODY_BYTES": "2097152",
+            "PAM_TEST_BODY_READ_TIMEOUT": "10000",
+            "PAM_INI_ENTRIES": "memory_limit=48M\n",
+        },
+    )
+    barrier = threading.Barrier(30)
+    payload = b"x" * size
+    head = (
+        "POST /async-body HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % size
+    ).encode()
+
+    def client():
+        barrier.wait()
+        stream = socket.create_connection(("127.0.0.1", server.port), timeout=30)
+        stream.settimeout(30)
+        chunks = []
+        try:
+            try:
+                stream.sendall(head)
+                stream.sendall(payload)
+            except OSError:
+                pass
+            try:
+                while True:
+                    data = stream.recv(65536)
+                    if not data:
+                        break
+                    chunks.append(data)
+            except OSError:
+                pass
+        finally:
+            stream.close()
+        return b"".join(chunks)
+
+    for response in run_threads([client] * 30, timeout=120):
+        line = first_line(response)
+        ensure(
+            line in ("HTTP/1.1 200 OK", "HTTP/1.1 503 Service Unavailable"),
+            "a request failed instead of waiting or being shed: %s" % short(response),
+        )
+        if line.endswith("200 OK"):
+            eq(response_json(response).get("size"), size, "size seen by PHP")
+    response = server.http_request(PING)
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), "worker must survive: %s" % short(response))
+
+
+@test
+def client_request_ids_never_collide_inside_the_worker(context):
+    # The X-Request-Id a client sends is only a correlation label: two
+    # in-flight requests carrying the same value must both be served, keep
+    # that label, and leave the worker running.
+    server = ServerProcess(context)
+    barrier = threading.Barrier(2)
+
+    def client(index):
+        body = "same-id-%d" % index
+        barrier.wait()
+        if index == 1:
+            time.sleep(0.015)
+        response = server.http_request(
+            "POST /async-context HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Request-Id: shared-client-id\r\n"
+            "Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)
+        )
+        return body, response
+
+    for body, response in run_threads([lambda: client(0), lambda: client(1)]):
+        ensure(response.startswith(b"HTTP/1.1 200 OK"), "%s: %s" % (body, short(response)))
+        payload = response_json(response)
+        eq(payload.get("bodyAfter"), body, "bodyAfter")
+        eq(payload.get("requestIdBefore"), "shared-client-id", "requestIdBefore")
+        eq(payload.get("requestIdAfter"), "shared-client-id", "requestIdAfter")
+    response = server.http_request(PING)
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), "worker must survive: %s" % short(response))
+
+
+@test
+def pauses_accepting_past_the_connection_limit(context):
+    # Idle connections must not run a worker out of descriptors: past the
+    # limit new connections wait in the kernel queue (audit B2).
+    server = ServerProcess(context, {"PAM_TEST_MAX_CONNECTIONS": "2"})
+    idle = [socket.create_connection(("127.0.0.1", server.port), timeout=5) for _ in range(2)]
+    time.sleep(0.2)
+    waiting = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    try:
+        waiting.sendall(b"GET /client-ip HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        waiting.settimeout(0.5)
+        try:
+            data = waiting.recv(1)
+        except OSError:
+            data = None  # Rust: read() is Err (timed out)
+        ensure(
+            data is None,
+            "a third connection was served past the limit (read returned %r instead of timing out)" % data,
+        )
+        for stream in idle:
+            stream.close()
+        waiting.settimeout(5)
+        chunks = []
+        while True:
+            chunk = waiting.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        response = b"".join(chunks)
+        ensure(response.startswith(b"HTTP/1.1 200 OK"), "unexpected status line: %s" % short(response))
+    finally:
+        waiting.close()
+        for stream in idle:
+            stream.close()
+
+
+@test
+def socket_waits_suspend_the_request_and_time_out(context):
+    server = ServerProcess(context)
+    response = server.http_request(
+        "GET /socket-ready?sleep=50&timeout=2 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    )
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), short(response))
+    payload = response_json(response)
+    eq(payload.get("ready"), True, "ready (sleep=50, timeout=2)")
+    eq(payload.get("payload"), "socket-ready", "payload")
+
+    response = server.http_request(
+        "GET /socket-ready?sleep=1500&timeout=0.1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    )
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), short(response))
+    payload = response_json(response)
+    eq(payload.get("ready"), False, "ready (sleep=1500, timeout=0.1)")
+    elapsed = float(payload["elapsedMs"])
+    ensure(90.0 <= elapsed < 600.0, "elapsedMs=%s, expected 90..600: %s" % (elapsed, short(response)))
+
+    # Waiting requests do not hold the worker: 8 x 300 ms waits overlap.
+    started = time.monotonic()
+    request = "GET /socket-ready?sleep=300&timeout=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    for response in run_threads([lambda: server.http_request(request)] * 8):
+        eq(response_json(response).get("ready"), True, "ready (sleep=300)")
+    elapsed = time.monotonic() - started
+    ensure(elapsed < 1.5, "8 x 300 ms socket waits were serialized: %.3fs (limit 1.5s)" % elapsed)
+
+
+def _fake_server(handler):
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    listener.settimeout(20)
+    result = {"error": None}
+
+    def run():
+        try:
+            stream, _ = listener.accept()
+            stream.settimeout(2)
+            try:
+                handler(stream)
+            finally:
+                stream.close()
+        except BaseException as error:  # noqa: BLE001
+            result["error"] = error
+        finally:
+            listener.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return listener.getsockname()[1], thread, result
+
+
+def _join_fake(thread, result, what):
+    thread.join(25)
+    ensure(not thread.is_alive(), "%s never finished" % what)
+    if result["error"] is not None:
+        error = result["error"]
+        if isinstance(error, AssertionError):
+            raise error
+        raise AssertionError("%s failed: %r" % (what, error))
+
+
+def _owner_yield_check(server, path, what):
+    responses = {}
+
+    def slow():
+        responses["slow"] = server.http_request(
+            "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path
+        )
+
+    thread = threading.Thread(target=slow, daemon=True)
+    thread.start()
+    time.sleep(0.03)
+    started = time.monotonic()
+    ping = server.http_request(PING)
+    elapsed = time.monotonic() - started
+    ensure(ping.startswith(b"HTTP/1.1 200"), short(ping))
+    ensure(elapsed < 0.08, "%s blocked the PHP owner for %.1f ms (limit 80 ms)" % (what, elapsed * 1000))
+    thread.join(30)
+    ensure(not thread.is_alive(), "%s never answered" % path)
+    return responses["slow"]
+
+
+@test
+def redis_client_yields_the_php_owner_while_waiting_for_responses(context):
+    def fake_redis(stream):
+        request = b""
+        while b"fixture-key" not in request:
+            chunk = stream.recv(256)
+            ensure(len(chunk) > 0, "Redis client closed before sending its pipeline")
+            request += chunk
+        textual = text(request)
+        ensure("PING" in textual, textual)
+        ensure("fixture-key" in textual, textual)
+        time.sleep(0.12)
+        stream.sendall(b"+PONG\r\n$5\r\n")
+        time.sleep(0.01)
+        stream.sendall(b"value\r\n")
+
+    redis_port, thread, result = _fake_server(fake_redis)
+    server = ServerProcess(context, {"PAM_TEST_REDIS_PORT": str(redis_port)})
+    response = _owner_yield_check(server, "/redis", "Redis I/O")
+    eq(response_json(response).get("responses"), ["PONG", "value"], "pipeline responses")
+    _join_fake(thread, result, "fake Redis")
+
+
+@test
+def http_client_yields_the_php_owner_while_waiting_for_an_upstream(context):
+    def fake_upstream(stream):
+        request = b""
+        while b"\r\n\r\n" not in request:
+            chunk = stream.recv(256)
+            ensure(len(chunk) > 0, "HTTP client closed before sending headers")
+            request += chunk
+        ensure(request.startswith(b"GET /upstream HTTP/1.1"), text(request))
+        time.sleep(0.12)
+        stream.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+
+    upstream_port, thread, result = _fake_server(fake_upstream)
+    server = ServerProcess(context, {"PAM_TEST_HTTP_UPSTREAM_PORT": str(upstream_port)})
+    response = _owner_yield_check(server, "/http-client-slow", "upstream HTTP I/O")
+    eq(response_json(response).get("body"), "hello", "upstream body")
+    _join_fake(thread, result, "fake upstream")
+
+
+@test
+def isolated_database_pool_yields_and_keeps_blocking_pdo_outside_the_worker(context):
+    # A throwaway SQLite file in the temp dir; no real database is touched.
+    database = temporary_path("isolated-pdo") + ".sqlite"
+    context.defer(lambda: remove(database))
+    server = ServerProcess(context, {"PAM_TEST_ISOLATED_DATABASE": database})
+    response = _owner_yield_check(server, "/isolated-database", "isolated PDO")
+    ensure(response.startswith(b"HTTP/1.1 200"), short(response))
+    eq(response_json(response).get("total"), 45000150000, "total")
+
+
+# --------------------------------------------------------------------------
+# Remaining tests/server.rs ports.
+
+METRICS = "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+
+
+def _get(path, extra=""):
+    return "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n" % (path, extra)
+
+
+def _read_until_close_or_timeout(stream):
+    """Like Rust's `let _ = stream.read_to_string(..)` with a read timeout:
+    whatever arrived before the close or the timeout."""
+    chunks = []
+    try:
+        while True:
+            data = stream.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+    except OSError:
+        pass
+    return b"".join(chunks)
+
+
+class WebSocketHttpError(AssertionError):
+    """tungstenite::Error::Http: the upgrade was answered with another status."""
+
+    def __init__(self, status, raw):
+        AssertionError.__init__(self, "WebSocket upgrade answered %d: %s" % (status, short(raw)))
+        self.status = status
+
+
+class WebSocket:
+    """A minimal RFC 6455 client behaving like tungstenite::connect for what
+    tests/server.rs used: masked client frames, Host with the port, a
+    non-101 answer raises WebSocketHttpError (tungstenite::Error::Http)."""
+
+    def __init__(self, port, target="/ws", headers=(), timeout=10.0):
+        key = base64.b64encode(os.urandom(16)).decode()
+        lines = [
+            "GET %s HTTP/1.1" % target,
+            "Host: 127.0.0.1:%d" % port,
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Sec-WebSocket-Version: 13",
+            "Sec-WebSocket-Key: " + key,
+        ]
+        lines.extend("%s: %s" % (name, value) for name, value in headers)
+        self.stream = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        self.stream.settimeout(timeout)
+        self.stream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = self.stream.recv(65536)
+            if not chunk:
+                self.stream.close()
+                raise AssertionError("connection closed during the WebSocket upgrade: %r" % data)
+            data += chunk
+        head, self.buffer = data.split(b"\r\n\r\n", 1)
+        head_lines = head.decode("latin-1").split("\r\n")
+        self.status = int(head_lines[0].split(" ")[1])
+        if self.status != 101:
+            self.stream.close()
+            raise WebSocketHttpError(self.status, data)
+        expected = base64.b64encode(hashlib.sha1(key.encode() + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+        accept = None
+        for line in head_lines[1:]:
+            name, _, value = line.partition(":")
+            if name.strip().lower() == "sec-websocket-accept":
+                accept = value.strip()
+        ensure(accept == expected.decode(), "bad Sec-WebSocket-Accept: %r" % head)
+
+    def set_timeout(self, timeout):
+        self.stream.settimeout(timeout)
+
+    def _exact(self, size):
+        while len(self.buffer) < size:
+            chunk = self.stream.recv(65536)
+            if not chunk:
+                raise ConnectionError("the WebSocket connection closed")
+            self.buffer += chunk
+        data, self.buffer = self.buffer[:size], self.buffer[size:]
+        return data
+
+    def _frame(self):
+        first, second = self._exact(2)
+        length = second & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", self._exact(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", self._exact(8))[0]
+        mask = self._exact(4) if second & 0x80 else None
+        payload = self._exact(length)
+        if mask:
+            payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+        return bool(first & 0x80), first & 0x0F, payload
+
+    def send(self, opcode, payload):
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")
+        length = len(payload)
+        if length < 126:
+            head = struct.pack("!BB", 0x80 | opcode, 0x80 | length)
+        elif length < 65536:
+            head = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, length)
+        else:
+            head = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, length)
+        mask = os.urandom(4)
+        self.stream.sendall(head + mask + bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload)))
+
+    def send_text(self, value):
+        self.send(0x1, value)
+
+    def send_binary(self, value):
+        self.send(0x2, value)
+
+    def read(self):
+        """('text', str) | ('binary', bytes) | ('close', payload); raises on
+        a transport error (tungstenite's Err)."""
+        message, kind = b"", None
+        while True:
+            fin, opcode, payload = self._frame()
+            if opcode == 0x9:
+                self.send(0xA, payload)
+                continue
+            if opcode == 0xA:
+                continue
+            if opcode == 0x8:
+                return "close", payload
+            if opcode in (0x1, 0x2):
+                kind = "text" if opcode == 0x1 else "binary"
+            message += payload
+            if fin:
+                return kind, (message.decode("utf-8") if kind == "text" else message)
+
+    def read_event(self):
+        kind, value = self.read()
+        eq(kind, "text", "WebSocket message kind")
+        return json.loads(value)
+
+    def close(self):
+        try:
+            self.send(0x8, b"")
+        except OSError:
+            pass
+
+    def drop(self):
+        try:
+            self.stream.close()
+        except OSError:
+            pass
+
+
+def _closed_or_error(websocket):
+    """matches!(socket.read(), Ok(Message::Close(_)) | Err(_))"""
+    try:
+        kind, value = websocket.read()
+    except (OSError, ValueError):
+        return True
+    return kind == "close" or AssertionError("expected a close or an error, got %s %r" % (kind, value))
+
+
+def _upgrade_status(port, target="/ws", headers=()):
+    try:
+        websocket = WebSocket(port, target, headers)
+    except WebSocketHttpError as error:
+        return error.status
+    websocket.drop()
+    return 101
+
+
+def _connect_websocket(port):
+    websocket = WebSocket(port)
+    eq(websocket.status, 101, "upgrade status")
+    websocket.set_timeout(2)
+    return websocket, websocket.read_event()
+
+
+@test
+def streams_chunks_while_php_blocks_between_them(context):
+    server = ServerProcess(context)
+    stream = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+    stream.settimeout(10)
+    started = time.monotonic()
+    first_chunk = None
+    received = b""
+    try:
+        stream.sendall(b"GET /stream-blocking HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        while True:
+            data = stream.recv(4096)
+            if not data:
+                break
+            received += data
+            if first_chunk is None and b"first-chunk" in received:
+                first_chunk = time.monotonic() - started
+    finally:
+        stream.close()
+    complete = time.monotonic() - started
+    ensure(received.startswith(b"HTTP/1.1 200"), short(received))
+    ensure(b"second-chunk" in received, short(received))
+    ensure(first_chunk is not None, "the first chunk was never received")
+    ensure(complete >= 0.65, "complete after %.3fs (expected >= 650 ms)" % complete)
+    ensure(
+        first_chunk < 0.4,
+        "first chunk after %.3fs (limit 400 ms), complete after %.3fs" % (first_chunk, complete),
+    )
+
+
+@test
+def caches_only_explicit_public_anonymous_responses(context):
+    server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1"})
+    first = response_json(server.http_request(_get("/cached")))
+    second = response_json(server.http_request(_get("/cached")))
+    authenticated = response_json(server.http_request(_get("/cached", "Authorization: Bearer test\r\n")))
+    eq(first.get("calls"), 1, "first calls")
+    eq(second.get("calls"), 1, "the public response should be cached")
+    eq(authenticated.get("calls"), 2, "authenticated requests must bypass cache")
+
+    metrics = text(server.http_request(METRICS))
+    for needle in (
+        "pam_http_response_cache_hits_total 1",
+        "pam_http_response_cache_misses_total 1",
+        "# TYPE pam_http_request_duration_seconds histogram",
+        'pam_http_request_duration_seconds_bucket{le="+Inf"}',
+    ):
+        ensure(needle in metrics, "%r missing from /metrics: %s" % (needle, short(metrics, 3000)))
+
+
+@test
+def continues_w3c_traces_with_a_distinct_server_span(context):
+    server = ServerProcess(context)
+    inbound = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03"
+    response = text(server.http_request(_get("/", "traceparent: %s\r\n" % inbound)))
+    outbound = None
+    for line in response.split("\n"):
+        line = line.rstrip("\r")
+        if line.startswith("traceparent: "):
+            outbound = line[len("traceparent: "):]
+            break
+    ensure(outbound is not None, "telemetry-enabled server should return traceparent: %s" % short(response))
+    ensure(outbound != inbound, "the server must create a child span (got the inbound traceparent back)")
+    ensure(outbound.startswith("00-4bf92f3577b34da6a3ce929d0e0e4736-"), outbound)
+    ensure(outbound.endswith("-03"), outbound)
+    eq(len(outbound), 55, "traceparent length (%s)" % outbound)
+
+
+@test
+def serves_stale_cache_entries_while_one_request_revalidates(context):
+    server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1"})
+    request = _get("/cached-slow")
+    warm = response_json(server.http_request(request))
+    eq(warm.get("calls"), 1, "warm calls")
+    time.sleep(0.15)
+
+    # Expired but inside the stale window: answered at once from the cache
+    # while one background request revalidates (the slow PHP call).
+    started = time.monotonic()
+    stale = response_json(server.http_request(request))
+    elapsed = time.monotonic() - started
+    eq(stale.get("calls"), 1, "stale response should not wait for PHP")
+    ensure(elapsed < 0.09, "the stale answer took %.1f ms (limit 90 ms)" % (elapsed * 1000))
+    concurrent = response_json(server.http_request(request))
+    eq(concurrent.get("calls"), 1, "one revalidation at a time")
+
+    deadline = time.monotonic() + 3
+    while True:
+        refreshed = response_json(server.http_request(request))
+        if refreshed.get("calls") == 2:
+            break
+        ensure(time.monotonic() < deadline, "the revalidation never landed (calls=%r)" % refreshed.get("calls"))
+        time.sleep(0.02)
+
+    metrics = text(server.http_request(METRICS))
+    ensure(
+        "pam_http_response_cache_revalidations_total 1" in metrics,
+        "pam_http_response_cache_revalidations_total 1 missing: %s" % short(metrics, 3000),
+    )
+
+
+@test
+def partitions_cache_entries_by_configured_vary_headers(context):
+    server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1"})
+    english = response_json(server.http_request(_get("/cached", "Accept-Language: en\r\n")))
+    portuguese = response_json(server.http_request(_get("/cached", "Accept-Language: pt-BR\r\n")))
+    english_again = response_json(server.http_request(_get("/cached", "Accept-Language: en\r\n")))
+    eq(english.get("calls"), 1, "en")
+    eq(portuguese.get("calls"), 2, "pt-BR")
+    eq(english_again.get("calls"), 1, "en again")
+
+
+@test
+def purges_tagged_cache_entries_only_with_valid_credentials(context):
+    server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1"})
+    first_raw = server.http_request(_get("/cached"))
+    ensure(b"x-pam-cache-tags" not in first_raw.lower(), "internal cache tags must not leak: %s" % short(first_raw))
+    eq(response_json(first_raw).get("calls"), 1, "first calls")
+    eq(response_json(server.http_request(_get("/cached"))).get("calls"), 1, "second calls")
+
+    unauthorized = server.http_request(
+        "POST /__pam/cache/purge HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+        'Content-Length: 17\r\nConnection: close\r\n\r\n{"tag":"catalog"}'
+    )
+    ensure(unauthorized.startswith(b"HTTP/1.1 401"), "unauthorized purge: %s" % short(unauthorized))
+
+    authorized = server.http_request(
+        "POST /__pam/cache/purge HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        "Authorization: Bearer pam-test-cache-purge-secret-32-bytes\r\nContent-Type: application/json\r\n"
+        'Content-Length: 17\r\nConnection: close\r\n\r\n{"tag":"catalog"}'
+    )
+    ensure(authorized.startswith(b"HTTP/1.1 200"), "authorized purge: %s" % short(authorized))
+    eq(response_json(authorized).get("purged"), 1, "purged")
+    eq(response_json(server.http_request(_get("/cached"))).get("calls"), 2, "calls after the purge")
+
+
+@test
+def interleaves_suspended_php_requests_without_context_leaks(context):
+    server = ServerProcess(context)
+    started = time.monotonic()
+
+    def client(index):
+        body = "request-%d" % index
+        response = server.http_request(
+            "POST /async-context HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+            % (len(body), body)
+        )
+        ensure(response.startswith(b"HTTP/1.1 200 OK"), short(response))
+        ensure(b"x-async-context: isolated" in response.lower(), short(response))
+        payload = response_json(response)
+        eq(payload.get("bodyBefore"), body, "bodyBefore")
+        eq(payload.get("bodyAfter"), body, "bodyAfter")
+        eq(payload.get("requestIdBefore"), payload.get("requestIdAfter"), "request id before/after the suspension")
+        return payload["requestIdAfter"]
+
+    request_ids = run_threads([(lambda index=index: client(index)) for index in range(20)])
+    eq(len(set(request_ids)), 20, "request contexts must remain isolated")
+    elapsed = time.monotonic() - started
+    ensure(elapsed < 0.7, "20 x 50ms timers were serialized instead of interleaved: %.3fs" % elapsed)
+
+    response = server.http_request(_get("/async-stream"))
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), short(response))
+    eq(response_json(response).get("payload"), "stream-ready", "/async-stream payload")
+
+    response = server.http_request(_get("/native-io"))
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), short(response))
+    payload = response_json(response)
+    eq(payload.get("contents"), "native-file", "contents")
+    eq(payload.get("written"), 11, "written")
+    eq(payload.get("process"), "NATIVE-PROCESS", "process")
+    eq(payload.get("successful"), True, "successful")
+    ensure(isinstance(payload.get("addresses"), list) and payload["addresses"], "addresses: %r" % payload)
+
+    response = server.http_request(_get("/native-process-timeout"))
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), short(response))
+    payload = response_json(response)
+    eq(payload.get("kind"), 2, "kind")
+    duration = payload.get("durationMs")
+    ensure(
+        isinstance(duration, (int, float)) and duration < 500.0,
+        "process group cleanup exceeded its deadline: %r" % payload,
+    )
+
+    stream = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+    try:
+        stream.settimeout(0.03)
+        stream.sendall(b"GET /stream HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        first_delivery = _read_until_close_or_timeout(stream)
+        first_text = first_delivery.decode("utf-8")
+        ensure("first-chunk" in first_text, "first delivery (30 ms read timeout): %s" % short(first_text))
+        ensure("second-chunk" not in first_text, "first delivery: %s" % short(first_text))
+        stream.settimeout(1)
+        remainder = b""
+        while True:
+            data = stream.recv(65536)
+            if not data:
+                break
+            remainder += data
+        ensure(b"second-chunk" in remainder, "remainder: %s" % short(remainder))
+    finally:
+        stream.close()
+
+    response = text(server.http_request(_get("/sse")))
+    ensure("content-type: text/event-stream" in response, response)
+    ensure('data: {"event":1}' in response, response)
+    ensure('data: {"event":2}' in response, response)
+
+    response = server.http_request(
+        "GET /http-client HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n" % server.port
+    )
+    ensure(response.startswith(b"HTTP/1.1 200 OK"), short(response))
+    payload = response_json(response)
+    eq(payload.get("status"), 200, "/http-client status")
+    eq((payload.get("upstream") or {}).get("message"), "pong", "upstream.message")
+    eq((payload.get("upstream") or {}).get("query"), "client", "upstream.query")
+
+    payload = response_json(server.http_request(_get("/request-scope")))
+    eq(payload.get("value"), "lifecycle", "request-scope value")
+    ensure(str(payload.get("id", "")).startswith("standalone-"), "request-scope id: %r" % payload)
+    payload = response_json(server.http_request(_get("/request-scope-state")))
+    eq(payload.get("cleanups"), 1, "cleanups")
+    eq((payload.get("metrics") or {}).get("activeScopes"), 1, "metrics.activeScopes")
+    eq((payload.get("metrics") or {}).get("cleanupFailures"), 0, "metrics.cleanupFailures")
+
+
+@test
+def serves_cleartext_http2_with_prior_knowledge_and_concurrent_streams(context):
+    curl = shutil.which("curl")
+    if curl is None:
+        raise Skip("curl should be installed for the HTTP/2 integration test")
+    server = ServerProcess(context)
+    argv = [curl, "--silent", "--show-error", "--http2-prior-knowledge", "--parallel", "--parallel-max", "16",
+            "--write-out", "%{http_version} %{response_code}\n"]
+    for index in range(32):
+        argv += ["--output", "/dev/null", "http://127.0.0.1:%d/ping?query=h2c%d" % (server.port, index)]
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    ensure(done.returncode == 0, "curl exited %d: %s" % (done.returncode, text(done.stderr)))
+    answers = text(done.stdout).splitlines()
+    eq(len(answers), 32, "curl answers (%s)" % text(done.stdout))
+    ensure(all(line == "2 200" for line in answers), text(done.stdout))
+
+
+def _curl_has_http3(curl):
+    done = subprocess.run([curl, "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+    return any(line.startswith("Features:") and "HTTP3" in line.split() for line in text(done.stdout).splitlines())
+
+
+def _http3_curl(curl):
+    """$CURL_H3 (as tests/e2e/http/tls-h3 reads it), else the host curl if it speaks HTTP/3."""
+    configured = os.environ.get("CURL_H3", "").strip()
+    if configured:
+        return configured.split()
+    return [curl] if _curl_has_http3(curl) else None
+
+
+@test
+def serves_https_and_negotiates_http2_and_http3(context):
+    curl = shutil.which("curl")
+    openssl = shutil.which("openssl")
+    if curl is None or openssl is None:
+        raise Skip("curl and openssl should be installed for the TLS integration test")
+    directory = temporary_path("tls-test")
+    os.mkdir(directory)
+    context.defer(lambda: remove(directory))
+    certificate = os.path.join(directory, "certificate.pem")
+    key = os.path.join(directory, "key.pem")
+    generated = subprocess.run(
+        [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", certificate,
+         "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+         "-addext", "basicConstraints=critical,CA:FALSE", "-days", "1"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+    )
+    ensure(generated.returncode == 0, "openssl certificate generation failed")
+    server = ServerProcess(context, {"PAM_TLS_CERT": certificate, "PAM_TLS_KEY": key})
+    done = subprocess.run(
+        [curl, "--silent", "--show-error", "--insecure", "--http2", "--dump-header", "-",
+         "https://127.0.0.1:%d/ping?query=tls" % server.port, "--write-out", "\n%{http_version}"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+    )
+    ensure(done.returncode == 0, "curl exited %d: %s" % (done.returncode, text(done.stderr)))
+    response = text(done.stdout)
+    ensure('"query":"tls"' in response, response)
+    ensure(response.endswith("\n2"), "not served over HTTP/2: %s" % response)
+    if "alt-svc:" not in response.lower():
+        # The C core has no HTTP/3 listener yet (owned by another workstream):
+        # it advertises no Alt-Svc at all. Every other leg above ran.
+        context.gap("no HTTP/3: the TLS listener advertises no Alt-Svc h3 (expected %r)"
+                    % ('alt-svc: h3=":%d"; ma=86400' % server.port))
+        return
+    ensure('alt-svc: h3=":%d"; ma=86400' % server.port in response.lower(), "wrong HTTP/3 Alt-Svc: %s" % response)
+
+    h3curl = _http3_curl(curl)
+    if h3curl is None:
+        raise Skip(
+            "HTTPS/HTTP2/Alt-Svc legs passed; the HTTP/3 request needs a QUIC client "
+            "(set CURL_H3: this curl has no HTTP3 feature and python3 stdlib has no QUIC)"
+        )
+    done = subprocess.run(
+        h3curl + ["--silent", "--show-error", "--http3-only", "--cacert", certificate,
+         "--resolve", "localhost:%d:127.0.0.1" % server.port, "--write-out", "\n%{response_code}",
+         "https://localhost:%d/ping?query=quic" % server.port],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+    )
+    ensure(done.returncode == 0, "curl --http3-only exited %d: %s" % (done.returncode, text(done.stderr)))
+    body, _, status = text(done.stdout).rpartition("\n")
+    eq(status, "200", "HTTP/3 status")
+    ensure('"query":"quic"' in body, body)
+
+
+@test
+def serves_rest_and_websocket_events_on_the_same_port(context):
+    server = ServerProcess(context)
+
+    slow_client = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    slow_client.settimeout(1)
+    slow_client.sendall(b"GET /ping HTTP/1.1\r\nHost:")
+    time.sleep(0.2)
+    slow_response = text(_read_until_close_or_timeout(slow_client))
+    slow_client.close()
+    ensure(slow_response == "" or "408 Request Timeout" in slow_response, "slow header: %s" % short(slow_response))
+
+    slow_body = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    slow_body.settimeout(1)
+    slow_body.sendall(b"POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx")
+    time.sleep(0.2)
+    slow_body_response = text(_read_until_close_or_timeout(slow_body))
+    slow_body.close()
+    ensure("408 Request Timeout" in slow_body_response, "slow body: %s" % short(slow_body_response))
+
+    oversized = "x" * 1025
+    response = server.http_request(
+        "POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+        % (len(oversized), oversized)
+    )
+    ensure(response.startswith(b"HTTP/1.1 413 Payload Too Large"), short(response))
+
+    many_headers = "".join("X-Test-%d: value\r\n" % index for index in range(17))
+    response = server.http_request(_get("/ping", many_headers))
+    ensure(response.startswith(b"HTTP/1.1 431 Request Header Fields Too Large"), short(response))
+
+    response = text(server.http_request(_get("/ping?query=memory")))
+    ensure(response.startswith("HTTP/1.1 200 OK"), short(response))
+    ensure('{"message":"pong","query":"memory"}' in response, response)
+
+    body = '{"value":"request-body"}'
+    response = text(server.http_request(
+        "POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Pam-Test: header-value\r\n"
+        "Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)
+    ))
+    ensure(response.startswith("HTTP/1.1 200 OK"), short(response))
+    ensure("request-body" in response, response)
+    ensure("header-value" in response, response)
+
+    body = "name=David&role=developer"
+    response = text(server.http_request(
+        "POST /context HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+        "Cookie: client=browser\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)
+    ))
+    ensure(response.startswith("HTTP/1.1 202 Accepted"), short(response))
+    for needle in ("x-native-header: captured", "set-cookie: pam=compatible", '"cookie":"browser"', '"name":"David"',
+                   '"raw":"name=David&role=developer"', '"requestId":"standalone-'):
+        ensure(needle in response, "%r missing: %s" % (needle, response))
+
+    response = text(server.http_request(
+        "OPTIONS /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.example\r\n"
+        "Access-Control-Request-Method: GET\r\nConnection: close\r\n\r\n"
+    ))
+    ensure(response.startswith("HTTP/1.1 204 No Content"), short(response))
+    ensure("access-control-allow-origin: https://app.example" in response, response)
+
+    response = text(server.http_request(METRICS))
+    ensure(response.startswith("HTTP/1.1 200 OK"), short(response))
+    for needle in ("pam_http_requests_total", "pam_event_loop_lag_seconds", "pam_event_loop_lag_max_seconds",
+                   "pam_event_loop_lag_average_seconds", "pam_process_resident_memory_bytes", "pam_php_fibers"):
+        ensure(needle in response, "%r missing from /metrics: %s" % (needle, short(response, 3000)))
+
+    boundary = "pam-boundary"
+    body = (
+        "--{b}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\ncontract\r\n--{b}\r\n"
+        "Content-Disposition: form-data; name=\"document\"; filename=\"proof.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+        "uploaded-content\r\n--{b}--\r\n"
+    ).format(b=boundary)
+    response = text(server.http_request(
+        "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=%s\r\n"
+        "Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (boundary, len(body), body)
+    ))
+    for needle in ('"field":"contract"', '"filename":"proof.txt"', '"contents":"uploaded-content"'):
+        ensure(needle in response, "%r missing: %s" % (needle, response))
+
+    # PHP semantics for array field names, as sent by `<input name="x[]">`,
+    # Livewire uploads (`files[]`) and nested Laravel form requests.
+    def part(name, filename, value):
+        if filename is not None:
+            return (
+                "--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
+                "Content-Type: text/plain\r\n\r\n%s\r\n" % (boundary, name, filename, value)
+            )
+        return "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (boundary, name, value)
+
+    body = "".join([
+        part("tags[]", None, "a"),
+        part("tags[]", None, "b"),
+        part("meta[owner][id]", None, "7"),
+        part("photos[]", "one.txt", "first\r\n--almost-a-boundary"),
+        part("photos[]", "two.txt", "second"),
+        part("profile[avatar]", "me.png", "png"),
+        "--%s--\r\n" % boundary,
+    ])
+    response = text(server.http_request(
+        "POST /upload-nested HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=%s\r\n"
+        "Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (boundary, len(body), body)
+    ))
+    for needle in ('"post":{"tags":["a","b"],"meta":{"owner":{"id":"7"}}}', '"names":["one.txt","two.txt"]',
+                   '"sizes":[26,6]', '"contents":["first\\r\\n--almost-a-boundary","second"]', '"avatar":"me.png"'):
+        ensure(needle in response, "%r missing: %s" % (needle, response))
+
+    # Uploads are streamed to temporary files like PHP's SAPIs do: far larger
+    # than maxBodyBytes (1 KiB here), registered for is_uploaded_file() and
+    # move_uploaded_file(), and deleted when the request ends.
+    payload = bytes(index % 251 for index in range(1_500_000))
+    digest = hashlib.sha256(payload).hexdigest()
+    for moved in (False, True):
+        body = (
+            "--{b}\r\nContent-Disposition: form-data; name=\"move\"\r\n\r\n{m}\r\n--{b}\r\n"
+            "Content-Disposition: form-data; name=\"document\"; filename=\"big.bin\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).format(b=boundary, m=int(moved)).encode() + payload + ("\r\n--%s--\r\n" % boundary).encode()
+        request = (
+            "POST /upload-stream HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=%s\r\n"
+            "Content-Length: %d\r\nConnection: close\r\n\r\n" % (boundary, len(body))
+        ).encode() + body
+        response = text(server.http_request(request))
+        ensure(response.startswith("HTTP/1.1 200"), short(response))
+        result = json.loads(response.split("\r\n\r\n")[1])
+        eq(result.get("size"), 1_500_000, "size (%s)" % response)
+        eq(result.get("error"), 0, "error (%s)" % response)
+        eq(result.get("uploaded"), True, "uploaded (%s)" % response)
+        eq(result.get("input"), 0, "php://input is empty for multipart (%s)" % response)
+        eq(result.get("sha256"), digest, "sha256")
+        eq(result.get("moved"), moved, "moved (%s)" % response)
+        if moved:
+            eq(result.get("uploadedAfterMove"), False, "uploadedAfterMove (%s)" % response)
+        temporary = result["tmp"]
+        poll_until(lambda: not os.path.exists(temporary), 2, 0.01)
+        ensure(not os.path.exists(temporary), "%s was not deleted" % temporary)
+
+    response = text(server.http_request(_get("/session")))
+    ensure('"visits":1' in response, response)
+    cookie = None
+    for line in response.split("\r\n"):
+        if line.lower().startswith("set-cookie: pamsessid="):
+            cookie = line.split(":", 1)[1].strip().split(";")[0]
+            break
+    ensure(cookie is not None, "session response should set a cookie: %s" % response)
+    response = text(server.http_request(_get("/session", "Cookie: %s\r\n" % cookie)))
+    ensure('"visits":2' in response, response)
+    response = text(server.http_request(_get("/session")))
+    ensure('"visits":1' in response, response)
+
+    compression_client = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    compression_client.settimeout(1)
+    try:
+        compression_client.sendall(
+            b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            b"Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\r\n"
+        )
+        compression_response = b""
+        while b"\r\n\r\n" not in compression_response:
+            data = compression_client.recv(1024)
+            ensure(len(data) > 0, "the compression upgrade closed: %r" % compression_response)
+            compression_response += data
+    finally:
+        compression_client.close()
+    compression_text = text(compression_response)
+    ensure(compression_text.startswith("HTTP/1.1 101"), compression_text)
+    ensure("sec-websocket-extensions: permessage-deflate" in compression_text.lower(), compression_text)
+    time.sleep(0.03)
+
+    first_socket, first_welcome = _connect_websocket(server.port)
+    context.defer(first_socket.drop)
+    eq(first_welcome.get("event"), "welcome", "first welcome")
+    first_socket_id = first_welcome["data"]["socketId"]
+    ensure(first_socket_id.startswith("socket-"), first_socket_id)
+
+    second_socket, second_welcome = _connect_websocket(server.port)
+    context.defer(second_socket.drop)
+    eq(second_welcome.get("event"), "welcome", "second welcome")
+    second_socket_id = second_welcome["data"]["socketId"]
+    ensure(first_socket_id != second_socket_id, "socket ids collide: %s" % first_socket_id)
+
+    eq(_upgrade_status(server.port), 503, "a third socket past websocketMaxConnections=2")
+
+    first_socket.send_text('{"event":"echo","data":{"value":"realtime"}}')
+    for echo in (first_socket.read_event(), second_socket.read_event()):
+        eq(echo.get("event"), "echo", "echo event")
+        eq(echo["data"].get("value"), "realtime", "echo value")
+        eq(echo["data"].get("socketId"), first_socket_id, "echo socketId")
+
+    second_socket.send_text('{"event":"room_echo","data":{"value":"room-value"}}')
+    for room_echo in (first_socket.read_event(), second_socket.read_event()):
+        eq(room_echo.get("event"), "room_echo", "room_echo event")
+        eq(room_echo["data"].get("value"), "room-value", "room_echo value")
+
+    first_socket.send_text('{"id":"ack-1","event":"echo","data":{"value":"with-ack"}}')
+    first_socket.read_event()
+    acknowledgement = first_socket.read_event()
+    second_socket.read_event()
+    eq(acknowledgement.get("ack"), "ack-1", "ack")
+    eq((acknowledgement.get("data") or {}).get("accepted"), True, "ack data.accepted")
+
+    second_socket.send_binary(b"binary")
+    kind, value = second_socket.read()
+    eq((kind, value), ("binary", b"BINARY"), "binary echo")
+
+    first_socket.close()
+    second_socket.close()
+    time.sleep(0.03)
+
+    resumable, resumable_welcome = _connect_websocket(server.port)
+    stable_session = resumable_welcome["data"]["socketId"]
+    resume_token = resumable_welcome["data"]["resumeToken"]
+    resumable.close()
+    resumable.drop()
+    time.sleep(0.03)
+
+    eq(
+        _upgrade_status(server.port, "/ws?sessionId=%s&resumeToken=invalid" % stable_session),
+        401,
+        "resume with an invalid token",
+    )
+
+    reconnected = WebSocket(server.port, "/ws?sessionId=%s&resumeToken=%s" % (stable_session, resume_token))
+    context.defer(reconnected.drop)
+    welcome = reconnected.read_event()
+    eq(welcome["data"].get("socketId"), stable_session, "resumed socketId")
+    reconnected.send_text("x" * 2048)
+    outcome = _closed_or_error(reconnected)
+    ensure(outcome is True, "an over-limit message must close the socket: %s" % outcome)
+    reconnected.drop()
+    time.sleep(0.03)
+
+    denied_socket = WebSocket(server.port, headers=[("x-deny", "yes")])
+    context.defer(denied_socket.drop)
+    outcome = _closed_or_error(denied_socket)
+    ensure(outcome is True, "a socket denied by auth must be closed: %s" % outcome)
+
+    rate_limited = ServerProcess(context, {"PAM_TEST_RATE_LIMIT": "1"})
+    barrier = threading.Barrier(8)
+
+    def limited():
+        barrier.wait()
+        return rate_limited.http_request(PING)
+
+    responses = run_threads([limited] * 8)
+    ensure(
+        any(response.startswith(b"HTTP/1.1 429 Too Many Requests") for response in responses),
+        "rate limiter did not reject a request: %s" % [first_line(response) for response in responses],
+    )
+
+
+@test
+def cancels_suspended_php_when_the_http_client_disconnects(context):
+    server = ServerProcess(context)
+    client = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    client.sendall(b"GET /disconnect-cancel HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    time.sleep(0.05)
+    client.shutdown(socket.SHUT_RDWR)
+    client.close()
+
+    deadline = time.monotonic() + 2
+    while True:
+        metrics = text(server.http_request(METRICS))
+        value = None
+        for line in metrics.splitlines():
+            if line.startswith("pam_http_client_disconnect_cancellations_total "):
+                try:
+                    value = int(line.split(" ", 1)[1])
+                except ValueError:
+                    value = None
+                break
+        if value is not None and value >= 1:
+            break
+        ensure(time.monotonic() < deadline, "disconnect cancellation was not observed:\n%s" % short(metrics, 3000))
+        time.sleep(0.02)
+    eq(value, 1, "pam_http_client_disconnect_cancellations_total")
+
+    recovered = server.http_request(PING)
+    ensure(recovered.startswith(b"HTTP/1.1 200 OK"), short(recovered))
+
+
+@test
+def resolves_the_client_from_the_right_of_x_forwarded_for(context):
+    def client_ip(server, forwarded):
+        response = server.http_request(_get("/client-ip", "X-Forwarded-For: %s\r\n" % forwarded))
+        ensure(response.startswith(b"HTTP/1.1 200 OK"), short(response))
+        return response_json(response).get("remoteAddress")
+
+    # The peer (127.0.0.1) is a trusted proxy: the client is the address it
+    # appended, not the forged one on the left; junk is never the address.
+    server = ServerProcess(context, {"PAM_TEST_TRUSTED_PROXIES": "127.0.0.1"})
+    eq(client_ip(server, "6.6.6.6, 203.0.113.9"), "203.0.113.9", "trusted 127.0.0.1")
+    eq(client_ip(server, "<script>alert(1)</script>"), "127.0.0.1", "junk X-Forwarded-For")
+    server.proc.cleanup()
+
+    # Ranges come from the option or from PAM_TRUSTED_PROXIES.
+    server = ServerProcess(context, {"PAM_TRUSTED_PROXIES": "127.0.0.0/8, 10.0.0.0/8"})
+    eq(client_ip(server, "6.6.6.6, 198.51.100.4, 10.1.2.3"), "198.51.100.4", "PAM_TRUSTED_PROXIES ranges")
+    server.proc.cleanup()
+
+    # Without trusted proxies the header is ignored.
+    server = ServerProcess(context)
+    eq(client_ip(server, "6.6.6.6"), "127.0.0.1", "no trusted proxies")
+
+
+@test
+def metrics_need_the_configured_token(context):
+    server = ServerProcess(context, {"PAM_METRICS_TOKEN": "metrics-token-for-tests"})
+    anonymous = server.http_request(METRICS)
+    ensure(b"pam_http_requests_total" not in anonymous, "anonymous /metrics: %s" % short(anonymous))
+    wrong = server.http_request(_get("/metrics", "Authorization: Bearer nope\r\n"))
+    ensure(b"pam_http_requests_total" not in wrong, "wrong token /metrics: %s" % short(wrong))
+    allowed = server.http_request(_get("/metrics", "Authorization: Bearer metrics-token-for-tests\r\n"))
+    ensure(allowed.startswith(b"HTTP/1.1 200 OK"), short(allowed))
+    ensure(b"pam_http_requests_total" in allowed, short(allowed))
+
+
+@test
+def rejects_cross_origin_websocket_upgrades(context):
+    server = ServerProcess(context)
+    # A page on another site cannot open a socket with the user's cookies.
+    eq(_upgrade_status(server.port, headers=[("origin", "https://evil.example")]), 403, "evil origin")
+    # Listed origins (corsOrigins here), the same host and non-browser
+    # clients (no Origin) are accepted.
+    eq(_upgrade_status(server.port, headers=[("origin", "https://app.example")]), 101, "listed origin")
+    eq(
+        _upgrade_status(server.port, headers=[("origin", "http://127.0.0.1:%d" % server.port)]),
+        101,
+        "same-host origin",
+    )
+    eq(_upgrade_status(server.port), 101, "no Origin")
+
+
+# ---- server-made error responses, byte for byte (Rust 2.2.27 reference) ----
+
+def _wire(port, data, wait=2.0, then=None):
+    """Raw exchange: the bytes the server sent, then <EOF>, <TIMEOUT> or <RESET>."""
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    stream.settimeout(wait)
+    chunks = []
+    try:
+        stream.sendall(data)
+        while True:
+            chunk = stream.recv(65536)
+            if not chunk:
+                chunks.append(b"<EOF>")
+                break
+            chunks.append(chunk)
+    except socket.timeout:
+        chunks.append(b"<TIMEOUT>")
+    except OSError:
+        chunks.append(b"<RESET>")
+    finally:
+        stream.close()
+    return _normalize_wire(b"".join(chunks))
+
+
+def _normalize_wire(data):
+    """Masks what changes between runs: Date, traceparent, the duration in
+    Server-Timing and the pid/sequence of generated request ids."""
+    out = data.decode("latin-1")
+    out = re.sub(r"(?im)^date: [^\r\n]*", "date: <DATE>", out)
+    out = re.sub(r"(?im)^traceparent: 00-[0-9a-f]{32}-[0-9a-f]{16}-01", "traceparent: <TP>", out)
+    out = re.sub(r"(?im)^server-timing: pam;dur=[0-9.]+", "server-timing: pam;dur=<N>", out)
+    out = re.sub(r"(?im)^x-request-id: standalone-\d+-\d+", "x-request-id: standalone-<N>", out)
+    return out
+
+
+_H = "Host: 127.0.0.1\r\n"
+_TELEMETRY = "x-request-id: standalone-<N>\r\ntraceparent: <TP>\r\nserver-timing: pam;dur=<N>\r\n"
+
+
+def _protocol_error(status_line):
+    """hyper's automatic answer to a head it cannot parse."""
+    return "HTTP/1.1 %s\r\nconnection: close\r\ncontent-length: 0\r\ndate: <DATE>\r\n\r\n<EOF>" % status_line
+
+
+def _json_error(status_line, reason, message, connection="", extra="", telemetry=_TELEMETRY, body=True, end="<EOF>"):
+    payload = '{"error":"%s","message":"%s"}' % (reason, message)
+    return "HTTP/1.1 %s\r\ncontent-type: application/json; charset=utf-8\r\n%s%scontent-length: %d\r\n%sdate: <DATE>\r\n\r\n%s%s" % (
+        status_line, extra, telemetry, len(payload), connection, payload if body else "", end)
+
+
+_TOO_LARGE = ("413 Payload Too Large", "Payload Too Large", "request body exceeds the configured limit")
+_TIMEOUT = ("408 Request Timeout", "Request Timeout", "request body was not received before its timeout")
+_HEADERS = ("431 Request Header Fields Too Large", "Request Header Fields Too Large",
+            "request headers exceed the configured limit")
+
+
+@test
+def answers_unparsable_heads_like_hyper(context):
+    server = ServerProcess(context)
+    cases = [
+        ("request line", b"GARBAGE\r\n\r\n", "400 Bad Request"),
+        ("HTTP version", ("GET /ping HTTP/2.0\r\n" + _H + "\r\n").encode(), "400 Bad Request"),
+        ("method", ("G(T /ping HTTP/1.1\r\n" + _H + "\r\n").encode(), "400 Bad Request"),
+        ("space before colon", ("GET /ping HTTP/1.1\r\n" + _H + "X-A : b\r\n\r\n").encode(), "400 Bad Request"),
+        ("invalid Content-Length", ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: +5\r\n\r\nhello").encode(),
+         "400 Bad Request"),
+        ("conflicting Content-Length", ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 1\r\nContent-Length: 2\r\n\r\nxy").encode(),
+         "400 Bad Request"),
+        ("non-chunked Transfer-Encoding", ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: gzip\r\n\r\n").encode(),
+         "400 Bad Request"),
+        ("chunked not last", ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n").encode(),
+         "400 Bad Request"),
+        ("Transfer-Encoding on HTTP/1.0", ("POST /echo HTTP/1.0\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n").encode(),
+         "400 Bad Request"),
+        ("NUL in a value", ("GET /ping HTTP/1.1\r\n" + _H + "X-A: a\x00b\r\n\r\n").encode("latin-1"), "400 Bad Request"),
+        ("URI over 65534 bytes", ("GET /" + "a" * 65536 + " HTTP/1.1\r\n" + _H + "\r\n").encode(), "414 URI Too Long"),
+        ("101 headers", ("GET /ping HTTP/1.1\r\n" + _H + "".join("X-T-%d: v\r\n" % i for i in range(100)) + "\r\n").encode(),
+         "431 Request Header Fields Too Large"),
+        ("head past hyper's buffer", ("GET /ping HTTP/1.1\r\n" + _H + "X-Big: " + "a" * 500000 + "\r\n\r\n").encode(),
+         "431 Request Header Fields Too Large"),
+    ]
+    for name, data, status_line in cases:
+        eq(_wire(server.port, data), _protocol_error(status_line), name)
+
+
+@test
+def answers_limit_and_timeout_errors_with_json_and_telemetry(context):
+    server = ServerProcess(context)
+    port = server.port
+    many = "".join("X-T-%d: v\r\n" % i for i in range(17))
+    next_request = ("GET /ping?query=next HTTP/1.1\r\n" + _H + "Connection: close\r\n\r\n").encode()
+    pong = ('HTTP/1.1 200 OK\r\ncontent-type: application/json; charset=utf-8\r\n' + _TELEMETRY
+            + 'content-length: 33\r\nconnection: close\r\ndate: <DATE>\r\n\r\n{"message":"pong","query":"next"}')
+
+    # maxHeaders (16 here): checked after the head, the connection stays usable
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + many + "\r\n").encode() + next_request),
+       _json_error(*_HEADERS, end="") + pong + "<EOF>", "431 then a pipelined request")
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + "X-Request-Id: my-id\r\n" + many + "Connection: close\r\n\r\n").encode()),
+       _json_error(*_HEADERS, connection="connection: close\r\n",
+                   telemetry=_TELEMETRY.replace("standalone-<N>", "my-id")), "431 keeps the client's request id")
+    # maxHeaderBytes (32 KiB) under hyper's own buffer: the JSON answer
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + "X-Big: " + "a" * 35000 + "\r\nConnection: close\r\n\r\n").encode()),
+       _json_error(*_HEADERS, connection="connection: close\r\n"), "431 for header bytes")
+    # an origin in corsOrigins gets its CORS headers on 413, not on 431
+    cors = ("access-control-allow-origin: https://app.example\r\n"
+            "access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\n"
+            "access-control-allow-headers: authorization, content-type, x-request-id, traceparent\r\nvary: Origin\r\n")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Origin: https://app.example\r\nContent-Length: 1025\r\n"
+                    "Connection: close\r\n\r\n" + "x" * 1025).encode()),
+       _json_error(*_TOO_LARGE, connection="connection: close\r\n", telemetry=_TELEMETRY + cors), "413 with CORS")
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + "Origin: https://app.example\r\n" + many + "Connection: close\r\n\r\n").encode()),
+       _json_error(*_HEADERS, connection="connection: close\r\n"), "431 without CORS")
+    # maxBodyBytes (1 KiB): a whole oversized body is skipped, the next request is served
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 1025\r\n\r\n" + "x" * 1025).encode() + next_request),
+       _json_error(*_TOO_LARGE, end="") + pong + "<EOF>", "413 then a pipelined request")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n800\r\n" + "x" * 2048
+                    + "\r\n0\r\n\r\n").encode() + next_request),
+       _json_error(*_TOO_LARGE, end="") + pong + "<EOF>", "chunked 413 then a pipelined request")
+    eq(_wire(port, ("HEAD /echo HTTP/1.1\r\n" + _H + "Content-Length: 1025\r\nConnection: close\r\n\r\n" + "x" * 1025).encode()),
+       _json_error(*_TOO_LARGE, connection="connection: close\r\n", body=False), "HEAD 413")
+    eq(_wire(port, ("POST /echo HTTP/1.0\r\n" + _H + "Content-Length: 1025\r\n\r\n" + "x" * 1025).encode()),
+       _json_error(*_TOO_LARGE).replace("HTTP/1.1 413", "HTTP/1.0 413"), "HTTP/1.0 413")
+    # a malformed chunked body reads as too large (to_bytes)
+    for name, chunk in (("bad hex", "zz\r\n"), ("missing CRLF", "5\r\nhelloXX0\r\n\r\n"), ("bare LF", "5\nhello\n0\n\n"),
+                        ("65-bit size", "ffffffffffffffffff\r\nx\r\n")):
+        eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n" + chunk).encode()),
+           _json_error(*_TOO_LARGE), "chunked " + name)
+    # bodyReadTimeoutMs (100 ms here)
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 100\r\nConnection: close\r\n\r\nx").encode()),
+       _json_error(*_TIMEOUT, connection="connection: close\r\n"), "408 slow body")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n").encode()),
+       _json_error(*_TIMEOUT), "408 slow chunked body")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 5000\r\nExpect: 100-continue\r\n\r\n").encode()),
+       "HTTP/1.1 100 Continue\r\n\r\n" + _json_error(*_TIMEOUT), "408 for a declared body over the limit that never came")
+    eq(_wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Transfer-Encoding: chunked\r\n\r\n800000\r\n" + "a" * 1000).encode()),
+       _json_error(*_TIMEOUT), "408 for a large declared chunk under the limit so far")
+    boundary = "pam-b"
+    part = ("--%s\r\nContent-Disposition: form-data; name=\"d\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nabc"
+            % boundary)
+    eq(_wire(port, ("POST /upload HTTP/1.1\r\n" + _H + "Content-Type: multipart/form-data; boundary=%s\r\n"
+                    "Content-Length: %d\r\n\r\n%s" % (boundary, len(part) + 100, part)).encode()),
+       _json_error(*_TIMEOUT), "408 slow upload")
+
+
+@test
+def answers_php_failures_with_the_rust_error_bodies(context):
+    timeout = ServerProcess(context, {"PAM_TEST_REQUEST_TIMEOUT": "300"})
+    eq(_wire(timeout.port, ("GET /disconnect-cancel HTTP/1.1\r\n" + _H + "Connection: close\r\n\r\n").encode()),
+       _json_error("504 Gateway Timeout", "Gateway Timeout", "request execution exceeded its timeout",
+                   connection="connection: close\r\n"), "504 for a suspended request past its timeout")
+    limited = ServerProcess(context, {"PAM_TEST_MAX_RESPONSE_BYTES": "4096", "PAM_TEST_MAX_RESPONSE_CHUNK_BYTES": "1024"})
+    body = '{"error":"Internal Server Error","message":"The request failed. Use the request ID to inspect server logs."}'
+    eq(_wire(limited.port, ("GET /oversized-response HTTP/1.1\r\n" + _H + "Connection: close\r\n\r\n").encode()),
+       "HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json; charset=utf-8\r\n" + _TELEMETRY
+       + "content-length: %d\r\nconnection: close\r\ndate: <DATE>\r\n\r\n%s<EOF>" % (len(body), body),
+       "500 for a response over maxResponseBytes")
+
+
+@test
+def websocket_handshake_rejections_carry_no_telemetry(context):
+    server = ServerProcess(context)
+    upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+    payload = '{"error":"Forbidden","message":"WebSocket origin is not allowed"}'
+    eq(_wire(server.port, ("GET /ws HTTP/1.1\r\n" + _H + "Origin: https://evil.example\r\n" + upgrade
+                           + "Sec-WebSocket-Version: 13\r\n\r\n").encode()),
+       "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json; charset=utf-8\r\ncontent-length: %d\r\n"
+       "date: <DATE>\r\n\r\n%s<EOF>" % (len(payload), payload), "403 origin")
+    eq(_wire(server.port, ("GET /ws HTTP/1.1\r\n" + _H + upgrade + "Sec-WebSocket-Version: 8\r\n\r\n").encode()),
+       "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\ndate: <DATE>\r\n\r\n<EOF>", "400 version")
+
+
+@test
+def frames_responses_and_idle_connections_like_hyper(context):
+    server = ServerProcess(context)
+    port = server.port
+    pong = '{"message":"pong","query":null}'
+    head = "content-type: application/json; charset=utf-8\r\n" + _TELEMETRY + "content-length: %d\r\n" % len(pong)
+    # Connection comes before Date; HTTP/1.0 is answered in HTTP/1.0
+    eq(_wire(port, ("GET /ping HTTP/1.1\r\n" + _H + "Connection: close\r\n\r\n").encode()),
+       "HTTP/1.1 200 OK\r\n" + head + "connection: close\r\ndate: <DATE>\r\n\r\n" + pong + "<EOF>", "HTTP/1.1 close")
+    eq(_wire(port, ("GET /ping HTTP/1.0\r\n" + _H + "\r\n").encode()),
+       "HTTP/1.0 200 OK\r\n" + head + "date: <DATE>\r\n\r\n" + pong + "<EOF>", "HTTP/1.0")
+    eq(_wire(port, ("GET /ping HTTP/1.0\r\n" + _H + "Connection: keep-alive\r\n\r\n").encode(), wait=1.0),
+       "HTTP/1.0 200 OK\r\n" + head + "connection: keep-alive\r\ndate: <DATE>\r\n\r\n" + pong + "<EOF>",
+       "HTTP/1.0 keep-alive (then the idle keep-alive closes after headerReadTimeoutMs)")
+    # Content-Length beside chunked: chunked wins and the connection closes
+    response = _wire(port, ("POST /echo HTTP/1.1\r\n" + _H + "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            "0\r\n\r\nGET /ping HTTP/1.1\r\n" + _H + "\r\n").encode())
+    ensure("\r\nconnection: close\r\n" in response and response.endswith("<EOF>") and response.count("HTTP/1.1") == 1,
+           "CL + TE: %s" % response[:400])
+    # a head that never completes closes without an answer (headerReadTimeoutMs)
+    started = time.monotonic()
+    eq(_wire(port, b"GET /ping HTTP/1.1\r\nHost:"), "<EOF>", "partial head")
+    ensure(time.monotonic() - started < 1.5, "partial head kept for %.1fs" % (time.monotonic() - started))
+    # a keep-alive connection waiting for its next request: the same timer
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        stream.sendall(("GET /ping HTTP/1.1\r\n" + _H + "\r\n").encode())
+        received = b""
+        stream.settimeout(2)
+        while pong.encode() not in received:
+            chunk = stream.recv(65536)
+            ensure(chunk, "closed before the answer")
+            received += chunk
+        started = time.monotonic()
+        ensure(stream.recv(65536) == b"", "idle keep-alive answered something")
+        ensure(time.monotonic() - started < 1.5, "idle keep-alive kept for %.1fs" % (time.monotonic() - started))
+    finally:
+        stream.close()
+    # a connection that never sent a byte stays open past that timer
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        stream.settimeout(0.6)
+        try:
+            data = stream.recv(1)
+            ensure(False, "a fresh connection was closed after 0.6 s: %r" % data)
+        except socket.timeout:
+            pass
+    finally:
+        stream.close()
+
+
+@test
+def answers_http2_limit_and_timeout_errors_like_http1(context):
+    try:
+        import h2.config
+        import h2.connection
+        import h2.events
+    except ImportError:
+        raise Skip("needs the python3 h2 package")
+    server = ServerProcess(context)
+
+    def exchange(headers, body=None, end=True):
+        stream = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+        stream.settimeout(0.2)
+        connection = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=True, header_encoding="utf-8"))
+        connection.initiate_connection()
+        connection.send_headers(1, [(":method", "POST"), (":path", "/echo"), (":scheme", "http"),
+                                    (":authority", "127.0.0.1")] + headers, end_stream=body is None and end)
+        if body is not None:
+            connection.send_data(1, body, end_stream=end)
+        stream.sendall(connection.data_to_send())
+        response, data, done = None, b"", False
+        deadline = time.monotonic() + 3
+        try:
+            while not done and time.monotonic() < deadline:
+                try:
+                    received = stream.recv(65536)
+                except socket.timeout:
+                    continue
+                if not received:
+                    break
+                for event in connection.receive_data(received):
+                    if isinstance(event, h2.events.ResponseReceived):
+                        response = dict(event.headers)
+                    elif isinstance(event, h2.events.DataReceived):
+                        data += event.data
+                        connection.acknowledge_received_data(len(event.data), 1)
+                    elif isinstance(event, (h2.events.StreamEnded, h2.events.StreamReset)):
+                        done = True
+                stream.sendall(connection.data_to_send())
+        finally:
+            stream.close()
+        ensure(response is not None, "no HTTP/2 response")
+        ensure(re.match(r"^standalone-\d+-\d+$", response.get("x-request-id", "")) is not None, "x-request-id %r" % response)
+        ensure("traceparent" in response and "server-timing" in response, "telemetry %r" % response)
+        return response[":status"], response.get("content-type"), data.decode()
+
+    json_type = "application/json; charset=utf-8"
+    eq(exchange([], b"x" * 2000), ("413", json_type, '{"error":"Payload Too Large","message":"request body exceeds the configured limit"}'),
+       "HTTP/2 413")
+    eq(exchange([("content-length", "100")], b"x", end=False),
+       ("408", json_type, '{"error":"Request Timeout","message":"request body was not received before its timeout"}'), "HTTP/2 408")
+    eq(exchange([("content-length", "5000")], b"x", end=False),
+       ("408", json_type, '{"error":"Request Timeout","message":"request body was not received before its timeout"}'),
+       "HTTP/2 declared body over the limit that never came")
+    eq(exchange([("x-t-%d" % i, "v") for i in range(17)]),
+       ("431", json_type, '{"error":"Request Header Fields Too Large","message":"request headers exceed the configured limit"}'),
+       "HTTP/2 431")

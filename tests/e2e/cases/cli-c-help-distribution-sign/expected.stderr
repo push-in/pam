@@ -1,0 +1,12 @@
+PAM / DISTRIBUTION:SIGN  Validate and sign clean-host evidence with a protected Ed25519 key.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam distribution:sign <draft.json> --key <private-key> --output <manifest.json>
+
+OPTIONS
+  --key FILE                      Canonical base64 Ed25519 seed in a private file
+  --output FILE                   Create a new signed manifest without overwriting
+
+EXAMPLES
+  $ pam distribution:sign evidence/draft.json --key evidence.key --output evidence/distribution.json

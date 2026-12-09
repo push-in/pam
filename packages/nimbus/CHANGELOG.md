@@ -5,6 +5,100 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.4 - 2026-12-08
+
+### Added
+
+- `Nimbus\Database\EntityFields`: the column name of each field of an Arcano role (`columns()`, `column()`) and the floor of credential field names that nimbus-admin never shows or edits and nimbus-audit never records (`SECRETS`, `isSecret()`, `isSecretField()`). A field matches by its property or its column name, compared lowercase and without `_` or `-`, so `apiToken` and `api_token` are the same name.
+
+## 0.8.3 - 2026-12-08
+
+### Security
+
+- Rate-limit keys group IPv6 addresses by prefix: the `AuthRoutes` throttle, the default key of `RateLimitMiddleware` and the per-client key of `throttle()` use `ClientIpResolver::rateLimitKey()` instead of the full address. A client that rotates addresses inside its own IPv6 network (a /64 has 2^64 of them) no longer gets a fresh limit for each address.
+- When `MemoryRateLimitStore` or `SharedTableRateLimitStore` is full, a new key takes the place of the idle buckets and then of the least recently used ones, at least 1/64 of the store at a time. A warning is logged, at most once a minute and without client addresses, when buckets still in use are dropped. A full store used to answer 429 to every new client.
+
+### Added
+
+- `ClientIpResolver::rateLimitKey()` and the resolver's `ipv6Prefix` option (32 to 128 bits, 56 by default): the client as a rate-limit key, an IPv4 address as is and an IPv6 address as its network (`2001:db8:ab:cd00::/56`). IPv4 addresses written as IPv6 (`::ffff:192.0.2.1`, `64:ff9b::192.0.2.1`) count as the IPv4 address.
+
+### Fixed
+
+- `composer verify` failed on PHP 8.5 and later with three public API changes
+  that did not exist (`Session::current()`, `Session::enter()`,
+  `Translator::default()`). Reflection on PHP 8.5 reports `self` and `parent`
+  as class names where PHP 8.4 reports the keywords. `bin/api-compat` now
+  records a type naming the declaring class as `self` and `parent` as the
+  parent class name on every PHP version, and reads baselines written either
+  way. `api-surface.json` changes in one entry (`TaggedCache::tags()` returns
+  `self`); the public API does not change.
+
+## 0.8.2 - 2026-12-08
+
+### Security
+
+- `ArcanoManager::select()` did not apply the scope of a scoped role (`scopeRole()`, which
+  `pushinbr/nimbus-tenancy` uses to protect tenant roles). The scope filtered `repository()`
+  queries and relation loads, but not `select()`, the query API of the docs, nor the lookups of
+  `firstOrCreate()`, `createOrFirst()` and `updateOrCreate()`, which go through it. Every
+  `select()` of a scoped role now runs under its scope.
+
+## 0.8.1 - 2026-12-02
+
+Generic extension points for the auth packages (`pushinbr/nimbus-permission`,
+`pushinbr/nimbus-2fa`, `pushinbr/nimbus-audit`). Additive: nothing changes for
+applications that do not use them.
+
+### Added
+
+- `App::aliasMiddleware()` and `Routing\MiddlewareAliases`: route and group middleware written as `name:a,b` strings (`role:admin`), resolved through a factory per alias.
+- `Database\EntityObserver`, `EntityChange` and `EntityChangeType` with `ArcanoManager::observe()`: observers see the entities written through `entityManager()` (created, updated with the changed fields, deleted) after each successful run, inside the caller's transaction.
+- `AuthRoutes(extensions: [...])`: `AuthRouteExtension`s registered under the account path itself, besides the `$social` one under `/oauth`.
+
+## 0.8.0 - 2026-12-02
+
+Lean core: the optional integrations leave `pushinbr/nimbus` for their own
+packages, with the same namespaces and class names. An application adds the
+packages it uses (`composer require pushinbr/nimbus-x`) or `pushinbr/nimbus-full`
+for everything; [UPGRADE.md](UPGRADE.md) lists the moves and the
+`vendor/bin/nimbus-packages` check that finds them in an application.
+
+### Moved (breaking)
+
+| Code | Package |
+| --- | --- |
+| `Nimbus\Admin`, `resources/admin` | `pushinbr/nimbus-admin` |
+| `Nimbus\Broadcasting`, `Nimbus\Testing\Broadcast`, `TestCase::fakeBroadcasts()` (now the `FakesBroadcasts` trait) | `pushinbr/nimbus-broadcasting` |
+| `Nimbus\Notifications\Push` | `pushinbr/nimbus-notifications-push` |
+| `Nimbus\Notifications\Webhook` | `pushinbr/nimbus-notifications-webhook` |
+| `Nimbus\OpenApi`, `App::openApi()` (now `OpenApiGenerator::forApp($app)`) | `pushinbr/nimbus-openapi` |
+| `Nimbus\Profiler` | `pushinbr/nimbus-profiler` |
+| `Nimbus\Sentry` | `pushinbr/nimbus-sentry` |
+| `Nimbus\Telemetry` | `pushinbr/nimbus-otel` |
+| `Nimbus\Auth\OAuth`, `Nimbus\Redis\RedisOAuthStateStore` | `pushinbr/nimbus-socialite` |
+| `Nimbus\View`, `view()`, `bin/nimbus-views` | `pushinbr/nimbus-view` |
+| `Nimbus\Redis`, `Jobs\RedisJobQueue`, `Scheduling\RedisSchedulerLock` | `pushinbr/nimbus-redis` |
+| `Nimbus\Tenancy`, `Middleware\ResolveTenantMiddleware`, `Database\ArcanoTenantScope`, `Database\ArcanoTenantMapper`, `ArcanoManager::protectTenant()` (now `ArcanoTenancy::protect()`) | `pushinbr/nimbus-tenancy` |
+
+### Added
+
+- Extension points the packages use, open to any package: `Events\EventHook` and
+  `Events\EventHooks` (run after the listeners of every dispatched event),
+  `Auth\AuthRouteExtension` (routes under `AuthRoutes`' `/oauth`), `App::router()`
+  (read the route table), `ArcanoManager::scopeRole()` (scope and mapper of a role) and
+  `ArcanoManager::container()`.
+- `Notification::notRenderable()` is public, for channels in other packages.
+- `benchmarks/boot.php`: boot time, memory and OPcache footprint of a worker.
+
+### Changed
+
+- `Notification` no longer declares `toPush()` and `toWebhook()`: the push and webhook
+  channels call them when the notification defines them, as Laravel does.
+- `AuthRoutes`' `$social` parameter takes any `AuthRouteExtension` (`SocialLogin` is one).
+- The suggestions of `composer.json` point to the packages; `league/oauth2-client`,
+  `open-telemetry/*`, `pusher/pusher-php-server` and `sentry/sentry` left the dev
+  dependencies.
+
 ## 0.7.0 - 2026-11-24
 
 Second round of fixes from the 2026-11-20 security audit.

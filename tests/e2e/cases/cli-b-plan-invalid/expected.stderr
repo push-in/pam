@@ -1,0 +1,8 @@
+× ERROR [PAM-E005] invalid pam.toml: TOML parse error at line 5, column 1
+  |
+5 | workerz = 2
+  | ^^^^^^^
+unknown field `workerz`, expected one of `kind_code`, `script`, `workers`, `cwd`, `arguments`, `php_extensions`, `php_extension_profile`, `autostart`, `env_file`, `shutdown_timeout_millis`, `health_check_url`, `health_check_interval_millis`, `health_check_timeout_millis`, `health_check_start_period_millis`, `health_check_failure_threshold`, `auto_restart`, `restart_delay_millis`, `restart_backoff_max_millis`, `max_unstable_restarts`, `min_uptime_millis`, `memory_warning_bytes`, `task_warning_count`, `memory_max_bytes`, `task_max_count`
+
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help

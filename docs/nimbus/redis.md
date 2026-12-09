@@ -1,5 +1,7 @@
 # Redis, cache de resposta, rate limit e idempotência
 
+> Pacote `pushinbr/nimbus-redis` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-redis`. Namespaces e classes não mudaram.
+
 ## Conexão
 
 `Nimbus\Redis\RedisPool` usa o cliente Redis não bloqueante do PAM. Cada comando pega uma conexão ociosa do pool, então Fibers de requisições diferentes nunca dividem um socket no meio de um comando. No máximo `maxIdle` conexões (16 por padrão) ficam abertas entre requisições.
@@ -54,7 +56,7 @@ $router->post('login', LoginController::class)->throttle(3, 1);      // throttle
 $router->middleware('throttle:buck')->group(function ($router) { ... });
 ```
 
-- `throttle($tentativas, $minutos)` conta por principal autenticado ou IP do cliente, separado por rota.
+- `throttle($tentativas, $minutos)` conta por rota e por principal autenticado ou, sem principal, por cliente: o IPv4, ou a rede IPv6 /56 ([Limite por cliente](./autenticacao.md#limite-por-cliente)). Um `ClientIpResolver` registrado no container define o prefixo e os proxies confiáveis.
 - `Limit::none()` libera a requisição; `->response(fn (Request $r, Response $res, array $headers) => ...)` troca a resposta do `429`.
 - Acima do limite sai um `HttpException` `429` (`RateLimited`), no formato do renderer do app (`{"message": "Too Many Attempts."}` com o `LaravelErrorRenderer`).
 - Os contadores ficam no `Repository` de cache que o container tiver (`instance(Repository::class, ...)`), senão no `Cache::repository()`. Com `RedisCacheStore`, o limite vale para todos os workers e servidores.
@@ -78,7 +80,19 @@ $app->middleware(new RateLimitMiddleware(
 ));
 ```
 
-Cada consumo é um script Lua atômico. Atrás de proxy, passe um `keyResolver` que só confie no proxy que você configurou.
+Cada consumo é um script Lua atômico. Sem `keyResolver`, a chave é o cliente de `REMOTE_ADDR` por `ClientIpResolver::rateLimitKey()`: o IPv4, ou a rede IPv6 /56. Fora do PAM, atrás de proxy, use um resolver que só confie no proxy que você configurou:
+
+```php
+use Nimbus\Http\ClientIpResolver;
+
+$throttle = new RateLimitMiddleware(
+    requestsPerSecond: 20,
+    burst: 40,
+    keyResolver: (new ClientIpResolver(['10.0.0.0/8']))->rateLimitKey(...),
+);
+```
+
+O store em memória, padrão do middleware, guarda até `maxBuckets` (65.536). Cheio, descarta os buckets ociosos e depois os usados há mais tempo, e avisa no log, no máximo uma vez por minuto, quando descarta buckets ainda em uso.
 
 Em rotas de login e cadastro, um limite por rota:
 

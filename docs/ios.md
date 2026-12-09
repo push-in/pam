@@ -18,7 +18,7 @@ pam doctor
 pam build
 ```
 
-O doctor valida Xcode, command-line tools, os targets Rust Apple e os
+O doctor valida Xcode, command-line tools (clang) e os
 XCFrameworks verificados do PHP Embed e do engine PAM. Para construir esses
 artefatos a partir das fontes verificadas:
 

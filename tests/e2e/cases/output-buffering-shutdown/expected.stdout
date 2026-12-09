@@ -1,0 +1,7 @@
+1 plain
+2 BUFFERED AND UPPERCASED
+[3 captured]
+7 left open at exit
+4 shutdown first
+5 shutdown second (level 1)
+6 destructor

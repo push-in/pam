@@ -1,0 +1,57 @@
+# The loopback peer is a trusted proxy: the client is the rightmost
+# untrusted X-Forwarded-For entry.
+GET /ip
+request-header X-Forwarded-For: 203.0.113.5
+status 200
+body 203.0.113.5
+
+GET /ip
+request-header X-Forwarded-For: 6.6.6.6, 198.51.100.4, 10.1.2.3
+status 200
+body 198.51.100.4
+
+GET /ip
+request-header X-Forwarded-For: 192.0.2.1:4711
+status 200
+body 192.0.2.1
+
+# A forged left entry cannot win; an invalid entry stops at the last trusted hop.
+GET /ip
+request-header X-Forwarded-For: unknown, 10.9.9.9
+status 200
+body 10.9.9.9
+
+GET /ip
+request-header X-Forwarded-For: <script>
+status 200
+body 127.0.0.1
+
+# Two requests per second per client: the third one is limited.
+GET /ip
+request-header X-Forwarded-For: 203.0.113.77
+status 200
+body 203.0.113.77
+
+GET /ip
+request-header X-Forwarded-For: 203.0.113.77
+status 200
+
+GET /ip
+request-header X-Forwarded-For: 203.0.113.77
+status 429
+body {"error":"Too Many Requests","message":"rate limit exceeded"}
+header retry-after: 1
+header content-type: application/json
+
+# Another client keeps its own bucket.
+GET /ip
+request-header X-Forwarded-For: 203.0.113.78
+status 200
+body 203.0.113.78
+
+SLEEP 1100
+
+GET /ip
+request-header X-Forwarded-For: 203.0.113.77
+status 200
+body 203.0.113.77

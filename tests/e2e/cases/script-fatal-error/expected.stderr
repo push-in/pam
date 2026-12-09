@@ -1,0 +1,3 @@
+PHP Fatal error:  Cannot redeclare function twice() (previously declared in <CASE>/fatal.php:3) in <CASE>/fatal.php on line 4
+Stack trace:
+#0 {main}

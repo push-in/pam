@@ -1,0 +1,4 @@
+public function summary(): string
+    {
+        return ($this->name === '' ? 'Nobody' : $this->name).' · '.$this->plan.' · '.($this->notifications ? 'notifications on' : 'notifications off').' · '.$this->volume.'%';
+    }

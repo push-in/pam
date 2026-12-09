@@ -152,7 +152,7 @@ public function test_checkout(): void
 | --- | --- | --- | --- |
 | `Queue::fake()` | `fakeQueue()` | `JobDispatcher` | `assertPushed($job, $callback ou $vezes)`, `assertPushedTimes`, `assertNotPushed`, `assertNothingPushed`, `assertListenerQueued` |
 | `Event::fake($only)` | `fakeEvents($only)` | `EventDispatcher` | `assertDispatched`, `assertDispatchedTimes`, `assertNotDispatched`, `assertNothingDispatched`, `assertListening` ([Eventos](./eventos.md#testes)) |
-| `Broadcast::fake()` | `fakeBroadcasts()` | driver do `BroadcastManager` | `assertBroadcast`, `assertNotBroadcast`, `assertNothingBroadcast` |
+| `Broadcast::fake()` (`pushinbr/nimbus-broadcasting`) | `fakeBroadcasts()` (trait `FakesBroadcasts`) | driver do `BroadcastManager` | `assertBroadcast`, `assertNotBroadcast`, `assertNothingBroadcast` |
 | `Mail::fake()` | `fakeMail()` | `Mailer` e `TransportInterface` | `assertSent`, `assertSentTo`, `assertNotSent`, `assertSentCount`, `assertNothingSent` ([E-mail](./email.md#testes)) |
 | `Storage::fake($disco)` | `fakeStorage($disco)` | o disco, por um diretório temporário apagado no fim | `Disk::assertExists($caminhos, $conteúdo)`, `Disk::assertMissing` |
 | `Http::fake($stubs)` | `fakeHttp($stubs)` | transporte do cliente HTTP | `assertSent`, `assertNotSent`, `assertSentCount`, `assertNothingSent` ([Cliente HTTP](./http-client.md#testes)) |

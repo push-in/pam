@@ -44,6 +44,91 @@ validate_map() {
             and (.description | length > 0)
         )
     ' "${package_map}" >/dev/null || fail "packages/packages.json is invalid"
+
+    # The mirror workflows map each deploy key explicitly instead of indexing
+    # secrets dynamically, so a new package needs its secret listed there.
+    local secret workflow
+    for secret in $(jq -r '.packages[].deploySecret' "${package_map}"); do
+        for workflow in composer-packages.yml composer-package-release.yml; do
+            grep -Fq "matrix.deploySecret == '${secret}' && secrets.${secret}" \
+                "${repository_root}/.github/workflows/${workflow}" ||
+                fail "${workflow} does not map deploy secret ${secret}"
+        done
+    done
+    if grep -Fq 'secrets[' "${repository_root}"/.github/workflows/*.yml; then
+        fail "workflows must reference secrets explicitly, not with secrets[...]"
+    fi
+
+    # Each mirror has its own SemVer line. The PAM release tag selects the
+    # monorepo commit to split; it must never become a mirror tag (the PAM
+    # withdrawn v3.0.0 tag once tagged every 0.x Nimbus mirror v3.0.0).
+    local bulk_workflow="${repository_root}/.github/workflows/composer-packages.yml"
+    grep -Fq 'refs/tags/${PACKAGE_TAG}' "${bulk_workflow}" ||
+        fail "composer-packages.yml must tag each mirror with its own package version"
+    if grep -Eq 'refs/tags/(\$\{?(RELEASE_TAG|release_tag)|\$\{\{ *(inputs|needs)[.a-z_]*release_tag)' "${bulk_workflow}"; then
+        fail "composer-packages.yml must never push the PAM release tag to a mirror"
+    fi
+}
+
+# vX.Y.Z of the first dated release heading of the package changelog: the
+# package's own version, the same one `pam init` offers for packages/*.
+package_version() {
+    local package_name=$1
+    local package_path
+    package_path=$(package_field "${package_name}" path)
+    local changelog="${repository_root}/${package_path}/CHANGELOG.md"
+    test -f "${changelog}" ||
+        fail "${package_name} has no ${package_path}/CHANGELOG.md to read its version from"
+
+    local version
+    version=$(
+        sed -n -E 's/^## \[?v?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)\]? - [0-9]{4}-[0-9]{2}-[0-9]{2}$/\1/p' \
+            "${changelog}" | head -n 1
+    )
+    test -n "${version}" ||
+        fail "${package_name} changelog has no dated release heading"
+    printf 'v%s\n' "${version}"
+}
+
+# The bulk matrix: every package with the tag of its own version.
+release_matrix() {
+    validate_map
+    local entries='[]' package_name tag
+    for package_name in $(jq -r '.packages[].name' "${package_map}"); do
+        tag=$(package_version "${package_name}")
+        validate_package_tag "${package_name}" "${tag}" >/dev/null
+        entries=$(
+            jq -c \
+                --arg package_name "${package_name}" \
+                --arg tag "${tag}" \
+                --slurpfile map "${package_map}" \
+                '. + [$map[0].packages[] | select(.name == $package_name) | . + {tag: $tag}]' \
+                <<<"${entries}"
+        )
+    done
+    printf '%s\n' "${entries}"
+}
+
+# Dry run of a bulk publication: which mirror gets which tag. With
+# --remote, versions a mirror already has are reported as skipped.
+release_plan() {
+    local check_remote=${1:-}
+    local owner matrix
+    owner=$(jq -er '.owner' "${package_map}")
+    matrix=$(release_matrix)
+    printf '| Package | Mirror | Tag | Action |\n|---|---|---|---|\n'
+    while IFS=$'\t' read -r package_name repository_name tag; do
+        local action=publish
+        if test "${check_remote}" = --remote; then
+            require_command git
+            if git ls-remote --exit-code --tags \
+                "https://github.com/${owner}/${repository_name}.git" \
+                "refs/tags/${tag}" >/dev/null 2>&1; then
+                action='skip (exists)'
+            fi
+        fi
+        printf '| %s | %s | %s | %s |\n' "${package_name}" "${repository_name}" "${tag}" "${action}"
+    done < <(jq -r '.[] | [.name, .repository, .tag] | @tsv' <<<"${matrix}")
 }
 
 validate_packages() {
@@ -121,27 +206,22 @@ validate_release_tag() {
     [[ "${release_tag}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]] ||
         fail "release tag must use SemVer with a v prefix: ${release_tag}"
 
+    # The C core is the only implementation: c/src/pamc.h holds the version
+    # `pam --version` prints, and the PHP tooling repeats it.
     local runtime_version
-    runtime_version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "${repository_root}/Cargo.toml" | head -n 1)
-    test -n "${runtime_version}" || fail "unable to read the runtime version from Cargo.toml"
+    runtime_version=$(sed -n 's/^#define PAMC_VERSION "\([^"]*\)"$/\1/p' "${repository_root}/c/src/pamc.h" | head -n 1)
+    test -n "${runtime_version}" || fail "unable to read PAMC_VERSION from c/src/pamc.h"
     test "v${runtime_version}" = "${release_tag}" ||
-        fail "tag ${release_tag} does not match Cargo.toml version ${runtime_version}"
+        fail "tag ${release_tag} does not match PAMC_VERSION ${runtime_version}"
 
-    local lock_version
-    lock_version=$(
-        awk '
-            $0 == "name = \"pam\"" {
-                getline
-                value = $0
-                sub(/^version = \"/, "", value)
-                sub(/\"$/, "", value)
-                print value
-                exit
-            }
-        ' "${repository_root}/Cargo.lock"
-    )
-    test "${lock_version}" = "${runtime_version}" ||
-        fail "Cargo.lock PAM version ${lock_version} does not match ${runtime_version}"
+    local tooling_version
+    tooling_version=$(sed -n "s/^ *public const CURRENT = '\([^']*\)';$/\1/p" "${repository_root}/c/cli/src/Version.php" | head -n 1)
+    test "${tooling_version}" = "${runtime_version}" ||
+        fail "c/cli/src/Version.php CURRENT ${tooling_version} does not match ${runtime_version}"
+    local scaffold_version
+    scaffold_version=$(sed -n "s/^ *private const PAM_VERSION = '\([^']*\)';$/\1/p" "${repository_root}/c/cli/src/Init/Scaffold.php" | head -n 1)
+    test "${scaffold_version}" = "${runtime_version}" ||
+        fail "c/cli/src/Init/Scaffold.php PAM_VERSION ${scaffold_version} does not match ${runtime_version}"
 
     local release_heading="## ${runtime_version} - "
     grep -Eq "^${release_heading}[0-9]{4}-[0-9]{2}-[0-9]{2}$" \
@@ -247,8 +327,17 @@ command_name=${1:-}
 case "${command_name}" in
     matrix)
         require_command jq
-        validate_map
-        jq -c '.packages' "${package_map}"
+        release_matrix
+        ;;
+    package-version)
+        test "$#" -eq 2 || fail "usage: $0 package-version <composer-package>"
+        require_command jq
+        package_version "$2"
+        ;;
+    plan)
+        test "$#" -le 2 || fail "usage: $0 plan [--remote]"
+        require_command jq
+        release_plan "${2:-}"
         ;;
     package-matrix)
         test "$#" -eq 2 || fail "usage: $0 package-matrix <composer-package>"
@@ -278,6 +367,6 @@ case "${command_name}" in
         verify_split "$2" "$3"
         ;;
     *)
-        fail "usage: $0 {matrix|package-matrix|validate|validate-tag|validate-package-tag|split|verify-split}"
+        fail "usage: $0 {matrix|package-version|plan|package-matrix|validate|validate-tag|validate-package-tag|split|verify-split}"
         ;;
 esac

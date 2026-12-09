@@ -35,7 +35,10 @@ final class HashAndCryptTest extends TestCase
         self::assertNotSame($payload, $crypt->encrypt('card 4242'));
         self::assertSame('card 4242', $crypt->decrypt($payload));
 
-        $tampered = substr($payload, 0, -2) . (str_ends_with($payload, 'A') ? 'B' : 'A') . substr($payload, -1);
+        // Change the second-to-last character to a different one (checking
+        // the last character instead left the payload intact 1 time in 64).
+        $tampered = substr($payload, 0, -2) . ($payload[-2] === 'A' ? 'B' : 'A') . substr($payload, -1);
+        self::assertNotSame($payload, $tampered);
         $this->expectException(DecryptException::class);
         $crypt->decrypt($tampered);
     }

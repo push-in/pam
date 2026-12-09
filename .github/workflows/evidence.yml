@@ -59,10 +59,9 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: push-in/pam-native
-          ref: 2f33d0c44707b9a527cd458f12f51138934ddc44
+          ref: 766dfb0bcd53bc94f13580742485b9f617713201
           path: pam-native
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
@@ -74,14 +73,9 @@ jobs:
           node-version: '22.22.0'
           cache: npm
           cache-dependency-path: benchmarks/process-manager/pm2/package-lock.json
-      - name: Install benchmark system dependencies
-        run: |
-          .github/scripts/add-ondrej-php-ppa.sh
-          sudo apt-get update
-          sudo apt-get install -y libphp8.5-embed php8.5-dev php8.5-sqlite3 wrk
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: evidence-${{ env.PAM_EVIDENCE_SUITE_ID }}
+      - name: Install the C toolchain and the PHP Embed SDK
+        timeout-minutes: 15
+        run: .github/scripts/install-c-build-deps.sh
       - name: Preflight locked benchmark dependencies
         run: composer install --working-dir=packages/octane --dry-run --no-interaction --prefer-dist
       - name: Install locked benchmark dependencies
@@ -104,7 +98,7 @@ jobs:
         working-directory: benchmarks/process-manager/pm2
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build the measured release binary
-        run: cargo build --locked --release
+        run: scripts/build-c.sh
       - name: Run selected evidence suite
         run: |
           case "${PAM_EVIDENCE_SUITE_ID}" in

@@ -1,0 +1,66 @@
+╭────────────────────────────────────────────────────────────╮
+│  PAM  /  PHP ALWAYS IN MEMORY <VERSION>│
+│  Persistent PHP runtime <IMPLEMENTATION>│
+╰────────────────────────────────────────────────────────────╯
+
+USAGE
+  pam <command> [options]
+  pam --json-errors <command> [options]
+  pam <script.php> [arguments...]
+  pam -r <code> [arguments...]
+
+RUNTIME
+  dev [script.php]                Watch files and reload the application
+  start [script.php]              Run a supervised multi-worker cluster
+  exec <script.php>               Execute a PHP script explicitly
+  composer [args...]              Run the embedded Composer toolchain
+  extensions [path]               Explain a locked Composer PHP extension profile
+  test [path]                     Run Pest or PHPUnit inside Pam
+  up [script.php]                 Start and detach a managed application
+  plan [pam.toml]                 Preview declarative reconciliation safely
+  apply [pam.toml]                Reconcile declarative applications
+  ps | logs | monit               Operate and observe managed applications
+
+OBSERVE
+  doctor [path]                   Validate PHP, Composer, and runtime compatibility
+  inspect [index.php]             Print runtime capabilities as JSON
+  routes [index.php]              Print registered routes as JSON
+  diagnostics [index.php]         Print the complete runtime snapshot
+  support [path]                  Create a bounded redacted support report
+  heap | fibers | connections     Inspect one diagnostics subsystem
+  profile | trace                 Capture profiling or trace diagnostics
+  top [admin-url] [--json]        Stream live runtime metrics or NDJSON diagnostics
+  dashboard [output.html]         Create a private manager health dashboard
+  dashboard:start|status|stop     Operate the authenticated local live dashboard
+  monit:history [name] [--json]   Inspect bounded process resource history
+  benchmark <url>                 Measure throughput and latency
+
+PROJECT
+  new | init [directory]          Create a guided PAM project
+  info                            Describe the current project and active toolchain
+  packages                        Explore official ecosystem capabilities
+  add | remove <capability>       Manage an official capability
+  add | remove target <name>      Change the targets of a PAM Native app (android, ios, android-tv)
+  make:*                          Generate project-native source files
+  format | lint                   Format and statically validate project code
+  outdated                        Inspect direct dependency updates
+  commands                        List application and package commands
+  editor:install [editor]         Install or print PAM language-editor integration
+
+SHIP
+  build [directory]               Build a self-contained production bundle
+  package                         Create a signed platform distributable
+  sign                            Validate release-signing configuration
+  release [--check]               Run every local release gate
+  production certify              Run the product-specific production certification suite
+  distribution:verify <manifest>  Verify signed clean-host evidence offline
+  distribution:sign <draft>       Sign validated clean-host evidence
+  desktop <command>               Develop and diagnose a Pam Desktop app
+  mobile <command>                Build, run, profile, and extend a native app
+
+DISCOVER
+  pam help <command>        Show focused help and examples
+  pam --version             Print the installed version
+  pam self-update           Install the latest verified release
+
+Color: automatic in terminals · NO_COLOR=1 or PAM_COLOR=never disables it

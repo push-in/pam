@@ -1,13 +1,25 @@
 #!/bin/sh
+# Packages the macOS release archive of the C `pam`:
+#
+#   pam-<version>-macos-<arch>/
+#     bin/pam            the C core (rpath @loader_path/../lib)
+#     bin/pam-run, bin/php   launchers (regular files: installers refuse links)
+#     lib/libphp.dylib   the verified PHP embed SDK (extensions and OpenSSL inside)
+#     etc/php.ini, etc/conf.d/
+#     share/pam/{cli,cli-text,runtime,native,update-authority.json,install.sh}
+#
+# <pam-build> is the C build directory (c/build after
+# `make -C c PHP_DIST=<php-sdk> PHP_INCLUDE=<php-sdk>/include/php`), <php-sdk>
+# the runtime/macos/<id> directory runtime-builder/ios/build.sh made.
 
 set -eu
 
 test "$#" -eq 5 || {
-    echo "Usage: package-runtime-macos.sh <pam-binary> <php-sdk> <version> <target> <output-directory>" >&2
+    echo "Usage: package-runtime-macos.sh <pam-build> <php-sdk> <version> <target> <output-directory>" >&2
     exit 64
 }
 
-pam_binary=$1
+pam_build=$1
 php_sdk=$2
 pam_version=$3
 pam_target=$4
@@ -15,10 +27,16 @@ output_directory=$5
 package="pam-${pam_version}-${pam_target}"
 package_root="${output_directory}/${package}"
 
-test -x "${pam_binary}" || {
-    echo "PAM binary is not executable: ${pam_binary}" >&2
+test -x "${pam_build}/bin/pam" || {
+    echo "PAM binary is not executable: ${pam_build}/bin/pam" >&2
     exit 66
 }
+for generated in cli/bin/pam-cli.php cli-text update-authority.json install.sh; do
+    test -e "${pam_build}/share/pam/${generated}" || {
+        echo "The C build is incomplete: share/pam/${generated} is missing from ${pam_build}." >&2
+        exit 66
+    }
+done
 test -f "${php_sdk}/lib/libphp.dylib" || {
     echo "The verified macOS PHP Embed library is missing from ${php_sdk}." >&2
     exit 69
@@ -27,23 +45,33 @@ test -f runtime/catalog.json || {
     echo "PAM runtime catalog is missing from the release checkout." >&2
     exit 66
 }
-test -f pam-native/Cargo.toml || {
+test -f pam-native/composer.json || {
     echo "PAM Native SDK source is missing from the release checkout." >&2
     exit 66
 }
 
+rm -rf "${package_root}"
 mkdir -p \
     "${package_root}/bin" \
     "${package_root}/etc/conf.d" \
     "${package_root}/lib" \
     "${package_root}/share/pam/native" \
     "${package_root}/share/pam/runtime"
-cp "${pam_binary}" "${package_root}/bin/pam"
+
+cp "${pam_build}/bin/pam" "${package_root}/bin/pam"
 cp "${php_sdk}/lib/libphp.dylib" "${package_root}/lib/libphp.dylib"
-cp runtime/catalog.json "${package_root}/share/pam/runtime/catalog.json"
-# Where pam-native downloads each verified iOS PHP runtime (URL + SHA-256);
-# the macOS slot itself stays empty.
-cp runtime/ios-runtimes.json "${package_root}/share/pam/runtime/ios-runtimes.json"
+
+# share/pam of the build links into the checkout: copy what it points at.
+cp -RL "${pam_build}/share/pam/cli" "${package_root}/share/pam/cli"
+rm -rf "${package_root}/share/pam/cli/tests"
+cp -RL "${pam_build}/share/pam/cli-text" "${package_root}/share/pam/cli-text"
+cp "${pam_build}/share/pam/update-authority.json" "${pam_build}/share/pam/install.sh" "${package_root}/share/pam/"
+# The PHP runtime prelude, the catalog and where pam-native downloads each
+# verified iOS PHP runtime (URL + SHA-256); the macOS slot itself stays empty.
+cp runtime/*.php runtime/catalog.json runtime/ios-runtimes.json "${package_root}/share/pam/runtime/"
+if test -d runtime/ios; then
+    cp -R runtime/ios "${package_root}/share/pam/runtime/ios"
+fi
 
 cat > "${package_root}/etc/php.ini" <<'EOF'
 expose_php=Off
@@ -55,10 +83,6 @@ zend.assertions=-1
 ; macOS ships this bundle, so HTTPS from PHP verifies on a fresh Mac.
 openssl.cafile=/etc/ssl/cert.pem
 EOF
-
-if test -d runtime/ios; then
-    cp -R runtime/ios "${package_root}/share/pam/runtime/ios"
-fi
 
 tar \
     --exclude='./target' \
@@ -75,10 +99,13 @@ tar \
     -C pam-native -cf - . |
     tar -C "${package_root}/share/pam/native" -xf -
 
+# The launchers pin the install root like the Linux ones (and the old Rust
+# launcher): PAM_HOME, PAM_EXTENSION_DIR, PHPRC and PATH, plus
+# PAM_PHP_INI_SCAN_DIR appended to the bundled conf.d. bin/pam finds lib/
+# through its rpath.
 cat > "${package_root}/bin/pam-run" <<'EOF'
 #!/bin/sh
 set -eu
-
 launcher=$0
 while test -L "${launcher}"; do
     launcher_directory=$(CDPATH= cd -- "$(dirname -- "${launcher}")" && pwd)
@@ -88,10 +115,9 @@ while test -L "${launcher}"; do
         *) launcher=${launcher_directory}/${launcher_target} ;;
     esac
 done
-launcher_directory=$(CDPATH= cd -- "$(dirname -- "${launcher}")" && pwd)
-pam_install_root=$(CDPATH= cd -- "${launcher_directory}/.." && pwd)
+pam_install_root=$(CDPATH= cd -- "$(dirname -- "${launcher}")/.." && pwd)
 export PAM_HOME="${pam_install_root}/share/pam"
-export DYLD_LIBRARY_PATH="${pam_install_root}/lib${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
+export PAM_EXTENSION_DIR="${pam_install_root}/lib/php/extensions"
 export PHPRC="${pam_install_root}/etc/php.ini"
 export PHP_INI_SCAN_DIR="${pam_install_root}/etc/conf.d${PAM_PHP_INI_SCAN_DIR:+:${PAM_PHP_INI_SCAN_DIR}}"
 export PATH="${pam_install_root}/bin:${PATH}"
@@ -101,6 +127,13 @@ chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
 cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
 
 cp LICENSE LICENSING.md README.md "${package_root}/"
+
+if find "${package_root}" -type l -print -quit | grep -q .; then
+    echo "The package must not contain symbolic links (installers refuse them)." >&2
+    find "${package_root}" -type l >&2
+    exit 70
+fi
+
 tar -C "${output_directory}" -czf "${output_directory}/${package}.tar.gz" "${package}"
 (
     cd "${output_directory}"

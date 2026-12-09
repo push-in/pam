@@ -1,0 +1,374 @@
+/*
+ * Worker process: configuration, listening socket and the event loop that
+ * drives the HTTP transports. Process supervision lives in cluster.c.
+ *
+ * Shutdown: SIGTERM/SIGINT stop accepting, mark PHP as draining
+ * (pam_draining()), let in-flight requests finish (bounded by the request
+ * timeout), then exit. A second signal exits at once.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <malloc.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "pamc.h"
+#include "http1.h"
+#include "loop.h"
+#include "request.h"
+#include "hooks.h"
+
+static pamc_server_config cfg;
+static volatile int stop_loop;
+static volatile sig_atomic_t signals_received;
+static int listen_fd = -1;
+static pamc_watch listen_watch;
+static pamc_timer tick_timer;
+static pamc_timer accept_timer; /* re-arms the listener after EMFILE & co. */
+static bool accept_paused;      /* maxConnections reached: new connections wait in the kernel queue */
+static uint64_t drain_deadline;
+unsigned pamc_worker_index;
+unsigned pamc_worker_count;
+
+int pamc_server_config_parse(const char *json, size_t length, pamc_server_config *config)
+{
+    memset(config, 0, sizeof *config);
+    uint64_t value;
+    if (!pamc_json_string(json, length, "host", config->host, sizeof config->host)) {
+        snprintf(config->host, sizeof config->host, "127.0.0.1");
+    }
+    if (!pamc_json_u64(json, length, "port", &value) || value == 0 || value > 65535) {
+        return -1;
+    }
+    config->port = (uint16_t) value;
+    config->max_body_bytes = pamc_json_u64(json, length, "maxBodyBytes", &value) ? value : 2u * 1024u * 1024u;
+    config->max_header_bytes = pamc_json_u64(json, length, "maxHeaderBytes", &value) ? value : 32u * 1024u;
+    config->max_headers = pamc_json_u64(json, length, "maxHeaders", &value) ? value : 100;
+    config->request_timeout_ms = pamc_json_u64(json, length, "requestTimeoutMs", &value) ? value : 30000;
+    config->header_read_timeout_ms = pamc_json_u64(json, length, "headerReadTimeoutMs", &value) ? value : 10000;
+    config->body_read_timeout_ms = pamc_json_u64(json, length, "bodyReadTimeoutMs", &value) ? value : 30000;
+    /* 0 means unlimited (bounded by RLIMIT_NOFILE) */
+    config->max_connections = pamc_json_u64(json, length, "maxConnections", &value) && value > 0 ? value : SIZE_MAX;
+    config->max_response_bytes = pamc_json_u64(json, length, "maxResponseBytes", &value) ? value : 256u * 1024u * 1024u;
+    config->max_response_chunk_bytes = pamc_json_u64(json, length, "maxResponseChunkBytes", &value) ? value : 1024u * 1024u;
+    config->max_concurrent_requests = pamc_json_u64(json, length, "maxConcurrentRequests", &value) && value > 0 ? value : 4096;
+    config->max_inflight_body_bytes = pamc_json_u64(json, length, "maxInflightBodyBytes", &value) ? value : 0;
+    const char *inflight = getenv("PAM_MAX_INFLIGHT_BODY_BYTES");
+    if (inflight != NULL && *inflight != '\0') {
+        config->max_inflight_body_bytes = (size_t) strtoull(inflight, NULL, 10);
+    }
+    if (config->max_header_bytes < 1024) {
+        config->max_header_bytes = 1024;
+    }
+    const char *workers = getenv("PAM_WORKERS");
+    config->workers = workers != NULL ? (unsigned) strtoul(workers, NULL, 10) : 0;
+    return 0;
+}
+
+int pamc_server_listen_socket(const pamc_server_config *config)
+{
+    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE | AI_NUMERICSERV};
+    struct addrinfo *addresses = NULL;
+    char port[8];
+    snprintf(port, sizeof port, "%u", config->port);
+    const char *host = strcmp(config->host, "localhost") == 0 ? "127.0.0.1" : config->host;
+    int rc = getaddrinfo(host, port, &hints, &addresses);
+    if (rc != 0) {
+        fprintf(stderr, "pam: cannot resolve %s: %s\n", config->host, gai_strerror(rc));
+        return -1;
+    }
+    int fd = -1, error = 0;
+    for (struct addrinfo *a = addresses; a != NULL; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, a->ai_protocol);
+        if (fd < 0) {
+            error = errno;
+            continue;
+        }
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+        int defer = 5;
+        setsockopt(fd, IPPROTO_TCP, TCP_DEFER_ACCEPT, &defer, sizeof defer);
+        if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 4096) == 0) {
+            break;
+        }
+        error = errno;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(addresses);
+    if (fd < 0) {
+        fprintf(stderr, "pam: cannot listen on %s:%u: %s\n", config->host, config->port, strerror(error));
+    }
+    return fd;
+}
+
+static void serve_accepted(int fd, const struct sockaddr *address, unsigned address_length)
+{
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    if (!pamc_hook_accept(fd, address, (socklen_t) address_length)
+        && !pamc_http1_accept(fd, address, (socklen_t) address_length, NULL, NULL, "http")) {
+        close(fd);
+    }
+    pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections());
+}
+
+/* A task worker keeps the connections it accepts and serves them once its
+ * backlog is empty: a task served at accept time runs PHP before the next
+ * accept4, so a second task queued behind it could not be placed with an idle
+ * sibling (two tasks of one batch ran in turn). HTTP workers serve each
+ * connection as they accept it. */
+static bool task_worker;
+static struct {
+    int fd;
+    socklen_t address_length;
+    struct sockaddr_storage address;
+} kept[256];
+
+static void on_accept(pamc_watch *watch, uint32_t events)
+{
+    (void) events;
+    size_t count = 0;
+    for (int accepted = 0; accepted < 256; accepted++) {
+        size_t open = pamc_http1_connections() + pamc_hook_connections() + count;
+        if (open >= cfg.max_connections) {
+            /* past the limit connections wait in the kernel queue (or reach a
+             * sibling) instead of running this worker out of descriptors;
+             * pamc_server_connection_closed() resumes accepting */
+            pamc_watch_stop(watch);
+            accept_paused = true;
+            break;
+        }
+        struct sockaddr_storage address;
+        socklen_t address_length = sizeof address;
+#ifdef __APPLE__
+        if (!pamc_cluster_accept_turn((unsigned) open)) {
+            /* a less loaded sibling takes it; look again shortly */
+            pamc_watch_stop(watch);
+            pamc_timer_start(&accept_timer, pamc_now_ms() + 2);
+            break;
+        }
+#endif
+        int fd = accept4(watch->fd, (struct sockaddr *) &address, &address_length, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) {
+                continue;
+            }
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) {
+                /* the pending connection stays in the backlog, so the
+                 * level-triggered listener would wake the loop again at once
+                 * (100% CPU): pause accepting until some resources are back */
+                pamc_watch_stop(watch);
+                pamc_timer_start(&accept_timer, pamc_now_ms() + 100);
+            }
+            break; /* EAGAIN: next readiness event */
+        }
+#ifdef __APPLE__
+        pamc_cluster_accepted();
+#endif
+        pamc_balance_publish(open); /* the kept ones count before they are served */
+        if (pamc_balance_place(fd)) {
+            continue; /* a less loaded sibling serves it */
+        }
+        if (!task_worker) {
+            serve_accepted(fd, (struct sockaddr *) &address, address_length);
+            continue;
+        }
+        kept[count].fd = fd;
+        kept[count].address_length = address_length;
+        memcpy(&kept[count].address, &address, sizeof address);
+        count++;
+    }
+    if (count > 0) {
+        /* busy from now on: siblings (and a task worker's relay) see it */
+        pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections() + count);
+    }
+    for (size_t i = 0; i < count; i++) {
+        serve_accepted(kept[i].fd, (struct sockaddr *) &kept[i].address, kept[i].address_length);
+    }
+}
+
+static void on_accept_timer(pamc_timer *timer)
+{
+    (void) timer;
+    if (listen_fd >= 0 && !accept_paused) {
+        pamc_watch_set(&listen_watch, PAMC_READ);
+    }
+}
+
+/* A connection ended: resume accepting when maxConnections paused it. */
+void pamc_server_connection_closed(void)
+{
+    pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections());
+    if (accept_paused && listen_fd >= 0
+        && pamc_http1_connections() + pamc_hook_connections() < cfg.max_connections) {
+        accept_paused = false;
+        if (!pamc_timer_armed(&accept_timer)) {
+            pamc_watch_set(&listen_watch, PAMC_READ);
+        }
+    }
+}
+
+static void on_signal(int number)
+{
+    (void) number;
+    signals_received++;
+}
+
+static void begin_drain(void)
+{
+    pamc_balance_withdraw();
+#ifdef __APPLE__
+    pamc_cluster_accept_stop();
+#endif
+    if (listen_fd >= 0) {
+        pamc_watch_stop(&listen_watch);
+        close(listen_fd);
+        listen_fd = -1;
+    }
+    pam_php_set_draining(1);
+    pamc_http1_drain();
+    pamc_hook_drain();
+    drain_deadline = pamc_now_ms() + cfg.request_timeout_ms + 1000;
+}
+
+/* Asks this worker to drain and exit (used by --max-requests and reloads). */
+void pamc_server_request_drain(void)
+{
+    if (signals_received == 0) {
+        signals_received = 1;
+    }
+}
+
+/*
+ * After a connection burst ends (10k idle keep-alives, a slowloris wave),
+ * the freed connection structs and read buffers sit in the middle of the
+ * heap and glibc keeps them resident. Once the open count fell 1024 below
+ * its high-water mark, hand the free pages back (checked once a second).
+ */
+static void trim_after_burst(void)
+{
+    static size_t high_water;
+    static unsigned ticks;
+    size_t open = pamc_http1_connections();
+    if (open > high_water) {
+        high_water = open;
+    }
+    if (++ticks < 20) {
+        return;
+    }
+    ticks = 0;
+    if (high_water >= open + 1024) {
+        malloc_trim(0);
+        high_water = open;
+    }
+}
+
+/* Every 50 ms: signals, engine failure, drain progress and heap trimming. */
+static void on_tick(pamc_timer *timer)
+{
+    pamc_cluster_heartbeat();
+#ifdef __APPLE__
+    (void) pamc_cluster_accept_turn((unsigned) (pamc_http1_connections() + pamc_hook_connections()));
+#endif
+    trim_after_burst();
+    pamc_server_connection_closed(); /* connections of the hook transports */
+    if (signals_received >= 2) {
+        stop_loop = 1;
+        return;
+    }
+    if ((signals_received == 1 || pamc_request_engine_failed()) && drain_deadline == 0) {
+        begin_drain();
+    }
+    if (drain_deadline != 0
+        && ((pamc_request_live() == 0 && pamc_http1_connections() + pamc_hook_connections() == 0) || pamc_now_ms() >= drain_deadline)) {
+        stop_loop = 1;
+        return;
+    }
+    pamc_timer_start(timer, pamc_now_ms() + 50);
+}
+
+int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
+{
+    cfg = *config;
+    struct sigaction action = {.sa_handler = on_signal};
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    if (pamc_loop_init() != 0) {
+        return pamc_fail(PAMC_E_SERVER, "cannot create the event loop: %s", strerror(errno));
+    }
+    listen_fd = inherited_fd >= 0 ? inherited_fd : pamc_server_listen_socket(&cfg);
+    if (listen_fd < 0) {
+        pamc_loop_destroy();
+        return PAMC_EX_SOFTWARE;
+    }
+    if (cfg.max_connections != SIZE_MAX) {
+        /* with a connection limit every established connection counts, idle
+         * ones included: the kernel must not hold them back until data comes */
+        int zero = 0;
+        setsockopt(listen_fd, IPPROTO_TCP, TCP_DEFER_ACCEPT, &zero, sizeof zero);
+    }
+    pamc_request_limits limits = {
+        .timeout_ms = cfg.request_timeout_ms,
+        .max_response_bytes = cfg.max_response_bytes,
+        .max_response_chunk_bytes = cfg.max_response_chunk_bytes,
+        .max_concurrent_requests = cfg.max_concurrent_requests,
+        .max_inflight_body_bytes = cfg.max_inflight_body_bytes,
+    };
+    pamc_request_configure(&limits);
+    pamc_request_start_watchdog();
+    pamc_http1_configure(&cfg);
+    pamc_watch_init(&listen_watch, listen_fd, on_accept, NULL);
+    pamc_watch_set(&listen_watch, PAMC_READ);
+    pamc_timer_init(&tick_timer, on_tick, NULL);
+    pamc_timer_init(&accept_timer, on_accept_timer, NULL);
+    pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
+    task_worker = getenv("PAM_TASK_WORKER") != NULL;
+    if (pamc_balance_start(serve_accepted) && task_worker) {
+        pamc_balance_relay(listen_fd);
+    }
+    pamc_hook_worker_started(pamc_worker_index);
+
+    pamc_loop_run(&stop_loop);
+    pamc_hook_worker_stopping();
+
+    pamc_timer_stop(&tick_timer);
+    pamc_timer_stop(&accept_timer);
+    pamc_balance_stop();
+    if (listen_fd >= 0) {
+        pamc_watch_stop(&listen_watch);
+        close(listen_fd);
+        listen_fd = -1;
+    }
+    pamc_loop_destroy();
+    pamc_http1_release_pools();
+    return pamc_request_engine_failed() ? PAMC_EX_SOFTWARE : 0;
+}
+
+/* HTTP/3 module (h3.c), when linked: TLS scheme and " http3=true" as in the Rust READY line. */
+const char *pamc_h3_ready_label(void) __attribute__((weak));
+const char *pamc_h3_ready_scheme(void) __attribute__((weak));
+
+int pamc_server_run(const pamc_server_config *config)
+{
+    if (getenv("PAM_QUIET") == NULL) {
+        fprintf(stderr, "pam: serving %s://%s:%u%s\n", pamc_h3_ready_scheme != NULL ? pamc_h3_ready_scheme() : "http",
+                config->host, config->port, pamc_h3_ready_label != NULL ? pamc_h3_ready_label() : "");
+    }
+    if (config->workers > 1) {
+        pamc_worker_count = config->workers;
+        return pamc_cluster_run_workers(config);
+    }
+    return pamc_server_serve(config, -1);
+}

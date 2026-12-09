@@ -1,0 +1,471 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nimbus\Tests\Audit;
+
+use Arcano\ORM\Mapper\Mapper;
+use Arcano\ORM\Schema;
+use Nimbus\App;
+use Nimbus\Audit\Auditable;
+use Nimbus\Audit\AuditLog;
+use Nimbus\Audit\AuditObserver;
+use Nimbus\Audit\AuditServiceProvider;
+use Nimbus\Audit\AuditTablesMigration;
+use Nimbus\Audit\PendingActivity;
+use Nimbus\Auth\AuthContext;
+use Nimbus\Auth\TokenPrincipal;
+use Nimbus\Console\Kernel;
+use Nimbus\Container\Container;
+use Nimbus\Database\ArcanoDatabaseProvider;
+use Nimbus\Database\ArcanoManager;
+use Nimbus\Database\ArcanoMigrationManager;
+use Nimbus\Database\EntityChange;
+use Nimbus\Database\EntityChangeType;
+use Nimbus\Database\EntityFields;
+use Nimbus\Tests\Database\ArcanoTestDatabase;
+use Pam\Http\Request;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\TestCase;
+
+use function Nimbus\Audit\activity;
+
+#[CoversClass(AuditLog::class)]
+#[CoversClass(AuditObserver::class)]
+#[CoversClass(AuditServiceProvider::class)]
+#[CoversClass(PendingActivity::class)]
+final class AuditLogTest extends TestCase
+{
+    private string $directory;
+
+    private ArcanoDatabaseProvider $databases;
+
+    private ArcanoMigrationManager $migrations;
+
+    private Container $container;
+
+    private ArcanoManager $arcano;
+
+    private int $now = 1_700_000_000;
+
+    /** Columns of the secrets in AuditLog::ALWAYS_EXCLUDED, mapped to camelCase properties. */
+    private const array ACCOUNT_SECRET_COLUMNS = [
+        'password_hash',
+        'remember_token',
+        'api_token',
+        'token_hash',
+        'two_factor_secret',
+        'two_factor_recovery_codes',
+        'secret',
+    ];
+
+    protected function setUp(): void
+    {
+        $this->directory = sys_get_temp_dir() . '/nimbus-audit-' . bin2hex(random_bytes(6));
+        mkdir($this->directory . '/migrations', 0o777, true);
+        $this->databases = new ArcanoDatabaseProvider(ArcanoTestDatabase::config($this->directory . '/audit.sqlite'));
+        $this->migrations = new ArcanoMigrationManager($this->databases, $this->directory . '/migrations');
+        $this->migrations->publish('create_activity_log', AuditTablesMigration::class);
+        $this->migrations->migrate();
+        $this->container = new Container();
+        $this->arcano = new ArcanoManager($this->databases, [
+            AuditedPost::class => self::role('audited_post', 'audited_posts'),
+            PlainNote::class => self::role('plain_note', 'plain_notes'),
+            AuditedAccount::class => self::accountRole(),
+        ], $this->container);
+        $database = $this->arcano->database();
+        foreach (['audited_posts', 'plain_notes'] as $table) {
+            $database->execute("DROP TABLE IF EXISTS {$table}");
+            $database->execute("CREATE TABLE {$table} (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, password_hash TEXT NOT NULL, internal TEXT NOT NULL, owner_email TEXT NOT NULL)");
+        }
+        $database->execute('DROP TABLE IF EXISTS audited_accounts');
+        $database->execute('CREATE TABLE audited_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT NOT NULL, '
+            . implode(', ', array_map(static fn (string $column): string => "{$column} TEXT NOT NULL", self::ACCOUNT_SECRET_COLUMNS))
+            . ', internal_notes TEXT NOT NULL, customer_email TEXT NOT NULL)');
+    }
+
+    protected function tearDown(): void
+    {
+        AuditLog::setDefault(null);
+        $this->arcano->database()->execute('DROP TABLE IF EXISTS audited_posts');
+        $this->arcano->database()->execute('DROP TABLE IF EXISTS plain_notes');
+        $this->arcano->database()->execute('DROP TABLE IF EXISTS audited_accounts');
+        $this->migrations->rollback();
+        $this->databases->releaseCurrent();
+        $this->databases->disconnectIdle();
+        foreach (glob($this->directory . '/migrations/*') ?: [] as $file) {
+            unlink($file);
+        }
+        @rmdir($this->directory . '/migrations');
+        @unlink($this->directory . '/audit.sqlite');
+        @rmdir($this->directory);
+    }
+
+    public function testEntityChangesAreRecordedWithCauserExclusionsAndMasks(): void
+    {
+        $log = $this->log(recordRequest: true);
+        $this->arcano->observe(new AuditObserver($log));
+
+        $this->container->beginScope([Request::class => new Request('POST', '/posts', [], ['user-agent' => ['Tests/1.0']], '')]);
+        $this->container->scopedInstance(AuthContext::class, new AuthContext(new TokenPrincipal('user:7', ['*'], 'j')));
+        $post = new AuditedPost();
+        $post->title = 'Draft';
+        $post->password_hash = 'hash-1';
+        $post->internal = 'x';
+        $post->owner_email = 'ada@example.com';
+        $this->arcano->entityManager()->persist($post)->run();
+        $post->title = 'Published';
+        $post->owner_email = 'grace@example.com';
+        $this->arcano->entityManager()->persist($post)->run();
+        $post->password_hash = 'hash-2';
+        $post->internal = 'y';
+        $this->arcano->entityManager()->persist($post)->run();
+        $note = new PlainNote();
+        $note->title = 'Not audited';
+        $this->arcano->entityManager()->persist($note)->run();
+        $this->container->endScope();
+
+        $this->container->beginScope();
+        $this->arcano->entityManager()->delete($post)->run();
+        $this->container->endScope();
+
+        $entries = $log->forSubject('audited_post', (string) $post->id);
+        self::assertSame(['deleted', 'updated', 'created'], array_map(static fn ($entry): ?string => $entry->event, $entries));
+        [$deleted, $updated, $created] = $entries;
+        self::assertSame(['id' => $post->id, 'title' => 'Draft', 'owner_email' => '***'], $created->attributes());
+        self::assertSame('user:7', $created->causer);
+        self::assertSame('Tests/1.0', $created->userAgent);
+        self::assertSame(['title' => 'Draft', 'owner_email' => '***'], $updated->old());
+        self::assertSame(['title' => 'Published', 'owner_email' => '***'], $updated->attributes());
+        self::assertNull($deleted->causer, 'The causer of one request does not leak into the next.');
+        self::assertSame(['id' => $post->id, 'title' => 'Published', 'owner_email' => '***'], $deleted->old());
+        self::assertSame([], $log->forSubject('plain_note'));
+        self::assertCount(2, $log->causedBy('user:7'));
+        $encoded = json_encode(array_map(static fn ($entry): array => $entry->properties, $entries), JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('hash-', $encoded, 'Secrets are never recorded.');
+    }
+
+    public function testEntriesRollBackWithTheCallerAndFailuresDoNotBreakIt(): void
+    {
+        $log = $this->log();
+        $this->arcano->observe(new AuditObserver($log));
+        $database = $this->arcano->database();
+
+        $database->begin();
+        $post = new AuditedPost();
+        $post->title = 'Rolled back';
+        $this->arcano->entityManager()->persist($post)->run();
+        $database->rollback();
+        self::assertSame([], $log->inLog('default'), 'The entry rolls back with the application transaction.');
+        $this->arcano->orm()->getHeap()->clean();
+
+        $errors = (string) tempnam(sys_get_temp_dir(), 'audit-errors');
+        $previous = ini_set('error_log', $errors);
+        $database->execute('ALTER TABLE activity_log RENAME TO activity_log_moved');
+        try {
+            $database->begin();
+            $kept = new AuditedPost();
+            $kept->title = 'Kept';
+            $this->arcano->entityManager()->persist($kept)->run();
+            $database->commit();
+        } finally {
+            $database->execute('ALTER TABLE activity_log_moved RENAME TO activity_log');
+            ini_set('error_log', $previous === false ? '' : $previous);
+        }
+        self::assertSame(1, $database->select()->from('audited_posts')->where('title', 'Kept')->count());
+        $logged = (string) file_get_contents($errors);
+        @unlink($errors);
+        self::assertStringContainsString('the created of ' . AuditedPost::class . ' was not recorded', $logged);
+        self::assertStringNotContainsString('Kept', $logged, 'No values reach the error log.');
+    }
+
+    public function testManualEntriesQueriesAndPruning(): void
+    {
+        $app = new App(discoverPackages: false);
+        $app->container()->instance(ArcanoDatabaseProvider::class, $this->databases);
+        $app->container()->instance(ArcanoManager::class, $this->arcano);
+        $app->container()->instance(AuditLog::class, $this->log());
+        $app->provider(new AuditServiceProvider());
+        $app->boot();
+        self::assertNotSame([], $this->arcano->observers());
+
+        $this->container->beginScope();
+        $this->container->scopedInstance(AuthContext::class, new AuthContext(new TokenPrincipal('user:1', ['*'], 'a')));
+        $id = activity('billing')->performedOn('invoice', 42)->withProperties(['total' => 10])->withProperty('currency', 'BRL')
+            ->event('sent')->log('Invoice sent');
+        activity()->causedBy('system')->log('Nightly job');
+        $this->container->endScope();
+
+        $billing = AuditLog::default()->inLog('billing');
+        self::assertCount(1, $billing);
+        self::assertSame($id, $billing[0]->id);
+        self::assertSame(['total' => 10, 'currency' => 'BRL'], $billing[0]->properties);
+        self::assertSame('user:1', $billing[0]->causer);
+        self::assertSame('invoice', $billing[0]->subjectType);
+        self::assertSame('42', $billing[0]->subjectId);
+        self::assertCount(1, AuditLog::default()->causedBy('system'));
+
+        $this->now += 40 * 86_400;
+        $console = new Kernel($app, sys_get_temp_dir());
+        self::assertSame(0, $console->call('audit:prune', ['--days' => '30', '--log' => 'billing']));
+        self::assertSame([], AuditLog::default()->inLog('billing'));
+        self::assertCount(1, AuditLog::default()->inLog('default'));
+        self::assertSame(1, AuditLog::default()->prune(30));
+    }
+
+    public function testCamelCaseFieldsMatchSecretsExclusionsAndMasksByColumnName(): void
+    {
+        $log = $this->log();
+        $this->arcano->observe(new AuditObserver($log));
+
+        $account = new AuditedAccount();
+        $account->number = 'INV-1';
+        $account->fill('1');
+        $this->arcano->entityManager()->persist($account)->run();
+        $account->number = 'INV-2';
+        $account->fill('2');
+        $this->arcano->entityManager()->persist($account)->run();
+        $account->fill('3');
+        $this->arcano->entityManager()->persist($account)->run();
+        $this->arcano->entityManager()->delete($account)->run();
+
+        $entries = $log->forSubject('audited_account', (string) $account->id);
+        self::assertSame(['deleted', 'updated', 'updated', 'created'], array_map(static fn ($entry): ?string => $entry->event, $entries));
+        [$deleted, $maskedOnly, $updated, $created] = $entries;
+        self::assertSame(['id' => $account->id, 'number' => 'INV-1', 'customerEmail' => '***'], $created->attributes());
+        self::assertSame(['number' => 'INV-1', 'customerEmail' => '***'], $updated->old());
+        self::assertSame(['number' => 'INV-2', 'customerEmail' => '***'], $updated->attributes());
+        self::assertSame(['customerEmail' => '***'], $maskedOnly->attributes(), 'A masked field records that it changed.');
+        self::assertSame(['id' => $account->id, 'number' => 'INV-2', 'customerEmail' => '***'], $deleted->old());
+        $encoded = json_encode(array_map(static fn ($entry): array => $entry->properties, $entries), JSON_THROW_ON_ERROR);
+        self::assertDoesNotMatchRegularExpression('/(SECRET|NOTES|EMAIL)-VALUE/', $encoded, 'No secret, excluded or masked value is recorded.');
+    }
+
+    public function testListsAcceptPropertyNamesAndSecretsAnySpellingWithoutTheSchema(): void
+    {
+        // Without Arcano the column name of a field is its snake_case.
+        $log = new AuditLog($this->databases, $this->container, clock: fn (): int => $this->now);
+        $id = $log->recordChange(
+            new EntityChange(EntityChangeType::Created, 'ledger', new \stdClass(), [], [
+                'id' => 9,
+                'title' => 'Kept',
+                'passwordHash' => 'SECRET-VALUE-1',
+                'Api_Token' => 'SECRET-VALUE-2',
+                'two-factor-secret' => 'SECRET-VALUE-3',
+                'internalNotes' => 'NOTES-VALUE',
+                'customerEmail' => 'EMAIL-VALUE',
+            ]),
+            exclude: ['internalNotes'],
+            mask: ['customer_email'],
+        );
+        self::assertIsInt($id);
+        self::assertSame(
+            ['id' => 9, 'title' => 'Kept', 'customerEmail' => '***'],
+            $log->forSubject('ledger', 9)[0]->attributes(),
+        );
+    }
+
+    public function testTheFloorIsTheNimbusOneAndCoversTheTwoFactorColumns(): void
+    {
+        self::assertSame(EntityFields::SECRETS, AuditLog::ALWAYS_EXCLUDED);
+        $log = new AuditLog($this->databases, $this->container, clock: fn (): int => $this->now);
+        $log->recordChange(new EntityChange(EntityChangeType::Created, 'enrollment', new \stdClass(), [], [
+            'id' => 4,
+            'subject' => 'user-1',
+            'totpSecret' => 'SECRET-VALUE-1',
+            'recovery_codes' => 'SECRET-VALUE-2',
+        ]));
+        self::assertSame(['id' => 4, 'subject' => 'user-1'], $log->forSubject('enrollment', 4)[0]->attributes());
+    }
+
+    public function testScrubAppliesTheRulesToEntriesAlreadyRecorded(): void
+    {
+        $app = new App(discoverPackages: false);
+        $app->container()->instance(ArcanoDatabaseProvider::class, $this->databases);
+        $app->container()->instance(ArcanoManager::class, $this->arcano);
+        $app->container()->instance(AuditLog::class, $this->log());
+        $app->provider(new AuditServiceProvider());
+        $app->boot();
+        $log = AuditLog::default();
+
+        // Entries as 0.8.0 wrote them: keyed by property name, with secrets, excluded and masked fields.
+        $legacy = ['id' => 1, 'number' => 'INV-1', 'passwordHash' => 'SECRET-VALUE-1', 'apiToken' => 'SECRET-VALUE-2',
+            'twoFactorSecret' => 'SECRET-VALUE-3', 'internalNotes' => 'NOTES-VALUE', 'customerEmail' => 'EMAIL-VALUE'];
+        $created = $log->write('default', 'created', 'audited_account created', 'audited_account', '1', ['attributes' => $legacy], null);
+        $updated = $log->write('default', 'updated', 'audited_account updated', 'audited_account', '1', [
+            'old' => ['number' => 'INV-1', 'rememberToken' => 'SECRET-VALUE-4'],
+            'attributes' => ['number' => 'INV-2', 'rememberToken' => 'SECRET-VALUE-5'],
+        ], null);
+        $other = $log->write('default', 'created', 'invoice created', 'invoice', '7', ['attributes' => ['total' => 10, 'tokenHash' => 'SECRET-VALUE-6']], null);
+        $manual = $log->write('billing', 'sent', 'Invoice sent', 'invoice', '7', ['total' => 10, 'currency' => 'BRL'], null);
+        $before = $this->properties();
+
+        $console = new Kernel($app, sys_get_temp_dir());
+        self::assertSame(0, $console->call('audit:scrub', ['--dry-run' => true]));
+        self::assertSame($before, $this->properties(), 'A dry run writes nothing.');
+        self::assertSame(['changed' => 3, 'scanned' => 4], $log->scrub(dryRun: true));
+
+        self::assertSame(0, $console->call('audit:scrub'));
+        $after = $this->properties();
+        self::assertSame(['attributes' => ['id' => 1, 'number' => 'INV-1', 'customerEmail' => '***']], $after[$created]);
+        self::assertSame(['old' => ['number' => 'INV-1'], 'attributes' => ['number' => 'INV-2']], $after[$updated]);
+        self::assertSame(['attributes' => ['total' => 10]], $after[$other], 'Secrets go even without an auditable entity.');
+        self::assertSame($before[$manual], $after[$manual], 'Custom properties are left alone.');
+        self::assertDoesNotMatchRegularExpression('/(SECRET|NOTES|EMAIL)-VALUE/', json_encode($after, JSON_THROW_ON_ERROR));
+        self::assertSame(['changed' => 0, 'scanned' => 4], $log->scrub(), 'Scrubbing again changes nothing.');
+    }
+
+    /** @return array<int, mixed> The decoded properties of every entry, by id. */
+    private function properties(): array
+    {
+        $properties = [];
+        foreach ($this->arcano->database()->select(['id', 'properties'])->from('activity_log')->orderBy('id')->fetchAll() as $row) {
+            self::assertIsArray($row);
+            self::assertIsString($row['properties']);
+            $properties[(int) $row['id']] = json_decode($row['properties'], true, 64, JSON_THROW_ON_ERROR);
+        }
+        return $properties;
+    }
+
+    private function log(bool $recordRequest = false): AuditLog
+    {
+        return new AuditLog(
+            $this->databases,
+            $this->container,
+            $this->arcano,
+            recordIpAddress: $recordRequest,
+            recordUserAgent: $recordRequest,
+            clock: fn (): int => $this->now,
+        );
+    }
+
+    /** @return array<int, mixed> */
+    private static function role(string $role, string $table): array
+    {
+        return [
+            Schema::ROLE => $role,
+            Schema::MAPPER => Mapper::class,
+            Schema::DATABASE => 'default',
+            Schema::TABLE => $table,
+            Schema::PRIMARY_KEY => 'id',
+            Schema::COLUMNS => ['id', 'title', 'password_hash', 'internal', 'owner_email'],
+            Schema::TYPECAST => ['id' => 'int'],
+            Schema::SCHEMA => [],
+            Schema::RELATIONS => [],
+        ];
+    }
+
+    /** @return array<int, mixed> camelCase properties over snake_case columns, as `#[Column(name:)]` maps them. */
+    private static function accountRole(): array
+    {
+        return [
+            Schema::ROLE => 'audited_account',
+            Schema::MAPPER => Mapper::class,
+            Schema::DATABASE => 'default',
+            Schema::TABLE => 'audited_accounts',
+            Schema::PRIMARY_KEY => 'id',
+            Schema::COLUMNS => [
+                'id' => 'id',
+                'number' => 'number',
+                'passwordHash' => 'password_hash',
+                'rememberToken' => 'remember_token',
+                'apiToken' => 'api_token',
+                'tokenHash' => 'token_hash',
+                'twoFactorSecret' => 'two_factor_secret',
+                'twoFactorRecoveryCodes' => 'two_factor_recovery_codes',
+                'secret' => 'secret',
+                'internalNotes' => 'internal_notes',
+                'customerEmail' => 'customer_email',
+            ],
+            Schema::TYPECAST => ['id' => 'int'],
+            Schema::SCHEMA => [],
+            Schema::RELATIONS => [],
+        ];
+    }
+}
+
+class AuditedPost
+{
+    use Auditable;
+
+    public ?int $id = null;
+
+    public string $title = '';
+
+    public string $password_hash = '';
+
+    public string $internal = '';
+
+    public string $owner_email = '';
+
+    public function auditExclude(): array
+    {
+        return ['internal'];
+    }
+
+    public function auditMask(): array
+    {
+        return ['owner_email'];
+    }
+}
+
+class AuditedAccount
+{
+    use Auditable;
+
+    public ?int $id = null;
+
+    public string $number = '';
+
+    public string $passwordHash = '';
+
+    public string $rememberToken = '';
+
+    public string $apiToken = '';
+
+    public string $tokenHash = '';
+
+    public string $twoFactorSecret = '';
+
+    public string $twoFactorRecoveryCodes = '';
+
+    public string $secret = '';
+
+    public string $internalNotes = '';
+
+    public string $customerEmail = '';
+
+    /** Every secret, the excluded notes and the masked e-mail get values marked with `$round`. */
+    public function fill(string $round): void
+    {
+        foreach (['passwordHash', 'rememberToken', 'apiToken', 'tokenHash', 'twoFactorSecret', 'twoFactorRecoveryCodes', 'secret'] as $field) {
+            $this->{$field} = "SECRET-VALUE-{$field}-{$round}";
+        }
+        $this->internalNotes = "NOTES-VALUE-{$round}";
+        $this->customerEmail = "EMAIL-VALUE-{$round}@example.test";
+    }
+
+    /** Column names, as in the docs. */
+    public function auditExclude(): array
+    {
+        return ['internal_notes'];
+    }
+
+    public function auditMask(): array
+    {
+        return ['customer_email'];
+    }
+}
+
+class PlainNote
+{
+    public ?int $id = null;
+
+    public string $title = '';
+
+    public string $password_hash = '';
+
+    public string $internal = '';
+
+    public string $owner_email = '';
+}

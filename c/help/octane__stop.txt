@@ -1,0 +1,8 @@
+PAM / OCTANE:STOP  Gracefully drain and stop PAM Octane.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam octane:stop
+
+EXAMPLES
+  $ pam octane:stop

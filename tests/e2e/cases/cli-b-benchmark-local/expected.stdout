@@ -1,0 +1,24 @@
+PAM / HTTP BENCHMARK  http://127.0.0.1:PORT/hello
+────────────────────────────────────────────────────────────
+  Requests                       40
+  Successful                     40
+  Failed                          0
+  Throughput / sec <RATE>
+────────────────────────────────────────────────────────────
+  Latency p50 <LATENCY>
+  Latency p95 <LATENCY>
+  Latency p99 <LATENCY>
+stderr=""
+code=0
+PAM / HTTP BENCHMARK  http://127.0.0.1:PORT/
+────────────────────────────────────────────────────────────
+  Requests                        3
+  Successful                      0
+  Failed                          3
+  Throughput / sec <RATE>
+────────────────────────────────────────────────────────────
+  Latency p50 <LATENCY>
+  Latency p95 <LATENCY>
+  Latency p99 <LATENCY>
+stderr=""
+code=1

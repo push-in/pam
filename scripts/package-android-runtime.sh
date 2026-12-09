@@ -30,20 +30,19 @@ while IFS= read -r runtime_id; do
     done
 done < <(jq -r '.releases | keys[]' "${repository_root}/runtime/catalog.json")
 
-for target in aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android; do
-    test -f "${native_root}/target/${target}/release/libpam_native_engine.a"
-done
+# The PAM Native engine is portable C (engine/src) that every Android app
+# build compiles with CMake for its own ABIs, so the bundle carries the PHP
+# runtimes only. A pinned SDK without engine/src still expects prebuilt
+# engines: refuse it instead of shipping a bundle its apps cannot link.
+test -d "${native_root}/engine/src" || {
+    echo "The pinned PAM Native SDK has no C engine (engine/src): ${native_root}" >&2
+    exit 1
+}
 
 mkdir -p "${output_directory}"
 archive="${output_directory}/${archive_name}"
 tar -czf "${archive}" \
-    -C "${repository_root}" runtime/catalog.json runtime/android \
-    --transform='s,^target/,native/target/,' \
-    -C "${native_root}" \
-    target/aarch64-linux-android/release/libpam_native_engine.a \
-    target/armv7-linux-androideabi/release/libpam_native_engine.a \
-    target/i686-linux-android/release/libpam_native_engine.a \
-    target/x86_64-linux-android/release/libpam_native_engine.a
+    -C "${repository_root}" runtime/catalog.json runtime/android
 (
     cd "${output_directory}"
     sha256sum "${archive_name}" >"${archive_name}.sha256"

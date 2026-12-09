@@ -47,7 +47,7 @@ The Laravel integration test warms the worker, verifies request-container
 isolation, sends another 2,000 requests and enforces bounded RSS growth:
 
 ```bash
-cargo test --test laravel -- --nocapture
+PAM_BIN=c/build/bin/pam python3 tests/laravel/run.py
 ```
 
 For a release candidate, extend the soak to millions of requests with the real

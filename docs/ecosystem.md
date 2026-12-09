@@ -1,7 +1,7 @@
 # PAM runtime and Composer ecosystem
 
 PAM is the persistent PHP runtime. It owns only the boundaries that require the
-embedded Zend Engine, Rust/Tokio, operating-system integration, process
+embedded Zend Engine, the C event loop, operating-system integration, process
 supervision, request isolation, and the low-level Request/Response transport.
 
 Application frameworks, integrations, hosts, and product capabilities are
@@ -16,7 +16,7 @@ Composer packages (HTTP, Laravel, Native, Desktop, community packages)
     ↓
 PAM contracts and low-level PHP primitives
     ↓
-PAM runtime (Zend + Rust/Tokio)
+PAM runtime (Zend + C core)
     ↓
 operating system
 ```
@@ -25,7 +25,7 @@ operating system
 
 A capability belongs in the runtime only when it must control the Zend Engine,
 participate in Fiber suspension or request isolation, integrate directly with
-Tokio/the operating system, or cannot be implemented safely in PHP. Routing,
+the C event loop/the operating system, or cannot be implemented safely in PHP. Routing,
 middleware, validation, authentication, framework integration, UI, storage,
 sync, and vendor services belong in Composer packages.
 

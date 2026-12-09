@@ -1,0 +1,23 @@
+# LSan suppressions for the stress suite: libphp/Zend internals only.
+# Never add a frame of c/src here.
+#
+# lib.sh exports ZEND_DONT_UNLOAD_MODULES=1, and with it a start/serve/stop
+# run reports no leak at all: these rules only matter for runs where PHP
+# dlclose()s its extensions at shutdown. Verified with
+# ASAN_OPTIONS=fast_unwind_on_malloc=0 (needed for the rules to match: the
+# default fast unwinder stops at libraries built without frame pointers).
+# Every report was rooted at pam_php_init -> php_module_startup, i.e. once
+# per process, never per request.
+
+# Constructors of the shared PHP extensions that php.ini loads with dlopen()
+# (php_load_extension). Their process-lifetime globals are unreachable once
+# PHP dlclose()s the extension at shutdown (frames show as <unknown module>).
+leak:php_load_extension
+
+# MINIT of PHP extensions: persistent tables (libxml2 xmlHashCreate /
+# xmlNewMutex / xmlStrdup globals of ext/libxml, ext/dom, ...) that the
+# extensions never release at MSHUTDOWN. One-time, bounded, not ours. This
+# also covers the MINIT of the statically linked pam extension; a per-request
+# leak in native/pam_php.c still reports, because requests never run under
+# zend_startup_module_ex.
+leak:zend_startup_module_ex

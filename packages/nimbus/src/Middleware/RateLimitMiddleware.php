@@ -8,9 +8,16 @@ use Pam\Contracts\Http\MiddlewareInterface;
 use Pam\Contracts\Http\RequestHandlerInterface;
 use Pam\Http\Request;
 use Pam\Http\Response;
+use Nimbus\Http\ClientIpResolver;
 use Nimbus\RateLimit\MemoryRateLimitStore;
 use Nimbus\RateLimit\RateLimitStore;
 
+/**
+ * A token bucket per key: `$requestsPerSecond`, with bursts of up to `$burst` requests (or
+ * `$requestsPerSecond` when it is 0), kept in `$store` (a bounded in-memory store by default).
+ * Without a `$keyResolver`, the key is the client of `REMOTE_ADDR` through
+ * `ClientIpResolver::rateLimitKey()`: the IPv4 address or the IPv6 /56 network.
+ */
 final class RateLimitMiddleware implements MiddlewareInterface
 {
     private readonly RateLimitStore $store;
@@ -31,9 +38,7 @@ final class RateLimitMiddleware implements MiddlewareInterface
         }
         $this->store = $store ?? new MemoryRateLimitStore($maxBuckets, $idleTtlSeconds);
         $this->keyResolver = $keyResolver === null
-            ? static fn (Request $request): string => is_string($_SERVER['REMOTE_ADDR'] ?? null)
-                ? $_SERVER['REMOTE_ADDR']
-                : 'unknown'
+            ? (new ClientIpResolver())->rateLimitKey(...)
             : \Closure::fromCallable($keyResolver);
     }
 

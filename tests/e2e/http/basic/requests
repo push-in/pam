@@ -1,0 +1,77 @@
+# Plain text response.
+GET /text
+status 200
+body hello world
+header content-type: text/plain
+header content-length: 11
+
+# JSON response.
+GET /json
+status 200
+body {"ok":true,"name":"pam","items":[1,2,3]}
+header content-type: application/json
+
+# Query string parsing.
+GET /query?a=1&b=two&list[]=x&list[]=y&empty=
+status 200
+body {"a":"1","b":"two","list":["x","y"],"empty":""}
+
+# POST body echo (raw).
+POST /echo
+data raw body with spaces & symbols=!
+status 200
+body raw body with spaces & symbols=!
+header x-echo-method: POST
+
+# PUT echo.
+PUT /echo
+data put-payload
+status 200
+body put-payload
+header x-echo-method: PUT
+
+# POST JSON decoding.
+POST /echo-json
+request-header Content-Type: application/json
+data {"a":1,"b":[true,null]}
+status 200
+body {"received":{"a":1,"b":[true,null]}}
+
+# Request header echo.
+GET /headers
+request-header X-E2E-Token: secret-42
+status 200
+body {"x-e2e-token":"secret-42","user-agent-present":true,"missing":"default"}
+
+# Custom status, headers, cookie.
+POST /created
+status 201
+body created
+header x-custom: custom-value
+header cache-control: no-store
+header x-multi: one
+header x-multi: two
+header set-cookie: session=abc123
+
+# 204 without body.
+GET /no-content
+status 204
+size 0
+
+# Handler returning a plain string.
+GET /return-string
+status 200
+body returned plain string
+header content-type: text/plain
+
+# Not found.
+GET /does/not/exist
+status 404
+body not found: /does/not/exist
+
+# HEAD request.
+HEAD /text
+status 200
+
+# Keep-alive: two URLs in one curl invocation reuse one connection.
+KEEPALIVE /text /json

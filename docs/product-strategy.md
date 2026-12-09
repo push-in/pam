@@ -28,7 +28,7 @@ release workflow.
 
 ## Product principles
 
-1. **PHP remains the product language.** Rust, Kotlin, Swift, and platform code
+1. **PHP remains the product language.** C, Kotlin, Swift, and platform code
    form a deliberate systems boundary rather than leaking into normal app work.
 2. **Native means platform-native.** PAM Native uses native controls; PAM
    Desktop grants native powers explicitly. Marketing must name WebViews or
@@ -205,7 +205,7 @@ PAM will therefore not claim Windows Runtime support by wrapping the public CLI
 ZIP or by substituting a per-request subprocess for its persistent Embed model.
 The Windows gate requires a pinned `php-src` revision and pinned Windows SDK
 toolchain, an explicitly enabled Embed SAPI, a complete DLL/header/import-library
-inventory, Rust linkage through MSVC, and a relocatable `pam-run.exe` package.
+inventory, C linkage through MSVC, and a relocatable `pam-run.exe` package.
 Certification must run on a clean `windows-2022` host and bind first PHP success,
 loaded modules without startup warnings, installed footprint, GitHub attestation,
 upgrade and rollback to the greatest older stable release. Until that producer
@@ -453,7 +453,7 @@ silently.
 **Shipped in this repository**
 
 - Embedded persistent PHP runtime with supervised workers.
-- HTTP/1.1, HTTP/2, HTTP/3, WebSockets, streaming, health, metrics, diagnostics,
+- HTTP/1.1, HTTP/2, WebSockets, streaming, health, metrics, diagnostics,
   profiling, tracing, reload, and watchdog behavior.
 - Laravel and Octane integration with executable integration tests.
 - Client disconnects cancel queued or suspended PHP dispatch immediately and
@@ -479,7 +479,7 @@ silently.
 
 **Shipped in the checked-out native repository**
 
-- Rust reconciliation/layout boundary and Android/iOS native hosts.
+- C reconciliation/layout boundary and Android/iOS native hosts.
 - Typed components, navigation, animations, gestures, lists, input handling,
   state restoration, hot reload, native modules/views, and plugin metadata.
 - Official ecosystem packages for common device and product capabilities.

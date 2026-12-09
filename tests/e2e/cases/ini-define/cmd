@@ -1,0 +1,1 @@
+-d memory_limit=64M -r 'echo ini_get("memory_limit");'

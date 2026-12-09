@@ -1,0 +1,24 @@
+PAM / START  Run a resilient multi-worker cluster with zero-downtime reloads.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam start [script.php] [options] [-- script arguments...]
+
+OPTIONS
+  --workers N                     Worker process count
+  --max-requests N                Recycle a worker after N requests
+  --task-workers N|auto           Background workers for tasks and ticks (default 0)
+  --php-extension NAME            Repeatable isolated PHP extension allowlist
+  --isolate-php-extensions        Isolate even when the explicit allowlist is empty
+  --admin-address IP:PORT         Expose health and metrics control plane
+  PAM_ADMIN_TOKEN                 Required Bearer token for non-loopback control planes
+  PAM_ADMIN_TOKEN_FILE            Read the Bearer from a bounded regular secret file
+  --graceful-timeout MS           Worker shutdown deadline
+  --startup-timeout MS            Worker readiness deadline
+  --restart-backoff MS            Initial crash restart delay
+  --watchdog-grace MS             Hard request-deadline grace period
+
+EXAMPLES
+  $ pam start index.php --workers 4
+  $ pam start index.php --workers 16 --php-extension iconv --php-extension mbstring
+  $ pam start index.php --workers 8 --admin-address 127.0.0.1:3010

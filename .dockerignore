@@ -1,7 +1,9 @@
 .git
 .github
 .pam-sdk
-target
+c/build
+c/build-*
+c/third_party/php-static*
 compat/composer-smoke/vendor
 playground
 *.log

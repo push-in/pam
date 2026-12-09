@@ -1,5 +1,7 @@
 # Painel administrativo
 
+> Pacote `pushinbr/nimbus-admin` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-admin`. Namespaces e classes não mudaram.
+
 `Nimbus\Admin` gera telas de listagem, criação, edição e exclusão para entidades do Arcano. É opcional: só existe no app que chama `Admin::panel()`. As telas são templates `.nim.php` renderizados no servidor, com CSS próprio (tema claro e escuro, sem dependência de JavaScript) e um script de 2 KB que só adiciona o alternador de tema, o "selecionar todos" e a confirmação de exclusão.
 
 ## Requisitos
@@ -56,7 +58,20 @@ O painel lê o schema compilado e os atributos `#[Column]` da entidade:
 | `json` | `json` (textarea validado) |
 | `#[BelongsTo]` | `belongsTo` (select com os registros do alvo) |
 
-Coluna `nullable` aceita vazio; coluna sem `default` e não nula é obrigatória. Propriedades `password*`, `remember_token` e `secret` ficam fora da lista e do formulário. Os atributos de validação do Nimbus na entidade (`#[Max]`, `#[Min]`, `#[Email]`, `#[In]`...) viram regras do campo.
+Coluna `nullable` aceita vazio; coluna sem `default` e não nula é obrigatória. Os atributos de validação do Nimbus na entidade (`#[Max]`, `#[Min]`, `#[Email]`, `#[In]`...) viram regras do campo.
+
+**Credenciais nunca aparecem no painel.** Um campo cuja propriedade ou coluna está em `Nimbus\Database\EntityFields::SECRETS` (`password`, `password_hash`, `remember_token`, `api_token`, `token_hash`, `secret`, `two_factor_secret`, `two_factor_recovery_codes`, `totp_secret` e `recovery_codes`, em qualquer grafia: `apiToken`, `api_token`) fica fora da lista, da busca, dos filtros, da ordenação e do formulário, qualquer que seja o tipo da coluna. O painel nunca grava esse campo, nem quando o `fields()` do recurso tenta mostrá-lo. Para trocar um segredo pelo painel, use uma ação (`actions()`) que gere o valor novo. Outras propriedades ou colunas que começam com `password` (`passwordConfirmation`, um `password_history` `text` ou `json`) também ficam fora por padrão, qualquer que seja o tipo da coluna, mas o recurso pode mostrá-las; só as de número, booleano, data ou hora (`passwordChangedAt`) aparecem normalmente.
+
+### Datas, horas e fuso
+
+O `<input type="datetime-local">` não tem fuso, então o painel usa o mesmo fuso para mostrar o valor e para ler o que foi digitado:
+
+- **`datetime`** é um instante. A lista e o formulário mostram o valor no fuso do app (`date_default_timezone_get()`, que vem do `date.timezone` ou de `date_default_timezone_set()`), e o formulário lê o que foi digitado nesse fuso. O Arcano converte e grava no fuso da conexão ([`DB_TIMEZONE`](./banco.md#conexao), UTC por padrão).
+- **`date` e `time`** são valores de calendário. Ficam no fuso da conexão, o mesmo em que o Arcano lê e grava, então o dia gravado não depende do fuso do app.
+- **Segundos:** o formulário mostra os segundos quando o valor tem segundos, e salvar não os descarta.
+- **`time` em propriedade `DateTimeImmutable`** (o cast padrão do Arcano para colunas `time`): recebe o horário digitado no dia que a propriedade já tinha, ou em 1970-01-01 num registro novo.
+
+Salvar um formulário sem mexer nesses campos grava os mesmos valores, inclusive quando o recurso valida com uma classe `Input`.
 
 ## Personalizar um recurso
 

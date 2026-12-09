@@ -1,0 +1,132 @@
+# pam rustless benchmark 2026-12-05T04:46:40Z
+# c: /home/davidbalbino/Documentos/Pushin/phast-norust-rm/c/build-pgo/bin/pam (pam 3.0.0-dev)
+# rust: /home/davidbalbino/.local/share/pam/v2.2.27-linux-x86_64/bin/pam (pam 2.2.27), launcher /home/davidbalbino/.local/bin/pam
+# git: 64bacb2d rounds=5 duration=3s quick=0 phases=stacks
+# cpus: server 1-4,6-9 client 0,5,10,11 nice +0; 22 threads; governor powersave
+# tools: wrk debian/4.1.0-3build1, hyperfine 1.12.0
+# start stacks round 1 04:46:40 load 1.60 1.33 2.03
+stacks r1 c w4 text 8303.33 7.220 9.190 0 load 1.87 1.39 2.04
+stacks r1 c w4 db 5744.53 10.100 13.660 0 load 2.04 1.44 2.05
+stacks r1 c w4 mem-mb 89.0 - - 0 load 2.04 1.44 2.05
+stacks r1 c w8 text 8038.92 7.210 11.780 0 load 1.96 1.43 2.05
+stacks r1 c w8 db 5621.62 11.420 18.810 0 load 2.52 1.55 2.08
+stacks r1 c w8 mem-mb 106.4 - - 0 load 2.52 1.55 2.08
+stacks r1 rust w4 text 7312.94 7.760 13.910 0 load 2.40 1.54 2.08
+stacks r1 rust w4 db 5258.88 11.010 20.810 0 load 2.53 1.59 2.09
+stacks r1 rust w4 mem-mb 124.3 - - 0 load 2.33 1.56 2.08
+stacks r1 rust w8 text 7243.88 8.220 17.440 0 load 2.78 1.67 2.11
+stacks r1 rust w8 db 5165.01 12.140 24.630 0 load 2.78 1.67 2.11
+stacks r1 rust w8 mem-mb 154.9 - - 0 load 2.56 1.64 2.10
+stacks r1 fpm w4 text 2210.02 28.640 31.290 0 load 2.83 1.71 2.12
+stacks r1 fpm w4 db 1670.20 37.920 39.880 0 load 2.83 1.71 2.12
+stacks r1 fpm w4 mem-mb 55.3 - - 0 load 2.40 1.65 2.10
+stacks r1 fpm w8 text 2188.48 28.830 33.710 0 load 2.85 1.76 2.13
+stacks r1 fpm w8 db 1652.69 38.200 42.940 0 load 2.85 1.76 2.13
+stacks r1 fpm w8 mem-mb 65.5 - - 0 load 2.62 1.73 2.12
+stacks r1 octane w4 text 5451.24 11.640 16.270 0 load 2.49 1.72 2.11
+stacks r1 octane w4 db 4089.13 15.400 19.810 0 load 2.93 1.82 2.14
+stacks r1 octane w4 mem-mb 131.7 - - 0 load 2.69 1.79 2.13
+stacks r1 octane w8 text 5577.99 11.110 22.860 0 load 2.96 1.86 2.15
+stacks r1 octane w8 db 4333.56 14.350 26.090 0 load 3.44 1.98 2.19
+stacks r1 octane w8 mem-mb 141.8 - - 0 load 3.44 1.98 2.19
+# start stacks round 2 04:48:16 load 3.44 1.98 2.19
+stacks r2 rust w4 text 7423.80 7.810 14.410 0 load 3.49 2.02 2.20
+stacks r2 rust w4 db 5249.94 10.920 20.220 0 load 3.53 2.05 2.21
+stacks r2 rust w4 mem-mb 125.2 - - 0 load 3.25 2.01 2.20
+stacks r2 rust w8 text 7227.80 8.310 17.140 0 load 3.25 2.01 2.20
+stacks r2 rust w8 db 5129.05 12.350 23.050 0 load 3.63 2.11 2.23
+stacks r2 rust w8 mem-mb 153.0 - - 0 load 3.34 2.08 2.21
+stacks r2 fpm w4 text 2209.50 28.650 33.010 0 load 3.39 2.11 2.22
+stacks r2 fpm w4 db 1655.31 38.100 40.030 0 load 3.39 2.11 2.22
+stacks r2 fpm w4 mem-mb 54.8 - - 0 load 2.87 2.04 2.20
+stacks r2 fpm w8 text 2207.74 28.670 31.950 0 load 2.87 2.04 2.20
+stacks r2 fpm w8 db 1643.86 38.400 43.940 0 load 3.28 2.14 2.23
+stacks r2 fpm w8 mem-mb 65.9 - - 0 load 3.02 2.10 2.22
+stacks r2 octane w4 text 5545.24 11.370 16.310 0 load 2.86 2.09 2.21
+stacks r2 octane w4 db 4133.60 15.320 19.560 0 load 3.19 2.17 2.24
+stacks r2 octane w4 mem-mb 131.1 - - 0 load 2.93 2.13 2.23
+stacks r2 octane w8 text 5616.33 11.100 22.820 0 load 3.34 2.23 2.26
+stacks r2 octane w8 db 4354.64 14.330 26.200 0 load 3.71 2.33 2.29
+stacks r2 octane w8 mem-mb 139.0 - - 0 load 3.71 2.33 2.29
+stacks r2 c w4 text 8154.85 7.630 9.280 0 load 3.65 2.34 2.29
+stacks r2 c w4 db 5658.26 10.700 14.520 0 load 3.68 2.36 2.30
+stacks r2 c w4 mem-mb 87.8 - - 0 load 3.39 2.33 2.29
+stacks r2 c w8 text 8056.61 7.200 16.230 0 load 3.39 2.33 2.29
+stacks r2 c w8 db 5631.76 10.760 27.520 0 load 3.76 2.42 2.32
+stacks r2 c w8 mem-mb 106.0 - - 0 load 3.46 2.38 2.31
+# start stacks round 3 04:49:52 load 3.46 2.38 2.31
+stacks r3 fpm w4 text 2226.29 28.510 30.970 0 load 3.66 2.44 2.33
+stacks r3 fpm w4 db 1632.46 38.350 47.780 0 load 3.66 2.44 2.33
+stacks r3 fpm w4 mem-mb 54.5 - - 0 load 3.37 2.40 2.31
+stacks r3 fpm w8 text 2207.83 28.660 31.650 0 load 3.50 2.44 2.33
+stacks r3 fpm w8 db 1647.98 38.230 43.070 0 load 3.94 2.55 2.36
+stacks r3 fpm w8 mem-mb 66.3 - - 0 load 3.62 2.51 2.35
+stacks r3 octane w4 text 5632.91 11.240 16.240 0 load 3.65 2.53 2.36
+stacks r3 octane w4 db 4159.37 15.190 19.550 0 load 3.92 2.61 2.39
+stacks r3 octane w4 mem-mb 131.8 - - 0 load 3.61 2.56 2.37
+stacks r3 octane w8 text 5635.59 11.090 23.360 0 load 3.88 2.64 2.40
+stacks r3 octane w8 db 4355.55 14.280 26.740 0 load 4.21 2.73 2.43
+stacks r3 octane w8 mem-mb 140.9 - - 0 load 4.21 2.73 2.43
+stacks r3 c w4 text 8209.40 7.000 10.740 0 load 4.19 2.75 2.44
+stacks r3 c w4 db 5693.74 10.870 12.950 0 load 4.18 2.77 2.45
+stacks r3 c w4 mem-mb 87.1 - - 0 load 4.18 2.77 2.45
+stacks r3 c w8 text 8102.43 6.820 12.800 0 load 3.92 2.74 2.44
+stacks r3 c w8 db 5662.37 11.160 17.100 0 load 4.25 2.83 2.47
+stacks r3 c w8 mem-mb 106.4 - - 0 load 3.91 2.78 2.45
+stacks r3 rust w4 text 7483.46 8.190 14.110 0 load 3.91 2.78 2.45
+stacks r3 rust w4 db 5270.33 10.900 22.250 0 load 3.92 2.80 2.46
+stacks r3 rust w4 mem-mb 124.1 - - 0 load 3.60 2.75 2.45
+stacks r3 rust w8 text 7293.87 8.130 16.700 0 load 3.95 2.84 2.48
+stacks r3 rust w8 db 5142.39 12.040 23.010 0 load 3.95 2.84 2.48
+stacks r3 rust w8 mem-mb 154.9 - - 0 load 3.72 2.81 2.47
+# start stacks round 4 04:51:28 load 3.72 2.81 2.47
+stacks r4 octane w4 text 5389.10 11.750 17.450 0 load 3.98 2.88 2.50
+stacks r4 octane w4 db 4051.48 15.580 20.290 0 load 4.22 2.95 2.52
+stacks r4 octane w4 mem-mb 131.7 - - 0 load 4.22 2.95 2.52
+stacks r4 octane w8 text 5495.17 11.360 23.940 0 load 4.37 3.00 2.54
+stacks r4 octane w8 db 4285.92 14.770 25.240 0 load 4.66 3.08 2.57
+stacks r4 octane w8 mem-mb 139.9 - - 0 load 4.28 3.03 2.55
+stacks r4 c w4 text 8202.52 6.950 11.290 0 load 4.26 3.05 2.56
+stacks r4 c w4 db 5610.96 11.550 12.840 0 load 4.24 3.06 2.57
+stacks r4 c w4 mem-mb 88.1 - - 0 load 4.24 3.06 2.57
+stacks r4 c w8 text 8031.04 6.750 14.600 0 load 4.54 3.15 2.60
+stacks r4 c w8 db 5656.20 11.130 18.670 0 load 4.82 3.23 2.63
+stacks r4 c w8 mem-mb 106.1 - - 0 load 4.82 3.23 2.63
+stacks r4 rust w4 text 7485.70 7.720 14.170 0 load 4.75 3.24 2.64
+stacks r4 rust w4 db 5291.62 11.670 20.890 0 load 4.69 3.25 2.64
+stacks r4 rust w4 mem-mb 125.6 - - 0 load 4.69 3.25 2.64
+stacks r4 rust w8 text 7335.41 8.120 16.170 0 load 4.96 3.33 2.67
+stacks r4 rust w8 db 5181.52 12.290 21.710 0 load 5.20 3.41 2.70
+stacks r4 rust w8 mem-mb 152.9 - - 0 load 5.20 3.41 2.70
+stacks r4 fpm w4 text 2213.39 28.590 30.250 0 load 5.02 3.40 2.70
+stacks r4 fpm w4 db 1659.89 38.170 40.450 0 load 4.94 3.41 2.71
+stacks r4 fpm w4 mem-mb 55.2 - - 0 load 4.55 3.36 2.70
+stacks r4 fpm w8 text 2219.49 28.640 31.840 0 load 4.90 3.45 2.73
+stacks r4 fpm w8 db 1646.37 38.320 43.050 0 load 5.23 3.54 2.76
+stacks r4 fpm w8 mem-mb 66.0 - - 0 load 4.81 3.48 2.75
+# start stacks round 5 04:53:04 load 4.81 3.48 2.75
+stacks r5 c w4 text 8132.33 7.600 9.190 0 load 4.75 3.49 2.76
+stacks r5 c w4 db 5671.12 10.900 13.660 0 load 4.69 3.50 2.76
+stacks r5 c w4 mem-mb 87.2 - - 0 load 4.69 3.50 2.76
+stacks r5 c w8 text 8163.18 6.730 15.870 0 load 4.95 3.58 2.79
+stacks r5 c w8 db 5670.18 11.200 19.370 0 load 5.20 3.65 2.82
+stacks r5 c w8 mem-mb 106.9 - - 0 load 5.20 3.65 2.82
+stacks r5 rust w4 text 7511.04 8.220 13.210 0 load 5.10 3.65 2.83
+stacks r5 rust w4 db 5284.11 10.900 19.390 0 load 5.01 3.66 2.83
+stacks r5 rust w4 mem-mb 125.9 - - 0 load 5.01 3.66 2.83
+stacks r5 rust w8 text 7300.22 8.120 16.710 0 load 4.61 3.60 2.82
+stacks r5 rust w8 db 5153.50 12.400 20.700 0 load 4.88 3.67 2.84
+stacks r5 rust w8 mem-mb 152.6 - - 0 load 4.49 3.61 2.83
+stacks r5 fpm w4 text 2195.78 28.760 32.210 0 load 4.53 3.64 2.84
+stacks r5 fpm w4 db 1655.98 38.170 41.450 0 load 4.53 3.64 2.84
+stacks r5 fpm w4 mem-mb 54.3 - - 0 load 4.17 3.57 2.83
+stacks r5 fpm w8 text 2210.62 28.590 32.110 0 load 3.99 3.55 2.82
+stacks r5 fpm w8 db 1651.94 38.220 43.490 0 load 4.40 3.64 2.85
+stacks r5 fpm w8 mem-mb 66.8 - - 0 load 4.04 3.58 2.84
+stacks r5 octane w4 text 5416.27 11.700 16.480 0 load 3.96 3.57 2.84
+stacks r5 octane w4 db 4059.53 15.570 20.170 0 load 4.04 3.59 2.85
+stacks r5 octane w4 mem-mb 131.0 - - 0 load 3.72 3.53 2.83
+stacks r5 octane w8 text 5403.01 11.470 24.610 0 load 3.98 3.59 2.86
+stacks r5 octane w8 db 4361.78 14.400 25.750 0 load 4.38 3.68 2.89
+stacks r5 octane w8 mem-mb 140.0 - - 0 load 4.38 3.68 2.89
+# end 2026-12-05T04:54:40Z

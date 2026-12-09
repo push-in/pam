@@ -28,12 +28,12 @@ for workers in 1 4 16; do
 done
 
 set +e
-"${PAM_BENCH_BINARY:-${root}/target/release/pam}" \
+"${PAM_BENCH_BINARY:-${root}/c/build/bin/pam}" \
     "${root}/benchmarks/process-manager/worker-matrix-report.php" "${results}"
 report_status=$?
 set -e
-"${PAM_BENCH_BINARY:-${root}/target/release/pam}" \
+"${PAM_BENCH_BINARY:-${root}/c/build/bin/pam}" \
     "${root}/benchmarks/octane/evidence-manifest.php" "${results}" 7 >/dev/null
-"${PAM_BENCH_BINARY:-${root}/target/release/pam}" \
+"${PAM_BENCH_BINARY:-${root}/c/build/bin/pam}" \
     "${root}/benchmarks/octane/evidence-manifest.php" "${results}" 7 --verify
 (( matrix_status == 0 && report_status == 0 ))

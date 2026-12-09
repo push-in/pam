@@ -20,13 +20,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          components: rustfmt
-      - name: Validate locked Rust graph
-        run: cargo metadata --locked --format-version=1 >/dev/null
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
+          php-version: '8.5'
+          coverage: none
+      - name: Lint the PHP tooling of the C core
+        run: make -C c cli-lint
+      - name: Check the shell scripts of the build and release
+        run: |
+          for script in scripts/*.sh c/tools/*.sh c/tests/stress/*.sh tests/e2e/run.sh \
+            .github/scripts/*.sh install.sh install-macos.sh runtime-builder/*/build.sh; do
+            bash -n "${script}"
+          done
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh
@@ -74,9 +79,24 @@ jobs:
         run: composer install --no-interaction --prefer-dist
       - name: Verify PAM HTTP including its public API baseline
         run: composer verify
+      - name: Verify the Nimbus package boundaries
+        working-directory: ${{ github.workspace }}
+        # The core never references a package; a package references only what it
+        # requires or suggests. The core suite above ran with the core alone.
+        run: php scripts/nimbus-boundary-check.php
       - name: Verify the generated Arcano starter
         run: |
-          vendor/bin/phpstan analyse --configuration=phpstan.neon --level=9 \
+          # The skeleton also uses pushinbr/nimbus-otel and pushinbr/nimbus-sentry:
+          # PHPStan reads their classes from the monorepo.
+          cat > "${RUNNER_TEMP}/skeleton.neon" <<EOF
+          includes:
+            - ${PWD}/phpstan.neon
+          parameters:
+            scanDirectories:
+              - ${PWD}/../nimbus-otel/src
+              - ${PWD}/../nimbus-sentry/src
+          EOF
+          vendor/bin/phpstan analyse --configuration="${RUNNER_TEMP}/skeleton.neon" --level=9 \
             ../skeleton/app ../skeleton/routes.php ../skeleton/tests ../skeleton/database \
             ../skeleton/bin ../skeleton/bootstrap ../skeleton/index.php --memory-limit=1G
           vendor/bin/phpunit --configuration=../skeleton/phpunit.xml
@@ -103,6 +123,9 @@ jobs:
           scripts/package-release.sh validate-package-tag pushinbr/nimbus v0.1.0
           scripts/package-release.sh validate-package-tag pushinbr/nimbus-skeleton v0.1.0
           scripts/package-release.sh validate-package-tag pushinbr/nimbus-rector v0.1.0
+          scripts/test-package-release-tags.sh
+          scripts/package-release.sh validate-package-tag pushinbr/nimbus v0.8.0
+          scripts/package-release.sh validate-package-tag pushinbr/nimbus-full v0.8.0
           test "$(scripts/package-release.sh package-matrix pushinbr/nimbus | jq 'length')" -eq 1
           ! scripts/package-release.sh package-matrix pushinbr/not-a-package
       - name: Remove regenerable build artifacts
@@ -114,7 +137,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
@@ -122,7 +144,6 @@ jobs:
           coverage: none
       - name: Validate dependency graphs before audit
         run: |
-          cargo metadata --locked --format-version=1 >/dev/null
           composer install --working-dir=compat/composer-smoke --dry-run --no-interaction --prefer-dist
           composer install --working-dir=compat/laravel-smoke --dry-run --no-interaction --prefer-dist
           composer install --working-dir=packages/nimbus --dry-run --no-interaction --prefer-dist

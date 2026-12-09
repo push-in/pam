@@ -74,7 +74,7 @@ código do framework.
 Amp 3 usa Revolt. Quando um Future de terceiro suspende a Fiber raiz sem um
 envelope Pam, o runtime executa o loop Revolt até o Future concluir e depois
 retoma o dispatch. Isso preserva o código e o autoload normais, inclusive dentro
-de uma rota persistente. Não significa que Revolt virou um driver Tokio: enquanto
+de uma rota persistente. Não significa que Revolt virou um driver do event loop nativo: enquanto
 o loop de terceiro está rodando, ele ocupa aquele worker. Para hot paths, use
 `Pam\Async`, `Pam\Http\Client`, streams e operações nativas; para
 compatibilidade, use o pacote Composer sem fork.

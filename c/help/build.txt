@@ -1,0 +1,13 @@
+PAM / BUILD  Create a self-contained production bundle with integrity manifest.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam build [directory] [options]
+
+OPTIONS
+  --entry FILE                    Application entry point; default: index.php
+  --output DIR                    New bundle directory; default: dist
+
+EXAMPLES
+  $ pam build .
+  $ pam build . --entry public/index.php --output release

@@ -1,0 +1,114 @@
+$ pam monit
+PAM MONIT
+NAME	STATE	PID	WORKERS	RSS_BYTES	TASKS	ALERT
+stderr: code=0
+
+$ pam monit --json
+{"applications":[],"schemaVersion":1}
+stderr: code=0
+
+$ pam monit --help
+stderr: × ERROR [PAM-E005] monit accepts only --json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam monit:history
+PAM RESOURCE HISTORY (latest 120 samples)
+NAME	OBSERVED_AT_MS	STATE	WORKERS	RSS_BYTES	TASKS	ALERT
+stderr: code=0
+
+$ pam monit:history --record --json
+{"applications":[],"retentionLimit":120,"sampleIntervalSeconds":60,"schemaVersion":1}
+stderr: code=0
+
+$ pam monit:history --help
+stderr: × ERROR [PAM-E005] unknown monit:history option: --help
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam monit:history --limit 0
+stderr: × ERROR [PAM-E005] --limit requires a positive integer
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam monit:history --limit 121
+stderr: × ERROR [PAM-E005] --limit cannot exceed 120
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam monit:history ghost
+stderr: × ERROR [PAM-E005] unknown managed application "ghost"
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam monit:history a b
+stderr: × ERROR [PAM-E005] monit:history accepts at most one application name
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam monit:history bad/name
+stderr: × ERROR [PAM-E005] application name must contain 1-64 ASCII letters, digits, '.', '-' or '_'
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard:status
+Live PAM manager dashboard is stopped
+stderr: code=1
+
+$ pam dashboard:status --json
+{"online":false,"schemaVersion":1,"stateCode":2}
+stderr: code=1
+
+$ pam dashboard:status --help
+stderr: × ERROR [PAM-E005] dashboard:status accepts only --json
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard out/snap.html
+Wrote private PAM manager dashboard to out/snap.html
+stderr: code=0
+
+snapshot mode=600 empty=true summary=true bytes=4833
+
+$ pam dashboard out/snap.html
+stderr: × ERROR [PAM-E005] cannot create new manager dashboard out/snap.html: File exists (os error 17)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard out/snap.htm
+stderr: × ERROR [PAM-E005] dashboard output must use the .html extension
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard --output
+stderr: × ERROR [PAM-E005] dashboard accepts one output path or --output FILE.html
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard .html
+stderr: × ERROR [PAM-E005] dashboard output must use the .html extension
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam dashboard:stop
+stderr: × ERROR [PAM-E005] cannot read <CASE>/state/runtime/live-dashboard.json: No such file or directory (os error 2)
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+code=70
+
+$ pam daemon stop
+pamd stopped (PID <PID>)
+stderr: code=0
+

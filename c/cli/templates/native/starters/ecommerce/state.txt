@@ -1,0 +1,5 @@
+#[State]
+    public string $query = '';
+
+    #[State]
+    public int $cart = 0;

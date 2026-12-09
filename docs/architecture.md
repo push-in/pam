@@ -2,17 +2,18 @@
 
 ## Processo e ownership
 
-Cada worker possui uma Zend Engine NTS e um runtime Tokio current-thread. A mesma
-thread que inicializa a Embed SAPI é a única autorizada a chamar PHP. Tokio mantém
-sockets e timers; quando um evento precisa executar código PHP, a chamada FFI é
-síncrona e retorna comandos/uma resposta serializada.
+Cada worker possui uma Zend Engine NTS e um event loop em C (epoll, com io_uring
+quando disponível). A mesma thread que inicializa a Embed SAPI é a única autorizada
+a chamar PHP. O event loop mantém sockets e timers; quando um evento precisa
+executar código PHP, a chamada ao shim é síncrona e retorna comandos/uma resposta
+serializada.
 
 ```text
 master
   ├─ control plane: health + métricas (sem executar PHP)
-  ├─ worker 1: Tokio + Zend + aplicação carregada + conexões atribuídas
-  ├─ worker 2: Tokio + Zend + aplicação carregada + conexões atribuídas
-  └─ worker N: Tokio + Zend + aplicação carregada + conexões atribuídas
+  ├─ worker 1: event loop C + Zend + aplicação carregada + conexões atribuídas
+  ├─ worker 2: event loop C + Zend + aplicação carregada + conexões atribuídas
+  └─ worker N: event loop C + Zend + aplicação carregada + conexões atribuídas
 ```
 
 `SO_REUSEPORT` distribui novas conexões no kernel. Uma conexão WebSocket permanece
@@ -27,7 +28,7 @@ adapter Redis Streams ou NATS; rooms e callbacks continuam locais ao worker.
 3. Os módulos do núcleo (async, I/O, streams, tasks, transporte WebSocket,
    observabilidade, HTTP e a ponte Laravel opcional) são avaliados.
 4. O entrypoint da aplicação é executado uma vez e registra closures/configuração.
-5. Tokio abre TCP/TLS e passa a despachar eventos sem reler o entrypoint.
+5. O event loop abre TCP/TLS e passa a despachar eventos sem reler o entrypoint.
 
 ## Requisição HTTP
 
@@ -38,15 +39,15 @@ bootstrap PHP cria uma Fiber raiz independente por requisição:
 1. popula superglobais e `php://input`;
 2. cria Request/Response tradicional ou PSR-7;
 3. executa middleware e handler até concluir ou suspender;
-4. ao suspender, captura output, sessão, superglobais e headers e devolve ao Rust
+4. ao suspender, captura output, sessão, superglobais e headers e devolve ao core C
    uma operação numérica versionada;
-5. Tokio aguarda o recurso e retoma exatamente aquela Fiber com resultado ou erro;
+5. O event loop aguarda o recurso e retoma exatamente aquela Fiber com resultado ou erro;
 6. respostas streaming atravessam uma fila limitada e só avançam o generator
    quando o transporte aceita o chunk;
 7. fecha sessão, remove temporários, cancela Futures pendentes, limpa contexto e
    executa GC; periodicamente libera caches do gerenciador de memória PHP.
 
-O Rust valida novamente status/headers antes de construir a resposta de rede.
+O core C recusa, antes de escrever a resposta de rede, headers acima do limite e valores com CR/LF; a faixa de status (100–599) é validada no `runtime/bootstrap.php`.
 
 ## Núcleo e pacotes
 
@@ -63,12 +64,12 @@ mas permite versionar e instalar ergonomia de aplicação pelo Composer. Consult
 ## Concorrência
 
 Fibers fornecem concorrência cooperativa entre requisições no mesmo worker. O shim
-C extrai o descritor de `php_stream`; Tokio usa `AsyncFd` para TCP, UDP, TLS e
+C extrai o descritor de `php_stream`; o event loop o observa por epoll para TCP, UDP, TLS e
 qualquer stream pollable. Timers, DNS, arquivos, subprocessos e sinais também são
 operações nativas, com deadline e cancelamento. Nenhum callback PHP roda fora da
 thread proprietária da Zend Engine.
 
-Cada suspensão carrega `kind`, deadline relativo e payload. O Rust valida o
+Cada suspensão carrega `kind`, deadline relativo e payload. O core C valida o
 envelope antes de executar a operação. Desconexão, timeout ou queda da task aciona
 um guard que lança cancelamento dentro da Fiber para que `finally`, `RequestScope`
 e telemetria sejam concluídos. Um semáforo limita requisições simultaneamente em
@@ -96,8 +97,8 @@ stdout, stderr e stdin são limitados para não prender o worker nem deixar filh
 
 ## Fronteira nativa
 
-`native/pam.h` define ABI 1. O Rust recusa iniciar se a versão compilada no shim
-C divergir. PHP pode consultar `Pam\Native\Api::abiVersion()` e capabilities
+`native/pam.h` define ABI 1. O core C recusa iniciar se a versão compilada no shim
+divergir. PHP pode consultar `Pam\Native\Api::abiVersion()` e capabilities
 numéricas antes de usar uma integração opcional. Consulte [Native API](native-api.md).
 
 ## Isolamento e memória

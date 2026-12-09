@@ -1,0 +1,110 @@
+# Dois fatores e passkeys
+
+> Pacote `pushinbr/nimbus-2fa` (Nimbus 0.8.1 ou mais novo): `pam composer require pushinbr/nimbus-2fa`. TOTP com spomky-labs/otphp; QR code opcional com `bacon/bacon-qr-code`; passkeys opcionais com `web-auth/webauthn-lib`.
+
+O pacote cobre o segundo passo do login:
+
+- **TOTP** (RFC 6238, os códigos de 6 dígitos de apps autenticadores), com confirmação antes de ativar;
+- **códigos de recuperação** de uso único;
+- **passkeys** (WebAuthn): cadastro e uso no login;
+- **desafio no login**: quem tem segundo fator recebe um `challenge_token` no lugar dos tokens, e os tokens só saem depois do código ou da passkey.
+
+## Tabelas
+
+```php
+use Nimbus\TwoFactor\TwoFactorTablesMigration;
+
+$migrations->publish('create_two_factor_tables', TwoFactorTablesMigration::class);
+$migrations->migrate();
+```
+
+Cria `two_factor_credentials`, `two_factor_challenges` e `webauthn_credentials`.
+
+## Montagem
+
+O `TwoFactorServiceProvider` (descoberto pelo `composer.json`) registra no boot, se o app não registrou antes:
+
+- `TwoFactorStore` sobre o `ArcanoDatabaseProvider` do app;
+- `TwoFactor`, quando `APP_KEY` existe (o segredo TOTP é cifrado com ela); o emissor mostrado no app autenticador é `APP_NAME`;
+- `Passkeys`, quando `web-auth/webauthn-lib` está instalado e `WEBAUTHN_RP_ID` está definido (`WEBAUTHN_RP_NAME`, padrão `APP_NAME`; `WEBAUTHN_ORIGINS`, separadas por vírgula, padrão `https://{WEBAUTHN_RP_ID}`).
+
+O app liga o login e as rotas:
+
+```php
+use Nimbus\Auth\AuthRoutes;
+use Nimbus\TwoFactor\Passkeys;
+use Nimbus\TwoFactor\TwoFactor;
+use Nimbus\TwoFactor\TwoFactorLogin;
+use Nimbus\TwoFactor\TwoFactorRoutes;
+
+$container = $app->container();
+$login = new TwoFactorLogin(
+    $pairs,                                   // o LoginTokenIssuer do app (TokenPairIssuer)
+    $container->get(TwoFactor::class),
+    $container->has(Passkeys::class) ? $container->get(Passkeys::class) : null,
+);
+
+(new AuthRoutes(tokens: $pairs, extensions: [new TwoFactorRoutes($login)]))->register($app, '/auth');
+```
+
+E a rota de login do app emite pelo `$login`, depois de conferir a senha:
+
+```php
+if ($user === null || !Hash::check($input->password, $user->password)) {
+    throw new HttpException(401, ProblemCode::Unauthenticated, 'Invalid credentials.');
+}
+return $response->json($login->issueLoginToken('user:' . $user->id, ['orders:read']));
+```
+
+Quem não tem segundo fator recebe os tokens direto. Quem tem recebe:
+
+```json
+{"two_factor_required": true, "challenge_token": "9f…", "methods": ["totp", "recovery_code"], "expires_in": 300}
+```
+
+`SocialLogin` (pushinbr/nimbus-socialite) aceita o mesmo `$login` como `LoginTokenIssuer`, então o login social passa pelo mesmo desafio.
+
+## Rotas
+
+Todas sob `{caminho da conta}/two-factor` e com o throttle por cliente das rotas de conta ([Limite por cliente](./autenticacao.md#limite-por-cliente)).
+
+| Rota | Autenticação | Corpo | Resposta |
+| --- | --- | --- | --- |
+| `POST /challenge` | não | `challenge_token`, `code` ou `recovery_code` | tokens; `422` código errado; `401` desafio inválido, vencido ou esgotado; `429` sujeito bloqueado |
+| `POST /passkey/options` | não | `challenge_token` | `token` e `options` para `navigator.credentials.get()` |
+| `POST /passkey` | não | `challenge_token`, `passkey_token`, `credential` | tokens |
+| `POST /totp` | sim | — | `201` com `secret`, `otpauth_uri` e `qr_svg` (com bacon/bacon-qr-code); `409` se já ativo |
+| `POST /totp/confirm` | sim | `code` | `recovery_codes` (mostrados uma vez) |
+| `POST /totp/disable` | sim | `code` | `204` |
+| `POST /recovery-codes` | sim | `code` | novos `recovery_codes` |
+| `GET /passkeys` | sim | — | lista (`id`, `name`, `created_at`, `last_used_at`, `backed_up`) |
+| `POST /passkeys/options` | sim | — | `token` e `options` para `navigator.credentials.create()` |
+| `POST /passkeys` | sim | `token`, `credential`, `name` | `201` com a passkey |
+| `DELETE /passkeys/{id}` | sim | — | `204` |
+
+`credential` é o `PublicKeyCredential` do navegador em JSON (`credential.toJSON()`), como objeto ou string. As `options` vêm no formato JSON do WebAuthn (campos binários em base64url): `PublicKeyCredential.parseCreationOptionsFromJSON()` e `parseRequestOptionsFromJSON()` convertem no navegador.
+
+## Regras de segurança
+
+- O segredo TOTP fica cifrado com `Nimbus\Security\Crypt` (chave `APP_KEY`, com rotação por `APP_PREVIOUS_KEYS`) e só vale depois de `confirm()` com um código correto.
+- Cada código é aceito uma vez: o passo de tempo aceito fica gravado e a atualização é condicional (`totp_last_step < passo`), então dois workers não aceitam o mesmo código. Um código de passo anterior ao último aceito também é recusado.
+- A comparação dos códigos é em tempo constante (`hash_equals`), com tolerância de um passo (30 s) para cada lado.
+- Os códigos de recuperação têm 80 bits aleatórios (`XXXX-XXXX-XXXX-XXXX`); só o SHA-256 fica no banco, e o uso é compare-and-swap.
+- Dez códigos errados seguidos bloqueiam o sujeito por 15 minutos em todos os workers (contador no banco). Cada desafio de login aceita 5 tentativas e vence em 5 minutos. Cada tentativa é contada antes de o código ser conferido, então requisições simultâneas não conferem mais códigos do que esses limites.
+- O `challenge_token` e os tokens das cerimônias de passkey têm 256 bits e só o SHA-256 fica no banco; cada um é de uso único (quem apaga a linha é quem emite os tokens).
+- Passkeys pedem atestação `none`, verificam origem (`WEBAUTHN_ORIGINS`), RP ID, assinatura e contador. Erros da biblioteca não vão para a resposta.
+
+## Uso direto
+
+```php
+$enrollment = $twoFactor->enable('user:42', 'ada@example.com');
+$enrollment->uri;      // otpauth://totp/Acme:ada%40example.com?secret=…&issuer=Acme
+$enrollment->qrSvg();  // requer bacon/bacon-qr-code
+
+$codes = $twoFactor->confirm('user:42', $code);   // lista de códigos de recuperação, ou null
+$twoFactor->verify('user:42', $code);
+$twoFactor->useRecoveryCode('user:42', 'ABCD-EFGH-JKLM-NPQR');
+$twoFactor->disable('user:42');
+```
+
+Desafios vencidos ficam na tabela até `bin/nimbus two-factor:prune` (agende diariamente).

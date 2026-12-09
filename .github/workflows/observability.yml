@@ -6,14 +6,12 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/observability.yml'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
+      - 'c/**'
+      - 'native/**'
       - 'compat/composer-smoke/composer.json'
       - 'compat/composer-smoke/composer.lock'
       - 'scripts/certify-otlp.sh'
       - 'scripts/otlp-evidence.py'
-      - 'src/otlp.rs'
-      - 'src/server.rs'
       - 'tests/fixtures/otel-collector.yaml'
 
 permissions:
@@ -36,7 +34,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
@@ -56,23 +53,18 @@ jobs:
             --certificate-identity='https://github.com/open-telemetry/opentelemetry-collector-releases/.github/workflows/base-release.yaml@refs/tags/v0.157.0' \
             --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
             'ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector:0.157.0@sha256:4019ce4d7e7791a1a255fffb2f407af66d5017cc65543469ba565c4f47f795b8'
-      - name: Install PHP Embed build dependencies
-        run: |
-          .github/scripts/add-ondrej-php-ppa.sh
-          sudo apt-get update
-          sudo apt-get install -y libphp8.5-embed php8.5-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: otlp-collector-certification
-      - name: Build the locked PAM runtime
-        run: cargo build --locked
+      - name: Install the C toolchain and the PHP Embed SDK
+        timeout-minutes: 15
+        run: .github/scripts/install-c-build-deps.sh
+      - name: Build the C core
+        run: scripts/build-c.sh
       - name: Test the evidence verifier
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest tests/test_otlp_evidence.py
       - name: Certify against the pinned official Collector
         env:
-          PAM_BIN: target/debug/pam
+          PAM_BIN: c/build/bin/pam
         run: scripts/certify-otlp.sh
       - name: Verify bounded evidence
         run: python3 scripts/otlp-evidence.py artifacts/otlp 1 --verify

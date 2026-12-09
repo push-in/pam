@@ -1,0 +1,20 @@
+PAM / DOCTOR  Audit and optionally repair the active project toolchain.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam doctor [path] [options]
+
+OPTIONS
+  --fix                           Apply safe repairs after dependency preflight
+  --ci                            Disable interactive/color output for automation
+  --json                          Emit a stable structured diagnostic envelope
+  --schema                        Print the embedded JSON Schema contract
+  --validate FILE                 Validate a saved report offline
+
+EXAMPLES
+  $ pam doctor
+  $ pam doctor --fix
+  $ pam doctor ./my-project --ci
+  $ pam doctor --json
+  $ pam doctor --schema
+  $ pam doctor --validate doctor-report.json

@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to `pushinbr/nimbus-audit` are documented here. The package follows the
+minor version of `pushinbr/nimbus` it is built for (see
+[VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
+
+## Unreleased
+
+## 0.8.2 - 2026-12-08
+
+### Changed
+
+- `AuditLog::ALWAYS_EXCLUDED` is `Nimbus\Database\EntityFields::SECRETS`, the floor nimbus-admin also applies, and the property and column matching comes from `EntityFields`. The floor adds `totp_secret` and `recovery_codes`, the columns of nimbus-2fa, so they are never recorded either. Requires `pushinbr/nimbus` 0.8.4, the first release with `EntityFields`.
+
+## 0.8.1 - 2026-12-08
+
+### Security
+
+- Entities with properties named differently from their columns
+  (`#[Column(name: 'password_hash')] public string $passwordHash`, the usual camelCase style)
+  had their secrets recorded in `activity_log`: the always excluded fields and the names in
+  `auditExclude()`/`auditMask()` were compared with the property names only. A field now
+  matches by its property name or its column name (snake_case of the property without the
+  Arcano schema), and the always excluded secrets also match by their normalized name
+  (lowercase, without `_` or `-`), so `passwordHash`, `apiToken` and `twoFactorSecret` are
+  never recorded.
+
+**Upgrade:** run `bin/nimbus audit:scrub --dry-run`, then `bin/nimbus audit:scrub`, to clean
+the entries already recorded, and rotate the API tokens, remember tokens and second-factor
+secrets of the entities that may have been written to the log.
+
+### Added
+
+- `AuditLog::scrub()` and the `audit:scrub` command (`--dry-run`): apply the current rules
+  to the `old` and `attributes` of the entries already in the log. Idempotent.
+- `AuditObserver::isAuditableClass()`.
+
+## 0.8.0 - 2026-12-02
+
+First release, for `pushinbr/nimbus` ^0.8.1.
+
+### Added
+
+- `AuditLog`: writes, queries (`forSubject()`, `causedBy()`, `inLog()`) and `prune()` over `activity_log`.
+- `Auditable` trait (and `AuditedEntity`) with `auditExclude()`, `auditMask()` and `auditLogName()`.
+- `AuditObserver`: the `ArcanoManager::observe()` observer that records entity changes.
+- `activity()` and `PendingActivity` for manual entries.
+- `AuditTablesMigration`, `AuditServiceProvider` and `audit:prune`.

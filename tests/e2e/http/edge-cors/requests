@@ -1,0 +1,68 @@
+# Preflight: answered without PHP, with the CORS headers.
+OPTIONS /api/items
+request-header Origin: https://app.test
+request-header Access-Control-Request-Method: POST
+status 204
+size 0
+header access-control-allow-origin: https://app.test
+header access-control-allow-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
+header access-control-allow-headers: authorization, content-type, x-request-id, traceparent
+header vary: Origin
+header x-request-id
+header traceparent: 00-
+header server-timing: pam;dur=
+
+# A preflight from an origin that is not listed: still 204, no CORS headers.
+OPTIONS /api/items
+request-header Origin: https://evil.test
+request-header Access-Control-Request-Method: POST
+status 204
+no-header access-control-allow-origin
+
+# OPTIONS without Access-Control-Request-Method reaches PHP.
+OPTIONS /api/items
+status 200
+body OPTIONS /api/items
+
+# Without Origin it is not a CORS preflight: it reaches PHP too.
+OPTIONS /api/items
+request-header Access-Control-Request-Method: POST
+status 200
+body OPTIONS /api/items
+
+# Allowed origin on a PHP response.
+GET /api/items
+request-header Origin: https://app.test
+status 200
+body GET /api/items
+header access-control-allow-origin: https://app.test
+header vary: Origin
+
+# The CORS Vary replaces the application's Vary.
+GET /vary
+request-header Origin: https://app.test
+status 200
+body varied
+header vary: Origin
+
+GET /api/items
+request-header Origin: https://evil.test
+status 200
+no-header access-control-allow-origin
+
+GET /api/items
+status 200
+no-header access-control-allow-origin
+
+# Telemetry headers echo the identity PHP saw.
+GET /request-id
+request-header X-Request-Id: client-label-42
+status 200
+body client-label-42
+header x-request-id: client-label-42
+
+GET /api/items
+request-header traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
+status 200
+header traceparent: 00-0af7651916cd43dd8448eb211c80319c-
+header server-timing: pam;dur=

@@ -5,11 +5,11 @@
 <text x="164" y="92" font-size="56" font-weight="800" letter-spacing="2" fill="#1f2328">PAM</text>
 <text x="168" y="126" font-size="18" font-weight="600" fill="#2a78d6">PHP, Always in Memory</text>
 <text x="480" y="78" font-size="20" font-weight="600" fill="#1f2328">Boot PHP once. Keep it warm.</text>
-<text x="480" y="106" font-size="14" fill="#59636e">A Rust + Tokio runtime that keeps the Zend Engine and</text>
+<text x="480" y="106" font-size="14" fill="#59636e">A C runtime that keeps the Zend Engine and</text>
 <text x="480" y="126" font-size="14" fill="#59636e">your Composer app warm, then ships it to every surface.</text>
 <rect x="40" y="164" width="208" height="58" rx="10" fill="none" stroke="#d1d9e0"/>
 <text x="56" y="188" font-size="14" font-weight="700" fill="#1f2328">Server</text>
-<text x="56" y="208" font-size="12" fill="#59636e">HTTP/1.1 · 2 · 3 · WebSocket</text>
+<text x="56" y="208" font-size="12" fill="#59636e">HTTP/1.1 · 2 · WebSocket</text>
 <rect x="264" y="164" width="208" height="58" rx="10" fill="none" stroke="#d1d9e0"/>
 <text x="280" y="188" font-size="14" font-weight="700" fill="#1f2328">Laravel</text>
 <text x="280" y="208" font-size="12" fill="#59636e">warm kernel · Octane bridge</text>

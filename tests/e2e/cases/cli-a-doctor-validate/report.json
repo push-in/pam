@@ -1,0 +1,24 @@
+{
+  "diagnostics": "PAM / SYSTEM DIAGNOSTICS",
+  "errors": "",
+  "exitCode": 0,
+  "healthy": true,
+  "nextActions": [
+    {
+      "actionCode": 1,
+      "arguments": [
+        "/srv/app/index.php"
+      ],
+      "command": "pam /srv/app/index.php",
+      "summary": "Run the verified PHP target",
+      "verificationCommand": "pam doctor /srv/app/index.php --json"
+    }
+  ],
+  "project": null,
+  "projectType": null,
+  "resultCode": 1,
+  "root": null,
+  "schema": 1,
+  "schemaVersion": 1,
+  "target": "/srv/app/index.php"
+}

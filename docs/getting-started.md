@@ -12,7 +12,7 @@ You install PAM once and use `pam` for the rest of the project lifecycle.
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout 15 --max-time 60 --max-filesize 1048576 \
   --fail --silent --show-error --location \
-  https://github.com/push-in/pam/releases/latest/download/install.sh | sh
+  https://pamphp.com/install | sh
 ```
 
 ```bash
@@ -39,7 +39,7 @@ requiring a Darwin host. The CLI runs on macOS and builds applications for
 iOS; it is not installed inside an iPhone or Simulator.
 
 Official releases include a private PHP runtime and acquire a verified Composer
-PHAR when required. A separately installed PHP CLI, Composer, Rust, Gradle, or
+PHAR when required. A separately installed PHP CLI, Composer, a C toolchain, Gradle, or
 Xcode is not needed merely to explore PAM. Platform build tools are diagnosed
 when a project actually targets that platform.
 
@@ -98,7 +98,7 @@ CLI and installer reject ambiguous leading zeros and build metadata.
 
 For Android projects, `pam doctor --fix` installs PAM's SHA-256-verified PHP
 runtimes and native engines from the versioned official GitHub release.
-Application developers do not need a Rust
+Application developers do not need a C
 toolchain unless they intend to rebuild the engine itself.
 
 ## Create a project interactively

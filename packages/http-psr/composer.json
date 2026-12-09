@@ -10,8 +10,9 @@
         "psr-15",
         "psr-17"
     ],
-    "homepage": "https://github.com/push-in/pam-http-psr",
+    "homepage": "https://pamphp.com/packages/psr/",
     "support": {
+        "docs": "https://pamphp.com/packages/psr/",
         "issues": "https://github.com/push-in/pam-http-psr/issues",
         "source": "https://github.com/push-in/pam-http-psr"
     },

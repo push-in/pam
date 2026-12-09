@@ -376,7 +376,10 @@ exit status and are bounded to 2 MiB. Malformed clients receive an error without
 terminating the daemon. Interactive `pam up --attach` and `pam logs --follow`
 remain attached directly to the invoking terminal by design.
 
-`pam startup --print` generates a hardened foreground systemd user unit.
+`pam startup --print` generates a hardened foreground systemd user unit. In an
+installed distribution the unit runs `bin/pam-run`, the launcher behind the
+`pam` command, so the daemon loads the distribution's `php.ini` and shared
+extensions even though systemd starts it with an empty environment.
 `pam startup --install` writes it atomically to
 `~/.config/systemd/user/pamd.service` without changing unrelated configuration.
 Enable it explicitly with `systemctl --user enable --now pamd.service`. Run
