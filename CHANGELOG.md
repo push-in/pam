@@ -7,7 +7,18 @@
   Every request shares the session handler, and once a worker had written one session, the handler
   took every new session for an existing row: the `UPDATE` matched nothing, so no later visitor
   kept a session (no login, a 419 on every form). The session store now starts each request with
-  that flag reset, as under Laravel Octane. PAM 2.2.28 and 2.2.29 are affected.
+  that flag reset, as under Laravel Octane. `SESSION_DRIVER=cookie` lost every session too: the
+  handler queued the session cookie on the cookie jar of the request that created the session
+  store, and no later response sent it. The worker now creates one cookie jar at boot, as Octane
+  does, and empties its queue after every request. `SESSION_DRIVER=file` was not affected.
+  PAM 2.2.28 and 2.2.29 are affected.
+- A Laravel application served by `pam.php` runs after-commit work after the commit again.
+  Once a request had opened a database connection, the connection kept that request's
+  transaction manager, and every later request asked a new one. Their after-commit events
+  (`ShouldDispatchAfterCommit`) and jobs (`afterCommit()`) ran at once, inside the transaction,
+  and also when it rolled back. The worker now creates the transaction manager at boot, as
+  Laravel Octane does. Applications that open the connection at boot were not affected, such as
+  those with `pushinbr/pam-laravel` and its query listener on (the default).
 - **Security:** a Laravel application served by `pam.php` (the `laravel` template) no longer
   carries state from one request into the next through the application object. The request
   sandbox still bound `app` to the root application that every request is cloned from, so the

@@ -90,7 +90,11 @@ provisioned by `StateDirectory=pam`.
 ## Request lifecycle
 
 The worker boots `bootstrap/app.php`, Laravel's HTTP kernel, configuration,
-providers and routes once. For each request Pam:
+providers and routes once. Before the first request it also resolves the services
+every request shares, as Laravel Octane does: the auth, cache, database,
+filesystem, mail, queue and session managers, the cookie jar and the database
+transaction manager. Cookies queued without a path or domain take them from
+`config/session.php` as the worker loaded it. For each request Pam:
 
 1. creates an Illuminate request from the native request and isolated superglobals;
 2. clones the booted application container into a request sandbox, which is the

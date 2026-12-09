@@ -355,13 +355,24 @@ namespace Pam\Laravel {
          * disposable sandbox would otherwise lose database connections, array
          * cache entries, filesystem adapters, queues, and session handlers at
          * the end of that request.
+         *
+         * Services that a shared object keeps are warmed too, as Octane does.
+         * Otherwise the object kept the copy of the request that created it,
+         * and every later request made its own: the cookie session handler
+         * queued every later session on a jar no response sent, and a database
+         * connection reported its transactions to a manager that later
+         * requests' after-commit events and jobs did not wait on, so they ran
+         * before the commit, even on a rollback. The cookie queue is emptied
+         * after every request.
          */
         public static function warmPersistentServices(LaravelApplication $application): void
         {
             foreach ([
                 'auth',
                 'cache',
+                'cookie',
                 'db',
+                'db.transactions',
                 'filesystem',
                 'mail.manager',
                 'queue',

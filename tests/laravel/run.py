@@ -169,7 +169,7 @@ def free_port():
 
 
 class LaravelProcess:
-    def __init__(self, max_response_bytes=None, observers=False, database_sessions=False):
+    def __init__(self, max_response_bytes=None, observers=False, session_driver=None, extra_env=None):
         root = laravel_root()
         check(
             (root / "vendor/autoload.php").is_file(),
@@ -183,7 +183,9 @@ class LaravelProcess:
         self.log = Path(tempfile.mkstemp(prefix="pam-laravel-stderr-", suffix=".log")[1])
         self.child = None
         try:
-            self.database = self.storage / "pam.sqlite" if observers or database_sessions else None
+            self.database = (
+                self.storage / "pam.sqlite" if observers or session_driver == "database" else None
+            )
             if self.database is not None:
                 self.database.touch()
                 migrations = [["migrate", "--force", "--no-interaction"]]
@@ -196,8 +198,9 @@ class LaravelProcess:
                     migration = run_artisan(root, self.database, arguments)
                     check(migration.returncode == 0, out(migration))
             env = laravel_env(self.database if self.database is not None else ":memory:", observers)
-            if database_sessions:
-                env["SESSION_DRIVER"] = "database"
+            if session_driver is not None:
+                env["SESSION_DRIVER"] = session_driver
+            env.update(extra_env or {})
             env["PAM_LARAVEL_SMOKE_PORT"] = str(self.port)
             env["PAM_LARAVEL_STORAGE_PATH"] = str(self.storage)
             if optional_packages:
@@ -650,11 +653,12 @@ def isolates_state_set_through_the_application_object():
 
 
 def resets_the_state_shared_services_keep_between_requests():
-    # The session store and Livewire are shared by every request: the next
-    # request must not see the previous one's session id (a route without the
-    # session middleware reads the store as the last request left it), and
-    # every page with a component gets Livewire's assets, not only the first.
-    # A request without a Host header still has a port.
+    # The session store, the cookie jar and Livewire are shared by every
+    # request: the next request must not see the previous one's session id (a
+    # route without the session middleware reads the store as the last request
+    # left it) nor its queued cookies, and every page with a component gets
+    # Livewire's assets, not only the first. A request without a Host header
+    # still has a port.
     with LaravelProcess() as pam:
         port = pam.port
         web = request(port, "GET", "/session-id")
@@ -666,6 +670,18 @@ def resets_the_state_shared_services_keep_between_requests():
         check(
             isinstance(web_id, str) and isinstance(api_id, str) and api_id != web_id,
             f"the next request saw the previous request's session id: {web_id} {api_id}",
+        )
+
+        # Every request queues cookies on the jar the worker shares: a cookie a
+        # request queued but did not send (the API group has no cookie
+        # middleware) never reaches the next client.
+        queued = request(port, "GET", "/api/queued-cookie/kept-in-the-jar")
+        check('{"queued":true}' in queued, queued)
+        nxt = request(port, "GET", "/session")
+        check(nxt.startswith("HTTP/1.1 200"), nxt)
+        check(
+            not any(cookie.startswith("pam_queued=") for cookie in response_cookies(nxt)),
+            f"the next client got a cookie the previous request queued: {nxt}",
         )
 
         # Without a Host header the port follows the scheme, as with one.
@@ -682,24 +698,66 @@ def resets_the_state_shared_services_keep_between_requests():
         pam.stop()
 
 
-def persists_every_visitors_database_session():
+def persists_every_visitors_session():
+    # Every request shares the session store and its handler. With
     # SESSION_DRIVER=database, the driver of Laravel 11 and later and of
-    # `pam init --template laravel`. Every request shares the session
-    # handler; once it had written one session it took every new session for
-    # an existing row, so the UPDATE matched nothing and no later visitor
-    # kept a session (no login, a 419 on every form).
-    with LaravelProcess(database_sessions=True) as pam:
+    # `pam init --template laravel`, the handler took every new session for an
+    # existing row once it had written one, so the UPDATE matched nothing. With
+    # SESSION_DRIVER=cookie, it queued every session on the cookie jar of the
+    # request that made it, which no later response sent. Either way no later
+    # visitor kept a session (no login, a 419 on every form).
+    failures = []
+    for driver in ("database", "cookie", "file"):
+        try:
+            keeps_three_visitors_sessions_apart(driver)
+        except AssertionError as error:
+            failures.append(f"SESSION_DRIVER={driver}: {error}")
+    check(not failures, "\n".join(failures))
+
+
+def keeps_three_visitors_sessions_apart(driver):
+    with LaravelProcess(session_driver=driver) as pam:
         port = pam.port
         cookies = {}
+        names = {}
         for visitor in ("first", "second", "third"):
             started = request(port, "GET", "/session")
             check('{"count":1}' in started, started)
-            session_cookies = [c for c in response_cookies(started) if "_session=" in c.lower()]
-            check(session_cookies, f"Laravel should issue a session cookie: {started}")
-            cookies[visitor] = session_cookies[0]
+            cookies[visitor] = response_cookies(started)
+            check(
+                any("_session=" in cookie.lower() for cookie in cookies[visitor]),
+                f"Laravel should issue a session cookie: {started}",
+            )
+            names[visitor] = {cookie.split("=", 1)[0] for cookie in cookies[visitor]}
         for visitor in ("first", "second", "third"):
-            again = request(port, "GET", "/session", "", [("cookie", cookies[visitor])])
-            check('{"count":2}' in again, f"the {visitor} visitor's database session was lost: {again}")
+            again = request(port, "GET", "/session", "", [("cookie", "; ".join(cookies[visitor]))])
+            check('{"count":2}' in again, f"the {visitor} visitor's session was lost: {again}")
+            names[visitor] |= {cookie.split("=", 1)[0] for cookie in response_cookies(again)}
+        # The cookie driver names a session's cookie after its id: a response
+        # must never carry another visitor's.
+        common = {"XSRF-TOKEN"} | {name for name in set().union(*names.values()) if name.endswith("_session")}
+        for visitor, own in names.items():
+            for other, theirs in names.items():
+                check(
+                    other == visitor or not (own - common) & (theirs - common),
+                    f"the {visitor} and {other} visitors got the same session cookie: {names}",
+                )
+        pam.stop()
+
+
+def delivers_after_commit_events_only_after_the_commit():
+    # A database connection keeps the transaction manager it was made with.
+    # When a request opens it (pam-laravel's query listener opens it at boot,
+    # so it stays off here, as in an app without pam-laravel), after-commit
+    # events of every later request must wait on that manager too, or they
+    # reach their listeners inside the transaction, even one that rolls back.
+    with LaravelProcess(extra_env={"PAM_LARAVEL_OBSERVABILITY": "false"}) as pam:
+        for attempt in ("first", "second", "third"):
+            response = request(pam.port, "GET", "/api/after-commit")
+            check(
+                '{"delivered":["committed@0"]}' in response,
+                f"the {attempt} request delivered an after-commit event early: {response}",
+            )
         pam.stop()
 
 
@@ -805,7 +863,8 @@ SCENARIOS = [
     serves_laravel_with_isolated_requests_and_bounded_memory,
     isolates_state_set_through_the_application_object,
     resets_the_state_shared_services_keep_between_requests,
-    persists_every_visitors_database_session,
+    persists_every_visitors_session,
+    delivers_after_commit_events_only_after_the_commit,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
 ]

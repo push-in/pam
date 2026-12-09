@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
@@ -277,6 +278,42 @@ Route::get('/port', static fn (Request $request): array => [
 Route::get('/session-id', static fn (): array => [
     'id' => app(\Illuminate\Contracts\Session\Session::class)->getId(),
 ]);
+
+// The API group has no cookie middleware, so a cookie queued here is never
+// sent with this response.
+Route::get('/queued-cookie/{value}', static function (string $value): array {
+    Cookie::queue('pam_queued', $value, 5);
+
+    return ['queued' => Cookie::hasQueued('pam_queued')];
+});
+
+// Every request's database connections report their transactions to the
+// manager that after-commit events wait on: an event dispatched in a
+// transaction reaches its listeners once that transaction commits, and never
+// when it rolls back.
+Route::get('/after-commit', static function (): array {
+    $delivered = [];
+    Event::listen(
+        PamLaravelAfterCommitEvent::class,
+        static function (PamLaravelAfterCommitEvent $event) use (&$delivered): void {
+            $delivered[] = $event->transaction . '@' . DB::transactionLevel();
+        },
+    );
+
+    try {
+        DB::transaction(static function (): void {
+            Event::dispatch(new PamLaravelAfterCommitEvent('rolled-back'));
+
+            throw new RuntimeException('roll back');
+        });
+    } catch (RuntimeException) {
+    }
+    DB::transaction(static function (): void {
+        Event::dispatch(new PamLaravelAfterCommitEvent('committed'));
+    });
+
+    return ['delivered' => $delivered];
+});
 
 Route::get('/application-locale/{locale}', static function (string $locale): array {
     App::setLocale($locale);

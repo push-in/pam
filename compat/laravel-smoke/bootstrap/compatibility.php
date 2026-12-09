@@ -6,6 +6,7 @@ use Illuminate\Auth\GenericUser;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Foundation\Auth\User as AuthenticatableUser;
@@ -175,6 +176,15 @@ final readonly class PamLaravelRequestContext
 
 final readonly class PamLaravelInjectedEvent
 {
+}
+
+/** Delivered to its listeners only once the transaction around it commits. */
+final readonly class PamLaravelAfterCommitEvent implements ShouldDispatchAfterCommit
+{
+    public function __construct(
+        public string $transaction,
+    ) {
+    }
 }
 
 final readonly class PamLaravelInjectedListener
