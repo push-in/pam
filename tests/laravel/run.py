@@ -8,7 +8,11 @@ Requires `$PAM_BIN composer install --working-dir=compat/laravel-smoke
 --no-interaction --prefer-dist` first. PAM_LARAVEL_COMPAT_ROOT overrides the
 Laravel app root. Only throwaway SQLite files (or :memory:) in temp dirs are
 used; inherited DB_*/REDIS_* variables are dropped so no real database can be
-reached. Servers bind 127.0.0.1 on free ports and are stopped by exact PID.
+reached. PAM_LARAVEL_DATABASE_URLS opts into throwaway server databases as
+well: space-separated Laravel database URLs whose scheme names the connection
+(`mysql://root:pam@127.0.0.1:3306/pam pgsql://pam:pam@127.0.0.1:5432/pam`).
+The scenarios that run on them start with `migrate:fresh`, which drops every
+table. Servers bind 127.0.0.1 on free ports and are stopped by exact PID.
 Prints one PASS/FAIL line per scenario; exits 1 on any failure.
 """
 
@@ -22,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 APP_KEY = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
@@ -71,7 +76,15 @@ def laravel_env(database, observers):
             "PULSE_ENABLED": "true" if observers else "false",
         }
     )
+    if "://" in str(database):
+        del env["DB_DATABASE"]
+        env["DB_CONNECTION"] = urllib.parse.urlsplit(str(database)).scheme
+        env["DB_URL"] = str(database)
     return env
+
+
+def database_urls():
+    return os.environ.get("PAM_LARAVEL_DATABASE_URLS", "").split()
 
 
 def run_artisan(root, database, arguments):
@@ -169,7 +182,9 @@ def free_port():
 
 
 class LaravelProcess:
-    def __init__(self, max_response_bytes=None, observers=False, session_driver=None, extra_env=None):
+    def __init__(
+        self, max_response_bytes=None, observers=False, session_driver=None, extra_env=None, database=None
+    ):
         root = laravel_root()
         check(
             (root / "vendor/autoload.php").is_file(),
@@ -183,12 +198,18 @@ class LaravelProcess:
         self.log = Path(tempfile.mkstemp(prefix="pam-laravel-stderr-", suffix=".log")[1])
         self.child = None
         try:
-            self.database = (
-                self.storage / "pam.sqlite" if observers or session_driver == "database" else None
-            )
+            # database: None (SQLite in memory, unless the observers or the
+            # session need tables), True (a migrated SQLite file), or a URL of
+            # PAM_LARAVEL_DATABASE_URLS.
+            if database is None and (observers or session_driver == "database"):
+                database = True
+            self.database = self.storage / "pam.sqlite" if database is True else database
             if self.database is not None:
-                self.database.touch()
-                migrations = [["migrate", "--force", "--no-interaction"]]
+                if database is True:
+                    self.database.touch()
+                    migrations = [["migrate", "--force", "--no-interaction"]]
+                else:
+                    migrations = [["migrate:fresh", "--force", "--no-interaction"]]
                 if observers:
                     migrations += [
                         ["migrate", "--path=vendor/laravel/telescope/database/migrations", "--force", "--no-interaction"],
@@ -761,6 +782,55 @@ def delivers_after_commit_events_only_after_the_commit():
         pam.stop()
 
 
+def rolls_back_the_transactions_a_request_leaves_open():
+    # Every request of the worker shares the database connection. A
+    # transaction a request leaves open (it returned before its commit, or
+    # failed after beginTransaction()) held the next requests, from any
+    # client: they read its uncommitted rows, and their own commits were
+    # savepoints, lost when the worker stopped. pam-laravel's state guard
+    # rolls them back, so it stays off here, as in an app without pam-laravel.
+    # Runs on SQLite and on every database of PAM_LARAVEL_DATABASE_URLS.
+    failures = []
+    for database in (True, *database_urls()):
+        try:
+            leaves_transactions_open_then_commits(database)
+        except AssertionError as error:
+            name = "sqlite" if database is True else urllib.parse.urlsplit(database).scheme
+            failures.append(f"{name}: {error}")
+    check(not failures, "\n".join(failures))
+
+
+def leaves_transactions_open_then_commits(database):
+    connection = "sqlite" if database is True else urllib.parse.urlsplit(database).scheme
+    with LaravelProcess(database=database, extra_env={"PAM_LARAVEL_STATE_GUARD": "false"}) as pam:
+        port = pam.port
+        # The last one loses the connection, so the rollback fails too: the
+        # bridge disconnects, and the next request connects again.
+        for transaction, status in (("left-open", 200), ("failed", 500), ("lost", 200)):
+            left = request(port, "POST", f"/api/transaction/{transaction}")
+            check(left.startswith(f"HTTP/1.1 {status}"), left)
+            after = request(port, "GET", "/api/transaction")
+            check(
+                '{"level":0,"values":[]}' in after,
+                f"the request after the {transaction} transaction ran inside it: {after}",
+            )
+        committed = request(port, "POST", "/api/database/committed")
+        check('"latest":"committed"' in committed, committed)
+        items = run_artisan(laravel_root(), pam.database, ["pam:items"])
+        check(items.returncode == 0, out(items))
+        check(
+            items.stdout.strip() == b'["committed"]',
+            f"the commit did not reach the database: {out(items)}",
+        )
+        pam.stop()
+        warnings = [line for line in pam.log.read_text(errors="replace").splitlines() if "rolled back" in line]
+        expected = f"pam laravel: rolled back 1 open transaction level(s) left by a request on connection {connection}"
+        check(
+            len(warnings) == 3 and all(line.endswith(expected) for line in warnings),
+            f"one warning per transaction left open, with no SQL and no value: {warnings}",
+        )
+
+
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
     with LaravelProcess() as pam:
         with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
@@ -865,6 +935,7 @@ SCENARIOS = [
     resets_the_state_shared_services_keep_between_requests,
     persists_every_visitors_session,
     delivers_after_commit_events_only_after_the_commit,
+    rolls_back_the_transactions_a_request_leaves_open,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
 ]

@@ -481,6 +481,8 @@ namespace Pam\Laravel {
             LaravelRequest $request,
         ): void {
             try {
+                self::rollBackOpenTransactions($sandbox);
+
                 $route = self::requestRoute($request);
                 if ($route instanceof \Illuminate\Routing\Route) {
                     $route->flushController();
@@ -495,6 +497,56 @@ namespace Pam\Laravel {
                 \Illuminate\Support\Facades\Facade::setFacadeApplication($root);
                 \Illuminate\Support\Facades\Facade::clearResolvedInstances();
                 self::pointCarbonAt($root, null);
+            }
+        }
+
+        /**
+         * Roll back the transactions a request left open, as pam-laravel's
+         * StateGuard does. A request that returns before its commit, or fails
+         * after beginTransaction(), leaves one open on a connection every
+         * request shares: the next requests, from any client, ran inside it,
+         * read its uncommitted writes, and committed only savepoints, lost
+         * when the worker stopped. A connection whose rollback fails, because
+         * it was lost, is disconnected, and the next request reconnects at
+         * level 0. The warning names no SQL and no value.
+         */
+        private static function rollBackOpenTransactions(LaravelApplication $application): void
+        {
+            if (!$application->resolved('db')) {
+                return;
+            }
+            $database = self::resolvedObject($application, 'db');
+            if (!$database instanceof \Illuminate\Database\DatabaseManager) {
+                return;
+            }
+            foreach ($database->getConnections() as $name => $connection) {
+                $levels = $connection->transactionLevel();
+                if ($levels < 1) {
+                    continue;
+                }
+                try {
+                    $connection->rollBack(0);
+                } catch (\Throwable) {
+                    // disconnect() ends the session, and the transaction with
+                    // it, at level 0. The transaction's after-commit callbacks
+                    // go too, which Laravel 12's disconnect() leaves pending.
+                    $connection->disconnect();
+                    $transactions = $application->bound('db.transactions')
+                        ? $application->make('db.transactions')
+                        : null;
+                    $configured = $connection->getName();
+                    if (
+                        $transactions instanceof \Illuminate\Database\DatabaseTransactionsManager
+                        && is_string($configured)
+                    ) {
+                        $transactions->rollback($configured, 0);
+                    }
+                }
+                error_log(sprintf(
+                    'pam laravel: rolled back %d open transaction level(s) left by a request on connection %s',
+                    $levels,
+                    $name,
+                ));
             }
         }
 

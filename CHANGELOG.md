@@ -12,6 +12,15 @@
   store, and no later response sent it. The worker now creates one cookie jar at boot, as Octane
   does, and empties its queue after every request. `SESSION_DRIVER=file` was not affected.
   PAM 2.2.28 and 2.2.29 are affected.
+- **Security:** a Laravel application served by `pam.php` rolls back a transaction that a request
+  leaves open: one it returned before committing, or one an exception interrupted after
+  `beginTransaction()`. Every request of the worker shares the connection, so the next
+  requests, from any client, ran inside that transaction: they read its uncommitted rows, and
+  their own commits only released savepoints, so what they wrote was lost when the worker
+  stopped. The log gets a warning that names the connection, with no SQL and no value. When the
+  rollback fails because the connection was lost, the worker disconnects it, and the next
+  request reconnects. Applications with `pushinbr/pam-laravel` and its state guard on (the
+  default) were not affected. PAM 2.2.28 and 2.2.29 are affected.
 - A Laravel application served by `pam.php` runs after-commit work after the commit again.
   Once a request had opened a database connection, the connection kept that request's
   transaction manager, and every later request asked a new one. Their after-commit events

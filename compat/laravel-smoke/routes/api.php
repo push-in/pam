@@ -287,6 +287,45 @@ Route::get('/queued-cookie/{value}', static function (string $value): array {
     return ['queued' => Cookie::hasQueued('pam_queued')];
 });
 
+// Transactions a request leaves open on the connection the worker shares:
+// returned before its commit, failed after beginTransaction(), and with the
+// connection lost, so that the rollback after the request fails as well.
+Route::post('/transaction/left-open', static function (): array {
+    DB::beginTransaction();
+    DB::table('pam_items')->insert(['value' => 'left-open', 'created_at' => now(), 'updated_at' => now()]);
+
+    return ['level' => DB::transactionLevel()];
+});
+
+Route::post('/transaction/failed', static function (): never {
+    DB::beginTransaction();
+    DB::table('pam_items')->insert(['value' => 'failed', 'created_at' => now(), 'updated_at' => now()]);
+
+    throw new RuntimeException('The request failed inside its transaction.');
+});
+
+Route::post('/transaction/lost', static function (): array {
+    DB::beginTransaction();
+    DB::table('pam_items')->insert(['value' => 'lost', 'created_at' => now(), 'updated_at' => now()]);
+    // The server goes away: the session, and its transaction, end with it.
+    (new ReflectionProperty(\Illuminate\Database\Connection::class, 'pdo'))->setValue(
+        DB::connection(),
+        new class () {
+            public function inTransaction(): bool
+            {
+                throw new PDOException('SQLSTATE[08006] [7] no connection to the server');
+            }
+        },
+    );
+
+    return ['level' => DB::transactionLevel()];
+});
+
+Route::get('/transaction', static fn (): array => [
+    'level' => DB::transactionLevel(),
+    'values' => DB::table('pam_items')->orderBy('id')->pluck('value')->all(),
+]);
+
 // Every request's database connections report their transactions to the
 // manager that after-commit events wait on: an event dispatched in a
 // transaction reaches its listeners once that transaction commits, and never

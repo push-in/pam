@@ -108,6 +108,10 @@ transaction manager. Cookies queued without a path or domain take them from
 5. streams `StreamedResponse` and `BinaryFileResponse` incrementally through the bounded native queue, including `Range` and `HEAD` semantics;
 6. terminates the Laravel request after the response finishes or is cancelled;
 7. flushes what the request left on shared services:
+   - transactions the request left open, rolled back with a warning that names
+     the connection (`pam laravel: rolled back 1 open transaction level(s) left
+     by a request on connection mysql`); a connection whose rollback fails is
+     disconnected, and the next request reconnects;
    - request facades, controllers and scoped bindings;
    - auth guards, including a guard resolved at boot;
    - queued cookies, and the session store's attributes and id;
