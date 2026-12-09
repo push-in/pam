@@ -17,6 +17,7 @@ ports and are stopped by exact PID.
 Prints one PASS/FAIL line per scenario; exits 1 on any failure.
 """
 
+import http.client
 import ipaddress
 import json
 import os
@@ -950,6 +951,70 @@ def forgets_the_previous_visitor_whatever_a_request_leaves():
         check("was cancelled" in log, "the signed-in request should be cancelled while it waits")
 
 
+def runs_no_php_for_the_requests_a_worker_holds_after_an_exit():
+    # A request that leaves through exit() (die, dd(), a fatal error) skips
+    # every finally: the bridge never releases it, so the view factory keeps
+    # its template sections and the shared connection its open transaction.
+    # The worker drains, but a request it already held on a keep-alive
+    # connection ran on that engine: the next client got the previous
+    # client's page, or ran inside its transaction and lost its own writes
+    # after a 200 (push-in/pam-team#361). It gets 503 with Retry-After
+    # instead, and retries on a fresh worker.
+    failures = []
+    for case in (
+        ("a page whose layout exits", "GET", "/bailout/page/alice?exit=1", "/bailout/page/bob",
+         ("ALICE-PRIVATE-BALANCE-1234", "page of alice")),
+        ("an exit inside a transaction", "POST", "/api/transaction/exit", "/api/transaction",
+         ('"level":1', "exited")),
+    ):
+        try:
+            exits_then_serves_a_held_request(*case)
+        except AssertionError as error:
+            failures.append(str(error))
+    check(not failures, "\n".join(failures))
+
+
+def exits_then_serves_a_held_request(name, method, path, next_path, leaks):
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        # B: a keep-alive connection the worker holds, idle after one request.
+        held = http.client.HTTPConnection("127.0.0.1", pam.port, timeout=5)
+        held.connect()
+        held.auto_open = 0  # the next request must go on this connection, or fail
+        try:
+            held.request("GET", "/api/ping")
+            ping = held.getresponse()
+            check(ping.status == 200, f"{name}: GET /api/ping on the held connection: {ping.status}")
+            ping.read()
+            # A: leaves the engine through exit().
+            exited = request(pam.port, method, path).partition("\r\n")[0]
+            try:
+                held.request("GET", next_path)
+                answer = held.getresponse()
+                retry_after = answer.getheader("retry-after")
+                outcome = f"HTTP/1.1 {answer.status}\n{answer.read().decode(errors='replace')}"
+            except (OSError, http.client.HTTPException) as error:
+                retry_after = None
+                outcome = f"transport error: {error!r}"
+            check(
+                not any(leak in outcome for leak in leaks),
+                f"{name} (A: {exited}): B's request ran on the engine A's exit left: {outcome[:600]}",
+            )
+            check(
+                outcome.startswith("HTTP/1.1 503") and retry_after == "1",
+                f"{name} (A: {exited}): B's request after A's exit: {outcome[:600]} (retry-after {retry_after!r})",
+            )
+        finally:
+            held.close()
+        pam.stop()
+        # Nothing of A's transaction, nor anything B wrote in it, reached the database.
+        items = run_artisan(laravel_root(), pam.database, ["pam:items"])
+        check(items.returncode == 0, out(items))
+        check(items.stdout.strip() == b"[]", f"{name}: rows after the exit: {out(items)}")
+
+
 def never_runs_the_after_commit_work_of_an_abandoned_transaction():
     # The transaction manager every connection shares keeps the abandoned
     # transaction when its rollback fails: its after-commit work ran on the
@@ -1138,6 +1203,7 @@ SCENARIOS = [
     delivers_after_commit_events_only_after_the_commit,
     rolls_back_the_transactions_a_request_leaves_open,
     forgets_the_previous_visitor_whatever_a_request_leaves,
+    runs_no_php_for_the_requests_a_worker_holds_after_an_exit,
     never_runs_the_after_commit_work_of_an_abandoned_transaction,
     keeps_query_listeners_to_their_own_request,
     keeps_one_connection_for_every_service_after_a_failed_rollback,

@@ -200,6 +200,23 @@ $app->get('/exit-in-request', static function (Request $request, Response $respo
         unset($GLOBALS['pam_test_in_flight']);
     }
 });
+$app->get('/exit-on-cancel', static function (Request $request, Response $response): Response {
+    // Waits until its client leaves; the cancellation's cleanup leaves through
+    // exit() (push-in/pam-team#361). The marker files tell the test where it is.
+    $marker = (string) getenv('PAM_TEST_CANCEL_MARKER');
+    $GLOBALS['pam_test_in_flight'] = 'exit-on-cancel';
+    if ($marker !== '') {
+        file_put_contents($marker . '.parked', '1');
+    }
+    try {
+        \Pam\Async\delay(60.0);
+    } finally {
+        if ($marker !== '') {
+            file_put_contents($marker . '.cancelled', '1');
+        }
+        exit(0);
+    }
+});
 $app->get('/in-flight', static function (Request $request, Response $response): Response {
     return $response->send((string) ($GLOBALS['pam_test_in_flight'] ?? 'clean'));
 });
@@ -461,12 +478,22 @@ $ws->on('connection', static function (Socket $socket) use ($ws): void {
     $socket->on('binary', static function (string $data) use ($socket): void {
         $socket->emitBinary(strtoupper($data));
     });
+
+    // Leaves through exit() (push-in/pam-team#361): its finally never runs.
+    $socket->on('exit_now', static function (): void {
+        $GLOBALS['pam_test_in_flight'] = 'exit-in-websocket';
+        try {
+            exit(0);
+        } finally {
+            unset($GLOBALS['pam_test_in_flight']);
+        }
+    });
 });
 
 $options = [
     'corsOrigins' => getenv('PAM_TEST_NO_CORS') === '1' ? [] : ['https://app.example'],
     'bodyReadTimeoutMs' => (int) (getenv('PAM_TEST_BODY_READ_TIMEOUT') ?: 100),
-    'headerReadTimeoutMs' => 100,
+    'headerReadTimeoutMs' => (int) (getenv('PAM_TEST_HEADER_READ_TIMEOUT') ?: 100),
     'maxBodyBytes' => 1024,
     'maxHeaders' => 16,
     'rateLimitPerSecond' => getenv('PAM_TEST_RATE_LIMIT') === false

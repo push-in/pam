@@ -1903,6 +1903,10 @@ int pam_php_cancel_http(const char *request_id, size_t request_id_length)
         status = pam_runtime_call("cancelHttpDispatch", 1, &parameter, &result);
     } zend_catch {
         status = FAILURE;
+        /* the cancelled request's cleanup (a finally, a catch, a destructor)
+         * bailed out: the engine is as unusable as after an HTTP dispatch's
+         * bailout (push-in/pam-team#361) */
+        pam_engine_bailed_out = true;
     } zend_end_try();
 
     zval_ptr_dtor(&parameter);

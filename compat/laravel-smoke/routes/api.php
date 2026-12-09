@@ -323,6 +323,16 @@ Route::post('/transaction/lost', static function (): array {
     return ['level' => DB::transactionLevel()];
 });
 
+// A request that leaves through exit() inside its transaction: no finally
+// runs, so nothing rolls it back on the connection the worker shares
+// (push-in/pam-team#361).
+Route::post('/transaction/exit', static function (): never {
+    DB::beginTransaction();
+    DB::table('pam_items')->insert(['value' => 'exited', 'created_at' => now(), 'updated_at' => now()]);
+
+    exit(0);
+});
+
 Route::get('/transaction', static fn (): array => [
     'level' => DB::transactionLevel(),
     'values' => DB::table('pam_items')->orderBy('id')->pluck('value')->all(),

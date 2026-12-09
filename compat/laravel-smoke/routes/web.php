@@ -20,6 +20,14 @@ Route::get('/session', static function (Request $request): array {
     return ['count' => $count];
 });
 
+// A page whose layout leaves through exit() after the page's content, as an
+// exit() after a redirect header or a forgotten dd() does (push-in/pam-team#361).
+Route::get('/bailout/page/{who}', static fn (Request $request, string $who) => view('bailout.page', [
+    'who' => $who,
+    'secret' => strtoupper($who) . '-PRIVATE-BALANCE-1234',
+    'exitAfterContent' => $request->boolean('exit'),
+]));
+
 Route::get('/session-id', static fn (Request $request): array => ['id' => $request->session()->getId()]);
 
 // A status message for the next request only: redirect()->with() flashes it.

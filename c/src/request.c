@@ -115,10 +115,11 @@ size_t pamc_request_live(void)
     return live_requests;
 }
 
+static bool engine_unusable(void);
+
 bool pamc_request_engine_failed(void)
 {
-    /* also after a WebSocket handler's bailout, which ws.c dispatched */
-    return engine_failed || pam_php_engine_bailed_out();
+    return engine_unusable();
 }
 
 void **pamc_request_ops_slot(pamc_request *request)
@@ -241,7 +242,7 @@ static void finish(pamc_request *r)
 static void fail(pamc_request *r, int status, const char *message)
 {
     bool cancel = !r->finished && r->park != PARK_QUEUED && r->park != PARK_BUDGET && r->park != PARK_HELD
-                  && !pamc_request_engine_failed();
+                  && !engine_unusable();
     void *transport = r->transport;
     bool streaming = r->streaming;
     if (cancel) {
@@ -254,17 +255,23 @@ static void fail(pamc_request *r, int status, const char *message)
     }
 }
 
+static void check_engine(void)
+{
+    if (pam_php_engine_bailed_out()) {
+        engine_failed = true;
+    }
+}
+
 /* A bailout (exit, die, a fatal error, the end of the memory) skipped the
  * finally blocks of the request that left: what it set up is still in the
  * engine (an open transaction, a template's sections, a login, globals). No
  * other request runs PHP on it, nor does the cleanup of one that ends: the
  * worker drains, and a client gets 503 with Retry-After and retries on the
- * replacement (push-in/pam-team#361). */
+ * replacement (push-in/pam-team#361). The flag comes from every PHP entry:
+ * an HTTP dispatch or resume, a cancellation, a WebSocket event (ws.c). */
 static bool engine_unusable(void)
 {
-    if (!engine_failed && pam_php_engine_bailed_out()) {
-        engine_failed = true; /* a WebSocket handler bailed out (ws.c) */
-    }
+    check_engine();
     return engine_failed;
 }
 
@@ -281,13 +288,6 @@ static bool refuse_after_bailout(pamc_request *r)
         responder->fail(transport, streaming ? 0 : 503, PAMC_ENGINE_FAILED_MESSAGE);
     }
     return true;
-}
-
-static void check_engine(void)
-{
-    if (pam_php_engine_bailed_out()) {
-        engine_failed = true;
-    }
 }
 
 /* ---- response decoding ---- */

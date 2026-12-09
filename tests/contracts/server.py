@@ -3,6 +3,7 @@ tests/fixtures/server.php)."""
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -1097,6 +1098,95 @@ def serves_rest_and_websocket_events_on_the_same_port(context):
         any(response.startswith(b"HTTP/1.1 429 Too Many Requests") for response in responses),
         "rate limiter did not reject a request: %s" % [first_line(response) for response in responses],
     )
+
+
+# The fixture closes a keep-alive connection idle for headerReadTimeoutMs
+# (100 ms): a held connection needs longer on a loaded runner.
+HOLD_IDLE = {"PAM_TEST_HEADER_READ_TIMEOUT": "10000"}
+
+
+def _held_connection(port):
+    """A keep-alive connection the worker holds, idle after one request."""
+    held = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+    held.connect()
+    held.auto_open = 0  # a later request goes on this connection, or fails
+    held.request("GET", "/ping")
+    answer = held.getresponse()
+    eq(answer.status, 200, "GET /ping on the held connection: %s" % text(answer.read()))
+    answer.read()
+    return held
+
+
+def _held_request(held, path):
+    """(status line and body, Retry-After) of a request on a held connection."""
+    try:
+        held.request("GET", path)
+        answer = held.getresponse()
+        return "HTTP/1.1 %d %s" % (answer.status, text(answer.read())), answer.getheader("retry-after")
+    except (OSError, http.client.HTTPException) as error:
+        return "transport error: %r" % error, None
+
+
+def _exit_status(proc, timeout):
+    try:
+        return proc.popen.wait(timeout)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+@test
+def a_websocket_event_that_exits_leaves_no_engine_for_later_work(context):
+    # A WebSocket handler that leaves through exit() leaves the engine as an
+    # HTTP one does, and the worker did not even drain: the next events and
+    # every later request, from any client, ran on that engine
+    # (push-in/pam-team#361). No more PHP runs: the event after it is not
+    # dispatched, a request the worker holds gets 503 with Retry-After, and
+    # the worker drains and exits for its replacement.
+    server = ServerProcess(context, HOLD_IDLE)
+    held = _held_connection(server.port)
+    websocket, welcome = _connect_websocket(server.port)
+    context.defer(websocket.drop)
+    eq(welcome["event"], "welcome", "first WebSocket event")
+    websocket.send_text('{"event":"exit_now","data":{}}')
+    websocket.send_text('{"id":"after-exit","event":"echo","data":{"value":"after-exit"}}')
+    outcome = _closed_or_error(websocket)
+    ensure(outcome is True, "the WebSocket event after the exit ran PHP: %s\n%s" % (outcome, server.proc.log_tail()))
+    websocket.drop()
+    answer, retry_after = _held_request(held, "/in-flight")
+    held.close()
+    ensure("exit-in-websocket" not in answer,
+           "the held request ran on the engine the exit left: %s\n%s" % (short(answer), server.proc.log_tail()))
+    ensure(answer.startswith("HTTP/1.1 503") and retry_after == "1",
+           "the held request after the exit: %s (retry-after %r)" % (short(answer), retry_after))
+    eq(_exit_status(server.proc, 15), 70, "exit status of the worker the exit left (EX_SOFTWARE, recycled)")
+
+
+@test
+def a_cancelled_request_that_exits_leaves_no_engine_for_the_requests_the_worker_holds(context):
+    # The client of a waiting request leaves, and the request's cleanup (a
+    # finally, a catch of the cancellation, a destructor) leaves through
+    # exit(): the engine is as unusable as after any other bailout, and a
+    # request the worker holds must not run PHP on it (push-in/pam-team#361).
+    marker = temporary_path("cancel-exit")
+    context.defer(lambda: [remove(marker + suffix) for suffix in (".parked", ".cancelled")])
+    server = ServerProcess(context, dict(HOLD_IDLE, PAM_TEST_CANCEL_MARKER=marker))
+    held = _held_connection(server.port)
+    client = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    client.sendall(b"GET /exit-on-cancel HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    ensure(poll_until(lambda: os.path.exists(marker + ".parked"), 5), "the request never started waiting")
+    client.shutdown(socket.SHUT_RDWR)
+    client.close()
+    # Written by the cleanup right before its exit(), inside the worker's
+    # cancellation call: the held request is read only after that call.
+    ensure(poll_until(lambda: os.path.exists(marker + ".cancelled"), 5), "the request was never cancelled")
+    answer, retry_after = _held_request(held, "/in-flight")
+    held.close()
+    ensure("exit-on-cancel" not in answer,
+           "the held request ran on the engine the cancellation's exit left: %s\n%s"
+           % (short(answer), server.proc.log_tail()))
+    ensure(answer.startswith("HTTP/1.1 503") and retry_after == "1",
+           "the held request after the cancellation's exit: %s (retry-after %r)" % (short(answer), retry_after))
+    eq(_exit_status(server.proc, 15), 70, "exit status of the worker the exit left (EX_SOFTWARE, recycled)")
 
 
 @test

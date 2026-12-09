@@ -490,8 +490,9 @@ def a_request_that_exits_leaves_nothing_to_the_requests_the_worker_holds(context
     # open transaction and the template sections of another client). The
     # worker drains. A request it already holds on a keep-alive connection
     # must not run PHP there: 503 with Retry-After, and the client retries on
-    # the replacement (push-in/pam-team#361).
-    cluster = ClusterProcess(context, 1000, 1)
+    # the replacement (push-in/pam-team#361). The fixture closes a keep-alive
+    # connection idle for headerReadTimeoutMs: the held one gets 10 s.
+    cluster = ClusterProcess(context, 1000, 1, environment={"PAM_TEST_HEADER_READ_TIMEOUT": "10000"})
     held = http.client.HTTPConnection("127.0.0.1", cluster.port, timeout=8)
     try:
         held.request("GET", "/ping?query=before")
