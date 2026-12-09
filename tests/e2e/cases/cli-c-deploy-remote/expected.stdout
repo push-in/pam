@@ -44,7 +44,16 @@ ssh -o BatchMode=yes ops@other.example.test -- 'bash -lc '\''set -eu
 mkdir -p -- /srv/shop/releases /srv/shop/shared/storage /srv/shop/state
 if [ ! -f /srv/shop/shared/.env ]; then
     umask 077
-    cat > /srv/shop/shared/.env <<'\''\'\'''\''PAM_ENV_FILE'\''\'\'''\''
+    key=$(head -c 32 /dev/urandom | base64)
+    if [ "${#key}" -ne 44 ]; then echo "cannot generate APP_KEY from /dev/urandom" >&2; exit 1; fi
+    rm -f -- /srv/shop/shared/.env.pam-new
+    while IFS= read -r line; do
+        if [ "$line" = '\''\'\'''\''APP_KEY=<generated>'\''\'\'''\'' ]; then
+            builtin printf '\''\'\'''\''%s\n'\''\'\'''\'' "APP_KEY=base64:$key"
+        else
+            builtin printf '\''\'\'''\''%s\n'\''\'\'''\'' "$line"
+        fi
+    done > /srv/shop/shared/.env.pam-new <<'\''\'\'''\''PAM_ENV_FILE'\''\'\'''\''
 APP_NAME=Shop
 APP_ENV=production
 APP_KEY=<generated>
@@ -54,6 +63,8 @@ DB_DATABASE=storage/shop.sqlite
 SESSION_SECURE_COOKIE=true
 PAM_ENV=production
 PAM_ENV_FILE
+    unset key
+    mv -f -- /srv/shop/shared/.env.pam-new /srv/shop/shared/.env
     echo "Created /srv/shop/shared/.env with APP_ENV=production, APP_DEBUG=false, LOG_LEVEL=info, SESSION_SECURE_COOKIE=true, PAM_ENV=production, a new APP_KEY; review it before the first request."
 fi
 mkdir -p "$HOME/.config/systemd/user"
@@ -125,6 +136,7 @@ $ pam deploy:remote --init
 [exit 0]
 Deployed shop release <RELEASE> to deploy@app.example.test:pam-apps/shop
 
+APP_KEY value in a command line: no
 ssh [-o] [BatchMode=yes] [deploy@app.example.test] [--] [bash -lc 'set -eu
 mkdir -p -- pam-apps/shop
 cd -- pam-apps/shop
@@ -135,16 +147,27 @@ ssh [-o] [BatchMode=yes] [deploy@app.example.test] [--] [bash -lc 'set -eu
 mkdir -p -- pam-apps/shop/releases pam-apps/shop/shared/storage pam-apps/shop/state
 if [ ! -f pam-apps/shop/shared/.env ]; then
     umask 077
-    cat > pam-apps/shop/shared/.env <<'\''PAM_ENV_FILE'\''
+    key=$(head -c 32 /dev/urandom | base64)
+    if [ "${#key}" -ne 44 ]; then echo "cannot generate APP_KEY from /dev/urandom" >&2; exit 1; fi
+    rm -f -- pam-apps/shop/shared/.env.pam-new
+    while IFS= read -r line; do
+        if [ "$line" = '\''APP_KEY=<generated>'\'' ]; then
+            builtin printf '\''%s\n'\'' "APP_KEY=base64:$key"
+        else
+            builtin printf '\''%s\n'\'' "$line"
+        fi
+    done > pam-apps/shop/shared/.env.pam-new <<'\''PAM_ENV_FILE'\''
 APP_NAME=Shop
 APP_ENV=production
-APP_KEY=base64:<KEY>
+APP_KEY=<generated>
 APP_DEBUG=false
 LOG_LEVEL=info
 DB_DATABASE=storage/shop.sqlite
 SESSION_SECURE_COOKIE=true
 PAM_ENV=production
 PAM_ENV_FILE
+    unset key
+    mv -f -- pam-apps/shop/shared/.env.pam-new pam-apps/shop/shared/.env
     echo "Created pam-apps/shop/shared/.env with APP_ENV=production, APP_DEBUG=false, LOG_LEVEL=info, SESSION_SECURE_COOKIE=true, PAM_ENV=production, a new APP_KEY; review it before the first request."
 fi
 mkdir -p "$HOME/.config/systemd/user"

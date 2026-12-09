@@ -9,6 +9,9 @@
   libsodium.org), and a download is kept only with its pinned SHA-256: a mismatch stops the
   build and never moves on to another host. `runtime-builder/ios/test-fetch.sh` checks this on
   Linux, against a local server.
+- **Security:** `pam deploy:remote --init` generates the new `APP_KEY` on the server, from its own
+  `/dev/urandom`, when it creates `ROOT/shared/.env`; the key no longer exists on the machine that
+  runs the deploy. `--dry-run` shows the script the server runs, with `APP_KEY=<generated>`.
 
 ## 2.2.31 - 2026-12-09
 
