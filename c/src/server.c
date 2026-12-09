@@ -366,6 +366,8 @@ const char *pamc_h3_ready_scheme(void) __attribute__((weak));
 
 int pamc_server_run(const pamc_server_config *config)
 {
+    /* Here, before a PAM_WORKERS cluster forks: one warning, not one per worker. */
+    pamc_warn_io_threads();
     if (getenv("PAM_QUIET") == NULL) {
         fprintf(stderr, "pam: serving %s://%s:%u%s\n", pamc_h3_ready_scheme != NULL ? pamc_h3_ready_scheme() : "http",
                 config->host, config->port, pamc_h3_ready_label != NULL ? pamc_h3_ready_label() : "");

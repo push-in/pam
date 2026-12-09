@@ -52,6 +52,29 @@ PING = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
 
 
 @test
+def io_threads_variable_is_reported_once_and_the_server_still_serves(context):
+    # PAM_IO_THREADS brought back separate I/O threads from 2.2.25 to 2.2.28;
+    # the C core has none. The process that opens the listener says so once
+    # (PAM-W002), a PAM_WORKERS cluster included (not once per worker), and
+    # serves as usual. 0, the old inline default, and an empty value are what
+    # the core does: no warning.
+    for value, workers, warned in (("1", None, True), ("4", "2", True), ("0", None, False), ("", "2", False)):
+        environment = {"PAM_IO_THREADS": value}
+        if workers is not None:
+            environment["PAM_WORKERS"] = workers
+        server = ServerProcess(context, environment)
+        case = "PAM_IO_THREADS=%r PAM_WORKERS=%s" % (value, workers)
+        response = server.http_request(PING)
+        ensure(first_line(response).startswith("HTTP/1.1 200"), "%s: /ping must answer: %s" % (case, short(response)))
+        log = server.proc.log_tail(1 << 20)
+        eq(log.count("[PAM-W002]"), 1 if warned else 0, "%s: PAM-W002 lines in %s" % (case, log))
+        if warned:
+            ensure("PAM_IO_THREADS has no effect since 2.2.29" in log and "Unset PAM_IO_THREADS" in log,
+                   "%s: the warning and its fix: %s" % (case, log))
+        server.proc.stop()
+
+
+@test
 def underscore_header_names_never_reach_server_variables(context):
     # x-forwarded_for would become HTTP_X_FORWARDED_FOR too and overwrite the
     # value the proxy set (audit M13). Names outside the fixed cache list

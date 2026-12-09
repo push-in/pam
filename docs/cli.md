@@ -226,7 +226,12 @@ Warnings use stable `PAM-Wnnn` identifiers on standard error, with a suggested
 fix, and the command goes on. `PAM-W001`: `--php-extension`,
 `--isolate-php-extensions` or an extension profile on a build with every PHP
 extension built in (Linux x86_64, macOS), where isolation has no effect; see
-[process-manager.md](process-manager.md).
+[process-manager.md](process-manager.md). `PAM-W002`: `PAM_IO_THREADS` is set
+to something other than `0`. The variable brought back separate I/O threads
+from 2.2.25 to 2.2.28; since 2.2.29 each worker serves HTTP on its PHP thread,
+so it has no effect. `pam start` (and so `pam up`) and a script that starts a
+server, `PAM_WORKERS` clusters included, print it once at boot; see
+[production.md](production.md).
 
 ## PHP and Composer compatibility
 

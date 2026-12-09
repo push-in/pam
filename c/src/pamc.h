@@ -168,9 +168,13 @@ int pamc_fail(pamc_error_kind kind, const char *format, ...) __attribute__((form
 /* Warning codes (PAM-W001...): stable identifiers, like the error kinds. */
 typedef enum pamc_warning_kind {
     PAMC_W_EXTENSION_ISOLATION = 1, /* --php-extension on a pam with every extension built in */
+    PAMC_W_IO_THREADS = 2,          /* PAM_IO_THREADS set: the C core has no I/O threads */
 } pamc_warning_kind;
 /* Prints `! WARNING [PAM-Wnnn] message` and its fix on stderr; the command goes on. */
 void pamc_warn(pamc_warning_kind kind, const char *format, ...) __attribute__((format(printf, 2, 3)));
+/* PAM-W002 when the environment asks for the I/O threads of 2.2.25-2.2.28.
+ * Called once by the process that opens the listeners, never by a worker. */
+void pamc_warn_io_threads(void);
 extern bool pamc_json_errors;
 /* Loads the pam_cli helper extension (inotify, spawn, ...) into the next PHP startup; tooling only. */
 extern bool pamc_cli_helpers;

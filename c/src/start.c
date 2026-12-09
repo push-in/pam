@@ -2389,6 +2389,7 @@ int pamc_start_main(int argc, char **argv)
     }
     unsetenv("PAM_ADMIN_TOKEN");
     unsetenv("PAM_ADMIN_TOKEN_FILE");
+    pamc_warn_io_threads();
     int status = run_master();
     free(opts.arguments);
     free(opts.extensions);

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `PAM_IO_THREADS` set to anything but `0` prints `! WARNING [PAM-W002]` once at boot: the variable
+  brought back separate I/O threads from 2.2.25 to 2.2.28, and the C core has none since 2.2.29, so
+  it changed nothing and said nothing. `pam start` (and so `pam up`) and a script that starts a
+  server, `PAM_WORKERS` clusters included, print it; the workers serve as before.
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no

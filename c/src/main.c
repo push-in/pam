@@ -218,6 +218,8 @@ static const char *const warning_fix[] = {
     [PAMC_W_EXTENSION_ISOLATION] = "Drop --php-extension, --isolate-php-extensions and the extension profile on this "
                                    "build, and harden workers with disable_functions in an .ini file of "
                                    "PAM_PHP_INI_SCAN_DIR (docs/process-manager.md).",
+    [PAMC_W_IO_THREADS] = "Unset PAM_IO_THREADS. For blocking calls keep requestTimeoutMs short, run enough workers "
+                          "and move long work to a queue (docs/production.md).",
 };
 
 void pamc_warn(pamc_warning_kind kind, const char *format, ...)
@@ -233,6 +235,18 @@ void pamc_warn(pamc_warning_kind kind, const char *format, ...)
     const char *reset = color ? "\x1b[0m" : "";
     fprintf(stderr, "%s! WARNING%s %s[PAM-W%03d]%s %s\n", warning, reset, muted, (int) kind, reset, message);
     fprintf(stderr, "%s  Fix: %s%s\n", muted, warning_fix[kind], reset);
+}
+
+void pamc_warn_io_threads(void)
+{
+    /* 0 was the inline default of 2.2.25-2.2.28, which is what the C core does. */
+    const char *threads = getenv("PAM_IO_THREADS");
+    if (threads == NULL || *threads == '\0' || strcmp(threads, "0") == 0) {
+        return;
+    }
+    pamc_warn(PAMC_W_IO_THREADS,
+              "PAM_IO_THREADS has no effect since 2.2.29: each worker serves HTTP on its PHP thread, so a blocking "
+              "call holds the worker's other connections until it returns or the request times out");
 }
 
 /* Banner on stderr, command list on stdout (as the Rust CLI printed them). */
