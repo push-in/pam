@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Security:** `pam deploy:remote --init` generates the new `APP_KEY` on the server, from its own
+  `/dev/urandom`, when it creates `ROOT/shared/.env`; the key no longer exists on the machine that
+  runs the deploy. `--dry-run` shows the script the server runs, with `APP_KEY=<generated>`.
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no

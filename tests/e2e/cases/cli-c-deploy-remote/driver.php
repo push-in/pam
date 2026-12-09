@@ -81,7 +81,10 @@ $run(['deploy:remote', '--dry-run', '--init', 'ops@other.example.test', '--path'
 $log = "{$case}/fake.log";
 $path = "{$shop}/fake:" . getenv('PATH');
 $run(['deploy:remote', '--init'], ['PATH' => $path, 'FAKE_LOG' => $log]);
-echo $release(preg_replace('/APP_KEY=base64:[A-Za-z0-9+\/=]{44}/', 'APP_KEY=base64:<KEY>', file_get_contents($log))), "\n";
+// The server generates APP_KEY: no command line on either side carries it.
+$recorded = file_get_contents($log);
+echo 'APP_KEY value in a command line: ', preg_match('/APP_KEY=base64:[A-Za-z0-9+\/]{43}=/', $recorded) === 1 ? 'yes' : 'no', "\n";
+echo $release(preg_replace('/APP_KEY=base64:[A-Za-z0-9+\/=]{44}/', 'APP_KEY=base64:<KEY>', $recorded)), "\n";
 unlink($log);
 $run(['deploy:remote', 'deploy@app.example.test'], ['PATH' => $path, 'FAKE_LOG' => $log, 'FAKE_FAIL' => '1']);
 echo $release(file_get_contents($log)), "\n";
