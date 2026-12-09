@@ -68,6 +68,16 @@ inválida com `--check` ou seleção automática de latest.
 antes de anunciar uma versão mais nova; ausência do asset, chave incorreta,
 assinatura inválida, alvo divergente ou pacote acima do limite tornam o check uma
 falha, não uma recomendação otimista.
+O `pam self-update` ativa a versão nova para o próximo comando, não para processos
+que já rodam: o `pamd` e os apps do `pam up` continuam no binário com que
+subiram, mesmo depois de `pam restart <app>`. Para levá-los à versão nova, rode
+`pam daemon stop` (os apps seguem servindo) e, com o CLI novo, `pam restart <app>`
+para cada app do `pam ps`. Unit de boot gravado pela 2.2.30 ou anterior aponta
+para o diretório versionado da release que o gravou, que o instalador apaga duas
+atualizações depois; rode `pam startup --install` uma vez para que ele passe a usar
+o link `pam` ativo. Desde a 2.2.31, o próprio `pam self-update` imprime esses passos
+quando encontra um `pamd` ou um unit numa release anterior
+([process-manager.md](process-manager.md#updating-pam-under-managed-applications)).
 O launcher define o caminho privado da `libphp` (`LD_LIBRARY_PATH` ou
 `DYLD_LIBRARY_PATH`), `PHPRC`, `PHP_INI_SCAN_DIR` e o diretório de extensões antes
 de iniciar o runtime. No macOS, o mesmo artefato inclui os XCFrameworks

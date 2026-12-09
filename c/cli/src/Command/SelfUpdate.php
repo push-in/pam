@@ -6,6 +6,7 @@ namespace Pam\Cli\Command;
 
 use Pam\Cli\Command;
 use Pam\Cli\Io;
+use Pam\Cli\Ops\Manager\Manager;
 use Pam\Cli\Ship\Distribution;
 use Pam\Cli\Ship\Runtime;
 use Pam\Cli\Ship\Semver;
@@ -256,6 +257,9 @@ final class SelfUpdate implements Command
             throw Runtime::fail('cannot remove temporary installer: ' . Runtime::osError($path));
         }
         $io->out("PAM update complete. The next command uses the new release.\n");
+        foreach (Manager::updateNotice() as $line) {
+            $io->out("{$line}\n");
+        }
         return 0;
     }
 

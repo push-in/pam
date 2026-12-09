@@ -68,6 +68,14 @@
   (11.4 MB of the 49.0 MB download) and onto the disk of every app that installed it. The
   directory is gone from the repository, and built runtimes under `runtime/android` and
   `runtime/ios` are ignored.
+- Process manager: `pam startup --print` and `--install` write a unit that runs the installer's
+  `pam` link (`PAM_BIN_DIR`, by default `~/.local/bin/pam`) instead of the versioned path of the
+  release that wrote it, so after `pam self-update` the daemon starts the new release at boot.
+  Before, it kept starting the old one, and once the installer pruned that release (it keeps the
+  two before the active one) `pamd.service` no longer started. `pam self-update` now ends with what
+  to run when a `pamd` started by an earlier release is running (`pam daemon stop`, then
+  `pam restart <app>`; the applications keep serving in between) or when the installed unit still
+  names an earlier release (`pam startup --install`). It restarts nothing by itself.
 
 ## 2.2.30 - 2026-12-09
 
