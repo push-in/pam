@@ -185,7 +185,9 @@ O Pam trata de forma genérica o que não pode atravessar o `fork`:
       novo e desconectado. O objeto PHP dono dele recebe "not connected" no
       primeiro uso e precisa reconectar;
     - o pipe aberto no boot vira uma ponta cujo outro lado já está fechado: ler
-      dá EOF, escrever dá EPIPE, e nenhum worker lê o dado de outro.
+      dá EOF, escrever dá EPIPE, e nenhum worker lê o dado de outro. Um
+      auxiliar que termina quando o stdin fecha termina no fork: abra-o num
+      `afterFork`, um por worker.
 
     Cada um gera uma linha de log
     (`pam: closed a connection to 127.0.0.1:3306 left open after boot (fd 9) before forking the workers; ...`).

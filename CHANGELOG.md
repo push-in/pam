@@ -20,8 +20,12 @@
   Listeners, files, copies of stdin, stdout and stderr (a `php://stderr` stream opened at boot)
   and descriptors open before the boot do not count. With `PAM_PREFORK_BOOT=app`, and in the
   `PAM_WORKERS=N` cluster, PAM forks anyway: sockets are disconnected as before, and a pipe the
-  boot opened now reads EOF and writes EPIPE in every worker instead of being shared. The log line
-  for a disconnected socket no longer claims that workers reconnect on first use.
+  boot opened now reads EOF and writes EPIPE in every worker instead of being shared (a helper
+  that exits when its stdin closes ends when the workers fork: start it in
+  `Pam\Fork::afterFork()`). The log line for a disconnected socket no longer claims that workers
+  reconnect on first use. A zygote that falls back no longer fails the start with `PAM-E004 cannot
+  start worker 1: the PHP zygote exited with exit status: 0` (or `closed its channel`) when the
+  master reads its channel only after the zygote exited.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended
