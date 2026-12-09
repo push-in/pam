@@ -226,11 +226,29 @@ Warnings use stable `PAM-Wnnn` identifiers on standard error, with a suggested
 fix, and the command goes on. `PAM-W001`: `--php-extension`,
 `--isolate-php-extensions` or an extension profile on a build with every PHP
 extension built in (Linux x86_64, macOS), where isolation has no effect; see
-[process-manager.md](process-manager.md).
+[process-manager.md](process-manager.md). `PAM-W003`: the Composer that
+`pam composer` runs is older than the release floor below.
 
 ## PHP and Composer compatibility
 
-`pam composer` uses the verified Composer toolchain. Composer bin proxies run
+`pam composer` uses the verified Composer toolchain: `PAM_COMPOSER`, then the
+copy in the user cache (`~/.cache/pam/composer.phar`), then `composer` on
+`PATH`, then a download whose signature PAM checks. None of them runs below the
+release floor, Composer 2.11.4 (2.2.34 on the 2.2 LTS line, the releases that
+fixed 11 advisories on 2026-12-09), without `PAM-W003`:
+
+- the cached copy updates itself with `composer self-update`, which checks the
+  signature;
+- an older `composer` on `PATH` is passed over for a verified download (set
+  `PAM_COMPOSER` to that path to run it anyway);
+- `PAM_COMPOSER` is your explicit choice: it runs, with the warning;
+- offline, the older copy still runs, with the warning.
+
+`pam doctor` shows which Composer that is, its version and where it comes
+from, and `pam doctor --json` reports it as `composer` (`source`, `path`,
+`version`, `status`).
+
+Composer bin proxies run
 inside an isolated Embed lifecycle so PHAR-scoped dependencies do not collide
 with application classes. When a tool starts `PHP_BINARY`, PAM accepts the
 relevant PHP CLI options such as `-c` and `-d` and remains the child PHP binary.
