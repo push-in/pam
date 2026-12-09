@@ -518,12 +518,16 @@ namespace Pam\Laravel {
          *
          * A rollback can fail: the connection was lost, or an after-rollback
          * callback threw. Nothing of that may stop the cleanup that follows.
-         * The connection is purged, so the next request connects again at
+         * The connection is closed, so the next request connects again at
          * level 0; its transaction manager is detached first, because
-         * Laravel 13's disconnect() runs the rollback callbacks again. A new
-         * manager then replaces the one every connection shares, which still
-         * holds the abandoned transaction: its after-commit callbacks would
-         * run on the next commit. Only then does the failure go to the
+         * Laravel 13's disconnect() runs the rollback callbacks again. It
+         * stays the same object in the manager: services made before (the
+         * database queue, the database session handler) hold it, and a purged
+         * one stayed with them, with the failed request's event dispatcher
+         * and a database session of its own, outside every later transaction.
+         * A new manager then replaces the one every connection shares, which
+         * still holds the abandoned transaction: its after-commit callbacks
+         * would run on the next commit. Only then does the failure go to the
          * application's exception handler, which may itself use the database.
          */
         private static function rollBackOpenTransactions(
@@ -549,10 +553,10 @@ namespace Pam\Laravel {
                 } catch (\Throwable $error) {
                     $connection->unsetTransactionManager();
                     try {
-                        $database->purge($name);
+                        $connection->disconnect();
                     } catch (\Throwable) {
                         // Without its manager, disconnect() only drops the PDO
-                        // handles; the connection is forgotten either way.
+                        // handles.
                     }
                     $failures[] = $error;
                     $failure = sprintf('; the rollback failed (%s), so the connection was closed', $error::class);

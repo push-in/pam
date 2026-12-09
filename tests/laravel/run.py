@@ -956,6 +956,45 @@ def keeps_query_listeners_to_their_own_request():
         pam.stop()
 
 
+def keeps_one_connection_for_every_service_after_a_failed_rollback():
+    # When the rollback after a request fails, the bridge closes the
+    # connection. Services made before hold the connection object: the
+    # database queue, the database session handler. Purged from the manager,
+    # it stayed with them, outside it: it kept the event dispatcher of the
+    # request that failed, whose query listener then heard every later
+    # request's SQL and bindings (session ids and payloads, through the session
+    # handler), and it opened a database session of its own, outside the
+    # request's transaction: a job pushed in a transaction that rolled back
+    # stayed queued (on SQLite, a write before the push waited on the
+    # request's own lock until the request timed out).
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        # The queue takes its connection before the rollback fails.
+        warm = request(port, "POST", "/api/queue/push-and-roll-back/warm-up")
+        check('{"jobs":0}' in warm, warm)
+        left = request(port, "POST", "/api/query-listener/listen-and-abandon")
+        check(left.startswith("HTTP/1.1 200"), left)
+        pushed = request(port, "POST", "/api/queue/push-and-roll-back/another-visitors-secret")
+        check(
+            '{"jobs":0}' in pushed,
+            f"after a failed rollback, a job pushed in a transaction that rolled back stayed queued: {pushed}",
+        )
+        heard = request(port, "GET", "/api/query-listener/heard")
+        check(
+            "another-visitors-secret" not in heard,
+            f"after a failed rollback, that request's query listener heard a later request: {heard}",
+        )
+        pam.stop()
+        warnings = [line for line in pam.log.read_text(errors="replace").splitlines() if "rolled back" in line]
+        check(
+            len(warnings) == 1 and warnings[0].endswith("so the connection was closed"),
+            f"one warning, naming the failed rollback: {warnings}",
+        )
+
+
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
     with LaravelProcess() as pam:
         with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
@@ -1064,6 +1103,7 @@ SCENARIOS = [
     forgets_the_previous_visitor_whatever_a_request_leaves,
     never_runs_the_after_commit_work_of_an_abandoned_transaction,
     keeps_query_listeners_to_their_own_request,
+    keeps_one_connection_for_every_service_after_a_failed_rollback,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
 ]

@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -373,6 +374,42 @@ Route::get('/query-listener/query/{value}', static fn (string $value): array => 
 Route::get('/query-listener/heard', static fn (): array => [
     'heard' => Cache::get('pam_heard_queries', []),
 ]);
+
+// A request with a query listener of its own leaves a transaction whose
+// rollback fails, so the bridge closes the connection. Services made before
+// keep the connection object (here the database queue; in an app also the
+// database session handler): they must go on using the connection every
+// request shares, with the current request's event dispatcher.
+Route::post('/query-listener/listen-and-abandon', static function (): array {
+    Cache::forget('pam_heard_queries');
+    Event::listen(QueryExecuted::class, static function (QueryExecuted $query): void {
+        $heard = Cache::get('pam_heard_queries', []);
+        $heard = is_array($heard) ? $heard : [];
+        $heard[] = $query->sql . ' ' . json_encode($query->bindings);
+        Cache::put('pam_heard_queries', $heard);
+    });
+    DB::beginTransaction();
+    DB::afterRollBack(static function (): never {
+        throw new RuntimeException('The after-rollback callback failed.');
+    });
+
+    return ['level' => DB::transactionLevel()];
+});
+
+// A job pushed inside a transaction that rolls back is never queued.
+Route::post('/queue/push-and-roll-back/{queue}', static function (string $queue): array {
+    try {
+        DB::transaction(static function () use ($queue): never {
+            Queue::connection('database')->pushRaw('{}', $queue);
+
+            throw new RuntimeException('Roll the transaction back.');
+        });
+    } catch (RuntimeException) {
+        // Expected: the transaction rolled back.
+    }
+
+    return ['jobs' => DB::table('jobs')->where('queue', $queue)->count()];
+});
 
 // Every request's database connections report their transactions to the
 // manager that after-commit events wait on: an event dispatched in a
