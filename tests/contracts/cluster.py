@@ -442,7 +442,9 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
     # must answer it while it drains, although the connection's idle limit
     # (headerReadTimeoutMs, 100 ms in the fixture) passed meanwhile: the idle
     # timer used to close the connection with the request unread, and the
-    # client got a reset.
+    # client got a reset. The timeout reached the stuck code, so the answer is
+    # 503 with Retry-After, and the client retries on the replacement (ADR
+    # 0019, push-in/pam-team#338).
     # /block sleeps, and the master's SIGTERM ends the sleep. /spin and
     # /block-retrying keep the PHP thread in a loop that only the watchdog's
     # interrupt stops, with Pam\Http\RequestTimedOut; the loop used to run
@@ -472,8 +474,10 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
             # The worker owns this connection, and its loop is in PHP.
             started = time.monotonic()
             held.request("GET", "/ping?query=held")
+            retry = None
             try:
                 answer = held.getresponse()
+                retry = answer.getheader("retry-after")
                 outcome = "HTTP/1.1 %d %s" % (answer.status, text(answer.read()))
             except (OSError, http.client.HTTPException) as error:
                 outcome = "transport error: %r" % error
@@ -482,8 +486,9 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
             tail = cluster.proc.log_tail(3000)
             blocked_response = results.get("blocked", "")
             ensure(blocked_response.startswith("HTTP/1.1 504"), "GET %s: %s" % (stuck, short(blocked_response)))
-            ensure(outcome.startswith("HTTP/1.1 200") and '"query":"held"' in outcome,
-                   "the request held by the worker stuck in %s: %s after %.1f s\n%s" % (stuck, short(outcome), waited, tail))
+            ensure(outcome.startswith("HTTP/1.1 503") and retry == "1",
+                   "the request held by the worker stuck in %s: %s (retry-after %r) after %.1f s\n%s"
+                   % (stuck, short(outcome), retry, waited, tail))
             ensure(waited < 5, "the request held by the worker stuck in %s took %.1f s\n%s" % (stuck, waited, tail))
             # The log says where the handler was stuck.
             ensure("Maximum execution time of 1000 ms exceeded" in tail and "server.php" in tail,
@@ -547,9 +552,10 @@ def a_worker_stuck_in_cpu_serves_the_connections_it_holds_and_exits_at_once(cont
     # so the one worker owns all three connections before any data. The first
     # sends the CPU-bound /spin (10 s); 0.3 s later, with the worker stuck, the
     # other two send GET /ping. The watchdog's interrupt stops the loop at the
-    # deadline: the worker reads and answers both GETs (200, or 503 with
-    # Retry-After), never with a reset, and its process is gone within 2 s of
-    # the deadline. Without it, the loop spun on until --graceful-timeout (3 s
+    # deadline: the worker reads and answers both GETs with 503 and
+    # Retry-After (the exception reached PHP code, so the engine runs no more
+    # PHP: ADR 0019, push-in/pam-team#338), never with a reset, and its
+    # process is gone within 2 s of the deadline. Without it, the loop spun on until --graceful-timeout (3 s
     # after the replacement is ready) killed the worker with both connections.
     cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, environment={
         "PAM_TEST_MAX_CONNECTIONS": "64",
@@ -586,9 +592,8 @@ def a_worker_stuck_in_cpu_serves_the_connections_it_holds_and_exits_at_once(cont
         tail = cluster.proc.log_tail(3000)
         ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin: %s" % short(answers[0]))
         for index, answer in enumerate(answers[1:]):
-            served = (answer.startswith("HTTP/1.1 200") and ("held-%d" % index) in answer) or (
-                answer.startswith("HTTP/1.1 503") and "retry-after: 1" in answer.lower())
-            ensure(served, "GET /ping %d on a connection the stuck worker held: %s\n%s" % (index, short(answer), tail))
+            refused = answer.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in answer.lower()
+            ensure(refused, "GET /ping %d on a connection the stuck worker held: %s\n%s" % (index, short(answer), tail))
         ensure(gone is not None and gone < 3.0,
                "the stuck worker %d lived %s s after the request (deadline 1 s)\n%s"
                % (stuck, "over 20" if gone is None else "%.1f" % gone, tail))
@@ -635,15 +640,17 @@ def stuck_worker_with_held_connection(context, stuck_path, held_path):
 
 
 @test
-def a_timed_out_request_runs_its_finally_blocks_and_the_worker_serves_on(context):
+def a_timed_out_request_runs_its_finally_blocks_and_the_worker_drains(context):
     # The interrupt throws Pam\Http\RequestTimedOut: the handler's finally
-    # runs before the worker reads the held request, which then sees its
-    # effect, on an engine that stayed fit. With the fatal error of
-    # max_execution_time, the bailout skipped every finally, and the next
-    # request ran on what the stuck one left behind.
-    answers, gone, tail = stuck_worker_with_held_connection(context, "/spin-cleanup", "/cleanup-count?query=held")
+    # runs (with the fatal error of max_execution_time, the bailout skipped
+    # every finally). Nothing tells what the exception cut short, so the
+    # request the worker holds gets 503 with Retry-After and runs on the
+    # replacement (ADR 0019, push-in/pam-team#338).
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/spin-cleanup", "/ping?query=held")
     ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin-cleanup: %s\n%s" % (short(answers[0]), tail))
-    ensure(answers[1].startswith("HTTP/1.1 200") and '"finallyRan":1' in answers[1] and '"query":"held"' in answers[1],
+    ensure("pam-test: /spin-cleanup ran its finally" in tail, "the finally did not run\n%s" % tail)
+    ensure(answers[1].startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in answers[1].lower()
+           and "restarting after a request timeout" in answers[1],
            "the held request after the timed-out one: %s\n%s" % (short(answers[1]), tail))
     # Nimbus logs the exception it caught, with the line the code was stopped at.
     ensure("Pam\\\\Http\\\\RequestTimedOut" in tail and "server.php" in tail,
@@ -705,15 +712,17 @@ def a_native_call_past_the_deadline_gets_the_exception_when_it_returns(context):
     # The handler waits in one native call that outlasts the deadline and the
     # second of grace, and that no signal cuts short. The grace counts from the
     # VM taking the interrupt, not from the deadline: when the call returns,
-    # the code gets Pam\Http\RequestTimedOut, its finally runs, and the held
-    # request is served on an engine that stayed fit. Counted from the
-    # deadline, the fatal error came first: no finally, and a log saying the
-    # code kept running after an exception it never saw.
-    answers, gone, tail = stuck_worker_with_held_connection(context, "/native-cleanup", "/cleanup-count?query=held")
+    # the code gets Pam\Http\RequestTimedOut and its finally runs; the held
+    # request gets 503 with Retry-After, as after any timeout that reached PHP
+    # code (ADR 0019). Counted from the deadline, the fatal error came first:
+    # no finally, and a log saying the code kept running after an exception
+    # it never saw.
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/native-cleanup", "/ping?query=held")
     ensure(answers[0].startswith("HTTP/1.1 504"), "GET /native-cleanup: %s\n%s" % (short(answers[0]), tail))
     ensure("php_request_timeout_ignored" not in tail and "PHP Fatal error" not in tail,
            "a fatal error stopped code that never saw the exception\n%s" % tail)
-    ensure(answers[1].startswith("HTTP/1.1 200") and '"finallyRan":1' in answers[1] and '"query":"held"' in answers[1],
+    ensure("pam-test: /native-cleanup ran its finally" in tail, "the finally did not run\n%s" % tail)
+    ensure(answers[1].startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in answers[1].lower(),
            "the held request after the native call: %s\n%s" % (short(answers[1]), tail))
     # 3 s in the native call, then the exception and the held request.
     ensure(gone is not None and gone < 6.0, "the stuck worker lived %s s after the request\n%s"
@@ -726,17 +735,31 @@ def a_timeout_in_cleanup_never_hands_the_request_state_to_a_held_client(context)
     # whose first step is a native call that outlasts the deadline. The
     # Pam\Http\RequestTimedOut thrown when that call returns skips the rest of
     # the finally, and no bailout follows. Another client's request that the
-    # worker holds must not run on what is left: it gets 503 with Retry-After
-    # (the worker drains), or it runs after a cleanup that finished. Never the
-    # first client's state. (SEG on push-in/pam-team#338.)
+    # worker holds must not run on what is left: it gets 503 with Retry-After,
+    # and the worker drains (SEG on push-in/pam-team#338, ADR 0019).
     answers, gone, tail = stuck_worker_with_held_connection(context, "/owner-slow-cleanup", "/owner?query=held")
     ensure(answers[0].startswith("HTTP/1.1 504"), "GET /owner-slow-cleanup: %s\n%s" % (short(answers[0]), tail))
     held = answers[1]
     ensure('"owner":"alice"' not in held, "the held request got the first client's state: %s\n%s" % (short(held), tail))
     refused = held.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in held.lower()
-    clean = held.startswith("HTTP/1.1 200") and '"owner":null' in held and '"query":"held"' in held
-    ensure(refused or clean, "the held request: %s\n%s" % (short(held), tail))
+    ensure(refused, "the held request: %s\n%s" % (short(held), tail))
     ensure(gone is not None and gone < 6.0, "the stuck worker lived %s s after the request\n%s"
+           % ("over 20" if gone is None else "%.1f" % gone, tail))
+
+
+@test
+def a_worker_drains_even_when_the_application_catches_the_timeout(context):
+    # The handler catches Pam\Http\RequestTimedOut and answers, as a
+    # framework's error handler does. The client already has the watchdog's
+    # 504; what the exception cut short is unknown all the same, so the held
+    # request gets 503 with Retry-After and the worker drains (ADR 0019).
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/spin-caught", "/ping?query=held")
+    ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin-caught: %s\n%s" % (short(answers[0]), tail))
+    held = answers[1]
+    ensure(held.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in held.lower(),
+           "the held request after a caught timeout: %s\n%s" % (short(held), tail))
+    ensure("php_request_timeout_ignored" not in tail, "the caught exception led to a fatal error\n%s" % tail)
+    ensure(gone is not None and gone < 3.0, "the worker lived %s s after the request\n%s"
            % ("over 20" if gone is None else "%.1f" % gone, tail))
 
 

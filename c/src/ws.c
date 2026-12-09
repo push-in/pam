@@ -637,8 +637,8 @@ static void dispatch(ws_conn *c, int kind, const char *payload, size_t length)
 
 static void dispatch_now(const char *socket_id, size_t id_length, int kind, const char *payload, size_t length)
 {
-    if (pam_php_engine_bailed_out()) {
-        return; /* the engine is unusable (push-in/pam-team#361): the drain closes the socket */
+    if (pamc_request_engine_failed()) {
+        return; /* the engine is unusable (push-in/pam-team#361, #338): the drain closes the socket */
     }
     char id[sizeof ((ws_conn *) 0)->id];
     memcpy(id, socket_id, id_length);

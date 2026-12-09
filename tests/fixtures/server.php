@@ -222,10 +222,6 @@ $app->get('/in-flight', static function (Request $request, Response $response): 
 });
 // Loops without any call: under pam start's opcache.jit=tracing the JIT
 // compiles them, and only its interrupt stub can stop them.
-final class StuckCleanup
-{
-    public static int $finallyRan = 0;
-}
 $app->get('/spin-pure', static function (Request $request, Response $response): Response {
     $spins = 0;
     while ($spins >= 0) {
@@ -240,14 +236,22 @@ $app->get('/spin-cleanup', static function (Request $request, Response $response
             $spins = ($spins + 1) & 0x3fffffff;
         }
     } finally {
-        StuckCleanup::$finallyRan++;
+        error_log('pam-test: /spin-cleanup ran its finally');
     }
     return $response->send('late');
 });
-$app->get('/cleanup-count', static fn (Request $request, Response $response) => $response->json([
-    'finallyRan' => StuckCleanup::$finallyRan,
-    'query' => $request->getQuery('query'),
-]));
+$app->get('/spin-caught', static function (Request $request, Response $response): Response {
+    // Catches the timeout and answers, as a framework's error handler does.
+    try {
+        $spins = 0;
+        while ($spins >= 0) {
+            $spins = ($spins + 1) & 0x3fffffff;
+        }
+    } catch (\Pam\Http\RequestTimedOut) {
+        return $response->send('caught');
+    }
+    return $response->send('late');
+});
 $app->get('/spin-swallowing', static function (Request $request, Response $response): Response {
     // Swallows the timeout and goes on: only the fatal error stops it.
     $spins = 0;
@@ -273,7 +277,7 @@ $app->get('/native-cleanup', static function (Request $request, Response $respon
             proc_close($child);
         }
     } finally {
-        StuckCleanup::$finallyRan++;
+        error_log('pam-test: /native-cleanup ran its finally');
     }
     return $response->send('late');
 });

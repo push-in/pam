@@ -425,10 +425,7 @@ retorno de uma função interna):
   `\Error`: um `catch (\Exception)` não a pega, e os `finally` e as limpezas da
   requisição rodam (o estado por requisição do framework, o rollback de uma
   transação). O framework, ou o runtime num handler sem framework, registra a
-  exceção no log com o arquivo e a linha de onde o código estava. O worker
-  atende o que já tinha, inclusive a próxima requisição de uma conexão
-  keep-alive que chegou durante o bloqueio, num engine que a requisição parada
-  deixou limpo, e é trocado.
+  exceção no log com o arquivo e a linha de onde o código estava.
 - **Depois, o erro fatal.** Se o código engole a exceção (um
   `catch (\Throwable)` dentro do laço) e segura a thread mais um segundo, ele
   recebe o erro fatal do `max_execution_time`
@@ -436,6 +433,14 @@ retorno de uma função interna):
   `finally` não rodam, e o worker não roda mais PHP.
 - O cliente recebe `504` nos dois casos, no HTTP/2 e no HTTP/3 também, seja
   qual for a página que o framework montou a partir da exceção.
+- **Depois disso, o worker não roda mais PHP**, como depois de um `exit` ou de
+  um erro fatal. A exceção pode ter cortado uma limpeza no meio (um `finally`
+  que ainda não tinha limpado o usuário logado, um rollback depois de I/O
+  lento), mesmo quando a aplicação a pegou e respondeu, e nada diz o que ficou
+  para trás. As requisições que o worker já segura, inclusive a próxima de uma
+  conexão keep-alive que chegou durante o bloqueio, recebem `503` com
+  `Retry-After: 1` (`worker is restarting after a request timeout`), o worker
+  drena e é trocado, e o cliente repete no substituto.
 
 Uma chamada nativa longa (um `sleep()` único, I/O bloqueante, uma extensão em
 C) não passa por essa checagem: ela termina com o `SIGTERM` abaixo, e a exceção

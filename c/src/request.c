@@ -21,6 +21,7 @@
 #define MAX_RESPONSE_HEADERS 256
 /* What a request gets from a worker whose engine bailed out (refuse_after_bailout). */
 #define PAMC_ENGINE_FAILED_MESSAGE "worker is restarting after a fatal error"
+#define PAMC_ENGINE_TIMED_OUT_MESSAGE "worker is restarting after a request timeout"
 
 typedef enum park_kind {
     PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED, PARK_BUDGET, PARK_HELD
@@ -78,6 +79,7 @@ static uint64_t disconnect_cancellations; /* PHP cancelled because the client le
 static char prefix[32];
 static void set_prefix(void);
 static bool engine_failed;
+static const char *engine_failed_message = PAMC_ENGINE_FAILED_MESSAGE;
 static pid_t process_id; /* cached: getpid() was a syscall per request */
 
 void pamc_request_configure(const pamc_request_limits *configured)
@@ -268,7 +270,8 @@ static void check_engine(void)
  * other request runs PHP on it, nor does the cleanup of one that ends: the
  * worker drains, and a client gets 503 with Retry-After and retries on the
  * replacement (push-in/pam-team#361). The flag comes from every PHP entry:
- * an HTTP dispatch or resume, a cancellation, a WebSocket event (ws.c). */
+ * an HTTP dispatch or resume, a cancellation, a WebSocket event (ws.c), and
+ * from a call whose code the watchdog's interrupt reached (call_exit()). */
 static bool engine_unusable(void)
 {
     check_engine();
@@ -285,7 +288,7 @@ static bool refuse_after_bailout(pamc_request *r)
     bool streaming = r->streaming;
     finish(r);
     if (transport != NULL) {
-        responder->fail(transport, streaming ? 0 : 503, PAMC_ENGINE_FAILED_MESSAGE);
+        responder->fail(transport, streaming ? 0 : 503, engine_failed_message);
     }
     return true;
 }
@@ -517,6 +520,7 @@ static bool call_exit(void)
     /* waits while the watchdog writes to this call's socket */
     pthread_mutex_lock(&call_lock);
     bool interrupted = call.interrupted;
+    bool taken = pam_php_interrupt_taken() != 0;
     call.active = false;
     call.interrupted = false;
     call.overdue = false;
@@ -525,6 +529,18 @@ static bool call_exit(void)
      * the VM did not take before PHP returned must not stop the next call */
     pam_php_forget_interrupt();
     pthread_mutex_unlock(&call_lock);
+    /* Pam\Http\RequestTimedOut was thrown into PHP code, at whatever point
+     * it ran: in a cleanup, a catch (\Throwable) or a finally block, which it
+     * cut short. Nothing tells what that skipped (a rollback, a logout, a
+     * framework's reset), even when the application caught the exception
+     * and answered: the engine runs no more PHP, as after a bailout, and the
+     * requests the worker holds get 503 with Retry-After (ADR 0019,
+     * push-in/pam-team#338). A deadline that passed while PHP sat in a
+     * native call it then left without an interrupt check skipped nothing. */
+    if (taken && !engine_failed) {
+        engine_failed = true;
+        engine_failed_message = PAMC_ENGINE_TIMED_OUT_MESSAGE;
+    }
     return interrupted;
 }
 
@@ -1408,7 +1424,7 @@ void pamc_error_reply_build(int status, const char *message, pamc_error_reply *o
         text[at++] = '}';
         if (status == 503
             && (strcmp(message, "worker request body budget exhausted") == 0
-                || strcmp(message, "worker is restarting after a request timeout") == 0
+                || strcmp(message, PAMC_ENGINE_TIMED_OUT_MESSAGE) == 0
                 || strcmp(message, PAMC_ENGINE_FAILED_MESSAGE) == 0)) {
             out->retry_after = "1";
         }
