@@ -156,6 +156,11 @@ tocadas no boot ficam compartilhadas por copy-on-write.
 - Recycling por `--max-requests` e workers que caem são forkados de novo do
   mesmo zygote, sem reinicializar a aplicação.
 
+O cluster de um comando só (`PAM_WORKERS=N pam script.php`) também forka a aplicação
+já inicializada e segue as mesmas regras de conexões, arquivos e hooks `Pam\Fork`. A
+desconexão acontece logo depois do script, antes de os módulos do servidor abrirem os
+próprios sockets (por exemplo o das tabelas compartilhadas).
+
 O Pam trata de forma genérica o que não pode atravessar o `fork`:
 
 - **Conexões e listeners:** depois dos hooks `beforeFork`, todo socket que a

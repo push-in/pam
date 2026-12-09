@@ -92,6 +92,10 @@ extern unsigned pamc_worker_count;
 
 /* ---- cluster.c: worker supervision ------------------------------------ */
 
+/* PAM_WORKERS > 1: the `Pam\Fork` prepare hooks and the disconnection of the
+ * sockets the application left open, after the script and before the modules
+ * configure. 0, or the exit status of a failed hook (PAM-E004 reported). */
+int pamc_cluster_prepare_fork(void);
 /* Forks config->workers workers from this booted process and supervises them.
  * A worker that exits before it is ready stops the cluster (PAM-E004). */
 int pamc_cluster_run_workers(const pamc_server_config *config);

@@ -119,6 +119,16 @@ ssize_t pamc_cluster_receive(int socket, void *message, size_t length, int *fd, 
 void pamc_cluster_close_descriptors(const int *keep, int count);
 /* "exit status: N" / "signal: N (SIGNAME)" like Rust's ExitStatus. */
 void pamc_cluster_describe_status(int status, char *out, size_t size);
+/*
+ * Forking a booted application (the post-boot zygote of `pam start` and the
+ * PAM_WORKERS cluster of cluster.c): before the first fork, run the
+ * `Pam\Fork` prepare hooks and disconnect every socket the application left
+ * open (except `keep`); in each worker, reopen the inherited regular files and
+ * run the `Pam\Fork` forked hooks. A phase returns 0 or the failing status.
+ */
+void pamc_fork_disconnect_sockets(int keep);
+size_t pamc_fork_reopen_files(void);
+int pamc_fork_run_phase(const char *method, const char *label);
 bool pamc_cluster_color(void);
 /* This worker's view of the master's slot table: NULL outside a cluster worker. */
 pamc_worker_slot *pamc_cluster_slot_table(size_t *count, size_t *own, pid_t *master_pid);

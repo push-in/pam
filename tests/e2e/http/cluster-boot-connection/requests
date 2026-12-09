@@ -1,0 +1,8 @@
+GET /
+status 200
+body ok
+
+SCRIPT test.py
+
+LOG
+contains post-boot zygote closed a connection to 127.0.0.1:

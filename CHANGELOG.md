@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Security:** `PAM_WORKERS=N pam script.php` forks its workers with the care `pam start` gives
+  its post-boot zygote. Right after the script, the `Pam\Fork` prepare hooks (`pam_before_fork()`)
+  run and every socket the application left open is disconnected; each worker then reopens its
+  inherited files and runs the forked hooks (`pam_on_fork()`). The workers used to share a
+  connection the application opened at boot (a database, cache or broker client), so under
+  concurrent requests one worker could read the reply to another worker's query. The hooks never
+  ran in this mode, and the workers shared one WebSocket node id, so a WebSocket adapter dropped
+  what sibling workers published. A failing hook stops the cluster with `PAM-E004`.
 - macOS: shared tables (`Pam\Shared\Table`, and Nimbus's `SharedTableRateLimitStore` and
   `SharedTableMetricStore` built on it) no longer lose updates when workers or threads write
   the same stripe at once. A stripe's lock was recorded under a Darwin thread id, which is no
