@@ -74,6 +74,37 @@ typedef struct start_options {
 
 static char option_error[512];
 
+/*
+ * Shared PHP modules in the install's lib/php/extensions: `name`.so, or any
+ * module when name is NULL. 1 or 0, and -1 when the install root is unknown
+ * (a layout that cannot tell; isolation is then trusted to work).
+ */
+static int install_modules(const char *name)
+{
+    const char *root = pamc_install_root();
+    if (root == NULL) {
+        return -1;
+    }
+    char directory[PATH_MAX];
+    snprintf(directory, sizeof directory, "%s/lib/php/extensions", root);
+    if (name != NULL) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s/%s.so", directory, name);
+        return access(path, R_OK) == 0 ? 1 : 0;
+    }
+    DIR *modules = opendir(directory);
+    if (modules == NULL) {
+        return 0;
+    }
+    int found = 0;
+    for (struct dirent *entry; found == 0 && (entry = readdir(modules)) != NULL;) {
+        size_t length = strlen(entry->d_name);
+        found = length > 3 && strcmp(entry->d_name + length - 3, ".so") == 0;
+    }
+    closedir(modules);
+    return found;
+}
+
 static bool option_fail(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static bool option_fail(const char *format, ...)
 {
@@ -2254,7 +2285,28 @@ int pamc_start_main(int argc, char **argv)
         setenv("APP_RUNNING_IN_CONSOLE", "true", 1);
     }
     if (opts.isolate_extensions) {
-        setenv("PHP_INI_SCAN_DIR", "", 1);
+        /* The static Linux x86_64 build and the macOS build link every
+         * bundled extension into PHP: isolation cannot leave one out.
+         * Clearing the INI scan would then only drop the operator's own .ini
+         * files (a disable_functions hardening), so the scan stays unless a
+         * requested extension really is a module to load. */
+        bool built_in = pamc_static_extensions[0] != NULL || install_modules(NULL) == 0;
+        bool load_module = !built_in;
+        for (unsigned i = 0; built_in && i < opts.extension_count; i++) {
+            if (strcmp(opts.extensions[i], "opcache") != 0 && !pamc_static_extension(opts.extensions[i])
+                && install_modules(opts.extensions[i]) > 0) {
+                load_module = true;
+            }
+        }
+        if (built_in) {
+            pamc_warn(PAMC_W_EXTENSION_ISOLATION,
+                      "PHP extension isolation has no effect on this build: every PHP extension is built into pam, "
+                      "so workers keep all of them%s",
+                      load_module ? "" : "; the INI scan (PAM_PHP_INI_SCAN_DIR) stays on");
+        }
+        if (load_module) {
+            setenv("PHP_INI_SCAN_DIR", "", 1);
+        }
         for (unsigned i = 0; i < opts.extension_count; i++) {
             char entry[96];
             if (strcmp(opts.extensions[i], "opcache") == 0) {

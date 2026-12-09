@@ -159,6 +159,12 @@ typedef enum pamc_error_kind {
 
 /* Prints the CLI error envelope (text or JSON) and returns the exit code. */
 int pamc_fail(pamc_error_kind kind, const char *format, ...) __attribute__((format(printf, 2, 3)));
+/* Warning codes (PAM-W001...): stable identifiers, like the error kinds. */
+typedef enum pamc_warning_kind {
+    PAMC_W_EXTENSION_ISOLATION = 1, /* --php-extension on a pam with every extension built in */
+} pamc_warning_kind;
+/* Prints `! WARNING [PAM-Wnnn] message` and its fix on stderr; the command goes on. */
+void pamc_warn(pamc_warning_kind kind, const char *format, ...) __attribute__((format(printf, 2, 3)));
 extern bool pamc_json_errors;
 /* Loads the pam_cli helper extension (inotify, spawn, ...) into the next PHP startup; tooling only. */
 extern bool pamc_cli_helpers;

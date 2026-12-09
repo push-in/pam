@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Security:** PHP extension isolation tells the truth about builds that cannot isolate. The
+  Linux x86_64 build links every PHP extension into `pam` (new in 2.2.29), and the macOS build
+  into its `libphp`, so `--php-extension`, `--isolate-php-extensions` and the extension profile of
+  `pam up` and `pam.toml` left every worker with all of them, `FFI`, `curl`, `soap` and `sockets`
+  included, and said nothing. They also turned off the INI scan, so a `disable_functions`
+  hardening in `PAM_PHP_INI_SCAN_DIR` was dropped too. On those builds `pam start` now prints
+  `! WARNING [PAM-W001]` at boot and keeps the INI scan, `pam doctor` shows the warning, and
+  `pam extensions` no longer recommends the arguments. Builds that load extensions as shared
+  modules (Linux aarch64, a shared build from source) isolate as before.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended

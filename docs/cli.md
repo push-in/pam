@@ -222,6 +222,12 @@ fix, and the exact command that verifies the repaired state. Existing
 scripts that do not opt in retain the human-readable error stream; application
 process exit codes remain application-owned.
 
+Warnings use stable `PAM-Wnnn` identifiers on standard error, with a suggested
+fix, and the command goes on. `PAM-W001`: `--php-extension`,
+`--isolate-php-extensions` or an extension profile on a build with every PHP
+extension built in (Linux x86_64, macOS), where isolation has no effect; see
+[process-manager.md](process-manager.md).
+
 ## PHP and Composer compatibility
 
 `pam composer` uses the verified Composer toolchain. Composer bin proxies run

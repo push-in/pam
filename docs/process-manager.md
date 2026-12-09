@@ -227,6 +227,22 @@ by `pam start` and `pam octane:start`, and declared in `pam.toml`:
 php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql", "opcache"]
 ```
 
+**Which builds can isolate.** Isolation unloads shared modules, so it works
+where PHP loads its extensions as modules: the Linux aarch64 build, and a
+`pam` built from source against a shared PHP bundle. The Linux x86_64 build and
+the macOS build link every extension into `pam`, so isolation cannot leave one
+out there: the workers keep all of them, `FFI`, `curl`, `soap`, `sockets` and
+`posix` included. On those builds `pam start` (and so `pam up`) prints
+`! WARNING [PAM-W001]` at boot when it gets `--php-extension`,
+`--isolate-php-extensions` or an extension profile, `pam doctor` shows the
+same warning, `pam extensions` does not recommend the arguments, and the
+`conf.d` scan stays on, unless a requested extension is a module the build
+does not contain. Harden those workers instead with `disable_functions` in an
+`.ini` file of a directory listed in `PAM_PHP_INI_SCAN_DIR`. PHP 8.5 has no
+`disable_classes`, so a class such as `SoapClient` cannot be removed through
+configuration: never `unserialize()` untrusted data without `allowed_classes`.
+`FFI` stays closed to application code under the default `ffi.enable=preload`.
+
 This is an explicit compatibility/performance tradeoff, never an automatic
 guess. `pam extensions [path] --no-dev` verifies Composer's official
 `content-hash` algorithm locally, walks root and locked transitive `ext-*`
