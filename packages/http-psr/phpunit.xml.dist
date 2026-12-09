@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="tests/Psr7/bootstrap.php"
+         cacheDirectory=".phpunit.cache"
+         colors="false">
+    <testsuites>
+        <testsuite name="psr7-conformance">
+            <directory suffix="Test.php">tests/Psr7</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>
