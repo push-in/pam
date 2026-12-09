@@ -13,4 +13,14 @@ final class Desktop extends PackageCommand
     {
         return ['desktop'];
     }
+
+    protected static function package(): string
+    {
+        return 'pushinbr/pam-desktop';
+    }
+
+    protected static function template(): string
+    {
+        return 'desktop';
+    }
 }

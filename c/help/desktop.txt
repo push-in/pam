@@ -1,0 +1,15 @@
+PAM / DESKTOP  Develop and diagnose a Pam Desktop app.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam desktop <command> [options]
+
+  Provided by pushinbr/pam-desktop: run it inside a Pam Desktop project,
+  where `pam desktop --help` lists the package's commands, or name the
+  project's directory from outside it. Create one with
+  `pam init --template desktop`. A named project runs the tool it installed,
+  as from inside it: name only projects you trust.
+
+EXAMPLES
+  $ pam init my-app --template desktop
+  $ cd my-app && pam desktop --help

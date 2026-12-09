@@ -77,9 +77,28 @@ static void write_help_page(const char *text, size_t length)
     }
 }
 
+static bool print_named_help(const char *command);
+
 /* Focused help goes to stderr, as the Rust CLI printed it. A catalog command
- * without a focused page gets the generic page of terminal::print_command_help. */
+ * without a focused page gets the generic page of terminal::print_command_help.
+ * A family member without a page of its own (make:controller, make:*,
+ * production:certify) gets its family's page. */
 bool pamc_print_command_help(const char *command)
+{
+    if (print_named_help(command)) {
+        return true;
+    }
+    const char *colon = strchr(command, ':');
+    char family[64];
+    if (colon == NULL || colon == command || (size_t) (colon - command) >= sizeof family) {
+        return false;
+    }
+    memcpy(family, command, (size_t) (colon - command));
+    family[colon - command] = '\0';
+    return print_named_help(family);
+}
+
+static bool print_named_help(const char *command)
 {
     for (const pamc_help_entry *entry = pamc_help_entries; entry->name != NULL; entry++) {
         if (strcmp(entry->name, command) == 0) {
@@ -904,6 +923,11 @@ int main(int argc, char **argv)
             int status = native_tooling(argv + index, argc - index);
             return status >= 0 ? status : run_tooling(argv + index, argc - index);
         }
+    }
+    if ((strcmp(command, "start") == 0 || strcmp(command, "exec") == 0 || strcmp(command, "cache:purge") == 0)
+        && index + 1 < argc && (strcmp(argv[index + 1], "--help") == 0 || strcmp(argv[index + 1], "-h") == 0)
+        && pamc_print_command_help(command)) {
+        return 0; /* `pam <command> --help` is `pam help <command>` */
     }
     if (strcmp(command, "start") == 0) {
         return pamc_start_main(argc - index - 1, argv + index + 1);
