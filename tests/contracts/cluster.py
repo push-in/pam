@@ -1067,6 +1067,25 @@ def post_boot_zygote_falls_back_when_the_boot_left_a_pipe_open(context):
 
 
 @test
+def post_boot_zygote_falls_back_when_the_boot_left_a_socket_pair_open(context):
+    """The same helper over proc_open's 'socket' descriptors talks through
+    socket pairs instead of pipes: they count as connections, and the log
+    says what they are."""
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers, environment=fork_environment(context, "boot-socket-pair", PAM_TEST_BOOT_PIPE="socket"),
+    )
+    for probe in fork_probes(cluster, workers):
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "each worker boots: %r" % probe)
+        eq(probe["pipe"], "echoed", "each worker talks to its own helper: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote disabled (the application left 2 connections open after boot (fd " in output
+           and ": connection to an unnamed unix socket)" in output, "master output: %s" % output[-2000:])
+
+
+@test
 def post_boot_zygote_without_boot_connections_forks_from_the_booted_application(context):
     """No connection, no pipe left open by the boot (a file is fine): the
     workers are forked from the booted application."""

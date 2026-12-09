@@ -372,10 +372,20 @@ static void format_address(const struct sockaddr_storage *storage, socklen_t len
         snprintf(out, size, "[%s]:%u", ip, ntohs(v6->sin6_port));
     } else if (storage->ss_family == AF_UNIX) {
         const struct sockaddr_un *un = (const struct sockaddr_un *) storage;
-        size_t path_length = length > offsetof(struct sockaddr_un, sun_path)
-            ? strnlen(un->sun_path, length - offsetof(struct sockaddr_un, sun_path))
-            : 0;
-        snprintf(out, size, "unix:%.*s", (int) path_length, un->sun_path);
+        size_t room = length > offsetof(struct sockaddr_un, sun_path) ? length - offsetof(struct sockaddr_un, sun_path) : 0;
+        const char *path = un->sun_path;
+        bool abstract = room > 0 && path[0] == '\0'; /* Linux abstract namespace: "@name" */
+        if (abstract) {
+            path++;
+            room--;
+        }
+        size_t path_length = strnlen(path, room);
+        if (path_length == 0) {
+            /* a socket pair (proc_open's 'socket' descriptors, socket_create_pair) */
+            snprintf(out, size, "an unnamed unix socket");
+        } else {
+            snprintf(out, size, "unix:%s%.*s", abstract ? "@" : "", (int) path_length, path);
+        }
     } else {
         snprintf(out, size, "family %d", storage->ss_family);
     }

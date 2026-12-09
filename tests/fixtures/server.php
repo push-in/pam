@@ -492,12 +492,14 @@ if (getenv('PAM_TEST_FORK') === '1') {
     $bootFile = fopen(__FILE__, 'rb');
     // Unbuffered: every fread() uses the kernel file offset.
     stream_set_read_buffer($bootFile, 0);
-    // A helper the application starts at boot and talks to over pipes.
+    // A helper the application starts at boot and talks to over pipes, or over
+    // socket pairs with PAM_TEST_BOOT_PIPE=socket.
     $bootPipes = null;
-    if (getenv('PAM_TEST_BOOT_PIPE') === '1') {
+    $bootPipe = getenv('PAM_TEST_BOOT_PIPE');
+    if ($bootPipe === '1' || $bootPipe === 'socket') {
         $bootHelper = proc_open(
             ['python3', '-I', '-u', '-c', "import sys\nfor line in sys.stdin:\n    sys.stdout.write(line)\n    sys.stdout.flush()"],
-            [0 => ['pipe', 'r'], 1 => ['pipe', 'w']],
+            $bootPipe === 'socket' ? [0 => ['socket'], 1 => ['socket']] : [0 => ['pipe', 'r'], 1 => ['pipe', 'w']],
             $bootPipes,
         );
     }
