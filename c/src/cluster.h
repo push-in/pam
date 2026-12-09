@@ -96,6 +96,9 @@ typedef struct pamc_boot_plan {
     char **arguments;
     int argument_count;
     bool application;     /* post-boot: the zygote boots the application */
+    /* PAM_PREFORK_BOOT=app asked for it: connections the boot left open are
+     * closed in the zygote instead of making it fall back to pre-boot forking */
+    bool application_requested;
     pid_t master_pid;
     pamc_worker_slot *slots;
     size_t slot_count;
@@ -123,9 +126,18 @@ void pamc_cluster_describe_status(int status, char *out, size_t size);
  * Forking a booted application (the post-boot zygote of `pam start` and the
  * PAM_WORKERS cluster of cluster.c): before the first fork, run the
  * `Pam\Fork` prepare hooks and disconnect every socket the application left
- * open (except `keep`); in each worker, reopen the inherited regular files and
- * run the `Pam\Fork` forked hooks. A phase returns 0 or the failing status.
+ * open, and close every pipe its boot opened (except `keep`); in each worker,
+ * reopen the inherited regular files and run the `Pam\Fork` forked hooks. A
+ * phase returns 0 or the failing status.
+ *
+ * pamc_fork_snapshot_boot() (pamc.h) records the descriptors open before
+ * the application boots (PAM's own, those a supervisor passed): what the boot
+ * opened is what is open later on another file or descriptor. Without a
+ * snapshot no pipe is touched (it may be a supervisor's).
  */
+/* Connected sockets and pipes the boot left open (except `keep`): their
+ * count, the first described in `out` ("fd 9: connection to 127.0.0.1:80"). */
+size_t pamc_fork_boot_connections(int keep, char *out, size_t size);
 void pamc_fork_disconnect_sockets(int keep);
 size_t pamc_fork_reopen_files(void);
 int pamc_fork_run_phase(const char *method, const char *label);
