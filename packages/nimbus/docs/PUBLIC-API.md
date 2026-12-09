@@ -2179,7 +2179,7 @@ final readonly class Nimbus\Http\CookieCodec
 
 ### Methods
 
-- `public __construct(Nimbus\Security\Crypt $crypt, string $key): mixed`
+- `public __construct(Nimbus\Security\Crypt $crypt, string $key, array $previousKeys = []): mixed`
 - `public decrypt(string $name, string $payload): ?string`
 - `public encrypt(string $name, string $value): string`
 - `public static fromEnvironment(): self`
