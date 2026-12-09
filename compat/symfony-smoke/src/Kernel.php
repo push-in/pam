@@ -12,10 +12,11 @@ use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
 /**
- * A FrameworkBundle application with one failing route, served by Pam:
- * with APP_RUNTIME_MODE unset, the embed SAPI counts as the CLI, and
- * FrameworkBundle before 7.4.24/8.1.12 renders the whole exception
- * (CVE-2026-133762).
+ * A FrameworkBundle application served by Pam: /mode answers the runtime
+ * mode Symfony reads for the request (kernel.runtime_mode.*, from
+ * APP_RUNTIME_MODE), and /boom fails. With APP_RUNTIME_MODE unset, the
+ * embed SAPI counts as the CLI; FrameworkBundle before 7.4.24/8.1.12 then
+ * put the whole exception in a production error response (CVE-2026-133762).
  */
 final class Kernel extends BaseKernel
 {

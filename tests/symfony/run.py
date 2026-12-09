@@ -6,10 +6,12 @@ Usage:
 
 Requires `$PAM_BIN composer install --working-dir=compat/symfony-smoke
 --no-interaction --prefer-dist` first. PAM_SYMFONY_COMPAT_ROOT overrides the
-application root. The application is FrameworkBundle 8.1.11, affected by
-CVE-2026-133762: with APP_RUNTIME_MODE unset, the embed SAPI counts as the
-CLI, and a production error response carries the whole exception. Servers
-bind 127.0.0.1 on free ports and are stopped by exact PID.
+application root. The application is a FrameworkBundle 8.1 release with the
+CVE-2026-133762 fix: the contract checks the runtime mode Symfony reads for
+each request (kernel.runtime_mode.*), which is web on Pam. Without
+APP_RUNTIME_MODE, the embed SAPI counts as the CLI, and
+serves_requests_as_a_web_worker fails. Servers bind 127.0.0.1 on free ports
+and are stopped by exact PID.
 Prints one PASS/FAIL line per scenario; exits 1 on any failure.
 """
 
@@ -24,9 +26,15 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SECRET = "s3cr3t-pam-symfony-smoke"
-# What the dump of the failing route carries: the class, the message, the
+# What a dump of the failing route would carry: the class, the message, the
 # file and the application's path.
 LEAKS = ("RuntimeException", "pam-smoke-boom", "Kernel.php", "symfony-smoke", SECRET)
+# FrameworkBundle's production error page (HtmlErrorRenderer, error.html.php).
+ERROR_PAGE = (
+    "<title>An Error Occurred: Internal Server Error</title>",
+    "<h1>Oops! An Error Occurred</h1>",
+    'The server returned a "500 Internal Server Error".',
+)
 
 
 def pam_bin():
@@ -69,6 +77,15 @@ def body(response):
     _, separator, rest = response.partition("\r\n\r\n")
     check(separator, f"no header boundary: {response[:200]}")
     return rest
+
+
+def header(response, name):
+    head, _, _ = response.partition("\r\n\r\n")
+    for line in head.split("\r\n")[1:]:
+        key, _, value = line.partition(":")
+        if key.strip().lower() == name.lower():
+            return value.strip()
+    return None
 
 
 class SymfonyProcess:
@@ -136,21 +153,28 @@ def mode(port):
     return json.loads(body(response))
 
 
-def serves_production_errors_as_a_web_worker():
-    # Whether the kernel boots at start or on the first request, every request
-    # says web=1&worker=1, and the 500 of a failing route is the generic page:
-    # no exception class, message, file or secret. Without APP_RUNTIME_MODE
-    # the response was the whole exception, dumped for a terminal.
+def serves_requests_as_a_web_worker():
+    # Whether the kernel boots at start or on the first request, Symfony reads
+    # every request as a web worker (kernel.runtime_mode.web and .worker, from
+    # APP_RUNTIME_MODE), and the 500 of a failing route is FrameworkBundle's
+    # HTML error page, the renderer of web mode, without the exception. With
+    # APP_RUNTIME_MODE unset, the embed SAPI counts as the CLI: web is false.
     for boot in ("eager", "lazy"):
         with SymfonyProcess(boot) as pam:
-            failed = request(pam.port, "/boom")
-            check(failed.startswith("HTTP/1.1 500"), f"boot={boot}: {failed[:300]}")
-            leaked = [needle for needle in LEAKS if needle in failed]
-            check(not leaked, f"boot={boot}: the error response carries {leaked}: {body(failed)[:400]}")
             check(
                 mode(pam.port) == {"server": "web=1&worker=1", "web": True, "worker": 1},
                 f"boot={boot}: the request's runtime mode: {mode(pam.port)}",
             )
+            failed = request(pam.port, "/boom")
+            check(failed.startswith("HTTP/1.1 500"), f"boot={boot}: {failed[:300]}")
+            check(
+                (header(failed, "content-type") or "").startswith("text/html"),
+                f"boot={boot}: the error page is not HTML: {header(failed, 'content-type')}",
+            )
+            missing = [marker for marker in ERROR_PAGE if marker not in body(failed)]
+            check(not missing, f"boot={boot}: not FrameworkBundle's error page, missing {missing}: {body(failed)[:400]}")
+            leaked = [needle for needle in LEAKS if needle in failed]
+            check(not leaked, f"boot={boot}: the error response carries {leaked}: {body(failed)[:400]}")
 
 
 def keeps_the_runtime_mode_the_application_sets():
@@ -182,7 +206,7 @@ def leaves_scripts_and_their_children_in_cli_mode():
 
 
 SCENARIOS = [
-    serves_production_errors_as_a_web_worker,
+    serves_requests_as_a_web_worker,
     keeps_the_runtime_mode_the_application_sets,
     leaves_scripts_and_their_children_in_cli_mode,
 ]

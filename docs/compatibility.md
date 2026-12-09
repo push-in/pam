@@ -66,8 +66,10 @@ CLI, e o FrameworkBundle renderiza os erros para terminal. Antes da 7.4.24 e da
   `$_ENV` (o `.env` carregado pelo Dotenv).
 - A variável fica só no `$_SERVER` da requisição, nunca no ambiente do processo:
   `pam exec`, `pam <script>` e os processos filhos continuam em modo CLI.
-- O contrato executável é `compat/symfony-smoke` (FrameworkBundle 8.1.11, a
-  versão afetada) com `tests/symfony/run.py`.
+- O contrato executável é `compat/symfony-smoke` (FrameworkBundle 8.1, já com
+  a correção) com `tests/symfony/run.py`. Ele confere o modo que o Symfony lê em
+  cada requisição (`kernel.runtime_mode.web` e `.worker`) e a página de erro HTML
+  de produção; sem a variável, o `web` sai `false` e o contrato reprova.
 
 O projeto `compat/composer-smoke` é o contrato executável e possui lockfile. Antes
 de ampliar a matriz, faça preflight da versão e compatibilidade e só depois altere
