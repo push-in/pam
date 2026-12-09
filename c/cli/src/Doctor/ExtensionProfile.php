@@ -96,6 +96,24 @@ final class ExtensionProfile
     }
 
     /**
+     * Whether this pam links every PHP extension in, so `--php-extension`
+     * has nothing to leave out (PAM-W001): the static Linux x86_64 build lists
+     * them (pam_cli_static_extensions()), and the macOS build ships no shared
+     * module. False when the extension directory is unknown.
+     */
+    public static function everyExtensionBuiltIn(): bool
+    {
+        if (function_exists('pam_cli_static_extensions') && pam_cli_static_extensions() !== []) {
+            return true;
+        }
+        $directory = getenv('PAM_EXTENSION_DIR');
+        if (!is_string($directory) || $directory === '' || !is_dir($directory)) {
+            return false;
+        }
+        return glob($directory . '/*.so') === [];
+    }
+
+    /**
      * A static `pam` links in the extensions the shared bundle loads from
      * conf.d, so its isolated inventory lists them too; they stay a dynamic
      * selection, as in the shared bundle.

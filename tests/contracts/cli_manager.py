@@ -101,13 +101,6 @@ class Manager:
             "XDG_RUNTIME_DIR": os.path.join(self.home, "run"),
             "PAM_MANAGER_TEST_MARKER": state,
         }
-        # An installed release (bin/pam-run + lib/php/extensions) loads its
-        # shared extensions through PHP_INI_SCAN_DIR, which isolated workers
-        # (--php-extension) clear; the cargo build the Rust test ran found
-        # them in its compiled-in extension_dir. Point extension_dir there.
-        extensions = os.path.join(os.path.dirname(os.path.realpath(lib.BIN)), "..", "lib", "php", "extensions")
-        if os.path.isdir(extensions):
-            self.env["PAM_INI_ENTRIES"] = "extension_dir=%s\n" % os.path.realpath(extensions)
         context.defer(self.cleanup)
 
     def run(self, arguments, cwd, port=None, timeout=120):

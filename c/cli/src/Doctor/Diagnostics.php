@@ -56,6 +56,9 @@ PHP;
         $io->line($io->status('info', "Zend Engine: {$embed['zendVersion']}"));
         $io->line($io->status('info', 'Embed php.ini: ' . ($embed['iniLoaded'] ?? 'none')));
         $io->line($io->status('info', 'Embed scanned INI files: ' . count($embed['iniScanned'])));
+        if (ExtensionProfile::everyExtensionBuiltIn()) {
+            $io->line($io->status('warn', '[PAM-W001] PHP extension isolation (--php-extension, the extension profile) has no effect on this build: every extension is built in. Harden workers with disable_functions in PAM_PHP_INI_SCAN_DIR.'));
+        }
         $io->line($io->status('info', sprintf(
             'Xdebug=%s · OPcache=%s',
             self::bool($embed['xdebugLoaded']),

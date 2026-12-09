@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Security:** PHP extension isolation tells the truth about builds that cannot isolate. The
+  Linux x86_64 build links every PHP extension into `pam` (new in 2.2.29), and the macOS build
+  into its `libphp`, so `--php-extension`, `--isolate-php-extensions` and the extension profile of
+  `pam up` and `pam.toml` left every worker with all of them, `FFI`, `curl`, `soap` and `sockets`
+  included, and said nothing. They also turned off the INI scan, so a `disable_functions`
+  hardening in `PAM_PHP_INI_SCAN_DIR` was dropped too. On those builds `pam start` now prints
+  `! WARNING [PAM-W001]` at boot and keeps the INI scan, `pam doctor` shows the warning, and
+  `pam extensions` no longer recommends the arguments.
+- PHP extension isolation works again on builds that load extensions as shared modules (Linux
+  aarch64, a shared build from source): `pam start` loads each requested extension from the
+  install's `lib/php/extensions` (`PAM_EXTENSION_DIR`) by path, as the `conf.d` files do. 2.2.29
+  wrote `extension=<name>`, which PHP looked up in the directory its build was configured with
+  (`/usr/lib/php/20250925` in the Linux aarch64 release), so isolated workers started without the
+  requested extensions, or with a system PHP's copies when one was installed.
 - **Security:** a helper process an application starts at boot and talks to over pipes or a
   pseudo-terminal (`proc_open`, also with its `pty` descriptors) is no longer shared by the workers
   of `pam start --workers N` (forked from the booted application by default since 2.2.29) or of the

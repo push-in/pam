@@ -55,15 +55,22 @@ final class Extensions implements Command
 
     private static function human(array $report, Io $io): void
     {
+        $static = ExtensionProfile::everyExtensionBuiltIn();
         $io->line('Composer PHP extension profile (schema 1)');
         $io->line("Project: {$report['projectRoot']}");
         $io->line('Requirements: ' . count($report['requirements']));
         $io->line('Built into PHP: ' . implode(', ', $report['builtinExtensions']));
         $io->line('Provided by packages: ' . implode(', ', $report['providedExtensions']));
-        $io->line('Dynamic selection: ' . implode(', ', $report['selectedExtensions']));
+        $io->line(($static ? 'Selection (built into this pam): ' : 'Dynamic selection: ') . implode(', ', $report['selectedExtensions']));
         if ($report['missingExtensions'] !== []) {
             $io->line('Missing: ' . implode(', ', $report['missingExtensions']));
             $io->line('Install the missing extensions and run `pam extensions` again.');
+            return;
+        }
+        if ($static) {
+            // Linux x86_64 and macOS link every extension into pam: nothing to isolate.
+            $io->line('[PAM-W001] This pam has every PHP extension built in: --php-extension and the extension profile have no effect on it.');
+            $io->line('Harden workers with disable_functions in an .ini file of PAM_PHP_INI_SCAN_DIR (docs/process-manager.md).');
             return;
         }
         if ($report['arguments'] === []) {
@@ -77,6 +84,9 @@ final class Extensions implements Command
 
     private static function toml(array $report, Io $io): void
     {
+        if (ExtensionProfile::everyExtensionBuiltIn()) {
+            $io->line('# [PAM-W001] no effect on this pam: every PHP extension is built in (docs/process-manager.md)');
+        }
         $extensions = implode(', ', array_map(static fn (string $extension): string => "\"{$extension}\"", $report['selectedExtensions']));
         $io->line('[applications.APP.php_extension_profile]');
         $io->line('kind_code = ' . ($report['includeDev'] ? 2 : 1));
