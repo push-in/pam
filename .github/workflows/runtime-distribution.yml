@@ -190,7 +190,11 @@ jobs:
               LC_ALL=C sort -u clean-host/loaded-modules.unsorted \
                 >clean-host/loaded-modules.txt
               test -s clean-host/loaded-modules.txt
-              grep -Fx "timezonedb" clean-host/loaded-modules.txt
+              # Only the shared aarch64 bundle carries the PECL timezonedb; the
+              # static x86_64 engine uses the newer database of PHP (ADR 0014).
+              if test "$(uname -m)" = aarch64; then
+                grep -Fx "timezonedb" clean-host/loaded-modules.txt
+              fi
               ln -s "../baseline/$(basename "${baseline_root}")" clean-host/install/current
               started=$(date +%s%3N)
               ln -s "../candidate/$(basename "${candidate_root}")" clean-host/install/next
