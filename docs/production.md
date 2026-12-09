@@ -377,7 +377,9 @@ modo 0600) enquanto lê o corpo; nada é mantido em memória além de um buffer 
 `$_FILES` vazios, como no PHP-FPM; o Laravel responde `413`). `php://input` fica
 vazio para multipart. Os arquivos são registrados para `is_uploaded_file()` e
 `move_uploaded_file()` e apagados ao fim da requisição se a aplicação não os
-moveu. Um upload de 1 GB funciona com o `memory_limit` padrão de 128M.
+moveu. Um upload de 1 GB funciona com o `memory_limit` padrão de 128M, desde que
+`upload_max_filesize` e `post_max_size` (padrão 2M e 8M) estejam acima do
+tamanho: defina os dois num `.ini` de um diretório em `PAM_PHP_INI_SCAN_DIR`.
 `maxBodyBytes` limita só corpos mantidos em memória (JSON, formulários
 urlencoded, corpos crus) e não se aplica a multipart.
 
