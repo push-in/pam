@@ -510,6 +510,18 @@ if (getenv('PAM_TEST_FORK') === '1') {
     if (getenv('PAM_TEST_FORK_FAIL_IN_ZYGOTE') === '1' && getenv('PAM_WORKER_ID') === false) {
         throw new RuntimeException('Intentional boot failure in the zygote only');
     }
+    // The post-boot zygote ends its boot only once the test creates this file
+    // (its pid is in "<file>.booting" meanwhile): the test can stop the master
+    // before the zygote decides.
+    $bootGate = getenv('PAM_TEST_BOOT_GATE');
+    if (is_string($bootGate) && $bootGate !== '' && getenv('PAM_WORKER_ID') === false && !is_file($bootGate)) {
+        file_put_contents($bootGate . '.tmp', (string) getmypid());
+        rename($bootGate . '.tmp', $bootGate . '.booting');
+        $deadline = microtime(true) + 20;
+        while (!is_file($bootGate) && microtime(true) < $deadline) {
+            usleep(10_000);
+        }
+    }
     $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile, $bootPipes): Response {
         $offset = ftell($bootFile);
         $chunk = fread($bootFile, 5);

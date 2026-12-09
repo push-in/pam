@@ -982,6 +982,73 @@ def post_boot_zygote_falls_back_when_the_boot_left_a_connection_open(context):
            and "falling back to pre-boot forking" in output, "master output: %s" % output[-2000:])
 
 
+def process_state(pid):
+    """The state letter of /proc/<pid>/stat ('Z' for a zombie), None once reaped."""
+    try:
+        with open("/proc/%d/stat" % pid) as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return None
+
+
+def parent_pid(pid):
+    with open("/proc/%d/stat" % pid) as handle:
+        return int(handle.read().rsplit(")", 1)[1].split()[1])
+
+
+@test
+def post_boot_zygote_fallback_survives_a_master_that_reads_it_late(context):
+    """The zygote falls back and exits with the master's spawn command unread
+    in its channel. Linux then reports ECONNRESET to the master before the
+    fallback message. A master stopped until the zygote is gone reads both
+    late and must still start the workers, each booting the application."""
+    port = boot_peer(context)
+    directory = temporary_path("late-fallback")
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    gate = os.path.join(directory, "gate")
+    driven = []
+
+    def drive():
+        deadline = time.monotonic() + 15
+        while not os.path.exists(gate + ".booting"):
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.01)
+        zygote = int(read_file(gate + ".booting"))
+        master = parent_pid(zygote)
+        time.sleep(0.3)  # the master sent the spawn command right after starting the zygote
+        os.kill(master, signal.SIGSTOP)
+        try:
+            with open(gate, "w"):
+                pass
+            while process_state(zygote) not in ("Z", None):  # exited, its channel closed
+                if time.monotonic() > deadline:
+                    return
+                time.sleep(0.01)
+            driven.append(zygote)
+        finally:
+            os.kill(master, signal.SIGCONT)
+
+    driver = threading.Thread(target=drive, daemon=True)
+    driver.start()
+    workers = 2
+    cluster = ClusterProcess(
+        context, 1000, workers,
+        environment=fork_environment(context, "late-fallback", PAM_TEST_BOOT_SOCKET_PORT=str(port),
+                                     PAM_TEST_BOOT_GATE=gate),
+    )
+    driver.join(5)
+    ensure(driven, "the zygote never waited at the gate, or did not exit while the master was stopped")
+    for probe in fork_probes(cluster, workers):
+        eq(probe["forked"], False, "forked: %r" % probe)
+        eq(probe["bootPid"], probe["pid"], "each worker boots: %r" % probe)
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("post-boot zygote disabled (the application left 1 connection open after boot" in output
+           and "PAM-E004" not in output, "master output: %s" % output[-2000:])
+
+
 @test
 def post_boot_zygote_falls_back_when_the_boot_left_a_pipe_open(context):
     """A helper started at boot over proc_open pipes would be shared by every

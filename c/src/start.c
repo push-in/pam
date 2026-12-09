@@ -838,6 +838,7 @@ static void zygote_close_channel(zygote *z)
 
 static void zygote_read(zygote *z)
 {
+    bool reset = false;
     while (z->channel >= 0) {
         pamc_zygote_message message;
         int fd = -1;
@@ -847,6 +848,14 @@ static void zygote_read(zygote *z)
         }
         if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             return;
+        }
+        if (got < 0 && errno == ECONNRESET && !reset) {
+            /* The zygote exited with a command of ours unread (a fallback
+             * zygote exits before it reads the spawn sent during its boot).
+             * Linux reports that once, before the messages it sent last:
+             * read them, the fallback first. */
+            reset = true;
+            continue;
         }
         if (got <= 0) {
             zygote_close_channel(z);
