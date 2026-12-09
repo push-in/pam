@@ -94,10 +94,13 @@ with ImageMagick; both PNGs are hashed and uploaded with bounded host and
 display logs. It certifies the released Desktop host and package, not a commit
 of push-in/pam-desktop.
 
-The scheduled/manual `Product cross-surface visual certification` workflow
-calls both reusable capture workflows and refuses to certify unless both
-succeed. It compares their token documents byte-for-byte, runs the semantic
-verifier for integer modes `1` and `2`, records the exact PAM, PAM Native and
-PAM Desktop revisions, and publishes one 30-day evidence bundle with a sorted,
-self-verified `SHA256SUMS`. The workflow definition is reproducible machinery;
-only its successful hosted artifact is certification evidence.
+The `Product cross-surface visual certification` workflow runs every week, by
+hand, and on pull requests that change the Product template or the
+certification itself. It calls both reusable capture workflows and refuses to
+certify unless both succeed. It compares their token documents byte-for-byte,
+runs the semantic verifier for integer modes `1` and `2`, records the PAM
+revision and the PAM Native, PAM Native UI and PAM Desktop releases the
+captures ran on (version and source reference, as Composer resolved them),
+and publishes one 30-day evidence bundle with a sorted, self-verified
+`SHA256SUMS`. The workflow definition is reproducible machinery; only its
+successful hosted artifact is certification evidence.

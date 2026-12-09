@@ -122,6 +122,11 @@ jobs:
           # The theme file is the one the token contract generates.
           php ../../packages/contracts/bin/theme-css.php | cmp - src/theme.css
           mkdir -p "${fixture}/artifacts" artifacts/screenshots
+          # The releases the captures certify.
+          for package in pushinbr/pam-native pushinbr/pam-native-ui; do
+            pam composer show --locked --format=json "${package}" \
+              | jq '{name, version: .versions[0], reference: .source.reference}'
+          done | jq -s . >"${fixture}/artifacts/native-packages.json"
           timeout 300 pam audit . --json >"${fixture}/artifacts/android-release-audit.json"
           test "$(jq -r '.resultCode' "${fixture}/artifacts/android-release-audit.json")" = 1
           pam mobile build . --abi x86_64
@@ -167,6 +172,7 @@ jobs:
             ${{ runner.temp }}/pam-product-visual/apps/native/artifacts/screenshots/product-native-dark.png
             ${{ runner.temp }}/pam-product-visual/artifacts/android-captures.sha256
             ${{ runner.temp }}/pam-product-visual/artifacts/android-release-audit.json
+            ${{ runner.temp }}/pam-product-visual/artifacts/native-packages.json
             ${{ runner.temp }}/pam-product-visual/artifacts/android-logcat.txt
             ${{ runner.temp }}/pam-product-visual/artifacts/geometry-*.json
             ${{ runner.temp }}/pam-product-visual/artifacts/golden-*.png
