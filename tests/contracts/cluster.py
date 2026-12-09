@@ -886,6 +886,12 @@ def post_boot_zygote_forks_isolated_workers_from_the_booted_application(context)
     eq(len([line for line in log_text.splitlines() if line.startswith("before:")]), 2, "before-fork hooks (%r)"
        % log_text)
     cluster.stop()
+    # Requested explicitly, the zygote closes the connection instead of
+    # falling back, and says that its client has to reconnect.
+    output = master_output(cluster)
+    ensure("closed a connection to 127.0.0.1:%d left open after boot (fd " % peer_port in output
+           and "the client that owns it must reconnect" in output and "post-boot zygote disabled" not in output,
+           "master output: %s" % output[-2000:])
 
 
 def json_text(value):
