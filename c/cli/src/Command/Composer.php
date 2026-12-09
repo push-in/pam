@@ -17,11 +17,31 @@ use Pam\Cli\Ops\Proc;
  * `composer` on PATH, or a verified download (signature checked by
  * runtime/composer_bootstrap.php). It runs inside PAM with CLI identity
  * (PAM_COMPOSER_MODE=1), in a child process of this CLI.
+ *
+ * None of them runs below the release floor without a word (PAM-W003): the
+ * cached copy updates itself with `composer self-update` (Composer verifies the
+ * signature), an old `composer` on PATH is passed over for a verified download,
+ * and $PAM_COMPOSER, the user's explicit choice, only gets the warning (none when
+ * it does not tell its version). Offline, the old copy still runs, with the
+ * warning.
  */
 final class Composer implements Command
 {
     private const MAX_SIGNATURE_BYTES = 1024;
     private const MAX_INSTALLER_BYTES = 1048576;
+
+    /**
+     * The oldest Composer the CLI runs without a warning: 2.11.4 and, on the 2.2
+     * LTS line, 2.2.34, the current releases (2026-12-09). 2.11.4 fixes 11
+     * security issues (GHSA-9hpw-685q-356f among them), 2.2.34 ten of them;
+     * older releases also miss earlier fixes such as GHSA-374h-4mh9-7rpm (2.11.3,
+     * 2.2.33) and CVE-2026-84361 (2.10.3, 2.2.30). Ubuntu's composer 2.9.5 is
+     * affected by eight advisories that Packagist lists (push-in/pam-team#371).
+     */
+    public const FLOOR = '2.11.4';
+    public const LTS_FLOOR = '2.2.34';
+
+    public const WARNING_OUTDATED = 3;
 
     public static function names(): array
     {
@@ -49,19 +69,183 @@ final class Composer implements Command
         }
     }
 
-    private static function resolveOrInstall(Io $io): string
+    /**
+     * The Composer to run, after the release floor (FLOOR) is enforced.
+     *
+     * @param (callable(Io, string): void)|null $install downloads and verifies a
+     *     Composer into the given path (the network step; tests replace it)
+     */
+    public static function resolveOrInstall(Io $io, ?callable $install = null): string
     {
+        $install ??= self::install(...);
         $override = getenv('PAM_COMPOSER');
         if (is_string($override) && $override !== '') {
             if (!is_file($override)) {
                 throw Errors::command("PAM_COMPOSER is not a file: {$override}");
             }
+            // A wrapper that does not answer --version gets the benefit of the doubt.
+            $version = self::version($override);
+            if ($version !== null && self::belowFloor($version)) {
+                $io->warn(
+                    self::WARNING_OUTDATED,
+                    'PAM_COMPOSER ' . $override . ' is ' . self::describe($version) . ', below ' . self::floorFor($version) . ', which fixes security advisories',
+                    'update it with `composer self-update`, or unset PAM_COMPOSER and let `pam composer` use a verified copy',
+                );
+            }
             return $override;
         }
         $cached = self::cache() . '/composer.phar';
         if (is_file($cached)) {
+            $version = self::version($cached);
+            if (self::belowFloor($version)) {
+                self::selfUpdate($io, $cached, $version);
+            }
             return $cached;
         }
+        $candidate = self::onPath();
+        if ($candidate === null) {
+            $install($io, $cached);
+            return $cached;
+        }
+        $version = self::version($candidate);
+        if (!self::belowFloor($version)) {
+            return $candidate;
+        }
+        try {
+            $install($io, $cached);
+        } catch (\Pam\Cli\Fail $error) {
+            $io->warn(
+                self::WARNING_OUTDATED,
+                "running {$candidate} (" . self::describe($version) . ', below ' . self::floorFor($version) . '): a verified Composer could not be downloaded (' . $error->getMessage() . ')',
+                'update that Composer, or run `pam composer` again online',
+            );
+            return $candidate;
+        }
+        $io->warn(
+            self::WARNING_OUTDATED,
+            "passed over {$candidate} (" . self::describe($version) . ', below ' . self::floorFor($version) . ") for the verified Composer in {$cached}",
+            "update that Composer, or set PAM_COMPOSER={$candidate} to run it anyway",
+        );
+        return $cached;
+    }
+
+    /**
+     * What `pam composer` would run, for `pam doctor`: nothing is downloaded or
+     * updated. `status` is ok, warn (below the floor, or an unknown version) or
+     * missing (a verified copy is downloaded on first use).
+     *
+     * @return array{source: string, path: string|null, version: string|null, status: string}
+     */
+    public static function inspect(): array
+    {
+        $override = getenv('PAM_COMPOSER');
+        if (is_string($override) && $override !== '') {
+            $version = is_file($override) ? self::version($override) : null;
+            return ['source' => 'PAM_COMPOSER', 'path' => $override, 'version' => $version, 'status' => $version !== null && self::belowFloor($version) ? 'warn' : 'ok'];
+        }
+        $cached = self::cache() . '/composer.phar';
+        if (is_file($cached)) {
+            $version = self::version($cached);
+            return ['source' => 'cache', 'path' => $cached, 'version' => $version, 'status' => self::belowFloor($version) ? 'warn' : 'ok'];
+        }
+        $candidate = self::onPath();
+        if ($candidate !== null) {
+            $version = self::version($candidate);
+            return ['source' => 'PATH', 'path' => $candidate, 'version' => $version, 'status' => self::belowFloor($version) ? 'warn' : 'ok'];
+        }
+        return ['source' => 'none', 'path' => null, 'version' => null, 'status' => 'missing'];
+    }
+
+    /** The release floor of $version's line: the 2.2 LTS has its own. */
+    public static function floorFor(?string $version): string
+    {
+        return $version !== null && str_starts_with($version, '2.2.') ? self::LTS_FLOOR : self::FLOOR;
+    }
+
+    /** Below the floor of its line; an unknown version counts as below. */
+    public static function belowFloor(?string $version): bool
+    {
+        return $version === null || version_compare($version, self::floorFor($version), '<');
+    }
+
+    /** The version `composer --version` reports, or null when it does not answer. */
+    public static function version(string $composer): ?string
+    {
+        $memo = self::versionMemo($composer);
+        if ($memo !== null && is_file($memo['file'])) {
+            $line = (string) @file_get_contents($memo['file']);
+            if (str_starts_with($line, $memo['key'] . ' ')) {
+                return substr($line, strlen($memo['key']) + 1);
+            }
+        }
+        try {
+            $result = Proc::capture([Executable::path(), $composer, '--version', '--no-ansi'], null, self::environment(), 65536);
+        } catch (\RuntimeException) {
+            return null;
+        }
+        if ($result['code'] !== 0 || preg_match('/\bComposer (?:version )?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)/', $result['stdout'], $match) !== 1) {
+            return null;
+        }
+        if ($memo !== null) {
+            @file_put_contents($memo['file'], "{$memo['key']} {$match[1]}");
+        }
+        return $match[1];
+    }
+
+    /**
+     * The cached Composer's version, keyed by its size and modification time,
+     * so `pam composer` does not start Composer twice on every run; any other
+     * Composer is asked each time.
+     *
+     * @return array{file: string, key: string}|null
+     */
+    private static function versionMemo(string $composer): ?array
+    {
+        try {
+            $cached = self::cache() . '/composer.phar';
+        } catch (\Pam\Cli\Fail) {
+            return null;
+        }
+        clearstatcache(true, $composer);
+        $stat = @stat($composer);
+        if ($composer !== $cached || $stat === false) {
+            return null;
+        }
+        return ['file' => "{$cached}.version", 'key' => "{$stat['size']}:{$stat['mtime']}"];
+    }
+
+    /** `composer self-update` on the cached copy; offline, the old copy runs with PAM-W003. */
+    private static function selfUpdate(Io $io, string $cached, ?string $version): void
+    {
+        $io->errLine('Pam is updating ' . self::describe($version) . ' in ' . $cached . ' to ' . self::FLOOR . ' or later (security fixes) with `composer self-update`...');
+        try {
+            // Composer reports the update on its stdout, which belongs to the
+            // command the user asked for (`pam composer show --format=json`
+            // piped to a file): its lines go to stderr, as PAM's own.
+            $update = Proc::capture([Executable::path(), $cached, 'self-update', '--no-interaction', '--no-ansi'], null, self::environment());
+            $status = $update['code'];
+            $io->err($update['stdout'] . $update['stderr']);
+        } catch (\RuntimeException $error) {
+            $status = 1;
+            $io->errLine($error->getMessage());
+        }
+        $updated = $status === 0 ? self::version($cached) : $version;
+        if (self::belowFloor($updated)) {
+            $io->warn(
+                self::WARNING_OUTDATED,
+                'running ' . self::describe($updated) . " from {$cached}, below " . self::floorFor($updated) . ': `composer self-update` did not update it',
+                'run `pam composer self-update` once online, or delete ' . $cached . ' to download a verified copy',
+            );
+        }
+    }
+
+    private static function describe(?string $version): string
+    {
+        return $version === null ? 'Composer of an unknown version' : "Composer {$version}";
+    }
+
+    private static function onPath(): ?string
+    {
         $path = getenv('PATH');
         foreach (is_string($path) ? explode(':', $path) : [] as $directory) {
             $candidate = ($directory === '' ? '.' : $directory) . '/composer';
@@ -69,8 +253,15 @@ final class Composer implements Command
                 return $candidate;
             }
         }
-        self::install($io, $cached);
-        return $cached;
+        return null;
+    }
+
+    /** @return array<string, string> */
+    private static function environment(): array
+    {
+        $environment = getenv();
+        $environment['PAM_COMPOSER_MODE'] = '1';
+        return $environment;
     }
 
     private static function cache(): string

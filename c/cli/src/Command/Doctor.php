@@ -168,7 +168,13 @@ final class Doctor implements Command
                 'verificationCommand' => "pam doctor {$target} --json",
             ];
         }
+        try {
+            $composer = Composer::inspect();
+        } catch (Fail) {
+            $composer = null;
+        }
         $io->line(Json::pretty(Json::sorted([
+            'composer' => $composer,
             'diagnostics' => rtrim(mb_scrub($output['stdout'], 'UTF-8')),
             'errors' => rtrim(mb_scrub($output['stderr'], 'UTF-8')),
             'exitCode' => $output['code'],
