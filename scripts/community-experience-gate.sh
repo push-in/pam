@@ -302,7 +302,20 @@ pam_only_journey() {
   pam_only_step "${gate_root}" pam init "${web}" --template web --no-interaction
   pam_only_step "${web}" ./bin/migrate
   pam_only_step "${web}" ./bin/nimbus list
-  printf 'Community gate: generated scripts and vendor/bin run with PAM alone\n'
+  # The skeleton README's "Start here", with this checkout's skeleton: an
+  # exact version that only the path repository provides.
+  local skeleton=${gate_root}/pam-only-skeleton
+  local repository
+  repository=$(printf '{"type":"path","url":"%s","options":{"symlink":false,"versions":{"pushinbr/nimbus-skeleton":"9.9.9"}}}' \
+    "$(cd "${script_dir}/../packages/skeleton" && pwd)")
+  pam_only_step "${gate_root}" pam composer create-project pushinbr/nimbus-skeleton:9.9.9 "${skeleton}" \
+    --no-interaction --repository="${repository}"
+  mkdir -p "${skeleton}/storage"
+  touch "${skeleton}/storage/database.sqlite"
+  pam_only_step "${skeleton}" env DB_CONNECTION=sqlite "DB_DATABASE=${skeleton}/storage/database.sqlite" \
+    pam composer migrate
+  pam_only_step "${skeleton}" ./bin/nimbus list
+  printf 'Community gate: generated scripts, the skeleton and vendor/bin run with PAM alone\n'
 }
 
 # pam_only_step <directory> <command...>: runs it there with the PAM-only
