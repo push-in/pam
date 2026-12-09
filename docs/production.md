@@ -169,8 +169,9 @@ próprios sockets (por exemplo o das tabelas compartilhadas).
 O Pam trata de forma genérica o que não pode atravessar o `fork`:
 
 - **Conexões e pipes abertos no boot:** depois dos hooks `beforeFork`, o Pam
-  procura os sockets conectados (MySQL, Redis, um broker, um socket cru) e os
-  pipes (um processo auxiliar aberto com `proc_open`) que o boot deixou abertos.
+  procura os sockets conectados (MySQL, Redis, um broker, um socket cru), os
+  pipes (um processo auxiliar aberto com `proc_open`) e os pseudo-terminais
+  (`proc_open` com `pty`) que o boot deixou abertos.
   - **No padrão,** se achar algum, cada worker faz o próprio boot, como na
     2.2.28. A maioria dos clientes (PDO, streams) não reconecta sozinha, e um
     pipe dividido entre workers entrega a uma requisição a resposta de outra. O
@@ -184,10 +185,10 @@ O Pam trata de forma genérica o que não pode atravessar o `fork`:
     - todo socket, inclusive listeners e sockets sem conexão, vira um socket
       novo e desconectado. O objeto PHP dono dele recebe "not connected" no
       primeiro uso e precisa reconectar;
-    - o pipe aberto no boot vira uma ponta cujo outro lado já está fechado: ler
-      dá EOF, escrever dá EPIPE, e nenhum worker lê o dado de outro. Um
-      auxiliar que termina quando o stdin fecha termina no fork: abra-o num
-      `afterFork`, um por worker.
+    - o pipe ou pseudo-terminal aberto no boot vira uma ponta cujo outro lado
+      já está fechado: ler dá EOF, escrever dá EPIPE, e nenhum worker lê o dado
+      de outro. Um auxiliar que termina quando o stdin fecha termina no fork:
+      abra-o num `afterFork`, um por worker.
 
     Cada um gera uma linha de log
     (`pam: closed a connection to 127.0.0.1:3306 left open after boot (fd 9) before forking the workers; ...`).

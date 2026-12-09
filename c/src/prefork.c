@@ -479,7 +479,15 @@ static bool is_standard_stream(const struct stat *info)
     return false;
 }
 
-/* What workers must not share: a connected socket or a pipe. */
+/* A terminal: the master of a pseudo-terminal (a helper started with
+ * proc_open's 'pty' descriptors, as Symfony Process::setPty() does) is a
+ * duplex stream to that helper, like a pair of pipes. */
+static bool is_terminal(int fd, const struct stat *info)
+{
+    return S_ISCHR(info->st_mode) && isatty(fd) == 1;
+}
+
+/* What workers must not share: a connected socket, a pipe or a terminal. */
 static bool shared_connection(int fd, const struct stat *info, char *out, size_t size)
 {
     if (is_standard_stream(info)) {
@@ -488,6 +496,10 @@ static bool shared_connection(int fd, const struct stat *info, char *out, size_t
     char address[200];
     if (S_ISFIFO(info->st_mode)) {
         snprintf(out, size, "pipe");
+        return true;
+    }
+    if (is_terminal(fd, info)) {
+        snprintf(out, size, "pseudo-terminal");
         return true;
     }
     if (!S_ISSOCK(info->st_mode) || socket_option(fd, SO_ACCEPTCONN) == 1
@@ -547,15 +559,41 @@ static bool close_pipe_in_place(int fd)
 }
 
 /*
+ * A terminal the boot opened (the master of a pseudo-terminal, read and
+ * written on one descriptor) becomes one end of a fresh socket pair whose
+ * other end is already closed, in place: reading gets EOF, writing EPIPE.
+ */
+static bool close_terminal_in_place(int fd)
+{
+    int status_flags = fcntl(fd, F_GETFL);
+    int descriptor_flags = fcntl(fd, F_GETFD);
+    int ends[2];
+    if (status_flags < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) != 0) {
+        return false;
+    }
+    close(ends[1]);
+    if ((status_flags & O_NONBLOCK) != 0) {
+        fcntl(ends[0], F_SETFL, O_NONBLOCK);
+    }
+    int flags = descriptor_flags > 0 && (descriptor_flags & FD_CLOEXEC) != 0 ? O_CLOEXEC : 0;
+    int rc = dup3(ends[0], fd, flags);
+    int error = errno;
+    close(ends[0]);
+    errno = error;
+    return rc >= 0;
+}
+
+/*
  * Replaces every socket the booted application left open (except `keep`) by
  * a fresh unconnected socket of the same family and type, in place: the
  * descriptor stays valid for the PHP object that owns it, the connection is
  * closed once (here, before any worker exists) and a worker that uses it gets
- * "not connected" instead of sharing one connection. A pipe the boot opened
- * (a helper started with proc_open) is closed the same way
- * (close_pipe_in_place). Copies of stdin, stdout and stderr stay: the
- * process output is shared on purpose. Used by the post-boot zygote with
- * PAM_PREFORK_BOOT=app and by the PAM_WORKERS cluster (cluster.c).
+ * "not connected" instead of sharing one connection. A pipe or a terminal
+ * the boot opened (a helper started with proc_open) is closed the same way
+ * (close_pipe_in_place, close_terminal_in_place). Copies of stdin, stdout
+ * and stderr stay: the process output is shared on purpose. Used by the
+ * post-boot zygote with PAM_PREFORK_BOOT=app and by the PAM_WORKERS cluster
+ * (cluster.c).
  */
 void pamc_fork_disconnect_sockets(int keep)
 {
@@ -567,12 +605,14 @@ void pamc_fork_disconnect_sockets(int keep)
         if (fd == keep || fstat(fd, &info) != 0 || is_standard_stream(&info)) {
             continue;
         }
-        if (S_ISFIFO(info.st_mode) && opened_by_boot(fd, &info)) {
-            if (close_pipe_in_place(fd)) {
-                fprintf(stderr, "pam: closed a pipe left open after boot (fd %d) before forking the workers; "
-                                "the code that owns it must reopen it in each worker\n", fd);
+        bool terminal = is_terminal(fd, &info);
+        if ((S_ISFIFO(info.st_mode) || terminal) && opened_by_boot(fd, &info)) {
+            const char *kind = terminal ? "pseudo-terminal" : "pipe";
+            if (terminal ? close_terminal_in_place(fd) : close_pipe_in_place(fd)) {
+                fprintf(stderr, "pam: closed a %s left open after boot (fd %d) before forking the workers; "
+                                "the code that owns it must reopen it in each worker\n", kind, fd);
             } else {
-                fprintf(stderr, "pam: cannot close inherited pipe %d: %s\n", fd, strerror(errno));
+                fprintf(stderr, "pam: cannot close inherited %s %d: %s\n", kind, fd, strerror(errno));
             }
             continue;
         }
