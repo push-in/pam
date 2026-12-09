@@ -5,6 +5,10 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+### Security
+
+- Encrypted cookies (`CookieCodec::encrypt()`, `EncryptCookiesMiddleware`) bind the cookie name with an HMAC under a key derived from `APP_KEY` (`nimbus.cookie-name.v1`) instead of an unkeyed `sha256($name)`. `CookieCodec::fromEnvironment()` also encrypts them with keys derived from `APP_KEY` and `APP_PREVIOUS_KEYS` (`nimbus.cookie-encryption.v1`), apart from the application's own `Crypt`. Before, an application that returned `Crypt::encrypt()` of a value its user chose (an id in a URL, say) let that user build a valid encrypted cookie: `sha256('prefs') . 'role=admin'` came back as a `prefs` cookie worth `role=admin`. Laravel closed the same class in 6.18.35 and 7.22.4. Encrypted cookies written by earlier versions no longer decrypt and are dropped once: accepting them would keep the forgery open. The session and `XSRF-TOKEN` cookies are not encrypted, so nobody is logged out, and signed cookies keep their format. `CookieCodec` takes the raw `APP_PREVIOUS_KEYS` as an optional third argument, so cookies written before a key rotation still read; `fromEnvironment()` passes them.
+
 ## 0.8.5 - 2026-12-09
 
 ### Fixed
