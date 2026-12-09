@@ -98,6 +98,29 @@ class Repository
         return $this->store->increment($this->key($key), $by);
     }
 
+    /**
+     * Adds `$by` to a fixed-window counter and returns the new value: the first increment starts
+     * the window with a lifetime of `$seconds`, later ones never extend it. Atomic with a store
+     * that implements `WindowCounter` (the memory and Redis stores); with another store,
+     * concurrent increments can still read the same count before adding to it.
+     */
+    public function incrementWindow(string $key, int $by, int $seconds): int
+    {
+        if ($seconds < 1) {
+            throw new \InvalidArgumentException('A counter window must last at least one second.');
+        }
+        if ($this->store instanceof WindowCounter) {
+            return $this->store->incrementWindow($this->key($key), $by, $seconds);
+        }
+        $this->store->add($this->key($key), 0, $seconds);
+        $hits = $this->store->increment($this->key($key), $by);
+        if ($hits === $by) {
+            // The counter expired between both calls: start the window with its lifetime.
+            $this->store->put($this->key($key), $hits, $seconds);
+        }
+        return $hits;
+    }
+
     public function decrement(string $key, int $by = 1): int
     {
         return $this->store->increment($this->key($key), -$by);
