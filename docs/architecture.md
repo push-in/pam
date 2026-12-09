@@ -19,6 +19,9 @@ master
 `SO_REUSEPORT` distribui novas conexões no kernel. Uma conexão WebSocket permanece
 no worker que aceitou o upgrade. Estado distribuído de broadcasts passa pelo
 adapter Redis Streams ou NATS; rooms e callbacks continuam locais ao worker.
+Um emit feito numa requisição HTTP (`Server::to($sala)->emit()` num controller) é
+aplicado aos sockets do worker que atendeu a requisição quando a chamada ao PHP
+termina; os sockets dos outros workers e nós recebem pelo adapter.
 
 ## Boot
 

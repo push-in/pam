@@ -69,7 +69,9 @@ erro com `free_string`.
 - incluir teste de boot incompatível e da capability nova antes do release.
 
 As funções C exportadas são deliberadamente pequenas: lifecycle da Embed SAPI,
-execução de arquivo, begin/resume/cancel de dispatch HTTP, eventos WebSocket,
+execução de arquivo, begin/resume/cancel de dispatch HTTP, eventos WebSocket (e os
+comandos WebSocket que uma requisição HTTP enfileirou, entregues pelo PHP com
+`pam_native_ws_outbound()` e retirados pelo core com `pam_php_take_ws_outbound()`),
 configuração/diagnóstico e extração segura de file descriptor de `php_stream`.
 Extensões de terceiros devem preferir a API PHP; consumo direto de `pam.h` exige
 fixar e verificar `PAM_NATIVE_ABI_VERSION`.

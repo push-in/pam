@@ -557,8 +557,12 @@ namespace Pam\Internal {
         /** @var array<string, array<string, true>> */
         private static array $rooms = [];
 
-        /** @var list<array{target: int, kind: int, socketIds: list<string>, event: string, data: mixed}> */
+        /** @var list<string> JSON of each command queued during a WebSocket event */
         private static array $outbound = [];
+
+        private static bool $dispatchingWs = false;
+
+        private static ?bool $nativeWsOutbound = null;
 
         private static mixed $socketAuthenticator = null;
 
@@ -2403,6 +2407,7 @@ namespace Pam\Internal {
         public static function dispatchWs(int $eventKind, string $socketId, string $payload): string
         {
             self::$outbound = [];
+            self::$dispatchingWs = true;
 
             try {
                 self::drainAdapter();
@@ -2425,10 +2430,8 @@ namespace Pam\Internal {
                         : 'The WebSocket event failed.',
                 ]);
             } finally {
-                $serialized = json_encode(
-                    self::$outbound,
-                    JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE,
-                );
+                self::$dispatchingWs = false;
+                $serialized = '[' . implode(',', self::$outbound) . ']';
                 self::$outbound = [];
                 \Pam\Async\Scheduler::reset();
                 \Pam\Async\FiberContext::clear();
@@ -2539,13 +2542,32 @@ namespace Pam\Internal {
                 throw new \InvalidArgumentException('Event cannot be empty.');
             }
 
-            self::$outbound[] = [
+            // Encoded here: data that JSON cannot represent fails the emit()
+            // that sent it, inside the handler. Encoding the whole batch at
+            // the end of dispatchWs() failed past the handler, as an uncaught
+            // fatal error, and the client got none of the event's messages.
+            $command = json_encode([
                 'target' => $target->value,
                 'kind' => $kind->value,
                 'socketIds' => $socketIds,
                 'event' => $event,
                 'data' => $data,
-            ];
+            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            if (self::$dispatchingWs) {
+                self::$outbound[] = $command;
+                return;
+            }
+            // Outside a WebSocket event (an HTTP request, a destructor): the
+            // native server applies the command once this PHP call returns.
+            // A process that serves no WebSocket here (a CLI script, a queue
+            // worker) has no socket to deliver to; the adapter reaches the others.
+            if (
+                $socketIds !== []
+                && self::$server !== null
+                && (self::$nativeWsOutbound ??= function_exists('pam_native_ws_outbound'))
+            ) {
+                \pam_native_ws_outbound('[' . $command . ']');
+            }
         }
 
         private static function publishDistributed(string $channel, string $event, mixed $data): void

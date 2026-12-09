@@ -689,7 +689,8 @@ segurança e o que configurar antes de expor a aplicação.
   middleware de CORS dela (por exemplo o `CorsMiddleware` do Nimbus) decide métodos,
   headers, credenciais e max age. Use um dos dois, não ambos.
 - Use autenticação WebSocket antes de registrar handlers e um adapter Redis/NATS
-  quando houver mais de um worker/nó.
+  quando houver mais de um worker/nó. Sem adapter, um emit feito numa requisição
+  HTTP só chega aos sockets do worker que atendeu essa requisição.
 - Configure `websocketResumeSecret` por secret manager, com pelo menos 32 bytes;
   rotacionar o segredo invalida tokens de retomada existentes.
 - O upgrade de `/ws` com `Origin` de outro site recebe `403` (proteção contra Cross-Site

@@ -13,6 +13,9 @@
  * - PHP returns commands (event, ack, binary, close) with explicit socket ids;
  *   rooms and broadcasts are resolved by PHP. Every recipient has a send queue
  *   of websocketQueueCapacity messages; a full queue drops the message.
+ * - Commands that PHP queued during an HTTP request (a controller emitting to
+ *   a room) are handed over when its PHP call returns (pamc_ws_after_php); the
+ *   Rust server dropped them.
  * - A resumed session replaces a live one with the same id (close 1000
  *   "session replaced").
  *
@@ -645,6 +648,23 @@ static void dispatch_now(const char *socket_id, size_t id_length, int kind, cons
     }
     if (pam_php_engine_bailed_out()) {
         pamc_server_request_drain(); /* the engine is unusable: drain and let the cluster replace us */
+    }
+}
+
+void pamc_ws_after_php(void)
+{
+    char *commands = NULL;
+    size_t length = 0;
+    bool applied = false;
+    while (pam_php_take_ws_outbound(&commands, &length)) {
+        if (connections != NULL) {
+            apply(commands, length);
+            applied = true;
+        }
+        pam_php_string_free(commands);
+    }
+    if (applied) {
+        flush_dirty();
     }
 }
 

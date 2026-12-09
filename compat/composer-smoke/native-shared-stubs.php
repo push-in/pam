@@ -50,3 +50,6 @@ function pam_native_encode_http_response(int $status, array $headers, string $bo
 
 /** A UTC database timestamp ("YYYY-MM-DD HH:MM:SS") as a clone of $prototype, or null. */
 function pam_native_utc_datetime(string $value, DateTimeImmutable $prototype): ?DateTimeImmutable {}
+
+/** Hands the server a JSON array of WebSocket commands, applied once the current PHP call returns. */
+function pam_native_ws_outbound(string $commands): void {}

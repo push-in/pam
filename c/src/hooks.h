@@ -103,6 +103,12 @@ void pamc_hook_response_failed(const pamc_request_input *input, int status, uint
 
 /* A request finished in any way (count for --max-requests). */
 void pamc_hook_request_finished(void);
+/*
+ * PHP returned from an HTTP dispatch, resume or cancel. What the call queued
+ * for another transport (an HTTP handler emitting to WebSocket rooms) is
+ * applied here, outside PHP.
+ */
+void pamc_hook_after_php(void);
 
 /* ---- module registry ---- */
 
@@ -130,6 +136,8 @@ typedef struct pamc_module {
     size_t (*connections)(void);
     /* the worker starts draining: GOAWAY, close idle connections */
     void (*drain)(void);
+    /* PHP returned from an HTTP dispatch, resume or cancel (pamc_hook_after_php) */
+    void (*after_php)(void);
 } pamc_module;
 
 void pamc_module_register(const pamc_module *module);
