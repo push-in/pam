@@ -192,7 +192,16 @@ namespace Pam\Laravel {
                 content: $request->body(),
             );
 
-            return LaravelRequest::createFromBase($base);
+            $laravelRequest = LaravelRequest::createFromBase($base);
+            // Without a Host header (an HTTP/1.0 health check), Symfony takes
+            // the port from SERVER_PORT, which the PAM server does not set
+            // (Octane's EnsureRequestServerPortMatchesScheme).
+            $port = $laravelRequest->getPort();
+            if ($port === null || $port === '') {
+                $laravelRequest->server->set('SERVER_PORT', $laravelRequest->getScheme() === 'https' ? 443 : 80);
+            }
+
+            return $laravelRequest;
         }
 
         /**
@@ -379,9 +388,19 @@ namespace Pam\Laravel {
             LaravelApplication $sandbox,
             LaravelRequest $request,
         ): void {
+            // The clone still bound `app` (the App facade, app('app') and an
+            // injected Application or Container are aliases of it) and the
+            // Container class to the root that every request is cloned from,
+            // so what one request set through them reached every later one
+            // (Octane's CurrentApplication::set()).
+            $sandbox->instance('app', $sandbox);
+            $sandbox->instance(\Illuminate\Container\Container::class, $sandbox);
             \Illuminate\Container\Container::setInstance($sandbox);
             \Illuminate\Support\Facades\Facade::setFacadeApplication($sandbox);
             \Illuminate\Support\Facades\Facade::clearResolvedInstances();
+            // A guard resolved on the root keeps the user it authenticated
+            // (Octane's FlushAuthenticationState).
+            $sandbox->forgetInstance('auth.driver');
 
             if ($sandbox->resolved('config')) {
                 $sandbox->instance('config', clone self::resolvedObject($sandbox, 'config'));
@@ -400,7 +419,9 @@ namespace Pam\Laravel {
             if ($sandbox->resolved('translator')) {
                 $translator = self::resolvedObject($sandbox, 'translator');
                 if ($translator instanceof \Illuminate\Translation\Translator) {
-                    $sandbox->instance('translator', clone $translator);
+                    $translator = clone $translator;
+                    self::useConfiguredLocale($sandbox, $translator);
+                    $sandbox->instance('translator', $translator);
                 }
             }
             if ($sandbox->resolved('validator')) {
@@ -440,6 +461,7 @@ namespace Pam\Laravel {
             if (class_exists(\Illuminate\Pagination\PaginationState::class)) {
                 \Illuminate\Pagination\PaginationState::resolveUsing($sandbox);
             }
+            self::pointCarbonAt($root, $sandbox);
         }
 
         public static function release(
@@ -456,12 +478,88 @@ namespace Pam\Laravel {
                 self::clearRequestState($sandbox);
             } finally {
                 self::pointServicesAt($root);
-                $root->forgetInstance('request');
+                self::clearRootState($root);
                 $sandbox->flush();
                 \Illuminate\Container\Container::setInstance($root);
                 \Illuminate\Support\Facades\Facade::setFacadeApplication($root);
                 \Illuminate\Support\Facades\Facade::clearResolvedInstances();
+                self::pointCarbonAt($root, null);
             }
+        }
+
+        /**
+         * What a request may still have left on the root application or on
+         * services every request shares (Octane's Worker::handle() and its
+         * FlushTemporaryContainerInstances listener).
+         */
+        private static function clearRootState(LaravelApplication $root): void
+        {
+            $root->forgetInstance('request');
+            $root->forgetInstance('auth.driver');
+            if (method_exists($root, 'resetScope')) {
+                $root->resetScope();
+            }
+            $root->forgetScopedInstances();
+
+            if ($root->resolved('router')) {
+                self::replaceProperty(self::resolvedObject($root, 'router'), 'currentRequest', null);
+            }
+
+            // The Blade engine registers its compiled-view cache reset on the
+            // application that first resolves it: the first request's sandbox.
+            // Resolved again for every request, it is reset after each one, so
+            // an edited view recompiles.
+            if ($root->resolved('view.engine.resolver')) {
+                $engines = self::resolvedObject($root, 'view.engine.resolver');
+                if ($engines instanceof \Illuminate\View\Engines\EngineResolver) {
+                    $engines->forget('blade');
+                    $engines->forget('php');
+                }
+            }
+        }
+
+        /**
+         * Every request starts in the configured locale, whatever a request
+         * left the root's translator with (Octane's FlushLocaleState).
+         */
+        private static function useConfiguredLocale(
+            LaravelApplication $sandbox,
+            \Illuminate\Translation\Translator $translator,
+        ): void {
+            if (!$sandbox->resolved('config')) {
+                return;
+            }
+            $config = self::resolvedObject($sandbox, 'config');
+            if (!$config instanceof \Illuminate\Contracts\Config\Repository) {
+                return;
+            }
+            $locale = $config->get('app.locale');
+            if (is_string($locale) && $locale !== '') {
+                $translator->setLocale($locale);
+            }
+            $fallback = $config->get('app.fallback_locale');
+            if (is_string($fallback) && $fallback !== '') {
+                $translator->setFallback($fallback);
+            }
+        }
+
+        /**
+         * Carbon's locale is process-wide: every request starts from the
+         * root's locale, and Carbon's Laravel provider, which follows
+         * App::setLocale(), reads the locale of the request's sandbox while it
+         * runs and of the root between requests (Octane's FlushLocaleState).
+         */
+        private static function pointCarbonAt(LaravelApplication $root, ?LaravelApplication $sandbox): void
+        {
+            if (!class_exists(\Carbon\Laravel\ServiceProvider::class)) {
+                return;
+            }
+            foreach ($root->getProviders(\Carbon\Laravel\ServiceProvider::class) as $provider) {
+                if ($provider instanceof \Carbon\Laravel\ServiceProvider) {
+                    $provider->setAppGetter($sandbox === null ? null : static fn (): LaravelApplication => $sandbox);
+                }
+            }
+            (new \Carbon\Laravel\ServiceProvider($root))->updateLocale();
         }
 
         private static function pointServicesAt(LaravelApplication $application): void
@@ -482,9 +580,33 @@ namespace Pam\Laravel {
             self::callIfResolved($application, 'queue', 'setApplication', $application);
             self::callIfResolved($application, 'auth', 'setApplication', $application);
             self::callIfResolved($application, 'session', 'setContainer', $application);
-            self::callIfResolved($application, 'broadcast', 'setApplication', $application);
             self::callIfResolved($application, 'hash', 'setContainer', $application);
-            self::callIfResolved($application, 'notifications', 'setContainer', $application);
+            foreach ([
+                \Illuminate\Broadcasting\BroadcastManager::class => 'setApplication',
+                \Illuminate\Notifications\ChannelManager::class => 'setContainer',
+                \Illuminate\Contracts\Auth\Access\Gate::class => 'setContainer',
+                \Illuminate\Contracts\Pipeline\Hub::class => 'setContainer',
+                'Laravel\\Socialite\\Contracts\\Factory' => 'setContainer',
+            ] as $binding => $method) {
+                self::callIfResolved($application, $binding, $method, $application);
+            }
+
+            // The database session handler resolves the authenticated user
+            // through the container it was created with: the first request's
+            // sandbox, flushed since.
+            if ($application->resolved('session')) {
+                $sessions = self::resolvedObject($application, 'session');
+                if (method_exists($sessions, 'getDrivers')) {
+                    foreach ($sessions->getDrivers() as $session) {
+                        $handler = is_object($session) && method_exists($session, 'getHandler')
+                            ? $session->getHandler()
+                            : null;
+                        if ($handler instanceof \Illuminate\Session\DatabaseSessionHandler) {
+                            $handler->setContainer($application);
+                        }
+                    }
+                }
+            }
 
             $events = $application->resolved('events')
                 ? self::resolvedObject($application, 'events')
@@ -548,8 +670,15 @@ namespace Pam\Laravel {
                 if (method_exists($routes, 'setContainer')) {
                     $routes->setContainer($application);
                 }
-                if ($routes instanceof \Traversable) {
-                    foreach ($routes as $route) {
+                // Iterating a cached (compiled) collection builds a new Route
+                // for every route, twice per request; it hands matched routes
+                // its own container, so only the routes it keeps by name need
+                // it (Octane's GiveNewApplicationInstanceToRouter).
+                $kept = $routes instanceof \Illuminate\Routing\CompiledRouteCollection
+                    ? self::propertyValue($routes, 'nameCache')
+                    : $routes;
+                if (is_iterable($kept)) {
+                    foreach ($kept as $route) {
                         if (is_object($route) && method_exists($route, 'setContainer')) {
                             $route->setContainer($application);
                         }
@@ -588,8 +717,12 @@ namespace Pam\Laravel {
                         if (is_object($session) && method_exists($session, 'flush')) {
                             // StartSession has already persisted the attributes.
                             // Clear only the reusable Store object so a request
-                            // without a cookie cannot inherit the prior session.
+                            // without a cookie cannot inherit the prior session,
+                            // nor its id (Octane's FlushSessionState).
                             $session->flush();
+                            if (method_exists($session, 'regenerate')) {
+                                $session->regenerate();
+                            }
                         }
                     }
                 }
@@ -626,6 +759,39 @@ namespace Pam\Laravel {
                 foreach (['flushSharedContext', 'withoutContext'] as $method) {
                     if (method_exists($log, $method)) {
                         $log->{$method}();
+                    }
+                }
+                // Buffering and fingers-crossed handlers would carry this
+                // request's records into the next (Octane's FlushMonologState).
+                if (method_exists($log, 'getChannels')) {
+                    foreach ($log->getChannels() as $channel) {
+                        $logger = is_object($channel) && method_exists($channel, 'getLogger')
+                            ? $channel->getLogger()
+                            : null;
+                        if ($logger instanceof \Monolog\ResettableInterface) {
+                            $logger->reset();
+                        }
+                    }
+                }
+            }
+
+            // Services and packages that keep a request's state on a service
+            // every request shares (Octane's prepareApplicationForNextOperation()
+            // listeners): mailers and notification channels made with an old
+            // sandbox, Vite's preloaded assets, Livewire's per-request flags,
+            // and the Scout and Socialite drivers made for an old request.
+            foreach ([
+                'mail.manager' => 'forgetMailers',
+                \Illuminate\Notifications\ChannelManager::class => 'forgetDrivers',
+                \Illuminate\Foundation\Vite::class => 'flush',
+                'Livewire\\LivewireManager' => 'flushState',
+                'Laravel\\Scout\\EngineManager' => 'forgetEngines',
+                'Laravel\\Socialite\\Contracts\\Factory' => 'forgetDrivers',
+            ] as $binding => $method) {
+                if ($application->resolved($binding)) {
+                    $service = self::resolvedObject($application, $binding);
+                    if (method_exists($service, $method)) {
+                        $service->{$method}();
                     }
                 }
             }
@@ -683,11 +849,21 @@ namespace Pam\Laravel {
             string $property,
             mixed $value,
         ): void {
+            self::property($service, $property)->setValue($service, $value);
+        }
+
+        private static function propertyValue(object $service, string $property): mixed
+        {
+            return self::property($service, $property)->getValue($service);
+        }
+
+        private static function property(object $service, string $property): \ReflectionProperty
+        {
             static $properties = [];
 
             $key = $service::class . "\0" . $property;
-            $reflection = $properties[$key] ??= new \ReflectionProperty($service, $property);
-            $reflection->setValue($service, $value);
+
+            return $properties[$key] ??= new \ReflectionProperty($service, $property);
         }
 
         private static function requestRoute(LaravelRequest $request): mixed

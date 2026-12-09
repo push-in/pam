@@ -134,6 +134,26 @@ def response_cookies(response):
     return cookies
 
 
+def request_without_host(port, path):
+    # HTTP/1.0 lets a client (a load balancer's health check) omit Host.
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+        stream.settimeout(5)
+        stream.sendall(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+        chunks = []
+        while True:
+            chunk = stream.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8")
+
+
+def has_livewire_script(body):
+    # Livewire injects its script tag into a page with a component (minified
+    # unless APP_DEBUG is on).
+    return "/livewire.min.js" in body or "/livewire.js" in body
+
+
 def resident_bytes(pid):
     with open(f"/proc/{pid}/status") as status:
         for line in status:
@@ -594,6 +614,70 @@ def serves_laravel_with_isolated_requests_and_bounded_memory():
         pam.stop()
 
 
+def isolates_state_set_through_the_application_object():
+    # The App facade, app('app') and an injected Application resolve to the
+    # request's sandbox, not to the root application every request is cloned
+    # from: what one request binds there, or sets as its locale, is gone for
+    # the next request (another client, no cookie).
+    with LaravelProcess() as pam:
+        port = pam.port
+        stored = request(port, "GET", "/api/application-state/tenant-a")
+        check(
+            '{"facade":"tenant-a","binding":"tenant-a","injected":"tenant-a"}' in stored,
+            stored,
+        )
+        nxt = request(port, "GET", "/api/application-state")
+        check(
+            '{"leaked":[],"sandbox":true}' in nxt,
+            f"application state leaked into the next request: {nxt}",
+        )
+
+        changed = request(port, "GET", "/api/application-locale/pt_BR")
+        check(
+            '{"application":"pt_BR","translator":"pt_BR","carbon":"pt_BR"}' in changed,
+            changed,
+        )
+        default = request(port, "GET", "/api/application-locale")
+        check(
+            '{"application":"en","translator":"en","carbon":"en"}' in default,
+            f"App::setLocale() leaked into the next request: {default}",
+        )
+        pam.stop()
+
+
+def resets_the_state_shared_services_keep_between_requests():
+    # The session store and Livewire are shared by every request: the next
+    # request must not see the previous one's session id (a route without the
+    # session middleware reads the store as the last request left it), and
+    # every page with a component gets Livewire's assets, not only the first.
+    # A request without a Host header still has a port.
+    with LaravelProcess() as pam:
+        port = pam.port
+        web = request(port, "GET", "/session-id")
+        check(web.startswith("HTTP/1.1 200"), web)
+        web_id = json.loads(response_body(web))["id"]
+        api = request(port, "GET", "/api/session-id")
+        check(api.startswith("HTTP/1.1 200"), api)
+        api_id = json.loads(response_body(api))["id"]
+        check(
+            isinstance(web_id, str) and isinstance(api_id, str) and api_id != web_id,
+            f"the next request saw the previous request's session id: {web_id} {api_id}",
+        )
+
+        # Without a Host header the port follows the scheme, as with one.
+        hostless = request_without_host(port, "/api/port")
+        check('"port":80' in response_body(hostless), hostless)
+
+        for page in ("first", "second"):
+            livewire = request(port, "GET", "/livewire-page")
+            check("livewire-compatible:0" in livewire, livewire)
+            check(
+                has_livewire_script(response_body(livewire)),
+                f"the {page} page with a component did not get Livewire's script: {livewire}",
+            )
+        pam.stop()
+
+
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
     with LaravelProcess() as pam:
         with socket.create_connection(("127.0.0.1", pam.port), timeout=5) as stream:
@@ -694,6 +778,8 @@ SCENARIOS = [
     supports_laravel_database_cache_auth_validation_files_and_web_state,
     records_real_requests_with_telescope_and_pulse_enabled,
     serves_laravel_with_isolated_requests_and_bounded_memory,
+    isolates_state_set_through_the_application_object,
+    resets_the_state_shared_services_keep_between_requests,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
 ]

@@ -16,6 +16,12 @@ Route::get('/session', static function (Request $request): array {
     return ['count' => $count];
 });
 
+Route::get('/session-id', static fn (Request $request): array => ['id' => $request->session()->getId()]);
+
+Route::get('/livewire-page', static fn () => response(Blade::render(
+    '<!DOCTYPE html><html><head><title>page</title></head><body><livewire:pam-laravel-compatibility /></body></html>',
+)));
+
 Route::get('/csrf', static fn (): array => ['token' => csrf_token()]);
 
 Route::post('/csrf', static fn (): array => ['accepted' => true]);

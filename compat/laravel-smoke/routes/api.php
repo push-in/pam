@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
@@ -232,6 +235,63 @@ Route::get('/state/{value}', static function (string $value): array {
 Route::get('/state', static fn (): array => [
     'leaked' => app()->bound('pam.smoke.request-value')
         || app()->bound('pam.smoke.concurrent-value'),
+]);
+
+// The application object itself (the App facade, app('app') and an injected
+// Application) is the request's too: what a request binds or sets as its
+// locale through it is gone for the next one.
+Route::get('/application-state/{value}', static function (Application $application, string $value): array {
+    $binding = app('app');
+    if (!$binding instanceof Application) {
+        throw new UnexpectedValueException('The app binding is not an application.');
+    }
+    App::instance('pam.smoke.facade-value', $value);
+    $binding->instance('pam.smoke.binding-value', $value);
+    $application->instance('pam.smoke.injected-value', $value);
+
+    return [
+        'facade' => App::make('pam.smoke.facade-value'),
+        'binding' => $binding->make('pam.smoke.binding-value'),
+        'injected' => $application->make('pam.smoke.injected-value'),
+    ];
+});
+
+Route::get('/application-state', static fn (): array => [
+    'leaked' => array_values(array_filter(
+        ['pam.smoke.facade-value', 'pam.smoke.binding-value', 'pam.smoke.injected-value'],
+        static fn (string $key): bool => app()->bound($key),
+    )),
+    'sandbox' => App::getFacadeRoot() === app()
+        && app('app') === app()
+        && app(Application::class) === app()
+        && app(\Illuminate\Container\Container::class) === app(),
+]);
+
+Route::get('/port', static fn (Request $request): array => [
+    'port' => $request->getPort(),
+    'url' => url('/next'),
+]);
+
+// Without the session middleware, the session store is the one the
+// previous request used.
+Route::get('/session-id', static fn (): array => [
+    'id' => app(\Illuminate\Contracts\Session\Session::class)->getId(),
+]);
+
+Route::get('/application-locale/{locale}', static function (string $locale): array {
+    App::setLocale($locale);
+
+    return [
+        'application' => App::getLocale(),
+        'translator' => trans()->getLocale(),
+        'carbon' => Carbon::getLocale(),
+    ];
+});
+
+Route::get('/application-locale', static fn (): array => [
+    'application' => App::getLocale(),
+    'translator' => trans()->getLocale(),
+    'carbon' => Carbon::getLocale(),
 ]);
 
 Route::get('/hold/{value}', static function (string $value): array {

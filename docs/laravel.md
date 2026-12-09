@@ -93,18 +93,33 @@ The worker boots `bootstrap/app.php`, Laravel's HTTP kernel, configuration,
 providers and routes once. For each request Pam:
 
 1. creates an Illuminate request from the native request and isolated superglobals;
-2. clones the booted application container into a request sandbox;
+2. clones the booted application container into a request sandbox, which is the
+   request's application: `app()`, the `App` facade, `app('app')` and an injected
+   `Application` or `Container` all resolve to it;
 3. points the kernel, router, events, Bus pipeline, Eloquent, managers, facades,
-   validator/translator and scoped bindings at that sandbox;
+   validator/translator, authorization gate, pipeline hub, notification channels
+   and scoped bindings at that sandbox, and starts the translator and Carbon in
+   the configured locale;
 4. handles the Laravel request and converts status, repeated headers, cookies and body;
 5. streams `StreamedResponse` and `BinaryFileResponse` incrementally through the bounded native queue, including `Range` and `HEAD` semantics;
 6. terminates the Laravel request after the response finishes or is cancelled;
-7. flushes request facades, controllers, auth guards, queued cookies, views,
-   query logs, log context, locale-sensitive services and scoped bindings;
+7. flushes what the request left on shared services:
+   - request facades, controllers and scoped bindings;
+   - auth guards, including a guard resolved at boot;
+   - queued cookies, and the session store's attributes and id;
+   - views and the compiled-view cache of the Blade engine;
+   - query logs, log context and buffering log handlers;
+   - mailers and notification channels;
+   - Vite's preloaded assets, Livewire's per-request state, Scout engines and
+     Socialite drivers;
 8. destroys the sandbox and restores the root application.
 
-This model protects framework state between requests. Application code must still
-avoid retaining a request, user, tenant or response in global/static state. Worker
+This model protects framework state between requests, and follows the request
+listeners of Laravel Octane. Two differences remain: the `array` cache store keeps
+its entries for the life of the worker, and props shared with `Inertia::share()` on
+a factory the application resolved at boot stay shared. Application code must still
+avoid retaining a request, user, tenant or response in global/static state, or on
+the application a service provider captured at boot (`$this->app`). Worker
 recycling remains a production safety boundary for third-party packages.
 
 Laravel's managers, facades, router and several third-party packages still contain

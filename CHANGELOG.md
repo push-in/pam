@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Security:** a Laravel application served by `pam.php` (the `laravel` template) no longer
+  carries state from one request into the next through the application object. The request
+  sandbox still bound `app` to the root application that every request is cloned from, so the
+  `App` facade, `app('app')` and an injected `Application` reached the root: `App::instance()`
+  and `App::setLocale()` in one request applied to every later request of that worker, whoever
+  sent it. The sandbox is now the request's `app`, and every request starts the translator and
+  Carbon in the configured locale. The session store also gets a new id after each request: a
+  route without the session middleware read the previous visitor's session id. Applications
+  served through Laravel Octane (`pushinbr/pam-octane`) were not affected.
+- The Laravel bridge resets what Laravel Octane's request listeners reset. Livewire's
+  per-request state no longer outlives a request, so every page with a component gets
+  Livewire's script, not only the first one a worker serves. The authorization gate, the
+  pipeline hub, the broadcast and notification managers, the database session handler and
+  Socialite work with the request's application. Buffering log handlers, mailers, notification
+  channels, Vite's preloaded assets, Scout engines, Socialite drivers and the Blade engine's
+  compiled-view cache are reset after each request, so an edited view recompiles. With
+  `route:cache`, the bridge no longer builds every route twice per request. A request without
+  a `Host` header gets the port of its scheme, so `url()` no longer returns `http://:/path`.
 - **Security:** `PAM_WORKERS=N pam script.php` forks its workers with the care `pam start` gives
   its post-boot zygote. Right after the script, the `Pam\Fork` prepare hooks (`pam_before_fork()`)
   run and every socket the application left open is disconnected; each worker then reopens its
