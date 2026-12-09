@@ -6,6 +6,19 @@
   `#!/usr/bin/env pam`, so `bin/nimbus list` and `bin/migrate` run with PAM alone, as the
   official installer sets it up. They used `#!/usr/bin/env php` and failed with
   `env: 'php': No such file or directory` on a machine without a system PHP.
+- **Security:** an HTTP/1.1 request target that is not origin-form (`/path`), absolute-form
+  (`http://host/path` or `https://host/path`) or `*` with `OPTIONS` is answered with 400, and an
+  absolute-form target reaches PHP as its path and query with the `Host` header unchanged, as in
+  2.2.28 (which also let `*` through with any method). 2.2.29 handed any target to
+  PHP as it came: PSR mode and applications build the request URL as `scheme://Host` + target, so
+  `GET @evil.example/x` with `Host: app.test` gave the URL the host `evil.example`
+  (`.evil.example/x` gave `app.test.evil.example`, `:1234/x` another port) while the `Host`
+  header an application checks stayed `app.test`. HTTP/2 and HTTP/3 already refused such a
+  `:path`.
+- **Security:** the path PHP routes on is the request target up to its `?`. It came from
+  `parse_url()`, which reads `//host/path` as a network-path reference: `GET //evil.example/admin`
+  was routed as `/admin` while `REQUEST_URI`, and any proxy in front that guards `/admin`, saw
+  `//evil.example/admin`. Targets that `parse_url()` could not parse no longer become `/`.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended

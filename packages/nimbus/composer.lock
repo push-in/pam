@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "bf49ce0c598faadf767b50a58fcaed5a",
+    "content-hash": "0243c79073b68a5fa7699d6cefa38c4b",
     "packages": [
         {
             "name": "pushinbr/pam-contracts",

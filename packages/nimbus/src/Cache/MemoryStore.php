@@ -8,7 +8,7 @@ namespace Nimbus\Cache;
  * A per-worker cache in PHP memory, bounded by entry count (oldest entries are evicted
  * first). Values are kept as they are, so objects come back as the same instance.
  */
-final class MemoryStore implements Store
+final class MemoryStore implements Store, WindowCounter
 {
     /** @var array<string, array{mixed, ?int}> Value and expiry timestamp. */
     private array $entries = [];
@@ -64,6 +64,20 @@ final class MemoryStore implements Store
         $value = (is_int($current) ? $current : 0) + $by;
         $this->entries[$key] = [$value, $this->entries[$key][1] ?? null];
         return $value;
+    }
+
+    public function incrementWindow(string $key, int $by, int $seconds): int
+    {
+        if ($seconds < 1) {
+            throw new \InvalidArgumentException('A counter window must last at least one second.');
+        }
+        $current = $this->get($key);
+        if (!is_int($current)) {
+            $this->put($key, $by, $seconds);
+            return $by;
+        }
+        $this->entries[$key][0] = $current + $by;
+        return $current + $by;
     }
 
     public function forget(string $key): void

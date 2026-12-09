@@ -83,24 +83,25 @@ final readonly class ThrottleRequestsMiddleware implements MiddlewareInterface
             throw new \LogicException('The container binds another RateLimiter.');
         }
         $limits = $this->limits($limiter, $request);
-        $checked = [];
+        $counted = [];
         foreach ($limits as $index => $limit) {
             if ($limit->isUnlimited()) {
                 continue;
             }
             $key = $this->key($request, $limit, $index);
-            if ($limiter->tooManyAttempts($key, $limit->maxAttempts)) {
+            // Count first and decide on the count this request got, in one store operation:
+            // checking before counting let a concurrent burst pass the check before any hit
+            // (with the Redis store, each step yields the Fiber).
+            $hits = $limiter->hit($key, $limit->decaySeconds);
+            if ($hits > $limit->maxAttempts) {
                 return $this->tooManyAttempts($limiter, $request, $response, $key, $limit);
             }
-            $checked[] = [$key, $limit];
-        }
-        foreach ($checked as [$key, $limit]) {
-            $limiter->hit($key, $limit->decaySeconds);
+            $counted[] = [$limit, $hits];
         }
         $result = $next->handle($request, $response);
-        foreach ($checked as [$key, $limit]) {
+        foreach ($counted as [$limit, $hits]) {
             $result->header('x-ratelimit-limit', (string) $limit->maxAttempts)
-                ->header('x-ratelimit-remaining', (string) $limiter->remaining($key, $limit->maxAttempts));
+                ->header('x-ratelimit-remaining', (string) max(0, $limit->maxAttempts - $hits));
         }
         return $result;
     }

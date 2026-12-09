@@ -56,10 +56,11 @@ final class RateLimiter
      */
     public function attempt(string $key, int $maxAttempts, \Closure $callback, int $decaySeconds = 60): mixed
     {
-        if ($this->tooManyAttempts($key, $maxAttempts)) {
+        // Count first and decide on the count this attempt got: a check followed by a separate
+        // hit lets every concurrent attempt pass the check before any of them is counted.
+        if ($this->hit($key, $decaySeconds) > $maxAttempts) {
             return false;
         }
-        $this->hit($key, $decaySeconds);
         $result = $callback();
         return $result ?? true;
     }
@@ -87,13 +88,7 @@ final class RateLimiter
             throw new \InvalidArgumentException('The rate-limit window must be at least one second.');
         }
         $this->cache->add($this->timerKey($key), time() + $decaySeconds, $decaySeconds);
-        $this->cache->add($this->counterKey($key), 0, $decaySeconds);
-        $hits = $this->cache->increment($this->counterKey($key), $amount);
-        if ($hits === $amount) {
-            // A first hit after the counter expired between both calls starts a new window.
-            $this->cache->put($this->counterKey($key), $hits, $decaySeconds);
-        }
-        return $hits;
+        return $this->cache->incrementWindow($this->counterKey($key), $amount, $decaySeconds);
     }
 
     public function attempts(string $key): int
