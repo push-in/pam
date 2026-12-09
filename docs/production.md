@@ -469,7 +469,12 @@ aplicação pode complementar, mas não substituir, `/ready`. Métricas importan
 O executor observa o canal pertencente à requisição HTTP. Quando Hyper descarta
 esse canal após a desconexão, PAM derruba imediatamente o future em andamento;
 o guard da dispatch cancela a Fiber e libera operações nativas associadas, em
-vez de consumir o restante de `requestTimeoutMs`. A métrica existe tanto no
+vez de consumir o restante de `requestTimeoutMs`. O PHP recebe
+`Pam\Http\RequestCancelled` onde a requisição espera; se o código de limpeza
+esperar I/O de novo, cada espera também é cancelada, e depois de 64 delas a
+requisição é esquecida (veja [runtime assíncrono](async-runtime.md)). Assim,
+uma requisição abortada não segura a Fiber nem os sockets da limpeza no worker.
+A métrica existe tanto no
 worker standalone quanto agregada pelo control plane. Ela não conta timeouts do
 servidor, respostas concluídas cujo socket falhou durante a escrita nem
 cancelamentos explícitos da aplicação.

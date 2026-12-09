@@ -5,6 +5,10 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+### Security
+
+- Encrypted cookies (`CookieCodec::encrypt()`, `EncryptCookiesMiddleware`) bind the cookie name with an HMAC under a key derived from `APP_KEY` (`nimbus.cookie-name.v1`) instead of an unkeyed `sha256($name)`. `CookieCodec::fromEnvironment()` also encrypts them with keys derived from `APP_KEY` and `APP_PREVIOUS_KEYS` (`nimbus.cookie-encryption.v1`), apart from the application's own `Crypt`. Before, an application that returned `Crypt::encrypt()` of a value its user chose (an id in a URL, say) let that user build a valid encrypted cookie: `sha256('prefs') . 'role=admin'` came back as a `prefs` cookie worth `role=admin`. Laravel closed the same class in 6.18.35 and 7.22.4. Encrypted cookies written by earlier versions no longer decrypt and are dropped once: accepting them would keep the forgery open. The session and `XSRF-TOKEN` cookies are not encrypted, so nobody is logged out, and signed cookies keep their format. `CookieCodec` takes the raw `APP_PREVIOUS_KEYS` as an optional third argument, so cookies written before a key rotation still read; `fromEnvironment()` passes them.
+
 ### Fixed
 
 - `IdempotencyMiddleware` reserves the `Idempotency-Key` while the first request runs. A repeat that arrives meanwhile gets `409 Conflict` with `Retry-After: 1` (draft-ietf-httpapi-idempotency-key-header) instead of running the handler again; repeats after it get the stored response. Until now every concurrent repeat ran the handler, even in a single worker whose handler waits on I/O. The reservation is a lease of `lockSeconds` (60 by default, a new constructor argument), and a handler that throws releases it so the next repeat runs. When the client disconnects, the runtime's cancellation leaves the key reserved until the lease ends, with no store call on that path: store I/O there would suspend the cancelled Fiber for good, holding a Redis connection.
