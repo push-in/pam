@@ -14,12 +14,17 @@ Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application:
 
 ```bash
-pam composer require pushinbr/nimbus-broadcasting
+pam composer require pushinbr/nimbus-broadcasting pusher/pusher-php-server
 ```
 
 ```php
-$broadcasts = BroadcastManager::install($app, new PamSocketBroadcaster());
+$broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment()); // Pusher, Soketi or Reverb
 ```
+
+`PamSocketBroadcaster` (PAM's own WebSocket server) currently has a limitation: an event sent outside a
+WebSocket handler (a controller, a job or the `/broadcasting/auth` route) does not reach the sockets of the
+same node, and authorizing a channel through the HTTP route does not bind the room to the requesting
+connection. Until it is fixed, use `PusherBroadcaster` with Soketi or Reverb (or Pusher) for private channels.
 
 The package registers `BroadcastingServiceProvider` through Nimbus package discovery (`extra.pam.providers`); with
 `new App(discoverPackages: false)` register it with `$app->provider(...)`.

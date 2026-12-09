@@ -195,20 +195,22 @@ use Nimbus\Broadcasting\PamSocketBroadcaster;
 use Nimbus\Broadcasting\PusherBroadcaster;
 use Nimbus\Broadcasting\RedisBroadcaster;
 
-$broadcasts = BroadcastManager::install($app, new PamSocketBroadcaster());
-// ou: BroadcastManager::install($app, PusherBroadcaster::fromEnvironment());
+$broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment());   // Pusher, Soketi ou Reverb
 // ou: BroadcastManager::install($app, new RedisBroadcaster($redis, prefix: 'app:'));  // com pushinbr/nimbus-redis
+// ou: BroadcastManager::install($app, new PamSocketBroadcaster());  // veja a limitação abaixo
 ```
 
 | Driver | Como entrega | Clientes |
 | --- | --- | --- |
-| `PamSocketBroadcaster` | cada canal é uma sala do servidor WebSocket do PAM (`Pam\WS\Server::to($sala)->emit()`), distribuída entre workers e nós pelo adaptador Redis Streams ou NATS do servidor | cliente do PAM Socket |
 | `PusherBroadcaster` | API HTTP do Pusher, em lotes de 100 canais (`pusher/pusher-php-server`) | pusher-js, Laravel Echo |
 | `RedisBroadcaster` | `PUBLISH` de `{"event", "data", "socket"}` em cada canal | Laravel Echo Server, adaptador Redis do Soketi |
+| `PamSocketBroadcaster` | cada canal é uma sala do servidor WebSocket do PAM (`Pam\WS\Server::to($sala)->emit()`), distribuída entre workers e nós pelo adaptador Redis Streams ou NATS do servidor | cliente do PAM Socket |
 
 `PusherBroadcaster::fromEnvironment()` lê `PUSHER_APP_ID`, `PUSHER_APP_KEY` e `PUSHER_APP_SECRET` (obrigatórias) e `PUSHER_HOST`, `PUSHER_PORT`, `PUSHER_SCHEME` (padrão `https`) e `PUSHER_APP_CLUSTER`. Para Soketi ou Reverb, aponte `PUSHER_HOST` e `PUSHER_PORT` para o servidor. Instale a biblioteca com `pam composer require pusher/pusher-php-server`.
 
 O `PamSocketBroadcaster` só funciona dentro do runtime PAM. Na autorização de um canal privado ou de presença, ele mesmo coloca o socket na sala, então o cliente nunca entra sozinho numa sala privada. Num canal de presença, a sala recebe `presence:joined` com os dados do membro.
+
+> **Limitação atual do `PamSocketBroadcaster`:** um evento enviado fora de um handler WebSocket (num controller, num job ou na rota `/broadcasting/auth`) não chega aos sockets do mesmo nó, e a autorização feita pela rota HTTP não vincula a sala à conexão de quem pediu. Até a correção, use o `PusherBroadcaster` com Soketi ou Reverb (ou o Pusher) para tempo real com canais privados.
 
 ### Enviar sem classe de evento
 
