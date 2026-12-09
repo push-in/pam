@@ -1,4 +1,5 @@
 import json
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -56,6 +57,23 @@ class PackageNamingPolicyTest(unittest.TestCase):
         self.assertIn("'pushinbr/pam-http-psr' => 'http-psr',", scaffold)
         self.assertIn("pushinbr/pam-http-testing", skeleton["require-dev"])
         self.assertIn("pushinbr/pam-http-psr", skeleton["require"])
+
+    def test_the_repository_names_no_domain_the_project_does_not_own(self) -> None:
+        # The problem types of Nimbus and the $id of the JSON Schemas pointed at
+        # a .dev domain the project never registered (push-in/pam-team#66):
+        # whoever registered it would control what every error response and
+        # every schema validator links to. Only the changelogs keep the old
+        # name, as history.
+        unowned = "pam" + r"\.dev"
+        found = subprocess.run(
+            ["git", "grep", "-n", "-I", "-e", unowned, "--", ".", ":(exclude)*CHANGELOG.md"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertIn(found.returncode, (0, 1), found.stderr)
+        self.assertEqual(found.stdout, "", "use pamphp.com or a reserved example domain (RFC 2606)")
 
 
 if __name__ == "__main__":

@@ -58,7 +58,7 @@ final class TestResponseTest extends TestCase
     {
         $problem = self::response(422, [
             'errors' => ['email' => ['The email must be a valid email address.'], 'name' => ['Required.']],
-            'type' => 'https://pam.dev/problems/1',
+            'type' => 'https://pamphp.com/problems/validation-failed/',
             'title' => 'The submitted data is invalid.',
             'status' => 422,
             'code' => 1,

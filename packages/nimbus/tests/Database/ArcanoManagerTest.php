@@ -57,7 +57,7 @@ final class ArcanoManagerTest extends TestCase
 
         $user = $manager->transaction(static function () use ($manager): ArcanoUser {
             $user = new ArcanoUser();
-            $user->email = 'dev@pam.dev';
+            $user->email = 'dev@example.com';
             $manager->entityManager()->persist($user)->run();
             return $user;
         });
@@ -67,7 +67,7 @@ final class ArcanoManagerTest extends TestCase
         self::assertSame($user, $manager->repository(ArcanoUser::class)->findByPK(1));
         $manager->releaseCurrentRequest();
 
-        $reloaded = $manager->repository('arcano_user')->findOne(['email' => 'dev@pam.dev']);
+        $reloaded = $manager->repository('arcano_user')->findOne(['email' => 'dev@example.com']);
         self::assertInstanceOf(ArcanoUser::class, $reloaded);
         self::assertNotSame($user, $reloaded);
     }
@@ -76,7 +76,7 @@ final class ArcanoManagerTest extends TestCase
     {
         [$manager] = self::environment();
         for ($i = 1; $i <= 45; ++$i) {
-            $manager->database()->execute('INSERT INTO arcano_users (email) VALUES (?)', ["user{$i}@pam.dev"]);
+            $manager->database()->execute('INSERT INTO arcano_users (email) VALUES (?)', ["user{$i}@example.com"]);
         }
         $request = static fn (array $query): Request => new Request('GET', '/users', $query, [], '');
 
@@ -106,7 +106,7 @@ final class ArcanoManagerTest extends TestCase
         self::assertIsArray($json);
         self::assertIsArray($json['meta']);
         self::assertIsArray($json['links']);
-        self::assertSame([['email' => 'user1@pam.dev'], ['email' => 'user2@pam.dev']], $json['data']);
+        self::assertSame([['email' => 'user1@example.com'], ['email' => 'user2@example.com']], $json['data']);
         self::assertSame(23, $json['meta']['last_page']);
         self::assertSame('/users?per_page=2&page=2', $json['links']['next']);
     }
@@ -115,7 +115,7 @@ final class ArcanoManagerTest extends TestCase
     {
         [$manager] = self::environment();
         $manager->database()->begin();
-        $manager->database()->insert('arcano_users')->values(['email' => 'lost@pam.dev'])->run();
+        $manager->database()->insert('arcano_users')->values(['email' => 'lost@example.com'])->run();
         $manager->releaseCurrentRequest();
 
         $count = $manager->database()->query('SELECT COUNT(*) FROM arcano_users')->fetchColumn();
