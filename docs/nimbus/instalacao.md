@@ -53,7 +53,7 @@ $app = require __DIR__ . '/bootstrap/app.php';
 $app->listen((int) (getenv('PAM_PORT') ?: 3000));
 ```
 
-`bin/nimbus tinker` abre um shell PsySH sobre a mesma aplicação ([Console](./console.md)).
+`pam bin/nimbus tinker` abre um shell PsySH sobre a mesma aplicação ([Console](./console.md)).
 
 ```php
 // routes.php

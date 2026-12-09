@@ -1,6 +1,8 @@
 # Console: `bin/nimbus`
 
-`bin/nimbus tinker` abre um shell [PsySH](https://psysh.org) com a aplicação já inicializada: container, providers e Arcano prontos, sem subir o servidor. Serve para consultar o banco, chamar um serviço ou testar uma expressão.
+O PAM roda scripts PHP: `pam <script>` funciona com ou sem PHP instalado no sistema. Os scripts que o `pam init` gera (`bin/nimbus`, `bin/migrate`) também rodam direto, porque usam `#!/usr/bin/env pam`.
+
+`pam bin/nimbus tinker` abre um shell [PsySH](https://psysh.org) com a aplicação já inicializada: container, providers e Arcano prontos, sem subir o servidor. Serve para consultar o banco, chamar um serviço ou testar uma expressão.
 
 ## Comandos
 
@@ -69,7 +71,7 @@ O comando roda no task worker, no mesmo processo, pelo `Nimbus\Console\Kernel` d
 
 ## Tinker
 
-`bin/nimbus tinker` funciona também sem `symfony/console`.
+`pam bin/nimbus tinker` funciona também sem `symfony/console`.
 
 ## O que o projeto precisa
 

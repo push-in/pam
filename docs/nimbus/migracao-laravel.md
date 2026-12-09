@@ -39,8 +39,8 @@ return Rector\Config\RectorConfig::configure()
 ```
 
 ```bash
-vendor/bin/rector process --dry-run   # mostra o diff
-vendor/bin/rector process             # aplica
+pam vendor/bin/rector process --dry-run   # mostra o diff
+pam vendor/bin/rector process             # aplica
 ```
 
 O que o conjunto reescreve:
@@ -1358,16 +1358,16 @@ $app->background()->scheduler(new Scheduler($schedule, new RedisSchedulerLock(Re
 
 | Laravel | Nimbus |
 | --- | --- |
-| `php artisan tinker` | `bin/nimbus tinker` (requer `psy/psysh`), com `$app`, `$container` e, com Arcano, `$arcano` e `$orm` no escopo |
-| `php artisan tinker --execute='...'` | `bin/nimbus tinker --execute='...'` |
+| `php artisan tinker` | `pam bin/nimbus tinker` (requer `psy/psysh`), com `$app`, `$container` e, com Arcano, `$arcano` e `$orm` no escopo |
+| `php artisan tinker --execute='...'` | `pam bin/nimbus tinker --execute='...'` |
 | `php artisan serve` | `pam dev index.php` |
 | `php artisan route:list` | `pam routes` |
 | `php artisan test` | `pam test` |
 | `php artisan make:*` | `pam make:controller`, `make:model`, `make:request`, `make:resource`, `make:repository`, `make:job`, `make:factory`, `make:seeder`, `make:migration`, `make:test` |
-| comandos próprios (`Command`, `$signature`, `handle()`) | `Nimbus\Console\Command` com a mesma `$signature`, em `app/Console/Commands`; `bin/nimbus buck:sync` (requer `symfony/console`) |
-| `php artisan migrate`, `migrate:status`, `migrate:rollback`, `db:seed` | `bin/nimbus migrate`, `migrate:status`, `migrate:rollback`, `db:seed` |
-| `php artisan schedule:list` | `bin/nimbus schedule:list` |
-| cache de schema | `bin/nimbus schema:cache` / `schema:clear` |
+| comandos próprios (`Command`, `$signature`, `handle()`) | `Nimbus\Console\Command` com a mesma `$signature`, em `app/Console/Commands`; `pam bin/nimbus buck:sync` (requer `symfony/console`) |
+| `php artisan migrate`, `migrate:status`, `migrate:rollback`, `db:seed` | `pam bin/nimbus migrate`, `migrate:status`, `migrate:rollback`, `db:seed` |
+| `php artisan schedule:list` | `pam bin/nimbus schedule:list` |
+| cache de schema | `pam bin/nimbus schema:cache` / `schema:clear` |
 | `composer require` | `pam composer require` |
 
 O `bin/nimbus tinker` carrega o mesmo `bootstrap/app.php` do `index.php` e dos testes; `--bootstrap=caminho` aponta outro arquivo.

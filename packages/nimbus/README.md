@@ -796,7 +796,7 @@ Templates live in `resources/views/**/*.nim.php` and are compiled once per worke
 
 Return `view('products.index', ['products' => $products])` (or `$views->make()` from an injected
 `ViewFactory`) from a route. Class components extend `Nimbus\View\Component` in `app/Views/`.
-`vendor/bin/nimbus-views check` compiles every template and fails with `file:line: message`.
+`pam vendor/bin/nimbus-views check` compiles every template and fails with `file:line: message`.
 Translations come from `lang/{locale}/*.php` and `lang/{locale}.json` (`__('messages.welcome', ['name'
 => $name])`, `trans_choice()`); the locale is per request (`?lang=`, session, `Accept-Language`).
 
@@ -1031,14 +1031,14 @@ TTL so the orphaned values expire.
 
 ## Tinker
 
-`bin/nimbus tinker` (installed as `vendor/bin/nimbus`) opens a PsySH shell (`psy/psysh`, suggested)
+`pam bin/nimbus tinker` (installed as `vendor/bin/nimbus`) opens a PsySH shell (`psy/psysh`, suggested)
 with the booted application in scope: `$app`, `$container` and, with Arcano, `$arcano` and `$orm`.
 The application comes from `bootstrap/app.php` (or `app.php`), a file that returns the `App` (or a
 closure building it) without calling `listen()`; pass `--bootstrap=path` for another file and
 `--execute='code'` to run one expression non-interactively.
 
 ```bash
-vendor/bin/nimbus tinker
+pam vendor/bin/nimbus tinker
 >>> $orm->getRepository(App\Models\Product::class)->findByPK(1)
 ```
 

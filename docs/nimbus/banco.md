@@ -41,7 +41,7 @@ $app->provider(new ArcanoServiceProvider(
 ));
 ```
 
-O compilador lê as entidades do diretório e grava o schema num arquivo PHP de cache. Em desenvolvimento o cache é refeito quando um arquivo de entidade muda; em produção use `refresh: false` e gere o cache no deploy (`bin/migrate cache` no template web). No lugar do compilador, o provider aceita um array de schema já compilado ou um `Arcano\ORM\Schema`.
+O compilador lê as entidades do diretório e grava o schema num arquivo PHP de cache. Em desenvolvimento o cache é refeito quando um arquivo de entidade muda; em produção use `refresh: false` e gere o cache no deploy (`pam bin/migrate cache` no template web). No lugar do compilador, o provider aceita um array de schema já compilado ou um `Arcano\ORM\Schema`.
 
 O provider registra no container `ArcanoManager`, `ArcanoMigrationManager`, `ArcanoDatabaseProvider`, `QueryMonitor` e o `TransactionManager`.
 

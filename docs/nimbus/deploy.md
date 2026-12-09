@@ -61,7 +61,7 @@ O servidor resolve os pacotes Composer sozinho, então repositórios `path` que 
 ## Produção: checklist
 
 - `PAM_ENV=production`, `APP_KEY` próprio e segredos fora do repositório.
-- Schema do Arcano com `refresh: false` e cache gerado no deploy (`bin/migrate cache` no template web).
+- Schema do Arcano com `refresh: false` e cache gerado no deploy (`pam bin/migrate cache` no template web).
 - Views com `reload: false`.
 - Stores compartilhados (Redis ou banco) para rate limit, sessão, idempotência, revogação de token e lock do agendador quando houver mais de um worker.
 - `--task-workers 1` (ou mais) se o app usa fila ou agendador.
