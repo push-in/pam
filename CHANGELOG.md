@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Build: the static Linux x86_64 engine is built only from upstream sources that match a pinned
+  SHA-256 (PHP, PCRE2, Oniguruma, libxslt, libzip, timezonedb, OpenSSL), a cached file included.
+  A missing or different hash stops `c/tools/build-static-php.sh` before anything is compiled;
+  before, it compiled whatever the download or the source cache held. Each hash comes from the
+  upstream's own publication or signature, or, where there is none, from a second source. The
+  static SDK lists what it was built from in `SOURCES`, with the Ubuntu package versions.
+  `c/tools/test-static-php-sources.sh` checks the refusal without a compiler or the network.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended

@@ -31,6 +31,16 @@
 #   JOBS=n         make -j (default 6)
 #   KEEP_WORK=1    keep the scratch directory (and resume an interrupted build)
 #   SRC_CACHE=dir  where downloaded sources are kept (default WORK/src)
+#   VERIFY_SOURCES_ONLY=1  stop once every upstream source is downloaded and
+#                  matches its pinned SHA-256 (c/tools/test-static-php-sources.sh)
+#
+# Every upstream source has a pinned SHA-256 (*_SHA256 below), checked for a
+# cached file too: a missing or different hash stops the build before
+# anything is compiled. Where the upstream publishes one, the hash is its own
+# (php.net, OpenSSL's .sha256, GNOME's .sha256sum, Oniguruma's .sha256) or
+# was checked against its GPG signature (PCRE2); libzip and timezonedb
+# publish none and were checked against Ubuntu's orig tarball and
+# .github/scripts/install-c-build-deps.sh. OUT/SOURCES lists what was used.
 #
 # Optional profile-guided and link-time optimization of PHP itself (the
 # libraries keep their plain -O2 builds; the default build is unchanged):
@@ -78,12 +88,19 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 
 PHP_VERSION=8.5.13
+PHP_SHA256=607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f
 PCRE2_VERSION=10.47
+PCRE2_SHA256=47fe8c99461250d42f89e6e8fdaeba9da057855d06eb7fc08d9ca03fd08d7bc7
 ONIG_VERSION=6.9.7.1
+ONIG_SHA256=6444204b9c34e6eb6c0b23021ce89a0370dad2b2f5c00cd44c342753e0b204d9
 XSLT_VERSION=1.1.34
+XSLT_SHA256=28c47db33ab4daefa6232f31ccb3c65260c825151ec86ec461355247f3f56824
 LIBZIP_VERSION=1.7.3
+LIBZIP_SHA256=a60473ffdb7b4260c08bfa19c2ccea0438edac11193c3afbbb1f17fbcf6c6132
 TIMEZONEDB_VERSION=2026.3
+TIMEZONEDB_SHA256=4b6cbc1f3fe7aebf9e2d9f00469afb4a050c8b196f18b1e637fda4b33df17dd1
 OPENSSL_VERSION=3.5.10
+OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 # Ubuntu 22.04 packages providing the static archives and headers. libgd
 # 2.3.3 comes from the ondrej/php PPA like in the bundle; libxml2 and liblzma
@@ -139,26 +156,47 @@ mkdir -p "$SRC" "$SYSROOT" "$PREFIX/lib" "$PREFIX/include" "$DEV"
 step_done() { [ -f "$WORK/.done-$1" ]; }
 mark_done() { touch "$WORK/.done-$1"; }
 
+# fetch URL SHA256: the file in SRC, downloaded unless cached, and only if it
+# matches SHA256 (a cached file too). A mismatch is an error, never a
+# warning: the file stays for inspection, to be removed by hand.
 fetch() {
-    local url=$1 file=$SRC/${1##*/}
-    [ -f "$file" ] || curl -fsSL --retry 3 -o "$file" "$url"
+    local url=$1 sha256=${2:-} file=$SRC/${1##*/}
+    if [[ ! $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+        echo "build-static-php: no pinned SHA-256 for ${file##*/}" >&2
+        exit 1
+    fi
+    if [ ! -f "$file" ]; then
+        curl -fsSL --retry 3 -o "$file.part" "$url"
+        mv "$file.part" "$file"
+    fi
+    if ! printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --strict --status; then
+        echo "build-static-php: $file does not match its pinned SHA-256 $sha256 ($url); remove it to download it again" >&2
+        exit 1
+    fi
+    printf '%s %s %s\n' "${file##*/}" "$sha256" "$url" >> "$WORK/sources.txt"
 }
 
 # --- 1. sources -------------------------------------------------------------
 log "fetching sources"
-fetch "https://www.php.net/distributions/php-$PHP_VERSION.tar.xz"
-fetch "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2_VERSION/pcre2-$PCRE2_VERSION.tar.bz2"
-fetch "https://github.com/kkos/oniguruma/releases/download/v$ONIG_VERSION/onig-$ONIG_VERSION.tar.gz"
-fetch "https://download.gnome.org/sources/libxslt/${XSLT_VERSION%.*}/libxslt-$XSLT_VERSION.tar.xz"
-fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz"
-fetch "https://pecl.php.net/get/timezonedb-$TIMEZONEDB_VERSION.tgz"
-fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
+: > "$WORK/sources.txt"
+fetch "https://www.php.net/distributions/php-$PHP_VERSION.tar.xz" "$PHP_SHA256"
+fetch "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2_VERSION/pcre2-$PCRE2_VERSION.tar.bz2" "$PCRE2_SHA256"
+fetch "https://github.com/kkos/oniguruma/releases/download/v$ONIG_VERSION/onig-$ONIG_VERSION.tar.gz" "$ONIG_SHA256"
+fetch "https://download.gnome.org/sources/libxslt/${XSLT_VERSION%.*}/libxslt-$XSLT_VERSION.tar.xz" "$XSLT_SHA256"
+fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz" "$LIBZIP_SHA256"
+fetch "https://pecl.php.net/get/timezonedb-$TIMEZONEDB_VERSION.tgz" "$TIMEZONEDB_SHA256"
+fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" "$OPENSSL_SHA256"
+if [ "${VERIFY_SOURCES_ONLY:-0}" = 1 ]; then
+    log "every source matches its pinned SHA-256"
+    exit 0
+fi
 
 # --- 2. Ubuntu static archives ---------------------------------------------
 if ! step_done debs; then
 log "downloading Ubuntu -dev packages"
 mkdir -p "$WORK/debs"
 (cd "$WORK/debs" && apt-get download $DEBS >/dev/null)
+(cd "$WORK/debs" && ls -1 -- *.deb) > "$WORK/debs.txt" # for OUT/SOURCES
 for deb in "$WORK"/debs/*.deb; do
     dpkg-deb -x "$deb" "$SYSROOT"
 done
@@ -440,6 +478,14 @@ done
 rm -f "$OUT/dist/lib/libphp.a"
 ar rc "$OUT/dist/lib/libphp.a"
 printf '%s\n' "PHP $PHP_VERSION static SDK" "built from: $PHP_DIST" "date: $(date -u +%FT%TZ)" > "$OUT/BUILD-INFO"
+# What the SDK was built from: the upstream sources with their SHA-256, and
+# the Ubuntu packages (verified by apt) with their versions.
+{
+    echo "# upstream source, SHA-256, URL"
+    cat "$WORK/sources.txt"
+    echo "# Ubuntu packages"
+    cat "$WORK/debs.txt" 2>/dev/null || echo "(not recorded: WORK was kept from an older build)"
+} > "$OUT/SOURCES"
 [ -z "$PHP_OPT_FLAGS" ] || echo "PHP optimization flags: $PHP_OPT_FLAGS" >> "$OUT/BUILD-INFO"
 log "done"
 du -sh "$OUT"
