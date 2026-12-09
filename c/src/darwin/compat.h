@@ -99,9 +99,11 @@ struct ucred {
     gid_t gid;
 };
 
-/* syscall(2) numbers the core uses: answered by pamc_compat_syscall. */
+/* syscall(2) numbers the core uses: answered by pamc_compat_syscall.
+ * SYS_gettid stays undefined: Darwin's own is another call (per-thread
+ * credentials) and its thread ids are no pids that kill() accepts. Shared
+ * tables use the process id there (shared.c). */
 #undef SYS_gettid
-#define SYS_gettid (-1001)
 #define SYS_pidfd_open (-1002)
 
 /* ---- CPU affinity (no affinity API: callers fall back to sysconf) ---- */

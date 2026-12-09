@@ -374,6 +374,90 @@ static void test_dead_owner_recovery(void)
     pamc_table_close(t);
 }
 
+static uint64_t now_ns(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t) now.tv_sec * 1000000000u + (uint64_t) now.tv_nsec;
+}
+
+typedef struct holder {
+    pamc_table *table;
+    int ready;    /* one byte once the stripe of "held" is taken */
+    int released; /* then the CLOCK_MONOTONIC time just before letting it go */
+} holder;
+
+/* Keeps the stripe of "held" for 200 ms: far past the ~1 ms after which a
+ * waiter starts checking whether the owner is alive. */
+static void *hold_stripe(void *argument)
+{
+    const holder *h = argument;
+    pamc_table_test_lock(h->table, "held", 4);
+    CHECK(write(h->ready, "x", 1) == 1);
+    struct timespec hold = {0, 200 * 1000 * 1000};
+    nanosleep(&hold, NULL);
+    uint64_t release = now_ns();
+    pamc_table_test_unlock(h->table, "held", 4);
+    CHECK(write(h->released, &release, sizeof release) == (ssize_t) sizeof release);
+    return NULL;
+}
+
+/* Starts a holder (a forked process, or a thread of this one), waits until it
+ * has the stripe, then increments "held": the increment may only complete
+ * after the holder let the stripe go. */
+static void increment_behind_holder(pamc_table *t, bool in_child, int64_t expected)
+{
+    int ready[2], released[2];
+    CHECK(pipe(ready) == 0 && pipe(released) == 0);
+    holder h = {t, ready[1], released[1]};
+    pid_t child = -1;
+    pthread_t thread;
+    if (in_child) {
+        child = fork();
+        CHECK(child >= 0);
+        if (child == 0) {
+            hold_stripe(&h);
+            _exit(0);
+        }
+        close(ready[1]); /* a holder that dies early ends the reads below */
+        close(released[1]);
+    } else {
+        CHECK(pthread_create(&thread, NULL, hold_stripe, &h) == 0);
+    }
+    char byte;
+    CHECK(read(ready[0], &byte, 1) == 1);
+    CHECK(incr(t, "held", 0, 1) == expected);
+    uint64_t done = now_ns();
+    uint64_t release;
+    CHECK(read(released[0], &release, sizeof release) == (ssize_t) sizeof release);
+    CHECK(done > release);
+    if (in_child) {
+        wait_children(&child, 1);
+    } else {
+        CHECK(pthread_join(thread, NULL) == 0);
+        close(ready[1]);
+        close(released[1]);
+    }
+    close(ready[0]);
+    close(released[0]);
+}
+
+/* A live owner keeps its stripe for as long as it holds it: a waiter in
+ * another process or another thread waits for the release and never takes
+ * the lock over as a dead owner's. On Darwin the owner id used to be a thread
+ * id kill() rejects, so every holder looked dead after ~1 ms. */
+static void test_live_owner_keeps_stripe(void)
+{
+    pamc_table *t = table(16, 16);
+    CHECK(set_int(t, "held", 1) == 1);
+    increment_behind_holder(t, true, 2);
+    increment_behind_holder(t, false, 3);
+    uint64_t capacity, memory, recoveries;
+    pamc_table_info(t, &capacity, &memory, &recoveries);
+    CHECK(recoveries == 0);
+    pamc_table_close(t);
+}
+
 /* Workers SIGKILLed at random instructions never wedge or corrupt the table. */
 static void test_sigkill_storm(void)
 {
@@ -469,6 +553,7 @@ int main(void)
     test_incr();
     test_scan();
     test_random_model();
+    test_live_owner_keeps_stripe();
     test_threads();
     test_processes();
     test_dead_owner_recovery();
