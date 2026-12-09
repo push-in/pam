@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 2.2.30 - 2026-12-09
+
+This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no
+longer carries one visitor's state into the next request, `pam start --workers N` serves
+applications that open a connection or start a helper process at boot, PHP extension isolation
+says where it cannot isolate, the requests queued behind a stuck worker are served instead of
+reset, and `pam build` on Linux x86_64 ships ICU's data again. As with 2.2.29, desktop
+applications need `pushinbr/pam-desktop` 2.4.1 or later.
 
 - `pam build` with the Linux x86_64 release (the static build) ships ICU's data
   (`share/pam/icu`, about 29 MB). The static engine keeps it apart from the binary and reads it
@@ -234,7 +241,7 @@
   ranges, as `tests/contracts` does: an outgoing connection could hold a port in that range
   without listening on it, so the server's bind failed.
 
-## 2.2.29 - 2026-12-08
+## 2.2.29 - 2026-12-09
 
 PAM stays on the 2.2.x line. This release carries the C runtime that was briefly tagged
 3.0.0 on 2026-12-05; that tag is withdrawn and 2.2.29 replaces it. The command line,
