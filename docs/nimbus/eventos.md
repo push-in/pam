@@ -227,6 +227,8 @@ $ws->on('connection', static function (\Pam\WS\Socket $socket) use ($broadcaster
 
 A conexão recebe `broadcasting:subscribed` ou `broadcasting:subscription_error` com o `channel`. Canais públicos não passam por esse fluxo: o app coloca o socket na sala (`$socket->join()`).
 
+Num canal de presença, o `presence:joined` (com `{"user_id", "user_info"}` do membro) chega à sala, inclusive à própria conexão que acabou de entrar, **antes** do `broadcasting:subscribed`. Um cliente que só passa a ouvir os eventos da sala depois do `subscribed` perde o próprio `presence:joined`. Registre os handlers da sala antes de mandar o `broadcasting:subscribe`.
+
 > **Limitação atual do `PamSocketBroadcaster`:** um evento enviado fora de um handler WebSocket (num controller ou num job) ainda não chega aos sockets do mesmo nó. Até a correção, use o `PusherBroadcaster` com Soketi ou Reverb (ou o Pusher) para eventos disparados por requisições HTTP.
 
 ### Enviar sem classe de evento

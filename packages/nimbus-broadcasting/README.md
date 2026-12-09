@@ -34,6 +34,10 @@ $ws = new \Pam\WS\Server();
 $ws->on('connection', static fn (\Pam\WS\Socket $socket) => $broadcaster->listen($socket));
 ```
 
+The connection gets `broadcasting:subscribed` or `broadcasting:subscription_error`. On a presence channel the room,
+the new member's own connection included, receives `presence:joined` (`{"user_id", "user_info"}`) before
+`broadcasting:subscribed`: register the room's handlers before sending `broadcasting:subscribe`.
+
 Current limitation: an event sent outside a WebSocket handler (a controller or a job) does not reach the
 sockets of the same node yet. Until it is fixed, use `PusherBroadcaster` with Soketi or Reverb (or Pusher) for
 events sent from HTTP requests.
