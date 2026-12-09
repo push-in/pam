@@ -27,6 +27,12 @@ bool pamc_ws_upgrade(const pamc_upgrade *upgrade);
 bool pamc_ws_before_dispatch(const pamc_request_input *input, const pamc_responder *responder, void *transport);
 /* Closes every WebSocket of this worker and releases the module's memory. */
 void pamc_ws_worker_stopping(void);
+/*
+ * PHP returned from an HTTP call (pamc_hook_after_php): applies the commands
+ * it queued for this worker's sockets (Server::to($room)->emit() in a
+ * controller), as the commands of an event are applied after the event.
+ */
+void pamc_ws_after_php(void);
 
 typedef struct pamc_ws_stats {
     size_t connections;    /* live sessions of this worker */

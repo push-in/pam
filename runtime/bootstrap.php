@@ -557,8 +557,23 @@ namespace Pam\Internal {
         /** @var array<string, array<string, true>> */
         private static array $rooms = [];
 
-        /** @var list<array{target: int, kind: int, socketIds: list<string>, event: string, data: mixed}> */
+        /** @var list<string> JSON of each command queued during a WebSocket event */
         private static array $outbound = [];
+
+        private static bool $dispatchingWs = false;
+
+        private static ?bool $nativeWsOutbound = null;
+
+        private static float $adapterPausedUntil = 0.0;
+
+        private static int $adapterFailures = 0;
+
+        private static float $adapterPublishPausedUntil = 0.0;
+
+        private static int $adapterPublishFailures = 0;
+
+        /** Events since the last publish failure that reached only this worker's sockets. */
+        private static int $adapterLocalOnly = 0;
 
         private static mixed $socketAuthenticator = null;
 
@@ -733,6 +748,7 @@ namespace Pam\Internal {
                 'websocketHeartbeatMs' => self::integerOption($options, 'websocketHeartbeatMs', 15_000),
                 'websocketTimeoutMs' => self::integerOption($options, 'websocketTimeoutMs', 45_000),
                 'websocketCompression' => self::booleanOption($options, 'websocketCompression', true),
+                'websocketAdapterPollMs' => self::adapterPollOption($options),
                 'exposeErrors' => self::booleanOption($options, 'exposeErrors', false),
                 'telemetryHeaders' => self::booleanOption($options, 'telemetryHeaders', false),
                 'accessLog' => self::booleanOption($options, 'accessLog', false),
@@ -863,6 +879,21 @@ namespace Pam\Internal {
             return $bytes > 0 ? intdiv($bytes, 4) : 0;
         }
 
+        /**
+         * How often a worker that holds a WebSocket session drains the adapter
+         * (milliseconds): 0, or 10 and up; 0 drains only on events and heartbeats.
+         *
+         * @param array<string, mixed> $options
+         */
+        private static function adapterPollOption(array $options): int
+        {
+            $value = $options['websocketAdapterPollMs'] ?? 100;
+            if (!is_int($value) || $value < 0 || ($value > 0 && $value < 10)) {
+                throw new \InvalidArgumentException('websocketAdapterPollMs must be 0 or at least 10.');
+            }
+            return $value;
+        }
+
         /** @param array<string, mixed> $options */
         private static function integerOption(
             array $options,
@@ -964,7 +995,15 @@ namespace Pam\Internal {
 
         public static function serverConfig(): string
         {
-            return json_encode(self::$server, JSON_THROW_ON_ERROR);
+            if (self::$server === null) {
+                return 'null';
+            }
+            // The adapter may be registered after listen(): the server reads
+            // this once the application script finished.
+            return json_encode(
+                self::$server + ['websocketAdapter' => self::$socketAdapter !== null],
+                JSON_THROW_ON_ERROR,
+            );
         }
 
         public static function runtimeInfo(): string
@@ -2378,6 +2417,8 @@ namespace Pam\Internal {
 
         public static function broadcast(string $event, mixed $data): void
         {
+            // Published first: an event the adapter refuses reaches no socket.
+            self::publishDistributed('broadcast', $event, $data);
             self::queue(
                 OutboundTarget::Broadcast,
                 OutboundMessageKind::Event,
@@ -2385,11 +2426,12 @@ namespace Pam\Internal {
                 $event,
                 $data,
             );
-            self::publishDistributed('broadcast', $event, $data);
         }
 
         public static function emitToRoom(string $room, string $event, mixed $data): void
         {
+            // Published first: an event the adapter refuses reaches no socket.
+            self::publishDistributed('room:' . $room, $event, $data);
             self::queue(
                 OutboundTarget::Room,
                 OutboundMessageKind::Event,
@@ -2397,12 +2439,12 @@ namespace Pam\Internal {
                 $event,
                 $data,
             );
-            self::publishDistributed('room:' . $room, $event, $data);
         }
 
         public static function dispatchWs(int $eventKind, string $socketId, string $payload): string
         {
             self::$outbound = [];
+            self::$dispatchingWs = true;
 
             try {
                 self::drainAdapter();
@@ -2425,10 +2467,8 @@ namespace Pam\Internal {
                         : 'The WebSocket event failed.',
                 ]);
             } finally {
-                $serialized = json_encode(
-                    self::$outbound,
-                    JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE,
-                );
+                self::$dispatchingWs = false;
+                $serialized = '[' . implode(',', self::$outbound) . ']';
                 self::$outbound = [];
                 \Pam\Async\Scheduler::reset();
                 \Pam\Async\FiberContext::clear();
@@ -2539,67 +2579,146 @@ namespace Pam\Internal {
                 throw new \InvalidArgumentException('Event cannot be empty.');
             }
 
-            self::$outbound[] = [
+            // Encoded here: data that JSON cannot represent fails the emit()
+            // that sent it, inside the handler. Encoding the whole batch at
+            // the end of dispatchWs() failed past the handler, as an uncaught
+            // fatal error, and the client got none of the event's messages.
+            $command = json_encode([
                 'target' => $target->value,
                 'kind' => $kind->value,
                 'socketIds' => $socketIds,
                 'event' => $event,
                 'data' => $data,
-            ];
+            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            if (self::$dispatchingWs) {
+                self::$outbound[] = $command;
+                return;
+            }
+            // Outside a WebSocket event (an HTTP request, a destructor): the
+            // native server applies the command once this PHP call returns.
+            // A process that serves no WebSocket here (a CLI script, a queue
+            // worker) has no socket to deliver to; the adapter reaches the others.
+            if (
+                $socketIds !== []
+                && self::$server !== null
+                && (self::$nativeWsOutbound ??= function_exists('pam_native_ws_outbound'))
+            ) {
+                \pam_native_ws_outbound('[' . $command . ']');
+            }
         }
 
+        /**
+         * Hands an event to the other workers and nodes, before queue() gives
+         * it to this worker's sockets. An adapter that fails (Redis or NATS
+         * down) does not fail the emit() that sent it: the failure is logged
+         * and publishing pauses from 1 s to 30 s, like drainAdapter(). Events
+         * sent meanwhile reach this worker's sockets only; the line logged when
+         * publishing works again counts them. A LogicException (a channel or
+         * payload the adapter refuses) is the caller's error: it fails that
+         * emit() before any socket gets the event, and pauses nothing.
+         */
         private static function publishDistributed(string $channel, string $event, mixed $data): void
         {
+            if ($event === '') {
+                throw new \InvalidArgumentException('Event cannot be empty.');
+            }
             if (self::$socketAdapter === null) {
                 return;
             }
-            self::$socketAdapter->publish($channel, json_encode([
+            if (microtime(true) < self::$adapterPublishPausedUntil) {
+                self::$adapterLocalOnly++;
+                return;
+            }
+            $payload = json_encode([
                 'node' => self::$nodeId,
                 'event' => $event,
                 'data' => $data,
-            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
-        }
-
-        private static function drainAdapter(): void
-        {
-            if (self::$socketAdapter === null) {
+            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            try {
+                self::$socketAdapter->publish($channel, $payload);
+            } catch (\LogicException $error) {
+                throw $error;
+            } catch (\Throwable $error) {
+                $pause = min(30, 2 ** min(5, self::$adapterPublishFailures));
+                self::$adapterPublishFailures++;
+                self::$adapterLocalOnly++;
+                self::$adapterPublishPausedUntil = microtime(true) + $pause;
+                \Pam\Observability\Telemetry::log('error', 'WebSocket adapter publish failed', [
+                    'exception' => $error::class,
+                    'message' => $error->getMessage(),
+                    'pauseSeconds' => $pause,
+                ]);
                 return;
             }
-            foreach (self::$socketAdapter->poll() as $message) {
-                $payload = json_decode($message['payload'], true, 64, JSON_THROW_ON_ERROR);
-                if (!is_array($payload)) {
-                    continue;
-                }
-                if (($payload['node'] ?? null) === self::$nodeId) {
-                    continue;
-                }
-                $channel = $message['channel'];
-                if ($channel === 'broadcast') {
-                    $event = $payload['event'] ?? null;
-                    if (!is_string($event) || $event === '') {
-                        continue;
+            if (self::$adapterPublishFailures > 0) {
+                \Pam\Observability\Telemetry::log('warning', 'WebSocket adapter publish recovered', [
+                    'failures' => self::$adapterPublishFailures,
+                    'localOnly' => self::$adapterLocalOnly,
+                ]);
+                self::$adapterPublishFailures = 0;
+                self::$adapterLocalOnly = 0;
+            }
+        }
+
+        /**
+         * Queues what other workers and nodes published to the adapter. A
+         * failing adapter (Redis or NATS down) is logged and then skipped for a
+         * pause that grows from 1 s to 30 s: the event that drains it still
+         * runs, and a worker that drains often (websocketAdapterPollMs) does
+         * not spend its time reconnecting.
+         */
+        private static function drainAdapter(): void
+        {
+            if (self::$socketAdapter === null || microtime(true) < self::$adapterPausedUntil) {
+                return;
+            }
+            try {
+                foreach (self::$socketAdapter->poll() as $message) {
+                    try {
+                        self::queueAdapterMessage($message['channel'], $message['payload']);
+                    } catch (\JsonException) {
+                        // not a payload of this runtime, or data JSON cannot carry: skip it
                     }
-                    self::queue(
-                        OutboundTarget::Broadcast,
-                        OutboundMessageKind::Event,
-                        array_keys(self::$connectedSockets),
-                        $event,
-                        $payload['data'] ?? null,
-                    );
-                } elseif (str_starts_with($channel, 'room:')) {
-                    $room = substr($channel, 5);
-                    $event = $payload['event'] ?? null;
-                    if (!is_string($event) || $event === '') {
-                        continue;
-                    }
-                    self::queue(
-                        OutboundTarget::Room,
-                        OutboundMessageKind::Event,
-                        array_keys(self::$rooms[$room] ?? []),
-                        $event,
-                        $payload['data'] ?? null,
-                    );
                 }
+                self::$adapterFailures = 0;
+            } catch (\Throwable $error) {
+                $pause = min(30, 2 ** min(5, self::$adapterFailures));
+                self::$adapterFailures++;
+                self::$adapterPausedUntil = microtime(true) + $pause;
+                \Pam\Observability\Telemetry::log('error', 'WebSocket adapter poll failed', [
+                    'exception' => $error::class,
+                    'message' => $error->getMessage(),
+                    'pauseSeconds' => $pause,
+                ]);
+            }
+        }
+
+        private static function queueAdapterMessage(string $channel, string $message): void
+        {
+            $payload = json_decode($message, true, 64, JSON_THROW_ON_ERROR);
+            if (!is_array($payload) || ($payload['node'] ?? null) === self::$nodeId) {
+                return;
+            }
+            $event = $payload['event'] ?? null;
+            if (!is_string($event) || $event === '') {
+                return;
+            }
+            if ($channel === 'broadcast') {
+                self::queue(
+                    OutboundTarget::Broadcast,
+                    OutboundMessageKind::Event,
+                    array_keys(self::$connectedSockets),
+                    $event,
+                    $payload['data'] ?? null,
+                );
+            } elseif (str_starts_with($channel, 'room:')) {
+                self::queue(
+                    OutboundTarget::Room,
+                    OutboundMessageKind::Event,
+                    array_keys(self::$rooms[substr($channel, 5)] ?? []),
+                    $event,
+                    $payload['data'] ?? null,
+                );
             }
         }
 

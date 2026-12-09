@@ -9,6 +9,7 @@ static const pamc_module ws_module = {
     .upgrade = pamc_ws_upgrade,
     .before_dispatch = pamc_ws_before_dispatch,
     .worker_stopping = pamc_ws_worker_stopping,
+    .after_php = pamc_ws_after_php,
 };
 
 PAMC_MODULE(ws_module)

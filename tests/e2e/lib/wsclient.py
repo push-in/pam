@@ -52,10 +52,10 @@ class Frame:
             self.fin, self.rsv1, self.opcode, len(self.payload), self.payload[:60])
 
 
-def http_request(host, port, path, headers):
+def http_request(host, port, path, headers, method="GET"):
     """Sends a raw HTTP/1.1 request; returns (socket, status, headers dict, leftover bytes)."""
     sock = socket.create_connection((host, port), timeout=10)
-    lines = ["GET %s HTTP/1.1" % path, "Host: %s:%d" % (host, port)]
+    lines = ["%s %s HTTP/1.1" % (method, path), "Host: %s:%d" % (host, port)]
     for name, value in headers:
         lines.append("%s: %s" % (name, value))
     sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
@@ -84,6 +84,16 @@ def read_body(sock, headers, rest):
             break
         body += chunk
     return body[:length]
+
+
+def http_post(host, port, path):
+    """An empty POST on its own connection; returns (status, body bytes)."""
+    sock, status, headers, rest = http_request(
+        host, port, path, [("Content-Length", "0"), ("Connection", "close")], method="POST")
+    try:
+        return status, read_body(sock, headers, rest)
+    finally:
+        sock.close()
 
 
 class Client:

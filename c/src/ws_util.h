@@ -53,6 +53,15 @@ bool ws_resume_verify(const char *secret, size_t secret_length, const char *sess
                       const char *token, size_t token_length, uint64_t now_seconds);
 bool ws_safe_session_id(const char *s, size_t length);
 
+/*
+ * A new session id, `socket-` and 32 hex digits from the kernel CSPRNG (39
+ * chars + NUL; out needs WS_SOCKET_ID_SIZE bytes). Applications join ids to
+ * rooms and sign them for channel subscriptions, so they must not be
+ * guessable. Returns the length, or 0 when no random bytes were available.
+ */
+#define WS_SOCKET_ID_SIZE 40
+size_t ws_new_socket_id(char out[WS_SOCKET_ID_SIZE]);
+
 /* First `name=value` of a raw query string (no percent decoding, like the reference). */
 bool ws_query_param(const char *query, size_t query_length, const char *name, const char **value, size_t *value_length);
 

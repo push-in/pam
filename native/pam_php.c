@@ -289,6 +289,84 @@ static PHP_FUNCTION(pam_native_reset_response)
     pam_reset_sapi_response((int) status_code);
 }
 
+/*
+ * WebSocket commands that PHP queued outside a WebSocket event (an HTTP
+ * handler emitting to a room), in the order PHP handed them over, until the
+ * server takes them with pam_php_take_ws_outbound(). Loop thread only.
+ */
+typedef struct pam_ws_outbound {
+    struct pam_ws_outbound *next;
+    char *commands;
+    size_t length;
+} pam_ws_outbound;
+
+static pam_ws_outbound *pam_ws_outbound_head = NULL;
+static pam_ws_outbound **pam_ws_outbound_tail = &pam_ws_outbound_head;
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_ws_outbound, 0, 1, IS_VOID, 0)
+    ZEND_ARG_TYPE_INFO(0, commands, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_ws_outbound(string $commands): void
+ * Hands the server a JSON array of WebSocket commands, in the format that
+ * Runtime::dispatchWs() returns. The server applies them to its sockets once
+ * the current PHP call returned; it validates them as it validates the
+ * commands of an event.
+ */
+static PHP_FUNCTION(pam_native_ws_outbound)
+{
+    zend_string *commands;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(commands)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (ZSTR_LEN(commands) == 0) {
+        return;
+    }
+    pam_ws_outbound *entry = malloc(sizeof *entry);
+    char *copy = malloc(ZSTR_LEN(commands) + 1);
+    if (entry == NULL || copy == NULL) {
+        free(entry);
+        free(copy);
+        zend_throw_error(NULL, "Out of memory for WebSocket commands");
+        RETURN_THROWS();
+    }
+    memcpy(copy, ZSTR_VAL(commands), ZSTR_LEN(commands));
+    copy[ZSTR_LEN(commands)] = '\0';
+    entry->next = NULL;
+    entry->commands = copy;
+    entry->length = ZSTR_LEN(commands);
+    *pam_ws_outbound_tail = entry;
+    pam_ws_outbound_tail = &entry->next;
+}
+
+int pam_php_take_ws_outbound(char **commands, size_t *length)
+{
+    pam_ws_outbound *entry = pam_ws_outbound_head;
+    if (entry == NULL) {
+        return 0;
+    }
+    pam_ws_outbound_head = entry->next;
+    if (pam_ws_outbound_head == NULL) {
+        pam_ws_outbound_tail = &pam_ws_outbound_head;
+    }
+    *commands = entry->commands;
+    *length = entry->length;
+    free(entry);
+    return 1;
+}
+
+static void pam_discard_ws_outbound(void)
+{
+    char *commands;
+    size_t length;
+    while (pam_php_take_ws_outbound(&commands, &length)) {
+        free(commands);
+    }
+}
+
 static volatile pam_cache_purge_handler pam_cache_purge_callback = NULL;
 
 void pam_php_set_cache_purge_handler(pam_cache_purge_handler handler)
@@ -522,6 +600,7 @@ static const zend_function_entry pam_native_functions[] = {
     PHP_FE(pam_native_reset_response, arginfo_pam_native_reset_response)
     PHP_FE(pam_native_encode_http_response, arginfo_pam_native_encode_http_response)
     PHP_FE(pam_native_utc_datetime, arginfo_pam_native_utc_datetime)
+    PHP_FE(pam_native_ws_outbound, arginfo_pam_native_ws_outbound)
     PHP_FE_END
 };
 
@@ -1912,6 +1991,7 @@ void pam_php_shutdown(void)
     }
 
     pam_unregister_native_functions();
+    pam_discard_ws_outbound();
     php_embed_shutdown();
     php_embed_module.ini_entries = NULL;
     free(pam_ini_entries);

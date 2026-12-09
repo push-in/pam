@@ -109,3 +109,8 @@ void pamc_hook_request_finished(void)
 {
     EACH(request_finished) M->request_finished();
 }
+
+void pamc_hook_after_php(void)
+{
+    EACH(after_php) M->after_php();
+}
