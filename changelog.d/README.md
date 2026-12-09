@@ -16,4 +16,5 @@ Changelog heading their CHANGELOG uses (`### Security`, `### Added`,
 The version pull request runs `scripts/changelog-release.py <version>` (add
 `--dir packages/<package>` for a package): it renames `## Unreleased` in the
 CHANGELOG to the release, appends the fragments' entries and deletes them. CI
-runs it with `--check`.
+validates the fragments (`--check`) and refuses a pull request that writes a
+new entry straight into `## Unreleased` (`--no-new-entries`).

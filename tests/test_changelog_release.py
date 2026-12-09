@@ -1,6 +1,8 @@
 """scripts/changelog-release.py: fragments become the release's CHANGELOG section."""
 
 import importlib.util
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,9 +50,7 @@ class ChangelogReleaseTest(unittest.TestCase):
         (self.directory / "changelog.d").mkdir()
 
     def tearDown(self) -> None:
-        for path in sorted(self.directory.rglob("*"), reverse=True):
-            path.unlink() if path.is_file() else path.rmdir()
-        self.directory.rmdir()
+        shutil.rmtree(self.directory)
 
     def write(self, name: str, text: str) -> None:
         (self.directory / name).write_text(text, encoding="utf-8")
@@ -113,6 +113,60 @@ class ChangelogReleaseTest(unittest.TestCase):
         self.write("changelog.d/two.md", "- Two.\n")
         self.assertEqual((self.directory / "CHANGELOG.md").read_text(encoding="utf-8"), before)
         self.assertEqual(MODULE.main(["--check", "--dir", str(self.directory)]), 0)
+
+
+class NoNewUnreleasedEntriesTest(unittest.TestCase):
+    """CI refuses a pull request that writes its entry on top of ## Unreleased."""
+
+    def setUp(self) -> None:
+        self.directory = Path(tempfile.mkdtemp(prefix="pam-changelog-git-"))
+        self.git("init", "--quiet")
+        self.write("CHANGELOG.md", FLAT)
+        self.write("packages/nimbus/CHANGELOG.md", TYPED)
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--message", "base")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.directory)
+
+    def git(self, *args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(self.directory), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            check=True, capture_output=True,
+        )
+
+    def write(self, name: str, text: str) -> None:
+        path = self.directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def check(self) -> int:
+        return MODULE.main(["--no-new-entries", "HEAD", "--dir", str(self.directory)])
+
+    def test_an_entry_on_top_of_unreleased_fails_and_a_fragment_passes(self) -> None:
+        self.write("changelog.d/one.md", "- One, as a fragment.\n")
+        self.assertEqual(self.check(), 0)
+        self.write("CHANGELOG.md", FLAT.replace("- **Security:** an old", "- Two, on top.\n- **Security:** an old", 1))
+        self.assertEqual(MODULE.new_entries(self.directory, "HEAD"), {"CHANGELOG.md": ["- Two, on top."]})
+        self.assertEqual(self.check(), 1)
+
+    def test_a_reworded_entry_and_the_version_pull_request_pass(self) -> None:
+        self.write("CHANGELOG.md", FLAT.replace("- An old fix.", "- An old fix, reworded."))
+        self.assertEqual(self.check(), 0)
+        self.write("changelog.d/one.md", "- One.\n")
+        self.assertEqual(MODULE.main(["2.2.30", "--dir", str(self.directory), "--date", "2026-12-10"]), 0)
+        self.assertEqual(self.check(), 0)
+
+    def test_package_changelogs_count_and_a_new_package_does_not(self) -> None:
+        self.write("packages/nimbus/CHANGELOG.md", TYPED.replace("- An old fix.\n", "- An old fix.\n- A new fix.\n", 1))
+        self.assertEqual(MODULE.new_entries(self.directory, "HEAD"), {"packages/nimbus/CHANGELOG.md": ["- A new fix."]})
+        self.assertEqual(self.check(), 1)
+        self.git("checkout", "--quiet", "--", "packages/nimbus/CHANGELOG.md")
+        self.write("packages/nimbus-new/CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n- First release.\n")
+        self.assertEqual(self.check(), 0)
+
+    def test_an_unknown_base_fails(self) -> None:
+        self.assertEqual(MODULE.main(["--no-new-entries", "no-such-ref", "--dir", str(self.directory)]), 1)
 
 
 if __name__ == "__main__":

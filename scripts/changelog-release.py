@@ -10,7 +10,9 @@ requests never conflict on the same lines. The version pull request runs:
 
 which renames `## Unreleased` (entries written there before fragments existed
 stay) to `## <version> - <date>`, adds the fragments' entries and deletes the
-fragments. `--check` only validates the fragments (CI).
+fragments. `--check` only validates the fragments, and `--no-new-entries BASE`
+refuses entries a pull request wrote straight into a `## Unreleased` that
+exists at BASE (CI, with BASE the base branch).
 
 A fragment is Markdown: `- ` list entries, optionally under Keep a Changelog
 headings (`### Security`, `### Fixed`, ...) when the CHANGELOG uses them.
@@ -21,6 +23,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -148,15 +151,72 @@ def check(directory: Path) -> int:
     return count
 
 
+def unreleased(changelog: str, source: str) -> list[str]:
+    """The entries of `## Unreleased` (none without the section)."""
+    bounds = section_bounds(changelog)
+    if bounds is None:
+        return []
+    _, body = split_intro(changelog[bounds[0]:bounds[1]].split("\n", 1)[1])
+    return [text for _, text in entries(body, source)]
+
+
+def new_entries(root: Path, base: str) -> dict[str, list[str]]:
+    """Entries written straight into `## Unreleased` since the git revision `base`, per CHANGELOG.
+
+    Those belong in a changelog.d/ fragment: an entry on top of `## Unreleased` makes every other
+    open pull request conflict. A section that keeps its number of entries or loses some (a
+    reworded entry, the version pull request folding them) has none, and a CHANGELOG that does
+    not exist at `base` (a new package) cannot conflict with anyone.
+    """
+    known = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+        capture_output=True,
+    )
+    if known.returncode != 0:
+        raise ChangelogError(f"unknown git revision {base!r}: a pull request's merge commit needs fetch-depth 2")
+    found: dict[str, list[str]] = {}
+    for path in [root / "CHANGELOG.md", *sorted(root.glob("packages/*/CHANGELOG.md"))]:
+        if not path.is_file():
+            continue
+        name = path.relative_to(root).as_posix()
+        shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{name}"], capture_output=True, text=True)
+        if shown.returncode != 0:
+            continue
+        before = unreleased(shown.stdout, f"{base}:{name}")
+        after = unreleased(path.read_text(encoding="utf-8"), name)
+        if len(after) > len(before):
+            found[name] = [text for text in after if text not in before]
+    return found
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("version", nargs="?", help="the version being released (omit with --check)")
     parser.add_argument("--dir", default=".", help="directory of the CHANGELOG.md and its changelog.d/")
     parser.add_argument("--date", default=datetime.date.today().isoformat())
     parser.add_argument("--check", action="store_true", help="only validate the fragments")
+    parser.add_argument(
+        "--no-new-entries", metavar="BASE",
+        help="fail when a ## Unreleased under --dir (the repository root) has entries BASE does not",
+    )
     options = parser.parse_args(argv)
     directory = Path(options.dir)
     try:
+        if options.no_new_entries:
+            found = new_entries(directory, options.no_new_entries)
+            for name, texts in found.items():
+                fragment = Path(name).parent / "changelog.d" / "<issue-or-topic>.md"
+                print(
+                    f"changelog: {name}: write the new ## Unreleased entry as a fragment, {fragment.as_posix()},"
+                    " and leave CHANGELOG.md as it is (changelog.d/README.md):",
+                    file=sys.stderr,
+                )
+                for text in texts:
+                    print("  " + text.splitlines()[0], file=sys.stderr)
+            if found:
+                return 1
+            print(f"changelog: no entry written straight into ## Unreleased since {options.no_new_entries}")
+            return 0
         if options.check:
             print(f"changelog: {check(directory)} entries in {directory / 'changelog.d'} are valid")
             return 0

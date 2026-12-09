@@ -73,6 +73,7 @@ a security fix, under a `### Security`, `### Added`, `### Changed`,
 `### Deprecated`, `### Removed` or `### Fixed` heading when that CHANGELOG uses
 them. Two pull requests then never conflict on the same lines. The version pull
 request runs `scripts/changelog-release.py <version>` (with `--dir` for a
-package), which moves the fragments into the release's section.
+package), which moves the fragments into the release's section. CI refuses a
+pull request that adds an entry to `## Unreleased` directly.
 
 By contributing, you agree that your contribution is licensed under Apache-2.0.
