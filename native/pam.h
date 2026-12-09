@@ -98,6 +98,16 @@ int pam_php_resume_http(
 );
 int pam_php_cancel_http(const char *request_id, size_t request_id_length);
 int pam_php_engine_bailed_out(void);
+/*
+ * Called by the request watchdog, on its own thread, when PHP keeps the loop
+ * thread past a request's deadline: PHP code stops with a fatal error at the
+ * VM's next interrupt check (a loop iteration, a call, the return of an
+ * internal function), as under max_execution_time, and the dispatch returns
+ * through its bailout. A native call that never returns is not reached.
+ */
+void pam_php_interrupt_request(unsigned long long timeout_ms);
+/* The PHP call returned: an interrupt the VM did not take must not stop the next call. */
+void pam_php_forget_interrupt(void);
 int pam_php_register_upload(const char *path, size_t path_length);
 int pam_php_release_upload(const char *path, size_t path_length);
 int pam_php_dispatch_ws(

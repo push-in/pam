@@ -1046,6 +1046,75 @@ static void pam_install_date_format(void)
     methods[1]->internal_function.handler = pam_date_format_method;
 }
 
+/*
+ * Request deadline interrupt. The request watchdog (c/src/request.c) runs on
+ * its own thread; when PHP code keeps the loop thread past a request's
+ * deadline (a CPU loop, a retry loop around sleeps), it asks for the stop
+ * max_execution_time uses: EG(vm_interrupt), which the VM checks at loop
+ * headers, function entries and after internal calls. The hook below then
+ * raises a fatal error, the dispatch leaves through its bailout, and the
+ * worker serves what it already holds while it drains and is replaced
+ * (pam_engine_bailed_out). A native call that never returns is not reached:
+ * the master's SIGTERM ends a sleep() or a blocking read, and the interrupt is
+ * taken when it returns.
+ * The engine is NTS, so EG() is one process global; the flags are atomics,
+ * stored from the other thread as PHP's own SIGPROF handler stores them.
+ */
+static zend_atomic_bool pam_deadline_interrupt;
+static unsigned long long pam_deadline_timeout_ms;
+static zend_atomic_bool *pam_vm_interrupt;
+static void (*pam_previous_interrupt_function)(zend_execute_data *execute_data);
+
+static void pam_interrupt_function(zend_execute_data *execute_data)
+{
+    if (zend_atomic_bool_exchange_ex(&pam_deadline_interrupt, false)) {
+        zend_error_noreturn(
+            E_ERROR,
+            "Maximum execution time of %llu ms exceeded (requestTimeoutMs): the request was answered with 504",
+            pam_deadline_timeout_ms
+        );
+    }
+    if (pam_previous_interrupt_function != NULL) {
+        pam_previous_interrupt_function(execute_data);
+    }
+}
+
+static void pam_install_interrupt(void)
+{
+    if (zend_interrupt_function != pam_interrupt_function) {
+        pam_previous_interrupt_function = zend_interrupt_function;
+        zend_interrupt_function = pam_interrupt_function;
+    }
+    zend_atomic_bool_store_ex(&pam_deadline_interrupt, false);
+    pam_vm_interrupt = &EG(vm_interrupt);
+}
+
+static void pam_remove_interrupt(void)
+{
+    if (zend_interrupt_function == pam_interrupt_function) {
+        zend_interrupt_function = pam_previous_interrupt_function;
+    }
+    pam_previous_interrupt_function = NULL;
+    pam_vm_interrupt = NULL;
+}
+
+void pam_php_interrupt_request(unsigned long long timeout_ms)
+{
+    zend_atomic_bool *vm_interrupt = pam_vm_interrupt;
+    if (vm_interrupt == NULL) {
+        return;
+    }
+    /* published by the sequentially consistent store of the flag below */
+    pam_deadline_timeout_ms = timeout_ms;
+    zend_atomic_bool_store_ex(&pam_deadline_interrupt, true);
+    zend_atomic_bool_store_ex(vm_interrupt, true);
+}
+
+void pam_php_forget_interrupt(void)
+{
+    zend_atomic_bool_store_ex(&pam_deadline_interrupt, false);
+}
+
 int pam_php_init(int argc, char **argv)
 {
     zend_result status;
@@ -1099,6 +1168,7 @@ int pam_php_init(int argc, char **argv)
         pam_reset_runtime_cache();
         return PAM_INITIALIZATION_FAILURE;
     }
+    pam_install_interrupt();
     return PAM_SUCCESS;
 }
 
@@ -2005,6 +2075,7 @@ void pam_php_shutdown(void)
         pam_reset_sapi_response(200);
     }
 
+    pam_remove_interrupt();
     pam_unregister_native_functions();
     pam_discard_ws_outbound();
     php_embed_shutdown();

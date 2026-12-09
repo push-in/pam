@@ -138,6 +138,16 @@ applications need `pushinbr/pam-desktop` 2.4.1 or later.
   most one stuck worker draining: when its replacement gets stuck too, the earlier one is killed
   at once, so a client that keeps a handler blocking cannot pile up processes. PAM 2.2.29 is
   affected; 2.2.28 served those requests.
+- `pam start` and `pam script.php`: PHP code that keeps the PHP thread past `requestTimeoutMs`
+  (a CPU loop, a retry loop around `usleep()`) now stops there, as under `max_execution_time`:
+  it raises the fatal error `Maximum execution time of N ms exceeded (requestTimeoutMs)`, logged
+  with the file, line and stack trace where the handler was stuck, and the worker serves what it
+  already holds while it drains, as after any fatal error. Such a loop used to keep running,
+  burning CPU, until `--graceful-timeout` killed the worker, and the requests the worker held
+  were reset with it, among them the next request of a keep-alive connection it had served.
+  The stopped handler's `finally` blocks and destructors do not run. A long native call (one
+  `sleep()`, blocking I/O) still ends only with the master's `SIGTERM`. An HTTP/2 or HTTP/3
+  request stopped this way gets a 504, not a 500.
 - An idle HTTP/1.1 keep-alive connection whose next request arrived while the worker's loop was
   held up (a handler kept the PHP thread past `headerReadTimeoutMs`) gets that request served.
   The idle timeout used to close the connection when the loop came back, with the request unread,

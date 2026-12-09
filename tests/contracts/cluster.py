@@ -443,8 +443,12 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
     # (headerReadTimeoutMs, 100 ms in the fixture) passed meanwhile: the idle
     # timer used to close the connection with the request unread, and the
     # client got a reset.
-    # /block sleeps, and the master's SIGTERM ends the sleep.
-    for stuck in ("/block",):
+    # /block sleeps, and the master's SIGTERM ends the sleep. /spin and
+    # /block-retrying keep the PHP thread in a loop that only the watchdog's
+    # interrupt stops, with a fatal error as under max_execution_time; the
+    # loop used to run until --graceful-timeout killed the worker with the
+    # connection.
+    for stuck in ("/block", "/spin", "/block-retrying"):
         cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, extra=[
             "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "15000",
             "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
@@ -479,6 +483,9 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
             ensure(outcome.startswith("HTTP/1.1 200") and '"query":"held"' in outcome,
                    "the request held by the worker stuck in %s: %s after %.1f s\n%s" % (stuck, short(outcome), waited, tail))
             ensure(waited < 5, "the request held by the worker stuck in %s took %.1f s\n%s" % (stuck, waited, tail))
+            # The log says where the handler was stuck.
+            ensure("Maximum execution time of 1000 ms exceeded" in tail and "server.php" in tail,
+                   "no fatal error with the stuck line for %s\n%s" % (stuck, tail))
         finally:
             held.close()
             cluster.stop()
