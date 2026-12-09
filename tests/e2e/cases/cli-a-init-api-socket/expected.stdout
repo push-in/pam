@@ -12,7 +12,7 @@ app/app/
 app/app/Controllers/
 app/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
 app/bin/
-app/bin/nimbus x 05e9f5c8d849b7640a6eece6beb46952
+app/bin/nimbus x 0f0095194f4ba699044dd4d100883595
 app/bootstrap/
 app/bootstrap/app.php - f6b20d58dbaeddf708da355564cf2507
 app/composer.json - 708fdc8ca48eef83f7f64aeffa52460a
