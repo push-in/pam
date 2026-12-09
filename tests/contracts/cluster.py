@@ -654,6 +654,33 @@ def a_timed_out_request_runs_its_finally_blocks_and_the_worker_serves_on(context
 
 
 @test
+def a_timed_out_request_logs_where_it_was_without_the_arguments(context):
+    # A handler without a framework: the runtime answers Pam\Http\RequestTimedOut
+    # with a 504 and logs where the code was, frame by frame. With
+    # zend.exception_ignore_args off, getTraceAsString() carried the argument
+    # values, a password passed to the stuck check included (CWE-532).
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=500, script=fixture("plain-timeout.php"), extra=[
+        "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "3000",
+        "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+    ])
+    try:
+        answer = text(lib.raw_request(cluster.port, b"GET /login HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", timeout=10))
+        ensure(answer.startswith("HTTP/1.1 504"), "GET /login: %s" % short(answer))
+        deadline = time.monotonic() + 5
+        tail = ""
+        while time.monotonic() < deadline:
+            tail = cluster.proc.log_tail(6000)
+            if "Request stopped after its timeout" in tail:
+                break
+            time.sleep(0.1)
+        ensure("Request stopped after its timeout" in tail and "verify_login()" in tail and "plain-timeout.php" in tail,
+               "no log of where the stopped request was\n%s" % tail)
+        ensure("Tr0ub4dor" not in tail and "'alice'" not in tail, "the log carries the stuck call's arguments\n%s" % tail)
+    finally:
+        cluster.stop()
+
+
+@test
 def a_handler_that_swallows_the_timeout_is_stopped_by_a_fatal_error(context):
     # catch (\Throwable) around the loop swallows Pam\Http\RequestTimedOut:
     # a second later the watchdog asks for the fatal error of

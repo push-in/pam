@@ -1836,7 +1836,7 @@ namespace Pam\Internal {
                 'message' => $error->getMessage(),
                 'file' => $error->getFile(),
                 'line' => $error->getLine(),
-                'trace' => $error->getTraceAsString(),
+                'trace' => self::traceWithoutArguments($error),
             ]);
             return self::encodeHttpResponse([
                 'status' => 504,
@@ -1847,6 +1847,24 @@ namespace Pam\Internal {
                 ),
                 'chunks' => [],
             ]);
+        }
+
+        /**
+         * A trace's frames without their arguments: with `zend.exception_ignore_args`
+         * off, `getTraceAsString()` carries argument values (a password passed to the
+         * code that was stopped) into the log (CWE-532).
+         */
+        private static function traceWithoutArguments(\Throwable $error): string
+        {
+            $frames = [];
+            foreach ($error->getTrace() as $index => $frame) {
+                $where = isset($frame['file']) ? $frame['file'] . '(' . ($frame['line'] ?? 0) . ')' : '[internal function]';
+                $call = ($frame['class'] ?? '') . ($frame['type'] ?? '') . $frame['function'];
+                $frames[] = "#{$index} {$where}: {$call}()";
+            }
+            $frames[] = '#' . count($frames) . ' {main}';
+
+            return implode("\n", $frames);
         }
 
         private static function internalDispatchError(\Throwable $error): string
