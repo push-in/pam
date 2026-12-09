@@ -24,13 +24,15 @@ $ws = new \Pam\WS\Server();
 if ($adapter instanceof \Pam\WS\Adapter) {
     $ws->adapter($adapter);
 }
-$ws->on('connection', static function (Socket $socket): void {
+$ws->on('connection', static function (Socket $socket) use ($ws): void {
     $socket->emit('welcome', ['id' => $socket->id, 'pid' => getmypid()]);
     $socket->on('join', static function (string $room) use ($socket): void {
         $socket->join($room);
         $socket->emit('joined', $room);
     });
     $socket->on('echo', static fn (mixed $data) => $socket->emit('echo', $data));
+    // A room emit from a WebSocket handler: it reaches the sender too.
+    $socket->on('say', static fn (string $text) => $ws->to('r')->emit('said', $text));
     // Data JSON cannot encode: the emit throws inside this handler, and the
     // client still gets what was emitted before it plus the event's `error`.
     $socket->on('bad', static function () use ($socket): void {

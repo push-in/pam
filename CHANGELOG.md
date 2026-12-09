@@ -14,6 +14,13 @@
   not run and whose client got `error`, and a worker no longer goes through the adapter's
   reconnect attempts at every event while it is down. An adapter message that this runtime
   did not publish is skipped instead of failing the drain.
+- Publishing to a failing WebSocket adapter no longer fails the `emit()` that sent it. The event
+  had already reached the sockets of the worker, yet the exception answered the HTTP request
+  that emitted with 500 (a client that retries delivers it twice) and failed the WebSocket event.
+  The failure is logged and publishing pauses from 1 s to 30 s, like the drain. Events sent
+  meanwhile reach only that worker's sockets, and the `WebSocket adapter publish recovered`
+  line counts them. A `LogicException` from the adapter (a channel or payload it refuses, such
+  as a channel over the built-in adapters' 512 bytes) still fails that emit and pauses nothing.
 - WebSocket emits made while PHP serves an HTTP request reach the sockets:
   `Server::to($room)->emit()`, `Server::emit()`, `Socket::emit()` and `Socket::close()` from a
   controller, a job run in the request or nimbus-broadcasting's `PamSocketBroadcaster`. They

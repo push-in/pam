@@ -568,6 +568,13 @@ namespace Pam\Internal {
 
         private static int $adapterFailures = 0;
 
+        private static float $adapterPublishPausedUntil = 0.0;
+
+        private static int $adapterPublishFailures = 0;
+
+        /** Events since the last publish failure that reached only this worker's sockets. */
+        private static int $adapterLocalOnly = 0;
+
         private static mixed $socketAuthenticator = null;
 
         private static ?Adapter $socketAdapter = null;
@@ -2598,16 +2605,54 @@ namespace Pam\Internal {
             }
         }
 
+        /**
+         * Hands an event to the other workers and nodes. This worker's sockets
+         * already have it (queue()), so an adapter that fails (Redis or NATS
+         * down) does not fail the emit() that sent it: the failure is logged
+         * and publishing pauses from 1 s to 30 s, like drainAdapter(). Events
+         * sent meanwhile reach this worker's sockets only; the line logged when
+         * publishing works again counts them. A LogicException (a channel or
+         * payload the adapter refuses) is the caller's error: it fails that
+         * emit() and pauses nothing.
+         */
         private static function publishDistributed(string $channel, string $event, mixed $data): void
         {
             if (self::$socketAdapter === null) {
                 return;
             }
-            self::$socketAdapter->publish($channel, json_encode([
+            if (microtime(true) < self::$adapterPublishPausedUntil) {
+                self::$adapterLocalOnly++;
+                return;
+            }
+            $payload = json_encode([
                 'node' => self::$nodeId,
                 'event' => $event,
                 'data' => $data,
-            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            try {
+                self::$socketAdapter->publish($channel, $payload);
+            } catch (\LogicException $error) {
+                throw $error;
+            } catch (\Throwable $error) {
+                $pause = min(30, 2 ** min(5, self::$adapterPublishFailures));
+                self::$adapterPublishFailures++;
+                self::$adapterLocalOnly++;
+                self::$adapterPublishPausedUntil = microtime(true) + $pause;
+                \Pam\Observability\Telemetry::log('error', 'WebSocket adapter publish failed', [
+                    'exception' => $error::class,
+                    'message' => $error->getMessage(),
+                    'pauseSeconds' => $pause,
+                ]);
+                return;
+            }
+            if (self::$adapterPublishFailures > 0) {
+                \Pam\Observability\Telemetry::log('warning', 'WebSocket adapter publish recovered', [
+                    'failures' => self::$adapterPublishFailures,
+                    'localOnly' => self::$adapterLocalOnly,
+                ]);
+                self::$adapterPublishFailures = 0;
+                self::$adapterLocalOnly = 0;
+            }
         }
 
         /**
