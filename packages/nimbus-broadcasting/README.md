@@ -38,9 +38,10 @@ The connection gets `broadcasting:subscribed` or `broadcasting:subscription_erro
 the new member's own connection included, receives `presence:joined` (`{"user_id", "user_info"}`) before
 `broadcasting:subscribed`: register the room's handlers before sending `broadcasting:subscribe`.
 
-Current limitation: an event sent outside a WebSocket handler (a controller or a job) does not reach the
-sockets of the same node yet. Until it is fixed, use `PusherBroadcaster` with Soketi or Reverb (or Pusher) for
-events sent from HTTP requests.
+Events sent from HTTP requests, jobs or controllers reach the sockets of the same worker from `pam` 2.2.30.
+With more than one worker or node, register a Redis Streams or NATS adapter on the WebSocket server
+(`$ws->adapter(...)`); across workers, an event waits for the next event or heartbeat of the target worker, up to
+`websocketHeartbeatMs` (15 s).
 
 The package registers `BroadcastingServiceProvider` through Nimbus package discovery (`extra.pam.providers`); with
 `new App(discoverPackages: false)` register it with `$app->provider(...)`.

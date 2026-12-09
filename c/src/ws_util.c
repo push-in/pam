@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -496,6 +497,24 @@ bool ws_safe_session_id(const char *s, size_t length)
         }
     }
     return true;
+}
+
+size_t ws_new_socket_id(char out[WS_SOCKET_ID_SIZE])
+{
+    static const char digits[] = "0123456789abcdef";
+    static const char prefix[] = "socket-";
+    unsigned char random[16];
+    if (getrandom(random, sizeof random, 0) != (ssize_t) sizeof random) {
+        return 0;
+    }
+    size_t n = sizeof prefix - 1;
+    memcpy(out, prefix, n);
+    for (size_t i = 0; i < sizeof random; i++) {
+        out[n++] = digits[random[i] >> 4];
+        out[n++] = digits[random[i] & 15];
+    }
+    out[n] = '\0';
+    return n;
 }
 
 bool ws_query_param(const char *query, size_t query_length, const char *name, const char **value, size_t *value_length)

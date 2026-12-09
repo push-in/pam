@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- WebSocket emits made while PHP serves an HTTP request reach the sockets:
+  `Server::to($room)->emit()`, `Server::emit()`, `Socket::emit()` and `Socket::close()` from a
+  controller, a job run in the request or nimbus-broadcasting's `PamSocketBroadcaster`. They
+  used to wait in the worker until its next WebSocket event, which discarded them, so an event
+  broadcast from a controller never arrived. The commands are applied to the sockets of the
+  worker that served the request once its PHP call returns, also after the request awaited.
+  With more than one worker, the sockets of the other workers receive them through the
+  WebSocket adapter (Redis Streams or NATS), as before.
+- An emit whose data JSON cannot encode (invalid UTF-8, `INF`, a resource) throws a
+  `JsonException` from that `emit()`. In a WebSocket handler the event then answers with its
+  `error` event, and the messages emitted before it are still sent. The event's whole batch
+  used to fail after the handler returned (`PHP Fatal error: Uncaught JsonException` from
+  `dispatchWs()`): the client got none of its messages, not even `error`, and the event's
+  cleanup was skipped.
+- **Security:** WebSocket session ids are random (`socket-` and 32 hex digits from the kernel
+  CSPRNG) instead of the sequential `socket-1`, `socket-2`... An application that joins ids to
+  rooms or authorizes them can no longer be handed a guessed id of another client. Resumed
+  sessions keep their id.
 - macOS: shared tables (`Pam\Shared\Table`, and Nimbus's `SharedTableRateLimitStore` and
   `SharedTableMetricStore` built on it) no longer lose updates when workers or threads write
   the same stripe at once. A stripe's lock was recorded under a Darwin thread id, which is no

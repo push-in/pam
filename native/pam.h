@@ -109,6 +109,15 @@ int pam_php_dispatch_ws(
     char **output,
     size_t *output_length
 );
+/*
+ * WebSocket commands that PHP queued outside a WebSocket event (an HTTP
+ * handler emitting to a room), handed over by pam_native_ws_outbound() during
+ * the PHP call: a JSON array in the format pam_php_dispatch_ws() returns.
+ * Returns 1 and the oldest pending array (NUL-terminated, released with
+ * pam_php_string_free) or 0 when none is pending. Call it only after the PHP
+ * call returned, on the thread that runs PHP.
+ */
+int pam_php_take_ws_outbound(char **commands, size_t *length);
 typedef int64_t (*pam_cache_purge_handler)(const char *lines, size_t length);
 void pam_php_set_cache_purge_handler(pam_cache_purge_handler handler);
 /* Marks this worker as draining: PHP pam_draining() returns true from then on. */

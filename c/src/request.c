@@ -242,6 +242,7 @@ static void fail(pamc_request *r, int status, const char *message)
     bool streaming = r->streaming;
     if (cancel) {
         pam_php_cancel_http(r->id, r->id_length);
+        pamc_hook_after_php();
     }
     finish(r);
     if (transport != NULL) {
@@ -559,6 +560,7 @@ void pamc_request_resume_json(pamc_request *r, const char *result)
     call_enter(r);
     int status = pam_php_resume_http(r->id, r->id_length, r->body, r->body_length, result, strlen(result), &output, &output_length);
     call_exit();
+    pamc_hook_after_php();
     if (status != 0 || output == NULL) {
         free(output);
         check_engine();
@@ -703,6 +705,7 @@ void pamc_request_abandon(pamc_request *r)
     }
     if (r->park != PARK_QUEUED && r->park != PARK_BUDGET) {
         pam_php_cancel_http(r->id, r->id_length);
+        pamc_hook_after_php();
         disconnect_cancellations++;
         check_engine();
     }
@@ -1558,6 +1561,7 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
                                               encoded_length, in->body, in->body_length, &context, r->id, r->id_length,
                                               &output, &output_length);
     call_exit();
+    pamc_hook_after_php();
     free(encoded);
     pamc_clock_update();
     if (status != 0 || output == NULL) {
