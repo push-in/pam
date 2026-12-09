@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- With a WebSocket adapter (Redis Streams, NATS), every worker that holds a WebSocket session
+  drains it every `websocketAdapterPollMs` milliseconds (100 by default; `0`, or 10 and up;
+  `0` keeps the previous behavior). What other workers and nodes publish used to reach an
+  idle worker's sockets only at its next WebSocket event or heartbeat, up to
+  `websocketHeartbeatMs` (15 s) later. A broadcast from another worker to an idle socket took
+  11 s at the median and 15 s at p99 (20 broadcasts, `pam start --workers 2`); it now takes
+  97 ms and 101 ms. Without an adapter nothing changes and no timer runs.
+- A failing WebSocket adapter (Redis or NATS down) is logged and then skipped for a pause that
+  grows from 1 s to 30 s. It no longer fails the event that drained it, whose handler then did
+  not run and whose client got `error`, and a worker no longer goes through the adapter's
+  reconnect attempts at every event while it is down. An adapter message that this runtime
+  did not publish is skipped instead of failing the drain.
 - WebSocket emits made while PHP serves an HTTP request reach the sockets:
   `Server::to($room)->emit()`, `Server::emit()`, `Socket::emit()` and `Socket::close()` from a
   controller, a job run in the request or nimbus-broadcasting's `PamSocketBroadcaster`. They

@@ -564,6 +564,10 @@ namespace Pam\Internal {
 
         private static ?bool $nativeWsOutbound = null;
 
+        private static float $adapterPausedUntil = 0.0;
+
+        private static int $adapterFailures = 0;
+
         private static mixed $socketAuthenticator = null;
 
         private static ?Adapter $socketAdapter = null;
@@ -737,6 +741,7 @@ namespace Pam\Internal {
                 'websocketHeartbeatMs' => self::integerOption($options, 'websocketHeartbeatMs', 15_000),
                 'websocketTimeoutMs' => self::integerOption($options, 'websocketTimeoutMs', 45_000),
                 'websocketCompression' => self::booleanOption($options, 'websocketCompression', true),
+                'websocketAdapterPollMs' => self::adapterPollOption($options),
                 'exposeErrors' => self::booleanOption($options, 'exposeErrors', false),
                 'telemetryHeaders' => self::booleanOption($options, 'telemetryHeaders', false),
                 'accessLog' => self::booleanOption($options, 'accessLog', false),
@@ -867,6 +872,21 @@ namespace Pam\Internal {
             return $bytes > 0 ? intdiv($bytes, 4) : 0;
         }
 
+        /**
+         * How often a worker that holds a WebSocket session drains the adapter
+         * (milliseconds): 0, or 10 and up; 0 drains only on events and heartbeats.
+         *
+         * @param array<string, mixed> $options
+         */
+        private static function adapterPollOption(array $options): int
+        {
+            $value = $options['websocketAdapterPollMs'] ?? 100;
+            if (!is_int($value) || $value < 0 || ($value > 0 && $value < 10)) {
+                throw new \InvalidArgumentException('websocketAdapterPollMs must be 0 or at least 10.');
+            }
+            return $value;
+        }
+
         /** @param array<string, mixed> $options */
         private static function integerOption(
             array $options,
@@ -968,7 +988,15 @@ namespace Pam\Internal {
 
         public static function serverConfig(): string
         {
-            return json_encode(self::$server, JSON_THROW_ON_ERROR);
+            if (self::$server === null) {
+                return 'null';
+            }
+            // The adapter may be registered after listen(): the server reads
+            // this once the application script finished.
+            return json_encode(
+                self::$server + ['websocketAdapter' => self::$socketAdapter !== null],
+                JSON_THROW_ON_ERROR,
+            );
         }
 
         public static function runtimeInfo(): string
@@ -2582,46 +2610,65 @@ namespace Pam\Internal {
             ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
         }
 
+        /**
+         * Queues what other workers and nodes published to the adapter. A
+         * failing adapter (Redis or NATS down) is logged and then skipped for a
+         * pause that grows from 1 s to 30 s: the event that drains it still
+         * runs, and a worker that drains often (websocketAdapterPollMs) does
+         * not spend its time reconnecting.
+         */
         private static function drainAdapter(): void
         {
-            if (self::$socketAdapter === null) {
+            if (self::$socketAdapter === null || microtime(true) < self::$adapterPausedUntil) {
                 return;
             }
-            foreach (self::$socketAdapter->poll() as $message) {
-                $payload = json_decode($message['payload'], true, 64, JSON_THROW_ON_ERROR);
-                if (!is_array($payload)) {
-                    continue;
-                }
-                if (($payload['node'] ?? null) === self::$nodeId) {
-                    continue;
-                }
-                $channel = $message['channel'];
-                if ($channel === 'broadcast') {
-                    $event = $payload['event'] ?? null;
-                    if (!is_string($event) || $event === '') {
-                        continue;
+            try {
+                foreach (self::$socketAdapter->poll() as $message) {
+                    try {
+                        self::queueAdapterMessage($message['channel'], $message['payload']);
+                    } catch (\JsonException) {
+                        // not a payload of this runtime, or data JSON cannot carry: skip it
                     }
-                    self::queue(
-                        OutboundTarget::Broadcast,
-                        OutboundMessageKind::Event,
-                        array_keys(self::$connectedSockets),
-                        $event,
-                        $payload['data'] ?? null,
-                    );
-                } elseif (str_starts_with($channel, 'room:')) {
-                    $room = substr($channel, 5);
-                    $event = $payload['event'] ?? null;
-                    if (!is_string($event) || $event === '') {
-                        continue;
-                    }
-                    self::queue(
-                        OutboundTarget::Room,
-                        OutboundMessageKind::Event,
-                        array_keys(self::$rooms[$room] ?? []),
-                        $event,
-                        $payload['data'] ?? null,
-                    );
                 }
+                self::$adapterFailures = 0;
+            } catch (\Throwable $error) {
+                $pause = min(30, 2 ** min(5, self::$adapterFailures));
+                self::$adapterFailures++;
+                self::$adapterPausedUntil = microtime(true) + $pause;
+                \Pam\Observability\Telemetry::log('error', 'WebSocket adapter poll failed', [
+                    'exception' => $error::class,
+                    'message' => $error->getMessage(),
+                    'pauseSeconds' => $pause,
+                ]);
+            }
+        }
+
+        private static function queueAdapterMessage(string $channel, string $message): void
+        {
+            $payload = json_decode($message, true, 64, JSON_THROW_ON_ERROR);
+            if (!is_array($payload) || ($payload['node'] ?? null) === self::$nodeId) {
+                return;
+            }
+            $event = $payload['event'] ?? null;
+            if (!is_string($event) || $event === '') {
+                return;
+            }
+            if ($channel === 'broadcast') {
+                self::queue(
+                    OutboundTarget::Broadcast,
+                    OutboundMessageKind::Event,
+                    array_keys(self::$connectedSockets),
+                    $event,
+                    $payload['data'] ?? null,
+                );
+            } elseif (str_starts_with($channel, 'room:')) {
+                self::queue(
+                    OutboundTarget::Room,
+                    OutboundMessageKind::Event,
+                    array_keys(self::$rooms[substr($channel, 5)] ?? []),
+                    $event,
+                    $payload['data'] ?? null,
+                );
             }
         }
 

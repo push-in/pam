@@ -3,10 +3,12 @@
 declare(strict_types=1);
 
 /*
- * Shared app of the http/ws-http-emit* cases: HTTP handlers that emit to
- * WebSocket rooms, to one socket and to every socket of the worker. Each
- * welcome and each HTTP answer names the worker process (pid), so a client
- * knows which sockets live where the request ran.
+ * Shared app of the http/ws-http-emit* and http/ws-adapter-drain cases: HTTP
+ * handlers that emit to WebSocket rooms, to one socket and to every socket of
+ * the worker. Each welcome and each HTTP answer names the worker process
+ * (pid), so a client knows which sockets live where the request ran. A case's
+ * server.php may set $options (server options) and $adapter (a WebSocket
+ * adapter) before requiring this file.
  */
 
 use Pam\Http\Request;
@@ -15,8 +17,13 @@ use Pam\Http\Server;
 use Pam\WS\Socket;
 
 $port = (int) (getenv('PAM_PORT') ?: 3000);
+$options ??= [];
+$adapter ??= null;
 
 $ws = new \Pam\WS\Server();
+if ($adapter instanceof \Pam\WS\Adapter) {
+    $ws->adapter($adapter);
+}
 $ws->on('connection', static function (Socket $socket): void {
     $socket->emit('welcome', ['id' => $socket->id, 'pid' => getmypid()]);
     $socket->on('join', static function (string $room) use ($socket): void {
@@ -65,4 +72,4 @@ Server::create(static function (Request $request, Response $response) use ($ws):
         default:
             return $response->send('ok');
     }
-})->listen($port);
+})->listen($port, options: $options);

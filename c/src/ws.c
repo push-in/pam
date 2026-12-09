@@ -18,6 +18,10 @@
  *   Rust server dropped them.
  * - A resumed session replaces a live one with the same id (close 1000
  *   "session replaced").
+ * - With an adapter (Redis Streams, NATS), a worker that holds a session
+ *   drains it every websocketAdapterPollMs through a socket-less Tick, so what
+ *   other workers and nodes publish arrives without waiting for an event of
+ *   this worker's sockets or for a heartbeat (the Rust server's only drains).
  *
  * Design:
  * - Single threaded on the worker loop: one level-triggered watch and one
@@ -77,6 +81,8 @@ static struct {
     size_t resume_secret_length;
     uint64_t resume_ttl;
     unsigned workers;
+    bool adapter;             /* the application registered a WebSocket adapter */
+    uint64_t adapter_poll_ms; /* websocketAdapterPollMs; 0: drain only on events */
 } cfg = {
     .max_connections = 10000,
     .max_message = 1024 * 1024,
@@ -85,6 +91,7 @@ static struct {
     .timeout_ms = 45000,
     .compression = true,
     .resume_ttl = 86400,
+    .adapter_poll_ms = 100,
 };
 
 /* ---- buffers and queues ---- */
@@ -666,6 +673,63 @@ void pamc_ws_after_php(void)
     if (applied) {
         flush_dirty();
     }
+}
+
+/*
+ * PHP reads the adapter at the start of every event. A worker whose sockets
+ * are idle used to see its next event only at a heartbeat: while it holds a
+ * session, a timer runs a socket-less Tick, which holds a request slot like
+ * any event (a busy slot queues it once).
+ */
+static pamc_timer adapter_timer;
+static bool adapter_timer_ready, adapter_timer_armed, adapter_drain_queued;
+static pamc_slot_waiter adapter_waiter;
+
+static void drain_adapter_now(void)
+{
+    dispatch_now("", 0, EV_TICK, "", 0);
+    pamc_request_slot_release();
+    flush_dirty();
+}
+
+static void run_adapter_drain(pamc_slot_waiter *waiter)
+{
+    (void) waiter;
+    adapter_drain_queued = false;
+    drain_adapter_now();
+}
+
+static void on_adapter_timer(pamc_timer *timer);
+
+static void arm_adapter_timer(void)
+{
+    if (!cfg.adapter || cfg.adapter_poll_ms == 0 || session_count == 0 || adapter_timer_armed) {
+        return;
+    }
+    if (!adapter_timer_ready) {
+        pamc_timer_init(&adapter_timer, on_adapter_timer, NULL);
+        adapter_timer_ready = true;
+    }
+    adapter_timer_armed = pamc_timer_start(&adapter_timer, pamc_now_ms() + cfg.adapter_poll_ms);
+}
+
+static void on_adapter_timer(pamc_timer *timer)
+{
+    (void) timer;
+    adapter_timer_armed = false;
+    if (session_count == 0) {
+        return; /* the next session arms it again */
+    }
+    if (!adapter_drain_queued) {
+        if (pamc_request_slot_try()) {
+            drain_adapter_now();
+        } else {
+            adapter_drain_queued = true;
+            adapter_waiter.run = run_adapter_drain;
+            pamc_request_slot_wait(&adapter_waiter);
+        }
+    }
+    arm_adapter_timer();
 }
 
 static const jnode *member(const jnode *object, const char *key)
@@ -1360,6 +1424,7 @@ static void conn_start(ws_conn *c)
     c->session_open = true;
     session_count++;
     arm(c);
+    arm_adapter_timer();
     char *context = c->context;
     size_t context_length = c->context_length;
     c->context = NULL;
@@ -1805,6 +1870,12 @@ void pamc_ws_configure(const char *config_json, size_t length, const pamc_server
     cfg.resume_ttl = option_u64(root, "websocketResumeTtlSeconds", 86400);
     const jnode *compression = member(root, "websocketCompression");
     cfg.compression = compression == NULL || compression->type != J_FALSE;
+    const jnode *adapter = member(root, "websocketAdapter");
+    cfg.adapter = adapter != NULL && adapter->type == J_TRUE;
+    cfg.adapter_poll_ms = option_u64(root, "websocketAdapterPollMs", 100);
+    if (cfg.adapter_poll_ms != 0 && cfg.adapter_poll_ms < 10) {
+        cfg.adapter_poll_ms = 10;
+    }
     if (cfg.queue_capacity == 0) {
         cfg.queue_capacity = 1;
     }
@@ -1868,6 +1939,10 @@ void pamc_ws_configure(const char *config_json, size_t length, const pamc_server
 
 void pamc_ws_worker_stopping(void)
 {
+    if (adapter_timer_armed) {
+        pamc_timer_stop(&adapter_timer);
+        adapter_timer_armed = false;
+    }
     while (connections != NULL) {
         ws_conn *c = connections;
         if (c->state == WS_OPEN || c->state == WS_CLOSE_SENT) {
