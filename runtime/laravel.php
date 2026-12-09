@@ -468,6 +468,10 @@ namespace Pam\Laravel {
             $root->instance('request', $request);
             $sandbox->instance('request', $request);
             self::pointServicesAt($sandbox);
+            // release() forgets them after every request; this covers a
+            // request whose release() never ran (Octane flushes them when a
+            // request arrives).
+            self::forgetIdentity($sandbox);
 
             if (class_exists(\Illuminate\Pagination\PaginationState::class)) {
                 \Illuminate\Pagination\PaginationState::resolveUsing($sandbox);
@@ -481,14 +485,18 @@ namespace Pam\Laravel {
             LaravelRequest $request,
         ): void {
             try {
-                self::rollBackOpenTransactions($sandbox);
+                try {
+                    self::rollBackOpenTransactions($root, $sandbox);
 
-                $route = self::requestRoute($request);
-                if ($route instanceof \Illuminate\Routing\Route) {
-                    $route->flushController();
+                    $route = self::requestRoute($request);
+                    if ($route instanceof \Illuminate\Routing\Route) {
+                        $route->flushController();
+                    }
+                } finally {
+                    // The next client must never get this request's login,
+                    // session or cookies, whatever the cleanup above did.
+                    self::clearRequestState($sandbox);
                 }
-
-                self::clearRequestState($sandbox);
             } finally {
                 self::pointServicesAt($root);
                 self::clearRootState($root);
@@ -506,47 +514,87 @@ namespace Pam\Laravel {
          * after beginTransaction(), leaves one open on a connection every
          * request shares: the next requests, from any client, ran inside it,
          * read its uncommitted writes, and committed only savepoints, lost
-         * when the worker stopped. A connection whose rollback fails, because
-         * it was lost, is disconnected, and the next request reconnects at
-         * level 0. The warning names no SQL and no value.
+         * when the worker stopped. The warning names no SQL and no value.
+         *
+         * A rollback can fail: the connection was lost, or an after-rollback
+         * callback threw. Nothing of that may stop the cleanup that follows.
+         * The connection is purged, so the next request connects again at
+         * level 0; its transaction manager is detached first, because
+         * Laravel 13's disconnect() runs the rollback callbacks again. A new
+         * manager then replaces the one every connection shares, which still
+         * holds the abandoned transaction: its after-commit callbacks would
+         * run on the next commit. Only then does the failure go to the
+         * application's exception handler, which may itself use the database.
          */
-        private static function rollBackOpenTransactions(LaravelApplication $application): void
-        {
-            if (!$application->resolved('db')) {
+        private static function rollBackOpenTransactions(
+            LaravelApplication $root,
+            LaravelApplication $sandbox,
+        ): void {
+            if (!$sandbox->resolved('db')) {
                 return;
             }
-            $database = self::resolvedObject($application, 'db');
+            $database = self::resolvedObject($sandbox, 'db');
             if (!$database instanceof \Illuminate\Database\DatabaseManager) {
                 return;
             }
+            $failures = [];
             foreach ($database->getConnections() as $name => $connection) {
                 $levels = $connection->transactionLevel();
                 if ($levels < 1) {
                     continue;
                 }
+                $failure = '';
                 try {
                     $connection->rollBack(0);
-                } catch (\Throwable) {
-                    // disconnect() ends the session, and the transaction with
-                    // it, at level 0. The transaction's after-commit callbacks
-                    // go too, which Laravel 12's disconnect() leaves pending.
-                    $connection->disconnect();
-                    $transactions = $application->bound('db.transactions')
-                        ? $application->make('db.transactions')
-                        : null;
-                    $configured = $connection->getName();
-                    if (
-                        $transactions instanceof \Illuminate\Database\DatabaseTransactionsManager
-                        && is_string($configured)
-                    ) {
-                        $transactions->rollback($configured, 0);
+                } catch (\Throwable $error) {
+                    $connection->unsetTransactionManager();
+                    try {
+                        $database->purge($name);
+                    } catch (\Throwable) {
+                        // Without its manager, disconnect() only drops the PDO
+                        // handles; the connection is forgotten either way.
                     }
+                    $failures[] = $error;
+                    $failure = sprintf('; the rollback failed (%s), so the connection was closed', $error::class);
                 }
                 error_log(sprintf(
-                    'pam laravel: rolled back %d open transaction level(s) left by a request on connection %s',
+                    'pam laravel: rolled back %d open transaction level(s) left by a request on connection %s%s',
                     $levels,
                     $name,
+                    $failure,
                 ));
+            }
+            if ($failures === []) {
+                return;
+            }
+            if ($sandbox->bound('db.transactions')) {
+                $transactions = new \Illuminate\Database\DatabaseTransactionsManager();
+                $root->instance('db.transactions', $transactions);
+                $sandbox->instance('db.transactions', $transactions);
+                foreach ($database->getConnections() as $connection) {
+                    $connection->setTransactionManager($transactions);
+                }
+            }
+            foreach ($failures as $error) {
+                self::report($sandbox, $error);
+            }
+        }
+
+        /**
+         * A failure in the cleanup after a request goes to the application's
+         * exception handler, as one inside the request would.
+         */
+        private static function report(LaravelApplication $application, \Throwable $error): void
+        {
+            try {
+                if ($application->bound(\Illuminate\Contracts\Debug\ExceptionHandler::class)) {
+                    $handler = $application->make(\Illuminate\Contracts\Debug\ExceptionHandler::class);
+                    if ($handler instanceof \Illuminate\Contracts\Debug\ExceptionHandler) {
+                        $handler->report($error);
+                    }
+                }
+            } catch (\Throwable) {
+                // The warning on standard error still names the failure.
             }
         }
 
@@ -750,15 +798,14 @@ namespace Pam\Laravel {
             }
         }
 
-        private static function clearRequestState(LaravelApplication $application): void
+        /**
+         * What identifies a request's visitor on services every request
+         * shares: the user each auth guard holds, the session store's
+         * attributes and id, and the cookies queued on the jar (Octane's
+         * FlushAuthenticationState, FlushSessionState and FlushQueuedCookies).
+         */
+        private static function forgetIdentity(LaravelApplication $application): void
         {
-            if ($application->resolved('view')) {
-                $view = self::resolvedObject($application, 'view');
-                if (method_exists($view, 'flushState')) {
-                    $view->flushState();
-                }
-            }
-
             if ($application->resolved('cookie')) {
                 $cookies = self::resolvedObject($application, 'cookie');
                 if (method_exists($cookies, 'flushQueuedCookies')) {
@@ -781,7 +828,7 @@ namespace Pam\Laravel {
                             // StartSession has already persisted the attributes.
                             // Clear only the reusable Store object so a request
                             // without a cookie cannot inherit the prior session,
-                            // nor its id (Octane's FlushSessionState).
+                            // nor its id.
                             $session->flush();
                             if (method_exists($session, 'regenerate')) {
                                 $session->regenerate();
@@ -790,6 +837,18 @@ namespace Pam\Laravel {
                     }
                 }
             }
+        }
+
+        private static function clearRequestState(LaravelApplication $application): void
+        {
+            if ($application->resolved('view')) {
+                $view = self::resolvedObject($application, 'view');
+                if (method_exists($view, 'flushState')) {
+                    $view->flushState();
+                }
+            }
+
+            self::forgetIdentity($application);
 
             if ($application->resolved('db')) {
                 $database = self::resolvedObject($application, 'db');

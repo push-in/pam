@@ -18,9 +18,13 @@
   requests, from any client, ran inside that transaction: they read its uncommitted rows, and
   their own commits only released savepoints, so what they wrote was lost when the worker
   stopped. The log gets a warning that names the connection, with no SQL and no value. When the
-  rollback fails because the connection was lost, the worker disconnects it, and the next
-  request reconnects. Applications with `pushinbr/pam-laravel` and its state guard on (the
-  default) were not affected. PAM 2.2.28 and 2.2.29 are affected.
+  rollback fails (the connection was lost, or an after-rollback callback threw), the failure goes
+  to the application's exception handler and into the warning, the worker closes the
+  connection, the next request reconnects, and the transaction's after-commit work never runs.
+  The reset of the visitor's login, session and queued cookies does not depend on the rollback,
+  and the worker also does it when a request arrives, as Laravel Octane does, so a request whose
+  cleanup never ran leaves nothing to the next visitor. Applications with `pushinbr/pam-laravel`
+  and its state guard on (the default) were not affected. PAM 2.2.28 and 2.2.29 are affected.
 - A Laravel application served by `pam.php` runs after-commit work after the commit again.
   Once a request had opened a database connection, the connection kept that request's
   transaction manager, and every later request asked a new one. Their after-commit events

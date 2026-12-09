@@ -102,16 +102,21 @@ transaction manager. Cookies queued without a path or domain take them from
    `Application` or `Container` all resolve to it;
 3. points the kernel, router, events, Bus pipeline, Eloquent, managers, facades,
    validator/translator, authorization gate, pipeline hub, notification channels
-   and scoped bindings at that sandbox, and starts the translator and Carbon in
-   the configured locale;
+   and scoped bindings at that sandbox, starts the translator and Carbon in the
+   configured locale, and forgets the auth guards' users, the session store and
+   the queued cookies, so a request whose cleanup never ran leaves nothing to
+   this one;
 4. handles the Laravel request and converts status, repeated headers, cookies and body;
 5. streams `StreamedResponse` and `BinaryFileResponse` incrementally through the bounded native queue, including `Range` and `HEAD` semantics;
 6. terminates the Laravel request after the response finishes or is cancelled;
 7. flushes what the request left on shared services:
    - transactions the request left open, rolled back with a warning that names
      the connection (`pam laravel: rolled back 1 open transaction level(s) left
-     by a request on connection mysql`); a connection whose rollback fails is
-     disconnected, and the next request reconnects;
+     by a request on connection mysql`). When the rollback fails (a lost
+     connection, an after-rollback callback that throws), the exception goes to
+     the application's exception handler, the warning names its class, the
+     connection is closed and the next request reconnects, and the
+     transaction's after-commit work never runs. The steps below run anyway;
    - request facades, controllers and scoped bindings;
    - auth guards, including a guard resolved at boot;
    - queued cookies, and the session store's attributes and id;
@@ -123,7 +128,7 @@ transaction manager. Cookies queued without a path or domain take them from
 8. destroys the sandbox and restores the root application.
 
 This model protects framework state between requests, and follows the request
-listeners of Laravel Octane. Two differences remain:
+listeners of Laravel Octane. What it does not reset:
 
 - The `array` cache store keeps its entries for the life of the worker, and every
   request the worker serves shares them: a value one request stores there is read
@@ -132,6 +137,16 @@ listeners of Laravel Octane. Two differences remain:
   to one request on the request, in `once()` or in a scoped binding.
 - Props shared with `Inertia::share()` on a factory the application resolved at
   boot stay shared.
+- What a request registers on a service the worker resolved at boot stays for
+  every later request, as under Octane: a `Gate::before()` or `Gate::define()`
+  callback, a value passed to `View::share()`. Register them in a service
+  provider.
+- A transaction opened outside Laravel's transaction counter (a raw `BEGIN`
+  statement, `DB::getPdo()->beginTransaction()`) is not detected, so it is not
+  rolled back.
+- The rollback runs after the request terminates: what terminating callbacks
+  (Telescope, Pulse, an audit log) wrote on the same connection inside the
+  abandoned transaction is rolled back with it.
 
 Application code must still
 avoid retaining a request, user, tenant or response in global/static state, or on

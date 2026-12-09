@@ -326,6 +326,29 @@ Route::get('/transaction', static fn (): array => [
     'values' => DB::table('pam_items')->orderBy('id')->pluck('value')->all(),
 ]);
 
+// A transaction left open with work for its commit, and an after-rollback
+// callback that throws: the rollback after the request fails, and the
+// abandoned transaction's after-commit work must never run, not even when a
+// later request commits on the same connection.
+Route::post('/transaction/abandoned', static function (): array {
+    Cache::forget('pam_abandoned_after_commit');
+    DB::beginTransaction();
+    DB::afterCommit(static function (): void {
+        Cache::put('pam_abandoned_after_commit', 'ran');
+    });
+    DB::afterRollBack(static function (): never {
+        throw new RuntimeException('The after-rollback callback failed.');
+    });
+
+    return ['level' => DB::transactionLevel()];
+});
+
+Route::post('/transaction/committed-after-abandoned', static function (): array {
+    DB::transaction(static fn (): int => DB::table('pam_items')->count());
+
+    return ['abandoned_after_commit' => Cache::get('pam_abandoned_after_commit')];
+});
+
 // Every request's database connections report their transactions to the
 // manager that after-commit events wait on: an event dispatched in a
 // transaction reaches its listeners once that transaction commits, and never

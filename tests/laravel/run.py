@@ -825,10 +825,95 @@ def leaves_transactions_open_then_commits(database):
         pam.stop()
         warnings = [line for line in pam.log.read_text(errors="replace").splitlines() if "rolled back" in line]
         expected = f"pam laravel: rolled back 1 open transaction level(s) left by a request on connection {connection}"
+        lost = f"{expected}; the rollback failed (PDOException), so the connection was closed"
         check(
-            len(warnings) == 3 and all(line.endswith(expected) for line in warnings),
+            len(warnings) == 3
+            and all(line.endswith(expected) for line in warnings[:2])
+            and warnings[2].endswith(lost),
             f"one warning per transaction left open, with no SQL and no value: {warnings}",
         )
+
+
+def cancel_request(port, path, after):
+    # The client leaves while the handler waits: the worker cancels the request.
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+        stream.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+        time.sleep(after)
+
+
+def forgets_the_previous_visitor_whatever_a_request_leaves():
+    # A request leaves its visitor's login (the guard), session and queued
+    # cookies on services every request of the worker shares. The next
+    # visitor, with no cookie, must get none of them, whatever the request
+    # left: an open transaction, one whose after-rollback callback throws (the
+    # rollback after the request fails, which skipped the reset), or a
+    # cancelled request whose cleanup waits again. pam-laravel's state guard
+    # and query listener stay off, as in an app without pam-laravel.
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        for left in ("throwing-rollback", "transaction", "cancelled"):
+            signed_in = None
+            if left == "cancelled":
+                cancel_request(port, f"/identity/sign-in/{left}", 0.5)
+            else:
+                signed_in = request(port, "GET", f"/identity/sign-in/{left}")
+            nxt = request(port, "GET", "/identity")
+            check(nxt.startswith("HTTP/1.1 200"), f"after {left}: {nxt}")
+            check(
+                '{"user":null,"owner":null}' in nxt,
+                f"after a request that left {left}, the next visitor got its login or session: {nxt}",
+            )
+            check(
+                not any(cookie.startswith("pam_remember=") for cookie in response_cookies(nxt)),
+                f"after a request that left {left}, the next visitor got its queued cookie: {nxt}",
+            )
+            # The cleanup's failure is not the visitor's: the response stands.
+            if signed_in is not None:
+                check(signed_in.startswith("HTTP/1.1 200"), f"{left}: {signed_in}")
+                check(
+                    any(cookie.startswith("pam_remember=") for cookie in response_cookies(signed_in)),
+                    f"{left}: the visitor who signed in should get the queued cookie: {signed_in}",
+                )
+        pam.stop()
+        log = pam.log.read_text(errors="replace")
+        warnings = [line for line in log.splitlines() if "rolled back" in line]
+        expected = "pam laravel: rolled back 1 open transaction level(s) left by a request on connection sqlite"
+        check(
+            len(warnings) == 2
+            and warnings[0].endswith(f"{expected}; the rollback failed (RuntimeException), so the connection was closed")
+            and warnings[1].endswith(expected),
+            f"one warning per transaction left open, naming a failed rollback: {warnings}",
+        )
+        # The application's exception handler (LOG_CHANNEL=stderr) reports it.
+        check(
+            "The after-rollback callback failed." in log,
+            "the failed rollback should reach the application's exception handler",
+        )
+        # The cancelled request ran: it signed in and waited until its client left.
+        check("was cancelled" in log, "the signed-in request should be cancelled while it waits")
+
+
+def never_runs_the_after_commit_work_of_an_abandoned_transaction():
+    # The transaction manager every connection shares keeps the abandoned
+    # transaction when its rollback fails: its after-commit work ran on the
+    # next commit, in another client's request.
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        abandoned = request(port, "POST", "/api/transaction/abandoned")
+        for attempt in ("first", "second"):
+            committed = request(port, "POST", "/api/transaction/committed-after-abandoned")
+            check(
+                '{"abandoned_after_commit":null}' in committed,
+                f"the {attempt} commit after an abandoned transaction ran its after-commit work: {committed}",
+            )
+        check(abandoned.startswith("HTTP/1.1 200"), abandoned)
+        pam.stop()
 
 
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
@@ -936,6 +1021,8 @@ SCENARIOS = [
     persists_every_visitors_session,
     delivers_after_commit_events_only_after_the_commit,
     rolls_back_the_transactions_a_request_leaves_open,
+    forgets_the_previous_visitor_whatever_a_request_leaves,
+    never_runs_the_after_commit_work_of_an_abandoned_transaction,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
 ]
