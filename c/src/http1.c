@@ -1020,6 +1020,56 @@ static bool has_token(const char *value, size_t length, const char *token)
     return false;
 }
 
+/*
+ * The request-target forms of RFC 9112 section 3.2 that reach PHP:
+ * - origin-form, "/path?query": as it is;
+ * - asterisk-form, "*": with OPTIONS only (section 3.2.4);
+ * - absolute-form, "http://authority/path?query" or "https://...", in any
+ *   case: its path and query ("/" when the path is empty), while the Host
+ *   header still names the host, as in the Rust runtime (hyper). The "/" of
+ *   an empty path takes the place of the authority's last byte, which
+ *   nothing reads after this;
+ * - anything else is refused (400): authority-form, "@host/x", ".suffix/x",
+ *   ":port/x", a bare word, another scheme. PHP and applications build the
+ *   URL as scheme://Host + target, so such a target would choose its host or
+ *   port ("@evil.example/x" after "app.test" is the host evil.example).
+ */
+static bool request_target_form(const char *method, size_t method_length, char **target, size_t *length)
+{
+    char *value = *target;
+    size_t size = *length;
+    if (value[0] == '/') {
+        return true;
+    }
+    if (size == 1 && value[0] == '*') {
+        return method_length == 7 && memcmp(method, "OPTIONS", 7) == 0;
+    }
+    size_t authority;
+    if (size >= 7 && strncasecmp(value, "http://", 7) == 0) {
+        authority = 7;
+    } else if (size >= 8 && strncasecmp(value, "https://", 8) == 0) {
+        authority = 8;
+    } else {
+        return false;
+    }
+    size_t path = authority;
+    while (path < size && value[path] != '/' && value[path] != '?' && value[path] != '#') {
+        path++;
+    }
+    if (path == authority) {
+        return false; /* no host: "http:///x" */
+    }
+    if (path < size && value[path] == '/') {
+        *target = value + path;
+        *length = size - path;
+    } else {
+        value[path - 1] = '/';
+        *target = value + path - 1;
+        *length = size - path + 1;
+    }
+    return true;
+}
+
 /* hyper's is_chunked_(): chunked is the final transfer coding. */
 static bool last_coding_is_chunked(const char *value, size_t length)
 {
@@ -1357,6 +1407,10 @@ static void connection_try_parse(connection *c)
         }
         if (target_length > HYPER_MAX_URI) {
             protocol_error(c, 414);
+            break;
+        }
+        if (!request_target_form(start, method_length, &target, &target_length)) {
+            protocol_error(c, 400);
             break;
         }
         int minor = space2[8] - '0';

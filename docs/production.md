@@ -79,7 +79,6 @@ partir do código-fonte precisa do SDK PHP Embed.
 ```bash
 pam composer install --no-dev --classmap-authoritative
 pam doctor
-pam production certify
 pam start index.php \
   --workers 8 \
   --max-requests 10000000 \
@@ -89,6 +88,10 @@ pam start index.php \
   --restart-backoff 100 \
   --admin-address 127.0.0.1:3010
 ```
+
+Num projeto PAM Native, rode também `pam production certify` antes do build: é a
+certificação de produção do pacote `pushinbr/pam-native`. Um app de servidor não
+tem esse comando, e ele responde `PAM-E005`.
 
 Para Laravel, o entrypoint gerado é `pam.php`:
 
@@ -133,7 +136,8 @@ master.
 - `PAM_PREFORK=0` volta a iniciar cada worker com `exec`, cada um com o próprio
   OPcache.
 - `PAM_BALANCE=0` desliga só o balanceamento de conexões.
-- Em `ps`, os workers aparecem como filhos do processo `pam __zygote`.
+- Em `ps`, o zygote aparece com a mesma linha de comando do master (`pam start …`;
+  no Linux x86_64, com o nome de processo `pam-engine`), e os workers como filhos dele.
 - Se o zygote morrer, os workers da geração morrem junto e o master os recria com
   `exec`, sem compartilhar OPcache, até o próximo reload.
 - Conexões TLS terminadas pelo próprio Pam ainda não são balanceadas.
@@ -174,7 +178,8 @@ O Pam trata de forma genérica o que não pode atravessar o `fork`:
   (`/proc/self/fd/N`) e ganha offset e `flock` próprios. A saída do processo
   fica de fora: as constantes `STDOUT`/`STDERR` e um `php://stdout` ou
   `php://stderr` aberto no boot são cópias dos fds 1 e 2 e continuam dividindo
-  o offset com eles, então `pam start app.php > app.log 2>&1` não perde linhas.
+  o offset com eles, então `pam start app.php > app.log 2>&1` não perde linhas
+  (desde a 2.2.30; na 2.2.29 use `>>`, journald ou `StandardOutput=append:`).
   Um log que a própria aplicação abre no boot deve usar modo de anexar (`'a'`,
   como o Monolog e o Laravel já fazem): sem `O_APPEND`, cada worker escreve do
   próprio offset, por cima das linhas dos outros.
@@ -372,7 +377,9 @@ modo 0600) enquanto lê o corpo; nada é mantido em memória além de um buffer 
 `$_FILES` vazios, como no PHP-FPM; o Laravel responde `413`). `php://input` fica
 vazio para multipart. Os arquivos são registrados para `is_uploaded_file()` e
 `move_uploaded_file()` e apagados ao fim da requisição se a aplicação não os
-moveu. Um upload de 1 GB funciona com o `memory_limit` padrão de 128M.
+moveu. Um upload de 1 GB funciona com o `memory_limit` padrão de 128M, desde que
+`upload_max_filesize` e `post_max_size` (padrão 2M e 8M) estejam acima do
+tamanho: defina os dois num `.ini` de um diretório em `PAM_PHP_INI_SCAN_DIR`.
 `maxBodyBytes` limita só corpos mantidos em memória (JSON, formulários
 urlencoded, corpos crus) e não se aplica a multipart.
 
@@ -418,8 +425,9 @@ No listener da aplicação, cada worker também responde `metricsPath` (padrão 
 para peers de loopback sem `X-Forwarded-For`, `Forwarded` ou `X-Real-IP` (um proxy reverso na
 mesma máquina não conta como acesso local). Para um Prometheus em outra máquina, configure `metricsToken` (ou
 `PAM_METRICS_TOKEN`) e envie `Authorization: Bearer <token>`; `metricsPublic => true` (ou
-`PAM_METRICS_PUBLIC=1`) volta ao comportamento antigo, aberto a qualquer peer. Sem permissão, o
-caminho segue para a aplicação como qualquer outra rota.
+`PAM_METRICS_PUBLIC=1`) volta ao comportamento antigo, aberto a qualquer peer. Com `metricsToken`
+configurado, o Bearer passa a ser exigido também de peers de loopback. Sem permissão, o caminho
+segue para a aplicação como qualquer outra rota.
 
 Os três probes preservam os campos históricos `healthy`, `generation`,
 `desiredWorkers`, `readyWorkers` e `workers`, agora com `schemaVersion: 1`,
@@ -437,9 +445,12 @@ conteúdo acima do limite e aceita no máximo um newline final; definir as duas
 fontes ao mesmo tempo falha. Quando o
 token existe, todos os endpoints exigem `Authorization: Bearer`; `pam top` lê o
 mesmo ambiente e envia o header automaticamente. O master armazena somente o
-SHA-256 para comparação em tempo constante e remove a variável do ambiente dos
-workers PHP. Injete o segredo pelo gerenciador do orquestrador, nunca no código,
-imagem ou argumentos do processo. O control plane é HTTP: em tráfego entre hosts,
+SHA-256 para comparação em tempo constante e tira a variável do ambiente que o PHP
+vê (`getenv()`, `$_ENV`, `$_SERVER`). Os workers e o zygote são forks do master,
+porém, e o `/proc/self/environ` deles ainda traz o valor de `PAM_ADMIN_TOKEN`; com
+`PAM_ADMIN_TOKEN_FILE`, nenhum processo tem o token no ambiente. Prefira o arquivo
+também fora de container. Injete o segredo pelo gerenciador do orquestrador, nunca
+no código, imagem ou argumentos do processo. O control plane é HTTP: em tráfego entre hosts,
 termine TLS/mTLS num sidecar ou use um túnel privado; o Bearer não substitui
 confidencialidade de transporte. Restrinja também a rede administrativa. A readiness da
 aplicação pode complementar, mas não substituir, `/ready`. Métricas importantes:
@@ -466,7 +477,7 @@ aplicação pode complementar, mas não substituir, `/ready`. Métricas importan
 - RSS, memória/peak PHP e Fibers;
 - labels de worker, geração e PID.
 
-O executor observa o canal pertencente à requisição HTTP. Quando Hyper descarta
+O executor observa o canal pertencente à requisição HTTP. Quando o runtime descarta
 esse canal após a desconexão, PAM derruba imediatamente o future em andamento;
 o guard da dispatch cancela a Fiber e libera operações nativas associadas, em
 vez de consumir o restante de `requestTimeoutMs`. O PHP recebe
@@ -708,7 +719,8 @@ segurança e o que configurar antes de expor a aplicação.
   quando houver mais de um worker/nó. Sem adapter, um emit feito numa requisição
   HTTP só chega aos sockets do worker que atendeu essa requisição. Com adapter,
   cada worker que tem uma sessão aberta lê o adapter a cada `websocketAdapterPollMs`
-  (padrão 100 ms; `0` desliga e o worker só lê em eventos e no heartbeat). Se o
+  (padrão 100 ms; `0` desliga e o worker só lê em eventos e no heartbeat; desde a
+  2.2.30, antes o worker só lia em eventos e no heartbeat). Se o
   Redis ou o NATS cair, o worker registra o erro e pausa a leitura e a publicação
   por 1 s a 30 s, sem falhar os eventos dos sockets nem o `emit()`. Nesse
   intervalo, os eventos chegam só aos sockets do próprio worker, e a linha
@@ -770,10 +782,13 @@ o usa como `storage_path()`. O código e `bootstrap/cache` permanecem somente
 leitura durante a execução; gere caches e o manifesto de pacotes na etapa de
 deploy, antes de iniciar ou recarregar o serviço.
 
-A imagem multi-stage pode receber a aplicação por uma imagem derivada:
+O `Dockerfile` da raiz do repositório `push-in/pam` gera a imagem do runtime. Não há
+imagem publicada com esse nome: gere-a a partir da tag da versão que você usa, por
+exemplo `git checkout v2.2.29 && docker build -t pam-runtime:2.2.29 .`. A imagem
+multi-stage pode então receber a aplicação por uma imagem derivada:
 
 ```dockerfile
-FROM pam-runtime:1.0.3
+FROM pam-runtime:2.2.29
 COPY --chown=10001:10001 . /app
 CMD ["start", "index.php", "--workers", "4", "--admin-address", "0.0.0.0:3010"]
 ```
@@ -787,7 +802,7 @@ Para PAM Octane, use o Artisan como entrypoint do worker e mantenha tanto a
 porta HTTP quanto o control plane explícitos:
 
 ```dockerfile
-FROM pam-runtime:1.0.3
+FROM pam-runtime:2.2.29
 COPY --chown=10001:10001 . /app
 CMD ["start", "artisan", "--workers", "4", "--max-requests", "100000", \
      "--admin-address", "0.0.0.0:3010", "--", \
@@ -822,8 +837,9 @@ as bibliotecas privadas de `lib/`. O `bin/pam-run` do bundle exporta `PHPRC`,
 launcher da distribuição; `PAM_PHP_INI_SCAN_DIR` acrescenta diretórios), e o
 manifesto registra `phpIni`, `phpIniScanDirs`, `phpExtensionDir` e o SHA-256 de
 todos os arquivos. O host ainda precisa ter ABI Linux compatível; para eliminar
-também essa variação, prefira a imagem. Execute `pam doctor` dentro do artefato
-final.
+também essa variação, prefira a imagem. O bundle não leva o CLI: rode `pam doctor`
+no projeto, antes do `pam build`, e confira o artefato final subindo a aplicação
+num ambiente limpo, por exemplo `env -i HOME=/tmp/pam-smoke PATH=/usr/bin:/bin dist/bin/pam-run`.
 
 ## Diagnóstico operacional
 
@@ -837,6 +853,11 @@ pam connections index.php
 pam profile index.php
 PAM_TRACE=1 pam trace index.php
 ```
+
+`pam profile` e `pam trace` carregam o script e imprimem o mesmo snapshot do
+`pam diagnostics`, do processo que acabou de subir. Eles não atendem requisições,
+então o ring buffer de eventos sai vazio (`events: []`). Para observar um servidor
+em produção, use `pam top` e o `/diagnostics` do control plane enquanto ele roda.
 
 `pam top` inclui as séries de cluster, pool e worker. Por padrão, lag atual de
 worker igual ou superior a 10 ms recebe marcador textual `[warn]` além da cor,
@@ -917,9 +938,9 @@ de persistência/ack no domínio, não apenas do socket em memória.
 
 Os listeners `SO_REUSEPORT` pertencem ao master e passam de uma geração à seguinte
 (veja [Reciclagem sem perda](#reciclagem-sem-perda-make-before-break)), então o
-reload não reseta conexões na fila do kernel. `tests/cluster.rs`
-(`reloads_under_load_without_failed_requests`) recarrega o cluster três vezes sob
-carga sem retry e exige zero falhas.
+reload não reseta conexões na fila do kernel. O teste de contrato
+`reloads_under_load_without_failed_requests` (`tests/contracts/cluster.py`)
+recarrega o cluster sob carga sem retry e exige zero falhas.
 
 Durante o drain, PHP vê `pam_draining() === true`: a readiness da aplicação
 (`Nimbus\Health\HealthEndpoints`) responde 503 enquanto as requisições em andamento

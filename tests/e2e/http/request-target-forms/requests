@@ -1,0 +1,7 @@
+# Only origin-form, absolute-form (http/https) and "OPTIONS *" reach PHP;
+# absolute-form arrives as its path, and any other target is a 400.
+SCRIPT test.py
+
+# The worker still answers afterwards.
+GET /after?a=1
+status 200
