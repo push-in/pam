@@ -6,6 +6,7 @@ namespace Nimbus\Tests\Database;
 
 use Arcano\ORM\SchemaInterface;
 use Arcano\Schema\Compiler;
+use Composer\InstalledVersions;
 use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Database\ArcanoManager;
 use Nimbus\Database\ArcanoMigrationManager;
@@ -76,9 +77,16 @@ final class ArcanoSchemaTest extends TestCase
         // The second line names the installed versions of the packages that generate it.
         $header = explode("\n", (string) file_get_contents($cache))[1];
         self::assertMatchesRegularExpression('~^// arcano-schema pushinbr/arcano@\S+ pushinbr/nimbus@\S+$~', $header);
+        // Taken from Composer, not a constant: a fingerprint that never changes would keep any cache.
+        $arcano = InstalledVersions::getReference('pushinbr/arcano') ?? InstalledVersions::getPrettyVersion('pushinbr/arcano');
+        self::assertIsString($arcano);
+        self::assertStringContainsString(' pushinbr/arcano@' . $arcano . ' ', $header);
 
-        // Without refresh the cache is trusted as it is.
+        // Without refresh the cache is trusted as it is, even older than every entity file:
+        // the entities are not looked at.
         file_put_contents($cache, "<?php\n{$header}\n\nreturn ['cached' => []];\n");
+        touch($cache, 1);
+        clearstatcache();
         self::assertSame(['cached' => []], (new ArcanoSchemaCompiler(self::ENTITIES, $cache, refresh: false))->schema($databases->manager()));
 
         // Other versions of arcano or nimbus may generate another schema: rebuilt, refresh or not.
