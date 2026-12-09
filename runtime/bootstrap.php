@@ -341,6 +341,17 @@ namespace Pam\Http {
             \Pam\Internal\Runtime::listen($port, $host, $options);
         }
     }
+
+    /**
+     * Thrown into a request when its client disconnects, where the request waits (I/O,
+     * `Pam\Async\delay()`). Catch it to tell a client that left from a handler that failed.
+     * Cleanup that waits again (in a finally, a catch or a destructor) gets it again at each
+     * wait, so I/O after a disconnect is best effort; after 64 of them the runtime drops the
+     * request and PHP force-closes its Fiber.
+     */
+    class RequestCancelled extends \RuntimeException
+    {
+    }
 }
 
 namespace Pam\WS {
@@ -510,7 +521,8 @@ namespace Pam\Internal {
         case Raw = 5;
     }
 
-    final class HttpRequestCancelled extends \RuntimeException
+    /** The runtime's own cancellation; code outside the runtime catches `Pam\Http\RequestCancelled`. */
+    final class HttpRequestCancelled extends \Pam\Http\RequestCancelled
     {
     }
 
@@ -539,6 +551,9 @@ namespace Pam\Internal {
 
     final class Runtime
     {
+        /** How many waits of a cancelled request's cleanup are cancelled before it is dropped. */
+        private const CANCEL_ATTEMPTS = 64;
+
         /** @var array<string, array<string, callable>> */
         private static array $routes = [];
 
@@ -1202,11 +1217,22 @@ namespace Pam\Internal {
             }
 
             if ($dispatch->fiber->isSuspended()) {
-                self::advanceHttpDispatch(
-                    $dispatch,
-                    new HttpRequestCancelled("HTTP dispatch {$requestId} was cancelled."),
-                );
-                return;
+                // The server forgets the request after this call, so nothing would resume a
+                // Fiber that suspends again while it unwinds (I/O in a finally, a catch or a
+                // destructor: a lock release, a session write, a rollback). Cancel those
+                // waits too, so cleanup fails fast and the Fiber ends here.
+                for ($attempt = 0; $attempt < self::CANCEL_ATTEMPTS; $attempt++) {
+                    self::advanceHttpDispatch(
+                        $dispatch,
+                        new HttpRequestCancelled("HTTP dispatch {$requestId} was cancelled."),
+                    );
+                    if ($dispatch->fiber->isTerminated()) {
+                        return;
+                    }
+                }
+                // Code that keeps catching the cancellation and waiting: forget the request.
+                // PHP force-closes the Fiber with its last reference, and a suspension there
+                // throws instead of waiting.
             }
 
             unset(self::$httpDispatches[$requestId]);
