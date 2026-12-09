@@ -131,6 +131,9 @@ jobs:
               # static x86_64 engine uses PHP's own, newer database (ADR 0014).
               if test "${PAM_TARGET}" = linux-aarch64; then
                 grep -Fx timezonedb clean-host/loaded-modules.txt
+              elif grep -Fx timezonedb clean-host/loaded-modules.txt; then
+                echo "the static x86_64 engine carries the PECL timezonedb again" >&2
+                exit 1
               fi
               ;;
             *) test ! -s clean-host/module-load.stderr ;;
@@ -143,6 +146,11 @@ jobs:
             '$modules = get_loaded_extensions(); sort($modules, SORT_STRING); echo implode(PHP_EOL, $modules), PHP_EOL;' \
             >clean-host/baseline-modules.txt 2>/dev/null
           missing=$(comm -23 <(LC_ALL=C sort -u clean-host/baseline-modules.txt) <(LC_ALL=C sort -u clean-host/loaded-modules.txt))
+          # Dropped on purpose: the static x86_64 engine uses PHP's own timezone
+          # database since 2.2.31 (ADR 0014; the check above keeps it out).
+          if test "${PAM_TARGET}" = linux-x86_64; then
+            missing=$(printf '%s\n' "${missing}" | grep -Fvx -e timezonedb -e '' || true)
+          fi
           if test -n "${missing}"; then
             printf 'modules of the previous release missing from the candidate:\n%s\n' "${missing}" >&2
             exit 1
