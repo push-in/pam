@@ -784,6 +784,42 @@ def keeps_three_visitors_sessions_apart(driver):
         pam.stop()
 
 
+def keeps_flashed_data_for_the_next_request():
+    # redirect()->with() (and session()->flash()) keep a status message for the
+    # next request of the same visitor only. A visitor who already had a
+    # session (any page before the redirect) lost it: the next request never
+    # saw it. Checked with every session driver and without pam-laravel's
+    # state guard, as in `pam init --template laravel`.
+    failures = []
+    for driver in ("database", "file", "cookie"):
+        try:
+            with LaravelProcess(
+                session_driver=driver,
+                extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+            ) as pam:
+                port = pam.port
+                jar = {}
+
+                def visit(path):
+                    response = request(port, "GET", path, "", [("cookie", "; ".join(f"{k}={v}" for k, v in jar.items()))])
+                    for cookie in response_cookies(response):
+                        name, _, value = cookie.partition("=")
+                        jar[name] = value
+                    return response
+
+                visit("/flash/read")  # the visitor's session exists before the redirect
+                redirected = visit("/flash/redirect")
+                check(redirected.startswith("HTTP/1.1 302"), redirected)
+                shown = visit("/flash/read")
+                check('{"status":"saved"}' in shown, f"the flashed status was lost after the redirect: {shown}")
+                again = visit("/flash/read")
+                check('{"status":null}' in again, f"the flashed status outlived the next request: {again}")
+                pam.stop()
+        except AssertionError as error:
+            failures.append(f"SESSION_DRIVER={driver}: {error}")
+    check(not failures, "\n".join(failures))
+
+
 def delivers_after_commit_events_only_after_the_commit():
     # A database connection keeps the transaction manager it was made with.
     # When a request opens it (pam-laravel's query listener opens it at boot,
@@ -1059,6 +1095,7 @@ SCENARIOS = [
     isolates_state_set_through_the_application_object,
     resets_the_state_shared_services_keep_between_requests,
     persists_every_visitors_session,
+    keeps_flashed_data_for_the_next_request,
     delivers_after_commit_events_only_after_the_commit,
     rolls_back_the_transactions_a_request_leaves_open,
     forgets_the_previous_visitor_whatever_a_request_leaves,
