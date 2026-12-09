@@ -195,6 +195,10 @@ namespace Pam\Http\Psr7 {
 
         final class Uri implements UriInterface
         {
+            private const UNRESERVED = 'a-zA-Z0-9_\-\.~';
+            private const SUB_DELIMS = '!\$&\'\(\)\*\+,;=';
+            private const DEFAULT_PORTS = ['http' => 80, 'https' => 443, 'ws' => 80, 'wss' => 443, 'ftp' => 21];
+
             private string $scheme = '';
             private string $userInfo = '';
             private string $host = '';
@@ -214,23 +218,35 @@ namespace Pam\Http\Psr7 {
                 }
                 $this->scheme = strtolower((string) ($parts['scheme'] ?? ''));
                 $this->host = strtolower((string) ($parts['host'] ?? ''));
-                $this->port = isset($parts['port']) ? (int) $parts['port'] : null;
-                $this->path = (string) ($parts['path'] ?? '');
-                $this->query = (string) ($parts['query'] ?? '');
-                $this->fragment = (string) ($parts['fragment'] ?? '');
+                $this->port = isset($parts['port']) ? self::filterPort((int) $parts['port']) : null;
+                $this->path = self::encodePath((string) ($parts['path'] ?? ''));
+                $this->query = self::encodeQueryOrFragment((string) ($parts['query'] ?? ''));
+                $this->fragment = self::encodeQueryOrFragment((string) ($parts['fragment'] ?? ''));
                 if (isset($parts['user'])) {
-                    $this->userInfo = (string) $parts['user'];
-                    if (isset($parts['pass'])) {
-                        $this->userInfo .= ':' . $parts['pass'];
-                    }
+                    $this->userInfo = self::userInfo((string) $parts['user'], isset($parts['pass']) ? (string) $parts['pass'] : null);
                 }
             }
 
             public function getScheme(): string { return $this->scheme; }
             public function getUserInfo(): string { return $this->userInfo; }
             public function getHost(): string { return $this->host; }
-            public function getPort(): ?int { return $this->port; }
-            public function getPath(): string { return $this->path; }
+
+            /** The standard port of the scheme is not reported (null), as PSR-7 recommends. */
+            public function getPort(): ?int
+            {
+                return $this->port !== null && (self::DEFAULT_PORTS[$this->scheme] ?? null) === $this->port ? null : $this->port;
+            }
+
+            /**
+             * Leading slashes are reduced to one: a path such as `//evil.example/x`,
+             * used on its own (a redirect to "the page asked for"), would otherwise
+             * read as a network-path reference to another host.
+             */
+            public function getPath(): string
+            {
+                return str_starts_with($this->path, '//') ? '/' . ltrim($this->path, '/') : $this->path;
+            }
+
             public function getQuery(): string { return $this->query; }
             public function getFragment(): string { return $this->fragment; }
 
@@ -239,9 +255,10 @@ namespace Pam\Http\Psr7 {
                 if ($this->host === '') {
                     return '';
                 }
+                $port = $this->getPort();
                 return ($this->userInfo === '' ? '' : $this->userInfo . '@')
                     . $this->host
-                    . ($this->port === null ? '' : ':' . $this->port);
+                    . ($port === null ? '' : ':' . $port);
             }
 
             public function withScheme(string $scheme): UriInterface
@@ -258,13 +275,13 @@ namespace Pam\Http\Psr7 {
             public function withUserInfo(string $user, ?string $password = null): UriInterface
             {
                 $clone = clone $this;
-                $clone->userInfo = $user === '' ? '' : $user . ($password === null ? '' : ':' . $password);
+                $clone->userInfo = $user === '' ? '' : self::userInfo($user, $password);
                 return $clone;
             }
 
             public function withHost(string $host): UriInterface
             {
-                if (preg_match('/[\s\/?#]/', $host) === 1) {
+                if (preg_match('/[\s\/?#@]/', $host) === 1) {
                     throw new \InvalidArgumentException('Invalid URI host.');
                 }
                 $clone = clone $this;
@@ -274,32 +291,29 @@ namespace Pam\Http\Psr7 {
 
             public function withPort(?int $port): UriInterface
             {
-                if ($port !== null && ($port < 1 || $port > 65535)) {
-                    throw new \InvalidArgumentException('URI port must be between 1 and 65535.');
-                }
                 $clone = clone $this;
-                $clone->port = $port;
+                $clone->port = $port === null ? null : self::filterPort($port);
                 return $clone;
             }
 
             public function withPath(string $path): UriInterface
             {
                 $clone = clone $this;
-                $clone->path = $path;
+                $clone->path = self::encodePath($path);
                 return $clone;
             }
 
             public function withQuery(string $query): UriInterface
             {
                 $clone = clone $this;
-                $clone->query = ltrim($query, '?');
+                $clone->query = self::encodeQueryOrFragment(str_starts_with($query, '?') ? substr($query, 1) : $query);
                 return $clone;
             }
 
             public function withFragment(string $fragment): UriInterface
             {
                 $clone = clone $this;
-                $clone->fragment = ltrim($fragment, '#');
+                $clone->fragment = self::encodeQueryOrFragment(str_starts_with($fragment, '#') ? substr($fragment, 1) : $fragment);
                 return $clone;
             }
 
@@ -307,14 +321,50 @@ namespace Pam\Http\Psr7 {
             {
                 $authority = $this->getAuthority();
                 $path = $this->path;
-                if ($authority !== '' && ($path === '' || $path[0] !== '/')) {
+                if ($authority !== '' && $path !== '' && $path[0] !== '/') {
+                    // A rootless path after an authority MUST get a leading slash.
                     $path = '/' . $path;
+                } elseif ($authority === '' && str_starts_with($path, '//')) {
+                    // Without an authority, more than one leading slash MUST be
+                    // reduced to one: `//host/x` would name another host.
+                    $path = '/' . ltrim($path, '/');
                 }
                 return ($this->scheme === '' ? '' : $this->scheme . ':')
                     . ($authority === '' ? '' : '//' . $authority)
                     . $path
                     . ($this->query === '' ? '' : '?' . $this->query)
                     . ($this->fragment === '' ? '' : '#' . $this->fragment);
+            }
+
+            private static function filterPort(int $port): int
+            {
+                if ($port < 1 || $port > 65535) {
+                    throw new \InvalidArgumentException('URI port must be between 1 and 65535.');
+                }
+                return $port;
+            }
+
+            /** `user[:password]`, each part percent-encoded (an `@` or `#` in it would end the user information). */
+            private static function userInfo(string $user, ?string $password): string
+            {
+                $encode = static fn (string $part): string => self::encode($part, '/(?:[^%' . self::UNRESERVED . self::SUB_DELIMS . ']++|%(?![A-Fa-f0-9]{2}))/');
+                return $encode($user) . ($password === null ? '' : ':' . $encode($password));
+            }
+
+            private static function encodePath(string $path): string
+            {
+                return self::encode($path, '/(?:[^' . self::UNRESERVED . self::SUB_DELIMS . '%:@\/]++|%(?![A-Fa-f0-9]{2}))/');
+            }
+
+            private static function encodeQueryOrFragment(string $value): string
+            {
+                return self::encode($value, '/(?:[^' . self::UNRESERVED . self::SUB_DELIMS . '%:@\/\?]++|%(?![A-Fa-f0-9]{2}))/');
+            }
+
+            /** Percent-encodes what $pattern matches; an existing `%XX` is kept, never encoded again. */
+            private static function encode(string $value, string $pattern): string
+            {
+                return (string) preg_replace_callback($pattern, static fn (array $match): string => rawurlencode($match[0]), $value);
             }
         }
 
@@ -416,6 +466,9 @@ namespace Pam\Http\Psr7 {
             /** @return list<string> */
             private static function normalizeHeaderValues(mixed $value): array
             {
+                if ($value === []) {
+                    throw new \InvalidArgumentException('HTTP header values cannot be an empty list.');
+                }
                 $values = is_array($value) ? array_values($value) : [$value];
                 $normalized = [];
                 foreach ($values as $item) {
@@ -469,7 +522,7 @@ namespace Pam\Http\Psr7 {
                 $this->uri = is_string($uri) ? new Uri($uri) : $uri;
                 $this->serverParams = $serverParams;
                 if (!$this->hasHeader('host') && $this->uri->getHost() !== '') {
-                    $this->setHeader('Host', $this->uri->getAuthority());
+                    $this->setHeader('Host', self::hostHeader($this->uri));
                 }
             }
 
@@ -512,10 +565,17 @@ namespace Pam\Http\Psr7 {
                 $clone->uri = $uri;
                 if (!$preserveHost || !$clone->hasHeader('host') || $clone->getHeaderLine('host') === '') {
                     if ($uri->getHost() !== '') {
-                        $clone->setHeader('Host', $uri->getAuthority());
+                        $clone->setHeader('Host', self::hostHeader($uri));
                     }
                 }
                 return $clone;
+            }
+
+            /** `host[:port]`: the authority without its user information. */
+            private static function hostHeader(UriInterface $uri): string
+            {
+                $port = $uri->getPort();
+                return $uri->getHost() . ($port === null ? '' : ':' . $port);
             }
 
             /** @return array<string, mixed> */
@@ -557,9 +617,12 @@ namespace Pam\Http\Psr7 {
             /** @return array<array-key, mixed>|object|null */
             public function getParsedBody() { return $this->parsedBody; }
 
-            /** @param array<array-key, mixed>|object|null $data */
+            /** @param mixed $data an array, an object or null; anything else is rejected */
             public function withParsedBody($data): ServerRequestInterface
             {
+                if ($data !== null && !is_array($data) && !is_object($data)) {
+                    throw new \InvalidArgumentException('The parsed body must be an array, an object or null.');
+                }
                 $clone = clone $this;
                 $clone->parsedBody = $data;
                 return $clone;
