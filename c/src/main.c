@@ -457,6 +457,14 @@ static int run_script(const char *script, char **arguments, int argument_count)
                 pamc_runtime_stop();
                 return pamc_fail(PAMC_E_SERVER, "invalid server configuration from PHP");
             }
+            if (config.workers > 1) {
+                int prepared = pamc_cluster_prepare_fork();
+                if (prepared != 0) {
+                    pam_php_string_free(json);
+                    pamc_runtime_stop();
+                    return prepared;
+                }
+            }
             pamc_hook_configure(json, length, &config);
             pam_php_string_free(json);
             status = pamc_server_run(&config);

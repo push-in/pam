@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Security:** `PAM_WORKERS=N pam script.php` forks its workers with the care `pam start` gives
+  its post-boot zygote. Right after the script, the `Pam\Fork` prepare hooks (`pam_before_fork()`)
+  run and every socket the application left open is disconnected; each worker then reopens its
+  inherited files and runs the forked hooks (`pam_on_fork()`). The workers used to share a
+  connection the application opened at boot (a database, cache or broker client), so under
+  concurrent requests one worker could read the reply to another worker's query. The hooks never
+  ran in this mode, and the workers shared one WebSocket node id, so a WebSocket adapter dropped
+  what sibling workers published. A failing hook stops the cluster with `PAM-E004`.
+- `pam start --workers N` no longer loses output lines when stdout and stderr go to a file
+  opened without `O_APPEND` (`pam start app.php > app.log 2>&1`, systemd `StandardOutput=file:`),
+  a regression of 2.2.29. Each worker reopened every inherited file, including the copies of
+  fd 1 and 2 behind PHP's `STDOUT`/`STDERR` constants and `php://stdout`/`php://stderr`, and
+  wrote from its own offset over the lines of the master and of its siblings: with 4 workers
+  and one line per request, 112 of 401 lines were left. The process output now keeps its
+  shared offset, in `pam start` and in `PAM_WORKERS=N`.
 - With a WebSocket adapter (Redis Streams, NATS), every worker that holds a WebSocket session
   drains it every `websocketAdapterPollMs` milliseconds (100 by default; `0`, or 10 and up;
   `0` keeps the previous behavior). What other workers and nodes publish used to reach an

@@ -3,6 +3,15 @@
  * application is already loaded, so every worker starts serving at once and
  * shares the parent's memory pages copy-on-write.
  *
+ * The supervisor is the booted application, so the fork gets the care of the
+ * post-boot zygote of `pam start` (prefork.c). Right after the script, before
+ * the modules configure (pamc_cluster_prepare_fork, from main.c), the
+ * `Pam\Fork` prepare hooks run and every socket the application left open is
+ * disconnected: a worker reconnects instead of sharing a connection with its
+ * siblings, while the sockets the modules open afterwards (the shared tables
+ * server) stay. Each worker reopens its inherited files and runs the forked
+ * hooks, which also give it its own WebSocket node id.
+ *
  * A worker reports that it is ready, once its listener is up, by writing its
  * pid to a pipe. A worker that exits before it was ready (it could not listen
  * on the port, for example) stops the cluster with PAM-E004, as `pam start`
@@ -70,6 +79,16 @@ static void drain_ready(int fd, const pid_t *children, bool *ready, unsigned wor
     }
 }
 
+int pamc_cluster_prepare_fork(void)
+{
+    int status = pamc_fork_run_phase("prepare", "before-fork");
+    if (status != 0) {
+        return pamc_fail(PAMC_E_CLUSTER, "before-fork hooks failed with status %d", status);
+    }
+    pamc_fork_disconnect_sockets(-1);
+    return 0;
+}
+
 int pamc_cluster_run_workers(const pamc_server_config *config)
 {
     unsigned workers = config->workers;
@@ -119,7 +138,16 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
                 close(ready_pipe[0]);
                 pamc_cluster_ready_fd = ready_pipe[1];
                 pamc_worker_index = i;
+                pamc_fork_reopen_files();
                 pam_php_after_fork();
+                int forked = pamc_fork_run_phase("forked", "after-fork");
+                if (forked != 0) {
+                    /* before readiness: the supervisor stops the cluster (PAM-E004) */
+                    fprintf(stderr, "pam: worker initialization after fork failed: after-fork hooks failed with status %d\n",
+                            forked);
+                    fflush(NULL);
+                    _exit(PAMC_EX_SOFTWARE);
+                }
                 int status = pamc_server_serve(config, shared_listener);
                 fflush(NULL);
                 _exit(status);
