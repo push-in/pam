@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- `pam start`: the workers no longer lose each other's log records. PHP's embed SAPI wrote every
+  `error_log()` line, and every JSON record of the runtime (`Pam\Observability\Telemetry::log()`,
+  an unhandled exception, Nimbus' logs), with `fprintf()` on an unbuffered stderr, which goes out
+  in 128-byte pieces; the workers share that stderr, so records written at the same time
+  interleaved and a log collector dropped them: 10% of the records with 12 workers logging one
+  300-byte line per request. Each line is now one `write(2)`. A runtime record is at most 4,095
+  bytes with its newline counted out (`PIPE_BUF`, which a pipe from systemd or Docker keeps
+  whole): a longer one keeps its fields, with the message and the context's strings cut on a
+  character boundary, and `"truncated": true`.
+- **Security:** an exception whose message is not valid UTF-8 (it often copies the request, as
+  in `Failed to parse time string (…)`) reaches the log again. The runtime's log record threw
+  `JsonException`, so the log showed only `HTTP dispatch protocol failure`, without the exception
+  or the request ID, and anyone could hide an error from the logs with one invalid byte; with
+  `exposeErrors`, the 500 page failed the same way. Those bytes now become U+FFFD.
+
 ## 2.2.31 - 2026-12-09
 
 This release stops a worker from serving PHP after a bailout: once a request left the engine

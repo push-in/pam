@@ -1463,7 +1463,9 @@ namespace Pam\Internal {
                                 ? $error->getMessage()
                                 : 'The request failed. Use the request ID to inspect server logs.',
                         ],
-                        JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE,
+                        // The message often copies the request: bytes that are
+                        // not UTF-8 become U+FFFD instead of a JsonException.
+                        JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE,
                     ),
                     'chunks' => [],
                 ]);

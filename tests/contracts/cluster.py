@@ -17,6 +17,7 @@ C-core adaptations, each kept as close to the Rust harness as possible:
   the worker and process identity of a response are both its PID.
 """
 
+import json
 import os
 import re
 import shutil
@@ -1745,3 +1746,96 @@ def routes_requests_to_isolated_specialized_pools(context):
     status, welcome = websocket_welcome(port)
     ensure(" 101 " in status + " ", "websocket upgrade: %s" % status)
     ensure("welcome" in welcome, welcome)
+
+
+def log_records(cluster, marker):
+    """(records, broken): the JSON log lines whose message starts with marker,
+    and the lines that mention it but do not parse."""
+    with open(cluster.proc.log_path, "rb") as handle:
+        lines = handle.read().decode("utf-8", "replace").splitlines()
+    records, broken = [], []
+    for line in lines:
+        if marker not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            broken.append(line)
+            continue
+        if str(record.get("message", "")).startswith(marker):
+            records.append(record)
+        else:
+            broken.append(line)
+    return records, broken
+
+
+@test
+def workers_logging_at_once_keep_every_record_whole(context):
+    # The workers of `pam start` share stderr. The embed SAPI wrote a log line
+    # with fprintf, which goes out in 128-byte pieces on an unbuffered stream:
+    # records written at the same time interleaved, and a log collector lost
+    # them (push-in/pam-team#233). Each record is one write now. Four workers
+    # log 200 records of about 1 KB each, all at once.
+    cluster = ClusterProcess(context, 1000, 4, script=fixture("plain-log.php"),
+                             environment={"PAM_TEST_MAX_CONNECTIONS": "64"})
+    try:
+        def burst():
+            ok, response = cluster.request_path("/burst")
+            ensure(ok, "GET /burst: %s" % short(response))
+
+        run_threads([burst] * 8, timeout=60)
+        time.sleep(0.3)  # the last lines reach the log
+        records, broken = log_records(cluster, "burst")
+        ensure(not broken, "%d interleaved log lines, for example:\n%s" % (len(broken), "\n".join(broken[:3])[:1500]))
+        eq(len(records), 8 * 200, "whole burst records")
+        ensure(all(len(json.dumps(record).encode()) < 4096 for record in records[:5]), "records of about 1 KB")
+    finally:
+        cluster.stop()
+
+
+@test
+def a_huge_log_record_is_cut_to_one_pipe_write(context):
+    # A pipe (systemd, Docker) keeps a write whole only up to PIPE_BUF (4096
+    # bytes): a record stays within it, with its fields, the message and the
+    # strings of its context cut on a character boundary, and "truncated".
+    cluster = ClusterProcess(context, 1000, 1, script=fixture("plain-log.php"))
+    try:
+        ok, response = cluster.request_path("/huge")
+        ensure(ok, "GET /huge: %s" % short(response))
+        time.sleep(0.2)
+        with open(cluster.proc.log_path, "rb") as handle:
+            lines = [line for line in handle.read().split(b"\n") if b'"huge ' in line]
+        eq(len(lines), 1, "log lines of the huge record")
+        line = lines[0]
+        ensure(len(line) + 1 <= 4096, "the huge record is %d bytes with its newline" % (len(line) + 1))
+        record = json.loads(line.decode("utf-8"))  # strict: valid UTF-8, no cut character
+        ensure(record.get("truncated") is True, "no truncated flag: %s" % line[:300])
+        ensure(record["level"] == "error" and record["message"].startswith("huge mmm"), line[:300])
+        ensure(record["context"]["sql"].startswith("SELECT ç") and record["context"]["sql"].endswith("…"),
+               "the context's string is cut: %s" % line[:300])
+        eq(record["context"]["rows"][1], "short", "a short string of the context")
+    finally:
+        cluster.stop()
+
+
+@test
+def an_exception_message_that_is_not_utf8_still_reaches_the_log(context):
+    # An exception message that copies the request with bytes that are not
+    # UTF-8 made the runtime's log throw JsonException: the log showed only
+    # "HTTP dispatch protocol failure", without the exception, and the 500
+    # page with exposeErrors failed the same way (push-in/pam-team#230).
+    cluster = ClusterProcess(context, 1000, 1, script=fixture("plain-log.php"))
+    try:
+        ok, response = cluster.request_path("/invalid-utf8")
+        ensure(response.startswith("HTTP/1.1 500"), "GET /invalid-utf8: %s" % short(response))
+        ensure("cannot parse �� as a date" in response, "the exposed message: %s" % short(response))
+        time.sleep(0.2)
+        records, broken = log_records(cluster, "Unhandled request exception")
+        ensure(not broken, "broken lines: %s" % broken[:2])
+        eq(len(records), 1, "logged unhandled exceptions")
+        eq(records[0]["context"]["exception"], "RuntimeException", "the logged exception")
+        eq(records[0]["context"]["message"], "cannot parse �� as a date", "the logged message")
+        tail = cluster.proc.log_tail(4000)
+        ensure("HTTP dispatch protocol failure" not in tail, "the log lost the exception\n%s" % tail)
+    finally:
+        cluster.stop()
