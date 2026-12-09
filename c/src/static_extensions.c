@@ -33,11 +33,11 @@
 
 const char *const pamc_static_extensions[] = {
 #ifdef PAMC_STATIC_PHP
-    "timezonedb", "bcmath",   "calendar", "ctype",   "curl",       "dom",        "exif",      "ffi",
-    "fileinfo",   "ftp",      "gd",       "gettext", "iconv",      "intl",       "mbstring",  "mysqlnd",
-    "mysqli",     "pdo",      "pdo_mysql", "pdo_pgsql", "pdo_sqlite", "pgsql",   "phar",      "posix",
-    "shmop",      "simplexml", "soap",    "sockets", "sqlite3",    "sysvmsg",    "sysvsem",   "sysvshm",
-    "tokenizer",  "xml",      "xmlreader", "xmlwriter", "xsl",      "zip",
+    "bcmath",   "calendar",  "ctype",     "curl",      "dom",        "exif",    "ffi",     "fileinfo",
+    "ftp",      "gd",        "gettext",   "iconv",     "intl",       "mbstring", "mysqlnd", "mysqli",
+    "pdo",      "pdo_mysql", "pdo_pgsql", "pdo_sqlite", "pgsql",     "phar",    "posix",   "shmop",
+    "simplexml", "soap",     "sockets",   "sqlite3",   "sysvmsg",    "sysvsem", "sysvshm", "tokenizer",
+    "xml",      "xmlreader", "xmlwriter", "xsl",       "zip",
 #endif
     NULL,
 };

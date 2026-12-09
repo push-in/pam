@@ -136,16 +136,19 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         release = (ROOT / ".github/workflows/release-build.yml").read_text(encoding="utf-8")
         self.assertIn(".github/scripts/install-c-build-deps.sh", release)
         toolchain = (ROOT / ".github/scripts/install-c-build-deps.sh").read_text(encoding="utf-8")
-        self.assertIn("timezonedb-2026.3.tgz", toolchain)
+        self.assertIn("timezonedb-2026.6.tgz", toolchain)
         self.assertIn(
-            "4b6cbc1f3fe7aebf9e2d9f00469afb4a050c8b196f18b1e637fda4b33df17dd1",
+            "17241d407602c04083b27d469b9c3362558bdac5e62b5940ac3dfdc430686d00",
             toolchain,
         )
         self.assertIn('"phpize${php}"', toolchain)
         self.assertIn("php=${PHP_SERIES:-8.5}", toolchain)
-        # The static build compiles the same pinned timezonedb into PHP.
+        # The static build keeps PHP's own timezone database, which is newer
+        # than a pinned PECL timezonedb (ADR 0014); only the shared aarch64
+        # bundle builds the extension.
         static_php = (ROOT / "c/tools/build-static-php.sh").read_text(encoding="utf-8")
-        self.assertIn("TIMEZONEDB_VERSION=2026.3", static_php)
+        self.assertNotIn("--enable-timezonedb", static_php)
+        self.assertNotIn("TIMEZONEDB_VERSION", static_php)
 
     def test_release_cannot_publish_before_distribution_certification(self) -> None:
         # release.yml builds every target through the reusable release-build.yml.

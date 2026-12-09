@@ -2,7 +2,9 @@
 // Exercises the heavy extensions (ICU, Oniguruma, libgd, SQLite, libxml2,
 // OpenSSL, zlib, libzip) so the shared and the static builds can be compared.
 $out = [];
-$out['extensions'] = count(get_loaded_extensions());
+// The PECL timezonedb is in the shared Linux aarch64 bundle only: the static
+// x86_64 engine uses PHP's own database, which is newer (ADR 0014).
+$out['extensions'] = count(array_diff(get_loaded_extensions(), ['timezonedb']));
 $out['intl'] = [
     (new NumberFormatter('pt_BR', NumberFormatter::CURRENCY))->formatCurrency(1234.5, 'BRL'),
     IntlDateFormatter::formatObject(new DateTimeImmutable('2026-01-02 03:04:05', new DateTimeZone('UTC')), 'yyyy-MM-dd HH:mm', 'en_US'),
