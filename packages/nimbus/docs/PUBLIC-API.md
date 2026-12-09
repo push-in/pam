@@ -139,6 +139,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Http\ResourceCollection`](#nimbushttpresourcecollection)
 - [`Nimbus\Http\Responsable`](#nimbushttpresponsable)
 - [`Nimbus\Http\ResponseSnapshot`](#nimbushttpresponsesnapshot)
+- [`Nimbus\Idempotency\IdempotencyLock`](#nimbusidempotencyidempotencylock)
 - [`Nimbus\Idempotency\IdempotencyRecord`](#nimbusidempotencyidempotencyrecord)
 - [`Nimbus\Idempotency\IdempotencyStore`](#nimbusidempotencyidempotencystore)
 - [`Nimbus\Idempotency\MemoryIdempotencyStore`](#nimbusidempotencymemoryidempotencystore)
@@ -2440,6 +2441,17 @@ final readonly class Nimbus\Http\ResponseSnapshot
 - `public static capture(Pam\Http\Response $response): self`
 - `public restore(Pam\Http\Response $response): Pam\Http\Response`
 
+## `Nimbus\Idempotency\IdempotencyLock`
+
+```php
+abstract interface Nimbus\Idempotency\IdempotencyLock
+```
+
+### Methods
+
+- `public acquire(string $key, int $leaseSeconds): ?string`
+- `public release(string $key, string $token): void`
+
 ## `Nimbus\Idempotency\IdempotencyRecord`
 
 ```php
@@ -2470,14 +2482,16 @@ abstract interface Nimbus\Idempotency\IdempotencyStore
 ## `Nimbus\Idempotency\MemoryIdempotencyStore`
 
 ```php
-final class Nimbus\Idempotency\MemoryIdempotencyStore implements Nimbus\Idempotency\IdempotencyStore
+final class Nimbus\Idempotency\MemoryIdempotencyStore implements Nimbus\Idempotency\IdempotencyLock, Nimbus\Idempotency\IdempotencyStore
 ```
 
 ### Methods
 
 - `public __construct(int $maximumRecords = 10000): mixed`
+- `public acquire(string $key, int $leaseSeconds): ?string`
 - `public get(string $key, int $now): ?Nimbus\Idempotency\IdempotencyRecord`
 - `public put(string $key, Nimbus\Idempotency\IdempotencyRecord $record): void`
+- `public release(string $key, string $token): void`
 
 ## `Nimbus\Jobs\DatabaseJobQueue`
 
@@ -3073,7 +3087,7 @@ final readonly class Nimbus\Middleware\IdempotencyMiddleware implements Pam\Cont
 
 ### Methods
 
-- `public __construct(Nimbus\Idempotency\IdempotencyStore $store, int $ttlSeconds = 86400, bool $required = true, ?Nimbus\Container\Container $container = null): mixed`
+- `public __construct(Nimbus\Idempotency\IdempotencyStore $store, int $ttlSeconds = 86400, bool $required = true, ?Nimbus\Container\Container $container = null, int $lockSeconds = 60): mixed`
 - `public process(Pam\Http\Request $request, Pam\Http\Response $response, Pam\Contracts\Http\RequestHandlerInterface $next): Pam\Http\Response`
 
 ## `Nimbus\Middleware\MethodOverrideMiddleware`

@@ -68,7 +68,7 @@ Inventory of the core by namespace (public symbols in `api-surface.json` / `@int
 | `Nimbus\Health` | 6 | 0 |
 | `Nimbus\Http` | 19 | 0 |
 | `Nimbus\Http\Client` | 13 | 0 |
-| `Nimbus\Idempotency` | 3 | 0 |
+| `Nimbus\Idempotency` | 4 | 0 |
 | `Nimbus\Jobs` | 19 | 0 |
 | `Nimbus\Lifecycle` | 1 | 0 |
 | `Nimbus\Mail` | 3 | 0 |

@@ -9,6 +9,7 @@ use Nimbus\Container\Container;
 use Nimbus\Http\HttpException;
 use Nimbus\Http\ProblemCode;
 use Nimbus\Http\ResponseSnapshot;
+use Nimbus\Idempotency\IdempotencyLock;
 use Nimbus\Idempotency\IdempotencyRecord;
 use Nimbus\Idempotency\IdempotencyStore;
 use Pam\Contracts\Http\MiddlewareInterface;
@@ -21,6 +22,13 @@ use Pam\Http\Response;
  * the authenticated principal when the container knows it, otherwise the `Authorization`
  * header, so one client cannot read another's stored response by guessing or reusing its key.
  * Anonymous requests share one scope.
+ *
+ * With a store that implements `IdempotencyLock`, the first request reserves its key for at
+ * most `$lockSeconds` while the handler runs. A repeat that arrives meanwhile gets
+ * `409 Conflict` with `Retry-After` (draft-ietf-httpapi-idempotency-key-header) instead of
+ * running the handler again. A handler that throws releases the key, so a later repeat runs.
+ * Stores without the interface keep the unreserved behavior and log a warning when the
+ * middleware is created.
  */
 final readonly class IdempotencyMiddleware implements MiddlewareInterface
 {
@@ -29,9 +37,18 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
         private int $ttlSeconds = 86_400,
         private bool $required = true,
         private ?Container $container = null,
+        private int $lockSeconds = 60,
     ) {
         if ($ttlSeconds < 1) {
             throw new \InvalidArgumentException('Idempotency TTL must be positive.');
+        }
+        if ($lockSeconds < 1) {
+            throw new \InvalidArgumentException('Idempotency lock must be positive.');
+        }
+        if (!$store instanceof IdempotencyLock && class_exists(\Pam\Observability\Telemetry::class)) {
+            \Pam\Observability\Telemetry::log('warning', 'Idempotency store cannot reserve keys; concurrent repeats may run the handler again', [
+                'store' => $store::class,
+            ]);
         }
     }
 
@@ -53,20 +70,51 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
             $key = substr(hash('sha256', $scope), 0, 32) . ':' . $key;
         }
         $fingerprint = hash('sha256', $request->method . "\n" . $request->path . "\n" . $request->body());
-        $now = time();
-        $existing = $this->store->get($key, $now);
+        $existing = $this->store->get($key, time());
         if ($existing !== null) {
-            if (!hash_equals($existing->fingerprint, $fingerprint)) {
-                throw new HttpException(409, ProblemCode::Conflict, 'Idempotency-Key was reused with another request.');
-            }
-            return $existing->response->restore($response)->header('idempotency-replayed', 'true');
+            return $this->replay($existing, $fingerprint, $response);
+        }
+        if (!$this->store instanceof IdempotencyLock) {
+            return $this->run($key, $fingerprint, $request, $response, $next);
         }
 
+        $token = $this->store->acquire($key, $this->lockSeconds);
+        if ($token === null) {
+            // The holder may have stored its response between the lookup and the reservation.
+            $finished = $this->store->get($key, time());
+            if ($finished !== null) {
+                return $this->replay($finished, $fingerprint, $response);
+            }
+            $response->header('retry-after', '1');
+            throw new HttpException(409, ProblemCode::Conflict, 'A request with this Idempotency-Key is still being processed.');
+        }
+        try {
+            // A holder that finished just before this reservation left its response behind.
+            $finished = $this->store->get($key, time());
+            if ($finished !== null) {
+                return $this->replay($finished, $fingerprint, $response);
+            }
+            return $this->run($key, $fingerprint, $request, $response, $next);
+        } finally {
+            $this->store->release($key, $token);
+        }
+    }
+
+    private function replay(IdempotencyRecord $record, string $fingerprint, Response $response): Response
+    {
+        if (!hash_equals($record->fingerprint, $fingerprint)) {
+            throw new HttpException(409, ProblemCode::Conflict, 'Idempotency-Key was reused with another request.');
+        }
+        return $record->response->restore($response)->header('idempotency-replayed', 'true');
+    }
+
+    private function run(string $key, string $fingerprint, Request $request, Response $response, RequestHandlerInterface $next): Response
+    {
         $result = $next->handle($request, $response);
         $this->store->put($key, new IdempotencyRecord(
             $fingerprint,
             ResponseSnapshot::capture($result),
-            $now + $this->ttlSeconds,
+            time() + $this->ttlSeconds,
         ));
         return $result;
     }

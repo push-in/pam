@@ -5,6 +5,14 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+### Fixed
+
+- `IdempotencyMiddleware` reserves the `Idempotency-Key` while the first request runs. A repeat that arrives meanwhile gets `409 Conflict` with `Retry-After: 1` (draft-ietf-httpapi-idempotency-key-header) instead of running the handler again; repeats after it get the stored response. Until now every concurrent repeat ran the handler, even in a single worker whose handler waits on I/O. The reservation is a lease of `lockSeconds` (60 by default, a new constructor argument), and a handler that throws releases it so the next repeat runs.
+
+### Added
+
+- `Nimbus\Idempotency\IdempotencyLock` (`acquire()`, `release()`): an optional interface for idempotency stores that can reserve a key. `MemoryIdempotencyStore` implements it within its worker. A store without it keeps the unreserved behavior, and the middleware logs a warning when it is created.
+
 ## 0.8.5 - 2026-12-09
 
 ### Fixed

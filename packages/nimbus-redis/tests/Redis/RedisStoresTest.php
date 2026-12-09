@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Nimbus\Tests\Redis;
 
+use Nimbus\App;
 use Nimbus\Cache\CacheRecord;
 use Nimbus\Http\ResponseSnapshot;
 use Nimbus\Idempotency\IdempotencyRecord;
+use Nimbus\Middleware\IdempotencyMiddleware;
 use Nimbus\Redis\Connection;
 use Nimbus\Redis\RedisIdempotencyStore;
 use Nimbus\Redis\RedisPool;
 use Nimbus\Redis\RedisRateLimitStore;
 use Nimbus\Redis\RedisResponseCacheStore;
+use Pam\Http\Request;
+use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
@@ -72,6 +76,68 @@ final class RedisStoresTest extends TestCase
         self::assertFalse($denied->allowed);
         self::assertSame(1, $denied->retryAfterSeconds);
         self::assertTrue($second->consume('test', 1, 2, 101.0)->allowed);
+    }
+
+    public function testIdempotencyKeysStayReservedUntilTheirOwnerReleasesThem(): void
+    {
+        $redis = $this->redisOrSkip();
+        $redis->command(['DEL', 'nimbus:test:idempotency:lock:k']);
+        $store = new RedisIdempotencyStore($redis, 'nimbus:test:idempotency:');
+
+        $first = $store->acquire('k', 30);
+        self::assertIsString($first);
+        self::assertNull($store->acquire('k', 30), 'a held key cannot be reserved again');
+        self::assertNull((new RedisIdempotencyStore(new SocketConnection((string) getenv('NIMBUS_TEST_REDIS')), 'nimbus:test:idempotency:'))->acquire('k', 30), 'nor from another worker');
+        $ttl = $redis->command(['TTL', 'nimbus:test:idempotency:lock:k']);
+        self::assertTrue(is_int($ttl) && $ttl > 0 && $ttl <= 30, 'the reservation is a lease');
+
+        $store->release('k', 'another-owner');
+        self::assertNull($store->acquire('k', 30), 'only the owner releases');
+        $store->release('k', $first);
+        $second = $store->acquire('k', 30);
+        self::assertIsString($second);
+        $store->release('k', $second);
+    }
+
+    public function testConcurrentRepeatsThroughRedisRunTheHandlerOnce(): void
+    {
+        $redis = $this->redisOrSkip();
+        $redis->command(['DEL', 'nimbus:test:idempotency:pay-1', 'nimbus:test:idempotency:lock:pay-1']);
+        $app = new App(discoverPackages: false);
+        $calls = 0;
+        $app->post('/pay', static function (Request $request, Response $response) use (&$calls): Response {
+            if (++$calls === 1) {
+                throw new \RuntimeException('gateway unavailable');
+            }
+            \Fiber::suspend(); // waiting on the payment gateway
+            return $response->json(['charged' => true], 201);
+        })->middleware(new IdempotencyMiddleware(new RedisIdempotencyStore($redis, 'nimbus:test:idempotency:')));
+        $pay = static fn (): Request => new Request('POST', '/pay', [], ['idempotency-key' => ['pay-1']], '{"amount":10}');
+
+        $failed = $app->handle($pay(), new Response())->export();
+        $first = new \Fiber(static fn (): Response => $app->handle($pay(), new Response()));
+        $first->start();
+        $concurrent = $app->handle($pay(), new Response())->export();
+        $first->resume();
+        $charged = $first->getReturn()->export();
+        $replay = $app->handle($pay(), new Response())->export();
+
+        self::assertSame(500, $failed['status'], 'the failed attempt released the key');
+        self::assertSame(409, $concurrent['status']);
+        self::assertSame(['1'], $concurrent['headers']['retry-after']);
+        self::assertSame(201, $charged['status']);
+        self::assertSame(['true'], $replay['headers']['idempotency-replayed']);
+        self::assertSame(2, $calls);
+        self::assertSame(0, $redis->command(['EXISTS', 'nimbus:test:idempotency:lock:pay-1']), 'no reservation is left behind');
+    }
+
+    private function redisOrSkip(): SocketConnection
+    {
+        $host = getenv('NIMBUS_TEST_REDIS');
+        if (!is_string($host) || $host === '') {
+            self::markTestSkipped('Set NIMBUS_TEST_REDIS=host:port to run against Redis.');
+        }
+        return new SocketConnection($host);
     }
 }
 
