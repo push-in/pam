@@ -4,11 +4,11 @@
 # The result links libphp and every extension of the shared PAM bundle into
 # the `pam` executable, which removes the ~60 dlopen/relocation passes that
 # dominate one-shot startup. Library versions follow the shared bundle, which
-# is built from Ubuntu 22.04 + the ondrej/php PPA:
+# is built from Ubuntu 22.04 + packages.sury.org/php:
 #
 #   - static archives come from the Ubuntu -dev packages (`apt-get download`,
 #     no root needed, nothing is installed);
-#   - libraries Ubuntu ships without an archive (PCRE2 10.47 from the PPA,
+#   - libraries Ubuntu ships without an archive (PCRE2, see PCRE2_VERSION,
 #     Oniguruma, libxslt/libexslt, libzip) are built from upstream sources at
 #     the bundle's versions;
 #   - OpenSSL is the upstream 3.5 LTS instead of Ubuntu's 3.0.2 (3.0 reached
@@ -46,7 +46,7 @@
 #
 # Then: cd c && make STATIC_PHP=$PWD/third_party/php-static
 #
-# Needs Ubuntu 22.04 apt sources plus the ondrej/php PPA (libgd 2.3.3), gcc,
+# Needs Ubuntu 22.04 apt sources plus packages.sury.org/php (libgd 2.3.3), gcc,
 # cmake (or the Android SDK's), autoconf, curl and pkg-config. Only
 # apt-get download is used, so nothing is installed system-wide.
 #
@@ -86,8 +86,8 @@ TIMEZONEDB_VERSION=2026.3
 OPENSSL_VERSION=3.5.10
 
 # Ubuntu 22.04 packages providing the static archives and headers. libgd
-# 2.3.3 comes from the ondrej/php PPA like in the bundle; libxml2 and liblzma
-# are pinned to Ubuntu's own builds (the bundle's), not newer PPA ones.
+# 2.3.3 comes from packages.sury.org like in the bundle; libxml2 and liblzma
+# are pinned to Ubuntu's own builds (the bundle's), not newer sury ones.
 DEBS="libicu-dev libxml2-dev/jammy-updates libpng-dev libfreetype-dev libfontconfig-dev libcurl4-openssl-dev
 libssl-dev zlib1g-dev libbrotli-dev libffi-dev libexpat1-dev libx11-dev uuid-dev x11proto-dev
 libonig-dev libsodium-dev libargon2-dev libsqlite3-dev libbz2-dev liblzma-dev/jammy-updates libxslt1-dev

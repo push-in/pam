@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs what scripts/build-release-linux.sh needs on Ubuntu 22.04 (the
 # release container) or 24.04 (CI runners): a C toolchain, the PHP Embed SDK
-# from ppa:ondrej/php with the extensions the bundle ships, the pinned
+# from packages.sury.org with the extensions the bundle ships, the pinned
 # timezonedb extension, the headers of the C core's direct dependencies, and
 # the tools of the static/PGO builds (apt-get download, cmake, wrk).
 #   PHP_SERIES=8.5   PHP release line
@@ -22,7 +22,7 @@ apt-get install -y --no-install-recommends \
     libicu-dev
 # libicu-dev: the static bundle's src/icu_data.c includes ICU's headers; on
 # ubuntu:22.04 (the release container) they match the SDK's ICU 70.
-"${root}/.github/scripts/add-ondrej-php-ppa.sh"
+"${root}/.github/scripts/add-sury-php-repo.sh"
 apt-get update
 apt-get install -y --no-install-recommends \
     -o Dpkg::Options::=--force-confnew \
