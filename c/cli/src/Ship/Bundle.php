@@ -26,6 +26,8 @@ use Pam\Cli\Io;
  *                               (PHPRC / PHP_INI_SCAN_DIR, else the install's)
  *     lib/php/extensions/       PAM_EXTENSION_DIR, else the install's
  *     share/pam/runtime/*.php   the PAM runtime prelude
+ *     share/pam/icu/            ICU's data, which the static build keeps apart
+ *                               from the binary (c/src/icu_data.c)
  *     manifest.json             pamVersion, target, entry, phpLibrary, phpIni,
  *                               phpIniScanDirs, phpExtensionDir, files (sha256)
  */
@@ -86,7 +88,7 @@ final class Bundle
             self::copyTree($installRoot . '/etc', $output . '/etc', ['php.ini', 'conf.d']);
         }
         $runtime = self::bundleRuntime(self::runtimeConfiguration($installRoot), $output);
-        self::copyRuntime($installRoot, $output . '/share/pam/runtime');
+        self::copyShare($installRoot, $output);
 
         if (str_contains($entry, "'")) {
             throw Runtime::fail('build entry cannot contain a single quote');
@@ -370,11 +372,28 @@ final class Bundle
         }
     }
 
-    /** The runtime prelude: the top-level files of share/pam/runtime (or $PAM_RUNTIME_DIR). */
-    private static function copyRuntime(string $installRoot, string $destination): void
+    /**
+     * What the binary reads from share/pam when it runs the app, into the
+     * same paths of the bundle (it finds them from its own location):
+     *
+     * - the runtime prelude, the top-level files of share/pam/runtime (or
+     *   $PAM_RUNTIME_DIR);
+     * - ICU's data, share/pam/icu, which a static build keeps apart from the
+     *   binary (c/src/icu_data.c). Without it intl is loaded but cannot
+     *   format: NumberFormatter and IntlDateFormatter throw. A shared build
+     *   has no such directory: its ICU libraries come with lib/.
+     */
+    public static function copyShare(string $installRoot, string $output): void
     {
         $override = getenv('PAM_RUNTIME_DIR');
-        $source = is_string($override) && $override !== '' ? $override : $installRoot . '/share/pam/runtime';
+        $runtime = is_string($override) && $override !== '' ? $override : $installRoot . '/share/pam/runtime';
+        self::copyTopLevelFiles($runtime, $output . '/share/pam/runtime');
+        self::copyTopLevelFiles($installRoot . '/share/pam/icu', $output . '/share/pam/icu');
+    }
+
+    /** The regular files directly in $source (no directories, no dot files), as 0644; nothing when it is absent. */
+    private static function copyTopLevelFiles(string $source, string $destination): void
+    {
         if (!is_dir($source)) {
             return;
         }

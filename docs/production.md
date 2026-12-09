@@ -868,7 +868,11 @@ Para um diretório autocontido, execute
 `pam build --entry index.php --output dist`. O bundle leva a configuração PHP do
 PAM que gerou o build: `etc/php.ini`, `etc/conf.d/` (os `.ini` que carregam as
 extensões compartilhadas), `lib/php/extensions/` e, numa distribuição instalada,
-as bibliotecas privadas de `lib/`. O `bin/pam-run` do bundle exporta `PHPRC`,
+as bibliotecas privadas de `lib/`. Leva também o prelúdio do runtime
+(`share/pam/runtime/`) e, no build estático do Linux x86_64, os dados do ICU
+(`share/pam/icu/`, uns 29 MB), que ficam fora do binário: sem eles o `intl`
+carrega, mas `NumberFormatter` e `IntlDateFormatter` lançam exceção. Num bundle
+feito pela 2.2.29, copie `<instalação>/share/pam/icu` para `<bundle>/share/pam/icu`. O `bin/pam-run` do bundle exporta `PHPRC`,
 `PHP_INI_SCAN_DIR` e `PAM_EXTENSION_DIR` apontando para essas cópias (como o
 launcher da distribuição; `PAM_PHP_INI_SCAN_DIR` acrescenta diretórios), e o
 manifesto registra `phpIni`, `phpIniScanDirs`, `phpExtensionDir` e o SHA-256 de
