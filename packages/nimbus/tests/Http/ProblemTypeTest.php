@@ -12,10 +12,10 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Every problem `type` points at its page on pamphp.com. The former
- * https://pam.dev/problems/<code> never resolved, and the domain is not
- * registered: whoever registers it would control the page every Nimbus error
- * links to (push-in/pam-team#66).
+ * Every problem `type` points at its page on pamphp.com. The former type,
+ * `/problems/<code>` on a .dev domain the project never registered, never
+ * resolved: whoever registers that domain would control the page every
+ * Nimbus error links to (push-in/pam-team#66).
  */
 #[CoversClass(ProblemCode::class)]
 #[CoversClass(ProblemDetailsRenderer::class)]
@@ -26,7 +26,7 @@ final class ProblemTypeTest extends TestCase
         $slugs = [];
         foreach (ProblemCode::cases() as $code) {
             self::assertMatchesRegularExpression('/^[a-z]+(-[a-z]+)*$/', $code->slug(), $code->name);
-            self::assertSame(ProblemCode::TYPE_BASE . $code->slug(), $code->type(), $code->name);
+            self::assertSame(ProblemCode::TYPE_BASE . $code->slug() . '/', $code->type(), $code->name);
             $slugs[] = $code->slug();
         }
         self::assertSame('https://pamphp.com/problems/', ProblemCode::TYPE_BASE);
@@ -66,11 +66,11 @@ final class ProblemTypeTest extends TestCase
         $client->get('/missing')
             ->assertStatus(404)
             ->assertHeader('content-type', 'application/problem+json; charset=utf-8')
-            ->assertJsonPath('type', 'https://pamphp.com/problems/not-found')
+            ->assertJsonPath('type', 'https://pamphp.com/problems/not-found/')
             ->assertJsonPath('code', 4);
         $client->postJson('/item', [])
             ->assertStatus(405)
-            ->assertJsonPath('type', 'https://pamphp.com/problems/method-not-allowed')
+            ->assertJsonPath('type', 'https://pamphp.com/problems/method-not-allowed/')
             ->assertJsonPath('code', 9);
     }
 }

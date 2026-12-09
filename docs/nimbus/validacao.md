@@ -114,7 +114,7 @@ Falhas viram `Nimbus\Validation\ValidationException`, respondida com `422` em pr
     "name": ["The name field is required."],
     "price_in_cents": ["The price_in_cents field must be at least 1."]
   },
-  "type": "https://pamphp.com/problems/validation-failed",
+  "type": "https://pamphp.com/problems/validation-failed/",
   "title": "The submitted data is invalid.",
   "status": 422,
   "code": 1

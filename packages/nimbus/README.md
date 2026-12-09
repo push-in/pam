@@ -311,7 +311,7 @@ Routing failures, `HttpException` instances and unexpected exceptions use one
 safe Problem Details envelope with `application/problem+json`:
 
 ```json
-{"type":"https://pamphp.com/problems/conflict","title":"Version conflict.","status":409,"code":5}
+{"type":"https://pamphp.com/problems/conflict/","title":"Version conflict.","status":409,"code":5}
 ```
 
 Exception details may add domain fields but cannot replace `type`, `title`,

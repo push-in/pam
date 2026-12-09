@@ -56,7 +56,7 @@ final class RateLimitMiddlewareTest extends TestCase
             ->assertStatus(429)
             ->assertHeader('content-type', 'application/problem+json; charset=utf-8')
             ->assertHeader('retry-after', '1')
-            ->assertJsonPath('type', 'https://pamphp.com/problems/rate-limited')
+            ->assertJsonPath('type', 'https://pamphp.com/problems/rate-limited/')
             ->assertJsonPath('title', 'Too Many Requests')
             ->assertJsonPath('status', 429)
             ->assertJsonPath('code', ProblemCode::RateLimited->value);

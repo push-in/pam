@@ -43,9 +43,12 @@ enum ProblemCode: int
         };
     }
 
-    /** The problem's RFC 9457 `type`: TYPE_BASE followed by the slug. */
+    /**
+     * The problem's RFC 9457 `type`: TYPE_BASE, the slug and a slash, the
+     * address pamphp.com serves the page at without a redirect.
+     */
     public function type(): string
     {
-        return self::TYPE_BASE . $this->slug();
+        return self::TYPE_BASE . $this->slug() . '/';
     }
 }

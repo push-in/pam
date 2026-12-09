@@ -3,11 +3,11 @@
 Erros de rota, `HttpException` e exceções não tratadas usam o mesmo formato Problem Details (RFC 9457), com `content-type: application/problem+json`:
 
 ```json
-{"type":"https://pamphp.com/problems/conflict","title":"Version conflict.","status":409,"code":5}
+{"type":"https://pamphp.com/problems/conflict/","title":"Version conflict.","status":409,"code":5}
 ```
 
 - `title` é a mensagem da exceção.
-- `code` é o número estável do `ProblemCode`; `type` é a página do código em `https://pamphp.com/problems/<slug>` (`ProblemCode::TYPE_BASE`, `$code->slug()` e `$code->type()`). O 429 do `RateLimitMiddleware` sai no mesmo formato.
+- `code` é o número estável do `ProblemCode`; `type` é a página do código em `https://pamphp.com/problems/<slug>/` (`ProblemCode::TYPE_BASE`, `$code->slug()` e `$code->type()`). O 429 do `RateLimitMiddleware` sai no mesmo formato.
 - Campos extras (`details`) entram no corpo, mas não substituem `type`, `title`, `status` nem `code`.
 - A mensagem de uma exceção inesperada vai para o log e nunca para o cliente; ele recebe `500` com `InternalError`.
 
@@ -53,7 +53,7 @@ Até a 0.8.6, o `type` terminava em `/problems/<código>`, num domínio que nunc
 ```json
 {
   "errors": {"email": ["The email field must be a valid email address."]},
-  "type": "https://pamphp.com/problems/validation-failed",
+  "type": "https://pamphp.com/problems/validation-failed/",
   "title": "The submitted data is invalid.",
   "status": 422,
   "code": 1
