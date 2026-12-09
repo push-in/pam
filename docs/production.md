@@ -171,7 +171,13 @@ O Pam trata de forma genérica o que não pode atravessar o `fork`:
   mesma conexão. Cada um gera uma linha de log
   (`pam: post-boot zygote closed a connection to 127.0.0.1:3306 ...`).
 - **Arquivos:** cada worker reabre os arquivos regulares herdados
-  (`/proc/self/fd/N`) e ganha offset e `flock` próprios.
+  (`/proc/self/fd/N`) e ganha offset e `flock` próprios. A saída do processo
+  fica de fora: as constantes `STDOUT`/`STDERR` e um `php://stdout` ou
+  `php://stderr` aberto no boot são cópias dos fds 1 e 2 e continuam dividindo
+  o offset com eles, então `pam start app.php > app.log 2>&1` não perde linhas.
+  Um log que a própria aplicação abre no boot deve usar modo de anexar (`'a'`,
+  como o Monolog e o Laravel já fazem): sem `O_APPEND`, cada worker escreve do
+  próprio offset, por cima das linhas dos outros.
 - **Aleatoriedade:** as sementes de `mt_rand`/`rand`/`shuffle`/`str_shuffle`/
   `array_rand`, `lcg_value` e `uniqid` são reiniciadas em cada worker;
   `random_bytes`/`random_int` usam o CSPRNG do kernel.

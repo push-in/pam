@@ -455,17 +455,37 @@ void pamc_fork_disconnect_sockets(int keep)
     }
 }
 
+/* True when `info` is the regular file behind the process output (fd 1 or 2). */
+static bool is_process_output(const struct stat *info, const struct stat output[2], const bool have_output[2])
+{
+    for (int i = 0; i < 2; i++) {
+        if (have_output[i] && output[i].st_dev == info->st_dev && output[i].st_ino == info->st_ino) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Gives a forked worker its own open file description for every inherited
- * regular file (no shared offsets or flocks with siblings and the zygote). */
+ * regular file (no shared offsets or flocks with siblings and the zygote).
+ * The process output is left alone: PHP's STDOUT/STDERR constants and
+ * php://stdout|stderr are dups of fd 1 and 2, and with the output redirected to
+ * a file opened without O_APPEND (`pam start > app.log`) a private offset would
+ * make each worker write over the lines of the master and of its siblings. */
 size_t pamc_fork_reopen_files(void)
 {
+    struct stat output[2];
+    bool have_output[2];
+    for (int i = 0; i < 2; i++) {
+        have_output[i] = fstat(i + 1, &output[i]) == 0 && S_ISREG(output[i].st_mode);
+    }
     int fds[1024];
     size_t found = open_descriptors(fds, sizeof fds / sizeof fds[0]);
     size_t reopened = 0;
     for (size_t i = 0; i < found; i++) {
         int fd = fds[i];
         struct stat info;
-        if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || is_process_output(&info, output, have_output)) {
             continue;
         }
         int status_flags = fcntl(fd, F_GETFL);
