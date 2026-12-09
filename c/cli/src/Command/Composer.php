@@ -32,9 +32,11 @@ final class Composer implements Command
 
     /**
      * The oldest Composer the CLI runs without a warning: 2.11.4 and, on the 2.2
-     * LTS line, 2.2.34. Both shipped on 2026-12-09 with fixes for 11 advisories,
-     * among them CVE-2026-84361 (command execution through a package's Perforce
-     * source); Ubuntu's composer 2.9.5 has four of them (push-in/pam-team#371).
+     * LTS line, 2.2.34, the current releases (2026-12-09). 2.11.4 fixes 11
+     * security issues (GHSA-9hpw-685q-356f among them), 2.2.34 ten of them;
+     * older releases also miss earlier fixes such as GHSA-374h-4mh9-7rpm (2.11.3,
+     * 2.2.33) and CVE-2026-84361 (2.10.3, 2.2.30). Ubuntu's composer 2.9.5 is
+     * affected by eight advisories that Packagist lists (push-in/pam-team#371).
      */
     public const FLOOR = '2.11.4';
     public const LTS_FLOOR = '2.2.34';
@@ -215,9 +217,14 @@ final class Composer implements Command
     /** `composer self-update` on the cached copy; offline, the old copy runs with PAM-W003. */
     private static function selfUpdate(Io $io, string $cached, ?string $version): void
     {
-        $io->errLine('Pam is updating Composer ' . self::describe($version) . ' in ' . $cached . ' to ' . self::FLOOR . ' or later (security fixes) with `composer self-update`...');
+        $io->errLine('Pam is updating ' . self::describe($version) . ' in ' . $cached . ' to ' . self::FLOOR . ' or later (security fixes) with `composer self-update`...');
         try {
-            $status = Proc::foreground([Executable::path(), $cached, 'self-update', '--no-interaction', '--no-ansi'], self::environment());
+            // Composer reports the update on its stdout, which belongs to the
+            // command the user asked for (`pam composer show --format=json`
+            // piped to a file): its lines go to stderr, as PAM's own.
+            $update = Proc::capture([Executable::path(), $cached, 'self-update', '--no-interaction', '--no-ansi'], null, self::environment());
+            $status = $update['code'];
+            $io->err($update['stdout'] . $update['stderr']);
         } catch (\RuntimeException $error) {
             $status = 1;
             $io->errLine($error->getMessage());

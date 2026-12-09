@@ -3,16 +3,17 @@
 ## Unreleased
 
 - **Security:** `pam composer` no longer runs a Composer older than 2.11.4 (2.2.34 on the 2.2 LTS
-  line) without a word. Those releases, out on 2026-12-09, fix 11 advisories, among them
-  CVE-2026-84361 (command execution through a package's Perforce source). `pam composer` used
-  whatever it found first and never updated it: the copy it cached on first use stayed as it
-  was, and Ubuntu's `composer` 2.9.5 on `PATH` has four of the advisories. Now the cached copy
-  updates itself with `composer self-update` (signature checked by Composer), an older
-  `composer` on `PATH` is passed over for a verified download, and `PAM_COMPOSER`, an explicit
-  choice, runs as set. Each case below the floor prints `! WARNING [PAM-W003]`, and offline the
-  older copy still runs. `pam doctor` shows the Composer, its version and its source, and
-  `pam doctor --json` reports them as `composer`; `pam doctor --validate` also takes reports
-  without the field.
+  line) without a word. Those are the current releases, out on 2026-12-09: 2.11.4 fixes 11 security
+  issues (GHSA-9hpw-685q-356f among them), 2.2.34 ten of them. Older releases also miss earlier
+  fixes such as GHSA-374h-4mh9-7rpm (2.11.3, 2.2.33) and CVE-2026-84361 (2.10.3, 2.2.30).
+  `pam composer` used whatever it found first and never updated it: the copy it cached on first use
+  stayed as it was, and Ubuntu's `composer` 2.9.5 on `PATH` is affected by eight advisories that
+  Packagist lists. Now the cached copy updates itself with `composer self-update` (signature checked
+  by Composer), an older `composer` on `PATH` is passed over for a verified download, and
+  `PAM_COMPOSER`, an explicit choice, runs as set. Each case below the floor prints
+  `! WARNING [PAM-W003]`, and offline the older copy still runs. `pam doctor` shows the Composer,
+  its version and its source, and `pam doctor --json` reports them as `composer`;
+  `pam doctor --validate` also takes reports without the field.
 
 ## 2.2.30 - 2026-12-09
 

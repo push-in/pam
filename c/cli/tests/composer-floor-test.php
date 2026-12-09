@@ -36,12 +36,13 @@ $bin = "{$root}/bin";
 $cache = "{$root}/cache";
 @mkdir($bin, 0777, true);
 // A fake Composer that reports $version, logs every call, and answers
-// self-update by rewriting itself to 2.11.4 (or failing, as offline).
+// self-update by rewriting itself to 2.11.4 (or failing, as offline). Like the
+// real one, it reports the update on its stdout.
 $fake = static function (string $file, string $version, bool $selfUpdateWorks = true) use ($root): void {
     @mkdir(dirname($file), 0777, true);
     $log = var_export("{$root}/calls.log", true);
     $update = $selfUpdateWorks
-        ? 'file_put_contents(__FILE__, str_replace(' . var_export("'{$version}'", true) . ', "\'2.11.4\'", file_get_contents(__FILE__))); touch(__FILE__, time() + 5); exit(0);'
+        ? 'echo "Upgrading to version 2.11.4 (stable channel).\n"; file_put_contents(__FILE__, str_replace(' . var_export("'{$version}'", true) . ', "\'2.11.4\'", file_get_contents(__FILE__))); touch(__FILE__, time() + 5); exit(0);'
         : 'fwrite(STDERR, "(test Composer) self-update: offline\n"); exit(1);';
     file_put_contents($file, <<<PHP
 <?php
@@ -59,11 +60,13 @@ $reset = static function () use ($root, $bin, $cache): void {
     }
 };
 $run = static function (?callable $install = null): array {
+    $stdout = fopen('php://memory', 'w+b');
     $stderr = fopen('php://memory', 'w+b');
-    $io = new Io(false, fopen('php://memory', 'w+b'), $stderr);
+    $io = new Io(false, $stdout, $stderr);
     $path = Composer::resolveOrInstall($io, $install);
+    rewind($stdout);
     rewind($stderr);
-    return [$path, (string) stream_get_contents($stderr)];
+    return [$path, (string) stream_get_contents($stderr), (string) stream_get_contents($stdout)];
 };
 putenv("XDG_CACHE_HOME={$cache}");
 putenv("PATH={$bin}:/usr/bin:/bin");
@@ -98,13 +101,18 @@ $fake("{$bin}/composer", '2.11.4');
 });
 $check($path === "{$bin}/composer" && $err === '', "PATH Composer 2.11.4 must run silently, got {$path}: {$err}");
 
-// 4. The cached copy below the floor updates itself with self-update.
+// 4. The cached copy below the floor updates itself with self-update. What
+// Composer prints goes to stderr: stdout belongs to the command the user ran
+// (`pam composer show --format=json > show.json`).
 $reset();
 $fake("{$cache}/pam/composer.phar", '2.10.0');
-[$path, $err] = $run();
+[$path, $err, $out] = $run();
 $check($path === "{$cache}/pam/composer.phar", "the cache must stay the Composer, got {$path}");
 $check(in_array('composer.phar self-update --no-interaction --no-ansi', $calls(), true), 'self-update was not run: ' . implode(' | ', $calls()));
 $check(!str_contains($err, '[PAM-W003]') && Composer::version("{$cache}/pam/composer.phar") === '2.11.4', "the updated cache still warns: {$err}");
+$check(str_contains($err, "Pam is updating Composer 2.10.0 in {$cache}/pam/composer.phar") && str_contains($err, 'Upgrading to version 2.11.4 (stable channel).'),
+    "self-update's lines must go to stderr: {$err}");
+$check($out === '', "self-update wrote to the command's stdout: {$out}");
 
 // 5. Offline, self-update fails: the old cached copy runs, with the warning.
 $reset();

@@ -233,9 +233,12 @@ extension built in (Linux x86_64, macOS), where isolation has no effect; see
 
 `pam composer` uses the verified Composer toolchain: `PAM_COMPOSER`, then the
 copy in the user cache (`~/.cache/pam/composer.phar`), then `composer` on
-`PATH`, then a download whose signature PAM checks. None of them runs below the
-release floor, Composer 2.11.4 (2.2.34 on the 2.2 LTS line, the releases that
-fixed 11 advisories on 2026-12-09), without `PAM-W003`:
+`PATH`, then a download whose signature PAM checks. The release floor is
+Composer 2.11.4 (2.2.34 on the 2.2 LTS line), the current releases
+(2026-12-09): 2.11.4 fixes 11 security issues (GHSA-9hpw-685q-356f among them)
+and 2.2.34 ten of them, and older releases also miss earlier fixes such as
+GHSA-374h-4mh9-7rpm and CVE-2026-84361. None of them runs below the floor
+without `PAM-W003`:
 
 - the cached copy updates itself with `composer self-update`, which checks the
   signature;
