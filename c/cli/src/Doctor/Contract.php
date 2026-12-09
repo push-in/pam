@@ -39,7 +39,13 @@ final class Contract
     public static function validate(mixed $report): void
     {
         $root = self::object($report, 'report');
-        self::exactKeys($root, ['diagnostics', 'errors', 'exitCode', 'healthy', 'nextActions', 'project', 'projectType', 'resultCode', 'root', 'schema', 'schemaVersion', 'target'], 'report');
+        $keys = ['diagnostics', 'errors', 'exitCode', 'healthy', 'nextActions', 'project', 'projectType', 'resultCode', 'root', 'schema', 'schemaVersion', 'target'];
+        // Since 2.2.31; a report of an earlier pam has no composer field.
+        if (array_key_exists('composer', $root)) {
+            self::validateComposer($root['composer']);
+            $keys[] = 'composer';
+        }
+        self::exactKeys($root, $keys, 'report');
         self::exactInteger($root, 'schema', 1, 'schema');
         self::exactInteger($root, 'schemaVersion', 1, 'schemaVersion');
         $healthy = self::boolean($root['healthy'] ?? null, 'healthy');
@@ -67,6 +73,31 @@ final class Contract
             self::validateProject($root['project'], $projectType, $projectRoot);
         }
         self::validateActions($root['nextActions'] ?? null);
+    }
+
+    private static function validateComposer(mixed $value): void
+    {
+        if ($value === null) {
+            return;
+        }
+        $composer = self::object($value, 'composer');
+        self::exactKeys($composer, ['path', 'source', 'status', 'version'], 'composer');
+        $source = self::string($composer['source'], 'composer.source');
+        $status = self::string($composer['status'], 'composer.status');
+        if (!in_array($source, ['PAM_COMPOSER', 'cache', 'PATH', 'none'], true)) {
+            throw new Fail('composer.source must be PAM_COMPOSER, cache, PATH or none');
+        }
+        if (!in_array($status, ['ok', 'warn', 'missing'], true)) {
+            throw new Fail('composer.status must be ok, warn or missing');
+        }
+        foreach (['path', 'version'] as $key) {
+            if ($composer[$key] !== null) {
+                self::string($composer[$key], "composer.{$key}");
+            }
+        }
+        if (($source === 'none') !== ($status === 'missing') || ($source === 'none') !== ($composer['path'] === null)) {
+            throw new Fail('composer.source, composer.status and composer.path are inconsistent');
+        }
     }
 
     private static function validateProject(mixed $value, int $expectedType, string $expectedRoot): void

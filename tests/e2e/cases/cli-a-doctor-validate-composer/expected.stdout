@@ -1,0 +1,8 @@
+report.json: exit=0
+Doctor report valid (schema 1): report.json
+inconsistent.json: exit=70
+× ERROR [PAM-E005] composer.source, composer.status and composer.path are inconsistent
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+report-2.2.30.json: exit=0
+Doctor report valid (schema 1): report-2.2.30.json

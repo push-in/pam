@@ -231,11 +231,32 @@ to something other than `0`. The variable brought back separate I/O threads
 from 2.2.25 to 2.2.28; since 2.2.29 each worker serves HTTP on its PHP thread,
 so it has no effect. `pam start` (and so `pam up`) and a script that starts a
 server, `PAM_WORKERS` clusters included, print it once at boot; see
-[production.md](production.md).
+[production.md](production.md). `PAM-W003`: the Composer that
+`pam composer` runs is older than the release floor below.
 
 ## PHP and Composer compatibility
 
-`pam composer` uses the verified Composer toolchain. Composer bin proxies run
+`pam composer` uses the verified Composer toolchain: `PAM_COMPOSER`, then the
+copy in the user cache (`~/.cache/pam/composer.phar`), then `composer` on
+`PATH`, then a download whose signature PAM checks. The release floor is
+Composer 2.11.4 (2.2.34 on the 2.2 LTS line), the current releases
+(2026-12-09): 2.11.4 fixes 11 security issues (GHSA-9hpw-685q-356f among them)
+and 2.2.34 ten of them, and older releases also miss earlier fixes such as
+GHSA-374h-4mh9-7rpm and CVE-2026-84361. None of them runs below the floor
+without `PAM-W003`:
+
+- the cached copy updates itself with `composer self-update`, which checks the
+  signature;
+- an older `composer` on `PATH` is passed over for a verified download (set
+  `PAM_COMPOSER` to that path to run it anyway);
+- `PAM_COMPOSER` is your explicit choice: it runs, with the warning;
+- offline, the older copy still runs, with the warning.
+
+`pam doctor` shows which Composer that is, its version and where it comes
+from, and `pam doctor --json` reports it as `composer` (`source`, `path`,
+`version`, `status`).
+
+Composer bin proxies run
 inside an isolated Embed lifecycle so PHAR-scoped dependencies do not collide
 with application classes. When a tool starts `PHP_BINARY`, PAM accepts the
 relevant PHP CLI options such as `-c` and `-d` and remains the child PHP binary.
