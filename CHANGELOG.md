@@ -62,6 +62,12 @@
   `host[:port]` now falls back to `localhost`, as a missing one does. With
   `pushinbr/pam-http-psr` 1.0.1, a request for `//evil.example/x` also reaches the application
   with the path `/evil.example/x`.
+- The Android runtime bundle (`pam-android-runtime.tar.gz`) carries only the runtimes that
+  `runtime/catalog.json` lists. It used to archive all of `runtime/android`, so PHP 8.5.8-r1,
+  committed there by mistake and replaced by a security release, shipped in every bundle
+  (11.4 MB of the 49.0 MB download) and onto the disk of every app that installed it. The
+  directory is gone from the repository, and built runtimes under `runtime/android` and
+  `runtime/ios` are ignored.
 
 ## 2.2.30 - 2026-12-09
 
