@@ -52,9 +52,9 @@ jobs:
           gh api --paginate 'orgs/push-in/repos?per_page=100&type=public' --jq '.[].name' |
             sort | grep -E '^(pam-native-|pam-native-ui$)' |
             # Exclude split mirrors and non-Composer infrastructure repositories, and
-            # plugin repositories before their first release (pam-native-age-range:
-            # it joins config/ecosystem-packages.json with its first published version).
-            grep -Ev '^(pam-native-benchmarks|pam-native-laravel-sync|pam-native-ui-php|pam-native-age-range)$' |
+            # plugin repositories before their first release (a new plugin joins
+            # config/ecosystem-packages.json with its first published version).
+            grep -Ev '^(pam-native-benchmarks|pam-native-laravel-sync|pam-native-ui-php)$' |
             scripts/ecosystem-compatibility.py inventory
       - id: catalog
         name: Publish the validated matrix

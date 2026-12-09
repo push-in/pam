@@ -1564,6 +1564,25 @@ static const pam_header_key *pam_header_key_find(const char *name, size_t length
 }
 
 /*
+ * The path and the query of a request target, split at the first "?" (a "#"
+ * ends the target). Not parse_url(): it reads "//host/x" as a network-path
+ * reference and drops "host" from the path the routes see (GET
+ * //evil.example/admin was routed as /admin), while REQUEST_URI and any proxy
+ * in front still see "//evil.example/admin"; and it gives up on some
+ * origin-form targets, which then all became "/".
+ */
+static void pam_split_target(const char *target, size_t target_length, size_t *path_length, const char **query,
+                             size_t *query_length)
+{
+    const char *fragment = memchr(target, '#', target_length);
+    size_t length = fragment != NULL ? (size_t) (fragment - target) : target_length;
+    const char *mark = memchr(target, '?', length);
+    *path_length = mark != NULL ? (size_t) (mark - target) : length;
+    *query = mark != NULL ? mark + 1 : NULL;
+    *query_length = mark != NULL ? length - *path_length - 1 : 0;
+}
+
+/*
  * Builds the header list (name => list<string>) and appends the header
  * entries of $_SERVER, exactly as Runtime::populateSuperglobals() does.
  */
@@ -1670,7 +1689,8 @@ int pam_php_dispatch_http_native(
     zval parameters[7];
     HashTable *server;
     HashTable *context_table;
-    php_url *url;
+    size_t path_length, query_length;
+    const char *query;
     zend_string *upper_method;
     const char *protocol_version = context->protocol_version_length == 0
         ? "1.1"
@@ -1705,13 +1725,8 @@ int pam_php_dispatch_http_native(
     }
     PAM_HASH_ADD_LITERAL(server, "REQUEST_URI", target, target_length);
 
-    /* parse_url($target, PHP_URL_QUERY|PHP_URL_PATH) */
-    url = php_url_parse_ex2(target, target_length, &(bool){false});
-    if (url != NULL && url->query != NULL) {
-        PAM_HASH_ADD_LITERAL(server, "QUERY_STRING", ZSTR_VAL(url->query), ZSTR_LEN(url->query));
-    } else {
-        PAM_HASH_ADD_LITERAL(server, "QUERY_STRING", "", 0);
-    }
+    pam_split_target(target, target_length, &path_length, &query, &query_length);
+    PAM_HASH_ADD_LITERAL(server, "QUERY_STRING", query != NULL ? query : "", query_length);
     {
         /* Not snprintf("%.*s"): PHP's snprintf runs strlen() on the
          * argument before applying the precision, and protocol_version is
@@ -1741,9 +1756,6 @@ int pam_php_dispatch_http_native(
     PAM_HASH_ADD_LITERAL(server, "PAM_TRACEPARENT", context->traceparent, context->traceparent_length);
 
     if (!pam_build_request_headers(headers, headers_length, &parameters[2], server)) {
-        if (url != NULL) {
-            php_url_free(url);
-        }
         zend_string_release(upper_method);
         zval_ptr_dtor(&parameters[2]);
         zval_ptr_dtor(&parameters[6]);
@@ -1764,9 +1776,8 @@ int pam_php_dispatch_http_native(
     PAM_HASH_ADD_LITERAL(context_table, "scheme", scheme, scheme_length);
     PAM_HASH_ADD_LITERAL(context_table, "requestId", public_request_id, public_request_id_length);
     PAM_HASH_ADD_LITERAL(context_table, "traceparent", context->traceparent, context->traceparent_length);
-    if (url != NULL && url->path != NULL && ZSTR_LEN(url->path) != 0
-        && !zend_string_equals_literal(url->path, "0")) {
-        PAM_HASH_ADD_LITERAL(context_table, "path", ZSTR_VAL(url->path), ZSTR_LEN(url->path));
+    if (path_length != 0 && !(path_length == 1 && target[0] == '0')) {
+        PAM_HASH_ADD_LITERAL(context_table, "path", target, path_length);
     } else {
         PAM_HASH_ADD_LITERAL(context_table, "path", "/", 1);
     }
@@ -1777,9 +1788,6 @@ int pam_php_dispatch_http_native(
             context->multipart_json,
             context->multipart_json_length
         );
-    }
-    if (url != NULL) {
-        php_url_free(url);
     }
 
     ZVAL_STR(&parameters[0], upper_method);

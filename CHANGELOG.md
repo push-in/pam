@@ -2,30 +2,45 @@
 
 ## Unreleased
 
-- `pam start --workers N` serves applications that open a connection or a helper process at
-  boot again, a regression of 2.2.29. Since 2.2.29 the workers of every script are forked from
-  the booted application (the post-boot zygote) by default, and what the boot left open was
-  handled badly:
-  - a connection (a PDO or socket client opened at the top of the script) was swapped for an
-    unconnected socket, and most clients do not reconnect on their own, so every request that
-    used it failed;
-  - a pipe (a helper started with `proc_open`) was shared by all workers, and a request could
-    read the answer meant for another.
-
-  Now, when the boot leaves a connected socket or a pipe open after the `Pam\Fork::beforeFork()`
-  hooks, each worker boots the application itself, as in 2.2.28, and the log names the
-  descriptor: `pam: post-boot zygote disabled (the application left 1 connection open after boot
-  (fd 9: connection to 127.0.0.1:3306); open it on first use, or reopen it in
-  Pam\Fork::afterFork() and set PAM_PREFORK_BOOT=app); falling back to pre-boot forking`.
-  Listeners, files, copies of stdin, stdout and stderr (a `php://stderr` stream opened at boot)
-  and descriptors open before the boot do not count. With `PAM_PREFORK_BOOT=app`, and in the
-  `PAM_WORKERS=N` cluster, PAM forks anyway: sockets are disconnected as before, and a pipe the
-  boot opened now reads EOF and writes EPIPE in every worker instead of being shared (a helper
-  that exits when its stdin closes ends when the workers fork: start it in
-  `Pam\Fork::afterFork()`). The log line for a disconnected socket no longer claims that workers
-  reconnect on first use. A zygote that falls back no longer fails the start with `PAM-E004 cannot
-  start worker 1: the PHP zygote exited with exit status: 0` (or `closed its channel`) when the
-  master reads its channel only after the zygote exited.
+- **Security:** a helper process an application starts at boot and talks to over pipes (`proc_open`)
+  is no longer shared by the workers of `pam start --workers N` (forked from the booted application
+  by default since 2.2.29) or of the `PAM_WORKERS=N` cluster. Each worker wrote into and read from
+  the same pipes, so a request could get the answer the helper gave to another request, from
+  another client (2.2.28 booted every worker and never forked a `PAM_WORKERS` script). By default
+  each worker now boots the application and starts its own helper. With `PAM_PREFORK_BOOT=app`,
+  and in the `PAM_WORKERS=N` cluster, a pipe the boot opened reads EOF and writes EPIPE in every
+  worker instead; a helper that exits when its stdin closes ends when the workers fork, so start it
+  in `Pam\Fork::afterFork()`, one per worker.
+- **Security:** an HTTP/1.1 request target that is not origin-form (`/path`), absolute-form
+  (`http://host/path` or `https://host/path`) or `*` with `OPTIONS` is answered with 400, and an
+  absolute-form target reaches PHP as its path and query with the `Host` header unchanged, as in
+  2.2.28 (which also let `*` through with any method). 2.2.29 handed any target to
+  PHP as it came: PSR mode and applications build the request URL as `scheme://Host` + target, so
+  `GET @evil.example/x` with `Host: app.test` gave the URL the host `evil.example`
+  (`.evil.example/x` gave `app.test.evil.example`, `:1234/x` another port) while the `Host`
+  header an application checks stayed `app.test`. HTTP/2 and HTTP/3 already refused such a
+  `:path`.
+- **Security:** the path PHP routes on is the request target up to its `?`. It came from
+  `parse_url()`, which reads `//host/path` as a network-path reference: `GET //evil.example/admin`
+  was routed as `/admin` while `REQUEST_URI`, and any proxy in front that guards `/admin`, saw
+  `//evil.example/admin`. Targets that `parse_url()` could not parse no longer become `/`.
+- `pam start --workers N` serves applications that open a connection at boot again, a
+  regression of 2.2.29. Since 2.2.29 the workers of every script are forked from the booted
+  application (the post-boot zygote) by default, and a connection the boot opened (a PDO or socket
+  client created at the top of the script) was swapped for an unconnected socket; most clients do
+  not reconnect on their own, so every request that used it failed. Now, when the boot leaves a
+  connected socket or a pipe open after the `Pam\Fork::beforeFork()` hooks, each worker boots the
+  application itself, as in 2.2.28, and the log names the descriptor: `pam: post-boot zygote
+  disabled (the application left 1 connection open after boot (fd 9: connection to
+  127.0.0.1:3306); open it on first use, or reopen it in Pam\Fork::afterFork() and set
+  PAM_PREFORK_BOOT=app); falling back to pre-boot forking` (a socket pair, such as `proc_open`'s
+  `socket` descriptors, shows as `an unnamed unix socket`). Listeners, files, copies of stdin,
+  stdout and stderr (a `php://stderr` stream opened at boot) and descriptors open before the boot
+  do not count. With `PAM_PREFORK_BOOT=app`, and in the `PAM_WORKERS=N` cluster, PAM forks anyway
+  and disconnects the socket as before; the log line no longer claims that workers reconnect on
+  first use. A zygote that falls back no longer fails the start with `PAM-E004 cannot start worker
+  1: the PHP zygote exited with exit status: 0` (or `closed its channel`) when the master reads its
+  channel only after the zygote exited.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended
