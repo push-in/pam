@@ -1,0 +1,29 @@
+{
+    "name": "pam/symfony-runtime-mode-smoke",
+    "description": "A Symfony FrameworkBundle application served by Pam: the runtime mode its error rendering depends on.",
+    "type": "project",
+    "license": "Apache-2.0",
+    "require": {
+        "php": "^8.4",
+        "symfony/framework-bundle": "8.1.11",
+        "symfony/string": "^8.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "PamSymfonySmoke\\": "src/"
+        }
+    },
+    "config": {
+        "platform-check": true,
+        "sort-packages": true,
+        "audit": {
+            "ignore": {
+                "PKSA-npfz-gx1q-56m6": "CVE-2026-133762: the fixture serves the affected FrameworkBundle on purpose, to prove that Pam sets APP_RUNTIME_MODE (push-in/pam-team#139); it is never deployed",
+                "PKSA-y4cd-vht6-nc2m": "CVE-2026-133747 (scoped HTTP clients with caching): the fixture makes no HTTP client; the fixture serves the affected FrameworkBundle on purpose, to prove that Pam sets APP_RUNTIME_MODE (push-in/pam-team#139); it is never deployed",
+                "PKSA-6hr5-x8r3-djyd": "CVE-2026-133745 (redirects to //): the fixture has no redirect route; the fixture serves the affected FrameworkBundle on purpose, to prove that Pam sets APP_RUNTIME_MODE (push-in/pam-team#139); it is never deployed"
+            }
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

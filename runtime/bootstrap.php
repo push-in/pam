@@ -2205,6 +2205,7 @@ namespace Pam\Internal {
             if ($server !== null) {
                 // Built by the extension with the same keys and order as below.
                 $_SERVER = $server;
+                $_SERVER['APP_RUNTIME_MODE'] = self::runtimeMode();
                 \Pam\Observability\Telemetry::beginRequest(
                     (string) $server['PAM_REQUEST_ID'],
                     (string) $server['PAM_TRACEPARENT'],
@@ -2223,6 +2224,7 @@ namespace Pam\Internal {
                 'HTTP_HOST' => implode(', ', $headers['host'] ?? []),
                 'PAM_REQUEST_ID' => self::contextString($context, 'requestId', ''),
                 'PAM_TRACEPARENT' => self::contextString($context, 'traceparent', ''),
+                'APP_RUNTIME_MODE' => self::runtimeMode(),
             ];
             \Pam\Observability\Telemetry::beginRequest(
                 $_SERVER['PAM_REQUEST_ID'],
@@ -2240,6 +2242,23 @@ namespace Pam\Internal {
                 };
                 $_SERVER[$serverName] = implode(', ', $values);
             }
+        }
+
+        /**
+         * APP_RUNTIME_MODE of an HTTP request: what the application set
+         * (its environment, or $_ENV from its .env), else a web worker. With
+         * it unset, Symfony takes the embed SAPI for the CLI: FrameworkBundle
+         * renders errors for a terminal, and before 7.4.24/8.1.12 it put the
+         * whole exception in the response even with debug off
+         * (CVE-2026-133762). Only $_SERVER gets it, never the process
+         * environment: `pam exec`, `pam <script>` and child processes stay
+         * in CLI mode.
+         */
+        private static function runtimeMode(): string
+        {
+            $mode = $_ENV['APP_RUNTIME_MODE'] ?? getenv('APP_RUNTIME_MODE');
+
+            return is_string($mode) && $mode !== '' ? $mode : 'web=1&worker=1';
         }
 
         /** @param array<string, mixed> $context */
