@@ -15,6 +15,15 @@ final class Errors
         return new Fail($message, Fail::COMMAND);
     }
 
+    /**
+     * PAM-E005, exit 70: a managed application exited before it was ready. The
+     * remediation names its error log, where the application wrote why.
+     */
+    public static function exitedBeforeReadiness(string $message, string $errorLog): Fail
+    {
+        return new Fail($message, Fail::COMMAND, fix: "read {$errorLog}: the application wrote there why it exited");
+    }
+
     /** CliError::Dev: PAM-E003, exit 70. */
     public static function dev(string $message): Fail
     {

@@ -38,5 +38,6 @@ cli-lint:
 	@$(PHP_LINT) cli/tests/local-packages-test.php
 	@$(PHP_LINT) cli/tests/startup-unit-test.php
 	@$(PHP_LINT) cli/tests/deploy-environment-test.php
+	@$(PHP_LINT) cli/tests/readiness-error-test.php
 
 .PHONY: cli-layout cli-text cli-lint

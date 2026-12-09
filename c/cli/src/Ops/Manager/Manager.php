@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pam\Cli\Ops\Manager;
 
 use Pam\Cli\Io;
+use Pam\Cli\Ops\Errors;
 use Pam\Cli\Ops\Executable;
 use Pam\Cli\Ops\Fs;
 use Pam\Cli\Ops\Json;
@@ -196,7 +197,7 @@ final class Manager
             }
             $code = Proc::wait($pid);
             if ($code !== null) {
-                throw new \RuntimeException("application \"{$name}\" exited before readiness with " . Proc::describeStatus($code) . "; inspect {$stderrLog}");
+                throw Errors::exitedBeforeReadiness("application \"{$name}\" exited before readiness with " . Proc::describeStatus($code) . "; inspect {$stderrLog}", $stderrLog);
             }
             if (microtime(true) >= $deadline) {
                 throw new \RuntimeException("application \"{$name}\" did not become ready; inspect {$stderrLog}");
