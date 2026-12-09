@@ -1020,44 +1020,39 @@ static bool has_token(const char *value, size_t length, const char *token)
     return false;
 }
 
-static bool ascii_alpha(char ch)
-{
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-}
-
 /*
- * The request-target forms src/server.rs let through (hyper parses the target
- * as an http::Uri), RFC 9112 section 3.2:
- * - origin-form, "/path?query", and asterisk-form, "*": as they are;
- * - absolute-form, "scheme://authority/path?query": its path and query ("/"
- *   when the path is empty), while the Host header still names the host, as
- *   in the Rust runtime. The "/" of an empty path takes the place of the
- *   authority's last byte, which nothing reads after this;
+ * The request-target forms of RFC 9112 section 3.2 that reach PHP:
+ * - origin-form, "/path?query": as it is;
+ * - asterisk-form, "*": with OPTIONS only (section 3.2.4);
+ * - absolute-form, "http://authority/path?query" or "https://...", in any
+ *   case: its path and query ("/" when the path is empty), while the Host
+ *   header still names the host, as in the Rust runtime (hyper). The "/" of
+ *   an empty path takes the place of the authority's last byte, which
+ *   nothing reads after this;
  * - anything else is refused (400): authority-form, "@host/x", ".suffix/x",
- *   ":port/x", a bare word. PHP and applications build the URL as
- *   scheme://Host + target, so such a target would choose its host or port
- *   ("@evil.example/x" after "app.test" is the host evil.example).
+ *   ":port/x", a bare word, another scheme. PHP and applications build the
+ *   URL as scheme://Host + target, so such a target would choose its host or
+ *   port ("@evil.example/x" after "app.test" is the host evil.example).
  */
-static bool request_target_form(char **target, size_t *length)
+static bool request_target_form(const char *method, size_t method_length, char **target, size_t *length)
 {
     char *value = *target;
     size_t size = *length;
-    if (value[0] == '/' || (size == 1 && value[0] == '*')) {
+    if (value[0] == '/') {
         return true;
     }
-    /* scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), then "://" */
-    if (!ascii_alpha(value[0])) {
+    if (size == 1 && value[0] == '*') {
+        return method_length == 7 && memcmp(method, "OPTIONS", 7) == 0;
+    }
+    size_t authority;
+    if (size >= 7 && strncasecmp(value, "http://", 7) == 0) {
+        authority = 7;
+    } else if (size >= 8 && strncasecmp(value, "https://", 8) == 0) {
+        authority = 8;
+    } else {
         return false;
     }
-    size_t at = 1;
-    while (at < size && (ascii_alpha(value[at]) || (value[at] >= '0' && value[at] <= '9') || value[at] == '+'
-                         || value[at] == '-' || value[at] == '.')) {
-        at++;
-    }
-    if (size - at < 3 || memcmp(value + at, "://", 3) != 0) {
-        return false;
-    }
-    size_t authority = at + 3, path = authority;
+    size_t path = authority;
     while (path < size && value[path] != '/' && value[path] != '?' && value[path] != '#') {
         path++;
     }
@@ -1414,7 +1409,7 @@ static void connection_try_parse(connection *c)
             protocol_error(c, 414);
             break;
         }
-        if (!request_target_form(&target, &target_length)) {
+        if (!request_target_form(start, method_length, &target, &target_length)) {
             protocol_error(c, 400);
             break;
         }

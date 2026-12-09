@@ -3,8 +3,9 @@
 ## Unreleased
 
 - **Security:** an HTTP/1.1 request target that is not origin-form (`/path`), absolute-form
-  (`http://host/path`) or `*` is answered with 400, and an absolute-form target reaches PHP as
-  its path and query with the `Host` header unchanged, as in 2.2.28. 2.2.29 handed any target to
+  (`http://host/path` or `https://host/path`) or `*` with `OPTIONS` is answered with 400, and an
+  absolute-form target reaches PHP as its path and query with the `Host` header unchanged, as in
+  2.2.28 (which also let `*` through with any method). 2.2.29 handed any target to
   PHP as it came: PSR mode and applications build the request URL as `scheme://Host` + target, so
   `GET @evil.example/x` with `Host: app.test` gave the URL the host `evil.example`
   (`.evil.example/x` gave `app.test.evil.example`, `:1234/x` another port) while the `Host`

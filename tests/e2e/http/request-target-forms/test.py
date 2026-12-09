@@ -5,9 +5,10 @@ a target such as "@evil.example/x" after "Host: app.test" names the host
 evil.example, ".evil.example/x" the host app.test.evil.example and ":1234/x"
 another port, while the Host header an application may check stays
 app.test. Like the Rust runtime (hyper), the server answers 400 to every
-target that is not origin-form ("/..."), asterisk-form ("*") or absolute-form
-("http://host/..."), and hands an absolute-form target to PHP as its path
-and query, with the Host header unchanged.
+target that is not origin-form ("/..."), asterisk-form ("*", with OPTIONS
+only) or absolute-form ("http://host/..." or "https://..."), and hands an
+absolute-form target to PHP as its path and query, with the Host header
+unchanged.
 
 The path PHP routes on is the target up to "?": "//evil.example/admin" is
 not the path "/admin" (parse_url() read it as a network-path reference, so a
@@ -43,7 +44,8 @@ def exchange(host, port, request_line, host_header="app.test"):
 
 def test(host, port):
     for target in ("@evil.example/x", ".evil.example/x", ":1234/x", "evil", "evil.example:443",
-                   "http:///x", "mailto:someone@evil.example", "1http://evil.example/x"):
+                   "http:///x", "mailto:someone@evil.example", "1http://evil.example/x",
+                   "ftp://evil.example/x", "ws://evil.example/x", "*"):
         status, _ = exchange(host, port, "GET %s HTTP/1.1" % target)
         check(status == 400, "GET %s: expected 400, got %d" % (target, status))
 
