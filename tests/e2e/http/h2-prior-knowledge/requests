@@ -10,6 +10,18 @@ status 200
 protocol 1.1
 body HTTP/1.1 scheme=http
 
+# Every HTTP request tells Symfony it runs in a web worker (push-in/pam-team#139).
+GET /runtime-mode
+status 200
+protocol 2
+body web=1&worker=1
+
+GET /runtime-mode
+curl-arg --http1.1
+status 200
+protocol 1.1
+body web=1&worker=1
+
 POST /upload-size
 data-size 1048576
 status 200

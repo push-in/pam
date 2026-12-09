@@ -16,6 +16,8 @@ Server::create(static function (Request $request, Response $response): Response 
             $_SERVER['SERVER_PROTOCOL'] ?? '-',
             $_SERVER['REQUEST_SCHEME'] ?? '-',
         )),
+        // Symfony's runtime mode, on every protocol (push-in/pam-team#139).
+        '/runtime-mode' => $response->send((string) ($_SERVER['APP_RUNTIME_MODE'] ?? '-')),
         '/slow' => (static function () use ($response): Response {
             \Pam\Async\delay(0.3);
             return $response->send('slow-done');
