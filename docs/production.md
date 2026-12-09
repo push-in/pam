@@ -690,7 +690,15 @@ segurança e o que configurar antes de expor a aplicação.
   headers, credenciais e max age. Use um dos dois, não ambos.
 - Use autenticação WebSocket antes de registrar handlers e um adapter Redis/NATS
   quando houver mais de um worker/nó. Sem adapter, um emit feito numa requisição
-  HTTP só chega aos sockets do worker que atendeu essa requisição.
+  HTTP só chega aos sockets do worker que atendeu essa requisição. Com adapter,
+  cada worker que tem uma sessão aberta lê o adapter a cada `websocketAdapterPollMs`
+  (padrão 100 ms; `0` desliga e o worker só lê em eventos e no heartbeat). Se o
+  Redis ou o NATS cair, o worker registra o erro e pausa a leitura e a publicação
+  por 1 s a 30 s, sem falhar os eventos dos sockets nem o `emit()`. Nesse
+  intervalo, os eventos chegam só aos sockets do próprio worker, e a linha
+  `WebSocket adapter publish recovered` diz quantos foram. Um canal ou payload que
+  o adapter recusa (`LogicException`) continua falhando o `emit()` que o enviou,
+  antes de entregar o evento a qualquer socket.
 - Configure `websocketResumeSecret` por secret manager, com pelo menos 32 bytes;
   rotacionar o segredo invalida tokens de retomada existentes.
 - O upgrade de `/ws` com `Origin` de outro site recebe `403` (proteção contra Cross-Site

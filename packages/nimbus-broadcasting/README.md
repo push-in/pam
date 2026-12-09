@@ -40,8 +40,8 @@ the new member's own connection included, receives `presence:joined` (`{"user_id
 
 Events sent from HTTP requests, jobs or controllers reach the sockets of the same worker from `pam` 2.2.30.
 With more than one worker or node, register a Redis Streams or NATS adapter on the WebSocket server
-(`$ws->adapter(...)`); across workers, an event waits for the next event or heartbeat of the target worker, up to
-`websocketHeartbeatMs` (15 s).
+(`$ws->adapter(...)`): every worker that holds a session drains it every `websocketAdapterPollMs` (100 ms by
+default), so an event reaches the other workers and nodes within that interval.
 
 The package registers `BroadcastingServiceProvider` through Nimbus package discovery (`extra.pam.providers`); with
 `new App(discoverPackages: false)` register it with `$app->provider(...)`.

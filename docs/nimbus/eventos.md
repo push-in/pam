@@ -229,7 +229,7 @@ A conexão recebe `broadcasting:subscribed` ou `broadcasting:subscription_error`
 
 Num canal de presença, o `presence:joined` (com `{"user_id", "user_info"}` do membro) chega à sala, inclusive à própria conexão que acabou de entrar, **antes** do `broadcasting:subscribed`. Um cliente que só passa a ouvir os eventos da sala depois do `subscribed` perde o próprio `presence:joined`. Registre os handlers da sala antes de mandar o `broadcasting:subscribe`.
 
-> **Requisito do `PamSocketBroadcaster`:** eventos enviados de requisições HTTP, jobs ou controllers chegam aos sockets do mesmo worker a partir do `pam` 2.2.30. Com mais de um worker ou nó, registre o adaptador Redis Streams ou NATS no servidor WebSocket (`$ws->adapter(...)`). Entre workers, o evento espera o próximo evento ou heartbeat do worker de destino, até `websocketHeartbeatMs` (15 s).
+> **Requisito do `PamSocketBroadcaster`:** eventos enviados de requisições HTTP, jobs ou controllers chegam aos sockets do mesmo worker a partir do `pam` 2.2.30. Com mais de um worker ou nó, registre o adaptador Redis Streams ou NATS no servidor WebSocket (`$ws->adapter(...)`). Cada worker com uma sessão aberta lê o adaptador a cada `websocketAdapterPollMs` (padrão 100 ms), então o evento chega aos outros workers e nós nesse intervalo.
 
 ### Enviar sem classe de evento
 
