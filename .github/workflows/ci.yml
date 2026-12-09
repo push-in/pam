@@ -113,6 +113,7 @@ jobs:
             tests.test_process_manager_evidence_workflow \
             tests.test_package_naming_policy \
             tests.test_php_default_policy \
+            tests.test_php_runtime_releases \
             tests.test_runtime_distribution_workflow \
             tests.test_visual_workflows
       - name: Lint
