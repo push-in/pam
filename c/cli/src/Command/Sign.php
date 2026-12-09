@@ -13,4 +13,14 @@ final class Sign extends PackageCommand
     {
         return ['sign'];
     }
+
+    protected static function package(): string
+    {
+        return 'pushinbr/pam-native';
+    }
+
+    protected static function template(): string
+    {
+        return 'native';
+    }
 }

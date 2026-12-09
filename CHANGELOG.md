@@ -32,6 +32,22 @@
   with its message, file and trace (CVE-2026-133762). The process environment does not get the
   variable, so `pam exec`, `pam <script>` and child processes stay in CLI mode. Use FrameworkBundle
   7.4.24 or 8.1.12 and later.
+- `pam help <command>` answers for every command that `pam --help` lists. `heap`, `fibers`,
+  `connections`, `trace`, `sign`, `production`, `desktop`, `mobile` and the `make:*` generators
+  had no page and failed with `PAM-E005`, whose Fix line suggested the same command. A command of
+  a family without a page of its own (`make:controller`, `production:certify`) shows the family's
+  page. `pam <command> --help` (or `-h`) shows the same page for every command the CLI routes,
+  outside a project too. It used to fail with "unknown option" or "cannot open --help", or ran the
+  command: `pam ps --help` started the process manager. A project or package command (pam-native's
+  `pam mobile --help`) still answers with its own help, `pam composer --help` is still Composer's,
+  and `run` outside a project is still a script path. The e2e case `cli-help-every-command` fails
+  when a listed command has no help or does not answer `--help`.
+- `pam mobile`, `pam desktop` and `pam sign` outside a project no longer take their own name for
+  a PHP script ("cannot open mobile"). Naming the project's directory runs its command from
+  anywhere, as the pam-native docs write it (`pam mobile doctor path/to/app`). Without one, they
+  answer `PAM-E005` with the package they need and the `pam init --template` that creates such
+  a project; inside a project without the package, with `pam composer install` or
+  `pam composer require`.
 
 ## 2.2.31 - 2026-12-09
 

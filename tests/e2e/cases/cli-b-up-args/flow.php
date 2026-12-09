@@ -1,6 +1,7 @@
 <?php
 // Argument errors of the daemon-managed commands (pamd starts first, as in
-// the Rust CLI; the flow stops it at the end).
+// the Rust CLI; the flow stops it at the end). `--help` shows the command's
+// page before any of that.
 require __DIR__ . '/lib.php';
 
 pam($pam, 'up', '--help');

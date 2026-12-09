@@ -1,32 +1,55 @@
 $ pam traffic:set --help
 [stderr]
-× ERROR [PAM-E005] unknown traffic:set option: --help
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
-[exit 70]
+PAM / TRAFFIC:SET  Change candidate traffic atomically
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam traffic:set [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+[exit 0]
 
 $ pam traffic:status --help
 [stderr]
-× ERROR [PAM-E005] traffic:status requires one application name and optional --json
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
-[exit 70]
+PAM / TRAFFIC:STATUS  Inspect release traffic state
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam traffic:status [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+[exit 0]
 
 $ pam deploy --help
 [stderr]
-× ERROR [PAM-E005] deploy requires NAME RELEASE_DIRECTORY and optional --json
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
-[exit 70]
+PAM / DEPLOY  Activate a readiness-gated release
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam deploy [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+[exit 0]
 
 $ pam rollback --help
 [stderr]
-× ERROR [PAM-E005] unknown rollback option: --help
+PAM / ROLLBACK  Restore a previous healthy release
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam rollback [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+[exit 0]
+
+$ pam daemon stop
+[stderr]
+× ERROR [PAM-E005] cannot connect to pamd: No such file or directory (os error 2)
   Fix: run `pam --help` or `pam help <command>` for valid usage
   Verify: pam --help
 [exit 70]
-
-$ pam daemon stop
-pamd stopped (PID <PID>)
-[exit 0]
 

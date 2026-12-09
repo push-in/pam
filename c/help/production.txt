@@ -1,0 +1,12 @@
+PAM / PRODUCTION  Run the product-specific production certification suite.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam production certify [options]
+
+  Runs inside a PAM project whose packages provide production:certify
+  (pushinbr/pam-native does, for PAM Native apps). The options are those of
+  that command.
+
+EXAMPLES
+  $ pam production certify

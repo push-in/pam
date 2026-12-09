@@ -61,6 +61,18 @@ final class Application
             }
         }
 
+        // `pam <command> --help` (or -h) is `pam help <command>` for a command this CLI routes. A
+        // project or package command answered it above with its own help, Composer keeps its own,
+        // and a name the core does not route (`run`) stays a script path below.
+        if (
+            in_array($args[0] ?? null, ['--help', '-h'], true)
+            && $name !== 'composer'
+            && ($this->registry->find($name) !== null || str_starts_with($name, 'make:')
+                || in_array($name, self::ENGINE_COMMANDS, true))
+        ) {
+            return Process::replace(Paths::binary(), ['help', $name], Process::environment());
+        }
+
         // The engine runs these itself; it asked first because the project could register or forward them.
         if (in_array($name, self::ENGINE_COMMANDS, true)) {
             $environment = Process::environment();
