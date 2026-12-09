@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- `pam start --workers N` serves applications that open a connection or a helper process at
+  boot again, a regression of 2.2.29. Since 2.2.29 the workers of every script are forked from
+  the booted application (the post-boot zygote) by default, and what the boot left open was
+  handled badly:
+  - a connection (a PDO or socket client opened at the top of the script) was swapped for an
+    unconnected socket, and most clients do not reconnect on their own, so every request that
+    used it failed;
+  - a pipe (a helper started with `proc_open`) was shared by all workers, and a request could
+    read the answer meant for another.
+
+  Now, when the boot leaves a connected socket or a pipe open after the `Pam\Fork::beforeFork()`
+  hooks, each worker boots the application itself, as in 2.2.28, and the log names the
+  descriptor: `pam: post-boot zygote disabled (the application left 1 connection open after boot
+  (fd 9: connection to 127.0.0.1:3306); open it on first use, or reopen it in
+  Pam\Fork::afterFork() and set PAM_PREFORK_BOOT=app); falling back to pre-boot forking`.
+  Listeners, files, copies of stdin, stdout and stderr (a `php://stderr` stream opened at boot)
+  and descriptors open before the boot do not count. With `PAM_PREFORK_BOOT=app`, and in the
+  `PAM_WORKERS=N` cluster, PAM forks anyway: sockets are disconnected as before, and a pipe the
+  boot opened now reads EOF and writes EPIPE in every worker instead of being shared. The log line
+  for a disconnected socket no longer claims that workers reconnect on first use.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended

@@ -75,11 +75,14 @@ workers from that booted application: a worker (a new one, a recycled one after
 `--max-requests`, or one replacing a crashed worker) is ready in a few
 milliseconds and shares the booted memory copy-on-write. `octane:reload` boots
 a fresh zygote from the current code. Database and Redis connections opened
-while booting are closed before the fork, any other socket left open is
-disconnected by PAM, PRNG seeds and file offsets are per worker. Register
-`\Pam\Fork::beforeFork()` / `\Pam\Fork::afterFork()` (or `pam_on_fork()`)
-callbacks for anything else your application must reset per process. Set
-`PAM_PREFORK_BOOT=engine` to boot Laravel in every worker instead. See
+while booting are closed before the fork, PRNG seeds and file offsets are per
+worker. If the boot leaves any other connection or pipe open (a socket client,
+a helper started with `proc_open`), PAM boots Laravel in every worker instead
+and its log names the descriptor; with `PAM_PREFORK_BOOT=app` PAM forks anyway
+and closes it. Register `\Pam\Fork::beforeFork()` /
+`\Pam\Fork::afterFork()` (or `pam_on_fork()`) callbacks for anything else your
+application must reset per process. Set `PAM_PREFORK_BOOT=engine` to boot
+Laravel in every worker instead. See
 [docs/production.md](https://github.com/push-in/pam/blob/main/docs/production.md)
 for details and measurements.
 

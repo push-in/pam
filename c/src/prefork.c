@@ -1108,10 +1108,11 @@ static bool boot_application(int channel, char *reason, size_t size)
     char found[256];
     size_t connections = boot_plan->application_requested ? 0 : pamc_fork_boot_connections(channel, found, sizeof found);
     if (connections > 0) {
+        const char *them = connections == 1 ? "it" : "them";
         snprintf(reason, size,
-                 "the application left %zu connection%s open after boot (%s); open %s on first use or reconnect in "
-                 "Pam\\Fork::afterFork(), then set PAM_PREFORK_BOOT=app",
-                 connections, connections == 1 ? "" : "s", found, connections == 1 ? "it" : "them");
+                 "the application left %zu connection%s open after boot (%s); open %s on first use, or reopen %s "
+                 "in Pam\\Fork::afterFork() and set PAM_PREFORK_BOOT=app",
+                 connections, connections == 1 ? "" : "s", found, them, them);
         return false;
     }
     pamc_fork_disconnect_sockets(channel);
