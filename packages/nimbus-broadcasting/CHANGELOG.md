@@ -6,7 +6,7 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
-## 0.8.1 - 2026-12-08
+## 0.8.1 - 2026-12-09
 
 ### Security
 
