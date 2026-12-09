@@ -21,6 +21,7 @@ import os
 import re
 import signal
 import socket
+import http.client
 import threading
 import time
 
@@ -253,6 +254,21 @@ def queued_response(port, path):
         return "transport error: %r" % error
 
 
+def queued_keepalive_response(port, path):
+    """Like queued_response, but as browsers and HTTP client libraries send it:
+    HTTP/1.1 keep-alive (no Connection: close); reads one response."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        connection.request("GET", path)
+        answer = connection.getresponse()
+        headers = "".join("%s: %s\r\n" % (name, value) for name, value in answer.getheaders())
+        return "HTTP/1.1 %d %s\r\n%s\r\n%s" % (answer.status, answer.reason, headers, text(answer.read()))
+    except (OSError, http.client.HTTPException) as error:
+        return "transport error: %r" % error
+    finally:
+        connection.close()
+
+
 @test
 def requests_queued_behind_a_stuck_worker_are_answered_not_reset(context):
     # A handler blocks the PHP thread past requestTimeoutMs: its client gets
@@ -260,30 +276,35 @@ def requests_queued_behind_a_stuck_worker_are_answered_not_reset(context):
     # waiting in that worker's listener, must be served by the replacement or
     # get a 503 with Retry-After, never a connection reset (2.2.29 killed the
     # worker and released its listener, so the kernel reset every one).
-    for workers in (1, 2):
+    # /block sleeps (a signal interrupts it); /spin is CPU-bound (nothing interrupts it).
+    for stuck, workers, keepalive in (("/block", 1, False), ("/block", 2, False), ("/spin", 1, False),
+                                      ("/spin", 2, False), ("/block", 1, True), ("/spin", 1, True)):
         cluster = ClusterProcess(context, 1000, workers, request_timeout_ms=1000)
         results = {}
 
         def blocked():
-            results["blocked"] = queued_response(cluster.port, "/block")
+            results["blocked"] = queued_response(cluster.port, stuck)
 
         blocker = threading.Thread(target=blocked)
         blocker.start()
         time.sleep(0.3)
+        # Staggered, as clients arrive: 0.3 s to 0.55 s after the stuck request.
         queued = run_threads([
-            (lambda index=index: queued_response(cluster.port, "/ping?query=queued-%d" % index))
+            (lambda index=index: (time.sleep(0.05 * index), (queued_keepalive_response if keepalive else queued_response)(
+                cluster.port, "/ping?query=queued-%d" % index))[1])
             for index in range(6)
         ], timeout=60)
         blocker.join(30)
         blocked_response = results.get("blocked", "")
-        ensure(blocked_response.startswith("HTTP/1.1 504"), "%d worker(s), GET /block: %s"
-               % (workers, short(blocked_response)))
+        ensure(blocked_response.startswith("HTTP/1.1 504"), "%d worker(s), GET %s: %s"
+               % (workers, stuck, short(blocked_response)))
         for index, response in enumerate(queued):
             answered = response.startswith("HTTP/1.1 200") or (
                 response.startswith("HTTP/1.1 503") and "retry-after: 1" in response.lower()
             )
-            ensure(answered, "%d worker(s), queued request %d: %s\n%s"
-                   % (workers, index, short(response), cluster.proc.log_tail(1500)))
+            ensure(answered, "%d worker(s) stuck in %s, queued %s request %d: %s\n%s"
+                   % (workers, stuck, "keep-alive" if keepalive else "Connection: close", index, short(response),
+                      cluster.proc.log_tail(1500)))
         cluster.stop()
 
 
