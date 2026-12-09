@@ -20,3 +20,9 @@ __pycache__/
 /ecosystem/certification-app/vendor/
 /ecosystem/pam-native-laravel-sync/vendor/
 /ecosystem/pam-native-laravel-sync/.phpunit.cache/
+
+# Android and iOS PHP runtimes built or extracted into the workspace
+# (runtime-builder, prepare-android-runtime.sh, ios-native.yml): the
+# releases carry them; runtime/catalog.json names the ones that ship.
+/runtime/android/*/
+/runtime/ios/*/

@@ -20,7 +20,16 @@ for command_name in jq sha256sum tar; do
     }
 done
 
-while IFS= read -r runtime_id; do
+mapfile -t runtime_ids < <(jq -r '.releases | keys[]' "${repository_root}/runtime/catalog.json")
+((${#runtime_ids[@]} > 0)) || {
+    echo "runtime/catalog.json lists no Android runtime" >&2
+    exit 1
+}
+# Only the runtimes of the catalog go into the bundle: anything else under
+# runtime/android (an older build left in the workspace or a cache) would
+# ship to every app that installs the bundle.
+bundled=(runtime/catalog.json)
+for runtime_id in "${runtime_ids[@]}"; do
     for abi in arm64-v8a armeabi-v7a x86 x86_64; do
         runtime_root="${repository_root}/runtime/android/${runtime_id}/${abi}"
         test -f "${runtime_root}/runtime.json"
@@ -28,7 +37,8 @@ while IFS= read -r runtime_id; do
         test -f "${runtime_root}/include/php/main/php.h"
         test -f "${runtime_root}/include/php/sapi/embed/php_embed.h"
     done
-done < <(jq -r '.releases | keys[]' "${repository_root}/runtime/catalog.json")
+    bundled+=("runtime/android/${runtime_id}")
+done
 
 # The PAM Native engine is portable C (engine/src) that every Android app
 # build compiles with CMake for its own ABIs, so the bundle carries the PHP
@@ -41,8 +51,7 @@ test -d "${native_root}/engine/src" || {
 
 mkdir -p "${output_directory}"
 archive="${output_directory}/${archive_name}"
-tar -czf "${archive}" \
-    -C "${repository_root}" runtime/catalog.json runtime/android
+tar -czf "${archive}" -C "${repository_root}" "${bundled[@]}"
 (
     cd "${output_directory}"
     sha256sum "${archive_name}" >"${archive_name}.sha256"

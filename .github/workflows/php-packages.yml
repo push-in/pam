@@ -200,7 +200,7 @@ jobs:
               - ${GITHUB_WORKSPACE}/runtime
             excludePaths:
               analyseAndScan:
-                - ${GITHUB_WORKSPACE}/runtime/android
+                - ${GITHUB_WORKSPACE}/runtime/android (?)
             tmpDir: ${RUNNER_TEMP}/phpstan
           EOF
           phpstan analyse --configuration="${RUNNER_TEMP}/phpstan.neon" \
