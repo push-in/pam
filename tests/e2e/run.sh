@@ -243,10 +243,13 @@ port_in_use() {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
+# Ports below the ephemeral ranges (Linux 32768-60999, macOS 49152-65535): an
+# outgoing connection can hold an ephemeral port without listening on it, so
+# port_in_use misses it and the server's bind fails.
 free_port() {
     local port i
     for i in $(seq 1 100); do
-        port=$((20000 + RANDOM % 40000))
+        port=$((20000 + RANDOM % 12000)) # 20000-31999, as tests/contracts/lib.py
         port_in_use "$port" || { echo "$port"; return 0; }
     done
     return 1

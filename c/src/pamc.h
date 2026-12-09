@@ -92,8 +92,13 @@ extern unsigned pamc_worker_count;
 
 /* ---- cluster.c: worker supervision ------------------------------------ */
 
-/* Forks config->workers workers from this booted process and supervises them. */
+/* Forks config->workers workers from this booted process and supervises them.
+ * A worker that exits before it is ready stops the cluster (PAM-E004). */
 int pamc_cluster_run_workers(const pamc_server_config *config);
+/* Write end of the readiness pipe in a cluster.c worker; -1 in any other process. */
+extern int pamc_cluster_ready_fd;
+/* A cluster.c worker reports that its listener is up (a no-op elsewhere). */
+void pamc_cluster_report_ready(void);
 /* `pam start`: the multi-worker cluster master (start.c). */
 int pamc_start_main(int argc, char **argv);
 /* Server OPcache/JIT ini entries (src/main.rs enable_server_opcache). */

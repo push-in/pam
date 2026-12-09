@@ -338,6 +338,7 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     if (pamc_balance_start(serve_accepted) && task_worker) {
         pamc_balance_relay(listen_fd);
     }
+    pamc_cluster_report_ready();
     pamc_hook_worker_started(pamc_worker_index);
 
     pamc_loop_run(&stop_loop);

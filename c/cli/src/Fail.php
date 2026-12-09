@@ -30,8 +30,13 @@ final class Fail extends \RuntimeException
         self::SERVER => 'inspect the server configuration and retry after `pam doctor`',
     ];
 
-    public function __construct(string $message, public readonly int $kind = self::COMMAND, ?\Throwable $previous = null)
-    {
+    /** @param ?string $fix Remediation for this failure in place of the kind's generic one. */
+    public function __construct(
+        string $message,
+        public readonly int $kind = self::COMMAND,
+        ?\Throwable $previous = null,
+        private readonly ?string $fix = null,
+    ) {
         parent::__construct($message, $kind, $previous);
     }
 
@@ -49,7 +54,7 @@ final class Fail extends \RuntimeException
 
     public function remediation(): string
     {
-        return self::REMEDIATION[$this->kind] ?? self::REMEDIATION[self::COMMAND];
+        return $this->fix ?? self::REMEDIATION[$this->kind] ?? self::REMEDIATION[self::COMMAND];
     }
 
     public function verificationCommand(): string

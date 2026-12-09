@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `PAM_WORKERS=N pam script.php` stops with `PAM-E004` and exit 70 when a worker exits before
+  it is ready, for example because it cannot listen on a port another program holds. The
+  supervisor used to fork the worker again every 50 ms for as long as it ran (about 20 PHP
+  forks a second per worker) and never exited. Workers report readiness once their listener
+  is up; a worker that was ready and then exits is still replaced, as before.
+- When an application started by the process manager (`pam up`, and `pam octane:start`
+  through it) exits before it is ready, the remediation of the `PAM-E005` error names the
+  application's error log instead of `pam --help`.
+- The e2e harness takes free ports from 20000 to 31999, below the Linux and macOS ephemeral
+  ranges, as `tests/contracts` does: an outgoing connection could hold a port in that range
+  without listening on it, so the server's bind failed.
+
 ## 2.2.29 - 2026-12-08
 
 PAM stays on the 2.2.x line. This release carries the C runtime that was briefly tagged
