@@ -17,8 +17,9 @@ de correções em [`SECURITY.md`](../SECURITY.md).
 - [ ] `ulimit -n` alto o bastante: o Pam deixa 256 descritores para o PHP e usa o
   resto como teto de conexões por worker (`maxConnections`).
 - [ ] Aplicações com chamadas bloqueantes (`sleep`, cURL síncrono, PDO sem o
-  driver async, laços longos de CPU): `PAM_IO_THREADS=1`. Veja
-  [Modo inline](#modo-inline-pam_io_threads0).
+  driver async, laços longos de CPU): `requestTimeoutMs` curto nas rotas
+  lentas, workers suficientes e o trabalho longo numa fila. Veja
+  [Modo inline](#modo-inline).
 - [ ] Nimbus com mais de um worker: o throttle de `/auth/*` precisa de store
   compartilhado. Sob o Pam, `AuthRoutes` já usa `SharedTableRateLimitStore`; fora
   dele, passe um store Redis. Em produção sem store compartilhado o boot avisa.
@@ -53,21 +54,21 @@ de correções em [`SECURITY.md`](../SECURITY.md).
 | Cache de página na borda | Não guarda respostas com `Authorization`, `Cookie`, `Set-Cookie`, `private` ou `no-store` | `responseCache*` |
 | Purge e control plane | Bearer em tempo constante; o control plane exige token fora de loopback | `responseCachePurgeSecret` |
 
-### Modo inline (`PAM_IO_THREADS=0`)
+### Modo inline
 
-O padrão serve HTTP e roda o PHP na mesma thread, sem troca de thread por
+Cada worker serve HTTP e roda o PHP na mesma thread, sem troca de thread por
 requisição. O custo: código PHP que bloqueia a thread de forma síncrona para
 todas as conexões daquele worker (accept, hits do page cache e `/metrics`
 inclusive) até o prazo da requisição mais a margem do watchdog. O watchdog
 responde 504 e recicla o worker, mas não interrompe o PHP. N requisições lentas
 param N workers.
 
-- Aplicação 100% async (drivers do Pam, `Pam\Async`): mantenha o padrão.
-- Aplicação com chamadas bloqueantes: `PAM_IO_THREADS=1`. Com threads de I/O, as
-  outras conexões continuam sendo aceitas e respondidas com 503 ou 504 enquanto
-  o PHP está preso.
-- Nos dois modos, `requestTimeoutMs` curto limita quanto tempo uma requisição
-  presa segura o worker.
+- Aplicação 100% async (drivers do Pam, `Pam\Async`): nada a fazer.
+- Aplicação com chamadas bloqueantes: `requestTimeoutMs` curto limita quanto
+  tempo uma requisição presa segura o worker; mais workers diluem o efeito; o
+  trabalho longo vai para uma fila.
+- `PAM_IO_THREADS` não tem efeito desde a 2.2.29. De 2.2.25 a 2.2.28 a variável
+  trazia threads de I/O separadas; o núcleo em C não tem esse modo.
 
 ## Nimbus
 
