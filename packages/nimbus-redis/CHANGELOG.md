@@ -6,6 +6,10 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- `RedisCacheStore` implements `Nimbus\Cache\WindowCounter` (nimbus 0.9) with a Lua script: `INCRBY`, then a lifetime only on a counter that has none. `throttle()` and `rateLimit()` with this store now hold their limit under a concurrent burst (3 of 100 with `throttle(3, 1)`, one or eight workers) instead of letting most of it through. The release needs `pushinbr/nimbus` ^0.9.
+
 ## 0.8.0 - 2026-12-02
 
 First release as a separate package. The code shipped inside `pushinbr/nimbus`

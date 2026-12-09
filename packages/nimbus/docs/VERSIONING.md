@@ -57,7 +57,7 @@ Inventory of the core by namespace (public symbols in `api-surface.json` / `@int
 | --- | ---: | ---: |
 | `Nimbus` | 8 | 7 |
 | `Nimbus\Auth` | 41 | 2 |
-| `Nimbus\Cache` | 13 | 0 |
+| `Nimbus\Cache` | 14 | 0 |
 | `Nimbus\Config` | 4 | 0 |
 | `Nimbus\Console` | 3 | 1 |
 | `Nimbus\Console\Commands` | 0 | 10 |

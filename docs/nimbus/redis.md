@@ -60,6 +60,8 @@ $router->middleware('throttle:buck')->group(function ($router) { ... });
 - `Limit::none()` libera a requisição; `->response(fn (Request $r, Response $res, array $headers) => ...)` troca a resposta do `429`.
 - Acima do limite sai um `HttpException` `429` (`RateLimited`), no formato do renderer do app (`{"message": "Too Many Attempts."}` com o `LaravelErrorRenderer`).
 - Os contadores ficam no `Repository` de cache que o container tiver (`instance(Repository::class, ...)`), senão no `Cache::repository()`. Com `RedisCacheStore`, o limite vale para todos os workers e servidores.
+- Cada requisição conta e decide num passo só: o contador soma primeiro (`Repository::incrementWindow()`, um script Lua no `RedisCacheStore`) e a requisição passa só se o valor que ela recebeu está dentro do limite. Assim uma rajada concorrente não passa da checagem antes de ser contada: com `throttle(3, 1)`, 100 requisições simultâneas executam o handler 3 vezes, com 1 ou 8 workers. O primeiro hit abre a janela, e os seguintes nunca a estendem. Uma tentativa recusada também conta, como no `ThrottleRequestsWithRedis` do Laravel.
+- Um store de cache próprio conta de forma atômica se implementar `Nimbus\Cache\WindowCounter`; sem isso, o contador funciona, mas uma rajada concorrente pode ler o mesmo valor antes de somar.
 - Fora do HTTP, o mesmo `RateLimiter` tem `attempt()`, `hit()`, `tooManyAttempts()`, `remaining()`, `availableIn()` e `clear()`.
 
 ### Token bucket

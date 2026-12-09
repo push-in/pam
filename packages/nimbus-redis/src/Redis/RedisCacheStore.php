@@ -7,14 +7,24 @@ namespace Nimbus\Redis;
 use Nimbus\Cache\Lock;
 use Nimbus\Cache\LockProvider;
 use Nimbus\Cache\Store;
+use Nimbus\Cache\WindowCounter;
 
 /**
  * A cache store in Redis. Integers are stored as Redis integers (so `increment()` is
  * atomic); other values are PHP-serialized. Objects are restored only for the classes in
  * `$allowedClasses` (none by default), so a written cache entry cannot instantiate code.
  */
-final readonly class RedisCacheStore implements Store, LockProvider
+final readonly class RedisCacheStore implements Store, LockProvider, WindowCounter
 {
+    /** INCRBY, then a lifetime only on a counter that has none: the window is never extended. */
+    private const string INCREMENT_WINDOW = <<<'LUA'
+        local hits = redis.call('INCRBY', KEYS[1], ARGV[1])
+        if redis.call('TTL', KEYS[1]) < 0 then
+            redis.call('EXPIRE', KEYS[1], ARGV[2])
+        end
+        return hits
+        LUA;
+
     /** @param bool|list<class-string> $allowedClasses Passed to unserialize(). */
     public function __construct(
         private Connection $redis,
@@ -63,6 +73,15 @@ final readonly class RedisCacheStore implements Store, LockProvider
     {
         $value = $this->redis->command(['INCRBY', $this->prefix . $key, $by]);
         return is_int($value) ? $value : (int) (is_string($value) ? $value : 0);
+    }
+
+    public function incrementWindow(string $key, int $by, int $seconds): int
+    {
+        if ($seconds < 1) {
+            throw new \InvalidArgumentException('A counter window must last at least one second.');
+        }
+        $hits = (new LuaScript(self::INCREMENT_WINDOW))->run($this->redis, [$this->prefix . $key], [$by, $seconds]);
+        return is_int($hits) ? $hits : (int) (is_string($hits) ? $hits : 0);
     }
 
     public function forget(string $key): void

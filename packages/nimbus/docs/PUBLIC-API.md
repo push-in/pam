@@ -61,6 +61,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Cache\Store`](#nimbuscachestore)
 - [`Nimbus\Cache\TagSet`](#nimbuscachetagset)
 - [`Nimbus\Cache\TaggedCache`](#nimbuscachetaggedcache)
+- [`Nimbus\Cache\WindowCounter`](#nimbuscachewindowcounter)
 - [`Nimbus\Config\ConfigDefinition`](#nimbusconfigconfigdefinition)
 - [`Nimbus\Config\ConfigType`](#nimbusconfigconfigtype)
 - [`Nimbus\Config\Configuration`](#nimbusconfigconfiguration)
@@ -1036,7 +1037,7 @@ final class Nimbus\Cache\MemoryResponseCacheStore implements Nimbus\Cache\Respon
 ## `Nimbus\Cache\MemoryStore`
 
 ```php
-final class Nimbus\Cache\MemoryStore implements Nimbus\Cache\Store
+final class Nimbus\Cache\MemoryStore implements Nimbus\Cache\Store, Nimbus\Cache\WindowCounter
 ```
 
 ### Methods
@@ -1047,6 +1048,7 @@ final class Nimbus\Cache\MemoryStore implements Nimbus\Cache\Store
 - `public forget(string $key): void`
 - `public get(string $key): mixed`
 - `public increment(string $key, int $by = 1): int`
+- `public incrementWindow(string $key, int $by, int $seconds): int`
 - `public put(string $key, mixed $value, ?int $seconds = null): void`
 
 ## `Nimbus\Cache\Repository`
@@ -1066,6 +1068,7 @@ class Nimbus\Cache\Repository
 - `public get(string $key, mixed $default = null): mixed`
 - `public has(string $key): bool`
 - `public increment(string $key, int $by = 1): int`
+- `public incrementWindow(string $key, int $by, int $seconds): int`
 - `public lock(string $name, int $seconds = 0, ?string $owner = null): Nimbus\Cache\Lock`
 - `public pull(string $key, mixed $default = null): mixed`
 - `public put(string $key, mixed $value, DateTimeInterface|int|null $ttl = null): void`
@@ -1126,6 +1129,16 @@ final class Nimbus\Cache\TaggedCache extends Nimbus\Cache\Repository
 - `public __construct(Nimbus\Cache\Store $store, Nimbus\Cache\TagSet $tags): mixed`
 - `public flush(): void`
 - `public tags(array|string $tags): self`
+
+## `Nimbus\Cache\WindowCounter`
+
+```php
+abstract interface Nimbus\Cache\WindowCounter
+```
+
+### Methods
+
+- `public incrementWindow(string $key, int $by, int $seconds): int`
 
 ## `Nimbus\Config\ConfigDefinition`
 
