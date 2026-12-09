@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- macOS: shared tables (`Pam\Shared\Table`, and Nimbus's `SharedTableRateLimitStore` and
+  `SharedTableMetricStore` built on it) no longer lose updates when workers or threads write
+  the same stripe at once. A stripe's lock was recorded under a Darwin thread id, which is no
+  pid, so `kill()` reported its live holder as dead and a waiter took the lock over after about
+  a millisecond, entering the critical section together with the holder. On macOS the lock is
+  now recorded under the process id. Linux is unchanged.
+
 ## 2.2.29 - 2026-12-08
 
 PAM stays on the 2.2.x line. This release carries the C runtime that was briefly tagged
@@ -53,12 +62,6 @@ without `--no-install`, gives a working application.
   adds the `pam:dev` and `pam:start` scripts. Sorting the keys reordered `require`, which made
   the lock's content-hash stale, so `pam lint` (`composer validate --strict`) failed and every
   `composer install` warned that the lock file was out of date.
-- macOS: shared tables (`Pam\Shared\Table`, and Nimbus's `SharedTableRateLimitStore` and
-  `SharedTableMetricStore` built on it) no longer lose updates when workers or threads write
-  the same stripe at once. A stripe's lock was recorded under a Darwin thread id, which is no
-  pid, so `kill()` reported its live holder as dead and a waiter took the lock over after about
-  a millisecond, entering the critical section together with the holder. On macOS the lock is
-  now recorded under the process id. Linux is unchanged.
 
 ### C runtime (first tagged as 3.0.0 on 2026-12-05, withdrawn)
 
