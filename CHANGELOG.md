@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Build: the iOS and macOS PHP runtime builds (`runtime-builder/ios/build.sh`) ride out a network
+  hiccup. Each source download retries for up to five minutes on any error, a DNS failure
+  included, where `curl --retry 3` gave up after 7 s and twice delayed the 2.2.30 release on a
+  macOS runner. OpenSSL and libsodium fall back to a second host of the same tarball (openssl.org,
+  libsodium.org), and a download is kept only with its pinned SHA-256: a mismatch stops the
+  build and never moves on to another host. `runtime-builder/ios/test-fetch.sh` checks this on
+  Linux, against a local server.
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no

@@ -73,11 +73,48 @@ if [[ ${slice_selector} != macos && ! -d ${pam_root}/pam-native/engine/src ]]; t
     exit 1
 fi
 
+# fetch URL SHA256 FILE [FALLBACK_URL...]: downloads FILE with a retry window of
+# minutes, then from each fallback in turn, and keeps it only with its pinned
+# SHA-256. A runner's DNS can drop for a minute: on 2026-12-09, www.php.net and
+# github.com did not resolve twice in one hour, and `curl --retry 3` gave up
+# after 7 s (push-in/pam-team#370). A fallback is a second host for the same
+# file: a SHA-256 mismatch stops the build and never moves on to another URL.
+# PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window in tests.
+fetch() {
+    local url=$1 sha256=$2 file=$3 source
+    shift 3
+    if [[ ! ${sha256} =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Refusing ${file##*/}: no pinned SHA-256" >&2
+        return 1
+    fi
+    for source in "${url}" "$@"; do
+        rm -f -- "${file}.part"
+        if curl --fail --location \
+            --retry "${PAM_FETCH_RETRIES:-8}" --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" \
+            --retry-max-time 300 --retry-all-errors \
+            --output "${file}.part" "${source}"; then
+            if echo "${sha256}  ${file}.part" | shasum -a 256 --check --status; then
+                mv -- "${file}.part" "${file}"
+                return 0
+            fi
+            echo "${file##*/} from ${source} does not match its pinned SHA-256 ${sha256}" \
+                "(got $(shasum -a 256 "${file}.part" | cut -d' ' -f1)); stopping" >&2
+            rm -f -- "${file}.part"
+            return 1
+        fi
+        echo "Cannot download ${file##*/} from ${source}" >&2
+    done
+    rm -f -- "${file}.part"
+    echo "Cannot download ${file##*/}: every source failed" >&2
+    return 1
+}
+
 build_root=$(mktemp -d "${TMPDIR:-/tmp}/pam-php-ios.XXXXXX")
 trap '[[ -n ${PAM_KEEP_BUILD:-} ]] || rm -rf -- "${build_root}"' EXIT
 archive=${build_root}/php-${php_version}.tar.xz
-curl --fail --location --retry 3 "${php_url}" --output "${archive}"
-echo "${php_sha256}  ${archive}" | shasum -a 256 --check
+# php.net is the only host of the release tarballs (php-src's GitHub releases
+# have none), so PHP gets the retry window without a fallback.
+fetch "${php_url}" "${php_sha256}" "${archive}"
 tar -xf "${archive}" -C "${build_root}"
 source_root=${build_root}/php-${php_version}
 destination=${pam_root}/runtime/ios/${runtime_id}
@@ -85,6 +122,8 @@ mkdir -p "${destination}"
 
 openssl_version=3.5.9
 openssl_url=https://github.com/openssl/openssl/releases/download/openssl-${openssl_version}/openssl-${openssl_version}.tar.gz
+# The same tarball (same SHA-256), served by openssl.org.
+openssl_fallback_url=https://www.openssl.org/source/openssl-${openssl_version}.tar.gz
 openssl_sha256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
 openssl_source_root=
 macos_openssl_install=
@@ -92,8 +131,7 @@ macos_openssl_install=
 prepare_openssl_source() {
     [[ -n ${openssl_source_root} ]] && return
     local openssl_archive=${build_root}/openssl-${openssl_version}.tar.gz
-    curl --fail --location --retry 3 "${openssl_url}" --output "${openssl_archive}"
-    echo "${openssl_sha256}  ${openssl_archive}" | shasum -a 256 --check
+    fetch "${openssl_url}" "${openssl_sha256}" "${openssl_archive}" "${openssl_fallback_url}"
     tar -xf "${openssl_archive}" -C "${build_root}"
     openssl_source_root=${build_root}/openssl-${openssl_version}
 }
@@ -128,6 +166,8 @@ build_macos_openssl() {
 # distribution evidence with it, as on Linux.
 sodium_version=1.0.20
 sodium_url=https://github.com/jedisct1/libsodium/releases/download/${sodium_version}-RELEASE/libsodium-${sodium_version}.tar.gz
+# The same tarball (same SHA-256), served by libsodium.org.
+sodium_fallback_url=https://download.libsodium.org/libsodium/releases/libsodium-${sodium_version}.tar.gz
 sodium_sha256=ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07cb3a18cc18d30ce19
 macos_sodium_install=
 
@@ -136,8 +176,7 @@ build_macos_sodium() {
     local sdk_path=$2
     local install=${build_root}/sodium-macos-${host_arch}
     local archive=${build_root}/libsodium-${sodium_version}.tar.gz
-    curl --fail --location --retry 3 "${sodium_url}" --output "${archive}"
-    echo "${sodium_sha256}  ${archive}" | shasum -a 256 --check
+    fetch "${sodium_url}" "${sodium_sha256}" "${archive}" "${sodium_fallback_url}"
     rm -rf "${build_root}/libsodium-${sodium_version}"
     tar -xf "${archive}" -C "${build_root}"
     (
