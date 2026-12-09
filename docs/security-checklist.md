@@ -39,6 +39,7 @@ de correções em [`SECURITY.md`](../SECURITY.md).
 | --- | --- | --- |
 | Id de requisição | Gerado pelo worker. O `X-Request-Id` do cliente vira só rótulo (header de resposta, log, `$_SERVER['PAM_REQUEST_ID']`) | — |
 | Erro de protocolo no dispatch (id vazio, duplicado ou desconhecido) | Responde 500 e mantém o worker. Só bailout real do PHP (fatal, `memory_limit`, `exit`) recicla | — |
+| Bailout do PHP (`exit`, `die`, `dd()`, fatal, `memory_limit`) numa requisição, num evento `Pam\WS` ou na limpeza de uma requisição cancelada | O worker não roda mais PHP: o que a requisição deixou no engine (transação aberta, seções de view, globais) não chega a outro cliente. As requisições que ele ainda segura recebem 503 com `Retry-After: 1` e `Connection: close`, e ele drena e sai para ser substituído | — |
 | IP do cliente | Peer TCP. Com `trustedProxies`, o primeiro IP válido não confiável, lido da direita do `X-Forwarded-For` | `trustedProxies`, `PAM_TRUSTED_PROXIES` |
 | Rate limit do runtime | Desligado. Quando ligado, varre o mapa no máximo uma vez por segundo e guarda até 65.536 clientes | `rateLimitPerSecond` |
 | Corpo de requisição | `maxBodyBytes` 2 MiB. Até `memory_limit / 4` de corpos ao mesmo tempo por worker | `maxBodyBytes`, `maxInflightBodyBytes`, `PAM_MAX_INFLIGHT_BODY_BYTES` |
