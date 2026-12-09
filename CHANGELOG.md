@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Process manager: `pam startup --print` and `--install` write a unit that runs the installer's
+  `pam` link (`PAM_BIN_DIR`, by default `~/.local/bin/pam`) instead of the versioned path of the
+  release that wrote it, so after `pam self-update` the daemon starts the new release at boot.
+  Before, it kept starting the old one, and once the installer pruned that release (it keeps the
+  two before the active one) `pamd.service` no longer started. `pam self-update` now ends with what
+  to run when a `pamd` started by an earlier release is running (`pam daemon stop`, then
+  `pam restart <app>`; the applications keep serving in between) or when the installed unit still
+  names an earlier release (`pam startup --install`). It restarts nothing by itself.
+
 ## 2.2.30 - 2026-12-09
 
 This release fixes what 2.2.29 broke or left open. A Laravel application served by `pam.php` no
