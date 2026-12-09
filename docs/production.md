@@ -180,6 +180,12 @@ No cluster, o `PAM-E008` sai quando todos os workers falham ao escutar. Um worke
 sai antes de ficar pronto por outro motivo (um hook `afterFork` que lança, por exemplo)
 para o cluster com `PAM-E004`, em vez de ser forkado de novo sem fim.
 
+Ocupada quer dizer presa por um socket sem `SO_REUSEPORT` ou de outro usuário. O listener
+do Pam liga o `SO_REUSEPORT`, então uma segunda instância do mesmo app, do mesmo usuário e
+na mesma porta (um deploy que sobe a versão nova antes de parar a antiga, por exemplo),
+escuta sem erro e passa a dividir a porta com a antiga. Pare a instância antiga antes, ou
+veja quem escuta a porta com `ss -ltnp 'sport = :8080'`.
+
 O Pam trata de forma genérica o que não pode atravessar o `fork`:
 
 - **Conexões e pipes abertos no boot:** depois dos hooks `beforeFork`, o Pam
