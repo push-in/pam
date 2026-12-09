@@ -75,18 +75,31 @@ typedef struct start_options {
 static char option_error[512];
 
 /*
- * Shared PHP modules in the install's lib/php/extensions: `name`.so, or any
- * module when name is NULL. 1 or 0, and -1 when the install root is unknown
+ * The install's shared PHP modules: PAM_EXTENSION_DIR, which the launcher
+ * sets and the conf.d files load from, or <root>/lib/php/extensions. False
+ * when neither is known.
+ */
+static bool extension_directory(char *out, size_t size)
+{
+    const char *configured = getenv("PAM_EXTENSION_DIR");
+    if (configured != NULL && configured[0] != '\0') {
+        return (size_t) snprintf(out, size, "%s", configured) < size;
+    }
+    const char *root = pamc_install_root();
+    return root != NULL && (size_t) snprintf(out, size, "%s/lib/php/extensions", root) < size;
+}
+
+/*
+ * Shared PHP modules in the install's extension directory: `name`.so, or any
+ * module when name is NULL. 1 or 0, and -1 when the directory is unknown
  * (a layout that cannot tell; isolation is then trusted to work).
  */
 static int install_modules(const char *name)
 {
-    const char *root = pamc_install_root();
-    if (root == NULL) {
+    char directory[PATH_MAX];
+    if (!extension_directory(directory, sizeof directory)) {
         return -1;
     }
-    char directory[PATH_MAX];
-    snprintf(directory, sizeof directory, "%s/lib/php/extensions", root);
     if (name != NULL) {
         char path[PATH_MAX];
         snprintf(path, sizeof path, "%s/%s.so", directory, name);
@@ -2310,12 +2323,19 @@ int pamc_start_main(int argc, char **argv)
             setenv("PHP_INI_SCAN_DIR", "", 1);
         }
         for (unsigned i = 0; i < opts.extension_count; i++) {
-            char entry[96];
+            char entry[2 * PATH_MAX];
+            char directory[PATH_MAX];
             if (strcmp(opts.extensions[i], "opcache") == 0) {
                 snprintf(entry, sizeof entry, "zend_extension=opcache\n");
             } else if (pamc_static_extension(opts.extensions[i])) {
                 continue; /* linked into a static pam: already loaded */
+            } else if (install_modules(opts.extensions[i]) > 0 && extension_directory(directory, sizeof directory)) {
+                /* By path, as conf.d loads it: PHP's own extension_dir is
+                 * where its build looked (/usr/lib/php/<api> for the Linux
+                 * aarch64 release), not this install's modules. */
+                snprintf(entry, sizeof entry, "extension=\"%s/%s.so\"\n", directory, opts.extensions[i]);
             } else {
+                /* not shipped with pam: the operator's extension_dir decides */
                 snprintf(entry, sizeof entry, "extension=%s\n", opts.extensions[i]);
             }
             append_ini_entries(entry);

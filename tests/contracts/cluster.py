@@ -247,7 +247,8 @@ def watchdog_replaces_a_worker_stuck_inside_php(context):
 ISOLATION_PROBE = """<?php
 declare(strict_types=1);
 \\Pam\\Http\\Server::create(static fn (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response)
-    => $response->json(['disabled' => ini_get('disable_functions')]))
+    => $response->json(['disabled' => ini_get('disable_functions'),
+        'pdo' => extension_loaded('pdo'), 'curl' => extension_loaded('curl')]))
     ->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
 """
 
@@ -302,6 +303,10 @@ def extension_isolation_warns_when_every_extension_is_built_in(context):
     if shared:
         ensure('"disabled":""' in body, "shared modules: the isolated worker must not scan conf.d: %s\n%s" % (body, log))
         ensure("PAM-W001" not in log, "shared modules: no PAM-W001 expected: %s" % log)
+        # The requested module comes from the install, by path: PHP's own
+        # extension_dir is where its build looked, not lib/php/extensions.
+        ensure('"pdo":true' in body, "shared modules: --php-extension pdo must load the install's pdo: %s\n%s" % (body, log))
+        ensure('"curl":false' in body, "shared modules: an extension that was not requested must stay out: %s" % body)
     else:
         # The packaged static or macOS build under test.
         ensure("[PAM-W001]" in log, "no PAM-W001 on this built-in build: %s" % log)

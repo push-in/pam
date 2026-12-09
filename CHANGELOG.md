@@ -9,8 +9,13 @@
   included, and said nothing. They also turned off the INI scan, so a `disable_functions`
   hardening in `PAM_PHP_INI_SCAN_DIR` was dropped too. On those builds `pam start` now prints
   `! WARNING [PAM-W001]` at boot and keeps the INI scan, `pam doctor` shows the warning, and
-  `pam extensions` no longer recommends the arguments. Builds that load extensions as shared
-  modules (Linux aarch64, a shared build from source) isolate as before.
+  `pam extensions` no longer recommends the arguments.
+- PHP extension isolation works again on builds that load extensions as shared modules (Linux
+  aarch64, a shared build from source): `pam start` loads each requested extension from the
+  install's `lib/php/extensions` (`PAM_EXTENSION_DIR`) by path, as the `conf.d` files do. 2.2.29
+  wrote `extension=<name>`, which PHP looked up in the directory its build was configured with
+  (`/usr/lib/php/20250925` in the Linux aarch64 release), so isolated workers started without the
+  requested extensions, or with a system PHP's copies when one was installed.
 - **Security:** an HTTP/1.1 request target that is not origin-form (`/path`), absolute-form
   (`http://host/path` or `https://host/path`) or `*` with `OPTIONS` is answered with 400, and an
   absolute-form target reaches PHP as its path and query with the `Host` header unchanged, as in
