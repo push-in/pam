@@ -325,7 +325,9 @@ symbols/members, signature changes, new interface methods, newly abstract/final
 contracts and enum changes as incompatibilities. Run `bin/api-compat update`
 after approving a compatible public addition. A breaking baseline update is
 reserved for an intentional major version whose migration guide and changelog
-are ready.
+are ready. Types are recorded the same way on every supported PHP version (a
+type naming the declaring class as `self`, `parent` as the parent class name),
+so the update writes the same baseline whichever version runs it.
 
 The same reviewed baseline generates the complete
 [public API reference](docs/PUBLIC-API.md). `composer verify` rejects stale
@@ -369,8 +371,15 @@ $app->middleware(new RateLimitMiddleware(
 ```
 
 The middleware emits limit/remaining/retry headers and a Problem Details `429`
-response. Applications behind proxies must supply a key resolver that trusts
-only their explicitly configured proxy boundary.
+response. Without a `keyResolver`, the key is the client of `REMOTE_ADDR` through
+`ClientIpResolver::rateLimitKey()`: the IPv4 address, or the /56 network of an
+IPv6 address, since one IPv6 host usually holds a whole /64. Outside PAM, behind
+proxies, key by a resolver that trusts only your proxy boundary:
+`keyResolver: (new ClientIpResolver(['10.0.0.0/8']))->rateLimitKey(...)`.
+
+The default in-memory store keeps at most `maxBuckets` buckets (65,536). When it
+is full, a new key drops the idle buckets and then the least recently used ones,
+and a warning is logged, at most once a minute, when buckets still in use go.
 
 ## Signed bearer tokens
 
@@ -513,8 +522,9 @@ Reset and verification tokens are single-use, expire (one hour and one day by
 default) and replace the user's previous token. Links go out through the
 Notifications module with `send()`, never queued, so tokens stay out of job
 payloads; pass `notification:` to customise the `MailMessage`. Each user gets
-at most one e-mail a minute and every route is rate limited per client IP.
-New passwords are stored with `Nimbus\Security\Hash`.
+at most one e-mail a minute and every route is rate limited per client: the IPv4
+address or the IPv6 /56 network (`clientIp: new ClientIpResolver(ipv6Prefix: 64)`
+changes the prefix). New passwords are stored with `Nimbus\Security\Hash`.
 
 ### Gates and policies
 
@@ -1233,6 +1243,18 @@ reports warmed static and constrained-dynamic throughput, p50/p95/p99 latency,
 peak memory and the exact regression budget. `composer verify` runs
 `benchmark:check` with intentionally conservative ceilings to catch severe
 regressions while avoiding hardware-specific marketing claims.
+
+## Evaluated packages
+
+Checked on Packagist on 2026-12-08 (downloads: total / last month).
+
+| Package | Downloads | License | Latest | Decision |
+| --- | --- | --- | --- | --- |
+| `mlocati/ip-lib` | 9.5M / 683k | MIT | 1.22.3 (2026-11-27) | Not used: it covers the IPv6 network of rate-limit keys (`ClientIpResolver::rateLimitKey()`), but the core takes no runtime dependency for an `inet_pton` mask that `ClientIpResolver` already applies to trusted proxy ranges. |
+| `darsyn/ip` | 2.3M / 56k | MIT | 6.1.0 (2026-11-20) | Not used, for the same reason. |
+| `symfony/http-foundation` | 1.07B / 41.5M | MIT | 8.2.0 (2026-11-27) | Not used: `IpUtils::anonymize($ip, 0, 9)` gives the /56, in whole bytes only, but would add an HTTP stack to the core. |
+| `s1lentium/iptools` | 7.4M / 179k | MIT | 1.2.0 (2022-08-17) | Not used: no release since 2022; needs ext-bcmath. |
+| `rlanvin/php-ip` | 977k / 40k | MIT | 3.0.0 (2022-03-02) | Not used: no release since 2022; needs ext-gmp. |
 
 ## License
 

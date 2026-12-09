@@ -17,7 +17,7 @@ use Pam\Cli\Project;
 final class Scaffold
 {
     /** Version written as `replace` for source-checkout PAM Native packages (PAMC_VERSION). */
-    private const PAM_VERSION = '3.0.0';
+    private const PAM_VERSION = '2.2.29';
 
     public static function raw(string $directory, bool $socket): void
     {
@@ -42,7 +42,7 @@ final class Scaffold
         foreach (['routes.php', 'app/Controllers/PingController.php'] as $path) {
             Paths::writeNew(Paths::join($directory, $path), self::template('api/' . $path));
         }
-        Paths::writeNew(Paths::join($directory, '.gitignore'), "/vendor/\n/.pam/\n");
+        Paths::writeNew(Paths::join($directory, '.gitignore'), "/vendor/\n/.pam/\n/.env\n");
         Paths::writeNew(Paths::join($directory, '.env.example'), "PAM_PORT=3000\n");
         foreach (['phpunit.xml', 'tests/TestCase.php', 'tests/ApplicationTest.php'] as $path) {
             Paths::writeNew(Paths::join($directory, $path), self::template('api/' . $path));
@@ -95,7 +95,7 @@ final class Scaffold
                 'dev' => ['Composer\\Config::disableProcessTimeout', 'pam-desktop dev'],
                 'start' => 'pam-desktop run',
                 'build' => 'pam-desktop build',
-                'test' => 'php tests/HomeScreenTest.php',
+                'test' => '@php tests/HomeScreenTest.php',
             ],
             'config' => ['platform-check' => true, 'sort-packages' => true],
         ]);
@@ -353,6 +353,19 @@ final class Scaffold
         }
     }
 
+    /**
+     * `pam exec bin/migrate` in a new web project, so that its first sign-up
+     * finds the users table (the Laravel template migrates in its own
+     * post-create-project-cmd).
+     */
+    public static function migrate(string $directory): void
+    {
+        $status = Process::run([Paths::binary(), 'exec', 'bin/migrate'], $directory);
+        if ($status !== 0) {
+            throw new Fail("`pam exec bin/migrate` exited with status {$status}");
+        }
+    }
+
     /** Instrument Sans files shipped by PAM Native UI (existing files are kept). */
     public static function copyNativeUiFonts(string $directory): void
     {
@@ -576,7 +589,7 @@ final class Scaffold
         Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
         $path = Paths::join($native, 'composer.json');
         $document = Json::decode(Paths::read($path), $path);
-        $document['scripts']['theme'] = 'php ../../packages/contracts/bin/theme-css.php > src/theme.css';
+        $document['scripts']['theme'] = '@php ../../packages/contracts/bin/theme-css.php > src/theme.css';
         Paths::write($path, Json::pretty(Json::sorted($document)) . "\n");
     }
 

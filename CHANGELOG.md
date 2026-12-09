@@ -1,11 +1,16 @@
 # Changelog
 
-## Unreleased
+## 2.2.29 - 2026-12-08
+
+PAM stays on the 2.2.x line. This release carries the C runtime that was briefly tagged
+3.0.0 on 2026-12-05; that tag is withdrawn and 2.2.29 replaces it. The command line,
+`pam.json`, the PHP APIs and the HTTP behaviour are those of 2.2.28.
 
 A project fresh from `pam init` passes its own `pam lint`, `pam test` and
 `pam release --check` with the `web`, `laravel` and `desktop` templates, as with `raw` and
 `api`. The `product` template passes `pam lint` and `pam test`; its release check still stops
-at the formatter of the native app.
+at the formatter of the native app. Following the `Next` line that `pam init` prints, with or
+without `--no-install`, gives a working application.
 
 - **Behaviour change:** without runner arguments, `pam test` runs the `test` script of
   `composer.json` when the project declares one, the convention of `composer test`, through
@@ -22,6 +27,28 @@ at the formatter of the native app.
   `Pam\Testing\TestClient`, which no package provides, and failed with two errors.
 - The `web` template and the `product` template's server test pass Pint with the default
   preset of the generated project (style only).
+- The `web` template's first sign-up works: `pam init` runs `bin/migrate` after installing the
+  packages. Registration and login used to answer HTTP 500 (`no such table: users`) until the
+  database was migrated by hand.
+- After `pam init --no-install`, the `Next` line lists the steps left, so that it can be pasted
+  as is: `pam composer install &&` for every template with `composer.json`, plus
+  `pam exec bin/migrate` for `web` and `pam composer run-script post-create-project-cmd`
+  (application key, SQLite database, migrations) for `laravel`. Following it used to stop at
+  `Class "Nimbus\App" not found`.
+- Generated texts and scripts no longer need `php` on `PATH`, which the PAM installer does not
+  provide: the `product` README runs `pam packages/contracts/tests/contract.php`, the
+  `desktop` test script and the product's native `theme` script use Composer's `@php`, and
+  the usage lines of `bin/migrate` and `bin/nimbus` say `pam exec`.
+- `pam deploy:remote --init` forces production values in the `shared/.env` it creates from
+  `.env.example`: `APP_ENV=production`, `APP_DEBUG=false` (added when the file has `APP_`
+  variables, like `APP_KEY`), `LOG_LEVEL=info` instead of `debug`, and
+  `SESSION_SECURE_COOKIE=true` whether or not the line exists. The server prints what was
+  forced. A server that already has `shared/.env` keeps it, so check `APP_DEBUG` there.
+- The `api` template's `.gitignore` also ignores `/.env`, as the `web` template does.
+- A request sent as `application/json` whose body is not valid JSON reaches the application.
+  Its parsed body is `null` (`$_POST` is empty, as in PSR-7), the raw body is kept and
+  `Request::json()` still throws, so the application answers it: Nimbus `Input`, `FormRequest`
+  and the account routes answer 422. It used to end in HTTP 500 before the application ran.
 - The `laravel` template keeps the key order and layout of Laravel's `composer.json` when it
   adds the `pam:dev` and `pam:start` scripts. Sorting the keys reordered `require`, which made
   the lock's content-hash stale, so `pam lint` (`composer validate --strict`) failed and every
@@ -33,12 +60,12 @@ at the formatter of the native app.
   a millisecond, entering the critical section together with the holder. On macOS the lock is
   now recorded under the process id. Linux is unchanged.
 
-## 3.0.0 - 2026-12-05
+### C runtime (first tagged as 3.0.0 on 2026-12-05, withdrawn)
 
 PAM is C and PHP only. The Rust implementation (the `pam` crate, `Cargo.*`, `build.rs`,
 `deny.toml`, `fuzz/` and every `.rs` file) is removed; building, testing and releasing PAM needs
-a C compiler, the PHP Embed SDK and Composer, and no Rust toolchain. The major version marks the
-new implementation and the new release archive layout; the command line, `pam.json`, the PHP
+a C compiler, the PHP Embed SDK and Composer, and no Rust toolchain. The release archive layout is
+new (see below); the command line, `pam.json`, the PHP
 APIs and the HTTP behaviour stay those of 2.2.28 (CLI parity harness `c/tools/cli-parity.py`:
 2,951 argument lists, no difference in stdout, stderr, exit code or written files besides 23
 reworded `pam doctor` texts).

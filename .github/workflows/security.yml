@@ -86,9 +86,11 @@ jobs:
           coverage: none
       - name: Install the C toolchain and the PHP Embed SDK
         timeout-minutes: 15
+        uses: ./.github/actions/c-build-deps
+        with:
+          extra-packages: valgrind
+      - name: Point the C build at the SDK
         run: |
-          .github/scripts/install-c-build-deps.sh
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y valgrind
           printf 'PHP_DIST=%s\n' "${GITHUB_WORKSPACE}/.pam-sdk/php-bundle" >>"${GITHUB_ENV}"
           printf 'PHP_INCLUDE=%s\n' "$(php-config --include-dir)" >>"${GITHUB_ENV}"
       - name: Build the C core, its ASan + UBSan build and the probe build
@@ -130,9 +132,11 @@ jobs:
           coverage: none
       - name: Install the C toolchain and the PHP Embed SDK
         timeout-minutes: 15
+        uses: ./.github/actions/c-build-deps
+        with:
+          extra-packages: valgrind
+      - name: Point the C build at the SDK
         run: |
-          .github/scripts/install-c-build-deps.sh
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y valgrind
           printf 'PHP_DIST=%s\n' "${GITHUB_WORKSPACE}/.pam-sdk/php-bundle" >>"${GITHUB_ENV}"
           printf 'PHP_INCLUDE=%s\n' "$(php-config --include-dir)" >>"${GITHUB_ENV}"
       - name: Build the C core, its ASan + UBSan build and the probe build
@@ -174,9 +178,11 @@ jobs:
           coverage: none
       - name: Install the C toolchain and the PHP Embed SDK
         timeout-minutes: 15
+        uses: ./.github/actions/c-build-deps
+        with:
+          extra-packages: valgrind
+      - name: Point the C build at the SDK
         run: |
-          .github/scripts/install-c-build-deps.sh
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y valgrind
           printf 'PHP_DIST=%s\n' "${GITHUB_WORKSPACE}/.pam-sdk/php-bundle" >>"${GITHUB_ENV}"
           printf 'PHP_INCLUDE=%s\n' "$(php-config --include-dir)" >>"${GITHUB_ENV}"
       - name: Build the C core, its ASan + UBSan build and the probe build

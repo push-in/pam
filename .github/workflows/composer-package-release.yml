@@ -274,6 +274,41 @@ jobs:
           # compatibility baseline where the package contract permits it.
           php-version: '8.5'
           tools: composer:v2
+      - name: Ask Packagist to update the package
+        env:
+          PACKAGE_NAME: ${{ matrix.name }}
+          REPOSITORY_NAME: ${{ matrix.repository }}
+          PACKAGIST_USERNAME: ${{ secrets.PACKAGIST_USERNAME }}
+          PACKAGIST_TOKEN: ${{ secrets.PACKAGIST_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PACKAGIST_USERNAME}" ] || [ -z "${PACKAGIST_TOKEN}" ]; then
+            printf '::warning::PACKAGIST_USERNAME or PACKAGIST_TOKEN is not set; waiting for the GitHub hook.\n'
+            exit 0
+          fi
+          payload=$(jq -cn --arg url "https://github.com/push-in/${REPOSITORY_NAME}" \
+            '{repository: {url: $url}}')
+          # The credentials travel in an Authorization header that curl reads from
+          # stdin (--config -): never in the URL nor in a process argument list.
+          # Backslashes and double quotes are escaped for curl's config syntax.
+          escape() {
+            local value=${1//\\/\\\\}
+            printf '%s' "${value//\"/\\\"}"
+          }
+          status=$(printf 'header = "Authorization: Bearer %s:%s"\n' \
+            "$(escape "${PACKAGIST_USERNAME}")" "$(escape "${PACKAGIST_TOKEN}")" |
+            curl --proto '=https' --tlsv1.2 --silent --config - \
+              --output /dev/null --write-out '%{http_code}' \
+              --request POST \
+              --header 'Content-Type: application/json' \
+              --data "${payload}" \
+              https://packagist.org/api/update-package ||
+            true)
+          case "${status}" in
+            2??) printf 'Packagist accepted the update of %s (HTTP %s).\n' "${PACKAGE_NAME}" "${status}" ;;
+            *) printf '::warning::Packagist update of %s answered HTTP %s; waiting for the GitHub hook.\n' \
+                 "${PACKAGE_NAME}" "${status:-000}" ;;
+          esac
       - name: Wait for the immutable Packagist version
         env:
           PACKAGE_NAME: ${{ matrix.name }}

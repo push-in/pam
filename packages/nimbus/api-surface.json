@@ -6746,7 +6746,7 @@
                     "final": false,
                     "abstract": false,
                     "returnsReference": false,
-                    "return": "Nimbus\\Cache\\TaggedCache",
+                    "return": "self",
                     "parameters": [
                         {
                             "name": "tags",
@@ -11016,6 +11016,33 @@
                             "optional": true,
                             "default": [],
                             "hasDefault": true
+                        },
+                        {
+                            "name": "ipv6Prefix",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": 56,
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "rateLimitKey": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": [
+                        {
+                            "name": "request",
+                            "type": "Pam\\Http\\Request",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
                         }
                     ]
                 },

@@ -46,12 +46,15 @@ if [ ! -f /srv/shop/shared/.env ]; then
     umask 077
     cat > /srv/shop/shared/.env <<'\''\'\'''\''PAM_ENV_FILE'\''\'\'''\''
 APP_NAME=Shop
+APP_ENV=production
 APP_KEY=<generated>
-SESSION_SECURE_COOKIE=true
+APP_DEBUG=false
+LOG_LEVEL=info
 DB_DATABASE=storage/shop.sqlite
+SESSION_SECURE_COOKIE=true
 PAM_ENV=production
 PAM_ENV_FILE
-    echo "Created /srv/shop/shared/.env; review it before the first request."
+    echo "Created /srv/shop/shared/.env with APP_ENV=production, APP_DEBUG=false, LOG_LEVEL=info, SESSION_SECURE_COOKIE=true, PAM_ENV=production, a new APP_KEY; review it before the first request."
 fi
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/pam-shop-eu.service" <<'\''\'\'''\''PAM_UNIT'\''\'\'''\''
@@ -134,12 +137,15 @@ if [ ! -f pam-apps/shop/shared/.env ]; then
     umask 077
     cat > pam-apps/shop/shared/.env <<'\''PAM_ENV_FILE'\''
 APP_NAME=Shop
+APP_ENV=production
 APP_KEY=base64:<KEY>
-SESSION_SECURE_COOKIE=true
+APP_DEBUG=false
+LOG_LEVEL=info
 DB_DATABASE=storage/shop.sqlite
+SESSION_SECURE_COOKIE=true
 PAM_ENV=production
 PAM_ENV_FILE
-    echo "Created pam-apps/shop/shared/.env; review it before the first request."
+    echo "Created pam-apps/shop/shared/.env with APP_ENV=production, APP_DEBUG=false, LOG_LEVEL=info, SESSION_SECURE_COOKIE=true, PAM_ENV=production, a new APP_KEY; review it before the first request."
 fi
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/pam-shop.service" <<'\''PAM_UNIT'\''

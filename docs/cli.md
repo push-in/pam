@@ -278,15 +278,19 @@ only signed-in users reach. Users are an Arcano entity (`app/Models/User.php`)
 hashed with `Nimbus\Security\Hash`; texts come from `lang/pt_BR` and `lang/en`
 (`/locale/en` switches the session). `bootstrap/app.php` builds the application
 for `index.php`, `bin/migrate` and the tests, and reads `.env`, which `pam init`
-creates with a random `APP_KEY`. No JavaScript is required.
+creates with a random `APP_KEY`. No JavaScript is required. `pam init` also
+installs the Composer packages and runs `bin/migrate` (SQLite in
+`storage/database.sqlite` by default), so the first sign-up works right away.
 
 ```bash
 cd my-app
-pam composer install
-pam exec bin/migrate          # SQLite in storage/database.sqlite by default
-pam test                      # feature tests on in-memory SQLite
 pam dev index.php
+pam test                      # feature tests on in-memory SQLite
+pam exec bin/migrate          # after adding a migration
 ```
+
+With `--no-install`, run `pam composer install && pam exec bin/migrate` first;
+the `Next` line that `pam init` prints lists the steps left for every template.
 
 ## Checking views
 
@@ -327,8 +331,11 @@ are kept, and `pam rollback NAME` (with `PAM_MANAGER_STATE_DIR=ROOT/state` and
 `PAM_MANAGER_RUNTIME_DIR=ROOT/state/run`) returns to an earlier one.
 
 `--init` also creates `ROOT/shared/.env` from `.env.example` when the server
-has none (a new `APP_KEY`, `SESSION_SECURE_COOKIE=true`, `PAM_ENV=production`),
-and installs and starts `~/.config/systemd/user/pam-<name>.service`. The unit
+has none, with production values: a new `APP_KEY`, `APP_ENV=production` and
+`APP_DEBUG=false` (added when the file has `APP_` variables), `LOG_LEVEL=info`
+instead of `debug`, `SESSION_SECURE_COOKIE=true` and `PAM_ENV=production`. The
+server prints what was forced. `--init` then installs and starts
+`~/.config/systemd/user/pam-<name>.service`. The unit
 runs the application's own `pamd` with its state in `ROOT/state`, which brings
 the saved application back after a reboot; `loginctl enable-linger` keeps it
 running without a login session.

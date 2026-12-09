@@ -4,7 +4,7 @@ $ pam init app --template native --no-install
 ────────────────────────────────────────────────────────────
   Preset       Mobile · Core
   Directory    app
-  Next         cd app && pam dev .
+  Next         cd app && pam composer install && pam dev .
 exit 0
 $ pam make:controller Foo
 × ERROR [PAM-E005] PAM Native generators require `pam composer require pushinbr/pam-native`

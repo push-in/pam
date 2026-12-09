@@ -1124,7 +1124,7 @@ final class Nimbus\Cache\TaggedCache extends Nimbus\Cache\Repository
 
 - `public __construct(Nimbus\Cache\Store $store, Nimbus\Cache\TagSet $tags): mixed`
 - `public flush(): void`
-- `public tags(array|string $tags): Nimbus\Cache\TaggedCache`
+- `public tags(array|string $tags): self`
 
 ## `Nimbus\Config\ConfigDefinition`
 
@@ -1874,7 +1874,8 @@ final readonly class Nimbus\Http\ClientIpResolver
 
 ### Methods
 
-- `public __construct(array $trustedProxies = []): mixed`
+- `public __construct(array $trustedProxies = [], int $ipv6Prefix = 56): mixed`
+- `public rateLimitKey(Pam\Http\Request $request): string`
 - `public resolve(Pam\Http\Request $request): string`
 - `public trusts(string $address): bool`
 

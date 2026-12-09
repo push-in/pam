@@ -7,10 +7,10 @@ $ pam init app --template product --no-install --no-interaction
   Next         cd app && read README.md
 exit 0
 app/.gitignore - eff765347277cf4126accd1af1919924
-app/README.md - d07c8e68d96d2660d5ab8c7f1718a310
+app/README.md - 777da899525b6da42af8ffee43849758
 app/apps/
 app/apps/desktop/
-app/apps/desktop/composer.json - dc5f4a30be51fabfb0e50e59f2a5b6c3
+app/apps/desktop/composer.json - a883bc3f369da6808a86c5c974a3d1d3
 app/apps/desktop/index.php - f131297f2890ef1735c645d2241469cf
 app/apps/desktop/pam.json - 4fcae272c5d06f09ad9a695f4ca94f5a
 app/apps/desktop/src/
@@ -29,7 +29,7 @@ app/apps/native/
 app/apps/native/.gitignore - 55782d776723780259c652bb0b219646
 app/apps/native/.vscode/
 app/apps/native/.vscode/settings.json - abe5f051fb808508de1c431317343c81
-app/apps/native/composer.json - 33e958cb784e9661dd47e8ffaf8b67b9
+app/apps/native/composer.json - 291dcfb95ab5b92adc7813707ddd0b49
 app/apps/native/index.php - 0b403b9628c04bb65fe690c64d14c3cb
 app/apps/native/pam-native.json - dd49fc6d4818a21a65553954f5664bac
 app/apps/native/pam.json - b02db7fbb04729ea3543f5b5f8571287
@@ -42,12 +42,12 @@ app/apps/native/tests/ApplicationTest.php - 67be8b546979777eb206c5a1e4da10de
 app/apps/native/tests/HelloTest.php - b17ec9cbcff2730ba645729cc4e7d69a
 app/apps/server/
 app/apps/server/.env.example - 93ff01eb1078f1068c69a163476b872b
-app/apps/server/.gitignore - 6097930c2a1b53439111e8c1a70a5fb9
+app/apps/server/.gitignore - 1a37cb3b17430fabc235355f50406abb
 app/apps/server/app/
 app/apps/server/app/Controllers/
 app/apps/server/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
 app/apps/server/bin/
-app/apps/server/bin/nimbus x 19eb4a137a26ffb1180b56f1023ef195
+app/apps/server/bin/nimbus x 05e9f5c8d849b7640a6eece6beb46952
 app/apps/server/bootstrap/
 app/apps/server/bootstrap/app.php - f6b20d58dbaeddf708da355564cf2507
 app/apps/server/composer.json - 6bedfa68175ff582e4801dacfaa10959

@@ -66,7 +66,7 @@ Quem não tem segundo fator recebe os tokens direto. Quem tem recebe:
 
 ## Rotas
 
-Todas sob `{caminho da conta}/two-factor` e com o throttle por IP das rotas de conta.
+Todas sob `{caminho da conta}/two-factor` e com o throttle por cliente das rotas de conta ([Limite por cliente](./autenticacao.md#limite-por-cliente)).
 
 | Rota | Autenticação | Corpo | Resposta |
 | --- | --- | --- | --- |

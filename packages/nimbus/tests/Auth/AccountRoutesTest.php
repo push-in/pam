@@ -24,6 +24,7 @@ use Nimbus\Notifications\NotificationFake;
 use Nimbus\Notifications\Notifier;
 use Nimbus\Security\Hash;
 use Nimbus\Testing\TestClient;
+use Nimbus\Tests\RateLimit\FrozenClockRateLimitStore;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
@@ -46,8 +47,11 @@ final class AccountRoutesTest extends TestCase
 
     private NotificationFake $mail;
 
+    private mixed $remoteAddress = null;
+
     protected function setUp(): void
     {
+        $this->remoteAddress = $_SERVER['REMOTE_ADDR'] ?? null;
         $this->database = AuthTestDatabase::create();
         $this->clock = new Clock();
         $this->tokens = new OneTimeTokens($this->database->databases, clock: $this->clock->closure());
@@ -57,6 +61,7 @@ final class AccountRoutesTest extends TestCase
 
     protected function tearDown(): void
     {
+        $_SERVER['REMOTE_ADDR'] = $this->remoteAddress;
         $this->database->drop();
     }
 
@@ -160,6 +165,37 @@ final class AccountRoutesTest extends TestCase
         $client->postJson('/auth/password/forgot', ['email' => 'x@example.com'])->assertStatus(202);
         $client->postJson('/auth/password/forgot', ['email' => 'x@example.com'])->assertStatus(202);
         $client->postJson('/auth/password/forgot', ['email' => 'x@example.com'])->assertStatus(429);
+    }
+
+    public function testTheAuthThrottleCountsAnIpv6NetworkAsOneClient(): void
+    {
+        $passwords = new PasswordResets($this->users, $this->tokens, $this->mail, 'https://app.test/{token}', revoke: []);
+        $store = new FrozenClockRateLimitStore();
+        $client = new TestClient($this->app(new AuthRoutes(
+            passwords: $passwords,
+            throttleStore: $store,
+            forgotPasswordMinimumMilliseconds: 0,
+        )));
+        $forgot = static function (string $address) use ($client): int {
+            $_SERVER['REMOTE_ADDR'] = $address;
+            return $client->postJson('/auth/password/forgot', ['email' => 'x@example.com'])->status();
+        };
+
+        $allowed = 0;
+        for ($host = 0; $host < 1_000; ++$host) {
+            // 1,000 addresses from the 256 /64s of one /56, all in the same second.
+            $allowed += $forgot(sprintf('2001:db8:ab:cd%02x::%x', $host % 256, $host + 1)) === 202 ? 1 : 0;
+        }
+
+        self::assertSame(10, $allowed, 'The burst of one client.');
+        self::assertSame(['auth:2001:db8:ab:cd00::/56' => 1_000], $store->keys);
+        self::assertSame(202, $forgot('2001:db8:ab:ce00::1'), 'The next /56 is another client.');
+        for ($attempt = 0; $attempt < 10; ++$attempt) {
+            self::assertSame(202, $forgot('203.0.113.9'));
+        }
+        self::assertSame(429, $forgot('::ffff:203.0.113.9'), 'The IPv4-mapped form is the same client.');
+        self::assertSame(202, $forgot('::ffff:203.0.113.10'), 'IPv4 clients are never grouped.');
+        self::assertSame(202, $forgot('198.51.100.1'));
     }
 
     public function testForgotPasswordAnswersAlikeForKnownAndUnknownAddresses(): void
