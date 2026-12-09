@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The Android runtime bundle (`pam-android-runtime.tar.gz`) carries only the runtimes that
+  `runtime/catalog.json` lists. It used to archive all of `runtime/android`, so PHP 8.5.8-r1,
+  committed there by mistake and replaced by a security release, shipped in every bundle
+  (11.4 MB of the 49.0 MB download) and onto the disk of every app that installed it. The
+  directory is gone from the repository, and built runtimes under `runtime/android` and
+  `runtime/ios` are ignored.
 - **Security:** a request cancelled because its client disconnected no longer stays in the
   worker when its cleanup waits again (I/O in a `finally`, a `catch` or a destructor: a lock
   release, a session write, a rollback). The runtime threw its cancellation into the suspended
