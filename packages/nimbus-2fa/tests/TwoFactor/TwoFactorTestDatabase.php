@@ -9,6 +9,7 @@ use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Database\ArcanoMigrationManager;
 use Nimbus\Tests\Database\ArcanoTestDatabase;
 use Nimbus\TwoFactor\TwoFactorTablesMigration;
+use Nimbus\TwoFactor\WebauthnCredentialKindMigration;
 
 /** A migrated database with the two-factor tables, removed by drop(). */
 final class TwoFactorTestDatabase
@@ -24,8 +25,11 @@ final class TwoFactorTestDatabase
         $this->migrations = new ArcanoMigrationManager($this->databases, $directory . '/migrations');
     }
 
-    /** @param bool $authTables Also the tables of the core auth services (`refresh_tokens`, ...). */
-    public static function create(bool $authTables = false): self
+    /**
+     * @param bool $authTables Also the tables of the core auth services (`refresh_tokens`, ...).
+     * @param bool $credentialKind Also `webauthn_credentials.kind` (0.9.0); false: the 0.8 schema.
+     */
+    public static function create(bool $authTables = false, bool $credentialKind = true): self
     {
         $database = new self(sys_get_temp_dir() . '/nimbus-2fa-' . bin2hex(random_bytes(6)));
         if ($authTables) {
@@ -33,7 +37,17 @@ final class TwoFactorTestDatabase
         }
         $database->migrations->publish('create_two_factor_tables', TwoFactorTablesMigration::class);
         $database->migrations->migrate();
+        if ($credentialKind) {
+            $database->migrateCredentialKind();
+        }
         return $database;
+    }
+
+    /** Upgrades a 0.8 schema as an application does: publish and run the 0.9.0 migration. */
+    public function migrateCredentialKind(): void
+    {
+        $this->migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);
+        $this->migrations->migrate();
     }
 
     public function drop(): void

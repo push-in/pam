@@ -6,6 +6,32 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- Passkeys and Android restore keys no longer stand in for each other. `webauthn_credentials`
+  gets a `kind` column (`passkey` or `restore`), and a `Passkeys` instance only registers,
+  lists, deletes and accepts credentials of its kind; its ceremonies do not finish on the other
+  kind either. Before, every credential of the table was a passkey: a restore key (signed
+  without user verification, kept in the device's cloud backup) completed a two-factor login
+  when the passkeys accepted the app's origin, and a second-factor passkey signed in without a
+  password on a restore endpoint built with the same `Passkeys`. `TwoFactorLogin` refuses a
+  restore-key instance.
+
+### Added
+
+- `Passkeys::forRestoreKeys()`: the restore keys of Android's Restore Credentials
+  (`pushinbr/pam-native-credentials`), accepted only from Android app origins
+  (`android:apk-key-hash:…`) and with `userVerification: discouraged`. `Passkeys::kind()`,
+  `Passkeys::KIND_PASSKEY`, `Passkeys::KIND_RESTORE`, and an optional `kind` constructor
+  argument (`passkey` by default).
+
+### Upgrade
+
+- Publish and run the new migration:
+  `$migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);`
+  then `$migrations->migrate()`. Existing credentials become `passkey` and keep working. Until it
+  runs, passkey ceremonies fail on the missing column.
+
 ## 0.8.3 - 2026-12-10
 
 ### Added

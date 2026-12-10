@@ -13,12 +13,14 @@ O pacote cobre o segundo passo do login:
 
 ```php
 use Nimbus\TwoFactor\TwoFactorTablesMigration;
+use Nimbus\TwoFactor\WebauthnCredentialKindMigration;
 
 $migrations->publish('create_two_factor_tables', TwoFactorTablesMigration::class);
+$migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);
 $migrations->migrate();
 ```
 
-Cria `two_factor_credentials`, `two_factor_challenges` e `webauthn_credentials`.
+Cria `two_factor_credentials`, `two_factor_challenges` e `webauthn_credentials`. A segunda migration (0.9.0) acrescenta `webauthn_credentials.kind`: `passkey` ou `restore` (veja a seção "Chaves de restauração (Android)", abaixo). Quem vem da 0.8 publica só ela e roda `migrate()`: as linhas que já existem ficam `passkey` e continuam valendo.
 
 ## Montagem
 
@@ -173,6 +175,27 @@ await fetch(`/auth/two-factor/passkeys/${id}`, {
 - Dez códigos errados seguidos bloqueiam o sujeito por 15 minutos em todos os workers (contador no banco). Cada desafio de login aceita 5 tentativas e vence em 5 minutos. Cada tentativa é contada antes de o código ser conferido, então requisições simultâneas não conferem mais códigos do que esses limites.
 - O `challenge_token` e os tokens das cerimônias de passkey têm 256 bits e só o SHA-256 fica no banco; cada um é de uso único (quem apaga a linha é quem emite os tokens).
 - Passkeys pedem atestação `none`, verificam origem (`WEBAUTHN_ORIGINS`), RP ID, assinatura e contador. Erros da biblioteca não vão para a resposta.
+
+## Chaves de restauração (Android)
+
+O Restore Credentials do Android (plugin `pushinbr/pam-native-credentials`) guarda uma credencial WebAuthn no backup do aparelho e entra sem toque num aparelho novo. Essa chave assina **sem verificação do usuário** e vai para a nuvem: ela não pode valer como passkey nem como segundo fator. Por isso ela tem o próprio tipo, `restore`, na mesma tabela:
+
+```php
+use Nimbus\TwoFactor\Passkeys;
+
+// SHA-256 do certificado de assinatura do app, em base64url
+$restoreKeys = Passkeys::forRestoreKeys($store, 'Acme', 'example.com', ['android:apk-key-hash:47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU']);
+
+$options = $restoreKeys->registrationOptions('user:42', 'ada@example.com'); // depois do login
+$restoreKeys->register('user:42', $options['token'], $credentialJson);
+
+$options = $restoreKeys->authenticationOptions();                // no aparelho novo
+$subject = $restoreKeys->authenticate($options['token'], $credentialJson); // ou null
+```
+
+- Cada instância de `Passkeys` só cadastra, lista, apaga e aceita credenciais do seu tipo. A chave de restauração não autentica nas passkeys do login nem completa um `TwoFactorLogin` (que recusa uma instância `restore`), e uma passkey não entra pela rota de restauração.
+- `forRestoreKeys()` aceita só origens de app Android (`android:apk-key-hash:…`), nunca uma origem web, e pede `userVerification: discouraged`.
+- Apague as chaves de restauração do usuário (`$restoreKeys->delete()`) quando ele sair de todos os aparelhos, trocar a senha ou tiver a sessão revogada: um backup antigo não deve entrar depois.
 
 ## Uso direto
 

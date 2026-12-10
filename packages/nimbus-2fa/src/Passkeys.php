@@ -35,12 +35,21 @@ use Webauthn\TrustPath\EmptyTrustPath;
  * origins the browser may report (`https://app.example.com`). Registrations ask for no
  * attestation (`none`), as passkey providers do. Failed ceremonies return null or throw
  * `\InvalidArgumentException` with a generic message; the library's detail is not exposed.
+ *
+ * Every credential has a kind (`webauthn_credentials.kind`), and an instance only registers,
+ * lists, deletes and accepts credentials of its own: `passkey` (the default, the sign-in and
+ * second-factor passkeys of `TwoFactorLogin`) or `restore` (Android restore keys, see
+ * `forRestoreKeys()`). A restore key, signed without user verification and kept in the cloud
+ * backup, is never a second factor, and a second-factor passkey never signs in on the
+ * restore endpoint.
  */
 final class Passkeys
 {
-    private const string REGISTER = 'passkey-register';
+    public const string KIND_PASSKEY = 'passkey';
 
-    private const string AUTHENTICATE = 'passkey-login';
+    public const string KIND_RESTORE = 'restore';
+
+    private const string ANDROID_ORIGIN = 'android:apk-key-hash:';
 
     private readonly SerializerInterface $serializer;
 
@@ -58,7 +67,11 @@ final class Passkeys
         private readonly int $timeoutMilliseconds = 60_000,
         private readonly int $ttlSeconds = 300,
         private readonly string $userVerification = AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_PREFERRED,
+        private readonly string $kind = self::KIND_PASSKEY,
     ) {
+        if ($kind !== self::KIND_PASSKEY && $kind !== self::KIND_RESTORE) {
+            throw new \InvalidArgumentException('The credential kind must be passkey or restore.');
+        }
         if (!class_exists(PublicKeyCredentialCreationOptions::class)) {
             throw new \LogicException('Passkeys require web-auth/webauthn-lib: composer require web-auth/webauthn-lib.');
         }
@@ -70,6 +83,50 @@ final class Passkeys
         $this->ceremonies = new CeremonyStepManagerFactory();
         $this->ceremonies->setAllowedOrigins($allowedOrigins);
         $this->ceremonies->setAttestationStatementSupportManager($attestation);
+    }
+
+    /**
+     * Restore keys of Android's Restore Credentials (`pam-native-credentials`): credentials of
+     * the `restore` kind, accepted only from the app's own origins
+     * (`android:apk-key-hash:<base64url SHA-256 of the signing certificate>`, never a web
+     * origin) and asked for no user verification, since Android signs a restore without a
+     * prompt. Registration options exclude only the subject's restore keys, and
+     * `authenticate()` returns null for any passkey of the default kind.
+     *
+     * @param non-empty-list<string> $appOrigins
+     * @param positive-int $timeoutMilliseconds
+     *
+     * @throws \InvalidArgumentException When an origin is not an Android app origin.
+     */
+    public static function forRestoreKeys(
+        TwoFactorStore $store,
+        string $rpName,
+        string $rpId,
+        array $appOrigins,
+        int $timeoutMilliseconds = 60_000,
+        int $ttlSeconds = 300,
+    ): self {
+        foreach ($appOrigins as $origin) {
+            if (!str_starts_with($origin, self::ANDROID_ORIGIN) || strlen($origin) === strlen(self::ANDROID_ORIGIN)) {
+                throw new \InvalidArgumentException('Restore keys accept only Android app origins (android:apk-key-hash:...).');
+            }
+        }
+        return new self(
+            $store,
+            $rpName,
+            $rpId,
+            $appOrigins,
+            $timeoutMilliseconds,
+            $ttlSeconds,
+            AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_DISCOURAGED,
+            self::KIND_RESTORE,
+        );
+    }
+
+    /** The kind of credential this instance registers and accepts. */
+    public function kind(): string
+    {
+        return $this->kind;
     }
 
     /**
@@ -105,7 +162,7 @@ final class Passkeys
             $this->timeoutMilliseconds,
         );
         $json = $this->toJson($options);
-        $token = $this->store->createChallenge(self::REGISTER, $subject, ['options' => $json], $this->ttlSeconds);
+        $token = $this->store->createChallenge($this->purpose('register'), $subject, ['options' => $json], $this->ttlSeconds);
         return ['token' => $token, 'options' => self::decodeJson($json)];
     }
 
@@ -116,7 +173,7 @@ final class Passkeys
      */
     public function register(string $subject, #[\SensitiveParameter] string $token, string $credentialJson, string $name = 'Passkey'): Passkey
     {
-        $challenge = $this->store->challenge(self::REGISTER, $token);
+        $challenge = $this->store->challenge($this->purpose('register'), $token);
         if ($challenge === null || !hash_equals($challenge['subject'], $subject) || !$this->store->deleteChallenge($challenge['id'])) {
             throw new \InvalidArgumentException('The passkey registration expired or is not valid.');
         }
@@ -140,6 +197,7 @@ final class Passkeys
         $id = hash('sha256', $record->publicKeyCredentialId);
         $this->store->db()->insert('webauthn_credentials')->values([
             'id' => $id,
+            'kind' => $this->kind,
             'credential_id' => self::encode($record->publicKeyCredentialId),
             'subject' => $subject,
             'name' => $name,
@@ -185,7 +243,7 @@ final class Passkeys
             $this->timeoutMilliseconds,
         );
         $json = $this->toJson($options);
-        $token = $this->store->createChallenge(self::AUTHENTICATE, $subject ?? '*', ['options' => $json], $this->ttlSeconds);
+        $token = $this->store->createChallenge($this->purpose('login'), $subject ?? '*', ['options' => $json], $this->ttlSeconds);
         return ['token' => $token, 'options' => self::decodeJson($json)];
     }
 
@@ -196,7 +254,7 @@ final class Passkeys
      */
     public function authenticate(#[\SensitiveParameter] string $token, string $credentialJson, ?string $expectedSubject = null): ?string
     {
-        $challenge = $this->store->challenge(self::AUTHENTICATE, $token);
+        $challenge = $this->store->challenge($this->purpose('login'), $token);
         if ($challenge === null || !$this->store->deleteChallenge($challenge['id'])) {
             return null;
         }
@@ -211,7 +269,7 @@ final class Passkeys
                 return null;
             }
             $row = $this->store->db()->select()->from('webauthn_credentials')
-                ->where('id', hash('sha256', $credential->rawId))->limit(1)->fetchAll()[0] ?? null;
+                ->where('id', hash('sha256', $credential->rawId))->where('kind', $this->kind)->limit(1)->fetchAll()[0] ?? null;
             if (!is_array($row)) {
                 return null;
             }
@@ -246,15 +304,15 @@ final class Passkeys
             'backup_status' => $checked->backupStatus,
             'uv_initialized' => $checked->uvInitialized,
             'last_used_at' => $this->store->now(),
-        ], ['id' => hash('sha256', $credential->rawId)])->run();
+        ], ['id' => hash('sha256', $credential->rawId), 'kind' => $this->kind])->run();
         return $owner;
     }
 
-    /** Whether the subject has a passkey. */
+    /** Whether the subject has a credential of this kind. */
     public function has(string $subject): bool
     {
         return $subject !== '' && $this->store->db()->select(['id'])->from('webauthn_credentials')
-            ->where('subject', $subject)->limit(1)->fetchAll() !== [];
+            ->where('subject', $subject)->where('kind', $this->kind)->limit(1)->fetchAll() !== [];
     }
 
     /** @return list<Passkey> */
@@ -275,22 +333,28 @@ final class Passkeys
 
     public function delete(string $subject, string $id): bool
     {
-        return $this->store->db()->delete('webauthn_credentials', ['subject' => $subject, 'id' => $id])->run() === 1;
+        return $this->store->db()->delete('webauthn_credentials', ['subject' => $subject, 'id' => $id, 'kind' => $this->kind])->run() === 1;
     }
 
     /** @return list<array<array-key, mixed>> */
     private function rows(string $subject): array
     {
         $rows = $this->store->db()->select()->from('webauthn_credentials')->where('subject', $subject)
-            ->orderBy('created_at')->fetchAll();
+            ->where('kind', $this->kind)->orderBy('created_at')->fetchAll();
         return array_values(array_filter($rows, is_array(...)));
     }
 
     private function userHandle(string $subject): ?string
     {
         $row = $this->store->db()->select(['user_handle'])->from('webauthn_credentials')
-            ->where('subject', $subject)->limit(1)->fetchAll()[0] ?? null;
+            ->where('subject', $subject)->where('kind', $this->kind)->limit(1)->fetchAll()[0] ?? null;
         return is_array($row) && is_string($row['user_handle'] ?? null) ? self::decode($row['user_handle']) : null;
+    }
+
+    /** Challenge purpose: ceremonies of one kind never finish with the other. */
+    private function purpose(string $ceremony): string
+    {
+        return ($this->kind === self::KIND_PASSKEY ? 'passkey-' : 'restore-') . $ceremony;
     }
 
     private function toJson(object $options): string
