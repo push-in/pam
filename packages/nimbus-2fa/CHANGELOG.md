@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-10
+
 ### Security
 
 - Factor management now requires a current factor. For a subject that already has a second
