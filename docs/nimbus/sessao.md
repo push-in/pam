@@ -54,7 +54,7 @@ public function store(Request $request, Session $session): Redirect
 
 Outros métodos: `has()`, `all()`, `flush()`, `now()` (flash só para a requisição atual), `reflash()`, `flashInput()` e `old()`, `flashErrors()` e `errors()` (um `ErrorBag` com `has`, `first`, `get`, `all`), `token()`, `regenerate()` e `invalidate()`.
 
-Uma `ValidationException` numa requisição HTML vira redirect de volta com os erros e o input antigo na sessão, para a view mostrar com `@error` e `old()`.
+Uma `ValidationException` numa requisição HTML vira redirect de volta com os erros e o input antigo na sessão, para a view mostrar com `@error` e `old()`. O input antigo não leva campos de credencial, em nenhum nível: tudo o que `EntityFields::isSecretName()` reconhece (`password`, `current_password`, `new_password`, `user[password]`, `api_key`, `client_secret`, `_token`…) fica de fora, porque a sessão guarda o flash em claro.
 
 ## Login por sessão
 

@@ -93,8 +93,21 @@ final class WebFlowTest extends TestCase
         $token = self::token($form);
         $browser = $client->withCookiesFrom($form);
 
-        $invalid = $browser->post('/validate', ['title' => 'Too short', 'password' => 'secret', '_token' => $token], ['referer' => 'http://app.test/form', 'host' => 'app.test'])
+        $invalid = $browser->post('/validate', [
+            'title' => 'Too short',
+            'password' => 'secret',
+            'current_password' => 'OLDSECRET',
+            'user' => ['name' => 'Ana', 'password' => 'NESTED'],
+            '_token' => $token,
+        ], ['referer' => 'http://app.test/form', 'host' => 'app.test'])
             ->assertRedirect('/form');
+        // The old input in the session store has no credential field, nested ones included (#548).
+        $stored = (string) json_encode((new \ReflectionProperty(MemorySessionStore::class, 'sessions'))->getValue($this->store));
+        self::assertStringContainsString('Too short', $stored);
+        self::assertStringContainsString('Ana', $stored);
+        foreach (['secret', 'OLDSECRET', 'NESTED'] as $credential) {
+            self::assertStringNotContainsString($credential, $stored);
+        }
         $browser = $browser->withCookiesFrom($invalid);
         $page = $browser->get('/form')->assertOk()
             ->assertSee('<li>The title is invalid.</li>', false)
