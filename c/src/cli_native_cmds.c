@@ -384,14 +384,60 @@ static bool validate_actions(const jn *value)
     return true;
 }
 
+static bool string_is(const jn *value, const char *expected)
+{
+    return value->length == strlen(expected) && memcmp(value->string, expected, value->length) == 0;
+}
+
+/* Contract::validateComposer: the Composer `pam composer` would run (2.2.32). */
+static bool validate_composer(const jn *value)
+{
+    static const char *const keys[] = {"path", "source", "status", "version"};
+    if (value == NULL) {
+        return true;
+    }
+    if (!c_object(value, "composer") || !exact_keys(value, keys, 4, "composer")) {
+        return false;
+    }
+    const jn *source = member(value, "source");
+    const jn *status = member(value, "status");
+    const jn *path = member(value, "path");
+    const jn *version = member(value, "version");
+    if (!c_string(source, "composer.source") || !c_string(status, "composer.status")
+        || (path != NULL && !c_string(path, "composer.path")) || (version != NULL && !c_string(version, "composer.version"))) {
+        return false;
+    }
+    bool none = string_is(source, "none");
+    if (!none && !string_is(source, "PAM_COMPOSER") && !string_is(source, "cache") && !string_is(source, "PATH")) {
+        return contract_fail("composer.source must be PAM_COMPOSER, cache, PATH or none");
+    }
+    bool missing = string_is(status, "missing");
+    if (!missing && !string_is(status, "ok") && !string_is(status, "warn")) {
+        return contract_fail("composer.status must be ok, warn or missing");
+    }
+    if (none != missing || none != (path == NULL)) {
+        return contract_fail("composer.source, composer.status and composer.path are inconsistent");
+    }
+    return true;
+}
+
 static bool validate_report(const jn *root)
 {
     static const char *const keys[] = {"diagnostics", "errors", "exitCode", "healthy", "nextActions", "project", "projectType", "resultCode", "root", "schema", "schemaVersion", "target"};
+    /* Since 2.2.32; a report of an earlier pam has no composer field. */
+    static const char *const keys_with_composer[] = {"composer", "diagnostics", "errors", "exitCode", "healthy", "nextActions", "project", "projectType", "resultCode", "root", "schema", "schemaVersion", "target"};
     long long number;
     long long result;
     long long exit_code;
     bool healthy = false;
-    if (!c_object(root, "report") || !exact_keys(root, keys, 12, "report")) {
+    if (!c_object(root, "report")) {
+        return false;
+    }
+    bool has_composer = jn_get(root, "composer") != NULL;
+    if (has_composer ? !exact_keys(root, keys_with_composer, 13, "report") : !exact_keys(root, keys, 12, "report")) {
+        return false;
+    }
+    if (has_composer && !validate_composer(member(root, "composer"))) {
         return false;
     }
     if (!c_integer(member(root, "schema"), "schema", &number)) {

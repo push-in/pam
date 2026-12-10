@@ -119,6 +119,11 @@ jobs:
           compat/laravel-smoke/vendor/bin/phpstan analyse \
             -c compat/laravel-smoke/phpstan.neon \
             --no-progress
+      - name: Validate PAM against Symfony (APP_RUNTIME_MODE, CVE-2026-133762)
+        if: matrix.laravel == '13.0'
+        run: |
+          composer install --working-dir=compat/symfony-smoke --no-interaction --prefer-dist
+          python3 tests/symfony/run.py
       - name: Validate MySQL, PostgreSQL, Redis and database queues
         working-directory: compat/laravel-smoke
         env:

@@ -107,7 +107,7 @@ use Nimbus\Testing\TestClient;
 
 (new TestClient($app))
     ->withToken($token)
-    ->postJson('/login', ['email' => 'dev@pam.dev'])
+    ->postJson('/login', ['email' => 'dev@example.com'])
     ->assertSuccessful()
     ->assertJsonPath('data.status', 1);
 ```

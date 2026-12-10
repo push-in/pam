@@ -1,0 +1,34 @@
+/* Generated from packages/contracts/design-tokens.json: run `composer theme` after editing it. */
+:root {
+    --background: #f8fafc;
+    --surface: #ffffff;
+    --surface-raised: #ffffff;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #166534;
+    --accent-strong: #13562c;
+    --on-accent: #ffffff;
+    --success: #15803d;
+    --warning: #854d0e;
+    --danger: #b91c1c;
+    --focus: #166534;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --background: #0b1120;
+        --surface: #111827;
+        --surface-raised: #182235;
+        --border: #475569;
+        --text: #f8fafc;
+        --muted: #cbd5e1;
+        --accent: #4ade80;
+        --accent-strong: #65e393;
+        --on-accent: #052e16;
+        --success: #4ade80;
+        --warning: #fbbf24;
+        --danger: #fb7185;
+        --focus: #68ded2;
+    }
+}

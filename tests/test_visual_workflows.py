@@ -67,22 +67,39 @@ class VisualWorkflowContractTest(unittest.TestCase):
         self.assertIn("retention-days: 30", workflow)
         self.assertIn("workflow_call:", workflow)
         self.assertIn("packages/contracts/design-tokens.json", workflow)
+        self.assertIn("native-packages.json", workflow)
 
-    def test_desktop_product_capture_uses_the_real_pinned_servo_host(self) -> None:
+    def test_desktop_product_capture_uses_the_released_package_and_host(self) -> None:
         workflow = (ROOT / ".github/workflows/desktop-visual.yml").read_text(
             encoding="utf-8"
         )
 
-        self.assertIn("c89ea15a78eb3509a8611e42302c867c3c09bbbf", workflow)
-        self.assertIn("cargo build --locked --manifest-path pam-desktop/Cargo.toml", workflow)
+        # The template under test, with PAM Desktop as a user receives it (#375):
+        # the package from Packagist and the host its `pam desktop run` downloads.
         self.assertIn("scripts/build-c.sh", workflow)
-        self.assertIn("--no-dev --no-interaction --prefer-dist --dry-run", workflow)
+        self.assertIn("c/build/bin/pam init", workflow)
+        self.assertIn("--template product", workflow)
+        dry_run = "pam composer install --no-interaction --no-progress --prefer-dist --dry-run"
+        self.assertIn(dry_run, workflow)
+        self.assertLess(
+            workflow.index(dry_run),
+            workflow.index("pam composer install --no-interaction --no-progress --prefer-dist &&"),
+        )
+        self.assertIn("pam composer test", workflow)
+        self.assertIn("theme-css.php --desktop | cmp - src/theme.css", workflow)
+        self.assertIn("exec setsid pam desktop run --yes", workflow)
+        self.assertIn("desktop-package.json", workflow)
+        for retired in ("cargo", "PAM_DESKTOP_COMMIT", "repositories.pam-desktop", "pam desktop visual",
+                        "WindowTheme", "--pid"):
+            self.assertNotIn(retired, workflow)
+        # Dark mode is the GTK setting the host follows without a portal.
+        self.assertIn("GTK_USE_PORTAL=0", workflow)
+        self.assertIn("gtk-application-prefer-dark-theme=1", workflow)
         self.assertIn("Xvfb", workflow)
-        self.assertIn("xdotool search --onlyvisible --pid", workflow)
+        self.assertIn("xdotool search --onlyvisible --name '^PAM Desktop$'", workflow)
         self.assertIn("import -display", workflow)
-        self.assertIn("capture_theme light Light", workflow)
-        self.assertIn("capture_theme dark Dark", workflow)
-        self.assertEqual(workflow.count("pam desktop visual verify"), 1)
+        self.assertIn("capture_theme light", workflow)
+        self.assertIn("capture_theme dark", workflow)
         self.assertIn("product-desktop-light.png", workflow)
         self.assertIn("product-desktop-dark.png", workflow)
         self.assertIn("if-no-files-found: error", workflow)
@@ -100,11 +117,16 @@ class VisualWorkflowContractTest(unittest.TestCase):
         self.assertIn("needs: [android, desktop]", workflow)
         self.assertEqual(len(re.findall(r"actions/download-artifact@(?:v\d+\b|[0-9a-f]{40} # v\d+\.)", workflow)), 2)
         self.assertIn("cmp \\", workflow)
-        self.assertEqual(workflow.count("scripts/product-visual-evidence.py"), 2)
+        self.assertEqual(workflow.count("python3 scripts/product-visual-evidence.py"), 2)
         self.assertIn("--mode-code 1", workflow)
         self.assertIn("--mode-code 2", workflow)
         self.assertIn("sha256sum --check --strict SHA256SUMS", workflow)
         self.assertIn("pam-product-visual-certified-${{ github.sha }}", workflow)
+        # The record names the packages the captures ran on, not stale commit pins.
+        self.assertIn("visual/android/artifacts/native-packages.json", workflow)
+        self.assertIn("visual/desktop/artifacts/desktop-package.json", workflow)
+        self.assertNotIn("_COMMIT", workflow)
+        self.assertIn("      - c/cli/templates/product/**", workflow)
         self.assertNotIn("continue-on-error", workflow)
         self.assertIn("if-no-files-found: error", workflow)
         self.assertIn("retention-days: 30", workflow)

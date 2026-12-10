@@ -19,7 +19,7 @@ final class TestClientAssertionsTest extends TestCase
             $response->header('x-auth-state', 'created')->json(['data' => ['status' => 1]], 201));
 
         $result = (new TestClient($app))
-            ->postJson('/login', ['email' => 'dev@pam.dev'])
+            ->postJson('/login', ['email' => 'dev@example.com'])
             ->assertStatus(201)
             ->assertSuccessful()
             ->assertHeader('x-auth-state', 'created')

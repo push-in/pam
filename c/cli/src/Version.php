@@ -8,7 +8,7 @@ namespace Pam\Cli;
 final class Version
 {
     /** PAMC_VERSION of c/src/pamc.h; PAM_VERSION overrides it (tests, packaging). */
-    public const CURRENT = '2.2.31';
+    public const CURRENT = '2.2.32';
 
     public static function current(): string
     {

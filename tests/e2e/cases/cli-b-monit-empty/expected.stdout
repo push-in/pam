@@ -8,10 +8,15 @@ $ pam monit --json
 stderr: code=0
 
 $ pam monit --help
-stderr: × ERROR [PAM-E005] monit accepts only --json
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
-code=70
+stderr: PAM / MONIT  Show managed process health and capacity
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam monit [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+code=0
 
 $ pam monit:history
 PAM RESOURCE HISTORY (latest 120 samples)
@@ -23,10 +28,15 @@ $ pam monit:history --record --json
 stderr: code=0
 
 $ pam monit:history --help
-stderr: × ERROR [PAM-E005] unknown monit:history option: --help
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
-code=70
+stderr: PAM / MONIT:HISTORY  Inspect bounded process resource history
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam monit:history [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+code=0
 
 $ pam monit:history --limit 0
 stderr: × ERROR [PAM-E005] --limit requires a positive integer
@@ -67,10 +77,15 @@ $ pam dashboard:status --json
 stderr: code=1
 
 $ pam dashboard:status --help
-stderr: × ERROR [PAM-E005] dashboard:status accepts only --json
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
-code=70
+stderr: PAM / DASHBOARD:STATUS  Inspect the local live dashboard service
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam dashboard:status [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+code=0
 
 $ pam dashboard out/snap.html
 Wrote private PAM manager dashboard to out/snap.html

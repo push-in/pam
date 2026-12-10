@@ -6,24 +6,30 @@ no Composer call
 $ pam init app1 --template api --no-interaction
 [exit 0]
 Next: cd app1 && pam dev index.php
+composer --version --no-ansi in app1
 composer install --no-interaction in app1
 
 $ pam init app2 --template api --socket --no-interaction
 [exit 0]
 Next: cd app2 && pam dev index.php
+composer --version --no-ansi in app2
 composer install --no-interaction in app2
 
 $ pam init app3 --template native --no-interaction
 [exit 0]
 Next: cd app3 && pam dev .
+composer --version --no-ansi in app3
 composer install --no-interaction in app3
 pam-native-format src in app3
 
 $ pam init app4 --template product --no-interaction
 [exit 0]
 Next: cd app4 && read README.md
+composer --version --no-ansi in server
 composer install --no-interaction in server
+composer --version --no-ansi in native
 composer install --no-interaction in native
+composer --version --no-ansi in desktop
 composer install --no-interaction in desktop
 pam-native-format src in native
 

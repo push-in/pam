@@ -1,6 +1,7 @@
 <?php
-// `--help` of the release commands: Rust ran them through pamd, which parsed
-// `--help` as an argument (no focused page). pamd is stopped at the end.
+// `--help` of the release commands shows their focused page and starts no
+// pamd (Rust ran them through pamd, which parsed `--help` as an argument):
+// the closing `daemon stop` finds none.
 require __DIR__ . '/lib.php';
 
 try {

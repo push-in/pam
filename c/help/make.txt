@@ -1,0 +1,18 @@
+PAM / MAKE  Generate project-native source files.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam make:<generator> <Name> [options]
+
+  Runs inside a PAM project. A PAM HTTP or Nimbus API project gets these
+  generators: make:controller, make:model, make:request, make:resource,
+  make:service, make:repository, make:factory, make:seeder, make:job,
+  make:test, make:migration, make:view and make:admin. Laravel and PAM Native
+  projects use the make:* commands their packages register
+  (pushinbr/pam-native: make:screen, make:component, make:native-view,
+  make:feature); a project can register its own in pam.json.
+
+EXAMPLES
+  $ pam make:controller UserController
+  $ pam make:migration create_users_table
+  $ pam make:view users.index

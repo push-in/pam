@@ -1,0 +1,17 @@
+{
+    "packages": [
+        {
+            "name": "pushinbr/pam-native",
+            "install-path": "../pushinbr/pam-native",
+            "extra": {
+                "pam": {
+                    "commands": {
+                        "mobile": {
+                            "bin": "bin/pam-native"
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

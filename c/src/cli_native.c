@@ -1535,6 +1535,9 @@ int pamc_cli_native(char **arguments, int argument_count)
         status = unknown_command(arguments[0]);
     } else if (!builtin_applies(arguments[0])) {
         return CN_FALLBACK;
+    } else if (argument_count > 1 && (strcmp(arguments[1], "--help") == 0 || strcmp(arguments[1], "-h") == 0)
+               && pamc_print_command_help(arguments[0])) {
+        return 0; /* `pam <command> --help` is `pam help <command>` */
     } else {
         status = handler(arguments + 1, argument_count - 1);
     }

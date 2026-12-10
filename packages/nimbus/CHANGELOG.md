@@ -5,8 +5,13 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+### Security
+
+- Problem documents point at `https://pamphp.com/problems/<slug>/`, one page per `ProblemCode` (`not-found`, `rate-limited`, `validation-failed`...). The former `type` ended in `/problems/<code>` on a domain the project never registered: it never resolved, and whoever registered it would have controlled the page that every Nimbus error response links to. `ProblemCode::TYPE_BASE`, `ProblemCode::slug()` and `ProblemCode::type()` build the URI in one place. Code that compares `type` as a string must change (see UPGRADE.md); `code` is unchanged.
+
 ### Fixed
 
+- `RateLimitMiddleware` answers 429 with `content-type: application/problem+json`, like 404, 405, 422 and 500, instead of `application/json`.
 - `FormRequest` answers `422` with `body: The request body must be a JSON object.` when the body does not decode as JSON (a syntax error, invalid UTF-8, nesting deeper than 512), as `Input` already did. It answered `500` and logged two `error` lines ("Unhandled Nimbus exception" and the request), with `application/json`, `text/plain` or no `content-type`, so one unauthenticated request could inflate the 5xx metrics and the error log of any route that validates with a `FormRequest`, the skeleton's `POST /api/products` included.
 - `FormRequest`, `Input` and the auth routes refuse a JSON list (`[1,2]`) with the same `422`. Before, a list passed as an object: `FormRequest` merged its numeric keys with the query string and `Input` reported each field as missing. An empty body, `{}` and `[]` still validate as an object without fields.
 

@@ -2323,6 +2323,7 @@ final enum Nimbus\Http\ProblemCode implements BackedEnum, UnitEnum: int
 - `NotFound = 4`
 - `PayloadTooLarge = 11`
 - `RateLimited = 6`
+- `TYPE_BASE = "https://pamphp.com/problems/"`
 - `Timeout = 7`
 - `Unauthenticated = 2`
 - `UnsupportedMediaType = 12`
@@ -2337,7 +2338,9 @@ final enum Nimbus\Http\ProblemCode implements BackedEnum, UnitEnum: int
 
 - `public static cases(): array`
 - `public static from(int|string $value): static`
+- `public slug(): string`
 - `public static tryFrom(int|string $value): ?static`
+- `public type(): string`
 
 ## `Nimbus\Http\ProblemDetailsRenderer`
 

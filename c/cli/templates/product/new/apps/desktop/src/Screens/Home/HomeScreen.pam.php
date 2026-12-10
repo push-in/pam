@@ -15,6 +15,9 @@ final class HomeScreen extends Component
 
     public string $serverState = 'Checking';
 
+    /** Class of the Server state, as on Native: success, warning or danger (none while checking). */
+    public string $serverTone = '';
+
     public string $desktopState = 'Ready';
 
     public int $stateCode = 0;
@@ -30,15 +33,15 @@ final class HomeScreen extends Component
             $snapshot = (new ProductServer())->status();
             $this->stateCode = $snapshot->state->value;
             $this->headline = $snapshot->headline;
-            $this->serverState = match ($snapshot->state) {
-                ReadinessState::Operational => 'Operational',
-                ReadinessState::Degraded => 'Degraded',
-                ReadinessState::Offline => 'Offline',
+            [$this->serverState, $this->serverTone] = match ($snapshot->state) {
+                ReadinessState::Operational => ['Operational', 'success'],
+                ReadinessState::Degraded => ['Degraded', 'warning'],
+                ReadinessState::Offline => ['Offline', 'danger'],
             };
         } catch (\Throwable $error) {
             $this->stateCode = ReadinessState::Offline->value;
             $this->headline = $error->getMessage();
-            $this->serverState = 'Offline';
+            [$this->serverState, $this->serverTone] = ['Offline', 'danger'];
         }
     }
 
@@ -55,8 +58,9 @@ final class HomeScreen extends Component
             <Text class="eyebrow">PRODUCT CONTROL CENTER</Text>
             <Text class="title">One domain, three surfaces</Text>
             <Text class="lead" testId="product-headline">{{ $headline }}</Text>
+            <Row class="contract"><Text class="badge">Contract v1 · Desktop surface 3</Text></Row>
             <Column class="surfaces">
-                <Row class="surface"><Text class="surface-name">Server</Text><Text class="surface-state" testId="product-server-state">{{ $serverState }}</Text></Row>
+                <Row class="surface"><Text class="surface-name">Server</Text><Text class="surface-state {{ $serverTone }}" testId="product-server-state">{{ $serverState }}</Text></Row>
                 <Row class="surface"><Text class="surface-name">Desktop</Text><Text class="surface-state">{{ $desktopState }}</Text></Row>
                 <Row class="surface"><Text class="surface-name">Native</Text><Text class="surface-state">Not monitored from Desktop</Text></Row>
             </Column>
@@ -78,6 +82,11 @@ final class HomeScreen extends Component
     .surface-name { width: 110px; color: var(--text); font-size: 14px; font-weight: 700; }
     .surface-state { flex: 1; color: var(--muted); font-size: 14px; }
     .actions { gap: 18px; align-items: center; margin-top: 10px; }
-    .primary { background-color: var(--accent); color: #FFFFFF; border-radius: 8px; height: 40px; padding-left: 18px; padding-right: 18px; font-size: 14px; font-weight: 600; }
+    .contract { align-items: flex-start; }
+    .badge { color: var(--focus); border-width: 1px; border-color: var(--focus); border-radius: 999px; padding-top: 4px; padding-bottom: 4px; padding-left: 10px; padding-right: 10px; font-size: 12px; font-weight: 600; }
+    .success { color: var(--success); font-weight: 700; }
+    .warning { color: var(--warning); font-weight: 700; }
+    .danger { color: var(--danger); font-weight: 700; }
+    .primary { background-color: var(--accent); color: var(--on-accent); border-radius: 8px; height: 40px; padding-left: 18px; padding-right: 18px; font-size: 14px; font-weight: 600; }
     .primary:hover { background-color: var(--accent-strong); }
 </style>

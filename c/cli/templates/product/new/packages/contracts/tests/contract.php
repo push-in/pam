@@ -102,16 +102,19 @@ foreach ([
     expect($rejected, 'Invalid snapshot must be rejected.');
 }
 
-// The native app's theme tokens are generated from this contract.
+// The Native and Desktop themes are generated from this contract.
 $generator = dirname(__DIR__).'/bin/theme-css.php';
-$nativeTheme = dirname(__DIR__, 3).'/apps/native/src/theme.css';
-if (is_file($nativeTheme)) {
+foreach (['native' => [], 'desktop' => ['--desktop']] as $surface => $flags) {
+    $theme = dirname(__DIR__, 3)."/apps/{$surface}/src/theme.css";
+    if (!is_file($theme)) {
+        continue;
+    }
     ob_start();
-    (static function () use ($generator): void {
-        $argv = [$generator];
+    (static function () use ($generator, $flags): void {
+        $argv = [$generator, ...$flags];
         require $generator;
     })();
-    expect(ob_get_clean() === file_get_contents($nativeTheme), 'apps/native/src/theme.css is out of date: run `composer theme` in apps/native.');
+    expect(ob_get_clean() === file_get_contents($theme), "apps/{$surface}/src/theme.css is out of date: run `composer theme` in apps/{$surface}.");
 }
 
 echo "Cross-surface product contract verified.\n";

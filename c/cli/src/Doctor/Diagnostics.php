@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pam\Cli\Doctor;
 
+use Pam\Cli\Command\Composer as ComposerCommand;
 use Pam\Cli\Composer;
 use Pam\Cli\Fail;
 use Pam\Cli\Io;
@@ -122,7 +123,41 @@ PHP;
         } else {
             $io->line($io->status('info', 'Composer project: not found'));
         }
+        $this->composerToolchain();
         return $this->failed ? 1 : 0;
+    }
+
+    /** The Composer `pam composer` runs, against the release floor (PAM-W003); never fails the audit. */
+    private function composerToolchain(): void
+    {
+        $io = $this->io;
+        try {
+            $toolchain = ComposerCommand::inspect();
+        } catch (Fail $error) {
+            $io->line($io->status('info', "Composer toolchain: unknown ({$error->getMessage()})"));
+            return;
+        }
+        $version = $toolchain['version'] === null ? 'of an unknown version' : $toolchain['version'];
+        $where = "{$toolchain['source']}: {$toolchain['path']}";
+        if ($toolchain['status'] === 'missing') {
+            $io->line($io->status('info', 'Composer toolchain: none yet; `pam composer` downloads a verified copy on first use'));
+        } elseif ($toolchain['status'] === 'ok') {
+            $io->line($io->status('ok', "Composer toolchain: {$version} ({$where})"));
+        } else {
+            $next = match ($toolchain['source']) {
+                'cache' => '`pam composer` updates it with `composer self-update`',
+                'PATH' => '`pam composer` passes it over for a verified copy',
+                default => 'update it, or unset PAM_COMPOSER',
+            };
+            $io->line($io->status('warn', sprintf(
+                '[PAM-W%03d] Composer toolchain: %s (%s) is below %s, which fixes security advisories; %s',
+                ComposerCommand::WARNING_OUTDATED,
+                $version,
+                $where,
+                ComposerCommand::floorFor($toolchain['version']),
+                $next,
+            )));
+        }
     }
 
     /** @return array<string, mixed> the Pam\Internal\Runtime::runtimeInfo() document */

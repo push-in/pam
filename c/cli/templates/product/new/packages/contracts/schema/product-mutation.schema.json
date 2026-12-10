@@ -1,6 +1,6 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://pam.dev/schemas/product-mutation-v1.json",
+    "$id": "https://pamphp.com/schemas/product-mutation.schema.json",
     "title": "PAM Product Mutation v1",
     "type": "object",
     "additionalProperties": false,
