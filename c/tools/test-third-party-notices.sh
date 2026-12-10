@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# scripts/third-party-notices.sh writes one section per component the build
+# used, with the PHP notice on top, and refuses anything the build used that
+# no component claims, a component without its license text, and an item two
+# components claim. Needs neither a compiler nor the network.
+#
+# Usage: c/tools/test-third-party-notices.sh
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+script=$here/../../scripts/third-party-notices.sh
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+fail() {
+    echo "test-third-party-notices: $*" >&2
+    exit 1
+}
+
+# Fixture: an upstream tarball, an extracted Ubuntu package and a vendored
+# directory.
+mkdir -p "$work/src/php-8.5.13" "$work/root/usr/share/doc/libpng-dev" "$work/repo/c/third_party/nghttp3"
+printf 'PHP LICENSE TEXT\n' > "$work/src/php-8.5.13/LICENSE"
+tar -C "$work/src" -cJf "$work/src/php-8.5.13.tar.xz" php-8.5.13
+printf 'PNG COPYRIGHT TEXT\n' > "$work/root/usr/share/doc/libpng-dev/copyright"
+printf 'NGHTTP3 COPYING TEXT\n' > "$work/repo/c/third_party/nghttp3/COPYING"
+# -dev packages that point at their library's copyright, which only the host
+# root (the build container) has: a linked file and a linked directory.
+mkdir -p "$work/root/usr/share/doc/libssl-dev" "$work/host/usr/share/doc/libssl3" "$work/host/usr/share/doc/libbz2-1.0"
+ln -s ../libssl3/copyright "$work/root/usr/share/doc/libssl-dev/copyright"
+ln -s libbz2-1.0 "$work/root/usr/share/doc/libbz2-dev"
+printf 'SSL COPYRIGHT TEXT\n' > "$work/host/usr/share/doc/libssl3/copyright"
+printf 'BZIP2 COPYRIGHT TEXT\n' > "$work/host/usr/share/doc/libbz2-1.0/copyright"
+tab=$'\t'
+cat > "$work/components.tsv" <<EOF
+# name	SPDX	match	texts	version
+PHP${tab}PHP-3.01${tab}src:php-*.tar.xz${tab}src:php-*.tar.xz:LICENSE${tab}-
+libpng${tab}Libpng${tab}deb:libpng-dev_* a:libpng16.a${tab}doc:libpng-dev${tab}-
+nghttp3${tab}MIT${tab}dir:c/third_party/nghttp3${tab}repo:c/third_party/nghttp3/COPYING${tab}1.13.1
+OpenSSL (Ubuntu)${tab}Apache-2.0${tab}deb:libssl-dev_*${tab}doc:libssl-dev${tab}-
+bzip2${tab}bzip2-1.0.6${tab}deb:libbz2-dev_*${tab}doc:libbz2-dev${tab}-
+Unused${tab}MIT${tab}a:libunused.a${tab}repo:does/not/exist${tab}1.0
+EOF
+cat > "$work/used.txt" <<'EOF'
+src php-8.5.13.tar.xz
+deb libpng-dev_1.6.37-3build5_amd64.deb
+a libpng16.a
+dir c/third_party/nghttp3
+deb libssl-dev_3.0.2-0ubuntu1.31_amd64.deb
+deb libbz2-dev_1.0.8-5ubuntu0.1_amd64.deb
+EOF
+run() {
+    bash "$script" --components "$work/components.tsv" --used "$work/used.txt" --sources "$work/src" \
+        --docroot "$work/empty" --docroot "$work/root" --docroot "$work/host" --repo "$work/repo" --out "$work/NOTICES"
+}
+
+run || fail "the fixture build was refused"
+notices=$(cat "$work/NOTICES")
+grep -q 'This product includes PHP software, freely available from' <<< "$notices" || fail "no PHP notice"
+for expected in 'PHP 8.5.13' 'License: PHP-3.01' 'PHP LICENSE TEXT' \
+    'libpng 1.6.37-3build5' 'License: Libpng' 'PNG COPYRIGHT TEXT' \
+    'nghttp3 1.13.1' 'NGHTTP3 COPYING TEXT' 'OpenSSL (Ubuntu) 3.0.2-0ubuntu1.31' 'SSL COPYRIGHT TEXT' \
+    'bzip2 1.0.8-5ubuntu0.1' 'BZIP2 COPYRIGHT TEXT'; do
+    grep -qxF "$expected" <<< "$notices" || fail "missing line: $expected"
+done
+! grep -q Unused <<< "$notices" || fail "a component the build did not use was listed"
+
+refused() {
+    local why=$1 expected=$2 output status=0
+    output=$(run 2>&1) || status=$?
+    [ "$status" -ne 0 ] || fail "accepted $why"
+    grep -qF "$expected" <<< "$output" || fail "$why: unexpected message: $output"
+}
+
+# Something the build used that no component claims.
+printf 'so libheif.so.1\n' >> "$work/used.txt"
+refused "an unclaimed shared library" "no component in components.tsv for: so libheif.so.1"
+sed -i '$d' "$work/used.txt"
+
+# A component dropped from the list.
+grep -v '^libpng' "$work/components.tsv" > "$work/c" && mv "$work/c" "$work/components.tsv"
+refused "a dropped component" "deb libpng-dev_1.6.37-3build5_amd64.deb a libpng16.a"
+printf 'libpng\tLibpng\tdeb:libpng-dev_* a:libpng16.a\tdoc:libpng-dev\t-\n' >> "$work/components.tsv"
+
+# A license text that is not there.
+rm "$work/root/usr/share/doc/libpng-dev/copyright"
+refused "a missing copyright file" "no usr/share/doc/libpng-dev/copyright"
+printf 'PNG COPYRIGHT TEXT\n' > "$work/root/usr/share/doc/libpng-dev/copyright"
+
+# A linked copyright whose target no root has.
+rm "$work/host/usr/share/doc/libssl3/copyright"
+refused "a dangling copyright link" "usr/share/doc/libssl-dev points at libssl3"
+printf 'SSL COPYRIGHT TEXT\n' > "$work/host/usr/share/doc/libssl3/copyright"
+
+# Two components claiming the same item.
+printf 'Other\tMIT\ta:libpng*.a\trepo:c/third_party/nghttp3/COPYING\t1.0\n' >> "$work/components.tsv"
+refused "an item two components claim" "a libpng16.a matches both"
+sed -i '$d' "$work/components.tsv"
+
+run || fail "the restored fixture was refused"
+echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text or a double claim stops the build"

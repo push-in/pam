@@ -119,3 +119,6 @@ if (cd "$tree" && apply_series debian/patches) >/dev/null 2>&1; then
     fail "apply_series went on after a patch that does not apply"
 fi
 echo "static PHP sources: pinned SHA-256 for every source; a tampered tarball stops the build; fetch falls back to the next URL; the patch series applies in order"
+
+# The notices that list what those sources became (CI runs this script).
+bash "$here/test-third-party-notices.sh"
