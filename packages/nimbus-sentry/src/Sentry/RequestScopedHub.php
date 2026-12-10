@@ -32,6 +32,12 @@ use Sentry\Tracing\TransactionContext;
  * through `Pam\Async\FiberContext`. Code outside any request (boot, CLI, queue
  * workers) uses the hub that was current when the reporter was built.
  *
+ * Every request starts from the worker's scope as boot left it, taken when the
+ * first request starts. Code that runs while requests are in flight but outside
+ * their Fibers (a Fiber of its own, an event loop callback) writes to the
+ * worker's hub: that reaches no request, and the worker's hub goes back to the
+ * boot scope whenever no request is in flight.
+ *
  * @internal Built and installed by SentryReporter.
  */
 final class RequestScopedHub implements HubInterface
@@ -44,7 +50,10 @@ final class RequestScopedHub implements HubInterface
     /** A request served outside any Fiber (tests, a synchronous server). */
     private ?RequestHub $mainRequest = null;
 
-    public function __construct(private readonly HubInterface $worker)
+    /** The worker's scope when the first request began (boot done). */
+    private ?Scope $baseline = null;
+
+    public function __construct(private HubInterface $worker)
     {
         $this->requests = new \WeakMap();
     }
@@ -73,7 +82,8 @@ final class RequestScopedHub implements HubInterface
             ++$request->depth;
             return;
         }
-        $request = new RequestHub(new Hub($this->worker->getClient(), self::copyScope($this->worker)));
+        $this->baseline ??= self::copyScope($this->worker);
+        $request = new RequestHub(new Hub($this->worker->getClient(), clone $this->baseline));
         if ($fiber === null) {
             $this->mainRequest = $request;
             return;
@@ -94,11 +104,16 @@ final class RequestScopedHub implements HubInterface
         }
         if ($fiber === null) {
             $this->mainRequest = null;
-            return;
+        } else {
+            unset($this->requests[$fiber]);
+            if (class_exists(\Pam\Async\FiberContext::class)) {
+                \Pam\Async\FiberContext::remove(self::CONTEXT_KEY);
+            }
         }
-        unset($this->requests[$fiber]);
-        if (class_exists(\Pam\Async\FiberContext::class)) {
-            \Pam\Async\FiberContext::remove(self::CONTEXT_KEY);
+        if ($this->openRequests() === 0 && $this->baseline !== null) {
+            // What code outside any request's Fiber wrote (a Fiber of its own,
+            // an event loop callback) ends with the last request in flight.
+            $this->worker = new Hub($this->worker->getClient(), clone $this->baseline);
         }
     }
 

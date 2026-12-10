@@ -256,11 +256,12 @@ São reportadas falhas que viram 5xx e jobs que lançam exceção (o job continu
 
 Um worker atende milhares de requisições no mesmo processo, e várias ao mesmo tempo: a requisição que espera I/O (uma chamada `Http::`, por exemplo) suspende a sua fiber, e o worker segue com as outras. Sem isolamento, o que uma requisição põe no escopo do Sentry (breadcrumbs, usuário, tags) iria para o erro de outra que falhasse enquanto ela espera, ou para as próximas. O `SentryReporter` instala no `SentrySdk` um hub que dá a cada requisição o seu escopo:
 
-- o escopo nasce no `starting()` como cópia do escopo do worker (o que o boot configurou) e é descartado no `finished()`;
+- o escopo nasce no `starting()` como cópia do escopo do worker como o boot o deixou (no início da primeira requisição) e é descartado no `finished()`;
 - `\Sentry\configureScope()`, `\Sentry\addBreadcrumb()` e companhia, chamados durante a requisição, mexem só no escopo dela, inclusive nas fibers que ela cria com `Pam\Async\async()`;
-- fora de requisição (boot, comandos, workers de fila), vale o escopo do worker.
+- fora de requisição (boot, comandos, workers de fila), vale o escopo do worker;
+- o código que roda durante a requisição, mas fora da fiber dela (um `new \Fiber` próprio, um callback do event loop do Revolt ou do Amp), escreve no escopo do worker, e não no da requisição. O que ele escreve não entra no erro de nenhuma requisição e é descartado quando o worker fica sem requisição em andamento. Para pôr um dado no erro da requisição, escreva na fiber dela ou numa fiber criada com `Pam\Async\async()`.
 
-Assim, dados de um usuário nunca aparecem no erro de outro, com requisições em sequência ou em andamento juntas. Configure o escopo do worker antes do `install()` ou fora de requisição; dentro dela, a mudança vale só para ela. O `SentryReporter` precisa do `sentry/sentry` 4.x.
+Assim, dados de um usuário nunca aparecem no erro de outro, com requisições em sequência ou em andamento juntas. Configure o escopo do worker no boot: a mudança feita depois da primeira requisição não chega a nenhuma requisição, e a feita dentro de uma requisição vale só para ela. O `SentryReporter` precisa do `sentry/sentry` 4.x.
 
 ## Imagem Docker
 

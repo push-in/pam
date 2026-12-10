@@ -248,6 +248,94 @@ final class SentryReporterTest extends TestCase
         return $hub;
     }
 
+    /**
+     * A request whose code writes the scope from a Fiber of its own (an event
+     * loop callback, as Revolt/Amp libraries resume): that write must not reach
+     * the requests the worker serves later. Each request runs in its own Fiber,
+     * as in a PAM worker (push-in/pam-team#432, QA).
+     */
+    public function testScopeWrittenFromAFiberOfItsOwnDoesNotReachLaterRequests(): void
+    {
+        $app = new App(discoverPackages: false);
+        (new SentryReporter($app->container()))->install($app);
+        $app->get('/callback', static function (Response $response): Response {
+            (new \Fiber(static function (): void {
+                \Sentry\configureScope(static function (Scope $scope): void {
+                    $scope->setUser(['id' => 'mallory']);
+                    $scope->setTag('qa.who', 'mallory');
+                });
+            }))->start();
+            return $response->json(['ok' => true]);
+        });
+        $app->get('/fail', static function (): never {
+            throw new \RuntimeException('later');
+        });
+        $serve = static function (string $path) use ($app): void {
+            (new \Fiber(static fn () => $app->handle(new Request('GET', $path, [], [], ''), new Response())))->start();
+        };
+
+        $serve('/callback');
+        $serve('/fail');
+        $serve('/fail');
+
+        self::assertCount(2, $this->transport->events);
+        foreach ($this->transport->events as $event) {
+            self::assertNull($event->getUser(), 'a later request got the user a callback Fiber wrote');
+            self::assertArrayNotHasKey('qa.who', $event->getTags());
+            self::assertSame('orders', $event->getTags()['service'], 'the boot-time scope survives');
+        }
+        \Sentry\configureScope(static function (Scope $scope): void {
+            self::assertNull($scope->getUser(), 'the worker scope is back to its boot state once idle');
+        });
+    }
+
+    /**
+     * Code that runs outside every request's Fiber while requests are in flight
+     * (an event loop callback run by the scheduler, a timer between requests):
+     * what it writes reaches neither a request in flight, nor a later request,
+     * nor what the worker reports once idle.
+     */
+    public function testScopeWrittenOutsideRequestsWhileTheyAreInFlightIsDropped(): void
+    {
+        $app = new App(discoverPackages: false);
+        (new SentryReporter($app->container()))->install($app);
+        $app->get('/wait', static function (): never {
+            \Fiber::suspend();
+            throw new \RuntimeException('wait failed');
+        });
+        $app->get('/fail', static function (): never {
+            throw new \RuntimeException('later');
+        });
+        $writeAsMallory = static function (): void {
+            \Sentry\configureScope(static function (Scope $scope): void {
+                $scope->setUser(['id' => 'mallory']);
+                $scope->setTag('qa.who', 'mallory');
+            });
+        };
+
+        $waiting = new \Fiber(static fn () => $app->handle(new Request('GET', '/wait', [], [], ''), new Response()));
+        $waiting->start();
+        $writeAsMallory();
+        $waiting->resume();
+        self::assertSame(0, self::hubs()->openRequests());
+        (new \Fiber(static fn () => $app->handle(new Request('GET', '/fail', [], [], ''), new Response())))->start();
+        \Sentry\captureMessage('reported by the idle worker');
+
+        // Between requests too: a callback that runs while the worker is idle.
+        $writeAsMallory();
+        (new \Fiber(static fn () => $app->handle(new Request('GET', '/fail', [], [], ''), new Response())))->start();
+
+        self::assertSame(
+            ['wait failed', 'later', 'reported by the idle worker', 'later'],
+            array_map(static fn ($event): ?string => ($event->getExceptions()[0] ?? null)?->getValue() ?? $event->getMessage(), $this->transport->events),
+        );
+        foreach ($this->transport->events as $event) {
+            self::assertNull($event->getUser(), 'mallory reached an event');
+            self::assertArrayNotHasKey('qa.who', $event->getTags());
+            self::assertSame('orders', $event->getTags()['service'], 'the boot-time scope survives');
+        }
+    }
+
     public function testJobFailuresAreReportedAndRethrown(): void
     {
         $handler = new SentryJobHandler(

@@ -15,6 +15,10 @@ minor version of `pushinbr/nimbus` it is built for (see
   gives each request a copy of the worker's scope, found by the request's Fiber and inherited by the Fibers it
   starts with `Pam\Async\async()`, and drops it when the request finishes. Two reporters on one app share the
   request's hub (the second one used to report after the first had reset the scope).
+- Scope written during a request by code outside the request's Fiber (a `new \Fiber` of its own, a Revolt or Amp
+  event loop callback) goes to the worker's scope. It reaches no request: every request starts from the worker's
+  scope as boot left it (taken when the first request starts), and the worker's scope goes back to that state
+  whenever no request is in flight, as in 0.8.0.
 - `sentry/sentry` outside 4.x is declared as a conflict: the hub implements the 4.x `HubInterface`.
 
 ## 0.8.0 - 2026-12-02

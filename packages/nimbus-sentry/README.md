@@ -26,13 +26,22 @@ SentryReporter::fromEnvironment($app->container())?->install($app);
 A PAM worker serves several requests at a time: a request waiting on I/O
 (an `Http::` call) suspends its Fiber while the worker serves the others.
 The reporter installs a hub in `SentrySdk` that gives each request its own
-scope, copied from the worker's scope when the request starts and dropped
-when it finishes. `\Sentry\configureScope()`, `\Sentry\addBreadcrumb()` and
-the rest, called during a request (also from Fibers it starts with
-`Pam\Async\async()`), change only that request's scope, so a user, tag or
-breadcrumb of one request never reaches the error of another one, in flight
-at the same time or later. Outside requests (boot, commands, queue workers)
-the worker's scope applies. Requires `sentry/sentry` 4.x.
+scope, copied from the worker's scope as boot left it (when the first request
+started) and dropped when the request finishes. `\Sentry\configureScope()`,
+`\Sentry\addBreadcrumb()` and the rest, called during a request (also from
+Fibers it starts with `Pam\Async\async()`), change only that request's
+scope, so a user, tag or breadcrumb of one request never reaches the error of
+another one, in flight at the same time or later. Outside requests (boot,
+commands, queue workers) the worker's scope applies. Requires
+`sentry/sentry` 4.x.
+
+Code that runs during a request but outside its Fiber, such as a
+`new \Fiber` of its own or an event loop callback (Revolt, Amp), writes to
+the worker's scope, not the request's. What it writes reaches no request's
+error and is dropped once the worker has no request in flight. To add data
+to a request's error, set it in the request's Fiber or in a Fiber it starts
+with `Pam\Async\async()`. Configure the worker's scope at boot: changes
+made after the first request reach no request.
 
 Documentation: [docs/nimbus/observabilidade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md).
 
