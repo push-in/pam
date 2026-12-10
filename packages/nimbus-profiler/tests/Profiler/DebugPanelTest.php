@@ -154,6 +154,73 @@ final class DebugPanelTest extends TestCase
         self::assertSame(['recovery-code' => '********', 'email' => 'ana@example.test'], $formCode->data['body']);
     }
 
+    /**
+     * A multipart form (an upload next to a password) is recorded as masked fields and file
+     * metadata, never the raw parts; a form past max_input_vars does not warn; long values are cut.
+     */
+    public function testMultipartFormsAreMaskedAndLargeFormsBounded(): void
+    {
+        $app = new App(discoverPackages: false);
+        $panel = DebugPanel::register($app, enabled: true);
+        self::assertInstanceOf(DebugPanel::class, $panel);
+        $app->post('/register', static fn (Response $response): Response => $response->json(['ok' => true]));
+        $client = new TestClient($app->boot());
+
+        $part = static fn (string $name, string $value): string => "--XQA\r\nContent-Disposition: form-data; name=\"{$name}\"\r\n\r\n{$value}\r\n";
+        $multipart = $part('email', 'ana@example.test')
+            . $part('password', 'MULTI-PASSWORD')
+            . $part('_token', 'MULTI-TOKEN')
+            . $part('recovery_code', 'MULTI-CODE')
+            . $part('user[password]', 'NESTED-PASSWORD')
+            . $part('note', "two\r\nlines & [brackets] %5B")
+            . "--XQA\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"me.png\"\r\nContent-Type: image/png\r\n\r\nFILE-CONTENT-BYTES\r\n"
+            . "--XQA--\r\n";
+        $client->request('POST', '/register', headers: ['content-type' => 'multipart/form-data; boundary=XQA'], body: $multipart)->assertOk();
+        $client->request('POST', '/register', headers: ['content-type' => 'multipart/form-data'], body: $multipart)->assertOk();
+
+        $warnings = [];
+        set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+            $warnings[] = $message;
+            return true;
+        });
+        try {
+            $fields = [];
+            for ($index = 0; $index < 1500; $index++) {
+                $fields[] = "field{$index}=v";
+            }
+            $client->request('POST', '/register', headers: ['content-type' => 'application/x-www-form-urlencoded'], body: implode('&', $fields))->assertOk();
+        } finally {
+            restore_error_handler();
+        }
+        $client->postJson('/register', ['bio' => str_repeat('b', 200_000), 'password' => 'JSON-PASSWORD'])->assertOk();
+
+        [$long, $large, $noBoundary, $upload] = $panel->recorder()->entries(DebugEntryType::Request);
+        self::assertSame([
+            'email' => 'ana@example.test',
+            'password' => '********',
+            '_token' => '********',
+            'recovery_code' => '********',
+            'user' => ['password' => '********'],
+            'note' => "two\r\nlines & [brackets] %5B",
+            'avatar' => ['file' => 'me.png', 'type' => 'image/png', 'size' => 18],
+        ], $upload->data['body']);
+        self::assertSame('[multipart body without a boundary, not recorded]', $noBoundary->data['body']);
+        $recorded = (string) json_encode(array_map(static fn (DebugEntry $entry): array => $entry->data, $panel->recorder()->entries()));
+        self::assertDoesNotMatchRegularExpression('/MULTI-|NESTED-PASSWORD|FILE-CONTENT|JSON-PASSWORD/', $recorded);
+
+        self::assertSame([], $warnings);
+        $largeBody = $large->data['body'];
+        self::assertIsArray($largeBody);
+        self::assertCount(1001, $largeBody);
+        self::assertSame('v', $largeBody['field999']);
+        self::assertSame('500 more fields not recorded', $largeBody['…']);
+
+        $longBody = $long->data['body'];
+        self::assertIsArray($longBody);
+        self::assertSame(str_repeat('b', 4_096) . '...', $longBody['bio']);
+        self::assertSame('********', $longBody['password']);
+    }
+
     public function testTheJobHandlerRecordsRunsAndFailures(): void
     {
         $recorder = new DebugRecorder();
