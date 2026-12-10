@@ -72,12 +72,17 @@ final class AuditLogTest extends TestCase
             AuditedPost::class => self::role('audited_post', 'audited_posts'),
             PlainNote::class => self::role('plain_note', 'plain_notes'),
             AuditedAccount::class => self::accountRole(),
+            AuditedCredential::class => self::credentialRole(),
         ], $this->container);
         $database = $this->arcano->database();
         foreach (['audited_posts', 'plain_notes'] as $table) {
             $database->execute("DROP TABLE IF EXISTS {$table}");
             $database->execute("CREATE TABLE {$table} (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, password_hash TEXT NOT NULL, internal TEXT NOT NULL, owner_email TEXT NOT NULL)");
         }
+        $database->execute('DROP TABLE IF EXISTS audited_credentials');
+        $database->execute('CREATE TABLE audited_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, '
+            . 'password_reset_token TEXT, password_history TEXT, password_changed_at TEXT, password_hash TEXT NOT NULL, '
+            . 'password_version INTEGER)');
         $database->execute('DROP TABLE IF EXISTS audited_accounts');
         $database->execute('CREATE TABLE audited_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT NOT NULL, '
             . implode(', ', array_map(static fn (string $column): string => "{$column} TEXT NOT NULL", self::ACCOUNT_SECRET_COLUMNS))
@@ -90,6 +95,7 @@ final class AuditLogTest extends TestCase
         $this->arcano->database()->execute('DROP TABLE IF EXISTS audited_posts');
         $this->arcano->database()->execute('DROP TABLE IF EXISTS plain_notes');
         $this->arcano->database()->execute('DROP TABLE IF EXISTS audited_accounts');
+        $this->arcano->database()->execute('DROP TABLE IF EXISTS audited_credentials');
         $this->migrations->rollback();
         $this->databases->releaseCurrent();
         $this->databases->disconnectIdle();
@@ -241,6 +247,53 @@ final class AuditLogTest extends TestCase
         self::assertDoesNotMatchRegularExpression('/(SECRET|NOTES|EMAIL)-VALUE/', $encoded, 'No secret, excluded or masked value is recorded.');
     }
 
+    /**
+     * Fields named `password*` that hold text or a list are recorded as `***` (they changed,
+     * not their value); a date or a number is recorded as it is, and a secret is not recorded.
+     */
+    public function testPasswordPrefixedTextAndListsAreMaskedAndDatesAndNumbersKept(): void
+    {
+        $log = $this->log();
+        $this->arcano->observe(new AuditObserver($log));
+
+        $credential = new AuditedCredential();
+        $credential->label = 'ada';
+        $credential->passwordResetToken = 'RESET-VALUE-1';
+        $credential->passwordHistory = ['HISTORY-VALUE-1'];
+        $credential->passwordChangedAt = new \DateTimeImmutable('2026-12-10 05:00:00', new \DateTimeZone('UTC'));
+        $credential->passwordHash = 'SECRET-VALUE-1';
+        $credential->passwordVersion = 1;
+        $this->arcano->entityManager()->persist($credential)->run();
+        $credential->passwordResetToken = 'RESET-VALUE-2';
+        $credential->passwordHistory = ['HISTORY-VALUE-1', 'HISTORY-VALUE-2'];
+        $credential->passwordChangedAt = new \DateTimeImmutable('2026-12-10 06:00:00', new \DateTimeZone('UTC'));
+        $credential->passwordHash = 'SECRET-VALUE-2';
+        $credential->passwordVersion = 2;
+        $this->arcano->entityManager()->persist($credential)->run();
+
+        [$updated, $created] = $log->forSubject('audited_credential', (string) $credential->id);
+        self::assertSame('created', $created->event);
+        self::assertSame([
+            'id' => $credential->id,
+            'label' => 'ada',
+            'passwordResetToken' => '***',
+            'passwordHistory' => '***',
+            'passwordChangedAt' => '2026-12-10T05:00:00.000+00:00',
+            'passwordVersion' => 1,
+        ], $created->attributes());
+        self::assertSame('updated', $updated->event);
+        self::assertSame(
+            ['passwordResetToken' => '***', 'passwordHistory' => '***', 'passwordChangedAt' => '2026-12-10T05:00:00.000+00:00', 'passwordVersion' => 1],
+            $updated->old(),
+        );
+        self::assertSame(
+            ['passwordResetToken' => '***', 'passwordHistory' => '***', 'passwordChangedAt' => '2026-12-10T06:00:00.000+00:00', 'passwordVersion' => 2],
+            $updated->attributes(),
+        );
+        $encoded = json_encode([$created->properties, $updated->properties], JSON_THROW_ON_ERROR);
+        self::assertDoesNotMatchRegularExpression('/(RESET|HISTORY|SECRET)-VALUE/', $encoded);
+    }
+
     public function testListsAcceptPropertyNamesAndSecretsAnySpellingWithoutTheSchema(): void
     {
         // Without Arcano the column name of a field is its snake_case.
@@ -298,12 +351,19 @@ final class AuditLogTest extends TestCase
         ], null);
         $other = $log->write('default', 'created', 'invoice created', 'invoice', '7', ['attributes' => ['total' => 10, 'tokenHash' => 'SECRET-VALUE-6']], null);
         $manual = $log->write('billing', 'sent', 'Invoice sent', 'invoice', '7', ['total' => 10, 'currency' => 'BRL'], null);
+        // As 0.8.2 wrote it: the values of password* fields other than the secrets.
+        $credential = $log->write('default', 'updated', 'audited_credential updated', 'audited_credential', '3', [
+            'old' => ['passwordResetToken' => 'RESET-VALUE-1', 'passwordHistory' => '["HISTORY-VALUE-1"]',
+                'passwordChangedAt' => '2026-12-10T05:00:00.000+00:00', 'passwordVersion' => 1],
+            'attributes' => ['passwordResetToken' => null, 'passwordHistory' => '["HISTORY-VALUE-1","HISTORY-VALUE-2"]',
+                'passwordChangedAt' => '2026-12-10T06:00:00.000+00:00', 'passwordVersion' => 2],
+        ], null);
         $before = $this->properties();
 
         $console = new Kernel($app, sys_get_temp_dir());
         self::assertSame(0, $console->call('audit:scrub', ['--dry-run' => true]));
         self::assertSame($before, $this->properties(), 'A dry run writes nothing.');
-        self::assertSame(['changed' => 3, 'scanned' => 4], $log->scrub(dryRun: true));
+        self::assertSame(['changed' => 4, 'scanned' => 5], $log->scrub(dryRun: true));
 
         self::assertSame(0, $console->call('audit:scrub'));
         $after = $this->properties();
@@ -311,8 +371,14 @@ final class AuditLogTest extends TestCase
         self::assertSame(['old' => ['number' => 'INV-1'], 'attributes' => ['number' => 'INV-2']], $after[$updated]);
         self::assertSame(['attributes' => ['total' => 10]], $after[$other], 'Secrets go even without an auditable entity.');
         self::assertSame($before[$manual], $after[$manual], 'Custom properties are left alone.');
-        self::assertDoesNotMatchRegularExpression('/(SECRET|NOTES|EMAIL)-VALUE/', json_encode($after, JSON_THROW_ON_ERROR));
-        self::assertSame(['changed' => 0, 'scanned' => 4], $log->scrub(), 'Scrubbing again changes nothing.');
+        self::assertSame([
+            'old' => ['passwordResetToken' => '***', 'passwordHistory' => '***',
+                'passwordChangedAt' => '2026-12-10T05:00:00.000+00:00', 'passwordVersion' => 1],
+            'attributes' => ['passwordResetToken' => null, 'passwordHistory' => '***',
+                'passwordChangedAt' => '2026-12-10T06:00:00.000+00:00', 'passwordVersion' => 2],
+        ], $after[$credential], 'password* text and lists are masked; a recorded date, a number and null stay.');
+        self::assertDoesNotMatchRegularExpression('/(SECRET|NOTES|EMAIL|RESET|HISTORY)-VALUE/', json_encode($after, JSON_THROW_ON_ERROR));
+        self::assertSame(['changed' => 0, 'scanned' => 5], $log->scrub(), 'Scrubbing again changes nothing.');
     }
 
     /** @return array<int, mixed> The decoded properties of every entry, by id. */
@@ -350,6 +416,30 @@ final class AuditLogTest extends TestCase
             Schema::PRIMARY_KEY => 'id',
             Schema::COLUMNS => ['id', 'title', 'password_hash', 'internal', 'owner_email'],
             Schema::TYPECAST => ['id' => 'int'],
+            Schema::SCHEMA => [],
+            Schema::RELATIONS => [],
+        ];
+    }
+
+    /** @return array<int, mixed> `password*` fields of several types, typecast as Arcano reads them. */
+    private static function credentialRole(): array
+    {
+        return [
+            Schema::ROLE => 'audited_credential',
+            Schema::MAPPER => Mapper::class,
+            Schema::DATABASE => 'default',
+            Schema::TABLE => 'audited_credentials',
+            Schema::PRIMARY_KEY => 'id',
+            Schema::COLUMNS => [
+                'id' => 'id',
+                'label' => 'label',
+                'passwordResetToken' => 'password_reset_token',
+                'passwordHistory' => 'password_history',
+                'passwordChangedAt' => 'password_changed_at',
+                'passwordHash' => 'password_hash',
+                'passwordVersion' => 'password_version',
+            ],
+            Schema::TYPECAST => ['id' => 'int', 'passwordHistory' => 'json', 'passwordChangedAt' => 'datetime', 'passwordVersion' => 'int'],
             Schema::SCHEMA => [],
             Schema::RELATIONS => [],
         ];
@@ -455,6 +545,26 @@ class AuditedAccount
     {
         return ['customer_email'];
     }
+}
+
+class AuditedCredential
+{
+    use Auditable;
+
+    public ?int $id = null;
+
+    public string $label = '';
+
+    public ?string $passwordResetToken = null;
+
+    /** @var list<string>|null */
+    public ?array $passwordHistory = null;
+
+    public ?\DateTimeImmutable $passwordChangedAt = null;
+
+    public string $passwordHash = '';
+
+    public ?int $passwordVersion = null;
 }
 
 class PlainNote

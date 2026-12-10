@@ -6,6 +6,15 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- Fields whose property or column name starts with `password` (`passwordResetToken`,
+  `password_history`) and whose value is text or a list are recorded as `***`, like the fields of
+  `auditMask()`: the entry says they changed, not what they hold. Numbers, booleans, dates and
+  enums (`passwordChangedAt`) are recorded as before, and the `EntityFields::SECRETS` names are
+  still never recorded. `audit:scrub` applies the rule to the entries already in the log (a
+  recorded date stays); run it after updating.
+
 ## 0.8.2 - 2026-12-08
 
 ### Changed

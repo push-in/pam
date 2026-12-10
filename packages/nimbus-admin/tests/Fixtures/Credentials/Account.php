@@ -53,10 +53,14 @@ class Account
     #[Column(type: 'json', nullable: true, typecast: 'json')]
     public ?array $settings = null;
 
+    /** A `json` column read as text: no typecast. */
+    #[Column(type: 'json', nullable: true)]
+    public ?string $preferences = null;
+
     #[Column(type: 'datetime', name: 'password_changed_at', nullable: true)]
     public ?\DateTimeImmutable $passwordChangedAt = null;
 
-    /** Hidden by default: `password*` fields in `text`, `json` and `enum` columns. */
+    /** Hidden by default, with the widget of their column: `password*` fields in `text`, `json` and `enum` columns. */
     #[Column(type: 'text', name: 'password_history', nullable: true)]
     public ?string $passwordHistory = null;
 
@@ -66,6 +70,10 @@ class Account
 
     #[Column(type: 'enum(weak,strong)', name: 'password_strength', nullable: true)]
     public ?string $passwordStrength = null;
+
+    /** Hidden by default: a `password*` string column is a `password` input. */
+    #[Column(type: 'string', name: 'password_hint', nullable: true)]
+    public ?string $passwordHint = null;
 
     /** Shown: a `password*` number cannot hold a credential. */
     #[Column(type: 'integer', name: 'password_version', nullable: true)]

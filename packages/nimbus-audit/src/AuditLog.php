@@ -38,6 +38,12 @@ final class AuditLog
      */
     public const array ALWAYS_EXCLUDED = EntityFields::SECRETS;
 
+    /**
+     * Recorded in place of a masked value: the fields an entity masks (`auditMask()`) and any
+     * other field whose property or column name starts with `password` (`passwordResetToken`,
+     * `password_history`) and whose value is text or a list. The entry still says the field
+     * changed; a number, boolean, date or enum (`passwordChangedAt`) is recorded as it is.
+     */
     public const string MASK = '***';
 
     private const string TABLE = 'activity_log';
@@ -178,10 +184,11 @@ final class AuditLog
 
     /**
      * Applies the current rules to the entity changes already in the log: in the `old` and
-     * `attributes` of every entry, secrets and the fields the entity excludes are removed and
-     * the fields it masks become `***`, matched by property and column name as `recordChange()`
-     * does. Entries written by 0.8.0 kept secrets of fields named differently from their
-     * column (`passwordHash`). Idempotent.
+     * `attributes` of every entry, secrets and the fields the entity excludes are removed, and
+     * the fields it masks and the `password*` text or lists (not a recorded date) become `***`,
+     * matched by property and column name as `recordChange()` does. Entries written by 0.8.0
+     * kept secrets of fields named differently from their column (`passwordHash`), and those
+     * before 0.8.3 the values of other `password*` fields. Idempotent.
      *
      * @param bool $dryRun Count the entries that would change, without writing.
      * @return array{changed: int, scanned: int}
@@ -356,7 +363,7 @@ final class AuditLog
         foreach ($fields as $field) {
             $value = $values[$field] ?? null;
             $kept[$field] = match (true) {
-                self::listed($field, $columns, $masked) => self::MASK,
+                self::listed($field, $columns, $masked), self::passwordValue($field, $columns, $value) => self::MASK,
                 $value === null, is_scalar($value) => $value,
                 default => EntityChange::normalize($value),
             };
@@ -382,7 +389,10 @@ final class AuditLog
         foreach ($values as $key => $value) {
             $field = (string) $key;
             if (!self::hidden($field, $columns, $excluded)) {
-                $kept[$key] = self::listed($field, $columns, $masked) ? self::MASK : $value;
+                // A date was recorded as RFC 3339 text (EntityChange::normalize()): it stays.
+                $masks = self::listed($field, $columns, $masked)
+                    || (self::passwordValue($field, $columns, $value) && !self::recordedDate($value));
+                $kept[$key] = $masks ? self::MASK : $value;
             }
         }
         return $kept;
@@ -398,6 +408,30 @@ final class AuditLog
     private static function hidden(string $field, array $columns, array $excluded): bool
     {
         return self::listed($field, $columns, $excluded) || EntityFields::isSecretField($field, $columns);
+    }
+
+    /**
+     * Whether a field named `password*` (property or column, any spelling) holds text or a
+     * list, which may be a credential: a reset token, a history of hashes. The mask already
+     * written (`***`) counts too, so scrubbing twice changes nothing.
+     *
+     * @param array<string, string> $columns
+     */
+    private static function passwordValue(string $field, array $columns, mixed $value): bool
+    {
+        return (is_string($value) || is_array($value))
+            && (str_starts_with(EntityFields::normalize($field), 'password')
+                || str_starts_with(EntityFields::normalize(EntityFields::column($field, $columns)), 'password'));
+    }
+
+    /** Whether a recorded value is a date as `EntityChange::normalize()` writes one. */
+    private static function recordedDate(mixed $value): bool
+    {
+        if (!is_string($value)) {
+            return false;
+        }
+        $date = \DateTimeImmutable::createFromFormat(\DateTimeInterface::RFC3339_EXTENDED, $value);
+        return $date !== false && $date->format(\DateTimeInterface::RFC3339_EXTENDED) === $value;
     }
 
     /**

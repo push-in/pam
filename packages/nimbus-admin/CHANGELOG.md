@@ -4,6 +4,20 @@ All notable changes to `pushinbr/nimbus-admin` are documented here. The package 
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## Unreleased
+
+### Fixed
+
+- A resource that shows a `password*` field again (`$fields['passwordHistory']->onForm()`, as
+  the docs describe) no longer erases its value on save. Since 0.8.2 those fields were
+  `password` inputs whatever their column, rendered empty, so saving the form wrote `NULL` over
+  a `text`, `json` or `enum` column. They now keep the widget of their column (textarea, JSON
+  editor, select) and stay hidden by default; only a `string` column is a `password` input, and
+  a `password` input left blank when editing keeps the stored value.
+- A `json` field whose JSON the property cannot hold (text for an `array` property, `"x"` or
+  `12`) is a validation error on the field, not an HTTP 500 (`TypeError`). A `string` property
+  receives the JSON as typed.
+
 ## 0.8.3 - 2026-12-09
 
 ### Security

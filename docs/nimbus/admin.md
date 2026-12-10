@@ -62,6 +62,21 @@ Coluna `nullable` aceita vazio; coluna sem `default` e não nula é obrigatória
 
 **Credenciais nunca aparecem no painel.** Um campo cuja propriedade ou coluna está em `Nimbus\Database\EntityFields::SECRETS` (`password`, `password_hash`, `remember_token`, `api_token`, `token_hash`, `secret`, `two_factor_secret`, `two_factor_recovery_codes`, `totp_secret` e `recovery_codes`, em qualquer grafia: `apiToken`, `api_token`) fica fora da lista, da busca, dos filtros, da ordenação e do formulário, qualquer que seja o tipo da coluna. O painel nunca grava esse campo, nem quando o `fields()` do recurso tenta mostrá-lo. Para trocar um segredo pelo painel, use uma ação (`actions()`) que gere o valor novo. Outras propriedades ou colunas que começam com `password` (`passwordConfirmation`, um `password_history` `text` ou `json`) também ficam fora por padrão, qualquer que seja o tipo da coluna, mas o recurso pode mostrá-las; só as de número, booleano, data ou hora (`passwordChangedAt`) aparecem normalmente.
 
+Esses campos `password*` guardam o widget da coluna: textarea para `text`, editor JSON para `json` e select para `enum` ou `BackedEnum`. Só uma coluna `string` vira campo de senha. Para mostrar um deles de novo, chame `onForm()` (e `onList()`, se quiser na lista) no `fields()` do recurso:
+
+```php
+public function fields(array $fields): array
+{
+    $fields['passwordHistory']->onForm();   // textarea com o valor atual
+    $fields['passwordHint']->onForm();      // campo de senha, sempre vazio
+    return $fields;
+}
+```
+
+O formulário traz o valor atual, e salvar sem mexer nele não muda a coluna. O campo de senha vem vazio: deixado em branco na edição, ele mantém o valor gravado; preenchido, grava o novo.
+
+Num campo `json`, o JSON digitado é gravado se a propriedade puder recebê-lo. Uma propriedade `array` recebe o JSON decodificado. Uma `string` recebe o texto como foi digitado. Texto que não é JSON, ou um JSON que a propriedade não aceita (uma string numa propriedade `array`), dá erro de validação no campo, e nada é gravado.
+
 ### Datas, horas e fuso
 
 O `<input type="datetime-local">` não tem fuso, então o painel usa o mesmo fuso para mostrar o valor e para ler o que foi digitado:
