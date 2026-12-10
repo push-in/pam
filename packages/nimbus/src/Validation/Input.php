@@ -151,15 +151,7 @@ abstract class Input
         if (str_starts_with($type, 'application/x-www-form-urlencoded') || str_starts_with($type, 'multipart/form-data')) {
             return \Nimbus\Http\FormData::parse($request);
         }
-        try {
-            $decoded = $request->json();
-        } catch (\JsonException) {
-            $decoded = null;
-        }
-        if (!is_array($decoded)) {
-            throw new ValidationException(['body' => ['The request body must be a JSON object.']]);
-        }
-        return $decoded;
+        return JsonBody::object($request);
     }
 
     /**

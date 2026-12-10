@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Auth;
 
+use Nimbus\Validation\JsonBody;
 use Nimbus\Validation\ValidationException;
 use Pam\Http\Request;
 
@@ -32,17 +33,6 @@ final readonly class AuthInput
         if (in_array($request->method, ['GET', 'HEAD'], true)) {
             return $request->query();
         }
-        if ($request->body() === '') {
-            return [];
-        }
-        try {
-            $decoded = $request->json();
-        } catch (\JsonException) {
-            $decoded = null;
-        }
-        if (!is_array($decoded)) {
-            throw new ValidationException(['body' => ['The request body must be a JSON object.']]);
-        }
-        return $decoded;
+        return JsonBody::object($request);
     }
 }
