@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.5 - 2026-12-10
+
 ### Security
 
 - Fields with a secret name are hidden by default, by the rule of the audit log

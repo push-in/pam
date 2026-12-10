@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.3 - 2026-12-10
+
 ### Fixed
 
 - A `multipart/form-data` request served by PAM's server, which streams the body to disk and hands the request none, is recorded with its fields (from `$_POST`, masked) and its files (name, type and size, from `$_FILES`), as a buffered multipart body is. Before, its body was `null` in the panel.
