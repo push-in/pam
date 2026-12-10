@@ -14,6 +14,9 @@
 # the static build. Needs php-config, ldd and patchelf; runs on the Ubuntu
 # 22.04 + packages.sury.org build image of the release workflow.
 #
+#   PAM_THIRD_PARTY_NOTICES=required   fail when THIRD-PARTY-NOTICES cannot be
+#                   written (the release build); by default a bundle without
+#                   them is only a warning
 #   GD_PREFIX=dir   ship dir/lib/libgd.so.3 and libavif.so.16 (built by
 #                   c/tools/build-gd.sh shared) instead of the distribution's
 #                   libgd and its HEIF and AVIF codec chain; the released
@@ -212,7 +215,13 @@ owner_deb() {
     fi
     git -C "${repository_root}" ls-files c/third_party | cut -d/ -f1-3 | sort -u | sed 's/^/dir /'
 } | sort -u > "${origins}.used"
-"${repository_root}/scripts/third-party-notices.sh" --components "${repository_root}/c/tools/third-party.tsv" \
+if ! "${repository_root}/scripts/third-party-notices.sh" --components "${repository_root}/c/tools/third-party.tsv" \
     --used "${origins}.used" ${gd_prefix:+--sources "${gd_prefix}/third-party/sources"} --docroot / \
-    --repo "${repository_root}" --unknown-version-ok --out "${bundle_root}/THIRD-PARTY-NOTICES"
+    --repo "${repository_root}" --unknown-version-ok --out "${bundle_root}/THIRD-PARTY-NOTICES"; then
+    # A release build (scripts/build-release-linux.sh) stops here; a
+    # development bundle on another distribution goes on without the notices,
+    # which only the release archive needs (scripts/package-runtime.sh).
+    test "${PAM_THIRD_PARTY_NOTICES:-optional}" != required || exit 1
+    echo "build-php-bundle: no THIRD-PARTY-NOTICES for this bundle (see above)" >&2
+fi
 echo "PHP bundle ready at ${bundle_root}"

@@ -55,7 +55,7 @@ fi
 
 log "PHP bundle (shared libphp + extensions)"
 php_bundle=${WORK}/php-bundle
-GD_PREFIX=${gd_prefix} "${repository_root}/scripts/build-php-bundle.sh" "${php_bundle}"
+GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=required "${repository_root}/scripts/build-php-bundle.sh" "${php_bundle}"
 php_include=$(php-config --include-dir)
 
 log "shared build (c/build)"
