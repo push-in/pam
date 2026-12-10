@@ -30,6 +30,7 @@ printf 'XSLT COPYRIGHT TEXT\n' > "$work/src/libxslt-1.1.34/Copyright"
 tar -C "$work/src" -czf "$work/src/libxslt_1.1.34.orig.tar.gz" libxslt-1.1.34
 printf 'PNG COPYRIGHT TEXT\n' > "$work/root/usr/share/doc/libpng-dev/copyright"
 printf 'NGHTTP3 COPYING TEXT\n' > "$work/repo/c/third_party/nghttp3/COPYING"
+printf '#define NGHTTP3_VERSION "1.19.0"\n' > "$work/repo/c/third_party/nghttp3/version.h"
 # -dev packages that point at their library's copyright, which only the host
 # root (the build container) has: a linked file and a linked directory.
 mkdir -p "$work/root/usr/share/doc/libssl-dev" "$work/host/usr/share/doc/libssl3" "$work/host/usr/share/doc/libbz2-1.0"
@@ -42,7 +43,7 @@ cat > "$work/components.tsv" <<EOF
 # name	SPDX	match	texts	version
 PHP${tab}PHP-3.01${tab}src:php-*.tar.xz deb:libphp8.*-embed_* so:libphp.so${tab}src:php-*.tar.xz:LICENSE|doc:libphp8.*-embed${tab}-
 libpng${tab}Libpng${tab}deb:libpng-dev_* a:libpng16.a${tab}doc:libpng-dev${tab}-
-nghttp3${tab}MIT${tab}dir:c/third_party/nghttp3${tab}repo:c/third_party/nghttp3/COPYING${tab}1.13.1
+nghttp3${tab}MIT${tab}dir:c/third_party/nghttp3${tab}repo:c/third_party/nghttp3/COPYING${tab}define:c/third_party/nghttp3/version.h:NGHTTP3_VERSION
 OpenSSL (Ubuntu)${tab}Apache-2.0${tab}deb:libssl-dev_*${tab}doc:libssl-dev${tab}-
 bzip2${tab}bzip2-1.0.6${tab}deb:libbz2-dev_*${tab}doc:libbz2-dev${tab}-
 libavif${tab}BSD-2-Clause${tab}src:v*.tar.gz so:libavif.so.*${tab}src:v*.tar.gz:LICENSE${tab}-
@@ -73,7 +74,7 @@ notices=$(cat "$work/NOTICES")
 grep -q 'This product includes PHP software, freely available from' <<< "$notices" || fail "no PHP notice"
 for expected in 'PHP 8.5.13' 'License: PHP-3.01' 'PHP LICENSE TEXT' \
     'libpng 1.6.37-3build5' 'License: Libpng' 'PNG COPYRIGHT TEXT' \
-    'nghttp3 1.13.1' 'NGHTTP3 COPYING TEXT' 'OpenSSL (Ubuntu) 3.0.2-0ubuntu1.31' 'SSL COPYRIGHT TEXT' \
+    'nghttp3 1.19.0' 'NGHTTP3 COPYING TEXT' 'OpenSSL (Ubuntu) 3.0.2-0ubuntu1.31' 'SSL COPYRIGHT TEXT' \
     'bzip2 1.0.8-5ubuntu0.1' 'BZIP2 COPYRIGHT TEXT' 'libavif 1.4.2' 'AVIF LICENSE TEXT' \
     'libxslt 1.1.34-4ubuntu0.22.04.5' 'XSLT COPYRIGHT TEXT'; do
     grep -qxF "$expected" <<< "$notices" || fail "missing line: $expected"

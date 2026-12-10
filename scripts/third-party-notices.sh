@@ -11,7 +11,8 @@
 #   --components  tab-separated: name, SPDX expression, match patterns
 #                 (space-separated KIND:GLOB), license texts (space-separated
 #                 src:TARBALL-GLOB:PATH, doc:PACKAGE or repo:PATH), version
-#                 ("-" takes it from the first src or deb item matched).
+#                 ("-" takes it from the first src or deb item matched,
+#                 define:PATH:MACRO from `#define MACRO "x"` in PATH).
 #                 Lines starting with # and empty lines are ignored.
 #   --used        one "KIND NAME" per line, KIND being src (a source tarball
 #                 file name), deb (a .deb file name: package_version_arch.deb),
@@ -211,7 +212,16 @@ HEADER
     for index in "${!names[@]}"; do
         [ -n "${claimed[$index]:-}" ] || continue
         version=${versions[$index]}
-        [ "$version" != - ] || version=${seen_version[$index]:-}
+        case $version in
+            -) version=${seen_version[$index]:-} ;;
+            define:*)
+                # define:PATH:MACRO reads `#define MACRO "1.2.3"` from a
+                # vendored header, so the notices follow the vendored copy.
+                header=${version#define:} macro=${header##*:} header=${header%:*}
+                version=$(sed -n "s/^#define $macro \"\(.*\)\"\$/\1/p" "$repo/$header" 2>/dev/null | head -n 1)
+                [ -n "$version" ] || fail "'${names[$index]}': no #define $macro \"...\" in $header"
+                ;;
+        esac
         [ -n "$version" ] || fail "'${names[$index]}' has no version (no src or deb item, and the components file says -)"
         printf '\n%s\n%s %s\nLicense: %s\n%s\n\n' "$rule" "${names[$index]}" "$version" "${spdxs[$index]}" "$rule"
         # Each text is one or more sources separated by |, tried in order:
