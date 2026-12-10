@@ -139,7 +139,7 @@ run() {
     pinned=$1
     shift
     code=0
-    out=$(env -u XDG_DATA_HOME -u XDG_BIN_HOME -u GITHUB_TOKEN -u GH_TOKEN ${token_env:-} \
+    out=$(env -u XDG_DATA_HOME -u XDG_BIN_HOME -u GITHUB_TOKEN -u GH_TOKEN -u PAM_RELEASE_API_TOKEN ${token_env:-} \
         HOME="${work}/home" \
         PAM_INSTALL_DIR="${work}/install" \
         PAM_BIN_DIR="${work}/bin" \
@@ -193,7 +193,7 @@ expect "an unreachable API falls back to the releases/latest redirect" 10 "${ava
 api_url="https://127.0.0.1:${port}/ratelimited.json" latest_url="https://127.0.0.1:${port}/missing/releases/latest" \
     run "${identity}" --check
 expect "rate limit with no redirect is PAM-E009" 70 "[PAM-E009] cannot find the latest PAM release: the GitHub API rate limit is exhausted (HTTP 403), and https://127.0.0.1:${port}/missing/releases/latest did not redirect to a release (HTTP 404)"
-expect "the rate-limit fix names a token and an explicit release" 70 "Fix: wait for the GitHub API rate limit to reset, set GITHUB_TOKEN, or name the release: \`pam self-update vX.Y.Z\`"
+expect "the rate-limit fix names a token and an explicit release" 70 "Fix: wait for the GitHub API rate limit to reset, set PAM_RELEASE_API_TOKEN, or name the release: \`pam self-update vX.Y.Z\`"
 api_url="https://127.0.0.1:${port}/forbidden.json" latest_url="https://127.0.0.1:${port}/elsewhere/releases/latest" \
     run "${identity}" --check
 expect "a redirect away from a release tag is not trusted" 70 "the release API answered HTTP 403, and https://127.0.0.1:${port}/elsewhere/releases/latest did not redirect to a release (HTTP 302)"
@@ -208,27 +208,29 @@ fi
 latest_url="http://127.0.0.1:${port}/releases/latest" run "${identity}" --check
 expect "a plain HTTP latest page is rejected" 70 "latest release page must use HTTPS"
 
-# GITHUB_TOKEN (or GH_TOKEN) goes to the API as a bearer token, never to the
-# output; without one, no Authorization header is sent.
+# PAM_RELEASE_API_TOKEN goes to the configured API as a bearer token, never to
+# the output. GITHUB_TOKEN and GH_TOKEN go only to https://api.github.com
+# (c/cli/tests/self-update-token-test.php), so this server, a stand-in for a
+# mirror, never sees them; without a token no Authorization header is sent.
 : > "${work}/port.authorization"
 run "${identity}" --check
-token_env="GITHUB_TOKEN=pam-test-token-470" run "${identity}" --check
-token_output=${out}
-token_env="GH_TOKEN=pam-gh-token-470" run "${identity}" --check
+token_env="GITHUB_TOKEN=pam-test-token-470 GH_TOKEN=pam-gh-token-470" run "${identity}" --check
+github_output=${out}
+token_env="PAM_RELEASE_API_TOKEN=pam-mirror-token-470 GITHUB_TOKEN=pam-test-token-470" run "${identity}" --check
 if test "$(cat "${work}/port.authorization")" = "/latest.json -
-/latest.json Bearer pam-test-token-470
-/latest.json Bearer pam-gh-token-470"; then
-    pass "GITHUB_TOKEN and GH_TOKEN are sent as a bearer token, and nothing without them"
+/latest.json -
+/latest.json Bearer pam-mirror-token-470"; then
+    pass "only PAM_RELEASE_API_TOKEN reaches an API that is not api.github.com"
 else
-    fail "GITHUB_TOKEN and GH_TOKEN are sent as a bearer token, and nothing without them"
+    fail "only PAM_RELEASE_API_TOKEN reaches an API that is not api.github.com"
     sed 's/^/    /' "${work}/port.authorization"
 fi
-case "${token_output}${out}" in
-    *pam-test-token-470*|*pam-gh-token-470*) fail "the token stays out of the output" ;;
+case "${github_output}${out}" in
+    *pam-test-token-470*|*pam-gh-token-470*|*pam-mirror-token-470*) fail "the token stays out of the output" ;;
     *) pass "the token stays out of the output" ;;
 esac
-token_env="GITHUB_TOKEN=bad$(printf '\001')token" run "${identity}" --check
-expect "a token with control characters is refused" 70 "GITHUB_TOKEN or GH_TOKEN is not a valid token"
+token_env="PAM_RELEASE_API_TOKEN=bad$(printf '\001')token" run "${identity}" --check
+expect "a token with control characters is refused" 70 "PAM_RELEASE_API_TOKEN is not a valid token"
 if ls "${TMPDIR:-/tmp}"/pam-release-lookup-* >/dev/null 2>&1; then
     fail "the private header files are removed"
 else

@@ -65,10 +65,15 @@ binário compara SemVer antes de baixar o manifesto e rejeita versões anteriore
 Downgrade de recuperação exige versão explícita e `--allow-downgrade`; a opção é
 inválida com `--check` ou seleção automática de latest.
 Sem versão na linha de comando, `pam self-update` e `--check` descobrem a última
-release pela API do GitHub (`PAM_RELEASE_API_URL`). Com `GITHUB_TOKEN` ou
-`GH_TOKEN` no ambiente, o token vai no header `Authorization` (por um arquivo
-`0600` passado ao curl, nunca no argv) e não aparece em saída nem erro. Sem
-token, a API aceita 60 consultas por hora por IP. Desde a 2.2.33, se a API falha
+release pela API do GitHub (`PAM_RELEASE_API_URL`). Com `GH_TOKEN` ou
+`GITHUB_TOKEN` no ambiente (nessa ordem, como o `gh`; variável vazia conta como
+ausente), o token vai no header `Authorization`, mas só quando a API é
+`https://api.github.com`: um CI que exporta o token do GitHub e aponta
+`PAM_RELEASE_API_URL` para um espelho não o entrega ao espelho. Para um espelho
+que pede autenticação, use `PAM_RELEASE_API_TOKEN`, que vai para a API
+configurada, seja qual for o host. O token segue por um arquivo `0600` passado
+ao curl, nunca no argv, e não aparece em saída nem erro. Sem token, a API do
+GitHub aceita 60 consultas por hora por IP. Desde a 2.2.33, se a API falha
 ou responde 403/429, o CLI lê o redirect de `https://github.com/push-in/pam/releases/latest`
 (`PAM_RELEASE_LATEST_URL`) para `/releases/tag/vX.Y.Z`, sem segui-lo. A tag
 descoberta é só candidata: a release ainda passa pelo manifesto assinado. Se os
