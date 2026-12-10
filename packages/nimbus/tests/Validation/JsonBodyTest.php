@@ -37,6 +37,7 @@ final class JsonBodyTest extends TestCase
         yield 'deeper than 512' => [str_repeat('[', 600) . str_repeat(']', 600)];
         yield 'list' => ['[1,2]'];
         yield 'list of objects' => ['[{"email":"dev@pamphp.com"}]'];
+        yield 'list after whitespace' => [" \r\n\t[1,2]"];
         yield 'string' => ['"dev@pamphp.com"'];
         yield 'number' => ['42'];
         yield 'null' => ['null'];
@@ -104,6 +105,34 @@ final class JsonBodyTest extends TestCase
                     ->assertJsonValidationErrors('email')
                     ->assertJsonMissingValidationErrors('body');
             }
+        }
+    }
+
+    public function testAnObjectWithNumericKeysIsAnObjectOnEveryPath(): void
+    {
+        // Associative decoding gives `["a", "b"]` for this body, the same as for `["a","b"]`.
+        $body = ' {"0":"dev@pamphp.com","1":"b"}';
+        $app = new App(discoverPackages: false);
+        $app->post('/login', [LoginController::class, 'validated']);
+        $app->post('/contacts', static fn (JsonBodyContact $input, Response $response): Response => $response->json(
+            ['email' => $input->email],
+            201,
+        ));
+        $client = new TestClient($app->boot());
+
+        foreach (['/login', '/contacts'] as $path) {
+            $client->request('POST', $path, headers: ['content-type' => 'application/json'], body: $body)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('email')
+                ->assertJsonMissingValidationErrors('body');
+        }
+
+        try {
+            AuthInput::string(new Request('POST', '/auth/password/forgot', [], ['content-type' => ['application/json']], $body), 'email');
+            self::fail('The body was accepted.');
+        } catch (ValidationException $error) {
+            self::assertArrayHasKey('email', $error->errors);
+            self::assertArrayNotHasKey('body', $error->errors);
         }
     }
 

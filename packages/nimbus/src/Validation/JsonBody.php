@@ -33,8 +33,9 @@ final class JsonBody
         } catch (\JsonException) {
             $decoded = null;
         }
-        // `[]` stays accepted: with associative decoding it is also what `{}` gives.
-        if (!is_array($decoded) || ($decoded !== [] && array_is_list($decoded))) {
+        // A list is told apart by its first character, not by `array_is_list()`: associative
+        // decoding turns `{"0":"a","1":"b"}` into a list too. `[]` stays accepted, as `{}`.
+        if (!is_array($decoded) || ($decoded !== [] && ltrim($request->body(), " \t\n\r")[0] === '[')) {
             throw new ValidationException(['body' => [self::MESSAGE]]);
         }
         return $decoded;
