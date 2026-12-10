@@ -356,6 +356,28 @@ final class AuditLogTest extends TestCase
      * and numbers under those names stay readable. `tokenizer` and `secretary` match too, by
      * decision: their text is masked (AuditLog::SECRET_NAME_PARTS).
      */
+    public function testANestedSecretNamedDateOrNumberIsKept(): void
+    {
+        $log = $this->log();
+        $credential = new AuditedCredential();
+        $credential->id = 13;
+        $settings = ['smtp' => ['passwordChangedAt' => '2026-12-10T08:00:00.000+00:00', 'tokenTtl' => 60, 'password' => 'NESTED-SECRET']];
+
+        $recorded = $log->recordChange(new EntityChange(
+            EntityChangeType::Created,
+            'audited_credential',
+            $credential,
+            [],
+            ['id' => 13, 'settings' => $settings],
+        ));
+
+        self::assertIsInt($recorded);
+        self::assertSame(
+            '{"smtp":{"passwordChangedAt":"2026-12-10T08:00:00.000+00:00","tokenTtl":60,"password":"***"}}',
+            $this->properties()[$recorded]['attributes']['settings'],
+        );
+    }
+
     public function testSecretNamedFieldsAndNestedKeysAreMaskedWhenRecordedAndScrubbed(): void
     {
         $log = $this->log();
