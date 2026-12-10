@@ -118,6 +118,16 @@ done
 pam_install_root=$(CDPATH= cd -- "$(dirname -- "${launcher}")/.." && pwd)
 export PAM_HOME="${pam_install_root}/share/pam"
 export PAM_EXTENSION_DIR="${pam_install_root}/lib/php/extensions"
+# The host's own PHPRC and PHP_INI_SCAN_DIR (when set), for the package
+# commands that run host tools (c/cli/src/RegisteredCommand.php). A launcher
+# started under PAM (PAM_HOST_PHP_SAVED) keeps what the first one saved: its
+# PHPRC and PHP_INI_SCAN_DIR are PAM's own by then.
+if test -z "${PAM_HOST_PHP_SAVED:-}"; then
+    export PAM_HOST_PHP_SAVED=1
+    unset PAM_HOST_PHPRC PAM_HOST_PHP_INI_SCAN_DIR
+    if test -n "${PHPRC+set}"; then export PAM_HOST_PHPRC="${PHPRC}"; fi
+    if test -n "${PHP_INI_SCAN_DIR+set}"; then export PAM_HOST_PHP_INI_SCAN_DIR="${PHP_INI_SCAN_DIR}"; fi
+fi
 export PHPRC="${pam_install_root}/etc/php.ini"
 export PHP_INI_SCAN_DIR="${pam_install_root}/etc/conf.d${PAM_PHP_INI_SCAN_DIR:+:${PAM_PHP_INI_SCAN_DIR}}"
 export PATH="${pam_install_root}/bin:${PATH}"

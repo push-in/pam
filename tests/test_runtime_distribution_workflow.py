@@ -1,3 +1,7 @@
+import os
+import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -201,6 +205,63 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertEqual(
             workflow.count("certification-runtime-distribution-macos-"), 2
         )
+
+
+class LauncherHostPhpConfigTest(unittest.TestCase):
+    """The launchers pin PAM's php.ini and conf.d, and save the host's own
+    PHPRC and PHP_INI_SCAN_DIR for the package `bin` commands (#527)."""
+
+    LAUNCHERS = {
+        "linux": ("scripts/package-runtime.sh", "LAUNCHER"),
+        "macos": ("scripts/package-runtime-macos.sh", "EOF"),
+    }
+
+    def launch(self, platform: str, environment: dict) -> dict:
+        script, marker = self.LAUNCHERS[platform]
+        text = (ROOT / script).read_text(encoding="utf-8")
+        match = re.search(r"bin/pam-run\" <<'%s'\n(.*?)\n%s\n" % (marker, marker), text, re.S)
+        self.assertIsNotNone(match, script)
+        with tempfile.TemporaryDirectory(prefix="pam-launcher-") as root:
+            os.makedirs(os.path.join(root, "bin"))
+            launcher = os.path.join(root, "bin", "pam-run")
+            with open(launcher, "w", encoding="utf-8") as handle:
+                handle.write(match.group(1) + "\n")
+            fake = os.path.join(root, "bin", "pam")
+            with open(fake, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/sh\nenv\n")
+            os.chmod(launcher, 0o755)
+            os.chmod(fake, 0o755)
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **environment}
+            output = subprocess.run([launcher], env=env, capture_output=True, text=True, check=True).stdout
+            seen = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+            real = os.path.realpath(root)
+            return {key: value.replace(real, "<root>") for key, value in seen.items()}
+
+    def test_the_host_configuration_is_saved_once_and_pams_is_pinned(self) -> None:
+        for platform in self.LAUNCHERS:
+            with self.subTest(platform=platform):
+                seen = self.launch(platform, {"PHPRC": "/host/php.ini", "PHP_INI_SCAN_DIR": "/host/conf.d"})
+                self.assertEqual("1", seen.get("PAM_HOST_PHP_SAVED"))
+                self.assertEqual("/host/php.ini", seen.get("PAM_HOST_PHPRC"))
+                self.assertEqual("/host/conf.d", seen.get("PAM_HOST_PHP_INI_SCAN_DIR"))
+                self.assertEqual("<root>/etc/php.ini", seen.get("PHPRC"))
+                self.assertEqual("<root>/etc/conf.d", seen.get("PHP_INI_SCAN_DIR"))
+
+                seen = self.launch(platform, {"PHP_INI_SCAN_DIR": ""})
+                self.assertEqual("", seen.get("PAM_HOST_PHP_INI_SCAN_DIR"), "an empty value is the host's too")
+                self.assertNotIn("PAM_HOST_PHPRC", seen)
+
+                seen = self.launch(platform, {})
+                self.assertEqual("1", seen.get("PAM_HOST_PHP_SAVED"))
+                self.assertNotIn("PAM_HOST_PHPRC", seen)
+                self.assertNotIn("PAM_HOST_PHP_INI_SCAN_DIR", seen)
+
+                # Under PAM (a script command running `pam` again): PAM's own
+                # configuration is not the host's.
+                seen = self.launch(platform, {"PAM_HOST_PHP_SAVED": "1", "PHPRC": "/pam/etc/php.ini",
+                                              "PHP_INI_SCAN_DIR": "/pam/etc/conf.d", "PAM_HOST_PHPRC": "/host/php.ini"})
+                self.assertEqual("/host/php.ini", seen.get("PAM_HOST_PHPRC"))
+                self.assertNotIn("PAM_HOST_PHP_INI_SCAN_DIR", seen)
 
 
 if __name__ == "__main__":

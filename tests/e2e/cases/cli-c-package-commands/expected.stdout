@@ -2,65 +2,65 @@ $ pam sign --platform android
 [exit 0]
 native: sign --platform android
   cwd=app package=1 flag=unset
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam mobile run --device emulator
 [exit 0]
 native: run --device emulator
   cwd=app package=1 flag=on
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam mobile fail
 [exit 4]
 native: fail
   cwd=app package=1 flag=on
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam desktop dev .
 [exit 0]
-desktop script: desktop dev . binary=set
+desktop script: desktop dev . binary=set scan_dir=pam
 
 $ pam octane:start --workers=2
 [exit 0]
 native: octane start --workers=2
   cwd=app package=1 flag=unset
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam octane:stop
 [exit 0]
 native: octane stop
   cwd=app package=1 flag=unset
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam octane:status
 [exit 0]
 native: octane status
   cwd=app package=1 flag=unset
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam octane:reload
 [exit 0]
 native: octane reload
   cwd=app package=1 flag=unset
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam production certify --fast
 [exit 0]
 native: production:certify --fast
   cwd=app package=1 flag=unset
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam production certify fail
 [exit 4]
 native: production:certify fail
   cwd=app package=1 flag=unset
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam sign
 [exit 0]
 native: sign
   cwd=app package=1 flag=unset
-  phprc= scan_dir=[] ld= binary=set
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
 
 $ pam production nope
 [exit 70]
@@ -68,4 +68,26 @@ $ pam production nope
 × ERROR [PAM-E005] unknown production action: nope; expected certify
   Fix: run `pam --help` or `pam help <command>` for valid usage
   Verify: pam --help
+
+$ pam sign
+[exit 0]
+native: sign
+  cwd=app package=1 flag=unset
+  phprc=[unset] scan_dir=[unset] ld= binary=set saved=[]
+
+$ pam sign
+[exit 0]
+native: sign
+  cwd=app package=1 flag=unset
+  phprc=[/host/php.ini] scan_dir=[/host/conf.d] ld= binary=set saved=[]
+
+$ pam sign
+[exit 0]
+native: sign
+  cwd=app package=1 flag=unset
+  phprc=[unset] scan_dir=[] ld= binary=set saved=[]
+
+$ pam desktop dev .
+[exit 0]
+desktop script: desktop dev . binary=set scan_dir=pam
 

@@ -14,6 +14,8 @@ function pam(array $argv, ?string $cwd = null, array $env = []): array
     $out = tempnam(sys_get_temp_dir(), 'pam-e2e-out');
     $err = tempnam(sys_get_temp_dir(), 'pam-e2e-err');
     $environment = getenv();
+    // The host's PHP configuration as the launcher saw it: none, unless a step says so.
+    $env += ['PHPRC' => null, 'PHP_INI_SCAN_DIR' => null, 'PAM_HOST_PHP_SAVED' => null, 'PAM_HOST_PHPRC' => null, 'PAM_HOST_PHP_INI_SCAN_DIR' => null];
     foreach ($env as $name => $value) {
         if ($value === null) {
             unset($environment[$name]);
@@ -21,7 +23,10 @@ function pam(array $argv, ?string $cwd = null, array $env = []): array
             $environment[$name] = $value;
         }
     }
-    $process = proc_open([$bin, ...$argv], [['file', '/dev/null', 'r'], ['file', $out, 'w'], ['file', $err, 'w']], $pipes, $cwd ?? $case, $environment);
+    // proc_open() drops a variable whose value is empty: env(1) sets those.
+    $empty = array_keys(array_filter($environment, static fn ($value): bool => $value === ''));
+    $command = $empty === [] ? [$bin, ...$argv] : ['/usr/bin/env', ...array_map(static fn (string $name): string => "{$name}=", $empty), $bin, ...$argv];
+    $process = proc_open($command, [['file', '/dev/null', 'r'], ['file', $out, 'w'], ['file', $err, 'w']], $pipes, $cwd ?? $case, $environment);
     $code = proc_close($process);
     $result = ['code' => $code, 'stdout' => file_get_contents($out), 'stderr' => file_get_contents($err)];
     unlink($out);
@@ -78,3 +83,13 @@ foreach ([
 }
 step(['sign'], "{$app}/src");
 step(['production', 'nope'], $app);
+
+// A `bin` command gets the host's PHP configuration back (#527): what the
+// launcher saved (PAM_HOST_*), or nothing, never PAM's own nor an empty
+// PHP_INI_SCAN_DIR (which turns a system php's conf.d off). A `script` command
+// runs PAM's PHP and keeps PAM's configuration.
+$launched = ['PHPRC' => '/pam/etc/php.ini', 'PHP_INI_SCAN_DIR' => '/pam/etc/conf.d', 'PAM_HOST_PHP_SAVED' => '1'];
+step(['sign'], $app, $launched);
+step(['sign'], $app, $launched + ['PAM_HOST_PHPRC' => '/host/php.ini', 'PAM_HOST_PHP_INI_SCAN_DIR' => '/host/conf.d']);
+step(['sign'], $app, $launched + ['PAM_HOST_PHP_INI_SCAN_DIR' => '']);
+step(['desktop', 'dev', '.'], $app, $launched + ['PAM_HOST_PHP_INI_SCAN_DIR' => '/host/conf.d']);
