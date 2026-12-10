@@ -16,7 +16,9 @@
 #                 "core" or one of these; prints so items
 #   --source      the unpacked PHP source: fail if it has a license file
 #                 (LICENSE*, LICENCE*, COPYING*) outside the top directory
-#                 that no listed directory covers
+#                 that no listed directory covers, and skip the listed
+#                 directories this PHP version does not have (8.4 bundles
+#                 Lexbor in ext/dom/lexbor, 8.5 in ext/lexbor)
 #   --map         the directory list (default: c/tools/php-bundled.tsv)
 set -euo pipefail
 
@@ -73,6 +75,7 @@ fi
 
 for index in "${!directories[@]}"; do
     directory=${directories[$index]} owner=${owners[$index]}
+    [ -z "$source" ] || [ -d "$source/$directory" ] || continue
     if [ -n "$objects" ]; then
         compiled=
         if [ -d "$objects/$directory" ] &&

@@ -10,7 +10,9 @@
 #
 #   --components  tab-separated: name, SPDX expression, match patterns
 #                 (space-separated KIND:GLOB), license texts (space-separated
-#                 src:TARBALL-GLOB:PATH, doc:PACKAGE or repo:PATH), version
+#                 src:TARBALL-GLOB:PATH, doc:PACKAGE or repo:PATH, a repo
+#                 copy as repo:PATH@TARBALL when it holds that tarball's
+#                 text), version
 #                 ("-" takes it from the first src or deb item matched,
 #                 define:PATH:MACRO from `#define MACRO "x"` in PATH).
 #                 Lines starting with # and empty lines are ignored.
@@ -344,6 +346,7 @@ license_text() {
             return 1
             ;;
         repo)
+            rest=${rest%@*}
             if [ ! -f "$repo/$rest" ]; then
                 echo "no $rest in $repo" >&2
                 return 1
@@ -406,9 +409,15 @@ HEADER
             [ -n "$found" ] || fail "'${names[$index]}': $reasons"
             # A repo: copy stands in for a source text where the build has no
             # source (a distribution's package): it must not fall behind it.
+            # A copy of one tarball's text (repo:PATH@TARBALL) is checked
+            # against that tarball only: another PHP version (8.4 on macOS)
+            # has its own text.
             case $found in src:*)
+                glob=${found#src:} glob=${glob%%:*}
+                tarball=$(find "$sources" -maxdepth 1 -name "$glob" -print | sort | head -n 1)
                 for alternative in "${alternatives[@]}"; do
                     case $alternative in repo:*) ;; *) continue ;; esac
+                    case $alternative in *@*) [ "${alternative##*@}" = "${tarball##*/}" ] || continue ;; esac
                     if ! license_text "$alternative" > "$out.why" 2>&1 || ! cmp -s "$out.text" "$out.why"; then
                         fail "'${names[$index]}': ${alternative#repo:} is not the same text as $found (refresh the copy)"
                     fi
