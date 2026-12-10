@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.5 - 2026-12-10
+
 ### Security
 
 - The secret-name list is the one of nimbus-admin's panel: `AuditLog::SECRET_NAME_PARTS` is

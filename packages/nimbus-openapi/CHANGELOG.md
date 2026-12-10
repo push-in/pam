@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-10
+
 ### Fixed
 
 - The document now says what the routes do, so community client generators (`openapi-typescript`, `openapi-generator`, `swift-openapi-generator`) type them:
