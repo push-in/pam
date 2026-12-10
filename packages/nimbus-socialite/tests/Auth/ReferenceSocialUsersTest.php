@@ -73,6 +73,11 @@ final class ReferenceSocialUsersTest extends TestCase
         $domain = new SocialIdentity('microsoft', 'm-carol', 'carol@corp.example', 'Carol', true, []);
         $this->users['carol'] = ['email' => 'carol@corp.example', 'verified' => true];
         self::assertSame('carol', $this->resolver->resolve($domain));
+
+        // E-mail domains are case-insensitive: a trusted domain in upper case still vouches.
+        $upper = new SocialIdentity('microsoft', 'm-dave', 'Dave@CORP.Example', 'Dave', true, []);
+        $this->users['dave'] = ['email' => 'dave@corp.example', 'verified' => true];
+        self::assertSame('dave', $this->resolver->resolve($upper));
     }
 
     public function testANewAccountKeepsOnlyAnAddressTheProviderVouchesFor(): void
