@@ -8,11 +8,17 @@ rm -rf "$APP"
 log "creating ecosystem app in $APP"
 "$PAM" composer create-project --no-interaction --prefer-dist "laravel/laravel:^12.0" "$APP" >/dev/null 2>&1
 cd "$APP"
+# Composer refuses every predis release: 2.x has PKSA-b567-hr8h-6y87 (MONITOR parsing)
+# and PKSA-f9j7-4qg7-xnh7 (aggregate connections), fixed in 3.7.1/3.6.1; all of 3.x has
+# PKSA-rsrk-k4fb-2km5, cluster transactions only, with no fixed release yet. This throwaway
+# app talks to one local Redis node, never through a cluster, so only that advisory is
+# ignored. Drop the ignore once a fixed predis is out.
+"$PAM" composer config policy.advisories.ignore-id --json '["PKSA-rsrk-k4fb-2km5"]'
 "$PAM" composer config repositories.pam-octane \
     "{\"type\":\"path\",\"url\":\"$PACKAGE_DIR\",\"options\":{\"symlink\":false,\"versions\":{\"pushinbr/pam-octane\":\"1.99.0\"}}}"
 "$PAM" composer require --no-interaction -W laravel/octane pushinbr/pam-octane:1.99.0 \
     'livewire/livewire:^3' 'inertiajs/inertia-laravel:^2' 'filament/filament:^4' 'laravel/sanctum:^4' \
-    'laravel/horizon:^5' 'laravel/reverb:^1' 'predis/predis:^2' >/dev/null 2>&1
+    'laravel/horizon:^5' 'laravel/reverb:^1' 'predis/predis:^3' >/dev/null 2>&1
 cat >> .env <<'ENV'
 REVERB_APP_ID=100001
 REVERB_APP_KEY=readinesskey
