@@ -16,7 +16,7 @@
 
 #include "../../native/pam.h"
 
-#define PAMC_VERSION "2.2.31"
+#define PAMC_VERSION "2.2.32"
 
 #define PAMC_EX_USAGE 64
 #define PAMC_EX_NOINPUT 66
