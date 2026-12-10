@@ -3330,12 +3330,13 @@ final readonly class Nimbus\Notifications\Http\HttpRequest
 - `public readonly array $headers`
 - `public readonly bool $http2`
 - `public readonly string $method`
+- `public readonly array $resolve`
 - `public readonly float $timeout`
 - `public readonly string $url`
 
 ### Methods
 
-- `public __construct(string $method, string $url, array $headers = [], string $body = "", float $timeout = 10, bool $http2 = false): mixed`
+- `public __construct(string $method, string $url, array $headers = [], string $body = "", float $timeout = 10, bool $http2 = false, array $resolve = []): mixed`
 
 ## `Nimbus\Notifications\Http\HttpResponse`
 
@@ -3472,10 +3473,11 @@ final class Nimbus\Notifications\NotificationDeliveryException extends RuntimeEx
 ### Properties
 
 - `public readonly bool $retryable`
+- `public readonly ?int $status`
 
 ### Methods
 
-- `public __construct(string $message, bool $retryable = true, ?Throwable $previous = null): mixed`
+- `public __construct(string $message, bool $retryable = true, ?Throwable $previous = null, ?int $status = null): mixed`
 - `public static permanent(string $message, ?Throwable $previous = null): self`
 
 ## `Nimbus\Notifications\NotificationDispatcher`

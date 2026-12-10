@@ -8,6 +8,13 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 ### Security
 
 - Problem documents point at `https://pamphp.com/problems/<slug>/`, one page per `ProblemCode` (`not-found`, `rate-limited`, `validation-failed`...). The former `type` ended in `/problems/<code>` on a domain the project never registered: it never resolved, and whoever registered it would have controlled the page that every Nimbus error response links to. `ProblemCode::TYPE_BASE`, `ProblemCode::slug()` and `ProblemCode::type()` build the URI in one place. Code that compares `type` as a string must change (see UPGRADE.md); `code` is unchanged.
+- `HttpRequest` takes `resolve`, a list of IP addresses to connect to instead of resolving the URL host, so a
+  channel can check the destination and connect to exactly what it checked (DNS pinning).
+  `CurlHttpClient` applies it with `CURLOPT_RESOLVE` for that request only: the entry leaves curl's DNS cache on
+  the next request, and the request does not reuse a connection the handle opened to other addresses of the same
+  host. The PAM and PSR-18 clients ignore it. `pushinbr/nimbus-notifications-webhook` 0.8.1 uses it against SSRF.
+- `NotificationDeliveryException` takes an optional `status`, the HTTP status the endpoint answered, so a channel
+  can keep it out of the message and still give it to the application's logs.
 
 ### Fixed
 
