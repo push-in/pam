@@ -1,0 +1,78 @@
+## a plain description
+$ pam commands
+[exit 0]
+hello                        Say hello
+
+## OSC window title and clear screen in pam.json
+$ pam commands
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] PAM command hello of pam.json has a description with control characters
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+## the names stay available
+$ pam commands --names
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] PAM command hello of pam.json has a description with control characters
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+## a colour escape
+$ pam commands --json
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] PAM command hello of pam.json has a description with control characters
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+## a C1 control (CSI)
+$ pam commands
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] PAM command hello of pam.json has a description with control characters
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+## 5000 characters
+$ pam commands
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] PAM command hello of pam.json has a description longer than 240 characters
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+## 240 accented characters (480 bytes)
+[exit 0] description kept whole: yes
+
+## 241 accented characters
+$ pam commands
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] PAM command hello of pam.json has a description longer than 240 characters
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+## a line break
+$ pam commands
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] PAM command hello of pam.json has a description with control characters
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+## the same escapes in a package
+$ pam commands
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] PAM command inspector:snapshot of package "acme/inspector" has a description with control characters
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+## a clean package
+$ pam commands
+[exit 0]
+hello                        Application command
+inspector:snapshot           Capture a snapshot
+
