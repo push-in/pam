@@ -5,6 +5,10 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+### Fixed
+
+- Multipart forms work on PAM's server. It streams a `multipart/form-data` body to disk and hands the request no raw body, only the fields in `$_POST` and the files in `$_FILES`. `Nimbus\Http\FormData` read only the body, so every multipart form came back empty: its hidden `_token` answered `419` (every upload form of the `web` template), `_method` was ignored, and `Input`, `FormRequest`, `RequestData` and the session's old input saw no fields. With an empty body, `FormData::parse()` now returns that request's `$_POST`. PAM saves and restores it around every fiber switch, so concurrent requests on a worker keep their own fields. A request that carries its raw body (the `TestClient`, another server) is still parsed from it, and `$_POST` is not read. `Input` and `FormRequest` no longer skip a form whose body is empty. Real-server check: `tests/nimbus/multipart-forms.sh` in the monorepo.
+
 ### Security
 
 - `EntityFields::isSecretName()` and `EntityFields::SECRET_NAME_PARTS`: whether a property,

@@ -144,12 +144,13 @@ abstract class Input
         if (in_array($request->method, ['GET', 'HEAD', 'DELETE'], true)) {
             return $request->query();
         }
-        if ($request->body() === '') {
-            return [];
-        }
         $type = strtolower($request->getHeader('content-type') ?? '');
+        // A multipart body streamed by PAM's server arrives empty: FormData reads its fields.
         if (str_starts_with($type, 'application/x-www-form-urlencoded') || str_starts_with($type, 'multipart/form-data')) {
             return \Nimbus\Http\FormData::parse($request);
+        }
+        if ($request->body() === '') {
+            return [];
         }
         return JsonBody::object($request);
     }
