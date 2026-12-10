@@ -37,6 +37,10 @@ final readonly class TwoFactorLogin implements LoginTokenIssuer
         if ($challengeSeconds < 30 || $challengeSeconds > 1_800 || $maxAttempts < 1) {
             throw new \InvalidArgumentException('The challenge lasts 30 to 1,800 seconds and allows at least one attempt.');
         }
+        if ($passkeys !== null && $passkeys->kind() !== Passkeys::KIND_PASSKEY) {
+            // a restore key (no user verification, kept in the cloud backup) is not a second factor
+            throw new \InvalidArgumentException('Two-factor logins take passkeys, not restore keys.');
+        }
     }
 
     public function twoFactor(): TwoFactor

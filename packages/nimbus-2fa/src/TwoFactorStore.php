@@ -13,15 +13,18 @@ use Nimbus\Database\ArcanoDatabaseProvider;
  * `TwoFactorLogin`. A challenge token is 256 random bits shown once; only its SHA-256 is
  * stored, so a database read does not reveal usable tokens.
  */
-final readonly class TwoFactorStore
+final class TwoFactorStore
 {
     /** @var \Closure(): int */
-    private \Closure $clock;
+    private readonly \Closure $clock;
+
+    /** Set once `webauthn_credentials.kind` was found; a missing column is looked up again. */
+    private bool $credentialKind = false;
 
     /** @param (\Closure(): int)|null $clock */
     public function __construct(
-        private ArcanoDatabaseProvider|DatabaseInterface $database,
-        private ?string $connection = null,
+        private readonly ArcanoDatabaseProvider|DatabaseInterface $database,
+        private readonly ?string $connection = null,
         ?\Closure $clock = null,
     ) {
         $this->clock = $clock ?? time(...);
@@ -135,6 +138,40 @@ final readonly class TwoFactorStore
     public function deleteChallenge(string $id): bool
     {
         return $this->db()->delete('two_factor_challenges', ['id' => $id])->run() === 1;
+    }
+
+    /**
+     * Deletes the subject's WebAuthn credentials (`webauthn_credentials`) of one kind
+     * (`Passkeys::KIND_PASSKEY`, `Passkeys::KIND_RESTORE`), or of every kind when null, and
+     * returns how many. Without the `kind` column every credential is a passkey.
+     */
+    public function deleteWebauthnCredentials(string $subject, ?string $kind = null): int
+    {
+        if ($subject === '') {
+            return 0;
+        }
+        $where = ['subject' => $subject];
+        if ($kind !== null && $this->hasCredentialKind()) {
+            $where['kind'] = $kind;
+        } elseif ($kind !== null && $kind !== Passkeys::KIND_PASSKEY) {
+            // the 0.8.4 schema: every credential is a passkey
+            return 0;
+        }
+        return $this->db()->delete('webauthn_credentials', $where)->run();
+    }
+
+    /**
+     * Whether `webauthn_credentials` has the `kind` column of `WebauthnCredentialKindMigration`.
+     * Without it (the 0.8.4 schema) every credential is a passkey. Once found, the answer is
+     * kept; a missing column is looked up again, so a worker sees the migration run after it
+     * started.
+     */
+    public function hasCredentialKind(): bool
+    {
+        if (!$this->credentialKind) {
+            $this->credentialKind = $this->db()->table('webauthn_credentials')->hasColumn('kind');
+        }
+        return $this->credentialKind;
     }
 
     /** Deletes the expired challenges and returns how many. */
