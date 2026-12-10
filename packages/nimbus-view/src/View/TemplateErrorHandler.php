@@ -16,6 +16,12 @@ namespace Nimbus\View;
  * that suspends (a database call) lets other requests run under it: the handler only converts
  * errors raised in a Fiber that is rendering, and passes every other error, the deprecations and
  * the `@`-silenced ones to the previous handler.
+ *
+ * The handler stack is global too: while a template is suspended, another request can push its
+ * own handler (a library that wraps an I/O call in set_error_handler()). A render that ends then
+ * only pops its handler when it is on top; otherwise popping would remove the other request's
+ * handler. The handler left below stays inert (it converts nothing outside a render) and is
+ * popped as soon as it is on top again, at the end of this or a later render.
  */
 final class TemplateErrorHandler
 {
@@ -27,6 +33,9 @@ final class TemplateErrorHandler
     /** @var \WeakMap<object, int>|null renders in progress per Fiber */
     private static ?\WeakMap $fibers = null;
 
+    /** @var \WeakMap<object, true>|null handlers of ended renders still on the stack, under another handler */
+    private static ?\WeakMap $leftOver = null;
+
     /** Renders in progress outside any Fiber. */
     private static int $main = 0;
 
@@ -37,20 +46,56 @@ final class TemplateErrorHandler
      */
     public static function during(\Closure $render): mixed
     {
+        self::popLeftOver();
         self::enter();
         $previous = null;
-        $previous = set_error_handler(static function (int $severity, string $message, string $file = '', int $line = 0) use (&$previous): bool {
+        $handler = static function (int $severity, string $message, string $file = '', int $line = 0) use (&$previous): bool {
             if (($severity & self::CONVERTED) !== 0 && !self::silenced() && self::rendering()) {
                 throw new \ErrorException($message, 0, $severity, $file, $line);
             }
             return is_callable($previous) ? (bool) $previous($severity, $message, $file, $line) : false;
-        });
+        };
+        $previous = set_error_handler($handler);
         try {
             return $render();
         } finally {
-            restore_error_handler();
             self::leave();
+            if (self::current() === $handler) {
+                restore_error_handler();
+            } else {
+                self::leftOver()[$handler] = true;
+            }
+            self::popLeftOver();
         }
+    }
+
+    /** The handler on top of the stack, read without changing it. */
+    private static function current(): mixed
+    {
+        $current = set_error_handler(null);
+        restore_error_handler();
+        return $current;
+    }
+
+    /** Pops the handlers of ended renders that other handlers kept off the top until now. */
+    private static function popLeftOver(): void
+    {
+        $leftOver = self::leftOver();
+        while (($current = self::current()) instanceof \Closure && isset($leftOver[$current])) {
+            unset($leftOver[$current]);
+            restore_error_handler();
+        }
+    }
+
+    /** @return \WeakMap<object, true> */
+    private static function leftOver(): \WeakMap
+    {
+        if (self::$leftOver === null) {
+            /** @var \WeakMap<object, true> $leftOver */
+            $leftOver = new \WeakMap();
+            self::$leftOver = $leftOver;
+        }
+        return self::$leftOver;
     }
 
     private static function enter(): void

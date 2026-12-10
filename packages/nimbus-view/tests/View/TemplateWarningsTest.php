@@ -26,6 +26,8 @@ final class TemplateWarningsTest extends TestCase
 {
     private string $directory;
 
+    private \Closure $handler;
+
     /** @var list<array{int, string}> what the handler installed by the test received */
     private array $received = [];
 
@@ -40,10 +42,11 @@ final class TemplateWarningsTest extends TestCase
         $this->template('products/silenced', "<p>{{ @\$undefinedVar }}</p>\n");
         $this->template('products/deprecated', "<p>{{ \$deprecate() }}</p>\n");
         $this->template('products/suspends', "<p>{{ \$suspend() }}</p>\n<p>{{ \$after->name }}</p>\n");
-        set_error_handler(function (int $severity, string $message): bool {
+        $this->handler = function (int $severity, string $message): bool {
             $this->received[] = [$severity, $message];
             return true;
-        });
+        };
+        set_error_handler($this->handler);
     }
 
     protected function tearDown(): void
@@ -91,6 +94,7 @@ final class TemplateWarningsTest extends TestCase
 
         trigger_error('after the renders', E_USER_WARNING);
         self::assertSame([[E_USER_WARNING, 'after the renders']], $this->received, 'The test handler is active again.');
+        $this->assertTopHandlerIsTheTestHandler();
     }
 
     public function testSilencedAndDeprecatedErrorsAreNotConverted(): void
@@ -173,6 +177,56 @@ final class TemplateWarningsTest extends TestCase
 
         trigger_error('after both renders', E_USER_WARNING);
         self::assertSame([[E_USER_WARNING, 'after both renders']], $this->received, 'The handler stack is back to the test handler.');
+        $this->assertTopHandlerIsTheTestHandler();
+    }
+
+    /**
+     * Another request pushes its own handler while a template is suspended (a library that wraps
+     * an I/O call in set_error_handler()). The render that ends meanwhile must not pop that
+     * handler; its own is popped once it is on top again.
+     */
+    public function testARenderThatEndsUnderAnotherRequestsHandlerLeavesItInPlace(): void
+    {
+        $views = new ViewFactory($this->directory);
+        $request = new \Fiber(static fn (): string => $views->render('products.suspends', [
+            'suspend' => static function (): string {
+                \Fiber::suspend();
+                return 'resumed';
+            },
+            'after' => (object) ['name' => 'Ana'],
+        ]));
+        $other = [];
+        $library = new \Fiber(static function () use (&$other): void {
+            set_error_handler(static function (int $severity, string $message) use (&$other): bool {
+                $other[] = $message;
+                return true;
+            });
+            \Fiber::suspend();
+            trigger_error('warning of the other request', E_USER_WARNING);
+            restore_error_handler();
+        });
+
+        $request->start();
+        $library->start();
+        $request->resume();
+        self::assertSame("<p>resumed</p>\n<p>Ana</p>\n", $request->getReturn());
+        $library->resume();
+
+        self::assertSame(['warning of the other request'], $other, 'The other request kept its handler.');
+        self::assertSame([], $this->received);
+        // The handler of the ended render surfaced after the other one was restored; the next
+        // render pops it, and the stack is back to the test's handler.
+        self::assertSame("<p>Bia</p>\n", $views->render('products.fine', ['name' => 'Bia']));
+        trigger_error('after everything', E_USER_WARNING);
+        self::assertSame([[E_USER_WARNING, 'after everything']], $this->received);
+        $this->assertTopHandlerIsTheTestHandler();
+    }
+
+    private function assertTopHandlerIsTheTestHandler(): void
+    {
+        $top = set_error_handler(null);
+        restore_error_handler();
+        self::assertSame($this->handler, $top, 'No handler of nimbus-view is left on top of the test handler.');
     }
 
     public function testTheCardReproAnswers500InsteadOfABlank200(): void
