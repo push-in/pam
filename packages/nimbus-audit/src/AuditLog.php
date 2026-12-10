@@ -390,10 +390,10 @@ final class AuditLog
         foreach ($values as $key => $value) {
             $field = (string) $key;
             if (!self::hidden($field, $columns, $excluded)) {
-                // recordChange() masks a password* value only when it is text or a list. In the
-                // log an enum, a date or a Stringable is text too, so the declared type of the
-                // property decides; without one, a date (RFC 3339, EntityChange::normalize())
-                // still stays.
+                // recordChange() keeps a password* value only when it is null, a number, a
+                // boolean, a date or an enum. In the log a date and a backed enum are text, so
+                // the declared type of the property decides; without one, a date (RFC 3339,
+                // EntityChange::normalize()) still stays.
                 $masks = self::listed($field, $columns, $masked)
                     || (self::passwordValue($field, $columns, $value)
                         && !isset($notText[$field]) && !self::recordedDate($value));
@@ -416,17 +416,26 @@ final class AuditLog
     }
 
     /**
-     * Whether a field named `password*` (property or column, any spelling) holds text or a
-     * list, which may be a credential: a reset token, a history of hashes. The mask already
+     * Whether a field named `password*` (property or column, any spelling) holds a value that
+     * may be a credential: anything but null, a number, a boolean, a date or an enum. Text, a
+     * list (a history of hashes) and any other object (a `Stringable` or `JsonSerializable`
+     * token, whose text `EntityChange::normalize()` would record) are masked. The mask already
      * written (`***`) counts too, so scrubbing twice changes nothing.
      *
      * @param array<string, string> $columns
      */
     private static function passwordValue(string $field, array $columns, mixed $value): bool
     {
-        return (is_string($value) || is_array($value))
+        return !self::recordedAsIs($value)
             && (str_starts_with(EntityFields::normalize($field), 'password')
                 || str_starts_with(EntityFields::normalize(EntityFields::column($field, $columns)), 'password'));
+    }
+
+    /** Whether a `password*` value is recorded as it is: it holds no secret text. */
+    private static function recordedAsIs(mixed $value): bool
+    {
+        return $value === null || is_int($value) || is_float($value) || is_bool($value)
+            || $value instanceof \DateTimeInterface || $value instanceof \UnitEnum;
     }
 
     /** Whether a recorded value is a date as `EntityChange::normalize()` writes one. */
@@ -510,10 +519,10 @@ final class AuditLog
     }
 
     /**
-     * The properties of a class and its parents whose declared type cannot hold a string or an
-     * array: `recordChange()` records their values as they are (an enum as its value, a date
-     * as RFC 3339 text), so `scrub()` must not mask them. Untyped, `mixed` and union types that
-     * admit a string or an array are left out, and are masked as before.
+     * The properties of a class and its parents whose declared type only admits values that
+     * `recordChange()` records as they are (`recordedAsIs()`: null, a number, a boolean, a date,
+     * an enum), so `scrub()` must not mask them. Untyped and `mixed` properties, and any type
+     * that admits text, a list or another object, are left out and are masked.
      *
      * @param \ReflectionClass<object> $class
      * @return array<string, true>
@@ -532,7 +541,10 @@ final class AuditLog
         return $notText;
     }
 
-    /** Whether a declared type admits a string or an array. */
+    /**
+     * Whether a declared type admits a value that `recordChange()` masks: every member of a
+     * union must be recorded as it is, and one such member is enough for an intersection.
+     */
     private static function holdsText(\ReflectionType $type): bool
     {
         if ($type instanceof \ReflectionUnionType) {
@@ -543,8 +555,22 @@ final class AuditLog
             }
             return false;
         }
-        return $type instanceof \ReflectionNamedType
-            && in_array(strtolower($type->getName()), ['string', 'array', 'iterable', 'mixed'], true);
+        if ($type instanceof \ReflectionIntersectionType) {
+            foreach ($type->getTypes() as $member) {
+                if (!self::holdsText($member)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (!$type instanceof \ReflectionNamedType) {
+            return true;
+        }
+        $name = $type->getName();
+        if ($type->isBuiltin()) {
+            return !in_array(strtolower($name), ['int', 'float', 'bool', 'false', 'true', 'null'], true);
+        }
+        return !is_a($name, \DateTimeInterface::class, true) && !is_a($name, \UnitEnum::class, true);
     }
 
     /** @return list<string> */

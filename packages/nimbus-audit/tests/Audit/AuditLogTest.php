@@ -295,6 +295,60 @@ final class AuditLogTest extends TestCase
         self::assertDoesNotMatchRegularExpression('/(RESET|HISTORY|SECRET)-VALUE/', $encoded);
     }
 
+    /**
+     * A `password*` object other than a date or an enum may wrap a credential: a `Stringable`
+     * or `JsonSerializable` value (alone or in a union) is masked when recorded and when an
+     * older entry is scrubbed. A date that is also `Stringable` stays a date on both sides.
+     */
+    public function testPasswordPrefixedObjectsAreMaskedWhenRecordedAndScrubbed(): void
+    {
+        $log = $this->log();
+        $credential = new AuditedCredential();
+        $credential->id = 9;
+        $rotatedAt = new StringableDate('2026-12-10 07:00:00', new \DateTimeZone('UTC'));
+        $values = [
+            'id' => 9,
+            'passwordPepper' => new PepperSecret('PEPPER-RECORD'),
+            'passwordPayload' => new PepperPayload('PAYLOAD-RECORD'),
+            'passwordCode' => new PepperSecret('CODE-RECORD'),
+            'passwordRotatedAt' => $rotatedAt,
+            'passwordExpiresAt' => $rotatedAt,
+            'passwordStrength' => QaStrength::Weak,
+            'passwordVersion' => 3,
+        ];
+        $recorded = $log->recordChange(new EntityChange(EntityChangeType::Created, 'audited_credential', $credential, [], $values));
+        self::assertIsInt($recorded);
+        $date = '2026-12-10T07:00:00.000+00:00';
+        $expected = [
+            'id' => 9,
+            'passwordPepper' => '***',
+            'passwordPayload' => '***',
+            'passwordCode' => '***',
+            'passwordRotatedAt' => $date,
+            'passwordExpiresAt' => $date,
+            'passwordStrength' => 'weakmark',
+            'passwordVersion' => 3,
+        ];
+        self::assertSame(['attributes' => $expected], $this->properties()[$recorded]);
+
+        // An entry recorded before the masking, with the objects as text.
+        $legacy = $log->write('default', 'updated', 'audited_credential updated', 'audited_credential', '9', ['attributes' => [
+            'passwordPepper' => 'PEPPER-LEGACY',
+            'passwordPayload' => '{"token":"PAYLOAD-LEGACY"}',
+            'passwordCode' => 'CODE-LEGACY',
+            'passwordRotatedAt' => $date,
+            'passwordExpiresAt' => $date,
+            'passwordStrength' => 'weakmark',
+            'passwordVersion' => 3,
+        ]], null);
+
+        self::assertSame(['changed' => 1, 'scanned' => 2], $log->scrub());
+        $after = $this->properties();
+        self::assertSame(['attributes' => $expected], $after[$recorded], 'Scrub leaves the entry recorded now as it is.');
+        self::assertSame(['attributes' => array_diff_key($expected, ['id' => true])], $after[$legacy]);
+        self::assertDoesNotMatchRegularExpression('/(PEPPER|PAYLOAD|CODE)-(RECORD|LEGACY)/', json_encode($after, JSON_THROW_ON_ERROR));
+    }
+
     /** QA #194: an entry the new code records keeps a password* enum, and scrubbing it changes nothing. */
     public function testQaEntriesRecordedNowAreLeftAloneByScrub(): void
     {
@@ -598,6 +652,49 @@ class AuditedCredential
     public ?int $passwordVersion = null;
 
     public ?QaStrength $passwordStrength = null;
+
+    public ?PepperSecret $passwordPepper = null;
+
+    public ?PepperPayload $passwordPayload = null;
+
+    public int|PepperSecret|null $passwordCode = null;
+
+    public ?StringableDate $passwordRotatedAt = null;
+
+    public (\DateTimeInterface&\Stringable)|null $passwordExpiresAt = null;
+}
+
+final class PepperSecret implements \Stringable
+{
+    public function __construct(private string $value)
+    {
+    }
+
+    public function __toString(): string
+    {
+        return $this->value;
+    }
+}
+
+final class PepperPayload implements \JsonSerializable
+{
+    public function __construct(private string $token)
+    {
+    }
+
+    /** @return array{token: string} */
+    public function jsonSerialize(): array
+    {
+        return ['token' => $this->token];
+    }
+}
+
+final class StringableDate extends \DateTimeImmutable implements \Stringable
+{
+    public function __toString(): string
+    {
+        return $this->format('Y-m-d H:i:s');
+    }
 }
 
 enum QaStrength: string
