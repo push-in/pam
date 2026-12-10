@@ -48,6 +48,7 @@ final class TemplateErrorHandler
     {
         self::popLeftOver();
         self::enter();
+        /** @var callable|null $previous set right below, once the handler is installed */
         $previous = null;
         $handler = static function (int $severity, string $message, string $file = '', int $line = 0) use (&$previous): bool {
             if (($severity & self::CONVERTED) !== 0 && !self::silenced() && self::rendering()) {
