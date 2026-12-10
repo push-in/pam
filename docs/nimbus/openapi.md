@@ -47,6 +47,46 @@ $kotlin = $contract->client(ClientLanguage::Kotlin);
 $swift = $contract->client(ClientLanguage::Swift);
 ```
 
+`client()` gera um **stub mínimo**: um método por operação, que monta o caminho e entrega método, caminho e corpo a uma função `request` do app (HTTP, autenticação, decodificação). Operação com `->input()` ganha o parâmetro `body`; sem input, o `request` recebe `null`/`nil` (ou nada, em TypeScript). O retorno não tem tipo (`unknown`, `Any?`, `Any`).
+
+```ts
+const api = new PamApiClient(async (method, path, body) => {
+  const response = await fetch(`https://loja.example${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return response.json();
+});
+await api.orders_store({ customer: 'Ada', quantity: 2 });
+await api.orders_show(42);
+```
+
+Cada parâmetro de caminho vira **um** segmento: tudo o que não é letra, dígito, `-`, `.`, `_` ou `~` é codificado (`/` vira `%2F`, espaço vira `%20`), então `orders_show('1/../../admin')` pede `/api/orders/1%2F..%2F..%2Fadmin`, e não outro caminho. `.` e `..` sozinhos são recusados (`Error`, `IllegalArgumentException`, `URLError`). Até a 0.8.1, o Swift deixava `/` passar e o Kotlin trocava espaço por `+`.
+
+### Clientes tipados
+
+Para tipos de pedido e resposta, use um gerador da comunidade sobre o `/docs/openapi.json` (ou o `openapi.json` gravado acima). Nenhum deles é dependência do pacote.
+
+- **TypeScript:** [`openapi-typescript`](https://openapi-ts.dev/) gera os tipos, e o [`openapi-fetch`](https://openapi-ts.dev/openapi-fetch/) faz as chamadas tipadas. O `openapi-typescript` 7 precisa do TypeScript 5.x.
+
+  ```bash
+  npm install --save-dev openapi-typescript@7 typescript@5
+  npm install openapi-fetch
+  npx openapi-typescript http://localhost:8000/docs/openapi.json -o src/api.d.ts
+  ```
+
+  ```ts
+  import createClient from 'openapi-fetch';
+  import type { paths } from './api';
+
+  const api = createClient<paths>({ baseUrl: 'http://localhost:8000' });
+  const { data, error } = await api.GET('/api/orders/{id}', { params: { path: { id: '42' } } });
+  ```
+
+- **Kotlin:** [`openapi-generator`](https://openapi-generator.tech/) com o gerador `kotlin`: `npx @openapitools/openapi-generator-cli generate -i openapi.json -g kotlin -o build/api-client` (precisa de Java 11+).
+- **Swift:** [`swift-openapi-generator`](https://github.com/apple/swift-openapi-generator), plugin do SwiftPM que gera o cliente no build a partir do `openapi.json` do pacote, com o `swift-openapi-urlsession` como transporte.
+
 ## Detectar mudanças incompatíveis
 
 `CompatibilityChecker` compara dois documentos e lista remoções de caminhos e operações, cada uma com um `CompatibilityChangeCode` inteiro e estável. Rode no CI contra o documento da última versão publicada:

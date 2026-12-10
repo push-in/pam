@@ -26,6 +26,7 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(OpenApiGenerator::class)]
 #[CoversClass(OpenApiDocs::class)]
 #[CoversClass(CompatibilityChecker::class)]
+#[CoversClass(\Nimbus\OpenApi\ClientGenerator::class)]
 final class OpenApiGeneratorTest extends TestCase
 {
     public function testOpenApiUsesFluentRouteMetadata(): void
@@ -47,7 +48,7 @@ final class OpenApiGeneratorTest extends TestCase
         self::assertSame('2.0.0', self::at($document, 'info', 'version'));
     }
 
-    public function testGeneratesThreeTypedClientSurfaces(): void
+    public function testGeneratesThreeClientStubs(): void
     {
         $app = new App(discoverPackages: false);
         $app->get('/users', static fn (Request $request, Response $response): Response => $response->json([]))
@@ -57,13 +58,100 @@ final class OpenApiGeneratorTest extends TestCase
         self::assertStringContainsString('users_index', $openApi->client(ClientLanguage::TypeScript));
         self::assertStringContainsString('users_index', $openApi->client(ClientLanguage::Kotlin));
         self::assertStringContainsString('users_index', $openApi->client(ClientLanguage::Swift));
+    }
 
-        $app->get('/users/{id}', static fn (Request $request, Response $response): Response => $response->json([]))
-            ->name('users.show');
-        self::assertStringContainsString(
-            'encodeURIComponent(String(id))',
-            OpenApiGenerator::forApp($app)->client(ClientLanguage::TypeScript),
-        );
+    /**
+     * A path parameter is one segment in every language: `/` is `%2F` and a space `%20`
+     * (`1/../../admin` cannot reach another path), and `.` or `..` is refused (#536).
+     */
+    public function testPathParametersStayOneSegment(): void
+    {
+        $clients = self::orderClients();
+
+        self::assertStringContainsString("`/api/orders/\${pathSegment(id)}`", $clients['typescript']);
+        self::assertStringContainsString('encodeURIComponent(text)', $clients['typescript']);
+        self::assertStringContainsString("if (text === '.' || text === '..')", $clients['typescript']);
+
+        self::assertStringContainsString('"/api/orders/${segment(id)}"', $clients['kotlin']);
+        self::assertStringNotContainsString('URLEncoder', $clients['kotlin'], 'Form encoding turns a space into +.');
+        self::assertStringContainsString('c in 0x30..0x39 || c in 0x41..0x5a || c in 0x61..0x7a || c == 0x2d || c == 0x2e || c == 0x5f || c == 0x7e', $clients['kotlin']);
+        self::assertStringContainsString('require(value != "." && value != "..")', $clients['kotlin']);
+
+        self::assertStringContainsString('"/api/orders/" + segment(id)', $clients['swift']);
+        self::assertStringNotContainsString('urlPathAllowed', $clients['swift'], 'It lets "/" through.');
+        self::assertStringContainsString('CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")', $clients['swift']);
+        self::assertStringContainsString('guard value != ".", value != ".."', $clients['swift']);
+    }
+
+    /** An operation with a request body takes `body`; one without does not (#536). */
+    public function testOperationsWithARequestBodyTakeIt(): void
+    {
+        $clients = self::orderClients();
+
+        self::assertStringContainsString("orders_store = (body: unknown) => this.request('POST', `/api/orders`, body);", $clients['typescript']);
+        self::assertStringContainsString("orders_show = (id: string | number) => this.request('GET', `/api/orders/\${pathSegment(id)}`);", $clients['typescript']);
+        self::assertStringContainsString('export type PamApiRequest = (method: string, path: string, body?: unknown) => Promise<unknown>;', $clients['typescript']);
+
+        self::assertStringContainsString('suspend fun orders_store(body: Any?) = request("POST", "/api/orders", body)', $clients['kotlin']);
+        self::assertStringContainsString('suspend fun orders_show(id: String) = request("GET", "/api/orders/${segment(id)}", null)', $clients['kotlin']);
+
+        self::assertStringContainsString('func orders_store(body: (any Encodable)?) async throws -> Any { try await request("POST", "/api/orders", body) }', $clients['swift']);
+        self::assertStringContainsString('func orders_show(id: String) async throws -> Any { try await request("GET", "/api/orders/" + segment(id), nil) }', $clients['swift']);
+    }
+
+    /** The TypeScript stub, run by Node (type stripping): what reaches `request`. */
+    public function testTheTypeScriptStubEncodesWhatItSends(): void
+    {
+        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        if ($node === '' || trim((string) shell_exec(escapeshellarg($node) . ' --experimental-strip-types -e "const x: number = 1; process.stdout.write(String(x))" 2>/dev/null')) !== '1') {
+            self::markTestSkipped('Node with TypeScript type stripping is not available.');
+        }
+        $directory = sys_get_temp_dir() . '/nimbus-openapi-client-' . bin2hex(random_bytes(4));
+        mkdir($directory);
+        try {
+            file_put_contents($directory . '/client.ts', self::orderClients()['typescript']);
+            file_put_contents($directory . '/run.ts', <<<'TS'
+                import { PamApiClient } from './client.ts';
+                const seen: string[] = [];
+                const client = new PamApiClient(async (method, path, body) => { seen.push(`${method} ${path} ${JSON.stringify(body ?? null)}`); return null; });
+                await client.orders_show('1/../../admin');
+                await client.orders_show('a b?c#d%e');
+                await client.orders_show(42);
+                await client.orders_store({ customer: 'Ada' });
+                for (const id of ['.', '..']) {
+                    try { await client.orders_show(id); seen.push(`accepted ${id}`); } catch { seen.push(`refused ${id}`); }
+                }
+                process.stdout.write(seen.join('\n'));
+                TS);
+            $output = (string) shell_exec('cd ' . escapeshellarg($directory) . ' && ' . escapeshellarg($node) . ' --experimental-strip-types --no-warnings run.ts 2>&1');
+        } finally {
+            array_map(unlink(...), glob($directory . '/*') ?: []);
+            rmdir($directory);
+        }
+        self::assertSame(implode("\n", [
+            'GET /api/orders/1%2F..%2F..%2Fadmin null',
+            'GET /api/orders/a%20b%3Fc%23d%25e null',
+            'GET /api/orders/42 null',
+            'POST /api/orders {"customer":"Ada"}',
+            'refused .',
+            'refused ..',
+        ]), $output);
+    }
+
+    /** @return array{typescript: string, kotlin: string, swift: string} */
+    private static function orderClients(): array
+    {
+        $app = new App(discoverPackages: false);
+        $app->post('/api/orders', static fn (Response $response): Response => $response->json([]))
+            ->name('orders.store')->input(UpdateUserRequest::class);
+        $app->get('/api/orders/{id}', static fn (Response $response): Response => $response->json([]))
+            ->name('orders.show');
+        $openApi = OpenApiGenerator::forApp($app);
+        return [
+            'typescript' => $openApi->client(ClientLanguage::TypeScript),
+            'kotlin' => $openApi->client(ClientLanguage::Kotlin),
+            'swift' => $openApi->client(ClientLanguage::Swift),
+        ];
     }
 
     public function testDocsDescribeInputsFromTheHandlerSignature(): void

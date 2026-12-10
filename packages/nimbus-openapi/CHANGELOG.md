@@ -6,6 +6,28 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- The client stubs (`OpenApiGenerator::client()`, `ClientGenerator`) keep each path parameter
+  one path segment. The Swift stub encoded it with `.urlPathAllowed`, which lets `/` through:
+  `orders_show(id: "1/../../admin")` sent the application's credentials to another path. The
+  Kotlin stub used `java.net.URLEncoder` (form encoding: a space became `+`). Now every
+  language percent-encodes all but the RFC 3986 unreserved characters (`/` is `%2F`, a space
+  `%20`) and refuses `.` and `..`, which a URL resolver reads as dot segments.
+
+### Changed
+
+- An operation with a request body (`->input()`) takes a `body` argument, and the `request`
+  function the application passes gets it as a third argument: TypeScript
+  `(method, path, body?) => Promise<unknown>`, Kotlin `suspend (String, String, Any?) -> Any?`,
+  Swift `(String, String, (any Encodable)?) async throws -> Any`. Before, a POST or PUT stub could
+  not send its input. Migration: add the third parameter to your `request` function and pass it
+  on as the request body. The TypeScript stub uses only erasable syntax (Node runs it with type
+  stripping), and the Swift one starts with `import Foundation`.
+- The README and the docs call these minimal client stubs, not typed clients; for types,
+  `docs/nimbus/openapi.md` shows `openapi-typescript` + `openapi-fetch`, `openapi-generator`
+  and `swift-openapi-generator` on `/docs/openapi.json`.
+
 ## 0.8.1 - 2026-12-10
 
 ### Security
