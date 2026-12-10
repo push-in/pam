@@ -46,6 +46,7 @@ public function store(StoreProductRequest $request): ProductResource
 Regras de leitura:
 
 - `GET`, `HEAD` e `DELETE` leem a query string; os outros métodos leem o corpo JSON, `application/x-www-form-urlencoded` ou campos de texto de `multipart/form-data`.
+- No servidor do PAM (`pam start`, `pam dev`), um formulário `multipart/form-data` chega sem corpo cru: o runtime grava os arquivos em disco enquanto o corpo chega e entrega os campos de texto em `$_POST` e os arquivos em `$_FILES`, separados por requisição. O `Input`, o `FormRequest`, o `Nimbus\Http\FormData`, o CSRF (`_token`) e o `_method` leem esses campos, então um formulário com upload valida como um urlencoded. No `TestClient`, que manda o corpo cru, os campos saem do próprio corpo. Os arquivos ficam em `$_FILES`.
 - Campo ausente sem valor padrão é obrigatório, a não ser que o tipo seja nullable.
 - A reflexão roda uma vez por classe e por worker.
 

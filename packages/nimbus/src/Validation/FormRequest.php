@@ -81,10 +81,11 @@ abstract class FormRequest
             );
         }
         $type = strtolower($this->request->getHeader('content-type') ?? '');
+        // A multipart body streamed by PAM's server arrives empty: FormData reads its fields.
         $decoded = match (true) {
-            $this->request->body() === '' => [],
             str_starts_with($type, 'application/x-www-form-urlencoded'),
             str_starts_with($type, 'multipart/form-data') => \Nimbus\Http\FormData::parse($this->request),
+            $this->request->body() === '' => [],
             default => JsonBody::object($this->request),
         };
         // As in Laravel, query parameters are validated with the body (the body wins).
