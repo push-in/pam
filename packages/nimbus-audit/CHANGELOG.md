@@ -6,6 +6,14 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- The secret-name list is the one of nimbus-admin's panel: `AuditLog::SECRET_NAME_PARTS` is
+  `Nimbus\Database\EntityFields::SECRET_NAME_PARTS`, matched by `EntityFields::isSecretName()`,
+  so a name the panel hides is also masked in the log. The list gains `recoverycode`
+  (`two_factor_recovery_codes`). Requires `pushinbr/nimbus` 0.8.9: the release raises the
+  floor to `^0.8.9`.
+
 ## 0.8.4 - 2026-12-10
 
 ### Security
@@ -13,7 +21,7 @@ minor version of `pushinbr/nimbus` it is built for (see
 - The masking of `password*` fields (0.8.3) covers every field whose property or column name
   contains `password`, `passwd`, `pwd`, `secret`, `token`, `apikey`, `privatekey`, `credential`,
   `authorization`, `cookie`, `session`, `jwt`, `csrf`, `xsrf`, `dsn`, `signingkey`,
-  `encryptionkey`, `hmackey`, `accesskey` or `recoverycode` (lowercase, without `_` or `-`):
+  `encryptionkey`, `hmackey` or `accesskey` (lowercase, without `_` or `-`):
   `accessToken`, `refresh_token`, `clientSecret`, `webhook_secret`, `apiKey`, `privateKey`,
   `smtpPassword` and `oauthCredentials` were recorded in clear unless the entity listed them in
   `auditMask()` (CWE-532). Dates and numbers under those names (`tokenExpiresAt`, `tokenCount`)
@@ -23,9 +31,6 @@ minor version of `pushinbr/nimbus` it is built for (see
   is by substring on purpose, so a text `tokenizer` or `secretary` field is masked too
   (`AuditLog::SECRET_NAME_PARTS`). `audit:scrub` applies both rules to the entries already in
   the log.
-- The list is the one of nimbus-admin's panel: `AuditLog::SECRET_NAME_PARTS` is
-  `Nimbus\Database\EntityFields::SECRET_NAME_PARTS`, matched by `EntityFields::isSecretName()`.
-  Requires `pushinbr/nimbus` 0.8.9: the release raises the floor to `^0.8.9`.
 
 ## 0.8.3 - 2026-12-10
 
