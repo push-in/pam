@@ -55,7 +55,11 @@ final class AuditLog
      * `secretary` match too: a text value there is masked, which hides that value but loses no
      * entry, while a missed secret would stay readable in the log for good.
      */
-    public const array SECRET_NAME_PARTS = ['password', 'secret', 'token', 'apikey', 'privatekey', 'credential'];
+    public const array SECRET_NAME_PARTS = [
+        'password', 'passwd', 'pwd', 'secret', 'token', 'apikey', 'privatekey', 'credential',
+        'authorization', 'cookie', 'session', 'jwt', 'csrf', 'xsrf', 'dsn',
+        'signingkey', 'encryptionkey', 'hmackey', 'accesskey',
+    ];
 
     /** How deep masking follows the arrays of a JSON value; anything deeper is masked whole. */
     private const int MAX_NESTED_DEPTH = 32;
@@ -203,7 +207,7 @@ final class AuditLog
      * recorded date) become `***`, and so do the secret-named keys inside recorded JSON,
      * matched by property and column name as `recordChange()` does. Entries written by 0.8.0
      * kept secrets of fields named differently from their column (`passwordHash`), and those
-     * before 0.8.3 the values of other secret-named fields (`passwordResetToken`,
+     * before 0.8.4 the values of other secret-named fields (`passwordResetToken`,
      * `accessToken`, `clientSecret`) and of secret-named keys inside JSON. Idempotent.
      *
      * @param bool $dryRun Count the entries that would change, without writing.
@@ -469,11 +473,16 @@ final class AuditLog
         if (!is_string($value)) {
             return $value;
         }
+        // A UTF-8 byte order mark or invalid UTF-8 would make json_decode() fail, and the
+        // value would then be recorded in clear: read past both.
         $text = ltrim($value);
+        if (str_starts_with($text, "\u{FEFF}")) {
+            $text = ltrim(substr($text, 3));
+        }
         if ($text === '' || ($text[0] !== '{' && $text[0] !== '[')) {
             return $value;
         }
-        $decoded = json_decode($text, true);
+        $decoded = json_decode($text, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
         if (json_last_error() === JSON_ERROR_DEPTH) {
             return self::MASK;
         }

@@ -450,6 +450,87 @@ final class AuditLogTest extends TestCase
         self::assertSame(['changed' => 0, 'scanned' => 2], $log->scrub(), 'Scrubbing again changes nothing.');
     }
 
+    /**
+     * #518: the common credential names outside the first list (key-, session- and
+     * header-shaped ones, the Sentry default denylist) are masked when recorded and scrubbed,
+     * and JSON text with a byte order mark or invalid UTF-8 is still read, so its secret keys
+     * do not slip through in clear. Innocent names next to them stay readable.
+     */
+    public function testCredentialNamesBeyondTheFirstListAndOddJsonTextAreMasked(): void
+    {
+        $log = $this->log();
+        $credential = new AuditedCredential();
+        $credential->id = 14;
+        $values = static fn (string $round): array => [
+            'signingKey' => "SIGNING-{$round}",
+            'encryptionKey' => "ENCKEY-{$round}",
+            'hmacKey' => "HMAC-{$round}",
+            'awsAccessKey' => "AWS-{$round}",
+            'passwd' => "PASSWD-{$round}",
+            'dbPwd' => "PWD-{$round}",
+            'authorization' => "Bearer AUTHZ-{$round}",
+            'sessionId' => "SESSION-{$round}",
+            'cookie' => "COOKIE-{$round}",
+            'jwt' => "JWT-{$round}",
+            'csrf_token' => "CSRF-{$round}",
+            'xsrf' => "XSRF-{$round}",
+            'smtpDsn' => "smtp://user:DSN-{$round}@mail.example.test:587",
+            'bomJson' => "\u{FEFF}{\"password\":\"BOM-{$round}\"}",
+            'badUtf8Json' => "{\"note\":\"caf\xE9\",\"password\":\"UTF-{$round}\"}",
+            'sessionCount' => 2,
+            'author' => 'Ana',
+            'primaryKey' => 'id',
+            'publicKey' => 'ssh-ed25519 AAAA',
+            'oauthProvider' => 'github',
+        ];
+        $expected = [
+            'signingKey' => '***',
+            'encryptionKey' => '***',
+            'hmacKey' => '***',
+            'awsAccessKey' => '***',
+            'passwd' => '***',
+            'dbPwd' => '***',
+            'authorization' => '***',
+            'sessionId' => '***',
+            'cookie' => '***',
+            'jwt' => '***',
+            'csrf_token' => '***',
+            'xsrf' => '***',
+            'smtpDsn' => '***',
+            'bomJson' => '{"password":"***"}',
+            'badUtf8Json' => '{"note":"caf\ufffd","password":"***"}',
+            'sessionCount' => 2,
+            'author' => 'Ana',
+            'primaryKey' => 'id',
+            'publicKey' => 'ssh-ed25519 AAAA',
+            'oauthProvider' => 'github',
+        ];
+
+        $recorded = $log->recordChange(new EntityChange(
+            EntityChangeType::Created,
+            'audited_credential',
+            $credential,
+            [],
+            ['id' => 14, ...$values('RECORD')],
+        ));
+        self::assertIsInt($recorded);
+        self::assertSame(['attributes' => ['id' => 14, ...$expected]], $this->properties()[$recorded]);
+
+        $legacy = $log->write('default', 'updated', 'audited_credential updated', 'audited_credential', '14', [
+            'old' => $values('LEGACY'),
+            'attributes' => ['label' => 'Billing'],
+        ], null);
+        self::assertSame(['changed' => 1, 'scanned' => 2], $log->scrub());
+        $after = $this->properties();
+        self::assertSame(['attributes' => ['id' => 14, ...$expected]], $after[$recorded]);
+        self::assertSame(['old' => $expected, 'attributes' => ['label' => 'Billing']], $after[$legacy]);
+        self::assertDoesNotMatchRegularExpression(
+            '/(SIGNING|ENCKEY|HMAC|AWS|PASSWD|PWD|AUTHZ|SESSION|COOKIE|JWT|CSRF|XSRF|DSN|BOM|UTF)-(RECORD|LEGACY)/',
+            json_encode($after, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
+        );
+        self::assertSame(['changed' => 0, 'scanned' => 2], $log->scrub(), 'Scrubbing again changes nothing.');
+    }
+
     /** #518: nesting deeper than masking follows (or than PHP decodes) hides nothing. */
     public function testDeeplyNestedSecretsAreMaskedWhole(): void
     {
