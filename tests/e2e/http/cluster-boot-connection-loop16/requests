@@ -1,0 +1,8 @@
+GET /
+status 200
+body ok
+
+SCRIPT test.py
+
+LOG
+contains closed a connection to 127.0.0.1:
