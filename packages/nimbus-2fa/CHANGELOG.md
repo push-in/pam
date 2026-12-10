@@ -6,6 +6,17 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- Composer `conflict` with the releases that have published security advisories:
+  `spomky-labs/cbor-php` <3.3.5 and 3.4.0–3.4.2, `web-auth/webauthn-lib` <5.3.13 and
+  5.3.14–5.3.17, and `spomky-labs/otphp` <11.4.5 and 11.5.0–11.5.1. Passkeys decode the
+  client's CBOR before the user is authenticated, so a vulnerable decoder in the lock was
+  reachable by anyone. An application whose lock holds one of them updates it first:
+  `pam composer update web-auth/webauthn-lib -W` for passkeys (with `cbor-php`), and
+  `pam composer require pushinbr/nimbus-2fa -W` for otphp. `composer audit` already flagged
+  them; the conflict holds with the audit off.
+
 ## 0.8.3 - 2026-12-10
 
 ### Added
