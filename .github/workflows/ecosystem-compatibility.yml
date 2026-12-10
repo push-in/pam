@@ -54,7 +54,7 @@ jobs:
             # Exclude split mirrors and non-Composer infrastructure repositories, and
             # plugin repositories before their first release (a new plugin joins
             # config/ecosystem-packages.json with its first published version).
-            grep -Ev '^(pam-native-benchmarks|pam-native-laravel-sync|pam-native-ui-php)$' |
+            grep -Ev '^(pam-native-benchmarks|pam-native-integrity|pam-native-laravel-sync|pam-native-ui-php)$' |
             scripts/ecosystem-compatibility.py inventory
       - id: catalog
         name: Publish the validated matrix
