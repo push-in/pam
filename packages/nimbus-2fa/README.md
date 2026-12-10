@@ -22,6 +22,11 @@ $login = new TwoFactorLogin($pairs, $container->get(TwoFactor::class));
 (new AuthRoutes(tokens: $pairs, extensions: [new TwoFactorRoutes($login)]))->register($app, '/auth');
 ```
 
+For a subject that already has a second factor, adding or removing a passkey and starting TOTP
+need a current factor in the request: a TOTP `code`, a `recovery_code` or a `step_up_token`
+from `POST /two-factor/step-up` (a passkey assertion, single use, bound to the action, 5
+minutes). A stolen access token alone cannot remove the last factor or add another one.
+
 Documentation: [docs/nimbus/dois-fatores.md](https://github.com/push-in/pam/blob/main/docs/nimbus/dois-fatores.md).
 
 ## Evaluated packages
