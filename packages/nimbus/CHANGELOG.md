@@ -11,8 +11,9 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 - `HttpRequest` takes `resolve`, a list of IP addresses to connect to instead of resolving the URL host, so a
   channel can check the destination and connect to exactly what it checked (DNS pinning).
   `CurlHttpClient` applies it with `CURLOPT_RESOLVE` for that request only: the entry leaves curl's DNS cache on
-  the next request, and the request does not reuse a connection the handle opened to other addresses of the same
-  host. The PAM and PSR-18 clients ignore it. `pushinbr/nimbus-notifications-webhook` 0.8.1 uses it against SSRF.
+  the next request. A pinned request opens a connection of its own and closes it after the response, since curl
+  matches reusable connections by host name and port: it never runs over a connection made to other addresses,
+  and no later request inherits its pin. The PAM and PSR-18 clients ignore it. `pushinbr/nimbus-notifications-webhook` 0.8.1 uses it against SSRF.
 - `NotificationDeliveryException` takes an optional `status`, the HTTP status the endpoint answered, so a channel
   can keep it out of the message and still give it to the application's logs.
 

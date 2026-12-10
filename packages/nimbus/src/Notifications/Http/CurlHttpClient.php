@@ -9,19 +9,17 @@ namespace Nimbus\Notifications\Http;
  * so connections stay open between deliveries. curl blocks the worker while it waits.
  *
  * `HttpRequest::$resolve` pins the addresses with `CURLOPT_RESOLVE` for that request only: the
- * entry leaves curl's DNS cache on the next request, and a connection opened to other addresses
- * of the same host and port is not reused for it.
+ * entry leaves curl's DNS cache on the next request. A pinned request also gets a connection of
+ * its own, closed after the response, because curl matches reusable connections by host name and
+ * port, not by address: it never reuses a connection and leaves none for a later request.
  */
 final class CurlHttpClient implements HttpClient
 {
     private const int MAXIMUM_RESPONSE_BYTES = 1_048_576;
-    private const int MAXIMUM_TRACKED_PEERS = 64;
 
     private ?\CurlHandle $handle = null;
     /** @var array<string, true> "host:port" entries this handle added to curl's DNS cache. */
     private array $pinned = [];
-    /** @var array<string, string> Addresses each "host:port" was last requested with ('' when not pinned). */
-    private array $peers = [];
 
     public function __construct()
     {
@@ -78,9 +76,8 @@ final class CurlHttpClient implements HttpClient
     }
 
     /**
-     * Drops the pins of the previous request and pins this one's addresses. A pinned request opens a
-     * new connection unless the last request to its host and port used the same addresses, because
-     * curl matches reusable connections by host name, not by address.
+     * Drops the pins of the previous request and pins this one's addresses on a connection that is
+     * neither reused nor kept.
      *
      * @return array<int, mixed>
      */
@@ -92,28 +89,19 @@ final class CurlHttpClient implements HttpClient
         }
         $this->pinned = [];
         $key = self::hostAndPort($request->url);
-        $fresh = false;
-        if ($key !== null) {
-            $addresses = implode(',', array_map(
-                static fn (string $address): string => str_contains($address, ':') ? "[{$address}]" : $address,
-                $request->resolve,
-            ));
-            if ($addresses !== '') {
-                $entries[] = "{$key}:{$addresses}";
-                $this->pinned[$key] = true;
-                $fresh = ($this->peers[$key] ?? null) !== $addresses;
-            }
-            if (count($this->peers) >= self::MAXIMUM_TRACKED_PEERS && !isset($this->peers[$key])) {
-                $this->peers = [];
-            }
-            $this->peers[$key] = $addresses;
-        }
+        $addresses = implode(',', array_map(
+            static fn (string $address): string => str_contains($address, ':') ? "[{$address}]" : $address,
+            $request->resolve,
+        ));
         $options = [];
+        if ($key !== null && $addresses !== '') {
+            $entries[] = "{$key}:{$addresses}";
+            $this->pinned[$key] = true;
+            $options[CURLOPT_FRESH_CONNECT] = true;
+            $options[CURLOPT_FORBID_REUSE] = true;
+        }
         if ($entries !== []) {
             $options[CURLOPT_RESOLVE] = $entries;
-        }
-        if ($fresh) {
-            $options[CURLOPT_FRESH_CONNECT] = true;
         }
         return $options;
     }

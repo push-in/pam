@@ -42,20 +42,27 @@ final class CurlHttpClientTest extends TestCase
         self::assertSame(['127.0.0.1 POST /close-v4', '[::1] POST /close-v6'], $this->server->requests());
     }
 
-    public function testAPinnedRequestDoesNotReuseAConnectionToAnotherAddress(): void
+    public function testAPinnedRequestNeitherReusesNorLeavesAConnection(): void
     {
         $this->server = new LocalHttpServer('127.0.0.1', '127.0.0.2');
         $client = new CurlHttpClient();
         $url = "http://hooks.invalid:{$this->server->port}";
 
-        $client->send(new HttpRequest('POST', "{$url}/first", resolve: ['127.0.0.1']));
-        $client->send(new HttpRequest('POST', "{$url}/same", resolve: ['127.0.0.1']));
-        $client->send(new HttpRequest('POST', "{$url}/moved", resolve: ['127.0.0.2']));
-
+        // The server keeps these connections alive: only the client decides whether one is reused.
+        foreach ([['127.0.0.1', '/first'], ['127.0.0.2', '/moved'], ['127.0.0.2', '/again'], ['127.0.0.1', '/back']] as [$address, $path]) {
+            self::assertSame(200, $client->send(new HttpRequest('POST', $url . $path, resolve: [$address]))->status);
+        }
         self::assertSame(
-            ['127.0.0.1 POST /first', '127.0.0.1 POST /same', '127.0.0.2 POST /moved'],
+            ['127.0.0.1 POST /first', '127.0.0.2 POST /moved', '127.0.0.2 POST /again', '127.0.0.1 POST /back'],
             $this->server->requests(),
         );
+        try {
+            $client->send(new HttpRequest('POST', "{$url}/unpinned"));
+            self::fail('An unpinned request must not inherit the connection of a pinned one.');
+        } catch (HttpTransportException $failure) {
+            self::assertStringContainsString('resolve', $failure->getMessage());
+        }
+        self::assertCount(4, $this->server->requests());
     }
 
     public function testResolveIsUnusedWhenTheHostIsAnAddress(): void
