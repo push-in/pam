@@ -1,3 +1,8 @@
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -201,6 +206,88 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertEqual(
             workflow.count("certification-runtime-distribution-macos-"), 2
         )
+
+
+@unittest.skipUnless(shutil.which("dpkg-query"), "dpkg-query is not installed")
+class BundleProvenanceTest(unittest.TestCase):
+    """scripts/check-dpkg-provenance.sh against a dpkg database of its own (#354):
+    the PHP bundle takes only unchanged files of installed packages."""
+
+    def setUp(self) -> None:
+        self.directory = Path(tempfile.mkdtemp(prefix="pam-provenance-"))
+        self.addCleanup(shutil.rmtree, self.directory)
+        self.lib = self.directory / "usr/lib/triplet"
+        self.lib.mkdir(parents=True)
+        self.admindir = self.directory / "dpkg"
+        (self.admindir / "info").mkdir(parents=True)
+        (self.admindir / "updates").mkdir()
+        # The multiarch layout of current dpkg: info/<package>:<arch>.list
+        (self.admindir / "info/format").write_text("1\n", encoding="utf-8")
+        packaged = self.lib / "libpackaged.so.1.0"
+        packaged.write_bytes(b"\x7fELF packaged library")
+        (self.lib / "libpackaged.so.1").symlink_to("libpackaged.so.1.0")
+        files = [packaged, self.lib / "libpackaged.so.1"]
+        (self.admindir / "status").write_text(
+            "Package: libpackaged1\nStatus: install ok installed\nPriority: optional\n"
+            "Section: libs\nMaintainer: PAM <pam@example.test>\nArchitecture: amd64\n"
+            "Multi-Arch: same\nVersion: 1.0\nDescription: test library\n\n",
+            encoding="utf-8",
+        )
+        (self.admindir / "info/libpackaged1:amd64.list").write_text(
+            "".join("%s\n" % path for path in files), encoding="utf-8"
+        )
+        (self.admindir / "info/libpackaged1:amd64.md5sums").write_text(
+            "%s  %s\n" % (hashlib.md5(packaged.read_bytes()).hexdigest(), str(packaged).lstrip("/")),
+            encoding="utf-8",
+        )
+
+    def check(self, *paths: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(ROOT / "scripts/check-dpkg-provenance.sh"), *map(str, paths)],
+            env={**os.environ, "DPKG_ADMINDIR": str(self.admindir)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_an_unchanged_packaged_file_and_its_symlink_pass(self) -> None:
+        result = self.check(self.lib / "libpackaged.so.1.0", self.lib / "libpackaged.so.1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stderr)
+
+    def test_a_file_dropped_outside_dpkg_fails_with_its_path(self) -> None:
+        dropped = self.lib / "libpcre2-8.so.0"
+        dropped.write_bytes(b"\x7fELF from a setup step")
+        result = self.check(self.lib / "libpackaged.so.1", dropped)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("%s: not installed by any dpkg package\n" % dropped, result.stderr)
+
+    def test_a_packaged_file_overwritten_fails_with_md5_mismatch(self) -> None:
+        packaged = self.lib / "libpackaged.so.1.0"
+        content = bytearray(packaged.read_bytes())
+        content[-1] ^= 1
+        packaged.write_bytes(bytes(content))
+        result = self.check(self.lib / "libpackaged.so.1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("%s: md5 mismatch with package libpackaged1:amd64" % packaged, result.stderr)
+
+    def test_a_packaged_symlink_to_a_foreign_file_fails_on_the_file(self) -> None:
+        foreign = self.lib / "libpackaged.so.1.9"
+        foreign.write_bytes(b"\x7fELF newer, from elsewhere")
+        (self.lib / "libpackaged.so.1").unlink()
+        (self.lib / "libpackaged.so.1").symlink_to(foreign.name)
+        result = self.check(self.lib / "libpackaged.so.1")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("%s: not installed by any dpkg package\n" % foreign, result.stderr)
+
+    def test_the_release_build_refuses_what_the_check_refuses(self) -> None:
+        bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
+        release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
+        for copied in ('check_provenance "${php_library}"\ncp -L "${php_library}"',
+                       'check_provenance "${library_path}"\n            cp -L "${library_path}"',
+                       'check_provenance "${module_file}"\n    cp "${module_file}"'):
+            self.assertIn(copied, bundle)
+        self.assertIn("PAM_BUNDLE_PROVENANCE=${PAM_BUNDLE_PROVENANCE:-strict}", release)
 
 
 if __name__ == "__main__":
