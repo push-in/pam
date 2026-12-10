@@ -20,10 +20,12 @@
 #     OPENSSLDIR stays Ubuntu's /usr/lib/ssl (CA store, openssl.cnf);
 #   - Kerberos (gssapi_krb5) and p11-kit stay shared (Ubuntu has no archive),
 #     and so does SASL (Ubuntu's archive embeds every plugin and their
-#     database clients, unlike the shared library); libavif and libheif stay
-#     shared too. All of them are loaded lazily on first use
-#     (c/src/static_lazy.c): the avif/heif codec chain (aom, dav1d, x265,
-#     abseil) alone costs ~4 ms of startup, Kerberos, p11-kit and SASL ~0.6 ms.
+#     database clients, unlike the shared library); libavif stays shared too.
+#     All of them are loaded lazily on first use (c/src/static_lazy.c): the
+#     AVIF codec chain (aom, dav1d, gav1, abseil) alone costs ~4 ms of startup,
+#     Kerberos, p11-kit and SASL ~0.6 ms. libheif and its codecs (de265, x265,
+#     numa: 17 MB) are left out: PHP has no HEIF function, so libgd's HEIF
+#     code is never linked, and its security fixes for jammy are ESM-only.
 #
 # Usage:  c/tools/build-static-php.sh            # -> c/third_party/php-static
 #   OUT=dir        output directory (default c/third_party/php-static)
@@ -123,7 +125,7 @@ libjpeg-turbo8-dev libwebp-dev libzstd-dev libgd-dev libtiff-dev libxpm-dev libp
 postgresql-server-dev-14 libnghttp2-dev libidn2-dev librtmp-dev libpsl-dev libssh-dev libldap-dev
 libsasl2-dev libkrb5-dev libgnutls28-dev libdeflate-dev libjbig-dev libimagequant-dev
 libunistring-dev libgcrypt20-dev libgpg-error-dev libxcb1-dev libxau-dev libxdmcp-dev libbsd-dev
-libmd-dev libavif-dev libheif-dev libgmp-dev nettle-dev libp11-kit-dev libtasn1-6-dev
+libmd-dev libavif-dev libgmp-dev nettle-dev libp11-kit-dev libtasn1-6-dev
 libkeyutils-dev comerr-dev"
 
 # Archives linked into `pam`, in dependency order (the link uses a group).
@@ -142,7 +144,7 @@ libbrotlidec.a libbrotlienc.a libbrotlicommon.a libz.a libkeyutils.a libcom_err.
 RUNTIME_SHARED="libgssapi_krb5.so.2 libkrb5.so.3 libk5crypto.so.3 libkrb5support.so.0
 libcom_err.so.2 libkeyutils.so.1 libp11-kit.so.0 libsasl2.so.2"
 # Loaded lazily (dlopen on first call) with their whole dependency closure.
-LAZY_SHARED="libavif.so.13 libheif.so.1"
+LAZY_SHARED="libavif.so.13"
 
 log() { printf '\n== %s (disk free: %s)\n' "$*" "$(df -h --output=avail "$WORK" | tail -n 1 | tr -d ' ')"; }
 nice_make() { nice -n 10 make -j"$JOBS" "$@"; }
@@ -476,10 +478,11 @@ defined() { nm -g --defined-only "$1" 2>/dev/null | awk 'NF == 3 {print $3}' | s
 comm -12 <(defined "$OUT/lib/libargon2.a") <(defined "$OUT/lib/libsodium.a") |
     awk '{print $1, "pam_sodium_" $1}' > "$WORK/sodium-renames.txt"
 objcopy --redefine-syms="$WORK/sodium-renames.txt" "$OUT/lib/libsodium.a"
-# Every avif/heif import of libgd, and every GSS-API, p11-kit and SASL import
-# of the archives, must have a lazy trampoline.
+# Every avif import of libgd, and every GSS-API, p11-kit and SASL import of
+# the archives, must have a lazy trampoline. libgd's heif_* imports have none
+# on purpose (gd_heif.o is never linked; see c/src/static_lazy.c).
 lazy_listed=$(grep -oE 'X\(LAZY_[A-Z0-9]+, [A-Za-z0-9_]+\)' "$repo/c/src/static_lazy.c" | sed 's/.*, //; s/)//' | sort -u)
-lazy_needed=$( (nm -u "$OUT/lib/libgd.a" | awk '$2 ~ /^(avif|heif_)/ {print $2}'
+lazy_needed=$( (nm -u "$OUT/lib/libgd.a" | awk '$2 ~ /^avif/ {print $2}'
     for archive in $ARCHIVES; do nm -u "$OUT/lib/$archive" 2>/dev/null; done |
         awk '$2 ~ /^(gss_|p11_kit_|sasl_)/ {print $2}') | sort -u)
 uncovered=$(comm -13 <(echo "$lazy_listed") <(echo "$lazy_needed"))
@@ -492,7 +495,7 @@ uncovered=$(comm -13 <(echo "$lazy_listed") <(echo "$lazy_needed"))
     echo "STATIC_PHP_VERSION := $PHP_VERSION"
     echo "STATIC_PHP_ARCHIVES :=" $ARCHIVES
     echo "# shared at run time, loaded on first call (c/src/static_lazy.c), never linked"
-    echo "STATIC_PHP_LAZY := libgssapi_krb5.so.2 libp11-kit.so.0 libsasl2.so.2 libavif.so.13 libheif.so.1"
+    echo "STATIC_PHP_LAZY := libgssapi_krb5.so.2 libp11-kit.so.0 libsasl2.so.2 libavif.so.13"
     echo "STATIC_PHP_SYSTEM := -lresolv -lrt -ldl -lpthread -lm"
     echo "STATIC_PHP_TOOLCHAIN := -l:libstdc++.a -l:libgomp.a"
     if [ -n "$PHP_OPT_FLAGS" ]; then
