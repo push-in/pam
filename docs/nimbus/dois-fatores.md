@@ -73,14 +73,38 @@ Todas sob `{caminho da conta}/two-factor` e com o throttle por cliente das rotas
 | `POST /challenge` | não | `challenge_token`, `code` ou `recovery_code` | tokens; `422` código errado; `401` desafio inválido, vencido ou esgotado; `429` sujeito bloqueado |
 | `POST /passkey/options` | não | `challenge_token` | `token` e `options` para `navigator.credentials.get()` |
 | `POST /passkey` | não | `challenge_token`, `passkey_token`, `credential` | tokens |
-| `POST /totp` | sim | — | `201` com `secret`, `otpauth_uri` e `qr_svg` (com bacon/bacon-qr-code); `409` se já ativo |
+| `POST /totp` | sim | fator atual se já houver passkey | `201` com `secret`, `otpauth_uri` e `qr_svg` (com bacon/bacon-qr-code); `409` se já ativo; `403` sem fator atual |
 | `POST /totp/confirm` | sim | `code` | `recovery_codes` (mostrados uma vez) |
 | `POST /totp/disable` | sim | `code` | `204` |
 | `POST /recovery-codes` | sim | `code` | novos `recovery_codes` |
 | `GET /passkeys` | sim | — | lista (`id`, `name`, `created_at`, `last_used_at`, `backed_up`) |
-| `POST /passkeys/options` | sim | — | `token` e `options` para `navigator.credentials.create()` |
+| `POST /passkeys/options` | sim | fator atual se já houver um | `token` e `options` para `navigator.credentials.create()`; `403` sem fator atual |
 | `POST /passkeys` | sim | `token`, `credential`, `name` | `201` com a passkey |
-| `DELETE /passkeys/{id}` | sim | — | `204` |
+| `DELETE /passkeys/{id}` | sim | fator atual | `204`; `403` sem fator atual |
+| `POST /step-up/options` | sim | `action` | `token` e `options` para `navigator.credentials.get()`; `404` sem passkey |
+| `POST /step-up` | sim | `action`, `token`, `credential` | `step_up_token`, `action` e `expires_in` (300); `422` assinatura inválida |
+
+### Trocar fatores pede um fator atual
+
+Desde a 0.8.2, quem já tem um segundo fator precisa provar um fator atual para mudar os fatores: começar o TOTP (`POST /totp`, ação `totp.enroll`), cadastrar passkey (`POST /passkeys/options`, `passkey.add`) e remover passkey (`DELETE /passkeys/{id}`, `passkey.remove`). Sem isso, um token de acesso roubado bastaria para tirar o último fator ou cadastrar o fator de outra pessoa. O primeiro fator continua livre.
+
+O corpo leva um destes campos:
+
+- `code`: código TOTP atual;
+- `recovery_code`: gasta um código de recuperação;
+- `step_up_token`: confirmação com passkey. Peça `POST /step-up/options` com a `action`, assine com `navigator.credentials.get()` e mande o resultado a `POST /step-up`. O token vale para **uma** troca daquela ação, daquele sujeito, por 5 minutos (`TwoFactorRoutes::STEP_UP_SECONDS`).
+
+Sem nenhum deles, a resposta é `403`; com código errado, `422`; com o sujeito bloqueado por códigos errados, `429`. O `DELETE` também leva corpo JSON:
+
+```js
+await fetch(`/auth/two-factor/passkeys/${id}`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ step_up_token: stepUp.step_up_token }),
+});
+```
+
+`(new TwoFactorRoutes($login))->allowFactorChangesWithoutCurrentFactor()` volta ao comportamento de antes. **É inseguro**: só para quem confere um fator atual por conta própria, num middleware dessas rotas.
 
 `credential` é o `PublicKeyCredential` do navegador em JSON (`credential.toJSON()`), como objeto ou string. As `options` vêm no formato JSON do WebAuthn (campos binários em base64url): `PublicKeyCredential.parseCreationOptionsFromJSON()` e `parseRequestOptionsFromJSON()` convertem no navegador.
 

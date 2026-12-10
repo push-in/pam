@@ -237,7 +237,17 @@ final class TwoFactorTest extends TestCase
         $evil = $passkeys->authenticationOptions();
         self::assertNull($passkeys->authenticate($evil['token'], $phishing->get($evil['options'], $authenticator->credentialId)));
 
-        $manager->deleteJson('/auth/two-factor/passkeys/' . $id)->assertNoContent();
+        // Removing the last passkey needs a current factor: a step-up with that passkey (#68).
+        $manager->deleteJson('/auth/two-factor/passkeys/' . $id)->assertForbidden();
+        $stepUp = $manager->postJson('/auth/two-factor/step-up/options', ['action' => TwoFactorRoutes::ACTION_PASSKEY_REMOVE])->assertOk();
+        $stepUpOptions = $stepUp->json('options');
+        self::assertIsArray($stepUpOptions);
+        $stepUpToken = $manager->postJson('/auth/two-factor/step-up', [
+            'action' => TwoFactorRoutes::ACTION_PASSKEY_REMOVE,
+            'token' => $stepUp->json('token'),
+            'credential' => $authenticator->get($stepUpOptions),
+        ])->assertOk()->json('step_up_token');
+        $manager->deleteJson('/auth/two-factor/passkeys/' . $id, ['step_up_token' => $stepUpToken])->assertNoContent();
         $manager->deleteJson('/auth/two-factor/passkeys/' . $id)->assertNotFound();
         self::assertFalse($passkeys->has('user:5'));
     }
