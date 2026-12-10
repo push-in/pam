@@ -139,6 +139,52 @@ final class TwoFactorCredentialKindTest extends TestCase
         new Passkeys($this->store, 'Acme', 'example.test', ['https://example.test'], kind: 'backup');
     }
 
+    /** The constructor holds the restore-key invariants, not only the factory (#537). */
+    public function testTheConstructorHoldsTheRestoreKeyInvariants(): void
+    {
+        $this->open(TwoFactorTestDatabase::create());
+        foreach ([['https://example.test'], [self::APP_ORIGIN, 'https://example.test'], ['android:apk-key-hash:']] as $origins) {
+            try {
+                new Passkeys($this->store, 'Acme', 'example.test', $origins, kind: Passkeys::KIND_RESTORE);
+                self::fail('The constructor accepted restore key origins ' . implode(', ', $origins));
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString('Android app origins', $error->getMessage());
+            }
+        }
+        $restoreKeys = new Passkeys($this->store, 'Acme', 'example.test', [self::APP_ORIGIN],
+            userVerification: 'required', kind: Passkeys::KIND_RESTORE);
+        $options = $restoreKeys->registrationOptions('user:7', 'bia')['options'];
+        self::assertSame('discouraged', $options['authenticatorSelection']['userVerification'] ?? null);
+        self::assertSame('discouraged', $restoreKeys->authenticationOptions()['options']['userVerification'] ?? null);
+        // Passkeys keep the verification they ask for.
+        $passkeys = new Passkeys($this->store, 'Acme', 'example.test', ['https://example.test'], userVerification: 'required');
+        self::assertSame('required', $passkeys->authenticationOptions()['options']['userVerification'] ?? null);
+    }
+
+    public function testDeleteAllRemovesOnlyTheSubjectsCredentialsOfItsKind(): void
+    {
+        $this->open(TwoFactorTestDatabase::create());
+        $passkeys = new Passkeys($this->store, 'Acme', 'example.test', ['https://example.test', self::APP_ORIGIN]);
+        $restoreKeys = Passkeys::forRestoreKeys($this->store, 'Acme', 'example.test', [self::APP_ORIGIN]);
+        foreach ([[$passkeys, 'user:7'], [$restoreKeys, 'user:7'], [$restoreKeys, 'user:7'], [$restoreKeys, 'user:8']] as [$instance, $subject]) {
+            $creation = $instance->registrationOptions($subject, 'name');
+            $instance->register($subject, $creation['token'], (new SoftwareAuthenticator('example.test', self::APP_ORIGIN))->create($creation['options']));
+        }
+
+        self::assertSame(2, $restoreKeys->deleteAll('user:7'));
+        self::assertFalse($restoreKeys->has('user:7'));
+        self::assertTrue($passkeys->has('user:7'), 'The passkey stays.');
+        self::assertTrue($restoreKeys->has('user:8'), 'Another subject keeps its keys.');
+        self::assertSame(0, $restoreKeys->deleteAll('user:7'));
+        self::assertSame(1, $passkeys->deleteAll('user:7'));
+        self::assertSame(0, $passkeys->deleteAll(''));
+
+        $creation = $passkeys->registrationOptions('user:8', 'name');
+        $passkeys->register('user:8', $creation['token'], (new SoftwareAuthenticator('example.test', self::APP_ORIGIN))->create($creation['options']));
+        self::assertSame(2, $this->store->deleteWebauthnCredentials('user:8'), 'Every kind without one.');
+        self::assertSame([], $this->store->db()->select()->from('webauthn_credentials')->fetchAll());
+    }
+
     public function testExistingCredentialsBecomePasskeysAndKeepSigningIn(): void
     {
         // A credential registered on the 0.8 schema (no kind column).

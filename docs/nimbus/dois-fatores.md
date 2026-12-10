@@ -195,7 +195,8 @@ $subject = $restoreKeys->authenticate($options['token'], $credentialJson); // ou
 
 - Cada instância de `Passkeys` só cadastra, lista, apaga e aceita credenciais do seu tipo. A chave de restauração não autentica nas passkeys do login nem completa um `TwoFactorLogin` (que recusa uma instância `restore`), e uma passkey não entra pela rota de restauração.
 - `forRestoreKeys()` aceita só origens de app Android (`android:apk-key-hash:…`), nunca uma origem web, e pede `userVerification: discouraged`.
-- Apague as chaves de restauração do usuário (`$restoreKeys->delete()`) quando ele sair de todos os aparelhos, trocar a senha ou tiver a sessão revogada: um backup antigo não deve entrar depois.
+- Apague as chaves de restauração do usuário quando ele sair de todos os aparelhos, trocar a senha ou tiver a sessão revogada: um backup antigo não deve entrar depois. `$restoreKeys->deleteAll('user:42')` apaga todas as chaves de restauração do sujeito e devolve quantas eram; as passkeys dele ficam.
+- `forRestoreKeys()` é um atalho: `new Passkeys(..., kind: Passkeys::KIND_RESTORE)` aplica as mesmas regras (só origem de app Android e sem verificação do usuário).
 
 ## Uso direto
 

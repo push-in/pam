@@ -138,6 +138,20 @@ final readonly class TwoFactorStore
     }
 
     /** Deletes the expired challenges and returns how many. */
+    /**
+     * Deletes the subject's WebAuthn credentials (`webauthn_credentials`) of one kind
+     * (`Passkeys::KIND_PASSKEY`, `Passkeys::KIND_RESTORE`), or of every kind when null, and
+     * returns how many.
+     */
+    public function deleteWebauthnCredentials(string $subject, ?string $kind = null): int
+    {
+        if ($subject === '') {
+            return 0;
+        }
+        $where = $kind === null ? ['subject' => $subject] : ['subject' => $subject, 'kind' => $kind];
+        return $this->db()->delete('webauthn_credentials', $where)->run();
+    }
+
     public function pruneChallenges(): int
     {
         return $this->db()->delete('two_factor_challenges')->where('expires_at', '<', $this->now())->run();

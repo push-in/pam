@@ -55,9 +55,18 @@ final class Passkeys
 
     private readonly CeremonyStepManagerFactory $ceremonies;
 
+    private readonly string $userVerification;
+
     /**
+     * With `kind: restore` the instance holds the invariants of restore keys whatever the
+     * other arguments say: Android app origins only and no user verification (see
+     * `forRestoreKeys()`).
+     *
      * @param list<string> $allowedOrigins
      * @param positive-int $timeoutMilliseconds
+     *
+     * @throws \InvalidArgumentException When the kind is unknown, or a restore-key origin is not
+     *                                   an Android app origin.
      */
     public function __construct(
         private readonly TwoFactorStore $store,
@@ -66,12 +75,23 @@ final class Passkeys
         array $allowedOrigins,
         private readonly int $timeoutMilliseconds = 60_000,
         private readonly int $ttlSeconds = 300,
-        private readonly string $userVerification = AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_PREFERRED,
+        string $userVerification = AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_PREFERRED,
         private readonly string $kind = self::KIND_PASSKEY,
     ) {
         if ($kind !== self::KIND_PASSKEY && $kind !== self::KIND_RESTORE) {
             throw new \InvalidArgumentException('The credential kind must be passkey or restore.');
         }
+        if ($kind === self::KIND_RESTORE) {
+            // A restore key signs without user verification and lives in the cloud backup:
+            // a web origin would let a page sign in with it (#537).
+            foreach ($allowedOrigins as $origin) {
+                if (!str_starts_with($origin, self::ANDROID_ORIGIN) || strlen($origin) === strlen(self::ANDROID_ORIGIN)) {
+                    throw new \InvalidArgumentException('Restore keys accept only Android app origins (android:apk-key-hash:...).');
+                }
+            }
+            $userVerification = AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_DISCOURAGED;
+        }
+        $this->userVerification = $userVerification;
         if (!class_exists(PublicKeyCredentialCreationOptions::class)) {
             throw new \LogicException('Passkeys require web-auth/webauthn-lib: composer require web-auth/webauthn-lib.');
         }
@@ -106,11 +126,6 @@ final class Passkeys
         int $timeoutMilliseconds = 60_000,
         int $ttlSeconds = 300,
     ): self {
-        foreach ($appOrigins as $origin) {
-            if (!str_starts_with($origin, self::ANDROID_ORIGIN) || strlen($origin) === strlen(self::ANDROID_ORIGIN)) {
-                throw new \InvalidArgumentException('Restore keys accept only Android app origins (android:apk-key-hash:...).');
-            }
-        }
         return new self(
             $store,
             $rpName,
@@ -329,6 +344,16 @@ final class Passkeys
             );
         }
         return $passkeys;
+    }
+
+    /**
+     * Deletes every credential of this kind of the subject (a sign-out everywhere, a password
+     * reset, a revoked session: an old backup's restore key must not sign in later) and returns
+     * how many. Credentials of the other kind stay.
+     */
+    public function deleteAll(string $subject): int
+    {
+        return $this->store->deleteWebauthnCredentials($subject, $this->kind);
     }
 
     public function delete(string $subject, string $id): bool

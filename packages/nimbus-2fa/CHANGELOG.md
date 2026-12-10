@@ -15,7 +15,9 @@ minor version of `pushinbr/nimbus` it is built for (see
   without user verification, kept in the device's cloud backup) completed a two-factor login
   when the passkeys accepted the app's origin, and a second-factor passkey signed in without a
   password on a restore endpoint built with the same `Passkeys`. `TwoFactorLogin` refuses a
-  restore-key instance.
+  restore-key instance. Any `restore` instance, the constructor's included, accepts only
+  Android app origins and asks for no user verification: a restore key never signs in from a
+  web origin.
 
 ### Added
 
@@ -24,6 +26,9 @@ minor version of `pushinbr/nimbus` it is built for (see
   (`android:apk-key-hash:…`) and with `userVerification: discouraged`. `Passkeys::kind()`,
   `Passkeys::KIND_PASSKEY`, `Passkeys::KIND_RESTORE`, and an optional `kind` constructor
   argument (`passkey` by default).
+- `Passkeys::deleteAll($subject)`: deletes the subject's credentials of the instance's kind
+  (restore keys on a sign-out everywhere or a password reset), and
+  `TwoFactorStore::deleteWebauthnCredentials($subject, $kind)` for one kind or all.
 
 ### Upgrade
 
