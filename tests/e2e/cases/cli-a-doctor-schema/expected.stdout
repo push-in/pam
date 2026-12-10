@@ -185,7 +185,7 @@
   "description": "Stable machine-readable output of pam doctor --json. Integer codes are append-only within schema version 1.",
   "properties": {
     "composer": {
-      "description": "The Composer that pam composer runs, against the release floor (PAM-W003). Null when it cannot be inspected; absent from reports before PAM 2.2.31.",
+      "description": "The Composer that pam composer runs, against the release floor (PAM-W003). Null when it cannot be inspected; absent from reports before PAM 2.2.32.",
       "oneOf": [
         {
           "additionalProperties": false,
