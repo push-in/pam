@@ -85,7 +85,9 @@ final class DebugRecorder implements RequestLifecycleObserver
             'path' => $request->path,
             'query' => self::mask($request->query()),
             'headers' => $headers,
-            'body' => self::body($request->body(), $contentType),
+            'body' => $request->body() === '' && self::isMultipart($contentType)
+                ? self::streamedMultipart()
+                : self::body($request->body(), $contentType),
             'status' => $profile?->statusCode,
             'duration_ms' => $profile?->durationMilliseconds,
             'memory_bytes' => $profile?->memoryDeltaBytes,
@@ -256,6 +258,55 @@ final class DebugRecorder implements RequestLifecycleObserver
         // Bracketed names (user[password]) nest as they do in $_POST.
         $pairs = array_map(static fn (string $pair): string => str_replace(['%5B', '%5D'], ['[', ']'], $pair), $pairs);
         return self::mask(self::formFields($pairs) + $files);
+    }
+
+    private static function isMultipart(?string $contentType): bool
+    {
+        return $contentType !== null && strtolower(trim(explode(';', $contentType, 2)[0])) === 'multipart/form-data';
+    }
+
+    /**
+     * A multipart body PAM's server streamed to disk: the request has no raw body, and its
+     * fields and files are this request's $_POST and $_FILES (the runtime restores them around
+     * every fiber switch). Recorded as a buffered multipart body is: fields masked, files as
+     * their name, type and size.
+     *
+     * @return array<array-key, mixed>
+     */
+    private static function streamedMultipart(): array
+    {
+        $files = [];
+        foreach ($_FILES as $field => $upload) {
+            if (is_array($upload)) {
+                $files[$field] = self::uploadedFile($upload['name'] ?? '', $upload['type'] ?? null, $upload['size'] ?? 0);
+            }
+        }
+        return self::mask($_POST + $files);
+    }
+
+    /**
+     * One $_FILES entry, or the tree of a bracketed field (`photos[]`), as name, type and size.
+     *
+     * @return array<array-key, mixed>
+     */
+    private static function uploadedFile(mixed $name, mixed $type, mixed $size): array
+    {
+        if (is_array($name)) {
+            $files = [];
+            foreach ($name as $key => $nested) {
+                $files[$key] = self::uploadedFile(
+                    $nested,
+                    is_array($type) ? ($type[$key] ?? null) : null,
+                    is_array($size) ? ($size[$key] ?? 0) : 0,
+                );
+            }
+            return $files;
+        }
+        return [
+            'file' => is_string($name) ? $name : '',
+            'type' => is_string($type) && $type !== '' ? $type : null,
+            'size' => is_int($size) ? $size : 0,
+        ];
     }
 
     private static function truncate(string $value): string

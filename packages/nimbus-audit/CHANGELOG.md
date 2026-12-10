@@ -6,6 +6,16 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.5 - 2026-12-10
+
+### Security
+
+- The secret-name list is the one of nimbus-admin's panel: `AuditLog::SECRET_NAME_PARTS` is
+  `Nimbus\Database\EntityFields::SECRET_NAME_PARTS`, matched by `EntityFields::isSecretName()`,
+  so a name the panel hides is also masked in the log. The list gains `recoverycode`
+  (`two_factor_recovery_codes`). Requires `pushinbr/nimbus` 0.8.9: the release raises the
+  floor to `^0.8.9`.
+
 ## 0.8.4 - 2026-12-10
 
 ### Security
