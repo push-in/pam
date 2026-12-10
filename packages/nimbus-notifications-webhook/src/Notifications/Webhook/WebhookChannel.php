@@ -202,19 +202,22 @@ final readonly class WebhookChannel implements NotificationChannel
         return $parsed?->getRangeType() === Type::T_PUBLIC;
     }
 
-    /** @return list<string> */
+    /**
+     * The system resolver's IPv4 addresses (`/etc/hosts`, then DNS), which curl tries first, plus
+     * the A and AAAA records of the exact name: the trailing dot keeps the resolver's search
+     * domains out, so `hooks` is not answered with the records of `hooks.lan`.
+     *
+     * @return list<string>
+     */
     private static function lookup(string $host): array
     {
-        $addresses = [];
-        $records = function_exists('dns_get_record') ? @dns_get_record($host, DNS_A | DNS_AAAA) : false;
+        $addresses = @gethostbynamel($host) ?: [];
+        $records = function_exists('dns_get_record') ? @dns_get_record($host . '.', DNS_A | DNS_AAAA) : false;
         foreach (is_array($records) ? $records : [] as $record) {
             $address = $record['ip'] ?? $record['ipv6'] ?? null;
             if (is_string($address)) {
                 $addresses[] = $address;
             }
-        }
-        foreach (@gethostbynamel($host) ?: [] as $address) {
-            $addresses[] = $address;
         }
         return array_values(array_unique($addresses));
     }
