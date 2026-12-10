@@ -61,7 +61,9 @@ fi
 
 log "PHP bundle (shared libphp + extensions)"
 php_bundle=${WORK}/php-bundle
-GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} "${repository_root}/scripts/build-php-bundle.sh" "${php_bundle}"
+# The published runtime takes only unchanged files of installed packages (#354).
+PAM_BUNDLE_PROVENANCE=${PAM_BUNDLE_PROVENANCE:-strict} \
+    GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} "${repository_root}/scripts/build-php-bundle.sh" "${php_bundle}"
 php_include=$(php-config --include-dir)
 
 log "shared build (c/build)"
