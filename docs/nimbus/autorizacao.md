@@ -46,6 +46,8 @@ final readonly class ProductPolicy
 
 Uma policy pode ter seu próprio `before()`. Como a ability sem regra cai nas abilities do token, uma policy também pode exigir um escopo (`$user->can('products:write')`).
 
+**Policies e `define()` decidem sozinhas.** O Gate só confere o escopo do token para a ability que não tem regra (o último passo). Uma policy que confere só o dono (`$product->ownerId === $user->identifier()`) deixa passar qualquer token desse dono, sejam quais forem os escopos dele: um token emitido com `orders:read` edita o produto. Quando a rota aceita tokens de acesso, a policy chama `$user->can('<escopo>')`, como o `update()` acima. É o mesmo desenho do Laravel, em que o `tokenCan()` fica a cargo da policy. Os middlewares `role:` e `role_or_permission:` do nimbus-permission conferem o escopo do token por conta própria ([Permissões](./permissoes.md#middleware)).
+
 ## Nas rotas
 
 ```php
