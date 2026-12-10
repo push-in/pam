@@ -814,7 +814,10 @@ segurança e o que configurar antes de expor a aplicação.
   descritores.
 - Defina body, headers, tempo de leitura e mensagens WebSocket conforme o produto.
 - Rate limiting usa token bucket local por worker; para política global, aplique-a
-  no edge ou em um middleware com storage distribuído.
+  no edge ou em um middleware com storage distribuído. Um cliente IPv6 conta pela
+  rede (`rateLimitIpv6Prefix`, /56 por padrão), porque um provedor entrega a cada
+  cliente uma rede inteira, e não um endereço. Use 64 se cada cliente seu tiver a
+  própria /64 dentro de uma /56 compartilhada, ou 128 para contar por endereço.
 - CORS não substitui autenticação e autorização.
 - Preflight CORS (`OPTIONS` com `Origin` e `Access-Control-Request-Method`): com
   `corsOrigins` configurado, o transporte responde `204` com os headers da política
