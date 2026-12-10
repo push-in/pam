@@ -20,9 +20,14 @@
  * build, where these really are shared libraries.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
+#include <limits.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #ifdef PAMC_STATIC_PHP
 #include "php.h"
@@ -50,6 +55,50 @@ bool pamc_static_extension(const char *name)
         }
     }
     return false;
+}
+
+/*
+ * The install's shared PHP modules: PAM_EXTENSION_DIR, which the launcher
+ * sets and the conf.d files load from, or <root>/lib/php/extensions. False
+ * when neither is known.
+ */
+bool pamc_extension_directory(char *out, size_t size)
+{
+    const char *configured = getenv("PAM_EXTENSION_DIR");
+    if (configured != NULL && configured[0] != '\0') {
+        return (size_t) snprintf(out, size, "%s", configured) < size;
+    }
+    const char *root = pamc_install_root();
+    return root != NULL && (size_t) snprintf(out, size, "%s/lib/php/extensions", root) < size;
+}
+
+/*
+ * Shared PHP modules in the install's extension directory: `name`.so, or any
+ * module when name is NULL. 1 or 0, and -1 when the directory is unknown
+ * (a layout that cannot tell; isolation is then trusted to work).
+ */
+int pamc_install_modules(const char *name)
+{
+    char directory[PATH_MAX];
+    if (!pamc_extension_directory(directory, sizeof directory)) {
+        return -1;
+    }
+    if (name != NULL) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s/%s.so", directory, name);
+        return access(path, R_OK) == 0 ? 1 : 0;
+    }
+    DIR *modules = opendir(directory);
+    if (modules == NULL) {
+        return 0;
+    }
+    int found = 0;
+    for (struct dirent *entry; found == 0 && (entry = readdir(modules)) != NULL;) {
+        size_t length = strlen(entry->d_name);
+        found = length > 3 && strcmp(entry->d_name + length - 3, ".so") == 0;
+    }
+    closedir(modules);
+    return found;
 }
 
 #ifdef PAMC_STATIC_PHP

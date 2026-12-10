@@ -22,6 +22,7 @@ import re
 import shutil
 import signal
 import socket
+import subprocess
 import http.client
 import threading
 import time
@@ -255,10 +256,11 @@ declare(strict_types=1);
 """
 
 
-def isolation_probe(context, root, ini_directory, extra_env=None):
-    """`pam start --php-extension pdo` of the install at `root`, the INI scan
-    as the distribution launcher sets it (conf.d plus PAM_PHP_INI_SCAN_DIR):
-    the worker's disable_functions and the master's output."""
+def isolation_probe(context, root, ini_directory, extra_env=None, extensions=("pdo",)):
+    """`pam start --php-extension pdo` (or each of `extensions`) of the
+    install at `root`, the INI scan as the distribution launcher sets it
+    (conf.d plus PAM_PHP_INI_SCAN_DIR): the worker's disable_functions and
+    the master's output."""
     port = free_port()
     script = temporary_path("isolation-probe.php")
     with open(script, "w") as handle:
@@ -267,8 +269,10 @@ def isolation_probe(context, root, ini_directory, extra_env=None):
     env = {"PAM_TEST_PORT": str(port),
            "PHP_INI_SCAN_DIR": "%s:%s" % (os.path.join(root, "etc", "conf.d"), ini_directory)}
     env.update(extra_env or {})
-    proc = Proc([os.path.join(root, "bin", "pam"), "start", script, "--workers", "1", "--php-extension", "pdo"],
-                env=env, log_name="isolation")
+    argv = [os.path.join(root, "bin", "pam"), "start", script, "--workers", "1"]
+    for extension in extensions:
+        argv += ["--php-extension", extension]
+    proc = Proc(argv, env=env, log_name="isolation")
     context.defer(proc.cleanup)
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -283,6 +287,29 @@ def isolation_probe(context, root, ini_directory, extra_env=None):
             break
         time.sleep(0.05)
     raise AssertionError("the isolation probe did not answer: %s" % proc.log_tail())
+
+
+def built_in_install(context, root):
+    """The install at `root` without a single shared module, like the static
+    and the macOS layouts. Built from links, never by deleting: a dev build's
+    lib and etc are themselves links into the PHP bundle it was built with."""
+    built_in = temporary_path("isolation-built-in")
+    context.defer(lambda: remove(built_in))
+    os.makedirs(os.path.join(built_in, "bin"))
+    shutil.copy2(os.path.join(root, "bin", "pam"), os.path.join(built_in, "bin", "pam"))  # its install root
+    os.symlink(os.path.join(root, "share"), os.path.join(built_in, "share"))
+    if os.path.isdir(os.path.join(root, "libexec")):
+        # the static bundle's bin/pam is a front that execs libexec/pam-engine
+        os.symlink(os.path.join(root, "libexec"), os.path.join(built_in, "libexec"))
+    os.makedirs(os.path.join(built_in, "lib", "php", "extensions"))
+    for name in os.listdir(os.path.join(root, "lib")):
+        if name != "php":
+            os.symlink(os.path.join(root, "lib", name), os.path.join(built_in, "lib", name))
+    os.makedirs(os.path.join(built_in, "etc", "conf.d"))
+    for name in os.listdir(os.path.join(root, "etc")):
+        if name != "conf.d":
+            os.symlink(os.path.join(root, "etc", name), os.path.join(built_in, "etc", name))
+    return built_in
 
 
 @test
@@ -315,27 +342,49 @@ def extension_isolation_warns_when_every_extension_is_built_in(context):
         ensure('"disabled":"curl_init"' in body, "the INI scan must stay on: %s" % body)
 
     # The same install without a single shared module, like the static and
-    # the macOS layouts. Built from links, never by deleting: a dev build's
-    # lib and etc are themselves links into the PHP bundle it was built with.
-    built_in = temporary_path("isolation-built-in")
-    context.defer(lambda: remove(built_in))
-    os.makedirs(os.path.join(built_in, "bin"))
-    shutil.copy2(os.path.join(root, "bin", "pam"), os.path.join(built_in, "bin", "pam"))  # its install root
-    os.symlink(os.path.join(root, "share"), os.path.join(built_in, "share"))
-    if os.path.isdir(os.path.join(root, "libexec")):
-        # the static bundle's bin/pam is a front that execs libexec/pam-engine
-        os.symlink(os.path.join(root, "libexec"), os.path.join(built_in, "libexec"))
-    os.makedirs(os.path.join(built_in, "lib", "php", "extensions"))
-    for name in os.listdir(os.path.join(root, "lib")):
-        if name != "php":
-            os.symlink(os.path.join(root, "lib", name), os.path.join(built_in, "lib", name))
-    os.makedirs(os.path.join(built_in, "etc", "conf.d"))
-    for name in os.listdir(os.path.join(root, "etc")):
-        if name != "conf.d":
-            os.symlink(os.path.join(root, "etc", name), os.path.join(built_in, "etc", name))
+    # the macOS layouts.
+    built_in = built_in_install(context, root)
     body, log = isolation_probe(context, built_in, hardening)
     ensure("[PAM-W001]" in log and "has no effect on this build" in log, "no PAM-W001 on a built-in build: %s" % log)
     ensure('"disabled":"curl_init"' in body, "the INI scan must stay on when nothing can be isolated: %s" % body)
+
+
+@test
+def extension_isolation_loads_no_module_from_outside_a_built_in_install(context):
+    # #478: PHP's compiled extension_dir in the static Linux x86_64 build is
+    # the distribution's /usr/lib/php/<api>, so `--php-extension NAME` loaded
+    # the machine's php8.5-* module, built for another PHP, right after
+    # PAM-W001 said the option had no effect. A name that is neither built in
+    # nor a module of the install is not passed to PHP, and PAM-W001 names
+    # it. Here a PAM_PHP_INI_SCAN_DIR file points extension_dir at a foreign
+    # directory holding NAME.so, which is not a module: PHP would warn while
+    # loading it.
+    root = os.path.dirname(os.path.dirname(os.path.realpath(lib.BIN)))
+    built_in = built_in_install(context, root)
+    foreign = temporary_path("isolation-foreign")
+    os.makedirs(os.path.join(foreign, "modules"))
+    context.defer(lambda: remove(foreign))
+    with open(os.path.join(foreign, "modules", "pamforeign.so"), "w") as handle:
+        handle.write("not a PHP module\n")
+    with open(os.path.join(foreign, "foreign.ini"), "w") as handle:
+        handle.write("extension_dir=%s\n" % os.path.join(foreign, "modules"))
+    body, log = isolation_probe(context, built_in, foreign, extensions=("pamforeign",))
+    ensure("[PAM-W001]" in log and "ignored (not a module of this install): pamforeign" in log,
+           "PAM-W001 must name the ignored extension: %s" % log)
+    ensure("pamforeign.so" not in log and "Unable to load" not in log,
+           "PHP was asked to load a module from outside the install: %s" % log)
+    ensure(body.startswith("{"), "the worker must serve: %s" % body)
+
+    # Without a php.ini, scan file or -d of its own, PHP's extension_dir stays
+    # inside the install (a static bundle's front runs its own libexec).
+    process = subprocess.run([os.path.join(built_in, "bin", "pam"), "-r", 'echo ini_get("extension_dir");'],
+                             env=dict(os.environ, PHP_INI_SCAN_DIR="", NO_COLOR="1"),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    directory = text(process.stdout).strip()
+    eq(process.returncode, 0, "pam -r: %s" % text(process.stderr))
+    ensure(any(directory == os.path.join(install, "lib", "php", "extensions")
+               for install in (built_in, os.path.realpath(built_in), root)),
+           "extension_dir must stay inside the install, got %r" % directory)
 
 
 def queued_response(port, path):

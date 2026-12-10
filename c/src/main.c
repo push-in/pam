@@ -236,7 +236,8 @@ int pamc_fail(pamc_error_kind kind, const char *format, ...)
 static const char *const warning_fix[] = {
     [PAMC_W_EXTENSION_ISOLATION] = "Drop --php-extension, --isolate-php-extensions and the extension profile on this "
                                    "build, and harden workers with disable_functions in an .ini file of "
-                                   "PAM_PHP_INI_SCAN_DIR (docs/process-manager.md).",
+                                   "PAM_PHP_INI_SCAN_DIR (docs/process-manager.md). A module pam does not ship "
+                                   "loads only by an explicit extension= line there.",
     [PAMC_W_IO_THREADS] = "Unset PAM_IO_THREADS. For blocking calls keep requestTimeoutMs short, run enough workers "
                           "and move long work to a queue (docs/production.md).",
 };
