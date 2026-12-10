@@ -746,6 +746,21 @@ static int run_tooling(char **arguments, int argument_count)
 
 #endif /* !PAMC_FRONT */
 
+/* pam --version; --verbose adds where the install keeps the licenses of the
+ * software it bundles (share/pam/THIRD-PARTY-NOTICES, card #533). */
+static int print_version(bool verbose)
+{
+    printf("pam %s\n", PAMC_VERSION);
+    if (verbose) {
+        const char *root = pamc_install_root();
+        char notices[PATH_MAX];
+        snprintf(notices, sizeof notices, "%s/share/pam/THIRD-PARTY-NOTICES", root == NULL ? "." : root);
+        printf("license: Apache-2.0\nthird-party notices: %s%s\n", notices,
+               access(notices, R_OK) == 0 ? "" : " (missing from this install)");
+    }
+    return 0;
+}
+
 #ifdef PAMC_FRONT
 static int exec_engine(char **argv)
 {
@@ -790,8 +805,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(command, "--version") == 0 || strcmp(command, "-V") == 0) {
-        printf("pam %s\n", PAMC_VERSION);
-        return 0;
+        return print_version(index + 1 < argc && strcmp(argv[index + 1], "--verbose") == 0);
     }
     /* engine flags (-r, -n, -c, -d, -f, -) are parsed by the engine before any
      * project command lookup: never answer them here */
@@ -903,8 +917,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(command, "--version") == 0 || strcmp(command, "-V") == 0) {
-        printf("pam %s\n", PAMC_VERSION);
-        return 0;
+        return print_version(index + 1 < argc && strcmp(argv[index + 1], "--verbose") == 0);
     }
     if (strcmp(command, "-r") == 0) {
         if (index + 1 >= argc) {

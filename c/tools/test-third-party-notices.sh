@@ -125,6 +125,14 @@ printf '%s\n' 'deb libphp8.5-embed_8.5.13-1+ubuntu22.04.1+deb.sury.org+1_arm64.d
 run || fail "the shared fixture was refused"
 grep -qxF 'PHP 8.5.13-1+ubuntu22.04.1+deb.sury.org+1' "$work/NOTICES" || fail "no PHP package version"
 grep -qxF 'PHP PACKAGE COPYRIGHT' "$work/NOTICES" || fail "no PHP package copyright"
+# A library unpacked outside dpkg has no package to name its version: an
+# error, unless the caller accepts it.
+printf '%s\n' 'so libphp.so' > "$work/used.txt"
+refused "a component without a version" "'PHP' has no version"
+bash "$script" --components "$work/components.tsv" --used "$work/used.txt" --docroot "$work/host" \
+    --unknown-version-ok --out "$work/NOTICES" 2>/dev/null || fail "--unknown-version-ok was refused"
+grep -qxF 'PHP (version not recorded)' "$work/NOTICES" || fail "no unknown-version marker"
+printf '%s\n' 'deb libphp8.5-embed_8.5.13-1+ubuntu22.04.1+deb.sury.org+1_arm64.deb' 'so libphp.so' > "$work/used.txt"
 rm "$work/host/usr/share/doc/libphp8.5-embed/copyright"
 refused "a text none of the alternatives has" "no source tarball php-*.tar.xz in $work/src"
 

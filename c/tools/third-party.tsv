@@ -3,33 +3,33 @@
 # fields). A build that uses anything no line claims fails: add the line, with
 # the license text's location, together with the dependency.
 # name	SPDX	match	texts	version
-PHP	PHP-3.01	src:php-*.tar.xz a:libphp.a so:libphp.so deb:libphp8.*-embed_*	src:php-*.tar.xz:LICENSE|doc:libphp8.*-embed	-
+PHP	PHP-3.01	src:php-*.tar.xz a:libphp.a so:libphp.so deb:libphp8.*-embed_* deb:php8.*-*_*	src:php-*.tar.xz:LICENSE|doc:libphp8.*-embed|doc:php8.*-common	-
 PCRE2	BSD-3-Clause WITH PCRE2-exception	src:pcre2-*.tar.bz2 a:libpcre2-8.a so:libpcre2-8.so.* deb:libpcre2-8-0_*	src:pcre2-*.tar.bz2:LICENCE.md|doc:libpcre2-8-0	-
 Oniguruma	BSD-2-Clause	src:onig-*.tar.gz deb:libonig-dev_* deb:libonig5_* a:libonig.a so:libonig.so.*	src:onig-*.tar.gz:COPYING|doc:libonig5|doc:libonig-dev	-
 libxslt	MIT	src:libxslt_* deb:libxslt1-dev_* deb:libxslt1.1_* a:libxslt.a a:libexslt.a so:libxslt.so.* so:libexslt.so.*	src:libxslt_*.orig.tar.gz:Copyright|doc:libxslt1.1|doc:libxslt1-dev	-
-libzip	BSD-3-Clause	src:libzip-*.tar.xz deb:libzip4_* a:libzip.a so:libzip.so.*	src:libzip-*.tar.xz:LICENSE|doc:libzip4	-
+libzip	BSD-3-Clause	src:libzip-*.tar.xz deb:libzip[0-9]*_* a:libzip.a so:libzip.so.*	src:libzip-*.tar.xz:LICENSE|doc:libzip[0-9]*	-
 OpenSSL	Apache-2.0	src:openssl-*.tar.gz a:libssl.a a:libcrypto.a	src:openssl-*.tar.gz:LICENSE.txt	-
-OpenSSL (Ubuntu package)	Apache-2.0	deb:libssl-dev_* deb:libssl3_* so:libssl.so.* so:libcrypto.so.*	doc:libssl3|doc:libssl-dev	-
-libgd	GD	src:libgd2_* a:libgd.a so:libgd.so.*	src:libgd2_*.orig.tar.gz:COPYING	-
-libavif	BSD-2-Clause	src:v*.tar.gz so:libavif.so.*	src:v*.tar.gz:LICENSE	-
-libaom	BSD-2-Clause AND LicenseRef-AOM-Patent-License-1.0	src:libaom-*.tar.gz	src:libaom-*.tar.gz:LICENSE src:libaom-*.tar.gz:PATENTS	-
-dav1d	BSD-2-Clause	src:dav1d-*.tar.xz	src:dav1d-*.tar.xz:COPYING	-
-ICU	ICU	deb:libicu-dev_* deb:libicu70_* a:libicu*.a so:libicu*.so.*	doc:libicu-dev|doc:libicu70	-
-libxml2	MIT	deb:libxml2-dev_* deb:libxml2_* a:libxml2.a so:libxml2.so.*	doc:libxml2-dev|doc:libxml2	-
-libcurl	curl	deb:libcurl4-openssl-dev_* deb:libcurl4_* a:libcurl.a so:libcurl.so.*	doc:libcurl4-openssl-dev|doc:libcurl4	-
+OpenSSL (Ubuntu package)	Apache-2.0	deb:libssl-dev_* deb:libssl3*_* so:libssl.so.* so:libcrypto.so.*	doc:libssl3*|doc:libssl-dev	-
+libgd	GD	src:libgd2_* a:libgd.a so:libgd.so.* deb:libgd3_*	src:libgd2_*.orig.tar.gz:COPYING|doc:libgd3	-
+libavif	BSD-2-Clause	src:v*.tar.gz so:libavif.so.* deb:libavif13_*	src:v*.tar.gz:LICENSE|doc:libavif13	-
+libaom	BSD-2-Clause AND LicenseRef-AOM-Patent-License-1.0	src:libaom-*.tar.gz deb:libaom3_* so:libaom.so.*	src:libaom-*.tar.gz:LICENSE|doc:libaom3 src:libaom-*.tar.gz:PATENTS|doc:libaom3	-
+dav1d	BSD-2-Clause	src:dav1d-*.tar.xz deb:libdav1d5_* so:libdav1d.so.*	src:dav1d-*.tar.xz:COPYING|doc:libdav1d5	-
+ICU	ICU	deb:libicu-dev_* deb:libicu[0-9]*_* a:libicu*.a so:libicu*.so.*	doc:libicu-dev|doc:libicu[0-9]*	-
+libxml2	MIT	deb:libxml2-dev_* deb:libxml2_* deb:libxml2-[0-9]*_* a:libxml2.a so:libxml2.so.*	doc:libxml2-dev|doc:libxml2|doc:libxml2-[0-9]*	-
+libcurl	curl	deb:libcurl4-openssl-dev_* deb:libcurl4_* deb:libcurl4t64_* a:libcurl.a so:libcurl.so.*	doc:libcurl4-openssl-dev|doc:libcurl4*	-
 nghttp2	MIT	deb:libnghttp2-dev_* deb:libnghttp2-14_* a:libnghttp2.a so:libnghttp2.so.* dir:c/third_party/nghttp2	doc:libnghttp2-dev|doc:libnghttp2-14|repo:c/third_party/nghttp2/COPYING	define:c/third_party/nghttp2/nghttp2/nghttp2ver.h:NGHTTP2_VERSION
 nghttp3	MIT	dir:c/third_party/nghttp3	repo:c/third_party/nghttp3/COPYING	define:c/third_party/nghttp3/lib/includes/nghttp3/version.h:NGHTTP3_VERSION
 ngtcp2	MIT	dir:c/third_party/ngtcp2	repo:c/third_party/ngtcp2/COPYING	define:c/third_party/ngtcp2/lib/includes/ngtcp2/version.h:NGTCP2_VERSION
 librtmp	LGPL-2.1-or-later	deb:librtmp-dev_* deb:librtmp1_* a:librtmp.a so:librtmp.so.*	doc:librtmp-dev|doc:librtmp1	-
 libssh	LGPL-2.1-or-later	deb:libssh-dev_* deb:libssh-4_* a:libssh.a so:libssh.so.*	doc:libssh-dev|doc:libssh-4	-
-libpsl	MIT	deb:libpsl-dev_* deb:libpsl5_* a:libpsl.a so:libpsl.so.*	doc:libpsl-dev|doc:libpsl5	-
-OpenLDAP	OLDAP-2.8	deb:libldap-dev_* deb:libldap-2.5-0_* a:libldap.a a:liblber.a so:libldap*.so.* so:liblber*.so.*	doc:libldap-dev|doc:libldap-2.5-0	-
-GnuTLS	LGPL-2.1-or-later	deb:libgnutls28-dev_* deb:libgnutls30_* a:libgnutls.a so:libgnutls.so.*	doc:libgnutls28-dev|doc:libgnutls30	-
-Nettle	LGPL-3.0-or-later OR GPL-2.0-or-later	deb:nettle-dev_* deb:libnettle8_* deb:libhogweed6_* a:libnettle.a a:libhogweed.a so:libnettle.so.* so:libhogweed.so.*	doc:nettle-dev|doc:libnettle8	-
+libpsl	MIT	deb:libpsl-dev_* deb:libpsl5*_* a:libpsl.a so:libpsl.so.*	doc:libpsl-dev|doc:libpsl5*	-
+OpenLDAP	OLDAP-2.8	deb:libldap-dev_* deb:libldap-2.5-0_* deb:libldap2_* a:libldap.a a:liblber.a so:libldap*.so.* so:liblber*.so.*	doc:libldap-dev|doc:libldap-2.5-0|doc:libldap2	-
+GnuTLS	LGPL-2.1-or-later	deb:libgnutls28-dev_* deb:libgnutls30*_* a:libgnutls.a so:libgnutls.so.*	doc:libgnutls28-dev|doc:libgnutls30*	-
+Nettle	LGPL-3.0-or-later OR GPL-2.0-or-later	deb:nettle-dev_* deb:libnettle8*_* deb:libhogweed6*_* a:libnettle.a a:libhogweed.a so:libnettle.so.* so:libhogweed.so.*	doc:nettle-dev|doc:libnettle8*	-
 GMP	LGPL-3.0-or-later OR GPL-2.0-or-later	deb:libgmp-dev_* deb:libgmp10_* a:libgmp.a so:libgmp.so.*	doc:libgmp-dev|doc:libgmp10	-
 libtasn1	LGPL-2.1-or-later	deb:libtasn1-6-dev_* deb:libtasn1-6_* a:libtasn1.a so:libtasn1.so.*	doc:libtasn1-6-dev|doc:libtasn1-6	-
 libidn2	LGPL-3.0-or-later OR GPL-2.0-or-later	deb:libidn2-dev_* deb:libidn2-0_* a:libidn2.a so:libidn2.so.*	doc:libidn2-dev|doc:libidn2-0	-
-libunistring	LGPL-3.0-or-later OR GPL-2.0-or-later	deb:libunistring-dev_* deb:libunistring2_* a:libunistring.a so:libunistring.so.*	doc:libunistring-dev|doc:libunistring2	-
+libunistring	LGPL-3.0-or-later OR GPL-2.0-or-later	deb:libunistring-dev_* deb:libunistring[0-9]*_* a:libunistring.a so:libunistring.so.*	doc:libunistring-dev|doc:libunistring[0-9]*	-
 PostgreSQL client library	PostgreSQL	deb:libpq-dev_* deb:libpq5_* deb:postgresql-server-dev-*_* a:libpq.a a:libpgcommon_shlib.a a:libpgport_shlib.a so:libpq.so.*	doc:libpq-dev|doc:libpq5	-
 libimagequant	GPL-3.0-or-later	deb:libimagequant-dev_* deb:libimagequant0_* a:libimagequant.a so:libimagequant.so.*	doc:libimagequant-dev|doc:libimagequant0	-
 libXpm	MIT	deb:libxpm-dev_* deb:libxpm4_* a:libXpm.a so:libXpm.so.*	doc:libxpm-dev|doc:libxpm4	-
@@ -40,12 +40,12 @@ libXau	MIT-open-group	deb:libxau-dev_* deb:libxau6_* a:libXau.a so:libXau.so.*	d
 libXdmcp	MIT-open-group	deb:libxdmcp-dev_* deb:libxdmcp6_* a:libXdmcp.a so:libXdmcp.so.*	doc:libxdmcp-dev|doc:libxdmcp6	-
 libbsd	NOASSERTION	deb:libbsd-dev_* deb:libbsd0_* a:libbsd.a so:libbsd.so.*	doc:libbsd-dev|doc:libbsd0	-
 libmd	NOASSERTION	deb:libmd-dev_* deb:libmd0_* a:libmd.a so:libmd.so.*	doc:libmd-dev|doc:libmd0	-
-LibTIFF	libtiff	deb:libtiff-dev_* deb:libtiff5_* a:libtiff.a so:libtiff.so.*	doc:libtiff-dev|doc:libtiff5	-
+LibTIFF	libtiff	deb:libtiff-dev_* deb:libtiff[0-9]*_* a:libtiff.a so:libtiff.so.*	doc:libtiff-dev|doc:libtiff[0-9]*	-
 JBIG-KIT	GPL-2.0-or-later	deb:libjbig-dev_* deb:libjbig0_* a:libjbig.a so:libjbig.so.*	doc:libjbig-dev|doc:libjbig0	-
 libdeflate	MIT	deb:libdeflate-dev_* deb:libdeflate0_* a:libdeflate.a so:libdeflate.so.*	doc:libdeflate-dev|doc:libdeflate0	-
-libwebp	BSD-3-Clause	deb:libwebp-dev_* deb:libwebp7_* deb:libwebpdemux2_* deb:libwebpmux3_* a:libwebp.a so:libwebp*.so.*	doc:libwebp-dev|doc:libwebp7	-
+libwebp	BSD-3-Clause	deb:libwebp-dev_* deb:libwebp7_* deb:libwebpdemux2_* deb:libwebpmux3_* deb:libsharpyuv0_* a:libwebp.a so:libwebp*.so.* so:libsharpyuv.so.*	doc:libwebp-dev|doc:libwebp7	-
 libjpeg-turbo	IJG AND BSD-3-Clause AND Zlib	deb:libjpeg-turbo8-dev_* deb:libjpeg-turbo8_* a:libjpeg.a so:libjpeg.so.*	doc:libjpeg-turbo8-dev|doc:libjpeg-turbo8	-
-libpng	libpng-2.0	deb:libpng-dev_* deb:libpng16-16_* a:libpng16.a so:libpng16.so.*	doc:libpng-dev|doc:libpng16-16	-
+libpng	libpng-2.0	deb:libpng-dev_* deb:libpng16-16*_* a:libpng16.a so:libpng16.so.*	doc:libpng-dev|doc:libpng16-16*	-
 Fontconfig	NOASSERTION	deb:libfontconfig-dev_* deb:libfontconfig1_* a:libfontconfig.a so:libfontconfig.so.*	doc:libfontconfig-dev|doc:libfontconfig1	-
 FreeType	FTL OR GPL-2.0-or-later	deb:libfreetype-dev_* deb:libfreetype6_* a:libfreetype.a so:libfreetype.so.*	doc:libfreetype-dev|doc:libfreetype6	-
 Expat	MIT	deb:libexpat1-dev_* deb:libexpat1_* a:libexpat.a so:libexpat.so.*	doc:libexpat1-dev|doc:libexpat1	-
@@ -67,3 +67,12 @@ MIT Kerberos	NOASSERTION	deb:libkrb5-dev_* deb:libkrb5-3_* deb:libgssapi-krb5-2_
 Cyrus SASL	NOASSERTION	deb:libsasl2-dev_* deb:libsasl2-2_* so:libsasl2.so.*	doc:libsasl2-dev|doc:libsasl2-2	-
 p11-kit	BSD-3-Clause	deb:libp11-kit-dev_* deb:libp11-kit0_* so:libp11-kit.so.*	doc:libp11-kit-dev|doc:libp11-kit0	-
 GCC runtime libraries	GPL-3.0-or-later WITH GCC-exception-3.1	a:libstdc++.a a:libgomp.a so:libstdc++.so.* so:libgcc_s.so.* so:libgomp.so.* deb:libstdc++-*-dev_* deb:libgcc-*-dev_* deb:libstdc++6_* deb:libgcc-s1_* deb:libgomp1_*	doc:libstdc++6|doc:libgcc-s1|doc:libstdc++-*-dev|doc:libgcc-*-dev	-
+libheif	LGPL-3.0-or-later	deb:libheif1_* so:libheif.so.*	doc:libheif1	-
+libde265	LGPL-3.0-or-later	deb:libde265-0_* so:libde265.so.*	doc:libde265-0	-
+x265	GPL-2.0-or-later	deb:libx265-199_* so:libx265.so.*	doc:libx265-199	-
+libnuma	LGPL-2.1-only	deb:libnuma1_* so:libnuma.so.*	doc:libnuma1	-
+libgav1	Apache-2.0	deb:libgav1-0_* so:libgav1.so.*	doc:libgav1-0	-
+libyuv	BSD-3-Clause	deb:libyuv0_* so:libyuv.so.*	doc:libyuv0	-
+Abseil	Apache-2.0	deb:libabsl20210324_* so:libabsl_*.so.*	doc:libabsl20210324	-
+libssh2	BSD-3-Clause	deb:libssh2-1*_* so:libssh2.so.*	doc:libssh2-1*	-
+LERC	Apache-2.0	deb:liblerc4_* so:libLerc.so.*	doc:liblerc4	-

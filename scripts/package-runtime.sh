@@ -14,6 +14,8 @@
 #     share/pam/runtime       the runtime prelude, catalog.json, ios-runtimes.json
 #     share/pam/native        the pinned PAM Native SDK (./pam-native checkout)
 #     share/pam/install.sh, share/pam/update-authority.json   self-update
+#     THIRD-PARTY-NOTICES     what the archive includes and its licenses (also
+#                             share/pam/, where `pam --version` points)
 #
 # <build-directory> is c/build (shared), c/build-static or c/build-pgo: the
 # layout `make` leaves there (with links into the checkout) is copied with
@@ -39,7 +41,8 @@ test -x "${build_directory}/bin/pam" || {
     exit 66
 }
 for required in lib etc share/pam/cli/bin/pam-cli.php share/pam/cli-text/catalog-json \
-    share/pam/runtime/bootstrap.php share/pam/install.sh share/pam/update-authority.json; do
+    share/pam/runtime/bootstrap.php share/pam/install.sh share/pam/update-authority.json \
+    share/pam/THIRD-PARTY-NOTICES; do
     test -e "${build_directory}/${required}" || {
         echo "The C build layout is incomplete (run make): ${build_directory}/${required}" >&2
         exit 66
@@ -86,7 +89,7 @@ for part in bin src schemas templates; do
 done
 cp -RL "${build_directory}/share/pam/cli-text" "${package_root}/share/pam/cli-text"
 cp -L "${build_directory}/share/pam/install.sh" "${build_directory}/share/pam/update-authority.json" \
-    "${package_root}/share/pam/"
+    "${build_directory}/share/pam/THIRD-PARTY-NOTICES" "${package_root}/share/pam/"
 # The cli-text files must stay newer than the PHP sources they were rendered
 # from (cli_text.c falls back to PHP otherwise): copy preserves nothing, so
 # touch them after the sources.
@@ -157,6 +160,7 @@ if find "${package_root}" ! -type f ! -type d -print -quit | grep -q .; then
 fi
 
 cp "${repository_root}/LICENSE" "${repository_root}/LICENSING.md" "${repository_root}/README.md" "${package_root}/"
+cp "${package_root}/share/pam/THIRD-PARTY-NOTICES" "${package_root}/THIRD-PARTY-NOTICES"
 tar -C "${output_directory}" -czf "${output_directory}/${package}.tar.gz" "${package}"
 (
     cd "${output_directory}"

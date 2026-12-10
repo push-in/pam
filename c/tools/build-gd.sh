@@ -7,6 +7,8 @@
 #                                        (c/tools/build-static-php.sh)
 #   c/tools/build-gd.sh shared <prefix>  libgd.so.3 + libavif.so.16 (the shared
 #                                        aarch64 bundle, scripts/build-php-bundle.sh)
+# Both builds also leave <prefix>/third-party/: used.txt and the source
+# tarballs, for THIRD-PARTY-NOTICES.
 #
 # jammy's libavif 0.9.3 (CVE-2025-48174/-48175), libaom, dav1d and libheif get
 # security fixes only through Ubuntu Pro, and no repository offers a newer
@@ -194,4 +196,14 @@ if [ "$mode" = shared ]; then
 fi
 rm -rf "$codecs" "$WORK/dav1d-$DAV1D_VERSION" "$WORK/libaom-$AOM_VERSION" "$WORK/libavif-$AVIF_VERSION" \
     "$WORK"/build-{aom,avif} "$WORK/libgd-$GD_VERSION"
+# For THIRD-PARTY-NOTICES (scripts/third-party-notices.sh): what this prefix
+# was built from, with the tarballs their license texts come from, since WORK
+# may go away before the bundle is assembled.
+mkdir -p "$prefix/third-party/sources"
+: > "$prefix/third-party/used.txt"
+for file in "libgd2_$GD_VERSION.orig.tar.gz" "libgd2_$GD_VERSION-$GD_UBUNTU.debian.tar.xz" \
+    "v$AVIF_VERSION.tar.gz" "libaom-$AOM_VERSION.tar.gz" "dav1d-$DAV1D_VERSION.tar.xz"; do
+    cp "$SRC/$file" "$prefix/third-party/sources/$file"
+    echo "src $file" >> "$prefix/third-party/used.txt"
+done
 log "done: $prefix/lib"

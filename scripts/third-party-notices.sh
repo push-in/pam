@@ -22,6 +22,8 @@
 #   --docroot     a root whose usr/share/doc/PACKAGE/copyright holds a doc:
 #                 text; repeat it to search several roots in order
 #   --repo        the checkout repo: texts are relative to (default: this one)
+#   --unknown-version-ok  a component no package or source names a version for
+#                 (a library unpacked outside dpkg) says so instead of failing
 set -euo pipefail
 
 components=
@@ -29,6 +31,7 @@ used=
 out=
 sources=
 docroots=()
+unknown_version_ok=
 repo=$(cd "$(dirname "$0")/.." && pwd)
 while [ "$#" -gt 0 ]; do
     case $1 in
@@ -38,6 +41,11 @@ while [ "$#" -gt 0 ]; do
         --sources) sources=$2 ;;
         --docroot) docroots+=("$2") ;;
         --repo) repo=$2 ;;
+        --unknown-version-ok)
+            unknown_version_ok=1
+            shift
+            continue
+            ;;
         *)
             echo "third-party-notices: unknown argument $1" >&2
             exit 64
@@ -222,7 +230,12 @@ HEADER
                 [ -n "$version" ] || fail "'${names[$index]}': no #define $macro \"...\" in $header"
                 ;;
         esac
-        [ -n "$version" ] || fail "'${names[$index]}' has no version (no src or deb item, and the components file says -)"
+        if [ -z "$version" ]; then
+            [ -n "$unknown_version_ok" ] ||
+                fail "'${names[$index]}' has no version (no src or deb item, and the components file says -)"
+            echo "third-party-notices: warning: no version for '${names[$index]}'" >&2
+            version="(version not recorded)"
+        fi
         printf '\n%s\n%s %s\nLicense: %s\n%s\n\n' "$rule" "${names[$index]}" "$version" "${spdxs[$index]}" "$rule"
         # Each text is one or more sources separated by |, tried in order:
         # the static build has the upstream tarball, the shared one the

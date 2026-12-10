@@ -509,6 +509,28 @@ printf '%s\n' "PHP $PHP_VERSION static SDK" "built from: $PHP_DIST" "date: $(dat
     echo "# Ubuntu packages"
     cat "$WORK/debs.txt" 2>/dev/null || echo "(not recorded: WORK was kept from an older build)"
 } > "$OUT/SOURCES"
+# THIRD-PARTY-NOTICES for the archive built on this SDK: the upstream
+# sources, the Ubuntu packages, the archives linked into the engine (the
+# compiler's runtime included), the shared libraries next to it and the C
+# core's vendored code. Something without a line in c/tools/third-party.tsv
+# stops the build (card #533).
+owner_deb() {
+    local package
+    package=$(dpkg -S "$(readlink -f "$1")" | head -n 1 | cut -d: -f1)
+    dpkg-query -W -f '${Package}_${Version}_${Architecture}.deb\n' "$package"
+}
+{
+    grep -v '^#' "$WORK/sources.txt" | awk '{print "src", $1}'
+    sed 's/^/deb /' "$WORK/debs.txt"
+    for archive in $ARCHIVES libstdc++.a libgomp.a; do echo "a $archive"; done
+    for lib in "$OUT"/dist/lib/*.so*; do echo "so ${lib##*/}"; done
+    git -C "$repo" ls-files c/third_party | cut -d/ -f1-3 | sort -u | sed 's/^/dir /'
+    for archive in libstdc++.a libgomp.a; do
+        echo "deb $(owner_deb "$(${CC:-cc} -print-file-name="$archive")")"
+    done
+} > "$WORK/third-party-used.txt"
+"$repo/scripts/third-party-notices.sh" --components "$here/third-party.tsv" --used "$WORK/third-party-used.txt" \
+    --sources "$SRC" --docroot "$SYSROOT" --docroot / --repo "$repo" --out "$OUT/THIRD-PARTY-NOTICES"
 [ -z "$PHP_OPT_FLAGS" ] || echo "PHP optimization flags: $PHP_OPT_FLAGS" >> "$OUT/BUILD-INFO"
 log "done"
 du -sh "$OUT"

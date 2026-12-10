@@ -5,6 +5,7 @@
 #   <output>/lib/php/extensions/*.so    the reviewed extension surface
 #   <output>/lib/*.so*                  their non-libc dependencies
 #   <output>/etc/php.ini, etc/conf.d/   one ini per extension
+#   <output>/THIRD-PARTY-NOTICES        what the bundle includes and its licenses
 #
 # Every ELF gets a RUNPATH relative to itself, so nothing needs
 # LD_LIBRARY_PATH. Build the shared `pam` against it with
@@ -26,6 +27,7 @@ test "$#" -eq 1 || {
 }
 
 bundle_root=$1
+repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 php_config=${PHP_CONFIG:-php-config}
 command -v "${php_config}" >/dev/null 2>&1 || {
     echo "php-config is required (set PHP_CONFIG)." >&2
@@ -65,6 +67,9 @@ test -d "${extension_directory}" || {
 
 rm -rf "${bundle_root}"
 mkdir -p "${bundle_root}/etc/conf.d" "${bundle_root}/lib/php/extensions"
+# Where each bundled library was copied from (soname|path), for the notices.
+origins=$(mktemp)
+trap 'rm -f -- "${origins}" "${origins}.used"' EXIT
 cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
 
@@ -105,6 +110,7 @@ copy_dependencies() {
             bundled_library="${bundle_root}/lib/${library_name}"
             test -f "${bundled_library}" && continue
             cp -L "${library_path}" "${bundled_library}"
+            printf '%s|%s\n' "${library_name}" "${library_path}" >> "${origins}"
             copy_dependencies "${bundled_library}"
         done
 }
@@ -175,4 +181,38 @@ if test -n "${gd_prefix}"; then
         }
     done
 fi
+# THIRD-PARTY-NOTICES (scripts/third-party-notices.sh, card #533): each
+# bundled library with the distribution package it came from, libphp.so and
+# the extensions with theirs, the source-built libgd, and the C core's
+# vendored code. A library no line of c/tools/third-party.tsv claims stops
+# the build. One unpacked outside dpkg (setup-php's PCRE2, card #354) has no
+# package to name its version, so its section says so.
+owner_deb() {
+    owner_package=$(dpkg -S "$(readlink -f "$1")" 2>/dev/null | head -n 1 | cut -d: -f1)
+    if test -n "${owner_package}"; then
+        dpkg-query -W -f 'deb ${Package}_${Version}_${Architecture}.deb\n' "${owner_package}"
+    else
+        echo "build-php-bundle: no package owns $1" >&2
+    fi
+}
+{
+    echo "so libphp.so"
+    owner_deb "${php_library}"
+    for extension in "${bundle_root}"/lib/php/extensions/*.so; do
+        owner_deb "${extension_directory}/${extension##*/}"
+    done
+    while IFS='|' read -r library_name library_path; do
+        echo "so ${library_name}"
+        owner_deb "${library_path}"
+    done < "${origins}"
+    if test -n "${gd_prefix}"; then
+        echo "so libgd.so.3"
+        echo "so libavif.so.16"
+        cat "${gd_prefix}/third-party/used.txt"
+    fi
+    git -C "${repository_root}" ls-files c/third_party | cut -d/ -f1-3 | sort -u | sed 's/^/dir /'
+} | sort -u > "${origins}.used"
+"${repository_root}/scripts/third-party-notices.sh" --components "${repository_root}/c/tools/third-party.tsv" \
+    --used "${origins}.used" ${gd_prefix:+--sources "${gd_prefix}/third-party/sources"} --docroot / \
+    --repo "${repository_root}" --unknown-version-ok --out "${bundle_root}/THIRD-PARTY-NOTICES"
 echo "PHP bundle ready at ${bundle_root}"
