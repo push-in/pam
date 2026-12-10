@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.4 - 2026-12-10
+
 ### Fixed
 
 - A resource that shows a `password*` field again (`$fields['passwordHistory']->onForm()`, as

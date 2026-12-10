@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.3 - 2026-12-10
+
 ### Security
 
 - Fields whose property or column name starts with `password` (`passwordResetToken`,
