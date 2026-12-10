@@ -222,6 +222,26 @@ final class AdminSecretFieldsTest extends TestCase
         }
     }
 
+    /** QA #194: a JSON column read as text (string property) round-trips, and typed JSON is kept as typed. */
+    public function testQaJsonTextPropertyKeepsWhatIsStoredAndTyped(): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        [$browser, $token] = $this->browser('/admin/reshown-accounts/1/edit');
+        $results = [];
+        foreach (['"dark"', 'null', '{"theme":"dark"}', '12'] as $stored) {
+            $this->arcano()->database()->execute('UPDATE accounts SET preferences = ? WHERE id = 1', [$stored]);
+            $form = self::renderedForm($browser->get('/admin/reshown-accounts/1/edit')->assertOk()->body());
+            $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form]);
+            $results['roundtrip ' . $stored] = $this->row()['preferences'] ?? 'SQL-NULL';
+        }
+        foreach (['"dark"', 'null'] as $typed) {
+            $form = self::renderedForm($browser->get('/admin/reshown-accounts/1/edit')->assertOk()->body());
+            $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'preferences' => $typed]);
+            $results['typed ' . $typed] = $this->row()['preferences'] ?? 'SQL-NULL';
+        }
+        self::assertSame(['roundtrip "dark"' => '"dark"', 'roundtrip null' => 'null', 'roundtrip {"theme":"dark"}' => '{"theme":"dark"}', 'roundtrip 12' => '12', 'typed "dark"' => '"dark"', 'typed null' => 'null'], $results);
+    }
+
     public function testAResourceCannotShowSearchSortOrWriteCredentials(): void
     {
         $this->actingAs(new CredentialsAdmin());

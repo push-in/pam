@@ -199,7 +199,7 @@ final class AuditLog
         $changed = 0;
         $scanned = 0;
         $last = 0;
-        /** @var array<string, array{list<string>, list<string>}> $lists */
+        /** @var array<string, array{list<string>, list<string>, array<string, true>}> $lists */
         $lists = [];
         do {
             $rows = $db->select(['id', 'subject_type', 'properties'])->from(self::TABLE)
@@ -219,11 +219,11 @@ final class AuditLog
                     continue;
                 }
                 $type = self::string($row['subject_type'] ?? null) ?? '';
-                [$exclude, $mask] = $lists[$type] ??= $this->entityLists($type);
+                [$exclude, $mask, $notText] = $lists[$type] ??= $this->entityLists($type);
                 $clean = $properties;
                 foreach (['old', 'attributes'] as $section) {
                     if (is_array($clean[$section] ?? null)) {
-                        $clean[$section] = $this->scrubbed($type, $clean[$section], $exclude, $mask);
+                        $clean[$section] = $this->scrubbed($type, $clean[$section], $exclude, $mask, $notText);
                     }
                 }
                 if ($clean !== $properties) {
@@ -378,9 +378,10 @@ final class AuditLog
      * @param array<mixed> $values
      * @param list<string> $exclude
      * @param list<string> $mask
+     * @param array<string, true> $notText Properties whose declared type holds no text or list.
      * @return array<mixed>
      */
-    private function scrubbed(string $role, array $values, array $exclude, array $mask): array
+    private function scrubbed(string $role, array $values, array $exclude, array $mask, array $notText): array
     {
         $columns = $this->columnsOf($role);
         $excluded = array_flip([...self::ALWAYS_EXCLUDED, ...$exclude]);
@@ -389,9 +390,13 @@ final class AuditLog
         foreach ($values as $key => $value) {
             $field = (string) $key;
             if (!self::hidden($field, $columns, $excluded)) {
-                // A date was recorded as RFC 3339 text (EntityChange::normalize()): it stays.
+                // recordChange() masks a password* value only when it is text or a list. In the
+                // log an enum, a date or a Stringable is text too, so the declared type of the
+                // property decides; without one, a date (RFC 3339, EntityChange::normalize())
+                // still stays.
                 $masks = self::listed($field, $columns, $masked)
-                    || (self::passwordValue($field, $columns, $value) && !self::recordedDate($value));
+                    || (self::passwordValue($field, $columns, $value)
+                        && !isset($notText[$field]) && !self::recordedDate($value));
                 $kept[$key] = $masks ? self::MASK : $value;
             }
         }
@@ -469,9 +474,10 @@ final class AuditLog
 
     /**
      * `auditExclude()` and `auditMask()` of the entity behind a subject type (an Arcano role or,
-     * without Arcano, a class name), for `scrub()`; empty when it is not an `Auditable` entity.
+     * without Arcano, a class name), and the properties whose declared type holds no text or
+     * list (`notTextProperties()`), for `scrub()`; empty when it is not an `Auditable` entity.
      *
-     * @return array{list<string>, list<string>}
+     * @return array{list<string>, list<string>, array<string, true>}
      */
     private function entityLists(string $type): array
     {
@@ -488,17 +494,57 @@ final class AuditLog
         }
         // Only an Auditable class is instantiated (without its constructor) to read its lists.
         if ($class === null || !AuditObserver::isAuditableClass($class)) {
-            return [[], []];
+            return [[], [], []];
         }
         try {
-            $entity = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
+            $reflection = new \ReflectionClass($class);
+            $entity = $reflection->newInstanceWithoutConstructor();
             return [
                 self::names(method_exists($entity, 'auditExclude') ? $entity->auditExclude() : []),
                 self::names(method_exists($entity, 'auditMask') ? $entity->auditMask() : []),
+                self::notTextProperties($reflection),
             ];
         } catch (\Throwable) {
-            return [[], []];
+            return [[], [], []];
         }
+    }
+
+    /**
+     * The properties of a class and its parents whose declared type cannot hold a string or an
+     * array: `recordChange()` records their values as they are (an enum as its value, a date
+     * as RFC 3339 text), so `scrub()` must not mask them. Untyped, `mixed` and union types that
+     * admit a string or an array are left out, and are masked as before.
+     *
+     * @param \ReflectionClass<object> $class
+     * @return array<string, true>
+     */
+    private static function notTextProperties(\ReflectionClass $class): array
+    {
+        $notText = [];
+        for ($current = $class; $current !== false; $current = $current->getParentClass()) {
+            foreach ($current->getProperties() as $property) {
+                $type = $property->getType();
+                if (!$property->isStatic() && $type !== null && !self::holdsText($type)) {
+                    $notText[$property->getName()] ??= true;
+                }
+            }
+        }
+        return $notText;
+    }
+
+    /** Whether a declared type admits a string or an array. */
+    private static function holdsText(\ReflectionType $type): bool
+    {
+        if ($type instanceof \ReflectionUnionType) {
+            foreach ($type->getTypes() as $member) {
+                if (self::holdsText($member)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return $type instanceof \ReflectionNamedType
+            && in_array(strtolower($type->getName()), ['string', 'array', 'iterable', 'mixed'], true);
     }
 
     /** @return list<string> */

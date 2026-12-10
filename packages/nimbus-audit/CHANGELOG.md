@@ -12,8 +12,10 @@ minor version of `pushinbr/nimbus` it is built for (see
   `password_history`) and whose value is text or a list are recorded as `***`, like the fields of
   `auditMask()`: the entry says they changed, not what they hold. Numbers, booleans, dates and
   enums (`passwordChangedAt`) are recorded as before, and the `EntityFields::SECRETS` names are
-  still never recorded. `audit:scrub` applies the rule to the entries already in the log (a
-  recorded date stays); run it after updating.
+  still never recorded. `audit:scrub` applies the rule to the entries already in the log; run
+  it after updating. Since an enum or a date is text in the log, it goes by the declared type of
+  the entity property: a typed property that takes no `string` or `array` (an enum, a date, a
+  number) is left as recorded, and without a declared type a recorded date stays.
 
 ## 0.8.2 - 2026-12-08
 

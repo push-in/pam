@@ -75,7 +75,7 @@ public function fields(array $fields): array
 
 O formulário traz o valor atual, e salvar sem mexer nele não muda a coluna. O campo de senha vem vazio: deixado em branco na edição, ele mantém o valor gravado; preenchido, grava o novo.
 
-Num campo `json`, o JSON digitado é gravado se a propriedade puder recebê-lo. Uma propriedade `array` recebe o JSON decodificado. Uma `string` recebe o texto como foi digitado. Texto que não é JSON, ou um JSON que a propriedade não aceita (uma string numa propriedade `array`), dá erro de validação no campo, e nada é gravado.
+Num campo `json`, o JSON digitado é gravado se a propriedade puder recebê-lo. Uma propriedade `array` recebe o JSON decodificado. Uma propriedade `string` (coluna `json` sem typecast) recebe o texto como foi digitado, então `"dark"` e `null` continuam JSON na coluna, e salvar sem mexer não muda nada. Texto que não é JSON, ou um JSON que a propriedade não aceita (uma string numa propriedade `array`), dá erro de validação no campo, e nada é gravado.
 
 ### Datas, horas e fuso
 

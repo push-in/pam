@@ -15,8 +15,9 @@ minor version of `pushinbr/nimbus` it is built for (see
   editor, select) and stay hidden by default; only a `string` column is a `password` input, and
   a `password` input left blank when editing keeps the stored value.
 - A `json` field whose JSON the property cannot hold (text for an `array` property, `"x"` or
-  `12`) is a validation error on the field, not an HTTP 500 (`TypeError`). A `string` property
-  receives the JSON as typed.
+  `12`) is a validation error on the field, not an HTTP 500 (`TypeError`). A property typed
+  `string` and not `array` (a `json` column without a typecast) receives the JSON as typed, so
+  `"dark"` and `null` are no longer written back as `dark` and SQL `NULL`.
 
 ## 0.8.3 - 2026-12-09
 

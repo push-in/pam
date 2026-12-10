@@ -82,7 +82,7 @@ final class AuditLogTest extends TestCase
         $database->execute('DROP TABLE IF EXISTS audited_credentials');
         $database->execute('CREATE TABLE audited_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, '
             . 'password_reset_token TEXT, password_history TEXT, password_changed_at TEXT, password_hash TEXT NOT NULL, '
-            . 'password_version INTEGER)');
+            . 'password_version INTEGER, password_strength TEXT)');
         $database->execute('DROP TABLE IF EXISTS audited_accounts');
         $database->execute('CREATE TABLE audited_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT NOT NULL, '
             . implode(', ', array_map(static fn (string $column): string => "{$column} TEXT NOT NULL", self::ACCOUNT_SECRET_COLUMNS))
@@ -280,6 +280,7 @@ final class AuditLogTest extends TestCase
             'passwordHistory' => '***',
             'passwordChangedAt' => '2026-12-10T05:00:00.000+00:00',
             'passwordVersion' => 1,
+            'passwordStrength' => null,
         ], $created->attributes());
         self::assertSame('updated', $updated->event);
         self::assertSame(
@@ -292,6 +293,35 @@ final class AuditLogTest extends TestCase
         );
         $encoded = json_encode([$created->properties, $updated->properties], JSON_THROW_ON_ERROR);
         self::assertDoesNotMatchRegularExpression('/(RESET|HISTORY|SECRET)-VALUE/', $encoded);
+    }
+
+    /** QA #194: an entry the new code records keeps a password* enum, and scrubbing it changes nothing. */
+    public function testQaEntriesRecordedNowAreLeftAloneByScrub(): void
+    {
+        $app = new App(discoverPackages: false);
+        $app->container()->instance(ArcanoDatabaseProvider::class, $this->databases);
+        $app->container()->instance(ArcanoManager::class, $this->arcano);
+        $app->container()->instance(AuditLog::class, $this->log());
+        $app->provider(new AuditServiceProvider());
+        $app->boot();
+        $log = AuditLog::default();
+        $this->arcano->observe(new AuditObserver($log));
+
+        $credential = new AuditedCredential();
+        $credential->label = 'ada';
+        $credential->passwordResetToken = 'RESET-VALUE-1';
+        $credential->passwordChangedAt = new \DateTimeImmutable('2026-12-10 05:00:00', new \DateTimeZone('UTC'));
+        $credential->passwordStrength = QaStrength::Weak;
+        $this->arcano->entityManager()->persist($credential)->run();
+        $credential->passwordStrength = QaStrength::Strong;
+        $this->arcano->entityManager()->persist($credential)->run();
+
+        [$updated, $created] = $log->forSubject('audited_credential', (string) $credential->id);
+        self::assertSame('weakmark', $created->attributes()['passwordStrength'] ?? 'missing', 'enum recorded as it is');
+        self::assertSame(['passwordStrength' => 'strongmark'], $updated->attributes());
+        $before = $this->properties();
+        self::assertSame(['changed' => 0, 'scanned' => 2], $log->scrub(), 'Entries recorded under the current rules need no scrub.');
+        self::assertSame($before, $this->properties(), 'Scrub leaves entries recorded under the current rules as they are.');
     }
 
     public function testListsAcceptPropertyNamesAndSecretsAnySpellingWithoutTheSchema(): void
@@ -438,8 +468,9 @@ final class AuditLogTest extends TestCase
                 'passwordChangedAt' => 'password_changed_at',
                 'passwordHash' => 'password_hash',
                 'passwordVersion' => 'password_version',
+                'passwordStrength' => 'password_strength',
             ],
-            Schema::TYPECAST => ['id' => 'int', 'passwordHistory' => 'json', 'passwordChangedAt' => 'datetime', 'passwordVersion' => 'int'],
+            Schema::TYPECAST => ['id' => 'int', 'passwordHistory' => 'json', 'passwordChangedAt' => 'datetime', 'passwordVersion' => 'int', 'passwordStrength' => QaStrength::class],
             Schema::SCHEMA => [],
             Schema::RELATIONS => [],
         ];
@@ -565,6 +596,14 @@ class AuditedCredential
     public string $passwordHash = '';
 
     public ?int $passwordVersion = null;
+
+    public ?QaStrength $passwordStrength = null;
+}
+
+enum QaStrength: string
+{
+    case Weak = 'weakmark';
+    case Strong = 'strongmark';
 }
 
 class PlainNote

@@ -416,10 +416,13 @@ final class AdminController
             'date', 'time' => $this->dayOrTime($field, $raw, $entity, $metadata) ?? $fail('invalid'),
             'datetime' => self::date(strlen($raw) === 19 ? 'Y-m-d\TH:i:s' : 'Y-m-d\TH:i', $raw, $this->zone($field, $metadata))
                 ?? $fail('invalid'),
-            // Decoded when the property can hold it (an array property takes no text); kept as
-            // text for a string property; anything else is a validation error, not a TypeError.
+            // Valid JSON either way. A property typed to take a string and not an array (a json
+            // column read as text) gets the text as typed, so `"dark"` and `null` stay JSON;
+            // otherwise decoded when the property can hold it; anything else is a validation
+            // error, not a TypeError.
             'json' => match (true) {
                 $json === null => $fail('invalid'),
+                self::holds($entity, $name, $raw) && !self::holds($entity, $name, []) => $raw,
                 self::holds($entity, $name, $json[0]) => $json[0],
                 self::holds($entity, $name, $raw) => $raw,
                 default => $fail('invalid'),
