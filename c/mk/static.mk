@@ -36,7 +36,7 @@ PHP_INCLUDE := $(STATIC_PHP)/include/php
 PHP_CFLAGS := -I$(PHP_INCLUDE) -I$(PHP_INCLUDE)/main -I$(PHP_INCLUDE)/Zend -I$(PHP_INCLUDE)/TSRM \
               -I$(PHP_INCLUDE)/ext -I$(PHP_INCLUDE)/sapi/embed
 # Runtime layout: php.ini, an empty conf.d and the few libraries left shared
-# (Kerberos, p11-kit, SASL and libavif), all loaded on first use
+# (Kerberos, SASL and libavif), all loaded on first use
 # (static_lazy.c): none of them is linked, so the SDK's STATIC_PHP_SHARED of
 # older builds is ignored.
 PHP_DIST := $(STATIC_PHP)/dist

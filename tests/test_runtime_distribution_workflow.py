@@ -200,6 +200,16 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         for gone in ("libimagequant", "libjbig", "libtiff", "libgomp"):
             self.assertNotIn(gone, static_php)
         self.assertIn('--static-lgpl "$here/third-party-static-lgpl.tsv"', static_php)
+        # Card #571: the only LGPL code linked into the engine is PHP's own
+        # (libbcmath, libmbfl); curl and OpenLDAP no longer bring any.
+        static_lgpl = [line.split("\t", 1)[0]
+                       for line in (ROOT / "c/tools/third-party-static-lgpl.tsv").read_text(encoding="utf-8").splitlines()
+                       if line and not line.startswith("#")]
+        self.assertEqual(["libbcmath (PHP ext/bcmath)", "libmbfl (PHP ext/mbstring)"], static_lgpl)
+        for archive in ("libgnutls.a", "libhogweed.a", "libnettle.a", "libgmp.a", "libtasn1.a",
+                        "libssh.a", "librtmp.a", "libidn2.a", "libunistring.a"):
+            self.assertNotIn(archive, static_php)
+        self.assertIn('"$here/build-curl-ldap.sh" static "$PREFIX"', static_php)
         self.assertIn('--include "$here/third-party-earlier-releases.txt"', static_php)
         bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
         self.assertIn('--include "${repository_root}/c/tools/third-party-earlier-releases.txt"', bundle)

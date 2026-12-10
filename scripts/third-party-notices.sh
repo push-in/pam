@@ -135,6 +135,7 @@ while read -r kind item rest || [ -n "${kind:-}" ]; do
     case $version_kind in
         src)
             stem=${item%.tar.*} flavour=
+            stem=${stem%.tgz}
             case $stem in
                 *.orig) stem=${stem%.orig} ;;
                 *.debian) stem=${stem%.debian} flavour=debian ;;

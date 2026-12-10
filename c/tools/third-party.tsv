@@ -30,14 +30,14 @@ libaom	BSD-2-Clause AND LicenseRef-AOM-Patent-License-1.0	src:libaom-*.tar.gz de
 dav1d	BSD-2-Clause	src:dav1d-*.tar.xz deb:libdav1d5_* so:libdav1d.so.*	src:dav1d-*.tar.xz:COPYING|doc:libdav1d5	-
 ICU	ICU	deb:libicu-dev_* deb:libicu[0-9]*_* a:libicu*.a so:libicu*.so.*	doc:libicu-dev|doc:libicu[0-9]*	-
 libxml2	MIT	deb:libxml2-dev_* deb:libxml2_* deb:libxml2-[0-9]*_* a:libxml2.a so:libxml2.so.*	doc:libxml2-dev|doc:libxml2|doc:libxml2-[0-9]*	-
-libcurl	curl	deb:libcurl4-openssl-dev_* deb:libcurl4_* deb:libcurl4t64_* a:libcurl.a so:libcurl.so.*	doc:libcurl4-openssl-dev|doc:libcurl4*	-
+libcurl	curl	src:curl_* deb:libcurl4-openssl-dev_* deb:libcurl4_* deb:libcurl4t64_* a:libcurl.a so:libcurl.so.*	src:curl_*.orig.tar.gz:COPYING|doc:libcurl4-openssl-dev|doc:libcurl4*	-
 nghttp2	MIT	src:nghttp2-*.tar.xz deb:libnghttp2-dev_* deb:libnghttp2-14_* a:libnghttp2.a so:libnghttp2.so.* dir:c/third_party/nghttp2	src:nghttp2-*.tar.xz:COPYING|doc:libnghttp2-dev|doc:libnghttp2-14*|repo:c/third_party/nghttp2/COPYING	define:c/third_party/nghttp2/nghttp2/nghttp2ver.h:NGHTTP2_VERSION
 nghttp3	MIT	dir:c/third_party/nghttp3	repo:c/third_party/nghttp3/COPYING	define:c/third_party/nghttp3/lib/includes/nghttp3/version.h:NGHTTP3_VERSION
 ngtcp2	MIT	dir:c/third_party/ngtcp2	repo:c/third_party/ngtcp2/COPYING	define:c/third_party/ngtcp2/lib/includes/ngtcp2/version.h:NGTCP2_VERSION
 librtmp	LGPL-2.1-or-later	deb:librtmp-dev_* deb:librtmp1_* a:librtmp.a so:librtmp.so.*	doc:librtmp-dev|doc:librtmp1	-
 libssh	LGPL-2.1-or-later	deb:libssh-dev_* deb:libssh-4_* a:libssh.a so:libssh.so.*	doc:libssh-dev|doc:libssh-4	-
-libpsl	MIT	deb:libpsl-dev_* deb:libpsl5*_* a:libpsl.a so:libpsl.so.*	doc:libpsl-dev|doc:libpsl5*	-
-OpenLDAP	OLDAP-2.8	deb:libldap-dev_* deb:libldap-2.5-0_* deb:libldap2_* a:libldap.a a:liblber.a so:libldap*.so.* so:liblber*.so.*	doc:libldap-dev|doc:libldap-2.5-0|doc:libldap2	-
+libpsl	MIT	src:libpsl-*.tar.gz deb:libpsl-dev_* deb:libpsl5*_* a:libpsl.a so:libpsl.so.*	src:libpsl-*.tar.gz:COPYING|doc:libpsl-dev|doc:libpsl5*	-
+OpenLDAP	OLDAP-2.8	src:openldap-*.tgz deb:libldap-dev_* deb:libldap-2.5-0_* deb:libldap2_* a:libldap.a a:liblber.a so:libldap*.so.* so:liblber*.so.*	src:openldap-*.tgz:LICENSE|doc:libldap-dev|doc:libldap-2.5-0|doc:libldap2	-
 GnuTLS	LGPL-2.1-or-later	deb:libgnutls28-dev_* deb:libgnutls30*_* a:libgnutls.a so:libgnutls.so.*	doc:libgnutls28-dev|doc:libgnutls30*	-
 Nettle	LGPL-3.0-or-later OR GPL-2.0-or-later	deb:nettle-dev_* deb:libnettle8*_* deb:libhogweed6*_* a:libnettle.a a:libhogweed.a so:libnettle.so.* so:libhogweed.so.*	doc:nettle-dev|doc:libnettle8*	-
 GMP	LGPL-3.0-or-later OR GPL-2.0-or-later	deb:libgmp-dev_* deb:libgmp10_* a:libgmp.a so:libgmp.so.*	doc:libgmp-dev|doc:libgmp10	-
@@ -88,5 +88,5 @@ libnuma	LGPL-2.1-only	deb:libnuma1_* so:libnuma.so.*	doc:libnuma1	-
 libgav1	Apache-2.0	deb:libgav1-0_* so:libgav1.so.*	doc:libgav1-0	-
 libyuv	BSD-3-Clause	deb:libyuv0_* so:libyuv.so.*	doc:libyuv0	-
 Abseil	Apache-2.0	deb:libabsl20210324_* so:libabsl_*.so.*	doc:libabsl20210324	-
-libssh2	BSD-3-Clause	deb:libssh2-1*_* so:libssh2.so.*	doc:libssh2-1*	-
+libssh2	BSD-3-Clause	src:libssh2-*.tar.xz deb:libssh2-1*_* a:libssh2.a so:libssh2.so.*	src:libssh2-*.tar.xz:COPYING|doc:libssh2-1*	-
 LERC	Apache-2.0	deb:liblerc4_* so:libLerc.so.*	doc:liblerc4	-
