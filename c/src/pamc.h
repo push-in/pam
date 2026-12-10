@@ -173,6 +173,7 @@ typedef enum pamc_error_kind {
     PAMC_E_DOCTOR = 6,
     PAMC_E_RUNTIME = 7,
     PAMC_E_SERVER = 8,
+    PAMC_E_NETWORK = 9, /* a download or lookup over the network failed (the PHP CLI reports it) */
 } pamc_error_kind;
 
 /* Prints the CLI error envelope (text or JSON) and returns the exit code. */
