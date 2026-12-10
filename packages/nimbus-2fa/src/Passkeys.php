@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\TwoFactor;
 
+use Arcano\Database\Query\SelectQuery;
 use Symfony\Component\Serializer\Encoder\JsonEncode;
 use Symfony\Component\Serializer\Normalizer\AbstractObjectNormalizer;
 use Symfony\Component\Serializer\SerializerInterface;
@@ -154,6 +155,7 @@ final class Passkeys
     public function registrationOptions(string $subject, string $userName, string $displayName = ''): array
     {
         TwoFactorStore::assertSubject($subject);
+        $this->assertKindColumn();
         $exclude = [];
         foreach ($this->rows($subject) as $row) {
             $exclude[] = PublicKeyCredentialDescriptor::create(
@@ -188,6 +190,7 @@ final class Passkeys
      */
     public function register(string $subject, #[\SensitiveParameter] string $token, string $credentialJson, string $name = 'Passkey'): Passkey
     {
+        $this->assertKindColumn();
         $challenge = $this->store->challenge($this->purpose('register'), $token);
         if ($challenge === null || !hash_equals($challenge['subject'], $subject) || !$this->store->deleteChallenge($challenge['id'])) {
             throw new \InvalidArgumentException('The passkey registration expired or is not valid.');
@@ -212,7 +215,7 @@ final class Passkeys
         $id = hash('sha256', $record->publicKeyCredentialId);
         $this->store->db()->insert('webauthn_credentials')->values([
             'id' => $id,
-            'kind' => $this->kind,
+            ...$this->kindCondition(),
             'credential_id' => self::encode($record->publicKeyCredentialId),
             'subject' => $subject,
             'name' => $name,
@@ -239,6 +242,7 @@ final class Passkeys
      */
     public function authenticationOptions(?string $subject = null): array
     {
+        $this->assertKindColumn();
         $allow = [];
         if ($subject !== null) {
             TwoFactorStore::assertSubject($subject);
@@ -269,6 +273,7 @@ final class Passkeys
      */
     public function authenticate(#[\SensitiveParameter] string $token, string $credentialJson, ?string $expectedSubject = null): ?string
     {
+        $this->assertKindColumn();
         $challenge = $this->store->challenge($this->purpose('login'), $token);
         if ($challenge === null || !$this->store->deleteChallenge($challenge['id'])) {
             return null;
@@ -283,8 +288,8 @@ final class Passkeys
             if (!$credential->response instanceof AuthenticatorAssertionResponse) {
                 return null;
             }
-            $row = $this->store->db()->select()->from('webauthn_credentials')
-                ->where('id', hash('sha256', $credential->rawId))->where('kind', $this->kind)->limit(1)->fetchAll()[0] ?? null;
+            $row = $this->ofKind($this->store->db()->select()->from('webauthn_credentials')
+                ->where('id', hash('sha256', $credential->rawId)))->limit(1)->fetchAll()[0] ?? null;
             if (!is_array($row)) {
                 return null;
             }
@@ -319,15 +324,15 @@ final class Passkeys
             'backup_status' => $checked->backupStatus,
             'uv_initialized' => $checked->uvInitialized,
             'last_used_at' => $this->store->now(),
-        ], ['id' => hash('sha256', $credential->rawId), 'kind' => $this->kind])->run();
+        ], ['id' => hash('sha256', $credential->rawId), ...$this->kindCondition()])->run();
         return $owner;
     }
 
     /** Whether the subject has a credential of this kind. */
     public function has(string $subject): bool
     {
-        return $subject !== '' && $this->store->db()->select(['id'])->from('webauthn_credentials')
-            ->where('subject', $subject)->where('kind', $this->kind)->limit(1)->fetchAll() !== [];
+        return $subject !== '' && $this->hasKindColumnOrIsPasskey() && $this->ofKind($this->store->db()->select(['id'])
+            ->from('webauthn_credentials')->where('subject', $subject))->limit(1)->fetchAll() !== [];
     }
 
     /** @return list<Passkey> */
@@ -358,22 +363,68 @@ final class Passkeys
 
     public function delete(string $subject, string $id): bool
     {
-        return $this->store->db()->delete('webauthn_credentials', ['subject' => $subject, 'id' => $id, 'kind' => $this->kind])->run() === 1;
+        return $this->hasKindColumnOrIsPasskey()
+            && $this->store->db()->delete('webauthn_credentials', ['subject' => $subject, 'id' => $id, ...$this->kindCondition()])->run() === 1;
     }
 
     /** @return list<array<array-key, mixed>> */
     private function rows(string $subject): array
     {
-        $rows = $this->store->db()->select()->from('webauthn_credentials')->where('subject', $subject)
-            ->where('kind', $this->kind)->orderBy('created_at')->fetchAll();
+        if (!$this->hasKindColumnOrIsPasskey()) {
+            return [];
+        }
+        $rows = $this->ofKind($this->store->db()->select()->from('webauthn_credentials')->where('subject', $subject))
+            ->orderBy('created_at')->fetchAll();
         return array_values(array_filter($rows, is_array(...)));
     }
 
     private function userHandle(string $subject): ?string
     {
-        $row = $this->store->db()->select(['user_handle'])->from('webauthn_credentials')
-            ->where('subject', $subject)->where('kind', $this->kind)->limit(1)->fetchAll()[0] ?? null;
+        $row = $this->ofKind($this->store->db()->select(['user_handle'])->from('webauthn_credentials')
+            ->where('subject', $subject))->limit(1)->fetchAll()[0] ?? null;
         return is_array($row) && is_string($row['user_handle'] ?? null) ? self::decode($row['user_handle']) : null;
+    }
+
+    /**
+     * Restore keys are only written to and read from a table that tells them apart: on the
+     * 0.8.4 schema (no `kind` column) a restore key would be stored as, and pass for, a passkey.
+     *
+     * @throws \LogicException When this instance holds restore keys and the column is missing.
+     */
+    private function assertKindColumn(): void
+    {
+        if ($this->kind !== self::KIND_PASSKEY && !$this->store->hasCredentialKind()) {
+            throw new \LogicException('Restore keys need the add_webauthn_credential_kind migration (WebauthnCredentialKindMigration).');
+        }
+    }
+
+    /** Whether credentials of this kind can exist: the column is there, or this is the passkey kind. */
+    private function hasKindColumnOrIsPasskey(): bool
+    {
+        return $this->kind === self::KIND_PASSKEY || $this->store->hasCredentialKind();
+    }
+
+    /**
+     * The `kind` condition of this instance's rows; none on the 0.8.4 schema, where every
+     * credential is a passkey (restore-key instances never reach a query there).
+     *
+     * @return array{kind?: string}
+     */
+    private function kindCondition(): array
+    {
+        return $this->store->hasCredentialKind() ? ['kind' => $this->kind] : [];
+    }
+
+    /**
+     * @param SelectQuery<mixed> $query
+     * @return SelectQuery<mixed>
+     */
+    private function ofKind(SelectQuery $query): SelectQuery
+    {
+        foreach ($this->kindCondition() as $column => $value) {
+            $query->where($column, $value);
+        }
+        return $query;
     }
 
     /** Challenge purpose: ceremonies of one kind never finish with the other. */

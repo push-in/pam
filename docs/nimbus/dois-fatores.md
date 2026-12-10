@@ -20,7 +20,7 @@ $migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigra
 $migrations->migrate();
 ```
 
-Cria `two_factor_credentials`, `two_factor_challenges` e `webauthn_credentials`. A segunda migration (0.9.0) acrescenta `webauthn_credentials.kind`: `passkey` ou `restore` (veja a seção "Chaves de restauração (Android)", abaixo). Quem vem da 0.8 publica só ela e roda `migrate()`: as linhas que já existem ficam `passkey` e continuam valendo.
+Cria `two_factor_credentials`, `two_factor_challenges` e `webauthn_credentials`. A segunda migration (0.8.5) acrescenta `webauthn_credentials.kind`: `passkey` ou `restore` (veja a seção "Chaves de restauração (Android)", abaixo). Quem vem da 0.8 publica só ela e roda `migrate()`: as linhas que já existem ficam `passkey` e continuam valendo. Ela é necessária para usar chaves de restauração e recomendada para o resto. Sem ela, as passkeys (login e segundo fator) funcionam como na 0.8.4.
 
 ## Montagem
 
@@ -196,6 +196,7 @@ $subject = $restoreKeys->authenticate($options['token'], $credentialJson); // ou
 - Cada instância de `Passkeys` só cadastra, lista, apaga e aceita credenciais do seu tipo. A chave de restauração não autentica nas passkeys do login nem completa um `TwoFactorLogin` (que recusa uma instância `restore`), e uma passkey não entra pela rota de restauração.
 - `forRestoreKeys()` aceita só origens de app Android (`android:apk-key-hash:…`), nunca uma origem web, e pede `userVerification: discouraged`.
 - Apague as chaves de restauração do usuário quando ele sair de todos os aparelhos, trocar a senha ou tiver a sessão revogada: um backup antigo não deve entrar depois. `$restoreKeys->deleteAll('user:42')` apaga todas as chaves de restauração do sujeito e devolve quantas eram; as passkeys dele ficam.
+- Sem a migration `add_webauthn_credential_kind`, uma instância `restore` lança `\LogicException` em `registrationOptions()`, `register()`, `authenticationOptions()` e `authenticate()`, e nada é gravado: sem a coluna, uma chave de restauração passaria por passkey.
 - `forRestoreKeys()` é um atalho: `new Passkeys(..., kind: Passkeys::KIND_RESTORE)` aplica as mesmas regras (só origem de app Android e sem verificação do usuário).
 
 ## Uso direto

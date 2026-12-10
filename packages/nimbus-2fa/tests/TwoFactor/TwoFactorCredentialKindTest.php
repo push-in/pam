@@ -235,6 +235,107 @@ final class TwoFactorCredentialKindTest extends TestCase
         self::assertSame('user:5', $passkeys->authenticate($options['token'], $passkey->get($options['options'])));
     }
 
+    /** A patch release must not need the migration for what worked before it (0.8.4 schema). */
+    public function testPasskeysKeepWorkingWithoutTheKindColumn(): void
+    {
+        $this->open(TwoFactorTestDatabase::create(credentialKind: false));
+        self::assertFalse($this->store->hasCredentialKind());
+        $passkeys = new Passkeys($this->store, 'Acme', 'example.test', ['https://example.test']);
+        $passkey = new SoftwareAuthenticator('example.test', 'https://example.test');
+        $creation = $passkeys->registrationOptions('user:5', 'ana');
+        $registered = $passkeys->register('user:5', $creation['token'], $passkey->create($creation['options']), 'Laptop');
+        $rows = $this->store->db()->select()->from('webauthn_credentials')->fetchAll();
+        self::assertCount(1, $rows);
+        self::assertArrayNotHasKey('kind', $rows[0]);
+
+        $options = $passkeys->authenticationOptions();
+        self::assertSame('user:5', $passkeys->authenticate($options['token'], $passkey->get($options['options'])));
+        $options = $passkeys->authenticationOptions('user:5');
+        self::assertCount(1, $options['options']['allowCredentials'] ?? []);
+        self::assertSame('user:5', $passkeys->authenticate($options['token'], $passkey->get($options['options']), 'user:5'));
+        self::assertTrue($passkeys->has('user:5'));
+        self::assertSame($registered->id, $passkeys->list('user:5')[0]->id ?? null);
+        $creation = $passkeys->registrationOptions('user:5', 'ana');
+        self::assertCount(1, $creation['options']['excludeCredentials'] ?? [], 'The registered passkey is excluded.');
+
+        // The second factor of a 0.8.4 application.
+        $twoFactor = new TwoFactor($this->store, new Crypt(random_bytes(32)), 'Acme');
+        $login = new TwoFactorLogin(new FakeTokenIssuer(), $twoFactor, $passkeys);
+        $challenge = $login->issueLoginToken('user:5', ['profile']);
+        self::assertSame(['passkey'], $challenge['methods'] ?? null);
+        self::assertIsString($challenge['challenge_token'] ?? null);
+        $request = $login->passkeyOptions($challenge['challenge_token']);
+        $completed = $login->completeWithPasskey($challenge['challenge_token'], $request['token'], $passkey->get($request['options']));
+        self::assertSame('token:user:5', $completed['access_token'] ?? null);
+
+        self::assertTrue($passkeys->delete('user:5', $registered->id));
+        $creation = $passkeys->registrationOptions('user:5', 'ana');
+        $passkeys->register('user:5', $creation['token'], (new SoftwareAuthenticator('example.test', 'https://example.test'))->create($creation['options']));
+        self::assertSame(0, $this->store->deleteWebauthnCredentials('user:5', Passkeys::KIND_RESTORE));
+        self::assertSame(1, $passkeys->deleteAll('user:5'));
+        self::assertSame([], $this->store->db()->select()->from('webauthn_credentials')->fetchAll());
+    }
+
+    /** Without the column a restore key would be stored as, and pass for, a passkey. */
+    public function testRestoreKeysRefuseTheSchemaWithoutTheKindColumn(): void
+    {
+        $this->open(TwoFactorTestDatabase::create(credentialKind: false));
+        $restoreKeys = Passkeys::forRestoreKeys($this->store, 'Acme', 'example.test', [self::APP_ORIGIN]);
+        $byConstructor = new Passkeys($this->store, 'Acme', 'example.test', [self::APP_ORIGIN], kind: Passkeys::KIND_RESTORE);
+        // A pending restore-key registration (as one started before a rollback would be): never consumed.
+        $token = $this->store->createChallenge('restore-register', 'user:7', ['options' => '{}'], 300);
+        $ceremonies = [
+            'registrationOptions' => static fn (Passkeys $keys): mixed => $keys->registrationOptions('user:7', 'bia'),
+            'register' => static fn (Passkeys $keys): mixed => $keys->register('user:7', $token, '{}'),
+            'authenticationOptions' => static fn (Passkeys $keys): mixed => $keys->authenticationOptions(),
+            'authenticate' => static fn (Passkeys $keys): mixed => $keys->authenticate(str_repeat('a', 64), '{}'),
+        ];
+        foreach ([$restoreKeys, $byConstructor] as $keys) {
+            foreach ($ceremonies as $name => $ceremony) {
+                try {
+                    $ceremony($keys);
+                    self::fail($name . ' ran for restore keys without the kind column.');
+                } catch (\LogicException $error) {
+                    self::assertSame('Restore keys need the add_webauthn_credential_kind migration (WebauthnCredentialKindMigration).', $error->getMessage());
+                }
+            }
+            self::assertFalse($keys->has('user:7'));
+            self::assertSame([], $keys->list('user:7'));
+            self::assertFalse($keys->delete('user:7', 'any'));
+            self::assertSame(0, $keys->deleteAll('user:7'));
+        }
+        self::assertSame([], $this->store->db()->select()->from('webauthn_credentials')->fetchAll(), 'No restore key is written.');
+        self::assertCount(1, $this->store->db()->select()->from('two_factor_challenges')->fetchAll(), 'Only the pending registration, not consumed; no ceremony started.');
+    }
+
+    /** The migration run later: old passkeys stay passkeys, and a running store sees the column. */
+    public function testMigratingLaterKeepsThePasskeysAndEnablesRestoreKeys(): void
+    {
+        $this->open(TwoFactorTestDatabase::create(credentialKind: false));
+        $passkeys = new Passkeys($this->store, 'Acme', 'example.test', ['https://example.test', self::APP_ORIGIN]);
+        $restoreKeys = Passkeys::forRestoreKeys($this->store, 'Acme', 'example.test', [self::APP_ORIGIN]);
+        $passkey = new SoftwareAuthenticator('example.test', self::APP_ORIGIN);
+        $creation = $passkeys->registrationOptions('user:5', 'ana');
+        $passkeys->register('user:5', $creation['token'], $passkey->create($creation['options']));
+        self::assertFalse($this->store->hasCredentialKind());
+
+        $this->database?->migrateCredentialKind();
+        self::assertTrue($this->store->hasCredentialKind(), 'The same store sees the column once it is there.');
+        self::assertSame(Passkeys::KIND_PASSKEY, $this->store->db()->select()->from('webauthn_credentials')->fetchAll()[0]['kind'] ?? null);
+        $options = $passkeys->authenticationOptions('user:5');
+        self::assertSame('user:5', $passkeys->authenticate($options['token'], $passkey->get($options['options'])));
+        $options = $restoreKeys->authenticationOptions();
+        self::assertNull($restoreKeys->authenticate($options['token'], $passkey->get($options['options'])), 'The old passkey is not a restore key.');
+
+        $restoreKey = new SoftwareAuthenticator('example.test', self::APP_ORIGIN);
+        $creation = $restoreKeys->registrationOptions('user:5', 'ana');
+        $restoreKeys->register('user:5', $creation['token'], $restoreKey->create($creation['options']));
+        $options = $restoreKeys->authenticationOptions();
+        self::assertSame('user:5', $restoreKeys->authenticate($options['token'], $restoreKey->get($options['options'])));
+        $options = $passkeys->authenticationOptions();
+        self::assertNull($passkeys->authenticate($options['token'], $restoreKey->get($options['options'])));
+    }
+
     private function open(TwoFactorTestDatabase $database): void
     {
         $this->database = $database;

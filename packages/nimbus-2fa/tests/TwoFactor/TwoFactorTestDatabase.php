@@ -27,7 +27,7 @@ final class TwoFactorTestDatabase
 
     /**
      * @param bool $authTables Also the tables of the core auth services (`refresh_tokens`, ...).
-     * @param bool $credentialKind Also `webauthn_credentials.kind` (0.9.0); false: the 0.8 schema.
+     * @param bool $credentialKind Also `webauthn_credentials.kind` (0.8.5); false: the 0.8 schema.
      */
     public static function create(bool $authTables = false, bool $credentialKind = true): self
     {
@@ -43,14 +43,14 @@ final class TwoFactorTestDatabase
         return $database;
     }
 
-    /** Upgrades a 0.8 schema as an application does: publish and run the 0.9.0 migration. */
+    /** Upgrades a 0.8 schema as an application does: publish and run the 0.8.5 migration. */
     public function migrateCredentialKind(): void
     {
         $this->migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);
         $this->migrations->migrate();
     }
 
-    /** Rolls back the 0.9.0 migration only (the last batch), as `migrate:rollback` does. */
+    /** Rolls back the 0.8.5 migration only (the last batch), as `migrate:rollback` does. */
     public function rollbackCredentialKind(): void
     {
         $this->migrations->rollback();
