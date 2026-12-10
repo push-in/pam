@@ -6,6 +6,14 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Fixed
+
+- The document now says what the routes do, so community client generators (`openapi-typescript`, `openapi-generator`, `swift-openapi-generator`) type them:
+  - a path parameter constrained with `RouteConstraint` gets its schema (`Integer` → `integer`; `Uuid` → `format: uuid`; `Ulid`, `Slug`, `Alpha` and `AlphaNumeric` → their `pattern`). It was always `string`.
+  - The `200` of a `JsonResource` output describes the `{"data": …}` envelope the resource answers with. It was the bare resource. A resource can declare `public static function openApiSchema(): array` to type `data`; without it, `data` stays `{"type": "object"}`.
+  - `422 Validation failed` is documented only for operations with an input, not for every `GET` and `DELETE`.
+  - The `422` and `500` responses carry their `application/problem+json` body (`components.schemas.ProblemDetails` and `ValidationProblemDetails`, the format of `Nimbus\Http\ProblemDetailsRenderer`).
+
 ## 0.8.1 - 2026-12-10
 
 ### Security

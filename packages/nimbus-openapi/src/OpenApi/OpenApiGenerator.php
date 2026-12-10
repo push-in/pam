@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Nimbus\OpenApi;
 
 use Nimbus\App;
+use Nimbus\Http\JsonResource;
 use Nimbus\Route;
+use Nimbus\RouteConstraint;
 use Nimbus\Router;
 use Nimbus\Validation\Input;
 
@@ -37,10 +39,29 @@ final readonly class OpenApiGenerator
             $paths[$route->path][strtolower($route->method)] = $this->operation($route);
             foreach ([$route->input, $route->output] as $class) {
                 if ($class !== null) {
-                    $schemas[self::shortName($class)] = is_a($class, Input::class, true)
-                        ? $class::schema()
-                        : ['type' => 'object', 'x-pam-class' => $class];
+                    $schemas[self::shortName($class)] = self::classSchema($class);
                 }
+            }
+        }
+        // Every operation answers errors with the Nimbus ProblemDetailsRenderer's body.
+        if ($paths !== []) {
+            $schemas[self::PROBLEM] = self::problemSchema();
+            if ($this->validates()) {
+                $schemas[self::VALIDATION_PROBLEM] = [
+                    'allOf' => [
+                        ['$ref' => '#/components/schemas/' . self::PROBLEM],
+                        [
+                            'type' => 'object',
+                            'required' => ['errors'],
+                            'properties' => [
+                                'errors' => [
+                                    'type' => 'object',
+                                    'additionalProperties' => ['type' => 'array', 'items' => ['type' => 'string']],
+                                ],
+                            ],
+                        ],
+                    ],
+                ];
             }
         }
         ksort($paths, SORT_STRING);
@@ -69,13 +90,35 @@ final readonly class OpenApiGenerator
         return (new ClientGenerator($this->generate()))->generate($language);
     }
 
+    private const string PROBLEM = 'ProblemDetails';
+
+    private const string VALIDATION_PROBLEM = 'ValidationProblemDetails';
+
+    /** Whether some operation validates an input, and so documents a 422. */
+    private function validates(): bool
+    {
+        foreach ($this->router->routes() as $route) {
+            if ($route->input !== null && !OpenApiDocs::serves($route)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** @return array<string, mixed> */
     private function operation(Route $route): array
     {
-        $responses = [
-            '200' => ['description' => 'Successful response'],
-            '422' => ['description' => 'Validation failed'],
-            '500' => ['description' => 'Internal server error'],
+        $responses = ['200' => ['description' => 'Successful response']];
+        // Only an input is validated: an operation without one never answers 422.
+        if ($route->input !== null) {
+            $responses['422'] = [
+                'description' => 'Validation failed',
+                'content' => ['application/problem+json' => ['schema' => ['$ref' => '#/components/schemas/' . self::VALIDATION_PROBLEM]]],
+            ];
+        }
+        $responses['500'] = [
+            'description' => 'Internal server error',
+            'content' => ['application/problem+json' => ['schema' => ['$ref' => '#/components/schemas/' . self::PROBLEM]]],
         ];
         $operation = [
             'operationId' => $route->name ?? strtolower($route->method) . str_replace(['/', '{', '}'], ['.', '', ''], $route->path),
@@ -93,7 +136,7 @@ final readonly class OpenApiGenerator
                     'name' => $name,
                     'in' => 'path',
                     'required' => true,
-                    'schema' => ['type' => 'string'],
+                    'schema' => self::pathSchema($route, $name),
                 ],
                 $route->parameterNames,
             );
@@ -122,13 +165,84 @@ final readonly class OpenApiGenerator
             ];
         }
         if ($route->output !== null) {
+            $reference = ['$ref' => '#/components/schemas/' . self::shortName($route->output)];
+            // A JsonResource answers {"data": ...} (JsonResource::toResponse()).
             $responses['200']['content'] = [
-                'application/json' => ['schema' => ['$ref' => '#/components/schemas/' . self::shortName($route->output)]],
+                'application/json' => ['schema' => is_a($route->output, JsonResource::class, true)
+                    ? ['type' => 'object', 'required' => ['data'], 'properties' => ['data' => $reference]]
+                    : $reference],
             ];
             $responses['200']['x-pam-class'] = $route->output;
             $operation['responses'] = $responses;
         }
         return $operation;
+    }
+
+    /**
+     * The schema of a path parameter: what its RouteConstraint accepts, or any string.
+     * `Router::constrain()` writes the constraint's pattern into the route's regular
+     * expression, which is where it is read back.
+     *
+     * @return array<string, mixed>
+     */
+    private static function pathSchema(Route $route, string $name): array
+    {
+        foreach (RouteConstraint::cases() as $constraint) {
+            if (!str_contains($route->pattern, '(?P<' . $name . '>' . $constraint->pattern() . ')')) {
+                continue;
+            }
+            return match ($constraint) {
+                RouteConstraint::Integer => ['type' => 'integer', 'minimum' => 0],
+                RouteConstraint::Uuid => ['type' => 'string', 'format' => 'uuid', 'pattern' => '^' . $constraint->pattern() . '$'],
+                default => ['type' => 'string', 'pattern' => '^' . $constraint->pattern() . '$'],
+            };
+        }
+        return ['type' => 'string'];
+    }
+
+    /**
+     * An Input's schema comes from its properties. Any other class (a JsonResource, whose
+     * toArray() is code) is an object unless it declares `public static function
+     * openApiSchema(): array`, which is then used as is.
+     *
+     * @param class-string $class
+     * @return array<string, mixed>
+     */
+    private static function classSchema(string $class): array
+    {
+        if (is_a($class, Input::class, true)) {
+            return $class::schema();
+        }
+        if (method_exists($class, 'openApiSchema')) {
+            $method = new \ReflectionMethod($class, 'openApiSchema');
+            if ($method->isStatic() && $method->isPublic() && $method->getNumberOfRequiredParameters() === 0) {
+                $schema = $method->invoke(null);
+                if (is_array($schema)) {
+                    /** @var array<string, mixed> $schema */
+                    return [...$schema, 'x-pam-class' => $class];
+                }
+            }
+        }
+        return ['type' => 'object', 'x-pam-class' => $class];
+    }
+
+    /**
+     * RFC 9457 problem details as `Nimbus\Http\ProblemDetailsRenderer` writes them.
+     *
+     * @return array<string, mixed>
+     */
+    private static function problemSchema(): array
+    {
+        return [
+            'type' => 'object',
+            'required' => ['type', 'title', 'status', 'code'],
+            'properties' => [
+                'type' => ['type' => 'string', 'format' => 'uri'],
+                'title' => ['type' => 'string'],
+                'status' => ['type' => 'integer', 'minimum' => 100, 'maximum' => 599],
+                'code' => ['type' => 'integer', 'description' => 'Nimbus problem code (Nimbus\\Http\\ProblemCode)'],
+            ],
+        ];
     }
 
     private static function method(string $class, mixed $method): ?\ReflectionMethod
