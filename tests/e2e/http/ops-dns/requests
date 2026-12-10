@@ -10,5 +10,5 @@ body {"addresses":["127.0.0.1"]}
 
 # Unknown names report the resolver error.
 GET /missing
-status 200
+status 500
 contains {"error":"DNS resolution failed: failed to lookup address information:

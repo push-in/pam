@@ -155,9 +155,15 @@ namespace Pam\Http {
             return $this;
         }
 
-        public function json(mixed $data, int $statusCode = 200): self
+        /**
+         * Encodes $data as the JSON body. The status changes only when $statusCode is given, so
+         * `->status(201)->json($data)` keeps 201, as `send()` does.
+         */
+        public function json(mixed $data, ?int $statusCode = null): self
         {
-            $this->status($statusCode);
+            if ($statusCode !== null) {
+                $this->status($statusCode);
+            }
             $this->header('content-type', 'application/json; charset=utf-8');
             $this->body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             return $this;

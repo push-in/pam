@@ -40,5 +40,5 @@ status 200
 body {"kind":"Exited","stdout":"abcd"}
 
 GET /missing
-status 200
+status 500
 body {"error":"cannot start pam-e2e-no-such-command: No such file or directory (os error 2)"}
