@@ -32,6 +32,16 @@ $app->get('/ping', static fn (Request $request, Response $response) => $response
     'message' => 'pong',
     'query' => $request->getQuery('query'),
 ]));
+$app->get('/json-status/after-status', static fn (Request $request, Response $response) => $response
+    ->status(201)
+    ->json(['created' => true]));
+$app->get('/json-status/argument', static fn (Request $request, Response $response) => $response
+    ->json(['created' => true], 201));
+$app->get('/json-status/argument-wins', static fn (Request $request, Response $response) => $response
+    ->status(201)
+    ->json(['failed' => true], 500));
+$app->get('/json-status/default', static fn (Request $request, Response $response) => $response
+    ->json(['ok' => true]));
 $app->options('/preflight', static fn (Request $request, Response $response) => $response
     ->status(204)
     ->header('Access-Control-Allow-Origin', 'https://app.example')

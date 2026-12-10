@@ -98,6 +98,24 @@ def io_threads_warning_comes_before_a_busy_port_error(context):
 
 
 @test
+def json_keeps_a_status_set_before_it_unless_given_one(context):
+    # Response::json() used to reset the status to 200, so status(201)->json()
+    # answered 200 while status(201)->send() kept 201 (pam-team#221).
+    server = ServerProcess(context)
+    for path, status, body in (
+        ("/json-status/after-status", 201, {"created": True}),
+        ("/json-status/argument", 201, {"created": True}),
+        ("/json-status/argument-wins", 500, {"failed": True}),
+        ("/json-status/default", 200, {"ok": True}),
+    ):
+        response = server.http_request("GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path)
+        status_line = first_line(response)
+        ensure(status_line.startswith("HTTP/1.1 %d " % status), "%s: %s" % (path, status_line))
+        ensure(b"content-type: application/json; charset=utf-8" in response.lower(), "%s: %s" % (path, short(response)))
+        eq(response_json(response), body, path)
+
+
+@test
 def underscore_header_names_never_reach_server_variables(context):
     # x-forwarded_for would become HTTP_X_FORWARDED_FOR too and overwrite the
     # value the proxy set (audit M13). Names outside the fixed cache list
