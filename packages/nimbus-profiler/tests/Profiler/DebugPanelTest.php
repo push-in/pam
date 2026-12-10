@@ -111,6 +111,49 @@ final class DebugPanelTest extends TestCase
         self::assertCount(2, $recorder->entries(DebugEntryType::Request), 'Panel requests are not recorded.');
     }
 
+    /**
+     * Two-factor recovery codes, the secrets of EntityFields and the fields of urlencoded forms
+     * are masked; response bodies are not recorded at all.
+     */
+    public function testRecoveryCodesAndFormFieldsAreMasked(): void
+    {
+        $app = new App(discoverPackages: false);
+        $panel = DebugPanel::register($app, enabled: true);
+        self::assertInstanceOf(DebugPanel::class, $panel);
+        $app->container()->instance(Authenticator::class, new HeaderAuthenticator());
+        $app->gate()->define('viewDebugPanel', static fn (Principal $user): bool => $user->identifier() === 'dev');
+        $app->post('/two-factor/challenge', static fn (Response $response): Response => $response->json(['ok' => true]));
+        $app->post('/two-factor/recovery-codes', static fn (Response $response): Response => $response->json(['recovery_codes' => ['RESPONSE-CODE-1', 'RESPONSE-CODE-2']]));
+        $app->post('/login', static fn (Response $response): Response => $response->json(['ok' => true]));
+        $client = new TestClient($app->boot());
+
+        $client->postJson('/two-factor/challenge?recovery_code=QUERY-CODE', [
+            'recovery_code' => 'REQUEST-CODE',
+            'email' => 'ana@example.test',
+            'profile' => ['two_factor_recovery_codes' => ['NESTED-CODE'], 'totp_secret' => 'TOTP-SECRET'],
+        ])->assertOk();
+        $client->postJson('/two-factor/recovery-codes')->assertOk()->assertJsonCount(2, 'recovery_codes');
+        $client->post('/login', ['email' => 'ana@example.test', 'password' => 'FORM-PASSWORD', '_token' => 'FORM-TOKEN', 'remember' => '1'])->assertOk();
+        $client->request('POST', '/login', headers: ['content-type' => 'Application/X-WWW-Form-Urlencoded; charset=UTF-8'], body: 'recovery-code=FORM-CODE&email=ana%40example.test')->assertOk();
+
+        $dev = ['x-user' => 'dev'];
+        $listed = $client->getJson('/_debug/entries?type=request', $dev)->assertOk()->body();
+        $ids = array_map(static fn (DebugEntry $entry): string => $entry->id, $panel->recorder()->entries(DebugEntryType::Request));
+        self::assertCount(4, $ids);
+        $shown = $listed . implode('', array_map(static fn (string $id): string => $client->getJson('/_debug/entries/' . $id, $dev)->assertOk()->body(), $ids));
+        self::assertDoesNotMatchRegularExpression('/(QUERY|REQUEST|NESTED|RESPONSE|FORM)-(CODE|PASSWORD|TOKEN)|TOTP-SECRET/', $shown);
+
+        [$formCode, $form, , $challenge] = $panel->recorder()->entries(DebugEntryType::Request);
+        self::assertSame(['recovery_code' => '********'], $challenge->data['query']);
+        self::assertSame([
+            'recovery_code' => '********',
+            'email' => 'ana@example.test',
+            'profile' => ['two_factor_recovery_codes' => '********', 'totp_secret' => '********'],
+        ], $challenge->data['body']);
+        self::assertSame(['email' => 'ana@example.test', 'password' => '********', '_token' => '********', 'remember' => '1'], $form->data['body']);
+        self::assertSame(['recovery-code' => '********', 'email' => 'ana@example.test'], $formCode->data['body']);
+    }
+
     public function testTheJobHandlerRecordsRunsAndFailures(): void
     {
         $recorder = new DebugRecorder();
