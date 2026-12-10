@@ -27,6 +27,13 @@ need a current factor in the request: a TOTP `code`, a `recovery_code` or a `ste
 from `POST /two-factor/step-up` (a passkey assertion, single use, bound to the action, 5
 minutes). A stolen access token alone cannot remove the last factor or add another one.
 
+The package refuses the releases of its libraries with published security advisories
+(Composer `conflict`): use `spomky-labs/otphp` 11.4.5 or 11.5.2 and later, and for passkeys
+`web-auth/webauthn-lib` 5.3.18 or later with `spomky-labs/cbor-php` 3.4.3 or later (3.3.5 on
+the 3.3 line). When Composer reports the conflict for a lock that holds an older one, update
+it first: `pam composer update web-auth/webauthn-lib -W` (it brings `cbor-php` along);
+otphp, a dependency of this package, follows `pam composer require pushinbr/nimbus-2fa -W`.
+
 Documentation: [docs/nimbus/dois-fatores.md](https://github.com/push-in/pam/blob/main/docs/nimbus/dois-fatores.md).
 
 ## Evaluated packages

@@ -1,6 +1,6 @@
 # Dois fatores e passkeys
 
-> Pacote `pushinbr/nimbus-2fa` (Nimbus 0.8.1 ou mais novo): `pam composer require pushinbr/nimbus-2fa`. TOTP com spomky-labs/otphp; QR code opcional com `bacon/bacon-qr-code`; passkeys opcionais com `web-auth/webauthn-lib`.
+> Pacote `pushinbr/nimbus-2fa` (Nimbus 0.8.1 ou mais novo): `pam composer require pushinbr/nimbus-2fa`. TOTP com spomky-labs/otphp; QR code opcional com `bacon/bacon-qr-code`; passkeys opcionais com `web-auth/webauthn-lib`. O pacote recusa as versões dessas bibliotecas com advisory de segurança publicada (`conflict` do Composer): `spomky-labs/otphp` a partir de 11.4.5 ou 11.5.2, `web-auth/webauthn-lib` a partir de 5.3.18 e `spomky-labs/cbor-php` a partir de 3.4.3 (3.3.5 na linha 3.3). Se o lock do app tem uma versão antiga, atualize antes: `pam composer update web-auth/webauthn-lib -W`.
 
 O pacote cobre o segundo passo do login:
 
