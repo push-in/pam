@@ -121,7 +121,7 @@ Falhas viram `Nimbus\Validation\ValidationException`, respondida com `422` em pr
 }
 ```
 
-Um corpo que não é um objeto JSON também responde `422`, com o erro em `body` (`The request body must be a JSON object.`), e não é registrado como erro no log. Isso vale para sintaxe inválida, UTF-8 inválido, profundidade acima de 512, um escalar e uma lista (`[1,2]`), no `Input`, no `FormRequest` e nas rotas de autenticação, com qualquer `content-type` que não seja de formulário. Um corpo `application/x-www-form-urlencoded` ou `multipart/form-data` é lido como formulário, e um corpo vazio, `{}` ou `[]` é um objeto sem campos.
+Um corpo que não é um objeto JSON também responde `422`, com o erro em `body` (`The request body must be a JSON object.`), e não é registrado como erro no log. Isso vale para sintaxe inválida, UTF-8 inválido, profundidade acima de 512, um escalar e uma lista (`[1,2]`), no `Input`, no `FormRequest` e nas rotas de autenticação, com qualquer `content-type` que não seja de formulário. Um corpo `application/x-www-form-urlencoded` ou `multipart/form-data` é lido como formulário, e um corpo vazio, `{}` ou `[]` é um objeto sem campos. Um objeto com chaves numéricas (`{"0":"a"}`) é objeto, e não lista: os erros saem nos campos.
 
 Para lançar o mesmo erro a partir do seu código:
 

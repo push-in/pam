@@ -13,7 +13,7 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 - `RateLimitMiddleware` answers 429 with `content-type: application/problem+json`, like 404, 405, 422 and 500, instead of `application/json`.
 - `FormRequest` answers `422` with `body: The request body must be a JSON object.` when the body does not decode as JSON (a syntax error, invalid UTF-8, nesting deeper than 512), as `Input` already did. It answered `500` and logged two `error` lines ("Unhandled Nimbus exception" and the request), with `application/json`, `text/plain` or no `content-type`, so one unauthenticated request could inflate the 5xx metrics and the error log of any route that validates with a `FormRequest`, the skeleton's `POST /api/products` included.
-- `FormRequest`, `Input` and the auth routes refuse a JSON list (`[1,2]`) with the same `422`. Before, a list passed as an object: `FormRequest` merged its numeric keys with the query string and `Input` reported each field as missing. An empty body, `{}` and `[]` still validate as an object without fields.
+- `FormRequest`, `Input` and the auth routes refuse a JSON list (`[1,2]`) with the same `422`. Before, a list passed as an object: `FormRequest` merged its numeric keys with the query string and `Input` reported each field as missing. An empty body, `{}` and `[]` still validate as an object without fields, and an object with numeric keys (`{"0":"a"}`) is an object, not a list.
 
 ## 0.8.6 - 2026-12-09
 
