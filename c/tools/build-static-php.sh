@@ -529,7 +529,7 @@ owner_deb() {
     sed 's/^/deb /' "$WORK/debs.txt"
     for archive in $ARCHIVES libstdc++.a; do echo "a $archive"; done
     for lib in "$OUT"/dist/lib/*.so*; do echo "so ${lib##*/}"; done
-    git -C "$repo" ls-files c/third_party | cut -d/ -f1-3 | sort -u | sed 's/^/dir /'
+    "$repo/scripts/vendored-third-party.sh"
     echo "deb $(owner_deb "$(${CC:-cc} -print-file-name=libstdc++.a)")"
     cat "$WORK/php-out/third-party-used.txt" || {
         echo "WORK's PHP build predates its third-party list: remove $WORK/.done-php* and rebuild" >&2

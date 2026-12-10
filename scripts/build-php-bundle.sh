@@ -72,7 +72,7 @@ rm -rf "${bundle_root}"
 mkdir -p "${bundle_root}/etc/conf.d" "${bundle_root}/lib/php/extensions"
 # Where each bundled library was copied from (soname|path), for the notices.
 origins=$(mktemp)
-trap 'rm -f -- "${origins}" "${origins}.used"' EXIT
+trap 'rm -f -- "${origins}" "${origins}.used" "${origins}.vendored"' EXIT
 cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
 
@@ -202,7 +202,10 @@ owner_deb() {
         echo "build-php-bundle: no package owns $1" >&2
     fi
 }
+# The vendored code first, on its own: a git failure must stop the build.
+"${repository_root}/scripts/vendored-third-party.sh" > "${origins}.vendored"
 {
+    cat "${origins}.vendored"
     echo "so libphp.so"
     owner_deb "${php_library}"
     for extension in "${bundle_root}"/lib/php/extensions/*.so; do
@@ -217,7 +220,6 @@ owner_deb() {
         echo "so libavif.so.16"
         cat "${gd_prefix}/third-party/used.txt"
     fi
-    git -C "${repository_root}" ls-files c/third_party | cut -d/ -f1-3 | sort -u | sed 's/^/dir /'
 } | sort -u > "${origins}.used"
 # The libraries PHP bundles under their own license, inside libphp.so and the
 # extensions (OPcache is part of every PHP 8.5).

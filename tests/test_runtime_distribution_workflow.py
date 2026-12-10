@@ -164,9 +164,25 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
         self.assertIn('"${c_root}/tools/build-gd.sh" shared "${gd_prefix}"', release)
         self.assertIn(
-            'GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=required "${repository_root}/scripts/build-php-bundle.sh"',
+            'GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} "${repository_root}/scripts/build-php-bundle.sh"',
             release,
         )
+        # Card #566: only the shared variant ships the bundle's notices; every
+        # release archive must have its own (the static SDK's on x86_64).
+        shared = release.index('if test "${variant}" = shared; then')
+        self.assertLess(shared, release.index("    bundle_notices=required\n"))
+        self.assertIn("bundle_notices=optional\n", release)
+        self.assertIn(
+            '(cd "${repository_root}" && PAM_THIRD_PARTY_NOTICES=required \\\n    scripts/package-runtime.sh',
+            release,
+        )
+        package = (ROOT / "scripts/package-runtime.sh").read_text(encoding="utf-8")
+        self.assertIn('elif test "${PAM_THIRD_PARTY_NOTICES:-optional}" = required; then', package)
+        # The vendored code's notices fail closed in the release containers.
+        for script in ("scripts/build-php-bundle.sh", "c/tools/build-static-php.sh"):
+            text = (ROOT / script).read_text(encoding="utf-8")
+            self.assertIn("scripts/vendored-third-party.sh", text)
+            self.assertNotIn("ls-files c/third_party", text)
         bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
         self.assertIn('LD_LIBRARY_PATH="${bundle_root}/lib" ldd', bundle)
         self.assertIn('"${bundle_root}"/lib/libheif.so.*', bundle)

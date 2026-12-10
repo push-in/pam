@@ -307,6 +307,66 @@ rm "$work/php/php-8.5.13/sapi/fpm/fpm.o"
 output=$(php_bundled --objects "$work/src" 2>&1) && fail "php-bundled-third-party.sh accepted a tree without objects"
 grep -qF 'no object file under' <<< "$output" || fail "unexpected bundled message: $output"
 
+# PHP 8.4 (the macOS and iOS runtimes) bundles Lexbor in ext/dom/lexbor, for
+# ext/dom, and has no ext/lexbor: given the source, a listed directory the
+# version lacks is skipped, a "core" one too; without it, a missing core
+# directory still stops the build.
+php84=$work/php84/php-8.4.28
+mkdir -p "$php84/ext/dom/lexbor/lexbor/core" "$php84/ext/mbstring/libmbfl/mbfl"
+printf 'LEXBOR APACHE TEXT\n' > "$php84/ext/dom/lexbor/LICENSE"
+printf 'MBFL LGPL TEXT\n' > "$php84/ext/mbstring/libmbfl/LICENSE"
+: > "$php84/ext/dom/lexbor/lexbor/core/array.o"
+: > "$php84/ext/mbstring/libmbfl/mbfl/mbfilter.lo"
+cat > "$work/php-bundled-84.tsv" <<EOF
+ext/lexbor${tab}core
+ext/dom/lexbor${tab}dom
+ext/mbstring/libmbfl${tab}mbstring
+EOF
+php_bundled_84() {
+    bash "$bundled" --map "$work/php-bundled-84.tsv" --tarball php-8.4.28.tar.xz "$@"
+}
+[ "$(php_bundled_84 --objects "$php84" --source "$php84")" = \
+    "$(printf '%s\n' 'src php-8.4.28.tar.xz:ext/dom/lexbor' 'src php-8.4.28.tar.xz:ext/mbstring/libmbfl')" ] ||
+    fail "php-bundled-third-party.sh listed the wrong libraries for a PHP 8.4 build"
+output=$(php_bundled_84 --objects "$php84" 2>&1) &&
+    fail "php-bundled-third-party.sh accepted a missing core directory without the source"
+grep -qF "no object file under $php84/ext/lexbor" <<< "$output" || fail "unexpected bundled message: $output"
+# ext/dom left out of the build: its Lexbor is not listed.
+rm "$php84/ext/dom/lexbor/lexbor/core/array.o"
+[ "$(php_bundled_84 --objects "$php84" --source "$php84")" = 'src php-8.4.28.tar.xz:ext/mbstring/libmbfl' ] ||
+    fail "php-bundled-third-party.sh listed Lexbor for a PHP 8.4 build without ext/dom"
+
+# The vendored code (scripts/vendored-third-party.sh) comes from git, which
+# refuses a checkout another user owns (the release containers) unless the
+# global configuration's safe.directory names it; any git failure stops the
+# build instead of leaving the vendored code out of the notices.
+vendored=$here/../../scripts/vendored-third-party.sh
+repository_root=$(cd "$here/../.." && pwd -P)
+mkdir -p "$work/git-owner"
+cat > "$work/git-owner/git" <<'EOF'
+#!/bin/sh
+# git as a release container sees a checkout another user owns.
+case $(sed -n 's/^[[:space:]]*directory = //p' "${GIT_CONFIG_GLOBAL:-/nonexistent}" 2>/dev/null) in
+    "$PAM_TEST_REPOSITORY") exec "$PAM_TEST_GIT" "$@" ;;
+esac
+echo "fatal: detected dubious ownership in repository at '$PAM_TEST_REPOSITORY'" >&2
+exit 128
+EOF
+chmod +x "$work/git-owner/git"
+real_git=$(command -v git)
+output=$(PATH="$work/git-owner:$PATH" PAM_TEST_GIT=$real_git PAM_TEST_REPOSITORY=$repository_root \
+    sh "$vendored" 2>&1) || fail "vendored-third-party.sh failed on a checkout another user owns: $output"
+for directory in nghttp2 nghttp3 ngtcp2; do
+    grep -qx "dir c/third_party/$directory" <<< "$output" || fail "vendored-third-party.sh left out $directory: $output"
+done
+cat > "$work/git-owner/git" <<'EOF'
+#!/bin/sh
+echo "fatal: detected dubious ownership in repository" >&2
+exit 128
+EOF
+output=$(PATH="$work/git-owner:$PATH" sh "$vendored" 2>&1) && fail "vendored-third-party.sh ignored a git failure"
+grep -qF 'git cannot list the files of' <<< "$output" || fail "unexpected vendored message: $output"
+
 cat > "$work/components.tsv" <<EOF
 PHP${tab}PHP-3.01${tab}src:php-*.tar.xz${tab}src:php-*.tar.xz:LICENSE src:php-*.tar.xz:README.REDIST.BINS${tab}-
 Lexbor (PHP ext/lexbor)${tab}Apache-2.0${tab}src:php-*.tar.xz:ext/lexbor so:php-*.tar.xz:ext/lexbor${tab}src:php-*.tar.xz:ext/lexbor/LICENSE${tab}-
@@ -344,6 +404,33 @@ printf 'MBFL OLD TEXT\n' > "$work/repo/copies/ext/mbstring/libmbfl/LICENSE"
 output=$(php_gate --static-lgpl "$work/static-lgpl.tsv" 2>&1) && fail "an outdated repo: copy was accepted"
 grep -qF 'copies/ext/mbstring/libmbfl/LICENSE is not the same text as src:php-*.tar.xz:ext/mbstring/libmbfl/LICENSE' \
     <<< "$output" || fail "unexpected copy message: $output"
+# A copy of one tarball's text (repo:PATH@TARBALL): the outdated copy still
+# stops a build from that tarball, and a build from another PHP version (8.4
+# for macOS and iOS, whose texts can differ) takes its tarball's text.
+sed -i 's#|repo:copies/ext/mbstring/libmbfl/LICENSE#&@php-8.5.13.tar.xz#' "$work/components.tsv"
+output=$(php_gate --static-lgpl "$work/static-lgpl.tsv" 2>&1) &&
+    fail "an outdated copy of php-8.5.13.tar.xz's text was accepted"
+grep -qF 'copies/ext/mbstring/libmbfl/LICENSE@php-8.5.13.tar.xz is not the same text' <<< "$output" ||
+    fail "unexpected copy message: $output"
+printf 'PHP LICENSE TEXT\n' > "$php84/LICENSE"
+printf 'REDIST 8.4 TEXT\n' > "$php84/README.REDIST.BINS"
+printf 'MBFL 8.4 TEXT\n' > "$php84/ext/mbstring/libmbfl/LICENSE"
+mkdir -p "$work/src84"
+tar -C "$work/php84" -cJf "$work/src84/php-8.4.28.tar.xz" php-8.4.28
+printf '%s\n' 'src php-8.4.28.tar.xz' 'src php-8.4.28.tar.xz:ext/mbstring/libmbfl' > "$work/used.txt"
+gate --sources "$work/src84" --static-lgpl "$work/static-lgpl.tsv" ||
+    fail "a PHP 8.4 build was refused for a copy of php-8.5.13.tar.xz's text"
+for expected in 'libmbfl (PHP ext/mbstring) 8.4.28' 'MBFL 8.4 TEXT' 'REDIST 8.4 TEXT'; do
+    grep -qxF "$expected" "$work/NOTICES" || fail "PHP 8.4 notices miss: $expected"
+done
+# The real PHP copies are the static build's PHP version's texts: a PHP
+# update without refreshed copies stops the static build.
+static_php_version=$(sed -n 's/^PHP_VERSION=//p' "$here/build-static-php.sh")
+origins=$(grep -o 'repo:c/tools/third-party-texts/php/[^|[:space:]]*' "$here/third-party.tsv" | sed 's/.*@//' | sort -u)
+[ "$origins" = "php-$static_php_version.tar.xz" ] ||
+    fail "c/tools/third-party.tsv's PHP copies are of '$origins', the static build is PHP $static_php_version"
+grep -qF "php-$static_php_version" "$here/third-party-texts/php/README" ||
+    fail "c/tools/third-party-texts/php/README does not name php-$static_php_version"
 
 # The real components file: every SPDX term is on the allow list, every
 # NOASSERTION component is reviewed, and the only GPL components are the ones
@@ -378,4 +465,4 @@ for list in third-party-noassertion.tsv third-party-static-lgpl.tsv; do
     done < "$here/$list"
 done
 
-echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text, a double claim, GPL code, LGPL linked in without a reason, an SPDX term off the allow list, an unreviewed NOASSERTION, an unlisted library bundled in PHP or an outdated text copy stops the build"
+echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text, a double claim, GPL code, LGPL linked in without a reason, an SPDX term off the allow list, an unreviewed NOASSERTION, an unlisted library bundled in PHP, a git failure listing the vendored code or an outdated text copy stops the build"

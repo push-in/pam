@@ -46,16 +46,22 @@ log() { printf '\n== %s\n' "$*"; }
 # built from pinned sources without HEIF (c/tools/build-gd.sh), like the
 # static engine's, instead of the distribution's libgd, libheif and AVIF
 # codecs, whose fixes for jammy are ESM-only (card #385).
+# Its THIRD-PARTY-NOTICES is the archive's, so it must pass the license gate.
+# The static and PGO variants ship the static SDK's notices instead (c/Makefile
+# links them): their bundle is only the SDK's input, with the distribution's
+# libgd, and no notices for it is no error.
 gd_prefix=
+bundle_notices=optional
 if test "${variant}" = shared; then
     log "libgd and libavif from pinned sources"
     gd_prefix=${WORK}/gd
     WORK=${WORK}/gd-work JOBS=${JOBS} "${c_root}/tools/build-gd.sh" shared "${gd_prefix}"
+    bundle_notices=required
 fi
 
 log "PHP bundle (shared libphp + extensions)"
 php_bundle=${WORK}/php-bundle
-GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=required "${repository_root}/scripts/build-php-bundle.sh" "${php_bundle}"
+GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} "${repository_root}/scripts/build-php-bundle.sh" "${php_bundle}"
 php_include=$(php-config --include-dir)
 
 log "shared build (c/build)"
@@ -99,4 +105,5 @@ test "${actual}" = "pam ${release_tag#v}" || {
 }
 
 log "package"
-(cd "${repository_root}" && scripts/package-runtime.sh "${build_directory}" "${release_tag}" "${target}" "${output_directory}")
+(cd "${repository_root}" && PAM_THIRD_PARTY_NOTICES=required \
+    scripts/package-runtime.sh "${build_directory}" "${release_tag}" "${target}" "${output_directory}")
