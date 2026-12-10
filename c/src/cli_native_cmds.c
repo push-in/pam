@@ -389,7 +389,7 @@ static bool string_is(const jn *value, const char *expected)
     return value->length == strlen(expected) && memcmp(value->string, expected, value->length) == 0;
 }
 
-/* Contract::validateComposer: the Composer `pam composer` would run (2.2.31). */
+/* Contract::validateComposer: the Composer `pam composer` would run (2.2.32). */
 static bool validate_composer(const jn *value)
 {
     static const char *const keys[] = {"path", "source", "status", "version"};
@@ -424,7 +424,7 @@ static bool validate_composer(const jn *value)
 static bool validate_report(const jn *root)
 {
     static const char *const keys[] = {"diagnostics", "errors", "exitCode", "healthy", "nextActions", "project", "projectType", "resultCode", "root", "schema", "schemaVersion", "target"};
-    /* Since 2.2.31; a report of an earlier pam has no composer field. */
+    /* Since 2.2.32; a report of an earlier pam has no composer field. */
     static const char *const keys_with_composer[] = {"composer", "diagnostics", "errors", "exitCode", "healthy", "nextActions", "project", "projectType", "resultCode", "root", "schema", "schemaVersion", "target"};
     long long number;
     long long result;

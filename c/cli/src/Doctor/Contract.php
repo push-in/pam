@@ -40,7 +40,7 @@ final class Contract
     {
         $root = self::object($report, 'report');
         $keys = ['diagnostics', 'errors', 'exitCode', 'healthy', 'nextActions', 'project', 'projectType', 'resultCode', 'root', 'schema', 'schemaVersion', 'target'];
-        // Since 2.2.31; a report of an earlier pam has no composer field.
+        // Since 2.2.32; a report of an earlier pam has no composer field.
         if (array_key_exists('composer', $root)) {
             self::validateComposer($root['composer']);
             $keys[] = 'composer';

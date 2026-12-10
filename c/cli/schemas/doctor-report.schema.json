@@ -38,7 +38,7 @@
     "diagnostics": { "type": "string" },
     "errors": { "type": "string" },
     "composer": {
-      "description": "The Composer that pam composer runs, against the release floor (PAM-W003). Null when it cannot be inspected; absent from reports before PAM 2.2.31.",
+      "description": "The Composer that pam composer runs, against the release floor (PAM-W003). Null when it cannot be inspected; absent from reports before PAM 2.2.32.",
       "oneOf": [
         {
           "type": "object",
