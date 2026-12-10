@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nimbus\Container;
 
+use Nimbus\Http\HttpException;
+use Nimbus\Http\ProblemCode;
 use Nimbus\Routing\RouteBindable;
 
 final class Container
@@ -22,6 +24,9 @@ final class Container
 
     /** @var array<class-string, \Closure(string, Container): object> */
     private array $routeBindings = [];
+
+    /** @var array<class-string<\BackedEnum>, bool> whether each route-bound enum is int-backed, read once */
+    private array $intBackedEnums = [];
 
     /**
      * Parameter plans compiled once per worker: reflection never runs on the request path.
@@ -244,6 +249,8 @@ final class Container
                         continue;
                     }
                     $arguments[] = $this->bindRouteValue($class, $value, $parameter->name);
+                } elseif ($parameter->scalar !== null && is_string($value)) {
+                    $arguments[] = self::routeScalar($parameter->scalar, $value, $parameter->name);
                 } else {
                     $arguments[] = $value;
                 }
@@ -332,6 +339,8 @@ final class Container
             $resolved = $resolver(self::routeValue($value), $this);
         } elseif (is_a($class, RouteBindable::class, true)) {
             $resolved = $class::resolveRouteBinding(self::routeValue($value));
+        } elseif (is_a($class, \BackedEnum::class, true)) {
+            $resolved = $this->routeEnum($class, self::routeValue($value), $parameter);
         } else {
             throw new \RuntimeException(
                 "Route parameter {$parameter} cannot resolve {$class}; register bindRoute() or implement RouteBindable.",
@@ -341,6 +350,47 @@ final class Container
             throw new \UnexpectedValueException("Route binding for {$class} returned another type.");
         }
         return $resolved;
+    }
+
+    /**
+     * A segment converts only when it is exactly what the type accepts: `FILTER_VALIDATE_INT`,
+     * `FILTER_VALIDATE_FLOAT` or `FILTER_VALIDATE_BOOL`, without the surrounding whitespace those
+     * filters would trim. Anything else is a URL that names nothing, so 404.
+     */
+    private static function routeScalar(string $type, string $value, string $parameter): int|float|bool
+    {
+        return self::scalarSegment($type, $value)
+            ?? throw self::routeNotFound("Route parameter {$parameter} is not a valid {$type}.");
+    }
+
+    private static function scalarSegment(string $type, string $value): int|float|bool|null
+    {
+        if ($type === 'int' && (string) ($integer = (int) $value) === $value) {
+            return $integer; // the canonical form, such as `42` or `-7`, skips the filter
+        }
+        if ($value === '' || trim($value) !== $value) {
+            return null;
+        }
+        return match ($type) {
+            'int' => filter_var($value, FILTER_VALIDATE_INT, FILTER_NULL_ON_FAILURE),
+            'float' => filter_var($value, FILTER_VALIDATE_FLOAT, FILTER_NULL_ON_FAILURE),
+            default => filter_var($value, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE),
+        };
+    }
+
+    /** @param class-string<\BackedEnum> $class */
+    private function routeEnum(string $class, string $value, string $parameter): \BackedEnum
+    {
+        $intBacked = $this->intBackedEnums[$class]
+            ??= (string) (new \ReflectionEnum($class))->getBackingType() === 'int';
+        $backing = $intBacked ? self::scalarSegment('int', $value) : $value;
+        return (is_int($backing) || is_string($backing) ? $class::tryFrom($backing) : null)
+            ?? throw self::routeNotFound("Route parameter {$parameter} is not one of its values.");
+    }
+
+    private static function routeNotFound(string $message): HttpException
+    {
+        return new HttpException(404, ProblemCode::NotFound, $message);
     }
 
     private static function routeValue(mixed $value): string
