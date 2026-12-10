@@ -17,7 +17,7 @@ dav1d	BSD-2-Clause	src:dav1d-*.tar.xz deb:libdav1d5_* so:libdav1d.so.*	src:dav1d
 ICU	ICU	deb:libicu-dev_* deb:libicu[0-9]*_* a:libicu*.a so:libicu*.so.*	doc:libicu-dev|doc:libicu[0-9]*	-
 libxml2	MIT	deb:libxml2-dev_* deb:libxml2_* deb:libxml2-[0-9]*_* a:libxml2.a so:libxml2.so.*	doc:libxml2-dev|doc:libxml2|doc:libxml2-[0-9]*	-
 libcurl	curl	deb:libcurl4-openssl-dev_* deb:libcurl4_* deb:libcurl4t64_* a:libcurl.a so:libcurl.so.*	doc:libcurl4-openssl-dev|doc:libcurl4*	-
-nghttp2	MIT	deb:libnghttp2-dev_* deb:libnghttp2-14_* a:libnghttp2.a so:libnghttp2.so.* dir:c/third_party/nghttp2	doc:libnghttp2-dev|doc:libnghttp2-14|repo:c/third_party/nghttp2/COPYING	define:c/third_party/nghttp2/nghttp2/nghttp2ver.h:NGHTTP2_VERSION
+nghttp2	MIT	src:nghttp2-*.tar.xz deb:libnghttp2-dev_* deb:libnghttp2-14_* a:libnghttp2.a so:libnghttp2.so.* dir:c/third_party/nghttp2	src:nghttp2-*.tar.xz:COPYING|doc:libnghttp2-dev|doc:libnghttp2-14*|repo:c/third_party/nghttp2/COPYING	define:c/third_party/nghttp2/nghttp2/nghttp2ver.h:NGHTTP2_VERSION
 nghttp3	MIT	dir:c/third_party/nghttp3	repo:c/third_party/nghttp3/COPYING	define:c/third_party/nghttp3/lib/includes/nghttp3/version.h:NGHTTP3_VERSION
 ngtcp2	MIT	dir:c/third_party/ngtcp2	repo:c/third_party/ngtcp2/COPYING	define:c/third_party/ngtcp2/lib/includes/ngtcp2/version.h:NGTCP2_VERSION
 librtmp	LGPL-2.1-or-later	deb:librtmp-dev_* deb:librtmp1_* a:librtmp.a so:librtmp.so.*	doc:librtmp-dev|doc:librtmp1	-
@@ -51,7 +51,7 @@ FreeType	FTL OR GPL-2.0-or-later	deb:libfreetype-dev_* deb:libfreetype6_* a:libf
 Expat	MIT	deb:libexpat1-dev_* deb:libexpat1_* a:libexpat.a so:libexpat.so.*	doc:libexpat1-dev|doc:libexpat1	-
 libuuid (util-linux)	BSD-3-Clause	deb:uuid-dev_* deb:libuuid1_* a:libuuid.a so:libuuid.so.*	doc:uuid-dev|doc:libuuid1	-
 bzip2	bzip2-1.0.6	deb:libbz2-dev_* deb:libbz2-1.0_* a:libbz2.a so:libbz2.so.*	doc:libbz2-dev|doc:libbz2-1.0	-
-libsodium	ISC	deb:libsodium-dev_* deb:libsodium23_* a:libsodium.a so:libsodium.so.*	doc:libsodium-dev|doc:libsodium23	-
+libsodium	ISC	src:libsodium-*.tar.gz deb:libsodium-dev_* deb:libsodium23_* a:libsodium.a so:libsodium.so.*	src:libsodium-*.tar.gz:LICENSE|doc:libsodium-dev|doc:libsodium23	-
 Argon2	CC0-1.0 OR Apache-2.0	deb:libargon2-dev_* deb:libargon2-1_* a:libargon2.a so:libargon2.so.*	doc:libargon2-dev|doc:libargon2-1	-
 SQLite	blessing	deb:libsqlite3-dev_* deb:libsqlite3-0_* a:libsqlite3.a so:libsqlite3.so.*	doc:libsqlite3-dev|doc:libsqlite3-0	-
 libffi	MIT	deb:libffi-dev_* deb:libffi8_* a:libffi.a so:libffi.so.*	doc:libffi-dev|doc:libffi8	-
@@ -59,7 +59,7 @@ Libgcrypt	LGPL-2.1-or-later	deb:libgcrypt20-dev_* deb:libgcrypt20_* a:libgcrypt.
 libgpg-error	LGPL-2.1-or-later	deb:libgpg-error-dev_* deb:libgpg-error0_* a:libgpg-error.a so:libgpg-error.so.*	doc:libgpg-error-dev|doc:libgpg-error0	-
 Zstandard	BSD-3-Clause OR GPL-2.0-only	deb:libzstd-dev_* deb:libzstd1_* a:libzstd.a so:libzstd.so.*	doc:libzstd-dev|doc:libzstd1	-
 XZ Utils (liblzma)	NOASSERTION	deb:liblzma-dev_* deb:liblzma5_* a:liblzma.a so:liblzma.so.*	doc:liblzma-dev|doc:liblzma5	-
-Brotli	MIT	deb:libbrotli-dev_* deb:libbrotli1_* a:libbrotli*.a so:libbrotli*.so.*	doc:libbrotli-dev|doc:libbrotli1	-
+Brotli	MIT	src:brotli-*.tar.gz deb:libbrotli-dev_* deb:libbrotli1_* a:libbrotli*.a so:libbrotli*.so.*	src:brotli-*.tar.gz:LICENSE|doc:libbrotli-dev|doc:libbrotli1	-
 zlib	Zlib	deb:zlib1g-dev_* deb:zlib1g_* a:libz.a so:libz.so.*	doc:zlib1g-dev|doc:zlib1g	-
 keyutils	LGPL-2.1-or-later	deb:libkeyutils-dev_* deb:libkeyutils1_* a:libkeyutils.a so:libkeyutils.so.*	doc:libkeyutils-dev|doc:libkeyutils1	-
 com_err (e2fsprogs)	NOASSERTION	deb:comerr-dev_* deb:libcom-err2_* a:libcom_err.a so:libcom_err.so.*	doc:comerr-dev|doc:libcom-err2	-

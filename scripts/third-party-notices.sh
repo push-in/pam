@@ -22,6 +22,8 @@
 #   --docroot     a root whose usr/share/doc/PACKAGE/copyright holds a doc:
 #                 text; repeat it to search several roots in order
 #   --repo        the checkout repo: texts are relative to (default: this one)
+#   --include     a THIRD-PARTY-NOTICES an earlier build step wrote (which
+#                 had the sources): its sections are appended; repeatable
 #   --unknown-version-ok  a component no package or source names a version for
 #                 (a library unpacked outside dpkg) says so instead of failing
 set -euo pipefail
@@ -31,6 +33,7 @@ used=
 out=
 sources=
 docroots=()
+includes=()
 unknown_version_ok=
 repo=$(cd "$(dirname "$0")/.." && pwd)
 while [ "$#" -gt 0 ]; do
@@ -40,6 +43,7 @@ while [ "$#" -gt 0 ]; do
         --out) out=$2 ;;
         --sources) sources=$2 ;;
         --docroot) docroots+=("$2") ;;
+        --include) includes+=("$2") ;;
         --repo) repo=$2 ;;
         --unknown-version-ok)
             unknown_version_ok=1
@@ -72,7 +76,8 @@ done < "$components"
 [ "${#names[@]}" -gt 0 ] || fail "$components lists no component"
 
 # Every used item belongs to exactly one component.
-declare -A claimed=() seen_version=() seen_kind=()
+# Indexed by component number: bash 3.2 (macOS) has no associative arrays.
+claimed=() seen_version=() seen_kind=()
 unclaimed=()
 while read -r kind item rest || [ -n "${kind:-}" ]; do
     case ${kind:-} in '' | '#'*) continue ;; esac
@@ -93,7 +98,7 @@ while read -r kind item rest || [ -n "${kind:-}" ]; do
         unclaimed+=("$kind $item")
         continue
     fi
-    claimed[$owner]=1
+    claimed[owner]=1
     # The version comes from the first source tarball, or else the first
     # package; an Ubuntu source package's .debian tarball wins over its .orig
     # one, as it names the patched version that was built.
@@ -115,15 +120,15 @@ while read -r kind item rest || [ -n "${kind:-}" ]; do
             stem=${stem#v}
             if [[ $stem =~ ^[0-9][0-9A-Za-z.+~-]*$ ]]; then
                 version=$stem
-                if [ "$flavour" = debian ] || [ "${seen_kind[$owner]:-}" != src ]; then
-                    seen_version[$owner]=$version seen_kind[$owner]=src
+                if [ "$flavour" = debian ] || [ "${seen_kind[owner]:-}" != src ]; then
+                    seen_version[owner]=$version seen_kind[owner]=src
                 fi
             fi
             ;;
         deb)
-            if [ -z "${seen_kind[$owner]:-}" ]; then
+            if [ -z "${seen_kind[owner]:-}" ]; then
                 version=$(cut -d_ -f2 <<< "$item")
-                seen_version[$owner]=${version//%3a/:} seen_kind[$owner]=deb
+                seen_version[owner]=${version//%3a/:} seen_kind[owner]=deb
             fi
             ;;
     esac
@@ -134,7 +139,7 @@ done < "$used"
 # license_text SOURCE: prints one license text; on failure prints why on
 # stderr and returns 1 (the caller may have another source to try).
 license_text() {
-    local source=$1 kind=${1%%:*} rest=${1#*:} glob path tarball root dir link target_root
+    local source=$1 kind=${1%%:*} rest=${1#*:} glob path tarball entry root dir link target_root
     case $kind in
         src)
             glob=${rest%%:*} path=${rest#*:}
@@ -147,10 +152,13 @@ license_text() {
                 echo "no source tarball $glob in $sources" >&2
                 return 1
             fi
-            tar -xOf "$tarball" --wildcards --no-wildcards-match-slash "*/$path" 2>/dev/null || {
+            # TOP/PATH, found by listing: GNU tar and macOS's bsdtar both
+            # list and extract to stdout, but only GNU tar has --wildcards.
+            entry=$(tar -tf "$tarball" 2>/dev/null | grep -m 1 -xE "[^/]+/$path" || true)
+            if [ -z "$entry" ] || ! tar -xOf "$tarball" "$entry" 2>/dev/null; then
                 echo "${tarball##*/} has no $path" >&2
                 return 1
-            }
+            fi
             ;;
         doc)
             # PACKAGE may be a glob (libphp8.*-embed). A -dev package often
@@ -158,7 +166,7 @@ license_text() {
             # copyright -> ../libssl3/copyright, or the whole directory as a
             # link), which an extracted -dev package does not have: look the
             # target package up in every root.
-            for root in "${docroots[@]}"; do
+            for root in ${docroots[@]+"${docroots[@]}"}; do
                 for dir in "$root"/usr/share/doc/$rest; do
                     if [ -f "$dir/copyright" ]; then
                         cat "$dir/copyright"
@@ -166,7 +174,7 @@ license_text() {
                     fi
                 done
             done
-            for root in "${docroots[@]}"; do
+            for root in ${docroots[@]+"${docroots[@]}"}; do
                 for dir in "$root"/usr/share/doc/$rest; do
                     link=
                     if [ -L "$dir" ]; then
@@ -178,13 +186,13 @@ license_text() {
                     link=${link%/}
                     link=${link##*/}
                     [ -n "$link" ] && [ "$link" != "${dir##*/}" ] || continue
-                    for target_root in "${docroots[@]}"; do
+                    for target_root in ${docroots[@]+"${docroots[@]}"}; do
                         if [ -f "$target_root/usr/share/doc/$link/copyright" ]; then
                             cat "$target_root/usr/share/doc/$link/copyright"
                             return
                         fi
                     done
-                    echo "usr/share/doc/${dir##*/} points at $link, whose copyright is under none of ${docroots[*]}" >&2
+                    echo "usr/share/doc/${dir##*/} points at $link, whose copyright is under none of ${docroots[*]:-}" >&2
                     return 1
                 done
             done
@@ -255,6 +263,12 @@ HEADER
             cat "$out.text"
             printf '\n'
         done
+    done
+    for include in ${includes[@]+"${includes[@]}"}; do
+        [ -f "$include" ] || fail "no notices to include at $include"
+        grep -qx "$rule" "$include" || fail "$include has no component section"
+        printf '\n'
+        sed -n "/^$rule\$/,\$p" "$include"
     done
 } > "$out.tmp"
 mv "$out.tmp" "$out"

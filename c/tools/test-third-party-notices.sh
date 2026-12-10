@@ -136,4 +136,19 @@ printf '%s\n' 'deb libphp8.5-embed_8.5.13-1+ubuntu22.04.1+deb.sury.org+1_arm64.d
 rm "$work/host/usr/share/doc/libphp8.5-embed/copyright"
 refused "a text none of the alternatives has" "no source tarball php-*.tar.xz in $work/src"
 
+# A step that had the sources (the macOS PHP runtime) wrote its notices; the
+# packaging appends their sections after its own, without a second header.
+printf 'nghttp3\tMIT\tdir:c/third_party/nghttp3\trepo:c/third_party/nghttp3/COPYING\t1.19.0\n' > "$work/components.tsv"
+printf 'dir c/third_party/nghttp3\n' > "$work/used.txt"
+cp "$work/NOTICES" "$work/EARLIER"
+bash "$script" --components "$work/components.tsv" --used "$work/used.txt" --repo "$work/repo" \
+    --include "$work/EARLIER" --out "$work/NOTICES" || fail "--include was refused"
+[ "$(grep -c '^THIRD-PARTY NOTICES$' "$work/NOTICES")" = 1 ] || fail "the included header was repeated"
+grep -qxF 'nghttp3 1.19.0' "$work/NOTICES" || fail "lost its own section"
+grep -q '^PHP ' "$work/NOTICES" || fail "lost the included section"
+printf 'no sections\n' > "$work/EARLIER"
+output=$(bash "$script" --components "$work/components.tsv" --used "$work/used.txt" --repo "$work/repo" \
+    --include "$work/EARLIER" --out "$work/NOTICES" 2>&1) && fail "accepted an include without sections"
+grep -qF 'has no component section' <<< "$output" || fail "unexpected include message: $output"
+
 echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text or a double claim stops the build"
