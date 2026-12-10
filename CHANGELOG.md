@@ -16,6 +16,23 @@
   `JsonException`, so the log showed only `HTTP dispatch protocol failure`, without the exception
   or the request ID, and anyone could hide an error from the logs with one invalid byte; with
   `exposeErrors`, the 500 page failed the same way. Those bytes now become U+FFFD.
+- `pam start` and `pam script.php`: PHP code that keeps the PHP thread past `requestTimeoutMs`
+  (a CPU loop, a retry loop around `usleep()`, a loop that opcache's JIT compiled) now stops
+  there: it throws `Pam\Http\RequestTimedOut`, an `\Error`, so `catch (\Exception)` lets it
+  through while the request's `finally` blocks and cleanups run (a framework's per-request
+  state, a transaction's rollback). Code that swallows the exception and keeps the thread one
+  second longer is stopped with the fatal error of `max_execution_time`. Such a loop used to keep
+  running, burning CPU, until `--graceful-timeout` killed the worker, and the requests the worker
+  held were reset with it, among them the next request of a keep-alive connection it had served.
+  A long native call (one `sleep()`, blocking I/O) still ends only with the master's `SIGTERM`,
+  and the code gets the exception when the call returns. An HTTP/2 or HTTP/3 request stopped this
+  way gets a 504, whatever the application rendered from the exception.
+- **Security:** once the timeout reached PHP code, the worker runs no more PHP, as after a
+  bailout: the exception may have cut a cleanup short (a `finally` that had not yet cleared the
+  signed-in user, a rollback after slow I/O), even when the application caught it and answered.
+  The requests the worker holds get `503` with `Retry-After: 1` and the message `worker is
+  restarting after a request timeout`, the worker drains, and the client retries on the
+  replacement. Serving them on that engine could hand one client's request state to another.
 
 ## 2.2.32 - 2026-12-10
 

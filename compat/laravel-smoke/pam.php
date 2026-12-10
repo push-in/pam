@@ -10,6 +10,7 @@ Application::boot(__DIR__)->listen(
     port: (int) (getenv('PAM_LARAVEL_SMOKE_PORT') ?: 31310),
     options: [
         'exposeErrors' => true,
+        'requestTimeoutMs' => (int) (getenv('PAM_LARAVEL_REQUEST_TIMEOUT_MS') ?: 30000),
         'maxConcurrentRequests' => (int) (getenv('PAM_LARAVEL_MAX_CONCURRENT_REQUESTS') ?: 1),
         'responseStreamQueueCapacity' => 4,
         'maxResponseBytes' => $maxResponseBytes,

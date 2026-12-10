@@ -12,6 +12,14 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Blade;
 use Inertia\Inertia;
 
+// A visitor's page whose layout keeps the worker past requestTimeoutMs after
+// the page's sections were rendered into the shared view factory (#338).
+Route::get('/timeout/page/{owner}', static fn (string $owner) => view('timeout.page', [
+    'owner' => $owner,
+    'secret' => $owner === 'alice' ? 'ALICE-PRIVATE-BALANCE-1234' : 'nothing private',
+    'spin' => $owner === 'alice',
+]));
+
 Route::get('/session', static function (Request $request): array {
     $previous = $request->session()->get('count', 0);
     $count = is_int($previous) ? $previous + 1 : 1;
