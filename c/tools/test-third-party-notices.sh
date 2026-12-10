@@ -151,6 +151,13 @@ output=$(bash "$script" --components "$work/components.tsv" --used "$work/used.t
     --include "$work/EARLIER" --out "$work/NOTICES" 2>&1) && fail "accepted an include without sections"
 grep -qF 'has no component section' <<< "$output" || fail "unexpected include message: $output"
 
+# A .tgz upstream tarball names its version without the extension (OpenLDAP).
+printf 'OpenLDAP\tOLDAP-2.8\tsrc:openldap-*.tgz\trepo:c/third_party/nghttp3/COPYING\t-\n' > "$work/components.tsv"
+printf 'src openldap-2.6.16.tgz\n' > "$work/used.txt"
+bash "$script" --components "$work/components.tsv" --used "$work/used.txt" --repo "$work/repo" \
+    --out "$work/NOTICES" || fail "a .tgz source was refused"
+grep -qxF 'OpenLDAP 2.6.16' "$work/NOTICES" || fail "the .tgz version kept its extension: $(grep '^OpenLDAP' "$work/NOTICES")"
+
 # License gate (card #566): PAM is Apache-2.0.
 cat > "$work/components.tsv" <<EOF
 nghttp3${tab}MIT${tab}dir:c/third_party/nghttp3${tab}repo:c/third_party/nghttp3/COPYING${tab}1.19.0

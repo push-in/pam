@@ -32,3 +32,43 @@ complete corresponding source code is the Ubuntu source package named above
 PAM did not modify these libraries. The license texts are at
 https://www.gnu.org/licenses/gpl-3.0.txt and
 https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+
+==============================================================================
+LGPL components linked into the engine of earlier Linux x86_64 releases
+License: LGPL-2.1-or-later; LGPL-3.0-or-later OR GPL-2.0-or-later
+==============================================================================
+
+This archive links none of the components below. The static engine
+(libexec/pam-engine) of the linux-x86_64 archives of earlier releases, from
+2.2.29 until libcurl and OpenLDAP were built from source on OpenSSL, linked
+them in, unmodified, as Ubuntu 22.04 ("jammy") built them, through Ubuntu's
+libcurl and libldap archives. Each release took the jammy
+version current when it was built; the last ones were:
+
+  GnuTLS 3.7.3 (LGPL-2.1-or-later)
+    https://launchpad.net/ubuntu/+source/gnutls28/3.7.3-4ubuntu1.9
+  Nettle 3.7.3 (LGPL-3.0-or-later OR GPL-2.0-or-later)
+    https://launchpad.net/ubuntu/+source/nettle/3.7.3-1build2
+  GMP 6.2.1 (LGPL-3.0-or-later OR GPL-2.0-or-later)
+    https://launchpad.net/ubuntu/+source/gmp/2:6.2.1+dfsg-3ubuntu1
+  libtasn1 4.18.0 (LGPL-2.1-or-later)
+    https://launchpad.net/ubuntu/+source/libtasn1-6/4.18.0-4ubuntu0.2
+  libssh 0.9.6 (LGPL-2.1-or-later)
+    https://launchpad.net/ubuntu/+source/libssh/0.9.6-2ubuntu0.22.04.9
+  librtmp 2.4 (LGPL-2.1-or-later)
+    https://launchpad.net/ubuntu/+source/rtmpdump/2.4+20151223.gitfa8646d.1-2build4
+  libidn2 2.3.2 (LGPL-3.0-or-later OR GPL-2.0-or-later)
+    https://launchpad.net/ubuntu/+source/libidn2/2.3.2-2build1
+  libunistring 1.0 (LGPL-3.0-or-later OR GPL-2.0-or-later)
+    https://launchpad.net/ubuntu/+source/libunistring/1.0-1
+
+Each was distributed under its own license, not under PAM's Apache-2.0. The
+complete corresponding source code is the Ubuntu source package at the
+address given (the upstream tarball and Ubuntu's patches); PAM did not modify
+these libraries. To relink an engine with a modified version of them, as
+these licenses allow, build it from the source of that PAM release (its tag
+at https://github.com/push-in/pam), whose c/tools/build-static-php.sh takes
+the libraries from the Ubuntu packages it names. The license texts are at
+https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt,
+https://www.gnu.org/licenses/lgpl-3.0.txt and
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.

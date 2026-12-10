@@ -54,10 +54,9 @@ the build until the list covers it.
 The build also refuses GPL and AGPL components, so that the archive as a whole
 can be used under Apache-2.0 terms, and LGPL components linked into the static
 Linux engine unless `c/tools/third-party-static-lgpl.tsv` names each one with
-its reason (those come with Ubuntu's libcurl and OpenLDAP archives, plus
-libbcmath and libmbfl, which are part of PHP's own source). LGPL libraries
-shipped as separate shared libraries in `lib/` can be replaced by the user, as
-the LGPL asks. The license check is an allow list: every SPDX term must be one
+its reason: only libbcmath and libmbfl, which are part of PHP's own source and
+which every PHP build links into libphp. LGPL libraries shipped as separate
+shared libraries in `lib/` can be replaced by the user, as the LGPL asks. The license check is an allow list: every SPDX term must be one
 of the ids `scripts/third-party-notices.sh` lists as reviewed, so an unknown or
 misspelled license stops the build. A package whose copyright file mixes
 licenses no single SPDX expression describes is marked `NOASSERTION` and needs a
@@ -71,5 +70,11 @@ remain under their own licenses; their source packages, versions and the
 releases that carried them are listed in
 [`c/tools/third-party-earlier-releases.txt`](c/tools/third-party-earlier-releases.txt),
 which every later Linux archive appends to its `THIRD-PARTY-NOTICES`.
+
+The static engine of the linux-x86_64 archives from 2.2.29 until libcurl and
+OpenLDAP were built from source linked eight LGPL libraries through
+Ubuntu's libcurl and libldap archives: GnuTLS, Nettle, GMP, libtasn1, libssh,
+librtmp, libidn2 and libunistring. The same file lists their source packages
+and how to relink such an engine with modified versions of them.
 
 This document is not legal advice.
