@@ -23,6 +23,7 @@ import re
 import shutil
 import signal
 import socket
+import subprocess
 import http.client
 import threading
 import time
@@ -1485,12 +1486,17 @@ def fork_environment(context, name, **extra):
 def post_boot_zygote_falls_back_when_the_boot_left_a_connection_open(context):
     """By default a connection the boot left open keeps the workers booting
     the application themselves, as 2.2.28 did: few clients reconnect on their
-    own, and closing it in the zygote failed every request."""
+    own, and closing it in the zygote failed every request.
+
+    The master sends no spawn command before the zygote answers: the fallback
+    zygote exits with nothing of the master unread (#121; on Darwin a worker
+    channel left in flight there broke the next worker's channel)."""
     port = boot_peer(context)
     workers = 2
     cluster = ClusterProcess(
         context, 1000, workers,
-        environment=fork_environment(context, "boot-connection", PAM_TEST_BOOT_SOCKET_PORT=str(port)),
+        environment=fork_environment(context, "boot-connection", PAM_TEST_BOOT_SOCKET_PORT=str(port),
+                                     PAM_PREFORK_DEBUG="1"),
     )
     for probe in fork_probes(cluster, workers):
         eq(probe["forked"], False, "forked: %r" % probe)
@@ -1501,6 +1507,89 @@ def post_boot_zygote_falls_back_when_the_boot_left_a_connection_open(context):
     ensure("post-boot zygote disabled (the application left 1 connection open after boot (fd " in output
            and ": connection to 127.0.0.1:%d)" % port in output and "PAM_PREFORK_BOOT=app" in output
            and "falling back to pre-boot forking" in output, "master output: %s" % output[-2000:])
+    ensure("with a command of the master unread" not in output, "master output: %s" % output[-2000:])
+
+
+LOSE_CLAIM_REPLY = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+/* Worker 1 of generation 1 loses the master's reply to its listener claim
+ * once, as a channel the kernel flushed: the reply is consumed and the read
+ * says end-of-file (#121). The marker file makes it happen once in all. */
+ssize_t recvmsg(int fd, struct msghdr *message, int flags)
+{
+    static ssize_t (*next)(int, struct msghdr *, int);
+    if (next == NULL) {
+        next = (ssize_t (*)(int, struct msghdr *, int)) dlsym(RTLD_NEXT, "recvmsg");
+    }
+    ssize_t got = next(fd, message, flags);
+    const char *id = getenv("PAM_WORKER_ID");
+    const char *generation = getenv("PAM_WORKER_GENERATION");
+    const char *marker = getenv("PAM_TEST_LOSE_CLAIM_REPLY");
+    int type = 0;
+    socklen_t length = sizeof type;
+    if (got <= 0 || (flags & MSG_DONTWAIT) != 0 || id == NULL || strcmp(id, "1") != 0 || generation == NULL
+        || strcmp(generation, "1") != 0 || marker == NULL
+        || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) != 0 || type != SOCK_SEQPACKET) {
+        return got;
+    }
+    int created = open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (created < 0) {
+        return got;
+    }
+    close(created);
+    for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(message); cmsg != NULL; cmsg = CMSG_NXTHDR(message, cmsg)) {
+        if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+            size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            for (size_t i = 0; i < count; i++) {
+                int received;
+                memcpy(&received, CMSG_DATA(cmsg) + i * sizeof(int), sizeof received);
+                close(received);
+            }
+        }
+    }
+    message->msg_controllen = 0;
+    return 0;
+}
+"""
+
+
+@test
+def starts_again_a_worker_that_lost_its_channel_while_booting(context):
+    """A worker that reads end-of-file where the master's reply to its
+    listener claim should be cannot serve (on Darwin it has no listener of its
+    own): it exits with EX_TEMPFAIL and the master starts it again, a bounded
+    number of times, instead of failing the boot with PAM-E004 (#121)."""
+    compiler = shutil.which("cc")
+    ensure(compiler is not None, "a C compiler (cc) builds the recvmsg shim")
+    directory = temporary_path("lose-claim-reply")
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    source = os.path.join(directory, "shim.c")
+    with open(source, "w") as handle:
+        handle.write(LOSE_CLAIM_REPLY)
+    shim = os.path.join(directory, "shim.so")
+    built = subprocess.run([compiler, "-shared", "-fPIC", "-o", shim, source, "-ldl"], capture_output=True, text=True)
+    ensure(built.returncode == 0, "shim build: %s" % built.stderr)
+    marker = os.path.join(directory, "lost")
+    workers = 2
+    cluster = ClusterProcess(context, 1000, workers,
+                             environment={"LD_PRELOAD": shim, "PAM_TEST_LOSE_CLAIM_REPLY": marker})
+    ensure(os.path.exists(marker), "worker 1 never claimed its listener through the shim")
+    for _ in range(4):
+        ok, body = cluster.request()
+        ensure(ok, "request after the restart: %r" % (body,))
+    cluster.stop()
+    output = master_output(cluster)
+    ensure("cannot adopt the listener for 127.0.0.1:%d (reply: " % cluster.port in output
+           and "worker 1 generation 1 lost its channel to the master before readiness; starting it again" in output
+           and "PAM-E004" not in output, "master output: %s" % output[-2000:])
 
 
 def process_state(pid):
@@ -1519,10 +1608,10 @@ def parent_pid(pid):
 
 @test
 def post_boot_zygote_fallback_survives_a_master_that_reads_it_late(context):
-    """The zygote falls back and exits with the master's spawn command unread
-    in its channel. Linux then reports ECONNRESET to the master before the
-    fallback message. A master stopped until the zygote is gone reads both
-    late and must still start the workers, each booting the application."""
+    """The zygote falls back and exits while the master, stopped, waits for
+    its answer before sending the first spawn command (#121). The master reads
+    the fallback late, after the zygote is gone, and must still start the
+    workers, each booting the application."""
     port = boot_peer(context)
     directory = temporary_path("late-fallback")
     os.makedirs(directory)
@@ -1538,7 +1627,7 @@ def post_boot_zygote_fallback_survives_a_master_that_reads_it_late(context):
             time.sleep(0.01)
         zygote = int(read_file(gate + ".booting"))
         master = parent_pid(zygote)
-        time.sleep(0.3)  # the master sent the spawn command right after starting the zygote
+        time.sleep(0.3)  # the master waits for the zygote's answer by now
         os.kill(master, signal.SIGSTOP)
         try:
             with open(gate, "w"):
