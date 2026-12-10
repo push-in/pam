@@ -1527,6 +1527,7 @@ final class Nimbus\Database\EntityFields
 ### Constants
 
 - `SECRETS = ["password","password_hash","remember_token","api_token","token_hash","secret","two_factor_secret","two_factor_recovery_codes","totp_secret","recovery_codes"]`
+- `SECRET_NAME_PARTS = ["password","passwd","pwd","secret","token","apikey","privatekey","credential","authorization","cookie","session","jwt","csrf","xsrf","dsn","signingkey","encryptionkey","hmackey","accesskey","recoverycode"]`
 
 ### Methods
 
@@ -1534,6 +1535,7 @@ final class Nimbus\Database\EntityFields
 - `public static columns(Arcano\ORM\SchemaInterface $schema, string $role): array`
 - `public static isSecret(string $name): bool`
 - `public static isSecretField(string $field, array $columns = []): bool`
+- `public static isSecretName(string $name): bool`
 - `public static normalize(string $name): string`
 
 ## `Nimbus\Database\EntityObserver`

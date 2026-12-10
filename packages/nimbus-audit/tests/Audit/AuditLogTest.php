@@ -611,6 +611,21 @@ final class AuditLogTest extends TestCase
         );
     }
 
+    /** The secret-name rule is the one nimbus-admin hides by (`EntityFields::isSecretName()`, #524). */
+    public function testSecretNamesAreTheNimbusRuleSharedWithTheAdmin(): void
+    {
+        self::assertSame(EntityFields::SECRET_NAME_PARTS, AuditLog::SECRET_NAME_PARTS);
+        $attributes = ['id' => 5, 'title' => 'Kept'];
+        $expected = ['id' => 5, 'title' => 'Kept'];
+        foreach (EntityFields::SECRET_NAME_PARTS as $part) {
+            $attributes['my_' . $part . '_value'] = 'VALUE-' . $part;
+            $expected['my_' . $part . '_value'] = AuditLog::MASK;
+        }
+        $log = new AuditLog($this->databases, $this->container, clock: fn (): int => $this->now);
+        $log->recordChange(new EntityChange(EntityChangeType::Created, 'integration', new \stdClass(), [], $attributes));
+        self::assertSame($expected, $log->forSubject('integration', 5)[0]->attributes());
+    }
+
     public function testTheFloorIsTheNimbusOneAndCoversTheTwoFactorColumns(): void
     {
         self::assertSame(EntityFields::SECRETS, AuditLog::ALWAYS_EXCLUDED);

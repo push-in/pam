@@ -9207,6 +9207,28 @@
                     "two_factor_recovery_codes",
                     "totp_secret",
                     "recovery_codes"
+                ],
+                "SECRET_NAME_PARTS": [
+                    "password",
+                    "passwd",
+                    "pwd",
+                    "secret",
+                    "token",
+                    "apikey",
+                    "privatekey",
+                    "credential",
+                    "authorization",
+                    "cookie",
+                    "session",
+                    "jwt",
+                    "csrf",
+                    "xsrf",
+                    "dsn",
+                    "signingkey",
+                    "encryptionkey",
+                    "hmackey",
+                    "accesskey",
+                    "recoverycode"
                 ]
             },
             "properties": [],
@@ -9307,6 +9329,24 @@
                             "optional": true,
                             "default": [],
                             "hasDefault": true
+                        }
+                    ]
+                },
+                "isSecretName": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": [
+                        {
+                            "name": "name",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
                         }
                     ]
                 },

@@ -50,16 +50,13 @@ final class AuditLog
     public const string MASK = '***';
 
     /**
-     * Parts of a field or key name, compared lowercase and without `_` or `-`, that mark it as
-     * holding a credential. A name matches when it contains one, so `tokenizer` and
-     * `secretary` match too: a text value there is masked, which hides that value but loses no
-     * entry, while a missed secret would stay readable in the log for good.
+     * Parts of a field or key name that mark it as holding a credential: the rule shared with
+     * nimbus-admin, `EntityFields::SECRET_NAME_PARTS` (see `EntityFields::isSecretName()`). A
+     * name matches when it contains one, so `tokenizer` and `secretary` match too: a text value
+     * there is masked, which hides that value but loses no entry, while a missed secret would
+     * stay readable in the log for good.
      */
-    public const array SECRET_NAME_PARTS = [
-        'password', 'passwd', 'pwd', 'secret', 'token', 'apikey', 'privatekey', 'credential',
-        'authorization', 'cookie', 'session', 'jwt', 'csrf', 'xsrf', 'dsn',
-        'signingkey', 'encryptionkey', 'hmackey', 'accesskey',
-    ];
+    public const array SECRET_NAME_PARTS = EntityFields::SECRET_NAME_PARTS;
 
     /** How deep masking follows the arrays of a JSON value; anything deeper is masked whole. */
     private const int MAX_NESTED_DEPTH = 32;
@@ -447,20 +444,9 @@ final class AuditLog
     private static function secretValue(string $field, array $columns, mixed $value): bool
     {
         return !self::recordedAsIs($value)
-            && (self::secretName($field) || self::secretName(EntityFields::column($field, $columns)));
+            && (EntityFields::isSecretName($field) || EntityFields::isSecretName(EntityFields::column($field, $columns)));
     }
 
-    /** Whether a field or key name contains one of SECRET_NAME_PARTS, in any spelling. */
-    private static function secretName(string $name): bool
-    {
-        $normalized = EntityFields::normalize($name);
-        foreach (self::SECRET_NAME_PARTS as $part) {
-            if (str_contains($normalized, $part)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     /**
      * A recorded value with the secret-named keys of its JSON masked: `$value` itself when it
@@ -506,7 +492,7 @@ final class AuditLog
     private static function maskedKeys(array $values, int $depth): array
     {
         foreach ($values as $key => $value) {
-            if (is_string($key) && self::secretName($key)
+            if (is_string($key) && EntityFields::isSecretName($key)
                 && !($value === null || is_int($value) || is_float($value) || is_bool($value) || self::recordedDate($value))) {
                 $values[$key] = self::MASK;
             } elseif (is_array($value)) {
