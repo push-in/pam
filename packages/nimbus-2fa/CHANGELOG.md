@@ -22,6 +22,21 @@ minor version of `pushinbr/nimbus` it is built for (see
   minutes (`TwoFactorRoutes::STEP_UP_SECONDS`). Constants `TwoFactorRoutes::ACTION_*`.
 - `TwoFactorRoutes::allowFactorChangesWithoutCurrentFactor()`, which restores the behaviour of
   0.8.1. It is unsafe; use it only with a check of your own in a middleware of these routes.
+- `TwoFactorAppProvider`: two-factor login in one line of `bootstrap/app.php`,
+  `$app->provider(new TwoFactorAppProvider($pairs))`. At boot it builds the `TwoFactorLogin`
+  around the application's token issuer (or a closure that takes it from the container), binds
+  it in the container for the login route, and registers the two-factor routes, step-up
+  included, with the account throttle of `AuthRoutes` (`path`, `label`, `throttleStore`,
+  `throttleBurst` and `clientIp` options). Without `TwoFactor` (no `APP_KEY` or no database),
+  the boot fails and says what is missing.
+
+### Fixed
+
+- The wiring in the README and in `docs/nimbus/dois-fatores.md` did not work where readers put
+  it: in `bootstrap/app.php`, `TwoFactor` is not bound yet ("Unable to resolve parameter
+  $database"), and after `$app->boot()` routes are frozen. Both now show
+  `TwoFactorAppProvider`, and the guide shows an application provider for full control. A test
+  runs those code blocks as written.
 
 ### Upgrading
 

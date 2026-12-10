@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Tests\TwoFactor;
 
+use Nimbus\Auth\AuthTablesMigration;
 use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Database\ArcanoMigrationManager;
 use Nimbus\Tests\Database\ArcanoTestDatabase;
@@ -23,9 +24,13 @@ final class TwoFactorTestDatabase
         $this->migrations = new ArcanoMigrationManager($this->databases, $directory . '/migrations');
     }
 
-    public static function create(): self
+    /** @param bool $authTables Also the tables of the core auth services (`refresh_tokens`, ...). */
+    public static function create(bool $authTables = false): self
     {
         $database = new self(sys_get_temp_dir() . '/nimbus-2fa-' . bin2hex(random_bytes(6)));
+        if ($authTables) {
+            $database->migrations->publish('create_auth_tables', AuthTablesMigration::class);
+        }
         $database->migrations->publish('create_two_factor_tables', TwoFactorTablesMigration::class);
         $database->migrations->migrate();
         return $database;

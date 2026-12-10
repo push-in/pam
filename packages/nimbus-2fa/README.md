@@ -17,10 +17,34 @@ add the package to a Nimbus application (Nimbus 0.8.1 or later):
 pam composer require pushinbr/nimbus-2fa
 ```
 
+Register the provider in `bootstrap/app.php`, after the `ArcanoServiceProvider` and your
+`TokenPairIssuer` (`$pairs`). `APP_KEY` must be set: it encrypts the TOTP secrets.
+
 ```php
-$login = new TwoFactorLogin($pairs, $container->get(TwoFactor::class));
-(new AuthRoutes(tokens: $pairs, extensions: [new TwoFactorRoutes($login)]))->register($app, '/auth');
+// bootstrap/app.php
+use Nimbus\TwoFactor\TwoFactorAppProvider;
+
+$app->provider(new TwoFactorAppProvider($pairs));
 ```
+
+At boot it builds the `TwoFactorLogin` around `$pairs`, binds it in the container, and registers
+the `/auth/two-factor/...` routes (login challenge, TOTP, recovery codes, passkeys, step-up)
+with the account throttle of `AuthRoutes`. Your login route takes it as a parameter and issues
+through it once the password checks out:
+
+```php
+// routes.php
+$router->post('auth/login', function (Request $request, Response $response, TwoFactorLogin $login): Response {
+    // ... check the password of $user
+    return $response->json($login->issueLoginToken('user:' . $user->id, ['orders:read']));
+});
+```
+
+A subject without a second factor gets its tokens; one with a factor gets a `challenge_token`
+to send to `POST /auth/two-factor/challenge` (or the passkey routes). To change the challenge
+lifetime or attempts, or to share one `AuthRoutes` with other account routes, write your own
+provider: the documentation shows it. The wiring has to run in a provider's `boot()`. In
+`bootstrap/app.php`, `TwoFactor` is not bound yet, and after `$app->boot()` routes are frozen.
 
 For a subject that already has a second factor, adding or removing a passkey and starting TOTP
 need a current factor in the request: a TOTP `code`, a `recovery_code` or a `step_up_token`
