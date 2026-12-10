@@ -70,7 +70,7 @@ endif
 # dependencies' symbols do not, so shared libraries loaded later (lazy
 # libavif, third-party extensions) never bind to our private copies.
 static_php_space := $(subst ,, )
-STATIC_PHP_EXCLUDE := $(subst $(static_php_space),:,$(strip $(STATIC_PHP_ARCHIVES) libstdc++.a libgomp.a))
+STATIC_PHP_EXCLUDE := $(subst $(static_php_space),:,$(strip $(STATIC_PHP_ARCHIVES) libstdc++.a))
 EXTRA_LIBS += $(if $(filter 0,$(STATIC_PIE)),-no-pie) -Wl,--export-dynamic -Wl,--exclude-libs,$(STATIC_PHP_EXCLUDE) \
               -Wl,--whole-archive $(STATIC_PHP)/lib/libphp.a -Wl,--no-whole-archive \
               -Wl,--start-group $(addprefix $(STATIC_PHP)/lib/,$(STATIC_PHP_ARCHIVES)) -Wl,--end-group \

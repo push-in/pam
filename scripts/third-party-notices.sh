@@ -26,6 +26,15 @@
 #                 had the sources): its sections are appended; repeatable
 #   --unknown-version-ok  a component no package or source names a version for
 #                 (a library unpacked outside dpkg) says so instead of failing
+#   --static-lgpl FILE  components (name, tab, reason) allowed to be linked
+#                 into the archive statically under an LGPL license
+#
+# License gate (card #566): PAM is Apache-2.0, so a component the archive
+# ships (an a, so, src or dir item; a deb alone is only a build input) must
+# have an SPDX alternative without GPL or AGPL, unless a known exception
+# (GCC's runtime library exception) lifts it. LGPL is accepted for a shared
+# library the user can replace; linked statically (an a, src or dir item) it
+# needs a line in --static-lgpl. A broken rule stops the build.
 set -euo pipefail
 
 components=
@@ -35,6 +44,7 @@ sources=
 docroots=()
 includes=()
 unknown_version_ok=
+static_lgpl=
 repo=$(cd "$(dirname "$0")/.." && pwd)
 while [ "$#" -gt 0 ]; do
     case $1 in
@@ -45,6 +55,7 @@ while [ "$#" -gt 0 ]; do
         --docroot) docroots+=("$2") ;;
         --include) includes+=("$2") ;;
         --repo) repo=$2 ;;
+        --static-lgpl) static_lgpl=$2 ;;
         --unknown-version-ok)
             unknown_version_ok=1
             shift
@@ -77,7 +88,7 @@ done < "$components"
 
 # Every used item belongs to exactly one component.
 # Indexed by component number: bash 3.2 (macOS) has no associative arrays.
-claimed=() seen_version=() seen_kind=()
+claimed=() shipped=() linked_in=() seen_version=() seen_kind=()
 unclaimed=()
 while read -r kind item rest || [ -n "${kind:-}" ]; do
     case ${kind:-} in '' | '#'*) continue ;; esac
@@ -99,6 +110,10 @@ while read -r kind item rest || [ -n "${kind:-}" ]; do
         continue
     fi
     claimed[owner]=1
+    case $kind in
+        so) shipped[owner]=1 ;;
+        a | src | dir) shipped[owner]=1 linked_in[owner]=1 ;;
+    esac
     # The version comes from the first source tarball, or else the first
     # package; an Ubuntu source package's .debian tarball wins over its .orig
     # one, as it names the patched version that was built.
@@ -135,6 +150,77 @@ while read -r kind item rest || [ -n "${kind:-}" ]; do
 done < "$used"
 [ "${#unclaimed[@]}" -eq 0 ] ||
     fail "no component in ${components##*/} for: ${unclaimed[*]} (add it, with its license, before shipping it)"
+
+# license_verdict SPDX LINKED_IN: prints "ok", "lgpl" (acceptable only as a
+# replaceable shared library) or "gpl". The best SPDX alternative wins; within
+# one, the most restrictive term does.
+license_verdict() {
+    local expression=$1 best=gpl alternative alternatives term terms worst id rest
+    case $expression in *'('* | *')'*)
+        echo "unsupported"
+        return
+        ;;
+    esac
+    expression=${expression// OR /|}
+    IFS='|' read -r -a alternatives <<< "$expression"
+    for alternative in "${alternatives[@]}"; do
+        worst=ok
+        alternative=${alternative// AND /|}
+        IFS='|' read -r -a terms <<< "$alternative"
+        for term in "${terms[@]}"; do
+            id=${term%% WITH *} rest=${term#"$id"}
+            case $id in
+                LGPL-*) [ "$worst" = gpl ] || worst=lgpl ;;
+                GPL-* | AGPL-*)
+                    case $rest in
+                        ' WITH GCC-exception-3.1') ;;
+                        *) worst=gpl ;;
+                    esac
+                    ;;
+            esac
+        done
+        case $worst in
+            ok)
+                echo ok
+                return
+                ;;
+            lgpl) best=lgpl ;;
+        esac
+    done
+    echo "$best"
+}
+allowed_static=()
+if [ -n "$static_lgpl" ]; then
+    [ -f "$static_lgpl" ] || fail "static LGPL list not found: $static_lgpl"
+    while IFS=$'\t' read -r name reason || [ -n "$name" ]; do
+        case $name in '' | '#'*) continue ;; esac
+        [ -n "${reason:-}" ] || fail "$static_lgpl: '$name' needs a reason after a tab"
+        allowed_static+=("$name")
+    done < "$static_lgpl"
+fi
+refusals=()
+for index in "${!names[@]}"; do
+    [ -n "${shipped[$index]:-}" ] || continue
+    verdict=$(license_verdict "${spdxs[$index]}")
+    case $verdict in
+        ok) ;;
+        lgpl)
+            [ -n "${linked_in[$index]:-}" ] || continue
+            for name in ${allowed_static[@]+"${allowed_static[@]}"}; do
+                [ "$name" != "${names[$index]}" ] || continue 2
+            done
+            refusals+=("${names[$index]} (${spdxs[$index]}) is linked in statically")
+            ;;
+        unsupported) refusals+=("${names[$index]}: SPDX expression with parentheses (${spdxs[$index]})") ;;
+        *) refusals+=("${names[$index]} (${spdxs[$index]}) is GPL") ;;
+    esac
+done
+if [ "${#refusals[@]}" -gt 0 ]; then
+    for refusal in "${refusals[@]}"; do
+        echo "third-party-notices: license: $refusal" >&2
+    done
+    fail "PAM is Apache-2.0: drop these components from the build, or ship an LGPL one as a shared library"
+fi
 
 # license_text SOURCE: prints one license text; on failure prints why on
 # stderr and returns 1 (the caller may have another source to try).

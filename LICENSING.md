@@ -44,4 +44,19 @@ the installed copy. The build writes that file from `c/tools/third-party.tsv`
 (`scripts/third-party-notices.sh`) and fails when it uses a component the list
 does not cover.
 
+The build also refuses GPL and AGPL components, so that the archive as a whole
+can be used under Apache-2.0 terms, and LGPL components linked into the static
+Linux engine unless `c/tools/third-party-static-lgpl.tsv` names each one with
+its reason (those come with Ubuntu's libcurl and OpenLDAP archives). LGPL
+libraries shipped as separate shared libraries in `lib/` can be replaced by
+the user, as the LGPL asks.
+
+The Linux archives up to and including 2.2.33 contained three GPL libraries,
+unmodified as Ubuntu 22.04 built them: libimagequant 2.17.0 (GPL-3.0-or-later),
+JBIG-KIT 2.1 (GPL-2.0-or-later) and x265 3.5 (GPL-2.0-or-later). Those copies
+remain under their own licenses; their source packages, versions and the
+releases that carried them are listed in
+[`c/tools/third-party-earlier-releases.txt`](c/tools/third-party-earlier-releases.txt),
+which every later Linux archive appends to its `THIRD-PARTY-NOTICES`.
+
 This document is not legal advice.

@@ -21,8 +21,13 @@
 #   - libavif.so.16: libavif with dav1d (decoder) and libaom (encoder only),
 #     both static and PIC inside it; it needs only libc and libm. No libyuv:
 #     libavif converts RGB/YUV itself.
-# libgd's other image libraries (PNG, JPEG, WebP, TIFF, FreeType, Fontconfig,
-# Xpm, libimagequant) are the distribution's, found under DEPS_ROOT.
+#   - Without TIFF nor libimagequant (card #566): both pull GPL code into the
+#     Apache-2.0 archive (libtiff brings jbigkit, GPL-2.0+; libimagequant is
+#     GPL-3.0+). PHP has no TIFF function, and imagetruecolortopalette() uses
+#     libgd's own quantizer instead; the exported symbols do not change
+#     (libgd keeps stubs), so neither does the ABI.
+# libgd's other image libraries (PNG, JPEG, WebP, FreeType, Fontconfig, Xpm)
+# are the distribution's, found under DEPS_ROOT.
 #
 #   WORK=dir        scratch directory (default mktemp; removed at the end)
 #   SRC_CACHE=dir   where downloaded sources are kept (default WORK/src)
@@ -163,7 +168,7 @@ avif_needed=$(LC_ALL=C readelf -d "$prefix/lib/libavif.so.16" |
     awk '/NEEDED/ {gsub(/[][]/, "", $5); if ($5 !~ /^ld-linux-/) print $5}' | sort | tr '\n' ' ')
 [ "$avif_needed" = "libc.so.6 libm.so.6 " ] || { echo "build-gd: libavif.so.16 needs more than libc and libm: $avif_needed" >&2; exit 1; }
 
-log "libgd $GD_VERSION-$GD_UBUNTU ($mode, without HEIF)"
+log "libgd $GD_VERSION-$GD_UBUNTU ($mode, without HEIF, TIFF nor libimagequant)"
 if [ "$mode" = static ]; then
     gd_kind=(--enable-static --disable-shared)
 else
@@ -173,24 +178,36 @@ tar -xzf "$SRC/libgd2_$GD_VERSION.orig.tar.gz" -C "$WORK"
 tar -xJf "$SRC/libgd2_$GD_VERSION-$GD_UBUNTU.debian.tar.xz" -C "$WORK/libgd-$GD_VERSION"
 (cd "$WORK/libgd-$GD_VERSION" && apply_series debian/patches &&
     CFLAGS="$BASE_CFLAGS" ./configure "${configure_cross[@]}" --prefix="$prefix" --libdir="$prefix/lib" \
-    "${gd_kind[@]}" --disable-rpath --without-raqm --without-heif --with-avif="$prefix" \
-    --with-tiff="$DEPS_ROOT" --with-png="$DEPS_ROOT" --with-jpeg="$DEPS_ROOT" --with-webp="$DEPS_ROOT" \
+    "${gd_kind[@]}" --disable-rpath --without-raqm --without-heif --without-tiff --without-liq \
+    --with-avif="$prefix" --with-png="$DEPS_ROOT" --with-jpeg="$DEPS_ROOT" --with-webp="$DEPS_ROOT" \
     --with-freetype="$DEPS_ROOT" --with-fontconfig="$DEPS_ROOT" --with-xpm="$DEPS_ROOT" \
-    --with-liq="$DEPS_ROOT" > "$WORK/gd-configure.log" 2>&1 &&
+    > "$WORK/gd-configure.log" 2>&1 &&
     grep -q 'Support for AVIF library: *yes' "$WORK/gd-configure.log" &&
     grep -q 'Support for HEIF library: *no' "$WORK/gd-configure.log" &&
+    grep -q 'Support for TIFF library: *no' "$WORK/gd-configure.log" &&
+    grep -q 'Support for liq library: *no' "$WORK/gd-configure.log" &&
     grep -q 'Support for Xpm library: *yes' "$WORK/gd-configure.log" &&
     nice -n 10 make -j"$JOBS" -C src libgd.la >> "$WORK/gd-configure.log" 2>&1 &&
     make -C src install-libLTLIBRARIES install-includeHEADERS >/dev/null) ||
     { tail -n 40 "$WORK/gd-configure.log"; exit 1; }
+# Whatever configure found, nothing may call into TIFF or libimagequant.
+gd_library=$prefix/lib/libgd.a
+[ "$mode" = static ] || gd_library=$prefix/lib/libgd.so.3
+gd_symbols=$(LC_ALL=C readelf -Ws "$gd_library")
+gd_unwanted=$(awk '$7 == "UND" && $8 ~ /^(TIFF|liq_)/ {print $8}' <<< "$gd_symbols" | sort -u | tr '\n' ' ')
+[ -z "$gd_unwanted" ] ||
+    { echo "build-gd: ${gd_library##*/} still calls TIFF or libimagequant: $gd_unwanted" >&2; exit 1; }
 if [ "$mode" = shared ]; then
     "$STRIP" --strip-unneeded "$prefix/lib/libgd.so.3"
-    # The soname gd.so asks for, and no HEIF (nor the old AVIF) behind it.
+    # The soname gd.so asks for, and no HEIF (nor the old AVIF), TIFF or
+    # libimagequant behind it.
     gd_needed=$(LC_ALL=C readelf -d "$prefix/lib/libgd.so.3")
     grep -q 'Library soname: \[libgd.so.3\]' <<< "$gd_needed" ||
         { echo "build-gd: libgd.so.3 has another soname" >&2; exit 1; }
-    ! grep -q 'NEEDED.*\[libheif' <<< "$gd_needed" ||
-        { echo "build-gd: libgd.so.3 still needs libheif" >&2; exit 1; }
+    for unwanted in libheif libtiff libimagequant; do
+        ! grep -q "NEEDED.*\\[$unwanted" <<< "$gd_needed" ||
+            { echo "build-gd: libgd.so.3 still needs $unwanted" >&2; exit 1; }
+    done
     grep -q 'NEEDED.*\[libavif.so.16\]' <<< "$gd_needed" ||
         { echo "build-gd: libgd.so.3 does not link libavif.so.16" >&2; exit 1; }
 fi

@@ -1,0 +1,13 @@
+# LGPL components c/tools/build-static-php.sh may link into the x86_64 engine
+# (scripts/third-party-notices.sh --static-lgpl): name as in third-party.tsv,
+# a tab, and why. They come with Ubuntu's libcurl.a and libldap.a; replacing
+# them (curl and OpenLDAP from source on OpenSSL) is card #571. Do not add to
+# this list: ship a new LGPL dependency as a shared library instead.
+librtmp	libcurl.a (RTMP)
+libssh	libcurl.a (SCP and SFTP)
+GnuTLS	librtmp.a and libldap.a (TLS)
+Nettle	GnuTLS
+GMP	GnuTLS (Nettle's hogweed)
+libtasn1	GnuTLS
+libidn2	libcurl.a and libpsl.a (IDN)
+libunistring	libidn2 and libpsl.a

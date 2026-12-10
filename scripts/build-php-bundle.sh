@@ -176,8 +176,11 @@ for elf in "${bundle_root}"/lib/*.so* "${bundle_root}"/lib/php/extensions/*.so; 
         exit 69
     fi
 done
+# The source-built libgd has no HEIF, TIFF (whose jbigkit is GPL) nor
+# libimagequant (GPL); none of them may reach the bundle another way.
 if test -n "${gd_prefix}"; then
-    for library in "${bundle_root}"/lib/libheif.so.* "${bundle_root}"/lib/libavif.so.1[0-5]; do
+    for library in "${bundle_root}"/lib/libheif.so.* "${bundle_root}"/lib/libavif.so.1[0-5] \
+        "${bundle_root}"/lib/libtiff.so.* "${bundle_root}"/lib/libjbig.so.* "${bundle_root}"/lib/libimagequant.so.*; do
         test ! -e "${library}" || {
             echo "The bundle still ships ${library##*/} next to the source-built libgd." >&2
             exit 70
@@ -189,7 +192,8 @@ fi
 # the extensions with theirs, the source-built libgd, and the C core's
 # vendored code. A library no line of c/tools/third-party.tsv claims stops
 # the build. One unpacked outside dpkg (setup-php's PCRE2, card #354) has no
-# package to name its version, so its section says so.
+# package to name its version, so its section says so. The GPL components of
+# earlier releases close the file (card #566).
 owner_deb() {
     owner_package=$(dpkg -S "$(readlink -f "$1")" 2>/dev/null | head -n 1 | cut -d: -f1)
     if test -n "${owner_package}"; then
@@ -217,7 +221,9 @@ owner_deb() {
 } | sort -u > "${origins}.used"
 if ! "${repository_root}/scripts/third-party-notices.sh" --components "${repository_root}/c/tools/third-party.tsv" \
     --used "${origins}.used" ${gd_prefix:+--sources "${gd_prefix}/third-party/sources"} --docroot / \
-    --repo "${repository_root}" --unknown-version-ok --out "${bundle_root}/THIRD-PARTY-NOTICES"; then
+    --repo "${repository_root}" --unknown-version-ok \
+    --include "${repository_root}/c/tools/third-party-earlier-releases.txt" \
+    --out "${bundle_root}/THIRD-PARTY-NOTICES"; then
     # A release build (scripts/build-release-linux.sh) stops here; a
     # development bundle on another distribution goes on without the notices,
     # which only the release archive needs (scripts/package-runtime.sh).

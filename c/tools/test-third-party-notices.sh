@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # scripts/third-party-notices.sh writes one section per component the build
 # used, with the PHP notice on top, and refuses anything the build used that
-# no component claims, a component without its license text, and an item two
-# components claim. Needs neither a compiler nor the network.
+# no component claims, a component without its license text, an item two
+# components claim, and a license PAM's Apache-2.0 cannot ship. Needs neither a compiler nor the network.
 #
 # Usage: c/tools/test-third-party-notices.sh
 set -euo pipefail
@@ -151,4 +151,62 @@ output=$(bash "$script" --components "$work/components.tsv" --used "$work/used.t
     --include "$work/EARLIER" --out "$work/NOTICES" 2>&1) && fail "accepted an include without sections"
 grep -qF 'has no component section' <<< "$output" || fail "unexpected include message: $output"
 
-echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text or a double claim stops the build"
+# License gate (card #566): PAM is Apache-2.0.
+cat > "$work/components.tsv" <<EOF
+nghttp3${tab}MIT${tab}dir:c/third_party/nghttp3${tab}repo:c/third_party/nghttp3/COPYING${tab}1.19.0
+GCC runtime${tab}GPL-3.0-or-later WITH GCC-exception-3.1${tab}a:libstdc++.a${tab}repo:c/third_party/nghttp3/COPYING${tab}12
+FreeType${tab}FTL OR GPL-2.0-or-later${tab}a:libfreetype.a${tab}repo:c/third_party/nghttp3/COPYING${tab}2.11
+GnuTLS${tab}LGPL-2.1-or-later${tab}a:libgnutls.a so:libgnutls.so.*${tab}repo:c/third_party/nghttp3/COPYING${tab}3.7
+Nettle${tab}LGPL-3.0-or-later OR GPL-2.0-or-later${tab}so:libnettle.so.*${tab}repo:c/third_party/nghttp3/COPYING${tab}3.7
+libimagequant${tab}GPL-3.0-or-later${tab}deb:libimagequant-dev_* a:libimagequant.a so:libimagequant.so.*${tab}repo:c/third_party/nghttp3/COPYING${tab}2.17
+x265${tab}GPL-2.0-or-later${tab}so:libx265.so.*${tab}repo:c/third_party/nghttp3/COPYING${tab}3.5
+libaom${tab}BSD-2-Clause AND LicenseRef-AOM-Patent-License-1.0${tab}so:libaom.so.*${tab}repo:c/third_party/nghttp3/COPYING${tab}3.15
+EOF
+gate() {
+    bash "$script" --components "$work/components.tsv" --used "$work/used.txt" --repo "$work/repo" \
+        --out "$work/NOTICES" "$@"
+}
+refused_gate() {
+    local why=$1 expected=$2 output status=0
+    shift 2
+    output=$(gate "$@" 2>&1) || status=$?
+    [ "$status" -ne 0 ] || fail "the license gate accepted $why"
+    grep -qF "$expected" <<< "$output" || fail "$why: unexpected message: $output"
+    [ ! -e "$work/NOTICES.tmp" ] || fail "$why: a temporary file was left behind"
+}
+# A runtime exception, a permissive alternative, an AND of permissive terms,
+# LGPL as a shared library and a GPL -dev package that is only a build input.
+printf '%s\n' 'dir c/third_party/nghttp3' 'a libstdc++.a' 'a libfreetype.a' 'so libgnutls.so.30' \
+    'so libnettle.so.8' 'so libaom.so.3' 'deb libimagequant-dev_2.17.0-1_amd64.deb' > "$work/used.txt"
+gate || fail "the license gate refused permissive, excepted, shared LGPL or build-only components"
+grep -qxF 'GnuTLS 3.7' "$work/NOTICES" || fail "the shared LGPL component is not listed"
+grep -qxF 'libimagequant 2.17' "$work/NOTICES" || fail "the build-only GPL package is not listed"
+for item in 'a libimagequant.a' 'so libimagequant.so.0' 'so libx265.so.199'; do
+    printf '%s\n' 'dir c/third_party/nghttp3' "$item" > "$work/used.txt"
+    refused_gate "GPL code ($item)" "is GPL"
+done
+printf '%s\n' 'so libx265.so.199' 'a libimagequant.a' > "$work/used.txt"
+output=$(gate 2>&1) && fail "the license gate accepted two GPL components"
+for name in 'x265 (GPL-2.0-or-later)' 'libimagequant (GPL-3.0-or-later)'; do
+    grep -qF "license: $name is GPL" <<< "$output" || fail "not every refusal was reported: $output"
+done
+# LGPL linked in: refused, unless the static LGPL list names it with a reason.
+printf '%s\n' 'a libgnutls.a' > "$work/used.txt"
+refused_gate "static LGPL" "GnuTLS (LGPL-2.1-or-later) is linked in statically"
+printf '# name\treason\nGnuTLS\tcurl, card #571\n' > "$work/static-lgpl.tsv"
+gate --static-lgpl "$work/static-lgpl.tsv" || fail "a listed static LGPL component was refused"
+printf 'Nettle\tanother component\n' > "$work/static-lgpl.tsv"
+refused_gate "static LGPL listed under another name" "is linked in statically" --static-lgpl "$work/static-lgpl.tsv"
+printf 'GnuTLS\n' > "$work/static-lgpl.tsv"
+refused_gate "a static LGPL line without a reason" "'GnuTLS' needs a reason" --static-lgpl "$work/static-lgpl.tsv"
+# The list does not excuse GPL.
+printf 'libimagequant\tno\n' > "$work/static-lgpl.tsv"
+printf '%s\n' 'a libimagequant.a' > "$work/used.txt"
+refused_gate "GPL on the static LGPL list" "is GPL" --static-lgpl "$work/static-lgpl.tsv"
+# An expression the gate cannot read is refused, not guessed.
+printf 'Grouped\t(MIT OR GPL-2.0-only) AND BSD-3-Clause\tso:libgrouped.so\trepo:c/third_party/nghttp3/COPYING\t1\n' \
+    >> "$work/components.tsv"
+printf '%s\n' 'so libgrouped.so' > "$work/used.txt"
+refused_gate "an SPDX expression with parentheses" "SPDX expression with parentheses"
+
+echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text, a double claim, GPL code or LGPL linked in without a reason stops the build"

@@ -170,6 +170,29 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
         self.assertIn('LD_LIBRARY_PATH="${bundle_root}/lib" ldd', bundle)
         self.assertIn('"${bundle_root}"/lib/libheif.so.*', bundle)
+
+    def test_linux_archives_hold_no_gpl_code(self) -> None:
+        # Card #566: PAM is Apache-2.0. libgd without libimagequant and TIFF
+        # (jbigkit), on both Linux targets; the notices gate refuses GPL and
+        # unlisted static LGPL, and lists the GPL code of earlier releases.
+        gd = (ROOT / "c/tools/build-gd.sh").read_text(encoding="utf-8")
+        for flag in ("--without-tiff", "--without-liq", "TIFF library: *no", "liq library: *no"):
+            self.assertIn(flag, gd)
+        self.assertNotIn("--with-tiff", gd)
+        self.assertNotIn("--with-liq", gd)
+        static_php = (ROOT / "c/tools/build-static-php.sh").read_text(encoding="utf-8")
+        for gone in ("libimagequant", "libjbig", "libtiff", "libgomp"):
+            self.assertNotIn(gone, static_php)
+        self.assertIn('--static-lgpl "$here/third-party-static-lgpl.tsv"', static_php)
+        self.assertIn('--include "$here/third-party-earlier-releases.txt"', static_php)
+        bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
+        self.assertIn('--include "${repository_root}/c/tools/third-party-earlier-releases.txt"', bundle)
+        for library in ("libtiff", "libjbig", "libimagequant"):
+            self.assertIn(f'"${{bundle_root}}"/lib/{library}.so.*', bundle)
+        earlier = (ROOT / "c/tools/third-party-earlier-releases.txt").read_text(encoding="utf-8")
+        self.assertTrue(earlier.startswith("=" * 78 + "\n"))
+        for package in ("libimagequant 2.17.0-1", "jbigkit 2.1-3.1ubuntu0.22.04.1", "x265 3.5-2"):
+            self.assertIn(package, earlier)
         deps = (ROOT / ".github/scripts/install-c-build-deps.sh").read_text(encoding="utf-8")
         for package in ("meson", "ninja-build", "libxpm-dev", "libimagequant-dev"):
             self.assertIn(package, deps)

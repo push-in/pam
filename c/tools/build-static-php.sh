@@ -122,14 +122,15 @@ OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 # Ubuntu 22.04 packages providing the static archives and headers. libgd and
 # libavif are built here (step 3); libxml2 and liblzma are pinned to Ubuntu's
-# own builds (the bundle's), not newer sury ones.
+# own builds (the bundle's), not newer sury ones. libkeyutils-dev only names
+# the version of the libkeyutils.so.1 Kerberos loads (THIRD-PARTY-NOTICES).
 DEBS="libicu-dev libxml2-dev/jammy-updates libpng-dev libfreetype-dev libfontconfig-dev libcurl4-openssl-dev
 libssl-dev zlib1g-dev libbrotli-dev libffi-dev libexpat1-dev libx11-dev uuid-dev x11proto-dev
 libonig-dev libsodium-dev libargon2-dev libsqlite3-dev libbz2-dev liblzma-dev/jammy-updates libxslt1-dev
-libjpeg-turbo8-dev libwebp-dev libzstd-dev libtiff-dev libxpm-dev libpq-dev
+libjpeg-turbo8-dev libwebp-dev libzstd-dev libxpm-dev libpq-dev
 postgresql-server-dev-14 libnghttp2-dev libidn2-dev librtmp-dev libpsl-dev libssh-dev libldap-dev
-libsasl2-dev libkrb5-dev libgnutls28-dev libdeflate-dev libjbig-dev libimagequant-dev
-libunistring-dev libgcrypt20-dev libgpg-error-dev libxcb1-dev libxau-dev libxdmcp-dev libbsd-dev
+libsasl2-dev libkrb5-dev libgnutls28-dev
+libunistring-dev libxcb1-dev libxau-dev libxdmcp-dev libbsd-dev
 libmd-dev libgmp-dev nettle-dev libp11-kit-dev libtasn1-6-dev
 libkeyutils-dev comerr-dev"
 
@@ -138,12 +139,12 @@ ARCHIVES="libxslt.a libexslt.a libxml2.a libicuio.a libicui18n.a libicuuc.a libi
 libcurl.a libnghttp2.a librtmp.a libssh.a libpsl.a libldap.a liblber.a
 libgnutls.a libhogweed.a libnettle.a libgmp.a libtasn1.a libidn2.a libunistring.a
 libpq.a libpgcommon_shlib.a libpgport_shlib.a
-libgd.a libimagequant.a libXpm.a libX11.a libxcb.a libXau.a libXdmcp.a libbsd.a libmd.a
-libtiff.a libjbig.a libdeflate.a libwebp.a libjpeg.a libpng16.a libfontconfig.a libfreetype.a
+libgd.a libXpm.a libX11.a libxcb.a libXau.a libXdmcp.a libbsd.a libmd.a
+libwebp.a libjpeg.a libpng16.a libfontconfig.a libfreetype.a
 libexpat.a libuuid.a
 libzip.a libbz2.a libonig.a libsodium.a libargon2.a libsqlite3.a libpcre2-8.a
-libffi.a libgcrypt.a libgpg-error.a libssl.a libcrypto.a libzstd.a liblzma.a
-libbrotlidec.a libbrotlienc.a libbrotlicommon.a libz.a libkeyutils.a libcom_err.a"
+libffi.a libssl.a libcrypto.a libzstd.a liblzma.a
+libbrotlidec.a libbrotlienc.a libbrotlicommon.a libz.a libcom_err.a"
 
 # Shared libraries `pam` loads lazily at run time (copied from PHP_DIST/lib).
 RUNTIME_SHARED="libgssapi_krb5.so.2 libkrb5.so.3 libk5crypto.so.3 libkrb5support.so.0
@@ -217,8 +218,7 @@ fi
 mark_done debs
 # libpq.a needs PostgreSQL's common/port archives from the server -dev package.
 cp "$SYSROOT"/usr/lib/postgresql/14/lib/libpg*_shlib.a "$SYSLIB/"
-# libstdc++.a (ICU) and libgomp.a (OpenMP, used by libimagequant) come from
-# the compiler.
+# libstdc++.a (ICU) comes from the compiler.
 
 # Configure checks link against the bundle's real shared libraries: an
 # unversioned symlink per library, and pkg-config files pointing there.
@@ -471,7 +471,7 @@ uncovered=$(comm -13 <(echo "$lazy_listed") <(echo "$lazy_needed"))
     echo "# shared at run time, loaded on first call (c/src/static_lazy.c), never linked"
     echo "STATIC_PHP_LAZY := libgssapi_krb5.so.2 libp11-kit.so.0 libsasl2.so.2 libavif.so.16"
     echo "STATIC_PHP_SYSTEM := -lresolv -lrt -ldl -lpthread -lm"
-    echo "STATIC_PHP_TOOLCHAIN := -l:libstdc++.a -l:libgomp.a"
+    echo "STATIC_PHP_TOOLCHAIN := -l:libstdc++.a"
     if [ -n "$PHP_OPT_FLAGS" ]; then
         # how `pam` must be linked against this libphp.a (c/mk/static.mk)
         echo "STATIC_PHP_PGO := $PGO"
@@ -513,7 +513,8 @@ printf '%s\n' "PHP $PHP_VERSION static SDK" "built from: $PHP_DIST" "date: $(dat
 # sources, the Ubuntu packages, the archives linked into the engine (the
 # compiler's runtime included), the shared libraries next to it and the C
 # core's vendored code. Something without a line in c/tools/third-party.tsv
-# stops the build (card #533).
+# stops the build (card #533), and so does a GPL component or an LGPL one
+# linked in outside c/tools/third-party-static-lgpl.tsv (card #566).
 owner_deb() {
     local package
     package=$(dpkg -S "$(readlink -f "$1")" | head -n 1 | cut -d: -f1)
@@ -522,14 +523,13 @@ owner_deb() {
 {
     grep -v '^#' "$WORK/sources.txt" | awk '{print "src", $1}'
     sed 's/^/deb /' "$WORK/debs.txt"
-    for archive in $ARCHIVES libstdc++.a libgomp.a; do echo "a $archive"; done
+    for archive in $ARCHIVES libstdc++.a; do echo "a $archive"; done
     for lib in "$OUT"/dist/lib/*.so*; do echo "so ${lib##*/}"; done
     git -C "$repo" ls-files c/third_party | cut -d/ -f1-3 | sort -u | sed 's/^/dir /'
-    for archive in libstdc++.a libgomp.a; do
-        echo "deb $(owner_deb "$(${CC:-cc} -print-file-name="$archive")")"
-    done
+    echo "deb $(owner_deb "$(${CC:-cc} -print-file-name=libstdc++.a)")"
 } > "$WORK/third-party-used.txt"
 "$repo/scripts/third-party-notices.sh" --components "$here/third-party.tsv" --used "$WORK/third-party-used.txt" \
+    --static-lgpl "$here/third-party-static-lgpl.tsv" --include "$here/third-party-earlier-releases.txt" \
     --sources "$SRC" --docroot "$SYSROOT" --docroot / --repo "$repo" --out "$OUT/THIRD-PARTY-NOTICES"
 [ -z "$PHP_OPT_FLAGS" ] || echo "PHP optimization flags: $PHP_OPT_FLAGS" >> "$OUT/BUILD-INFO"
 log "done"
