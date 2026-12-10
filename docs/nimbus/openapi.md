@@ -107,7 +107,7 @@ Para tipos de pedido e resposta, use um gerador da comunidade sobre o `/docs/ope
   import type { paths } from './api';
 
   const api = createClient<paths>({ baseUrl: 'http://localhost:8000' });
-  const { data, error } = await api.GET('/api/orders/{id}', { params: { path: { id: '42' } } });
+  const { data, error } = await api.GET('/api/orders/{id}', { params: { path: { id: 42 } } });
   ```
 
 - **Kotlin:** [`openapi-generator`](https://openapi-generator.tech/) com o gerador `kotlin`: `npx @openapitools/openapi-generator-cli generate -i openapi.json -g kotlin -o build/api-client` (precisa de Java 11+).
