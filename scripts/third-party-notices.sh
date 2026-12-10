@@ -63,7 +63,7 @@ done < "$components"
 [ "${#names[@]}" -gt 0 ] || fail "$components lists no component"
 
 # Every used item belongs to exactly one component.
-declare -A claimed=() seen_version=()
+declare -A claimed=() seen_version=() seen_kind=()
 unclaimed=()
 while read -r kind item rest || [ -n "${kind:-}" ]; do
     case ${kind:-} in '' | '#'*) continue ;; esac
@@ -85,12 +85,39 @@ while read -r kind item rest || [ -n "${kind:-}" ]; do
         continue
     fi
     claimed[$owner]=1
-    if [ -z "${seen_version[$owner]:-}" ]; then
-        case $kind in
-            src) seen_version[$owner]=$(sed -E 's/^.*[-_]v?([0-9][0-9A-Za-z.+~]*)\.(orig\.)?tar\.(gz|xz|bz2)$/\1/' <<< "$item") ;;
-            deb) seen_version[$owner]=$(cut -d_ -f2 <<< "$item" | sed 's/%3a/:/') ;;
-        esac
-    fi
+    # The version comes from the first source tarball, or else the first
+    # package; an Ubuntu source package's .debian tarball wins over its .orig
+    # one, as it names the patched version that was built.
+    version=
+    case $kind in
+        src)
+            stem=${item%.tar.*} flavour=
+            case $stem in
+                *.orig) stem=${stem%.orig} ;;
+                *.debian) stem=${stem%.debian} flavour=debian ;;
+            esac
+            # Debian names split at the first _ (libgd2_2.3.3), upstream ones at
+            # the first - before a digit (pcre2-10.49), and a GitHub tag
+            # tarball is just the tag (v1.4.2).
+            case $stem in
+                *_*) stem=${stem#*_} ;;
+                *) [[ $stem =~ ^v?[0-9] ]] || [[ ! $stem =~ -[0-9] ]] || stem=${stem#"${stem%%-[0-9]*}"-} ;;
+            esac
+            stem=${stem#v}
+            if [[ $stem =~ ^[0-9][0-9A-Za-z.+~-]*$ ]]; then
+                version=$stem
+                if [ "$flavour" = debian ] || [ "${seen_kind[$owner]:-}" != src ]; then
+                    seen_version[$owner]=$version seen_kind[$owner]=src
+                fi
+            fi
+            ;;
+        deb)
+            if [ -z "${seen_kind[$owner]:-}" ]; then
+                version=$(cut -d_ -f2 <<< "$item")
+                seen_version[$owner]=${version//%3a/:} seen_kind[$owner]=deb
+            fi
+            ;;
+    esac
 done < "$used"
 [ "${#unclaimed[@]}" -eq 0 ] ||
     fail "no component in ${components##*/} for: ${unclaimed[*]} (add it, with its license, before shipping it)"
