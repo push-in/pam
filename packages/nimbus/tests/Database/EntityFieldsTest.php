@@ -33,6 +33,23 @@ final class EntityFieldsTest extends TestCase
         }
     }
 
+    public function testASecretNameContainsAPartInAnySpelling(): void
+    {
+        foreach (['accessToken', 'access_token', 'client_secret', 'clientSecret', 'webhook_secret', 'api_key', 'API-KEY',
+            'smtp_password', 'smtpPassword', 'privateKey', 'oauthCredentials', 'session_id', 'jwt', 'database_dsn'] as $name) {
+            self::assertTrue(EntityFields::isSecretName($name), $name);
+        }
+        foreach (EntityFields::SECRET_NAME_PARTS as $part) {
+            self::assertTrue(EntityFields::isSecretName('my_' . $part . '_value'), $part);
+        }
+        foreach (EntityFields::SECRETS as $secret) {
+            self::assertTrue(EntityFields::isSecretName($secret), 'The floor is a secret name too: ' . $secret);
+        }
+        foreach (['id', 'email', 'title', 'api_url', 'key', 'monkey', 'description', 'author'] as $name) {
+            self::assertFalse(EntityFields::isSecretName($name), $name);
+        }
+    }
+
     public function testAFieldIsASecretByItsPropertyOrItsColumn(): void
     {
         self::assertTrue(EntityFields::isSecretField('apiToken'));

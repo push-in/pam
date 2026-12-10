@@ -101,6 +101,28 @@ int pam_php_resume_http(
 );
 int pam_php_cancel_http(const char *request_id, size_t request_id_length);
 int pam_php_engine_bailed_out(void);
+/*
+ * Called by the request watchdog, on its own thread, when PHP keeps the loop
+ * thread past a request's deadline. At the VM's next interrupt check (a loop
+ * iteration, a call, the return of an internal function), PHP code throws
+ * Pam\Http\RequestTimedOut (PAM_INTERRUPT_THROW), so finally blocks run; if
+ * it still keeps the thread a grace period after the VM took the interrupt,
+ * the watchdog asks for a fatal error (PAM_INTERRUPT_FATAL), as under
+ * max_execution_time, and the dispatch returns through its bailout. A native
+ * call that never returns is not reached; one that returns late (a sleep()
+ * the master's SIGTERM ends, a slow query) gets the exception then.
+ */
+#define PAM_INTERRUPT_NONE 0
+/* PHP code throws Pam\Http\RequestTimedOut, so its finally blocks run. */
+#define PAM_INTERRUPT_THROW 1
+/* PHP code ignored the exception: a fatal error, as under max_execution_time. */
+#define PAM_INTERRUPT_FATAL 2
+void pam_php_interrupt_request(unsigned long long timeout_ms, int stage);
+/* Whether the VM took the interrupt asked for last: PHP code runs again (no
+ * native call holds the thread), and the grace period starts. */
+int pam_php_interrupt_taken(void);
+/* The PHP call returned: an interrupt the VM did not take must not stop the next call. */
+void pam_php_forget_interrupt(void);
 int pam_php_register_upload(const char *path, size_t path_length);
 int pam_php_release_upload(const char *path, size_t path_length);
 int pam_php_dispatch_ws(

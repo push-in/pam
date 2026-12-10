@@ -4,6 +4,103 @@ All notable changes to `pushinbr/nimbus-2fa` are documented here. The package fo
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## Unreleased
+
+### Security
+
+- Passkeys and Android restore keys no longer stand in for each other. `webauthn_credentials`
+  gets a `kind` column (`passkey` or `restore`), and a `Passkeys` instance only registers,
+  lists, deletes and accepts credentials of its kind; its ceremonies do not finish on the other
+  kind either. Before, every credential of the table was a passkey: a restore key (signed
+  without user verification, kept in the device's cloud backup) completed a two-factor login
+  when the passkeys accepted the app's origin, and a second-factor passkey signed in without a
+  password on a restore endpoint built with the same `Passkeys`. `TwoFactorLogin` refuses a
+  restore-key instance. Any `restore` instance, the constructor's included, accepts only
+  Android app origins and asks for no user verification: a restore key never signs in from a
+  web origin.
+
+### Added
+
+- `Passkeys::forRestoreKeys()`: the restore keys of Android's Restore Credentials
+  (`pushinbr/pam-native-credentials`), accepted only from Android app origins
+  (`android:apk-key-hash:…`) and with `userVerification: discouraged`. `Passkeys::kind()`,
+  `Passkeys::KIND_PASSKEY`, `Passkeys::KIND_RESTORE`, and an optional `kind` constructor
+  argument (`passkey` by default).
+- `Passkeys::deleteAll($subject)`: deletes the subject's credentials of the instance's kind
+  (restore keys on a sign-out everywhere or a password reset), and
+  `TwoFactorStore::deleteWebauthnCredentials($subject, $kind)` for one kind or all.
+- `TwoFactorStore::hasCredentialKind()`: whether `webauthn_credentials` has the `kind` column.
+
+### Upgrade
+
+- Publish and run the new migration:
+  `$migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);`
+  then `$migrations->migrate()`. It is required for restore keys and recommended for everyone
+  else. Existing credentials become `passkey` and keep working. Without it, passkeys (sign-in and
+  second factor) work as in 0.8.4, and a restore-key instance throws `\LogicException` from its
+  ceremonies instead of storing a restore key that the table could not tell from a passkey. A
+  running worker sees the column once the migration has run. Rolling it back deletes the restore
+  keys (0.8 has none, and they would come back as passkeys); devices register new ones at their
+  next sign-in.
+
+## 0.8.4 - 2026-12-10
+
+### Security
+
+- Composer `conflict` with the releases that have published security advisories:
+  `spomky-labs/cbor-php` <3.3.5 and 3.4.0–3.4.2, `web-auth/webauthn-lib` <5.3.13 and
+  5.3.14–5.3.17, and `spomky-labs/otphp` <11.4.5 and 11.5.0–11.5.1. Passkeys decode the
+  client's CBOR before the user is authenticated, so a vulnerable decoder in the lock was
+  reachable by anyone. An application whose lock holds one of them updates it first:
+  `pam composer update web-auth/webauthn-lib -W` for passkeys (with `cbor-php`), and
+  `pam composer require pushinbr/nimbus-2fa -W` for otphp. `composer audit` already flagged
+  them; the conflict holds with the audit off.
+
+## 0.8.3 - 2026-12-10
+
+### Added
+
+- `TwoFactorAppProvider`: two-factor login in one line of `bootstrap/app.php`,
+  `$app->provider(new TwoFactorAppProvider($pairs))`. At boot it builds the `TwoFactorLogin`
+  around the application's token issuer (or a closure that takes it from the container), binds
+  it in the container for the login route, and registers the two-factor routes, step-up
+  included, with the account throttle of `AuthRoutes` (`path`, `label`, `throttleStore`,
+  `throttleBurst` and `clientIp` options). Without `TwoFactor` (no `APP_KEY` or no database),
+  the boot fails and says what is missing.
+
+### Fixed
+
+- The wiring in the README and in `docs/nimbus/dois-fatores.md` did not work where readers put
+  it: in `bootstrap/app.php`, `TwoFactor` is not bound yet ("Unable to resolve parameter
+  $database"), and after `$app->boot()` routes are frozen. Both now show
+  `TwoFactorAppProvider`, and the guide shows an application provider for full control. A test
+  runs those code blocks as written.
+
+## 0.8.2 - 2026-12-10
+
+### Security
+
+- Factor management now requires a current factor. For a subject that already has a second
+  factor, `POST /totp` (start a TOTP enrollment), `POST /passkeys/options` (add a passkey) and
+  `DELETE /passkeys/{id}` take a TOTP `code`, a `recovery_code` (spent) or a `step_up_token`
+  of that action, and answer `403` without one. The first factor of a subject needs nothing, as
+  before. Disabling TOTP and replacing the recovery codes already required a current code.
+
+### Added
+
+- `POST /two-factor/step-up/options` (`action`) and `POST /two-factor/step-up` (`action`,
+  `token`, `credential`): a passkey assertion that returns a `step_up_token` for one change of
+  one action (`totp.enroll`, `passkey.add` or `passkey.remove`), single use and valid for 5
+  minutes (`TwoFactorRoutes::STEP_UP_SECONDS`). Constants `TwoFactorRoutes::ACTION_*`.
+- `TwoFactorRoutes::allowFactorChangesWithoutCurrentFactor()`, which restores the behaviour of
+  0.8.1. It is unsafe; use it only with a check of your own in a middleware of these routes.
+### Upgrading
+
+Clients that add or remove passkeys, or start TOTP for a user who has a passkey, send `code`,
+`recovery_code` or a `step_up_token` in the JSON body (a body on `DELETE` too). A `403` with
+"needs a current one" means the field is missing. See the route table in
+[docs/nimbus/dois-fatores.md](https://github.com/push-in/pam/blob/main/docs/nimbus/dois-fatores.md).
+
 ## 0.8.1 - 2026-12-08
 
 ### Security

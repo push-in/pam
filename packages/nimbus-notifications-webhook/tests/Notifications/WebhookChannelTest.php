@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Tests\Notifications;
 
+use Nimbus\Notifications\Http\CurlHttpClient;
 use Nimbus\Notifications\Http\HttpResponse;
 use Nimbus\Notifications\Http\HttpTransportException;
 use Nimbus\Notifications\NotificationDeliveryException;
@@ -13,10 +14,12 @@ use Nimbus\Notifications\Webhook\WebhookMessage;
 use Nimbus\Notifications\Webhook\WebhookSignature;
 use Nimbus\Tests\Notifications\Fixtures\FakeHttpClient;
 use Nimbus\Tests\Notifications\Fixtures\InvoicePaid;
+use Nimbus\Tests\Notifications\Fixtures\LocalHttpServer;
 use Nimbus\Tests\Notifications\Fixtures\WebhookInvoicePaid;
 use Nimbus\Tests\Notifications\Fixtures\User;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 
 #[CoversClass(WebhookChannel::class)]
@@ -24,10 +27,26 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(WebhookSignature::class)]
 final class WebhookChannelTest extends TestCase
 {
+    /** A public address (example.com) standing in for DNS, so no test depends on the network. */
+    private const string PUBLIC_ADDRESS = '93.184.215.14';
+
+    private ?LocalHttpServer $server = null;
+
+    protected function tearDown(): void
+    {
+        $this->server?->stop();
+    }
+
+    /** @return \Closure(string): list<string> */
+    private static function publicDns(): \Closure
+    {
+        return static fn (string $host): array => [self::PUBLIC_ADDRESS];
+    }
+
     public function testItPostsSignedJson(): void
     {
         $http = new FakeHttpClient([new HttpResponse(204)]);
-        $channel = new WebhookChannel('whsec_test', $http, timeout: 3.0, clock: static fn (): int => 1_800_000_000);
+        $channel = new WebhookChannel('whsec_test', $http, timeout: 3.0, clock: static fn (): int => 1_800_000_000, resolver: self::publicDns());
 
         (new NotificationSender(['webhook' => $channel]))
             ->send(new User(1, webhookUrl: 'https://hooks.example.test/in'), new WebhookInvoicePaid(990, ['webhook']));
@@ -35,6 +54,7 @@ final class WebhookChannelTest extends TestCase
         $request = $http->requests[0];
         self::assertSame('POST', $request->method);
         self::assertSame('https://hooks.example.test/in', $request->url);
+        self::assertSame([self::PUBLIC_ADDRESS], $request->resolve);
         self::assertSame(3.0, $request->timeout);
         self::assertSame('invoice.paid', $request->headers['Nimbus-Event']);
         $body = json_decode($request->body, true);
@@ -51,33 +71,170 @@ final class WebhookChannelTest extends TestCase
         self::assertFalse(WebhookSignature::verify($signature, $request->body, 'whsec_test', now: 1_800_001_000));
     }
 
-    /** @return iterable<string, array{HttpResponse|HttpTransportException, bool}> */
+    /** @return iterable<string, array{HttpResponse|HttpTransportException, bool, string, ?int}> */
     public static function failures(): iterable
     {
-        yield 'timeout' => [new HttpTransportException('timeout'), true];
-        yield '429' => [new HttpResponse(429), true];
-        yield '503' => [new HttpResponse(503), true];
-        yield '410' => [new HttpResponse(410), false];
-        yield '302' => [new HttpResponse(302), false];
+        yield 'timeout' => [new HttpTransportException('timeout'), true, 'Webhook delivery failed.', null];
+        yield '429' => [new HttpResponse(429), true, 'Webhook endpoint rejected the delivery.', 429];
+        yield '503' => [new HttpResponse(503), true, 'Webhook endpoint rejected the delivery.', 503];
+        yield '410' => [new HttpResponse(410), false, 'Webhook endpoint rejected the delivery.', 410];
+        yield '302' => [new HttpResponse(302), false, 'Webhook endpoint rejected the delivery.', 302];
     }
 
     #[DataProvider('failures')]
-    public function testFailuresAreClassifiedForTheQueue(HttpResponse|HttpTransportException $response, bool $retryable): void
+    public function testFailuresAreClassifiedForTheQueue(HttpResponse|HttpTransportException $response, bool $retryable, string $message, ?int $status): void
     {
-        $channel = new WebhookChannel('secret', new FakeHttpClient([$response]));
+        $channel = new WebhookChannel('secret', new FakeHttpClient([$response]), resolver: self::publicDns());
 
         try {
             $channel->deliver(['url' => 'https://hooks.example.test', 'id' => 'i', 'event' => 'e', 'headers' => []]);
             self::fail('Expected a delivery failure.');
         } catch (NotificationDeliveryException $failure) {
             self::assertSame($retryable, $failure->retryable);
+            self::assertSame($message, $failure->getMessage());
+            self::assertSame($status, $failure->status);
         }
+    }
+
+    /** @return iterable<string, array{string, list<string>|null}> URL ({port} is the test server's) and DNS answer (null: the real lookup). */
+    public static function nonPublicDestinations(): iterable
+    {
+        yield 'loopback' => ['http://127.0.0.1:{port}/in', []];
+        yield 'IPv6 loopback' => ['http://[::1]:{port}/in', []];
+        yield 'private network' => ['http://10.0.0.1:{port}/in', []];
+        yield 'cloud metadata' => ['http://169.254.169.254/latest/meta-data/', []];
+        yield 'CGNAT' => ['http://100.64.0.1:{port}/in', []];
+        yield 'IPv4-mapped loopback' => ['http://[::ffff:127.0.0.1]:{port}/in', []];
+        yield 'unspecified' => ['http://0.0.0.0:{port}/in', []];
+        yield 'NAT64 of loopback' => ['http://[64:ff9b::7f00:1]:{port}/in', []];
+        yield 'public AAAA, private A' => ['http://split.example.test:{port}/in', ['2606:4700::1111', '10.0.0.5']];
+        yield 'one private address among public ones' => ['http://mixed.example.test:{port}/in', [self::PUBLIC_ADDRESS, '127.0.0.1']];
+        yield 'localhost from /etc/hosts' => ['http://localhost:{port}/in', null];
+        yield 'short IPv4' => ['http://127.1:{port}/in', []];
+        yield 'octal IPv4' => ['http://0177.0.0.1:{port}/in', []];
+        yield 'hexadecimal IPv4' => ['http://0x7f.1:{port}/in', []];
+        yield 'decimal IPv4' => ['http://2130706433:{port}/in', []];
+    }
+
+    /** @param list<string>|null $dns */
+    #[DataProvider('nonPublicDestinations')]
+    #[RequiresPhpExtension('curl')]
+    public function testNonPublicDestinationsAreRefusedWithoutAConnection(string $url, ?array $dns): void
+    {
+        $this->server = new LocalHttpServer('127.0.0.1', '[::1]');
+        $lookups = [];
+        $channel = new WebhookChannel('secret', resolver: $dns === null ? null : static function (string $host) use ($dns, &$lookups): array {
+            $lookups[] = $host;
+            return $dns;
+        });
+
+        try {
+            $channel->deliver(['url' => str_replace('{port}', (string) $this->server->port, $url), 'id' => 'i', 'event' => 'e', 'headers' => []]);
+            self::fail('Expected the destination to be refused.');
+        } catch (NotificationDeliveryException $failure) {
+            self::assertSame('Webhook destination is not a public address.', $failure->getMessage());
+            self::assertFalse($failure->retryable);
+        }
+
+        self::assertSame([], $this->server->requests());
+        if ($dns === []) {
+            self::assertSame([], $lookups, 'A host that is or reads as an IP address needs no DNS.');
+        }
+    }
+
+    #[RequiresPhpExtension('curl')]
+    public function testAllowPrivateNetworksDeliversToLoopback(): void
+    {
+        $this->server = new LocalHttpServer('127.0.0.1');
+        $channel = new WebhookChannel('secret', new CurlHttpClient(), allowPrivateNetworks: true);
+
+        $channel->deliver(['url' => "http://127.0.0.1:{$this->server->port}/in", 'id' => 'i', 'event' => 'e', 'headers' => []]);
+
+        self::assertSame(['127.0.0.1 POST /in'], $this->server->requests());
+    }
+
+    public function testTheRequestConnectsToTheAddressesThatWereChecked(): void
+    {
+        $answers = [[self::PUBLIC_ADDRESS, '2606:4700::1111'], ['127.0.0.1']];
+        $lookups = 0;
+        $http = new FakeHttpClient([new HttpResponse(204)]);
+        $channel = new WebhookChannel('secret', $http, resolver: static function (string $host) use (&$answers, &$lookups): array {
+            ++$lookups;
+            return array_shift($answers) ?? [];
+        });
+
+        $channel->deliver(['url' => 'https://Hooks.Example.test.:8443/in?a=1#part', 'id' => 'i', 'event' => 'e', 'headers' => []]);
+
+        self::assertSame(1, $lookups, 'The host is resolved once; a rebinding answer is never asked for.');
+        self::assertSame([self::PUBLIC_ADDRESS, '2606:4700::1111'], $http->requests[0]->resolve);
+        self::assertSame('https://Hooks.Example.test:8443/in?a=1', $http->requests[0]->url);
+    }
+
+    public function testAPublicIpv4BehindNat64IsDelivered(): void
+    {
+        $http = new FakeHttpClient([new HttpResponse(204)]);
+        $channel = new WebhookChannel('secret', $http, resolver: static fn (string $host): array => ['64:ff9b::808:808']);
+
+        $channel->deliver(['url' => 'https://ipv6-only.example.test/in', 'id' => 'i', 'event' => 'e', 'headers' => []]);
+
+        self::assertSame(['64:ff9b::808:808'], $http->requests[0]->resolve);
+    }
+
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function refusedUrls(): iterable
+    {
+        yield 'user info naming a public host' => ['http://hooks.example.test@127.0.0.1/in', 'Webhook URL is invalid.', false];
+        yield 'backslash' => ['http://hooks.example.test\\@127.0.0.1/in', 'Webhook URL is invalid.', false];
+        yield 'percent-encoded host' => ['http://%31%32%37.0.0.1/in', 'Webhook URL is invalid.', false];
+        yield 'IPv6 zone' => ['http://[fe80::1%25eth0]/in', 'Webhook URL is invalid.', false];
+        yield 'no address' => ['https://nxdomain.example.test/in', 'Webhook delivery failed.', true];
+    }
+
+    #[DataProvider('refusedUrls')]
+    public function testUrlsThatCannotBeCheckedAreNotSent(string $url, string $message, bool $retryable): void
+    {
+        $http = new FakeHttpClient();
+        $channel = new WebhookChannel('secret', $http, resolver: static fn (string $host): array => []);
+
+        try {
+            $channel->deliver(['url' => $url, 'id' => 'i', 'event' => 'e', 'headers' => []]);
+            self::fail('Expected the URL to be refused.');
+        } catch (NotificationDeliveryException $failure) {
+            self::assertSame($message, $failure->getMessage());
+            self::assertSame($retryable, $failure->retryable);
+        }
+        self::assertSame([], $http->requests);
+    }
+
+    #[RequiresPhpExtension('curl')]
+    public function testARefusedConnectionAndATimeoutReadTheSame(): void
+    {
+        $this->server = new LocalHttpServer('127.0.0.1');
+        $closed = new LocalHttpServer('127.0.0.1');
+        $closedPort = $closed->port;
+        $closed->stop();
+        $channel = new WebhookChannel('secret', new CurlHttpClient(), timeout: 0.5, allowPrivateNetworks: true);
+        $failures = [];
+
+        foreach (["http://127.0.0.1:{$closedPort}/in", "http://127.0.0.1:{$this->server->port}/hang"] as $url) {
+            try {
+                $channel->deliver(['url' => $url, 'id' => 'i', 'event' => 'e', 'headers' => []]);
+                self::fail('Expected a delivery failure.');
+            } catch (NotificationDeliveryException $failure) {
+                $failures[] = $failure;
+            }
+        }
+
+        self::assertSame(['Webhook delivery failed.', 'Webhook delivery failed.'], array_map(static fn (\Throwable $failure): string => $failure->getMessage(), $failures));
+        self::assertTrue($failures[0]->retryable && $failures[1]->retryable);
+        $causes = array_map(static fn (NotificationDeliveryException $failure): string => (string) $failure->getPrevious()?->getMessage(), $failures);
+        self::assertNotSame($causes[0], $causes[1], 'The cause stays available for the application log.');
     }
 
     public function testPayloadsCarryNoSecretAndPerUrlSecretsSign(): void
     {
         $http = new FakeHttpClient();
-        $channel = new WebhookChannel('', $http, secretFor: static fn (string $url): string => 'secret-for-' . parse_url($url, PHP_URL_HOST));
+        $channel = new WebhookChannel('', $http, secretFor: static fn (string $url): string => 'secret-for-' . parse_url($url, PHP_URL_HOST), resolver: self::publicDns());
         $payload = $channel->prepare(new User(1, webhookUrl: 'https://a.example.test/x'), new WebhookInvoicePaid(1, ['webhook']), 'id-1');
 
         self::assertIsArray($payload);

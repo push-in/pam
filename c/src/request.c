@@ -21,6 +21,7 @@
 #define MAX_RESPONSE_HEADERS 256
 /* What a request gets from a worker whose engine bailed out (refuse_after_bailout). */
 #define PAMC_ENGINE_FAILED_MESSAGE "worker is restarting after a fatal error"
+#define PAMC_ENGINE_TIMED_OUT_MESSAGE "worker is restarting after a request timeout"
 
 typedef enum park_kind {
     PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED, PARK_BUDGET, PARK_HELD
@@ -78,6 +79,7 @@ static uint64_t disconnect_cancellations; /* PHP cancelled because the client le
 static char prefix[32];
 static void set_prefix(void);
 static bool engine_failed;
+static const char *engine_failed_message = PAMC_ENGINE_FAILED_MESSAGE;
 static pid_t process_id; /* cached: getpid() was a syscall per request */
 
 void pamc_request_configure(const pamc_request_limits *configured)
@@ -268,7 +270,8 @@ static void check_engine(void)
  * other request runs PHP on it, nor does the cleanup of one that ends: the
  * worker drains, and a client gets 503 with Retry-After and retries on the
  * replacement (push-in/pam-team#361). The flag comes from every PHP entry:
- * an HTTP dispatch or resume, a cancellation, a WebSocket event (ws.c). */
+ * an HTTP dispatch or resume, a cancellation, a WebSocket event (ws.c), and
+ * from a call whose code the watchdog's interrupt reached (call_exit()). */
 static bool engine_unusable(void)
 {
     check_engine();
@@ -285,9 +288,22 @@ static bool refuse_after_bailout(pamc_request *r)
     bool streaming = r->streaming;
     finish(r);
     if (transport != NULL) {
-        responder->fail(transport, streaming ? 0 : 503, PAMC_ENGINE_FAILED_MESSAGE);
+        responder->fail(transport, streaming ? 0 : 503, engine_failed_message);
     }
     return true;
+}
+
+/*
+ * The watchdog answered the request with its 504 (an HTTP/1 client has it on
+ * a shut-down socket) and stopped its code with Pam\Http\RequestTimedOut. PHP
+ * returned normally: a framework that catches every Throwable rendered a 500
+ * page, or the code caught the exception and waits on. The request ends with
+ * the 504 all the same (HTTP/2 and HTTP/3 send it now), and PHP drops
+ * whatever it still holds of it.
+ */
+static void answer_interrupted(pamc_request *r)
+{
+    fail(r, 504, "request execution exceeded its timeout");
 }
 
 /* ---- response decoding ---- */
@@ -450,11 +466,26 @@ static char *join_binary_body(const char *payload, size_t length, size_t *joined
 /* After the deadline a suspended request answers its own 504; only PHP code
  * that blocks the loop (sleep(), a call that never returns) is left. */
 #define HARD_TIMEOUT_GRACE_MS 100
+/* How long PHP code may keep the thread after Pam\Http\RequestTimedOut was
+ * thrown (its finally blocks, a rollback) before the fatal error stops it.
+ * It counts from the VM taking the interrupt: a native call that outlasts
+ * the deadline (a sleep(), a slow query) has not seen the exception yet, and
+ * gets it, not the fatal error, when it returns. */
+#define INTERRUPT_ESCALATION_MS 1000
+/* How often the watchdog looks whether the VM took the interrupt yet. */
+#define INTERRUPT_POLL_MS 50
 
 static pthread_mutex_t call_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     bool active;
+    /* the watchdog answered this call and interrupted PHP */
+    bool interrupted;
+    /* ... and PHP has not returned since */
+    bool overdue;
+    /* ... and the VM took the interrupt: escalate_at counts from then */
+    bool taken;
     uint64_t deadline;
+    uint64_t escalate_at;
     int fd;
     int http_minor;
     char id[48];
@@ -472,6 +503,7 @@ static void call_enter(pamc_request *r)
     }
     pthread_mutex_lock(&call_lock);
     call.active = true;
+    call.interrupted = false;
     call.deadline = r->deadline;
     call.fd = fd;
     call.http_minor = minor;
@@ -479,15 +511,37 @@ static void call_enter(pamc_request *r)
     pthread_mutex_unlock(&call_lock);
 }
 
-static void call_exit(void)
+/* Whether the watchdog answered this call with its 504 and interrupted PHP. */
+static bool call_exit(void)
 {
     if (!watchdog_running) {
-        return;
+        return false;
     }
     /* waits while the watchdog writes to this call's socket */
     pthread_mutex_lock(&call_lock);
+    bool interrupted = call.interrupted;
+    bool taken = pam_php_interrupt_taken() != 0;
     call.active = false;
+    call.interrupted = false;
+    call.overdue = false;
+    call.taken = false;
+    /* the watchdog interrupts only while the call runs (under this lock): one
+     * the VM did not take before PHP returned must not stop the next call */
+    pam_php_forget_interrupt();
     pthread_mutex_unlock(&call_lock);
+    /* Pam\Http\RequestTimedOut was thrown into PHP code, at whatever point
+     * it ran: in a cleanup, a catch (\Throwable) or a finally block, which it
+     * cut short. Nothing tells what that skipped (a rollback, a logout, a
+     * framework's reset), even when the application caught the exception
+     * and answered: the engine runs no more PHP, as after a bailout, and the
+     * requests the worker holds get 503 with Retry-After (ADR 0019,
+     * push-in/pam-team#338). A deadline that passed while PHP sat in a
+     * native call it then left without an interrupt check skipped nothing. */
+    if (taken && !engine_failed) {
+        engine_failed = true;
+        engine_failed_message = PAMC_ENGINE_TIMED_OUT_MESSAGE;
+    }
+    return interrupted;
 }
 
 static uint64_t monotonic_ms(void)
@@ -515,7 +569,9 @@ static void write_gateway_timeout(int fd, int minor)
 }
 
 /* Sleeps until the running call's deadline (a call that starts later has a
- * later one): one wake-up per timeout period, nothing per request. */
+ * later one): one wake-up per timeout period, nothing per request. Only while
+ * PHP sits in a native call past a deadline does it look every
+ * INTERRUPT_POLL_MS whether the VM took the interrupt. */
 static void *watchdog_main(void *data)
 {
     (void) data;
@@ -543,10 +599,39 @@ static void *watchdog_main(void *data)
              * replaces it. */
             pamc_balance_stop_taking();
             pamc_server_request_drain();
+            /* PHP code that keeps the loop thread (a CPU loop, a retry loop
+             * around sleeps) throws Pam\Http\RequestTimedOut at the VM's next
+             * interrupt check, so its finally blocks run and the engine stays
+             * fit: the loop serves the requests this worker already holds
+             * while it drains, instead of the master killing it with them
+             * after --graceful-timeout. */
+            pam_php_interrupt_request((unsigned long long) limits.timeout_ms, PAM_INTERRUPT_THROW);
+            call.interrupted = true;
+            call.overdue = true;
+            call.taken = false;
             continue;
         }
-        uint64_t until = call.active ? call.deadline + HARD_TIMEOUT_GRACE_MS
-                                     : now + (limits.timeout_ms > 50 ? limits.timeout_ms : 50) + HARD_TIMEOUT_GRACE_MS;
+        if (call.overdue && !call.taken && pam_php_interrupt_taken()) {
+            /* PHP code runs again: the exception is thrown (or another one
+             * unwinds the request), and its cleanup has the grace period */
+            call.taken = true;
+            call.escalate_at = now + INTERRUPT_ESCALATION_MS;
+        }
+        if (call.overdue && call.taken && now >= call.escalate_at) {
+            /* the exception was swallowed (a catch (\Throwable) in the loop):
+             * stop it with a fatal error, as under max_execution_time; the
+             * worker then runs no more PHP */
+            call.overdue = false;
+            fprintf(stderr,
+                    "{\"level\":\"error\",\"event\":\"php_request_timeout_ignored\",\"requestId\":\"%s\",\"timeoutMs\":%llu,"
+                    "\"message\":\"PHP kept running after Pam\\\\Http\\\\RequestTimedOut; stopping it with a fatal error\"}\n",
+                    call.id, (unsigned long long) limits.timeout_ms);
+            pam_php_interrupt_request((unsigned long long) limits.timeout_ms, PAM_INTERRUPT_FATAL);
+            continue;
+        }
+        uint64_t until = call.active    ? call.deadline + HARD_TIMEOUT_GRACE_MS
+                         : call.overdue ? (call.taken ? call.escalate_at : now + INTERRUPT_POLL_MS)
+                                        : now + (limits.timeout_ms > 50 ? limits.timeout_ms : 50) + HARD_TIMEOUT_GRACE_MS;
         pthread_mutex_unlock(&call_lock);
         uint64_t sleep_ms = until > now ? until - now : 1;
         struct timespec pause = {(time_t) (sleep_ms / 1000), (long) (sleep_ms % 1000) * 1000000L};
@@ -600,15 +685,23 @@ void pamc_request_resume_json(pamc_request *r, const char *result)
     size_t output_length = 0;
     call_enter(r);
     int status = pam_php_resume_http(r->id, r->id_length, r->body, r->body_length, result, strlen(result), &output, &output_length);
-    call_exit();
+    bool interrupted = call_exit();
     pamc_hook_after_php();
     if (status != 0 || output == NULL) {
         free(output);
         check_engine();
+        pamc_clock_update();
+        bool late = interrupted || pamc_now_ms() >= r->deadline; /* the watchdog's interrupt stopped it */
         finish(r);
         if (r->transport != NULL) {
-            r->responder->fail(r->transport, r->streaming ? 0 : 500, "PHP resume failed");
+            r->responder->fail(r->transport, r->streaming ? 0 : late ? 504 : 500,
+                               late ? "request execution exceeded its timeout" : "PHP resume failed");
         }
+        return;
+    }
+    if (interrupted) {
+        free(output);
+        answer_interrupted(r);
         return;
     }
     handle_output(r, output, output_length);
@@ -1331,7 +1424,7 @@ void pamc_error_reply_build(int status, const char *message, pamc_error_reply *o
         text[at++] = '}';
         if (status == 503
             && (strcmp(message, "worker request body budget exhausted") == 0
-                || strcmp(message, "worker is restarting after a request timeout") == 0
+                || strcmp(message, PAMC_ENGINE_TIMED_OUT_MESSAGE) == 0
                 || strcmp(message, PAMC_ENGINE_FAILED_MESSAGE) == 0)) {
             out->retry_after = "1";
         }
@@ -1605,7 +1698,7 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
     int status = pam_php_dispatch_http_native(in->method, in->method_length, in->target, in->target_length, encoded,
                                               encoded_length, in->body, in->body_length, &context, r->id, r->id_length,
                                               &output, &output_length);
-    call_exit();
+    bool interrupted = call_exit();
     pamc_hook_after_php();
     free(encoded);
     pamc_clock_update();
@@ -1613,10 +1706,17 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
         free(output);
         check_engine();
         void *t = r->transport;
+        bool late = interrupted || pamc_now_ms() >= r->deadline; /* the watchdog's interrupt stopped it */
         finish(r);
         if (t != NULL) {
-            responder->fail(t, 500, "PHP dispatch failed");
+            /* an HTTP/1 client already has the watchdog's 504 and a shut-down socket */
+            responder->fail(t, late ? 504 : 500, late ? "request execution exceeded its timeout" : "PHP dispatch failed");
         }
+        return;
+    }
+    if (interrupted) {
+        free(output);
+        answer_interrupted(r);
         return;
     }
     handle_output(r, output, output_length);

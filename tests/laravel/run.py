@@ -821,6 +821,95 @@ def keeps_flashed_data_for_the_next_request():
     check(not failures, "\n".join(failures))
 
 
+INERTIA_HEADERS = [("x-inertia", "true"), ("x-requested-with", "XMLHttpRequest")]
+
+
+def visit_with(port, jar, path, headers=()):
+    cookies = [("cookie", "; ".join(f"{k}={v}" for k, v in jar.items()))] if jar else []
+    response = request(port, "GET", path, "", [*cookies, *headers])
+    for cookie in response_cookies(response):
+        name, _, value = cookie.partition("=")
+        jar[name] = value
+    return response
+
+
+def inertia_page(port, jar, path, who):
+    response = visit_with(port, jar, path, INERTIA_HEADERS)
+    check(response.startswith("HTTP/1.1 200"), f"{who}: {response}")
+    return json.loads(response_body(response))
+
+
+def keeps_inertia_shared_props_to_their_own_request():
+    # A service provider shares `app` at boot, which makes Inertia's response
+    # factory on the root application, and the page's middleware shares
+    # `flash` only with a visitor who has one. Every request used that one
+    # factory, so the next visitor, with no session, got the previous
+    # visitor's flash (push-in/pam-team#250). The prop shared at boot stays.
+    with LaravelProcess(
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        alice = {}
+        redirected = visit_with(port, alice, "/inertia/flash")
+        check(redirected.startswith("HTTP/1.1 302"), redirected)
+        shown = inertia_page(port, alice, "/inertia/page", "alice's page")["props"]
+        check(
+            shown.get("flash") == "saved-by-alice" and shown.get("app") == "pam-laravel-compatibility",
+            f"alice's page lacks her flash or the prop shared at boot: {shown}",
+        )
+        for visitor in ("bob", "carol"):
+            other = inertia_page(port, {}, "/inertia/page", f"{visitor}'s page")["props"]
+            check("flash" not in other, f"{visitor} got the previous visitor's flash: {other}")
+            check(other.get("app") == "pam-laravel-compatibility", f"{visitor} lost the prop shared at boot: {other}")
+        pam.stop()
+
+
+def resets_the_inertia_state_the_boot_made():
+    # What a request changes on Inertia's objects made at boot stayed for the
+    # next visitors (push-in/pam-team#250): an Inertia::scroll() shared at boot
+    # rendered the first visitor's data to everyone, with one more mergeProps
+    # entry per page, and so did one wrapped in an Inertia::always(); a toast shared through the factory a boot service holds
+    # reached the next visitors; and the SSR gateway's exclusions grew by a
+    # middleware's $withoutSsr on every request.
+    with LaravelProcess(
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        alice = {}
+        visit_with(port, alice, "/inertia/flash")
+        page = inertia_page(port, alice, "/inertia/page", "alice's page")
+        check(page["props"]["inbox"]["data"] == ["saved-by-alice"], f"alice's inbox: {page['props']}")
+        check(page["props"]["wrapped"]["data"] == ["saved-by-alice"], f"alice's wrapped scroll: {page['props']}")
+        merges = page.get("mergeProps")
+        for visitor in ("bob", "carol"):
+            other = inertia_page(port, {}, "/inertia/page", f"{visitor}'s page")
+            check(
+                other["props"]["inbox"]["data"] == ["nothing"],
+                f"{visitor} got the first visitor's inbox: {other['props']['inbox']}",
+            )
+            check(
+                other["props"]["wrapped"]["data"] == ["nothing"],
+                f"{visitor} got the first visitor's wrapped scroll: {other['props']['wrapped']}",
+            )
+            check(other.get("mergeProps") == merges, f"{visitor}'s mergeProps grew: {other.get('mergeProps')}")
+
+        toasted = inertia_page(port, {}, "/inertia/toast", "dave's page")["props"]
+        check(toasted.get("toast") == "toast-for-dave", f"dave's own toast is missing: {toasted}")
+        for visitor in ("erin", "frank"):
+            other = inertia_page(port, {}, "/inertia/page", f"{visitor}'s page")["props"]
+            check("toast" not in other, f"{visitor} got the previous visitor's toast: {other}")
+
+        for attempt in range(3):
+            response = request(port, "GET", "/inertia/without-ssr")
+            check(response.startswith("HTTP/1.1 200"), response)
+            excluded = json.loads(response_body(response))["excluded"]
+            check(
+                excluded == ["reports/*", "admin/*"],
+                f"request {attempt + 1}: the SSR exclusions kept earlier requests' paths: {excluded}",
+            )
+        pam.stop()
+
+
 def delivers_after_commit_events_only_after_the_commit():
     # A database connection keeps the transaction manager it was made with.
     # When a request opens it (pam-laravel's query listener opens it at boot,
@@ -1057,6 +1146,26 @@ def keeps_query_listeners_to_their_own_request():
         pam.stop()
 
 
+def delivers_a_requests_own_events_to_its_listeners():
+    # Database connections, cache repositories and log channels outlive the
+    # request that made them, and kept the event dispatcher of that request or
+    # of the root. From the second request of a worker on, the listeners a
+    # request registered with Event::listen() heard none of its own queries,
+    # cache events or log messages, and each kept a finished request's
+    # dispatcher, with its container, alive.
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        for attempt in range(1, 4):
+            heard = request(pam.port, "GET", "/api/request-listeners")
+            check(
+                '{"query":1,"cache":1,"quiet_cache":0,"log":1,"previous_dispatcher_alive":false}' in heard,
+                f"request {attempt} of the worker should hear its own events: {heard}",
+            )
+        pam.stop()
+
+
 def keeps_one_connection_for_every_service_after_a_failed_rollback():
     # When the rollback after a request fails, the bridge closes the
     # connection. Services made before hold the connection object: the
@@ -1094,6 +1203,97 @@ def keeps_one_connection_for_every_service_after_a_failed_rollback():
             len(warnings) == 1 and warnings[0].endswith("so the connection was closed"),
             f"one warning, naming the failed rollback: {warnings}",
         )
+
+
+def read_one_response(stream):
+    """One HTTP/1.1 response from a keep-alive connection (Content-Length or chunked)."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = stream.recv(65536)
+        check(chunk, f"the connection closed before a response: {data!r}")
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    fields = {}
+    for line in head.decode("latin-1").split("\r\n")[1:]:
+        name, _, value = line.partition(":")
+        fields[name.strip().lower()] = value.strip()
+    if "content-length" in fields:
+        length = int(fields["content-length"])
+        while len(body) < length:
+            chunk = stream.recv(65536)
+            check(chunk, "the connection closed inside a response body")
+            body += chunk
+    else:
+        while not body.endswith(b"0\r\n\r\n"):
+            chunk = stream.recv(65536)
+            check(chunk, "the connection closed inside a chunked body")
+            body += chunk
+    return head.decode("latin-1")
+
+
+def read_to_end(stream):
+    chunks = []
+    while True:
+        chunk = stream.recv(65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def stops_a_timed_out_request_without_leaking_it_to_the_next():
+    # requestTimeoutMs is 1000. Request A keeps the worker in a loop without
+    # a call (which pam start's JIT compiles): after its page's sections went
+    # into the shared view factory, or with its transaction open. Request B
+    # comes meanwhile, on a keep-alive connection the worker already served.
+    # The deadline interrupt throws Pam\Http\RequestTimedOut into A, and A
+    # gets 504. The fatal error of max_execution_time skipped every finally:
+    # B got Alice's page, and ran inside her transaction (push-in/pam-team#338).
+    # A finally the exception runs can itself be cut short, so the worker runs
+    # no more PHP after it: B gets 503 with Retry-After and retries on a fresh
+    # worker (ADR 0019). Here pam runs one process, which the drain stops, so
+    # the retry is not part of the scenario; nothing A wrote in its transaction
+    # may reach the database. pam-laravel's guards stay off, as in an app
+    # without it.
+    env = {
+        "PAM_LARAVEL_REQUEST_TIMEOUT_MS": "1000",
+        "PAM_LARAVEL_STATE_GUARD": "false",
+        "PAM_LARAVEL_OBSERVABILITY": "false",
+    }
+    cases = (
+        ("GET", "/timeout/page/alice", "/timeout/page/bob", None, "ALICE"),
+        ("POST", "/api/transaction/spinning", "/api/transaction", True, "spinning"),
+    )
+    for method, stuck, held, database, leaked in cases:
+        with LaravelProcess(database=database, extra_env=env) as pam:
+            keep_alive = socket.create_connection(("127.0.0.1", pam.port), timeout=10)
+            stuck_client = socket.create_connection(("127.0.0.1", pam.port), timeout=10)
+            try:
+                keep_alive.sendall(b"GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                check(read_one_response(keep_alive).startswith("HTTP/1.1 200"), "the first keep-alive request")
+                stuck_client.sendall(
+                    f"{method} {stuck} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
+                )
+                time.sleep(0.3)
+                keep_alive.sendall(f"GET {held} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+                held_answer = read_to_end(keep_alive)
+                stuck_answer = read_to_end(stuck_client)
+            finally:
+                keep_alive.close()
+                stuck_client.close()
+            check(stuck_answer.startswith("HTTP/1.1 504"), f"{stuck}: {stuck_answer[:300]}")
+            head, _, body = held_answer.partition("\r\n\r\n")
+            status_line = head.partition("\r\n")[0]
+            check(
+                status_line.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in head.lower() + "\r\n"
+                and leaked not in body,
+                f"the request after {stuck} on the same worker: {head[:400]} {body[:400]}",
+            )
+            if database:
+                pam.stop()
+                items = run_artisan(laravel_root(), pam.database, ["pam:items"])
+                check(items.returncode == 0, out(items))
+                check(items.stdout.strip() == b"[]", f"rows after {stuck}: {out(items)}")
 
 
 def streams_laravel_responses_progressively_and_preserves_binary_ranges():
@@ -1200,15 +1400,19 @@ SCENARIOS = [
     resets_the_state_shared_services_keep_between_requests,
     persists_every_visitors_session,
     keeps_flashed_data_for_the_next_request,
+    keeps_inertia_shared_props_to_their_own_request,
+    resets_the_inertia_state_the_boot_made,
     delivers_after_commit_events_only_after_the_commit,
     rolls_back_the_transactions_a_request_leaves_open,
     forgets_the_previous_visitor_whatever_a_request_leaves,
     runs_no_php_for_the_requests_a_worker_holds_after_an_exit,
     never_runs_the_after_commit_work_of_an_abandoned_transaction,
     keeps_query_listeners_to_their_own_request,
+    delivers_a_requests_own_events_to_its_listeners,
     keeps_one_connection_for_every_service_after_a_failed_rollback,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
+    stops_a_timed_out_request_without_leaking_it_to_the_next,
 ]
 
 

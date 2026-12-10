@@ -16,6 +16,7 @@ use Nimbus\Auth\SessionAuthenticator;
 use Nimbus\Database\ArcanoSchemaCompiler;
 use Nimbus\Database\ArcanoServiceProvider;
 use Nimbus\Database\DatabaseConfig;
+use Nimbus\Database\EntityFields;
 use Nimbus\Session\MemorySessionStore;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestCase;
@@ -47,8 +48,22 @@ final class AdminSecretFieldsTest extends TestCase
         'backupCodes' => 'BACKUP-VALUE',
     ];
 
-    /** `password*` fields that a `text`, `json` or `enum` column used to put on the panel. */
-    private const array PASSWORD_PREFIXED = ['passwordHistory', 'passwordReuse', 'passwordStrength'];
+    /** `password*` fields hidden by default, with the widget of their column. */
+    private const array PASSWORD_PREFIXED = [
+        'passwordHistory' => 'textarea',
+        'passwordReuse' => 'json',
+        'passwordStrength' => 'select',
+        'passwordHint' => 'password',
+    ];
+
+    /** String fields with a secret name (EntityFields::isSecretName(), the audit log's rule) and their markers. */
+    private const array SECRET_NAMED = [
+        'accessToken' => 'ACCESSTOKEN-MARK',
+        'clientSecret' => 'CLIENTSECRET-MARK',
+        'webhookSecret' => 'WEBHOOKSECRET-MARK',
+        'apiKey' => 'APIKEY-MARK',
+        'smtpPassword' => 'SMTPPASSWORD-MARK',
+    ];
 
     private string $path = '';
 
@@ -62,8 +77,10 @@ final class AdminSecretFieldsTest extends TestCase
         $this->arcano()->database()->execute('CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, '
             . 'email TEXT NOT NULL, password_hash TEXT NOT NULL, remember_token TEXT, api_token TEXT, '
             . 'two_factor_secret TEXT, two_factor_recovery_codes TEXT, secret TEXT, totp_secret TEXT, '
-            . 'recovery_codes TEXT, bio TEXT, settings TEXT, password_changed_at TEXT, password_history TEXT, '
-            . 'password_reuse TEXT, password_strength TEXT, password_version INTEGER)');
+            . 'recovery_codes TEXT, bio TEXT, settings TEXT, preferences TEXT, password_changed_at TEXT, password_history TEXT, '
+            . 'password_reuse TEXT, password_strength TEXT, password_hint TEXT, password_version INTEGER, '
+            . 'access_token TEXT, client_secret TEXT, webhook_secret TEXT, api_key TEXT, smtp_password TEXT, '
+            . 'token_expires_at TEXT, token_count INTEGER)');
         $account = new Account();
         $account->email = 'ada@example.test';
         $account->passwordHash = self::SECRETS['passwordHash'];
@@ -79,7 +96,13 @@ final class AdminSecretFieldsTest extends TestCase
         $account->passwordHistory = 'PWHISTORY-VALUE';
         $account->passwordReuse = ['PWREUSE-VALUE'];
         $account->passwordStrength = 'strong';
+        $account->passwordHint = 'PWHINT-VALUE';
         $account->passwordVersion = 7;
+        foreach (self::SECRET_NAMED as $name => $marker) {
+            $account->{$name} = $marker;
+        }
+        $account->tokenExpiresAt = new \DateTimeImmutable('2027-01-02 03:04:05');
+        $account->tokenCount = 31;
         $this->arcano()->entityManager()->persist($account)->run();
     }
 
@@ -124,8 +147,8 @@ final class AdminSecretFieldsTest extends TestCase
     public function testPasswordPrefixedFieldsAreHiddenByDefaultUnlessTheyHoldANumberOrADate(): void
     {
         $fields = EntityMetadata::of($this->arcano()->orm()->getSchema(), Account::class)->fields;
-        foreach (self::PASSWORD_PREFIXED as $name) {
-            self::assertSame('password', $fields[$name]->type, $name);
+        foreach (self::PASSWORD_PREFIXED as $name => $type) {
+            self::assertSame($type, $fields[$name]->type, $name);
             self::assertFalse($fields[$name]->onList, $name);
             self::assertFalse($fields[$name]->onForm, $name);
             self::assertFalse($fields[$name]->searchable, $name);
@@ -140,20 +163,166 @@ final class AdminSecretFieldsTest extends TestCase
         foreach ([$list, $form] as $page) {
             self::assertStringNotContainsString('PWHISTORY-VALUE', $page->body());
             self::assertStringNotContainsString('PWREUSE-VALUE', $page->body());
-            foreach (self::PASSWORD_PREFIXED as $name) {
+            self::assertStringNotContainsString('PWHINT-VALUE', $page->body());
+            foreach (array_keys(self::PASSWORD_PREFIXED) as $name) {
                 self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
             }
         }
 
         // The default resource does not write them either.
         $browser->post('/admin/accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test',
-            'passwordHistory' => 'ATTACKER', 'passwordReuse' => '["ATTACKER"]', 'passwordStrength' => 'weak'])
+            'passwordHistory' => 'ATTACKER', 'passwordReuse' => '["ATTACKER"]', 'passwordStrength' => 'weak', 'passwordHint' => 'ATTACKER'])
             ->assertRedirect('/admin/accounts');
         $row = $this->arcano()->database()->query('SELECT * FROM accounts WHERE id = 1')->fetchAll()[0] ?? [];
         self::assertSame('grace@example.test', $row['email'] ?? null);
         self::assertSame('PWHISTORY-VALUE', $row['password_history'] ?? null);
         self::assertSame('["PWREUSE-VALUE"]', $row['password_reuse'] ?? null);
         self::assertSame('strong', $row['password_strength'] ?? null);
+        self::assertSame('PWHINT-VALUE', $row['password_hint'] ?? null);
+    }
+
+    /**
+     * Any field whose name holds a credential is hidden by the rule of the audit log
+     * (`EntityFields::isSecretName()`): `accessToken`, `client_secret`, `api_key` and the
+     * others are `password` fields, off the list and the form, while a date or a number with
+     * such a name (`tokenExpiresAt`, `tokenCount`) is shown (#524).
+     */
+    public function testSecretNamedFieldsAreHiddenUnlessTheyHoldANumberOrADate(): void
+    {
+        $fields = EntityMetadata::of($this->arcano()->orm()->getSchema(), Account::class)->fields;
+        foreach (array_keys(self::SECRET_NAMED) as $name) {
+            self::assertSame('password', $fields[$name]->type, $name);
+            self::assertFalse($fields[$name]->onList, $name);
+            self::assertFalse($fields[$name]->onForm, $name);
+            self::assertFalse($fields[$name]->searchable, $name);
+            self::assertFalse($fields[$name]->filterable, $name);
+        }
+        self::assertSame('datetime', $fields['tokenExpiresAt']->type);
+        self::assertTrue($fields['tokenExpiresAt']->onForm);
+        self::assertSame('number', $fields['tokenCount']->type);
+        self::assertTrue($fields['tokenCount']->onList);
+
+        $this->actingAs(new CredentialsAdmin());
+        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test')->assertSee('31');
+        [$browser, $token] = $this->browser('/admin/accounts/1/edit');
+        $form = $browser->get('/admin/accounts/1/edit')->assertOk()
+            ->assertSee('name="tokenCount"', false)->assertSee('name="tokenExpiresAt"', false);
+        foreach ([$list, $form] as $page) {
+            foreach (self::SECRET_NAMED as $name => $marker) {
+                self::assertStringNotContainsString($marker, $page->body(), $name);
+                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
+            }
+        }
+        // The default resource does not write them either.
+        $browser->post('/admin/accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test',
+            'tokenCount' => '32', ...array_map(static fn (): string => 'ATTACKER', self::SECRET_NAMED)])
+            ->assertRedirect('/admin/accounts');
+        $row = $this->row();
+        self::assertSame(32, $row['token_count'] ?? null);
+        foreach (self::SECRET_NAMED as $name => $marker) {
+            self::assertSame($marker, $row[EntityFields::column($name)] ?? null, $name);
+        }
+    }
+
+    /**
+     * Every name the audit log masks is one the panel hides: both read
+     * `EntityFields::isSecretName()` (#524).
+     */
+    public function testThePanelHidesEveryNameTheAuditLogMasks(): void
+    {
+        $field = new \ReflectionMethod(EntityMetadata::class, 'field');
+        $plain = new \ReflectionProperty(SecretNameProbe::class, 'value');
+        foreach (EntityFields::SECRET_NAME_PARTS as $part) {
+            foreach (['my_' . $part . '_value', strtoupper($part)] as $column) {
+                $admin = $field->invoke(null, $plain, $column, false, null);
+                self::assertInstanceOf(AdminField::class, $admin);
+                self::assertSame('password', $admin->type, $column);
+                self::assertFalse($admin->onList || $admin->onForm, $column);
+            }
+        }
+        $admin = $field->invoke(null, $plain, 'value', false, null);
+        self::assertInstanceOf(AdminField::class, $admin);
+        self::assertSame('text', $admin->type);
+        self::assertTrue($admin->onForm);
+    }
+
+    /**
+     * A resource that shows the `password*` fields again gets their values in the form, and
+     * saving the form as the browser sends it, with only the e-mail changed, changes no other
+     * column. A `password` input is rendered empty: left blank, it keeps the value.
+     */
+    public function testAResourceThatShowsPasswordPrefixedFieldsAgainKeepsTheirValuesOnSave(): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        [$browser, $token] = $this->browser('/admin/reshown-accounts/1/edit');
+        $page = $browser->get('/admin/reshown-accounts/1/edit')->assertOk();
+        $form = self::renderedForm($page->body());
+        self::assertSame('PWHISTORY-VALUE', $form['passwordHistory'] ?? null);
+        self::assertSame(['PWREUSE-VALUE'], json_decode($form['passwordReuse'] ?? '', true));
+        self::assertSame('strong', $form['passwordStrength'] ?? null);
+        self::assertSame('', $form['passwordHint'] ?? null, 'A password input is rendered empty.');
+        self::assertSame('', $form['accessToken'] ?? null, 'A secret-named string is a password input too.');
+        $before = $this->row();
+
+        $form['email'] = 'grace@example.test';
+        $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form])
+            ->assertRedirect('/admin/reshown-accounts');
+        self::assertSame(array_replace($before, ['email' => 'grace@example.test']), $this->row());
+
+        // A value typed in the password input is written.
+        $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'passwordHint' => 'NEW-HINT'])
+            ->assertRedirect('/admin/reshown-accounts');
+        self::assertSame('NEW-HINT', $this->row()['password_hint'] ?? null);
+    }
+
+    /**
+     * JSON typed in a `json` field is saved, and JSON the property cannot hold (text for an
+     * `array` property) or text that is not JSON is a validation error, never a 500.
+     */
+    public function testJsonThatThePropertyCannotHoldIsAValidationError(): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        [$browser, $token] = $this->browser('/admin/reshown-accounts/1/edit');
+        $form = self::renderedForm($browser->get('/admin/reshown-accounts/1/edit')->assertOk()->body());
+
+        $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'passwordReuse' => '["x", "y"]'])
+            ->assertRedirect('/admin/reshown-accounts');
+        self::assertSame('["x","y"]', $this->row()['password_reuse'] ?? null);
+        // A string property keeps the JSON as typed.
+        $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'preferences' => '{"theme": "dark"}'])
+            ->assertRedirect('/admin/reshown-accounts');
+        self::assertSame('{"theme": "dark"}', $this->row()['preferences'] ?? null);
+
+        foreach (['passwordReuse' => ['"text"', '12', 'not json'], 'settings' => ['"text"', 'true']] as $name => $inputs) {
+            foreach ($inputs as $input) {
+                $before = $this->row();
+                $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, $name => $input])
+                    ->assertRedirect('/admin/reshown-accounts/1/edit');
+                self::assertSame($before, $this->row(), "{$name} = {$input}");
+                $browser->get('/admin/reshown-accounts/1/edit')->assertOk()
+                    ->assertSee('id="field-' . $name . '-error"', false);
+            }
+        }
+    }
+
+    /** QA #194: a JSON column read as text (string property) round-trips, and typed JSON is kept as typed. */
+    public function testQaJsonTextPropertyKeepsWhatIsStoredAndTyped(): void
+    {
+        $this->actingAs(new CredentialsAdmin());
+        [$browser, $token] = $this->browser('/admin/reshown-accounts/1/edit');
+        $results = [];
+        foreach (['"dark"', 'null', '{"theme":"dark"}', '12'] as $stored) {
+            $this->arcano()->database()->execute('UPDATE accounts SET preferences = ? WHERE id = 1', [$stored]);
+            $form = self::renderedForm($browser->get('/admin/reshown-accounts/1/edit')->assertOk()->body());
+            $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form]);
+            $results['roundtrip ' . $stored] = $this->row()['preferences'] ?? 'SQL-NULL';
+        }
+        foreach (['"dark"', 'null'] as $typed) {
+            $form = self::renderedForm($browser->get('/admin/reshown-accounts/1/edit')->assertOk()->body());
+            $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'preferences' => $typed]);
+            $results['typed ' . $typed] = $this->row()['preferences'] ?? 'SQL-NULL';
+        }
+        self::assertSame(['roundtrip "dark"' => '"dark"', 'roundtrip null' => 'null', 'roundtrip {"theme":"dark"}' => '{"theme":"dark"}', 'roundtrip 12' => '12', 'typed "dark"' => '"dark"', 'typed null' => 'null'], $results);
     }
 
     public function testAResourceCannotShowSearchSortOrWriteCredentials(): void
@@ -298,7 +467,8 @@ final class AdminSecretFieldsTest extends TestCase
             ->resource(Account::class)
             ->resource(ExposedAccountAdmin::class)
             ->resource(SupportAccountAdmin::class)
-            ->resource(LateExposedAccountAdmin::class);
+            ->resource(LateExposedAccountAdmin::class)
+            ->resource(ReshownAccountAdmin::class);
         return $app;
     }
 
@@ -314,6 +484,42 @@ final class AdminSecretFieldsTest extends TestCase
         preg_match('/name="_token" value="([a-f0-9]{40})"/', $response->body(), $match);
         self::assertArrayHasKey(1, $match, 'The page has a CSRF field.');
         return $match[1] ?? '';
+    }
+
+    /** @return array<string, mixed> */
+    private function row(): array
+    {
+        $row = $this->arcano()->database()->query('SELECT * FROM accounts WHERE id = 1')->fetchAll()[0] ?? [];
+        self::assertIsArray($row);
+        /** @var array<string, mixed> $row */
+        return $row;
+    }
+
+    /**
+     * The fields of a rendered form as the browser sends them: inputs with their value, the
+     * text of each textarea and the selected option of each select.
+     *
+     * @return array<string, string>
+     */
+    private static function renderedForm(string $html): array
+    {
+        $decode = static fn (string $text): string => html_entity_decode($text, ENT_QUOTES | ENT_HTML5);
+        $form = [];
+        preg_match_all('/<input\b([^>]*)>/', $html, $inputs);
+        foreach ($inputs[1] as $attributes) {
+            if (preg_match('/\bname="([^"]*)"/', $attributes, $name) === 1 && preg_match('/\btype="(?:hidden|checkbox|submit)"/', $attributes) !== 1) {
+                $form[$name[1]] = preg_match('/\bvalue="([^"]*)"/', $attributes, $value) === 1 ? $decode($value[1]) : '';
+            }
+        }
+        preg_match_all('/<textarea\b[^>]*\bname="([^"]*)"[^>]*>(.*?)<\/textarea>/s', $html, $areas, PREG_SET_ORDER);
+        foreach ($areas as $area) {
+            $form[$area[1]] = $decode($area[2]);
+        }
+        preg_match_all('/<select\b[^>]*\bname="([^"]*)"[^>]*>(.*?)<\/select>/s', $html, $selects, PREG_SET_ORDER);
+        foreach ($selects as $select) {
+            $form[$select[1]] = preg_match('/<option value="([^"]*)"\s+selected/', $select[2], $chosen) === 1 ? $decode($chosen[1]) : '';
+        }
+        return $form;
     }
 
     private function bio(): mixed
@@ -340,6 +546,32 @@ final class ExposedAccountAdmin extends AdminResource
             }
         }
         $fields['apiToken'] = AdminField::text('apiToken')->searchable()->sortable();
+        return $fields;
+    }
+}
+
+/** A property without `#[Column]`: a string, whatever column EntityMetadata::field() is given. */
+final class SecretNameProbe
+{
+    public ?string $value = null;
+}
+
+/** A resource that shows the `password*` fields again, as the docs describe. */
+final class ReshownAccountAdmin extends AdminResource
+{
+    protected string $entity = Account::class;
+
+    public function slug(): string
+    {
+        return 'reshown-accounts';
+    }
+
+    public function fields(array $fields): array
+    {
+        foreach (['passwordHistory', 'passwordReuse', 'passwordStrength', 'passwordHint', 'accessToken'] as $name) {
+            $fields[$name]->onList()->onForm();
+        }
+        $fields['settings']->onForm();
         return $fields;
     }
 }

@@ -60,6 +60,7 @@ $admin = $router->prefix('admin')->can('admin');
 
 - `can()` implica `auth()`.
 - `can('update', 'product')` carrega o parâmetro de rota `product` pelo `bindRoute()` ou `RouteBindable` ([Controllers](./controllers.md#parametros-de-rota)) e passa a entidade para a policy.
+- `can('update', 'id')`, com um parâmetro sem `bindRoute()` nem `RouteBindable`, passa à policy o segmento cru, como string. Com `int $id` na action, só a forma canônica do número chega até ela (`+1` e `01` respondem 404), então a policy e a action veem o mesmo id.
 - `can('view-any', Product::class)` chama a policy da classe sem instância.
 - Sem principal a resposta é `401`; com principal sem permissão, `403` (`Forbidden`).
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Profiler;
 
+use Nimbus\Database\EntityFields;
 use Nimbus\Lifecycle\RequestLifecycleObserver;
 use Pam\Http\Request;
 use Pam\Http\Response;
@@ -18,9 +19,13 @@ final class DebugRecorder implements RequestLifecycleObserver
 {
     private const int MAXIMUM_BODY_BYTES = 4_096;
 
+    /** The key that tells how many form fields past max_input_vars were left out. */
+    private const string OMITTED = '…';
+
     private const array SENSITIVE = ['authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-csrf-token', 'x-xsrf-token', 'proxy-authorization'];
 
-    private const string SENSITIVE_FIELDS = '/pass(word)?|secret|token|api[_-]?key|credit|card|cvv|ssn|authorization/i';
+    /** Masked by substring; `EntityFields::isSecret()` (the floor of the admin and the audit log) applies too. */
+    private const string SENSITIVE_FIELDS = '/pass(word)?|secret|token|api[_-]?key|credit|card|cvv|ssn|authorization|recovery[_-]?codes?/i';
 
     /** @var array<string, DebugEntry> */
     private array $entries = [];
@@ -68,15 +73,21 @@ final class DebugRecorder implements RequestLifecycleObserver
         $this->profiler->finished($request, $response, $failure);
         $profile = $this->profiler->find($token);
         $headers = [];
+        $contentType = null;
         foreach ($request->headers() as $name => $values) {
             $headers[$name] = in_array(strtolower($name), self::SENSITIVE, true) ? '********' : implode(', ', $values);
+            if (strtolower($name) === 'content-type') {
+                $contentType = $values[0] ?? null;
+            }
         }
         $this->record(DebugEntryType::Request, [
             'method' => $request->method,
             'path' => $request->path,
             'query' => self::mask($request->query()),
             'headers' => $headers,
-            'body' => self::body($request->body()),
+            'body' => $request->body() === '' && self::isMultipart($contentType)
+                ? self::streamedMultipart()
+                : self::body($request->body(), $contentType),
             'status' => $profile?->statusCode,
             'duration_ms' => $profile?->durationMilliseconds,
             'memory_bytes' => $profile?->memoryDeltaBytes,
@@ -167,11 +178,22 @@ final class DebugRecorder implements RequestLifecycleObserver
         return false;
     }
 
-    /** JSON bodies with secret fields masked; other bodies truncated. */
-    private static function body(string $body): mixed
+    /**
+     * JSON, urlencoded and multipart form bodies as their fields, with secret fields masked and
+     * long values truncated; an uploaded file as its name, type and size, never its content;
+     * other bodies truncated.
+     */
+    private static function body(string $body, ?string $contentType = null): mixed
     {
         if ($body === '') {
             return null;
+        }
+        $mediaType = $contentType === null ? '' : strtolower(trim(explode(';', $contentType, 2)[0]));
+        if ($mediaType === 'application/x-www-form-urlencoded') {
+            return self::mask(self::formFields(explode('&', $body)));
+        }
+        if ($mediaType === 'multipart/form-data') {
+            return self::multipart($body, (string) $contentType);
         }
         try {
             $decoded = json_decode($body, true, 32, JSON_THROW_ON_ERROR);
@@ -180,7 +202,116 @@ final class DebugRecorder implements RequestLifecycleObserver
             }
         } catch (\JsonException) {
         }
-        return strlen($body) > self::MAXIMUM_BODY_BYTES ? substr($body, 0, self::MAXIMUM_BODY_BYTES) . '...' : $body;
+        return self::truncate($body);
+    }
+
+    /**
+     * The fields of `name=value` pairs, as PHP reads a form. Past max_input_vars, parse_str()
+     * warns on every request and drops the rest, so only that many pairs are read and the
+     * number left out is reported.
+     *
+     * @param list<string> $pairs
+     * @return array<array-key, mixed>
+     */
+    private static function formFields(array $pairs): array
+    {
+        $pairs = array_values(array_filter($pairs, static fn (string $pair): bool => $pair !== ''));
+        $limit = max(1, (int) ini_get('max_input_vars'));
+        parse_str(implode('&', array_slice($pairs, 0, $limit)), $fields);
+        if (count($pairs) > $limit) {
+            $fields[self::OMITTED] = (count($pairs) - $limit) . ' more fields not recorded';
+        }
+        return $fields;
+    }
+
+    /** @return array<array-key, mixed>|string */
+    private static function multipart(string $body, string $contentType): array|string
+    {
+        if (preg_match('/;\s*boundary\s*=\s*(?:"([^"]{1,70})"|([^\s;"]{1,70}))/i', $contentType, $match) !== 1) {
+            // Without the boundary the parts cannot be told apart: never record the raw body.
+            return '[multipart body without a boundary, not recorded]';
+        }
+        $delimiter = '--' . ($match[1] !== '' ? $match[1] : $match[2]);
+        $pairs = [];
+        $files = [];
+        foreach (array_slice(explode($delimiter, $body), 1) as $part) {
+            if (str_starts_with($part, '--')) {
+                break; // the closing delimiter
+            }
+            $part = (string) preg_replace('/^\r?\n/', '', $part, 1);
+            $split = preg_split('/\r?\n\r?\n/', $part, 2);
+            if ($split === false || count($split) !== 2) {
+                continue;
+            }
+            [$head, $content] = $split;
+            $content = (string) preg_replace('/\r?\n$/', '', $content, 1);
+            if (preg_match('/^content-disposition:[^\r\n]*;\s*name="([^"]*)"/im', $head, $name) !== 1) {
+                continue;
+            }
+            if (preg_match('/^content-disposition:[^\r\n]*;\s*filename="([^"]*)"/im', $head, $file) === 1) {
+                $type = preg_match('/^content-type:\s*([^\r\n;]+)/im', $head, $mime) === 1 ? trim($mime[1]) : null;
+                $files[$name[1]] = ['file' => $file[1], 'type' => $type, 'size' => strlen($content)];
+                continue;
+            }
+            $pairs[] = rawurlencode($name[1]) . '=' . rawurlencode($content);
+        }
+        // Bracketed names (user[password]) nest as they do in $_POST.
+        $pairs = array_map(static fn (string $pair): string => str_replace(['%5B', '%5D'], ['[', ']'], $pair), $pairs);
+        return self::mask(self::formFields($pairs) + $files);
+    }
+
+    private static function isMultipart(?string $contentType): bool
+    {
+        return $contentType !== null && strtolower(trim(explode(';', $contentType, 2)[0])) === 'multipart/form-data';
+    }
+
+    /**
+     * A multipart body PAM's server streamed to disk: the request has no raw body, and its
+     * fields and files are this request's $_POST and $_FILES (the runtime restores them around
+     * every fiber switch). Recorded as a buffered multipart body is: fields masked, files as
+     * their name, type and size.
+     *
+     * @return array<array-key, mixed>
+     */
+    private static function streamedMultipart(): array
+    {
+        $files = [];
+        foreach ($_FILES as $field => $upload) {
+            if (is_array($upload)) {
+                $files[$field] = self::uploadedFile($upload['name'] ?? '', $upload['type'] ?? null, $upload['size'] ?? 0);
+            }
+        }
+        return self::mask($_POST + $files);
+    }
+
+    /**
+     * One $_FILES entry, or the tree of a bracketed field (`photos[]`), as name, type and size.
+     *
+     * @return array<array-key, mixed>
+     */
+    private static function uploadedFile(mixed $name, mixed $type, mixed $size): array
+    {
+        if (is_array($name)) {
+            $files = [];
+            foreach ($name as $key => $nested) {
+                $files[$key] = self::uploadedFile(
+                    $nested,
+                    is_array($type) ? ($type[$key] ?? null) : null,
+                    is_array($size) ? ($size[$key] ?? 0) : 0,
+                );
+            }
+            return $files;
+        }
+        return [
+            'file' => is_string($name) ? $name : '',
+            'type' => is_string($type) && $type !== '' ? $type : null,
+            'size' => is_int($size) ? $size : 0,
+        ];
+    }
+
+    private static function truncate(string $value): string
+    {
+        return strlen($value) > self::MAXIMUM_BODY_BYTES ? substr($value, 0, self::MAXIMUM_BODY_BYTES) . '...' : $value;
     }
 
     /**
@@ -190,10 +321,12 @@ final class DebugRecorder implements RequestLifecycleObserver
     private static function mask(array $data): array
     {
         foreach ($data as $key => $value) {
-            if (is_string($key) && preg_match(self::SENSITIVE_FIELDS, $key) === 1) {
+            if (is_string($key) && (preg_match(self::SENSITIVE_FIELDS, $key) === 1 || EntityFields::isSecret($key))) {
                 $data[$key] = '********';
             } elseif (is_array($value)) {
                 $data[$key] = self::mask($value);
+            } elseif (is_string($value)) {
+                $data[$key] = self::truncate($value);
             }
         }
         return $data;

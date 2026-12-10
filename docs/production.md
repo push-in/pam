@@ -417,6 +417,35 @@ thread do PHP (`sleep()`, loop, chamada bloqueante): o transporte responde por
 conta própria, e o worker passa a drenar. Uma requisição suspensa numa Fiber
 recebe o `504` no próprio prazo.
 
+Código PHP que segura a thread depois do prazo (um laço em CPU, um laço de
+retry em volta de `usleep()`, um laço que o JIT do opcache compilou) é parado
+na próxima checagem de interrupção da VM (volta de laço, chamada de função,
+retorno de uma função interna):
+- **Primeiro, uma exceção.** O código recebe `Pam\Http\RequestTimedOut`, um
+  `\Error`: um `catch (\Exception)` não a pega, e os `finally` e as limpezas da
+  requisição rodam (o estado por requisição do framework, o rollback de uma
+  transação). O framework, ou o runtime num handler sem framework, registra a
+  exceção no log com o arquivo e a linha de onde o código estava.
+- **Depois, o erro fatal.** Se o código engole a exceção (um
+  `catch (\Throwable)` dentro do laço) e segura a thread mais um segundo, ele
+  recebe o erro fatal do `max_execution_time`
+  (`Maximum execution time of N ms exceeded (requestTimeoutMs)`). Aí os
+  `finally` não rodam, e o worker não roda mais PHP.
+- O cliente recebe `504` nos dois casos, no HTTP/2 e no HTTP/3 também, seja
+  qual for a página que o framework montou a partir da exceção.
+- **Depois disso, o worker não roda mais PHP**, como depois de um `exit` ou de
+  um erro fatal. A exceção pode ter cortado uma limpeza no meio (um `finally`
+  que ainda não tinha limpado o usuário logado, um rollback depois de I/O
+  lento), mesmo quando a aplicação a pegou e respondeu, e nada diz o que ficou
+  para trás. As requisições que o worker já segura, inclusive a próxima de uma
+  conexão keep-alive que chegou durante o bloqueio, recebem `503` com
+  `Retry-After: 1` (`worker is restarting after a request timeout`), o worker
+  drena e é trocado, e o cliente repete no substituto.
+
+Uma chamada nativa longa (um `sleep()` único, I/O bloqueante, uma extensão em
+C) não passa por essa checagem: ela termina com o `SIGTERM` abaixo, e a exceção
+vem quando ela volta.
+
 Com `pam start`, um worker que não volta do PHP até o prazo mais
 `--watchdog-grace` é trocado make-before-break, como no `--max-requests`:
 - o master sobe um substituto, que assume o listener do worker com as conexões
@@ -566,6 +595,17 @@ sendo registrados mesmo com ele desligado. Em tráfego alto, configure
 `accessLogSampleRate` (por exemplo, `100`) e use `/metrics` para a visão agregada.
 `Telemetry::log()` permanece explícito. O supervisor da máquina ou do container
 deve coletar os logs e reiniciar o master caso ele próprio falhe.
+
+Cada linha de log (um `error_log()` da aplicação, um registro JSON do runtime)
+sai numa única `write(2)` no stderr que os workers dividem, então as linhas de
+workers diferentes não se misturam. Um registro do runtime tem no máximo 4.095
+bytes, mais a quebra de linha (`PIPE_BUF`), o tamanho que um pipe do systemd ou
+do Docker mantém inteiro. Um registro maior mantém os campos, com a mensagem e
+as strings do contexto cortadas numa fronteira de caractere, e
+`"truncated": true`. Bytes que não são UTF-8 viram U+FFFD. Um `error_log()` da
+aplicação maior que 4 KiB vai inteiro, mas num pipe pode se misturar com o de
+outro worker: para registros grandes, use um arquivo, ou registre o detalhe por
+partes.
 
 `telemetryHeaders` habilita `x-request-id`, `traceparent` e `Server-Timing` nas
 respostas. Ele é desligado por padrão para evitar formatação e bytes extras em

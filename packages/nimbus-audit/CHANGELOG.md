@@ -6,6 +6,49 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.5 - 2026-12-10
+
+### Security
+
+- The secret-name list is the one of nimbus-admin's panel: `AuditLog::SECRET_NAME_PARTS` is
+  `Nimbus\Database\EntityFields::SECRET_NAME_PARTS`, matched by `EntityFields::isSecretName()`,
+  so a name the panel hides is also masked in the log. The list gains `recoverycode`
+  (`two_factor_recovery_codes`). Requires `pushinbr/nimbus` 0.8.9: the release raises the
+  floor to `^0.8.9`.
+
+## 0.8.4 - 2026-12-10
+
+### Security
+
+- The masking of `password*` fields (0.8.3) covers every field whose property or column name
+  contains `password`, `passwd`, `pwd`, `secret`, `token`, `apikey`, `privatekey`, `credential`,
+  `authorization`, `cookie`, `session`, `jwt`, `csrf`, `xsrf`, `dsn`, `signingkey`,
+  `encryptionkey`, `hmackey` or `accesskey` (lowercase, without `_` or `-`):
+  `accessToken`, `refresh_token`, `clientSecret`, `webhook_secret`, `apiKey`, `privateKey`,
+  `smtpPassword` and `oauthCredentials` were recorded in clear unless the entity listed them in
+  `auditMask()` (CWE-532). Dates and numbers under those names (`tokenExpiresAt`, `tokenCount`)
+  are still recorded as they are. Inside a value recorded as JSON (an array or `json` column, a
+  `JsonSerializable`, JSON text, also after a byte order mark or with invalid UTF-8), keys named the same way are
+  masked at any depth (`{"smtp":{"password":"***"}}`), and nesting deeper than 32 levels is masked whole. The match
+  is by substring on purpose, so a text `tokenizer` or `secretary` field is masked too
+  (`AuditLog::SECRET_NAME_PARTS`). `audit:scrub` applies both rules to the entries already in
+  the log.
+
+## 0.8.3 - 2026-12-10
+
+### Security
+
+- Fields whose property or column name starts with `password` (`passwordResetToken`,
+  `password_history`) are recorded as `***`, like the fields of `auditMask()`: the entry says
+  they changed, not what they hold. Only null, numbers, booleans, dates and enums
+  (`passwordChangedAt`) are recorded as before; text, lists and any other object (a
+  `Stringable` or `JsonSerializable` token) are masked. The `EntityFields::SECRETS` names are
+  still never recorded. `audit:scrub` applies the rule to the entries already in the log; run
+  it after updating. Since an enum or a date is text in the log, it goes by the declared type of
+  the entity property: a property whose type only takes null, numbers, booleans, dates or enums
+  is left as recorded, any type that takes text, a list or another class is masked, and without
+  a declared type a recorded date stays.
+
 ## 0.8.2 - 2026-12-08
 
 ### Changed

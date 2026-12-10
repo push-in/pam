@@ -38,7 +38,28 @@ final class AuditLog
      */
     public const array ALWAYS_EXCLUDED = EntityFields::SECRETS;
 
+    /**
+     * Recorded in place of a masked value: the fields an entity masks (`auditMask()`) and any
+     * other field whose property or column name contains one of SECRET_NAME_PARTS
+     * (`accessToken`, `client_secret`, `smtpPassword`) and whose value is text or a list. The
+     * entry still says the field changed; a number, boolean, date or enum (`tokenExpiresAt`,
+     * `passwordVersion`) is recorded as it is. Inside a value recorded as JSON (an array, a
+     * `JsonSerializable`, JSON text), keys named the same way are masked too
+     * (`settings.smtp.password`).
+     */
     public const string MASK = '***';
+
+    /**
+     * Parts of a field or key name that mark it as holding a credential: the rule shared with
+     * nimbus-admin, `EntityFields::SECRET_NAME_PARTS` (see `EntityFields::isSecretName()`). A
+     * name matches when it contains one, so `tokenizer` and `secretary` match too: a text value
+     * there is masked, which hides that value but loses no entry, while a missed secret would
+     * stay readable in the log for good.
+     */
+    public const array SECRET_NAME_PARTS = EntityFields::SECRET_NAME_PARTS;
+
+    /** How deep masking follows the arrays of a JSON value; anything deeper is masked whole. */
+    private const int MAX_NESTED_DEPTH = 32;
 
     private const string TABLE = 'activity_log';
 
@@ -178,10 +199,13 @@ final class AuditLog
 
     /**
      * Applies the current rules to the entity changes already in the log: in the `old` and
-     * `attributes` of every entry, secrets and the fields the entity excludes are removed and
-     * the fields it masks become `***`, matched by property and column name as `recordChange()`
-     * does. Entries written by 0.8.0 kept secrets of fields named differently from their
-     * column (`passwordHash`). Idempotent.
+     * `attributes` of every entry, secrets and the fields the entity excludes are removed, the
+     * fields it masks and the text or lists of secret-named fields (SECRET_NAME_PARTS; not a
+     * recorded date) become `***`, and so do the secret-named keys inside recorded JSON,
+     * matched by property and column name as `recordChange()` does. Entries written by 0.8.0
+     * kept secrets of fields named differently from their column (`passwordHash`), and those
+     * before 0.8.4 the values of other secret-named fields (`passwordResetToken`,
+     * `accessToken`, `clientSecret`) and of secret-named keys inside JSON. Idempotent.
      *
      * @param bool $dryRun Count the entries that would change, without writing.
      * @return array{changed: int, scanned: int}
@@ -192,7 +216,7 @@ final class AuditLog
         $changed = 0;
         $scanned = 0;
         $last = 0;
-        /** @var array<string, array{list<string>, list<string>}> $lists */
+        /** @var array<string, array{list<string>, list<string>, array<string, true>}> $lists */
         $lists = [];
         do {
             $rows = $db->select(['id', 'subject_type', 'properties'])->from(self::TABLE)
@@ -212,11 +236,11 @@ final class AuditLog
                     continue;
                 }
                 $type = self::string($row['subject_type'] ?? null) ?? '';
-                [$exclude, $mask] = $lists[$type] ??= $this->entityLists($type);
+                [$exclude, $mask, $notText] = $lists[$type] ??= $this->entityLists($type);
                 $clean = $properties;
                 foreach (['old', 'attributes'] as $section) {
                     if (is_array($clean[$section] ?? null)) {
-                        $clean[$section] = $this->scrubbed($type, $clean[$section], $exclude, $mask);
+                        $clean[$section] = $this->scrubbed($type, $clean[$section], $exclude, $mask, $notText);
                     }
                 }
                 if ($clean !== $properties) {
@@ -356,9 +380,9 @@ final class AuditLog
         foreach ($fields as $field) {
             $value = $values[$field] ?? null;
             $kept[$field] = match (true) {
-                self::listed($field, $columns, $masked) => self::MASK,
-                $value === null, is_scalar($value) => $value,
-                default => EntityChange::normalize($value),
+                self::listed($field, $columns, $masked), self::secretValue($field, $columns, $value) => self::MASK,
+                $value === null, is_int($value), is_float($value), is_bool($value) => $value,
+                default => self::maskedJson(EntityChange::normalize($value)),
             };
         }
         return $kept;
@@ -371,9 +395,10 @@ final class AuditLog
      * @param array<mixed> $values
      * @param list<string> $exclude
      * @param list<string> $mask
+     * @param array<string, true> $notText Properties whose declared type holds no text or list.
      * @return array<mixed>
      */
-    private function scrubbed(string $role, array $values, array $exclude, array $mask): array
+    private function scrubbed(string $role, array $values, array $exclude, array $mask, array $notText): array
     {
         $columns = $this->columnsOf($role);
         $excluded = array_flip([...self::ALWAYS_EXCLUDED, ...$exclude]);
@@ -382,7 +407,14 @@ final class AuditLog
         foreach ($values as $key => $value) {
             $field = (string) $key;
             if (!self::hidden($field, $columns, $excluded)) {
-                $kept[$key] = self::listed($field, $columns, $masked) ? self::MASK : $value;
+                // recordChange() keeps a value of a secret-named field only when it is null, a
+                // number, a boolean, a date or an enum. In the log a date and a backed enum are
+                // text, so the declared type of the property decides; without one, a date
+                // (RFC 3339, EntityChange::normalize()) still stays.
+                $masks = self::listed($field, $columns, $masked)
+                    || (self::secretValue($field, $columns, $value)
+                        && !isset($notText[$field]) && !self::recordedDate($value));
+                $kept[$key] = $masks ? self::MASK : self::maskedJson($value);
             }
         }
         return $kept;
@@ -398,6 +430,93 @@ final class AuditLog
     private static function hidden(string $field, array $columns, array $excluded): bool
     {
         return self::listed($field, $columns, $excluded) || EntityFields::isSecretField($field, $columns);
+    }
+
+    /**
+     * Whether a field with a secret name (property or column, see SECRET_NAME_PARTS) holds a
+     * value that may be a credential: anything but null, a number, a boolean, a date or an
+     * enum. Text, a list (a history of hashes) and any other object (a `Stringable` or
+     * `JsonSerializable` token, whose text `EntityChange::normalize()` would record) are
+     * masked. The mask already written (`***`) counts too, so scrubbing twice changes nothing.
+     *
+     * @param array<string, string> $columns
+     */
+    private static function secretValue(string $field, array $columns, mixed $value): bool
+    {
+        return !self::recordedAsIs($value)
+            && (EntityFields::isSecretName($field) || EntityFields::isSecretName(EntityFields::column($field, $columns)));
+    }
+
+
+    /**
+     * A recorded value with the secret-named keys of its JSON masked: `$value` itself when it
+     * is not JSON text of an object or a list, or when nothing in it changes, so an entry with
+     * no such key keeps its exact text. Arrays and `JsonSerializable` values reach the log as
+     * this text (`EntityChange::normalize()`).
+     */
+    private static function maskedJson(mixed $value): mixed
+    {
+        if (!is_string($value)) {
+            return $value;
+        }
+        // A UTF-8 byte order mark or invalid UTF-8 would make json_decode() fail, and the
+        // value would then be recorded in clear: read past both.
+        $text = ltrim($value);
+        if (str_starts_with($text, "\u{FEFF}")) {
+            $text = ltrim(substr($text, 3));
+        }
+        if ($text === '' || ($text[0] !== '{' && $text[0] !== '[')) {
+            return $value;
+        }
+        $decoded = json_decode($text, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (json_last_error() === JSON_ERROR_DEPTH) {
+            return self::MASK;
+        }
+        if (!is_array($decoded)) {
+            return $value;
+        }
+        $masked = self::maskedKeys($decoded, 1);
+        return $masked === $decoded
+            ? $value
+            : json_encode($masked, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /**
+     * `$values` with the value of every secret-named key masked, at any depth up to
+     * MAX_NESTED_DEPTH, by the rule of top-level fields: null, a number, a boolean and a date
+     * stay; text, an array or a list under such a key becomes `***`.
+     *
+     * @param array<mixed> $values
+     * @return array<mixed>
+     */
+    private static function maskedKeys(array $values, int $depth): array
+    {
+        foreach ($values as $key => $value) {
+            if (is_string($key) && EntityFields::isSecretName($key)
+                && !($value === null || is_int($value) || is_float($value) || is_bool($value) || self::recordedDate($value))) {
+                $values[$key] = self::MASK;
+            } elseif (is_array($value)) {
+                $values[$key] = $depth >= self::MAX_NESTED_DEPTH ? self::MASK : self::maskedKeys($value, $depth + 1);
+            }
+        }
+        return $values;
+    }
+
+    /** Whether a value of a secret-named field is recorded as it is: it holds no secret text. */
+    private static function recordedAsIs(mixed $value): bool
+    {
+        return $value === null || is_int($value) || is_float($value) || is_bool($value)
+            || $value instanceof \DateTimeInterface || $value instanceof \UnitEnum;
+    }
+
+    /** Whether a recorded value is a date as `EntityChange::normalize()` writes one. */
+    private static function recordedDate(mixed $value): bool
+    {
+        if (!is_string($value)) {
+            return false;
+        }
+        $date = \DateTimeImmutable::createFromFormat(\DateTimeInterface::RFC3339_EXTENDED, $value);
+        return $date !== false && $date->format(\DateTimeInterface::RFC3339_EXTENDED) === $value;
     }
 
     /**
@@ -435,9 +554,10 @@ final class AuditLog
 
     /**
      * `auditExclude()` and `auditMask()` of the entity behind a subject type (an Arcano role or,
-     * without Arcano, a class name), for `scrub()`; empty when it is not an `Auditable` entity.
+     * without Arcano, a class name), and the properties whose declared type holds no text or
+     * list (`notTextProperties()`), for `scrub()`; empty when it is not an `Auditable` entity.
      *
-     * @return array{list<string>, list<string>}
+     * @return array{list<string>, list<string>, array<string, true>}
      */
     private function entityLists(string $type): array
     {
@@ -454,17 +574,74 @@ final class AuditLog
         }
         // Only an Auditable class is instantiated (without its constructor) to read its lists.
         if ($class === null || !AuditObserver::isAuditableClass($class)) {
-            return [[], []];
+            return [[], [], []];
         }
         try {
-            $entity = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
+            $reflection = new \ReflectionClass($class);
+            $entity = $reflection->newInstanceWithoutConstructor();
             return [
                 self::names(method_exists($entity, 'auditExclude') ? $entity->auditExclude() : []),
                 self::names(method_exists($entity, 'auditMask') ? $entity->auditMask() : []),
+                self::notTextProperties($reflection),
             ];
         } catch (\Throwable) {
-            return [[], []];
+            return [[], [], []];
         }
+    }
+
+    /**
+     * The properties of a class and its parents whose declared type only admits values that
+     * `recordChange()` records as they are (`recordedAsIs()`: null, a number, a boolean, a date,
+     * an enum), so `scrub()` must not mask them. Untyped and `mixed` properties, and any type
+     * that admits text, a list or another object, are left out and are masked.
+     *
+     * @param \ReflectionClass<object> $class
+     * @return array<string, true>
+     */
+    private static function notTextProperties(\ReflectionClass $class): array
+    {
+        $notText = [];
+        for ($current = $class; $current !== false; $current = $current->getParentClass()) {
+            foreach ($current->getProperties() as $property) {
+                $type = $property->getType();
+                if (!$property->isStatic() && $type !== null && !self::holdsText($type)) {
+                    $notText[$property->getName()] ??= true;
+                }
+            }
+        }
+        return $notText;
+    }
+
+    /**
+     * Whether a declared type admits a value that `recordChange()` masks: every member of a
+     * union must be recorded as it is, and one such member is enough for an intersection.
+     */
+    private static function holdsText(\ReflectionType $type): bool
+    {
+        if ($type instanceof \ReflectionUnionType) {
+            foreach ($type->getTypes() as $member) {
+                if (self::holdsText($member)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if ($type instanceof \ReflectionIntersectionType) {
+            foreach ($type->getTypes() as $member) {
+                if (!self::holdsText($member)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (!$type instanceof \ReflectionNamedType) {
+            return true;
+        }
+        $name = $type->getName();
+        if ($type->isBuiltin()) {
+            return !in_array(strtolower($name), ['int', 'float', 'bool', 'false', 'true', 'null'], true);
+        }
+        return !is_a($name, \DateTimeInterface::class, true) && !is_a($name, \UnitEnum::class, true);
     }
 
     /** @return list<string> */

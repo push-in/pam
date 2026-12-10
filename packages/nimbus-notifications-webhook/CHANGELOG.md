@@ -6,6 +6,31 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-10
+
+### Security
+
+- `WebhookChannel` delivers only to public addresses (CWE-918). It resolves the host once, refuses the delivery
+  when any address is loopback, private, link-local (`169.254.169.254`), CGNAT, unspecified, multicast or reserved,
+  and connects to the addresses it checked (`HttpRequest::$resolve`, applied by `CurlHttpClient` with
+  `CURLOPT_RESOLVE`). Until now a user who registered `http://169.254.169.254/...` or `http://127.0.0.1:.../` as their
+  webhook URL made the server POST signed requests to internal services. The refusal is permanent:
+  `Webhook destination is not a public address.` URLs with user info, a backslash or a host that is not a valid
+  name are refused as `Webhook URL is invalid.`, and hosts that URL parsers read as IPv4 (`127.1`, `0177.0.0.1`)
+  as not public.
+- With the protection on and ext-curl loaded, the channel's default transport is `CurlHttpClient`, also inside PAM,
+  until the PAM HTTP client can connect to a given address.
+- Failure messages no longer carry the network error or the HTTP status: `Webhook delivery failed.` (timeout,
+  refused connection, DNS) and `Webhook endpoint rejected the delivery.` (any error status). The cause stays in
+  `getPrevious()` and the status in the new `NotificationDeliveryException::$status`. Retry classification does
+  not change.
+- New constructor arguments: `allowPrivateNetworks` (default `false`) and `resolver` (host name to IP addresses).
+- New dependency: `mlocati/ip-lib` ^1.22 (MIT, no dependencies). Requires `pushinbr/nimbus` ^0.8.7.
+
+  **Upgrading:** an application that delivers webhooks to its own network (`http://10.x`, `http://localhost`, an
+  internal host name) passes `allowPrivateNetworks: true`, which is unsafe when users choose the URL. Code that
+  matched `Webhook endpoint answered HTTP 4xx` in the message reads `$e->status` instead.
+
 ## 0.8.0 - 2026-12-02
 
 First release as a separate package. The code shipped inside `pushinbr/nimbus`

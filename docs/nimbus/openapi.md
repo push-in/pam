@@ -13,6 +13,32 @@ $router->post('users', [UserController::class, 'store'])
     ->output(UserResource::class);       // o JsonResource da resposta
 ```
 
+## O que o documento descreve
+
+Os geradores tipados da comunidade (`openapi-typescript`, `openapi-generator`, `swift-openapi-generator`) leem o `/docs/openapi.json`. Por isso, o documento segue o que as rotas fazem de fato:
+
+- **Parâmetros de path:** um `->where()` com `RouteConstraint` vira o schema do parâmetro. `Integer` é `{"type": "integer", "minimum": 0}`, `Uuid` é `string` com `format: uuid`, e `Ulid`, `Slug`, `Alpha` e `AlphaNumeric` são `string` com o `pattern` da constraint. Sem constraint, ou com uma expressão própria, o parâmetro é `string`.
+- **Resposta de um `JsonResource`:** o 200 vem no envelope que o `JsonResource` escreve, `{"data": …}`. O `toArray()` de um resource é código, e o gerador não sabe o que ele devolve. Para tipar o `data`, declare o schema no próprio resource:
+
+  ```php
+  final readonly class OrderResource extends JsonResource
+  {
+      public static function openApiSchema(): array
+      {
+          return [
+              'type' => 'object',
+              'required' => ['id', 'customer'],
+              'properties' => ['id' => ['type' => 'integer'], 'customer' => ['type' => 'string']],
+          ];
+      }
+
+      public function toArray(Request $request): array { /* ... */ }
+  }
+  ```
+
+  Sem `openApiSchema()`, o `data` é `{"type": "object"}`, com a classe em `x-pam-class`, e o cliente gerado não tem os campos. Um `output()` que não é `JsonResource` é documentado sem envelope.
+- **Erros:** toda operação documenta o `500`, e só uma operação com `Input` (ou `FormRequest`) documenta o `422`. Os dois têm corpo `application/problem+json`: `components.schemas.ProblemDetails` (RFC 9457, com `type`, `title`, `status` e o `code` inteiro do Nimbus), e o 422 acrescenta `errors` (`ValidationProblemDetails`). É o formato do `ProblemDetailsRenderer`, o padrão. Um app que troca o renderer (o `LaravelErrorRenderer`, por exemplo) responde em outro formato.
+
 ## Servir a documentação: `OpenApiDocs`
 
 ```php
@@ -46,6 +72,46 @@ $typescript = $contract->client(ClientLanguage::TypeScript);
 $kotlin = $contract->client(ClientLanguage::Kotlin);
 $swift = $contract->client(ClientLanguage::Swift);
 ```
+
+`client()` gera um **stub mínimo**: um método por operação, que monta o caminho e entrega método, caminho e corpo a uma função `request` do app (HTTP, autenticação, decodificação). Operação com `->input()` ganha o parâmetro `body`; sem input, o `request` recebe `null`/`nil` (ou nada, em TypeScript). O retorno não tem tipo (`unknown`, `Any?`, `Any`).
+
+```ts
+const api = new PamApiClient(async (method, path, body) => {
+  const response = await fetch(`https://loja.example${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return response.json();
+});
+await api.orders_store({ customer: 'Ada', quantity: 2 });
+await api.orders_show(42);
+```
+
+Cada parâmetro de caminho vira **um** segmento: tudo o que não é letra, dígito, `-`, `.`, `_` ou `~` é codificado (`/` vira `%2F`, espaço vira `%20`), então `orders_show('1/../../admin')` pede `/api/orders/1%2F..%2F..%2Fadmin`, e não outro caminho. Valor vazio (o router casaria a rota estática da coleção: `DELETE /api/orders/` vira `DELETE /api/orders`) e `.` ou `..` sozinhos são recusados (`Error`, `IllegalArgumentException`, `URLError`), assim como texto que não é UTF-8 válido no Kotlin. Só as operações (`get`, `put`, `post`, `delete`, `options`, `head`, `patch`, `trace`) do documento viram métodos. Até a 0.8.1, o Swift deixava `/` passar e o Kotlin trocava espaço por `+`.
+
+### Clientes tipados
+
+Para tipos de pedido e resposta, use um gerador da comunidade sobre o `/docs/openapi.json` (ou o `openapi.json` gravado acima). Nenhum deles é dependência do pacote.
+
+- **TypeScript:** [`openapi-typescript`](https://openapi-ts.dev/) gera os tipos, e o [`openapi-fetch`](https://openapi-ts.dev/openapi-fetch/) faz as chamadas tipadas. O `openapi-typescript` 7 precisa do TypeScript 5.x.
+
+  ```bash
+  npm install --save-dev openapi-typescript@7 typescript@5
+  npm install openapi-fetch
+  npx openapi-typescript http://localhost:8000/docs/openapi.json -o src/api.d.ts
+  ```
+
+  ```ts
+  import createClient from 'openapi-fetch';
+  import type { paths } from './api';
+
+  const api = createClient<paths>({ baseUrl: 'http://localhost:8000' });
+  const { data, error } = await api.GET('/api/orders/{id}', { params: { path: { id: 42 } } });
+  ```
+
+- **Kotlin:** [`openapi-generator`](https://openapi-generator.tech/) com o gerador `kotlin`: `npx @openapitools/openapi-generator-cli generate -i openapi.json -g kotlin -o build/api-client` (precisa de Java 11+).
+- **Swift:** [`swift-openapi-generator`](https://github.com/apple/swift-openapi-generator), plugin do SwiftPM que gera o cliente no build a partir do `openapi.json` do pacote, com o `swift-openapi-urlsession` como transporte.
 
 ## Detectar mudanças incompatíveis
 

@@ -65,4 +65,15 @@ Keep changes focused, add regression tests, update documentation and describe
 operational or compatibility risks. All required CI checks must pass. Maintainers
 may ask that broad work be split into smaller reviews.
 
+Describe a user-visible change in a changelog fragment instead of editing
+`CHANGELOG.md`: a new file `changelog.d/<issue-or-topic>.md` next to the
+CHANGELOG it belongs to (the root one, or `packages/<package>/changelog.d/`),
+with the entry as a Markdown list item (`- `), starting with `**Security:**` for
+a security fix, under a `### Security`, `### Added`, `### Changed`,
+`### Deprecated`, `### Removed` or `### Fixed` heading when that CHANGELOG uses
+them. Two pull requests then never conflict on the same lines. The version pull
+request runs `scripts/changelog-release.py <version>` (with `--dir` for a
+package), which moves the fragments into the release's section. CI refuses a
+pull request that adds an entry to `## Unreleased` directly.
+
 By contributing, you agree that your contribution is licensed under Apache-2.0.

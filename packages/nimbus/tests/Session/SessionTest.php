@@ -62,6 +62,41 @@ final class SessionTest extends TestCase
         self::assertSame([], (new ErrorBag())->get('x'));
     }
 
+    /**
+     * Old input leaves out every field whose name marks a credential, at any depth: the session
+     * store keeps flash data in clear text and old() can print it back into a form (#548).
+     */
+    public function testOldInputLeavesOutCredentialFieldsAtAnyDepth(): void
+    {
+        $session = new Session(Session::newId());
+        $session->flashInput([
+            'email' => 'a@b.c',
+            'password' => 'p1',
+            'password_confirmation' => 'p2',
+            'current_password' => 'OLDSECRET',
+            'new_password' => 'NEW',
+            'newPassword' => 'NEW2',
+            'api_key' => 'k',
+            'client_secret' => 's',
+            '_token' => 't',
+            'user' => ['name' => 'Ana', 'password' => 'NESTED', 'profile' => ['apiToken' => 'deep', 'city' => 'Recife']],
+            'tags' => ['php', 'pam'],
+            'rows' => [['title' => 'a', 'secret' => 'x'], ['title' => 'b']],
+        ]);
+
+        $old = $session->old();
+        self::assertSame([
+            'email' => 'a@b.c',
+            'user' => ['name' => 'Ana', 'profile' => ['city' => 'Recife']],
+            'tags' => ['php', 'pam'],
+            'rows' => [['title' => 'a'], ['title' => 'b']],
+        ], $old);
+        $flashed = (string) json_encode((new Session($session->id(), $session->all(), true))->all());
+        foreach (['p1', 'p2', 'OLDSECRET', 'NEW', 'NEW2', '"k"', '"s"', '"t"', 'NESTED', 'deep', '"x"'] as $secret) {
+            self::assertStringNotContainsString($secret, $flashed, "{$secret} must not reach the session store");
+        }
+    }
+
     public function testRegenerationAndInvalidation(): void
     {
         $id = Session::newId();

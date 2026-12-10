@@ -497,11 +497,16 @@ the code and returns a Nimbus token.
 $social = new SocialLogin(
     ['google' => new Google([...]), 'github' => fn () => new Github([...])],
     new DatabaseOAuthStateStore($databases),   // or Nimbus\Redis\RedisOAuthStateStore
-    $app->container()->get(SocialUsers::class), // your SocialUserResolver: find or create the user
+    $app->container()->get(SocialUsers::class), // your SocialUserResolver: see "Linking an identity to an account"
     $pairs,                                     // any LoginTokenIssuer
     abilities: ['*'],
 );
 ```
+
+> **Never find the user by the e-mail address the provider returns alone:** an unverified
+> address at the provider is enough to get into someone else's account. Follow
+> [Linking an identity to an account](https://github.com/push-in/pam/blob/main/packages/nimbus-socialite/README.md#linking-an-identity-to-an-account)
+> and its tested reference resolver.
 
 ### Password reset and e-mail verification
 

@@ -5,9 +5,54 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.10 - 2026-12-10
+
+### Fixed
+
+- A route parameter typed `int`, `float`, `bool` or as a `BackedEnum` receives the segment converted, so `show(int $id)` works as it does in Laravel or Symfony. Before, the segment arrived as a string and the action failed with a `TypeError` (500) under `strict_types`. A segment the type does not accept answers 404 (`not-found` problem) without calling the action: `int` converts only its canonical form (`42`, `-7`, `0`; `+42`, `-0`, `042`, `1e3`, `0x1A` and values outside the `int` range do not), so two URLs never reach the same id while `can()` with a parameter name sees the raw segment, `float` follows `FILTER_VALIDATE_FLOAT`, `bool` follows `FILTER_VALIDATE_BOOL` (`1`/`true`/`on`/`yes` and `0`/`false`/`off`/`no`), and a segment with surrounding whitespace never converts. An enum resolves with `tryFrom()` on its backing value, unless `bindRoute()` or `RouteBindable` handles the class. `string`, `mixed`, untyped and union-typed parameters still receive the raw segment, and the conversion is planned once per action, with no reflection per request.
+
+### Security
+
+- The session's old input no longer keeps credentials in clear text. `Session::flashInput()`,
+  which stores the form after a `ValidationException` (and nimbus-admin's edit forms), left out
+  only top-level `password*` fields and `_token`: `current_password`, `new_password`,
+  `user[password]`, `api_key` or `client_secret` went to the session store (file or `sessions`
+  table) and back through `old()`. It now drops every field that `EntityFields::isSecretName()`
+  marks, at any depth.
+
+## 0.8.9 - 2026-12-10
+
+### Fixed
+
+- Multipart forms work on PAM's server. It streams a `multipart/form-data` body to disk and hands the request no raw body, only the fields in `$_POST` and the files in `$_FILES`. `Nimbus\Http\FormData` read only the body, so every multipart form came back empty: its hidden `_token` answered `419` (every upload form of the `web` template), `_method` was ignored, and `Input`, `FormRequest`, `RequestData` and the session's old input saw no fields. With an empty body, `FormData::parse()` now returns that request's `$_POST`. PAM saves and restores it around every fiber switch, so concurrent requests on a worker keep their own fields. A request that carries its raw body (the `TestClient`, another server) is still parsed from it, and `$_POST` is not read. `Input` and `FormRequest` no longer skip a form whose body is empty. Real-server check: `tests/nimbus/multipart-forms.sh` in the monorepo.
+
+### Security
+
+- `EntityFields::isSecretName()` and `EntityFields::SECRET_NAME_PARTS`: whether a property,
+  column or key name contains a part that marks a credential (`accessToken`, `client_secret`,
+  `api_key`, `smtpPassword`, `two_factor_recovery_codes`), in any spelling. It is now the single
+  rule behind nimbus-admin's hidden fields, which showed such fields in clear, and nimbus-audit's
+  masks. nimbus-admin and nimbus-audit need this release (`^0.8.9`).
+
+## 0.8.8 - 2026-12-10
+
+### Fixed
+
+- An application whose routes require authentication (`auth()`, `can()`, an authenticated group or `AuthenticateMiddleware` by class) and that binds no `Nimbus\Auth\Authenticator` refuses to start serving: `App::listen()`, which `pam dev` and `pam start` run, throws a `LogicException` naming the routes and pointing at the authentication docs. Before, it served and every request to those routes answered `500` (`Container entry Nimbus\Auth\Authenticator is not bound`), with the cause only in the server log. `boot()` and `handle()` do not check, so tests that bind the authenticator after booting (`TestClient::actingAs()`) work as before; an `AuthenticateMiddleware` instance, which carries its own authenticator, needs no binding.
+
+## 0.8.7 - 2026-12-10
+
 ### Security
 
 - Problem documents point at `https://pamphp.com/problems/<slug>/`, one page per `ProblemCode` (`not-found`, `rate-limited`, `validation-failed`...). The former `type` ended in `/problems/<code>` on a domain the project never registered: it never resolved, and whoever registered it would have controlled the page that every Nimbus error response links to. `ProblemCode::TYPE_BASE`, `ProblemCode::slug()` and `ProblemCode::type()` build the URI in one place. Code that compares `type` as a string must change (see UPGRADE.md); `code` is unchanged.
+- `HttpRequest` takes `resolve`, a list of IP addresses to connect to instead of resolving the URL host, so a
+  channel can check the destination and connect to exactly what it checked (DNS pinning).
+  `CurlHttpClient` applies it with `CURLOPT_RESOLVE` for that request only: the entry leaves curl's DNS cache on
+  the next request. A pinned request opens a connection of its own and closes it after the response, since curl
+  matches reusable connections by host name and port: it never runs over a connection made to other addresses,
+  and no later request inherits its pin. The PAM and PSR-18 clients ignore it. `pushinbr/nimbus-notifications-webhook` 0.8.1 uses it against SSRF.
+- `NotificationDeliveryException` takes an optional `status`, the HTTP status the endpoint answered, so a channel
+  can keep it out of the message and still give it to the application's logs.
 
 ### Fixed
 

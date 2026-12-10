@@ -70,6 +70,12 @@ As entradas usam os nomes das propriedades da entidade (`customerEmail`). As lis
 
 Os nomes de `Nimbus\Database\EntityFields::SECRETS` (`password`, `password_hash`, `remember_token`, `api_token`, `token_hash`, `secret`, `two_factor_secret`, `two_factor_recovery_codes`, `totp_secret` e `recovery_codes`, o mesmo piso do painel admin) nunca são gravados, diga a entidade o que disser: o filtro compara o nome da propriedade e o da coluna sem `_` e sem diferença de maiúsculas, então `passwordHash`, `apiToken` e `twoFactorSecret` também ficam de fora. `totp_secret` e `recovery_codes`, as colunas do nimbus-2fa, entraram no piso na 0.8.2. Entidades alcançadas só por cascata (relações) não geram entrada; persista-as explicitamente se precisar delas no log.
 
+Outros campos cuja propriedade ou coluna contém `password`, `passwd`, `pwd`, `secret`, `token`, `apikey`, `privatekey`, `credential`, `authorization`, `cookie`, `session`, `jwt`, `csrf`, `xsrf`, `dsn`, `signingkey`, `encryptionkey`, `hmackey`, `accesskey` ou `recoverycode` (comparados em minúsculas, sem `_` e sem `-`: `passwordResetToken`, `password_history`, `accessToken`, `client_secret`, `smtpPassword`, `apiKey`) são gravados como `***`, como os de `auditMask()`. A entrada continua dizendo que o campo mudou, mas sem o valor. Só ficam como estão `null`, número, booleano, data (`\DateTimeInterface`) e enum: `passwordChangedAt` segue útil na trilha. Qualquer outro valor é mascarado: texto, lista e também objeto, como um `Stringable` ou `JsonSerializable` que guarde um token. O critério é o tipo do valor, então a entidade não precisa declarar nada. Os nomes do piso acima (`password`, `password_hash`…) continuam fora da entrada. A comparação é por trecho do nome, de propósito: `tokenizer` e `secretary` também casam, e um texto neles vira `***`. Mascarar um campo inocente esconde só o valor; deixar passar um segredo o deixa legível no log para sempre. A lista está em `Nimbus\Database\EntityFields::SECRET_NAME_PARTS` (igual a `AuditLog::SECRET_NAME_PARTS`), e o painel do nimbus-admin esconde pelos mesmos nomes (`EntityFields::isSecretName()`).
+
+Dentro de um valor gravado como JSON (array ou coluna `json`, `JsonSerializable`, texto JSON), as chaves com esses nomes também viram `***`, em qualquer nível: `settings` com `{"smtp":{"host":"…","password":"…"}}` fica `{"smtp":{"host":"…","password":"***"}}`. Valem as mesmas exceções (número, booleano, `null` e data RFC 3339 ficam), e um JSON sem nenhuma dessas chaves fica com o texto exato. Aninhamento além de 32 níveis é mascarado inteiro.
+
+Até a 0.8.2, os valores dos campos `password*` eram gravados; até a 0.8.3, os dos outros nomes desta lista e as chaves dentro de JSON. Uma senha numérica (`{"password":12345678}`) e uma senha dentro de uma URL num campo de outro nome (`smtp://user:senha@host`) não são reconhecidas: declare esses campos em `auditMask()`. Depois de atualizar, rode o `audit:scrub` para mascará-los no que já está no log.
+
 Até a 0.8.0, com propriedades camelCase, esses segredos e os campos pedidos pela coluna em `auditExclude()`/`auditMask()` eram gravados. Depois de atualizar para a 0.8.1, rode `pam bin/nimbus audit:scrub` (seção "Retenção e limpeza", abaixo) e troque os tokens e segredos que possam ter ficado no `activity_log`.
 
 Quem prefere herança pode estender `Nimbus\Audit\AuditedEntity`, que só usa o trait.
@@ -98,6 +104,8 @@ activity()->causedBy('system:nightly')->log('Reconciliation finished');
 
 ## Consultas
 
+Como no `Permissions`, o `AuditLog` entra no container no boot. Numa rota, receba-o como parâmetro (`AuditLog $audit`). Fora dela, use-o depois do `$app->boot()`, nunca no `bootstrap/app.php`.
+
 ```php
 $audit = $app->container()->get(AuditLog::class);
 
@@ -125,4 +133,4 @@ pam bin/nimbus audit:scrub --dry-run             # conta as entradas que mudaria
 pam bin/nimbus audit:scrub                       # aplica as regras atuais às entradas já gravadas
 ```
 
-O `audit:scrub` passa pelo `old` e pelo `attributes` de cada entrada: tira os segredos e os campos excluídos pela entidade e troca por `***` os mascarados, com as mesmas regras da gravação. Rodar de novo não muda nada. As propriedades de entradas manuais (`withProperties()`) ficam como estão.
+O `audit:scrub` passa pelo `old` e pelo `attributes` de cada entrada: tira os segredos e os campos excluídos pela entidade e troca por `***` os mascarados, os valores dos campos com nome de segredo e as chaves com nome de segredo dentro de JSON, com as mesmas regras da gravação. No log, enum e data já são texto, então o scrub decide pelo tipo declarado da propriedade da entidade: fica como está só a propriedade cujo tipo aceita apenas `null`, número, booleano, data ou enum (`?Strength`, `?\DateTimeImmutable`, `?int`). Um tipo que aceita texto, lista ou outra classe (`?Token` que implementa `Stringable`, `int|Token`) é mascarado. Sem tipo declarado, só uma data gravada (texto RFC 3339, como `2026-12-10T05:00:00.000+00:00`) fica. Rodar de novo não muda nada. As propriedades de entradas manuais (`withProperties()`) ficam como estão.

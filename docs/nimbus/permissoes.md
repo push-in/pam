@@ -29,6 +29,8 @@ Sem banco o hook do Gate se abstém, então instalar o pacote não muda nada at�
 
 ## Papéis, permissões e atribuições
 
+O `Permissions` entra no container no boot. Numa rota ou controller, receba-o como parâmetro (`Permissions $permissions`). Num script, comando ou seeder, pegue-o do container depois do `$app->boot()`. No `bootstrap/app.php`, antes do boot, ele ainda não existe, e o `get()` lança `Unable to resolve parameter $database`.
+
 ```php
 use Nimbus\Permission\Permissions;
 

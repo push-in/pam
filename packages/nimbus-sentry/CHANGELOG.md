@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-10
+
 ### Security
 
 - One Sentry scope per request, also for requests in flight at the same time in a worker. The scope used to be
