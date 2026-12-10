@@ -254,7 +254,13 @@ $handler = $sentry === null ? new SendInvoiceHandler() : new SentryJobHandler(ne
 
 São reportadas falhas que viram 5xx e jobs que lançam exceção (o job continua sendo repetido ou vai para a dead letter). `HttpException` 4xx e requisições canceladas pelo cliente não são erros. O evento leva método, template da rota e request id; query string, corpo, cookies e cabeçalhos nunca saem.
 
-Um worker atende milhares de requisições no mesmo processo: o que uma requisição põe no escopo global do Sentry (breadcrumbs, usuário, tags) iria para os eventos das próximas. O `SentryReporter` restaura o escopo do boot sempre que o worker fica sem requisição em andamento, então dados de um usuário nunca aparecem no erro de outro.
+Um worker atende milhares de requisições no mesmo processo, e várias ao mesmo tempo: a requisição que espera I/O (uma chamada `Http::`, por exemplo) suspende a sua fiber, e o worker segue com as outras. Sem isolamento, o que uma requisição põe no escopo do Sentry (breadcrumbs, usuário, tags) iria para o erro de outra que falhasse enquanto ela espera, ou para as próximas. O `SentryReporter` instala no `SentrySdk` um hub que dá a cada requisição o seu escopo:
+
+- o escopo nasce no `starting()` como cópia do escopo do worker (o que o boot configurou) e é descartado no `finished()`;
+- `\Sentry\configureScope()`, `\Sentry\addBreadcrumb()` e companhia, chamados durante a requisição, mexem só no escopo dela, inclusive nas fibers que ela cria com `Pam\Async\async()`;
+- fora de requisição (boot, comandos, workers de fila), vale o escopo do worker.
+
+Assim, dados de um usuário nunca aparecem no erro de outro, com requisições em sequência ou em andamento juntas. Configure o escopo do worker antes do `install()` ou fora de requisição; dentro dela, a mudança vale só para ela. O `SentryReporter` precisa do `sentry/sentry` 4.x.
 
 ## Imagem Docker
 

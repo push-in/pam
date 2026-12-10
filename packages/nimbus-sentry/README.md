@@ -21,6 +21,19 @@ pam composer require pushinbr/nimbus-sentry
 SentryReporter::fromEnvironment($app->container())?->install($app);
 ```
 
+### One scope per request
+
+A PAM worker serves several requests at a time: a request waiting on I/O
+(an `Http::` call) suspends its Fiber while the worker serves the others.
+The reporter installs a hub in `SentrySdk` that gives each request its own
+scope, copied from the worker's scope when the request starts and dropped
+when it finishes. `\Sentry\configureScope()`, `\Sentry\addBreadcrumb()` and
+the rest, called during a request (also from Fibers it starts with
+`Pam\Async\async()`), change only that request's scope, so a user, tag or
+breadcrumb of one request never reaches the error of another one, in flight
+at the same time or later. Outside requests (boot, commands, queue workers)
+the worker's scope applies. Requires `sentry/sentry` 4.x.
+
 Documentation: [docs/nimbus/observabilidade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md).
 
 ## Development

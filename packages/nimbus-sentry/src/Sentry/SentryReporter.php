@@ -14,19 +14,19 @@ use Pam\Http\Response;
 use Sentry\Event;
 use Sentry\EventHint;
 use Sentry\SentrySdk;
-use Sentry\State\Hub;
-use Sentry\State\HubInterface;
-use Sentry\State\Scope;
 
 /**
  * Reports the exceptions of a long-lived worker to Sentry (`sentry/sentry`).
  *
- * A PAM worker serves many requests with the same PHP process, so anything a
- * request puts in Sentry's global scope (breadcrumbs, user, tags) would leak
- * into the reports of the next ones. This observer restores the scope that
- * existed at boot whenever the worker has no request in flight, and builds
- * each event from a copy of the scope, tagged with the method, route template
- * and PAM request id of the failed request.
+ * A PAM worker serves many requests with the same PHP process, several at a
+ * time: a request that waits on I/O suspends its Fiber and the worker serves
+ * the others. Anything a request puts in Sentry's scope (breadcrumbs, user,
+ * tags) would otherwise reach the reports of the requests next to it or after
+ * it. The reporter installs a hub that gives each request its own scope,
+ * copied from the worker's scope when the request starts and dropped when it
+ * finishes (see RequestScopedHub), and builds each event from a copy of the
+ * request's scope, tagged with the method, route template and PAM request id
+ * of the failed request.
  *
  * Only failures that become 5xx responses are reported: `HttpException` with
  * a 4xx status is a client error and a cancelled request is not a failure.
@@ -34,14 +34,15 @@ use Sentry\State\Scope;
  */
 final class SentryReporter implements RequestLifecycleObserver
 {
-    private int $inFlight = 0;
+    private readonly RequestScopedHub $hubs;
 
-    private readonly Scope $baseline;
-
-    /** Works on `SentrySdk::getCurrentHub()`: initialize the SDK (`\Sentry\init()`) first. */
+    /**
+     * Wraps `SentrySdk::getCurrentHub()` in a hub with one scope per request:
+     * initialize the SDK (`\Sentry\init()`) first.
+     */
     public function __construct(private readonly ?Container $container = null)
     {
-        $this->baseline = self::copyScope(SentrySdk::getCurrentHub());
+        $this->hubs = RequestScopedHub::install();
     }
 
     /**
@@ -73,7 +74,7 @@ final class SentryReporter implements RequestLifecycleObserver
 
     public function starting(Request $request): void
     {
-        ++$this->inFlight;
+        $this->hubs->begin();
     }
 
     public function finished(Request $request, Response $response, ?\Throwable $failure): void
@@ -83,9 +84,7 @@ final class SentryReporter implements RequestLifecycleObserver
                 $this->report($request, $failure);
             }
         } finally {
-            if (--$this->inFlight === 0) {
-                $this->reset();
-            }
+            $this->hubs->end();
         }
     }
 
@@ -98,7 +97,7 @@ final class SentryReporter implements RequestLifecycleObserver
         if ($client === null) {
             return;
         }
-        $scope = self::copyScope($hub);
+        $scope = RequestScopedHub::copyScope($hub);
         foreach ($tags as $name => $value) {
             $scope->setTag((string) $name, (string) $value);
         }
@@ -118,7 +117,7 @@ final class SentryReporter implements RequestLifecycleObserver
         if ($client === null) {
             return;
         }
-        $scope = self::copyScope($hub);
+        $scope = RequestScopedHub::copyScope($hub);
         $scope->setTags($tags);
         $scope->addEventProcessor(static function (Event $event) use ($request, $route): Event {
             $event->setTransaction($request->method . ' ' . $route);
@@ -126,22 +125,6 @@ final class SentryReporter implements RequestLifecycleObserver
             return $event;
         });
         $client->captureException($failure, $scope, EventHint::fromArray(['exception' => $failure]));
-    }
-
-    private static function copyScope(HubInterface $hub): Scope
-    {
-        $copy = new Scope();
-        $hub->configureScope(static function (Scope $scope) use (&$copy): void {
-            $copy = clone $scope;
-        });
-        return $copy;
-    }
-
-    /** Puts back the boot-time scope: nothing a request added survives it. */
-    private function reset(): void
-    {
-        $client = SentrySdk::getCurrentHub()->getClient();
-        SentrySdk::setCurrentHub(new Hub($client, clone $this->baseline));
     }
 
     private static function reportable(\Throwable $failure): bool

@@ -19,6 +19,9 @@
         "php": "^8.4",
         "pushinbr/nimbus": "^0.8"
     },
+    "conflict": {
+        "sentry/sentry": "<4.0 || >=5.0"
+    },
     "suggest": {
         "sentry/sentry": "The Sentry SDK; the reporter stays off without it or without SENTRY_DSN."
     },
