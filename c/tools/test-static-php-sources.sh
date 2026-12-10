@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# c/tools/build-static-php.sh refuses an upstream source whose SHA-256 is not
-# the pinned one, a cached file included, before anything is downloaded or
-# compiled (ADR 0014). Needs neither a compiler nor the network.
+# c/tools/build-static-php.sh and c/tools/build-gd.sh refuse an upstream
+# source whose SHA-256 is not the pinned one, a cached file included, before
+# anything is downloaded or compiled (ADR 0014). Needs neither a compiler nor
+# the network.
 #
 # Usage: c/tools/test-static-php-sources.sh
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 script=$here/build-static-php.sh
+gd_script=$here/build-gd.sh
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 fail() {
@@ -17,10 +19,13 @@ fail() {
 
 # Every fetch passes its pinned hash variable (fallback URLs follow it on the
 # next line), and every hash is 64 hex digits.
-unpinned=$(grep -E '^fetch "' "$script" | grep -vE '"\$[A-Z0-9_]+_SHA256"( \\)?$' || true)
-[ -z "$unpinned" ] || fail "fetch without a pinned SHA-256: $unpinned"
-bad=$(grep -E '^[A-Z0-9_]+_SHA256=' "$script" | grep -vE '^[A-Z0-9_]+_SHA256=[0-9a-f]{64}$' || true)
-[ -z "$bad" ] || fail "malformed SHA-256: $bad"
+for file in "$script" "$gd_script"; do
+    unpinned=$(grep -E '^fetch "' "$file" | grep -vE '"\$[A-Z0-9_]+_SHA256"( \\)?$' || true)
+    [ -z "$unpinned" ] || fail "${file##*/}: fetch without a pinned SHA-256: $unpinned"
+    bad=$(grep -E '^[A-Z0-9_]+_SHA256=' "$file" | grep -vE '^[A-Z0-9_]+_SHA256=[0-9a-f]{64}$' || true)
+    [ -z "$bad" ] || fail "${file##*/}: malformed SHA-256: $bad"
+done
+grep -q '^fetch "' "$gd_script" || fail "build-gd.sh fetches nothing"
 
 # A tampered PHP tarball in the source cache (the first source fetched), and
 # a curl that records every call: nothing may be downloaded.
@@ -39,9 +44,22 @@ grep -q "php-$php_version.tar.xz does not match its pinned SHA-256" <<< "$output
 [ -f "$work/src/php-$php_version.tar.xz" ] || fail "the tampered file must stay for inspection"
 [ ! -e "$work/out" ] || fail "OUT was written"
 
-# fetch() and apply_series(), loaded from the script, with a curl that serves
+# The same for build-gd.sh's first source, libgd's orig tarball.
+gd_version=$(sed -n 's/^GD_VERSION=//p' "$gd_script")
+mkdir -p "$work/gdsrc"
+printf 'not the libgd tarball\n' > "$work/gdsrc/libgd2_$gd_version.orig.tar.gz"
+status=0
+output=$(PATH="$work/bin:$PATH" SRC_CACHE="$work/gdsrc" WORK="$work/gdwork" \
+    bash "$gd_script" fetch 2>&1) || status=$?
+[ "$status" -ne 0 ] || fail "build-gd.sh accepted a tampered libgd2_$gd_version.orig.tar.gz"
+grep -q "libgd2_$gd_version.orig.tar.gz does not match its pinned SHA-256" <<< "$output" ||
+    fail "no SHA-256 error from build-gd.sh: $output"
+[ ! -e "$work/curl.log" ] || fail "build-gd.sh downloaded despite the mismatch: $(cat "$work/curl.log")"
+
+# fetch() and apply_series(), from c/tools/sources.sh, with a curl that serves
 # files from a directory and fails for any URL on the host "down".
-eval "$(sed -n '/^fetch() {/,/^}/p;/^apply_series() {/,/^}/p' "$script")"
+# shellcheck source=c/tools/sources.sh
+. "$here/sources.sh"
 mkdir -p "$work/unit/src" "$work/unit/served"
 printf 'the real tarball\n' > "$work/unit/served/lib-1.0.tar.gz"
 good=$(sha256sum "$work/unit/served/lib-1.0.tar.gz" | cut -d' ' -f1)
@@ -60,13 +78,13 @@ chmod +x "$work/bin/curl"
     grep -qx "lib-1.0.tar.gz $good https://up/lib-1.0.tar.gz" "$WORK/sources.txt"
 ) || fail "fetch did not fall back to the next URL"
 rm -f "$work/unit/src/lib-1.0.tar.gz"
-# shellcheck disable=SC2034 # SRC and WORK are read by the eval'd fetch()
+# shellcheck disable=SC2034 # SRC and WORK are read by fetch()
 if (PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
     fetch "https://down/lib-1.0.tar.gz" "$good" "https://down/again/lib-1.0.tar.gz") 2>/dev/null; then
     fail "fetch succeeded with every URL down"
 fi
 [ ! -e "$work/unit/src/lib-1.0.tar.gz.part" ] || fail "a failed download left a .part file"
-# shellcheck disable=SC2034 # SRC and WORK are read by the eval'd fetch()
+# shellcheck disable=SC2034 # SRC and WORK are read by fetch()
 if (PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
     fetch "https://down/lib-1.0.tar.gz" "$(printf '%064d' 0)" "https://up/lib-1.0.tar.gz") 2>/dev/null; then
     fail "a fallback URL skipped the SHA-256 check"

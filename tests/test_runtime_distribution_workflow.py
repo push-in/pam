@@ -150,6 +150,27 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertNotIn("--enable-timezonedb", static_php)
         self.assertNotIn("TIMEZONEDB_VERSION", static_php)
 
+    def test_linux_gd_is_built_from_pinned_sources_without_heif(self) -> None:
+        # Card #385: jammy's libheif and AVIF codecs get fixes only through
+        # Ubuntu Pro. One script builds libgd for the static engine and for
+        # the shared aarch64 bundle, which must not ship the system's chain.
+        gd = (ROOT / "c/tools/build-gd.sh").read_text(encoding="utf-8")
+        self.assertIn("--without-heif", gd)
+        self.assertIn("Support for HEIF library: *no", gd)
+        self.assertIn('. "$here/sources.sh"', gd)
+        static_php = (ROOT / "c/tools/build-static-php.sh").read_text(encoding="utf-8")
+        self.assertIn('"$here/build-gd.sh" static "$PREFIX"', static_php)
+        self.assertNotIn("libgd-dev", static_php)
+        release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
+        self.assertIn('"${c_root}/tools/build-gd.sh" shared "${gd_prefix}"', release)
+        self.assertIn('GD_PREFIX=${gd_prefix} "${repository_root}/scripts/build-php-bundle.sh"', release)
+        bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
+        self.assertIn('LD_LIBRARY_PATH="${bundle_root}/lib" ldd', bundle)
+        self.assertIn('"${bundle_root}"/lib/libheif.so.*', bundle)
+        deps = (ROOT / ".github/scripts/install-c-build-deps.sh").read_text(encoding="utf-8")
+        for package in ("meson", "ninja-build", "libxpm-dev", "libimagequant-dev"):
+            self.assertIn(package, deps)
+
     def test_release_cannot_publish_before_distribution_certification(self) -> None:
         # release.yml builds every target through the reusable release-build.yml.
         workflow = "".join(

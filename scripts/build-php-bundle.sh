@@ -12,6 +12,11 @@
 # and hand the same directory to c/tools/build-static-php.sh (PHP_DIST) for
 # the static build. Needs php-config, ldd and patchelf; runs on the Ubuntu
 # 22.04 + packages.sury.org build image of the release workflow.
+#
+#   GD_PREFIX=dir   ship dir/lib/libgd.so.3 and libavif.so.16 (built by
+#                   c/tools/build-gd.sh shared) instead of the distribution's
+#                   libgd and its HEIF and AVIF codec chain; the released
+#                   aarch64 bundle does (scripts/build-release-linux.sh)
 
 set -eu
 
@@ -63,11 +68,24 @@ mkdir -p "${bundle_root}/etc/conf.d" "${bundle_root}/lib/php/extensions"
 cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
 
+gd_prefix=${GD_PREFIX:-}
+if test -n "${gd_prefix}"; then
+    for library in libgd.so.3 libavif.so.16; do
+        test -f "${gd_prefix}/lib/${library}" || {
+            echo "GD_PREFIX has no lib/${library} (c/tools/build-gd.sh shared)." >&2
+            exit 66
+        }
+    done
+fi
+
 copy_dependencies() {
     # A tracer (CodeQL) preloads its own library into every process, ldd
     # included, and re-adds LD_PRELOAD on exec: ldd lists it by path, while
     # every NEEDED entry is a bare soname. Only sonames are bundled.
-    env -u LD_PRELOAD ldd "$1" | awk '$2 == "=>" { print $1 "|" $3 }' |
+    # ldd lists the whole closure, so it resolves through the bundle first,
+    # as the bundle loads: a library already shipped (the source-built libgd)
+    # does not pull the system copy's dependencies in.
+    env -u LD_PRELOAD LD_LIBRARY_PATH="${bundle_root}/lib" ldd "$1" | awk '$2 == "=>" { print $1 "|" $3 }' |
         while IFS='|' read -r library_name library_path; do
             case "${library_name}" in
                 */*)
@@ -98,6 +116,17 @@ log_errors=On
 variables_order=GPCS
 zend.assertions=-1
 INI
+
+# The source-built libgd goes in first: copy_dependencies keeps a library
+# already in the bundle and resolves through it, so gd.so then gets this
+# libgd and its closure, not the system's.
+if test -n "${gd_prefix}"; then
+    for library in libavif.so.16 libgd.so.3; do
+        cp -L "${gd_prefix}/lib/${library}" "${bundle_root}/lib/${library}"
+        patchelf --set-rpath '$ORIGIN' "${bundle_root}/lib/${library}"
+        copy_dependencies "${bundle_root}/lib/${library}"
+    done
+fi
 
 # This is the reviewed extension surface shipped by PAM. It does not inherit
 # arbitrary extensions enabled on the build machine.
@@ -138,4 +167,12 @@ for elf in "${bundle_root}"/lib/*.so* "${bundle_root}"/lib/php/extensions/*.so; 
         exit 69
     fi
 done
+if test -n "${gd_prefix}"; then
+    for library in "${bundle_root}"/lib/libheif.so.* "${bundle_root}"/lib/libavif.so.1[0-5]; do
+        test ! -e "${library}" || {
+            echo "The bundle still ships ${library##*/} next to the source-built libgd." >&2
+            exit 70
+        }
+    done
+fi
 echo "PHP bundle ready at ${bundle_root}"
