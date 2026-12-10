@@ -351,7 +351,11 @@ final class AdminController
             }
         } else {
             foreach ($fields as $name => $field) {
-                $values[$name] = $this->cast($field, $form[$name] ?? null, $errors, $entity, $metadata);
+                $raw = $form[$name] ?? null;
+                if ($field->type === 'password' && !$creating && (!is_string($raw) || trim($raw) === '')) {
+                    continue; // a password input is rendered empty: left blank, it keeps the value
+                }
+                $values[$name] = $this->cast($field, $raw, $errors, $entity, $metadata);
             }
         }
         if ($errors !== []) {
@@ -403,6 +407,7 @@ final class AdminController
         } else {
             $raw = trim($raw);
         }
+        $json = $field->type === 'json' && json_validate($raw) ? [json_decode($raw, true)] : null;
         $value = match ($field->type) {
             'number' => preg_match('/^-?\d{1,18}$/', $raw) === 1 ? (int) $raw : $fail('invalid'),
             'decimal' => is_numeric($raw) ? (float) $raw : $fail('invalid'),
@@ -411,7 +416,17 @@ final class AdminController
             'date', 'time' => $this->dayOrTime($field, $raw, $entity, $metadata) ?? $fail('invalid'),
             'datetime' => self::date(strlen($raw) === 19 ? 'Y-m-d\TH:i:s' : 'Y-m-d\TH:i', $raw, $this->zone($field, $metadata))
                 ?? $fail('invalid'),
-            'json' => json_validate($raw) ? json_decode($raw, true) : $fail('invalid'),
+            // Valid JSON either way. A property typed to take a string and not an array (a json
+            // column read as text) gets the text as typed, so `"dark"` and `null` stay JSON;
+            // otherwise decoded when the property can hold it; anything else is a validation
+            // error, not a TypeError.
+            'json' => match (true) {
+                $json === null => $fail('invalid'),
+                self::holds($entity, $name, $raw) && !self::holds($entity, $name, []) => $raw,
+                self::holds($entity, $name, $json[0]) => $json[0],
+                self::holds($entity, $name, $raw) => $raw,
+                default => $fail('invalid'),
+            },
             'select' => array_key_exists($raw, $field->options)
                 ? ($field->enum !== null ? $field->enum::tryFrom(is_numeric($raw) && is_int(array_key_first($field->options)) ? (int) $raw : $raw) : $raw)
                 : $fail('invalid'),
@@ -708,6 +723,44 @@ final class AdminController
         if (property_exists($entity, $property)) {
             (new \ReflectionProperty($entity, $property))->setValue($entity, $value);
         }
+    }
+
+    /**
+     * Whether the entity's property can take the value without a TypeError (a property it does
+     * not declare, or one without a type, takes anything).
+     */
+    private static function holds(object $entity, string $property, mixed $value): bool
+    {
+        if (!property_exists($entity, $property)) {
+            return true;
+        }
+        $type = (new \ReflectionProperty($entity, $property))->getType();
+        if ($type === null) {
+            return true;
+        }
+        if ($value === null) {
+            return $type->allowsNull();
+        }
+        foreach ($type instanceof \ReflectionUnionType ? $type->getTypes() : [$type] as $member) {
+            if (!$member instanceof \ReflectionNamedType) {
+                return true; // an intersection type: PHP decides
+            }
+            $fits = match ($member->getName()) {
+                'mixed' => true,
+                'array', 'iterable' => is_array($value),
+                'string' => is_string($value),
+                'int' => is_int($value),
+                'float' => is_float($value) || is_int($value),
+                'bool' => is_bool($value),
+                'true' => $value === true,
+                'false' => $value === false,
+                default => false, // a class: decoded JSON is never an object
+            };
+            if ($fits) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static function date(string $format, string $value, \DateTimeZone $zone): ?\DateTimeImmutable
