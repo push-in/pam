@@ -6,6 +6,19 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+- The debug panel no longer records a `multipart/form-data` body as raw text, where a password
+  sent next to an upload (a registration with an avatar) showed in `/_debug/entries`. Its fields
+  are masked like a urlencoded form's (`user[password]` nests and is masked too), an uploaded file
+  is recorded as its name, type and size only, and a multipart body without a boundary is not
+  recorded.
+
+### Fixed
+- A urlencoded form with more fields than `max_input_vars` no longer makes `parse_str()` warn on
+  every request: the first `max_input_vars` fields are recorded, with the number left out.
+- Recorded form and JSON values are cut at 4 KiB, like other bodies, so one large field no longer
+  keeps its whole size in the worker's memory for every stored entry.
+
 ## 0.8.1 - 2026-12-10
 
 ### Security
