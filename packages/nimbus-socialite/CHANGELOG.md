@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-10
+
 ### Documentation
 
 - The README and `docs/nimbus/autenticacao.md` warn against finding the user by the provider's
