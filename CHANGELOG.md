@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 2.2.32 - 2026-12-10
+
+This release closes four security gaps: a Symfony application served by `pam` no longer renders
+production errors for a terminal (CVE-2026-133762), `pam deploy:remote --init` generates
+`APP_KEY` on the server, `pam composer` stops running a Composer older than 2.11.4 (2.2.34 on the
+LTS line) without a warning, and the JSON Schemas name `pamphp.com` as their `$id`. `pam help`
+and `--help` answer for every command, `pam mobile|desktop|sign` take a project path from
+anywhere, the product template's Desktop app uses the workspace's design tokens, and the iOS and
+macOS runtime builds ride out network errors.
 
 - Build: the iOS and macOS PHP runtime builds (`runtime-builder/ios/build.sh`) ride out a network
   hiccup. Each source download retries for up to five minutes on any error, a DNS failure
