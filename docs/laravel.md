@@ -153,7 +153,9 @@ listeners of Laravel Octane. What it does not reset:
   `Collection` passed to `Inertia::share()` or `View::share()` in a service
   provider and changed in place by a request (a middleware that pushes the admin
   links on it) reaches every later request. Share a closure, which runs in each
-  request, or change a copy.
+  request, or change a copy. Make Inertia's prop objects (`Inertia::scroll()`,
+  `Inertia::always()`...) inside that closure, not at boot: a closure that returns
+  a `scroll()` it captured at boot hands the first visitor's page to the next.
 - A transaction opened outside Laravel's transaction counter (a raw `BEGIN`
   statement, `DB::getPdo()->beginTransaction()`) is not detected, so it is not
   rolled back.
