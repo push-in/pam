@@ -7,12 +7,19 @@ namespace Nimbus\Notifications\Http;
 /**
  * ext-curl transport with HTTP/2 (required by APNs). One handle is reused per worker,
  * so connections stay open between deliveries. curl blocks the worker while it waits.
+ *
+ * `HttpRequest::$resolve` pins the addresses with `CURLOPT_RESOLVE` for that request only: the
+ * entry leaves curl's DNS cache on the next request. A pinned request also gets a connection of
+ * its own, closed after the response, because curl matches reusable connections by host name and
+ * port, not by address: it never reuses a connection and leaves none for a later request.
  */
 final class CurlHttpClient implements HttpClient
 {
     private const int MAXIMUM_RESPONSE_BYTES = 1_048_576;
 
     private ?\CurlHandle $handle = null;
+    /** @var array<string, true> "host:port" entries this handle added to curl's DNS cache. */
+    private array $pinned = [];
 
     public function __construct()
     {
@@ -56,6 +63,7 @@ final class CurlHttpClient implements HttpClient
                 return strlen($chunk);
             },
         ];
+        $options += $this->resolveOptions($request);
         curl_setopt_array($handle, $options);
         if ($request->body !== '' || $request->method === 'POST') {
             curl_setopt($handle, CURLOPT_POSTFIELDS, $request->body);
@@ -65,5 +73,48 @@ final class CurlHttpClient implements HttpClient
         }
         /** @var array<string, string> $responseHeaders */
         return new HttpResponse((int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE), $responseHeaders, $body);
+    }
+
+    /**
+     * Drops the pins of the previous request and pins this one's addresses on a connection that is
+     * neither reused nor kept.
+     *
+     * @return array<int, mixed>
+     */
+    private function resolveOptions(HttpRequest $request): array
+    {
+        $entries = [];
+        foreach (array_keys($this->pinned) as $key) {
+            $entries[] = '-' . $key;
+        }
+        $this->pinned = [];
+        $key = self::hostAndPort($request->url);
+        $addresses = implode(',', array_map(
+            static fn (string $address): string => str_contains($address, ':') ? "[{$address}]" : $address,
+            $request->resolve,
+        ));
+        $options = [];
+        if ($key !== null && $addresses !== '') {
+            $entries[] = "{$key}:{$addresses}";
+            $this->pinned[$key] = true;
+            $options[CURLOPT_FRESH_CONNECT] = true;
+            $options[CURLOPT_FORBID_REUSE] = true;
+        }
+        if ($entries !== []) {
+            $options[CURLOPT_RESOLVE] = $entries;
+        }
+        return $options;
+    }
+
+    /** "host:port" of a URL whose host is a name, or null when it is an IP address. */
+    private static function hostAndPort(string $url): ?string
+    {
+        $parts = parse_url($url);
+        $host = is_array($parts) && is_string($parts['host'] ?? null) ? $parts['host'] : '';
+        if ($host === '' || str_starts_with($host, '[') || filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return null;
+        }
+        $port = is_int($parts['port'] ?? null) ? $parts['port'] : (($parts['scheme'] ?? '') === 'https' ? 443 : 80);
+        return "{$host}:{$port}";
     }
 }

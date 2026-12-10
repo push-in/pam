@@ -5,15 +5,28 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+### Fixed
+
+- An application whose routes require authentication (`auth()`, `can()`, an authenticated group or `AuthenticateMiddleware` by class) and that binds no `Nimbus\Auth\Authenticator` refuses to start serving: `App::listen()`, which `pam dev` and `pam start` run, throws a `LogicException` naming the routes and pointing at the authentication docs. Before, it served and every request to those routes answered `500` (`Container entry Nimbus\Auth\Authenticator is not bound`), with the cause only in the server log. `boot()` and `handle()` do not check, so tests that bind the authenticator after booting (`TestClient::actingAs()`) work as before; an `AuthenticateMiddleware` instance, which carries its own authenticator, needs no binding.
+
+## 0.8.7 - 2026-12-10
+
 ### Security
 
 - Problem documents point at `https://pamphp.com/problems/<slug>/`, one page per `ProblemCode` (`not-found`, `rate-limited`, `validation-failed`...). The former `type` ended in `/problems/<code>` on a domain the project never registered: it never resolved, and whoever registered it would have controlled the page that every Nimbus error response links to. `ProblemCode::TYPE_BASE`, `ProblemCode::slug()` and `ProblemCode::type()` build the URI in one place. Code that compares `type` as a string must change (see UPGRADE.md); `code` is unchanged.
+- `HttpRequest` takes `resolve`, a list of IP addresses to connect to instead of resolving the URL host, so a
+  channel can check the destination and connect to exactly what it checked (DNS pinning).
+  `CurlHttpClient` applies it with `CURLOPT_RESOLVE` for that request only: the entry leaves curl's DNS cache on
+  the next request. A pinned request opens a connection of its own and closes it after the response, since curl
+  matches reusable connections by host name and port: it never runs over a connection made to other addresses,
+  and no later request inherits its pin. The PAM and PSR-18 clients ignore it. `pushinbr/nimbus-notifications-webhook` 0.8.1 uses it against SSRF.
+- `NotificationDeliveryException` takes an optional `status`, the HTTP status the endpoint answered, so a channel
+  can keep it out of the message and still give it to the application's logs.
 
 ### Fixed
 
 - `RateLimitMiddleware` answers 429 with `content-type: application/problem+json`, like 404, 405, 422 and 500, instead of `application/json`.
 - `FormRequest` answers `422` with `body: The request body must be a JSON object.` when the body does not decode as JSON (a syntax error, invalid UTF-8, nesting deeper than 512), as `Input` already did. It answered `500` and logged two `error` lines ("Unhandled Nimbus exception" and the request), with `application/json`, `text/plain` or no `content-type`, so one unauthenticated request could inflate the 5xx metrics and the error log of any route that validates with a `FormRequest`, the skeleton's `POST /api/products` included.
-- An application whose routes require authentication (`auth()`, `can()`, an authenticated group or `AuthenticateMiddleware` by class) and that binds no `Nimbus\Auth\Authenticator` refuses to start serving: `App::listen()`, which `pam dev` and `pam start` run, throws a `LogicException` naming the routes and pointing at the authentication docs. Before, it served and every request to those routes answered `500` (`Container entry Nimbus\Auth\Authenticator is not bound`), with the cause only in the server log. `boot()` and `handle()` do not check, so tests that bind the authenticator after booting (`TestClient::actingAs()`) work as before; an `AuthenticateMiddleware` instance, which carries its own authenticator, needs no binding.
 - `FormRequest`, `Input` and the auth routes refuse a JSON list (`[1,2]`) with the same `422`. Before, a list passed as an object: `FormRequest` merged its numeric keys with the query string and `Input` reported each field as missing. An empty body, `{}` and `[]` still validate as an object without fields, and an object with numeric keys (`{"0":"a"}`) is an object, not a list.
 
 ## 0.8.6 - 2026-12-09

@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-10
+
 ### Security
 
 - `OpenApiDocs`: the `/docs` page loaded `@scalar/api-reference` from jsDelivr with no version

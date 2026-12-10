@@ -28,13 +28,47 @@ use Pam\Http\Response;
  *   bacon/bacon-qr-code), `POST /totp/confirm` (`code`) returns the recovery codes,
  *   `POST /totp/disable` (`code`) and `POST /recovery-codes` (`code`) need a current code;
  * - `GET /passkeys`, `POST /passkeys/options`, `POST /passkeys` (`token`, `credential`,
- *   `name`) and `DELETE /passkeys/{id}`.
+ *   `name`) and `DELETE /passkeys/{id}`;
+ * - `POST /step-up/options` (`action`) and `POST /step-up` (`action`, `token`,
+ *   `credential`): a passkey assertion that returns a `step_up_token`.
+ *
+ * Changing the factors of a subject that already has one needs a current factor:
+ * `POST /totp` (`totp.enroll`), `POST /passkeys/options` (`passkey.add`) and
+ * `DELETE /passkeys/{id}` (`passkey.remove`) take `code` (TOTP), `recovery_code` or a
+ * `step_up_token` of that action, single use and valid for 5 minutes. Without that, a
+ * stolen access token could remove the last factor or add the attacker's own. The first
+ * factor of a subject is free.
  */
 final readonly class TwoFactorRoutes implements AuthRouteExtension
 {
+    public const string ACTION_TOTP_ENROLL = 'totp.enroll';
+    public const string ACTION_PASSKEY_ADD = 'passkey.add';
+    public const string ACTION_PASSKEY_REMOVE = 'passkey.remove';
+
+    /** How long a step-up token is valid, in seconds. */
+    public const int STEP_UP_SECONDS = 300;
+
+    private const string STEP_UP = 'step-up:';
+
+    private const array ACTIONS = [self::ACTION_TOTP_ENROLL, self::ACTION_PASSKEY_ADD, self::ACTION_PASSKEY_REMOVE];
+
     /** @param (\Closure(string): string)|null $label The account name of a subject in authenticator apps. */
-    public function __construct(private TwoFactorLogin $login, private ?\Closure $label = null)
+    public function __construct(
+        private TwoFactorLogin $login,
+        private ?\Closure $label = null,
+        private bool $factorChangesWithoutCurrentFactor = false,
+    ) {
+    }
+
+    /**
+     * The routes as before 0.8.2: adding or removing a passkey and starting a TOTP enrollment
+     * need only the access token. **Unsafe**: whoever holds a subject's access token can then
+     * remove its last second factor or register their own. Only for applications that check a
+     * current factor themselves, in a middleware of these routes.
+     */
+    public function allowFactorChangesWithoutCurrentFactor(): self
     {
+        return new self($this->login, $this->label, true);
     }
 
     public function routes(App $app, string $path, array $middleware = []): void
@@ -56,6 +90,8 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
         $this->finish($app->post($base . '/passkeys/options', $this->passkeyOptions(...))->auth(), $middleware, 'Passkey registration options');
         $this->finish($app->post($base . '/passkeys', $this->registerPasskey(...))->auth(), $middleware, 'Register a passkey');
         $this->finish($app->delete($base . '/passkeys/{id}', $this->deletePasskey(...))->auth(), $middleware, 'Delete a passkey');
+        $this->finish($app->post($base . '/step-up/options', $this->stepUpOptions(...))->auth(), $middleware, 'Passkey options to confirm a factor change');
+        $this->finish($app->post($base . '/step-up', $this->stepUp(...))->auth(), $middleware, 'Confirm a factor change with a passkey');
     }
 
     /** @param list<\Pam\Contracts\Http\MiddlewareInterface|callable> $middleware */
@@ -98,6 +134,7 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
         if ($this->login->twoFactor()->enabled($subject)) {
             throw new HttpException(409, ProblemCode::Conflict, 'Two-factor authentication is already enabled; disable it first.');
         }
+        $this->requireCurrentFactor($request, $principal, self::ACTION_TOTP_ENROLL);
         $enrollment = $this->login->twoFactor()->enable($subject, $this->label !== null ? ($this->label)($subject) : $subject);
         $body = $enrollment->toArray();
         if (class_exists(\BaconQrCode\Writer::class)) {
@@ -140,8 +177,10 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
     public function passkeyOptions(Request $request, Response $response, Principal $principal): Response
     {
         $subject = $principal->identifier();
+        $passkeys = $this->passkeys();
+        $this->requireCurrentFactor($request, $principal, self::ACTION_PASSKEY_ADD);
         $name = $this->label !== null ? ($this->label)($subject) : $subject;
-        return $response->json($this->passkeys()->registrationOptions($subject, $name));
+        return $response->json($passkeys->registrationOptions($subject, $name));
     }
 
     public function registerPasskey(Request $request, Response $response, Principal $principal): Response
@@ -162,10 +201,95 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
 
     public function deletePasskey(Request $request, Response $response, Principal $principal, string $id): Response
     {
-        if (!$this->passkeys()->delete($principal->identifier(), $id)) {
+        $passkeys = $this->passkeys();
+        $this->requireCurrentFactor($request, $principal, self::ACTION_PASSKEY_REMOVE);
+        if (!$passkeys->delete($principal->identifier(), $id)) {
             throw new HttpException(404, ProblemCode::NotFound, 'Passkey not found.');
         }
         return $response->status(204);
+    }
+
+    /**
+     * Passkey options for a step-up of `action`: sign them with `navigator.credentials.get()`
+     * and send the result to `POST /step-up`.
+     */
+    public function stepUpOptions(Request $request, Response $response, Principal $principal): Response
+    {
+        self::action(self::payload($request));
+        $passkeys = $this->passkeys();
+        $subject = $principal->identifier();
+        if (!$passkeys->has($subject)) {
+            throw new HttpException(404, ProblemCode::NotFound, 'No passkey to confirm with; send a code or a recovery code instead.');
+        }
+        return $response->header('cache-control', 'no-store')->json($passkeys->authenticationOptions($subject));
+    }
+
+    /**
+     * Verifies a passkey assertion of the principal and returns a `step_up_token` for one
+     * factor change of `action`, single use and valid for STEP_UP_SECONDS.
+     */
+    public function stepUp(Request $request, Response $response, Principal $principal): Response
+    {
+        $payload = self::payload($request);
+        $action = self::action($payload);
+        $subject = $principal->identifier();
+        $owner = $this->passkeys()->authenticate(self::string($payload, 'token', 64), self::credential($payload), $subject);
+        if ($owner === null) {
+            throw new ValidationException(['credential' => ['The passkey could not be verified.']]);
+        }
+        $token = $this->login->twoFactor()->store()->createChallenge(self::STEP_UP . $action, $subject, [], self::STEP_UP_SECONDS);
+        return $response->header('cache-control', 'no-store')->json([
+            'step_up_token' => $token,
+            'action' => $action,
+            'expires_in' => self::STEP_UP_SECONDS,
+        ]);
+    }
+
+    /**
+     * A subject with a second factor proves one before changing its factors: a TOTP code, a
+     * recovery code (spent) or a `step_up_token` of this action (spent). A subject without any
+     * factor passes: it is the first enrollment.
+     */
+    private function requireCurrentFactor(Request $request, Principal $principal, string $action): void
+    {
+        $subject = $principal->identifier();
+        if ($this->factorChangesWithoutCurrentFactor || $this->login->methods($subject) === []) {
+            return;
+        }
+        $payload = self::payload($request);
+        $stepUp = self::optional($payload, 'step_up_token', 64);
+        if ($stepUp !== null) {
+            $store = $this->login->twoFactor()->store();
+            $challenge = $store->challenge(self::STEP_UP . $action, $stepUp);
+            // Deleting it is the single use: of two concurrent requests, one gets it.
+            if ($challenge !== null && hash_equals($challenge['subject'], $subject) && $store->deleteChallenge($challenge['id'])) {
+                return;
+            }
+            throw new HttpException(403, ProblemCode::Forbidden, 'The step-up token is not valid for this change; confirm again.');
+        }
+        $code = self::optional($payload, 'code', 16);
+        $recoveryCode = self::optional($payload, 'recovery_code', 32);
+        if ($code === null && $recoveryCode === null) {
+            throw new HttpException(403, ProblemCode::Forbidden, 'Changing a second factor needs a current one: send code, recovery_code or step_up_token.');
+        }
+        $twoFactor = $this->login->twoFactor();
+        if ($twoFactor->lockedUntil($subject) !== null) {
+            throw new HttpException(429, ProblemCode::RateLimited, 'Too many wrong codes; try again later.');
+        }
+        $valid = $code !== null ? $twoFactor->verify($subject, $code) : $twoFactor->useRecoveryCode($subject, (string) $recoveryCode);
+        if (!$valid) {
+            throw new ValidationException([$code !== null ? 'code' : 'recovery_code' => ['The code is not valid.']]);
+        }
+    }
+
+    /** @param array<array-key, mixed> $payload */
+    private static function action(array $payload): string
+    {
+        $action = $payload['action'] ?? null;
+        if (!is_string($action) || !in_array($action, self::ACTIONS, true)) {
+            throw new ValidationException(['action' => ['The action must be one of: ' . implode(', ', self::ACTIONS) . '.']]);
+        }
+        return $action;
     }
 
     private function requireCurrentCode(Request $request, Principal $principal): void

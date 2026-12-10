@@ -24,6 +24,33 @@ $social = new SocialLogin(['google' => $google], new RedisOAuthStateStore($redis
 
 Documentation: [docs/nimbus/autenticacao.md](https://github.com/push-in/pam/blob/main/docs/nimbus/autenticacao.md).
 
+## Linking an identity to an account
+
+> **Never find the user by the e-mail address the provider returns alone.** Whoever creates
+> an account at a provider with someone else's address and leaves it unverified, or uses a
+> provider whose tenant owner sets the address (Entra ID, the "nOAuth" class), gets into that
+> person's account.
+
+Your `SocialUserResolver` decides who logs in. The reference one,
+[`tests/Fixtures/ReferenceSocialUsers.php`](tests/Fixtures/ReferenceSocialUsers.php) (tested in
+`tests/Auth/ReferenceSocialUsersTest.php`), works like this:
+
+- It finds an identity by the `(provider, id)` pair, kept in a table with a unique key on it.
+- It joins an existing account by e-mail only when the provider verified the address
+  (`$identity->emailVerified`), the provider is trusted for the address's domain, and the
+  account verified the address too. Otherwise it answers 409, and the person signs in and
+  links the provider from the account.
+- A new account keeps only an address the provider vouches for.
+- It never uses `name` or `email` for authorization.
+- Create the user and the link in one transaction: otherwise two concurrent callbacks for the
+  same new identity create two users, and the second fails on the unique key.
+
+`emailVerified` is `true` only when the provider sends `email_verified` or `verified_email`.
+Google does; GitHub does not.
+
+With `DatabaseOAuthStateStore`, schedule `prune()` daily to delete logins that were started and
+never finished.
+
 ## Development
 
 The package is developed in the [push-in/pam](https://github.com/push-in/pam)

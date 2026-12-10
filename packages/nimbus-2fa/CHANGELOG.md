@@ -4,6 +4,32 @@ All notable changes to `pushinbr/nimbus-2fa` are documented here. The package fo
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## Unreleased
+
+### Security
+
+- Factor management now requires a current factor. For a subject that already has a second
+  factor, `POST /totp` (start a TOTP enrollment), `POST /passkeys/options` (add a passkey) and
+  `DELETE /passkeys/{id}` take a TOTP `code`, a `recovery_code` (spent) or a `step_up_token`
+  of that action, and answer `403` without one. The first factor of a subject needs nothing, as
+  before. Disabling TOTP and replacing the recovery codes already required a current code.
+
+### Added
+
+- `POST /two-factor/step-up/options` (`action`) and `POST /two-factor/step-up` (`action`,
+  `token`, `credential`): a passkey assertion that returns a `step_up_token` for one change of
+  one action (`totp.enroll`, `passkey.add` or `passkey.remove`), single use and valid for 5
+  minutes (`TwoFactorRoutes::STEP_UP_SECONDS`). Constants `TwoFactorRoutes::ACTION_*`.
+- `TwoFactorRoutes::allowFactorChangesWithoutCurrentFactor()`, which restores the behaviour of
+  0.8.1. It is unsafe; use it only with a check of your own in a middleware of these routes.
+
+### Upgrading
+
+Clients that add or remove passkeys, or start TOTP for a user who has a passkey, send `code`,
+`recovery_code` or a `step_up_token` in the JSON body (a body on `DELETE` too). A `403` with
+"needs a current one" means the field is missing. See the route table in
+[docs/nimbus/dois-fatores.md](https://github.com/push-in/pam/blob/main/docs/nimbus/dois-fatores.md).
+
 ## 0.8.1 - 2026-12-08
 
 ### Security

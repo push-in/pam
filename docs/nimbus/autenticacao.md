@@ -169,7 +169,7 @@ use Nimbus\Auth\OAuth\SocialLogin;
 $social = new SocialLogin(
     ['google' => new Google([...]), 'github' => fn () => new Github([...])],
     new DatabaseOAuthStateStore($databases),     // ou Nimbus\Redis\RedisOAuthStateStore
-    $app->container()->get(SocialUsers::class),  // seu SocialUserResolver: encontra ou cria o usuário
+    $app->container()->get(SocialUsers::class),  // seu SocialUserResolver: veja "Vincular a identidade a uma conta"
     $pairs,                                      // qualquer LoginTokenIssuer
     abilities: ['*'],
 );
@@ -178,7 +178,75 @@ $social = new SocialLogin(
 - `GET /auth/oauth/{provider}` devolve `authorization_url` e `state`.
 - `POST /auth/oauth/{provider}/callback` com `code` e `state` troca o código e devolve um token do Nimbus.
 
-As rotas são registradas pelo `AuthRoutes`, abaixo.
+As rotas são registradas pelo `AuthRoutes`, abaixo. Com o `DatabaseOAuthStateStore`, agende `$states->prune()` diariamente: ele apaga os logins que começaram e não terminaram.
+
+### Vincular a identidade a uma conta
+
+> **Não encontre o usuário só pelo e-mail que o provider devolve.** Quem cria, num provider, uma conta com o e-mail de outra pessoa sem verificá-lo, ou usa um provider em que o dono do tenant define o e-mail (Entra ID, a classe "nOAuth"), entra na conta dessa pessoa.
+
+O resolver abaixo é o de referência. Ele está testado em `packages/nimbus-socialite/tests/Fixtures/ReferenceSocialUsers.php`.
+- Encontra a identidade pelo par `(provider, id)`, guardado numa tabela `social_identities` com chave única nesse par.
+- Só junta a identidade a uma conta existente pelo e-mail quando três condições valem: o provider verificou o endereço (`$identity->emailVerified`), o provider é confiável para o domínio do endereço, e a conta também verificou esse endereço. Fora isso, responde 409, e a pessoa entra na conta e vincula o provider por lá.
+- Uma conta nova só guarda o e-mail que o provider garante.
+- `name` e `email` nunca servem para autorização.
+- Crie o usuário e o vínculo na mesma transação: duas callbacks simultâneas da mesma identidade nova senão criam dois usuários, e a segunda falha na chave única.
+
+```php
+use Nimbus\Auth\AuthUserProvider;
+use Nimbus\Auth\OAuth\SocialIdentity;
+use Nimbus\Auth\OAuth\SocialUserResolver;
+use Nimbus\Http\HttpException;
+use Nimbus\Http\ProblemCode;
+
+final readonly class SocialUsers implements SocialUserResolver
+{
+    /** @param array<string, list<string>> $emailAuthorities domínios que cada provider pode verificar ('*' = qualquer) */
+    public function __construct(
+        private AuthUserProvider $users,
+        private SocialAccounts $accounts,            // a tabela social_identities e a criação de usuário
+        private array $emailAuthorities = ['google' => ['*']],
+    ) {
+    }
+
+    public function resolve(SocialIdentity $identity): string
+    {
+        $linked = $this->accounts->linkedUser($identity->provider, $identity->id);
+        if ($linked !== null) {
+            return $linked;
+        }
+
+        $email = $this->vouchedEmail($identity);
+        $existing = $identity->email === null ? null : $this->users->findByEmail($identity->email);
+        if ($existing !== null) {
+            if ($email === null || !$existing->hasVerifiedEmail()) {
+                throw new HttpException(409, ProblemCode::Conflict,
+                    'An account already uses this e-mail address. Sign in to it and link the provider from there.');
+            }
+            $userId = $existing->authIdentifier();
+        } else {
+            $userId = $this->accounts->createUser($identity, $email);
+        }
+        $this->accounts->link($identity->provider, $identity->id, $userId);
+
+        return $userId;
+    }
+
+    private function vouchedEmail(SocialIdentity $identity): ?string
+    {
+        $email = $identity->email;
+        if ($email === null || !$identity->emailVerified) {
+            return null;
+        }
+        $at = strrpos($email, '@');
+        $domain = $at === false ? '' : strtolower(substr($email, $at + 1));
+        $domains = $this->emailAuthorities[$identity->provider] ?? [];
+
+        return $domain !== '' && (in_array('*', $domains, true) || in_array($domain, $domains, true)) ? $email : null;
+    }
+}
+```
+
+O `$identity->emailVerified` só vem `true` quando o provider manda `email_verified` ou `verified_email`. Por exemplo, o Google manda e o GitHub não. Inclua um provider em `$emailAuthorities` só para os domínios em que ele é a autoridade do endereço. No Entra ID, por exemplo, liste apenas os domínios do seu próprio tenant.
 
 ## Reset de senha e verificação de e-mail
 

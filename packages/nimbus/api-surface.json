@@ -21929,6 +21929,11 @@
                     "readonly": true,
                     "type": "string"
                 },
+                "resolve": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "array"
+                },
                 "timeout": {
                     "static": false,
                     "readonly": true,
@@ -22000,6 +22005,15 @@
                             "variadic": false,
                             "optional": true,
                             "default": false,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "resolve",
+                            "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": [],
                             "hasDefault": true
                         }
                     ]
@@ -22934,6 +22948,11 @@
                     "static": false,
                     "readonly": true,
                     "type": "bool"
+                },
+                "status": {
+                    "static": false,
+                    "readonly": true,
+                    "type": "?int"
                 }
             },
             "methods": {
@@ -22965,6 +22984,15 @@
                         {
                             "name": "previous",
                             "type": "?Throwable",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "status",
+                            "type": "?int",
                             "byReference": false,
                             "variadic": false,
                             "optional": true,
