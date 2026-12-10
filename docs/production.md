@@ -64,6 +64,16 @@ Um manifesto histórico válido também não pode provocar rollback silencioso: 
 binário compara SemVer antes de baixar o manifesto e rejeita versões anteriores.
 Downgrade de recuperação exige versão explícita e `--allow-downgrade`; a opção é
 inválida com `--check` ou seleção automática de latest.
+Sem versão na linha de comando, `pam self-update` e `--check` descobrem a última
+release pela API do GitHub (`PAM_RELEASE_API_URL`). Com `GITHUB_TOKEN` ou
+`GH_TOKEN` no ambiente, o token vai no header `Authorization` (por um arquivo
+`0600` passado ao curl, nunca no argv) e não aparece em saída nem erro. Sem
+token, a API aceita 60 consultas por hora por IP. Desde a 2.2.33, se a API falha
+ou responde 403/429, o CLI lê o redirect de `https://github.com/push-in/pam/releases/latest`
+(`PAM_RELEASE_LATEST_URL`) para `/releases/tag/vX.Y.Z`, sem segui-lo. A tag
+descoberta é só candidata: a release ainda passa pelo manifesto assinado. Se os
+dois caminhos falham, o erro é `PAM-E009`, e o Fix diz se foi limite de taxa,
+sugere o token e o comando com versão explícita, `pam self-update vX.Y.Z`.
 `pam self-update --check` também verifica o manifesto assinado completo do alvo
 antes de anunciar uma versão mais nova; ausência do asset, chave incorreta,
 assinatura inválida, alvo divergente ou pacote acima do limite tornam o check uma

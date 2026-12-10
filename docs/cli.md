@@ -217,8 +217,10 @@ PAM_ERROR_FORMAT=json pam doctor
 CLI validation, runtime, and server failures then write one JSON object to
 standard output containing `schema`, the sequential integer `errorCode`,
 `message`, `remediation`, `verificationCommand`, and `exitCode`. Human errors
-show the same stable identifier as `PAM-E001` through `PAM-E008`, a suggested
-fix, and the exact command that verifies the repaired state. Existing
+show the same stable identifier as `PAM-E001` through `PAM-E009`, a suggested
+fix, and the exact command that verifies the repaired state. `PAM-E009` (since
+2.2.33): a lookup or download over the network failed, such as `pam
+self-update` not finding the latest release; the fix names the way around it. Existing
 scripts that do not opt in retain the human-readable error stream; application
 process exit codes remain application-owned.
 
