@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-10
+
 ### Security
 - The debug panel no longer records a `multipart/form-data` body as raw text, where a password
   sent next to an upload (a registration with an avatar) showed in `/_debug/entries`. Its fields
