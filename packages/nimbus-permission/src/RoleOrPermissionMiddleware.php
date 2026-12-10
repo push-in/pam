@@ -15,6 +15,8 @@ use Pam\Http\Response;
 /**
  * `->middleware('role_or_permission:admin|posts.edit')`: passes with any of the names as a
  * role of the principal or as an ability the Gate allows. 401 without a principal, 403 otherwise.
+ * A token's roles count only when its scope names them (`role:admin`, `role:*` or `*`), as in
+ * `RoleMiddleware`; its abilities go through the Gate, which applies the scope too.
  */
 final readonly class RoleOrPermissionMiddleware implements MiddlewareInterface
 {
@@ -34,10 +36,7 @@ final readonly class RoleOrPermissionMiddleware implements MiddlewareInterface
         if ($principal === null) {
             throw new HttpException(401, ProblemCode::Unauthenticated, 'Authentication is required.');
         }
-        $permissions = $this->container->has(Permissions::class) ? $this->container->get(Permissions::class) : null;
-        if ($permissions instanceof Permissions && RoleMiddleware::validSubject($principal->identifier())
-            && $permissions->hasRole($principal->identifier(), $this->names)
-        ) {
+        if (RoleMiddleware::hasAnyRole($this->container, $principal, $this->names)) {
             return $next->handle($request, $response);
         }
         foreach ($this->names as $name) {

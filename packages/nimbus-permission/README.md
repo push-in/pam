@@ -22,6 +22,11 @@ $permissions->assignRole('user:42', 'editor');
 $app->post('/posts', PostController::class)->auth()->middleware('permission:posts.edit');
 ```
 
+A token principal counts only the roles its scope names: `role:admin`, `role:*` or `*`. A token
+issued for `['orders:read']` does not pass `role:admin` because its owner is an admin; issue it
+with `['orders:read', 'role:admin']` for that. The scope never grants a role the owner lacks, and
+principals that are not tokens (sessions) keep every role.
+
 Documentation: [docs/nimbus/permissoes.md](https://github.com/push-in/pam/blob/main/docs/nimbus/permissoes.md).
 
 ## Evaluated packages
