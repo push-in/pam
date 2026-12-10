@@ -40,7 +40,7 @@ printf 'BZIP2 COPYRIGHT TEXT\n' > "$work/host/usr/share/doc/libbz2-1.0/copyright
 tab=$'\t'
 cat > "$work/components.tsv" <<EOF
 # name	SPDX	match	texts	version
-PHP${tab}PHP-3.01${tab}src:php-*.tar.xz${tab}src:php-*.tar.xz:LICENSE${tab}-
+PHP${tab}PHP-3.01${tab}src:php-*.tar.xz deb:libphp8.*-embed_* so:libphp.so${tab}src:php-*.tar.xz:LICENSE|doc:libphp8.*-embed${tab}-
 libpng${tab}Libpng${tab}deb:libpng-dev_* a:libpng16.a${tab}doc:libpng-dev${tab}-
 nghttp3${tab}MIT${tab}dir:c/third_party/nghttp3${tab}repo:c/third_party/nghttp3/COPYING${tab}1.13.1
 OpenSSL (Ubuntu)${tab}Apache-2.0${tab}deb:libssl-dev_*${tab}doc:libssl-dev${tab}-
@@ -113,4 +113,18 @@ refused "an item two components claim" "a libpng16.a matches both"
 sed -i '$d' "$work/components.tsv"
 
 run || fail "the restored fixture was refused"
+[ ! -e "$work/NOTICES.tmp" ] || fail "a temporary file was left behind"
+
+# The shared build: PHP comes from the distribution's package, so its text
+# is the package's copyright (the second alternative, a glob).
+rm "$work/src/php-8.5.13.tar.xz"
+mkdir -p "$work/host/usr/share/doc/libphp8.5-embed"
+printf 'PHP PACKAGE COPYRIGHT\n' > "$work/host/usr/share/doc/libphp8.5-embed/copyright"
+printf '%s\n' 'deb libphp8.5-embed_8.5.13-1+ubuntu22.04.1+deb.sury.org+1_arm64.deb' 'so libphp.so' > "$work/used.txt"
+run || fail "the shared fixture was refused"
+grep -qxF 'PHP 8.5.13-1+ubuntu22.04.1+deb.sury.org+1' "$work/NOTICES" || fail "no PHP package version"
+grep -qxF 'PHP PACKAGE COPYRIGHT' "$work/NOTICES" || fail "no PHP package copyright"
+rm "$work/host/usr/share/doc/libphp8.5-embed/copyright"
+refused "a text none of the alternatives has" "no source tarball php-*.tar.xz in $work/src"
+
 echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text or a double claim stops the build"

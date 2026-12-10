@@ -122,59 +122,81 @@ done < "$used"
 [ "${#unclaimed[@]}" -eq 0 ] ||
     fail "no component in ${components##*/} for: ${unclaimed[*]} (add it, with its license, before shipping it)"
 
+# license_text SOURCE: prints one license text; on failure prints why on
+# stderr and returns 1 (the caller may have another source to try).
 license_text() {
-    local source=$1 kind=${1%%:*} rest=${1#*:} glob path tarball root
+    local source=$1 kind=${1%%:*} rest=${1#*:} glob path tarball root dir link target_root
     case $kind in
         src)
             glob=${rest%%:*} path=${rest#*:}
-            [ -n "$sources" ] || fail "$source needs --sources"
+            if [ -z "$sources" ]; then
+                echo "$source needs --sources" >&2
+                return 1
+            fi
             tarball=$(find "$sources" -maxdepth 1 -name "$glob" -print | sort | head -n 1)
-            [ -n "$tarball" ] || fail "no source tarball $glob in $sources"
-            tar -xOf "$tarball" --wildcards --no-wildcards-match-slash "*/$path" 2>/dev/null ||
-                fail "${tarball##*/} has no $path"
+            if [ -z "$tarball" ]; then
+                echo "no source tarball $glob in $sources" >&2
+                return 1
+            fi
+            tar -xOf "$tarball" --wildcards --no-wildcards-match-slash "*/$path" 2>/dev/null || {
+                echo "${tarball##*/} has no $path" >&2
+                return 1
+            }
             ;;
         doc)
-            # A -dev package often points at its library's copyright
-            # (usr/share/doc/libssl-dev/copyright -> ../libssl3/copyright, or
-            # the whole directory as a link), which an extracted -dev package
-            # does not have: look the target package up in every root.
-            local package=$rest link target_root
+            # PACKAGE may be a glob (libphp8.*-embed). A -dev package often
+            # points at its library's copyright (usr/share/doc/libssl-dev/
+            # copyright -> ../libssl3/copyright, or the whole directory as a
+            # link), which an extracted -dev package does not have: look the
+            # target package up in every root.
             for root in "${docroots[@]}"; do
-                if [ -f "$root/usr/share/doc/$package/copyright" ]; then
-                    cat "$root/usr/share/doc/$package/copyright"
-                    return
-                fi
+                for dir in "$root"/usr/share/doc/$rest; do
+                    if [ -f "$dir/copyright" ]; then
+                        cat "$dir/copyright"
+                        return
+                    fi
+                done
             done
             for root in "${docroots[@]}"; do
-                link=
-                if [ -L "$root/usr/share/doc/$package" ]; then
-                    link=$(readlink "$root/usr/share/doc/$package")
-                elif [ -L "$root/usr/share/doc/$package/copyright" ]; then
-                    link=$(readlink "$root/usr/share/doc/$package/copyright")
-                    link=${link%/copyright}
-                fi
-                link=${link%/}
-                link=${link##*/}
-                if [ -n "$link" ] && [ "$link" != "$package" ]; then
+                for dir in "$root"/usr/share/doc/$rest; do
+                    link=
+                    if [ -L "$dir" ]; then
+                        link=$(readlink "$dir")
+                    elif [ -L "$dir/copyright" ]; then
+                        link=$(readlink "$dir/copyright")
+                        link=${link%/copyright}
+                    fi
+                    link=${link%/}
+                    link=${link##*/}
+                    [ -n "$link" ] && [ "$link" != "${dir##*/}" ] || continue
                     for target_root in "${docroots[@]}"; do
                         if [ -f "$target_root/usr/share/doc/$link/copyright" ]; then
                             cat "$target_root/usr/share/doc/$link/copyright"
                             return
                         fi
                     done
-                    fail "usr/share/doc/$package points at $link, whose copyright is under none of ${docroots[*]}"
-                fi
+                    echo "usr/share/doc/${dir##*/} points at $link, whose copyright is under none of ${docroots[*]}" >&2
+                    return 1
+                done
             done
-            fail "no usr/share/doc/$package/copyright under ${docroots[*]:-(no --docroot)}"
+            echo "no usr/share/doc/$rest/copyright under ${docroots[*]:-(no --docroot)}" >&2
+            return 1
             ;;
         repo)
-            [ -f "$repo/$rest" ] || fail "no $rest in $repo"
+            if [ ! -f "$repo/$rest" ]; then
+                echo "no $rest in $repo" >&2
+                return 1
+            fi
             cat "$repo/$rest"
             ;;
-        *) fail "unknown license text source $source" ;;
+        *)
+            echo "unknown license text source $source" >&2
+            return 1
+            ;;
     esac
 }
 
+trap 'rm -f -- "$out.tmp" "$out.text" "$out.why"' EXIT
 rule=$(printf '%.0s=' {1..78})
 {
     cat <<'HEADER'
@@ -192,8 +214,22 @@ HEADER
         [ "$version" != - ] || version=${seen_version[$index]:-}
         [ -n "$version" ] || fail "'${names[$index]}' has no version (no src or deb item, and the components file says -)"
         printf '\n%s\n%s %s\nLicense: %s\n%s\n\n' "$rule" "${names[$index]}" "$version" "${spdxs[$index]}" "$rule"
+        # Each text is one or more sources separated by |, tried in order:
+        # the static build has the upstream tarball, the shared one the
+        # distribution's package.
         for text in ${texts[$index]}; do
-            license_text "$text"
+            found=
+            reasons=
+            IFS='|' read -r -a alternatives <<< "$text"
+            for alternative in "${alternatives[@]}"; do
+                if license_text "$alternative" > "$out.text" 2> "$out.why"; then
+                    found=1
+                    break
+                fi
+                reasons+="${reasons:+; }$(cat "$out.why")"
+            done
+            [ -n "$found" ] || fail "'${names[$index]}': $reasons"
+            cat "$out.text"
             printf '\n'
         done
     done
