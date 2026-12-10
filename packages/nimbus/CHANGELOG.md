@@ -11,6 +11,12 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ### Security
 
+- The session's old input no longer keeps credentials in clear text. `Session::flashInput()`,
+  which stores the form after a `ValidationException` (and nimbus-admin's edit forms), left out
+  only top-level `password*` fields and `_token`: `current_password`, `new_password`,
+  `user[password]`, `api_key` or `client_secret` went to the session store (file or `sessions`
+  table) and back through `old()`. It now drops every field that `EntityFields::isSecretName()`
+  marks, at any depth.
 - `EntityFields::isSecretName()` and `EntityFields::SECRET_NAME_PARTS`: whether a property,
   column or key name contains a part that marks a credential (`accessToken`, `client_secret`,
   `api_key`, `smtpPassword`, `two_factor_recovery_codes`), in any spelling. It is now the single

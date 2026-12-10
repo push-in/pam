@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nimbus\Session;
 
+use Nimbus\Database\EntityFields;
+
 /**
  * The session of one request. `StartSessionMiddleware` loads it, registers it in the request
  * scope (inject `Session`) and saves it after the response. Flash data lives for the next
@@ -169,15 +171,33 @@ final class Session
         return $this;
     }
 
-    /** @param array<array-key, mixed> $input Flashed as old input; `password*` fields are left out. */
+    /**
+     * Flashes the input as old input, without the fields whose name marks a credential, at any
+     * depth: the rule of `EntityFields::isSecretName()` (`password`, `current_password`,
+     * `new_password`, `user[password]`, `api_key`, `client_secret`, `_token`…), the same one the
+     * audit log and the admin use. The session store keeps flash data in clear text.
+     *
+     * @param array<array-key, mixed> $input
+     */
     public function flashInput(array $input): self
     {
-        foreach (array_keys($input) as $key) {
-            if (is_string($key) && (str_starts_with($key, 'password') || $key === '_token')) {
+        return $this->flash(self::OLD_INPUT, self::withoutSecrets($input));
+    }
+
+    /**
+     * @param array<array-key, mixed> $input
+     * @return array<array-key, mixed>
+     */
+    private static function withoutSecrets(array $input): array
+    {
+        foreach ($input as $key => $value) {
+            if (is_string($key) && EntityFields::isSecretName($key)) {
                 unset($input[$key]);
+            } elseif (is_array($value)) {
+                $input[$key] = self::withoutSecrets($value);
             }
         }
-        return $this->flash(self::OLD_INPUT, $input);
+        return $input;
     }
 
     public function old(?string $key = null, mixed $default = null): mixed
