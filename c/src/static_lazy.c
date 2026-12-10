@@ -1,8 +1,8 @@
 /*
  * Lazy binding for the static build (make STATIC_PHP=...), x86_64 only.
  *
- * libgd links libavif, whose codec chain (aom, dav1d, gav1, abseil,
- * libstdc++) costs about 4 ms of startup when loaded eagerly, for AVIF calls
+ * libgd links libavif (built by c/tools/build-static-php.sh with libaom and
+ * dav1d inside), which costs startup time when loaded eagerly, for AVIF calls
  * that almost no script makes. Each function libgd's AVIF code imports from
  * it is defined here as a small trampoline: the first
  * call dlopen()s the library from <install root>/lib (falling back to the
@@ -44,7 +44,7 @@
 enum { LAZY_AVIF, LAZY_GSSAPI, LAZY_P11KIT, LAZY_SASL, LAZY_LIBRARY_COUNT };
 
 static const char *const lazy_library_names[LAZY_LIBRARY_COUNT] = {
-    [LAZY_AVIF] = "libavif.so.13",
+    [LAZY_AVIF] = "libavif.so.16",
     [LAZY_GSSAPI] = "libgssapi_krb5.so.2",
     [LAZY_P11KIT] = "libp11-kit.so.0",
     [LAZY_SASL] = "libsasl2.so.2",

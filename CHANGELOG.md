@@ -11,6 +11,14 @@
   `pam` aborting on a missing library. AVIF is unchanged (`imageavif()`,
   `imagecreatefromavif()`, `imagecreatefromstring()`). The Linux aarch64 release still ships
   them, because its libgd links libheif.
+- **Security:** the Linux x86_64 engine's GD is built from source: libgd from Ubuntu's 2.3.3-17ubuntu2
+  source package (its patch series, CVE-2026-9672 included) without HEIF, and AVIF through
+  libavif 1.4.2 with libaom 3.15.3 (encoder) and dav1d 1.5.5 (decoder), all pinned by SHA-256 in
+  `c/tools/build-static-php.sh`. jammy's libavif 0.9.3 (CVE-2025-48174, CVE-2025-48175), libaom
+  3.3.0 (5 encoder CVEs) and dav1d 0.9.2 get fixes only through Ubuntu Pro. `lib/` ships one
+  `libavif.so.16`, with the codecs inside and only libc and libm as dependencies, instead of
+  `libavif.so.13`, `libaom.so.3`, `libdav1d.so.5`, `libgav1.so.0`, `libyuv.so.0` and 14
+  `libabsl_*`; `pam` still loads it on the first AVIF call.
 
 ## 2.2.33 - 2026-12-10
 

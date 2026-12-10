@@ -13,6 +13,10 @@
 #     releases, except libxslt, which is Ubuntu jammy-security's source
 #     package (upstream 1.1.34 with Ubuntu's CVE patches; libxslt 1.1.44 and
 #     later need libxml2 2.15, and the engine links jammy's 2.9.13);
+#   - GD is built from source too, without HEIF: libgd from Ubuntu's 2.3.3
+#     source package with its patch series, and libavif 1.4 with libaom and
+#     dav1d (jammy's libavif 0.9.3, libaom, dav1d and libheif get security
+#     fixes only through Ubuntu Pro);
 #   - OpenSSL is the upstream 3.5 LTS instead of Ubuntu's 3.0.2 (3.0 reached
 #     its end of life in September 2026, and 3.5 runs a TLS 1.3 handshake
 #     15-20% faster). The Ubuntu archives built against 3.0 (curl, libssh,
@@ -22,7 +26,7 @@
 #     and so does SASL (Ubuntu's archive embeds every plugin and their
 #     database clients, unlike the shared library); libavif stays shared too.
 #     All of them are loaded lazily on first use (c/src/static_lazy.c): the
-#     AVIF codec chain (aom, dav1d, gav1, abseil) alone costs ~4 ms of startup,
+#     AVIF codecs (libaom, dav1d) cost startup time when loaded eagerly,
 #     Kerberos, p11-kit and SASL ~0.6 ms. libheif and its codecs (de265, x265,
 #     numa: 17 MB) are left out: PHP has no HEIF function, so libgd's HEIF
 #     code is never linked, and its security fixes for jammy are ESM-only.
@@ -67,8 +71,8 @@
 #
 # Then: cd c && make STATIC_PHP=$PWD/third_party/php-static
 #
-# Needs Ubuntu 22.04 apt sources plus packages.sury.org/php (libgd 2.3.3), gcc,
-# cmake (or the Android SDK's), autoconf, curl and pkg-config. Only
+# Needs Ubuntu 22.04 apt sources plus packages.sury.org/php, gcc, cmake (or
+# the Android SDK's), meson, ninja, nasm, autoconf, curl and pkg-config. Only
 # apt-get download is used, so nothing is installed system-wide.
 #
 # Peak disk use is about 1.5 GB in WORK; OUT is about 130 MB.
@@ -114,18 +118,36 @@ LIBZIP_VERSION=1.12.1
 LIBZIP_SHA256=c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913
 OPENSSL_VERSION=3.5.10
 OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+# GD and its AVIF codecs, without HEIF (jammy's libavif 0.9.3, libaom, dav1d
+# and libheif get security fixes only through Ubuntu Pro). libgd is Ubuntu's
+# source package, orig tarball plus debian/ (its patch series, CVE fixes
+# included, is applied in order), as for libxslt; its hashes come from the
+# Sources index of the Ubuntu series that publishes it, verified through the
+# archive's signed InRelease. libaom's tarball is signed by the AOMedia release
+# key, dav1d's by VideoLAN's (which also publishes its SHA-256); libavif
+# publishes none, so its hash is the same from two downloads of the tag.
+GD_VERSION=2.3.3
+GD_UBUNTU=17ubuntu2
+GD_SHA256=dd3f1f0bb016edcc0b2d082e8229c822ad1d02223511997c80461481759b1ed2
+GD_DEBIAN_SHA256=eafc5bd07fcf904a1cf97cb27583db32f95f5268d3ef434fa41624f47d445dee
+AVIF_VERSION=1.4.2
+AVIF_SHA256=2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d
+AOM_VERSION=3.15.3
+AOM_SHA256=12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04
+DAV1D_VERSION=1.5.5
+DAV1D_SHA256=ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e
 
-# Ubuntu 22.04 packages providing the static archives and headers. libgd
-# 2.3.3 comes from packages.sury.org like in the bundle; libxml2 and liblzma
-# are pinned to Ubuntu's own builds (the bundle's), not newer sury ones.
+# Ubuntu 22.04 packages providing the static archives and headers. libgd and
+# libavif are built here (step 3); libxml2 and liblzma are pinned to Ubuntu's
+# own builds (the bundle's), not newer sury ones.
 DEBS="libicu-dev libxml2-dev/jammy-updates libpng-dev libfreetype-dev libfontconfig-dev libcurl4-openssl-dev
 libssl-dev zlib1g-dev libbrotli-dev libffi-dev libexpat1-dev libx11-dev uuid-dev x11proto-dev
 libonig-dev libsodium-dev libargon2-dev libsqlite3-dev libbz2-dev liblzma-dev/jammy-updates libxslt1-dev
-libjpeg-turbo8-dev libwebp-dev libzstd-dev libgd-dev libtiff-dev libxpm-dev libpq-dev
+libjpeg-turbo8-dev libwebp-dev libzstd-dev libtiff-dev libxpm-dev libpq-dev
 postgresql-server-dev-14 libnghttp2-dev libidn2-dev librtmp-dev libpsl-dev libssh-dev libldap-dev
 libsasl2-dev libkrb5-dev libgnutls28-dev libdeflate-dev libjbig-dev libimagequant-dev
 libunistring-dev libgcrypt20-dev libgpg-error-dev libxcb1-dev libxau-dev libxdmcp-dev libbsd-dev
-libmd-dev libavif-dev libgmp-dev nettle-dev libp11-kit-dev libtasn1-6-dev
+libmd-dev libgmp-dev nettle-dev libp11-kit-dev libtasn1-6-dev
 libkeyutils-dev comerr-dev"
 
 # Archives linked into `pam`, in dependency order (the link uses a group).
@@ -144,7 +166,8 @@ libbrotlidec.a libbrotlienc.a libbrotlicommon.a libz.a libkeyutils.a libcom_err.
 RUNTIME_SHARED="libgssapi_krb5.so.2 libkrb5.so.3 libk5crypto.so.3 libkrb5support.so.0
 libcom_err.so.2 libkeyutils.so.1 libp11-kit.so.0 libsasl2.so.2"
 # Loaded lazily (dlopen on first call) with their whole dependency closure.
-LAZY_SHARED="libavif.so.13"
+# libavif.so.16 (with libaom and dav1d linked in) is built in step 3 and
+# loaded lazily too.
 
 log() { printf '\n== %s (disk free: %s)\n' "$*" "$(df -h --output=avail "$WORK" | tail -n 1 | tr -d ' ')"; }
 nice_make() { nice -n 10 make -j"$JOBS" "$@"; }
@@ -233,6 +256,15 @@ fetch "$xslt_pool/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz" "$XSLT_DEBIA
     "$xslt_launchpad/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz"
 fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz" "$LIBZIP_SHA256"
 fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" "$OPENSSL_SHA256"
+gd_pool=http://archive.ubuntu.com/ubuntu/pool/main/libg/libgd2
+gd_launchpad=https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/libgd2/$GD_VERSION-$GD_UBUNTU
+fetch "$gd_pool/libgd2_$GD_VERSION.orig.tar.gz" "$GD_SHA256" \
+    "$gd_launchpad/libgd2_$GD_VERSION.orig.tar.gz"
+fetch "$gd_pool/libgd2_$GD_VERSION-$GD_UBUNTU.debian.tar.xz" "$GD_DEBIAN_SHA256" \
+    "$gd_launchpad/libgd2_$GD_VERSION-$GD_UBUNTU.debian.tar.xz"
+fetch "https://github.com/AOMediaCodec/libavif/archive/refs/tags/v$AVIF_VERSION.tar.gz" "$AVIF_SHA256"
+fetch "https://storage.googleapis.com/aom-releases/libaom-$AOM_VERSION.tar.gz" "$AOM_SHA256"
+fetch "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VERSION/dav1d-$DAV1D_VERSION.tar.xz" "$DAV1D_SHA256"
 if [ "${VERIFY_SOURCES_ONLY:-0}" = 1 ]; then
     log "every source matches its pinned SHA-256"
     exit 0
@@ -326,10 +358,10 @@ rm -rf "$WORK/libxslt-$XSLT_VERSION"
 fi
 mark_done xslt-$XSLT_UBUNTU
 
+CMAKE=$(command -v cmake || ls -d "$HOME"/Android/Sdk/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -n 1)
+test -x "$CMAKE" || { echo "cmake is required (libzip, libaom, libavif)" >&2; exit 1; }
 if ! step_done libzip; then
 log "building libzip $LIBZIP_VERSION"
-CMAKE=$(command -v cmake || ls -d "$HOME"/Android/Sdk/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -n 1)
-test -x "$CMAKE" || { echo "cmake is required for libzip" >&2; exit 1; }
 tar -xJf "$SRC/libzip-$LIBZIP_VERSION.tar.xz" -C "$WORK"
 (cd "$WORK/libzip-$LIBZIP_VERSION" && mkdir build && cd build &&
     CFLAGS="$BASE_CFLAGS $CPPFLAGS" "$CMAKE" .. -G "Unix Makefiles" -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -347,6 +379,61 @@ rm -rf "$WORK/libzip-$LIBZIP_VERSION"
 sed -i "s#^libdir=.*#libdir=$DEV#" "$PREFIX"/lib/pkgconfig/*.pc
 fi
 mark_done libzip
+
+# AVIF for libgd: dav1d decodes, libaom encodes (its decoder is left out), both
+# static and PIC inside one libavif.so.16, which `pam` loads on the first AVIF
+# call (c/src/static_lazy.c). No libyuv: libavif converts RGB/YUV itself.
+for tool in meson ninja nasm; do
+    command -v "$tool" >/dev/null || { echo "$tool is required for dav1d and libaom" >&2; exit 1; }
+done
+if ! step_done avif-$AVIF_VERSION-$AOM_VERSION-$DAV1D_VERSION; then
+log "building dav1d $DAV1D_VERSION, libaom $AOM_VERSION and libavif $AVIF_VERSION"
+AVIF_PREFIX=$WORK/avif
+rm -rf "$AVIF_PREFIX" "$WORK/dav1d-$DAV1D_VERSION" "$WORK/libaom-$AOM_VERSION" "$WORK/libavif-$AVIF_VERSION" "$WORK"/build-{aom,avif}
+tar -xJf "$SRC/dav1d-$DAV1D_VERSION.tar.xz" -C "$WORK"
+(cd "$WORK/dav1d-$DAV1D_VERSION" && CFLAGS="$BASE_CFLAGS" meson setup build --prefix="$AVIF_PREFIX" --libdir=lib \
+    --buildtype=release --default-library=static -Denable_tools=false -Denable_tests=false >/dev/null &&
+    nice -n 10 ninja -C build -j"$JOBS" >/dev/null && ninja -C build install >/dev/null)
+tar -xzf "$SRC/libaom-$AOM_VERSION.tar.gz" -C "$WORK"
+"$CMAKE" -S "$WORK/libaom-$AOM_VERSION" -B "$WORK/build-aom" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$AVIF_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DBUILD_SHARED_LIBS=OFF -DCONFIG_AV1_DECODER=0 -DENABLE_DOCS=0 -DENABLE_EXAMPLES=0 -DENABLE_TESTS=0 \
+    -DENABLE_TOOLS=0 -DCMAKE_C_FLAGS="$BASE_CFLAGS" -DCMAKE_CXX_FLAGS="$BASE_CFLAGS" >/dev/null
+nice -n 10 ninja -C "$WORK/build-aom" -j"$JOBS" >/dev/null && ninja -C "$WORK/build-aom" install >/dev/null
+tar -xzf "$SRC/v$AVIF_VERSION.tar.gz" -C "$WORK"
+PKG_CONFIG_PATH=$AVIF_PREFIX/lib/pkgconfig "$CMAKE" -S "$WORK/libavif-$AVIF_VERSION" -B "$WORK/build-avif" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_PREFIX_PATH="$AVIF_PREFIX" -DBUILD_SHARED_LIBS=ON -DAVIF_CODEC_DAV1D=SYSTEM -DAVIF_CODEC_AOM=SYSTEM \
+    -DAVIF_CODEC_AOM_DECODE=OFF -DAVIF_CODEC_AOM_ENCODE=ON -DAVIF_LIBYUV=OFF -DAVIF_LIBSHARPYUV=OFF \
+    -DAVIF_LIBXML2=OFF -DAVIF_BUILD_APPS=OFF -DAVIF_BUILD_TESTS=OFF -DCMAKE_C_FLAGS="$BASE_CFLAGS" \
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,relro,-z,now -Wl,--exclude-libs,ALL" >/dev/null
+nice -n 10 ninja -C "$WORK/build-avif" -j"$JOBS" >/dev/null && ninja -C "$WORK/build-avif" install >/dev/null
+rm -rf "$AVIF_PREFIX" "$WORK/dav1d-$DAV1D_VERSION" "$WORK/libaom-$AOM_VERSION" "$WORK/libavif-$AVIF_VERSION" "$WORK"/build-{aom,avif}
+fi
+mark_done avif-$AVIF_VERSION-$AOM_VERSION-$DAV1D_VERSION
+
+# libgd as Debian/Ubuntu build it (autotools, same features), plus
+# --without-heif: PHP has no HEIF function. Only the static library is built.
+if ! step_done gd-$GD_UBUNTU-$AVIF_VERSION; then
+log "building libgd $GD_VERSION-$GD_UBUNTU"
+rm -rf "$WORK/libgd-$GD_VERSION"
+tar -xzf "$SRC/libgd2_$GD_VERSION.orig.tar.gz" -C "$WORK"
+tar -xJf "$SRC/libgd2_$GD_VERSION-$GD_UBUNTU.debian.tar.xz" -C "$WORK/libgd-$GD_VERSION"
+(cd "$WORK/libgd-$GD_VERSION" && apply_series debian/patches &&
+    CFLAGS="$BASE_CFLAGS" ./configure --prefix="$PREFIX" --libdir="$PREFIX/lib" --enable-static --disable-shared \
+    --disable-rpath --without-raqm --without-heif --with-avif="$PREFIX" --with-tiff="$SYSROOT/usr" \
+    --with-png="$SYSROOT/usr" --with-jpeg="$SYSROOT/usr" --with-webp="$SYSROOT/usr" \
+    --with-freetype="$SYSROOT/usr" --with-fontconfig="$SYSROOT/usr" --with-xpm="$SYSROOT/usr" \
+    --with-liq="$SYSROOT/usr" > "$WORK/gd-configure.log" 2>&1 &&
+    grep -q 'Support for AVIF library: *yes' "$WORK/gd-configure.log" &&
+    grep -q 'Support for HEIF library: *no' "$WORK/gd-configure.log" &&
+    grep -q 'Support for Xpm library: *yes' "$WORK/gd-configure.log" &&
+    nice_make -C src libgd.la >> "$WORK/gd-configure.log" 2>&1 &&
+    make -C src install-libLTLIBRARIES install-includeHEADERS >/dev/null) ||
+    { tail -n 40 "$WORK/gd-configure.log"; exit 1; }
+rm -rf "$WORK/libgd-$GD_VERSION"
+fi
+mark_done gd-$GD_UBUNTU-$AVIF_VERSION
 
 # --- 4. PHP -----------------------------------------------------------------
 PHPSRC=$WORK/php-$PHP_VERSION
@@ -419,7 +506,7 @@ PHP_CONFIGURE=(
     --enable-tokenizer --enable-xml --enable-xmlreader --enable-xmlwriter --with-xsl --with-zip
     --with-mysql-sock=/var/run/mysqld/mysqld.sock
 )
-GDLIB_CFLAGS="-I$SYSROOT/usr/include" GDLIB_LIBS="-L$DEV -lgd" \
+GDLIB_CFLAGS="-I$PREFIX/include" GDLIB_LIBS="-L$DEV -lgd" \
 EXTENSION_DIR=/usr/lib/php/20250925 PROG_SENDMAIL=/usr/sbin/sendmail PHP_BUILD_PROVIDER="PAM static" \
 CFLAGS="$BASE_CFLAGS -fno-semantic-interposition" CXXFLAGS="$BASE_CFLAGS" \
     nice -n 10 ./configure "${PHP_CONFIGURE[@]}" "${PHP_CONFIGURE_TOOLS[@]}" >"$WORK/configure.log" 2>&1 ||
@@ -495,7 +582,7 @@ uncovered=$(comm -13 <(echo "$lazy_listed") <(echo "$lazy_needed"))
     echo "STATIC_PHP_VERSION := $PHP_VERSION"
     echo "STATIC_PHP_ARCHIVES :=" $ARCHIVES
     echo "# shared at run time, loaded on first call (c/src/static_lazy.c), never linked"
-    echo "STATIC_PHP_LAZY := libgssapi_krb5.so.2 libp11-kit.so.0 libsasl2.so.2 libavif.so.13"
+    echo "STATIC_PHP_LAZY := libgssapi_krb5.so.2 libp11-kit.so.0 libsasl2.so.2 libavif.so.16"
     echo "STATIC_PHP_SYSTEM := -lresolv -lrt -ldl -lpthread -lm"
     echo "STATIC_PHP_TOOLCHAIN := -l:libstdc++.a -l:libgomp.a"
     if [ -n "$PHP_OPT_FLAGS" ]; then
@@ -513,13 +600,18 @@ cp "$PHP_DIST/etc/php.ini" "$OUT/dist/etc/php.ini"
 closure() {
     LD_LIBRARY_PATH="$PHP_DIST/lib" ldd "$@" | awk '$3 ~ "^'"$PHP_DIST"'/lib/" {print $3}' | sort -u
 }
-for lib in $RUNTIME_SHARED $LAZY_SHARED; do
+for lib in $RUNTIME_SHARED; do
     echo "$PHP_DIST/lib/$lib"
 done | sort -u > "$WORK/shared.txt"
 closure $(cat "$WORK/shared.txt") >> "$WORK/shared.txt"
 for lib in $(sort -u "$WORK/shared.txt"); do
     cp -L "$lib" "$OUT/dist/lib/"
 done
+# The libavif of step 3 (libaom and dav1d inside; it needs only libc and libm).
+cp -L "$PREFIX/lib/libavif.so.16" "$OUT/dist/lib/"
+strip --strip-unneeded "$OUT/dist/lib/libavif.so.16"
+avif_needed=$(readelf -d "$OUT/dist/lib/libavif.so.16" | awk '/NEEDED/ {gsub(/[][]/, "", $5); print $5}' | sort | tr '\n' ' ')
+[ "$avif_needed" = "libc.so.6 libm.so.6 " ] || { echo "libavif.so.16 needs more than libc and libm: $avif_needed" >&2; exit 1; }
 # The Makefile's `-lphp` must resolve to something: an empty archive (the
 # real one is linked whole by c/mk/static.mk).
 rm -f "$OUT/dist/lib/libphp.a"

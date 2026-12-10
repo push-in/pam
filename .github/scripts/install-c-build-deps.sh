@@ -3,7 +3,8 @@
 # release container) or 24.04 (CI runners): a C toolchain, the PHP Embed SDK
 # from packages.sury.org with the extensions the bundle ships, the pinned
 # timezonedb extension, the headers of the C core's direct dependencies, and
-# the tools of the static/PGO builds (apt-get download, cmake, wrk).
+# the tools of the static/PGO builds (apt-get download, cmake, wrk; meson,
+# ninja and nasm for the AVIF codecs of c/tools/build-static-php.sh).
 #   PHP_SERIES=8.5   PHP release line
 set -euo pipefail
 
@@ -17,7 +18,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
     ca-certificates curl git gnupg patchelf unzip zstd xz-utils file jq \
-    build-essential pkg-config autoconf automake libtool cmake python3 wrk procps \
+    build-essential pkg-config autoconf automake libtool cmake meson ninja-build nasm python3 wrk procps \
     libssl-dev libbrotli-dev zlib1g-dev \
     libicu-dev
 # libicu-dev: the static bundle's src/icu_data.c includes ICU's headers; on
