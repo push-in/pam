@@ -14,6 +14,12 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  # A new push to a pull request supersedes the run of the previous head; every
+  # push to main keeps its own run (the main CI after each merge is the net).
+  group: laravel-compatibility-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
