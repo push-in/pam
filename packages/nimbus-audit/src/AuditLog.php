@@ -40,11 +40,25 @@ final class AuditLog
 
     /**
      * Recorded in place of a masked value: the fields an entity masks (`auditMask()`) and any
-     * other field whose property or column name starts with `password` (`passwordResetToken`,
-     * `password_history`) and whose value is text or a list. The entry still says the field
-     * changed; a number, boolean, date or enum (`passwordChangedAt`) is recorded as it is.
+     * other field whose property or column name contains one of SECRET_NAME_PARTS
+     * (`accessToken`, `client_secret`, `smtpPassword`) and whose value is text or a list. The
+     * entry still says the field changed; a number, boolean, date or enum (`tokenExpiresAt`,
+     * `passwordVersion`) is recorded as it is. Inside a value recorded as JSON (an array, a
+     * `JsonSerializable`, JSON text), keys named the same way are masked too
+     * (`settings.smtp.password`).
      */
     public const string MASK = '***';
+
+    /**
+     * Parts of a field or key name, compared lowercase and without `_` or `-`, that mark it as
+     * holding a credential. A name matches when it contains one, so `tokenizer` and
+     * `secretary` match too: a text value there is masked, which hides that value but loses no
+     * entry, while a missed secret would stay readable in the log for good.
+     */
+    public const array SECRET_NAME_PARTS = ['password', 'secret', 'token', 'apikey', 'privatekey', 'credential'];
+
+    /** How deep masking follows the arrays of a JSON value; anything deeper is masked whole. */
+    private const int MAX_NESTED_DEPTH = 32;
 
     private const string TABLE = 'activity_log';
 
@@ -184,11 +198,13 @@ final class AuditLog
 
     /**
      * Applies the current rules to the entity changes already in the log: in the `old` and
-     * `attributes` of every entry, secrets and the fields the entity excludes are removed, and
-     * the fields it masks and the `password*` text or lists (not a recorded date) become `***`,
+     * `attributes` of every entry, secrets and the fields the entity excludes are removed, the
+     * fields it masks and the text or lists of secret-named fields (SECRET_NAME_PARTS; not a
+     * recorded date) become `***`, and so do the secret-named keys inside recorded JSON,
      * matched by property and column name as `recordChange()` does. Entries written by 0.8.0
      * kept secrets of fields named differently from their column (`passwordHash`), and those
-     * before 0.8.3 the values of other `password*` fields. Idempotent.
+     * before 0.8.3 the values of other secret-named fields (`passwordResetToken`,
+     * `accessToken`, `clientSecret`) and of secret-named keys inside JSON. Idempotent.
      *
      * @param bool $dryRun Count the entries that would change, without writing.
      * @return array{changed: int, scanned: int}
@@ -363,9 +379,9 @@ final class AuditLog
         foreach ($fields as $field) {
             $value = $values[$field] ?? null;
             $kept[$field] = match (true) {
-                self::listed($field, $columns, $masked), self::passwordValue($field, $columns, $value) => self::MASK,
-                $value === null, is_scalar($value) => $value,
-                default => EntityChange::normalize($value),
+                self::listed($field, $columns, $masked), self::secretValue($field, $columns, $value) => self::MASK,
+                $value === null, is_int($value), is_float($value), is_bool($value) => $value,
+                default => self::maskedJson(EntityChange::normalize($value)),
             };
         }
         return $kept;
@@ -390,14 +406,14 @@ final class AuditLog
         foreach ($values as $key => $value) {
             $field = (string) $key;
             if (!self::hidden($field, $columns, $excluded)) {
-                // recordChange() keeps a password* value only when it is null, a number, a
-                // boolean, a date or an enum. In the log a date and a backed enum are text, so
-                // the declared type of the property decides; without one, a date (RFC 3339,
-                // EntityChange::normalize()) still stays.
+                // recordChange() keeps a value of a secret-named field only when it is null, a
+                // number, a boolean, a date or an enum. In the log a date and a backed enum are
+                // text, so the declared type of the property decides; without one, a date
+                // (RFC 3339, EntityChange::normalize()) still stays.
                 $masks = self::listed($field, $columns, $masked)
-                    || (self::passwordValue($field, $columns, $value)
+                    || (self::secretValue($field, $columns, $value)
                         && !isset($notText[$field]) && !self::recordedDate($value));
-                $kept[$key] = $masks ? self::MASK : $value;
+                $kept[$key] = $masks ? self::MASK : self::maskedJson($value);
             }
         }
         return $kept;
@@ -416,22 +432,82 @@ final class AuditLog
     }
 
     /**
-     * Whether a field named `password*` (property or column, any spelling) holds a value that
-     * may be a credential: anything but null, a number, a boolean, a date or an enum. Text, a
-     * list (a history of hashes) and any other object (a `Stringable` or `JsonSerializable`
-     * token, whose text `EntityChange::normalize()` would record) are masked. The mask already
-     * written (`***`) counts too, so scrubbing twice changes nothing.
+     * Whether a field with a secret name (property or column, see SECRET_NAME_PARTS) holds a
+     * value that may be a credential: anything but null, a number, a boolean, a date or an
+     * enum. Text, a list (a history of hashes) and any other object (a `Stringable` or
+     * `JsonSerializable` token, whose text `EntityChange::normalize()` would record) are
+     * masked. The mask already written (`***`) counts too, so scrubbing twice changes nothing.
      *
      * @param array<string, string> $columns
      */
-    private static function passwordValue(string $field, array $columns, mixed $value): bool
+    private static function secretValue(string $field, array $columns, mixed $value): bool
     {
         return !self::recordedAsIs($value)
-            && (str_starts_with(EntityFields::normalize($field), 'password')
-                || str_starts_with(EntityFields::normalize(EntityFields::column($field, $columns)), 'password'));
+            && (self::secretName($field) || self::secretName(EntityFields::column($field, $columns)));
     }
 
-    /** Whether a `password*` value is recorded as it is: it holds no secret text. */
+    /** Whether a field or key name contains one of SECRET_NAME_PARTS, in any spelling. */
+    private static function secretName(string $name): bool
+    {
+        $normalized = EntityFields::normalize($name);
+        foreach (self::SECRET_NAME_PARTS as $part) {
+            if (str_contains($normalized, $part)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A recorded value with the secret-named keys of its JSON masked: `$value` itself when it
+     * is not JSON text of an object or a list, or when nothing in it changes, so an entry with
+     * no such key keeps its exact text. Arrays and `JsonSerializable` values reach the log as
+     * this text (`EntityChange::normalize()`).
+     */
+    private static function maskedJson(mixed $value): mixed
+    {
+        if (!is_string($value)) {
+            return $value;
+        }
+        $text = ltrim($value);
+        if ($text === '' || ($text[0] !== '{' && $text[0] !== '[')) {
+            return $value;
+        }
+        $decoded = json_decode($text, true);
+        if (json_last_error() === JSON_ERROR_DEPTH) {
+            return self::MASK;
+        }
+        if (!is_array($decoded)) {
+            return $value;
+        }
+        $masked = self::maskedKeys($decoded, 1);
+        return $masked === $decoded
+            ? $value
+            : json_encode($masked, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /**
+     * `$values` with the value of every secret-named key masked, at any depth up to
+     * MAX_NESTED_DEPTH, by the rule of top-level fields: null, a number, a boolean and a date
+     * stay; text, an array or a list under such a key becomes `***`.
+     *
+     * @param array<mixed> $values
+     * @return array<mixed>
+     */
+    private static function maskedKeys(array $values, int $depth): array
+    {
+        foreach ($values as $key => $value) {
+            if (is_string($key) && self::secretName($key)
+                && !($value === null || is_int($value) || is_float($value) || is_bool($value) || self::recordedDate($value))) {
+                $values[$key] = self::MASK;
+            } elseif (is_array($value)) {
+                $values[$key] = $depth >= self::MAX_NESTED_DEPTH ? self::MASK : self::maskedKeys($value, $depth + 1);
+            }
+        }
+        return $values;
+    }
+
+    /** Whether a value of a secret-named field is recorded as it is: it holds no secret text. */
     private static function recordedAsIs(mixed $value): bool
     {
         return $value === null || is_int($value) || is_float($value) || is_bool($value)

@@ -18,6 +18,17 @@ minor version of `pushinbr/nimbus` it is built for (see
   the entity property: a property whose type only takes null, numbers, booleans, dates or enums
   is left as recorded, any type that takes text, a list or another class is masked, and without
   a declared type a recorded date stays.
+- The masking above covers every field whose property or column name contains `password`,
+  `secret`, `token`, `apikey`, `privatekey` or `credential` (lowercase, without `_` or `-`):
+  `accessToken`, `refresh_token`, `clientSecret`, `webhook_secret`, `apiKey`, `privateKey`,
+  `smtpPassword` and `oauthCredentials` were recorded in clear unless the entity listed them in
+  `auditMask()` (CWE-532). Dates and numbers under those names (`tokenExpiresAt`, `tokenCount`)
+  are still recorded as they are. Inside a value recorded as JSON (an array or `json` column, a
+  `JsonSerializable`, JSON text), keys named the same way are masked at any depth
+  (`{"smtp":{"password":"***"}}`), and nesting deeper than 32 levels is masked whole. The match
+  is by substring on purpose, so a text `tokenizer` or `secretary` field is masked too
+  (`AuditLog::SECRET_NAME_PARTS`). `audit:scrub` applies both rules to the entries already in
+  the log.
 
 ## 0.8.2 - 2026-12-08
 
