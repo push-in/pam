@@ -35,4 +35,13 @@ that license. This repository is licensed under Apache-2.0 from this change
 forward. Third-party dependencies and bundled notices remain governed by their
 own licenses.
 
+Every release archive bundles third-party software (PHP, OpenSSL, ICU, libcurl,
+libxml2 and the other libraries PHP and its extensions use). Each archive lists
+what it contains, with the version, the SPDX license expression and the full
+license text, in `THIRD-PARTY-NOTICES` at its root and in
+`share/pam/THIRD-PARTY-NOTICES`; `pam --version --verbose` prints the path of
+the installed copy. The build writes that file from `c/tools/third-party.tsv`
+(`scripts/third-party-notices.sh`) and fails when it uses a component the list
+does not cover.
+
 This document is not legal advice.
