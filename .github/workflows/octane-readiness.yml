@@ -33,14 +33,7 @@ jobs:
     name: Readiness (${{ github.event.inputs.stages || 'suite matrix ecosystem' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    # Laravel publishes one advisory per fix with each branch's fixed release joined
-    # by `|` (`<12.76.0|<13.46.0`, since 2026-12-02), and Composer reads that as one
-    # open range; GHSA-5wcm-3v2w-8362 and GHSA-78fx-h6xr-vch4 match every release.
-    # Blocking would refuse every laravel/framework, so graphs resolved here turn it
-    # off; audits stay (compat/composer-audit-resolved.py). Remove when Packagist
-    # lists one range per branch: docs/compatibility.md.
     env:
-      COMPOSER_NO_BLOCKING: '1'
       READINESS_WORK_DIR: ${{ github.workspace }}/.readiness
       SMOKE_SOFTWARE_GL: '1'   # hosted runners have no GPU
       CHROME_BIN: /usr/bin/google-chrome

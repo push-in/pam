@@ -100,14 +100,7 @@ jobs:
           printf 'PAM_BIN=%s\n' "${launcher}" >>"${GITHUB_ENV}"
       - name: Resolve the Laravel compatibility matrix
         working-directory: compat/laravel-smoke
-        # Laravel publishes one advisory per fix with each branch's fixed release joined
-        # by `|` (`<12.76.0|<13.46.0`, since 2026-12-02), and Composer reads that as one
-        # open range; GHSA-5wcm-3v2w-8362 and GHSA-78fx-h6xr-vch4 match every release.
-        # Blocking would refuse every laravel/framework, so graphs resolved here turn it
-        # off; audits stay (compat/composer-audit-resolved.py). Remove when Packagist
-        # lists one range per branch: docs/compatibility.md.
         env:
-          COMPOSER_NO_BLOCKING: '1'
           LARAVEL_VERSION: ${{ matrix.laravel }}
         run: |
           composer require "laravel/framework:^${LARAVEL_VERSION}" \

@@ -109,7 +109,6 @@ jobs:
             tests.test_doctor_workflow \
             tests.test_support_workflow \
             tests.test_ci_path_filters \
-            tests.test_composer_audit_resolved \
             tests.test_android_runtime_bundle \
             tests.test_changelog_release \
             tests.test_cli_catalog_contract \
