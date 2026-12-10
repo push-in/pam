@@ -42,7 +42,7 @@
         "pushinbr/nimbus-broadcasting": "Event broadcasting: PAM sockets, Pusher protocol, Redis (Nimbus\\Broadcasting).",
         "pushinbr/nimbus-notifications-push": "APNs and FCM notification channel (Nimbus\\Notifications\\Push).",
         "pushinbr/nimbus-notifications-webhook": "Signed webhook notification channel (Nimbus\\Notifications\\Webhook).",
-        "pushinbr/nimbus-openapi": "OpenAPI documents and typed clients from the routes (Nimbus\\OpenApi).",
+        "pushinbr/nimbus-openapi": "OpenAPI documents and minimal client stubs from the routes (Nimbus\\OpenApi).",
         "pushinbr/nimbus-otel": "OpenTelemetry traces and metrics (Nimbus\\Telemetry).",
         "pushinbr/nimbus-permission": "Roles and permissions with teams, Gate hook and role:/permission: middleware (Nimbus\\Permission).",
         "pushinbr/nimbus-profiler": "Request profiler and debug panel (Nimbus\\Profiler).",

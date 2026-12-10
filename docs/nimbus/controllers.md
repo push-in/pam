@@ -58,13 +58,27 @@ Parâmetros da action, em ordem de resolução: parâmetros de rota com o mesmo 
 
 ## Parâmetros de rota
 
-Um parâmetro escalar com o mesmo nome do segmento recebe o valor da URL como string:
+Um parâmetro com o mesmo nome do segmento recebe o valor da URL. Com tipo `string`, `mixed`, união ou sem tipo, ele chega como string. Com `int`, `float`, `bool` ou um enum com valor (`BackedEnum`), ele chega convertido:
 
 ```php
-$router->get('orders/{code}', [OrderController::class, 'show']);
+$router->get('orders/{id}', [OrderController::class, 'show']);
+$router->get('orders/status/{status}', [OrderController::class, 'byStatus']);
 
-public function show(string $code): Response { ... }
+public function show(int $id): Response { ... }
+
+public function byStatus(OrderStatus $status): Response { ... } // enum OrderStatus: string
 ```
+
+Segmento que o tipo não aceita responde 404 (problema `not-found`), sem chamar a action:
+
+| Tipo | Converte | Responde 404 |
+|---|---|---|
+| `int` | só a forma canônica: `42`, `-7`, `0` | `abc`, `+42`, `-0`, `042`, `1e3`, `0x1A`, fora do intervalo de `int` |
+| `float` | `1.5`, `42`, `1e3` (`FILTER_VALIDATE_FLOAT`) | `1,5`, `INF` |
+| `bool` | `1`, `true`, `on`, `yes` e `0`, `false`, `off`, `no` (`FILTER_VALIDATE_BOOL`) | qualquer outro valor |
+| `BackedEnum` | o valor de um caso, por `tryFrom()` (`3` num enum de `int`, `shipped` num de `string`) | valor sem caso; num enum de `int`, o que o `int` recusa (`+3`, `03`) |
+
+Segmento com espaço no começo ou no fim nunca converte. O `int` aceita uma grafia só por número para que duas URLs nunca cheguem ao mesmo id: o `can('ability', 'id')` com nome de parâmetro sem `bindRoute()` passa à policy o segmento cru, e com `+1` ou `01` a policy veria um texto diferente do `1` que a action recebe. Para recusar o segmento já no roteamento, use `->where('id', RouteConstraint::Integer)`. Para buscar o enum de outro jeito (por exemplo, sem diferenciar maiúsculas), registre `bindRoute()` para a classe, que vale antes do `tryFrom()`.
 
 Um parâmetro tipado com uma classe é convertido em objeto por `bindRoute()` no container ou pela interface `Nimbus\Routing\RouteBindable`:
 

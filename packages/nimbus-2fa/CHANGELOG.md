@@ -6,6 +6,43 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- Passkeys and Android restore keys no longer stand in for each other. `webauthn_credentials`
+  gets a `kind` column (`passkey` or `restore`), and a `Passkeys` instance only registers,
+  lists, deletes and accepts credentials of its kind; its ceremonies do not finish on the other
+  kind either. Before, every credential of the table was a passkey: a restore key (signed
+  without user verification, kept in the device's cloud backup) completed a two-factor login
+  when the passkeys accepted the app's origin, and a second-factor passkey signed in without a
+  password on a restore endpoint built with the same `Passkeys`. `TwoFactorLogin` refuses a
+  restore-key instance. Any `restore` instance, the constructor's included, accepts only
+  Android app origins and asks for no user verification: a restore key never signs in from a
+  web origin.
+
+### Added
+
+- `Passkeys::forRestoreKeys()`: the restore keys of Android's Restore Credentials
+  (`pushinbr/pam-native-credentials`), accepted only from Android app origins
+  (`android:apk-key-hash:…`) and with `userVerification: discouraged`. `Passkeys::kind()`,
+  `Passkeys::KIND_PASSKEY`, `Passkeys::KIND_RESTORE`, and an optional `kind` constructor
+  argument (`passkey` by default).
+- `Passkeys::deleteAll($subject)`: deletes the subject's credentials of the instance's kind
+  (restore keys on a sign-out everywhere or a password reset), and
+  `TwoFactorStore::deleteWebauthnCredentials($subject, $kind)` for one kind or all.
+- `TwoFactorStore::hasCredentialKind()`: whether `webauthn_credentials` has the `kind` column.
+
+### Upgrade
+
+- Publish and run the new migration:
+  `$migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);`
+  then `$migrations->migrate()`. It is required for restore keys and recommended for everyone
+  else. Existing credentials become `passkey` and keep working. Without it, passkeys (sign-in and
+  second factor) work as in 0.8.4, and a restore-key instance throws `\LogicException` from its
+  ceremonies instead of storing a restore key that the table could not tell from a passkey. A
+  running worker sees the column once the migration has run. Rolling it back deletes the restore
+  keys (0.8 has none, and they would come back as passkeys); devices register new ones at their
+  next sign-in.
+
 ## 0.8.4 - 2026-12-10
 
 ### Security

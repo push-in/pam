@@ -19,7 +19,7 @@ lifecycle and diagnostics. Composer owns every optional application feature.
 | `pushinbr/nimbus-broadcasting` | Event broadcasting for Nimbus: PAM sockets, Pusher protocol (Pusher, Soketi, Reverb) and Redis drivers. |
 | `pushinbr/nimbus-notifications-push` | APNs and FCM push notification channel for Nimbus notifications. |
 | `pushinbr/nimbus-notifications-webhook` | Signed webhook notification channel for Nimbus notifications. |
-| `pushinbr/nimbus-openapi` | OpenAPI 3.1 document, typed clients and compatibility checks generated from Nimbus routes. |
+| `pushinbr/nimbus-openapi` | OpenAPI 3.1 document, minimal client stubs and compatibility checks generated from Nimbus routes. |
 | `pushinbr/nimbus-otel` | OpenTelemetry traces and metrics for Nimbus requests, queries, jobs and HTTP calls. |
 | `pushinbr/nimbus-profiler` | Request profiler and development debug panel for Nimbus. |
 | `pushinbr/nimbus-redis` | Redis connections and the Redis drivers of Nimbus: cache, locks, sessions, rate limits, idempotency, queue and scheduler lock. |

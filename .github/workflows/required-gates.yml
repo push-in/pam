@@ -20,6 +20,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # A pull request's merge commit and its first parent, the base branch,
+          # for the changelog check below.
+          fetch-depth: 2
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
@@ -38,6 +42,17 @@ jobs:
           runtime-builder/ios/test-fetch.sh
       - name: Check the documentation links
         run: python3 scripts/check-docs.py
+      - name: Check the changelog fragments
+        run: |
+          python3 scripts/changelog-release.py --check
+          for package in packages/*/; do
+            if [ -d "${package}changelog.d" ]; then python3 scripts/changelog-release.py --check --dir "${package}"; fi
+          done
+      - name: New changelog entries go in changelog.d
+        # An entry on top of ## Unreleased makes every other open pull request
+        # conflict; a fragment never does (changelog.d/README.md).
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/changelog-release.py --no-new-entries HEAD^1
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh

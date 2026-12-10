@@ -21,6 +21,12 @@ on:
       - 'docs/contracts/**'
       - 'docs/schemas/**'
 
+concurrency:
+  # A new push to a pull request supersedes the run of the previous head; every
+  # push to main keeps its own run (the main CI after each merge is the net).
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -103,7 +109,9 @@ jobs:
             tests.test_doctor_workflow \
             tests.test_support_workflow \
             tests.test_ci_path_filters \
+            tests.test_composer_audit_resolved \
             tests.test_android_runtime_bundle \
+            tests.test_changelog_release \
             tests.test_cli_catalog_contract \
             tests.test_control_plane_diagnostics_contract \
             tests.test_native_plugin_conformance \
