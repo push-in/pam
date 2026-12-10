@@ -262,11 +262,18 @@ O `pushinbr/pam-octane` registra o `beforeFork` que fecha as conexões de banco
 
 O Pam volta sozinho ao fork pré-boot, com uma linha
 `pam: post-boot zygote disabled (<motivo>); falling back to pre-boot forking`,
-quando o boot da aplicação falha ou sai com status diferente de zero, quando o
-script não inicia um servidor HTTP, quando um hook `beforeFork` lança exceção,
+quando o script não inicia um servidor HTTP, quando um hook `beforeFork` lança exceção,
 quando o processo tem mais de uma thread depois do boot, quando o boot deixou
 conexões ou pipes abertos sem `PAM_PREFORK_BOOT=app` e quando há pools de
 runtime (`--pool`), que inicializam um runtime por pool.
+
+Um boot que lança exceção, tem erro fatal ou sai com status diferente de zero
+é erro da aplicação, e não motivo de fallback: o erro aparece uma vez, e o
+`pam start` para com o código 70 (`PAM-E004 ... the application failed while
+booting`), sem bootar a aplicação de novo em cada worker. Num `SIGHUP`, a
+geração em uso continua atendendo. Uma aplicação que só consegue bootar dentro
+de um worker (que depende de `PAM_WORKER_ID` no boot, por exemplo) usa
+`PAM_PREFORK_BOOT=engine`.
 
 Medido (build release, Laravel 12 + Octane, MySQL 8.4 e Redis 7 em containers,
 Intel Core Ultra 9 185H):

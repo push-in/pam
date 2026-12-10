@@ -621,6 +621,8 @@ typedef struct zygote {
     int status;
     bool disconnected;
     bool fallback;
+    bool boot_failed; /* PAMC_Z_BOOT_FAILED: the application's boot failed */
+    int boot_status;
     bool forked_once;
     bool reply;
     bool reply_failed;
@@ -681,6 +683,8 @@ static size_t poll_capacity;
 static bool stop_requested;
 static bool reload_requested;
 static char fatal_error[512];
+/* The application failed while booting: PAM-E004 points to its own error. */
+static bool application_boot_failed;
 
 static struct {
     bool enabled;
@@ -912,6 +916,10 @@ static void zygote_read(zygote *z)
         switch (message.type) {
         case PAMC_Z_FALLBACK:
             z->fallback = true;
+            break;
+        case PAMC_Z_BOOT_FAILED:
+            z->boot_failed = true;
+            z->boot_status = message.value;
             break;
         case PAMC_Z_SPAWNED:
             z->reply = true;
@@ -1319,6 +1327,13 @@ static bool spawn_from_zygote(zygote **slot, worker *w, const pamc_worker_spec *
                 fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
                 return true;
             }
+            if (z->boot_failed) {
+                snprintf(error, size, "the application failed while booting (exit status %d); see the error above",
+                         z->boot_status);
+                application_boot_failed = true;
+                close(pair[0]);
+                return false;
+            }
             if (z->fallback) {
                 close(pair[0]);
                 zygote *engine = zygote_start(z->generation, false, error, size);
@@ -1597,8 +1612,11 @@ static bool wait_generation_ready(char *error, size_t size)
             if (w->exited) {
                 char status[64];
                 describe(w->status, status, sizeof status);
-                snprintf(error, size, "worker %u generation %llu exited before readiness with %s", w->id,
-                         (unsigned long long) w->generation, status);
+                bool php_failed = WIFEXITED(w->status) && WEXITSTATUS(w->status) == PAMC_PHP_FAILURE_STATUS;
+                snprintf(error, size, "worker %u generation %llu exited before readiness with %s%s", w->id,
+                         (unsigned long long) w->generation, status,
+                         php_failed ? "; the application failed while booting, see the error above" : "");
+                application_boot_failed = application_boot_failed || php_failed;
                 return false;
             }
             ready += w->ready ? 1 : 0;
@@ -2264,7 +2282,10 @@ static int run_master(void)
         registry_clear();
         shutdown_cluster();
         /* SIGTERM/SIGINT during startup is a clean stop, not a failure */
-        status = stop_requested ? 0 : pamc_fail(PAMC_E_CLUSTER, "%s", error);
+        status = stop_requested ? 0
+                 : application_boot_failed
+                     ? pamc_fail_with(PAMC_E_CLUSTER, PAMC_APPLICATION_BOOT_REMEDIATION, "%s", error)
+                     : pamc_fail(PAMC_E_CLUSTER, "%s", error);
         goto done;
     }
     promote_staged();

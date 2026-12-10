@@ -255,7 +255,14 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
             if (!ready[i]) {
                 char described[64];
                 pamc_cluster_describe_status(status, described, sizeof described);
-                failed = pamc_fail(PAMC_E_CLUSTER, "worker %u exited before readiness with %s", i + 1, described);
+                if (WIFEXITED(status) && WEXITSTATUS(status) == PAMC_PHP_FAILURE_STATUS) {
+                    failed = pamc_fail_with(PAMC_E_CLUSTER, PAMC_APPLICATION_BOOT_REMEDIATION,
+                                            "worker %u exited before readiness with %s; the application failed while "
+                                            "booting, see the error above",
+                                            i + 1, described);
+                } else {
+                    failed = pamc_fail(PAMC_E_CLUSTER, "worker %u exited before readiness with %s", i + 1, described);
+                }
                 supervisor_stop = 1;
                 break;
             }

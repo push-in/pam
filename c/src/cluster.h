@@ -67,6 +67,9 @@ enum pamc_zygote_message_type {
     PAMC_Z_SPAWNED,    /* zygote -> master: pid */
     PAMC_Z_FAILED,     /* zygote -> master: text */
     PAMC_Z_EXITED,     /* zygote -> master: pid, value = wait status */
+    PAMC_Z_BOOT_FAILED, /* zygote -> master: the application's boot failed (value = its exit
+                         * status, already reported on stderr): booting it again in every
+                         * worker would only repeat the error, so the master stops */
 };
 
 typedef struct pamc_zygote_message {
@@ -122,6 +125,11 @@ ssize_t pamc_cluster_receive(int socket, void *message, size_t length, int *fd, 
 void pamc_cluster_close_descriptors(const int *keep, int count);
 /* "exit status: N" / "signal: N (SIGNAME)" like Rust's ExitStatus. */
 void pamc_cluster_describe_status(int status, char *out, size_t size);
+/* PHP's exit status after an uncaught exception or a fatal error. */
+#define PAMC_PHP_FAILURE_STATUS 255
+/* The Fix line of PAM-E004 when the application itself failed while booting. */
+#define PAMC_APPLICATION_BOOT_REMEDIATION "fix the application error printed above, then retry the command"
+
 /*
  * Forking a booted application (the post-boot zygote of `pam start` and the
  * PAM_WORKERS cluster of cluster.c): before the first fork, run the

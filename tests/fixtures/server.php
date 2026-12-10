@@ -590,8 +590,10 @@ if (getenv('PAM_TEST_FORK') === '1') {
     pam_on_fork(static function () use ($forkLog): void {
         file_put_contents($forkLog, 'after:' . getmypid() . ':' . getenv('PAM_WORKER_ID') . "\n", FILE_APPEND | LOCK_EX);
     });
-    if (getenv('PAM_TEST_FORK_FAIL_IN_ZYGOTE') === '1' && getenv('PAM_WORKER_ID') === false) {
-        throw new RuntimeException('Intentional boot failure in the zygote only');
+    // In the zygote only, end the script without a server: a reason to fall
+    // back to pre-boot forking. (A boot that fails is not: it is reported once.)
+    if (getenv('PAM_TEST_FORK_NO_SERVER_IN_ZYGOTE') === '1' && getenv('PAM_WORKER_ID') === false) {
+        return;
     }
     // The post-boot zygote ends its boot only once the test creates this file
     // (its pid is in "<file>.booting" meanwhile): the test can stop the master

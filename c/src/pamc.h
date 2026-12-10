@@ -177,6 +177,9 @@ typedef enum pamc_error_kind {
 
 /* Prints the CLI error envelope (text or JSON) and returns the exit code. */
 int pamc_fail(pamc_error_kind kind, const char *format, ...) __attribute__((format(printf, 2, 3)));
+/* pamc_fail() with another Fix line than the kind's usual one. */
+int pamc_fail_with(pamc_error_kind kind, const char *remediation, const char *format, ...)
+    __attribute__((format(printf, 3, 4)));
 /* Warning codes (PAM-W001...): stable identifiers, like the error kinds. */
 typedef enum pamc_warning_kind {
     PAMC_W_EXTENSION_ISOLATION = 1, /* --php-extension on a pam with every extension built in */

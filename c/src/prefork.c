@@ -1117,9 +1117,13 @@ static void zygote_emit(int channel, uint32_t type, pid_t pid, int value, const 
     }
 }
 
-/* Boots the application in the zygote; false (with the reason) to fall back. */
-static bool boot_application(int channel, char *reason, size_t size)
+/* Boots the application in the zygote; false (with the reason) to fall back,
+ * or with *application_status set to the script's non-zero exit status when
+ * the application itself failed: that is no reason to fall back, each worker
+ * would fail the same way. */
+static bool boot_application(int channel, char *reason, size_t size, int *application_status)
 {
+    *application_status = 0;
     int status = pamc_runtime_load();
     if (status != 0) {
         snprintf(reason, size, "the runtime failed to start: PHP initialization failed with status %d", status);
@@ -1130,6 +1134,7 @@ static bool boot_application(int channel, char *reason, size_t size)
     status = pamc_runtime_execute(boot_plan->script);
     if (status != 0) {
         snprintf(reason, size, "the application boot exited with status %d", status);
+        *application_status = status;
         return false;
     }
     size_t length = 0;
@@ -1237,7 +1242,14 @@ void pamc_zygote_main(const pamc_boot_plan *plan, int channel, uint64_t generati
     bool application = plan->application;
     if (application) {
         char reason[512];
-        if (!boot_application(channel, reason, sizeof reason)) {
+        int application_status = 0;
+        if (!boot_application(channel, reason, sizeof reason, &application_status)) {
+            if (application_status != 0) {
+                /* PHP already printed the error: say it once, from here */
+                fflush(NULL);
+                zygote_emit(channel, PAMC_Z_BOOT_FAILED, 0, application_status, reason);
+                _exit(0); /* never run the half-booted application's shutdown */
+            }
             fprintf(stderr, "pam: post-boot zygote disabled (%s); falling back to pre-boot forking\n", reason);
             fflush(NULL);
             zygote_emit(channel, PAMC_Z_FALLBACK, 0, 0, reason);

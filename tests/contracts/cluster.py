@@ -1197,7 +1197,7 @@ def post_boot_zygote_falls_back_to_pre_boot_forking_with_a_log_line(context):
     cluster = ClusterProcess(
         context, 1000, 2,
         environment={
-            "PAM_PREFORK_BOOT": "app", "PAM_TEST_FORK": "1", "PAM_TEST_FORK_FAIL_IN_ZYGOTE": "1",
+            "PAM_PREFORK_BOOT": "app", "PAM_TEST_FORK": "1", "PAM_TEST_FORK_NO_SERVER_IN_ZYGOTE": "1",
             "PAM_TEST_FORK_LOG": log,
         },
     )
@@ -1209,9 +1209,72 @@ def post_boot_zygote_falls_back_to_pre_boot_forking_with_a_log_line(context):
     cluster.stop()
     # Rust redirected the master's stderr to a file; the Proc log holds it.
     output = cluster.proc.log_tail(1 << 20)
-    ensure("post-boot zygote disabled (the application" in output and "falling back to pre-boot forking" in output,
+    ensure("post-boot zygote disabled (the script did not start an HTTP server)" in output
+           and "falling back to pre-boot forking" in output,
            "master output: %s" % output[-2000:])
     ensure("before:" not in read_file(log), "before-fork hooks ran: %r" % read_file(log))
+
+
+def start_with_a_boot_that_throws(workers):
+    """`pam start` on the fixture whose boot throws (generation 1): exit code and stderr."""
+    require_vendor()
+    code, _, stderr = lib.run_pam(
+        ["start", fixture("server.php"), "--workers", str(workers), "--startup-timeout", "10000"],
+        env={"PAM_TEST_PORT": str(free_port()), "PAM_TEST_FAIL_GENERATION": "1"},
+    )
+    return code, text(stderr)
+
+
+def ensure_the_boot_error_was_reported_once(code, output):
+    eq(code, 70, "exit code; stderr: %s" % output[-2000:])
+    eq(output.count("Uncaught RuntimeException: Intentional startup failure for generation 1"), 1,
+       "the application's error, once: %s" % output[-4000:])
+    ensure("falling back to pre-boot forking" not in output, "fell back: %s" % output[-2000:])
+    ensure("[PAM-E004]" in output and "the application failed while booting" in output
+           and "Fix: fix the application error printed above, then retry the command" in output
+           and "run `pam doctor`" not in output, "PAM-E004: %s" % output[-2000:])
+
+
+@test
+def a_boot_that_throws_is_reported_once_and_not_repeated_in_every_worker(context):
+    """The post-boot zygote ran the application's boot and it threw: the
+    error is the application's, and booting it again in each worker (the
+    fallback, which is for connections and pipes left open) only printed it
+    N + 1 times."""
+    code, output = start_with_a_boot_that_throws(4)
+    ensure_the_boot_error_was_reported_once(code, output)
+    ensure("cannot start worker 1: the application failed while booting (exit status 255)" in output,
+           "zygote report: %s" % output[-2000:])
+
+
+@test
+def a_single_worker_whose_boot_throws_points_to_the_application_error(context):
+    """--workers 1 has no zygote: its worker exits with PHP's 255 before
+    readiness, and PAM-E004 points to the error above, not to `pam doctor`."""
+    code, output = start_with_a_boot_that_throws(1)
+    ensure_the_boot_error_was_reported_once(code, output)
+    ensure("worker 1 generation 1 exited before readiness with exit status: 255; the application failed while "
+           "booting, see the error above" in output, "worker report: %s" % output[-2000:])
+
+
+@test
+def a_reload_whose_boot_throws_keeps_the_generation_without_booting_every_worker(context):
+    cluster = ClusterProcess(context, 1000, 3, failed_generation=2)
+    original = cluster.children()
+    cluster.signal(signal.SIGHUP)
+    deadline = time.monotonic() + 10
+    while "failed readiness; keeping generation 1" not in master_output(cluster):
+        ensure(time.monotonic() < deadline, "no reload failure: %s" % master_output(cluster)[-2000:])
+        time.sleep(0.02)
+    ok, response = cluster.request()
+    ensure(ok, "the healthy generation stopped serving: %s" % short(response))
+    eq(cluster.children(), original, "workers after the failed reload")
+    output = master_output(cluster)
+    eq(output.count("Uncaught RuntimeException: Intentional startup failure for generation 2"), 1,
+       "generation 2 booted once: %s" % output[-4000:])
+    ensure("the application failed while booting (exit status 255)" in output
+           and "falling back to pre-boot forking" not in output, "master output: %s" % output[-2000:])
+    cluster.stop()
 
 
 def boot_peer(context):
