@@ -9,9 +9,9 @@
         "php",
         "skeleton"
     ],
-    "homepage": "https://pamphp.com/packages/nimbus/",
+    "homepage": "https://push-in.github.io/pam-docs/packages/nimbus/",
     "support": {
-        "docs": "https://pamphp.com/packages/nimbus/",
+        "docs": "https://push-in.github.io/pam-docs/packages/nimbus/",
         "issues": "https://github.com/push-in/pam/issues",
         "source": "https://github.com/push-in/nimbus-skeleton"
     },
