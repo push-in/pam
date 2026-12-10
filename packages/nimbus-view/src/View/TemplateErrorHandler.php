@@ -11,17 +11,21 @@ namespace Nimbus\View;
  *           Without it PHP prints the warning against "eval()'d code" and the page renders
  *           with a blank where the value was.
  *
- * The handler is installed around each render and the previous one is restored afterwards.
- * Error handlers are global to the process while PAM runs requests in Fibers, so a template
- * that suspends (a database call) lets other requests run under it: the handler only converts
- * errors raised in a Fiber that is rendering, and passes every other error, the deprecations and
- * the `@`-silenced ones to the previous handler.
+ * One handler is installed when the application boots (`ViewServiceProvider::boot()`), as
+ * Laravel's `HandleExceptions` does, and stays installed: a render only marks that it started
+ * and ended. Error handlers and their stack are global to the process while PAM runs requests in
+ * Fibers, and a template that waits on I/O lets other requests run in between, so pushing and
+ * popping a handler per render would pop another request's handler, or leave its own on top,
+ * whenever those requests use set_error_handler()/restore_error_handler() around their own I/O.
  *
- * The handler stack is global too: while a template is suspended, another request can push its
- * own handler (a library that wraps an I/O call in set_error_handler()). A render that ends then
- * only pops its handler when it is on top; otherwise popping would remove the other request's
- * handler. The handler left below stays inert (it converts nothing outside a render) and is
- * popped as soon as it is on top again, at the end of this or a later render.
+ * The handler only converts errors raised in a Fiber that is rendering, and passes every other
+ * error, the deprecations and the `@`-silenced ones to the handler that was on top when it was
+ * installed. A handler installed after it (an error tracker) sees the errors first: when it
+ * reports an error as handled without calling the previous handler, nothing is converted.
+ *
+ * Without the provider (a ViewFactory used on its own, a CLI script), a render outside any Fiber
+ * pushes the handler for its own duration and pops it when it is still on top; a render in a
+ * Fiber without the provider converts nothing.
  */
 final class TemplateErrorHandler
 {
@@ -33,11 +37,23 @@ final class TemplateErrorHandler
     /** @var \WeakMap<object, int>|null renders in progress per Fiber */
     private static ?\WeakMap $fibers = null;
 
-    /** @var \WeakMap<object, true>|null handlers of ended renders still on the stack, under another handler */
-    private static ?\WeakMap $leftOver = null;
+    /** @var \WeakMap<object, true>|null the handlers this class created */
+    private static ?\WeakMap $handlers = null;
 
     /** Renders in progress outside any Fiber. */
     private static int $main = 0;
+
+    /**
+     * Makes this class's handler the one on top of the error handler stack, unless it already is.
+     * Called when the application boots; a second boot, or a test runner that restored the stack
+     * it saw before the test (PHPUnit 11), gets the handler back on top.
+     */
+    public static function install(): void
+    {
+        if (!self::installed()) {
+            self::push();
+        }
+    }
 
     /**
      * @template T
@@ -46,8 +62,27 @@ final class TemplateErrorHandler
      */
     public static function during(\Closure $render): mixed
     {
-        self::popLeftOver();
+        $pushed = \Fiber::getCurrent() === null && !self::installed() ? self::push() : null;
         self::enter();
+        try {
+            return $render();
+        } finally {
+            self::leave();
+            if ($pushed !== null && self::current() === $pushed) {
+                restore_error_handler();
+            }
+        }
+    }
+
+    /** Whether the handler on top of the stack is one of this class's. */
+    private static function installed(): bool
+    {
+        $current = self::current();
+        return $current instanceof \Closure && isset(self::handlers()[$current]);
+    }
+
+    private static function push(): \Closure
+    {
         /** @var callable|null $previous set right below, once the handler is installed */
         $previous = null;
         $handler = static function (int $severity, string $message, string $file = '', int $line = 0) use (&$previous): bool {
@@ -56,18 +91,9 @@ final class TemplateErrorHandler
             }
             return is_callable($previous) ? (bool) $previous($severity, $message, $file, $line) : false;
         };
+        self::handlers()[$handler] = true;
         $previous = set_error_handler($handler);
-        try {
-            return $render();
-        } finally {
-            self::leave();
-            if (self::current() === $handler) {
-                restore_error_handler();
-            } else {
-                self::leftOver()[$handler] = true;
-            }
-            self::popLeftOver();
-        }
+        return $handler;
     }
 
     /** The handler on top of the stack, read without changing it. */
@@ -78,25 +104,15 @@ final class TemplateErrorHandler
         return $current;
     }
 
-    /** Pops the handlers of ended renders that other handlers kept off the top until now. */
-    private static function popLeftOver(): void
-    {
-        $leftOver = self::leftOver();
-        while (($current = self::current()) instanceof \Closure && isset($leftOver[$current])) {
-            unset($leftOver[$current]);
-            restore_error_handler();
-        }
-    }
-
     /** @return \WeakMap<object, true> */
-    private static function leftOver(): \WeakMap
+    private static function handlers(): \WeakMap
     {
-        if (self::$leftOver === null) {
-            /** @var \WeakMap<object, true> $leftOver */
-            $leftOver = new \WeakMap();
-            self::$leftOver = $leftOver;
+        if (self::$handlers === null) {
+            /** @var \WeakMap<object, true> $handlers */
+            $handlers = new \WeakMap();
+            self::$handlers = $handlers;
         }
-        return self::$leftOver;
+        return self::$handlers;
     }
 
     private static function enter(): void

@@ -28,6 +28,9 @@ final class TemplateWarningsTest extends TestCase
 
     private \Closure $handler;
 
+    /** The error handler on top of the stack before the test. */
+    private mixed $before = null;
+
     /** @var list<array{int, string}> what the handler installed by the test received */
     private array $received = [];
 
@@ -46,12 +49,16 @@ final class TemplateWarningsTest extends TestCase
             $this->received[] = [$severity, $message];
             return true;
         };
+        $this->before = $this->topHandler();
         set_error_handler($this->handler);
     }
 
     protected function tearDown(): void
     {
-        restore_error_handler();
+        // The test's handler and what install() put on top of it.
+        while (($top = $this->topHandler()) !== null && $top !== $this->before) {
+            restore_error_handler();
+        }
         foreach (glob($this->directory . '/products/*') ?: [] as $file) {
             unlink($file);
         }
@@ -86,7 +93,7 @@ final class TemplateWarningsTest extends TestCase
         self::assertSame(2, $error->templateLine);
     }
 
-    public function testThePreviousHandlerIsRestoredAfterEachRender(): void
+    public function testWithoutTheProviderARenderLeavesTheHandlerStackAsItWas(): void
     {
         $views = new ViewFactory($this->directory);
         self::assertSame("<p>Ana</p>\n", $views->render('products.fine', ['name' => 'Ana']));
@@ -94,7 +101,7 @@ final class TemplateWarningsTest extends TestCase
 
         trigger_error('after the renders', E_USER_WARNING);
         self::assertSame([[E_USER_WARNING, 'after the renders']], $this->received, 'The test handler is active again.');
-        $this->assertTopHandlerIsTheTestHandler();
+        $this->assertTopHandlerIs($this->handler);
     }
 
     public function testSilencedAndDeprecatedErrorsAreNotConverted(): void
@@ -113,12 +120,74 @@ final class TemplateWarningsTest extends TestCase
         );
     }
 
+    public function testInstallPutsOneHandlerOnTopAndPassesOtherErrorsOn(): void
+    {
+        TemplateErrorHandler::install();
+        $installed = $this->topHandler();
+        self::assertNotSame($this->handler, $installed);
+        TemplateErrorHandler::install();
+        self::assertSame($installed, $this->topHandler(), 'A second boot does not stack another handler.');
+
+        self::assertSame("<p>Ana</p>\n", (new ViewFactory($this->directory))->render('products.fine', ['name' => 'Ana']));
+        $this->renderError('products.broken');
+        self::assertSame($installed, $this->topHandler(), 'A render neither pushes nor pops.');
+
+        trigger_error('outside any render', E_USER_WARNING);
+        @trigger_error('silenced', E_USER_WARNING);
+        trigger_error('old API', E_USER_DEPRECATED);
+        self::assertSame(
+            [[E_USER_WARNING, 'outside any render'], [E_USER_WARNING, 'silenced'], [E_USER_DEPRECATED, 'old API']],
+            $this->received,
+            'Errors outside a render, @-silenced ones and deprecations reach the previous handler unchanged.',
+        );
+    }
+
+    /** PHPUnit 11 restores the handler stack it saw before each test: the next boot reinstalls. */
+    public function testInstallPutsTheHandlerBackOnceSomethingRemovedIt(): void
+    {
+        TemplateErrorHandler::install();
+        restore_error_handler();
+        $this->assertTopHandlerIs($this->handler);
+
+        TemplateErrorHandler::install();
+        self::assertNotSame($this->handler, $this->topHandler());
+        $error = $this->renderErrorIn(new \Fiber(fn (): ViewException => $this->renderError('products.broken')));
+        self::assertSame(2, $error->templateLine);
+    }
+
+    /**
+     * A handler installed after boot (an error tracker) sees the errors first. When it calls the
+     * previous handler, as Monolog and Sentry do by default, the warning is still converted; when
+     * it reports the error as handled by itself, it is not.
+     */
+    public function testAHandlerInstalledAfterBootDecidesWhetherWarningsAreConverted(): void
+    {
+        TemplateErrorHandler::install();
+        $seen = [];
+        $previous = set_error_handler(static function (int $severity, string $message, string $file = '', int $line = 0) use (&$seen, &$previous): bool {
+            $seen[] = $message;
+            return is_callable($previous) ? (bool) $previous($severity, $message, $file, $line) : false;
+        });
+        // Requests render in Fibers under PAM.
+        self::assertSame(2, $this->renderErrorIn(new \Fiber(fn (): ViewException => $this->renderError('products.broken')))->templateLine);
+        self::assertSame(['Undefined variable $undefinedVar'], $seen);
+        restore_error_handler();
+
+        set_error_handler(static fn (): bool => true);
+        $views = new ViewFactory($this->directory);
+        $request = new \Fiber(static fn (): string => $views->render('products.broken'));
+        $request->start();
+        self::assertSame("<p>line1</p>\n<p></p>\n", $request->getReturn());
+        restore_error_handler();
+    }
+
     /**
      * Under PAM a template that suspends its Fiber (a database call) lets other requests run
-     * while its handler is installed: their warnings are theirs, not the template's.
+     * while it renders: their warnings are theirs, not the template's.
      */
     public function testAnotherFiberIsNotAffectedWhileATemplateIsSuspended(): void
     {
+        TemplateErrorHandler::install();
         $views = new ViewFactory($this->directory);
         $request = new \Fiber(static fn (): string => $views->render('products.suspends', [
             'suspend' => static function (): string {
@@ -146,12 +215,14 @@ final class TemplateWarningsTest extends TestCase
         $request->resume();
         self::assertSame("<p>resumed</p>\n<p>Ana</p>\n", $request->getReturn());
         trigger_error('after the render', E_USER_WARNING);
-        self::assertCount(3, $this->received, 'The previous handler is active again.');
+        self::assertCount(3, $this->received);
     }
 
     /** Two requests that render and suspend in turn: each keeps its own warnings converted. */
     public function testInterleavedRendersEachConvertTheirOwnWarnings(): void
     {
+        TemplateErrorHandler::install();
+        $installed = $this->topHandler();
         $views = new ViewFactory($this->directory);
         $render = static fn (mixed $after): \Fiber => new \Fiber(static fn (): string => $views->render('products.suspends', [
             'suspend' => static function (): string {
@@ -176,17 +247,19 @@ final class TemplateWarningsTest extends TestCase
         self::assertSame("<p>resumed</p>\n<p>Bia</p>\n", $second->getReturn());
 
         trigger_error('after both renders', E_USER_WARNING);
-        self::assertSame([[E_USER_WARNING, 'after both renders']], $this->received, 'The handler stack is back to the test handler.');
-        $this->assertTopHandlerIsTheTestHandler();
+        self::assertSame([[E_USER_WARNING, 'after both renders']], $this->received);
+        self::assertSame($installed, $this->topHandler());
     }
 
     /**
-     * Another request pushes its own handler while a template is suspended (a library that wraps
-     * an I/O call in set_error_handler()). The render that ends meanwhile must not pop that
-     * handler; its own is popped once it is on top again.
+     * Order 1 (SEG): a render suspends, another request pushes its own handler around an I/O call
+     * and suspends, the render ends, then the other request warns. Its handler gets its warning,
+     * and the stack is untouched by the render.
      */
     public function testARenderThatEndsUnderAnotherRequestsHandlerLeavesItInPlace(): void
     {
+        TemplateErrorHandler::install();
+        $installed = $this->topHandler();
         $views = new ViewFactory($this->directory);
         $request = new \Fiber(static fn (): string => $views->render('products.suspends', [
             'suspend' => static function (): string {
@@ -214,19 +287,93 @@ final class TemplateWarningsTest extends TestCase
 
         self::assertSame(['warning of the other request'], $other, 'The other request kept its handler.');
         self::assertSame([], $this->received);
-        // The handler of the ended render surfaced after the other one was restored; the next
-        // render pops it, and the stack is back to the test's handler.
-        self::assertSame("<p>Bia</p>\n", $views->render('products.fine', ['name' => 'Bia']));
+        self::assertSame($installed, $this->topHandler());
         trigger_error('after everything', E_USER_WARNING);
         self::assertSame([[E_USER_WARNING, 'after everything']], $this->received);
-        $this->assertTopHandlerIsTheTestHandler();
+        self::assertSame(2, $this->renderErrorIn(new \Fiber(fn (): ViewException => $this->renderError('products.broken')))->templateLine);
     }
 
-    private function assertTopHandlerIsTheTestHandler(): void
+    /**
+     * Order 2 (QA): another request pushes its handler and suspends, a render starts and
+     * suspends, the other request restores its handler, then the render warns. The other
+     * request's restore_error_handler() pops its own handler, the render's warning is converted,
+     * and nothing of that request stays installed for the next ones.
+     */
+    public function testAnotherRequestRestoringItsHandlerDuringARenderPopsItsOwn(): void
+    {
+        TemplateErrorHandler::install();
+        $installed = $this->topHandler();
+        $other = [];
+        $library = new \Fiber(static function () use (&$other): void {
+            set_error_handler(static function (int $severity, string $message) use (&$other): bool {
+                $other[] = $message;
+                return true;
+            });
+            \Fiber::suspend();
+            restore_error_handler();
+        });
+        $views = new ViewFactory($this->directory);
+        $request = new \Fiber(static fn (): string => $views->render('products.suspends', [
+            'suspend' => static function (): string {
+                \Fiber::suspend();
+                return 'resumed';
+            },
+            'after' => null,
+        ]));
+
+        $library->start();
+        $request->start();
+        $library->resume();
+        self::assertSame($installed, $this->topHandler(), 'The other request popped its own handler.');
+        try {
+            $request->resume();
+            self::fail('Reading a property of null must fail the render.');
+        } catch (ViewException $error) {
+            self::assertSame(2, $error->templateLine);
+        }
+
+        trigger_error('later warning, outside any render', E_USER_WARNING);
+        $next = new \Fiber(static function (): void {
+            trigger_error('warning of another request', E_USER_WARNING);
+        });
+        $next->start();
+        self::assertSame([], $other, 'The other request\'s handler is gone for good.');
+        self::assertSame(
+            [[E_USER_WARNING, 'later warning, outside any render'], [E_USER_WARNING, 'warning of another request']],
+            $this->received,
+        );
+        self::assertSame($installed, $this->topHandler());
+    }
+
+    /** Without the provider nothing is installed for renders in Fibers, which then convert nothing. */
+    public function testWithoutTheProviderARenderInAFiberConvertsNothing(): void
+    {
+        $views = new ViewFactory($this->directory);
+        $request = new \Fiber(static fn (): string => $views->render('products.broken'));
+        $request->start();
+
+        self::assertSame("<p>line1</p>\n<p></p>\n", $request->getReturn());
+        self::assertCount(2, $this->received);
+        $this->assertTopHandlerIs($this->handler);
+    }
+
+    private function topHandler(): mixed
     {
         $top = set_error_handler(null);
         restore_error_handler();
-        self::assertSame($this->handler, $top, 'No handler of nimbus-view is left on top of the test handler.');
+        return $top;
+    }
+
+    private function assertTopHandlerIs(mixed $handler): void
+    {
+        self::assertSame($handler, $this->topHandler(), 'No handler of nimbus-view is left on top.');
+    }
+
+    /** @param \Fiber<mixed, mixed, ViewException, mixed> $fiber */
+    private function renderErrorIn(\Fiber $fiber): ViewException
+    {
+        $fiber->start();
+        return $fiber->getReturn();
     }
 
     public function testTheCardReproAnswers500InsteadOfABlank200(): void
