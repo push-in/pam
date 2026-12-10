@@ -59,6 +59,25 @@ Route::get('/inertia-contract', static fn () => Inertia::render('Compatibility',
     'message' => 'inertia-compatible',
 ]));
 
+// The middleware shares `flash` with the visitor who has one; the provider
+// shared `app` at boot (push-in/pam-team#250).
+Route::get('/inertia/flash', static fn () => redirect('/inertia/page')->with('status', 'saved-by-alice'));
+
+Route::get('/inertia/page', static fn () => Inertia::render('Shared'))
+    ->middleware(PamLaravelInertiaMiddleware::class);
+
+// The toaster was made at boot with the factory (push-in/pam-team#250).
+Route::get('/inertia/toast', static function () {
+    app(PamLaravelToaster::class)->success('toast-for-dave');
+
+    return Inertia::render('Shared');
+})->middleware(PamLaravelInertiaMiddleware::class);
+
+Route::get('/inertia/without-ssr', static fn (): array => [
+    'excluded' => (new ReflectionProperty(\Inertia\Ssr\HttpGateway::class, 'except'))
+        ->getValue(app(\Inertia\Ssr\HttpGateway::class)),
+])->middleware(PamLaravelSsrMiddleware::class);
+
 Route::get('/livewire-contract', static fn () => response(Blade::render(
     '<livewire:pam-laravel-compatibility />',
 )));
