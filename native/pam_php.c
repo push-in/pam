@@ -10,6 +10,7 @@
 
 #include "pam.h"
 
+#include <errno.h>
 #include <stdbool.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -709,6 +710,49 @@ static void pam_ini_defaults(HashTable *configuration_hash)
     zend_hash_str_update(configuration_hash, "date.timezone", sizeof("date.timezone") - 1, &value);
 }
 
+#ifndef PHP_WIN32
+/* error_log() with no error_log ini, and every log line of the runtime
+ * (Pam\Observability\Telemetry): one write(2) per line. The embed SAPI's
+ * fprintf(stderr, "%s\n") goes out in pieces on an unbuffered stderr (128
+ * bytes with glibc), and the workers of `pam start` share that stderr: lines
+ * written at the same time interleaved, and a log collector lost the JSON
+ * records (push-in/pam-team#233). A line up to PIPE_BUF (4096 bytes with its
+ * newline) is atomic on a pipe (systemd, Docker); on a file, every write is. */
+static void pam_write_stderr(const char *data, size_t length)
+{
+    for (size_t written = 0; written < length;) {
+        ssize_t sent = write(STDERR_FILENO, data + written, length - written);
+        if (sent < 0 && errno == EINTR) {
+            continue;
+        }
+        if (sent <= 0) {
+            return;
+        }
+        written += (size_t) sent;
+    }
+}
+
+static void pam_log_message(const char *message, int syslog_type)
+{
+    (void) syslog_type;
+    size_t length = strlen(message);
+    char stack[4096];
+    char *line = length < sizeof(stack) ? stack : malloc(length + 1);
+    if (line == NULL) {
+        /* out of memory: the line in two writes rather than none */
+        pam_write_stderr(message, length);
+        pam_write_stderr("\n", 1);
+        return;
+    }
+    memcpy(line, message, length);
+    line[length] = '\n';
+    pam_write_stderr(line, length + 1);
+    if (line != stack) {
+        free(line);
+    }
+}
+#endif
+
 static int pam_embed_init(int argc, char **argv)
 {
     static const char defaults[] =
@@ -745,6 +789,9 @@ static int pam_embed_init(int argc, char **argv)
     pam_ini_entries[defaults_length + overrides_length] = '\0';
     php_embed_module.ini_entries = pam_ini_entries;
     php_embed_module.ini_defaults = pam_ini_defaults;
+#ifndef PHP_WIN32
+    php_embed_module.log_message = pam_log_message;
+#endif
     /* `pam -n`: like the PHP CLI, skip php.ini discovery (the compiled-in
      * prefix path, PHPRC and the scan directory) while keeping -d entries. */
     const char *ignore_ini = getenv("PAM_INI_IGNORE");
