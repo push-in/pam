@@ -17,6 +17,7 @@ C-core adaptations, each kept as close to the Rust harness as possible:
   the worker and process identity of a response are both its PID.
 """
 
+import json
 import os
 import re
 import shutil
@@ -442,9 +443,17 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
     # must answer it while it drains, although the connection's idle limit
     # (headerReadTimeoutMs, 100 ms in the fixture) passed meanwhile: the idle
     # timer used to close the connection with the request unread, and the
-    # client got a reset.
-    # /block sleeps, and the master's SIGTERM ends the sleep.
-    for stuck in ("/block",):
+    # client got a reset. The timeout reached the stuck code, so the answer is
+    # 503 with Retry-After, and the client retries on the replacement (ADR
+    # 0019, push-in/pam-team#338).
+    # /block sleeps, and the master's SIGTERM ends the sleep. /spin and
+    # /block-retrying keep the PHP thread in a loop that only the watchdog's
+    # interrupt stops, with Pam\Http\RequestTimedOut; the loop used to run
+    # until --graceful-timeout killed the worker with the connection.
+    # /spin-pure makes no call at all, so under pam start's opcache.jit=tracing
+    # only the JIT's interrupt stub reaches it: the stub is built at startup,
+    # and a hook installed after it was never called.
+    for stuck in ("/block", "/spin", "/block-retrying", "/spin-pure"):
         cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, extra=[
             "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "15000",
             "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
@@ -466,8 +475,10 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
             # The worker owns this connection, and its loop is in PHP.
             started = time.monotonic()
             held.request("GET", "/ping?query=held")
+            retry = None
             try:
                 answer = held.getresponse()
+                retry = answer.getheader("retry-after")
                 outcome = "HTTP/1.1 %d %s" % (answer.status, text(answer.read()))
             except (OSError, http.client.HTTPException) as error:
                 outcome = "transport error: %r" % error
@@ -476,9 +487,13 @@ def a_stuck_worker_answers_the_keep_alive_requests_it_holds(context):
             tail = cluster.proc.log_tail(3000)
             blocked_response = results.get("blocked", "")
             ensure(blocked_response.startswith("HTTP/1.1 504"), "GET %s: %s" % (stuck, short(blocked_response)))
-            ensure(outcome.startswith("HTTP/1.1 200") and '"query":"held"' in outcome,
-                   "the request held by the worker stuck in %s: %s after %.1f s\n%s" % (stuck, short(outcome), waited, tail))
+            ensure(outcome.startswith("HTTP/1.1 503") and retry == "1",
+                   "the request held by the worker stuck in %s: %s (retry-after %r) after %.1f s\n%s"
+                   % (stuck, short(outcome), retry, waited, tail))
             ensure(waited < 5, "the request held by the worker stuck in %s took %.1f s\n%s" % (stuck, waited, tail))
+            # The log says where the handler was stuck.
+            ensure("Maximum execution time of 1000 ms exceeded" in tail and "server.php" in tail,
+                   "no timeout error with the stuck line for %s\n%s" % (stuck, tail))
         finally:
             held.close()
             cluster.stop()
@@ -530,6 +545,223 @@ def a_request_that_exits_leaves_nothing_to_the_requests_the_worker_holds(context
     finally:
         held.close()
         cluster.stop()
+
+
+@test
+def a_worker_stuck_in_cpu_serves_the_connections_it_holds_and_exits_at_once(context):
+    # With a connection limit the listener accepts at once (no TCP_DEFER_ACCEPT),
+    # so the one worker owns all three connections before any data. The first
+    # sends the CPU-bound /spin (10 s); 0.3 s later, with the worker stuck, the
+    # other two send GET /ping. The watchdog's interrupt stops the loop at the
+    # deadline: the worker reads and answers both GETs with 503 and
+    # Retry-After (the exception reached PHP code, so the engine runs no more
+    # PHP: ADR 0019, push-in/pam-team#338), never with a reset, and its
+    # process is gone within 2 s of the deadline. Without it, the loop spun on until --graceful-timeout (3 s
+    # after the replacement is ready) killed the worker with both connections.
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, environment={
+        "PAM_TEST_MAX_CONNECTIONS": "64",
+    }, extra=[
+        "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "3000",
+        "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+    ])
+    try:
+        workers = cluster.children()
+        eq(len(workers), 1, "workers %r" % workers)
+        (stuck,) = tuple(workers)
+        sockets = [lib.connect(cluster.port, 10) for _ in range(3)]
+        time.sleep(0.2)  # the worker accepted all three
+        started = time.monotonic()
+        sockets[0].sendall(b"GET /spin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        time.sleep(0.3)  # the worker is stuck in /spin
+        for index, stream in enumerate(sockets[1:]):
+            stream.sendall(("GET /ping?query=held-%d HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                            "Connection: close\r\n\r\n" % index).encode("latin-1"))
+        answers = []
+        for stream in sockets:
+            try:
+                answers.append(text(lib.read_to_end(stream)))
+            except OSError as error:
+                answers.append("transport error: %r" % error)
+            finally:
+                stream.close()
+        gone = None
+        while time.monotonic() - started < 20:
+            if stuck not in cluster.children():
+                gone = time.monotonic() - started
+                break
+            time.sleep(0.05)
+        tail = cluster.proc.log_tail(3000)
+        ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin: %s" % short(answers[0]))
+        for index, answer in enumerate(answers[1:]):
+            refused = answer.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in answer.lower()
+            ensure(refused, "GET /ping %d on a connection the stuck worker held: %s\n%s" % (index, short(answer), tail))
+        ensure(gone is not None and gone < 3.0,
+               "the stuck worker %d lived %s s after the request (deadline 1 s)\n%s"
+               % (stuck, "over 20" if gone is None else "%.1f" % gone, tail))
+    finally:
+        cluster.stop()
+
+
+def stuck_worker_with_held_connection(context, stuck_path, held_path):
+    """One worker owns two connections (a connection limit makes the listener
+    accept at once); the first sends stuck_path, and 0.3 s later, with the
+    worker stuck, the second sends held_path. Returns both answers, the time
+    the stuck worker took to exit after the first request, and the log."""
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=1000, environment={
+        "PAM_TEST_MAX_CONNECTIONS": "64",
+    }, extra=[
+        "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "8000",
+        "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+    ])
+    try:
+        (stuck,) = tuple(cluster.children())
+        sockets = [lib.connect(cluster.port, 10) for _ in range(2)]
+        time.sleep(0.2)  # the worker accepted both
+        started = time.monotonic()
+        sockets[0].sendall(("GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % stuck_path).encode("latin-1"))
+        time.sleep(0.3)
+        sockets[1].sendall(("GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % held_path).encode("latin-1"))
+        answers = []
+        for stream in sockets:
+            try:
+                answers.append(text(lib.read_to_end(stream)))
+            except OSError as error:
+                answers.append("transport error: %r" % error)
+            finally:
+                stream.close()
+        gone = None
+        while time.monotonic() - started < 20:
+            if stuck not in cluster.children():
+                gone = time.monotonic() - started
+                break
+            time.sleep(0.05)
+        return answers, gone, cluster.proc.log_tail(4000)
+    finally:
+        cluster.stop()
+
+
+@test
+def a_timed_out_request_runs_its_finally_blocks_and_the_worker_drains(context):
+    # The interrupt throws Pam\Http\RequestTimedOut: the handler's finally
+    # runs (with the fatal error of max_execution_time, the bailout skipped
+    # every finally). Nothing tells what the exception cut short, so the
+    # request the worker holds gets 503 with Retry-After and runs on the
+    # replacement (ADR 0019, push-in/pam-team#338).
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/spin-cleanup", "/ping?query=held")
+    ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin-cleanup: %s\n%s" % (short(answers[0]), tail))
+    ensure("pam-test: /spin-cleanup ran its finally" in tail, "the finally did not run\n%s" % tail)
+    ensure(answers[1].startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in answers[1].lower()
+           and "restarting after a request timeout" in answers[1],
+           "the held request after the timed-out one: %s\n%s" % (short(answers[1]), tail))
+    # Nimbus logs the exception it caught, with the line the code was stopped at.
+    ensure("Pam\\\\Http\\\\RequestTimedOut" in tail and "server.php" in tail,
+           "no log of the stopped request with its line\n%s" % tail)
+    ensure("php_request_timeout_ignored" not in tail, "the exception was not enough\n%s" % tail)
+    ensure(gone is not None and gone < 3.0, "the stuck worker lived %s s after the request\n%s"
+           % ("over 20" if gone is None else "%.1f" % gone, tail))
+
+
+@test
+def a_timed_out_request_logs_where_it_was_without_the_arguments(context):
+    # A handler without a framework: the runtime answers Pam\Http\RequestTimedOut
+    # with a 504 and logs where the code was, frame by frame. With
+    # zend.exception_ignore_args off, getTraceAsString() carried the argument
+    # values, a password passed to the stuck check included (CWE-532).
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=500, script=fixture("plain-timeout.php"), extra=[
+        "--workers", "1", "--max-requests", "1000", "--graceful-timeout", "3000",
+        "--startup-timeout", "10000", "--restart-backoff", "10", "--watchdog-grace", "50",
+    ])
+    try:
+        answer = text(lib.raw_request(cluster.port, b"GET /login HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", timeout=10))
+        ensure(answer.startswith("HTTP/1.1 504"), "GET /login: %s" % short(answer))
+        deadline = time.monotonic() + 5
+        tail = ""
+        while time.monotonic() < deadline:
+            tail = cluster.proc.log_tail(6000)
+            if "Request stopped after its timeout" in tail:
+                break
+            time.sleep(0.1)
+        ensure("Request stopped after its timeout" in tail and "verify_login()" in tail and "plain-timeout.php" in tail,
+               "no log of where the stopped request was\n%s" % tail)
+        ensure("Tr0ub4dor" not in tail and "'alice'" not in tail, "the log carries the stuck call's arguments\n%s" % tail)
+    finally:
+        cluster.stop()
+
+
+@test
+def a_handler_that_swallows_the_timeout_is_stopped_by_a_fatal_error(context):
+    # catch (\Throwable) around the loop swallows Pam\Http\RequestTimedOut:
+    # a second later the watchdog asks for the fatal error of
+    # max_execution_time, and the worker exits instead of spinning until
+    # --graceful-timeout.
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/spin-swallowing", "/ping?query=held")
+    ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin-swallowing: %s\n%s" % (short(answers[0]), tail))
+    ensure("php_request_timeout_ignored" in tail and "kept running after" in tail,
+           "no fatal error after the swallowed exception\n%s" % tail)
+    # 1 s deadline + 1 s for the exception, then the fatal error.
+    ensure(gone is not None and gone < 4.0, "the stuck worker lived %s s after the request\n%s"
+           % ("over 20" if gone is None else "%.1f" % gone, tail))
+    # A held request is never reset; after the fatal error no PHP should
+    # serve it (push-in/pam-team#361 answers it 503 with Retry-After).
+    served = answers[1].startswith("HTTP/1.1 200") or (
+        answers[1].startswith("HTTP/1.1 503") and "retry-after: 1" in answers[1].lower())
+    ensure(served, "the held request: %s\n%s" % (short(answers[1]), tail))
+
+
+@test
+def a_native_call_past_the_deadline_gets_the_exception_when_it_returns(context):
+    # The handler waits in one native call that outlasts the deadline and the
+    # second of grace, and that no signal cuts short. The grace counts from the
+    # VM taking the interrupt, not from the deadline: when the call returns,
+    # the code gets Pam\Http\RequestTimedOut and its finally runs; the held
+    # request gets 503 with Retry-After, as after any timeout that reached PHP
+    # code (ADR 0019). Counted from the deadline, the fatal error came first:
+    # no finally, and a log saying the code kept running after an exception
+    # it never saw.
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/native-cleanup", "/ping?query=held")
+    ensure(answers[0].startswith("HTTP/1.1 504"), "GET /native-cleanup: %s\n%s" % (short(answers[0]), tail))
+    ensure("php_request_timeout_ignored" not in tail and "PHP Fatal error" not in tail,
+           "a fatal error stopped code that never saw the exception\n%s" % tail)
+    ensure("pam-test: /native-cleanup ran its finally" in tail, "the finally did not run\n%s" % tail)
+    ensure(answers[1].startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in answers[1].lower(),
+           "the held request after the native call: %s\n%s" % (short(answers[1]), tail))
+    # 3 s in the native call, then the exception and the held request.
+    ensure(gone is not None and gone < 6.0, "the stuck worker lived %s s after the request\n%s"
+           % ("over 20" if gone is None else "%.1f" % gone, tail))
+
+
+@test
+def a_timeout_in_cleanup_never_hands_the_request_state_to_a_held_client(context):
+    # The handler sets per-request state and clears it at the end of a finally
+    # whose first step is a native call that outlasts the deadline. The
+    # Pam\Http\RequestTimedOut thrown when that call returns skips the rest of
+    # the finally, and no bailout follows. Another client's request that the
+    # worker holds must not run on what is left: it gets 503 with Retry-After,
+    # and the worker drains (SEG on push-in/pam-team#338, ADR 0019).
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/owner-slow-cleanup", "/owner?query=held")
+    ensure(answers[0].startswith("HTTP/1.1 504"), "GET /owner-slow-cleanup: %s\n%s" % (short(answers[0]), tail))
+    held = answers[1]
+    ensure('"owner":"alice"' not in held, "the held request got the first client's state: %s\n%s" % (short(held), tail))
+    refused = held.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in held.lower()
+    ensure(refused, "the held request: %s\n%s" % (short(held), tail))
+    ensure(gone is not None and gone < 6.0, "the stuck worker lived %s s after the request\n%s"
+           % ("over 20" if gone is None else "%.1f" % gone, tail))
+
+
+@test
+def a_worker_drains_even_when_the_application_catches_the_timeout(context):
+    # The handler catches Pam\Http\RequestTimedOut and answers, as a
+    # framework's error handler does. The client already has the watchdog's
+    # 504; what the exception cut short is unknown all the same, so the held
+    # request gets 503 with Retry-After and the worker drains (ADR 0019).
+    answers, gone, tail = stuck_worker_with_held_connection(context, "/spin-caught", "/ping?query=held")
+    ensure(answers[0].startswith("HTTP/1.1 504"), "GET /spin-caught: %s\n%s" % (short(answers[0]), tail))
+    held = answers[1]
+    ensure(held.startswith("HTTP/1.1 503") and "\r\nretry-after: 1\r\n" in held.lower(),
+           "the held request after a caught timeout: %s\n%s" % (short(held), tail))
+    ensure("php_request_timeout_ignored" not in tail, "the caught exception led to a fatal error\n%s" % tail)
+    ensure(gone is not None and gone < 3.0, "the worker lived %s s after the request\n%s"
+           % ("over 20" if gone is None else "%.1f" % gone, tail))
 
 
 @test
@@ -1745,3 +1977,96 @@ def routes_requests_to_isolated_specialized_pools(context):
     status, welcome = websocket_welcome(port)
     ensure(" 101 " in status + " ", "websocket upgrade: %s" % status)
     ensure("welcome" in welcome, welcome)
+
+
+def log_records(cluster, marker):
+    """(records, broken): the JSON log lines whose message starts with marker,
+    and the lines that mention it but do not parse."""
+    with open(cluster.proc.log_path, "rb") as handle:
+        lines = handle.read().decode("utf-8", "replace").splitlines()
+    records, broken = [], []
+    for line in lines:
+        if marker not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            broken.append(line)
+            continue
+        if str(record.get("message", "")).startswith(marker):
+            records.append(record)
+        else:
+            broken.append(line)
+    return records, broken
+
+
+@test
+def workers_logging_at_once_keep_every_record_whole(context):
+    # The workers of `pam start` share stderr. The embed SAPI wrote a log line
+    # with fprintf, which goes out in 128-byte pieces on an unbuffered stream:
+    # records written at the same time interleaved, and a log collector lost
+    # them (push-in/pam-team#233). Each record is one write now. Four workers
+    # log 200 records of about 1 KB each, all at once.
+    cluster = ClusterProcess(context, 1000, 4, script=fixture("plain-log.php"),
+                             environment={"PAM_TEST_MAX_CONNECTIONS": "64"})
+    try:
+        def burst():
+            ok, response = cluster.request_path("/burst")
+            ensure(ok, "GET /burst: %s" % short(response))
+
+        run_threads([burst] * 8, timeout=60)
+        time.sleep(0.3)  # the last lines reach the log
+        records, broken = log_records(cluster, "burst")
+        ensure(not broken, "%d interleaved log lines, for example:\n%s" % (len(broken), "\n".join(broken[:3])[:1500]))
+        eq(len(records), 8 * 200, "whole burst records")
+        ensure(all(len(json.dumps(record).encode()) < 4096 for record in records[:5]), "records of about 1 KB")
+    finally:
+        cluster.stop()
+
+
+@test
+def a_huge_log_record_is_cut_to_one_pipe_write(context):
+    # A pipe (systemd, Docker) keeps a write whole only up to PIPE_BUF (4096
+    # bytes): a record stays within it, with its fields, the message and the
+    # strings of its context cut on a character boundary, and "truncated".
+    cluster = ClusterProcess(context, 1000, 1, script=fixture("plain-log.php"))
+    try:
+        ok, response = cluster.request_path("/huge")
+        ensure(ok, "GET /huge: %s" % short(response))
+        time.sleep(0.2)
+        with open(cluster.proc.log_path, "rb") as handle:
+            lines = [line for line in handle.read().split(b"\n") if b'"huge ' in line]
+        eq(len(lines), 1, "log lines of the huge record")
+        line = lines[0]
+        ensure(len(line) + 1 <= 4096, "the huge record is %d bytes with its newline" % (len(line) + 1))
+        record = json.loads(line.decode("utf-8"))  # strict: valid UTF-8, no cut character
+        ensure(record.get("truncated") is True, "no truncated flag: %s" % line[:300])
+        ensure(record["level"] == "error" and record["message"].startswith("huge mmm"), line[:300])
+        ensure(record["context"]["sql"].startswith("SELECT ç") and record["context"]["sql"].endswith("…"),
+               "the context's string is cut: %s" % line[:300])
+        eq(record["context"]["rows"][1], "short", "a short string of the context")
+    finally:
+        cluster.stop()
+
+
+@test
+def an_exception_message_that_is_not_utf8_still_reaches_the_log(context):
+    # An exception message that copies the request with bytes that are not
+    # UTF-8 made the runtime's log throw JsonException: the log showed only
+    # "HTTP dispatch protocol failure", without the exception, and the 500
+    # page with exposeErrors failed the same way (push-in/pam-team#230).
+    cluster = ClusterProcess(context, 1000, 1, script=fixture("plain-log.php"))
+    try:
+        ok, response = cluster.request_path("/invalid-utf8")
+        ensure(response.startswith("HTTP/1.1 500"), "GET /invalid-utf8: %s" % short(response))
+        ensure("cannot parse �� as a date" in response, "the exposed message: %s" % short(response))
+        time.sleep(0.2)
+        records, broken = log_records(cluster, "Unhandled request exception")
+        ensure(not broken, "broken lines: %s" % broken[:2])
+        eq(len(records), 1, "logged unhandled exceptions")
+        eq(records[0]["context"]["exception"], "RuntimeException", "the logged exception")
+        eq(records[0]["context"]["message"], "cannot parse �� as a date", "the logged message")
+        tail = cluster.proc.log_tail(4000)
+        ensure("HTTP dispatch protocol failure" not in tail, "the log lost the exception\n%s" % tail)
+    finally:
+        cluster.stop()

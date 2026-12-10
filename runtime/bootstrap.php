@@ -352,6 +352,17 @@ namespace Pam\Http {
     class RequestCancelled extends \RuntimeException
     {
     }
+
+    /**
+     * Thrown into PHP code that keeps the worker's thread past the request's
+     * `requestTimeoutMs` (a CPU loop, a retry loop around sleeps): the client has its 504
+     * already. It is an `\Error`, so `catch (\Exception)` lets it through, and the request's
+     * `finally` blocks and cleanups run. Code that swallows it and keeps the thread a second
+     * longer is stopped with a fatal error, and the worker then serves nothing more with PHP.
+     */
+    final class RequestTimedOut extends \Error
+    {
+    }
 }
 
 namespace Pam\WS {
@@ -1435,6 +1446,8 @@ namespace Pam\Internal {
                     self::mergeNativeHeaders($response);
                     $serialized = self::encodeHttpResponse($response->export());
                 }
+            } catch (\Pam\Http\RequestTimedOut $error) {
+                $serialized = self::timedOutResponse($error);
             } catch (HttpRequestCancelled $error) {
                 $serialized = self::encodeHttpResponse([
                     'status' => 499,
@@ -1463,7 +1476,9 @@ namespace Pam\Internal {
                                 ? $error->getMessage()
                                 : 'The request failed. Use the request ID to inspect server logs.',
                         ],
-                        JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE,
+                        // The message often copies the request: bytes that are
+                        // not UTF-8 become U+FFFD instead of a JsonException.
+                        JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE,
                     ),
                     'chunks' => [],
                 ]);
@@ -1809,6 +1824,49 @@ namespace Pam\Internal {
                 $chunks[] = $take($u32());
             }
             return compact('status', 'headers', 'body', 'chunks');
+        }
+
+        /**
+         * The 504 of a request whose code kept the thread past `requestTimeoutMs` and got
+         * `Pam\Http\RequestTimedOut` (an HTTP/1 client already has the watchdog's), logged
+         * with where the code was when it was stopped.
+         */
+        private static function timedOutResponse(\Pam\Http\RequestTimedOut $error): string
+        {
+            \Pam\Observability\Telemetry::log('error', 'Request stopped after its timeout', [
+                'exception' => $error::class,
+                'message' => $error->getMessage(),
+                'file' => $error->getFile(),
+                'line' => $error->getLine(),
+                'trace' => self::traceWithoutArguments($error),
+            ]);
+            return self::encodeHttpResponse([
+                'status' => 504,
+                'headers' => ['content-type' => ['application/json; charset=utf-8']],
+                'body' => json_encode(
+                    ['error' => 'Gateway Timeout', 'message' => 'request execution exceeded its timeout'],
+                    JSON_THROW_ON_ERROR,
+                ),
+                'chunks' => [],
+            ]);
+        }
+
+        /**
+         * A trace's frames without their arguments: with `zend.exception_ignore_args`
+         * off, `getTraceAsString()` carries argument values (a password passed to the
+         * code that was stopped) into the log (CWE-532).
+         */
+        private static function traceWithoutArguments(\Throwable $error): string
+        {
+            $frames = [];
+            foreach ($error->getTrace() as $index => $frame) {
+                $where = isset($frame['file']) ? $frame['file'] . '(' . ($frame['line'] ?? 0) . ')' : '[internal function]';
+                $call = ($frame['class'] ?? '') . ($frame['type'] ?? '') . $frame['function'];
+                $frames[] = "#{$index} {$where}: {$call}()";
+            }
+            $frames[] = '#' . count($frames) . ' {main}';
+
+            return implode("\n", $frames);
         }
 
         private static function internalDispatchError(\Throwable $error): string

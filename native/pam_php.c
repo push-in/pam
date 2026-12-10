@@ -10,6 +10,7 @@
 
 #include "pam.h"
 
+#include <errno.h>
 #include <stdbool.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -695,10 +696,15 @@ static bool pam_system_timezone(char *zone, size_t size)
 
 /* Defaults php.ini can override: PHP ignores the system zone and falls back
  * to UTC, so date() was hours off wherever the user is not on UTC. */
+static void pam_hook_interrupt(void);
+
 static void pam_ini_defaults(HashTable *configuration_hash)
 {
     char zone[128];
     zval value;
+    /* Not an INI matter: the embed SAPI's only callback between the engine's
+     * startup and opcache's JIT setup (see pam_hook_interrupt). */
+    pam_hook_interrupt();
     /* No X-Powered-By version banner unless php.ini asks for it (audit B4). */
     ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
     zend_hash_str_update(configuration_hash, "expose_php", sizeof("expose_php") - 1, &value);
@@ -708,6 +714,49 @@ static void pam_ini_defaults(HashTable *configuration_hash)
     ZVAL_NEW_STR(&value, zend_string_init(zone, strlen(zone), 1));
     zend_hash_str_update(configuration_hash, "date.timezone", sizeof("date.timezone") - 1, &value);
 }
+
+#ifndef PHP_WIN32
+/* error_log() with no error_log ini, and every log line of the runtime
+ * (Pam\Observability\Telemetry): one write(2) per line. The embed SAPI's
+ * fprintf(stderr, "%s\n") goes out in pieces on an unbuffered stderr (128
+ * bytes with glibc), and the workers of `pam start` share that stderr: lines
+ * written at the same time interleaved, and a log collector lost the JSON
+ * records (push-in/pam-team#233). A line up to PIPE_BUF (4096 bytes with its
+ * newline) is atomic on a pipe (systemd, Docker); on a file, every write is. */
+static void pam_write_stderr(const char *data, size_t length)
+{
+    for (size_t written = 0; written < length;) {
+        ssize_t sent = write(STDERR_FILENO, data + written, length - written);
+        if (sent < 0 && errno == EINTR) {
+            continue;
+        }
+        if (sent <= 0) {
+            return;
+        }
+        written += (size_t) sent;
+    }
+}
+
+static void pam_log_message(const char *message, int syslog_type)
+{
+    (void) syslog_type;
+    size_t length = strlen(message);
+    char stack[4096];
+    char *line = length < sizeof(stack) ? stack : malloc(length + 1);
+    if (line == NULL) {
+        /* out of memory: the line in two writes rather than none */
+        pam_write_stderr(message, length);
+        pam_write_stderr("\n", 1);
+        return;
+    }
+    memcpy(line, message, length);
+    line[length] = '\n';
+    pam_write_stderr(line, length + 1);
+    if (line != stack) {
+        free(line);
+    }
+}
+#endif
 
 static int pam_embed_init(int argc, char **argv)
 {
@@ -745,6 +794,9 @@ static int pam_embed_init(int argc, char **argv)
     pam_ini_entries[defaults_length + overrides_length] = '\0';
     php_embed_module.ini_entries = pam_ini_entries;
     php_embed_module.ini_defaults = pam_ini_defaults;
+#ifndef PHP_WIN32
+    php_embed_module.log_message = pam_log_message;
+#endif
     /* `pam -n`: like the PHP CLI, skip php.ini discovery (the compiled-in
      * prefix path, PHPRC and the scan directory) while keeping -d entries. */
     const char *ignore_ini = getenv("PAM_INI_IGNORE");
@@ -1046,6 +1098,137 @@ static void pam_install_date_format(void)
     methods[1]->internal_function.handler = pam_date_format_method;
 }
 
+/*
+ * Request deadline interrupt. The request watchdog (c/src/request.c) runs on
+ * its own thread; when PHP code keeps the loop thread past a request's
+ * deadline (a CPU loop, a retry loop around sleeps), it asks for the stop
+ * max_execution_time uses: EG(vm_interrupt), which the VM checks at loop
+ * headers, function entries and after internal calls. A native call that
+ * never returns is not reached: the master's SIGTERM ends a sleep() or a
+ * blocking read, and the interrupt is taken when it returns.
+ *
+ * The first interrupt throws Pam\Http\RequestTimedOut (an \Error, so a
+ * catch (\Exception) lets it through): the request's finally blocks and
+ * catch-and-rethrow cleanups run (a framework's per-request state, a
+ * transaction's rollback), and the worker stays fit to serve the requests it
+ * already holds while it drains. Only when PHP still keeps the thread a grace
+ * period after the VM took the interrupt (the exception was swallowed) does
+ * the watchdog ask for the second stage, a fatal error, as under
+ * max_execution_time: the dispatch leaves through its bailout, and the worker
+ * runs no more PHP. The grace counts from pam_deadline_taken, not from the
+ * deadline: a native call that outlasted it has not seen the exception yet.
+ *
+ * The engine is NTS, so EG() is one process global; the flags are atomics,
+ * stored from the other thread as PHP's own SIGPROF handler stores them.
+ */
+static zend_atomic_int pam_deadline_interrupt;
+/* The VM took the interrupt asked for last (pam_php_interrupt_taken). */
+static zend_atomic_bool pam_deadline_taken;
+static unsigned long long pam_deadline_timeout_ms;
+static zend_atomic_bool *pam_vm_interrupt;
+static void (*pam_previous_interrupt_function)(zend_execute_data *execute_data);
+
+static void pam_interrupt_function(zend_execute_data *execute_data)
+{
+    int stage = zend_atomic_int_exchange_ex(&pam_deadline_interrupt, PAM_INTERRUPT_NONE);
+    if (stage != PAM_INTERRUPT_NONE) {
+        /* PHP code runs: from now on it has the grace period to return. With
+         * an exception already in flight, that one unwinds the request. */
+        zend_atomic_bool_store_ex(&pam_deadline_taken, true);
+    }
+    if (stage == PAM_INTERRUPT_THROW && EG(exception) == NULL) {
+        /* Declared by the runtime prelude; looked up without autoloading, so
+         * no PHP code runs inside the interrupt. */
+        zend_class_entry *timed_out = zend_hash_str_find_ptr(
+            EG(class_table),
+            "pam\\http\\requesttimedout",
+            sizeof("pam\\http\\requesttimedout") - 1
+        );
+        if (timed_out != NULL) {
+            zend_throw_exception_ex(
+                timed_out,
+                0,
+                "Maximum execution time of %llu ms exceeded (requestTimeoutMs): the request was answered with 504",
+                pam_deadline_timeout_ms
+            );
+        } else {
+            stage = PAM_INTERRUPT_FATAL;
+        }
+    }
+    if (stage == PAM_INTERRUPT_FATAL) {
+        zend_error_noreturn(
+            E_ERROR,
+            "Maximum execution time of %llu ms exceeded (requestTimeoutMs), and the code kept running after "
+            "Pam\\Http\\RequestTimedOut: the request was answered with 504",
+            pam_deadline_timeout_ms
+        );
+    }
+    if (pam_previous_interrupt_function != NULL) {
+        pam_previous_interrupt_function(execute_data);
+    }
+}
+
+/*
+ * Installs the hook while PHP starts, between zend_startup(), which resets
+ * zend_interrupt_function, and opcache's post-startup, which builds the JIT's
+ * interrupt stub with the function it finds then. Installed later (after
+ * php_embed_init), the hook was never called from JIT-compiled code, and a
+ * loop that `pam start` compiled with its default opcache.jit=tracing ran on
+ * past the deadline. pam_ini_defaults() is the embed SAPI's callback in that
+ * window; a module that chains the hook (pcntl) does so after it.
+ */
+static void pam_hook_interrupt(void)
+{
+    if (zend_interrupt_function != pam_interrupt_function) {
+        pam_previous_interrupt_function = zend_interrupt_function;
+        zend_interrupt_function = pam_interrupt_function;
+    }
+}
+
+static void pam_install_interrupt(void)
+{
+    zend_atomic_int_store_ex(&pam_deadline_interrupt, PAM_INTERRUPT_NONE);
+    zend_atomic_bool_store_ex(&pam_deadline_taken, false);
+    pam_vm_interrupt = &EG(vm_interrupt);
+}
+
+static void pam_remove_interrupt(void)
+{
+    /* A module that chained the hook after it (pcntl) keeps calling it until
+     * the engine shuts down; the next startup installs it afresh. */
+    if (zend_interrupt_function == pam_interrupt_function) {
+        zend_interrupt_function = pam_previous_interrupt_function;
+        pam_previous_interrupt_function = NULL;
+    }
+    pam_vm_interrupt = NULL;
+}
+
+void pam_php_interrupt_request(unsigned long long timeout_ms, int stage)
+{
+    zend_atomic_bool *vm_interrupt = pam_vm_interrupt;
+    if (vm_interrupt == NULL || (stage != PAM_INTERRUPT_THROW && stage != PAM_INTERRUPT_FATAL)) {
+        return;
+    }
+    /* published by the sequentially consistent store of the stage below */
+    pam_deadline_timeout_ms = timeout_ms;
+    if (stage == PAM_INTERRUPT_THROW) {
+        zend_atomic_bool_store_ex(&pam_deadline_taken, false);
+    }
+    zend_atomic_int_store_ex(&pam_deadline_interrupt, stage);
+    zend_atomic_bool_store_ex(vm_interrupt, true);
+}
+
+int pam_php_interrupt_taken(void)
+{
+    return zend_atomic_bool_load_ex(&pam_deadline_taken) ? 1 : 0;
+}
+
+void pam_php_forget_interrupt(void)
+{
+    zend_atomic_int_store_ex(&pam_deadline_interrupt, PAM_INTERRUPT_NONE);
+    zend_atomic_bool_store_ex(&pam_deadline_taken, false);
+}
+
 int pam_php_init(int argc, char **argv)
 {
     zend_result status;
@@ -1099,6 +1282,7 @@ int pam_php_init(int argc, char **argv)
         pam_reset_runtime_cache();
         return PAM_INITIALIZATION_FAILURE;
     }
+    pam_install_interrupt();
     return PAM_SUCCESS;
 }
 
@@ -2005,6 +2189,7 @@ void pam_php_shutdown(void)
         pam_reset_sapi_response(200);
     }
 
+    pam_remove_interrupt();
     pam_unregister_native_functions();
     pam_discard_ws_outbound();
     php_embed_shutdown();

@@ -1,5 +1,66 @@
 # Changelog
 
+## 2.2.33 - 2026-12-10
+
+This release closes four security gaps in long-running workers: a Laravel application served by
+`pam.php` no longer hands one visitor's Inertia shared props or cache event listeners to the next
+request, an exception message that is not valid UTF-8 reaches the log instead of hiding the error,
+and a worker whose PHP code hit the request deadline stops running PHP. `pam start` also stops PHP
+code that keeps the thread past `requestTimeoutMs`, and the workers no longer interleave each
+other's log records.
+
+- `pam start`: the workers no longer lose each other's log records. PHP's embed SAPI wrote every
+  `error_log()` line, and every JSON record of the runtime (`Pam\Observability\Telemetry::log()`,
+  an unhandled exception, Nimbus' logs), with `fprintf()` on an unbuffered stderr, which goes out
+  in 128-byte pieces; the workers share that stderr, so records written at the same time
+  interleaved and a log collector dropped them: 10% of the records with 12 workers logging one
+  300-byte line per request. Each line is now one `write(2)`. A runtime record is at most 4,095
+  bytes with its newline counted out (`PIPE_BUF`, which a pipe from systemd or Docker keeps
+  whole): a longer one keeps its fields, with the message and the context's strings cut on a
+  character boundary, and `"truncated": true`.
+- **Security:** an exception whose message is not valid UTF-8 (it often copies the request, as
+  in `Failed to parse time string (…)`) reaches the log again. The runtime's log record threw
+  `JsonException`, so the log showed only `HTTP dispatch protocol failure`, without the exception
+  or the request ID, and anyone could hide an error from the logs with one invalid byte; with
+  `exposeErrors`, the 500 page failed the same way. Those bytes now become U+FFFD.
+- `pam start` and `pam script.php`: PHP code that keeps the PHP thread past `requestTimeoutMs`
+  (a CPU loop, a retry loop around `usleep()`, a loop that opcache's JIT compiled) now stops
+  there: it throws `Pam\Http\RequestTimedOut`, an `\Error`, so `catch (\Exception)` lets it
+  through while the request's `finally` blocks and cleanups run (a framework's per-request
+  state, a transaction's rollback). Code that swallows the exception and keeps the thread one
+  second longer is stopped with the fatal error of `max_execution_time`. Such a loop used to keep
+  running, burning CPU, until `--graceful-timeout` killed the worker, and the requests the worker
+  held were reset with it, among them the next request of a keep-alive connection it had served.
+  A long native call (one `sleep()`, blocking I/O) still ends only with the master's `SIGTERM`,
+  and the code gets the exception when the call returns. An HTTP/2 or HTTP/3 request stopped this
+  way gets a 504, whatever the application rendered from the exception.
+- **Security:** once the timeout reached PHP code, the worker runs no more PHP, as after a
+  bailout: the exception may have cut a cleanup short (a `finally` that had not yet cleared the
+  signed-in user, a rollback after slow I/O), even when the application caught it and answered.
+  The requests the worker holds get `503` with `Retry-After: 1` and the message `worker is
+  restarting after a request timeout`, the worker drains, and the client retries on the
+  replacement. Serving them on that engine could hand one client's request state to another.
+- **Security:** a Laravel application served by `pam.php` that makes Inertia's response factory at
+  boot (an `Inertia::share()` in a service provider) no longer hands one visitor's Inertia state to
+  the next. Every request of the worker used that one factory: a prop that the page's middleware
+  shares only with some visitors (a flash message, the signed-in user), or that a service made at
+  boot shares through the factory it holds, reached the next request, whoever sent it; an
+  `Inertia::scroll()` shared at boot, even inside an `Inertia::always()`, rendered the first
+  visitor's data to everyone; and a
+  middleware's `$withoutSsr` grew the SSR gateway's exclusions on every request. The factory and the
+  gateway now go back to their boot state around every request, and Inertia's prop objects shared at
+  boot, and the ones they hold, are fresh copies in each one; the props shared at boot stay
+  (Laravel Octane flushes those too).
+- **Security:** the Laravel bridge points the cache repositories at each request's event
+  dispatcher, as it already did for database connections. A repository kept the dispatcher of
+  the request that first used its store, so a cache listener that request registered with
+  `Event::listen()` received the `CacheHit` and `KeyWritten` events, key and value, of every
+  later request of the worker, whoever sent it, the session payload included with a cache
+  session driver (CWE-200); and a listener a later request registered (`CacheHit`,
+  `CacheMissed`, `KeyWritten`...) heard nothing, while the repository held that old request's
+  dispatcher and container. Between requests they point at the root's dispatcher. A store
+  configured with `'events' => false` stays without one.
+
 ## 2.2.32 - 2026-12-10
 
 This release closes four security gaps: a Symfony application served by `pam` no longer renders

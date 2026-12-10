@@ -12,6 +12,14 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Blade;
 use Inertia\Inertia;
 
+// A visitor's page whose layout keeps the worker past requestTimeoutMs after
+// the page's sections were rendered into the shared view factory (#338).
+Route::get('/timeout/page/{owner}', static fn (string $owner) => view('timeout.page', [
+    'owner' => $owner,
+    'secret' => $owner === 'alice' ? 'ALICE-PRIVATE-BALANCE-1234' : 'nothing private',
+    'spin' => $owner === 'alice',
+]));
+
 Route::get('/session', static function (Request $request): array {
     $previous = $request->session()->get('count', 0);
     $count = is_int($previous) ? $previous + 1 : 1;
@@ -50,6 +58,25 @@ Route::get('/cookie', static fn (): JsonResponse => response()
 Route::get('/inertia-contract', static fn () => Inertia::render('Compatibility', [
     'message' => 'inertia-compatible',
 ]));
+
+// The middleware shares `flash` with the visitor who has one; the provider
+// shared `app` at boot (push-in/pam-team#250).
+Route::get('/inertia/flash', static fn () => redirect('/inertia/page')->with('status', 'saved-by-alice'));
+
+Route::get('/inertia/page', static fn () => Inertia::render('Shared'))
+    ->middleware(PamLaravelInertiaMiddleware::class);
+
+// The toaster was made at boot with the factory (push-in/pam-team#250).
+Route::get('/inertia/toast', static function () {
+    app(PamLaravelToaster::class)->success('toast-for-dave');
+
+    return Inertia::render('Shared');
+})->middleware(PamLaravelInertiaMiddleware::class);
+
+Route::get('/inertia/without-ssr', static fn (): array => [
+    'excluded' => (new ReflectionProperty(\Inertia\Ssr\HttpGateway::class, 'except'))
+        ->getValue(app(\Inertia\Ssr\HttpGateway::class)),
+])->middleware(PamLaravelSsrMiddleware::class);
 
 Route::get('/livewire-contract', static fn () => response(Blade::render(
     '<livewire:pam-laravel-compatibility />',

@@ -241,6 +241,15 @@ jobs:
             HOMEBREW_NO_AUTO_UPDATE=1 brew install coreutils
             gnubin="$(brew --prefix coreutils)/libexec/gnubin"
           fi
+          # coreutils 9.12 pulls openssl@4 and links its headers into the
+          # compiler's default path on Intel (/usr/local/include). The HTTP/3
+          # test curl below links OpenSSL 3.5 and then fails on 4.x-only
+          # symbols (ASN1_STRING_get_length). coreutils keeps working through
+          # its opt/ path; restore the OpenSSL 3 headers that were linked.
+          if brew list --versions openssl@4 >/dev/null 2>&1; then
+            brew unlink openssl@4
+            brew link openssl@3 2>/dev/null || true
+          fi
           printf 'PAM_GNUBIN=%s\n' "${gnubin}" >>"${GITHUB_ENV}"
           export PATH="${gnubin}:${PATH}"
           timeout 5 true

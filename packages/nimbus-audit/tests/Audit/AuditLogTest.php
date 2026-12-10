@@ -349,6 +349,215 @@ final class AuditLogTest extends TestCase
         self::assertDoesNotMatchRegularExpression('/(PEPPER|PAYLOAD|CODE)-(RECORD|LEGACY)/', json_encode($after, JSON_THROW_ON_ERROR));
     }
 
+    /**
+     * #518: a field whose name contains password, secret, token, apikey, privatekey or
+     * credential is masked like a password* field, and so is such a key inside a value recorded
+     * as JSON (an array, JSON text), when recorded and when an older entry is scrubbed. Dates
+     * and numbers under those names stay readable. `tokenizer` and `secretary` match too, by
+     * decision: their text is masked (AuditLog::SECRET_NAME_PARTS).
+     */
+    public function testANestedSecretNamedDateOrNumberIsKept(): void
+    {
+        $log = $this->log();
+        $credential = new AuditedCredential();
+        $credential->id = 13;
+        $settings = ['smtp' => ['passwordChangedAt' => '2026-12-10T08:00:00.000+00:00', 'tokenTtl' => 60, 'password' => 'NESTED-SECRET']];
+
+        $recorded = $log->recordChange(new EntityChange(
+            EntityChangeType::Created,
+            'audited_credential',
+            $credential,
+            [],
+            ['id' => 13, 'settings' => $settings],
+        ));
+
+        self::assertIsInt($recorded);
+        self::assertSame(
+            '{"smtp":{"passwordChangedAt":"2026-12-10T08:00:00.000+00:00","tokenTtl":60,"password":"***"}}',
+            $this->properties()[$recorded]['attributes']['settings'],
+        );
+    }
+
+    public function testSecretNamedFieldsAndNestedKeysAreMaskedWhenRecordedAndScrubbed(): void
+    {
+        $log = $this->log();
+        $credential = new AuditedCredential();
+        $credential->id = 11;
+        $expiresAt = new \DateTimeImmutable('2026-12-10 08:00:00', new \DateTimeZone('UTC'));
+        $settings = static fn (string $round): array => [
+            'smtp' => ['host' => 'mail.example.test', 'port' => 587, 'password' => "NESTED-{$round}"],
+            'theme' => 'dark',
+            'hooks' => [['url' => 'https://hooks.example.test/a', 'signingSecret' => "LIST-{$round}", 'tokenTtl' => 60]],
+        ];
+        $payload = static fn (string $round): string => '{"auth":{"refresh_token":"TEXT-' . $round . '","expiresIn":3600}}';
+        $values = static fn (string $round, mixed $settings, mixed $expiresAt): array => [
+            'accessToken' => "ACCESS-{$round}",
+            'clientSecret' => "CLIENT-{$round}",
+            'smtpPassword' => "SMTP-{$round}",
+            'webhook_secret' => "WEBHOOK-{$round}",
+            'apiKey' => "APIKEY-{$round}",
+            'privateKey' => "PRIVATE-{$round}",
+            'oauthCredentials' => ['refresh' => "CRED-{$round}"],
+            'settings' => $settings,
+            'payload' => $payload($round),
+            'tokenExpiresAt' => $expiresAt,
+            'tokenCount' => 3,
+            'tokenizer' => 'standard',
+            'secretary' => 'Ana',
+            'title' => 'Billing',
+        ];
+        $recorded = $log->recordChange(new EntityChange(
+            EntityChangeType::Created,
+            'audited_credential',
+            $credential,
+            [],
+            ['id' => 11, ...$values('RECORD', $settings('RECORD'), $expiresAt)],
+        ));
+        self::assertIsInt($recorded);
+        $expected = [
+            'accessToken' => '***',
+            'clientSecret' => '***',
+            'smtpPassword' => '***',
+            'webhook_secret' => '***',
+            'apiKey' => '***',
+            'privateKey' => '***',
+            'oauthCredentials' => '***',
+            'settings' => '{"smtp":{"host":"mail.example.test","port":587,"password":"***"},"theme":"dark",'
+                . '"hooks":[{"url":"https://hooks.example.test/a","signingSecret":"***","tokenTtl":60}]}',
+            'payload' => '{"auth":{"refresh_token":"***","expiresIn":3600}}',
+            'tokenExpiresAt' => '2026-12-10T08:00:00.000+00:00',
+            'tokenCount' => 3,
+            'tokenizer' => '***',
+            'secretary' => '***',
+            'title' => 'Billing',
+        ];
+        self::assertSame(['attributes' => ['id' => 11, ...$expected]], $this->properties()[$recorded]);
+
+        // The same change as earlier releases wrote it: arrays as JSON text, secrets in clear.
+        $legacy = $log->write('default', 'updated', 'audited_credential updated', 'audited_credential', '11', [
+            'old' => $values('LEGACY', json_encode($settings('LEGACY'), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), '2026-12-10T08:00:00.000+00:00'),
+            'attributes' => ['title' => 'Billing', 'oauthCredentials' => '{"refresh":"CRED-LEGACY"}'],
+        ], null);
+
+        self::assertSame(['changed' => 1, 'scanned' => 2], $log->scrub());
+        $after = $this->properties();
+        self::assertSame(['attributes' => ['id' => 11, ...$expected]], $after[$recorded], 'Scrub leaves the entry recorded now as it is.');
+        self::assertSame(['old' => $expected, 'attributes' => ['title' => 'Billing', 'oauthCredentials' => '***']], $after[$legacy]);
+        self::assertDoesNotMatchRegularExpression(
+            '/(ACCESS|CLIENT|SMTP|WEBHOOK|APIKEY|PRIVATE|CRED|NESTED|LIST|TEXT)-(RECORD|LEGACY)/',
+            json_encode($after, JSON_THROW_ON_ERROR),
+        );
+        self::assertSame(['changed' => 0, 'scanned' => 2], $log->scrub(), 'Scrubbing again changes nothing.');
+    }
+
+    /**
+     * #518: the common credential names outside the first list (key-, session- and
+     * header-shaped ones, the Sentry default denylist) are masked when recorded and scrubbed,
+     * and JSON text with a byte order mark or invalid UTF-8 is still read, so its secret keys
+     * do not slip through in clear. Innocent names next to them stay readable.
+     */
+    public function testCredentialNamesBeyondTheFirstListAndOddJsonTextAreMasked(): void
+    {
+        $log = $this->log();
+        $credential = new AuditedCredential();
+        $credential->id = 14;
+        $values = static fn (string $round): array => [
+            'signingKey' => "SIGNING-{$round}",
+            'encryptionKey' => "ENCKEY-{$round}",
+            'hmacKey' => "HMAC-{$round}",
+            'awsAccessKey' => "AWS-{$round}",
+            'passwd' => "PASSWD-{$round}",
+            'dbPwd' => "PWD-{$round}",
+            'authorization' => "Bearer AUTHZ-{$round}",
+            'sessionId' => "SESSION-{$round}",
+            'cookie' => "COOKIE-{$round}",
+            'jwt' => "JWT-{$round}",
+            'csrf_token' => "CSRF-{$round}",
+            'xsrf' => "XSRF-{$round}",
+            'smtpDsn' => "smtp://user:DSN-{$round}@mail.example.test:587",
+            'bomJson' => "\u{FEFF}{\"password\":\"BOM-{$round}\"}",
+            'badUtf8Json' => "{\"note\":\"caf\xE9\",\"password\":\"UTF-{$round}\"}",
+            'sessionCount' => 2,
+            'author' => 'Ana',
+            'primaryKey' => 'id',
+            'publicKey' => 'ssh-ed25519 AAAA',
+            'oauthProvider' => 'github',
+        ];
+        $expected = [
+            'signingKey' => '***',
+            'encryptionKey' => '***',
+            'hmacKey' => '***',
+            'awsAccessKey' => '***',
+            'passwd' => '***',
+            'dbPwd' => '***',
+            'authorization' => '***',
+            'sessionId' => '***',
+            'cookie' => '***',
+            'jwt' => '***',
+            'csrf_token' => '***',
+            'xsrf' => '***',
+            'smtpDsn' => '***',
+            'bomJson' => '{"password":"***"}',
+            'badUtf8Json' => '{"note":"caf\ufffd","password":"***"}',
+            'sessionCount' => 2,
+            'author' => 'Ana',
+            'primaryKey' => 'id',
+            'publicKey' => 'ssh-ed25519 AAAA',
+            'oauthProvider' => 'github',
+        ];
+
+        $recorded = $log->recordChange(new EntityChange(
+            EntityChangeType::Created,
+            'audited_credential',
+            $credential,
+            [],
+            ['id' => 14, ...$values('RECORD')],
+        ));
+        self::assertIsInt($recorded);
+        self::assertSame(['attributes' => ['id' => 14, ...$expected]], $this->properties()[$recorded]);
+
+        $legacy = $log->write('default', 'updated', 'audited_credential updated', 'audited_credential', '14', [
+            'old' => $values('LEGACY'),
+            'attributes' => ['label' => 'Billing'],
+        ], null);
+        self::assertSame(['changed' => 1, 'scanned' => 2], $log->scrub());
+        $after = $this->properties();
+        self::assertSame(['attributes' => ['id' => 14, ...$expected]], $after[$recorded]);
+        self::assertSame(['old' => $expected, 'attributes' => ['label' => 'Billing']], $after[$legacy]);
+        self::assertDoesNotMatchRegularExpression(
+            '/(SIGNING|ENCKEY|HMAC|AWS|PASSWD|PWD|AUTHZ|SESSION|COOKIE|JWT|CSRF|XSRF|DSN|BOM|UTF)-(RECORD|LEGACY)/',
+            json_encode($after, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
+        );
+        self::assertSame(['changed' => 0, 'scanned' => 2], $log->scrub(), 'Scrubbing again changes nothing.');
+    }
+
+    /** #518: nesting deeper than masking follows (or than PHP decodes) hides nothing. */
+    public function testDeeplyNestedSecretsAreMaskedWhole(): void
+    {
+        $log = $this->log();
+        $credential = new AuditedCredential();
+        $credential->id = 12;
+        $nested = ['password' => 'DEEP-ARRAY'];
+        for ($level = 0; $level < 40; ++$level) {
+            $nested = ['level' => $nested];
+        }
+        $text = str_repeat('[', 600) . '{"password":"DEEP-TEXT"}' . str_repeat(']', 600);
+        $recorded = $log->recordChange(new EntityChange(
+            EntityChangeType::Created,
+            'audited_credential',
+            $credential,
+            [],
+            ['id' => 12, 'settings' => $nested, 'payload' => $text, 'note' => '[not json', 'label' => '{"plain":true}'],
+        ));
+        self::assertIsInt($recorded);
+        $attributes = $this->properties()[$recorded]['attributes'];
+        self::assertSame('***', $attributes['payload'], 'JSON deeper than json_decode() reads is masked whole.');
+        self::assertStringContainsString('"level":"***"', $attributes['settings']);
+        self::assertSame('[not json', $attributes['note']);
+        self::assertSame('{"plain":true}', $attributes['label'], 'JSON with no secret keeps its exact text.');
+        self::assertDoesNotMatchRegularExpression('/DEEP-(ARRAY|TEXT)/', json_encode($attributes, JSON_THROW_ON_ERROR));
+    }
+
     /** QA #194: an entry the new code records keeps a password* enum, and scrubbing it changes nothing. */
     public function testQaEntriesRecordedNowAreLeftAloneByScrub(): void
     {
