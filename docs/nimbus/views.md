@@ -2,7 +2,7 @@
 
 > Pacote `pushinbr/nimbus-view` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-view`. Namespaces e classes não mudaram.
 
-O Nimbus tem um motor de templates próprio com a sintaxe do Blade. Os templates ficam em `resources/views/**/*.nim.php`, são compilados uma vez por worker em closures que montam a string de saída (sem output buffering, seguro com Fibers) e mantêm as linhas do arquivo de origem nas mensagens de erro (`ViewException` com arquivo e linha).
+O Nimbus tem um motor de templates próprio com a sintaxe do Blade. Os templates ficam em `resources/views/**/*.nim.php`, são compilados uma vez por worker em closures que montam a string de saída (sem output buffering, seguro com Fibers) e mantêm as linhas do arquivo de origem nas mensagens de erro (`ViewException` com arquivo e linha). Isso vale também para warnings e notices durante a renderização: variável indefinida, chave de array inexistente ou propriedade lida de `null` fazem a renderização falhar com `ViewException` (resposta 500), em vez de imprimir vazio com status 200. Uma expressão com `@` (`{{ @$talvez }}`) e as deprecations seguem para o handler de erro anterior, como antes.
 
 ## Registrar
 
