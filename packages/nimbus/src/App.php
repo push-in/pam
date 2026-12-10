@@ -407,6 +407,7 @@ final class App implements ApplicationInterface
     public function listen(int $port, string $host = '127.0.0.1', array $options = []): void
     {
         $this->freeze();
+        $this->assertAuthenticatorBound();
         if ($this->psrHandler !== null) {
             Runtime::registerPsrHandler($this->psrHandler);
             foreach ($this->psrMiddleware as $middleware) {
@@ -534,6 +535,44 @@ final class App implements ApplicationInterface
             new CallableRequestHandler($this->dispatchRoute(...)),
         );
         $this->frozen = true;
+    }
+
+    /**
+     * A route that requires authentication (`->auth()`, `->can()`, an authenticated
+     * group) resolves `Auth\Authenticator` on every request. Without one bound, every
+     * such request would answer 500; refuse to serve instead, naming the routes.
+     * Checked when the server starts, not in boot(): code that boots first and binds
+     * the Authenticator afterwards (tests with `TestClient::actingAs()`) keeps working.
+     */
+    private function assertAuthenticatorBound(): void
+    {
+        if ($this->container->has(\Nimbus\Auth\Authenticator::class)) {
+            return;
+        }
+        // Only the class form resolves the Authenticator from the container; an
+        // AuthenticateMiddleware instance already holds its own.
+        $requires = static fn (mixed $middleware): bool => $middleware instanceof ContainerMiddleware
+            && $middleware->is(Middleware\AuthenticateMiddleware::class);
+        $routes = [];
+        foreach ($this->router->routes() as $route) {
+            foreach ($route->middleware as $middleware) {
+                if ($requires($middleware)) {
+                    $routes[] = $route->method . ' ' . $route->path;
+                    break;
+                }
+            }
+        }
+        $global = array_filter($this->middleware, $requires) !== [];
+        if ($routes === [] && !$global) {
+            return;
+        }
+        $where = $global ? 'The application middleware requires' : 'Routes ' . implode(', ', array_slice($routes, 0, 3))
+            . (count($routes) > 3 ? ' and ' . (count($routes) - 3) . ' more' : '') . ' require';
+        throw new \LogicException(
+            "{$where} authentication, but no Nimbus\\Auth\\Authenticator is bound, so every request to them would fail. "
+            . 'Bind one in a service provider (for example PersonalAccessTokenAuthenticator or JwtAuthenticator) before the application listens; '
+            . 'see docs/nimbus/autenticacao.md.'
+        );
     }
 
     private function assertMutable(): void
