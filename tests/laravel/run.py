@@ -821,6 +821,95 @@ def keeps_flashed_data_for_the_next_request():
     check(not failures, "\n".join(failures))
 
 
+INERTIA_HEADERS = [("x-inertia", "true"), ("x-requested-with", "XMLHttpRequest")]
+
+
+def visit_with(port, jar, path, headers=()):
+    cookies = [("cookie", "; ".join(f"{k}={v}" for k, v in jar.items()))] if jar else []
+    response = request(port, "GET", path, "", [*cookies, *headers])
+    for cookie in response_cookies(response):
+        name, _, value = cookie.partition("=")
+        jar[name] = value
+    return response
+
+
+def inertia_page(port, jar, path, who):
+    response = visit_with(port, jar, path, INERTIA_HEADERS)
+    check(response.startswith("HTTP/1.1 200"), f"{who}: {response}")
+    return json.loads(response_body(response))
+
+
+def keeps_inertia_shared_props_to_their_own_request():
+    # A service provider shares `app` at boot, which makes Inertia's response
+    # factory on the root application, and the page's middleware shares
+    # `flash` only with a visitor who has one. Every request used that one
+    # factory, so the next visitor, with no session, got the previous
+    # visitor's flash (push-in/pam-team#250). The prop shared at boot stays.
+    with LaravelProcess(
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        alice = {}
+        redirected = visit_with(port, alice, "/inertia/flash")
+        check(redirected.startswith("HTTP/1.1 302"), redirected)
+        shown = inertia_page(port, alice, "/inertia/page", "alice's page")["props"]
+        check(
+            shown.get("flash") == "saved-by-alice" and shown.get("app") == "pam-laravel-compatibility",
+            f"alice's page lacks her flash or the prop shared at boot: {shown}",
+        )
+        for visitor in ("bob", "carol"):
+            other = inertia_page(port, {}, "/inertia/page", f"{visitor}'s page")["props"]
+            check("flash" not in other, f"{visitor} got the previous visitor's flash: {other}")
+            check(other.get("app") == "pam-laravel-compatibility", f"{visitor} lost the prop shared at boot: {other}")
+        pam.stop()
+
+
+def resets_the_inertia_state_the_boot_made():
+    # What a request changes on Inertia's objects made at boot stayed for the
+    # next visitors (push-in/pam-team#250): an Inertia::scroll() shared at boot
+    # rendered the first visitor's data to everyone, with one more mergeProps
+    # entry per page, and so did one wrapped in an Inertia::always(); a toast shared through the factory a boot service holds
+    # reached the next visitors; and the SSR gateway's exclusions grew by a
+    # middleware's $withoutSsr on every request.
+    with LaravelProcess(
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        port = pam.port
+        alice = {}
+        visit_with(port, alice, "/inertia/flash")
+        page = inertia_page(port, alice, "/inertia/page", "alice's page")
+        check(page["props"]["inbox"]["data"] == ["saved-by-alice"], f"alice's inbox: {page['props']}")
+        check(page["props"]["wrapped"]["data"] == ["saved-by-alice"], f"alice's wrapped scroll: {page['props']}")
+        merges = page.get("mergeProps")
+        for visitor in ("bob", "carol"):
+            other = inertia_page(port, {}, "/inertia/page", f"{visitor}'s page")
+            check(
+                other["props"]["inbox"]["data"] == ["nothing"],
+                f"{visitor} got the first visitor's inbox: {other['props']['inbox']}",
+            )
+            check(
+                other["props"]["wrapped"]["data"] == ["nothing"],
+                f"{visitor} got the first visitor's wrapped scroll: {other['props']['wrapped']}",
+            )
+            check(other.get("mergeProps") == merges, f"{visitor}'s mergeProps grew: {other.get('mergeProps')}")
+
+        toasted = inertia_page(port, {}, "/inertia/toast", "dave's page")["props"]
+        check(toasted.get("toast") == "toast-for-dave", f"dave's own toast is missing: {toasted}")
+        for visitor in ("erin", "frank"):
+            other = inertia_page(port, {}, "/inertia/page", f"{visitor}'s page")["props"]
+            check("toast" not in other, f"{visitor} got the previous visitor's toast: {other}")
+
+        for attempt in range(3):
+            response = request(port, "GET", "/inertia/without-ssr")
+            check(response.startswith("HTTP/1.1 200"), response)
+            excluded = json.loads(response_body(response))["excluded"]
+            check(
+                excluded == ["reports/*", "admin/*"],
+                f"request {attempt + 1}: the SSR exclusions kept earlier requests' paths: {excluded}",
+            )
+        pam.stop()
+
+
 def delivers_after_commit_events_only_after_the_commit():
     # A database connection keeps the transaction manager it was made with.
     # When a request opens it (pam-laravel's query listener opens it at boot,
@@ -1291,6 +1380,8 @@ SCENARIOS = [
     resets_the_state_shared_services_keep_between_requests,
     persists_every_visitors_session,
     keeps_flashed_data_for_the_next_request,
+    keeps_inertia_shared_props_to_their_own_request,
+    resets_the_inertia_state_the_boot_made,
     delivers_after_commit_events_only_after_the_commit,
     rolls_back_the_transactions_a_request_leaves_open,
     forgets_the_previous_visitor_whatever_a_request_leaves,
