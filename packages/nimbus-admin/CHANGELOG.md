@@ -16,7 +16,7 @@ minor version of `pushinbr/nimbus` it is built for (see
   clear on the list and the edit form to anyone with access to the panel. Numbers, booleans,
   dates and times under such names (`tokenExpiresAt`, `tokenCount`) stay shown, and a resource
   that shows one of these fields again with `onForm()` still keeps its value on save. Requires
-  `pushinbr/nimbus` with `EntityFields::isSecretName()` (the release after 0.8.8).
+  `pushinbr/nimbus` 0.8.9 (`EntityFields::isSecretName()`): the release raises the floor to `^0.8.9`.
 
 ## 0.8.4 - 2026-12-10
 

@@ -23,7 +23,7 @@ minor version of `pushinbr/nimbus` it is built for (see
   the log.
 - The list is the one of nimbus-admin's panel: `AuditLog::SECRET_NAME_PARTS` is
   `Nimbus\Database\EntityFields::SECRET_NAME_PARTS`, matched by `EntityFields::isSecretName()`.
-  Requires `pushinbr/nimbus` with that method (the release after 0.8.8).
+  Requires `pushinbr/nimbus` 0.8.9: the release raises the floor to `^0.8.9`.
 
 ## 0.8.3 - 2026-12-10
 

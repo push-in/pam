@@ -5,12 +5,13 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
-### Added
+### Security
 
 - `EntityFields::isSecretName()` and `EntityFields::SECRET_NAME_PARTS`: whether a property,
   column or key name contains a part that marks a credential (`accessToken`, `client_secret`,
-  `api_key`, `smtpPassword`, `two_factor_recovery_codes`), in any spelling. The one rule of
-  nimbus-admin's hidden fields and nimbus-audit's masks.
+  `api_key`, `smtpPassword`, `two_factor_recovery_codes`), in any spelling. It is now the single
+  rule behind nimbus-admin's hidden fields, which showed such fields in clear, and nimbus-audit's
+  masks. nimbus-admin and nimbus-audit need this release (`^0.8.9`).
 
 ## 0.8.8 - 2026-12-10
 
