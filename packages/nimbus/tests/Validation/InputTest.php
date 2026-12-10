@@ -26,7 +26,7 @@ final class InputTest extends TestCase
             'name' => 'Keyboard',
             'price_in_cents' => '34990',
             'status' => 2,
-            'contact' => ['email' => 'dev@pam.dev'],
+            'contact' => ['email' => 'dev@example.com'],
             'tags' => ['a', 'b'],
         ]);
 
@@ -34,13 +34,13 @@ final class InputTest extends TestCase
         self::assertSame(34990, $input->price);
         self::assertSame(InputStatus::Archived, $input->status);
         self::assertNull($input->description);
-        self::assertSame('dev@pam.dev', $input->contact?->email);
+        self::assertSame('dev@example.com', $input->contact?->email);
         self::assertSame([
             'name' => 'Keyboard',
             'price' => 34990,
             'status' => 2,
             'description' => null,
-            'contact' => ['email' => 'dev@pam.dev'],
+            'contact' => ['email' => 'dev@example.com'],
             'tags' => ['a', 'b'],
         ], $input->toArray());
     }

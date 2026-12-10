@@ -1,4 +1,5 @@
 {
+    "composer": "<composer>",
     "diagnostics": "<diagnostics>",
     "errors": "",
     "exitCode": 0,

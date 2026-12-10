@@ -1,5 +1,81 @@
 # Changelog
 
+## 2.2.32 - 2026-12-10
+
+This release closes four security gaps: a Symfony application served by `pam` no longer renders
+production errors for a terminal (CVE-2026-133762), `pam deploy:remote --init` generates
+`APP_KEY` on the server, `pam composer` stops running a Composer older than 2.11.4 (2.2.34 on the
+LTS line) without a warning, and the JSON Schemas name `pamphp.com` as their `$id`. `pam help`
+and `--help` answer for every command, `pam mobile|desktop|sign` take a project path from
+anywhere, the product template's Desktop app uses the workspace's design tokens, and the iOS and
+macOS runtime builds ride out network errors.
+
+- Build: the iOS and macOS PHP runtime builds (`runtime-builder/ios/build.sh`) ride out a network
+  hiccup. Each source download retries for up to five minutes on any error, a DNS failure
+  included, where `curl --retry 3` gave up after 7 s and twice delayed the 2.2.30 release on a
+  macOS runner. OpenSSL and libsodium fall back to a second host of the same tarball (openssl.org,
+  libsodium.org), and a download is kept only with its pinned SHA-256: a mismatch stops the
+  build and never moves on to another host. `runtime-builder/ios/test-fetch.sh` checks this on
+  Linux, against a local server.
+- **Security:** `pam deploy:remote --init` generates the new `APP_KEY` on the server, from its own
+  `/dev/urandom`, when it creates `ROOT/shared/.env`; the key no longer exists on the machine that
+  runs the deploy. `--dry-run` shows the script the server runs, with `APP_KEY=<generated>`.
+- **Security:** `pam composer` no longer runs a Composer older than 2.11.4 (2.2.34 on the 2.2 LTS
+  line) without a word. Those are the current releases, out on 2026-12-09: 2.11.4 fixes 11 security
+  issues (GHSA-9hpw-685q-356f among them), 2.2.34 ten of them. Older releases also miss earlier
+  fixes such as GHSA-374h-4mh9-7rpm (2.11.3, 2.2.33) and CVE-2026-84361 (2.10.3, 2.2.30).
+  `pam composer` used whatever it found first and never updated it: the copy it cached on first use
+  stayed as it was, and Ubuntu's `composer` 2.9.5 on `PATH` is affected by eight advisories that
+  Packagist lists. Now the cached copy updates itself with `composer self-update` (signature checked
+  by Composer), an older `composer` on `PATH` is passed over for a verified download, and
+  `PAM_COMPOSER`, an explicit choice, runs as set. Each case below the floor prints
+  `! WARNING [PAM-W003]`, and offline the older copy still runs. `pam doctor` shows the Composer,
+  its version and its source, and `pam doctor --json` reports them as `composer`;
+  `pam doctor --validate` also takes reports without the field.
+- **Security:** a Symfony application served by `pam` no longer handles HTTP requests in CLI mode.
+  Every HTTP request's `$_SERVER` carries `APP_RUNTIME_MODE=web=1&worker=1`, as FrankenPHP's worker
+  mode sets it, unless the application set the variable (its environment or the `$_ENV` of its
+  `.env`). Without it, Symfony took the embed SAPI for the CLI, so FrameworkBundle rendered errors
+  for a terminal: before 7.4.24 and 8.1.12, a production error response carried the whole exception,
+  with its message, file and trace (CVE-2026-133762). The process environment does not get the
+  variable, so `pam exec`, `pam <script>` and child processes stay in CLI mode. Use FrameworkBundle
+  7.4.24 or 8.1.12 and later.
+- `pam help <command>` answers for every command that `pam --help` lists. `heap`, `fibers`,
+  `connections`, `trace`, `sign`, `production`, `desktop`, `mobile` and the `make:*` generators
+  had no page and failed with `PAM-E005`, whose Fix line suggested the same command. A command of
+  a family without a page of its own (`make:controller`, `production:certify`) shows the family's
+  page. `pam <command> --help` (or `-h`) shows the same page for every command the CLI routes,
+  outside a project too. It used to fail with "unknown option" or "cannot open --help", or ran the
+  command: `pam ps --help` started the process manager. A project or package command (pam-native's
+  `pam mobile --help`) still answers with its own help, `pam composer --help` is still Composer's,
+  and `run` outside a project is still a script path. The e2e case `cli-help-every-command` fails
+  when a listed command has no help or does not answer `--help`.
+- `pam mobile`, `pam desktop` and `pam sign` outside a project no longer take their own name for
+  a PHP script ("cannot open mobile"). Naming the project's directory runs its command from
+  anywhere, as the pam-native docs write it (`pam mobile doctor path/to/app`). Without one, they
+  answer `PAM-E005` with the package they need and the `pam init --template` that creates such
+  a project; inside a project without the package, with `pam composer install` or
+  `pam composer require`.
+- **Security:** the JSON Schemas name `https://pamphp.com/schemas/<file>` as their `$id`: the CLI
+  catalog schema (`pam catalog --compat-schema`), the schemas in `docs/schemas` and the four that
+  `pam init --template product` writes to `packages/contracts/schema`. They named a `.dev` domain
+  the project never registered, so whoever registered it would have controlled what an editor or
+  validator that resolves `$id` fetched. A test in the repository now fails on that name outside the
+  changelogs. Projects made with the product template can change the `$id` of their four schemas the
+  same way; nothing reads it at run time.
+- `pam init --template product`: the Desktop app takes its colors from the workspace's design
+  tokens (`packages/contracts/design-tokens.json`), as the Native app already did. It had a
+  palette of its own (accent `#2F6B55` on `#F6F6F3`), so one workspace painted Native and Desktop
+  differently, and the cross-surface check of `docs/product-visual-evidence.md` failed on the
+  Desktop capture in both modes. `packages/contracts/bin/theme-css.php --desktop` writes
+  `apps/desktop/src/theme.css` (custom properties, the dark values under
+  `prefers-color-scheme: dark`), `src/app.css` imports it, and `composer theme` in `apps/desktop`
+  regenerates it; `packages/contracts/tests/contract.php` fails when it is out of date. The home
+  screen shows the Server state in its tone (danger when offline) and the contract badge in the
+  focus color, like the Native screen. An existing workspace keeps its files: copy
+  `packages/contracts/bin/theme-css.php`, `packages/contracts/tests/contract.php`,
+  `apps/desktop/src/theme.css`, `apps/desktop/src/app.css` and the home screen from a new one.
+
 ## 2.2.31 - 2026-12-09
 
 This release stops a worker from serving PHP after a bailout: once a request left the engine

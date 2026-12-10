@@ -3,14 +3,24 @@
 declare(strict_types=1);
 
 /**
- * Writes the PAM Native UI theme tokens (`:root { --p-*: ... }`) for the
- * product design-token contract. `pam-native.json` "theme.tokens" points the
- * UI library at the result, resolved at compile time:
+ * Writes the theme of the product design-token contract for one surface.
+ *
+ * Native (default): the PAM Native UI tokens (`:root { --p-*: ... }`).
+ * `pam-native.json` "theme.tokens" points the UI library at the result,
+ * resolved at compile time:
  *
  *     php ../../packages/contracts/bin/theme-css.php > src/theme.css
+ *
+ * Desktop (`--desktop`): CSS custom properties for PAM Desktop stylesheets,
+ * the dark values in a `prefers-color-scheme` block. `src/app.css` imports it:
+ *
+ *     php ../../packages/contracts/bin/theme-css.php --desktop > src/theme.css
  */
 
-$path = $argv[1] ?? dirname(__DIR__).'/design-tokens.json';
+$arguments = array_slice($argv, 1);
+$desktop = in_array('--desktop', $arguments, true);
+$paths = array_values(array_filter($arguments, static fn (string $argument): bool => !str_starts_with($argument, '--')));
+$path = $paths[0] ?? dirname(__DIR__).'/design-tokens.json';
 $document = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
 if (!is_array($document) || ($document['schemaVersion'] ?? null) !== 1 || count($document['themes'] ?? []) !== 2) {
     fwrite(STDERR, "Incompatible design token contract.\n");
@@ -57,7 +67,44 @@ $palette = static function (array $colors, bool $dark) use ($mix): array {
 };
 
 [$light, $dark] = $document['themes'];
-$lines = ["/* Generated from packages/contracts/design-tokens.json: run `composer theme` after editing it. */", ':root {'];
+$header = '/* Generated from packages/contracts/design-tokens.json: run `composer theme` after editing it. */';
+
+if ($desktop) {
+    $variables = static function (array $colors, bool $dark) use ($mix): array {
+        return [
+            'background' => $colors['background'],
+            'surface' => $colors['surface'],
+            'surface-raised' => $colors['surfaceRaised'],
+            'border' => $colors['border'],
+            'text' => $colors['foreground'],
+            'muted' => $colors['mutedForeground'],
+            'accent' => $colors['primary'],
+            'accent-strong' => $mix($dark ? '#ffffff' : '#000000', $colors['primary'], 0.15),
+            'on-accent' => $colors['onPrimary'],
+            'success' => $colors['success'],
+            'warning' => $colors['warning'],
+            'danger' => $colors['danger'],
+            'focus' => $colors['focus'],
+        ];
+    };
+    $lines = [$header, ':root {'];
+    foreach ($variables($light['colors'], false) as $name => $value) {
+        $lines[] = "    --{$name}: {$value};";
+    }
+    $lines[] = '}';
+    $lines[] = '';
+    $lines[] = '@media (prefers-color-scheme: dark) {';
+    $lines[] = '    :root {';
+    foreach ($variables($dark['colors'], true) as $name => $value) {
+        $lines[] = "        --{$name}: {$value};";
+    }
+    $lines[] = '    }';
+    $lines[] = '}';
+    echo implode("\n", $lines), "\n";
+    return;
+}
+
+$lines = [$header, ':root {'];
 foreach ($palette($light['colors'], false) as $name => $value) {
     $lines[] = "    --p-{$name}: {$value};";
 }

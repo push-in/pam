@@ -1,0 +1,13 @@
+PAM / CONNECTIONS  Print the connection section of the runtime diagnostics.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam connections [script.php] [arguments...]
+
+  Boots the application script (default: index.php) with diagnostics on
+  (PAM_DIAGNOSTICS=1) and prints the connections section of its runtime
+  diagnostics as JSON. `pam diagnostics` prints every section.
+
+EXAMPLES
+  $ pam connections
+  $ pam connections public/index.php

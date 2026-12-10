@@ -30,6 +30,9 @@ final readonly class OpenApiGenerator
         $paths = [];
         $schemas = [];
         foreach ($this->router->routes() as $route) {
+            if (OpenApiDocs::serves($route)) {
+                continue;
+            }
             $route->input ??= self::inputParameter($route);
             $paths[$route->path][strtolower($route->method)] = $this->operation($route);
             foreach ([$route->input, $route->output] as $class) {

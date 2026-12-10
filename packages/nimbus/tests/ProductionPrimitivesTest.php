@@ -30,7 +30,7 @@ final class ProductionPrimitivesTest extends TestCase
     public function testDtoHydrationSupportsIntegerBackedEnums(): void
     {
         $dto = (new DtoHydrator())->hydrate(CreateAccountData::class, [
-            'email' => 'dev@pam.dev',
+            'email' => 'dev@example.com',
             'type' => 2,
         ]);
 

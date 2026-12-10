@@ -137,6 +137,16 @@ final class Io
         return $this->paint($text, '1;96', $stderr);
     }
 
+    /**
+     * `! WARNING [PAM-Wnnn] message` and its fix on stderr, as the C core's
+     * pamc_warn() prints them (docs/cli.md lists the codes); the command goes on.
+     */
+    public function warn(int $code, string $message, string $fix): void
+    {
+        $this->errLine($this->warning('! WARNING', true) . ' ' . $this->muted(sprintf('[PAM-W%03d]', $code), true) . " {$message}");
+        $this->errLine($this->muted("  Fix: {$fix}", true));
+    }
+
     /** `● [ok] message` style status line (state: ok, warn, fail, info). */
     public function status(string $state, string $message, bool $stderr = false): string
     {

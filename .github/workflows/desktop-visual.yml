@@ -1,5 +1,11 @@
 name: Desktop Product visual evidence
 
+# The Product template from this checkout with PAM Desktop as a user receives
+# it: pushinbr/pam-desktop from Packagist, whose `pam desktop run` downloads
+# the host of that release, checks its published SHA-256 and runs the
+# application with the released PAM toolchain. Light and dark captures on an
+# isolated Xvfb display; the cross-surface check runs in product-visual.yml.
+
 on:
   workflow_call:
   workflow_dispatch:
@@ -17,65 +23,52 @@ defaults:
 
 jobs:
   product-visual:
-    name: Product light and dark captures on Servo/Xvfb
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    name: Product light and dark captures with the released PAM Desktop host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       DISPLAY: ':99'
-      PAM_DESKTOP_COMMIT: c89ea15a78eb3509a8611e42302c867c3c09bbbf
-      PAM_DESKTOP_BINARY: ${{ github.workspace }}/pam-desktop/target/debug/pam-desktop
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - name: Check out the pinned PAM Desktop host
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          repository: push-in/pam-desktop
-          ref: ${{ env.PAM_DESKTOP_COMMIT }}
-          path: pam-desktop
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
           coverage: none
-          tools: composer:v2
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: desktop-product-visual
-      - name: Install pinned host and capture prerequisites
+      - name: Install the display, the capture tools and what the released host links
         run: |
           .github/scripts/add-sury-php-repo.sh
-          # A mirror hiccup is retried; a missing package still fails.
+          # GTK 4 and GStreamer: what a released Linux host needs (PAM Desktop's
+          # getting-started.md). A mirror hiccup is retried; a missing package still fails.
           for attempt in 1 2 3; do
             sudo apt-get update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-                build-essential clang-14 imagemagick libclang-14-dev libfontconfig1-dev \
-                pkg-config xdotool xvfb x11-utils \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                gstreamer1.0-plugins-base imagemagick libgstreamer1.0-0 libgtk-4-1 \
+                x11-utils xdotool xvfb \
               && break
             test "${attempt}" = 3 && exit 1
             sleep 30
           done
+      - name: Install the released PAM toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # github.com release downloads answer 403 now and then on hosted runners,
+          # and the anonymous GitHub API is rate limited: resolve the tag with the
+          # job token and retry the download.
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 15 -o /tmp/pam-install.sh \
+            https://github.com/push-in/pam/releases/latest/download/install.sh
+          PAM_VERSION=$(gh release view -R push-in/pam --json tagName -q .tagName)
+          export PAM_VERSION
+          for attempt in 1 2 3; do sh /tmp/pam-install.sh && break; test "${attempt}" = 3 && exit 1; sleep 30; done
+          echo "${HOME}/.local/bin" >>"${GITHUB_PATH}"
       - name: Install the C toolchain and the PHP Embed SDK
         timeout-minutes: 15
         run: .github/scripts/install-c-build-deps.sh
-      - name: Build PAM and the real Servo host
-        env:
-          # mozangle's bindgen must load the libclang that matches the clang
-          # headers it parses. The runner image also ships newer LLVMs, whose
-          # libclang lacks the SSE2/AVX2 builtins the LLVM 14 headers use
-          # ("use of undeclared identifier '__builtin_ia32_paddsb128'").
-          LIBCLANG_PATH: /usr/lib/llvm-14/lib
-          CLANG_PATH: /usr/bin/clang-14
-        run: |
-          scripts/build-c.sh
-          # PAM Desktop is still Rust at the pinned commit (its C port lands
-          # in push-in/pam-desktop); only the host is built with cargo.
-          cargo build --locked --manifest-path pam-desktop/Cargo.toml \
-            -p pam-desktop
-          test "$("${PAM_DESKTOP_BINARY}" --version)" = 'pam-desktop 1.2.1'
-      - name: Generate and install a clean Product Desktop workspace
+      - name: Build the PAM CLI from this checkout (the Product template under test)
+        run: scripts/build-c.sh
+      - name: Generate the Product workspace and install PAM Desktop from Packagist
         run: |
           fixture=${RUNNER_TEMP}/pam-product-desktop-visual
           c/build/bin/pam init "${fixture}" \
@@ -83,17 +76,27 @@ jobs:
             --name 'PAM Product Visual' \
             --application-id app.pam.productvisual \
             --no-install --no-interaction
-          composer validate --strict "${fixture}/apps/desktop/composer.json"
-          composer config --working-dir="${fixture}/apps/desktop" \
-            repositories.pam-desktop \
-            "{\"type\":\"path\",\"url\":\"${GITHUB_WORKSPACE}/pam-desktop/packages/desktop\",\"options\":{\"symlink\":false}}"
-          composer install --working-dir="${fixture}/apps/desktop" \
-            --no-dev --no-interaction --prefer-dist --dry-run
-          composer install --working-dir="${fixture}/apps/desktop" \
-            --no-dev --no-interaction --prefer-dist
-          mkdir -p \
-            "${fixture}/apps/desktop/artifacts/screenshots" \
-            "${fixture}/artifacts"
+          cd "${fixture}/apps/desktop"
+          # Resolve first: a template constraint Packagist cannot satisfy fails here.
+          for attempt in 1 2 3; do
+            pam composer install --no-interaction --no-progress --prefer-dist --dry-run && break
+            test "${attempt}" = 3 && exit 1
+            sleep 20
+          done
+          for attempt in 1 2 3; do
+            pam composer install --no-interaction --no-progress --prefer-dist && break
+            test "${attempt}" = 3 && exit 1
+            sleep 20
+          done
+          # The screen renders in PHP before it reaches the host.
+          pam composer test
+          # The theme file is the one the token contract generates.
+          php ../../packages/contracts/bin/theme-css.php --desktop | cmp - src/theme.css
+          mkdir -p "${fixture}/artifacts" artifacts/screenshots
+          # The release the captures certify (its host is the same version).
+          pam composer show --locked --format=json pushinbr/pam-desktop \
+            | jq '{name, version: .versions[0], reference: .source.reference}' \
+            >"${fixture}/artifacts/desktop-package.json"
           printf 'PAM_DESKTOP_FIXTURE=%s\n' "${fixture}" >>"${GITHUB_ENV}"
       - name: Start the isolated display
         run: |
@@ -106,48 +109,50 @@ jobs:
           done
           echo 'Xvfb did not become ready' >&2
           exit 1
-      - name: Capture and decode both Product themes
+      - name: Capture both Product themes
         run: |
           app=${PAM_DESKTOP_FIXTURE}/apps/desktop
           captures=${app}/artifacts/screenshots
+          logs=${PAM_DESKTOP_FIXTURE}/artifacts
+          # Without a desktop portal (GTK_USE_PORTAL=0) the host follows the GTK
+          # settings: the dark run sets gtk-application-prefer-dark-theme.
+          for mode in light dark; do
+            mkdir -p "${RUNNER_TEMP}/gtk-${mode}/gtk-4.0"
+          done
+          printf '[Settings]\ngtk-application-prefer-dark-theme=1\n' \
+            >"${RUNNER_TEMP}/gtk-dark/gtk-4.0/settings.ini"
           capture_theme() {
             local mode=$1
-            local php_case=$2
-            sed -i -E \
-              "s/WindowTheme::(Light|Dark)/WindowTheme::${php_case}/g" \
-              "${app}/app.php"
-            "${PAM_DESKTOP_BINARY}" run "${app}" \
-              >"${PAM_DESKTOP_FIXTURE}/artifacts/desktop-${mode}.log" 2>&1 &
-            local host_pid=$!
+            # `pam desktop run` starts the host as its child, in a session of its
+            # own so that the whole tree stops with it.
+            (cd "${app}" && GTK_USE_PORTAL=0 XDG_CONFIG_HOME="${RUNNER_TEMP}/gtk-${mode}" \
+              exec setsid pam desktop run --yes) >"${logs}/desktop-${mode}.log" 2>&1 &
+            local runner=$!
             local window=''
-            for attempt in $(seq 1 90); do
-              window=$(xdotool search --onlyvisible --pid "${host_pid}" 2>/dev/null \
+            for attempt in $(seq 1 120); do
+              window=$(xdotool search --onlyvisible --name '^PAM Desktop$' 2>/dev/null \
                 | head -n 1 || true)
               test -n "${window}" && break
-              kill -0 "${host_pid}" 2>/dev/null || {
-                cat "${PAM_DESKTOP_FIXTURE}/artifacts/desktop-${mode}.log" >&2
+              kill -0 "${runner}" 2>/dev/null || {
+                cat "${logs}/desktop-${mode}.log" >&2
                 return 1
               }
               sleep 1
             done
-            test -n "${window}"
+            test -n "${window}" || {
+              cat "${logs}/desktop-${mode}.log" >&2
+              return 1
+            }
             sleep 3
             import -display "${DISPLAY}" -window "${window}" \
               "${captures}/product-desktop-${mode}.png"
-            kill -TERM "${host_pid}"
-            wait "${host_pid}" || test "$?" = 143
+            kill -TERM -- "-${runner}"
+            wait "${runner}" || true
             test -s "${captures}/product-desktop-${mode}.png"
-            c/build/bin/pam desktop visual accept "${app}" \
-              --name "product.${mode}" \
-              --actual "artifacts/screenshots/product-desktop-${mode}.png"
-            c/build/bin/pam desktop visual verify "${app}" \
-              --name "product.${mode}" \
-              --actual "artifacts/screenshots/product-desktop-${mode}.png"
           }
-          capture_theme light Light
-          capture_theme dark Dark
-          sha256sum "${captures}/"*.png \
-            >"${PAM_DESKTOP_FIXTURE}/artifacts/desktop-captures.sha256"
+          capture_theme light
+          capture_theme dark
+          sha256sum "${captures}/"*.png >"${logs}/desktop-captures.sha256"
       - name: Stop the isolated display
         if: always()
         run: |
@@ -161,9 +166,8 @@ jobs:
           path: |
             ${{ runner.temp }}/pam-product-desktop-visual/apps/desktop/artifacts/screenshots/product-desktop-light.png
             ${{ runner.temp }}/pam-product-desktop-visual/apps/desktop/artifacts/screenshots/product-desktop-dark.png
-            ${{ runner.temp }}/pam-product-desktop-visual/apps/desktop/artifacts/visual/product.light.json
-            ${{ runner.temp }}/pam-product-desktop-visual/apps/desktop/artifacts/visual/product.dark.json
             ${{ runner.temp }}/pam-product-desktop-visual/artifacts/desktop-captures.sha256
+            ${{ runner.temp }}/pam-product-desktop-visual/artifacts/desktop-package.json
             ${{ runner.temp }}/pam-product-desktop-visual/artifacts/desktop-light.log
             ${{ runner.temp }}/pam-product-desktop-visual/artifacts/desktop-dark.log
             ${{ runner.temp }}/pam-product-desktop-visual/artifacts/xvfb.log

@@ -1,0 +1,13 @@
+PAM / FIBERS  Print the Fiber section of the runtime diagnostics.
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam fibers [script.php] [arguments...]
+
+  Boots the application script (default: index.php) with diagnostics on
+  (PAM_DIAGNOSTICS=1) and prints the fibers section of its runtime
+  diagnostics as JSON. `pam diagnostics` prints every section.
+
+EXAMPLES
+  $ pam fibers
+  $ pam fibers public/index.php

@@ -13,4 +13,14 @@ final class OctaneStop extends PackageCommand
     {
         return ['octane:stop'];
     }
+
+    protected static function package(): string
+    {
+        return 'pushinbr/pam-octane';
+    }
+
+    protected static function template(): string
+    {
+        return 'laravel';
+    }
 }

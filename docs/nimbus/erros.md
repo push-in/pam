@@ -3,11 +3,11 @@
 Erros de rota, `HttpException` e exceções não tratadas usam o mesmo formato Problem Details (RFC 9457), com `content-type: application/problem+json`:
 
 ```json
-{"type":"https://pam.dev/problems/5","title":"Version conflict.","status":409,"code":5}
+{"type":"https://pamphp.com/problems/conflict/","title":"Version conflict.","status":409,"code":5}
 ```
 
 - `title` é a mensagem da exceção.
-- `code` é o número estável do `ProblemCode`; `type` aponta para ele.
+- `code` é o número estável do `ProblemCode`; `type` é a página do código em `https://pamphp.com/problems/<slug>/` (`ProblemCode::TYPE_BASE`, `$code->slug()` e `$code->type()`). O 429 do `RateLimitMiddleware` sai no mesmo formato.
 - Campos extras (`details`) entram no corpo, mas não substituem `type`, `title`, `status` nem `code`.
 - A mensagem de uma exceção inesperada vai para o log e nunca para o cliente; ele recebe `500` com `InternalError`.
 
@@ -28,21 +28,23 @@ Assinatura: `new HttpException(int $status, ProblemCode $problemCode, string $me
 
 `Nimbus\Http\ProblemCode` é um enum com valores inteiros sequenciais. Clientes devem decidir pelo `code`, não pelo texto.
 
-| Código | Caso | Uso típico |
-| ---: | --- | --- |
-| 1 | `ValidationFailed` | 422, validação ([Input](./validacao.md)) |
-| 2 | `Unauthenticated` | 401 |
-| 3 | `Forbidden` | 403 |
-| 4 | `NotFound` | 404, inclusive rota inexistente |
-| 5 | `Conflict` | 409 |
-| 6 | `RateLimited` | 429 |
-| 7 | `Timeout` | 504, prazo da requisição estourado (`DeadlineMiddleware`) |
-| 8 | `InternalError` | 500 |
-| 9 | `MethodNotAllowed` | 405, com cabeçalho `Allow` |
-| 10 | `InvalidSignature` | 403, URL assinada inválida ou expirada |
-| 11 | `PayloadTooLarge` | 413 |
-| 12 | `UnsupportedMediaType` | 415 |
-| 13 | `CsrfTokenMismatch` | 419, token CSRF ausente ou errado |
+| Código | Caso | `slug` do `type` | Uso típico |
+| ---: | --- | --- | --- |
+| 1 | `ValidationFailed` | `validation-failed` | 422, validação ([Input](./validacao.md)) |
+| 2 | `Unauthenticated` | `unauthenticated` | 401 |
+| 3 | `Forbidden` | `forbidden` | 403 |
+| 4 | `NotFound` | `not-found` | 404, inclusive rota inexistente |
+| 5 | `Conflict` | `conflict` | 409 |
+| 6 | `RateLimited` | `rate-limited` | 429 |
+| 7 | `Timeout` | `timeout` | 504, prazo da requisição estourado (`DeadlineMiddleware`) |
+| 8 | `InternalError` | `internal-error` | 500 |
+| 9 | `MethodNotAllowed` | `method-not-allowed` | 405, com cabeçalho `Allow` |
+| 10 | `InvalidSignature` | `invalid-signature` | 403, URL assinada inválida ou expirada |
+| 11 | `PayloadTooLarge` | `payload-too-large` | 413 |
+| 12 | `UnsupportedMediaType` | `unsupported-media-type` | 415 |
+| 13 | `CsrfTokenMismatch` | `csrf-token-mismatch` | 419, token CSRF ausente ou errado |
+
+Até a 0.8.6, o `type` terminava em `/problems/<código>`, num domínio que nunca foi do projeto e não resolve. Quem compara o `type` como texto deve trocar para o novo valor, ou passar a comparar o `code` (veja o UPGRADE do pacote).
 
 ## Validação
 
@@ -51,7 +53,7 @@ Assinatura: `new HttpException(int $status, ProblemCode $problemCode, string $me
 ```json
 {
   "errors": {"email": ["The email field must be a valid email address."]},
-  "type": "https://pam.dev/problems/1",
+  "type": "https://pamphp.com/problems/validation-failed/",
   "title": "The submitted data is invalid.",
   "status": 422,
   "code": 1

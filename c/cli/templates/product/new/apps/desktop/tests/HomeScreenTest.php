@@ -30,6 +30,7 @@ try {
 putenv('PAM_PRODUCT_SERVER_URL=http://127.0.0.1:9/api/status');
 $home = mount(HomeScreen::class);
 check(str_contains($home->text(), 'Offline'), 'an unreachable Server is shown as offline');
+check($home->instance instanceof HomeScreen && $home->instance->serverTone === 'danger', 'an offline Server takes the danger tone');
 $home->unmount();
 
 echo "ok\n";

@@ -1,9 +1,14 @@
 $ pam up --help
 [stderr]
-× ERROR [PAM-E005] unknown up option: --help
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
-[exit 70]
+PAM / UP  Start an environment-aware, health-supervised application
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam up [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+[exit 0]
 
 $ pam up --workers 0
 [stderr]
@@ -63,10 +68,15 @@ $ pam up a.php b.php
 
 $ pam ps --help
 [stderr]
-× ERROR [PAM-E005] ps accepts only --json
-  Fix: run `pam --help` or `pam help <command>` for valid usage
-  Verify: pam --help
-[exit 70]
+PAM / PS  List managed PAM applications
+────────────────────────────────────────────────────────────
+
+USAGE
+  pam ps [options]
+
+DISCOVER
+  Run the command without options for contextual guidance.
+[exit 0]
 
 $ pam status
 [stderr]

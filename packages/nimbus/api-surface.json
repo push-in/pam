@@ -14761,6 +14761,7 @@
                 "NotFound": 4,
                 "PayloadTooLarge": 11,
                 "RateLimited": 6,
+                "TYPE_BASE": "https://pamphp.com/problems/",
                 "Timeout": 7,
                 "Unauthenticated": 2,
                 "UnsupportedMediaType": 12,
@@ -14805,6 +14806,14 @@
                         }
                     ]
                 },
+                "slug": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": []
+                },
                 "tryFrom": {
                     "static": true,
                     "final": false,
@@ -14822,6 +14831,14 @@
                             "hasDefault": false
                         }
                     ]
+                },
+                "type": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": []
                 }
             },
             "backingType": "int",

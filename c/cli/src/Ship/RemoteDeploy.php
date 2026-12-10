@@ -75,7 +75,7 @@ final class RemoteDeploy
                 [$remoteRoot, $pam] = self::probe($deploy);
             }
             $unit = self::systemdUnit($deploy->name, $remoteRoot, $pam);
-            [$environment, $forced] = self::productionEnvironment($root, $deploy->dryRun);
+            [$environment, $forced] = self::productionEnvironment($root);
             $steps[] = self::ssh($deploy->host, self::initScript($deploy, $unit, $environment, $forced));
         }
         $steps[] = self::ssh($deploy->host, self::prepareScript($deploy, $release));
@@ -281,14 +281,15 @@ final class RemoteDeploy
         $service = "pam-{$deploy->name}.service";
         $path = self::shellQuote($deploy->path);
         $created = $forced === [] ? '' : ' with ' . implode(', ', $forced);
+        $write = in_array('APP_KEY=' . self::GENERATED_KEY, self::lines($environment), true)
+            ? self::writeWithGeneratedKey("{$path}/shared/.env", $environment)
+            : "    cat > {$path}/shared/.env <<'PAM_ENV_FILE'\n{$environment}PAM_ENV_FILE\n";
         return <<<SCRIPT
             set -eu
             mkdir -p -- {$path}/releases {$path}/shared/storage {$path}/state
             if [ ! -f {$path}/shared/.env ]; then
                 umask 077
-                cat > {$path}/shared/.env <<'PAM_ENV_FILE'
-            {$environment}PAM_ENV_FILE
-                echo "Created {$path}/shared/.env{$created}; review it before the first request."
+            {$write}    echo "Created {$path}/shared/.env{$created}; review it before the first request."
             fi
             mkdir -p "\$HOME/.config/systemd/user"
             cat > "\$HOME/.config/systemd/user/{$service}" <<'PAM_UNIT'
@@ -317,16 +318,52 @@ final class RemoteDeploy
     }
 
     /**
-     * `.env.example` with production values (see productionEnvironmentFrom()).
+     * The value initScript() replaces with a key the server generates: the key
+     * never exists on this machine, and no command line on either side
+     * carries it. `--dry-run` shows the script as it runs.
+     */
+    private const GENERATED_KEY = '<generated>';
+
+    /**
+     * The `.env` lines, with `APP_KEY=<generated>` replaced by a new key made
+     * from 32 bytes of the server's /dev/urandom, written to a temporary file
+     * that the umask keeps at 0600 and then moved into place. Only bash
+     * builtins (read, test, printf) handle the key; head and base64 make it
+     * and hand it over a pipe.
+     */
+    private static function writeWithGeneratedKey(string $file, string $environment): string
+    {
+        $marker = self::shellQuote('APP_KEY=' . self::GENERATED_KEY);
+        return <<<SCRIPT
+                key=\$(head -c 32 /dev/urandom | base64)
+                if [ "\${#key}" -ne 44 ]; then echo "cannot generate APP_KEY from /dev/urandom" >&2; exit 1; fi
+                rm -f -- {$file}.pam-new
+                while IFS= read -r line; do
+                    if [ "\$line" = {$marker} ]; then
+                        builtin printf '%s\\n' "APP_KEY=base64:\$key"
+                    else
+                        builtin printf '%s\\n' "\$line"
+                    fi
+                done > {$file}.pam-new <<'PAM_ENV_FILE'
+            {$environment}PAM_ENV_FILE
+                unset key
+                mv -f -- {$file}.pam-new {$file}
+
+            SCRIPT;
+    }
+
+    /**
+     * `.env.example` with production values (see productionEnvironmentFrom());
+     * the server generates APP_KEY (see initScript()).
      *
      * @return array{0: string, 1: list<string>}
      */
-    private static function productionEnvironment(string $root, bool $dryRun): array
+    private static function productionEnvironment(string $root): array
     {
         $example = @file_get_contents($root . '/.env.example');
         return self::productionEnvironmentFrom(
             $example === false ? '' : $example,
-            static fn (): string => $dryRun ? '<generated>' : 'base64:' . base64_encode(random_bytes(32)),
+            static fn (): string => self::GENERATED_KEY,
         );
     }
 

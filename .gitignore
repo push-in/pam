@@ -16,6 +16,8 @@ __pycache__/
 /compat/composer-smoke/vendor/
 /compat/composer-smoke/.phpunit.cache/
 /compat/laravel-smoke/vendor/
+/compat/symfony-smoke/var/
+/compat/symfony-smoke/vendor/
 /ecosystem/certification-app/.pam-native/
 /ecosystem/certification-app/vendor/
 /ecosystem/pam-native-laravel-sync/vendor/

@@ -29,11 +29,13 @@ jobs:
       - name: Check the shell scripts of the build and release
         run: |
           for script in scripts/*.sh c/tools/*.sh c/tests/stress/*.sh tests/e2e/run.sh \
-            .github/scripts/*.sh install.sh install-macos.sh runtime-builder/*/build.sh; do
+            .github/scripts/*.sh install.sh install-macos.sh runtime-builder/*/build.sh \
+            runtime-builder/ios/test-fetch.sh; do
             bash -n "${script}"
           done
           # The static engine's sources stay pinned by SHA-256 (ADR 0014).
           c/tools/test-static-php-sources.sh
+          runtime-builder/ios/test-fetch.sh
       - name: Check the documentation links
         run: python3 scripts/check-docs.py
       - name: Remove regenerable build artifacts
