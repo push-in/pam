@@ -1146,6 +1146,26 @@ def keeps_query_listeners_to_their_own_request():
         pam.stop()
 
 
+def delivers_a_requests_own_events_to_its_listeners():
+    # Database connections, cache repositories and log channels outlive the
+    # request that made them, and kept the event dispatcher of that request or
+    # of the root. From the second request of a worker on, the listeners a
+    # request registered with Event::listen() heard none of its own queries,
+    # cache events or log messages, and each kept a finished request's
+    # dispatcher, with its container, alive.
+    with LaravelProcess(
+        database=True,
+        extra_env={"PAM_LARAVEL_STATE_GUARD": "false", "PAM_LARAVEL_OBSERVABILITY": "false"},
+    ) as pam:
+        for attempt in range(1, 4):
+            heard = request(pam.port, "GET", "/api/request-listeners")
+            check(
+                '{"query":1,"cache":1,"quiet_cache":0,"log":1,"previous_dispatcher_alive":false}' in heard,
+                f"request {attempt} of the worker should hear its own events: {heard}",
+            )
+        pam.stop()
+
+
 def keeps_one_connection_for_every_service_after_a_failed_rollback():
     # When the rollback after a request fails, the bridge closes the
     # connection. Services made before hold the connection object: the
@@ -1388,6 +1408,7 @@ SCENARIOS = [
     runs_no_php_for_the_requests_a_worker_holds_after_an_exit,
     never_runs_the_after_commit_work_of_an_abandoned_transaction,
     keeps_query_listeners_to_their_own_request,
+    delivers_a_requests_own_events_to_its_listeners,
     keeps_one_connection_for_every_service_after_a_failed_rollback,
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,

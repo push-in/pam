@@ -44,6 +44,12 @@
   gateway now go back to their boot state around every request, and Inertia's prop objects shared at
   boot, and the ones they hold, are fresh copies in each one; the props shared at boot stay
   (Laravel Octane flushes those too).
+- The Laravel bridge points the cache repositories at each request's event dispatcher, as it
+  already did for database connections. A repository kept the dispatcher of the request that
+  first used its store, so from the second request of a worker on, a cache listener the request
+  registered with `Event::listen()` (`CacheHit`, `CacheMissed`, `KeyWritten`...) heard nothing,
+  and the repository held that old request's dispatcher and container. Between requests they
+  point at the root's dispatcher. A store configured with `'events' => false` stays without one.
 
 ## 2.2.32 - 2026-12-10
 

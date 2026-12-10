@@ -751,6 +751,26 @@ namespace Pam\Laravel {
                         }
                     }
                 }
+                // Cache repositories keep the dispatcher of the application
+                // that made them: the first request's sandbox. From the second
+                // request of a worker on, a cache listener a request registered
+                // heard none of its CacheHit, CacheMissed or KeyWritten events.
+                // A store configured without events ('events' => false) keeps
+                // none.
+                if ($application->resolved('cache')) {
+                    $cache = self::resolvedObject($application, 'cache');
+                    $stores = $cache instanceof \Illuminate\Cache\CacheManager
+                        ? self::propertyValue($cache, 'stores')
+                        : [];
+                    foreach (is_array($stores) ? $stores : [] as $repository) {
+                        if (
+                            $repository instanceof \Illuminate\Cache\Repository
+                            && $repository->getEventDispatcher() !== null
+                        ) {
+                            $repository->setEventDispatcher($events);
+                        }
+                    }
+                }
             }
 
             if ($application->resolved('validator')) {
