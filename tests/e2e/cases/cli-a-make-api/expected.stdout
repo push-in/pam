@@ -49,6 +49,8 @@ $ pam make:model
 exit 70
 app/.env.example - 93ff01eb1078f1068c69a163476b872b
 app/.gitignore - 1a37cb3b17430fabc235355f50406abb
+app/AGENTS.md - d45c18d62bcc68910c9a1b1a883146d2
+app/CLAUDE.md - 5c27369b226fcf2be8a6cfe52224e767
 app/app/
 app/app/Admin/
 app/app/Admin/ProductAdmin.php - 3470a7dd4b5da2cb8646f7a45612abeb

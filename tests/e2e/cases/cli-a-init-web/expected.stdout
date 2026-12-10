@@ -9,6 +9,8 @@ exit 0
 app/.env - <varies>
 app/.env.example - 7aff11e340d7b96fa8de0f3f0f821e69
 app/.gitignore - b0eabd5bc274273cd44d052b2152302b
+app/AGENTS.md - 874f53b192f1913f846f97c6cbe8e02b
+app/CLAUDE.md - 5c27369b226fcf2be8a6cfe52224e767
 app/app/
 app/app/Auth/
 app/app/Auth/Users.php - b9edcdf56faa123de2e0ee6902bb9e24
