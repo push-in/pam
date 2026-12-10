@@ -19,7 +19,12 @@ final class RouteScalarBindingTest extends TestCase
     {
         yield 'int' => ['int', '42', 42];
         yield 'negative int' => ['int', '-7', -7];
-        yield 'int with a plus sign' => ['int', '+42', 42];
+        yield 'zero' => ['int', '0', 0];
+        yield 'PHP_INT_MIN' => ['int', (string) PHP_INT_MIN, PHP_INT_MIN];
+        yield 'int with a plus sign' => ['int', '+42', null];
+        yield 'plus zero' => ['int', '+0', null];
+        yield 'minus zero' => ['int', '-0', null];
+        yield 'int with leading zeros after the sign' => ['int', '-007', null];
         yield 'int with a leading zero' => ['int', '042', null];
         yield 'int in exponent form' => ['int', '1e3', null];
         yield 'hexadecimal int' => ['int', '0x1A', null];
@@ -108,6 +113,7 @@ final class RouteScalarBindingTest extends TestCase
         yield 'int-backed, unknown value' => ['priority', '2'];
         yield 'int-backed, not an int' => ['priority', 'high'];
         yield 'int-backed, leading zero' => ['priority', '03'];
+        yield 'int-backed, plus sign' => ['priority', '+3'];
         yield 'string-backed, unknown value' => ['color', 'blue'];
         yield 'string-backed, other case' => ['color', 'RED'];
     }

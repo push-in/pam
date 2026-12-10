@@ -353,9 +353,11 @@ final class Container
     }
 
     /**
-     * A segment converts only when it is exactly what the type accepts: `FILTER_VALIDATE_INT`,
-     * `FILTER_VALIDATE_FLOAT` or `FILTER_VALIDATE_BOOL`, without the surrounding whitespace those
-     * filters would trim. Anything else is a URL that names nothing, so 404.
+     * A segment converts only when it is exactly what the type accepts. An `int` must be in its
+     * canonical form (`42`, `-7`, `0`): `+42`, `-0` or `042` would let several URLs name the same
+     * id while `can()` with a parameter name still sees the raw segment. A `float` or `bool`
+     * follows `FILTER_VALIDATE_FLOAT` or `FILTER_VALIDATE_BOOL`, without the surrounding
+     * whitespace those filters would trim. Anything else is a URL that names nothing, so 404.
      */
     private static function routeScalar(string $type, string $value, string $parameter): int|float|bool
     {
@@ -365,14 +367,13 @@ final class Container
 
     private static function scalarSegment(string $type, string $value): int|float|bool|null
     {
-        if ($type === 'int' && (string) ($integer = (int) $value) === $value) {
-            return $integer; // the canonical form, such as `42` or `-7`, skips the filter
+        if ($type === 'int') {
+            return (string) ($integer = (int) $value) === $value ? $integer : null;
         }
         if ($value === '' || trim($value) !== $value) {
             return null;
         }
         return match ($type) {
-            'int' => filter_var($value, FILTER_VALIDATE_INT, FILTER_NULL_ON_FAILURE),
             'float' => filter_var($value, FILTER_VALIDATE_FLOAT, FILTER_NULL_ON_FAILURE),
             default => filter_var($value, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE),
         };
