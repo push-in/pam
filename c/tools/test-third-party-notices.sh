@@ -42,7 +42,7 @@ tab=$'\t'
 cat > "$work/components.tsv" <<EOF
 # name	SPDX	match	texts	version
 PHP${tab}PHP-3.01${tab}src:php-*.tar.xz deb:libphp8.*-embed_* so:libphp.so${tab}src:php-*.tar.xz:LICENSE|doc:libphp8.*-embed${tab}-
-libpng${tab}Libpng${tab}deb:libpng-dev_* a:libpng16.a${tab}doc:libpng-dev${tab}-
+libpng${tab}libpng-2.0${tab}deb:libpng-dev_* a:libpng16.a${tab}doc:libpng-dev${tab}-
 nghttp3${tab}MIT${tab}dir:c/third_party/nghttp3${tab}repo:c/third_party/nghttp3/COPYING${tab}define:c/third_party/nghttp3/version.h:NGHTTP3_VERSION
 OpenSSL (Ubuntu)${tab}Apache-2.0${tab}deb:libssl-dev_*${tab}doc:libssl-dev${tab}-
 bzip2${tab}bzip2-1.0.6${tab}deb:libbz2-dev_*${tab}doc:libbz2-dev${tab}-
@@ -73,7 +73,7 @@ run || fail "the fixture build was refused"
 notices=$(cat "$work/NOTICES")
 grep -q 'This product includes PHP software, freely available from' <<< "$notices" || fail "no PHP notice"
 for expected in 'PHP 8.5.13' 'License: PHP-3.01' 'PHP LICENSE TEXT' \
-    'libpng 1.6.37-3build5' 'License: Libpng' 'PNG COPYRIGHT TEXT' \
+    'libpng 1.6.37-3build5' 'License: libpng-2.0' 'PNG COPYRIGHT TEXT' \
     'nghttp3 1.19.0' 'NGHTTP3 COPYING TEXT' 'OpenSSL (Ubuntu) 3.0.2-0ubuntu1.31' 'SSL COPYRIGHT TEXT' \
     'bzip2 1.0.8-5ubuntu0.1' 'BZIP2 COPYRIGHT TEXT' 'libavif 1.4.2' 'AVIF LICENSE TEXT' \
     'libxslt 1.1.34-4ubuntu0.22.04.5' 'XSLT COPYRIGHT TEXT'; do
@@ -96,7 +96,7 @@ sed -i '$d' "$work/used.txt"
 # A component dropped from the list.
 grep -v '^libpng' "$work/components.tsv" > "$work/c" && mv "$work/c" "$work/components.tsv"
 refused "a dropped component" "deb libpng-dev_1.6.37-3build5_amd64.deb a libpng16.a"
-printf 'libpng\tLibpng\tdeb:libpng-dev_* a:libpng16.a\tdoc:libpng-dev\t-\n' >> "$work/components.tsv"
+printf 'libpng\tlibpng-2.0\tdeb:libpng-dev_* a:libpng16.a\tdoc:libpng-dev\t-\n' >> "$work/components.tsv"
 
 # A license text that is not there.
 rm "$work/root/usr/share/doc/libpng-dev/copyright"
@@ -207,6 +207,175 @@ refused_gate "GPL on the static LGPL list" "is GPL" --static-lgpl "$work/static-
 printf 'Grouped\t(MIT OR GPL-2.0-only) AND BSD-3-Clause\tso:libgrouped.so\trepo:c/third_party/nghttp3/COPYING\t1\n' \
     >> "$work/components.tsv"
 printf '%s\n' 'so libgrouped.so' > "$work/used.txt"
-refused_gate "an SPDX expression with parentheses" "SPDX expression with parentheses"
+refused_gate "an SPDX expression with parentheses" "is not a reviewed SPDX id"
+# The gate is an allow list of exact SPDX ids: anything else is refused,
+# whatever the other alternatives or terms say.
+sed -i '$d' "$work/components.tsv"
+printf '%s\n' 'so libprobe.so' > "$work/used.txt"
+probe() {
+    printf 'Probe\t%s\tso:libprobe.so\trepo:c/third_party/nghttp3/COPYING\t1\n' "$1" >> "$work/components.tsv"
+}
+unprobe() {
+    sed -i '$d' "$work/components.tsv"
+}
+for spdx in 'NOASSERTION' 'NONE' 'LicenseRef-Proprietary' 'OSL-3.0' 'EUPL-1.2' 'SSPL-1.0' 'CC-BY-SA-4.0' 'Sleepycat' \
+    'GPL-2.0+' 'gpl-3.0-only' 'mit' 'MIT and GPL-2.0-only' 'mit AND gpl-3.0-or-later' 'MIT or GPL-2.0-only' \
+    ' GPL-3.0-only' 'MIT ' 'MIT  AND BSD-3-Clause' 'MIT OR ' 'AND MIT' 'MIT OR OSL-3.0' 'MIT|GPL-2.0-only' \
+    'MIT & BSD-3-Clause' 'GPL-2.0-only WITH GCC-exception-3.1' 'GPL-2.0-or-later WITH Classpath-exception-2.0' \
+    'MIT WITH PCRE2-exception' 'BSD-3-Clause WITH Autoconf-exception-3.0'; do
+    probe "$spdx"
+    if [ "$spdx" = NOASSERTION ]; then
+        refused_gate "SPDX '$spdx'" "Probe (NOASSERTION) has no reviewed license"
+    else
+        refused_gate "SPDX '$spdx'" "is not a reviewed SPDX id"
+    fi
+    unprobe
+done
+# GPL stays GPL in every spelling the allow list knows.
+for spdx in 'GPL-3.0-or-later' 'AGPL-3.0-only' 'MIT AND GPL-2.0-only' 'GPL-3.0-only WITH Classpath-exception-2.0'; do
+    probe "$spdx"
+    case $spdx in
+        *Classpath*) refused_gate "SPDX '$spdx'" "is not a reviewed SPDX id" ;;
+        *) refused_gate "SPDX '$spdx'" "is GPL" ;;
+    esac
+    unprobe
+done
+for spdx in 'MIT OR GPL-2.0-only' 'BSD-3-Clause WITH PCRE2-exception' 'GPL-3.0-or-later WITH GCC-exception-3.1' \
+    'Zend-2.0 AND BSL-1.0 AND BSD-Source-Code' 'LGPL-2.0-or-later' 'NOASSERTION OR MIT'; do
+    probe "$spdx"
+    gate || fail "the license gate refused SPDX '$spdx'"
+    unprobe
+done
+# NOASSERTION passes only with a reviewed line (name, tab, what was found).
+probe NOASSERTION
+printf '# name\treason\nProbe\tcopyright file read: MIT-style notices only\n' > "$work/noassertion.tsv"
+gate --noassertion "$work/noassertion.tsv" || fail "a reviewed NOASSERTION component was refused"
+printf 'Other\tsomething else\n' > "$work/noassertion.tsv"
+refused_gate "NOASSERTION reviewed under another name" "has no reviewed license" --noassertion "$work/noassertion.tsv"
+printf 'Probe\n' > "$work/noassertion.tsv"
+refused_gate "a NOASSERTION line without a reason" "'Probe' needs a reason" --noassertion "$work/noassertion.tsv"
+refused_gate "a missing NOASSERTION list" "reviewed list not found" --noassertion "$work/none.tsv"
+unprobe
 
-echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text, a double claim, GPL code or LGPL linked in without a reason stops the build"
+# PHP's bundled libraries (c/tools/php-bundled.tsv): each is its own
+# component, from the source build's objects or a distribution's extensions,
+# and its repo: copy must be the same text as the tarball's.
+bundled=$here/../../scripts/php-bundled-third-party.sh
+mkdir -p "$work/php/php-8.5.13/ext/mbstring/libmbfl/mbfl" "$work/php/php-8.5.13/ext/lexbor/lexbor/core" \
+    "$work/php/php-8.5.13/sapi/fpm" "$work/php/php-8.5.13/ext/opcache/jit/ir" "$work/repo/copies/ext/mbstring/libmbfl"
+printf 'PHP LICENSE TEXT\n' > "$work/php/php-8.5.13/LICENSE"
+printf 'REDIST TEXT\n' > "$work/php/php-8.5.13/README.REDIST.BINS"
+printf 'MBFL LGPL TEXT\n' | tee "$work/php/php-8.5.13/ext/mbstring/libmbfl/LICENSE" \
+    > "$work/repo/copies/ext/mbstring/libmbfl/LICENSE"
+printf 'LEXBOR APACHE TEXT\n' > "$work/php/php-8.5.13/ext/lexbor/LICENSE"
+printf 'FPM TEXT\n' > "$work/php/php-8.5.13/sapi/fpm/LICENSE"
+printf 'IR TEXT\n' > "$work/php/php-8.5.13/ext/opcache/jit/ir/LICENSE"
+: > "$work/php/php-8.5.13/ext/mbstring/libmbfl/mbfl/mbfilter.lo"
+: > "$work/php/php-8.5.13/ext/lexbor/lexbor/core/array.o"
+tar -C "$work/php" -cJf "$work/src/php-8.5.13.tar.xz" php-8.5.13
+cat > "$work/php-bundled.tsv" <<EOF
+ext/lexbor${tab}core
+ext/mbstring/libmbfl${tab}mbstring
+ext/opcache/jit/ir${tab}opcache
+sapi/fpm${tab}-
+EOF
+php_bundled() {
+    bash "$bundled" --map "$work/php-bundled.tsv" --tarball php-8.5.13.tar.xz "$@"
+}
+# Only what was compiled (no JIT objects: no IR).
+[ "$(php_bundled --objects "$work/php/php-8.5.13" --source "$work/php/php-8.5.13")" = \
+    "$(printf '%s\n' 'src php-8.5.13.tar.xz:ext/lexbor' 'src php-8.5.13.tar.xz:ext/mbstring/libmbfl')" ] ||
+    fail "php-bundled-third-party.sh listed the wrong libraries for the objects"
+[ "$(php_bundled --extensions 'opcache gd')" = \
+    "$(printf '%s\n' 'so php-8.5.13.tar.xz:ext/lexbor' 'so php-8.5.13.tar.xz:ext/opcache/jit/ir')" ] ||
+    fail "php-bundled-third-party.sh listed the wrong libraries for the extensions"
+# A license file in the source no listed directory covers (a PHP update that
+# bundles a new library) stops the build, and so does compiling what PAM
+# says it never ships.
+mkdir -p "$work/php/php-8.5.13/ext/new/libnew"
+printf 'NEW\n' > "$work/php/php-8.5.13/ext/new/libnew/COPYING"
+output=$(php_bundled --objects "$work/php/php-8.5.13" --source "$work/php/php-8.5.13" 2>&1) &&
+    fail "php-bundled-third-party.sh accepted an unlisted bundled license"
+grep -qF 'ext/new/libnew/COPYING' <<< "$output" || fail "unexpected bundled message: $output"
+rm -r "$work/php/php-8.5.13/ext/new"
+: > "$work/php/php-8.5.13/sapi/fpm/fpm.o"
+output=$(php_bundled --objects "$work/php/php-8.5.13" 2>&1) && fail "php-bundled-third-party.sh accepted compiled FPM"
+grep -qF 'sapi/fpm was compiled' <<< "$output" || fail "unexpected bundled message: $output"
+rm "$work/php/php-8.5.13/sapi/fpm/fpm.o"
+# A tree without the core objects is not the build tree: an error, not a
+# silently shorter list.
+output=$(php_bundled --objects "$work/src" 2>&1) && fail "php-bundled-third-party.sh accepted a tree without objects"
+grep -qF 'no object file under' <<< "$output" || fail "unexpected bundled message: $output"
+
+cat > "$work/components.tsv" <<EOF
+PHP${tab}PHP-3.01${tab}src:php-*.tar.xz${tab}src:php-*.tar.xz:LICENSE src:php-*.tar.xz:README.REDIST.BINS${tab}-
+Lexbor (PHP ext/lexbor)${tab}Apache-2.0${tab}src:php-*.tar.xz:ext/lexbor so:php-*.tar.xz:ext/lexbor${tab}src:php-*.tar.xz:ext/lexbor/LICENSE${tab}-
+libmbfl (PHP ext/mbstring)${tab}LGPL-2.1-only${tab}src:php-*.tar.xz:ext/mbstring/libmbfl so:php-*.tar.xz:ext/mbstring/libmbfl${tab}src:php-*.tar.xz:ext/mbstring/libmbfl/LICENSE|repo:copies/ext/mbstring/libmbfl/LICENSE${tab}-
+EOF
+{
+    echo 'src php-8.5.13.tar.xz'
+    php_bundled --objects "$work/php/php-8.5.13"
+} > "$work/used.txt"
+php_gate() {
+    gate --sources "$work/src" "$@"
+}
+# libmbfl is LGPL built into the engine: it needs the static LGPL list.
+output=$(php_gate 2>&1) && fail "the license gate accepted PHP's static libmbfl without a reason"
+grep -qF 'libmbfl (PHP ext/mbstring) (LGPL-2.1-only) is linked in statically' <<< "$output" ||
+    fail "unexpected libmbfl refusal: $output"
+printf 'libmbfl (PHP ext/mbstring)\tbundled in PHP\n' > "$work/static-lgpl.tsv"
+php_gate --static-lgpl "$work/static-lgpl.tsv" || fail "the PHP fixture was refused"
+for expected in 'PHP 8.5.13' 'PHP LICENSE TEXT' 'REDIST TEXT' 'Lexbor (PHP ext/lexbor) 8.5.13' 'LEXBOR APACHE TEXT' \
+    'libmbfl (PHP ext/mbstring) 8.5.13' 'License: LGPL-2.1-only' 'MBFL LGPL TEXT'; do
+    grep -qxF "$expected" "$work/NOTICES" || fail "PHP notices miss: $expected"
+done
+# The distribution's PHP: shared, so no static list, and the texts come from
+# the repo: copies; the version is the tarball the items name.
+php_bundled --extensions mbstring | grep libmbfl > "$work/used.txt"
+gate || fail "the shared libmbfl was refused"
+grep -qxF 'libmbfl (PHP ext/mbstring) 8.5.13' "$work/NOTICES" || fail "no version for the shared libmbfl"
+grep -qxF 'MBFL LGPL TEXT' "$work/NOTICES" || fail "the shared libmbfl has no text"
+# A repo: copy that fell behind the tarball's text stops the source build.
+printf 'MBFL OLD TEXT\n' > "$work/repo/copies/ext/mbstring/libmbfl/LICENSE"
+{
+    echo 'src php-8.5.13.tar.xz'
+    php_bundled --objects "$work/php/php-8.5.13"
+} > "$work/used.txt"
+output=$(php_gate --static-lgpl "$work/static-lgpl.tsv" 2>&1) && fail "an outdated repo: copy was accepted"
+grep -qF 'copies/ext/mbstring/libmbfl/LICENSE is not the same text as src:php-*.tar.xz:ext/mbstring/libmbfl/LICENSE' \
+    <<< "$output" || fail "unexpected copy message: $output"
+
+# The real components file: every SPDX term is on the allow list, every
+# NOASSERTION component is reviewed, and the only GPL components are the ones
+# earlier releases shipped (c/tools/third-party-earlier-releases.txt), which
+# no build may use any more. One shipped item per component, preferring a
+# shared library so the static LGPL rule stays out of the way.
+real_used=$work/real-used.txt
+: > "$real_used"
+while IFS=$'\t' read -r name spdx match rest; do
+    case $name in '' | '#'*) continue ;; esac
+    item=
+    for kind in so a src dir; do
+        for pattern in $match; do
+            [ -z "$item" ] && [ "${pattern%%:*}" = "$kind" ] || continue
+            item=$(sed -e 's/\[[^]]*\]/1/g' -e 's/\*/1/g' <<< "${pattern#*:}")
+            item="$kind $item"
+        done
+    done
+    [ -z "$item" ] || echo "$item" >> "$real_used"
+done < "$here/third-party.tsv"
+output=$(bash "$script" --components "$here/third-party.tsv" --used "$real_used" --repo "$work/repo" \
+    --noassertion "$here/third-party-noassertion.tsv" --static-lgpl "$here/third-party-static-lgpl.tsv" \
+    --out "$work/NOTICES" 2>&1) && fail "the real components file accepted its GPL components"
+refusals=$(grep -F 'third-party-notices: license: ' <<< "$output" | sed 's/^third-party-notices: license: //' | sort)
+[ "$refusals" = "$(printf '%s\n' 'JBIG-KIT (GPL-2.0-or-later) is GPL' 'libimagequant (GPL-3.0-or-later) is GPL' \
+    'x265 (GPL-2.0-or-later) is GPL')" ] || fail "unexpected license verdicts for c/tools/third-party.tsv: $refusals"
+# Every reviewed name is a component.
+for list in third-party-noassertion.tsv third-party-static-lgpl.tsv; do
+    while IFS=$'\t' read -r name _; do
+        case $name in '' | '#'*) continue ;; esac
+        cut -f1 "$here/third-party.tsv" | grep -qxF -- "$name" || fail "$list names '$name', which no component is"
+    done < "$here/$list"
+done
+
+echo "Third-party notices: every used item has a component and its license text; an unclaimed item, a dropped component, a missing text, a double claim, GPL code, LGPL linked in without a reason, an SPDX term off the allow list, an unreviewed NOASSERTION, an unlisted library bundled in PHP or an outdated text copy stops the build"

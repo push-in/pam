@@ -219,9 +219,18 @@ owner_deb() {
     fi
     git -C "${repository_root}" ls-files c/third_party | cut -d/ -f1-3 | sort -u | sed 's/^/dir /'
 } | sort -u > "${origins}.used"
+# The libraries PHP bundles under their own license, inside libphp.so and the
+# extensions (OPcache is part of every PHP 8.5).
+bundled_extensions=opcache
+for extension in "${bundle_root}"/lib/php/extensions/*.so; do
+    bundled_extensions="${bundled_extensions} $(basename "${extension}" .so)"
+done
+"${repository_root}/scripts/php-bundled-third-party.sh" --tarball "php-$("${php_config}" --version).tar.xz" \
+    --extensions "${bundled_extensions}" >> "${origins}.used"
 if ! "${repository_root}/scripts/third-party-notices.sh" --components "${repository_root}/c/tools/third-party.tsv" \
     --used "${origins}.used" ${gd_prefix:+--sources "${gd_prefix}/third-party/sources"} --docroot / \
     --repo "${repository_root}" --unknown-version-ok \
+    --noassertion "${repository_root}/c/tools/third-party-noassertion.tsv" \
     --include "${repository_root}/c/tools/third-party-earlier-releases.txt" \
     --out "${bundle_root}/THIRD-PARTY-NOTICES"; then
     # A release build (scripts/build-release-linux.sh) stops here; a

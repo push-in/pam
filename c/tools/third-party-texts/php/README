@@ -1,0 +1,5 @@
+Copies of the license files PHP's source tarball (php-8.5.13) bundles, for
+the archives built from a distribution's PHP package (the Linux aarch64
+bundle), whose copyright file does not carry them all. A build from the PHP
+source takes the texts from the tarball and fails when a copy here differs
+(scripts/third-party-notices.sh): refresh the copy then.

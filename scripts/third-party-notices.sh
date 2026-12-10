@@ -28,13 +28,18 @@
 #                 (a library unpacked outside dpkg) says so instead of failing
 #   --static-lgpl FILE  components (name, tab, reason) allowed to be linked
 #                 into the archive statically under an LGPL license
+#   --noassertion FILE  components (name, tab, reason) whose SPDX field is
+#                 NOASSERTION (no single SPDX id fits the package's mix of
+#                 licenses) and whose copyright file was reviewed: no copyleft
 #
 # License gate (card #566): PAM is Apache-2.0, so a component the archive
 # ships (an a, so, src or dir item; a deb alone is only a build input) must
 # have an SPDX alternative without GPL or AGPL, unless a known exception
-# (GCC's runtime library exception) lifts it. LGPL is accepted for a shared
-# library the user can replace; linked statically (an a, src or dir item) it
-# needs a line in --static-lgpl. A broken rule stops the build.
+# (GCC's runtime library exception) lifts it. Every SPDX term must be on the
+# gate's allow list (below), whatever the alternative. LGPL is accepted for a
+# shared library the user can replace; linked statically (an a, src or dir
+# item) it needs a line in --static-lgpl. NOASSERTION needs a line in
+# --noassertion. A broken rule stops the build.
 set -euo pipefail
 
 components=
@@ -45,6 +50,7 @@ docroots=()
 includes=()
 unknown_version_ok=
 static_lgpl=
+noassertion=
 repo=$(cd "$(dirname "$0")/.." && pwd)
 while [ "$#" -gt 0 ]; do
     case $1 in
@@ -56,6 +62,7 @@ while [ "$#" -gt 0 ]; do
         --include) includes+=("$2") ;;
         --repo) repo=$2 ;;
         --static-lgpl) static_lgpl=$2 ;;
+        --noassertion) noassertion=$2 ;;
         --unknown-version-ok)
             unknown_version_ok=1
             shift
@@ -118,7 +125,12 @@ while read -r kind item rest || [ -n "${kind:-}" ]; do
     # package; an Ubuntu source package's .debian tarball wins over its .orig
     # one, as it names the patched version that was built.
     version=
-    case $kind in
+    # TARBALL:PATH names a library bundled inside a source tarball (PHP's
+    # ext/mbstring/libmbfl), shipped as source-built code (src) or inside
+    # a distribution's shared library (so): its version is the tarball's.
+    version_kind=$kind
+    case $kind:$item in so:*.tar.*:*) version_kind=src ;; esac
+    case $version_kind in
         src)
             stem=${item%.tar.*} flavour=
             case $stem in
@@ -151,53 +163,98 @@ done < "$used"
 [ "${#unclaimed[@]}" -eq 0 ] ||
     fail "no component in ${components##*/} for: ${unclaimed[*]} (add it, with its license, before shipping it)"
 
-# license_verdict SPDX LINKED_IN: prints "ok", "lgpl" (acceptable only as a
-# replaceable shared library) or "gpl". The best SPDX alternative wins; within
-# one, the most restrictive term does.
+# The license gate is an allow list: every term of an SPDX expression must be
+# one of these exact ids (case-sensitive, single spaces around AND, OR and
+# WITH), so a typo, a lowercase operator or a license nobody reviewed stops
+# the build instead of passing. Adding an id here is a licensing decision:
+# permissive ones need no more than their text in the notices.
+permissive_ids=" 0BSD Apache-1.0 Apache-2.0 blessing BSD-2-Clause BSD-3-Clause BSD-4-Clause-UC BSD-Source-Code BSL-1.0
+    bzip2-1.0.6 CC0-1.0 curl FTL GD ICU IJG ISC libpng-2.0 libtiff MIT MIT-open-group OLDAP-2.8 PHP-3.01 PostgreSQL TCL
+    X11 Zend-2.0 Zlib LicenseRef-AOM-Patent-License-1.0 "
+lgpl_ids=" LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only LGPL-3.0-or-later "
+gpl_ids=" GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later AGPL-3.0-only AGPL-3.0-or-later "
+permissive_ids=${permissive_ids//$'\n'/ }
+# term_class TERM: ok, lgpl, gpl, noassertion or unknown. The only exceptions
+# are PCRE2's (on its BSD-3-Clause) and GCC's runtime library exception (on
+# GCC's GPL-3.0 runtime: it does not lift any other GPL).
+term_class() {
+    case $1 in
+        'BSD-3-Clause WITH PCRE2-exception' | 'GPL-3.0-or-later WITH GCC-exception-3.1' | \
+            'GPL-3.0-only WITH GCC-exception-3.1') echo ok ;;
+        NOASSERTION) echo noassertion ;;
+        '' | *' '*) echo unknown ;;
+        *)
+            if [[ $permissive_ids == *" $1 "* ]]; then
+                echo ok
+            elif [[ $lgpl_ids == *" $1 "* ]]; then
+                echo lgpl
+            elif [[ $gpl_ids == *" $1 "* ]]; then
+                echo gpl
+            else
+                echo unknown
+            fi
+            ;;
+    esac
+}
+# verdict_rank VERDICT: lower is better.
+verdict_rank() {
+    case $1 in ok) echo 0 ;; lgpl) echo 1 ;; noassertion) echo 2 ;; *) echo 3 ;; esac
+}
+# license_verdict SPDX: prints "ok", "lgpl" (acceptable only as a replaceable
+# shared library), "noassertion" (only for a component the reviewed list
+# names), "gpl", or "unknown TERM" (a term outside the allow list, anywhere in
+# the expression). The best SPDX alternative wins; within one, the most
+# restrictive term does.
 license_verdict() {
-    local expression=$1 best=gpl alternative alternatives term terms worst id rest
-    case $expression in *'('* | *')'*)
-        echo "unsupported"
+    local expression=$1 best=gpl alternative alternatives term terms worst class
+    case $expression in *'('* | *')'* | *'|'* | *'^'*)
+        echo "unknown $expression"
         return
         ;;
     esac
     expression=${expression// OR /|}
+    expression=${expression// AND /^}
+    # An empty operand ("MIT OR ", "AND MIT") is a malformed expression.
+    case "|$expression|" in *'||'* | *'|^'* | *'^|'* | *'^^'*)
+        echo "unknown $1"
+        return
+        ;;
+    esac
     IFS='|' read -r -a alternatives <<< "$expression"
     for alternative in "${alternatives[@]}"; do
         worst=ok
-        alternative=${alternative// AND /|}
-        IFS='|' read -r -a terms <<< "$alternative"
+        IFS='^' read -r -a terms <<< "$alternative"
         for term in "${terms[@]}"; do
-            id=${term%% WITH *} rest=${term#"$id"}
-            case $id in
-                LGPL-*) [ "$worst" = gpl ] || worst=lgpl ;;
-                GPL-* | AGPL-*)
-                    case $rest in
-                        ' WITH GCC-exception-3.1') ;;
-                        *) worst=gpl ;;
-                    esac
-                    ;;
-            esac
-        done
-        case $worst in
-            ok)
-                echo ok
+            class=$(term_class "$term")
+            if [ "$class" = unknown ]; then
+                echo "unknown $term"
                 return
-                ;;
-            lgpl) best=lgpl ;;
-        esac
+            fi
+            [ "$(verdict_rank "$class")" -le "$(verdict_rank "$worst")" ] || worst=$class
+        done
+        [ "$(verdict_rank "$worst")" -ge "$(verdict_rank "$best")" ] || best=$worst
     done
     echo "$best"
 }
-allowed_static=()
-if [ -n "$static_lgpl" ]; then
-    [ -f "$static_lgpl" ] || fail "static LGPL list not found: $static_lgpl"
+# read_reviewed FILE: the names of a reviewed list (name, a tab, the reason),
+# one per line.
+read_reviewed() {
+    local name reason
+    [ -f "$1" ] || fail "reviewed list not found: $1"
     while IFS=$'\t' read -r name reason || [ -n "$name" ]; do
         case $name in '' | '#'*) continue ;; esac
-        [ -n "${reason:-}" ] || fail "$static_lgpl: '$name' needs a reason after a tab"
-        allowed_static+=("$name")
-    done < "$static_lgpl"
-fi
+        [ -n "${reason:-}" ] || fail "$1: '$name' needs a reason after a tab"
+        echo "$name"
+    done < "$1"
+}
+# listed NAME FILE: whether the reviewed list FILE (may be empty: none) names NAME.
+listed() {
+    [ -n "$2" ] || return 1
+    read_reviewed "$2" | grep -qxF -- "$1"
+}
+for list in "$static_lgpl" "$noassertion"; do
+    [ -z "$list" ] || read_reviewed "$list" > /dev/null
+done
 refusals=()
 for index in "${!names[@]}"; do
     [ -n "${shipped[$index]:-}" ] || continue
@@ -205,13 +262,14 @@ for index in "${!names[@]}"; do
     case $verdict in
         ok) ;;
         lgpl)
-            [ -n "${linked_in[$index]:-}" ] || continue
-            for name in ${allowed_static[@]+"${allowed_static[@]}"}; do
-                [ "$name" != "${names[$index]}" ] || continue 2
-            done
-            refusals+=("${names[$index]} (${spdxs[$index]}) is linked in statically")
+            [ -z "${linked_in[$index]:-}" ] || listed "${names[$index]}" "$static_lgpl" ||
+                refusals+=("${names[$index]} (${spdxs[$index]}) is linked in statically")
             ;;
-        unsupported) refusals+=("${names[$index]}: SPDX expression with parentheses (${spdxs[$index]})") ;;
+        noassertion)
+            listed "${names[$index]}" "$noassertion" ||
+                refusals+=("${names[$index]} (${spdxs[$index]}) has no reviewed license")
+            ;;
+        unknown*) refusals+=("${names[$index]} (${spdxs[$index]}): '${verdict#unknown }' is not a reviewed SPDX id") ;;
         *) refusals+=("${names[$index]} (${spdxs[$index]}) is GPL") ;;
     esac
 done
@@ -340,12 +398,23 @@ HEADER
             IFS='|' read -r -a alternatives <<< "$text"
             for alternative in "${alternatives[@]}"; do
                 if license_text "$alternative" > "$out.text" 2> "$out.why"; then
-                    found=1
+                    found=$alternative
                     break
                 fi
                 reasons+="${reasons:+; }$(cat "$out.why")"
             done
             [ -n "$found" ] || fail "'${names[$index]}': $reasons"
+            # A repo: copy stands in for a source text where the build has no
+            # source (a distribution's package): it must not fall behind it.
+            case $found in src:*)
+                for alternative in "${alternatives[@]}"; do
+                    case $alternative in repo:*) ;; *) continue ;; esac
+                    if ! license_text "$alternative" > "$out.why" 2>&1 || ! cmp -s "$out.text" "$out.why"; then
+                        fail "'${names[$index]}': ${alternative#repo:} is not the same text as $found (refresh the copy)"
+                    fi
+                done
+                ;;
+            esac
             cat "$out.text"
             printf '\n'
         done

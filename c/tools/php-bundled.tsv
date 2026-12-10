@@ -1,0 +1,21 @@
+# Libraries PHP's source tarball bundles under their own license, for
+# scripts/php-bundled-third-party.sh: the directory holding the license file
+# (relative to the tarball's top directory), a tab, and the extension that
+# compiles it ("core" when every PHP build does, "-" when PAM builds never
+# ship it). Each directory is a component of c/tools/third-party.tsv, matched
+# as src:php-*.tar.xz:DIRECTORY (built from source) or so:php-*.tar.xz:DIRECTORY
+# (inside a distribution's libphp or extension). A PHP update that bundles a
+# library with a license file not listed here stops the static build.
+# directory	extension
+Zend	core
+Zend/asm	core
+TSRM	core
+ext/date/lib	core
+ext/lexbor	core
+ext/uri/uriparser	core
+ext/standard/libavifinfo	core
+ext/opcache/jit/ir	opcache
+ext/fileinfo/libmagic	fileinfo
+ext/bcmath/libbcmath	bcmath
+ext/mbstring/libmbfl	mbstring
+sapi/fpm	-

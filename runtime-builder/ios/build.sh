@@ -472,10 +472,16 @@ INI
     # THIRD-PARTY-NOTICES for what libphp.dylib links in (PHP, OpenSSL and
     # libsodium; the rest is the system's), written while the sources are
     # here; scripts/package-runtime-macos.sh appends it to the archive's.
-    printf 'src %s\n' "php-${php_version}.tar.xz" "openssl-${openssl_version}.tar.gz" \
-        "libsodium-${sodium_version}.tar.gz" > "${build_root}/third-party-used.txt"
+    {
+        printf 'src %s\n' "php-${php_version}.tar.xz" "openssl-${openssl_version}.tar.gz" \
+            "libsodium-${sodium_version}.tar.gz"
+        "${pam_root}/scripts/php-bundled-third-party.sh" --tarball "php-${php_version}.tar.xz" \
+            --objects "${build}" --source "${source_root}"
+    } > "${build_root}/third-party-used.txt"
     "${pam_root}/scripts/third-party-notices.sh" --components "${pam_root}/c/tools/third-party.tsv" \
         --used "${build_root}/third-party-used.txt" --sources "${build_root}" \
+        --static-lgpl "${pam_root}/c/tools/third-party-static-lgpl.tsv" \
+        --noassertion "${pam_root}/c/tools/third-party-noassertion.tsv" \
         --out "${install}/THIRD-PARTY-NOTICES"
     python3 - "${install}/runtime.json" <<PY
 import json

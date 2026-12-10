@@ -421,6 +421,10 @@ mkdir -p "$WORK/php-out/lib"
 cp libs/libphp.a "$WORK/php-out/lib/"
 make install-headers INSTALL_ROOT="$WORK/install" >/dev/null
 mv "$WORK/install/usr/include" "$WORK/php-out/include"
+# The libraries PHP's source bundles under their own license, as compiled,
+# for THIRD-PARTY-NOTICES (the tree goes away now).
+"$repo/scripts/php-bundled-third-party.sh" --tarball "php-$PHP_VERSION.tar.xz" \
+    --objects "$PHPSRC" --source "$PHPSRC" > "$WORK/php-out/third-party-used.txt"
 cd "$WORK"
 rm -rf "$PHPSRC" "$WORK/install"
 fi
@@ -527,9 +531,14 @@ owner_deb() {
     for lib in "$OUT"/dist/lib/*.so*; do echo "so ${lib##*/}"; done
     git -C "$repo" ls-files c/third_party | cut -d/ -f1-3 | sort -u | sed 's/^/dir /'
     echo "deb $(owner_deb "$(${CC:-cc} -print-file-name=libstdc++.a)")"
+    cat "$WORK/php-out/third-party-used.txt" || {
+        echo "WORK's PHP build predates its third-party list: remove $WORK/.done-php* and rebuild" >&2
+        exit 1
+    }
 } > "$WORK/third-party-used.txt"
 "$repo/scripts/third-party-notices.sh" --components "$here/third-party.tsv" --used "$WORK/third-party-used.txt" \
-    --static-lgpl "$here/third-party-static-lgpl.tsv" --include "$here/third-party-earlier-releases.txt" \
+    --static-lgpl "$here/third-party-static-lgpl.tsv" --noassertion "$here/third-party-noassertion.tsv" \
+    --include "$here/third-party-earlier-releases.txt" \
     --sources "$SRC" --docroot "$SYSROOT" --docroot / --repo "$repo" --out "$OUT/THIRD-PARTY-NOTICES"
 [ -z "$PHP_OPT_FLAGS" ] || echo "PHP optimization flags: $PHP_OPT_FLAGS" >> "$OUT/BUILD-INFO"
 log "done"
