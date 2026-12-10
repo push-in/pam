@@ -127,6 +127,25 @@ final class GateTest extends TestCase
         $client->postJson('/reports/1')->assertOk();
         $client->postJson('/reports/2')->assertForbidden();
     }
+
+    public function testAScalarSubjectAndTheActionAgreeOnEverySpellingOfTheId(): void
+    {
+        $app = new App(discoverPackages: false);
+        $app->gate()->define('edit-account', static fn (Principal $principal, string $id): bool => $id !== '1');
+        $edited = [];
+        $app->put('/accounts/{id}', static function (int $id) use (&$edited): array {
+            $edited[] = $id;
+            return ['edited' => $id];
+        })->can('edit-account', 'id');
+        $client = (new TestClient($app))->actingAs(new TokenPrincipal('2', [], 'a'));
+
+        $client->putJson('/accounts/1')->assertForbidden();
+        foreach (['+1', '%2B1', '01', '1e0'] as $spelling) {
+            $client->putJson("/accounts/{$spelling}")->assertNotFound();
+        }
+        $client->putJson('/accounts/2')->assertOk();
+        self::assertSame([2], $edited);
+    }
 }
 
 final readonly class GateProduct

@@ -7,7 +7,10 @@ namespace Nimbus\Container;
 /** @internal What the container needs to know about one parameter, read once from reflection. */
 final readonly class ParameterPlan
 {
-    /** @param ?class-string $class */
+    /**
+     * @param ?class-string $class
+     * @param 'int'|'float'|'bool'|null $scalar the builtin type a route segment is converted to
+     */
     private function __construct(
         public string $name,
         public ?string $class,
@@ -16,6 +19,7 @@ final readonly class ParameterPlan
         public bool $nullable,
         public string $function,
         private ?\ReflectionParameter $objectDefault = null,
+        public ?string $scalar = null,
     ) {
     }
 
@@ -35,6 +39,8 @@ final readonly class ParameterPlan
         foreach ($parameters as $parameter) {
             $type = $parameter->getType();
             $class = $type instanceof \ReflectionNamedType && !$type->isBuiltin() ? $type->getName() : null;
+            $scalar = $type instanceof \ReflectionNamedType && $type->isBuiltin()
+                && in_array($type->getName(), ['int', 'float', 'bool'], true) ? $type->getName() : null;
             if ($class === 'self' || $class === 'static') {
                 $class = $parameter->getDeclaringClass()?->getName();
             }
@@ -49,6 +55,7 @@ final readonly class ParameterPlan
                 $parameter->allowsNull(),
                 $parameter->getDeclaringFunction()->getName(),
                 is_object($default) ? $parameter : null,
+                $scalar,
             );
         }
         return $plans;
