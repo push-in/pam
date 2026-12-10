@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-10
+
 ### Security
 
 - `role:` and the role branch of `role_or_permission:` honour the scope of a token principal: a role counts only
