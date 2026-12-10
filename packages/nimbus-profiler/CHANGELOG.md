@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-10
+
 ### Security
 
 - The debug panel masks two-factor recovery codes (`recovery_code`, `recovery_codes`,

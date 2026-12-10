@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.3 - 2026-12-10
+
 ### Added
 
 - `TwoFactorAppProvider`: two-factor login in one line of `bootstrap/app.php`,
