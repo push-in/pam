@@ -51,10 +51,16 @@ jobs:
         run: |
           gh api --paginate 'orgs/push-in/repos?per_page=100&type=public' --jq '.[].name' |
             sort | grep -E '^(pam-native-|pam-native-ui$)' |
-            # Exclude split mirrors and non-Composer infrastructure repositories, and
-            # plugin repositories before their first release (a new plugin joins
-            # config/ecosystem-packages.json with its first published version).
-            grep -Ev '^(pam-native-benchmarks|pam-native-integrity|pam-native-laravel-sync|pam-native-ui-php)$' |
+            # Exclude split mirrors and non-Composer infrastructure repositories.
+            grep -Ev '^(pam-native-benchmarks|pam-native-laravel-sync|pam-native-ui-php)$' |
+            # A plugin repository joins config/ecosystem-packages.json with its first
+            # published version, so a repository without any tag is not counted yet.
+            while read -r repository; do
+              tags="$(gh api "repos/push-in/${repository}/tags?per_page=1" --jq length)"
+              if [ "${tags}" != 0 ]; then
+                printf '%s\n' "${repository}"
+              fi
+            done |
             scripts/ecosystem-compatibility.py inventory
       - id: catalog
         name: Publish the validated matrix
