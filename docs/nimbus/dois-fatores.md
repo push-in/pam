@@ -28,33 +28,89 @@ O `TwoFactorServiceProvider` (descoberto pelo `composer.json`) registra no boot,
 - `TwoFactor`, quando `APP_KEY` existe (o segredo TOTP é cifrado com ela); o emissor mostrado no app autenticador é `APP_NAME`;
 - `Passkeys`, quando `web-auth/webauthn-lib` está instalado e `WEBAUTHN_RP_ID` está definido (`WEBAUTHN_RP_NAME`, padrão `APP_NAME`; `WEBAUTHN_ORIGINS`, separadas por vírgula, padrão `https://{WEBAUTHN_RP_ID}`).
 
-O app liga o login e as rotas:
+Esses serviços só existem depois do boot dos providers, e depois do `$app->boot()` o app não aceita mais rotas. Por isso a montagem roda num provider, e o pacote traz um pronto: o `TwoFactorAppProvider`. Registre-o no `bootstrap/app.php`, depois do `ArcanoServiceProvider` ([Primeiros passos](./primeiros-passos.md)) e do `$pairs`, o `TokenPairIssuer` do app ([Autenticação](./autenticacao.md#access-token-e-refresh-token)):
 
 ```php
+// bootstrap/app.php
+use Nimbus\TwoFactor\TwoFactorAppProvider;
+
+$app->provider(new TwoFactorAppProvider($pairs));
+```
+
+No boot, ele:
+
+- monta o `TwoFactorLogin` em volta do `$pairs` (com `Passkeys`, quando configuradas) e o registra no container;
+- registra as rotas de `/auth/two-factor/...` (desafio do login, TOTP, códigos de recuperação, passkeys e step-up), com o mesmo throttle por cliente das rotas do `AuthRoutes`.
+
+Opções: `path` (padrão `/auth`), `label` (o nome da conta no app autenticador, `fn (string $subject): string`) e `throttleStore`, `throttleBurst` e `clientIp`, iguais aos do `AuthRoutes` do app. Atrás de proxy, passe o mesmo `ClientIpResolver` com os proxies confiáveis. Sem `APP_KEY`, ou sem o banco, o boot falha com uma mensagem que diz o que falta.
+
+A rota de login do app recebe o `TwoFactorLogin` como parâmetro e emite por ele, depois de conferir a senha:
+
+```php
+// routes.php
+use Nimbus\TwoFactor\TwoFactorLogin;
+
+$router->post('auth/login', function (Request $request, Response $response, TwoFactorLogin $login): Response {
+    // ... encontra $user pelo e-mail enviado
+    if ($user === null || !Hash::check($input->password, $user->password)) {
+        throw new HttpException(401, ProblemCode::Unauthenticated, 'Invalid credentials.');
+    }
+    return $response->json($login->issueLoginToken('user:' . $user->id, ['orders:read']));
+});
+```
+
+### Montagem própria
+
+Para mudar a duração do desafio (`challengeSeconds`, padrão 300) ou o limite de tentativas (`maxAttempts`, padrão 5), ou para registrar as rotas de dois fatores no mesmo `AuthRoutes` das outras rotas de conta (`tokens:`, `social:`), escreva o provider do app e mova esse `AuthRoutes` para ele. A montagem vai no `boot()`, que roda depois do `TwoFactorServiceProvider`:
+
+```php
+// app/Providers/TwoFactorProvider.php
+namespace App\Providers;
+
+use Nimbus\App;
 use Nimbus\Auth\AuthRoutes;
+use Nimbus\Auth\TokenPairIssuer;
 use Nimbus\TwoFactor\Passkeys;
 use Nimbus\TwoFactor\TwoFactor;
 use Nimbus\TwoFactor\TwoFactorLogin;
 use Nimbus\TwoFactor\TwoFactorRoutes;
+use Pam\Contracts\Http\ApplicationInterface;
+use Pam\Contracts\Package\ServiceProviderInterface;
 
-$container = $app->container();
-$login = new TwoFactorLogin(
-    $pairs,                                   // o LoginTokenIssuer do app (TokenPairIssuer)
-    $container->get(TwoFactor::class),
-    $container->has(Passkeys::class) ? $container->get(Passkeys::class) : null,
-);
+final class TwoFactorProvider implements ServiceProviderInterface
+{
+    public function __construct(private TokenPairIssuer $pairs)
+    {
+    }
 
-(new AuthRoutes(tokens: $pairs, extensions: [new TwoFactorRoutes($login)]))->register($app, '/auth');
+    public function register(ApplicationInterface $app): void
+    {
+    }
+
+    public function boot(ApplicationInterface $app): void
+    {
+        if (!$app instanceof App) {
+            return;
+        }
+        $container = $app->container();
+        $login = new TwoFactorLogin(
+            $this->pairs,
+            $container->get(TwoFactor::class),
+            $container->has(Passkeys::class) ? $container->get(Passkeys::class) : null,
+            challengeSeconds: 180,
+        );
+        $container->instance(TwoFactorLogin::class, $login);
+        (new AuthRoutes(tokens: $this->pairs, extensions: [new TwoFactorRoutes($login)]))->register($app, '/auth');
+    }
+}
 ```
-
-E a rota de login do app emite pelo `$login`, depois de conferir a senha:
 
 ```php
-if ($user === null || !Hash::check($input->password, $user->password)) {
-    throw new HttpException(401, ProblemCode::Unauthenticated, 'Invalid credentials.');
-}
-return $response->json($login->issueLoginToken('user:' . $user->id, ['orders:read']));
+// bootstrap/app.php
+$app->provider(new App\Providers\TwoFactorProvider($pairs));
 ```
+
+O mesmo código direto no `bootstrap/app.php` não funciona. Antes do boot, `$container->get(TwoFactor::class)` lança `Unable to resolve parameter $database`. Depois do `$app->boot()`, o `register()` das rotas lança `Pam application configuration is frozen`.
 
 Quem não tem segundo fator recebe os tokens direto. Quem tem recebe:
 
