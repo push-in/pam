@@ -217,6 +217,15 @@ static void prepare_environment(bool shared_opcache)
     set_default_env("PAM_HOME", path);
     snprintf(path, sizeof path, "%s/lib/php/extensions", root);
     set_default_env("PAM_EXTENSION_DIR", path);
+    /* An install with every extension built in (the static Linux x86_64
+     * build) ships no module, and the extension_dir PHP was built with is
+     * the distro's /usr/lib/php/<api>: `extension=NAME` would load a module
+     * built for another PHP. The default stays inside the install; php.ini
+     * and -d can still set one. The shared bundle's modules are that distro
+     * build's, so its extension_dir is unchanged. */
+    if (pamc_install_modules(NULL) == 0 && pamc_extension_directory(path, sizeof path)) {
+        pam_php_set_default_extension_dir(path);
+    }
     const char *ignore = getenv("PAM_INI_IGNORE");
     if (ignore == NULL || strcmp(ignore, "1") != 0) {
         snprintf(path, sizeof path, "%s/etc/php.ini", root);

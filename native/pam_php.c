@@ -29,6 +29,7 @@ enum pam_exit_code {
 static bool pam_initialized = false;
 static bool pam_native_functions_registered = false;
 static char *pam_ini_entries = NULL;
+static char *pam_default_extension_dir = NULL;
 static zend_class_entry *pam_runtime_class = NULL;
 static zend_function *pam_server_config_function = NULL;
 static zend_function *pam_runtime_info_function = NULL;
@@ -694,7 +695,8 @@ static bool pam_system_timezone(char *zone, size_t size)
 }
 
 /* Defaults php.ini can override: PHP ignores the system zone and falls back
- * to UTC, so date() was hours off wherever the user is not on UTC. */
+ * to UTC, so date() was hours off wherever the user is not on UTC; the
+ * embedder's extension_dir (pam_php_set_default_extension_dir). */
 static void pam_ini_defaults(HashTable *configuration_hash)
 {
     char zone[128];
@@ -702,11 +704,21 @@ static void pam_ini_defaults(HashTable *configuration_hash)
     /* No X-Powered-By version banner unless php.ini asks for it (audit B4). */
     ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
     zend_hash_str_update(configuration_hash, "expose_php", sizeof("expose_php") - 1, &value);
+    if (pam_default_extension_dir != NULL) {
+        ZVAL_NEW_STR(&value, zend_string_init(pam_default_extension_dir, strlen(pam_default_extension_dir), 1));
+        zend_hash_str_update(configuration_hash, "extension_dir", sizeof("extension_dir") - 1, &value);
+    }
     if (!pam_system_timezone(zone, sizeof(zone))) {
         return;
     }
     ZVAL_NEW_STR(&value, zend_string_init(zone, strlen(zone), 1));
     zend_hash_str_update(configuration_hash, "date.timezone", sizeof("date.timezone") - 1, &value);
+}
+
+void pam_php_set_default_extension_dir(const char *directory)
+{
+    free(pam_default_extension_dir);
+    pam_default_extension_dir = directory != NULL ? strdup(directory) : NULL;
 }
 
 static int pam_embed_init(int argc, char **argv)
