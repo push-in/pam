@@ -134,9 +134,33 @@ WebhookSignature::verify($header, $body, $secret);
 
 O segredo nunca entra no payload do job; use `secretFor:` para segredos por URL.
 
+> **URL por destinatário:** quando o próprio usuário cadastra a URL do webhook (SaaS, multi-tenant), ela é entrada não confiável. Confira o esquema (`https`) e o host no cadastro, e não mostre ao usuário a exceção da entrega. A proteção abaixo vale mesmo sem essa validação.
+
+#### Destinos internos (SSRF)
+
+Desde a versão 0.8.1, o `WebhookChannel` só entrega em endereço público. Antes de cada entrega:
+
+1. resolve o host uma vez (registros A e AAAA do DNS, mais o resolvedor do sistema, que lê o `/etc/hosts`);
+2. recusa a entrega se **qualquer** endereço não for público: loopback, rede privada (RFC 1918, ULA), link-local (`169.254.169.254`, `fe80::/10`), CGNAT, `0.0.0.0`, multicast ou reservado. Também recusa o IPv4 mapeado em IPv6 (`::ffff:127.0.0.1`) e o NAT64 (`64:ff9b::/96`) de um endereço interno, e hosts que o curl leria como IPv4 (`127.1`, `0177.0.0.1`, `0x7f.1`);
+3. conecta nos endereços conferidos. Com o `CurlHttpClient` (`CURLOPT_RESOLVE`), uma resposta de DNS diferente depois da checagem (DNS rebinding) não muda o destino.
+
+A recusa é permanente (sem retry), com a mensagem `Webhook destination is not a public address.` Uma URL com usuário e senha, barra invertida ou host fora do padrão de nomes também é recusada, com `Webhook URL is invalid.`
+
+Com o bloqueio ligado, o canal usa o `CurlHttpClient` quando o ext-curl está carregado, também dentro do PAM. O curl bloqueia o worker enquanto entrega (como o HTTP/2 do push), porque o cliente HTTP do PAM ainda não conecta num IP dado. Com outro `HttpClient` (o do PAM sem curl, ou PSR-18), o destino é conferido, mas o transporte resolve o host de novo, e sobra a janela de DNS rebinding. Com proxy HTTP no ambiente (`http_proxy`, `HTTPS_PROXY`), é o proxy que resolve o host.
+
+Para entregar em serviço da rede interna, desligue o bloqueio. Isso **não é seguro** quando a URL vem de usuário:
+
+```php
+new WebhookChannel((string) getenv('WEBHOOK_SECRET'), allowPrivateNetworks: true);
+```
+
+Para trocar o DNS (resolvedor próprio, testes), passe `resolver:`, uma closure que recebe o host e devolve a lista de IPs.
+
+As mensagens de falha não dizem o que aconteceu na rede, para não virarem um mapa da rede interna: `Webhook delivery failed.` vale para timeout, conexão recusada e DNS, e `Webhook endpoint rejected the delivery.` vale para qualquer status HTTP de erro. Para o log do app, a causa fica em `$e->getPrevious()` e o status em `$e->status` (`NotificationDeliveryException`).
+
 ### Cliente HTTP
 
-Push e webhooks usam a interface `HttpClient`. `HttpClients::detect()` escolhe o cliente não bloqueante do PAM dentro do runtime e o ext-curl fora dele (e para HTTP/2, que o cliente do PAM não fala). `Psr18HttpClient` embrulha qualquer cliente PSR-18.
+Push e webhooks usam a interface `HttpClient`. `HttpClients::detect()` escolhe o cliente não bloqueante do PAM dentro do runtime e o ext-curl fora dele (e para HTTP/2, que o cliente do PAM não fala). `Psr18HttpClient` embrulha qualquer cliente PSR-18. O `HttpRequest::$resolve` lista os IPs em que o transporte deve conectar, em vez de resolver o host da URL. O `CurlHttpClient` aplica a lista só naquela requisição, e os outros clientes a ignoram.
 
 ## Testes
 

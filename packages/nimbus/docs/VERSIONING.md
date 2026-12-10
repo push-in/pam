@@ -121,6 +121,13 @@ They follow these rules:
   get a release that only widens the constraint).
 - **Independent patches.** A package fixes bugs in its own `0.8.x` without a core
   release, through the Independent Composer package release workflow.
+- **Raised floor in the release commit.** A package that starts using core API from
+  `## Unreleased` keeps its constraint until the release: pull request tests offer
+  every package of `packages/` at its last released version, so `^0.8.7` would not
+  resolve before 0.8.7 exists. The commit that releases the core raises the
+  package's floor (`^0.8.6` in `pushinbr/nimbus-redis` 0.8.1, `^0.8.7` in
+  `pushinbr/nimbus-notifications-webhook` 0.8.1), and the package's CHANGELOG
+  names the core version it requires.
 - **Same namespaces.** A package keeps the `Nimbus\...` namespaces it had in the
   core; moving code between the core and a package is a breaking change of the core
   and follows this policy (allowed in a 0.x minor, otherwise a major).

@@ -17,9 +17,11 @@
     },
     "require": {
         "php": "^8.4",
+        "mlocati/ip-lib": "^1.22",
         "pushinbr/nimbus": "^0.8"
     },
     "suggest": {
+        "ext-curl": "Connect to the checked addresses of a webhook host (DNS pinning); without it the transport resolves the host again.",
         "psr/http-client": "Send webhooks through any PSR-18 client (Psr18HttpClient of the core)."
     },
     "require-dev": {
