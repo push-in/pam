@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Auth;
@@ -14,6 +16,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
@@ -375,6 +378,38 @@ Route::get('/query-listener/listen', static function (): array {
     DB::table('pam_items')->where('value', 'heard-by-its-own-request')->count();
 
     return ['listening' => true];
+});
+
+// The listeners a request registers hear that request's own queries, cache
+// events and log messages, also from the second request of the worker on,
+// when the connection, the cache repositories and the log channel were made
+// by an earlier request. A store configured without events stays without.
+// Nothing the worker keeps may hold an earlier request's dispatcher (and,
+// through it, that request's container): the one of the previous request is
+// gone once it ended.
+Route::get('/request-listeners', static function (): array {
+    static $previousDispatcher = null;
+    gc_collect_cycles();
+    $previousAlive = $previousDispatcher instanceof WeakReference && $previousDispatcher->get() !== null;
+    $dispatcher = app('events');
+    $previousDispatcher = is_object($dispatcher) ? WeakReference::create($dispatcher) : null;
+    config(['cache.stores.pam-quiet' => ['driver' => 'array', 'events' => false]]);
+    $heard = ['query' => 0, 'cache' => 0, 'quiet_cache' => 0, 'log' => 0, 'previous_dispatcher_alive' => $previousAlive];
+    Event::listen(QueryExecuted::class, static function () use (&$heard): void {
+        $heard['query']++;
+    });
+    Event::listen(CacheMissed::class, static function (CacheMissed $event) use (&$heard): void {
+        $heard[$event->storeName === 'pam-quiet' ? 'quiet_cache' : 'cache']++;
+    });
+    Event::listen(MessageLogged::class, static function () use (&$heard): void {
+        $heard['log']++;
+    });
+    DB::select('select 1');
+    Cache::store('array')->get('pam-missing-' . bin2hex(random_bytes(8)));
+    Cache::store('pam-quiet')->get('pam-missing-' . bin2hex(random_bytes(8)));
+    Log::info('pam request listener probe');
+
+    return $heard;
 });
 
 Route::get('/query-listener/query/{value}', static fn (string $value): array => [

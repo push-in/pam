@@ -122,9 +122,10 @@ transaction manager. Cookies queued without a path or domain take them from
    - queued cookies, and the session store's attributes and id;
    - views and the compiled-view cache of the Blade engine;
    - query logs, log context and buffering log handlers; database connections
-     report their queries to the root application's event dispatcher until the
-     next request, so a query listener a request registered never hears another
-     request's SQL and bindings;
+     and cache repositories report their events to the root application's event
+     dispatcher until the next request, and then to that request's, so a
+     listener a request registered with `Event::listen()` hears its own queries
+     and cache events, never another request's SQL and bindings;
    - mailers and notification channels;
    - Vite's preloaded assets, Livewire's per-request state, Scout engines and
      Socialite drivers;
