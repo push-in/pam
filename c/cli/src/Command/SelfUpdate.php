@@ -131,8 +131,8 @@ final class SelfUpdate implements Command
     }
 
     /**
-     * The latest release tag: the GitHub API first, with GITHUB_TOKEN or
-     * GH_TOKEN when set (anonymous calls get 60 an hour per IP), then the
+     * The latest release tag: the GitHub API first, with a token when one is
+     * set (`releaseApiToken()`; anonymous calls get 60 an hour per IP), then the
      * `releases/latest` page, whose redirect names the tag without the API
      * or its rate limit. The tag is only a candidate: install and --check
      * still require its signed update manifest.
@@ -158,7 +158,8 @@ final class SelfUpdate implements Command
             "cannot find the latest PAM release: {$lookup['problem']}, and {$redirect['problem']}",
             Fail::NETWORK,
             fix: $lookup['rateLimited']
-                ? "wait for the GitHub API rate limit to reset, set GITHUB_TOKEN, {$explicit}"
+                ? 'wait for the GitHub API rate limit to reset, set '
+                    . (self::isGitHubApi($api) ? 'GITHUB_TOKEN' : 'PAM_RELEASE_API_TOKEN') . ", {$explicit}"
                 : "check the network connection and proxy settings, {$explicit}",
         );
     }
@@ -175,10 +176,10 @@ final class SelfUpdate implements Command
         try {
             $headers = "{$directory}/headers";
             $arguments = ['--dump-header', $headers, '--header', 'Accept: application/vnd.github+json'];
-            $token = self::environment('GITHUB_TOKEN') ?? self::environment('GH_TOKEN');
-            if ($token !== null && $token !== '') {
+            [$token, $variable] = self::releaseApiToken($url);
+            if ($token !== null) {
                 if (preg_match('/^[\x21-\x7e]{1,1024}$/', $token) !== 1) {
-                    throw Runtime::fail('GITHUB_TOKEN or GH_TOKEN is not a valid token');
+                    throw Runtime::fail("{$variable} is not a valid token");
                 }
                 // From a 0600 file, never in argv, where other users can read it.
                 $authorization = "{$directory}/authorization";
@@ -225,6 +226,40 @@ final class SelfUpdate implements Command
             throw Runtime::fail('latest release does not contain a valid SemVer tag');
         }
         return ['tag' => $tag, 'problem' => '', 'rateLimited' => false];
+    }
+
+    /**
+     * The bearer token for the release API and the variable that holds it.
+     * PAM_RELEASE_API_TOKEN goes to whichever API is configured (a mirror).
+     * GH_TOKEN, then GITHUB_TOKEN (the order of `gh`), go only to
+     * https://api.github.com: a CI that exports its GitHub token and points
+     * PAM_RELEASE_API_URL at a mirror must not hand that token to the mirror.
+     * An empty variable counts as unset.
+     *
+     * @return array{0: ?string, 1: string}
+     */
+    private static function releaseApiToken(string $api): array
+    {
+        $names = self::isGitHubApi($api)
+            ? ['PAM_RELEASE_API_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN']
+            : ['PAM_RELEASE_API_TOKEN'];
+        foreach ($names as $name) {
+            $token = self::environment($name);
+            if ($token !== null && $token !== '') {
+                return [$token, $name];
+            }
+        }
+        return [null, ''];
+    }
+
+    /**
+     * Whether the URL is on https://api.github.com itself. A literal prefix up
+     * to the first slash of the path leaves no room for userinfo, a port or a
+     * look-alike host, whatever parser reads the URL afterwards.
+     */
+    private static function isGitHubApi(string $url): bool
+    {
+        return str_starts_with($url, 'https://api.github.com/');
     }
 
     /**
