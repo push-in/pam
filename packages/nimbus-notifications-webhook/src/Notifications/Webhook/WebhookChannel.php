@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Nimbus\Notifications\Webhook;
 
+use IPLib\Address\IPv4;
+use IPLib\Factory;
+use IPLib\Range\Type;
+use Nimbus\Notifications\Http\CurlHttpClient;
 use Nimbus\Notifications\Http\HttpClient;
 use Nimbus\Notifications\Http\HttpClients;
 use Nimbus\Notifications\Http\HttpRequest;
@@ -17,16 +21,32 @@ use Nimbus\Notifications\NotificationDeliveryException;
  * Signed JSON POSTs to the URL routed by the notifiable. Timeouts, 408, 429 and 5xx are
  * retryable (the job queue retries them with `sendLater()`); other 4xx are permanent.
  * The secret never enters the job payload.
+ *
+ * Deliveries go only to public addresses: the host is resolved once, every address must be
+ * public, and the request connects to those addresses (with `CurlHttpClient`, the default
+ * transport here when ext-curl is loaded). Loopback, private, link-local, CGNAT, unspecified,
+ * multicast and reserved destinations fail permanently with "Webhook destination is not a
+ * public address." Failure messages carry neither the network error nor the HTTP status, so
+ * they cannot map an internal network; the cause is in `getPrevious()` and `$status`.
  */
 final readonly class WebhookChannel implements NotificationChannel
 {
+    private const string NOT_PUBLIC = 'Webhook destination is not a public address.';
+
     private HttpClient $http;
     /** @var \Closure(): int */
     private \Closure $clock;
+    /** @var \Closure(string): list<string> */
+    private \Closure $resolver;
 
     /**
      * @param (\Closure(string): string)|null $secretFor Per-URL secret; defaults to `$secret`.
      * @param (\Closure(): int)|null $clock
+     * @param bool $allowPrivateNetworks Also deliver to loopback, private and other non-public
+     *     addresses, as before 0.8.1. Unsafe when users choose the webhook URL: they can make the
+     *     server POST to internal services and cloud metadata endpoints (SSRF).
+     * @param (\Closure(string): list<string>)|null $resolver The IP addresses of a host name;
+     *     defaults to its DNS A and AAAA records plus the system resolver (`/etc/hosts`).
      */
     public function __construct(
         #[\SensitiveParameter] private string $secret,
@@ -34,12 +54,15 @@ final readonly class WebhookChannel implements NotificationChannel
         private float $timeout = 10.0,
         private ?\Closure $secretFor = null,
         ?\Closure $clock = null,
+        private bool $allowPrivateNetworks = false,
+        ?\Closure $resolver = null,
     ) {
         if ($secret === '' && $secretFor === null) {
             throw new \InvalidArgumentException('Webhook signing secret is required.');
         }
-        $this->http = $http ?? HttpClients::detect();
+        $this->http = $http ?? ($allowPrivateNetworks || !extension_loaded('curl') ? HttpClients::detect() : new CurlHttpClient());
         $this->clock = $clock ?? time(...);
+        $this->resolver = $resolver ?? self::lookup(...);
     }
 
     public function prepare(Notifiable $notifiable, Notification $notification, string $id): ?array
@@ -91,6 +114,7 @@ final readonly class WebhookChannel implements NotificationChannel
             'created_at' => $payload['created_at'] ?? null,
             'data' => $payload['data'] ?? [],
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        [$target, $addresses] = $this->allowPrivateNetworks ? [$url, []] : $this->destination($url);
         $secret = $this->secretFor === null ? $this->secret : ($this->secretFor)($url);
         $request = [];
         foreach ($headers as $name => $value) {
@@ -106,14 +130,92 @@ final readonly class WebhookChannel implements NotificationChannel
             WebhookSignature::HEADER => WebhookSignature::sign($secret, $body, ($this->clock)()),
         ] + $request;
         try {
-            $response = $this->http->send(new HttpRequest('POST', $url, $request, $body, $this->timeout));
+            $response = $this->http->send(new HttpRequest('POST', $target, $request, $body, $this->timeout, resolve: $addresses));
         } catch (HttpTransportException $failure) {
-            throw new NotificationDeliveryException('Webhook delivery failed: ' . $failure->getMessage(), true, $failure);
+            throw new NotificationDeliveryException('Webhook delivery failed.', true, $failure);
         }
         if ($response->successful()) {
             return;
         }
         $retryable = $response->status === 408 || $response->status === 429 || $response->status >= 500;
-        throw new NotificationDeliveryException("Webhook endpoint answered HTTP {$response->status}.", $retryable);
+        throw new NotificationDeliveryException('Webhook endpoint rejected the delivery.', $retryable, null, $response->status);
+    }
+
+    /**
+     * The URL to request, rebuilt from the parts that were checked so the transport cannot read
+     * another host in it, and the public addresses to connect to (empty when the host is one).
+     *
+     * @return array{string, list<string>}
+     */
+    private function destination(string $url): array
+    {
+        $parts = parse_url($url);
+        if (
+            !is_array($parts)
+            || !in_array($parts['scheme'] ?? null, ['http', 'https'], true)
+            || !is_string($parts['host'] ?? null)
+            || isset($parts['user'])
+            || isset($parts['pass'])
+            || preg_match('/[\x00-\x20\x7f\\\\]/', $url) === 1
+        ) {
+            throw NotificationDeliveryException::permanent('Webhook URL is invalid.');
+        }
+        $host = rtrim($parts['host'], '.');
+        $literal = str_starts_with($host, '[') && str_ends_with($host, ']') ? substr($host, 1, -1) : $host;
+        $isAddress = filter_var($literal, FILTER_VALIDATE_IP) !== false;
+        if ($isAddress) {
+            $addresses = [$literal];
+        } elseif (preg_match('/^(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/iD', $host) !== 1 || strlen($host) > 253) {
+            throw NotificationDeliveryException::permanent('Webhook URL is invalid.');
+        } elseif (preg_match('/(?:^|\.)(?:\d+|0x[0-9a-f]*)$/iD', $host) === 1) {
+            // Ends in a number: URL parsers read it as an IPv4 address (127.1, 0177.0.0.1, 0x7f.1).
+            throw NotificationDeliveryException::permanent(self::NOT_PUBLIC);
+        } else {
+            $addresses = ($this->resolver)($host);
+            if ($addresses === []) {
+                throw new NotificationDeliveryException('Webhook delivery failed.');
+            }
+        }
+        foreach ($addresses as $address) {
+            if (!self::isPublic($address)) {
+                throw NotificationDeliveryException::permanent(self::NOT_PUBLIC);
+            }
+        }
+        $target = "{$parts['scheme']}://{$host}"
+            . (isset($parts['port']) ? ':' . $parts['port'] : '')
+            . ($parts['path'] ?? '')
+            . (isset($parts['query']) ? '?' . $parts['query'] : '');
+        return [$target, $isAddress ? [] : $addresses];
+    }
+
+    private static function isPublic(string $address): bool
+    {
+        $parsed = filter_var($address, FILTER_VALIDATE_IP) === false ? null : Factory::parseAddressString($address);
+        if ($parsed === null) {
+            return false;
+        }
+        // NAT64 (RFC 6052): a DNS64 resolver synthesises 64:ff9b::/96 for IPv4-only hosts, and
+        // the gateway connects to the embedded IPv4 address, so that address is the destination.
+        if (Factory::parseRangeString('64:ff9b::/96')?->contains($parsed) === true) {
+            $parsed = IPv4::fromBytes(array_slice($parsed->getBytes(), 12));
+        }
+        return $parsed?->getRangeType() === Type::T_PUBLIC;
+    }
+
+    /** @return list<string> */
+    private static function lookup(string $host): array
+    {
+        $addresses = [];
+        $records = function_exists('dns_get_record') ? @dns_get_record($host, DNS_A | DNS_AAAA) : false;
+        foreach (is_array($records) ? $records : [] as $record) {
+            $address = $record['ip'] ?? $record['ipv6'] ?? null;
+            if (is_string($address)) {
+                $addresses[] = $address;
+            }
+        }
+        foreach (@gethostbynamel($host) ?: [] as $address) {
+            $addresses[] = $address;
+        }
+        return array_values(array_unique($addresses));
     }
 }
