@@ -163,7 +163,10 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertNotIn("libgd-dev", static_php)
         release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
         self.assertIn('"${c_root}/tools/build-gd.sh" shared "${gd_prefix}"', release)
-        self.assertIn('GD_PREFIX=${gd_prefix} "${repository_root}/scripts/build-php-bundle.sh"', release)
+        self.assertIn(
+            'GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=required "${repository_root}/scripts/build-php-bundle.sh"',
+            release,
+        )
         bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
         self.assertIn('LD_LIBRARY_PATH="${bundle_root}/lib" ldd', bundle)
         self.assertIn('"${bundle_root}"/lib/libheif.so.*', bundle)
