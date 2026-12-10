@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 2.2.33 - 2026-12-10
+
+This release closes four security gaps in long-running workers: a Laravel application served by
+`pam.php` no longer hands one visitor's Inertia shared props or cache event listeners to the next
+request, an exception message that is not valid UTF-8 reaches the log instead of hiding the error,
+and a worker whose PHP code hit the request deadline stops running PHP. `pam start` also stops PHP
+code that keeps the thread past `requestTimeoutMs`, and the workers no longer interleave each
+other's log records.
 
 - `pam start`: the workers no longer lose each other's log records. PHP's embed SAPI wrote every
   `error_log()` line, and every JSON record of the runtime (`Pam\Observability\Telemetry::log()`,
