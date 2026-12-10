@@ -49,6 +49,7 @@ de correções em [`SECURITY.md`](../SECURITY.md).
 | Conexões por worker | Limite do `ulimit -n` menos 256. Acima disso o worker para de aceitar e a conexão espera na fila do kernel | `maxConnections` |
 | `/metrics` | Só loopback sem headers de proxy, ou bearer | `metricsToken`, `metricsPublic` |
 | WebSocket | `Origin` de outro site recebe 403 | `websocketOrigins`, `PAM_WEBSOCKET_ORIGINS` |
+| Mensagens WebSocket inválidas | `warning` com o nome do evento cortado em 128 bytes; a 11ª em 60 s fecha o socket com 1008 | — |
 | Erros do PHP | `display_errors=0` e `log_errors=1` em modo servidor. `expose_php=0` sem php.ini | `exposeErrors` |
 | Pilhas de Fiber | Pool de 8 por processo. Só volta ao pool uma pilha cuja guard page o kernel aplicou | `PAM_FIBER_STACK_POOL=0`, `PAM_FIBER_STACK_POOL_SCRUB=1` (zera e libera a pilha ao devolver, custa um syscall e page faults por Fiber) |
 | Timeout | `requestTimeoutMs` 30 s, rígido: 504 e reciclagem do worker | `requestTimeoutMs` |

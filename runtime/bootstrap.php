@@ -526,6 +526,16 @@ namespace Pam\Internal {
     {
     }
 
+    /**
+     * A WebSocket message the client got wrong (not JSON, not an object, no
+     * event, no handler for its event, a bad acknowledgement id, binary with
+     * no handler). The client's mistake, not the application's: it is logged
+     * as a warning, and too many of them close the socket.
+     */
+    final class WebSocketProtocolError extends \RuntimeException
+    {
+    }
+
     final class PendingHttpDispatch
     {
         /** @var array<string, mixed> */
@@ -571,6 +581,20 @@ namespace Pam\Internal {
 
         /** @var array<string, array<string, true>> */
         private static array $rooms = [];
+
+        /** Client protocol errors a socket may make within the window; the next one closes it with 1008. */
+        private const WS_PROTOCOL_ERROR_LIMIT = 10;
+
+        private const WS_PROTOCOL_ERROR_WINDOW_NS = 60_000_000_000;
+
+        /** Bytes of a client's event name that reach a log line or an error message. */
+        private const WS_EVENT_NAME_LOG_BYTES = 128;
+
+        /** @var array<string, list<int|float>> hrtime(true) of each recent protocol error, per socket */
+        private static array $wsProtocolErrors = [];
+
+        /** @var array<string, true> sockets closed for protocol errors, until they disconnect */
+        private static array $wsClosedForProtocolErrors = [];
 
         /** @var list<string> JSON of each command queued during a WebSocket event */
         private static array $outbound = [];
@@ -2489,14 +2513,18 @@ namespace Pam\Internal {
             );
         }
 
-        public static function closeSocket(string $socketId, string $reason): void
+        /**
+         * $code other than 1000 reaches the client with $reason; a 1000 close
+         * keeps the server's "application close" reason.
+         */
+        public static function closeSocket(string $socketId, string $reason, int $code = 1000): void
         {
             self::queue(
                 OutboundTarget::Socket,
                 OutboundMessageKind::Close,
                 [$socketId],
                 'close',
-                ['reason' => $reason],
+                $code === 1000 ? ['reason' => $reason] : ['reason' => $reason, 'code' => $code],
             );
         }
 
@@ -2540,6 +2568,8 @@ namespace Pam\Internal {
                     InboundEventKind::Binary => self::binary($socketId, $payload),
                     InboundEventKind::Tick => null,
                 };
+            } catch (WebSocketProtocolError $error) {
+                self::protocolError($socketId, $error);
             } catch (\Throwable $error) {
                 \Pam\Observability\Telemetry::log('error', 'Unhandled WebSocket exception', [
                     'exception' => $error::class,
@@ -2561,6 +2591,70 @@ namespace Pam\Internal {
             }
 
             return $serialized;
+        }
+
+        /**
+         * The first WS_PROTOCOL_ERROR_LIMIT errors of a window get the error
+         * event, as before, and one warning line each. The next one closes the
+         * socket with 1008 (policy violation) and logs one line; whatever the
+         * client sends until the close completes is dropped silently.
+         */
+        private static function protocolError(string $socketId, WebSocketProtocolError $error): void
+        {
+            if (isset(self::$wsClosedForProtocolErrors[$socketId])) {
+                return;
+            }
+            $now = hrtime(true);
+            $recent = [];
+            foreach (self::$wsProtocolErrors[$socketId] ?? [] as $at) {
+                if ($now - $at < self::WS_PROTOCOL_ERROR_WINDOW_NS) {
+                    $recent[] = $at;
+                }
+            }
+            $recent[] = $now;
+
+            if (count($recent) > self::WS_PROTOCOL_ERROR_LIMIT) {
+                unset(self::$wsProtocolErrors[$socketId]);
+                self::$wsClosedForProtocolErrors[$socketId] = true;
+                \Pam\Observability\Telemetry::log('warning', 'WebSocket closed after too many invalid messages', [
+                    'socketId' => $socketId,
+                    'limit' => self::WS_PROTOCOL_ERROR_LIMIT,
+                    'windowSeconds' => intdiv(self::WS_PROTOCOL_ERROR_WINDOW_NS, 1_000_000_000),
+                    'message' => $error->getMessage(),
+                ]);
+                self::closeSocket($socketId, 'too many invalid messages', 1008);
+                return;
+            }
+
+            self::$wsProtocolErrors[$socketId] = $recent;
+            \Pam\Observability\Telemetry::log('warning', 'Invalid WebSocket message', [
+                'message' => $error->getMessage(),
+                'socketId' => $socketId,
+            ]);
+            self::emitToSocket($socketId, 'error', [
+                'message' => (bool) (self::$server['exposeErrors'] ?? false)
+                    ? $error->getMessage()
+                    : 'The WebSocket event failed.',
+            ]);
+        }
+
+        /**
+         * A client's event name as it may appear in a log line: at most
+         * WS_EVENT_NAME_LOG_BYTES bytes, cut on a UTF-8 boundary, with
+         * control characters replaced.
+         */
+        private static function eventNameForLog(string $event): string
+        {
+            $label = preg_replace('/[\x00-\x1F\x7F]/', '?', $event) ?? '';
+            if (strlen($label) <= self::WS_EVENT_NAME_LOG_BYTES) {
+                return $label;
+            }
+            $label = substr($label, 0, self::WS_EVENT_NAME_LOG_BYTES);
+            // Drop the bytes of a character the cut split (at most three).
+            for ($i = 0; $i < 3 && preg_match('//u', $label) !== 1; $i++) {
+                $label = substr($label, 0, -1);
+            }
+            return $label . '...';
         }
 
         private static function connect(string $socketId, string $payload): void
@@ -2596,23 +2690,29 @@ namespace Pam\Internal {
 
         private static function message(string $socketId, string $payload): void
         {
-            $message = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
+            try {
+                $message = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $error) {
+                throw new WebSocketProtocolError('WebSocket messages must be JSON: ' . $error->getMessage() . '.');
+            }
             if (!is_array($message)) {
-                throw new \InvalidArgumentException('WebSocket messages must be JSON objects.');
+                throw new WebSocketProtocolError('WebSocket messages must be JSON objects.');
             }
             $event = $message['event'] ?? null;
             if (!is_string($event) || $event === '') {
-                throw new \InvalidArgumentException('WebSocket messages require a non-empty event.');
+                throw new WebSocketProtocolError('WebSocket messages require a non-empty event.');
             }
 
             $handler = self::$socketHandlers[$socketId][$event] ?? null;
             if ($handler === null) {
-                throw new \RuntimeException("No handler registered for event {$event}.");
+                throw new WebSocketProtocolError(
+                    'No handler registered for event ' . self::eventNameForLog($event) . '.',
+                );
             }
 
             $messageId = $message['id'] ?? null;
             if (!is_string($messageId) && !is_int($messageId) && $messageId !== null) {
-                throw new \InvalidArgumentException('WebSocket acknowledgement IDs must be strings or integers.');
+                throw new WebSocketProtocolError('WebSocket acknowledgement IDs must be strings or integers.');
             }
             $handler(
                 $message['data'] ?? null,
@@ -2624,7 +2724,7 @@ namespace Pam\Internal {
         {
             $handler = self::$socketHandlers[$socketId]['binary'] ?? null;
             if ($handler === null) {
-                throw new \RuntimeException('No binary WebSocket handler registered.');
+                throw new WebSocketProtocolError('No binary WebSocket handler registered.');
             }
             $decoded = base64_decode($payload, true);
             if ($decoded === false) {
@@ -2646,7 +2746,12 @@ namespace Pam\Internal {
 
         private static function removeSocketState(string $socketId): void
         {
-            unset(self::$connectedSockets[$socketId], self::$socketHandlers[$socketId]);
+            unset(
+                self::$connectedSockets[$socketId],
+                self::$socketHandlers[$socketId],
+                self::$wsProtocolErrors[$socketId],
+                self::$wsClosedForProtocolErrors[$socketId],
+            );
             foreach (array_keys(self::$rooms) as $room) {
                 self::leaveRoom($socketId, $room);
             }

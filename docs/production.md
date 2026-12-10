@@ -799,6 +799,12 @@ segurança e o que configurar antes de expor a aplicação.
   WebSocket Hijacking). São aceitos o próprio host, as origens de `websocketOrigins` (ou
   `PAM_WEBSOCKET_ORIGINS`, separado por vírgula; vazio usa `corsOrigins`; `*` libera todas) e
   clientes sem `Origin`, que não são navegadores.
+- Mensagem WebSocket inválida do cliente (não é JSON, não é objeto, sem `event`, evento sem
+  handler, id de ack que não é string nem inteiro, binário sem handler) recebe o evento `error`
+  e gera uma linha `warning` (`Invalid WebSocket message`), com o nome do evento cortado em
+  128 bytes. A 11ª em 60 s fecha o socket com 1008 (*policy violation*) e gera uma última linha
+  `warning`. Exceção lançada pelo handler da aplicação continua `error` e não conta para o
+  limite. Um alerta por taxa de `error` não dispara com cliente que manda lixo (desde a 2.2.33).
 - Mova CPU e chamadas bloqueantes para `ProcessPool`; acompanhe event-loop lag.
 - Mantenha `exposeErrors => false`, ajuste `gcCollectCyclesEvery` e
   `gcMemCachesEvery` a partir de um soak test, e use
