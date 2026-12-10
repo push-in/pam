@@ -16,8 +16,9 @@ use Nimbus\Validation\ValidationRule;
  *
  * A field whose property or column name is a credential (`EntityFields::SECRETS`, in any
  * spelling: `apiToken`, `api_token`) is a hidden `password` field, whatever its column type.
- * Any other field whose name starts with `password` is hidden too, unless it holds a number, a
- * boolean, a date or a time. It keeps the widget of its column (a `text` column a textarea, a
+ * Any other field with a secret name (`EntityFields::isSecretName()`, the rule of nimbus-audit
+ * too: `accessToken`, `client_secret`, `smtpPassword`) is hidden too, unless it holds a number,
+ * a boolean, a date or a time. It keeps the widget of its column (a `text` column a textarea, a
  * `json` one the JSON editor, an `enum` a select), so a resource's `fields()` that shows it
  * again round-trips its value; only a plain string column is a `password` input.
  */
@@ -119,13 +120,15 @@ final readonly class EntityMetadata
         $decimals = ['float', 'double', 'decimal', 'real'];
         $booleans = ['boolean', 'bool'];
         $datetimes = ['datetime', 'timestamp', 'datetimetz', 'timestamptz'];
-        // Other `password*` fields (passwordConfirmation, a text or json password_history) are
-        // hidden by default whatever their column type; only a number, boolean, date or time
-        // (passwordChangedAt) cannot hold one and stays shown. They keep their column's widget:
-        // shown again by a resource, a `password` input would come back empty and the save
-        // would write NULL over the value.
+        // Other fields with a secret name (EntityFields::isSecretName(), the rule of the audit
+        // log too: accessToken, client_secret, smtp_password, a text or json password_history)
+        // are hidden by default whatever their column type; only a number, boolean, date or
+        // time (passwordChangedAt, tokenExpiresAt) cannot hold one and stays shown. A plain
+        // string column is a `password` input; the others keep their column's widget: shown
+        // again by a resource, a `password` input would come back empty and the save would
+        // write NULL over the value.
         $passwordLike = !in_array($base, [...$integers, ...$decimals, ...$booleans, 'date', ...$datetimes, 'time'], true)
-            && (str_starts_with(EntityFields::normalize($name), 'password') || str_starts_with(EntityFields::normalize($column), 'password'));
+            && (EntityFields::isSecretName($name) || EntityFields::isSecretName($column));
         $field = match (true) {
             // A credential is never shown or edited, whatever the column type (text, json...).
             EntityFields::isSecret($name) || EntityFields::isSecret($column) => new AdminField($name, 'password'),

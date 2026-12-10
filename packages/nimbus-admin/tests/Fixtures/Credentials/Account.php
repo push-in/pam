@@ -78,4 +78,27 @@ class Account
     /** Shown: a `password*` number cannot hold a credential. */
     #[Column(type: 'integer', name: 'password_version', nullable: true)]
     public ?int $passwordVersion = null;
+
+    /** Hidden by default: string columns whose names hold a credential (#524). */
+    #[Column(type: 'string', name: 'access_token', nullable: true)]
+    public ?string $accessToken = null;
+
+    #[Column(type: 'string', name: 'client_secret', nullable: true)]
+    public ?string $clientSecret = null;
+
+    #[Column(type: 'string', name: 'webhook_secret', nullable: true)]
+    public ?string $webhookSecret = null;
+
+    #[Column(type: 'string', name: 'api_key', nullable: true)]
+    public ?string $apiKey = null;
+
+    #[Column(type: 'string', name: 'smtp_password', nullable: true)]
+    public ?string $smtpPassword = null;
+
+    /** Shown: a date and a number with a secret name cannot hold a credential. */
+    #[Column(type: 'datetime', name: 'token_expires_at', nullable: true)]
+    public ?\DateTimeImmutable $tokenExpiresAt = null;
+
+    #[Column(type: 'integer', name: 'token_count', nullable: true)]
+    public ?int $tokenCount = null;
 }

@@ -6,6 +6,18 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- Fields with a secret name are hidden by default, by the rule of the audit log
+  (`Nimbus\Database\EntityFields::isSecretName()`): a property or column whose name contains
+  `password`, `secret`, `token`, `apikey`, `credential`, `session` or another part of
+  `EntityFields::SECRET_NAME_PARTS`. Only names starting with `password` were hidden, so a string
+  `accessToken`, `client_secret`, `webhook_secret`, `api_key` or `smtp_password` was shown in
+  clear on the list and the edit form to anyone with access to the panel. Numbers, booleans,
+  dates and times under such names (`tokenExpiresAt`, `tokenCount`) stay shown, and a resource
+  that shows one of these fields again with `onForm()` still keeps its value on save. Requires
+  `pushinbr/nimbus` 0.8.9 (`EntityFields::isSecretName()`): the release raises the floor to `^0.8.9`.
+
 ## 0.8.4 - 2026-12-10
 
 ### Fixed

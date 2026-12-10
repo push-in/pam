@@ -8,6 +8,15 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 ### Fixed
 
 - A route parameter typed `int`, `float`, `bool` or as a `BackedEnum` receives the segment converted, so `show(int $id)` works as it does in Laravel or Symfony. Before, the segment arrived as a string and the action failed with a `TypeError` (500) under `strict_types`. A segment the type does not accept answers 404 (`not-found` problem) without calling the action: `int` converts only its canonical form (`42`, `-7`, `0`; `+42`, `-0`, `042`, `1e3`, `0x1A` and values outside the `int` range do not), so two URLs never reach the same id while `can()` with a parameter name sees the raw segment, `float` follows `FILTER_VALIDATE_FLOAT`, `bool` follows `FILTER_VALIDATE_BOOL` (`1`/`true`/`on`/`yes` and `0`/`false`/`off`/`no`), and a segment with surrounding whitespace never converts. An enum resolves with `tryFrom()` on its backing value, unless `bindRoute()` or `RouteBindable` handles the class. `string`, `mixed`, untyped and union-typed parameters still receive the raw segment, and the conversion is planned once per action, with no reflection per request.
+- Multipart forms work on PAM's server. It streams a `multipart/form-data` body to disk and hands the request no raw body, only the fields in `$_POST` and the files in `$_FILES`. `Nimbus\Http\FormData` read only the body, so every multipart form came back empty: its hidden `_token` answered `419` (every upload form of the `web` template), `_method` was ignored, and `Input`, `FormRequest`, `RequestData` and the session's old input saw no fields. With an empty body, `FormData::parse()` now returns that request's `$_POST`. PAM saves and restores it around every fiber switch, so concurrent requests on a worker keep their own fields. A request that carries its raw body (the `TestClient`, another server) is still parsed from it, and `$_POST` is not read. `Input` and `FormRequest` no longer skip a form whose body is empty. Real-server check: `tests/nimbus/multipart-forms.sh` in the monorepo.
+
+### Security
+
+- `EntityFields::isSecretName()` and `EntityFields::SECRET_NAME_PARTS`: whether a property,
+  column or key name contains a part that marks a credential (`accessToken`, `client_secret`,
+  `api_key`, `smtpPassword`, `two_factor_recovery_codes`), in any spelling. It is now the single
+  rule behind nimbus-admin's hidden fields, which showed such fields in clear, and nimbus-audit's
+  masks. nimbus-admin and nimbus-audit need this release (`^0.8.9`).
 
 ## 0.8.8 - 2026-12-10
 

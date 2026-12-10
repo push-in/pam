@@ -221,6 +221,57 @@ final class DebugPanelTest extends TestCase
         self::assertSame('********', $longBody['password']);
     }
 
+    /**
+     * PAM's server streams a multipart body to disk: the request has no raw body, and its
+     * fields and files are this request's $_POST and $_FILES. They are recorded as a buffered
+     * multipart body is, masked, files as metadata (card push-in/pam-team#535).
+     */
+    public function testAStreamedMultipartFormIsRecordedFromTheRuntimeFields(): void
+    {
+        $app = new App(discoverPackages: false);
+        $panel = DebugPanel::register($app, enabled: true);
+        self::assertInstanceOf(DebugPanel::class, $panel);
+        $app->post('/register', static fn (Response $response): Response => $response->json(['ok' => true]));
+        $client = new TestClient($app->boot());
+        [$post, $files] = [$_POST, $_FILES];
+        $_POST = ['email' => 'ana@example.test', 'password' => 'STREAMED-PASSWORD', 'user' => ['password' => 'NESTED-PASSWORD']];
+        $_FILES = [
+            'avatar' => ['name' => 'me.png', 'full_path' => 'me.png', 'type' => 'image/png', 'tmp_name' => '/tmp/phpA', 'error' => 0, 'size' => 18],
+            'photos' => [
+                'name' => ['a.jpg', 'b.jpg'],
+                'type' => ['image/jpeg', ''],
+                'tmp_name' => ['/tmp/phpB', '/tmp/phpC'],
+                'error' => [0, 0],
+                'size' => [10, 20],
+            ],
+        ];
+        try {
+            $client->request('POST', '/register', headers: ['content-type' => 'multipart/form-data; boundary=XQA'], body: '')->assertOk();
+            $_POST = ['email' => 'not-this-request@example.test'];
+            $buffered = "--XQA\r\nContent-Disposition: form-data; name=\"email\"\r\n\r\nbody@example.test\r\n--XQA--\r\n";
+            $client->request('POST', '/register', headers: ['content-type' => 'multipart/form-data; boundary=XQA'], body: $buffered)->assertOk();
+            $client->request('POST', '/register', headers: ['content-type' => 'application/x-www-form-urlencoded'], body: '')->assertOk();
+        } finally {
+            [$_POST, $_FILES] = [$post, $files];
+        }
+
+        [$empty, $withBody, $streamed] = $panel->recorder()->entries(DebugEntryType::Request);
+        self::assertSame([
+            'email' => 'ana@example.test',
+            'password' => '********',
+            'user' => ['password' => '********'],
+            'avatar' => ['file' => 'me.png', 'type' => 'image/png', 'size' => 18],
+            'photos' => [
+                ['file' => 'a.jpg', 'type' => 'image/jpeg', 'size' => 10],
+                ['file' => 'b.jpg', 'type' => null, 'size' => 20],
+            ],
+        ], $streamed->data['body']);
+        self::assertSame(['email' => 'body@example.test'], $withBody->data['body']);
+        self::assertNull($empty->data['body']);
+        $recorded = (string) json_encode(array_map(static fn (DebugEntry $entry): array => $entry->data, $panel->recorder()->entries()));
+        self::assertDoesNotMatchRegularExpression('/STREAMED-PASSWORD|NESTED-PASSWORD|\/tmp\/php/', $recorded);
+    }
+
     public function testTheJobHandlerRecordsRunsAndFailures(): void
     {
         $recorder = new DebugRecorder();
