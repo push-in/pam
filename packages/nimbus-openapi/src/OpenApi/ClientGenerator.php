@@ -11,12 +11,16 @@ namespace Nimbus\OpenApi;
  * community generator on `/docs/openapi.json` (docs/nimbus/openapi.md).
  *
  * Path parameters are encoded as one path segment: everything but the RFC 3986 unreserved
- * characters is percent-encoded (`/` becomes `%2F`, a space `%20`), and `.` or `..`, which a
- * URL resolver would read as a dot segment, is refused. An operation with a `requestBody` takes
+ * characters is percent-encoded (`/` becomes `%2F`, a space `%20`). An empty value (the
+ * router would match the collection's static route) and `.` or `..` (a URL resolver reads them
+ * as dot segments) are refused. An operation with a `requestBody` takes
  * a `body`, passed as the third argument of `request` (absent or null otherwise).
  */
 final readonly class ClientGenerator
 {
+    /** The operations of a path item (OpenAPI 3.1); its other keys (parameters, servers...) are not. */
+    private const array METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
+
     /** @param array<string, mixed> $document */
     public function __construct(private array $document)
     {
@@ -45,7 +49,9 @@ final readonly class ClientGenerator
                 continue;
             }
             foreach ($methods as $method => $operation) {
-                if (!is_string($method) || !is_array($operation) || !is_string($operation['operationId'] ?? null)) {
+                // Only a known method reaches the generated source (it is written there as is).
+                if (!is_string($method) || !in_array($method, self::METHODS, true)
+                    || !is_array($operation) || !is_string($operation['operationId'] ?? null)) {
                     continue;
                 }
                 preg_match_all('/\{([A-Za-z_][A-Za-z0-9_]*)\}/', $path, $matches);
@@ -85,7 +91,7 @@ final readonly class ClientGenerator
         return "/** One path segment: percent-encoded, never a dot segment. */\n"
             . "const pathSegment = (value: string | number): string => {\n"
             . "  const text = String(value);\n"
-            . "  if (text === '.' || text === '..') {\n"
+            . "  if (text === '' || text === '.' || text === '..') {\n"
             . "    throw new Error('Invalid path segment');\n"
             . "  }\n"
             . "  return encodeURIComponent(text).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());\n"
@@ -122,9 +128,18 @@ final readonly class ClientGenerator
         return "class PamApiClient(private val request: suspend (String, String, Any?) -> Any?) {\n"
             . "    /** One path segment: RFC 3986 unreserved characters kept, the rest percent-encoded. */\n"
             . "    private fun segment(value: String): String {\n"
-            . "        require(value != \".\" && value != \"..\") { \"Invalid path segment\" }\n"
+            . "        require(value != \"\" && value != \".\" && value != \"..\") { \"Invalid path segment\" }\n"
+            . "        val bytes = try {\n"
+            . "            Charsets.UTF_8.newEncoder()\n"
+            . "                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)\n"
+            . "                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)\n"
+            . "                .encode(java.nio.CharBuffer.wrap(value))\n"
+            . "        } catch (error: java.nio.charset.CharacterCodingException) {\n"
+            . "            throw IllegalArgumentException(\"Invalid path segment\", error)\n"
+            . "        }\n"
             . "        val encoded = StringBuilder()\n"
-            . "        for (byte in value.toByteArray(Charsets.UTF_8)) {\n"
+            . "        while (bytes.hasRemaining()) {\n"
+            . "            val byte = bytes.get()\n"
             . "            val c = byte.toInt() and 0xff\n"
             . "            if (c in 0x30..0x39 || c in 0x41..0x5a || c in 0x61..0x7a || c == 0x2d || c == 0x2e || c == 0x5f || c == 0x7e) {\n"
             . "                encoded.append(c.toChar())\n"
@@ -166,7 +181,7 @@ final readonly class ClientGenerator
             . "    /// RFC 3986 unreserved characters: a path parameter stays one segment.\n"
             . "    private static let segmentAllowed = CharacterSet(charactersIn: \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~\")\n\n"
             . "    private func segment(_ value: String) throws -> String {\n"
-            . "        guard value != \".\", value != \"..\", let encoded = value.addingPercentEncoding(withAllowedCharacters: Self.segmentAllowed) else {\n"
+            . "        guard !value.isEmpty, value != \".\", value != \"..\", let encoded = value.addingPercentEncoding(withAllowedCharacters: Self.segmentAllowed) else {\n"
             . "            throw URLError(.badURL)\n"
             . "        }\n"
             . "        return encoded\n"

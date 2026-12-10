@@ -70,17 +70,18 @@ final class OpenApiGeneratorTest extends TestCase
 
         self::assertStringContainsString("`/api/orders/\${pathSegment(id)}`", $clients['typescript']);
         self::assertStringContainsString('encodeURIComponent(text)', $clients['typescript']);
-        self::assertStringContainsString("if (text === '.' || text === '..')", $clients['typescript']);
+        self::assertStringContainsString("if (text === '' || text === '.' || text === '..')", $clients['typescript']);
 
         self::assertStringContainsString('"/api/orders/${segment(id)}"', $clients['kotlin']);
         self::assertStringNotContainsString('URLEncoder', $clients['kotlin'], 'Form encoding turns a space into +.');
         self::assertStringContainsString('c in 0x30..0x39 || c in 0x41..0x5a || c in 0x61..0x7a || c == 0x2d || c == 0x2e || c == 0x5f || c == 0x7e', $clients['kotlin']);
-        self::assertStringContainsString('require(value != "." && value != "..")', $clients['kotlin']);
+        self::assertStringContainsString('require(value != "" && value != "." && value != "..")', $clients['kotlin']);
+        self::assertStringContainsString('.onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)', $clients['kotlin'], 'A lone surrogate must not become "?".');
 
         self::assertStringContainsString('"/api/orders/" + segment(id)', $clients['swift']);
         self::assertStringNotContainsString('urlPathAllowed', $clients['swift'], 'It lets "/" through.');
         self::assertStringContainsString('CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")', $clients['swift']);
-        self::assertStringContainsString('guard value != ".", value != ".."', $clients['swift']);
+        self::assertStringContainsString('guard !value.isEmpty, value != ".", value != ".."', $clients['swift']);
     }
 
     /** An operation with a request body takes `body`; one without does not (#536). */
@@ -97,6 +98,36 @@ final class OpenApiGeneratorTest extends TestCase
 
         self::assertStringContainsString('func orders_store(body: (any Encodable)?) async throws -> Any { try await request("POST", "/api/orders", body) }', $clients['swift']);
         self::assertStringContainsString('func orders_show(id: String) async throws -> Any { try await request("GET", "/api/orders/" + segment(id), nil) }', $clients['swift']);
+    }
+
+    /**
+     * Only the methods of a path item become operations, so a document's keys never reach the
+     * generated source as code; the literal parts of a path are escaped for each language.
+     */
+    public function testOnlyHttpMethodsBecomeOperationsAndLiteralPathsAreEscaped(): void
+    {
+        $generator = new \Nimbus\OpenApi\ClientGenerator(['paths' => [
+            '/x' => [
+                'get' => ['operationId' => 'x.show'],
+                "get', `x`); globalThis.PWNED = 1; ('" => ['operationId' => 'evil'],
+                'parameters' => ['operationId' => 'not.an.operation'],
+                'summary' => ['operationId' => 'neither'],
+            ],
+            '/q"${-}`\\(b)$c/{id}' => ['post' => ['operationId' => 'literal', 'requestBody' => ['content' => []]]],
+        ]]);
+        $typescript = $generator->generate(ClientLanguage::TypeScript);
+        $kotlin = $generator->generate(ClientLanguage::Kotlin);
+        $swift = $generator->generate(ClientLanguage::Swift);
+        foreach ([$typescript, $kotlin, $swift] as $client) {
+            self::assertStringContainsString('x_show', $client);
+            self::assertStringNotContainsString('PWNED', $client);
+            self::assertStringNotContainsString('evil', $client);
+            self::assertStringNotContainsString('not_an_operation', $client);
+            self::assertStringNotContainsString('neither', $client);
+        }
+        self::assertStringContainsString('`/q"\\${-}\\`\\\\(b)$c/${pathSegment(id)}`', $typescript);
+        self::assertStringContainsString('"/q\\"\\${-}`\\\\(b)\\$c/${segment(id)}"', $kotlin);
+        self::assertStringContainsString('"/q\\"${-}`\\\\(b)$c/" + segment(id)', $swift);
     }
 
     /** The TypeScript stub, run by Node (type stripping): what reaches `request`. */
@@ -118,7 +149,7 @@ final class OpenApiGeneratorTest extends TestCase
                 await client.orders_show('a b?c#d%e');
                 await client.orders_show(42);
                 await client.orders_store({ customer: 'Ada' });
-                for (const id of ['.', '..']) {
+                for (const id of ['', '.', '..']) {
                     try { await client.orders_show(id); seen.push(`accepted ${id}`); } catch { seen.push(`refused ${id}`); }
                 }
                 process.stdout.write(seen.join('\n'));
@@ -133,6 +164,7 @@ final class OpenApiGeneratorTest extends TestCase
             'GET /api/orders/a%20b%3Fc%23d%25e null',
             'GET /api/orders/42 null',
             'POST /api/orders {"customer":"Ada"}',
+            'refused ',
             'refused .',
             'refused ..',
         ]), $output);

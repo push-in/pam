@@ -13,7 +13,12 @@ minor version of `pushinbr/nimbus` it is built for (see
   `orders_show(id: "1/../../admin")` sent the application's credentials to another path. The
   Kotlin stub used `java.net.URLEncoder` (form encoding: a space became `+`). Now every
   language percent-encodes all but the RFC 3986 unreserved characters (`/` is `%2F`, a space
-  `%20`) and refuses `.` and `..`, which a URL resolver reads as dot segments.
+  `%20`) and refuses `.` and `..`, which a URL resolver reads as dot segments, and an empty value,
+  which the router would match to the collection's static route (`DELETE /api/orders/` is
+  `DELETE /api/orders`). The Kotlin stub also refuses text that is not valid UTF-16 instead of
+  sending `?`. Only the methods of a path item (`get`, `put`, `post`, `delete`, `options`,
+  `head`, `patch`, `trace`) become operations: another key of a third-party document, written
+  into the stub as the method, could inject code.
 
 ### Changed
 

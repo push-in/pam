@@ -62,7 +62,7 @@ await api.orders_store({ customer: 'Ada', quantity: 2 });
 await api.orders_show(42);
 ```
 
-Cada parâmetro de caminho vira **um** segmento: tudo o que não é letra, dígito, `-`, `.`, `_` ou `~` é codificado (`/` vira `%2F`, espaço vira `%20`), então `orders_show('1/../../admin')` pede `/api/orders/1%2F..%2F..%2Fadmin`, e não outro caminho. `.` e `..` sozinhos são recusados (`Error`, `IllegalArgumentException`, `URLError`). Até a 0.8.1, o Swift deixava `/` passar e o Kotlin trocava espaço por `+`.
+Cada parâmetro de caminho vira **um** segmento: tudo o que não é letra, dígito, `-`, `.`, `_` ou `~` é codificado (`/` vira `%2F`, espaço vira `%20`), então `orders_show('1/../../admin')` pede `/api/orders/1%2F..%2F..%2Fadmin`, e não outro caminho. Valor vazio (o router casaria a rota estática da coleção: `DELETE /api/orders/` vira `DELETE /api/orders`) e `.` ou `..` sozinhos são recusados (`Error`, `IllegalArgumentException`, `URLError`), assim como texto que não é UTF-8 válido no Kotlin. Só as operações (`get`, `put`, `post`, `delete`, `options`, `head`, `patch`, `trace`) do documento viram métodos. Até a 0.8.1, o Swift deixava `/` passar e o Kotlin trocava espaço por `+`.
 
 ### Clientes tipados
 
