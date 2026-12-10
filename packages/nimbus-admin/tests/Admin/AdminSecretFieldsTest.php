@@ -16,6 +16,7 @@ use Nimbus\Auth\SessionAuthenticator;
 use Nimbus\Database\ArcanoSchemaCompiler;
 use Nimbus\Database\ArcanoServiceProvider;
 use Nimbus\Database\DatabaseConfig;
+use Nimbus\Database\EntityFields;
 use Nimbus\Session\MemorySessionStore;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestCase;
@@ -55,6 +56,15 @@ final class AdminSecretFieldsTest extends TestCase
         'passwordHint' => 'password',
     ];
 
+    /** String fields with a secret name (EntityFields::isSecretName(), the audit log's rule) and their markers. */
+    private const array SECRET_NAMED = [
+        'accessToken' => 'ACCESSTOKEN-MARK',
+        'clientSecret' => 'CLIENTSECRET-MARK',
+        'webhookSecret' => 'WEBHOOKSECRET-MARK',
+        'apiKey' => 'APIKEY-MARK',
+        'smtpPassword' => 'SMTPPASSWORD-MARK',
+    ];
+
     private string $path = '';
 
     protected function setUp(): void
@@ -68,7 +78,9 @@ final class AdminSecretFieldsTest extends TestCase
             . 'email TEXT NOT NULL, password_hash TEXT NOT NULL, remember_token TEXT, api_token TEXT, '
             . 'two_factor_secret TEXT, two_factor_recovery_codes TEXT, secret TEXT, totp_secret TEXT, '
             . 'recovery_codes TEXT, bio TEXT, settings TEXT, preferences TEXT, password_changed_at TEXT, password_history TEXT, '
-            . 'password_reuse TEXT, password_strength TEXT, password_hint TEXT, password_version INTEGER)');
+            . 'password_reuse TEXT, password_strength TEXT, password_hint TEXT, password_version INTEGER, '
+            . 'access_token TEXT, client_secret TEXT, webhook_secret TEXT, api_key TEXT, smtp_password TEXT, '
+            . 'token_expires_at TEXT, token_count INTEGER)');
         $account = new Account();
         $account->email = 'ada@example.test';
         $account->passwordHash = self::SECRETS['passwordHash'];
@@ -86,6 +98,11 @@ final class AdminSecretFieldsTest extends TestCase
         $account->passwordStrength = 'strong';
         $account->passwordHint = 'PWHINT-VALUE';
         $account->passwordVersion = 7;
+        foreach (self::SECRET_NAMED as $name => $marker) {
+            $account->{$name} = $marker;
+        }
+        $account->tokenExpiresAt = new \DateTimeImmutable('2027-01-02 03:04:05');
+        $account->tokenCount = 31;
         $this->arcano()->entityManager()->persist($account)->run();
     }
 
@@ -165,6 +182,71 @@ final class AdminSecretFieldsTest extends TestCase
     }
 
     /**
+     * Any field whose name holds a credential is hidden by the rule of the audit log
+     * (`EntityFields::isSecretName()`): `accessToken`, `client_secret`, `api_key` and the
+     * others are `password` fields, off the list and the form, while a date or a number with
+     * such a name (`tokenExpiresAt`, `tokenCount`) is shown (#524).
+     */
+    public function testSecretNamedFieldsAreHiddenUnlessTheyHoldANumberOrADate(): void
+    {
+        $fields = EntityMetadata::of($this->arcano()->orm()->getSchema(), Account::class)->fields;
+        foreach (array_keys(self::SECRET_NAMED) as $name) {
+            self::assertSame('password', $fields[$name]->type, $name);
+            self::assertFalse($fields[$name]->onList, $name);
+            self::assertFalse($fields[$name]->onForm, $name);
+            self::assertFalse($fields[$name]->searchable, $name);
+            self::assertFalse($fields[$name]->filterable, $name);
+        }
+        self::assertSame('datetime', $fields['tokenExpiresAt']->type);
+        self::assertTrue($fields['tokenExpiresAt']->onForm);
+        self::assertSame('number', $fields['tokenCount']->type);
+        self::assertTrue($fields['tokenCount']->onList);
+
+        $this->actingAs(new CredentialsAdmin());
+        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test')->assertSee('31');
+        [$browser, $token] = $this->browser('/admin/accounts/1/edit');
+        $form = $browser->get('/admin/accounts/1/edit')->assertOk()
+            ->assertSee('name="tokenCount"', false)->assertSee('name="tokenExpiresAt"', false);
+        foreach ([$list, $form] as $page) {
+            foreach (self::SECRET_NAMED as $name => $marker) {
+                self::assertStringNotContainsString($marker, $page->body(), $name);
+                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
+            }
+        }
+        // The default resource does not write them either.
+        $browser->post('/admin/accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test',
+            'tokenCount' => '32', ...array_map(static fn (): string => 'ATTACKER', self::SECRET_NAMED)])
+            ->assertRedirect('/admin/accounts');
+        $row = $this->row();
+        self::assertSame(32, $row['token_count'] ?? null);
+        foreach (self::SECRET_NAMED as $name => $marker) {
+            self::assertSame($marker, $row[EntityFields::column($name)] ?? null, $name);
+        }
+    }
+
+    /**
+     * Every name the audit log masks is one the panel hides: both read
+     * `EntityFields::isSecretName()` (#524).
+     */
+    public function testThePanelHidesEveryNameTheAuditLogMasks(): void
+    {
+        $field = new \ReflectionMethod(EntityMetadata::class, 'field');
+        $plain = new \ReflectionProperty(SecretNameProbe::class, 'value');
+        foreach (EntityFields::SECRET_NAME_PARTS as $part) {
+            foreach (['my_' . $part . '_value', strtoupper($part)] as $column) {
+                $admin = $field->invoke(null, $plain, $column, false, null);
+                self::assertInstanceOf(AdminField::class, $admin);
+                self::assertSame('password', $admin->type, $column);
+                self::assertFalse($admin->onList || $admin->onForm, $column);
+            }
+        }
+        $admin = $field->invoke(null, $plain, 'value', false, null);
+        self::assertInstanceOf(AdminField::class, $admin);
+        self::assertSame('text', $admin->type);
+        self::assertTrue($admin->onForm);
+    }
+
+    /**
      * A resource that shows the `password*` fields again gets their values in the form, and
      * saving the form as the browser sends it, with only the e-mail changed, changes no other
      * column. A `password` input is rendered empty: left blank, it keeps the value.
@@ -179,6 +261,7 @@ final class AdminSecretFieldsTest extends TestCase
         self::assertSame(['PWREUSE-VALUE'], json_decode($form['passwordReuse'] ?? '', true));
         self::assertSame('strong', $form['passwordStrength'] ?? null);
         self::assertSame('', $form['passwordHint'] ?? null, 'A password input is rendered empty.');
+        self::assertSame('', $form['accessToken'] ?? null, 'A secret-named string is a password input too.');
         $before = $this->row();
 
         $form['email'] = 'grace@example.test';
@@ -467,6 +550,12 @@ final class ExposedAccountAdmin extends AdminResource
     }
 }
 
+/** A property without `#[Column]`: a string, whatever column EntityMetadata::field() is given. */
+final class SecretNameProbe
+{
+    public ?string $value = null;
+}
+
 /** A resource that shows the `password*` fields again, as the docs describe. */
 final class ReshownAccountAdmin extends AdminResource
 {
@@ -479,7 +568,7 @@ final class ReshownAccountAdmin extends AdminResource
 
     public function fields(array $fields): array
     {
-        foreach (['passwordHistory', 'passwordReuse', 'passwordStrength', 'passwordHint'] as $name) {
+        foreach (['passwordHistory', 'passwordReuse', 'passwordStrength', 'passwordHint', 'accessToken'] as $name) {
             $fields[$name]->onList()->onForm();
         }
         $fields['settings']->onForm();

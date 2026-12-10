@@ -35,6 +35,20 @@ final class EntityFields
         'recovery_codes',
     ];
 
+    /**
+     * Parts of a field or key name, compared as normalize() gives it, that mark it as holding
+     * a credential: a name matches when it contains one (`accessToken`, `client_secret`,
+     * `smtpPassword`, `api_key`). Every name of SECRETS is one too, and more: `tokenizer` and
+     * `secretary` match as well, so callers keep the values that cannot be a credential (a
+     * number, a boolean, a date). The rule of the admin panel and of the audit log
+     * (isSecretName()).
+     */
+    public const array SECRET_NAME_PARTS = [
+        'password', 'passwd', 'pwd', 'secret', 'token', 'apikey', 'privatekey', 'credential',
+        'authorization', 'cookie', 'session', 'jwt', 'csrf', 'xsrf', 'dsn',
+        'signingkey', 'encryptionkey', 'hmackey', 'accesskey', 'recoverycode',
+    ];
+
     /** @var array<string, true>|null SECRETS, normalized. */
     private static ?array $secrets = null;
 
@@ -49,6 +63,18 @@ final class EntityFields
     {
         self::$secrets ??= array_fill_keys(array_map(self::normalize(...), self::SECRETS), true);
         return isset(self::$secrets[self::normalize($name)]);
+    }
+
+    /** Whether a property, column or key name contains one of SECRET_NAME_PARTS, in any spelling. */
+    public static function isSecretName(string $name): bool
+    {
+        $normalized = self::normalize($name);
+        foreach (self::SECRET_NAME_PARTS as $part) {
+            if (str_contains($normalized, $part)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
