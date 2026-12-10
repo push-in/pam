@@ -168,6 +168,69 @@ final class TwoFactorStepUpTest extends TestCase
         $manager->deleteJson('/auth/two-factor/passkeys/' . $id)->assertNoContent();
     }
 
+    public function testACodeSpentOnOneChangeCannotBeReplayedOnAnother(): void
+    {
+        $manager = $this->manager('user:14');
+        $secret = $manager->postJson('/auth/two-factor/totp')->assertStatus(201)->json('secret');
+        self::assertIsString($secret);
+        $manager->postJson('/auth/two-factor/totp/confirm', ['code' => $this->codeFor($secret)])->assertOk();
+        $this->now += 30;
+        $code = $this->codeFor($secret);
+        $id = $this->addPasskey($manager, ['code' => $code]);
+
+        // Same time step: the code that added the passkey does not remove it.
+        $manager->deleteJson('/auth/two-factor/passkeys/' . $id, ['code' => $code])
+            ->assertUnprocessableEntity()->assertJsonValidationErrors('code');
+        self::assertTrue($this->passkeys->has('user:14'));
+    }
+
+    public function testAStepUpTokenIsNotALoginChallengeToken(): void
+    {
+        $manager = $this->manager('user:15');
+        $secret = $manager->postJson('/auth/two-factor/totp')->assertStatus(201)->json('secret');
+        self::assertIsString($secret);
+        $codes = $manager->postJson('/auth/two-factor/totp/confirm', ['code' => $this->codeFor($secret)])->assertOk()->json('recovery_codes');
+        self::assertIsArray($codes);
+        $this->now += 30;
+        $this->addPasskey($manager, ['code' => $this->codeFor($secret)]);
+        $this->now += 30;
+        $token = $this->stepUp($manager, TwoFactorRoutes::ACTION_PASSKEY_ADD);
+
+        $app = new App(discoverPackages: false);
+        (new AuthRoutes(throttleStore: new MemoryRateLimitStore(), throttleBurst: 1_000, extensions: [new TwoFactorRoutes($this->login)]))
+            ->register($app, '/auth');
+        $anonymous = new TestClient($app);
+        $anonymous->postJson('/auth/two-factor/challenge', ['challenge_token' => $token, 'code' => $this->codeFor($secret)])
+            ->assertStatus(401);
+        $anonymous->postJson('/auth/two-factor/challenge', ['challenge_token' => $token, 'recovery_code' => $codes[0]])
+            ->assertStatus(401);
+        $anonymous->postJson('/auth/two-factor/passkey/options', ['challenge_token' => $token])->assertStatus(401);
+
+        // Those lookups did not spend it.
+        $manager->postJson('/auth/two-factor/passkeys/options', ['step_up_token' => $token])->assertOk();
+    }
+
+    public function testFactorFieldsOfTheWrongTypeAreRejected(): void
+    {
+        $manager = $this->manager('user:16');
+        $secret = $manager->postJson('/auth/two-factor/totp')->assertStatus(201)->json('secret');
+        self::assertIsString($secret);
+        $manager->postJson('/auth/two-factor/totp/confirm', ['code' => $this->codeFor($secret)])->assertOk();
+        $invalid = [
+            ['code' => ['123456']], ['code' => 123456], ['code' => str_repeat('1', 17)],
+            ['recovery_code' => ['x']], ['step_up_token' => 42], ['step_up_token' => str_repeat('a', 65)],
+        ];
+        foreach ($invalid as $payload) {
+            $manager->postJson('/auth/two-factor/passkeys/options', $payload)->assertUnprocessableEntity();
+        }
+        foreach ([['action' => ['passkey.add']], ['action' => 'PASSKEY.ADD'], ['action' => ''], []] as $payload) {
+            $manager->postJson('/auth/two-factor/step-up/options', $payload)
+                ->assertUnprocessableEntity()->assertJsonValidationErrors('action');
+        }
+        $manager->postJson('/auth/two-factor/passkeys/options', ['step_up_token' => bin2hex(random_bytes(32))])->assertForbidden();
+        self::assertSame(0, $this->challenges('passkey-register'), 'no registration ceremony started');
+    }
+
     private function manager(string $subject, ?TwoFactorRoutes $routes = null): TestClient
     {
         $app = new App(discoverPackages: false);
