@@ -333,6 +333,19 @@ Route::post('/transaction/exit', static function (): never {
     exit(0);
 });
 
+// Kept the worker past requestTimeoutMs with the transaction open: a loop
+// without a call, which pam start's JIT compiles (push-in/pam-team#338).
+Route::post('/transaction/spinning', static function (): array {
+    DB::beginTransaction();
+    DB::table('pam_items')->insert(['value' => 'spinning', 'created_at' => now(), 'updated_at' => now()]);
+    $spins = 0;
+    while ($spins >= 0) {
+        $spins = ($spins + 1) & 0x3fffffff;
+    }
+
+    return ['level' => DB::transactionLevel()];
+});
+
 Route::get('/transaction', static fn (): array => [
     'level' => DB::transactionLevel(),
     'values' => DB::table('pam_items')->orderBy('id')->pluck('value')->all(),

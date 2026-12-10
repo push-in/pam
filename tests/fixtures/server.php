@@ -220,6 +220,91 @@ $app->get('/exit-on-cancel', static function (Request $request, Response $respon
 $app->get('/in-flight', static function (Request $request, Response $response): Response {
     return $response->send((string) ($GLOBALS['pam_test_in_flight'] ?? 'clean'));
 });
+// Loops without any call: under pam start's opcache.jit=tracing the JIT
+// compiles them, and only its interrupt stub can stop them.
+$app->get('/spin-pure', static function (Request $request, Response $response): Response {
+    $spins = 0;
+    while ($spins >= 0) {
+        $spins = ($spins + 1) & 0x3fffffff;
+    }
+    return $response->send('late');
+});
+$app->get('/spin-cleanup', static function (Request $request, Response $response): Response {
+    try {
+        $spins = 0;
+        while ($spins >= 0) {
+            $spins = ($spins + 1) & 0x3fffffff;
+        }
+    } finally {
+        error_log('pam-test: /spin-cleanup ran its finally');
+    }
+    return $response->send('late');
+});
+$app->get('/spin-caught', static function (Request $request, Response $response): Response {
+    // Catches the timeout and answers, as a framework's error handler does.
+    try {
+        $spins = 0;
+        while ($spins >= 0) {
+            $spins = ($spins + 1) & 0x3fffffff;
+        }
+    } catch (\Pam\Http\RequestTimedOut) {
+        return $response->send('caught');
+    }
+    return $response->send('late');
+});
+$app->get('/spin-swallowing', static function (Request $request, Response $response): Response {
+    // Swallows the timeout and goes on: only the fatal error stops it.
+    $spins = 0;
+    while ($spins >= 0) {
+        try {
+            while ($spins >= 0) {
+                $spins = ($spins + 1) & 0x3fffffff;
+            }
+        } catch (\Throwable) {
+            $spins = 0;
+        }
+    }
+    return $response->send('late');
+});
+$app->get('/native-cleanup', static function (Request $request, Response $response): Response {
+    // One native call that outlasts the deadline and the fatal error's second
+    // of grace, and that no signal cuts short: proc_close() waits again after
+    // EINTR, so the master's SIGTERM does not end it.
+    try {
+        $pipes = [];
+        $child = proc_open(['/bin/sleep', '3'], [], $pipes);
+        if (is_resource($child)) {
+            proc_close($child);
+        }
+    } finally {
+        error_log('pam-test: /native-cleanup ran its finally');
+    }
+    return $response->send('late');
+});
+// Per-request state cleared at the end of a finally whose first step is slow
+// native I/O (a log flush over the network, a session write): a timeout in
+// that call must not hand the state to the next client (push-in/pam-team#338).
+final class RequestOwner
+{
+    public static ?string $owner = null;
+}
+$app->get('/owner-slow-cleanup', static function (Request $request, Response $response): Response {
+    RequestOwner::$owner = 'alice';
+    try {
+        return $response->send('done');
+    } finally {
+        $pipes = [];
+        $child = proc_open(['/bin/sleep', '3'], [], $pipes);
+        if (is_resource($child)) {
+            proc_close($child);
+        }
+        RequestOwner::$owner = null;
+    }
+});
+$app->get('/owner', static fn (Request $request, Response $response) => $response->json([
+    'owner' => RequestOwner::$owner,
+    'query' => $request->getQuery('query'),
+]));
 $app->get('/status-line', static function (Request $request, Response $response): Response {
     // Symfony's Response::send() sends a raw status line, then flushes.
     header('HTTP/1.1 200 OK');
