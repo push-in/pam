@@ -98,6 +98,8 @@ activity()->causedBy('system:nightly')->log('Reconciliation finished');
 
 ## Consultas
 
+Como no `Permissions`, o `AuditLog` entra no container no boot. Numa rota, receba-o como parâmetro (`AuditLog $audit`). Fora dela, use-o depois do `$app->boot()`, nunca no `bootstrap/app.php`.
+
 ```php
 $audit = $app->container()->get(AuditLog::class);
 
