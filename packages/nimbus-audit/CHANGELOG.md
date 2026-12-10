@@ -6,6 +6,8 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+## 0.8.4 - 2026-12-10
+
 ### Security
 
 - The masking of `password*` fields (0.8.3) covers every field whose property or column name
@@ -36,6 +38,7 @@ minor version of `pushinbr/nimbus` it is built for (see
   the entity property: a property whose type only takes null, numbers, booleans, dates or enums
   is left as recorded, any type that takes text, a list or another class is masked, and without
   a declared type a recorded date stays.
+
 ## 0.8.2 - 2026-12-08
 
 ### Changed
