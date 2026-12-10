@@ -99,7 +99,15 @@ $app->post('/posts', [PostController::class, 'store'])->auth()->middleware('perm
 $app->get('/reports', ReportController::class)->auth()->middleware('role_or_permission:admin|reports.view');
 ```
 
-`|` separa alternativas (basta uma). Respondem `401` sem principal e `403` sem o papel ou a permissão. Coloque depois do `auth()`. `role:` olha só os papéis, sem os escopos do token; `permission:` passa pelo Gate. Sem aliases (`new App(discoverPackages: false)` sem o provider), use as classes: `new RoleMiddleware($container, ['admin'])`.
+`|` separa alternativas (basta uma). Respondem `401` sem principal e `403` sem o papel ou a permissão. Coloque depois do `auth()`. `permission:` passa pelo Gate.
+
+Num principal de token, `role:` e o ramo de papel do `role_or_permission:` contam só os papéis que o escopo do token cobre como `role:<nome>` (`role:admin`, `role:*` ou `*`). Um token emitido só com `orders:read` não passa em `role:admin` mesmo que o dono seja `admin`; para isso, o papel entra no escopo da emissão:
+
+```php
+$token = $tokens->issue('user:42', ['orders:read', 'role:admin'], ttlSeconds: 900);
+```
+
+O escopo não dá papel que o dono não tem, e sessão e outros principais que não são token continuam com todos os papéis. `$user->hasRole()` (`HasRoles`) lê o papel do usuário e não conhece o token; dentro de uma rota de token, prefira os middlewares ou o Gate. Sem aliases (`new App(discoverPackages: false)` sem o provider), use as classes: `new RoleMiddleware($container, ['admin'])`.
 
 ## Cache
 

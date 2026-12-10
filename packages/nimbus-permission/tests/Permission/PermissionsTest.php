@@ -182,6 +182,65 @@ final class PermissionsTest extends TestCase
         $writer->actingAs(new TokenPrincipal('permissionuser:7', ['*'], 'e'))->getJson('/admin')->assertOk();
     }
 
+    /**
+     * A token counts only the roles its scope names (`role:<name>`, `role:*` or `*`): a token
+     * issued for `orders:read` does not open `role:` routes because its owner is an admin
+     * (push-in/pam-team#430). Sessions and other principals keep every role.
+     */
+    public function testRoleMiddlewaresHonourTheTokenScope(): void
+    {
+        $app = new App(discoverPackages: false);
+        $app->container()->instance(ArcanoDatabaseProvider::class, $this->database->databases);
+        $app->provider(new PermissionServiceProvider());
+        $app->get('/admin', static fn (Response $response): Response => $response->json(['ok' => true]))->auth()->middleware('role:admin|root');
+        $app->get('/either', static fn (Response $response): Response => $response->json(['ok' => true]))->auth()->middleware('role_or_permission:admin|posts.edit');
+        $app->boot();
+
+        $permissions = Permissions::default();
+        $permissions->createRole('admin');
+        $permissions->createRole('writer', permissions: ['posts.edit']);
+        (new PermissionUser(7))->assignRole('admin');
+        (new PermissionUser(8))->assignRole('writer');
+
+        $as = static fn (Principal $principal): TestClient => (new TestClient($app))->actingAs($principal);
+        $token = static fn (int $user, array $abilities): TokenPrincipal => new TokenPrincipal('permissionuser:' . $user, $abilities, 't' . $user);
+
+        // 1. A narrow token of an admin opens neither route.
+        $narrow = $as($token(7, ['orders:read']));
+        $narrow->getJson('/admin')->assertForbidden();
+        $narrow->getJson('/either')->assertForbidden();
+        $as($token(7, ['role:root', 'role:editor']))->getJson('/admin')->assertForbidden();
+
+        // 2. A scope that names the role, all roles or everything keeps it.
+        $as($token(7, ['*']))->getJson('/admin')->assertOk();
+        $as($token(7, ['*']))->getJson('/either')->assertOk();
+        $as($token(7, ['orders:read', 'role:admin']))->getJson('/admin')->assertOk();
+        $as($token(7, ['orders:read', 'role:admin']))->getJson('/either')->assertOk();
+        $as($token(7, ['role:*']))->getJson('/admin')->assertOk();
+        $as($token(7, ['role:*']))->getJson('/either')->assertOk();
+        // The scope does not grant a role the owner does not have.
+        $as($token(8, ['role:*']))->getJson('/admin')->assertForbidden();
+
+        // 3. The permission branch of role_or_permission: does not change.
+        $as($token(8, ['posts.edit']))->getJson('/either')->assertOk();
+        $as($token(8, ['orders:read']))->getJson('/either')->assertForbidden();
+
+        // 4. A principal that is not a token keeps every role it has.
+        $session = new class () implements Principal {
+            public function identifier(): string
+            {
+                return 'permissionuser:7';
+            }
+
+            public function can(string $ability): bool
+            {
+                return false;
+            }
+        };
+        $as($session)->getJson('/admin')->assertOk();
+        $as($session)->getJson('/either')->assertOk();
+    }
+
     public function testConsoleCommandsAndPermissionSubject(): void
     {
         $app = new App(discoverPackages: false);

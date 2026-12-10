@@ -6,6 +6,17 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- `role:` and the role branch of `role_or_permission:` honour the scope of a token principal: a role counts only
+  when the token's abilities cover `role:<name>` (`role:admin`, `role:*` or `*`). A token issued for a narrow scope
+  (`orders:read`) used to pass `role:admin` routes because its owner had the role, while `PermissionGate` promised
+  that a role never widens what a narrowly scoped token may do (CWE-863). Sessions and other principals do not
+  change, nor do tokens issued with `*`.
+
+  **Upgrading:** a narrow token that must still reach `role:` routes needs the role in its scope, e.g.
+  `$tokens->issue('user:42', ['orders:read', 'role:admin'])`. Tokens with `*` need nothing.
+
 ## 0.8.0 - 2026-12-02
 
 First release, for `pushinbr/nimbus` ^0.8.1.
