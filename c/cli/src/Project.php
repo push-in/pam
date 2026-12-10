@@ -17,6 +17,9 @@ final class Project
     public const RAW = 5;
     public const PRODUCT = 6;
 
+    /** The documented limit of a registered command's description (extending-cli). */
+    private const DESCRIPTION_MAX_CHARACTERS = 240;
+
     private const LABELS = [
         self::API => 'API',
         self::NATIVE => 'PAM Native',
@@ -189,7 +192,7 @@ final class Project
         if (is_file($manifest)) {
             $data = self::readJson($manifest);
             if (is_array($data) && array_key_exists('commands', $data)) {
-                self::collectCommands($data['commands'], $this->root, $this->root, $commands);
+                self::collectCommands($data['commands'], $this->root, $this->root, $commands, 'pam.json');
             }
         }
         $composer = Composer::discover($this->root);
@@ -213,7 +216,8 @@ final class Project
                     continue;
                 }
                 $packageRoot = self::packageCommandRoot($vendor, $installPath, $this->root);
-                self::collectCommands($declared, $packageRoot, $packageRoot, $commands);
+                $packageName = is_string($package['name'] ?? null) ? $package['name'] : $installPath;
+                self::collectCommands($declared, $packageRoot, $packageRoot, $commands, 'package ' . Text::debug($packageName));
             }
         }
         usort($commands, static fn (RegisteredCommand $a, RegisteredCommand $b): int => strcmp($a->name, $b->name));
@@ -327,8 +331,11 @@ final class Project
         return $packageRoot;
     }
 
-    /** @param list<RegisteredCommand> $output */
-    private static function collectCommands(mixed $value, string $base, string $projectRoot, array &$output): void
+    /**
+     * @param list<RegisteredCommand> $output
+     * @param string $source Where the commands come from, for errors (`pam.json`, `package "acme/x"`).
+     */
+    private static function collectCommands(mixed $value, string $base, string $projectRoot, array &$output, string $source): void
     {
         if (!is_array($value) || (array_is_list($value) && $value !== [])) {
             throw new Fail('PAM commands must be an object keyed by command name');
@@ -362,7 +369,7 @@ final class Project
                 }
                 [$kind, $target] = $script !== null ? ['script', $script] : ['bin', $bin];
                 if (is_string($definition['description'] ?? null)) {
-                    $description = $definition['description'];
+                    $description = self::commandDescription($name, $definition['description'], $source);
                 }
                 $arguments = self::commandArguments($name, $definition['arguments'] ?? null, array_key_exists('arguments', $definition));
                 $environment = self::commandEnvironment($name, $definition['environment'] ?? null, array_key_exists('environment', $definition));
@@ -416,6 +423,25 @@ final class Project
         }
         ksort($environment, SORT_STRING);
         return $environment;
+    }
+
+    /**
+     * A description is printed to the developer's terminal by `pam commands`: at most 240
+     * characters of valid UTF-8, with no control character (C0, DEL, C1), so a package cannot
+     * clear the screen, retitle the window or forge output (CWE-150).
+     */
+    private static function commandDescription(string $name, string $description, string $source): string
+    {
+        if (preg_match('//u', $description) !== 1) {
+            throw new Fail("PAM command {$name} of {$source} has a description that is not valid UTF-8");
+        }
+        if (preg_match('/[\x{0}-\x{1F}\x{7F}-\x{9F}]/u', $description) === 1) {
+            throw new Fail("PAM command {$name} of {$source} has a description with control characters");
+        }
+        if (preg_match_all('/./su', $description) > self::DESCRIPTION_MAX_CHARACTERS) {
+            throw new Fail(sprintf('PAM command %s of %s has a description longer than %d characters', $name, $source, self::DESCRIPTION_MAX_CHARACTERS));
+        }
+        return $description;
     }
 
     private static function validCommandName(string $name): bool

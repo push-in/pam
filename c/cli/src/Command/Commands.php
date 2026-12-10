@@ -49,10 +49,20 @@ final class Commands implements Command
             $io->line('No application or package commands are registered.');
         } else {
             foreach ($commands as $command) {
-                $io->line(self::pad($command->name, 28) . ' ' . $command->description);
+                $io->line(self::pad($command->name, 28) . ' ' . self::printable($command->description));
             }
         }
         return 0;
+    }
+
+    /**
+     * Discovery refuses control characters in descriptions (Project::commandDescription());
+     * any that would still reach the terminal print as `?`.
+     */
+    private static function printable(string $text): string
+    {
+        return preg_replace('/[\x{0}-\x{1F}\x{7F}-\x{9F}]/u', '?', $text)
+            ?? (string) preg_replace('/[\x00-\x1F\x7F-\xFF]/', '?', $text);
     }
 
     /** Rust `{:<N}` (pads by characters). */
