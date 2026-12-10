@@ -237,6 +237,26 @@ def dispatch_protocol_errors_answer_500_instead_of_throwing_past_the_engine(cont
 
 
 @test
+def websocket_protocol_errors_warn_and_the_eleventh_in_a_minute_closes_with_1008(context):
+    code, stdout, stderr = run_pam([fixture("ws_protocol_errors.php")])
+    ensure(code == 0, "exit %d: %s%s" % (code, text(stdout), text(stderr)))
+    eq(json.loads(text(stdout)), {
+        "first10": {"error": 10},
+        "first10Log": {"warning:Invalid WebSocket message": 10},
+        "11th": ["close:1008:too many invalid messages"],
+        "12th": [],
+        "afterCloseLog": {"warning:WebSocket closed after too many invalid messages": 1},
+        "afterWindow": ["error"],
+        "handler": ["error"],
+        "handlerLog": {"warning:Invalid WebSocket message": 11, "error:Unhandled WebSocket exception": 1},
+        "binaryLog": {
+            "warning:Invalid WebSocket message": 9,
+            "warning:WebSocket closed after too many invalid messages": 1,
+        },
+    }, "stdout")
+
+
+@test
 def a_reused_fiber_stack_keeps_its_guard_page_and_stack_limit(context):
     for pool in ("1", "0"):
         code, stdout, stderr = run_pam([fixture("fiber_stack_overflow.php")], env={"PAM_FIBER_STACK_POOL": pool})

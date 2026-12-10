@@ -825,6 +825,26 @@ static void apply_command(const jnode *command)
         opcode = OP_BINARY;
         payload = (const char *) binary;
     }
+    /* A close is 1000 "application close", unless the runtime names another
+     * code (1008 for a client that sends too many invalid messages) and its
+     * reason, cut to what a close frame holds on a character boundary. */
+    unsigned close_code = 1000;
+    char close_reason[124] = "application close";
+    if (kind == KIND_CLOSE) {
+        int code = 0;
+        const jnode *reason = member(data, "reason");
+        if (small_integer(member(data, "code"), 1000, 4999, &code) && ws_close_code_allowed((unsigned) code)
+            && code != 1000 && reason != NULL && reason->type == J_STRING
+            && ws_utf8_valid((const unsigned char *) reason->string, reason->length)) {
+            size_t length = reason->length < sizeof close_reason - 1 ? reason->length : sizeof close_reason - 1;
+            while (length > 0 && length < reason->length && ((unsigned char) reason->string[length] & 0xC0) == 0x80) {
+                length--; /* never split a character */
+            }
+            close_code = (unsigned) code;
+            memcpy(close_reason, reason->string, length);
+            close_reason[length] = '\0';
+        }
+    }
     ws_buf *plain = NULL, *compressed = NULL;
     for (const jnode *id = ids->first; id != NULL; id = id->next) {
         ws_conn *c = map_find(id->string, id->length);
@@ -832,7 +852,7 @@ static void apply_command(const jnode *command)
             continue;
         }
         if (kind == KIND_CLOSE) {
-            server_close(c, 1000, "application close");
+            server_close(c, close_code, close_reason);
             continue;
         }
         ws_buf **slot = c->deflate ? &compressed : &plain;
