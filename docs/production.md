@@ -567,6 +567,17 @@ sendo registrados mesmo com ele desligado. Em tráfego alto, configure
 `Telemetry::log()` permanece explícito. O supervisor da máquina ou do container
 deve coletar os logs e reiniciar o master caso ele próprio falhe.
 
+Cada linha de log (um `error_log()` da aplicação, um registro JSON do runtime)
+sai numa única `write(2)` no stderr que os workers dividem, então as linhas de
+workers diferentes não se misturam. Um registro do runtime tem no máximo 4.095
+bytes, mais a quebra de linha (`PIPE_BUF`), o tamanho que um pipe do systemd ou
+do Docker mantém inteiro. Um registro maior mantém os campos, com a mensagem e
+as strings do contexto cortadas numa fronteira de caractere, e
+`"truncated": true`. Bytes que não são UTF-8 viram U+FFFD. Um `error_log()` da
+aplicação maior que 4 KiB vai inteiro, mas num pipe pode se misturar com o de
+outro worker: para registros grandes, use um arquivo, ou registre o detalhe por
+partes.
+
 `telemetryHeaders` habilita `x-request-id`, `traceparent` e `Server-Timing` nas
 respostas. Ele é desligado por padrão para evitar formatação e bytes extras em
 cada resposta; habilite quando a correlação distribuída for necessária. Um

@@ -64,6 +64,14 @@ namespace Pam\Observability {
             ]);
         }
 
+        /**
+         * The longest record line, without its newline: with it, PIPE_BUF.
+         * The runtime writes each line with one write(2), which a pipe
+         * (systemd, Docker) keeps whole up to PIPE_BUF, so the lines of the
+         * workers of `pam start` never interleave.
+         */
+        public const MAX_RECORD_BYTES = 4095;
+
         /** @param array<string, mixed> $context */
         public static function log(string $level, string $message, array $context = []): void
         {
@@ -73,7 +81,7 @@ namespace Pam\Observability {
                     $replace['{' . $key . '}'] = (string) $value;
                 }
             }
-            error_log(json_encode([
+            error_log(self::recordLine([
                 'timestamp' => (int) floor(microtime(true) * 1000),
                 'level' => strtolower($level),
                 'message' => strtr($message, $replace),
@@ -81,7 +89,71 @@ namespace Pam\Observability {
                 'requestId' => \Pam\Async\FiberContext::get(self::REQUEST_ID),
                 'traceparent' => \Pam\Async\FiberContext::get(self::TRACEPARENT),
                 'worker' => getenv('PAM_WORKER_ID') ?: 'standalone',
-            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            ]));
+        }
+
+        /**
+         * One JSON line of at most MAX_RECORD_BYTES. Bytes that are not
+         * UTF-8 (an exception message that copies the request) become
+         * U+FFFD: the record is never lost to a JsonException. A longer
+         * record keeps its fields with the message and the context's
+         * strings cut, and says so with "truncated": true.
+         *
+         * @param array<string, mixed> $record
+         */
+        private static function recordLine(array $record): string
+        {
+            $line = self::encodeRecord($record);
+            if (strlen($line) <= self::MAX_RECORD_BYTES) {
+                return $line;
+            }
+            $record['truncated'] = true;
+            foreach ([1024, 256, 64] as $limit) {
+                $line = self::encodeRecord(self::shortened($record, $limit));
+                if (strlen($line) <= self::MAX_RECORD_BYTES) {
+                    return $line;
+                }
+            }
+            // A context too wide to cut further (thousands of keys).
+            $record['context'] = [];
+
+            return self::encodeRecord(self::shortened($record, 64));
+        }
+
+        /** @param array<array-key, mixed> $record */
+        private static function encodeRecord(array $record): string
+        {
+            $line = json_encode(
+                $record,
+                JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
+            );
+
+            return $line === false ? '{"level":"error","message":"log record could not be encoded"}' : $line;
+        }
+
+        /**
+         * Every string longer than $limit bytes, cut there (on a character
+         * boundary) with an ellipsis; nested arrays too.
+         *
+         * @param array<array-key, mixed> $values
+         * @return array<array-key, mixed>
+         */
+        private static function shortened(array $values, int $limit): array
+        {
+            foreach ($values as $key => $value) {
+                if (is_array($value)) {
+                    $values[$key] = self::shortened($value, $limit);
+                } elseif (is_string($value) && strlen($value) > $limit) {
+                    // Back to the first byte of a character cut in half.
+                    $end = $limit;
+                    while ($end > 0 && (ord($value[$end]) & 0xC0) === 0x80) {
+                        $end--;
+                    }
+                    $values[$key] = substr($value, 0, $end) . '…';
+                }
+            }
+
+            return $values;
         }
 
         /** @param array<string, scalar|null> $attributes */
