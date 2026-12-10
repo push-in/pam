@@ -146,6 +146,7 @@ static const char *const error_remediation[] = {
     [PAMC_E_DOCTOR] = "run `pam doctor --fix`, then repeat `pam doctor`",
     [PAMC_E_RUNTIME] = "run `pam doctor` and inspect the PHP runtime diagnostics",
     [PAMC_E_SERVER] = "inspect the server configuration and retry after `pam doctor`",
+    [PAMC_E_NETWORK] = "check the network connection and proxy settings, then retry",
 };
 
 static const char *error_verification(pamc_error_kind kind)

@@ -86,6 +86,31 @@ cat > "${work}/server.py" <<'PY'
 import functools, http.server, ssl, sys
 mirror, certificate, key, port_file = sys.argv[1:5]
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    # The GitHub behaviours the release lookup must survive, and the
+    # Authorization header of every API request (for the token scenarios).
+    def do_GET(self):
+        if self.path.endswith(".json") and not self.path.startswith("/v"):
+            with open(port_file + ".authorization", "a") as handle:
+                handle.write(self.path + " " + self.headers.get("Authorization", "-") + "\n")
+        port = self.server.server_address[1]
+        if self.path == "/ratelimited.json":
+            return self.answer(403, {"x-ratelimit-remaining": "0", "x-ratelimit-limit": "60"})
+        if self.path == "/forbidden.json":
+            return self.answer(403, {})
+        if self.path == "/broken.json":
+            return self.answer(500, {})
+        if self.path == "/releases/latest":
+            return self.answer(302, {"Location": f"https://127.0.0.1:{port}/releases/tag/v9.9.9"})
+        if self.path == "/elsewhere/releases/latest":
+            return self.answer(302, {"Location": f"https://127.0.0.1:{port}/login?return_to=releases"})
+        return super().do_GET()
+    def answer(self, status, headers):
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
     def log_message(self, *arguments):
         pass
 handler = functools.partial(Quiet, directory=mirror)
@@ -114,14 +139,15 @@ run() {
     pinned=$1
     shift
     code=0
-    out=$(env -u XDG_DATA_HOME -u XDG_BIN_HOME \
+    out=$(env -u XDG_DATA_HOME -u XDG_BIN_HOME -u GITHUB_TOKEN -u GH_TOKEN ${token_env:-} \
         HOME="${work}/home" \
         PAM_INSTALL_DIR="${work}/install" \
         PAM_BIN_DIR="${work}/bin" \
         PAM_MANAGER_STATE_DIR="${work}/manager" \
         PAM_MANAGER_RUNTIME_DIR="${work}/manager-run" \
         CURL_CA_BUNDLE="${work}/server.pem" \
-        PAM_RELEASE_API_URL="https://127.0.0.1:${port}/latest.json" \
+        PAM_RELEASE_API_URL="${api_url:-https://127.0.0.1:${port}/latest.json}" \
+        PAM_RELEASE_LATEST_URL="${latest_url:-https://127.0.0.1:${port}/releases/latest}" \
         PAM_RELEASE_BASE_URL="https://127.0.0.1:${port}" \
         NO_COLOR=1 PAM_COLOR=never \
         "${runtime}" "${here}/self-update-harness.php" "${pinned}" "$@" 2>&1) || code=$?
@@ -150,6 +176,64 @@ expect "a build without a pinned identity refuses" 70 \
     "this PAM build has no pinned update-signing identity; install from a verified release"
 run "${identity}" "v${current}"
 expect "the running release is already installed" 0 "PAM v${current} is already installed."
+
+# --- discovery without the API (push-in/pam-team#470) -------------------------
+# An exhausted GitHub API rate limit (403 with x-ratelimit-remaining: 0) or a
+# failing API falls back to the releases/latest redirect.
+available="PAM ${version} is available and cryptographically authorized; installed version is v${current}."
+api_url="https://127.0.0.1:${port}/ratelimited.json" run "${identity}" --check
+expect "a rate-limited API falls back to the releases/latest redirect" 10 "${available}"
+api_url="https://127.0.0.1:${port}/broken.json" run "${identity}" --check
+expect "a failing API falls back to the releases/latest redirect" 10 "${available}"
+api_url="https://127.0.0.1:1/latest.json" run "${identity}" --check
+expect "an unreachable API falls back to the releases/latest redirect" 10 "${available}"
+
+# Both lookups failing is a network error (PAM-E009), not a usage error, and
+# says how to go on.
+api_url="https://127.0.0.1:${port}/ratelimited.json" latest_url="https://127.0.0.1:${port}/missing/releases/latest" \
+    run "${identity}" --check
+expect "rate limit with no redirect is PAM-E009" 70 "[PAM-E009] cannot find the latest PAM release: the GitHub API rate limit is exhausted (HTTP 403), and https://127.0.0.1:${port}/missing/releases/latest did not redirect to a release (HTTP 404)"
+expect "the rate-limit fix names a token and an explicit release" 70 "Fix: wait for the GitHub API rate limit to reset, set GITHUB_TOKEN, or name the release: \`pam self-update vX.Y.Z\`"
+api_url="https://127.0.0.1:${port}/forbidden.json" latest_url="https://127.0.0.1:${port}/elsewhere/releases/latest" \
+    run "${identity}" --check
+expect "a redirect away from a release tag is not trusted" 70 "the release API answered HTTP 403, and https://127.0.0.1:${port}/elsewhere/releases/latest did not redirect to a release (HTTP 302)"
+expect "a refusal that is not a rate limit points at the network" 70 "Fix: check the network connection and proxy settings, or name the release"
+api_url="https://127.0.0.1:1/latest.json" latest_url="https://127.0.0.1:1/releases/latest" run "${identity}"
+expect "an offline update is PAM-E009 and installs nothing" 70 "[PAM-E009] cannot find the latest PAM release: the release API could not be reached (curl exit status 7)"
+if test -e "${work}/bin/pam" || test -e "${work}/install"; then
+    fail "nothing is installed when the release cannot be found"
+else
+    pass "nothing is installed when the release cannot be found"
+fi
+latest_url="http://127.0.0.1:${port}/releases/latest" run "${identity}" --check
+expect "a plain HTTP latest page is rejected" 70 "latest release page must use HTTPS"
+
+# GITHUB_TOKEN (or GH_TOKEN) goes to the API as a bearer token, never to the
+# output; without one, no Authorization header is sent.
+: > "${work}/port.authorization"
+run "${identity}" --check
+token_env="GITHUB_TOKEN=pam-test-token-470" run "${identity}" --check
+token_output=${out}
+token_env="GH_TOKEN=pam-gh-token-470" run "${identity}" --check
+if test "$(cat "${work}/port.authorization")" = "/latest.json -
+/latest.json Bearer pam-test-token-470
+/latest.json Bearer pam-gh-token-470"; then
+    pass "GITHUB_TOKEN and GH_TOKEN are sent as a bearer token, and nothing without them"
+else
+    fail "GITHUB_TOKEN and GH_TOKEN are sent as a bearer token, and nothing without them"
+    sed 's/^/    /' "${work}/port.authorization"
+fi
+case "${token_output}${out}" in
+    *pam-test-token-470*|*pam-gh-token-470*) fail "the token stays out of the output" ;;
+    *) pass "the token stays out of the output" ;;
+esac
+token_env="GITHUB_TOKEN=bad$(printf '\001')token" run "${identity}" --check
+expect "a token with control characters is refused" 70 "GITHUB_TOKEN or GH_TOKEN is not a valid token"
+if ls "${TMPDIR:-/tmp}"/pam-release-lookup-* >/dev/null 2>&1; then
+    fail "the private header files are removed"
+else
+    pass "the private header files are removed"
+fi
 
 # A boot unit written by PAM 2.2.30 or earlier names the release that wrote
 # it; the update says how to move it to the installer's link.
