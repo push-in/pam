@@ -622,6 +622,8 @@ typedef struct zygote {
     bool disconnected;
     bool booted;   /* PAMC_Z_BOOTED: it reads spawns now */
     bool fallback;
+    bool boot_failed; /* PAMC_Z_BOOT_FAILED: the application's boot failed */
+    int boot_status;
     bool forked_once;
     bool reply;
     bool reply_failed;
@@ -693,6 +695,8 @@ static size_t poll_capacity;
 static bool stop_requested;
 static bool reload_requested;
 static char fatal_error[512];
+/* The application failed while booting: PAM-E004 points to its own error. */
+static bool application_boot_failed;
 
 static struct {
     bool enabled;
@@ -995,6 +999,10 @@ static void zygote_read(zygote *z)
             break;
         case PAMC_Z_FALLBACK:
             z->fallback = true;
+            break;
+        case PAMC_Z_BOOT_FAILED:
+            z->boot_failed = true;
+            z->boot_status = message.value;
             break;
         case PAMC_Z_SPAWNED:
             z->reply = true;
@@ -1361,6 +1369,8 @@ static void zygote_failure(const zygote *z, char *error, size_t size)
 
 /*
  * Waits until the zygote booted (PAMC_Z_BOOTED) or fell back (PAMC_Z_FALLBACK).
+ * When the application's own boot failed (PAMC_Z_BOOT_FAILED), fails once with
+ * that, instead of the zygote's exit a moment later.
  *
  * No spawn is sent before: a post-boot zygote that falls back exits without
  * reading its channel, and the worker channel of a spawn queued there dies in
@@ -1372,7 +1382,7 @@ static void zygote_failure(const zygote *z, char *error, size_t size)
 static bool zygote_wait_boot(zygote *z, char *error, size_t size)
 {
     uint64_t deadline = now_ms() + (opts.startup_timeout_ms > SPAWN_TIMEOUT_MS ? opts.startup_timeout_ms : SPAWN_TIMEOUT_MS);
-    while (!z->booted && !z->fallback) {
+    while (!z->booted && !z->fallback && !z->boot_failed) {
         if (z->reaped || z->disconnected) {
             zygote_failure(z, error, size);
             return false;
@@ -1387,6 +1397,12 @@ static bool zygote_wait_boot(zygote *z, char *error, size_t size)
             return false;
         }
         pump(deadline - now < 100 ? deadline - now : 100);
+    }
+    if (z->boot_failed) {
+        snprintf(error, size, "the application failed while booting (exit status %d); see the error above",
+                 z->boot_status);
+        application_boot_failed = true;
+        return false;
     }
     return true;
 }
@@ -1750,8 +1766,11 @@ static bool wait_generation_ready(char *error, size_t size)
                 }
                 char status[64];
                 describe(w->status, status, sizeof status);
-                snprintf(error, size, "worker %u generation %llu exited before readiness with %s", w->id,
-                         (unsigned long long) w->generation, status);
+                bool php_failed = WIFEXITED(w->status) && WEXITSTATUS(w->status) == PAMC_PHP_FAILURE_STATUS;
+                snprintf(error, size, "worker %u generation %llu exited before readiness with %s%s", w->id,
+                         (unsigned long long) w->generation, status,
+                         php_failed ? "; the application failed while booting, see the error above" : "");
+                application_boot_failed = application_boot_failed || php_failed;
                 return false;
             }
             ready += w->ready ? 1 : 0;
@@ -2421,7 +2440,10 @@ static int run_master(void)
         registry_clear();
         shutdown_cluster();
         /* SIGTERM/SIGINT during startup is a clean stop, not a failure */
-        status = stop_requested ? 0 : pamc_fail(busy_error != 0 ? PAMC_E_SERVER : PAMC_E_CLUSTER, "%s", error);
+        status = stop_requested ? 0
+                 : application_boot_failed
+                     ? pamc_fail_with(PAMC_E_CLUSTER, PAMC_APPLICATION_BOOT_REMEDIATION, "%s", error)
+                     : pamc_fail(busy_error != 0 ? PAMC_E_SERVER : PAMC_E_CLUSTER, "%s", error);
         goto done;
     }
     promote_staged();

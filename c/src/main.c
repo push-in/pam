@@ -202,13 +202,8 @@ static void json_write_string(FILE *out, const char *value)
     fputc('"', out);
 }
 
-int pamc_fail(pamc_error_kind kind, const char *format, ...)
+static int fail(pamc_error_kind kind, const char *remediation, const char *message)
 {
-    char message[4096];
-    va_list arguments;
-    va_start(arguments, format);
-    vsnprintf(message, sizeof message, format, arguments);
-    va_end(arguments);
     int exit_code = error_exit_code(kind);
 
     if (pamc_json_errors) {
@@ -216,7 +211,7 @@ int pamc_fail(pamc_error_kind kind, const char *format, ...)
         printf("{\n  \"errorCode\": %d,\n  \"exitCode\": %d,\n  \"message\": ", (int) kind, exit_code);
         json_write_string(stdout, message);
         printf(",\n  \"remediation\": ");
-        json_write_string(stdout, error_remediation[kind]);
+        json_write_string(stdout, remediation);
         printf(",\n  \"schema\": 1,\n  \"verificationCommand\": ");
         json_write_string(stdout, error_verification(kind));
         printf("\n}\n");
@@ -228,9 +223,29 @@ int pamc_fail(pamc_error_kind kind, const char *format, ...)
     const char *muted = color ? "\x1b[2m" : "";
     const char *reset = color ? "\x1b[0m" : "";
     fprintf(stderr, "%s× ERROR%s %s[PAM-E%03d]%s %s\n", danger, reset, muted, (int) kind, reset, message);
-    fprintf(stderr, "%s  Fix: %s%s\n", muted, error_remediation[kind], reset);
+    fprintf(stderr, "%s  Fix: %s%s\n", muted, remediation, reset);
     fprintf(stderr, "%s  Verify: %s%s\n", muted, error_verification(kind), reset);
     return exit_code;
+}
+
+int pamc_fail(pamc_error_kind kind, const char *format, ...)
+{
+    char message[4096];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(message, sizeof message, format, arguments);
+    va_end(arguments);
+    return fail(kind, error_remediation[kind], message);
+}
+
+int pamc_fail_with(pamc_error_kind kind, const char *remediation, const char *format, ...)
+{
+    char message[4096];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(message, sizeof message, format, arguments);
+    va_end(arguments);
+    return fail(kind, remediation, message);
 }
 
 static const char *const warning_fix[] = {
