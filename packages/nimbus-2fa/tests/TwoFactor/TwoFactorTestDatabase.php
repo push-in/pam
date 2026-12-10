@@ -50,6 +50,12 @@ final class TwoFactorTestDatabase
         $this->migrations->migrate();
     }
 
+    /** Rolls back the 0.9.0 migration only (the last batch), as `migrate:rollback` does. */
+    public function rollbackCredentialKind(): void
+    {
+        $this->migrations->rollback();
+    }
+
     public function drop(): void
     {
         $this->migrations->rollback();

@@ -35,7 +35,9 @@ minor version of `pushinbr/nimbus` it is built for (see
 - Publish and run the new migration:
   `$migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);`
   then `$migrations->migrate()`. Existing credentials become `passkey` and keep working. Until it
-  runs, passkey ceremonies fail on the missing column.
+  runs, passkey ceremonies fail on the missing column. Rolling it back deletes the restore keys
+  (0.8 has none, and they would come back as passkeys); devices register new ones at their next
+  sign-in.
 
 ## 0.8.4 - 2026-12-10
 

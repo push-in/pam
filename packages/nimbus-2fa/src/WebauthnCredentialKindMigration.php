@@ -22,8 +22,17 @@ final class WebauthnCredentialKindMigration extends Migration
             ->update();
     }
 
+    /**
+     * Back to the 0.8 schema, where every credential is a passkey: the restore keys are
+     * deleted first, or a later up() would bring them back as `passkey` (a key signed without
+     * user verification, from a cloud backup, passing as a second factor). The device registers
+     * a new restore key at its next sign-in.
+     */
     public function down(): void
     {
+        $this->database()->delete('webauthn_credentials')
+            ->where('kind', '!=', Passkeys::KIND_PASSKEY)
+            ->run();
         $this->table('webauthn_credentials')
             ->dropIndex(['subject', 'kind'])
             ->dropColumn('kind')

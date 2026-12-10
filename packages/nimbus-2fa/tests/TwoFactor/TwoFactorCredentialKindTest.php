@@ -207,6 +207,34 @@ final class TwoFactorCredentialKindTest extends TestCase
         self::assertFalse($restoreKeys->has('user:5'));
     }
 
+    /** A rollback cannot turn a restore key into a passkey for a later migrate (#531, QA). */
+    public function testRollingBackTheKindMigrationDeletesRestoreKeys(): void
+    {
+        $this->open(TwoFactorTestDatabase::create());
+        $passkeys = new Passkeys($this->store, 'Acme', 'example.test', ['https://example.test', self::APP_ORIGIN]);
+        $restoreKeys = Passkeys::forRestoreKeys($this->store, 'Acme', 'example.test', [self::APP_ORIGIN]);
+        $passkey = new SoftwareAuthenticator('example.test', self::APP_ORIGIN);
+        $creation = $passkeys->registrationOptions('user:5', 'ana');
+        $passkeys->register('user:5', $creation['token'], $passkey->create($creation['options']));
+        $restoreKey = new SoftwareAuthenticator('example.test', self::APP_ORIGIN);
+        $creation = $restoreKeys->registrationOptions('user:7', 'bia');
+        $restoreKeys->register('user:7', $creation['token'], $restoreKey->create($creation['options']));
+
+        $this->database?->rollbackCredentialKind();
+        $rows = $this->store->db()->select()->from('webauthn_credentials')->fetchAll();
+        self::assertCount(1, $rows, 'Only the passkey stays on the 0.8 schema.');
+        self::assertSame('user:5', $rows[0]['subject'] ?? null);
+        self::assertArrayNotHasKey('kind', $rows[0]);
+
+        $this->database?->migrateCredentialKind();
+        $options = $passkeys->authenticationOptions('user:7');
+        self::assertNull($passkeys->authenticate($options['token'], $restoreKey->get($options['options'])));
+        $options = $passkeys->authenticationOptions();
+        self::assertNull($passkeys->authenticate($options['token'], $restoreKey->get($options['options'])));
+        $options = $passkeys->authenticationOptions('user:5');
+        self::assertSame('user:5', $passkeys->authenticate($options['token'], $passkey->get($options['options'])));
+    }
+
     private function open(TwoFactorTestDatabase $database): void
     {
         $this->database = $database;
