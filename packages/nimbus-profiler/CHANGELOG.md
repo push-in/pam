@@ -6,6 +6,15 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Security
+
+- The debug panel masks two-factor recovery codes (`recovery_code`, `recovery_codes`,
+  `two_factor_recovery_codes`) in recorded query strings and bodies, and every name of
+  `Nimbus\Database\EntityFields::SECRETS` on top of the existing pattern. Requires
+  `pushinbr/nimbus` 0.8.4, the first release with `EntityFields`.
+- An `application/x-www-form-urlencoded` request body is recorded as its fields with the same
+  masking, instead of as text with the password in it.
+
 ## 0.8.0 - 2026-12-02
 
 First release as a separate package. The code shipped inside `pushinbr/nimbus`

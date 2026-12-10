@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Profiler;
 
+use Nimbus\Database\EntityFields;
 use Nimbus\Lifecycle\RequestLifecycleObserver;
 use Pam\Http\Request;
 use Pam\Http\Response;
@@ -20,7 +21,8 @@ final class DebugRecorder implements RequestLifecycleObserver
 
     private const array SENSITIVE = ['authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-csrf-token', 'x-xsrf-token', 'proxy-authorization'];
 
-    private const string SENSITIVE_FIELDS = '/pass(word)?|secret|token|api[_-]?key|credit|card|cvv|ssn|authorization/i';
+    /** Masked by substring; `EntityFields::isSecret()` (the floor of the admin and the audit log) applies too. */
+    private const string SENSITIVE_FIELDS = '/pass(word)?|secret|token|api[_-]?key|credit|card|cvv|ssn|authorization|recovery[_-]?codes?/i';
 
     /** @var array<string, DebugEntry> */
     private array $entries = [];
@@ -68,15 +70,19 @@ final class DebugRecorder implements RequestLifecycleObserver
         $this->profiler->finished($request, $response, $failure);
         $profile = $this->profiler->find($token);
         $headers = [];
+        $contentType = null;
         foreach ($request->headers() as $name => $values) {
             $headers[$name] = in_array(strtolower($name), self::SENSITIVE, true) ? '********' : implode(', ', $values);
+            if (strtolower($name) === 'content-type') {
+                $contentType = $values[0] ?? null;
+            }
         }
         $this->record(DebugEntryType::Request, [
             'method' => $request->method,
             'path' => $request->path,
             'query' => self::mask($request->query()),
             'headers' => $headers,
-            'body' => self::body($request->body()),
+            'body' => self::body($request->body(), $contentType),
             'status' => $profile?->statusCode,
             'duration_ms' => $profile?->durationMilliseconds,
             'memory_bytes' => $profile?->memoryDeltaBytes,
@@ -167,11 +173,18 @@ final class DebugRecorder implements RequestLifecycleObserver
         return false;
     }
 
-    /** JSON bodies with secret fields masked; other bodies truncated. */
-    private static function body(string $body): mixed
+    /**
+     * JSON and urlencoded form bodies as their fields, with secret fields masked; other bodies
+     * truncated.
+     */
+    private static function body(string $body, ?string $contentType = null): mixed
     {
         if ($body === '') {
             return null;
+        }
+        if ($contentType !== null && strtolower(trim(explode(';', $contentType, 2)[0])) === 'application/x-www-form-urlencoded') {
+            parse_str($body, $fields);
+            return self::mask($fields);
         }
         try {
             $decoded = json_decode($body, true, 32, JSON_THROW_ON_ERROR);
@@ -190,7 +203,7 @@ final class DebugRecorder implements RequestLifecycleObserver
     private static function mask(array $data): array
     {
         foreach ($data as $key => $value) {
-            if (is_string($key) && preg_match(self::SENSITIVE_FIELDS, $key) === 1) {
+            if (is_string($key) && (preg_match(self::SENSITIVE_FIELDS, $key) === 1 || EntityFields::isSecret($key))) {
                 $data[$key] = '********';
             } elseif (is_array($value)) {
                 $data[$key] = self::mask($value);
