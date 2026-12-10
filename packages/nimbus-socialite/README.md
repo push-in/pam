@@ -42,6 +42,8 @@ Your `SocialUserResolver` decides who logs in. The reference one,
   links the provider from the account.
 - A new account keeps only an address the provider vouches for.
 - It never uses `name` or `email` for authorization.
+- Create the user and the link in one transaction: otherwise two concurrent callbacks for the
+  same new identity create two users, and the second fails on the unique key.
 
 `emailVerified` is `true` only when the provider sends `email_verified` or `verified_email`.
 Google does; GitHub does not.

@@ -167,7 +167,7 @@ use Nimbus\Auth\OAuth\SocialLogin;
 $social = new SocialLogin(
     ['google' => new Google([...]), 'github' => fn () => new Github([...])],
     new DatabaseOAuthStateStore($databases),     // ou Nimbus\Redis\RedisOAuthStateStore
-    $app->container()->get(SocialUsers::class),  // seu SocialUserResolver: encontra ou cria o usuário
+    $app->container()->get(SocialUsers::class),  // seu SocialUserResolver: veja "Vincular a identidade a uma conta"
     $pairs,                                      // qualquer LoginTokenIssuer
     abilities: ['*'],
 );
@@ -187,6 +187,7 @@ O resolver abaixo é o de referência. Ele está testado em `packages/nimbus-soc
 - Só junta a identidade a uma conta existente pelo e-mail quando três condições valem: o provider verificou o endereço (`$identity->emailVerified`), o provider é confiável para o domínio do endereço, e a conta também verificou esse endereço. Fora isso, responde 409, e a pessoa entra na conta e vincula o provider por lá.
 - Uma conta nova só guarda o e-mail que o provider garante.
 - `name` e `email` nunca servem para autorização.
+- Crie o usuário e o vínculo na mesma transação: duas callbacks simultâneas da mesma identidade nova senão criam dois usuários, e a segunda falha na chave única.
 
 ```php
 use Nimbus\Auth\AuthUserProvider;
