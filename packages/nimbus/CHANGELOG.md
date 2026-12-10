@@ -5,6 +5,12 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 ## Unreleased
 
+## 0.8.8 - 2026-12-10
+
+### Fixed
+
+- An application whose routes require authentication (`auth()`, `can()`, an authenticated group or `AuthenticateMiddleware` by class) and that binds no `Nimbus\Auth\Authenticator` refuses to start serving: `App::listen()`, which `pam dev` and `pam start` run, throws a `LogicException` naming the routes and pointing at the authentication docs. Before, it served and every request to those routes answered `500` (`Container entry Nimbus\Auth\Authenticator is not bound`), with the cause only in the server log. `boot()` and `handle()` do not check, so tests that bind the authenticator after booting (`TestClient::actingAs()`) work as before; an `AuthenticateMiddleware` instance, which carries its own authenticator, needs no binding.
+
 ## 0.8.7 - 2026-12-10
 
 ### Security

@@ -11,7 +11,9 @@ $router->get('me', [MeController::class, 'show'])->auth();
 $router->auth()->prefix('account')->group(function (RouteRegistrar $router): void { /* ... */ });
 ```
 
-Sem principal, a resposta é `401` (`Unauthenticated`). Com principal, `AuthenticateMiddleware` coloca no escopo da requisição o `Principal` e o `AuthContext`, que a action pode receber:
+Sem principal, a resposta é `401` (`Unauthenticated`). Se alguma rota exige autenticação (`auth()`, `can()` ou um grupo autenticado) e nenhum `Authenticator` está no container quando o app começa a servir (`$app->listen()`, o que o `pam dev` e o `pam start` chamam), o app não sobe: um `LogicException` cita as rotas, em vez de cada requisição responder `500`. Registre o `Authenticator` antes, num provider (`register()` ou `boot()`) ou no bootstrap. Testes com `TestClient` não passam pelo `listen()` e podem ligar o `Authenticator` depois do `boot()`, como faz o `actingAs()`.
+
+Com principal, `AuthenticateMiddleware` coloca no escopo da requisição o `Principal` e o `AuthContext`, que a action pode receber:
 
 ```php
 use Nimbus\Auth\Principal;
