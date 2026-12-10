@@ -13,6 +13,32 @@ $router->post('users', [UserController::class, 'store'])
     ->output(UserResource::class);       // o JsonResource da resposta
 ```
 
+## O que o documento descreve
+
+Os geradores tipados da comunidade (`openapi-typescript`, `openapi-generator`, `swift-openapi-generator`) leem o `/docs/openapi.json`. Por isso, o documento segue o que as rotas fazem de fato:
+
+- **Parâmetros de path:** um `->where()` com `RouteConstraint` vira o schema do parâmetro. `Integer` é `{"type": "integer", "minimum": 0}`, `Uuid` é `string` com `format: uuid`, e `Ulid`, `Slug`, `Alpha` e `AlphaNumeric` são `string` com o `pattern` da constraint. Sem constraint, ou com uma expressão própria, o parâmetro é `string`.
+- **Resposta de um `JsonResource`:** o 200 vem no envelope que o `JsonResource` escreve, `{"data": …}`. O `toArray()` de um resource é código, e o gerador não sabe o que ele devolve. Para tipar o `data`, declare o schema no próprio resource:
+
+  ```php
+  final readonly class OrderResource extends JsonResource
+  {
+      public static function openApiSchema(): array
+      {
+          return [
+              'type' => 'object',
+              'required' => ['id', 'customer'],
+              'properties' => ['id' => ['type' => 'integer'], 'customer' => ['type' => 'string']],
+          ];
+      }
+
+      public function toArray(Request $request): array { /* ... */ }
+  }
+  ```
+
+  Sem `openApiSchema()`, o `data` é `{"type": "object"}`, com a classe em `x-pam-class`, e o cliente gerado não tem os campos. Um `output()` que não é `JsonResource` é documentado sem envelope.
+- **Erros:** toda operação documenta o `500`, e só uma operação com `Input` (ou `FormRequest`) documenta o `422`. Os dois têm corpo `application/problem+json`: `components.schemas.ProblemDetails` (RFC 9457, com `type`, `title`, `status` e o `code` inteiro do Nimbus), e o 422 acrescenta `errors` (`ValidationProblemDetails`). É o formato do `ProblemDetailsRenderer`, o padrão. Um app que troca o renderer (o `LaravelErrorRenderer`, por exemplo) responde em outro formato.
+
 ## Servir a documentação: `OpenApiDocs`
 
 ```php
