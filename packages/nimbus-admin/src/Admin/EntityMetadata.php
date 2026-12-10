@@ -16,8 +16,10 @@ use Nimbus\Validation\ValidationRule;
  *
  * A field whose property or column name is a credential (`EntityFields::SECRETS`, in any
  * spelling: `apiToken`, `api_token`) is a hidden `password` field, whatever its column type.
- * Any other field whose name starts with `password` is one too, unless it holds a number, a
- * boolean, a date or a time; a resource's `fields()` may show those again.
+ * Any other field whose name starts with `password` is hidden too, unless it holds a number, a
+ * boolean, a date or a time. It keeps the widget of its column (a `text` column a textarea, a
+ * `json` one the JSON editor, an `enum` a select), so a resource's `fields()` that shows it
+ * again round-trips its value; only a plain string column is a `password` input.
  */
 final readonly class EntityMetadata
 {
@@ -118,15 +120,16 @@ final readonly class EntityMetadata
         $booleans = ['boolean', 'bool'];
         $datetimes = ['datetime', 'timestamp', 'datetimetz', 'timestamptz'];
         // Other `password*` fields (passwordConfirmation, a text or json password_history) are
-        // hidden by default whatever their column type, before the type arms below; only a
-        // number, boolean, date or time (passwordChangedAt) cannot hold one and keeps its widget.
+        // hidden by default whatever their column type; only a number, boolean, date or time
+        // (passwordChangedAt) cannot hold one and stays shown. They keep their column's widget:
+        // shown again by a resource, a `password` input would come back empty and the save
+        // would write NULL over the value.
         $passwordLike = !in_array($base, [...$integers, ...$decimals, ...$booleans, 'date', ...$datetimes, 'time'], true)
             && (str_starts_with(EntityFields::normalize($name), 'password') || str_starts_with(EntityFields::normalize($column), 'password'));
         $field = match (true) {
             // A credential is never shown or edited, whatever the column type (text, json...).
             EntityFields::isSecret($name) || EntityFields::isSecret($column) => new AdminField($name, 'password'),
             $primary || in_array($base, ['primary', 'bigprimary', 'smallprimary'], true) => new AdminField($name, 'id'),
-            $passwordLike => new AdminField($name, 'password'),
             $phpClass !== null && is_a($phpClass, \BackedEnum::class, true) => AdminField::select($name, $phpClass),
             $base === 'enum' => AdminField::select($name, array_combine($arguments, array_map(AdminField::headline(...), $arguments))),
             in_array($base, ['text', 'tinytext', 'mediumtext', 'longtext'], true) => new AdminField($name, 'textarea'),
@@ -139,9 +142,10 @@ final readonly class EntityMetadata
             $base === 'time' => new AdminField($name, 'time'),
             $name === 'email' || str_ends_with($name, '_email') => new AdminField($name, 'email'),
             $name === 'url' || str_ends_with($name, '_url') => new AdminField($name, 'url'),
+            $passwordLike => new AdminField($name, 'password'),
             default => new AdminField($name, 'text'),
         };
-        if ($field->type === 'password') {
+        if ($field->type === 'password' || $passwordLike) {
             $field->hidden();
         }
         if (in_array($field->type, ['text', 'email', 'url'], true)) {

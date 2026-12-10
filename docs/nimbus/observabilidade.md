@@ -116,7 +116,7 @@ Regras de acesso:
 - `register()` devolve `null` e não registra nada, a não ser que `APP_ENV` (ou `PAM_ENV`) seja `local`, `development`, `dev` ou `testing` e `APP_DEBUG` não seja `false`. O terceiro argumento, `enabled`, força ligado ou desligado.
 - As rotas exigem um `Nimbus\Auth\Authenticator` no container e a habilidade `viewDebugPanel`, que fica fechada até o app defini-la ([Autorização](./autorizacao.md)).
 - Os registros ficam só na memória do worker, num anel de 1 000 entradas (quarto argumento, `maximumEntries`). Cada worker tem o seu painel.
-- Cabeçalhos sensíveis (`authorization`, `cookie`, `x-api-key`...) e campos JSON com nomes como `password`, `token`, `secret` e `card` são mascarados; corpos longos são truncados.
+- Cabeçalhos sensíveis (`authorization`, `cookie`, `x-api-key`...) são mascarados. Nos corpos JSON e de formulário (`application/x-www-form-urlencoded`) e na query string, também são mascarados os campos com nomes como `password`, `token`, `secret`, `card` e `recovery_code(s)`, além dos nomes de `Nimbus\Database\EntityFields::SECRETS`. Outros corpos são guardados como texto, truncados. O corpo da resposta não é gravado.
 
 `/_debug/entries` aceita `type` (`request`, `query`, `job`, `exception`, `mail`, `http`), `request` (o token da requisição) e `limit` (padrão 100). `/_debug/entries/{id}` devolve uma entrada. O prefixo muda no segundo argumento de `register()`, e as rotas do próprio painel não são gravadas.
 

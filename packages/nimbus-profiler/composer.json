@@ -17,7 +17,7 @@
     },
     "require": {
         "php": "^8.4",
-        "pushinbr/nimbus": "^0.8"
+        "pushinbr/nimbus": "^0.8.4"
     },
     "suggest": {
         "symfony/mailer": "Records the e-mails sent through a Symfony mailer transport."
