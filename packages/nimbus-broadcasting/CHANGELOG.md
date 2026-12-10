@@ -6,6 +6,10 @@ minor version of `pushinbr/nimbus` it is built for (see
 
 ## Unreleased
 
+### Fixed
+
+- The channel auth route (`BroadcastManager::routes()`, `POST /broadcasting/auth`) answers `422` with `The request body must be a JSON object.` when an `application/json` body does not decode, instead of `500` with an "Unhandled Nimbus exception" error in the log.
+
 ## 0.8.1 - 2026-12-09
 
 ### Security

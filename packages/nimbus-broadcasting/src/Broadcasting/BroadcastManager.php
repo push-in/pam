@@ -157,7 +157,12 @@ final class BroadcastManager
             $principal = $authenticator->authenticate($request)
                 ?? throw new HttpException(401, ProblemCode::Unauthenticated, 'Authentication is required.');
             if (str_starts_with(strtolower($request->getHeader('content-type') ?? ''), 'application/json')) {
-                $json = $request->json();
+                try {
+                    $json = $request->json();
+                } catch (\JsonException) {
+                    // A body that does not decode is the client's error, as a missing field is.
+                    throw new HttpException(422, ProblemCode::ValidationFailed, 'The request body must be a JSON object.');
+                }
                 $input = is_array($json) ? $json : [];
             } else {
                 $input = FormData::parse($request);

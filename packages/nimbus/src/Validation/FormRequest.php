@@ -85,11 +85,8 @@ abstract class FormRequest
             $this->request->body() === '' => [],
             str_starts_with($type, 'application/x-www-form-urlencoded'),
             str_starts_with($type, 'multipart/form-data') => \Nimbus\Http\FormData::parse($this->request),
-            default => $this->request->json(),
+            default => JsonBody::object($this->request),
         };
-        if (!is_array($decoded)) {
-            throw new ValidationException(['body' => ['The request body must be a JSON object.']]);
-        }
         // As in Laravel, query parameters are validated with the body (the body wins).
         $data = [...$this->request->query(), ...$decoded];
         return Validator::make($data, $this->rules(), $this->messages(), $this->attributes())->validate();

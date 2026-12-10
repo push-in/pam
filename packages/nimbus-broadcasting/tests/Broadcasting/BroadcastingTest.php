@@ -283,6 +283,33 @@ final class BroadcastingTest extends TestCase
         ], $log->entries);
     }
 
+    public function testTheAuthRouteAnswers422ForAJsonBodyThatDoesNotDecode(): void
+    {
+        $app = new App(discoverPackages: false);
+        [$broadcaster] = self::pamSocket();
+        $broadcasts = (new BroadcastManager($broadcaster))
+            ->channel('orders.{order}', static fn (Principal $user, string $order): bool => true);
+        $app->container()->instance(Authenticator::class, new HeaderAuthenticator());
+        $broadcasts->routes($app);
+        $client = new TestClient($app->boot());
+        $headers = ['x-user' => 'u1', 'content-type' => 'application/json'];
+        $logged = count(\Pam\Observability\Telemetry::$entries);
+
+        foreach (['{"socket_id":"socket-1",', 'not json', "{\"socket_id\":\"\xff\"}", str_repeat('[', 600) . str_repeat(']', 600)] as $body) {
+            $client->request('POST', '/broadcasting/auth', headers: $headers, body: $body)
+                ->assertStatus(422)
+                ->assertJsonPath('title', 'The request body must be a JSON object.');
+        }
+        $client->request('POST', '/broadcasting/auth', headers: $headers, body: '{"socket_id":"socket-1","channel_name":"private-orders.9"}')
+            ->assertOk();
+
+        $errors = array_filter(
+            array_slice(\Pam\Observability\Telemetry::$entries, $logged),
+            static fn (array $entry): bool => $entry['level'] === 'error',
+        );
+        self::assertSame([], array_values($errors));
+    }
+
     public function testTheAuthRouteAnswers422ForASocketIdThatIsNotAPamSocket(): void
     {
         $app = new App(discoverPackages: false);
