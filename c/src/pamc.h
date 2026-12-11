@@ -21,6 +21,7 @@
 #define PAMC_EX_USAGE 64
 #define PAMC_EX_NOINPUT 66
 #define PAMC_EX_SOFTWARE 70
+#define PAMC_EX_TEMPFAIL 75
 
 /* ---- runtime.c: PHP lifecycle ---------------------------------------- */
 

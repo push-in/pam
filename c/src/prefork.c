@@ -815,6 +815,9 @@ static void set_env_u64(const char *name, uint64_t value)
     setenv(name, text, 1);
 }
 
+/* acquire_listener() read end-of-file on the channel to the master */
+static bool listener_channel_lost;
+
 /* The listener of this worker id: the one the master holds (a previous
  * incarnation bound it) or a new one handed to the master. */
 static int acquire_listener(const pamc_server_config *config, int channel)
@@ -834,11 +837,20 @@ static int acquire_listener(const pamc_server_config *config, int channel)
     } else {
         step = "reply";
         ssize_t got = pamc_cluster_receive(channel, &reply, sizeof reply, &fd, 0);
-        error = got < 0 ? errno : got == (ssize_t) sizeof reply ? 0 : EPROTO;
+        /* end-of-file: the master's end is gone, or the kernel took this one */
+        error = got < 0 ? errno : got == (ssize_t) sizeof reply ? 0 : got == 0 ? ENOTCONN : EPROTO;
     }
     if (error != 0) {
         if (fd >= 0) {
             close(fd);
+        }
+        if (error == ENOTCONN) {
+            /* the master cannot hear this worker any more: it starts the
+             * worker again when the generation is still booting (start.c) */
+            fprintf(stderr, "pam: cannot adopt the listener for %s (%s: %s); the worker exits\n", address, step,
+                    strerror(error));
+            listener_channel_lost = true;
+            return -1;
         }
 #ifdef __APPLE__
         /* workers share the master's one listener (registry_claim): a socket
@@ -882,12 +894,13 @@ static int acquire_listener(const pamc_server_config *config, int channel)
     } else {
         step = "reply";
         ssize_t got = pamc_cluster_receive(channel, &reply, sizeof reply, &ignored, 0);
-        error = got < 0 ? errno : got == (ssize_t) sizeof reply ? 0 : EPROTO;
+        error = got < 0 ? errno : got == (ssize_t) sizeof reply ? 0 : got == 0 ? ENOTCONN : EPROTO;
     }
     if (error != 0 || !reply.ok) {
 #ifdef __APPLE__
         fprintf(stderr, "pam: cannot hand the listener for %s to the master (%s: %s); the worker exits\n", address,
                 step, error != 0 ? strerror(error) : "refused");
+        listener_channel_lost = error == ENOTCONN;
         close(fd);
         if (ignored >= 0) {
             close(ignored);
@@ -1059,7 +1072,7 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
 
     int fd = acquire_listener(&config, channel);
     if (fd < 0) {
-        worker_exit(PAMC_EX_SOFTWARE);
+        worker_exit(listener_channel_lost ? PAMC_EX_TEMPFAIL : PAMC_EX_SOFTWARE);
     }
     if (boot_plan->slots != NULL) {
         worker_slot = &boot_plan->slots[spec->slot];
@@ -1246,6 +1259,11 @@ void pamc_zygote_main(const pamc_boot_plan *plan, int channel, uint64_t generati
         char reason[512];
         if (!boot_application(channel, reason, sizeof reason)) {
             fprintf(stderr, "pam: post-boot zygote disabled (%s); falling back to pre-boot forking\n", reason);
+            char unread;
+            if (getenv("PAM_PREFORK_DEBUG") != NULL && recv(channel, &unread, 1, MSG_PEEK | MSG_DONTWAIT) >= 0) {
+                /* the master waits for this answer before it sends a spawn (start.c) */
+                fprintf(stderr, "pam: the fallback zygote exits with a command of the master unread\n");
+            }
             fflush(NULL);
             zygote_emit(channel, PAMC_Z_FALLBACK, 0, 0, reason);
             _exit(0); /* never run the half-booted application's shutdown */

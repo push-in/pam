@@ -18,6 +18,7 @@
     },
     "require": {
         "php": "^8.4",
+        "guzzlehttp/guzzle": "^7.0 || ^8.0",
         "league/oauth2-client": "^2.8",
         "pushinbr/nimbus": "^0.8"
     },

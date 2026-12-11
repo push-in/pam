@@ -24,6 +24,29 @@ $social = new SocialLogin(['google' => $google], new RedisOAuthStateStore($redis
 
 Documentation: [docs/nimbus/autenticacao.md](https://github.com/push-in/pam/blob/main/docs/nimbus/autenticacao.md).
 
+## Providers inside PAM
+
+league/oauth2-client talks to providers with Guzzle, and Guzzle blocks the whole PAM worker:
+while a provider answers the code exchange or the profile request (200–800 ms for Google or
+GitHub, more when it is slow), every other route of that worker waits. Give each provider the
+client of `OAuthHttpHandler::client()` as its `httpClient`:
+
+```php
+use Nimbus\Auth\OAuth\OAuthHttpHandler;
+
+$google = new Google([...], ['httpClient' => OAuthHttpHandler::client(['timeout' => 10])]);
+```
+
+Inside PAM the requests then go through the runtime's HTTP client (the `PamTransport` of
+`Nimbus\Http\Client\Http`), which suspends only the login request. `Http::fake()` answers them
+in tests. Guzzle's middleware still runs (redirects, cookies, `http_errors`), and a request
+without `timeout` gets 30 seconds.
+
+Guzzle's own handler still sends the request, as before, outside PAM and when the request
+needs what PAM's client does not offer: a proxy, a client certificate, a CA file in `verify`,
+a sink, a streamed response, progress callbacks, HTTP/2 or a compressed response. A provider
+created without the client keeps Guzzle's handler as well.
+
 ## Linking an identity to an account
 
 > **Never find the user by the e-mail address the provider returns alone.** Whoever creates
@@ -50,6 +73,19 @@ Google does; GitHub does not.
 
 With `DatabaseOAuthStateStore`, schedule `prune()` daily to delete logins that were started and
 never finished.
+
+## Evaluated packages
+
+Checked on Packagist (search `guzzle fiber`, `guzzle revolt`, `guzzle handler`) on 2026-12-11 before
+writing `OAuthHttpHandler` (downloads: total / last month).
+
+| Package | Downloads | License | Latest | Decision |
+| --- | --- | --- | --- | --- |
+| `amphp/http-client-guzzle-adapter` | 58.5k / 2.1k | MIT | 1.1.4 (2026-11-29) | Not used. It sends through amphp/http-client on the Revolt loop; inside PAM a Revolt loop runs until its future completes and holds the worker meanwhile (`docs/compatibility.md`, "Event loops de terceiros"), so the worker still blocks. |
+| `fiber-interop/guzzle` | 6 / 0 | MIT | 0.3.0 (2026-10-19) | Not used: no users, and it needs a fiber-interop adapter for PAM's loop that does not exist. |
+
+`OAuthHttpHandler` is a Guzzle handler over the HTTP client Nimbus already has, so the package
+gains no dependency (Guzzle comes with league/oauth2-client and is now required directly).
 
 ## Development
 
