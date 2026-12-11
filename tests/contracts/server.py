@@ -652,6 +652,51 @@ def continues_w3c_traces_with_a_distinct_server_span(context):
     eq(len(outbound), 55, "traceparent length (%s)" % outbound)
 
 
+def _telemetry_of(response):
+    """(x-request-id, traceparent) of a response, None for a missing one."""
+    request_id = traceparent = None
+    for line in text(response).split("\r\n\r\n", 1)[0].split("\r\n"):
+        name, _, value = line.partition(": ")
+        if name.lower() == "x-request-id":
+            request_id = value
+        elif name.lower() == "traceparent":
+            traceparent = value
+    return request_id, traceparent
+
+
+@test
+def generates_random_trace_ids_in_every_worker(context):
+    # #623: a new trace-id and every server span id come from getrandom(), not
+    # from the clock, the worker pid and a counter (ratio samplers read the
+    # trace-id's low 56 bits; same-pid replicas collided). Flags 03 = sampled
+    # + random (W3C Trace Context level 2).
+    server = ServerProcess(context, {"PAM_WORKERS": "2"})
+    shape = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-03$")
+    traces, spans, pids = set(), set(), set()
+    count = 400
+    previous = None
+    for i in range(count):
+        request_id, traceparent = _telemetry_of(server.http_request(_get("/ping")))
+        ensure(traceparent is not None and shape.match(traceparent), "request %d: traceparent %r" % (i, traceparent))
+        ensure(request_id is not None and re.match(r"^.+-\d+-\d+$", request_id), "request %d: x-request-id %r" % (i, request_id))
+        pids.add(request_id.rsplit("-", 2)[1])
+        traces.add(traceparent[3:35])
+        spans.add(traceparent[36:52])
+        if previous is not None:
+            ensure(traceparent[3:11] != previous[3:11], "a predictable prefix: %s after %s" % (traceparent, previous))
+        previous = traceparent
+    eq(len(pids), 2, "both workers answered (pids %s)" % sorted(pids))
+    eq(len(traces), count, "distinct trace-ids")
+    eq(len(spans), count, "distinct span ids")
+
+    # an invalid inbound traceparent starts a new trace instead of being continued
+    for inbound in ("00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+                    "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"):
+        _, traceparent = _telemetry_of(server.http_request(_get("/ping", "traceparent: %s\r\n" % inbound)))
+        ensure(traceparent is not None and shape.match(traceparent), "%s: %r" % (inbound, traceparent))
+        ensure(traceparent[3:35] not in (inbound[3:35], "4bf92f3577b34da6a3ce929d0e0e4736"), "%s continued: %s" % (inbound, traceparent))
+
 @test
 def serves_stale_cache_entries_while_one_request_revalidates(context):
     server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1"})
@@ -1345,7 +1390,7 @@ def _normalize_wire(data):
     Server-Timing and the pid/sequence of generated request ids."""
     out = data.decode("latin-1")
     out = re.sub(r"(?im)^date: [^\r\n]*", "date: <DATE>", out)
-    out = re.sub(r"(?im)^traceparent: 00-[0-9a-f]{32}-[0-9a-f]{16}-01", "traceparent: <TP>", out)
+    out = re.sub(r"(?im)^traceparent: 00-[0-9a-f]{32}-[0-9a-f]{16}-03", "traceparent: <TP>", out)
     out = re.sub(r"(?im)^server-timing: pam;dur=[0-9.]+", "server-timing: pam;dur=<N>", out)
     out = re.sub(r"(?im)^x-request-id: standalone-\d+-\d+", "x-request-id: standalone-<N>", out)
     return out
