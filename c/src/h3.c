@@ -1258,8 +1258,12 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     }
     char content_length[24];
     snprintf(content_length, sizeof content_length, "%zu", body_length);
-    bool ok = submit_head(s, head->status, head->headers, head->header_count, false, no_body ? NULL : content_length,
-                          NULL, with_data);
+    /* HEAD as on HTTP/1.1 and HTTP/2: the length PHP declared for the GET body it
+     * dropped, or no content-length (0 is not the GET body's size, RFC 9110 8.6) */
+    bool emptied = s->head_only && body_length == 0;
+    bool declared = emptied && head->has_content_length;
+    bool ok = submit_head(s, head->status, head->headers, head->header_count, declared,
+                          no_body || emptied ? NULL : content_length, NULL, with_data);
     request_ended(s); /* the head views are no longer needed */
     if (!ok) {
         stream_abort(s);

@@ -48,6 +48,13 @@ case $out in
 esac
 
 [ "$(q -o /dev/null -w '%{http_code} %{size_download}' -I "$U/")" = "200 0" ] || fail "HEAD"
+# HEAD's content-length: the GET body's size (dropped or declared), or none (RFC 9110 8.6)
+headers=$(q -I "$U/" | tr -d '\r')
+grep -qi '^content-length: 2$' <<< "$headers" || fail "HEAD / content-length: $headers"
+headers=$(q -I "$U/head-emptied" | tr -d '\r')
+grep -qi '^content-length' <<< "$headers" && fail "HEAD of an emptied body has a content-length: $headers"
+headers=$(q -I "$U/head-declared" | tr -d '\r')
+grep -qi '^content-length: 18$' <<< "$headers" || fail "HEAD declared content-length: $headers"
 # no corsOrigins: a CORS preflight over HTTP/3 reaches the application too
 out=$(q -X OPTIONS -H 'Origin: https://app.example' -H 'Access-Control-Request-Method: PUT' -w ' %{http_code}' "$U/")
 [ "$out" = "ok 200" ] || fail "preflight: $out"

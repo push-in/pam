@@ -530,9 +530,12 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
         head_append(&b, "\r\n", 2);
     }
     bool no_body = head->status == 204 || head->status == 304 || (head->status >= 100 && head->status < 200);
-    if (!no_body) {
+    /* HEAD whose body PHP emptied (Symfony's prepare(), Nimbus) without
+     * declaring a length: no content-length, since 0 is not the GET body's
+     * size (RFC 9110 8.6) */
+    if (!no_body && !(head_only && body_length == 0 && !head->has_content_length)) {
         size_t length = body_length;
-        if (head_only && body_length == 0 && head->has_content_length) {
+        if (head_only && body_length == 0) {
             /* HEAD: the length PHP declared for the GET body it dropped
              * (Symfony's prepare()), as hyper kept it in the Rust server */
             length = declared_content_length(head, body_length);
