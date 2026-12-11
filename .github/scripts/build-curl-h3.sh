@@ -49,7 +49,10 @@ for name in openssl libssl libcrypto; do
     printf 'Name: %s\nDescription: OpenSSL\nVersion: 3.5\nCflags: %s\nLibs: %s\n' \
         "${name}" "${ssl_cflags}" "${ssl_libs}" > "${work}/pkgconfig/${name}.pc"
 done
-export PKG_CONFIG_PATH="${out}/lib/pkgconfig:${work}/pkgconfig"
+# Only these .pc files: a system or Homebrew openssl.pc (openssl@4 on the
+# macOS runners) must not answer for OpenSSL.
+export PKG_CONFIG_LIBDIR="${out}/lib/pkgconfig:${work}/pkgconfig"
+unset PKG_CONFIG_PATH
 (
     cd "${work}/nghttp3-1.19.0"
     ./configure --prefix="${out}" --enable-lib-only --disable-shared --enable-static >/dev/null
@@ -65,6 +68,16 @@ export PKG_CONFIG_PATH="${out}/lib/pkgconfig:${work}/pkgconfig"
 ) >&2
 (
     cd "${work}/curl-8.23.0"
+    # curl's configure turns every -I of CPPFLAGS and CFLAGS (and of CC,
+    # whose flags it moves there) into -isystem, its --with-openssl prefix
+    # included, and any -I or CPATH directory comes before -isystem ones:
+    # OpenSSL 4 headers on that path were compiled against the prefix's
+    # libraries (macOS Intel, Homebrew's openssl@4: _ASN1_STRING_get_length
+    # undefined at link). The prefix's headers go first in CPATH, searched
+    # right after curl's own -I directories, as a copy: a directory both in
+    # CPATH and -isystem counts as -isystem only.
+    cp -R "${openssl}/include" "${work}/openssl-include"
+    export CPATH="${work}/openssl-include${CPATH:+:${CPATH}}"
     CPPFLAGS="${ssl_cflags}" LDFLAGS="-L${openssl}/lib" \
         LIBS="-ldl -pthread" \
         ./configure --prefix="${out}" --disable-shared --enable-static --with-openssl="${openssl}" \
@@ -74,4 +87,14 @@ export PKG_CONFIG_PATH="${out}/lib/pkgconfig:${work}/pkgconfig"
     make install >/dev/null
 ) >&2
 "${out}/bin/curl" --version | grep -q HTTP3
+# the OpenSSL curl reports is the prefix's, e.g. "OpenSSL 3.5.10" -> OpenSSL/3.5.10
+wanted=$(sed -n 's/^# *define OPENSSL_VERSION_TEXT "OpenSSL \([0-9][0-9.]*\) .*/\1/p' "${openssl}/include/openssl/opensslv.h")
+reported=$("${out}/bin/curl" --version | head -n 1)
+case "${reported}" in
+    *" OpenSSL/${wanted}"* | *" OpenSSL/${wanted} "*) ;;
+    *)
+        echo "build-curl-h3: curl reports '${reported}', not OpenSSL/${wanted} from ${openssl}" >&2
+        exit 1
+        ;;
+esac
 echo "${out}/bin/curl"
