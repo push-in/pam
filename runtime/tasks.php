@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pam\Task {
     use Pam\Async\Future;
     use function Pam\Async\delay;
+    use function Pam\Async\streamCall;
 
     enum ProcessExitKind: int
     {
@@ -140,7 +141,9 @@ namespace Pam\Task {
                         if ($stdinOffset >= strlen($stdin)) {
                             fclose($pipes[0]);
                         } else {
-                            $written = @fwrite($pipes[0], substr($stdin, $stdinOffset, 16 * 1024));
+                            [$written] = streamCall(
+                                static fn () => fwrite($pipes[0], substr($stdin, $stdinOffset, 16 * 1024)),
+                            );
                             if (is_int($written) && $written > 0) {
                                 $stdinOffset += $written;
                             }
@@ -200,7 +203,7 @@ namespace Pam\Task {
         private function drain($stream, string &$output, bool &$truncated): void
         {
             for ($read = 0; $read < 64; ++$read) {
-                $chunk = @fread($stream, 8192);
+                [$chunk] = streamCall(static fn () => fread($stream, 8192));
                 if (!is_string($chunk) || $chunk === '') {
                     return;
                 }
