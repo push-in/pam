@@ -864,6 +864,13 @@ static int acquire_listener(const pamc_server_config *config, int channel)
         return pamc_server_listen_socket(config);
 #endif
     }
+    if (reply.ok == PAMC_CLAIM_BUSY) {
+        /* the master found the port busy and reports it (PAM-E008) */
+        if (fd >= 0) {
+            close(fd);
+        }
+        return -1;
+    }
     if (reply.ok && fd >= 0) {
         int flags = fcntl(fd, F_GETFL);
         if (flags >= 0) {
