@@ -3,21 +3,23 @@
 #
 #   tools/build-static-php.sh                      # once: third_party/php-static
 #   make STATIC_PHP=$PWD/third_party/php-static    # -> build-static/bin/pam
-#   make STATIC_PHP=... STATIC_PIE=1                # -> build-static-pie, ~1 ms slower
+#   make STATIC_PHP=... STATIC_PIE=0                # -> build-static-nopie, ~1 ms faster
 #
-# Also pass the build directory (BUILD=build-static or build-static-pie) on
+# Also pass the build directory (BUILD=build-static or build-static-nopie) on
 # the command line: mk files included before this one expand $(BUILD) and
 # $(OBJ) when they are read (cli-b.mk's PHP include flags, cli.mk's layout),
 # so a BUILD chosen here comes too late for them.
 #
-# The default (STATIC_PIE=0) links a position-dependent executable. As a PIE,
-# the ~105k relative relocations of PHP's, ICU's and OpenSSL's pointer
-# tables write to 480 pages at every start: 480 copy-on-write faults, about
-# 1.1 ms of kernel time, which made every PHP tooling command slower than
-# the Rust `pam` (whose commands are native). The price is a fixed address
-# for the executable image: no ASLR for pam's own code and data, while the
-# shared libraries, heap, stack and mmap areas stay randomized.
-# STATIC_PIE=1 keeps full ASLR.
+# The engine is a position-independent executable (STATIC_PIE=1, the
+# default and the only setting for a release): it is the process that serves
+# HTTP, and with a fixed image address a memory-corruption bug in PHP or a
+# linked library becomes a ROP chain with no address leak needed. The price
+# is paid at every start: the ~105k relative relocations of PHP's, ICU's and
+# OpenSSL's pointer tables write to 480 pages, about 1.1 ms of kernel time
+# per command (docs/benchmarks-rustless.md); a server and its workers pay it
+# once. STATIC_PIE=0 links a position-dependent executable for local
+# benchmarks only: no ASLR for pam's own code and data (the shared
+# libraries, heap, stack and mmap areas stay randomized).
 #
 # Without STATIC_PHP nothing here applies and the shared build is unchanged
 # (static_extensions.c then lists no extension).
@@ -26,9 +28,15 @@ SOURCES += static_extensions.c
 ifdef STATIC_PHP
 include $(STATIC_PHP)/static-php.mk
 
-STATIC_PIE ?= 0
+STATIC_PIE ?= 1
 ifeq ($(origin BUILD),file)
-BUILD := $(if $(filter 1,$(STATIC_PIE)),build-static-pie,build-static)
+BUILD := $(if $(filter 0,$(STATIC_PIE)),build-static-nopie,build-static)
+endif
+# Explicit either way, not the compiler's default (Ubuntu's gcc is PIE by
+# default, others are not); the SDK's archives are -fPIC.
+STATIC_PIE_LINK := $(if $(filter 0,$(STATIC_PIE)),-no-pie,-pie)
+ifneq ($(STATIC_PIE),0)
+override CFLAGS += -fPIE
 endif
 OBJ := $(BUILD)/obj
 
@@ -71,7 +79,7 @@ endif
 # libavif, third-party extensions) never bind to our private copies.
 static_php_space := $(subst ,, )
 STATIC_PHP_EXCLUDE := $(subst $(static_php_space),:,$(strip $(STATIC_PHP_ARCHIVES) libstdc++.a))
-EXTRA_LIBS += $(if $(filter 0,$(STATIC_PIE)),-no-pie) -Wl,--export-dynamic -Wl,--exclude-libs,$(STATIC_PHP_EXCLUDE) \
+EXTRA_LIBS += $(STATIC_PIE_LINK) -Wl,--export-dynamic -Wl,--exclude-libs,$(STATIC_PHP_EXCLUDE) \
               -Wl,--whole-archive $(STATIC_PHP)/lib/libphp.a -Wl,--no-whole-archive \
               -Wl,--start-group $(addprefix $(STATIC_PHP)/lib/,$(STATIC_PHP_ARCHIVES)) -Wl,--end-group \
               -L$(STATIC_PHP)/dist/lib $(STATIC_PHP_TOOLCHAIN) $(STATIC_PHP_SYSTEM)
