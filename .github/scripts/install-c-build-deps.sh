@@ -45,17 +45,27 @@ apt-get install -y --no-install-recommends \
 update-alternatives --set php-config "/usr/bin/php-config${php}" 2>/dev/null || true
 update-alternatives --set phpize "/usr/bin/phpize${php}" 2>/dev/null || true
 
-# The pinned portable timezone database (PECL timezonedb).
+# The pinned portable timezone database: the timezonedb extension from its
+# source repository at the commit of its release tag (the same sources as the
+# PECL tarball, which "Sunset PECL" would retire). scripts/check-timezonedb-release.py
+# reads these three lines and reports a newer tag.
+timezonedb_version=2026.6
+timezonedb_commit=708cb99391c9d16990f83c1d12af9a1b5f5b7002
+timezonedb_sha256=77cd44d6cdfdb4316fc99bddd6efe625a0bbe0158d09f92c8855b7eba2d6e334
 work=$(mktemp -d)
 trap 'rm -rf -- "${work}"' EXIT
 curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 \
-    https://pecl.php.net/get/timezonedb-2026.6.tgz --output "${work}/timezonedb.tgz"
-printf '%s  %s\n' 17241d407602c04083b27d469b9c3362558bdac5e62b5940ac3dfdc430686d00 \
-    "${work}/timezonedb.tgz" | sha256sum --check --strict
+    "https://codeload.github.com/php/pecl-datetime-timezonedb/tar.gz/${timezonedb_commit}" \
+    --output "${work}/timezonedb.tgz"
+printf '%s  %s\n' "${timezonedb_sha256}" "${work}/timezonedb.tgz" | sha256sum --check --strict
 mkdir -p "${work}/timezonedb"
 tar -xzf "${work}/timezonedb.tgz" -C "${work}/timezonedb" --strip-components=1
 (
     cd "${work}/timezonedb"
+    grep -Fq "#define PHP_TIMEZONEDB_VERSION \"${timezonedb_version}\"" php_timezonedb.h || {
+        echo "timezonedb ${timezonedb_commit} is not version ${timezonedb_version}" >&2
+        exit 1
+    }
     "phpize${php}"
     ./configure --with-php-config="php-config${php}"
     make -j"$(nproc)"
