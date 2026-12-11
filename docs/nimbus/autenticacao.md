@@ -164,10 +164,12 @@ Cada chave fica presa ao seu algoritmo, e o token precisa ter `kid`, `iss`, `aud
 use League\OAuth2\Client\Provider\Github;
 use League\OAuth2\Client\Provider\Google;
 use Nimbus\Auth\OAuth\DatabaseOAuthStateStore;
+use Nimbus\Auth\OAuth\OAuthHttpHandler;
 use Nimbus\Auth\OAuth\SocialLogin;
 
+$http = ['httpClient' => OAuthHttpHandler::client(['timeout' => 10])];
 $social = new SocialLogin(
-    ['google' => new Google([...]), 'github' => fn () => new Github([...])],
+    ['google' => new Google([...], $http), 'github' => fn () => new Github([...], $http)],
     new DatabaseOAuthStateStore($databases),     // ou Nimbus\Redis\RedisOAuthStateStore
     $app->container()->get(SocialUsers::class),  // seu SocialUserResolver: veja "Vincular a identidade a uma conta"
     $pairs,                                      // qualquer LoginTokenIssuer
@@ -177,6 +179,8 @@ $social = new SocialLogin(
 
 - `GET /auth/oauth/{provider}` devolve `authorization_url` e `state`.
 - `POST /auth/oauth/{provider}/callback` com `code` e `state` troca o código e devolve um token do Nimbus.
+
+O `league/oauth2-client` fala com o provider pelo Guzzle, que bloqueia o worker inteiro do PAM enquanto o provider responde à troca do código e ao pedido do perfil. Nesse tempo, todas as rotas daquele worker esperam. Com o `OAuthHttpHandler::client()` como `httpClient` do provider, as duas chamadas passam pelo cliente HTTP do PAM (o `PamTransport` do `Nimbus\Http\Client\Http`), que suspende só a requisição do login. Nos testes, quem responde é o `Http::fake()`. Fora do PAM, e quando o pedido precisa do que o cliente do PAM não tem (proxy, certificado de cliente, arquivo de CA no `verify`, resposta em stream ou comprimida, HTTP/2), o handler padrão do Guzzle continua mandando o pedido. Sem `timeout`, o pedido tem 30 segundos (o Guzzle sozinho esperaria para sempre). O teste `tests/nimbus/social-login-nonblocking.sh` mede isso num app real.
 
 As rotas são registradas pelo `AuthRoutes`, abaixo. Com o `DatabaseOAuthStateStore`, agende `$states->prune()` diariamente: ele apaga os logins que começaram e não terminaram.
 
