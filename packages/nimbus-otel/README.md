@@ -22,7 +22,9 @@ Telemetry::fromEnvironment()->install($app);
 ```
 
 Everything is off by default. `NIMBUS_METRICS=1` turns on the Prometheus route
-(`/metrics/app`). Spans need the OpenTelemetry SDK, which the package only
+(`/metrics/app`), which only answers peers on loopback or a private network
+unless you set `NIMBUS_METRICS_TOKEN` (16+ characters, sent as
+`Authorization: Bearer <token>`); other clients get 404. Spans need the OpenTelemetry SDK, which the package only
 suggests, configured from the environment:
 
 ```bash
@@ -32,7 +34,9 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example OTEL_EXPORTER_OTLP_PROTOCO
 pam index.php
 ```
 
-Without the SDK, or without `OTEL_PHP_AUTOLOAD_ENABLED=true`, no span is created.
+Without the SDK, or without `OTEL_PHP_AUTOLOAD_ENABLED=true`, Nimbus creates no
+span; the PAM runtime still exports one HTTP server span per request to the same
+endpoint (see `docs/production.md`), and with the SDK the Nimbus span is its child.
 
 Documentation: [docs/nimbus/observabilidade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md).
 
