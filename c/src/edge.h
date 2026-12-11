@@ -333,7 +333,17 @@ void edge_proxies_free(edge_proxies *proxies);
 void edge_client_address(const edge_proxies *proxies, const char *peer, const edge_headers *headers, char *out,
                          size_t out_size);
 
+/* Default and smallest rateLimitIpv6Prefix: a /56 is a typical customer
+ * delegation; /32 is a whole provider. */
+#define RATE_LIMIT_DEFAULT_IPV6_PREFIX 56u
+#define RATE_LIMIT_MIN_IPV6_PREFIX 32u
+/* Rate-limit key of a client address: an IPv4 address as is (also written as
+ * ::ffff:a.b.c.d or 64:ff9b::a.b.c.d), an IPv6 address as its network
+ * ("2001:db8:ab:cd00::/56"; as is at 128), anything else as is. out holds 48. */
+void edge_rate_limit_key(const char *client, unsigned ipv6_prefix, char *out, size_t size);
 bool edge_rate_limited(const char *client, uint32_t limit, uint64_t now_us);
+/* Clients the limiter tracks (tests and diagnostics). */
+size_t edge_rate_limit_clients(void);
 void edge_rate_limit_free(void);
 
 /* ---- edge_metrics.c --------------------------------------------------- */
@@ -399,6 +409,7 @@ typedef struct edge_config {
     bool telemetry_headers;
     edge_strings cors_origins;
     uint32_t rate_limit_per_second;
+    unsigned rate_limit_ipv6_prefix; /* 32..128 */
     edge_proxies proxies;
     edge_cache_config cache;
     bool cache_enabled;

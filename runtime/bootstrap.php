@@ -759,6 +759,7 @@ namespace Pam\Internal {
                 'http2ConnectionWindowBytes' => self::integerOption($options, 'http2ConnectionWindowBytes', 4 * 1024 * 1024),
                 'bodyReadTimeoutMs' => self::integerOption($options, 'bodyReadTimeoutMs', 30_000),
                 'rateLimitPerSecond' => self::integerOption($options, 'rateLimitPerSecond', 0, true),
+                'rateLimitIpv6Prefix' => self::rateLimitIpv6PrefixOption($options),
                 'corsOrigins' => self::stringListOption($options, 'corsOrigins'),
                 'trustedProxies' => self::stringListOption($options, 'trustedProxies'),
                 'metricsPath' => self::stringOption($options, 'metricsPath', '/metrics'),
@@ -916,6 +917,22 @@ namespace Pam\Internal {
             $value = $options['websocketAdapterPollMs'] ?? 100;
             if (!is_int($value) || $value < 0 || ($value > 0 && $value < 10)) {
                 throw new \InvalidArgumentException('websocketAdapterPollMs must be 0 or at least 10.');
+            }
+            return $value;
+        }
+
+        /**
+         * Leading bits of an IPv6 client address that rateLimitPerSecond keys on
+         * (32 to 128, default 56): one bucket per customer network, not per
+         * address. IPv4 clients are always keyed by address.
+         *
+         * @param array<string, mixed> $options
+         */
+        private static function rateLimitIpv6PrefixOption(array $options): int
+        {
+            $value = $options['rateLimitIpv6Prefix'] ?? 56;
+            if (!is_int($value) || $value < 32 || $value > 128) {
+                throw new \InvalidArgumentException('rateLimitIpv6Prefix must be an integer from 32 to 128.');
             }
             return $value;
         }
