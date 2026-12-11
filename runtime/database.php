@@ -49,9 +49,9 @@ PHP;
         private int $waiting = 0;
 
         public function __construct(
-            private readonly string $dsn,
+            #[\SensitiveParameter] private readonly string $dsn,
             private readonly ?string $username = null,
-            private readonly ?string $password = null,
+            #[\SensitiveParameter] private readonly ?string $password = null,
             private readonly int $maxWorkers = 4,
             private readonly int $maxQueue = 128,
             private readonly float $timeout = 30.0,

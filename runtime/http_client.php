@@ -64,8 +64,8 @@ namespace Pam\Http {
 
         /** @param array<string, string|list<string>> $headers */
         public function get(
-            string $url,
-            array $headers = [],
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers = [],
             ?CancellationToken $cancellation = null,
         ): ClientResponse {
             return $this->request('GET', $url, $headers, cancellation: $cancellation);
@@ -73,9 +73,9 @@ namespace Pam\Http {
 
         /** @param array<string, string|list<string>> $headers */
         public function post(
-            string $url,
-            string $body = '',
-            array $headers = [],
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] string $body = '',
+            #[\SensitiveParameter] array $headers = [],
             ?CancellationToken $cancellation = null,
         ): ClientResponse {
             return $this->request('POST', $url, $headers, $body, $cancellation);
@@ -84,9 +84,9 @@ namespace Pam\Http {
         /** @param array<string, string|list<string>> $headers */
         public function request(
             string $method,
-            string $url,
-            array $headers = [],
-            string $body = '',
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers = [],
+            #[\SensitiveParameter] string $body = '',
             ?CancellationToken $cancellation = null,
         ): ClientResponse {
             $method = strtoupper($method);
@@ -125,9 +125,9 @@ namespace Pam\Http {
         /** @param array<string, string|list<string>> $headers */
         private function send(
             string $method,
-            string $url,
-            array $headers,
-            string $body,
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers,
+            #[\SensitiveParameter] string $body,
             float $deadline,
             ?CancellationToken $cancellation,
         ): ClientResponse {
@@ -246,7 +246,7 @@ namespace Pam\Http {
          * @param array<array-key, mixed> $headers
          * @return array<string, list<string>>
          */
-        private static function normalizeHeaders(array $headers): array
+        private static function normalizeHeaders(#[\SensitiveParameter] array $headers): array
         {
             /** @var array<string, list<string>> $result */
             $result = [];
@@ -269,7 +269,7 @@ namespace Pam\Http {
         }
 
         /** @return array{int, array<string, list<string>>} */
-        private static function parseHead(string $head): array
+        private static function parseHead(#[\SensitiveParameter] string $head): array
         {
             $lines = explode("\r\n", $head);
             $statusLine = array_shift($lines);
@@ -295,7 +295,7 @@ namespace Pam\Http {
             return [(int) $match[1], $headers];
         }
 
-        private static function decodeChunked(string $body): string
+        private static function decodeChunked(#[\SensitiveParameter] string $body): string
         {
             $decoded = '';
             $offset = 0;
@@ -333,7 +333,7 @@ namespace Pam\Http {
             return $remaining;
         }
 
-        private static function resolveUrl(string $base, string $location): string
+        private static function resolveUrl(#[\SensitiveParameter] string $base, #[\SensitiveParameter] string $location): string
         {
             if (parse_url($location, PHP_URL_SCHEME) !== null) {
                 return $location;

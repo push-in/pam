@@ -731,7 +731,7 @@ namespace Pam\Async {
     }
 
     /** @param resource $stream */
-    function write($stream, string $data, ?float $timeout = null, ?CancellationToken $cancellation = null): void
+    function write($stream, #[\SensitiveParameter] string $data, ?float $timeout = null, ?CancellationToken $cancellation = null): void
     {
         stream_set_blocking($stream, false);
         $offset = 0;
@@ -756,7 +756,7 @@ namespace Pam\Async {
         float $timeout = 10.0,
         bool $tls = false,
         ?CancellationToken $cancellation = null,
-        array $contextOptions = [],
+        #[\SensitiveParameter] array $contextOptions = [],
     ) {
         if ($address === '' || $timeout <= 0) {
             throw new \InvalidArgumentException('A network address and positive timeout are required.');

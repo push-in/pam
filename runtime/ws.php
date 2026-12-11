@@ -62,7 +62,7 @@ namespace Pam\WS {
             private readonly string $stream = 'pam:ws',
             private readonly float $timeout = 1.0,
             private readonly ?string $username = null,
-            private readonly ?string $password = null,
+            #[\SensitiveParameter] private readonly ?string $password = null,
             private readonly int $database = 0,
             private readonly bool $tls = false,
             private readonly int $maxRetries = 3,
@@ -229,9 +229,9 @@ namespace Pam\WS {
             private readonly string $subject = 'pam.ws',
             private readonly float $timeout = 1.0,
             private readonly bool $tls = false,
-            private readonly ?string $token = null,
+            #[\SensitiveParameter] private readonly ?string $token = null,
             private readonly ?string $username = null,
-            private readonly ?string $password = null,
+            #[\SensitiveParameter] private readonly ?string $password = null,
             private readonly int $maxRetries = 3,
             private readonly int $maxMessageBytes = 8 * 1024 * 1024,
         ) {
@@ -352,7 +352,7 @@ namespace Pam\WS {
             throw new \RuntimeException('NATS operation failed after reconnect attempts.', 0, $lastError);
         }
 
-        private function writeFrame(string $frame): void
+        private function writeFrame(#[\SensitiveParameter] string $frame): void
         {
             if (!is_resource($this->socket)) {
                 throw new \RuntimeException('NATS socket is disconnected.');
