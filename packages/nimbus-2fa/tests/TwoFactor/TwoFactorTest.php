@@ -11,6 +11,7 @@ use Nimbus\Auth\TokenPrincipal;
 use Nimbus\Http\HttpException;
 use Nimbus\RateLimit\MemoryRateLimitStore;
 use Nimbus\Security\Crypt;
+use Nimbus\Http\ProblemCode;
 use Nimbus\Testing\TestClient;
 use Nimbus\TwoFactor\Passkeys;
 use Nimbus\TwoFactor\TotpEnrollment;
@@ -108,6 +109,29 @@ final class TwoFactorTest extends TestCase
         $this->now += 901;
         self::assertNull($this->twoFactor->lockedUntil('user:2'));
         self::assertTrue($this->twoFactor->verify('user:2', $this->code($enrollment)));
+    }
+
+    public function testALockedSubjectGets429WithRetryAfterOnTheLoginChallenge(): void
+    {
+        $login = new TwoFactorLogin(new FakeTokenIssuer(), $this->twoFactor, maxAttempts: 3);
+        $app = new App(discoverPackages: false);
+        (new AuthRoutes(throttleStore: new MemoryRateLimitStore(), throttleBurst: 1_000, extensions: [new TwoFactorRoutes($login)]))
+            ->register($app, '/auth');
+        $enrollment = $this->twoFactor->enable('user:9', 'user:9');
+        self::assertIsArray($this->twoFactor->confirm('user:9', $this->code($enrollment)));
+        $this->now += 30;
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            self::assertFalse($this->twoFactor->verify('user:9', '123456' === $this->code($enrollment) ? '654321' : '123456'));
+        }
+        $this->now += 100;
+        $challenge = $login->issueLoginToken('user:9')['challenge_token'];
+        self::assertIsString($challenge);
+
+        (new TestClient($app))->postJson('/auth/two-factor/challenge', ['challenge_token' => $challenge, 'code' => $this->code($enrollment)])
+            ->assertStatus(429)
+            ->assertHeader('retry-after', '800')
+            ->assertJsonPath('code', ProblemCode::RateLimited->value);
+        self::assertSame(0, $this->store->challenge('login', $challenge)['attempts'] ?? null, 'No attempt of the challenge is spent while locked.');
     }
 
     public function testLoginChallengeAndManagementRoutes(): void
