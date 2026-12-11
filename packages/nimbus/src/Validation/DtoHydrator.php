@@ -14,6 +14,9 @@ use Nimbus\Validation\Attributes\Field;
  * parameter or property `$expiresInDays` reads the validated key
  * `expiresInDays`, or `expires_in_days` when that key is absent; on a property
  * (promoted parameters included) `#[Field('key')]` names the key instead.
+ * Virtual properties without a `set` hook are computed and left alone. A
+ * readonly property is refused, unless an empty constructor initialises it
+ * and the validated data has no key for it.
  *
  * @internal Implementation detail of Nimbus, excluded from the semver promise; use the public API that wraps it.
  */
@@ -59,28 +62,36 @@ final class DtoHydrator
     private function fillProperties(\ReflectionClass $reflection, array $data): object
     {
         $class = $reflection->getName();
+        $constructor = $reflection->getConstructor();
         $properties = array_values(array_filter(
             $reflection->getProperties(\ReflectionProperty::IS_PUBLIC),
-            static fn (\ReflectionProperty $property): bool => !$property->isStatic(),
+            static fn (\ReflectionProperty $property): bool => !$property->isStatic()
+                && !($property->isVirtual() && !$property->hasHook(\PropertyHookType::Set)),
         ));
-        foreach ($properties as $property) {
-            if ($property->isReadOnly()) {
-                throw new \InvalidArgumentException(
-                    "DTO {$class} has readonly property \${$property->getName()} and no constructor parameters to set it;"
-                    . ' add a constructor or drop readonly.',
-                );
+        if ($constructor === null) {
+            foreach ($properties as $property) {
+                if ($property->isReadOnly()) {
+                    throw new \InvalidArgumentException(self::readonly($class, $property->getName()));
+                }
             }
         }
-        $instance = $reflection->getConstructor() === null
+        $instance = $constructor === null
             ? $reflection->newInstanceWithoutConstructor()
             : $reflection->newInstance();
         foreach ($properties as $property) {
             $name = $property->getName();
             $keys = self::keys($name, self::field($property));
             $key = self::present($keys, $data);
+            if ($property->isReadOnly()) {
+                // Only an empty constructor reaches here; it owns its readonly properties.
+                if ($key !== null || !$property->isInitialized($instance)) {
+                    throw new \InvalidArgumentException(self::readonly($class, $name));
+                }
+                continue;
+            }
             if ($key !== null) {
                 $property->setValue($instance, self::value($property->getType(), $data[$key], $key));
-            } elseif (!$property->isInitialized($instance)) {
+            } elseif (!$property->isVirtual() && !$property->isInitialized($instance)) {
                 if (!$property->getType()?->allowsNull()) {
                     throw new \InvalidArgumentException(self::missing($class, $name, $keys));
                 }
@@ -89,6 +100,12 @@ final class DtoHydrator
         }
         /** @var T $instance */
         return $instance;
+    }
+
+    private static function readonly(string $class, string $name): string
+    {
+        return "DTO {$class} has readonly property \${$name} and no constructor parameter to set it;"
+            . ' add a constructor parameter or drop readonly.';
     }
 
     private static function field(\ReflectionProperty $property): ?string
