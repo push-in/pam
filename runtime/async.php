@@ -715,6 +715,40 @@ namespace Pam\Async {
         waitForStreams([], [$stream], $timeout, $cancellation);
     }
 
+    /**
+     * Runs one fread()/fwrite() with the notice PHP raises on a failed call
+     * (EPIPE, ECONNREFUSED, ECONNRESET) kept from the application's error
+     * handler. The failure already becomes a RuntimeException; a handler that
+     * turns notices into ErrorException (Laravel, Symfony) must not replace it.
+     * `@` alone is not enough: PHP 8 still calls the handler.
+     *
+     * @internal
+     * @template T
+     * @param callable(): T $operation
+     * @return array{T, string} the result and the cause of a failed call
+     */
+    function streamCall(callable $operation): array
+    {
+        $cause = '';
+        set_error_handler(static function (int $level, string $message) use (&$cause): bool {
+            $cause = preg_match('/errno=\d+ (.+)$/', $message, $match) === 1
+                ? $match[1]
+                : (preg_replace('/^\w+\(\): /', '', $message) ?? $message);
+            return true;
+        });
+        try {
+            return [$operation(), $cause];
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /** @internal */
+    function streamFailure(string $message, string $cause): \RuntimeException
+    {
+        return new \RuntimeException($cause === '' ? "{$message}." : "{$message}: {$cause}");
+    }
+
     /** @param resource $stream */
     function read($stream, int $length = 8192, ?float $timeout = null, ?CancellationToken $cancellation = null): string
     {
@@ -723,9 +757,9 @@ namespace Pam\Async {
         }
         stream_set_blocking($stream, false);
         readable($stream, $timeout, $cancellation);
-        $data = fread($stream, $length);
+        [$data, $cause] = streamCall(static fn () => fread($stream, $length));
         if ($data === false) {
-            throw new \RuntimeException('Unable to read from stream.');
+            throw streamFailure('Unable to read from stream', $cause);
         }
         return $data;
     }
@@ -739,9 +773,9 @@ namespace Pam\Async {
         while ($offset < strlen($data)) {
             $remaining = $deadline === null ? null : max(0.0, $deadline - microtime(true));
             writable($stream, $remaining, $cancellation);
-            $written = fwrite($stream, substr($data, $offset));
+            [$written, $cause] = streamCall(static fn () => fwrite($stream, substr($data, $offset)));
             if ($written === false) {
-                throw new \RuntimeException('Unable to write to stream.');
+                throw streamFailure('Unable to write to stream', $cause);
             }
             $offset += $written;
         }

@@ -828,6 +828,28 @@ def runs_fibers_and_isolated_process_tasks(context):
 
 
 @test
+def failed_stream_calls_throw_the_cause_without_a_notice_even_under_a_strict_error_handler(context):
+    expected = {
+        "pipe": "Unable to write to stream: Broken pipe",
+        "refusedGet": "Unable to write to stream: Connection refused",
+        "refusedPost": "Unable to write to stream: Connection refused",
+        "reset": "Unable to read from stream.",
+        "directory": "Unable to read from stream: Is a directory",
+    }
+    for mode in ("default", "strict"):
+        code, stdout, stderr = run_pam([fixture("stream-errors.php"), mode])
+        _ok(code, stdout, stderr)
+        ensure("Notice" not in text(stderr) and "Warning" not in text(stderr), "%s stderr: %s" % (mode, text(stderr)))
+        payload = _json(stdout)
+        for name, message in expected.items():
+            eq(payload["results"].get(name), {"class": "RuntimeException", "message": message}, "%s %s" % (mode, name))
+        eq(payload.get("process"), {"class": "", "message": "no exception"}, "%s process" % mode)
+        eq(payload.get("processExitCode"), 3, "%s processExitCode" % mode)
+        eq(payload.get("handlerCallsDuringStreams"), 0, "%s handlerCallsDuringStreams" % mode)
+        eq(payload.get("handlerRestored"), True if mode == "strict" else None, "%s handlerRestored" % mode)
+
+
+@test
 def handles_bounded_adapter_queues_and_fragmented_nats_frames(context):
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))

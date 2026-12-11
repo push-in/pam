@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pam\WS {
     use function Pam\Async\delay;
+    use function Pam\Async\streamCall;
 
     interface Adapter
     {
@@ -354,18 +355,19 @@ namespace Pam\WS {
 
         private function writeFrame(string $frame): void
         {
-            if (!is_resource($this->socket)) {
+            $socket = $this->socket;
+            if (!is_resource($socket)) {
                 throw new \RuntimeException('NATS socket is disconnected.');
             }
             $offset = 0;
             $deadline = microtime(true) + $this->timeout;
             while ($offset < strlen($frame)) {
-                $written = @fwrite($this->socket, substr($frame, $offset, 64 * 1024));
+                [$written] = streamCall(static fn () => fwrite($socket, substr($frame, $offset, 64 * 1024)));
                 if (is_int($written) && $written > 0) {
                     $offset += $written;
                     continue;
                 }
-                if (feof($this->socket) || microtime(true) >= $deadline) {
+                if (feof($socket) || microtime(true) >= $deadline) {
                     throw new \RuntimeException('NATS socket write failed or timed out.');
                 }
                 delay(0.001);
@@ -374,12 +376,13 @@ namespace Pam\WS {
 
         private function readAvailable(): void
         {
-            if (!is_resource($this->socket)) {
+            $socket = $this->socket;
+            if (!is_resource($socket)) {
                 throw new \RuntimeException('NATS socket is disconnected.');
             }
             $received = false;
             for ($read = 0; $read < 128; ++$read) {
-                $chunk = @fread($this->socket, 8192);
+                [$chunk] = streamCall(static fn () => fread($socket, 8192));
                 if (!is_string($chunk) || $chunk === '') {
                     break;
                 }
@@ -389,7 +392,7 @@ namespace Pam\WS {
                     throw new \LengthException('NATS receive buffer exceeded its configured limit.');
                 }
             }
-            if (!$received && feof($this->socket)) {
+            if (!$received && feof($socket)) {
                 throw new \RuntimeException('NATS server disconnected.');
             }
         }
