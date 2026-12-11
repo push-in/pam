@@ -113,7 +113,9 @@ PCRE2_SHA256=53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384
 ONIG_VERSION=6.9.10
 ONIG_SHA256=2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05
 # libxslt: the orig tarball and Ubuntu's debian/ directory of jammy-security's
-# libxslt 1.1.34-4ubuntu0.22.04.5 (its patch series is applied in order).
+# libxslt 1.1.34-4ubuntu0.22.04.5 (its patch series is applied in order). A
+# release fails while jammy publishes a newer revision than XSLT_UBUNTU
+# (scripts/check-ubuntu-source-pins.py).
 XSLT_VERSION=1.1.34
 XSLT_UBUNTU=4ubuntu0.22.04.5
 XSLT_SHA256=98b1bd46d6792925ad2dfe9a87452ea2adebf69dcb9919ffd55bf926a7f93f7f

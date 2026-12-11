@@ -1,0 +1,4 @@
+Package: curl
+Architecture: amd64
+Version: 7.88.1-10ubuntu1~22.04
+Description: a backport, not a security update of jammy's curl
