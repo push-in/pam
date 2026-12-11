@@ -10,6 +10,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Response as GuzzleResponse;
+use GuzzleHttp\Psr7\Utils as PsrUtils;
 use GuzzleHttp\Utils;
 use Nimbus\Http\Client\ConnectionException;
 use Nimbus\Http\Client\Http;
@@ -96,12 +97,13 @@ final class OAuthHttpHandler
             }
         }
         $timeout = self::timeout($options);
+        $body = (string) $request->getBody();
         try {
             $outgoing = new OutgoingRequest(
                 $request->getMethod(),
                 (string) $request->getUri(),
                 $headers,
-                (string) $request->getBody(),
+                $body,
                 $timeout,
                 ($options['verify'] ?? true) !== false,
                 // Guzzle's redirect middleware follows redirects, with its own limits
@@ -112,8 +114,9 @@ final class OAuthHttpHandler
             return Create::rejectionFor(new ConnectException($failure->getMessage(), $request, $failure));
         } catch (\InvalidArgumentException) {
             // a request the transport refuses before sending it (credentials in the URL, a method
-            // or header it does not accept): Guzzle's handler sends it as before
-            return $this->fallback($request, $options);
+            // or header it does not accept): Guzzle's handler sends it as before, with the body
+            // read above (a stream that cannot rewind is spent)
+            return $this->fallback($request->withBody(PsrUtils::streamFor($body)), $options);
         }
         $responseHeaders = $response->headers();
         // the transport already removed the chunked framing from the body

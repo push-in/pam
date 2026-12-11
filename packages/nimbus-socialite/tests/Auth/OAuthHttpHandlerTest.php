@@ -245,8 +245,15 @@ final class OAuthHttpHandlerTest extends TestCase
         };
         $guzzle = new MockHandler([new GuzzleResponse(200, [], 'from guzzle')]);
         $client = new Client(['handler' => new OAuthHttpHandler($refusing, $guzzle)]);
+        $parts = ['code=', 'abc'];
+        $body = new PumpStream(static function () use (&$parts): string|false {
+            return array_shift($parts) ?? false;
+        });
 
-        self::assertSame('from guzzle', (string) $client->request('GET', 'https://user:pass@provider.test/')->getBody());
+        self::assertSame('from guzzle', (string) $client->request('POST', 'https://user:pass@provider.test/', ['body' => $body])->getBody());
+        $sent = $guzzle->getLastRequest();
+        self::assertNotNull($sent);
+        self::assertSame('code=abc', (string) $sent->getBody(), 'the body the handler read still reaches Guzzle');
     }
 
     public function testOnlyThePamClientOrAFakeReplacesGuzzlesHandler(): void
