@@ -194,6 +194,57 @@ final class SchedulerTest extends TestCase
         }
     }
 
+    public function testTheDatabaseLockClearsExpiredMinuteClaimsOfEveryKey(): void
+    {
+        if (!class_exists(ORM::class)) {
+            self::markTestSkipped('pushinbr/arcano is not installed.');
+        }
+        $database = QueueDatabase::create();
+        try {
+            $lock = new DatabaseSchedulerLock($database->databases, clock: $this->clock());
+            $other = new DatabaseSchedulerLock($database->databases, clock: $this->clock());
+            // As Scheduler::runDue() claims a task's minute: a key per minute, an hour long.
+            for ($minute = 0; $minute < 1_440; $minute++) {
+                self::assertTrue($lock->acquire('scheduler:task:' . intdiv($this->now, 60), 3_600));
+                $this->now += 60;
+            }
+
+            self::assertLessThanOrEqual(61, $this->rows($database));
+            self::assertFalse($other->acquire('scheduler:task:' . (intdiv($this->now, 60) - 1), 3_600), 'A live claim stays.');
+        } finally {
+            $database->drop();
+        }
+    }
+
+    public function testClearingExpiredRowsKeepsTheLiveLocksOfOtherKeys(): void
+    {
+        if (!class_exists(ORM::class)) {
+            self::markTestSkipped('pushinbr/arcano is not installed.');
+        }
+        $database = QueueDatabase::create();
+        try {
+            $first = new DatabaseSchedulerLock($database->databases, clock: $this->clock());
+            $second = new DatabaseSchedulerLock($database->databases, clock: $this->clock());
+            self::assertTrue($first->acquire('short', 30));
+            self::assertTrue($first->acquire('long-a', 600));
+            self::assertTrue($first->acquire('long-b', 600));
+            $this->now += 120;
+
+            self::assertTrue($second->acquire('other', 60));
+            self::assertSame(3, $this->rows($database), "Only 'short' expired.");
+            self::assertFalse($second->acquire('long-a', 60));
+            self::assertFalse($second->acquire('long-b', 60));
+            self::assertTrue($second->acquire('short', 60));
+        } finally {
+            $database->drop();
+        }
+    }
+
+    private function rows(QueueDatabase $database): int
+    {
+        return count($database->databases->database()->select()->from('scheduler_locks')->fetchAll());
+    }
+
     private function clock(): \Closure
     {
         return fn (): int => $this->now;
