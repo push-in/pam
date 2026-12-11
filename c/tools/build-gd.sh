@@ -177,7 +177,8 @@ fi
 tar -xzf "$SRC/libgd2_$GD_VERSION.orig.tar.gz" -C "$WORK"
 tar -xJf "$SRC/libgd2_$GD_VERSION-$GD_UBUNTU.debian.tar.xz" -C "$WORK/libgd-$GD_VERSION"
 (cd "$WORK/libgd-$GD_VERSION" && apply_series debian/patches &&
-    CFLAGS="$BASE_CFLAGS" ./configure "${configure_cross[@]}" --prefix="$prefix" --libdir="$prefix/lib" \
+    CFLAGS="$BASE_CFLAGS" LDFLAGS="-Wl,-z,relro,-z,now" ./configure "${configure_cross[@]}" \
+    --prefix="$prefix" --libdir="$prefix/lib" \
     "${gd_kind[@]}" --disable-rpath --without-raqm --without-heif --without-tiff --without-liq \
     --with-avif="$prefix" --with-png="$DEPS_ROOT" --with-jpeg="$DEPS_ROOT" --with-webp="$DEPS_ROOT" \
     --with-freetype="$DEPS_ROOT" --with-fontconfig="$DEPS_ROOT" --with-xpm="$DEPS_ROOT" \
@@ -210,6 +211,10 @@ if [ "$mode" = shared ]; then
     done
     grep -q 'NEEDED.*\[libavif.so.16\]' <<< "$gd_needed" ||
         { echo "build-gd: libgd.so.3 does not link libavif.so.16" >&2; exit 1; }
+    # It decodes images an app receives: full RELRO, as libavif above
+    # (scripts/check-elf-hardening.sh checks both again in the package).
+    grep -Eq '\(BIND_NOW\)|\(FLAGS(_1)?\).*NOW' <<< "$gd_needed" ||
+        { echo "build-gd: libgd.so.3 is not linked with -z now" >&2; exit 1; }
 fi
 rm -rf "$codecs" "$WORK/dav1d-$DAV1D_VERSION" "$WORK/libaom-$AOM_VERSION" "$WORK/libavif-$AVIF_VERSION" \
     "$WORK"/build-{aom,avif} "$WORK/libgd-$GD_VERSION"

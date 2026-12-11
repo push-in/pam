@@ -16,6 +16,12 @@ WARN := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno
 PHP_CFLAGS := -I$(PHP_INCLUDE) -I$(PHP_INCLUDE)/main -I$(PHP_INCLUDE)/Zend -I$(PHP_INCLUDE)/TSRM \
               -I$(PHP_INCLUDE)/ext -I$(PHP_INCLUDE)/sapi/embed
 LDFLAGS += -Wl,-O1 -Wl,--as-needed -Wl,-rpath,'$$ORIGIN/../lib'
+# The binary with PHP serves HTTP: full RELRO (GOT read-only after start,
+# every symbol bound at load) in every Linux build, shared or static, and
+# kept out of LDFLAGS so a command-line LDFLAGS (the ASan build's) keeps it.
+# scripts/check-elf-hardening.sh refuses a package without it. mk/darwin.inc
+# clears it (no GNU ld options there).
+ENGINE_HARDENING := -Wl,-z,relro,-z,now
 
 BUILD := build
 OBJ := $(BUILD)/obj
@@ -63,7 +69,7 @@ $(OBJ)/fiber_stack_pool.o: ../native/fiber_stack_pool.c | $(OBJ)
 
 $(PAM_ENGINE): $(OBJECTS)
 	mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(OBJECTS) -o $@ $(LDFLAGS) -L$(PHP_DIST)/lib -lphp $(EXTRA_LIBS) -lpthread -ldl -lm
+	$(CC) $(CFLAGS) $(OBJECTS) -o $@ $(LDFLAGS) -L$(PHP_DIST)/lib -lphp $(EXTRA_LIBS) $(ENGINE_HARDENING) -lpthread -ldl -lm
 
 # Install layout next to the binary: lib/ and etc/ from PHP_DIST, the PAM
 # runtime prelude from this checkout (edits apply without a rebuild), and the

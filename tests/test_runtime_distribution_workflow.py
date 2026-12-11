@@ -1,3 +1,7 @@
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -264,6 +268,142 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertEqual(
             workflow.count("certification-runtime-distribution-macos-"), 2
         )
+
+
+@unittest.skipUnless(
+    shutil.which("cc") and shutil.which("readelf"), "needs a C compiler and readelf"
+)
+class ElfHardeningTest(unittest.TestCase):
+    """scripts/check-elf-hardening.sh on package roots made of real ELFs."""
+
+    PIE_NOW = ["-fPIE", "-pie", "-Wl,-z,relro,-z,now"]
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp(prefix="elf-hardening-"))
+        self.addCleanup(shutil.rmtree, self.work)
+        source = self.work / "main.c"
+        source.write_text(
+            "#include <stdio.h>\nint php(void);\n"
+            "int main(void) { puts(\"pam\"); return php(); }\n",
+            encoding="utf-8",
+        )
+        self.lib_source = self.work / "php.c"
+        self.lib_source.write_text(
+            "#include <stdio.h>\nint php(void) { return puts(\"php\") < 0; }\n",
+            encoding="utf-8",
+        )
+        self.main_source = source
+
+    def cc(self, output: Path, *flags: str, shared: bool = False) -> Path:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if shared:
+            command = ["cc", "-shared", "-fPIC", str(self.lib_source), "-o", str(output)]
+        else:
+            command = ["cc", str(self.main_source), str(self.lib_source), "-o", str(output)]
+        subprocess.run(command + list(flags), check=True)
+        return output
+
+    def check(self, root: Path, libs: str | None = None) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env.pop("PAM_ELF_HARDENED_LIBS", None)
+        if libs is not None:
+            env["PAM_ELF_HARDENED_LIBS"] = libs
+        return subprocess.run(
+            [str(ROOT / "scripts/check-elf-hardening.sh"), str(root)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def static_root(self, *engine_flags: str) -> Path:
+        root = self.work / "static"
+        # the front: position dependent, never checked
+        self.cc(root / "bin/pam", "-no-pie")
+        self.cc(root / "libexec/pam-engine", *engine_flags)
+        return root
+
+    def shared_root(self, pam_flags: list[str], php_flags: list[str]) -> Path:
+        root = self.work / "shared"
+        self.cc(root / "lib/libphp.so", "-Wl,-soname,libphp.so", *php_flags, shared=True)
+        root.joinpath("bin").mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["cc", str(self.main_source), "-o", str(root / "bin/pam"),
+             "-L" + str(root / "lib"), "-lphp", *pam_flags],
+            check=True,
+        )
+        return root
+
+    def test_static_engine_with_pie_and_full_relro_passes(self) -> None:
+        result = self.check(self.static_root(*self.PIE_NOW))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("libexec/pam-engine is PIE with full RELRO", result.stdout)
+
+    def test_position_dependent_engine_is_refused(self) -> None:
+        result = self.check(self.static_root("-no-pie", "-Wl,-z,relro,-z,now"))
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("libexec/pam-engine is not position independent (ELF type EXEC", result.stderr)
+
+    def test_lazy_binding_engine_is_refused(self) -> None:
+        result = self.check(self.static_root("-fPIE", "-pie", "-Wl,-z,relro,-z,lazy"))
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("libexec/pam-engine binds symbols lazily", result.stderr)
+        self.assertNotIn("not position independent", result.stderr)
+
+    def test_engine_without_relro_is_refused(self) -> None:
+        result = self.check(self.static_root("-fPIE", "-pie", "-Wl,-z,norelro,-z,now"))
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("libexec/pam-engine has no RELRO segment", result.stderr)
+
+    def test_shared_layout_checks_bin_pam_and_libphp(self) -> None:
+        root = self.shared_root(self.PIE_NOW, ["-Wl,-z,relro,-z,now"])
+        result = self.check(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("bin/pam is PIE with full RELRO", result.stdout)
+
+        lazy_php = self.shared_root(self.PIE_NOW, ["-Wl,-z,relro,-z,lazy"])
+        result = self.check(lazy_php)
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("lib/libphp.so binds symbols lazily", result.stderr)
+
+        (lazy_php / "lib/libphp.so").unlink()
+        result = self.check(lazy_php)
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("lib/libphp.so is missing", result.stderr)
+
+    def test_missing_engine_is_refused(self) -> None:
+        root = self.work / "empty"
+        root.joinpath("bin").mkdir(parents=True)
+        result = self.check(root)
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("bin/pam is missing", result.stderr)
+
+    def test_listed_libraries_must_exist_with_full_relro(self) -> None:
+        root = self.static_root(*self.PIE_NOW)
+        self.cc(root / "lib/libavif.so.16", "-Wl,-z,relro,-z,now", shared=True)
+        result = self.check(root, "libavif.so.16")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.cc(root / "lib/libgd.so.3", "-Wl,-z,relro,-z,lazy", shared=True)
+        result = self.check(root, "libgd.so.3 libavif.so.16")
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("lib/libgd.so.3 binds symbols lazily", result.stderr)
+
+        result = self.check(root, "libmissing.so.1")
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("lib/libmissing.so.1 is missing", result.stderr)
+
+    def test_release_build_links_and_packages_hardened(self) -> None:
+        makefile = (ROOT / "c/Makefile").read_text(encoding="utf-8")
+        self.assertIn("ENGINE_HARDENING := -Wl,-z,relro,-z,now", makefile)
+        self.assertIn("$(EXTRA_LIBS) $(ENGINE_HARDENING)", makefile)
+        static = (ROOT / "c/mk/static.mk").read_text(encoding="utf-8")
+        self.assertIn("STATIC_PIE ?= 1", static)
+        release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
+        self.assertNotIn("STATIC_PIE", release)
+        self.assertIn("export PAM_ELF_HARDENED_LIBS", release)
+        self.assertIn('PAM_ELF_HARDENED_LIBS="libgd.so.3 ${PAM_ELF_HARDENED_LIBS}"', release)
+        package = (ROOT / "scripts/package-runtime.sh").read_text(encoding="utf-8")
+        self.assertIn('scripts/check-elf-hardening.sh" "${package_root}"', package)
 
 
 if __name__ == "__main__":

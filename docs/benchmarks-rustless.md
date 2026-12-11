@@ -77,6 +77,34 @@ Round 1 (2026-12-02):
   - 1.4x to 1.6x over Octane on FrankenPHP
   - about 4x over PHP-FPM with nginx
 
+## The release engine: PIE and full RELRO (2026-12-11)
+
+The x86_64 engine (`libexec/pam-engine`) is the process that serves HTTP.
+From 2.2.29 to 2.2.34 (`2f19e6c4`, `STATIC_PIE ?= 0`) releases linked it as a
+position-dependent executable with lazy binding: its code at the same
+address in every process, and a writable GOT at a fixed address. Since then
+it is a position-independent executable with full RELRO (`-z relro -z now`)
+again, as the aarch64 `bin/pam` and `libphp.so` already were, and
+`scripts/check-elf-hardening.sh` refuses to package an engine that is not.
+`STATIC_PIE=0` (`c/mk/static.mk`) still links the position-dependent engine,
+for local benchmarks only.
+
+The price is paid once per process, at start (stripped static engine,
+`pam -r 'echo 1;'`, a 12-core x86_64 host, 5 alternated rounds of 100 runs on one pinned CPU,
+load from other jobs on the host):
+
+| Engine | Median of round medians | Fastest run | Minor page faults | ld.so startup |
+|---|---:|---:|---:|---:|
+| position dependent (`STATIC_PIE=0`) | 13.29 ms | 10.26 ms | 2,712 | 0.22M cycles |
+| PIE, full RELRO (release) | 14.77 ms | 13.55 ms | 3,203 | 0.75M cycles |
+
+The ~490 extra faults are the pages of PHP's, ICU's and OpenSSL's pointer
+tables that the 111k relative relocations write; on the quieter machine of
+round 2 they cost about 1.1 ms. A server and its workers pay it once (the
+zygote forks workers already relocated); a tooling command pays it every
+time, which is the trade the release makes for ASLR on the process that
+parses network input.
+
 ## Round 4 (2026-12-05): the release candidate on `norust/remove-rust`
 
 Branch `norust/remove-rust` at `4522f966` (no Rust left in the tree): the
@@ -556,7 +584,7 @@ Method of this round:
 | `92a9fef4`, `3d2da72d` | Helper threads only when a worker has 3 or more CPUs (2 helpers); handed-off handshakes start in arrival order, after the ready connections, at most 4 per loop turn. |
 | `9a6e6322` | Without helpers, the first handshake step runs from the loop instead of inside the accept burst. |
 | `dd5cbdc9` | The static SDK builds OpenSSL 3.5 LTS instead of linking Ubuntu's 3.0.2: full handshakes 8–15% cheaper, records 25% cheaper (in-memory handshake bench, server side). |
-| `2f19e6c4` | The static `pam` links as a position-dependent executable: no 105k relative relocations at start (about 1 ms per command). `STATIC_PIE=1` keeps full ASLR. |
+| `2f19e6c4` | The static `pam` links as a position-dependent executable: no 105k relative relocations at start (about 1 ms per command). `STATIC_PIE=1` keeps full ASLR. Later undone for releases: see [the release engine](#the-release-engine-pie-and-full-relro-2026-12-11). |
 | `fb881a39` | The lean tooling engine runs without PCRE JIT and without the opcode checksum on every file-cache load (1.2M fewer instructions per command). |
 | `c53b1dcc` | PGO training covers TLS on the worker thread and on helper threads. |
 
@@ -1081,8 +1109,9 @@ better (round 2)" above.
    - Closing the rest means one of:
      - porting those commands to C, as was done for `--version`, help,
        completion and catalog;
-     - linking without PIE (`STATIC_PIE=0`), which is a security trade-off and
-       was not adopted.
+     - linking without PIE (`STATIC_PIE=0`), a security trade-off: releases
+       2.2.29 to 2.2.34 did it, later ones no longer do (see
+       [the release engine](#the-release-engine-pie-and-full-relro-2026-12-11)).
 3. **Single-file size.** `bin/pam` is 82 MB stripped, against Rust's 12.5 MB,
    because it embeds PHP, its 38 extensions and their static dependencies.
    - The server bundle as a whole is smaller: 116 MB stripped against 136 MB.

@@ -164,6 +164,10 @@ for elf in "${package_root}/bin/pam" "${package_root}/libexec/pam-engine" "${pac
     fi
 done
 
+# PIE and full RELRO for the code that runs PHP (and the libraries the
+# release build names in PAM_ELF_HARDENED_LIBS).
+"${repository_root}/scripts/check-elf-hardening.sh" "${package_root}"
+
 # The installers reject archives with links or special files.
 if find "${package_root}" ! -type f ! -type d -print -quit | grep -q .; then
     echo "The package contains a link or special file:" >&2
