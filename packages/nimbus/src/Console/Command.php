@@ -45,6 +45,14 @@ abstract class Command extends SymfonyCommand
     /** @var string */
     protected $description = '';
 
+    /**
+     * Other names the command answers to, as in Laravel: `bin/nimbus <alias>` runs it
+     * and `list` shows them next to its name.
+     *
+     * @var list<string>
+     */
+    protected $aliases = [];
+
     protected ?App $app = null;
 
     protected InputInterface $input;
@@ -67,6 +75,9 @@ abstract class Command extends SymfonyCommand
         }
         if ($this->description !== '') {
             $this->setDescription($this->description);
+        }
+        if ($this->aliases !== []) {
+            $this->setAliases($this->aliases);
         }
     }
 
