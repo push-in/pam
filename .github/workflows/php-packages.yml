@@ -22,6 +22,7 @@ on:
     paths:
       - 'packages/**'
       - 'runtime/**'
+      - 'tests/test_nimbus_package_readmes.py'
       - '.github/workflows/php-packages.yml'
   push:
     branches:
@@ -206,13 +207,25 @@ jobs:
           phpstan analyse --configuration="${RUNNER_TEMP}/phpstan.neon" \
             --autoload-file=vendor/autoload.php --no-progress --memory-limit=1G
 
+  readmes:
+    name: nimbus-* READMEs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Development steps and documentation links
+        run: python3 -m unittest tests.test_nimbus_package_readmes
+
   required:
     name: Required PHP packages
     if: always()
-    needs: package
+    needs: [package, readmes]
     runs-on: ubuntu-24.04
     steps:
       - name: Every package passed
         env:
           RESULT: ${{ needs.package.result }}
-        run: test "${RESULT}" = success
+          READMES: ${{ needs.readmes.result }}
+        run: test "${RESULT}" = success && test "${READMES}" = success
