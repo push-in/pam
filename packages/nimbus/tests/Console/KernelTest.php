@@ -219,8 +219,33 @@ final class KernelTest extends TestCase
         );
         self::assertSame(0, $status, implode("\n", $output));
         $listing = implode("\n", $output);
-        foreach (['migrate', 'migrate:status', 'db:seed', 'schema:cache', 'schema:clear', 'schedule:list', 'tinker'] as $command) {
-            self::assertStringContainsString($command, $listing);
+        // Each on its own line: symfony/console 8.2 collapses the commands below a registered
+        // command's name into that command's line, so `migrate` is only an alias.
+        foreach (['migrate:rollback', 'migrate:run', 'migrate:status', 'db:seed', 'schema:cache', 'schema:clear', 'schedule:list', 'tinker'] as $command) {
+            self::assertMatchesRegularExpression('/^  ' . preg_quote($command, '/') . ' /m', $listing);
         }
+        self::assertMatchesRegularExpression('/^  migrate:run +\[migrate\] Runs the pending Arcano migrations\.$/m', $listing);
+    }
+
+    public function testACommandAnswersToItsAliases(): void
+    {
+        $command = new class extends Command {
+            protected $signature = 'report:daily {--dry}';
+
+            protected $aliases = ['report', 'daily'];
+
+            public function handle(): int
+            {
+                $this->line('ran ' . ($this->option('dry') ? 'dry' : 'wet'));
+                return self::SUCCESS;
+            }
+        };
+        $kernel = new Kernel(null, $this->root);
+        $kernel->console()->addCommand($command);
+
+        self::assertSame(['report', 'daily'], $command->getAliases());
+        self::assertSame($command, $kernel->console()->find('daily'));
+        self::assertSame(0, $kernel->call('report', ['--dry' => true]));
+        self::assertSame("ran dry\n", $kernel->output());
     }
 }
