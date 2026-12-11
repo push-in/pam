@@ -150,6 +150,69 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertNotIn("--enable-timezonedb", static_php)
         self.assertNotIn("TIMEZONEDB_VERSION", static_php)
 
+    def test_linux_gd_is_built_from_pinned_sources_without_heif(self) -> None:
+        # Card #385: jammy's libheif and AVIF codecs get fixes only through
+        # Ubuntu Pro. One script builds libgd for the static engine and for
+        # the shared aarch64 bundle, which must not ship the system's chain.
+        gd = (ROOT / "c/tools/build-gd.sh").read_text(encoding="utf-8")
+        self.assertIn("--without-heif", gd)
+        self.assertIn("Support for HEIF library: *no", gd)
+        self.assertIn('. "$here/sources.sh"', gd)
+        static_php = (ROOT / "c/tools/build-static-php.sh").read_text(encoding="utf-8")
+        self.assertIn('"$here/build-gd.sh" static "$PREFIX"', static_php)
+        self.assertNotIn("libgd-dev", static_php)
+        release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
+        self.assertIn('"${c_root}/tools/build-gd.sh" shared "${gd_prefix}"', release)
+        self.assertIn(
+            'GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} "${repository_root}/scripts/build-php-bundle.sh"',
+            release,
+        )
+        # Card #566: only the shared variant ships the bundle's notices; every
+        # release archive must have its own (the static SDK's on x86_64).
+        shared = release.index('if test "${variant}" = shared; then')
+        self.assertLess(shared, release.index("    bundle_notices=required\n"))
+        self.assertIn("bundle_notices=optional\n", release)
+        self.assertIn(
+            '(cd "${repository_root}" && PAM_THIRD_PARTY_NOTICES=required \\\n    scripts/package-runtime.sh',
+            release,
+        )
+        package = (ROOT / "scripts/package-runtime.sh").read_text(encoding="utf-8")
+        self.assertIn('elif test "${PAM_THIRD_PARTY_NOTICES:-optional}" = required; then', package)
+        # The vendored code's notices fail closed in the release containers.
+        for script in ("scripts/build-php-bundle.sh", "c/tools/build-static-php.sh"):
+            text = (ROOT / script).read_text(encoding="utf-8")
+            self.assertIn("scripts/vendored-third-party.sh", text)
+            self.assertNotIn("ls-files c/third_party", text)
+        bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
+        self.assertIn('LD_LIBRARY_PATH="${bundle_root}/lib" ldd', bundle)
+        self.assertIn('"${bundle_root}"/lib/libheif.so.*', bundle)
+
+    def test_linux_archives_hold_no_gpl_code(self) -> None:
+        # Card #566: PAM is Apache-2.0. libgd without libimagequant and TIFF
+        # (jbigkit), on both Linux targets; the notices gate refuses GPL and
+        # unlisted static LGPL, and lists the GPL code of earlier releases.
+        gd = (ROOT / "c/tools/build-gd.sh").read_text(encoding="utf-8")
+        for flag in ("--without-tiff", "--without-liq", "TIFF library: *no", "liq library: *no"):
+            self.assertIn(flag, gd)
+        self.assertNotIn("--with-tiff", gd)
+        self.assertNotIn("--with-liq", gd)
+        static_php = (ROOT / "c/tools/build-static-php.sh").read_text(encoding="utf-8")
+        for gone in ("libimagequant", "libjbig", "libtiff", "libgomp"):
+            self.assertNotIn(gone, static_php)
+        self.assertIn('--static-lgpl "$here/third-party-static-lgpl.tsv"', static_php)
+        self.assertIn('--include "$here/third-party-earlier-releases.txt"', static_php)
+        bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
+        self.assertIn('--include "${repository_root}/c/tools/third-party-earlier-releases.txt"', bundle)
+        for library in ("libtiff", "libjbig", "libimagequant"):
+            self.assertIn(f'"${{bundle_root}}"/lib/{library}.so.*', bundle)
+        earlier = (ROOT / "c/tools/third-party-earlier-releases.txt").read_text(encoding="utf-8")
+        self.assertTrue(earlier.startswith("=" * 78 + "\n"))
+        for package in ("libimagequant 2.17.0-1", "jbigkit 2.1-3.1ubuntu0.22.04.1", "x265 3.5-2"):
+            self.assertIn(package, earlier)
+        deps = (ROOT / ".github/scripts/install-c-build-deps.sh").read_text(encoding="utf-8")
+        for package in ("meson", "ninja-build", "libxpm-dev", "libimagequant-dev"):
+            self.assertIn(package, deps)
+
     def test_release_cannot_publish_before_distribution_certification(self) -> None:
         # release.yml builds every target through the reusable release-build.yml.
         workflow = "".join(

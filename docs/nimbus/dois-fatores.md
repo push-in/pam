@@ -128,7 +128,7 @@ Todas sob `{caminho da conta}/two-factor` e com o throttle por cliente das rotas
 
 | Rota | Autenticação | Corpo | Resposta |
 | --- | --- | --- | --- |
-| `POST /challenge` | não | `challenge_token`, `code` ou `recovery_code` | tokens; `422` código errado; `401` desafio inválido, vencido ou esgotado; `429` sujeito bloqueado |
+| `POST /challenge` | não | `challenge_token`, `code` ou `recovery_code` | tokens; `422` código errado; `401` desafio inválido, vencido ou esgotado; `429` sujeito bloqueado, com `Retry-After` |
 | `POST /passkey/options` | não | `challenge_token` | `token` e `options` para `navigator.credentials.get()` |
 | `POST /passkey` | não | `challenge_token`, `passkey_token`, `credential` | tokens |
 | `POST /totp` | sim | fator atual se já houver passkey | `201` com `secret`, `otpauth_uri` e `qr_svg` (com bacon/bacon-qr-code); `409` se já ativo; `403` sem fator atual |
@@ -152,7 +152,7 @@ O corpo leva um destes campos:
 - `recovery_code`: gasta um código de recuperação;
 - `step_up_token`: confirmação com passkey. Peça `POST /step-up/options` com a `action`, assine com `navigator.credentials.get()` e mande o resultado a `POST /step-up`. O token vale para **uma** troca daquela ação, daquele sujeito, por 5 minutos (`TwoFactorRoutes::STEP_UP_SECONDS`).
 
-Sem nenhum deles, a resposta é `403`; com código errado, `422`; com o sujeito bloqueado por códigos errados, `429`. O `DELETE` também leva corpo JSON:
+Sem nenhum deles, a resposta é `403`; com código errado, `422`; com o sujeito bloqueado por códigos errados, `429` com `Retry-After` (segundos até o fim do bloqueio). O `DELETE` também leva corpo JSON:
 
 ```js
 await fetch(`/auth/two-factor/passkeys/${id}`, {
@@ -173,6 +173,8 @@ await fetch(`/auth/two-factor/passkeys/${id}`, {
 - A comparação dos códigos é em tempo constante (`hash_equals`), com tolerância de um passo (30 s) para cada lado.
 - Os códigos de recuperação têm 80 bits aleatórios (`XXXX-XXXX-XXXX-XXXX`); só o SHA-256 fica no banco, e o uso é compare-and-swap.
 - Dez códigos errados seguidos bloqueiam o sujeito por 15 minutos em todos os workers (contador no banco). Cada desafio de login aceita 5 tentativas e vence em 5 minutos. Cada tentativa é contada antes de o código ser conferido, então requisições simultâneas não conferem mais códigos do que esses limites.
+- Um código certo zera o contador e encerra o bloqueio. Isso cobre a corrida em que o código certo usa a última tentativa enquanto um errado simultâneo, sem tentativa, bloqueia o sujeito: quem acabou de entrar não fica bloqueado. Durante um bloqueio nenhum código é conferido, então um código certo não o encerra antes da hora.
+- Se outra requisição bloqueia o sujeito entre a checagem de bloqueio e a conferência do código, a resposta é `429`, como num bloqueio visto antes, e o desafio de login não perde a tentativa.
 - O `challenge_token` e os tokens das cerimônias de passkey têm 256 bits e só o SHA-256 fica no banco; cada um é de uso único (quem apaga a linha é quem emite os tokens).
 - Passkeys pedem atestação `none`, verificam origem (`WEBAUTHN_ORIGINS`), RP ID, assinatura e contador. Erros da biblioteca não vão para a resposta.
 
@@ -209,6 +211,8 @@ $enrollment->qrSvg();  // requer bacon/bacon-qr-code
 $codes = $twoFactor->confirm('user:42', $code);   // lista de códigos de recuperação, ou null
 $twoFactor->verify('user:42', $code);
 $twoFactor->useRecoveryCode('user:42', 'ABCD-EFGH-JKLM-NPQR');
+$twoFactor->check('user:42', $code);            // CodeCheck::Accepted, Rejected ou Locked (não conferido)
+$twoFactor->assertNotLocked('user:42');          // TwoFactorLockedException (429, retryAfter) se bloqueado
 $twoFactor->disable('user:42');
 ```
 

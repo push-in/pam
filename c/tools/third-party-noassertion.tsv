@@ -1,0 +1,15 @@
+# Components of c/tools/third-party.tsv whose SPDX field is NOASSERTION
+# (scripts/third-party-notices.sh --noassertion): no single SPDX expression
+# fits the mix of licenses in the package's copyright file, which the notices
+# carry in full. Each was read for the files the shipped library is built
+# from: name as in third-party.tsv, a tab, and what the review found. A new
+# NOASSERTION component stops the build until it has a line here.
+libX11	jammy libx11-6 copyright: MIT/X11 permission notices only, no copyleft (reviewed for card #566)
+X11 protocol headers	x11proto-dev copyright: MIT and SGI-B-2.0 notices, headers only, no copyleft (card #566)
+libbsd	libbsd0 copyright: BSD-2/3/4-clause variants, ISC, Expat, Beerware and public domain, no copyleft (card #566)
+libmd	libmd0 copyright: BSD-2/3-clause, ISC, Beerware and public-domain digests, no copyleft (card #566)
+Fontconfig	libfontconfig1 copyright: MIT-style (HPND) permission notices and public domain, no copyleft (card #566)
+XZ Utils (liblzma)	liblzma5 copyright: liblzma is public domain (Files: *); its GPL-2+/LGPL-2.1+ stanzas cover xz's scripts and lib/getopt*, which the library does not contain (card #566)
+com_err (e2fsprogs)	libcom-err2 copyright: MIT S.I.P.B. permission notice (HPND-style), no copyleft (card #566)
+MIT Kerberos	libkrb5-3 copyright: MIT and BSD-style notices; the GPL-2+ text is an alternative some files offer next to their BSD terms (card #566)
+Cyrus SASL	libsasl2-2 copyright: BSD-4-clause (CMU) for the library, with OpenSSL/SSLeay, RSA-MD and MIT-style parts; its only GPL-3+ stanzas cover debian/* (packaging and saslfinger/gen-auth tools), not the library (card #566)

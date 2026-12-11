@@ -110,6 +110,18 @@ final class TwoFactorStore
         return $reserved;
     }
 
+    /**
+     * Gives back an attempt reserved with reserveChallengeAttempt() whose code was not checked
+     * (the subject turned out to be locked), so the challenge keeps it.
+     */
+    public function releaseChallengeAttempt(string $id): void
+    {
+        $this->db()->update('two_factor_challenges', ['attempts' => new Expression('attempts - 1')])
+            ->where('id', $id)
+            ->where('attempts', '>', 0)
+            ->run();
+    }
+
     /** After a wrong code: deletes the challenge once `$maximum` attempts were made; true while it is still usable. */
     public function challengeHasAttemptsLeft(string $id, int $maximum): bool
     {

@@ -925,6 +925,19 @@ def exposes_inspect_routes_exec_help_and_version_commands(context):
     code, stdout, stderr = run_pam(["--version"])
     _ok(code, stdout, stderr, "--version")
     ensure(text(stdout).startswith("pam "), text(stdout))
+    ensure(len(text(stdout).splitlines()) == 1, "--version printed more than the version: %r" % text(stdout))
+
+    # --verbose adds the license and where the install keeps the third-party
+    # notices (card #533); a build layout may not have them yet.
+    code, stdout, stderr = run_pam(["--version", "--verbose"])
+    _ok(code, stdout, stderr, "--version --verbose")
+    lines = text(stdout).splitlines()
+    ensure(len(lines) == 3 and lines[0].startswith("pam ") and lines[1] == "license: Apache-2.0", text(stdout))
+    notices = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(lib.BIN))), "share", "pam",
+                           "THIRD-PARTY-NOTICES")
+    expected = "third-party notices: " + notices
+    ensure(lines[2] == expected if os.access(notices, os.R_OK) else lines[2] == expected + " (missing from this install)",
+           "%r, expected the notices at %s" % (lines[2], notices))
 
 
 @test

@@ -44,7 +44,8 @@ case $(uname -s) in
             exit 69
         }
         deps=${DARWIN_DEPS:-${repository_root}/c/third_party/darwin-deps}
-        if [ ! -f "${deps}/lib/libnghttp2.a" ] || [ ! -f "${deps}/lib/libbrotlienc.a" ] || [ ! -f "${deps}/lib/libbrotlidec.a" ]; then
+        if [ ! -f "${deps}/lib/libnghttp2.a" ] || [ ! -f "${deps}/lib/libbrotlienc.a" ] || [ ! -f "${deps}/lib/libbrotlidec.a" ] ||
+            [ ! -f "${deps}/THIRD-PARTY-NOTICES" ]; then
             "${repository_root}/c/tools/build-darwin-deps.sh" "${deps}"
         fi
         exec make -C "${repository_root}/c" -j"${jobs}" \

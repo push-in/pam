@@ -14,6 +14,12 @@
 #     share/pam/runtime       the runtime prelude, catalog.json, ios-runtimes.json
 #     share/pam/native        the pinned PAM Native SDK (./pam-native checkout)
 #     share/pam/install.sh, share/pam/update-authority.json   self-update
+#     THIRD-PARTY-NOTICES     what the archive includes and its licenses (also
+#                             share/pam/, where `pam --version` points);
+#                             required with PAM_THIRD_PARTY_NOTICES=required
+#                             (scripts/build-release-linux.sh), left out of a
+#                             development build's archive that has none (a
+#                             bundle from a distribution's PHP with GPL code)
 #
 # <build-directory> is c/build (shared), c/build-static or c/build-pgo: the
 # layout `make` leaves there (with links into the checkout) is copied with
@@ -45,6 +51,15 @@ for required in lib etc share/pam/cli/bin/pam-cli.php share/pam/cli-text/catalog
         exit 66
     }
 done
+notices=
+if test -f "${build_directory}/share/pam/THIRD-PARTY-NOTICES"; then
+    notices=${build_directory}/share/pam/THIRD-PARTY-NOTICES
+elif test "${PAM_THIRD_PARTY_NOTICES:-optional}" = required; then
+    echo "The C build layout is incomplete (run make): ${build_directory}/share/pam/THIRD-PARTY-NOTICES" >&2
+    exit 66
+else
+    echo "package-runtime: warning: no THIRD-PARTY-NOTICES in ${build_directory}; a release archive needs one" >&2
+fi
 test -d pam-native/engine || test -d pam-native/native || {
     echo "Pam Native SDK source is missing from the release checkout (./pam-native)." >&2
     exit 66
@@ -86,7 +101,7 @@ for part in bin src schemas templates; do
 done
 cp -RL "${build_directory}/share/pam/cli-text" "${package_root}/share/pam/cli-text"
 cp -L "${build_directory}/share/pam/install.sh" "${build_directory}/share/pam/update-authority.json" \
-    "${package_root}/share/pam/"
+    ${notices:+"${notices}"} "${package_root}/share/pam/"
 # The cli-text files must stay newer than the PHP sources they were rendered
 # from (cli_text.c falls back to PHP otherwise): copy preserves nothing, so
 # touch them after the sources.
@@ -157,6 +172,7 @@ if find "${package_root}" ! -type f ! -type d -print -quit | grep -q .; then
 fi
 
 cp "${repository_root}/LICENSE" "${repository_root}/LICENSING.md" "${repository_root}/README.md" "${package_root}/"
+test -z "${notices}" || cp "${package_root}/share/pam/THIRD-PARTY-NOTICES" "${package_root}/THIRD-PARTY-NOTICES"
 tar -C "${output_directory}" -czf "${output_directory}/${package}.tar.gz" "${package}"
 (
     cd "${output_directory}"

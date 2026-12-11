@@ -18,6 +18,7 @@ use Nimbus\Session\Session;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestClient;
 use Nimbus\Testing\TestResponse;
+use Nimbus\Tests\View\RestoresErrorHandlers;
 use Nimbus\Validation\ValidationException;
 use Nimbus\View\Renderer;
 use Nimbus\View\ViewServiceProvider;
@@ -30,6 +31,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(Renderer::class)]
 final class WebFlowViewsTest extends TestCase
 {
+    use RestoresErrorHandlers;
+
     private MemorySessionStore $store;
 
     private CookieCodec $codec;

@@ -3,6 +3,7 @@
 # On Linux the shared PAM bundle provides both; macOS has no public copy.
 #
 #   c/tools/build-darwin-deps.sh [OUT]     # default c/third_party/darwin-deps
+# OUT also gets THIRD-PARTY-NOTICES for the two.
 #   CC=cc  ARCHS="arm64 x86_64"  (default: the host architecture)
 #
 # Pinned sources (sha256 checked). nghttp2 is the version of the vendored
@@ -31,11 +32,14 @@ fetch() { # url sha256 file
     test "$actual" = "$2" || { echo "checksum mismatch: $3" >&2; exit 1; }
 }
 
+# Saved under names that carry the version (scripts/third-party-notices.sh
+# reads it there).
 fetch "https://github.com/nghttp2/nghttp2/releases/download/v$NGHTTP2_VERSION/nghttp2-$NGHTTP2_VERSION.tar.xz" \
-    "$NGHTTP2_SHA256" nghttp2.tar.xz
-fetch "https://github.com/google/brotli/archive/refs/tags/v$BROTLI_VERSION.tar.gz" "$BROTLI_SHA256" brotli.tar.gz
-tar -xJf "$work/nghttp2.tar.xz" -C "$work"
-tar -xzf "$work/brotli.tar.gz" -C "$work"
+    "$NGHTTP2_SHA256" "nghttp2-$NGHTTP2_VERSION.tar.xz"
+fetch "https://github.com/google/brotli/archive/refs/tags/v$BROTLI_VERSION.tar.gz" "$BROTLI_SHA256" \
+    "brotli-$BROTLI_VERSION.tar.gz"
+tar -xJf "$work/nghttp2-$NGHTTP2_VERSION.tar.xz" -C "$work"
+tar -xzf "$work/brotli-$BROTLI_VERSION.tar.gz" -C "$work"
 nghttp2=$work/nghttp2-$NGHTTP2_VERSION
 brotli=$work/brotli-$BROTLI_VERSION
 
@@ -72,4 +76,10 @@ archive libbrotlidec "$brotli"/c/dec/*.c   # the edge unit test decodes
 cp -R "$brotli/c/include/brotli" "$OUT/include/"
 cp "$nghttp2"/lib/includes/nghttp2/*.h "$OUT/include/nghttp2/"
 printf 'nghttp2 %s\nbrotli %s\narchs %s\n' "$NGHTTP2_VERSION" "$BROTLI_VERSION" "$ARCHS" > "$OUT/BUILD-INFO"
+# Their THIRD-PARTY-NOTICES sections, while the sources are here; the macOS
+# packaging appends them (scripts/package-runtime-macos.sh).
+printf 'src %s\n' "nghttp2-$NGHTTP2_VERSION.tar.xz" "brotli-$BROTLI_VERSION.tar.gz" \
+    "a libnghttp2.a" "a libbrotlicommon.a" "a libbrotlienc.a" "a libbrotlidec.a" | sed 's/^src a /a /' > "$work/used.txt"
+"$here/../../scripts/third-party-notices.sh" --components "$here/third-party.tsv" --used "$work/used.txt" \
+    --sources "$work" --out "$OUT/THIRD-PARTY-NOTICES"
 echo "darwin deps in $OUT"
