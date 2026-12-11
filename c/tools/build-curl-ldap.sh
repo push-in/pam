@@ -63,7 +63,8 @@ esac
 # (27EDEAF22F3ABCEB50DB9A125CC908FDB71E12C2), libpsl by Tim Rühsen's
 # (1CB27DBC98614B2D5841646D08302DB6A2670428), OpenLDAP by the OpenLDAP
 # Project's (3CE269B5398BC8B785645E987F67D5FD1CE1CBCE), which also publishes
-# its SHA3-512.
+# its SHA3-512. A release fails while jammy publishes a newer curl revision
+# than CURL_UBUNTU (scripts/check-ubuntu-source-pins.py).
 CURL_VERSION=7.81.0
 CURL_UBUNTU=1ubuntu1.30
 CURL_SHA256=ac8e1087711084548d788ef18b9b732c8de887457b81f616fc681d1044b32f98
