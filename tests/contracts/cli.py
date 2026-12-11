@@ -163,6 +163,22 @@ def treats_an_explicit_zero_exit_as_success(context):
 
 
 @test
+def runtime_clients_keep_credentials_out_of_exception_traces(context):
+    # #350 (CWE-532): with zend.exception_ignore_args=0 (the engine default),
+    # error reporters and debug pages read getTrace()'s arguments. A failed
+    # Pam\Http\Client call must not put the URL (token in the path or the
+    # query), the headers or the body there, nor the Redis, NATS and PDO pool
+    # constructors their passwords and tokens.
+    code, stdout, stderr = run_pam([fixture("sensitive-trace.php")])
+    ensure(code == 0, "exit %d stdout=%s stderr=%s" % (code, text(stdout), text(stderr)))
+    report = json.loads(text(stdout).strip().splitlines()[-1])
+    for name, case in sorted(report["cases"].items()):
+        ensure(case["class"] != "none", "%s: the call was expected to fail" % name)
+        eq(case["leaked"], [], "%s: secrets in getTrace()" % name)
+        ensure(case["redacted"] > 0, "%s: no SensitiveParameterValue in the frames" % name)
+    eq(report["unmarked"], [], "credential parameters without #[\\SensitiveParameter]")
+
+@test
 def executes_a_php_script_given_with_dash_f(context):
     script = temporary_path("dash-f.php")
     context.defer(lambda: remove(script))
