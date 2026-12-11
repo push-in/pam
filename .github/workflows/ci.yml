@@ -123,6 +123,7 @@ jobs:
             tests.test_php_default_policy \
             tests.test_php_runtime_releases \
             tests.test_runtime_distribution_workflow \
+            tests.test_ubuntu_source_pins \
             tests.test_visual_workflows
       - name: Lint
         run: |
