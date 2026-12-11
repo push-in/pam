@@ -136,9 +136,12 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         release = (ROOT / ".github/workflows/release-build.yml").read_text(encoding="utf-8")
         self.assertIn(".github/scripts/install-c-build-deps.sh", release)
         toolchain = (ROOT / ".github/scripts/install-c-build-deps.sh").read_text(encoding="utf-8")
-        self.assertIn("timezonedb-2026.6.tgz", toolchain)
+        # timezonedb comes from its source repository at a release tag's
+        # commit (card #611); scripts/check-timezonedb-release.py checks the pin.
+        self.assertIn("timezonedb_version=2026.6\n", toolchain)
+        self.assertIn("timezonedb_commit=708cb99391c9d16990f83c1d12af9a1b5f5b7002\n", toolchain)
         self.assertIn(
-            "17241d407602c04083b27d469b9c3362558bdac5e62b5940ac3dfdc430686d00",
+            "timezonedb_sha256=77cd44d6cdfdb4316fc99bddd6efe625a0bbe0158d09f92c8855b7eba2d6e334\n",
             toolchain,
         )
         self.assertIn('"phpize${php}"', toolchain)
