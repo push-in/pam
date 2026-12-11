@@ -1,6 +1,6 @@
 # pushinbr/nimbus-socialite
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/autenticacao.md)
 
 OAuth 2 social login for Nimbus account routes, over league/oauth2-client.
 
@@ -14,8 +14,13 @@ Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application:
 
 ```bash
-pam composer require pushinbr/nimbus-socialite
+pam composer require pushinbr/nimbus-socialite pushinbr/nimbus-redis league/oauth2-google
 ```
+
+The package only suggests the other two, and the example needs both:
+`RedisOAuthStateStore` takes a `Nimbus\Redis\Connection` from `pushinbr/nimbus-redis`,
+and each login needs the `league/oauth2-client` provider package of its service
+(`league/oauth2-google` gives the `$google` below, `league/oauth2-github` the GitHub one).
 
 ```php
 $social = new SocialLogin(['google' => $google], new RedisOAuthStateStore($redis), $users, $tokens);
@@ -94,9 +99,7 @@ monorepo (`packages/nimbus-socialite`); `push-in/nimbus-socialite` is a read-onl
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-socialite
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-socialite
 ```
 
 ## License

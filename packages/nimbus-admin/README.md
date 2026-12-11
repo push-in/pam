@@ -1,6 +1,6 @@
 # pushinbr/nimbus-admin
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/admin.md)
 
 Server-rendered admin panel over Arcano entities for Nimbus.
 
@@ -34,9 +34,7 @@ monorepo (`packages/nimbus-admin`); `push-in/nimbus-admin` is a read-only split.
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-admin
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-admin
 ```
 
 ## License

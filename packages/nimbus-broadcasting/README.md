@@ -1,6 +1,6 @@
 # pushinbr/nimbus-broadcasting
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/eventos.md)
 
 Event broadcasting for Nimbus: PAM sockets, Pusher protocol (Pusher, Soketi, Reverb) and Redis drivers.
 
@@ -55,9 +55,7 @@ monorepo (`packages/nimbus-broadcasting`); `push-in/nimbus-broadcasting` is a re
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-broadcasting
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-broadcasting
 ```
 
 ## License

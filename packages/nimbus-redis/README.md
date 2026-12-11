@@ -1,6 +1,6 @@
 # pushinbr/nimbus-redis
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/redis.md)
 
 Redis connections and the Redis drivers of Nimbus: cache, locks, sessions, rate limits, idempotency, queue and scheduler lock.
 
@@ -30,9 +30,7 @@ monorepo (`packages/nimbus-redis`); `push-in/nimbus-redis` is a read-only split.
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-redis
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-redis
 ```
 
 ## License
