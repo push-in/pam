@@ -11,6 +11,11 @@ use Nimbus\Database\ArcanoDatabaseProvider;
 /**
  * A lock in the `scheduler_locks` table (see QueueTablesMigration): the primary
  * key lets exactly one insert win, and expired rows are cleared before trying.
+ *
+ * The Scheduler claims each minute of each task under its own key and never
+ * releases it, so an expired row is rarely tried again: at most once a minute,
+ * acquire() also clears the expired rows of every key, which keeps the table
+ * at about an hour of claims per task.
  */
 final class DatabaseSchedulerLock implements SchedulerLock
 {
@@ -21,6 +26,9 @@ final class DatabaseSchedulerLock implements SchedulerLock
 
     /** @var \Closure(): int */
     private readonly \Closure $clock;
+
+    /** When this instance last cleared the expired rows of every key. */
+    private ?int $prunedAt = null;
 
     /** @param (\Closure(): int)|null $clock Seconds since the epoch; defaults to time(). */
     public function __construct(
@@ -38,7 +46,13 @@ final class DatabaseSchedulerLock implements SchedulerLock
         }
         $db = $this->db();
         $now = ($this->clock)();
-        $db->delete(self::TABLE)->where('name', $key)->where('expires_at', '<=', $now)->run();
+        $expired = $db->delete(self::TABLE)->where('expires_at', '<=', $now);
+        if ($this->prunedAt === null || $now - $this->prunedAt >= 60 || $now < $this->prunedAt) {
+            $this->prunedAt = $now;
+        } else {
+            $expired->where('name', $key);
+        }
+        $expired->run();
         $token = bin2hex(random_bytes(16));
         try {
             $db->insert(self::TABLE)->values([
