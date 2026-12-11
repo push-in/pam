@@ -9,6 +9,7 @@ use Nimbus\Session\MemorySessionStore;
 use Nimbus\Session\Session;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestClient;
+use Nimbus\Tests\View\RestoresErrorHandlers;
 use Nimbus\Translation\TranslationServiceProvider;
 use Nimbus\View\ViewFactory;
 use Nimbus\View\ViewServiceProvider;
@@ -18,6 +19,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(ViewServiceProvider::class)]
 final class TranslatedViewsTest extends TestCase
 {
+    use RestoresErrorHandlers;
+
     public function testLangDirectiveAndHelpersInViews(): void
     {
         $app = new App(discoverPackages: false);

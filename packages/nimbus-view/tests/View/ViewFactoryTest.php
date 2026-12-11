@@ -30,6 +30,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(Loop::class)]
 final class ViewFactoryTest extends TestCase
 {
+    use RestoresErrorHandlers;
+
     private const string COMPONENTS = 'Nimbus\\Tests\\Fixtures\\ViewComponents';
 
     private ViewFactory $views;
