@@ -184,6 +184,7 @@ Regras disponíveis:
 - Como no Laravel, campos ausentes ou com string vazia só passam pelas regras implícitas (`required*`, `present`, `accepted`), e a primeira falha de uma regra implícita encerra as regras do campo.
 - `integer`, `numeric` e `boolean` aceitam os valores em string da query e do formulário (`"24"`, `"1"`) e `validated()` devolve o tipo PHP (`24`, `true`). O Laravel devolve a string.
 - As mensagens são as padrão do Laravel em inglês; `messages()` troca por `campo.regra`, `campo` ou `regra` (com curinga), com `:attribute`, `:value`, `:min`, `:max`, `:size`, `:values`, `:other`, `:date` e `:format`. `attributes()` dá o nome exibido em `:attribute`.
+- `$request->dto(MinhaDto::class)` monta um objeto com os dados validados. Os parâmetros do construtor são casados pelo nome: `$expiresInDays` lê a chave `expiresInDays` ou, se ela não veio, `expires_in_days`. Num parâmetro promovido, `#[Field('chave')]` escolhe a chave. Uma classe sem parâmetros no construtor recebe as propriedades públicas pela mesma regra, e propriedade `readonly` nesse caso é recusada. Um valor obrigatório ausente lança `InvalidArgumentException` com as chaves procuradas.
 - `exists` e `unique` contam linhas na conexão do Arcano (`conexao.tabela` escolhe a conexão). O `ArcanoServiceProvider` registra o verificador; fora dele, chame `Validator::usePresenceVerifier()`.
 
 Fora de um request, `Validator::make($dados, $regras, $mensagens)->validate()` devolve os dados validados ou lança `ValidationException`; `fails()` e `errors()` não lançam.
