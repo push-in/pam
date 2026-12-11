@@ -1,5 +1,62 @@
 # Changelog
 
+## 2.2.34 - 2026-12-11
+
+This release changes what the release archives contain. Both Linux targets build GD and its AVIF
+codecs from pinned sources, which replaces Ubuntu jammy's libavif, libaom and dav1d (their CVE
+fixes ship only through Ubuntu Pro) and drops libheif and its codecs. The Linux archives no longer
+contain GPL code, and every archive, Linux and macOS, ships `THIRD-PARTY-NOTICES` with the
+license text of each bundled component. PHP code sees no change except that
+`imagetruecolortopalette()` can pick slightly different colors.
+
+- **Security:** GD is built from source on both Linux targets: libgd from Ubuntu's 2.3.3-17ubuntu2
+  source package (its patch series, CVE-2026-9672 included) without HEIF, and AVIF through
+  libavif 1.4.2 with libaom 3.15.3 (encoder) and dav1d 1.5.5 (decoder), all pinned by SHA-256 in
+  the new `c/tools/build-gd.sh`. jammy's libavif 0.9.3 (CVE-2025-48174, CVE-2025-48175), libaom
+  3.3.0 (5 encoder CVEs) and dav1d 0.9.2 get fixes only through Ubuntu Pro. `lib/` ships one
+  `libavif.so.16`, with the codecs inside and only libc and libm as dependencies, instead of
+  `libavif.so.13`, `libaom.so.3`, `libdav1d.so.5`, `libgav1.so.0`, `libyuv.so.0` and 14
+  `libabsl_*`. On x86_64, `pam` still loads it on the first AVIF call. On aarch64, the shared
+  bundle replaces packages.sury.org's `libgd.so.3` with this one (same 250 exported symbols, so
+  PHP's `gd.so` loads it unchanged) and so also drops libheif, libde265, libx265 and libnuma:
+  11.5 MB of `lib/` become 7.8 MB.
+- **Security:** the Linux x86_64 release no longer ships libheif and its codecs (`libheif.so.1`,
+  `libde265.so.0`, `libx265.so.199`, `libnuma.so.1`; 17 MB of `lib/`). PHP has no HEIF function,
+  so libgd's HEIF code was never linked into the static engine and nothing loaded them, but they
+  sat in every installation with Ubuntu jammy's versions, whose security fixes (10 for libheif,
+  14 for libde265) ship only through Ubuntu Pro. `c/src/static_lazy.c` drops its `heif_*`
+  trampolines: should a PHP release start calling libgd's HEIF code, the link fails instead of
+  `pam` aborting on a missing library. AVIF is unchanged (`imageavif()`,
+  `imagecreatefromavif()`, `imagecreatefromstring()`).
+- **Changed:** the Linux release archives no longer contain GPL code. The x86_64 engine linked
+  libimagequant (GPL-3.0-or-later) through libgd, and the aarch64 `lib/` shipped
+  `libimagequant.so.0`, `libtiff.so.5` and `libjbig.so.0` (jbigkit, GPL-2.0-or-later), inside an
+  archive licensed as Apache-2.0. libgd is now built without libimagequant and without TIFF:
+  `imagetruecolortopalette()` uses libgd's own quantizer, so palette images can pick slightly
+  different colors than before, and nothing else changes for PHP code (ext/gd has no TIFF
+  function, and `gd_info()` keeps the same keys). The x86_64 link also drops libtiff, jbigkit,
+  libdeflate, libgomp, libgcrypt, libgpg-error and libkeyutils, which it listed but never used.
+  The build now refuses a GPL or AGPL component, an LGPL one linked into the static engine
+  unless `c/tools/third-party-static-lgpl.tsv` names it with its reason (PHP's own libbcmath
+  and libmbfl are there), any SPDX term outside the reviewed allow list, and `NOASSERTION`
+  unless `c/tools/third-party-noassertion.tsv` records what the package's copyright file says. `THIRD-PARTY-NOTICES`
+  and `LICENSING.md` list the GPL components of the Linux archives up to 2.2.33 (libimagequant
+  2.17.0, JBIG-KIT 2.1 and x265 3.5, as Ubuntu 22.04 built them), with their source packages.
+- Every release archive (Linux and macOS) ships `THIRD-PARTY-NOTICES`, at its root and in
+  `share/pam/`: each bundled component (PHP, OpenSSL, PCRE2, ICU, libcurl, the GD image chain,
+  the Ubuntu libraries linked into the static engine or shipped in `lib/`, the compiler's runtime
+  and the vendored nghttp2/nghttp3/ngtcp2) with its version, SPDX license expression and license
+  text. PHP's section carries its `README.REDIST.BINS`, and the libraries PHP's source bundles
+  under a license of their own (the Zend Engine, TSRM, timelib, Lexbor, uriparser, libmagic, IR,
+  libavifinfo, Boost.Context's assembly, libbcmath and libmbfl) have sections of their own. PHP's license asks for its notice in every redistribution, and OpenSSL's, PCRE2's and the
+  BSD-licensed libraries' licenses ask for their text next to the binary; until now the archive
+  had only PAM's own `LICENSE`. The build writes the file from `c/tools/third-party.tsv` and
+  fails on anything it uses that the list does not cover, or when git cannot list the vendored
+  code. A development archive of `scripts/package-runtime.sh` (on a bundle from a distribution's
+  PHP, whose GPL code the gate refuses) may lack the file; the release build requires it.
+  `pam --version --verbose` prints the license and where the installed notices are;
+  `pam --version` is unchanged.
+
 ## 2.2.33 - 2026-12-10
 
 This release closes four security gaps in long-running workers: a Laravel application served by
