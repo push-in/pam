@@ -3,6 +3,25 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
+## 0.8.12 - 2026-12-11
+
+### Added
+
+- `Nimbus\Console\Command` accepts Laravel's `protected $aliases = ['name', ...]`: other names
+  the command answers to, listed next to its name.
+
+### Fixed
+
+- `bin/nimbus list` shows `migrate:status` and `migrate:rollback` again with symfony/console
+  8.2, which collapses the commands below a registered command's name into that command's line.
+  The migrate command is now named `migrate:run`, with `migrate` as its alias: `bin/nimbus
+  migrate [--force]`, `Kernel::call('migrate')` and scheduled `migrate` tasks work as before.
+- `DatabaseSchedulerLock` no longer grows `scheduler_locks` forever. The scheduler claims each
+  minute of each task under its own key and never releases it, and `acquire()` only cleared the
+  expired row of the key it tried, so every claim stayed (an `everyMinute()` task left 1,440 rows
+  a day). At most once a minute per process, `acquire()` now clears the expired rows of every
+  key, which keeps the table at about an hour of claims per task. Live locks are untouched.
+
 ## 0.8.11 - 2026-12-11
 
 ### Fixed
