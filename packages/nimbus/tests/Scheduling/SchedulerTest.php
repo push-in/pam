@@ -240,6 +240,25 @@ final class SchedulerTest extends TestCase
         }
     }
 
+    public function testAnExpiredLockIsFreeAgainBetweenTwoClearings(): void
+    {
+        if (!class_exists(ORM::class)) {
+            self::markTestSkipped('pushinbr/arcano is not installed.');
+        }
+        $database = QueueDatabase::create();
+        try {
+            $lock = new DatabaseSchedulerLock($database->databases, clock: $this->clock());
+            // The first acquire() clears every key; the next ones within the minute only their own.
+            self::assertTrue($lock->acquire('task', 10));
+            $this->now += 20;
+
+            self::assertTrue($lock->acquire('task', 10), 'An expired lock of the same key is free at once.');
+            self::assertSame(1, $this->rows($database));
+        } finally {
+            $database->drop();
+        }
+    }
+
     private function rows(QueueDatabase $database): int
     {
         return count($database->databases->database()->select()->from('scheduler_locks')->fetchAll());
