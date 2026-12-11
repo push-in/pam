@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -159,6 +160,47 @@ class UbuntuSourcePinsTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 2)
         self.assertIn("c/tools/build-curl-ldap.sh must set CURL_UBUNTU= once, found 0", result.stderr)
+
+    def test_apt_indexes_keep_only_the_ubuntu_packages_and_sources_indexes(self) -> None:
+        module = load_script()
+        lists = "/var/lib/apt/lists/"
+        files = {
+            lists + "jammy-security_Packages.lz4": (FIXTURES / "jammy-updates.Packages").read_text(encoding="utf-8"),
+            # A third-party repository (the PHP PPA setup-php adds) and a
+            # non-package index publish a newer curl: neither may count.
+            lists + "ppa_Packages.lz4": "Package: curl\nVersion: 7.88.1-1ppa1\n",
+            lists + "jammy-security_Translation-en.lz4": "Package: curl\nVersion: 7.99.0-1\n",
+        }
+        listing = "".join(
+            f"{identifier}\t{origin}\t{suite}\t{lists}{name}\n"
+            for identifier, origin, suite, name in (
+                ("Packages", "Ubuntu", "jammy-security", "jammy-security_Packages.lz4"),
+                ("Packages", "LP-PPA-ondrej-php", "jammy", "ppa_Packages.lz4"),
+                ("Translations", "Ubuntu", "jammy-security", "jammy-security_Translation-en.lz4"),
+            )
+        )
+        calls = []
+
+        def fake_run(command, **options):
+            calls.append(command)
+            if command[0] == "apt-get":
+                return subprocess.CompletedProcess(command, 0, stdout=listing)
+            if command[:2] == [module.APT_HELPER, "cat-file"] and command[2] in files:
+                return subprocess.CompletedProcess(command, 0, stdout=files[command[2]])
+            raise subprocess.CalledProcessError(100, command)
+
+        with unittest.mock.patch.object(module.subprocess, "run", fake_run):
+            found = module.apt_indexes()
+
+        self.assertEqual([suite for suite, _ in found], ["jammy-security"])
+        self.assertEqual(module.source_versions(found[0][1])["curl"], {"7.81.0-1ubuntu1.30"})
+        self.assertEqual([command[2] for command in calls[1:]], [lists + "jammy-security_Packages.lz4"])
+
+        # An index apt lists but cannot read stops the check (exit 2), never "current".
+        del files[lists + "jammy-security_Packages.lz4"]
+        with unittest.mock.patch.object(module.subprocess, "run", fake_run):
+            with self.assertRaisesRegex(module.CheckError, "cannot read /var/lib/apt/lists/jammy-security_Packages.lz4"):
+                module.apt_indexes()
 
     def test_every_ubuntu_source_pin_of_the_build_is_checked(self) -> None:
         module = load_script()
