@@ -86,32 +86,6 @@ desconexão, limites de resposta, downloads `Range` e `HEAD`. As classes de
 integração pertencem ao binário; nenhum fork ou pacote `pam/laravel` substitui
 código do framework.
 
-### Advisories do Laravel com faixa por branch (desde 2026-12-02)
-
-O `laravel/framework` publica um advisory por correção com a versão corrigida
-de cada branch unida por `|` (`<12.76.0|<13.46.0`). O Composer lê isso como uma
-faixa aberta só (`<13.46.0`), e a 12.76.0, que já traz a correção, casa com 31
-advisories. Dois advisories mais antigos casam com toda versão:
-GHSA-5wcm-3v2w-8362 (PKSA-4hy6-m98j-dz9f, `>=12.45.0|<13.27.0`, corrigido na
-13.27.0) e GHSA-78fx-h6xr-vch4 (PKSA-8qx3-n5y5-vvnd, `<11.44.1|>=12|<12.1.1`,
-corrigido na 12.1.1). Enquanto isso valer, o CI contorna assim:
-
-- os locks commitados (`compat/laravel-smoke`) e o `packages/octane` ignoram só
-  esses 2 IDs em `config.audit.ignore`, com o motivo; todo outro advisory
-  reprova o `composer audit`;
-- os jobs que resolvem dependências na hora (matriz do `octane.yml` e do
-  `laravel-compatibility.yml`, fixture do smoke do Octane, readiness e o smoke
-  da release do Octane) rodam com `COMPOSER_NO_BLOCKING=1`; sem isso, o Composer
-  2.9+ recusa todo `laravel/framework ^12`;
-- a matriz do `octane.yml` audita com `compat/composer-audit-resolved.py`: todo
-  advisory reprova, menos os do `laravel/framework`, que passa a ter de ser a
-  versão mais nova do seu major.
-
-Tire o contorno quando o Packagist mostrar uma faixa por branch nos advisories
-do Laravel (`>=12.0.0,<12.76.0|>=13.0.0,<13.46.0`): apague o `env`, o script, o
-teste `tests/test_composer_audit_resolved.py` e os 2 IDs, e confira que
-`composer audit` passa na 12.x e na 13.x mais novas.
-
 ## Event loops de terceiros
 
 Amp 3 usa Revolt. Quando um Future de terceiro suspende a Fiber raiz sem um

@@ -7,7 +7,6 @@ on:
       - main
     paths:
       - 'packages/octane/**'
-      - 'compat/composer-audit-resolved.py'
       - 'runtime/**'
       - 'c/**'
       - 'native/**'
@@ -16,7 +15,6 @@ on:
   pull_request:
     paths:
       - 'packages/octane/**'
-      - 'compat/composer-audit-resolved.py'
       - 'runtime/**'
       - 'c/**'
       - 'native/**'
@@ -37,14 +35,6 @@ jobs:
     defaults:
       run:
         working-directory: packages/octane
-    # Laravel publishes one advisory per fix with each branch's fixed release joined
-    # by `|` (`<12.76.0|<13.46.0`, since 2026-12-02), and Composer reads that as one
-    # open range; GHSA-5wcm-3v2w-8362 and GHSA-78fx-h6xr-vch4 match every release.
-    # Blocking would refuse every laravel/framework, so graphs resolved here turn it
-    # off; audits stay (compat/composer-audit-resolved.py). Remove when Packagist
-    # lists one range per branch: docs/compatibility.md.
-    env:
-      COMPOSER_NO_BLOCKING: '1'
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -72,9 +62,15 @@ jobs:
       - run: composer update --prefer-dist --no-interaction --no-progress
       - run: composer verify
       - name: Audit resolved dependencies
-        # Every advisory fails, except that laravel/framework must instead be the
-        # newest release of its major line (see the note on env above).
-        run: python3 ../../compat/composer-audit-resolved.py --locked
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if composer audit --no-interaction; then
+              exit 0
+            fi
+            test "${attempt}" -lt 3 || exit 1
+            echo "Composer advisory audit attempt ${attempt} failed; retrying."
+          done
 
   native-bridge:
     name: Native PAM ↔ Octane smoke
@@ -97,13 +93,9 @@ jobs:
         run: composer install --no-interaction --prefer-dist
       - name: Preflight Laravel fixture dependencies
         working-directory: packages/octane/tests/Fixtures/laravel
-        env:
-          COMPOSER_NO_BLOCKING: '1'   # see the note on the test job
         run: composer install --dry-run --no-interaction --prefer-dist
       - name: Install Laravel fixture dependencies
         working-directory: packages/octane/tests/Fixtures/laravel
-        env:
-          COMPOSER_NO_BLOCKING: '1'   # see the note on the test job
         run: composer install --no-interaction --prefer-dist
       - name: Preflight native fixture dependencies
         working-directory: compat/composer-smoke
