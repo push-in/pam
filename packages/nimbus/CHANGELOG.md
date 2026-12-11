@@ -3,7 +3,14 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
-## Unreleased
+## 0.8.11 - 2026-12-11
+
+### Fixed
+
+- `Nimbus\Testing\TestCase` pops the error handlers that booting the application pushed (as
+  `pushinbr/nimbus-view` does for template warnings) after each test. PHPUnit 11 restores the
+  handler stack it saw before every test and reported each such test as risky ("did not remove
+  its own error handlers").
 
 ## 0.8.10 - 2026-12-10
 
