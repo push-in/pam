@@ -23,6 +23,7 @@
 #include "hooks.h"
 #include "jsondom.h"
 #include "loop.h"
+#include "traceparent.h"
 
 enum {
     F_LABEL_BYPASS = 1u << 0, /* add X-Pam-Cache: BYPASS */
@@ -37,7 +38,6 @@ enum {
 edge_cache *edge_worker_cache;
 
 static edge_key request_key;
-static uint64_t edge_sequence;
 static pamc_header_view *out_views;
 static size_t out_capacity;
 static pamc_response_head out_head;
@@ -125,27 +125,6 @@ static bool reserve_views(size_t count)
     return true;
 }
 
-static void make_traceparent(const pamc_request_input *in, char *out, size_t size)
-{
-    const pamc_header_view *incoming = edge_header_first(&(edge_headers) {in->headers, in->header_count}, "traceparent");
-    uint64_t millis = edge_realtime_ns() / 1000000u;
-    uint64_t span = ((millis << 17) | (millis >> 47)) ^ (edge_sequence * 0x9e3779b97f4a7c15ull);
-    bool valid = incoming != NULL && incoming->value_length == 55 && incoming->value[2] == '-' && incoming->value[35] == '-'
-        && incoming->value[52] == '-';
-    for (size_t i = 0; valid && i < 55; i++) {
-        char c = incoming->value[i];
-        valid = c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    }
-    if (valid) {
-        snprintf(out, size, "%.2s-%.32s-%016llx-%.2s", incoming->value, incoming->value + 3, (unsigned long long) span,
-                 incoming->value + 53);
-        return;
-    }
-    uint64_t low = ((uint64_t) getpid() << 32) ^ edge_sequence;
-    snprintf(out, size, "00-%016llx%016llx-%016llx-01", (unsigned long long) millis, (unsigned long long) low,
-             (unsigned long long) span);
-}
-
 static bool valid_request_id(const char *value, size_t length)
 {
     if (length == 0 || length > 128) {
@@ -164,7 +143,6 @@ static bool valid_request_id(const char *value, size_t length)
 /* Identity of a request answered here (PHP requests get it from request.c). */
 static void edge_identity(pamc_request_input *in)
 {
-    edge_sequence++;
     const pamc_header_view *id = edge_header_first(&(edge_headers) {in->headers, in->header_count}, "x-request-id");
     if (id != NULL && valid_request_id(id->value, id->value_length)) {
         memcpy(in->request_id, id->value, id->value_length);
@@ -172,7 +150,9 @@ static void edge_identity(pamc_request_input *in)
     } else {
         pamc_request_new_id(in->request_id, sizeof in->request_id);
     }
-    make_traceparent(in, in->traceparent, sizeof in->traceparent);
+    const pamc_header_view *incoming = edge_header_first(&(edge_headers) {in->headers, in->header_count}, "traceparent");
+    pamc_traceparent_make(in->traceparent, sizeof in->traceparent, incoming != NULL ? incoming->value : NULL,
+                          incoming != NULL ? incoming->value_length : 0);
 }
 
 /* Answers with a complete response built here. `owned` (malloc) is handed over. */
@@ -1043,9 +1023,8 @@ static void observe(const pamc_request_input *in, int status, uint64_t duration_
                 span.flags = (uint8_t) flags;
                 edge_headers headers = request_headers(in);
                 const pamc_header_view *incoming = edge_header_first(&headers, "traceparent");
-                if (incoming != NULL && incoming->value_length == 55 && incoming->value[2] == '-' && incoming->value[35] == '-'
-                    && incoming->value[52] == '-' && memcmp(incoming->value, "00", 2) == 0) {
-                    memcpy(span.parent_span_id, incoming->value + 36, 16);
+                if (incoming != NULL && pamc_traceparent_valid(incoming->value, incoming->value_length)) {
+                    memcpy(span.parent_span_id, incoming->value + 36, 16); /* the trace this span continues */
                 }
                 snprintf(span.method, sizeof span.method, "%.*s", (int) in->method_length, in->method);
                 if (route != NULL) {
@@ -1156,7 +1135,9 @@ static const pamc_response_head *edge_response_head(const pamc_request_input *in
         if (telemetry) {
             snprintf(out_request_id, sizeof out_request_id, "%s", in->request_id);
             out_views[count++] = (pamc_header_view) {"x-request-id", 12, out_request_id, strlen(out_request_id)};
-            out_views[count++] = (pamc_header_view) {"traceparent", 11, in->traceparent, strlen(in->traceparent)};
+            if (in->traceparent[0] != '\0') {
+                out_views[count++] = (pamc_header_view) {"traceparent", 11, in->traceparent, strlen(in->traceparent)};
+            }
             int n = snprintf(out_server_timing, sizeof out_server_timing, "pam;dur=%.3f", (double) duration_us / 1000.0);
             out_views[count++] = (pamc_header_view) {"server-timing", 13, out_server_timing, (size_t) n};
         }

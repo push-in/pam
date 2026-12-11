@@ -615,6 +615,14 @@ um span ID servidor distinto. Valores malformados, em maiúsculas, com IDs
 zerados ou versões desconhecidas não são continuados, evitando representar o
 cliente e o servidor como o mesmo span.
 
+Trace IDs novos e span IDs vêm de `getrandom(2)` a cada request, sem relógio, PID
+ou contador, e um trace novo sai com os flags `03` (amostrado e aleatório, nível 2
+da W3C Trace Context). Por isso a amostragem por razão no trace ID
+(`OTEL_TRACES_SAMPLER=traceidratio`, o `probabilistic_sampler` do Collector)
+recebe a taxa configurada, e réplicas com o mesmo PID não geram o mesmo trace.
+Se o sistema não tiver bytes aleatórios, a request sai sem `traceparent` gerado
+e o runtime avisa uma vez no stderr.
+
 ### Exportação OTLP/HTTP JSON
 
 O runtime exporta spans HTTP diretamente para collectors OpenTelemetry quando

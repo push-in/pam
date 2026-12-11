@@ -11,13 +11,13 @@ BROTLI_LIBDIR ?= /usr/lib/$(shell $(CC) -dumpmachine)
 BROTLI_STATIC ?= $(wildcard $(BROTLI_LIBDIR)/libbrotlienc.a) $(wildcard $(BROTLI_LIBDIR)/libbrotlicommon.a)
 EXTRA_LIBS += -l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(BROTLI_STATIC)
 
-# C unit tests of the page cache, policy, client address and OTLP payload.
+# C unit tests of the page cache, policy, client address, OTLP payload and traceparent.
 EDGE_TEST_SOURCES := tests/edge_test.c src/edge_util.c src/edge_cache_policy.c src/edge_cache.c src/edge_compress.c \
-                     src/edge_net.c src/edge_otlp.c src/jsondom.c
+                     src/edge_net.c src/edge_otlp.c src/jsondom.c src/traceparent.c
 edge-test: $(BUILD)/edge_test
 	$(BUILD)/edge_test
 
-$(BUILD)/edge_test: $(EDGE_TEST_SOURCES) src/edge.h
+$(BUILD)/edge_test: $(EDGE_TEST_SOURCES) src/edge.h src/traceparent.h
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(EDGE_TEST_SOURCES) $(TEST_COMPAT) -o $@ $(LDFLAGS) \
 		$(TEST_SSL) $(TEST_ZLIB) $(wildcard $(BROTLI_LIBDIR)/libbrotlidec.a) $(BROTLI_STATIC) \

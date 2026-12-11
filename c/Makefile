@@ -19,7 +19,7 @@ LDFLAGS += -Wl,-O1 -Wl,--as-needed -Wl,-rpath,'$$ORIGIN/../lib'
 
 BUILD := build
 OBJ := $(BUILD)/obj
-SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c hooks.c install_root.c
+SOURCES := main.c runtime.c server.c json.c jsondom.c loop.c request.c http1.c ops.c cluster.c hooks.c install_root.c traceparent.c
 # Link inputs of the C unit tests (mk/*.mk): OpenSSL, libcrypto and zlib from
 # PHP_DIST; mk/darwin.inc swaps them for the SDK's static OpenSSL, the system
 # zlib and the Darwin layer (TEST_COMPAT).

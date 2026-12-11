@@ -16,6 +16,7 @@
 #include "request.h"
 #include "control.h"
 #include "hooks.h"
+#include "traceparent.h"
 
 #define MAX_PARKED_FDS 16
 #define MAX_RESPONSE_HEADERS 256
@@ -1294,26 +1295,6 @@ static char *encode_headers(const pamc_header_view *headers, size_t count, size_
     return out;
 }
 
-static void make_traceparent(char *out, size_t size, const char *incoming, size_t incoming_length)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    uint64_t millis = (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
-    uint64_t span = ((millis << 17) | (millis >> 47)) ^ sequence;
-    bool valid = incoming != NULL && incoming_length == 55 && incoming[2] == '-' && incoming[35] == '-' && incoming[52] == '-';
-    for (size_t i = 0; valid && i < 55; i++) {
-        char c = incoming[i];
-        valid = c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    }
-    if (valid) {
-        snprintf(out, size, "%.2s-%.32s-%016llx-%.2s", incoming, incoming + 3, (unsigned long long) span, incoming + 53);
-        return;
-    }
-    uint64_t low = ((uint64_t) process_id << 32) ^ sequence;
-    snprintf(out, size, "00-%016llx%016llx-%016llx-01", (unsigned long long) millis, (unsigned long long) low,
-             (unsigned long long) span);
-}
-
 static bool valid_request_id(const char *value, size_t length)
 {
     if (length == 0 || length > 128) {
@@ -1348,7 +1329,7 @@ void pamc_request_identify(pamc_request_input *in)
         memcpy(in->request_id, public_id, public_id_length);
         in->request_id[public_id_length] = '\0';
     }
-    make_traceparent(in->traceparent, sizeof in->traceparent, incoming_trace, incoming_trace_length);
+    pamc_traceparent_make(in->traceparent, sizeof in->traceparent, incoming_trace, incoming_trace_length);
 }
 
 const char *pamc_status_reason(int status)
@@ -1661,7 +1642,7 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
         }
     }
     char traceparent[64];
-    make_traceparent(traceparent, sizeof traceparent, incoming_trace, incoming_trace_length);
+    pamc_traceparent_make(traceparent, sizeof traceparent, incoming_trace, incoming_trace_length);
     {
         /* identity for the hooks (telemetry headers, access log, OTLP) */
         const char *id = public_id != NULL ? public_id : r->id;
