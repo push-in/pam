@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.2.35 - 2026-12-11
+
+- Runtime: `pam start --workers N` on macOS no longer fails to boot, now and then, with
+  `cannot adopt the listener … (reply: Protocol error)` and `PAM-E004 … exited before readiness`
+  after the post-boot zygote fell back to pre-boot forking. The master sent a worker's first spawn
+  command while the zygote was still booting; a zygote that falls back exits without reading it,
+  and the worker channel left in flight there could take the channel of the next worker with it
+  in the Darwin kernel, which then read end-of-file instead of its listener. The master now waits
+  for the zygote to boot or fall back before the first spawn. A worker that still reads
+  end-of-file there exits with status 75, and the master starts it again (twice per generation at
+  most) instead of failing the boot or the reload.
+- **Security:** the runtime rate limit (`rateLimitPerSecond`) keys an IPv6 client by its network, a /56 by
+  default (`rateLimitIpv6Prefix`, 32 to 128; 128 keeps one bucket per address), so all the
+  addresses of one customer network share a bucket as an IPv4 client does. IPv4 addresses written
+  as IPv6 (`::ffff:a.b.c.d`, `64:ff9b::a.b.c.d`) count as the IPv4 client. When the table of
+  65,536 clients per worker is full, the client seen least recently makes room for the new one.
+  `$_SERVER['REMOTE_ADDR']` still has the full address. The idle sweep now visits only expired
+  clients.
+  Deployments where unrelated users share a /56 can set `rateLimitIpv6Prefix` to 64 or 128 (see
+  `docs/production.md`). The limiter stays off by default.
+
 ## 2.2.34 - 2026-12-11
 
 This release changes what the release archives contain. Both Linux targets build GD and its AVIF
