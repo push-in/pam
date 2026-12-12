@@ -1,7 +1,10 @@
 # Changelog
 
-## 2.2.36 - 2026-12-12
+## 2.2.37 - 2026-12-12
 
+- Ecosystem: the catalog lists `pushinbr/pam-native-credentials` (Android Restore Credentials),
+  so the ecosystem certification covers it. The 2.2.36 release build stopped because the plugin
+  had a release and was not in the catalog yet.
 - **Changed:** the Linux x86_64 engine builds libcurl (Ubuntu's 7.81.0 source package, the same
   release as before) and OpenLDAP's client (2.6.16) from source on its OpenSSL, with libssh2 and
   libpsl, instead of linking Ubuntu's archives. Those linked eight LGPL libraries into the
@@ -22,6 +25,11 @@
   (curl and libxslt) against jammy-security and jammy-updates, and a release cannot go out while
   Ubuntu has already shipped a newer revision of either, so a security fix in those packages no
   longer waits for someone to notice it.
+
+## 2.2.36 - 2026-12-12
+
+- Not published: superseded by 2.2.37, which ships these changes. The `v2.2.36` tag stays, but its
+  release build stopped at the ecosystem inventory check and published no binaries.
 
 ## 2.2.35 - 2026-12-11
 
