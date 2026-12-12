@@ -4,7 +4,29 @@ All notable changes to `pushinbr/nimbus-notifications-webhook` are documented he
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
-## Unreleased
+## 0.8.2 - 2026-12-12
+
+### Security
+
+- `WebhookMessage::event()` refuses an event with CR, LF or NUL (`InvalidArgumentException`): the
+  event goes out in the `Nimbus-Event` header, and with `CurlHttpClient` a line break in it added a
+  header the signature does not cover. A queued payload whose event or header the request refuses
+  is now a permanent delivery failure (dead letter) on every transport, instead of a header
+  injection on curl and an uncaught exception on the PAM client.
+
+### Fixed
+
+- An application header (`WebhookMessage::header()`) that names one of the channel's headers in
+  another case no longer goes out next to it: `content-type` or `nimbus-signature` reached the
+  receiver twice (a receiver that joins repeated fields then refused the true signature), and
+  `Content-Length` replaced curl's, so the receiver read part of the body. Header names are compared
+  without case (RFC 9110); the channel's headers and the transport's (`Content-Length`, `Host`,
+  `Transfer-Encoding`, `Connection`) win, and setting a header again in another case replaces it.
+
+### Changed
+
+- Requires `pushinbr/nimbus` ^0.8.14, whose `HttpRequest` refuses the header values the channel
+  dead-letters. With an older nimbus, a queued payload with a line break still reached curl.
 
 ## 0.8.1 - 2026-12-10
 
