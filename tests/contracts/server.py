@@ -1595,3 +1595,60 @@ def answers_http2_limit_and_timeout_errors_like_http1(context):
     eq(exchange([("x-t-%d" % i, "v") for i in range(17)]),
        ("431", json_type, '{"error":"Request Header Fields Too Large","message":"request headers exceed the configured limit"}'),
        "HTTP/2 431")
+
+
+@test
+def psr_responses_never_split_the_response_head(context):
+    # Board #637: a PSR-7 implementation that validates nothing (the fixture's
+    # LenientResponse) used to get its header names and values written as
+    # given, so "X-A\r\nSet-Cookie: ..." as a name injected a cookie. The
+    # runtime now answers 500 to a status outside 100-599, a header name
+    # that is not a token and a value with CR, LF or NUL, like Pam\Http\Response.
+    require_vendor()
+    port = free_port()
+    proc = Proc([lib.BIN, fixture("psr_lenient_response.php")], env={"PAM_TEST_PORT": str(port)},
+                log_name="psr-lenient")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        except OSError:
+            if proc.exited() or time.monotonic() > deadline:
+                raise AssertionError("PSR fixture did not accept connections: %s" % proc.log_tail())
+            time.sleep(0.02)
+
+    def get(target):
+        response = raw_request(port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % target)
+        head = response.partition(b"\r\n\r\n")[0]
+        return head.split(b"\r\n")[0], head.lower()
+
+    status, head = get("/fine")
+    ensure(status.startswith(b"HTTP/1.1 200"), "valid PSR response: %s" % short(status))
+    ensure(b"\r\nx-fine: yes" in head and b"\r\nlocation: /ok" in head, "valid headers: %s" % short(head))
+
+    refused = {
+        "name with CRLF and a second header": "/name",
+        "name with a final LF": "/name-lf",
+        "name with a space": "/name-space",
+        "Location value with CRLF": "/redirect?next=/ok%0d%0aSet-Cookie:%20injected=1",
+        "Location value with LF": "/redirect?next=/ok%0aSet-Cookie:%20injected=1",
+        "value with NUL": "/value-nul",
+        "status 700": "/status?s=700",
+        "status 600": "/status?s=600",
+        "status 99": "/status?s=99",
+        "name with a space from header()": "/native-header",
+    }
+    for case, target in refused.items():
+        status, head = get(target)
+        ensure(status.startswith(b"HTTP/1.1 500"), "%s: expected 500, got %s" % (case, short(status)))
+        ensure(b"set-cookie" not in head and b"injected" not in head, "%s: injected header on the wire: %s"
+               % (case, short(head)))
+        ensure(b"\x00" not in head, "%s: NUL on the wire: %s" % (case, short(head)))
+
+    # A valid redirect still goes through.
+    status, head = get("/redirect?next=/dashboard")
+    ensure(status.startswith(b"HTTP/1.1 302") and b"\r\nlocation: /dashboard" in head, "redirect: %s" % short(head))
+    log = proc.log_tail(20000)
+    ensure("PSR response header name is invalid" in log, "the refusal is logged: %s" % log[-2000:])
