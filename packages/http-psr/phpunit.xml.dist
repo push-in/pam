@@ -3,7 +3,11 @@
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
          bootstrap="tests/Psr7/bootstrap.php"
          cacheDirectory=".phpunit.cache"
-         colors="false">
+         colors="false"
+         failOnDeprecation="true"
+         failOnPhpunitDeprecation="true"
+         displayDetailsOnTestsThatTriggerDeprecations="true"
+         displayDetailsOnPhpunitDeprecations="true">
     <testsuites>
         <testsuite name="psr7-conformance">
             <directory suffix="Test.php">tests/Psr7</directory>
