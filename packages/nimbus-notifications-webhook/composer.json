@@ -18,7 +18,7 @@
     "require": {
         "php": "^8.4",
         "mlocati/ip-lib": "^1.22",
-        "pushinbr/nimbus": "^0.8.7"
+        "pushinbr/nimbus": "^0.8.14"
     },
     "suggest": {
         "ext-curl": "Connect to the checked addresses of a webhook host (DNS pinning); without it the transport resolves the host again.",
