@@ -200,6 +200,15 @@ segunda instância sai com `PAM-E008` em vez de dividir as conexões com a prime
 `PAM_WORKERS=N` e `pam start`, que antes dava `PAM-E004` para a porta ocupada. Pare a
 instância antiga antes, ou veja quem escuta a porta com `ss -ltnp 'sport = :8080'`.
 
+Duas instâncias disparadas no mesmo instante (duas units no boot, um deploy que roda
+duas vezes) também não dividem a porta: antes do `bind` de conferência, o Pam pega um
+lock do endereço, e a que não consegue sai com `PAM-E008`. O lock vale para o mesmo
+usuário, o único que o kernel deixa entrar no grupo do `SO_REUSEPORT`, e some com o
+processo, mesmo num `kill -9`. No Linux é um socket Unix abstrato
+(`@pam/listen/<uid>/<host>:<porta>`, visível em `ss -xlp`), por namespace de rede como
+o próprio `SO_REUSEPORT`; no macOS, um `flock` num arquivo do diretório temporário do
+usuário.
+
 O Pam trata de forma genérica o que não pode atravessar o `fork`:
 
 - **Conexões e pipes abertos no boot:** depois dos hooks `beforeFork`, o Pam

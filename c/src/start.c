@@ -681,6 +681,15 @@ static size_t registry_capacity;
  * sibling's listener would answer as busy. Up to registry_capacity entries. */
 static char (*probed)[PAMC_CLUSTER_ADDRESS_MAX];
 static size_t probed_count;
+/* pamc_server_lock_port() locks of the addresses this pam probed or holds,
+ * so a pam started at the same instant cannot pass its own probe before this
+ * one listens. Released once no listener nor probe needs the address. Up to
+ * registry_capacity entries. */
+static struct {
+    char address[PAMC_CLUSTER_ADDRESS_MAX];
+    int fd;
+} *port_locks;
+static size_t port_lock_count;
 /* The probe of the generation being started found its address busy: the
  * failure is PAM-E008 for that address, not a worker that exited (PAM-E004). */
 static int busy_error;
@@ -775,6 +784,31 @@ static void probed_forget(const char *address)
     }
 }
 
+static bool port_lock_held(const char *address)
+{
+    for (size_t i = 0; i < port_lock_count; i++) {
+        if (strcmp(port_locks[i].address, address) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Keeps the lock while a listener or a probe of this pam needs the address;
+ * `all` releases every lock (shutdown). */
+static void port_locks_release(bool all)
+{
+    for (size_t i = 0; i < port_lock_count;) {
+        const char *address = port_locks[i].address;
+        if (!all && (registry_holds(address) || probed_find(address) != SIZE_MAX)) {
+            i++;
+            continue;
+        }
+        close(port_locks[i].fd);
+        port_locks[i] = port_locks[--port_lock_count];
+    }
+}
+
 /* SO_REUSEPORT lets a worker's listener join any socket of this user on the
  * port, another pam included, which then shares its traffic with this one.
  * So the first listener of an address this pam does not hold yet waits for a
@@ -797,9 +831,21 @@ static int probe_address(const char *address)
         return 0;
     }
     config.port = (uint16_t) port;
-    int error = pamc_server_probe_port(&config);
+    int lock = -1;
+    int error = port_lock_held(address) ? 0 : pamc_server_lock_port(&config, &lock);
+    if (error == 0) {
+        error = pamc_server_probe_port(&config);
+    }
     if (error == 0 && probed_count < registry_capacity) {
         snprintf(probed[probed_count++], PAMC_CLUSTER_ADDRESS_MAX, "%s", address);
+    }
+    if (lock >= 0) {
+        if (error == 0 && port_lock_count < registry_capacity) {
+            snprintf(port_locks[port_lock_count].address, PAMC_CLUSTER_ADDRESS_MAX, "%s", address);
+            port_locks[port_lock_count++].fd = lock;
+        } else {
+            close(lock);
+        }
     }
     return error;
 }
@@ -889,6 +935,7 @@ static void registry_activate(uint64_t active)
             registry_drop(&registry[i]);
         }
     }
+    port_locks_release(false);
 }
 
 /* Generation `failed` never served: listeners only it created close. */
@@ -899,6 +946,7 @@ static void registry_discard(uint64_t failed)
             registry_drop(&registry[i]);
         }
     }
+    port_locks_release(false);
 }
 
 /* Worker `id` is not restarted at once: the kernel stops queuing on its listener. */
@@ -933,6 +981,7 @@ static void registry_clear(void)
     for (size_t i = 0; i < registry_capacity; i++) {
         registry_drop(&registry[i]);
     }
+    port_locks_release(true);
 }
 
 /* ---- events ------------------------------------------------------------------ */
@@ -2371,10 +2420,11 @@ static int run_master(void)
     workers = calloc(worker_capacity, sizeof *workers);
     registry = calloc(registry_capacity, sizeof *registry);
     probed = calloc(registry_capacity, sizeof *probed);
+    port_locks = calloc(registry_capacity, sizeof *port_locks);
     poll_set = calloc(poll_capacity, sizeof *poll_set);
     poll_owner = calloc(poll_capacity, sizeof *poll_owner);
     slots = mmap(NULL, worker_capacity * sizeof *slots, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (workers == NULL || registry == NULL || probed == NULL || poll_set == NULL || poll_owner == NULL || slots == MAP_FAILED) {
+    if (workers == NULL || registry == NULL || probed == NULL || port_locks == NULL || poll_set == NULL || poll_owner == NULL || slots == MAP_FAILED) {
         return pamc_fail(PAMC_E_CLUSTER, "cannot create the cluster supervisor: out of memory");
     }
     for (size_t i = 0; i < worker_capacity; i++) {
@@ -2472,6 +2522,7 @@ done:
     free(workers);
     free(registry);
     free(probed);
+    free(port_locks);
     free(poll_set);
     free(poll_owner);
     fflush(NULL);
