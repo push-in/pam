@@ -145,6 +145,10 @@ final readonly class WebhookChannel implements NotificationChannel
             $response = $this->http->send(new HttpRequest('POST', $target, $request, $body, $this->timeout, resolve: $addresses));
         } catch (HttpTransportException $failure) {
             throw new NotificationDeliveryException('Webhook delivery failed.', true, $failure);
+        } catch (\InvalidArgumentException $failure) {
+            // The request refused a header (a CR, LF or NUL in the event or in a header value of a
+            // queued payload): a retry cannot succeed.
+            throw new NotificationDeliveryException('Webhook payload is invalid.', false, $failure);
         }
         if ($response->successful()) {
             return;

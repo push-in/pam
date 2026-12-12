@@ -6,9 +6,16 @@ namespace Nimbus\Notifications\Http;
 
 /**
  * An outbound request of a notification channel.
+ *
+ * The method must be an RFC 9110 token, the URL must not hold control characters, and each header
+ * name must be a token and each value free of CR, LF and NUL. Transports such as `CurlHttpClient`
+ * write them to the wire as given, so a value with a line break would otherwise add a header (or a
+ * body) the caller never set.
  */
 final readonly class HttpRequest
 {
+    private const string TOKEN = '/^[A-Za-z0-9!#$%&\'*+.^_`|~-]+$/D';
+
     /**
      * @param array<string, string> $headers
      * @param list<string> $resolve IP addresses to connect to instead of resolving the URL host, so the
@@ -25,6 +32,18 @@ final readonly class HttpRequest
         public bool $http2 = false,
         public array $resolve = [],
     ) {
+        if (preg_match(self::TOKEN, $method) !== 1) {
+            throw new \InvalidArgumentException('HTTP method is invalid.');
+        }
+        foreach ($headers as $name => $value) {
+            // @phpstan-ignore function.alreadyNarrowedType (callers outside static analysis)
+            if (preg_match(self::TOKEN, (string) $name) !== 1 || !is_string($value) || strpbrk($value, "\r\n\0") !== false) {
+                throw new \InvalidArgumentException('HTTP header is invalid.');
+            }
+        }
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            throw new \InvalidArgumentException('HTTP URL is invalid.');
+        }
         if ($timeout <= 0 || $timeout > 300) {
             throw new \InvalidArgumentException('HTTP timeout must be between 0 and 300 seconds.');
         }

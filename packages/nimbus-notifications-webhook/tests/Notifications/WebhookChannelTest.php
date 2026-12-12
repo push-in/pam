@@ -368,4 +368,44 @@ final class WebhookChannelTest extends TestCase
         $this->expectExceptionMessage('does not implement toWebhook()');
         $channel->prepare(new User(1, webhookUrl: 'https://a.example.test/x'), new InvoicePaid(1, ['webhook']), 'id');
     }
+
+    public function testAnEventWithALineBreakOrNulIsRefused(): void
+    {
+        foreach (["invoice.paid\r\nX-Injected: yes", "invoice.paid\nX-Injected: yes", "invoice.paid\rX", "invoice.paid\0tail"] as $event) {
+            try {
+                WebhookMessage::make([])->event($event);
+                self::fail('Expected the event to be refused: ' . json_encode($event));
+            } catch (\InvalidArgumentException $failure) {
+                self::assertSame('Webhook event is invalid.', $failure->getMessage());
+            }
+        }
+        self::assertSame('invoice.paid', WebhookMessage::make([])->event('invoice.paid')->toArray()['event']);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function queuedPayloadsWithALineBreak(): iterable
+    {
+        $payload = ['url' => 'https://hooks.example.test/in', 'id' => 'd1', 'event' => 'invoice.paid', 'headers' => []];
+        yield 'event' => [['event' => "invoice.paid\r\nX-Injected: yes"] + $payload];
+        yield 'event with NUL' => [['event' => "invoice.paid\0/srv/app/Notification.php"] + $payload];
+        yield 'header value' => [['headers' => ['X-Tenant' => "acme\r\nX-Injected: yes"]] + $payload];
+        yield 'header name' => [['headers' => ["X-Tenant\r\nX-Injected" => 'yes']] + $payload];
+    }
+
+    /** @param array<string, mixed> $payload */
+    #[DataProvider('queuedPayloadsWithALineBreak')]
+    public function testAQueuedPayloadWithALineBreakIsDeadLetteredWithoutARequest(array $payload): void
+    {
+        $http = new FakeHttpClient([new HttpResponse(204)]);
+        $channel = new WebhookChannel('secret', $http, resolver: self::publicDns());
+
+        try {
+            $channel->deliver($payload);
+            self::fail('Expected the payload to be refused.');
+        } catch (NotificationDeliveryException $failure) {
+            self::assertSame('Webhook payload is invalid.', $failure->getMessage());
+            self::assertFalse($failure->retryable);
+        }
+        self::assertSame([], $http->requests);
+    }
 }
