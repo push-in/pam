@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/uio.h>
 
 #include "loop.h"
@@ -27,6 +28,29 @@ typedef struct pamc_header_view {
     const char *value;
     size_t value_length;
 } pamc_header_view;
+
+/*
+ * Whether a response header can go on an HTTP/1.1 wire as one line: the name
+ * is a non-empty RFC 9110 token and the value has no CR, LF or NUL. Anything
+ * else could end the line early and start another header (response
+ * splitting, CWE-113), so the writer drops it, whichever PHP layer produced
+ * it (the runtime validates its own Response and PSR responses first).
+ */
+static inline bool pamc_header_line_safe(const pamc_header_view *h)
+{
+    if (h->name_length == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < h->name_length; i++) {
+        unsigned char ch = (unsigned char) h->name[i];
+        bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+        if (!alnum && (ch == '\0' || strchr("!#$%&'*+-.^_`|~", ch) == NULL)) {
+            return false;
+        }
+    }
+    return memchr(h->value, '\r', h->value_length) == NULL && memchr(h->value, '\n', h->value_length) == NULL
+        && memchr(h->value, '\0', h->value_length) == NULL;
+}
 
 /* A response head; header views point into memory owned by the request layer
  * that stays valid until the callback returns. */

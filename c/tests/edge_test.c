@@ -1577,6 +1577,38 @@ static void test_otlp(void)
     CHECK(exported == 1 && errors == 0);
 }
 
+/* ---- response header lines (request.h, used by the h1/h2/h3 writers) ---- */
+
+static bool line_safe(const char *name, size_t name_length, const char *value, size_t value_length)
+{
+    pamc_header_view h = {.name = name, .name_length = name_length, .value = value, .value_length = value_length};
+    return pamc_header_line_safe(&h);
+}
+
+#define LINE_SAFE(name, value) line_safe(name, sizeof(name) - 1, value, sizeof(value) - 1)
+
+static void test_header_line_safe(void)
+{
+    current = "header line safe";
+    CHECK(LINE_SAFE("location", "/ok"));
+    CHECK(LINE_SAFE("x-custom_1.!#$%&'*+^`|~", "a b\tc"));
+    CHECK(LINE_SAFE("X-Upper", ""));
+    /* names that split or bend the line */
+    CHECK(!LINE_SAFE("", "v"));
+    CHECK(!LINE_SAFE("x-a\r\nset-cookie: injected=1; x", "v"));
+    CHECK(!LINE_SAFE("x-a\n", "v"));
+    CHECK(!LINE_SAFE("x-a\0b", "v"));
+    CHECK(!LINE_SAFE("x-a:", "v"));
+    CHECK(!LINE_SAFE("x a", "v"));
+    CHECK(!LINE_SAFE(":status", "200"));
+    CHECK(!LINE_SAFE("x-\x80", "v"));
+    /* values */
+    CHECK(!LINE_SAFE("location", "/ok\r\nset-cookie: injected=1"));
+    CHECK(!LINE_SAFE("location", "/ok\n"));
+    CHECK(!LINE_SAFE("location", "/ok\r"));
+    CHECK(!LINE_SAFE("location", "/ok\0x"));
+}
+
 int main(void)
 {
     test_policy_requests();
@@ -1590,6 +1622,7 @@ int main(void)
     test_client_address();
     test_formatting();
     test_otlp();
+    test_header_line_safe();
     fprintf(stderr, "edge_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
