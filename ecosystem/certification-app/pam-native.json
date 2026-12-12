@@ -1,5 +1,5 @@
 {
-    "$schema": "vendor/pushinbr/pam-native/resources/pam-native.schema.json",
+    "$schema": "vendor/pushinbr/pam-native/packages/native/resources/pam-native.schema.json",
     "version": 1,
     "applicationId": "dev.pam.ecosystem.certification",
     "name": "PAM Ecosystem Certification",

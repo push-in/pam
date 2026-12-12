@@ -432,6 +432,11 @@ def initializes_and_discovers_a_contextual_native_project(context):
     eq(native.get("name"), "PAM Shop", "pam-native.json name")
     ensure("starter" not in native, "pam-native.json has starter")
     ensure("platforms" not in native, "pam-native.json has platforms")
+    # Where pushinbr/pam-native ships the schema (its composer.json
+    # extra.pam-native.manifest-schema): editors resolve $schema from the
+    # project root, and resources/ at the package root never existed (#651).
+    eq(native.get("$schema"), "vendor/pushinbr/pam-native/packages/native/resources/pam-native.schema.json",
+       "pam-native.json $schema")
 
     code, stdout, stderr = run_pam(["info", "--json"], cwd=project)
     _ok(code, stdout, stderr, "pam info --json")
