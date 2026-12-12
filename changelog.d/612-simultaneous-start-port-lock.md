@@ -1,0 +1,7 @@
+- Two `pam` started at the same instant on one port no longer both serve it:
+  with `PAM_WORKERS=N` or `pam start`, both could pass the free-port check
+  before either listened, then split the connections. A per-user lock
+  on the address, taken before the check, lets one serve and stops the other
+  with `PAM-E008` (exit 70). It is released when the pam exits, `kill -9`
+  included (Linux: an abstract unix socket `@pam/listen/<uid>/<host>:<port>`;
+  macOS: `flock(2)` in the user's temporary directory).

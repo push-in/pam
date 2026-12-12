@@ -174,9 +174,18 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
     announced = true;
 #else
     /* Each worker opens its own SO_REUSEPORT listener, which would join a pam
-     * already on the port: the port must be free before the first one. */
-    int listen_error = pamc_server_probe_port(config);
+     * already on the port: the port must be free before the first one, and
+     * the lock keeps a pam started at the same instant from passing the probe
+     * too. The supervisor and its workers hold it until they exit. */
+    int port_lock = -1;
+    int listen_error = pamc_server_lock_port(config, &port_lock);
+    if (listen_error == 0) {
+        listen_error = pamc_server_probe_port(config);
+    }
     if (listen_error != 0) {
+        if (port_lock >= 0) {
+            close(port_lock);
+        }
         close(ready_pipe[0]);
         close(ready_pipe[1]);
         free(children);
