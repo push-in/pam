@@ -172,7 +172,7 @@ final class Scaffold
         self::writeJsonNew(Paths::join($directory, 'composer.json'), $manifest);
 
         $native = [
-            '$schema' => 'vendor/pushinbr/pam-native/resources/pam-native.schema.json',
+            '$schema' => 'vendor/pushinbr/pam-native/packages/native/resources/pam-native.schema.json',
             'version' => 1,
             'applicationId' => $options->applicationId ?? 'app.pam.hello',
             'name' => $options->applicationName ?? 'PAM App',
