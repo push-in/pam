@@ -236,6 +236,13 @@ copy("{$skeleton}/composer.json", "{$root}/skeleton-kind/composer.json");
 if (Project::discover("{$root}/skeleton-kind")?->kind !== Project::API) {
     $fail('a project created from packages/skeleton is not discovered as a PAM API project');
 }
+// The same rule lives in Ops\Project (pam test) and in the native CLI (pam info, clean, commands).
+if ((\Pam\Cli\Ops\Project::discover("{$root}/skeleton-kind")['kind'] ?? null) !== \Pam\Cli\Ops\Project::API) {
+    $fail('Ops\\Project does not discover a project created from packages/skeleton as a PAM API project');
+}
+if ($run(['info'], "{$root}/skeleton-kind") !== 0) {
+    $fail('`pam info` does not see a project created from packages/skeleton as a PAM project');
+}
 $remove("{$root}/skeleton-kind");
 $skeletonGuide = (string) @file_get_contents("{$skeleton}/AGENTS.md");
 foreach ([...$problems($skeletonGuide, $filesOf($skeleton)), ...$generatorProblems($skeletonGuide, $skeleton, "{$root}/generators")] as $problem) {
