@@ -1,0 +1,21 @@
+Package: curl
+Binary: curl, libcurl4, libcurl3-gnutls, libcurl3-nss, libcurl4-openssl-dev, libcurl4-gnutls-dev, libcurl4-nss-dev, libcurl4-doc
+Version: 7.81.0-1ubuntu1.9
+Directory: pool/main/c/curl
+
+Package: curl
+Binary: curl, libcurl4, libcurl3-gnutls, libcurl3-nss, libcurl4-openssl-dev, libcurl4-gnutls-dev, libcurl4-nss-dev, libcurl4-doc
+Version: 7.81.0-1ubuntu1.31
+Directory: pool/main/c/curl
+Files:
+ 1a2b3c4d5e6f708192a3b4c5d6e7f809 2633 curl_7.81.0-1ubuntu1.31.dsc
+
+Package: curl
+Binary: curl, libcurl4, libcurl3-gnutls, libcurl3-nss, libcurl4-openssl-dev, libcurl4-gnutls-dev, libcurl4-nss-dev, libcurl4-doc
+Version: 7.81.0-1ubuntu1.30
+Directory: pool/main/c/curl
+
+Package: libxslt
+Binary: libxslt1.1, libxslt1-dev, xsltproc, python3-libxslt1
+Version: 1.1.34-4ubuntu0.22.04.5
+Directory: pool/main/libx/libxslt

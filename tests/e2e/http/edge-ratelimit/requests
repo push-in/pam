@@ -55,3 +55,26 @@ GET /ip
 request-header X-Forwarded-For: 203.0.113.77
 status 200
 body 203.0.113.77
+
+# IPv6 clients are limited per /56 network (rateLimitIpv6Prefix): addresses
+# from two /64s of one /56 share the bucket, and the application still sees
+# each full address.
+GET /ip
+request-header X-Forwarded-For: 2001:db8:ab:cd01::1
+status 200
+body 2001:db8:ab:cd01::1
+
+GET /ip
+request-header X-Forwarded-For: 2001:db8:ab:cdfe::99
+status 200
+body 2001:db8:ab:cdfe::99
+
+GET /ip
+request-header X-Forwarded-For: 2001:db8:ab:cd77::5
+status 429
+
+# The next /56 is another client.
+GET /ip
+request-header X-Forwarded-For: 2001:db8:ab:ce00::1
+status 200
+body 2001:db8:ab:ce00::1

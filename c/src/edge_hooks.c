@@ -883,11 +883,14 @@ static bool edge_before_dispatch(const pamc_request_input *input, const pamc_res
         edge_client_address(&edge_cfg.proxies, in->remote_address, &headers, in->client_address, sizeof in->client_address);
         in->remote_address = in->client_address;
     }
-    if (edge_cfg.rate_limit_per_second > 0
-        && edge_rate_limited(in->remote_address, edge_cfg.rate_limit_per_second, edge_monotonic_us())) {
-        static const pamc_header_view retry = {"retry-after", 11, "1", 1};
-        answer_json_error(in, responder, transport, 429, "Too Many Requests", "rate limit exceeded", &retry, F_NO_CORS);
-        return true;
+    if (edge_cfg.rate_limit_per_second > 0) {
+        char key[48];
+        edge_rate_limit_key(in->remote_address, edge_cfg.rate_limit_ipv6_prefix, key, sizeof key);
+        if (edge_rate_limited(key, edge_cfg.rate_limit_per_second, edge_monotonic_us())) {
+            static const pamc_header_view retry = {"retry-after", 11, "1", 1};
+            answer_json_error(in, responder, transport, 429, "Too Many Requests", "rate limit exceeded", &retry, F_NO_CORS);
+            return true;
+        }
     }
     /* The transport answers a CORS preflight only with the runtime CORS policy
      * (corsOrigins); otherwise the preflight reaches the application, whose own

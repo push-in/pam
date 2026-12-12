@@ -1,18 +1,10 @@
 # LGPL components c/tools/build-static-php.sh may link into the x86_64 engine
 # (scripts/third-party-notices.sh --static-lgpl): name as in third-party.tsv,
-# a tab, and why. They come with Ubuntu's libcurl.a and libldap.a; replacing
-# them (curl and OpenLDAP from source on OpenSSL) is card #571. Do not add to
-# this list: ship a new LGPL dependency as a shared library instead. The PHP
-# lines are libraries inside PHP's own source, which every PHP build links
-# into libphp; the engine's PHP is rebuilt from that public source by
-# c/tools/build-static-php.sh.
-librtmp	libcurl.a (RTMP)
-libssh	libcurl.a (SCP and SFTP)
-GnuTLS	librtmp.a and libldap.a (TLS)
-Nettle	GnuTLS
-GMP	GnuTLS (Nettle's hogweed)
-libtasn1	GnuTLS
-libidn2	libcurl.a and libpsl.a (IDN)
-libunistring	libidn2 and libpsl.a
+# a tab, and why. Only libraries inside PHP's own source, which every PHP
+# build links into libphp; the engine's PHP is rebuilt from that public
+# source by c/tools/build-static-php.sh. Do not add to this list: ship a new
+# LGPL dependency as a shared library instead (curl and OpenLDAP are built
+# from source on OpenSSL so that GnuTLS, Nettle, GMP, libtasn1, libssh,
+# librtmp, libidn2 and libunistring stay out, ADR 0027).
 libbcmath (PHP ext/bcmath)	bundled in PHP's source (ext/bcmath/libbcmath, LGPL-2.0-or-later)
 libmbfl (PHP ext/mbstring)	bundled in PHP's source (ext/mbstring/libmbfl, LGPL-2.1)

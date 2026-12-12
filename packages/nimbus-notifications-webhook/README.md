@@ -21,6 +21,13 @@ pam composer require pushinbr/nimbus-notifications-webhook
 $sender = new NotificationSender(['webhook' => new WebhookChannel((string) getenv('WEBHOOK_SECRET'))]);
 ```
 
+`toWebhook()` returns a `WebhookMessage` (or an array of data). `->event('invoice.paid')`
+renames the event, and `->header('X-Tenant', 'acme')` adds a header. Header names are
+case-insensitive: the channel's own headers (`Content-Type`, `User-Agent`, `Nimbus-Event`,
+`Nimbus-Delivery`, `Nimbus-Signature`) and those the HTTP transport sets (`Content-Length`, `Host`,
+`Transfer-Encoding`, `Connection`) always win, so a header that names one of them in any case is
+left out of the delivery.
+
 Documentation: [docs/nimbus/notificacoes.md](https://github.com/push-in/pam/blob/main/docs/nimbus/notificacoes.md).
 
 ## Security

@@ -190,11 +190,15 @@ No cluster, o `PAM-E008` sai quando todos os workers falham ao escutar. Um worke
 sai antes de ficar pronto por outro motivo (um hook `afterFork` que lança, por exemplo)
 para o cluster com `PAM-E004`, em vez de ser forkado de novo sem fim.
 
-Ocupada quer dizer presa por um socket sem `SO_REUSEPORT` ou de outro usuário. O listener
-do Pam liga o `SO_REUSEPORT`, então uma segunda instância do mesmo app, do mesmo usuário e
-na mesma porta (um deploy que sobe a versão nova antes de parar a antiga, por exemplo),
-escuta sem erro e passa a dividir a porta com a antiga. Pare a instância antiga antes, ou
-veja quem escuta a porta com `ss -ltnp 'sport = :8080'`.
+Ocupada quer dizer que qualquer socket já escuta na porta: outro programa ou outro Pam,
+inclusive uma segunda instância do mesmo app (um deploy que sobe a versão nova antes de
+parar a antiga, uma unit duplicada). Os workers de um Pam dividem a porta com
+`SO_REUSEPORT`, mas, antes do primeiro listener, o Pam confere a porta com um `bind` sem
+`SO_REUSEPORT`, e um `pam script.php` com um processo só nem liga a opção. Assim, a
+segunda instância sai com `PAM-E008` em vez de dividir as conexões com a primeira (da
+2.2.29 até a 2.2.33 ela subia e as duas atendiam). Vale para `pam script.php`,
+`PAM_WORKERS=N` e `pam start`, que antes dava `PAM-E004` para a porta ocupada. Pare a
+instância antiga antes, ou veja quem escuta a porta com `ss -ltnp 'sport = :8080'`.
 
 O Pam trata de forma genérica o que não pode atravessar o `fork`:
 
@@ -814,7 +818,10 @@ segurança e o que configurar antes de expor a aplicação.
   descritores.
 - Defina body, headers, tempo de leitura e mensagens WebSocket conforme o produto.
 - Rate limiting usa token bucket local por worker; para política global, aplique-a
-  no edge ou em um middleware com storage distribuído.
+  no edge ou em um middleware com storage distribuído. Um cliente IPv6 conta pela
+  rede (`rateLimitIpv6Prefix`, /56 por padrão), porque um provedor entrega a cada
+  cliente uma rede inteira, e não um endereço. Use 64 se cada cliente seu tiver a
+  própria /64 dentro de uma /56 compartilhada, ou 128 para contar por endereço.
 - CORS não substitui autenticação e autorização.
 - Preflight CORS (`OPTIONS` com `Origin` e `Access-Control-Request-Method`): com
   `corsOrigins` configurado, o transporte responde `204` com os headers da política

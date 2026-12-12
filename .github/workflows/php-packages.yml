@@ -1,13 +1,13 @@
 name: PHP packages
 
 # Every Composer package in packages/ that has no dedicated gate gets the same
-# three checks here: its own tests, PHPStan at the maximum level and a
-# Composer advisory audit. The Nimbus packages extracted from the core in 0.8
+# three checks here, on PHP 8.4, 8.5 and 8.6: its own tests, PHPStan at the
+# maximum level and a Composer advisory audit. The Nimbus packages extracted from the core in 0.8
 # (nimbus-*) are tested here against the core of the same commit; their tests
 # share the runtime stubs and fixtures of packages/nimbus/tests.
-# Nimbus (Required PAM HTTP) and the Octane bridge
-# (Required Octane) keep their own jobs in required-gates.yml; their audit
-# lives in security.yml. The skeleton is analysed and tested against Nimbus in
+# Nimbus (Required PAM HTTP, PHP 8.4) and the Octane bridge (Required Octane,
+# PHP 8.5) keep their own jobs in required-gates.yml, and their audit lives in
+# security.yml; here only their tests run, on the other two minors. The skeleton is analysed and tested against Nimbus in
 # Required PAM HTTP, so here it only gets the audit. pam-psr and pam-testing
 # are code-less compatibility aliases: manifest, resolution and audit only.
 #
@@ -40,85 +40,70 @@ concurrency:
 
 jobs:
   package:
-    name: ${{ matrix.package }}
+    name: ${{ matrix.package }} (PHP ${{ matrix.php }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        # Every analysed package runs its tests and PHPStan on each supported
+        # PHP minor. The phpunit.xml of each package fails on any deprecation.
+        php: ['8.4', '8.5', '8.6']
+        package:
+          - contracts
+          - http-psr
+          - http-testing
+          - socket
+          - nimbus-rector
+          - nimbus-admin
+          - nimbus-broadcasting
+          - nimbus-notifications-push
+          - nimbus-notifications-webhook
+          - nimbus-openapi
+          - nimbus-otel
+          - nimbus-profiler
+          - nimbus-redis
+          - nimbus-sentry
+          - nimbus-socialite
+          - nimbus-tenancy
+          - nimbus-view
+          - nimbus-permission
+          - nimbus-2fa
+          - nimbus-audit
+        analyse: [true]
         include:
-          - package: contracts
-            php: '8.4'
-            analyse: true
-          - package: http-psr
-            php: '8.4'
-            analyse: true
-          - package: http-testing
-            php: '8.4'
-            analyse: true
-          - package: socket
-            php: '8.4'
-            analyse: true
+          # Code-less aliases and the meta-package: manifest, resolution and
+          # audit once.
           - package: psr
             php: '8.4'
             analyse: false
           - package: testing
             php: '8.4'
             analyse: false
-          - package: nimbus-rector
-            php: '8.4'
-            analyse: true
-          - package: nimbus-admin
-            php: '8.4'
-            analyse: true
-          - package: nimbus-broadcasting
-            php: '8.4'
-            analyse: true
-          - package: nimbus-notifications-push
-            php: '8.4'
-            analyse: true
-          - package: nimbus-notifications-webhook
-            php: '8.4'
-            analyse: true
-          - package: nimbus-openapi
-            php: '8.4'
-            analyse: true
-          - package: nimbus-otel
-            php: '8.4'
-            analyse: true
-          - package: nimbus-profiler
-            php: '8.4'
-            analyse: true
-          - package: nimbus-redis
-            php: '8.4'
-            analyse: true
-          - package: nimbus-sentry
-            php: '8.4'
-            analyse: true
-          - package: nimbus-socialite
-            php: '8.4'
-            analyse: true
-          - package: nimbus-tenancy
-            php: '8.4'
-            analyse: true
-          - package: nimbus-view
-            php: '8.4'
-            analyse: true
-          - package: nimbus-permission
-            php: '8.4'
-            analyse: true
-          - package: nimbus-2fa
-            php: '8.4'
-            analyse: true
-          - package: nimbus-audit
-            php: '8.4'
-            analyse: true
           - package: nimbus-full
             php: '8.4'
             analyse: false
           - package: skeleton
             php: '8.5'
             analyse: false
+          # Nimbus (8.4) and the Octane bridge (8.5) keep their full gates in
+          # required-gates.yml; here their tests run on the other minors.
+          - package: nimbus
+            php: '8.5'
+            analyse: false
+            tests: true
+          - package: nimbus
+            php: '8.6'
+            analyse: false
+            tests: true
+          - package: octane
+            php: '8.4'
+            analyse: false
+            tests: true
+          - package: octane
+            php: '8.6'
+            analyse: false
+            tests: true
     defaults:
       run:
         working-directory: packages/${{ matrix.package }}
@@ -135,9 +120,21 @@ jobs:
           php-version: ${{ matrix.php }}
           tools: composer:v2, phpstan:2.1.33
           coverage: none
+      - name: Check the PHP build
+        # setup-php must give the requested minor as a stable NTS build: the
+        # official php:8.6-cli image switched to ZTS, and an unknown version
+        # could otherwise resolve to a snapshot.
+        env:
+          WANT: ${{ matrix.php }}
+        run: |
+          php -v
+          php -r 'exit(PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION === getenv("WANT") && !PHP_ZTS && PHP_EXTRA_VERSION === "" ? 0 : 1);'
       - name: Validate the manifest
         run: composer validate --strict --no-check-publish $(test -f composer.lock || echo --no-check-lock)
       - name: Offer the monorepo packages through a local path repository
+        # nimbus resolves from its lock and octane from Packagist, as in their
+        # required gates.
+        if: matrix.package != 'nimbus' && matrix.package != 'octane'
         # Same rule as pam init (c/cli/src/Init/Scaffold.php): each package is offered at the first released
         # `## X.Y.Z` header of its CHANGELOG.md, so a release PR that bumps a
         # constraint resolves before the new version reaches Packagist.
@@ -180,7 +177,7 @@ jobs:
             sleep 5
           done
       - name: Tests
-        if: matrix.analyse
+        if: matrix.analyse || matrix.tests
         run: |
           if composer run-script --list 2>/dev/null | grep -Eq '^ *test( |$)'; then
             composer test

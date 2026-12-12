@@ -634,10 +634,11 @@ http_case() {
 
     kill -0 "$SERVER_PID" 2>/dev/null || HTTP_ERRORS+=("server exited during the case")
     # An optional `check.sh` drives scenarios the request blocks cannot
-    # (signals, reloads); it gets SERVER_PID/SERVER_PORT and may stop the server.
+    # (signals, reloads); it gets SERVER_PID/SERVER_PORT, the binary under test
+    # as PAM_E2E_BIN, and may stop the server.
     if [ -f "$src/check.sh" ] && [ ${#HTTP_ERRORS[@]} -eq 0 ]; then
         local check_output
-        if ! check_output=$(cd "$dir" && SERVER_PID=$SERVER_PID SERVER_PORT=$SERVER_PORT ADMIN_PORT=$ADMIN_PORT bash "$src/check.sh" 2>&1); then
+        if ! check_output=$(cd "$dir" && PAM_E2E_BIN=$BIN SERVER_PID=$SERVER_PID SERVER_PORT=$SERVER_PORT ADMIN_PORT=$ADMIN_PORT bash "$src/check.sh" 2>&1); then
             HTTP_ERRORS+=("check.sh: $(printf '%s' "$check_output" | tail -n 5 | tr '\n' '|')")
         fi
         requests=$((requests + 1))

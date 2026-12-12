@@ -1,5 +1,57 @@
 # Changelog
 
+## 2.2.37 - 2026-12-12
+
+- Ecosystem: the catalog lists `pushinbr/pam-native-credentials` (Android Restore Credentials),
+  so the ecosystem certification covers it. The 2.2.36 release build stopped because the plugin
+  had a release and was not in the catalog yet.
+- **Changed:** the Linux x86_64 engine builds libcurl (Ubuntu's 7.81.0 source package, the same
+  release as before) and OpenLDAP's client (2.6.16) from source on its OpenSSL, with libssh2 and
+  libpsl, instead of linking Ubuntu's archives. Those linked eight LGPL libraries into the
+  Apache-2.0 engine (GnuTLS, Nettle, GMP, libtasn1, libssh, librtmp, libidn2 and libunistring),
+  and with GnuTLS a second TLS stack. The only LGPL code the engine links is now PHP's own
+  libbcmath and libmbfl, and `THIRD-PARTY-NOTICES` lists the libraries earlier releases linked,
+  with their source packages. For PHP code: `curl_version()` reports `libssh2/1.11.1` for SCP and
+  SFTP, and no longer `rtmp` nor IDN, so a host name outside ASCII must be passed in its ASCII form
+  (`idn_to_ascii()`). Every other protocol and feature stays, NTLM and Kerberos included.
+- A second `pam` on the port of one that is already serving stops with `PAM-E008`
+  (exit 70), as in PAM 2.2.28, in `pam script.php`, `PAM_WORKERS=N` and
+  `pam start`. From 2.2.29 to 2.2.35 it started without an error and the kernel
+  split the connections between the two, because every listener had
+  `SO_REUSEPORT`. A single-process server no longer sets `SO_REUSEPORT`, and a
+  cluster checks the port with a bind without it before its workers listen. A
+  busy port in `pam start` is now `PAM-E008` instead of `PAM-E004`.
+- Security: the release build checks the Ubuntu source packages the x86_64 engine builds from
+  (curl and libxslt) against jammy-security and jammy-updates, and a release cannot go out while
+  Ubuntu has already shipped a newer revision of either, so a security fix in those packages no
+  longer waits for someone to notice it.
+
+## 2.2.36 - 2026-12-12
+
+- Not published: superseded by 2.2.37, which ships these changes. The `v2.2.36` tag stays, but its
+  release build stopped at the ecosystem inventory check and published no binaries.
+
+## 2.2.35 - 2026-12-11
+
+- Runtime: `pam start --workers N` on macOS no longer fails to boot, now and then, with
+  `cannot adopt the listener … (reply: Protocol error)` and `PAM-E004 … exited before readiness`
+  after the post-boot zygote fell back to pre-boot forking. The master sent a worker's first spawn
+  command while the zygote was still booting; a zygote that falls back exits without reading it,
+  and the worker channel left in flight there could take the channel of the next worker with it
+  in the Darwin kernel, which then read end-of-file instead of its listener. The master now waits
+  for the zygote to boot or fall back before the first spawn. A worker that still reads
+  end-of-file there exits with status 75, and the master starts it again (twice per generation at
+  most) instead of failing the boot or the reload.
+- **Security:** the runtime rate limit (`rateLimitPerSecond`) keys an IPv6 client by its network, a /56 by
+  default (`rateLimitIpv6Prefix`, 32 to 128; 128 keeps one bucket per address), so all the
+  addresses of one customer network share a bucket as an IPv4 client does. IPv4 addresses written
+  as IPv6 (`::ffff:a.b.c.d`, `64:ff9b::a.b.c.d`) count as the IPv4 client. When the table of
+  65,536 clients per worker is full, the client seen least recently makes room for the new one.
+  `$_SERVER['REMOTE_ADDR']` still has the full address. The idle sweep now visits only expired
+  clients.
+  Deployments where unrelated users share a /56 can set `rateLimitIpv6Prefix` to 64 or 128 (see
+  `docs/production.md`). The limiter stays off by default.
+
 ## 2.2.34 - 2026-12-11
 
 This release changes what the release archives contain. Both Linux targets build GD and its AVIF

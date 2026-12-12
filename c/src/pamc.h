@@ -16,7 +16,7 @@
 
 #include "../../native/pam.h"
 
-#define PAMC_VERSION "2.2.34"
+#define PAMC_VERSION "2.2.37"
 
 #define PAMC_EX_USAGE 64
 #define PAMC_EX_NOINPUT 66
@@ -86,6 +86,13 @@ int pamc_server_listen_socket(const pamc_server_config *config);
  * the socket, bind or listen call that failed, or to 0 for a host that does
  * not resolve (that one is printed). */
 int pamc_server_open_listener(const pamc_server_config *config, int *os_error);
+/* The same without SO_REUSEPORT: no other socket can join the port. */
+int pamc_server_open_exclusive_listener(const pamc_server_config *config, int *os_error);
+/* 0 when no socket listens on the address pam would listen on, else the errno
+ * of the bind (EADDRINUSE: another pam or program has the port). A host that
+ * does not resolve gives 0: the listener reports it. Call it before the first
+ * SO_REUSEPORT listener of a pam, which would join a pam already there. */
+int pamc_server_probe_port(const pamc_server_config *config);
 /* PAM-E008 for a port pam cannot listen on, as PAM 2.2.28 printed it. */
 int pamc_server_fail_listen(const pamc_server_config *config, int os_error);
 /* The "pam: serving <url>" line, unless PAM_QUIET: only once pam listens. */
@@ -211,9 +218,6 @@ int pamc_cli_native(char **arguments, int argument_count);
 bool pamc_cli_project_first(const char *name);
 /* Lean PHP for the tooling CLI: only the extensions c/cli uses, no runtime prelude. */
 extern bool pamc_tooling_lean;
-/* Undoes the environment the static build's constructors set for linked-in
- * libraries (static_extensions.c); main() calls it first. */
-void pamc_restore_environment(void);
 /* Static build: registers the lean module list (0, or -1 on failure); 1 when not applicable. */
 int pamc_register_tooling_extensions(void);
 

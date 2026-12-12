@@ -1,0 +1,27 @@
+Package: curl
+Architecture: amd64
+Version: 7.81.0-1
+Priority: optional
+Section: web
+Origin: Ubuntu
+Description: command line tool for transferring data with URL syntax
+
+Package: libcurl4
+Architecture: amd64
+Version: 7.81.0-1
+Multi-Arch: same
+Source: curl
+Description: easy-to-use client-side URL transfer library (OpenSSL flavour)
+ libcurl is an easy-to-use client-side URL transfer library.
+
+Package: libxslt1.1
+Architecture: amd64
+Version: 1.1.34-4build2
+Source: libxslt (1.1.34-4build2)
+Description: XSLT 1.0 processing library - runtime library
+
+Package: zlib1g
+Architecture: amd64
+Version: 1:1.2.11.dfsg-2ubuntu9
+Source: zlib
+Description: compression library - runtime
