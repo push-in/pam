@@ -53,7 +53,7 @@ final class Make implements Command
             $io->line("Created {$path}");
             return 0;
         }
-        $name = self::className($args);
+        $name = $command === 'make:migration' ? self::migrationName($args) : self::className($args);
         $prelude = static fn (string $namespace): string => "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\{$namespace};\n\n";
         $snake = self::snakeCase($name);
         [$directory, $file, $source] = match ($command) {
@@ -91,6 +91,24 @@ final class Make implements Command
             throw new Fail('generator names must start uppercase and contain only ASCII letters or digits');
         }
         return $name;
+    }
+
+    /**
+     * `CreateUsersTable`, or `create_users_table` as Laravel's make:migration takes it
+     * (the migration file name is snake case either way).
+     *
+     * @param list<string> $args
+     */
+    private static function migrationName(array $args): string
+    {
+        if (count($args) === 1 && strlen($args[0]) <= 80 && preg_match('/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/', $args[0]) === 1) {
+            return str_replace('_', '', ucwords($args[0], '_'));
+        }
+        try {
+            return self::className($args);
+        } catch (Fail) {
+            throw new Fail('migration names are PascalCase or snake_case ASCII letters and digits, such as CreateUsersTable or create_users_table');
+        }
     }
 
     /** @param list<string> $args `products.index` or `products/index` */

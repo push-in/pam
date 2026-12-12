@@ -297,7 +297,8 @@ final class Project
             $any(static fn (string $name): bool => str_contains($name, 'pam-native')) => self::NATIVE,
             array_key_exists('laravel/framework', $require) => self::LARAVEL,
             $any(static fn (string $name): bool => $name === 'pushinbr/pam-desktop' || str_contains($name, 'pam/desktop')) => self::DESKTOP,
-            $any(static fn (string $name): bool => str_starts_with($name, 'pam/')) => self::API,
+            // A Nimbus application without pam.json (`composer create-project pushinbr/nimbus-skeleton`).
+            $any(static fn (string $name): bool => str_starts_with($name, 'pam/') || $name === 'pushinbr/nimbus') => self::API,
             default => null,
         };
     }

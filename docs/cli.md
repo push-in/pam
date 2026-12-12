@@ -289,8 +289,11 @@ pam make:test UserApiTest
 pam make:admin Product          # app/Admin/ProductAdmin.php (Nimbus admin panel)
 ```
 
-Generators require a bounded PascalCase name, create missing application
-directories and refuse to overwrite existing files. Generated controllers use
+Generators require a bounded PascalCase name (`make:migration` also takes
+Laravel's snake_case, `pam make:migration create_users_table`), create missing
+application directories and refuse to overwrite existing files. They also work
+in a Nimbus application without `pam.json`, such as one created with
+`composer create-project pushinbr/nimbus-skeleton`. Generated controllers use
 named methods, ready for `[UserController::class, 'index']` route handlers.
 `pam make:view orders.index` creates `resources/views/orders/index.nim.php`,
 inside `<x-layout>` when the application has that component.
