@@ -99,6 +99,38 @@ final class TracingTest extends TestCase
         }
     }
 
+    public function testTheTracedRequestKeepsEveryFieldAndOnlyGainsTheTraceHeaders(): void
+    {
+        $outgoing = new RecordingClient();
+        $client = $this->telemetry->httpClient($outgoing);
+        $request = new HttpRequest(
+            'POST',
+            'https://hooks.example/in',
+            ['Content-Type' => 'application/json', 'Traceparent' => 'stale', 'Nimbus-Signature' => 't=1,v1=abc'],
+            '{"event":"paid"}',
+            2.5,
+            true,
+            ['192.0.2.10', '2001:db8::1'],
+        );
+
+        $client->send($request);
+
+        $call = $this->spans()['POST'];
+        $sent = $outgoing->requests[0];
+        // The webhook pins the connection to the addresses it checked (SSRF guard): losing them here
+        // made the transport resolve the host again.
+        self::assertSame(['192.0.2.10', '2001:db8::1'], $sent->resolve);
+        self::assertTrue($sent->http2);
+        self::assertSame(2.5, $sent->timeout);
+        self::assertSame('{"event":"paid"}', $sent->body);
+        self::assertSame('POST', $sent->method);
+        self::assertSame('https://hooks.example/in', $sent->url);
+        self::assertSame(['Content-Type', 'Nimbus-Signature', 'traceparent'], array_keys($sent->headers));
+        self::assertSame('application/json', $sent->headers['Content-Type']);
+        self::assertSame('t=1,v1=abc', $sent->headers['Nimbus-Signature']);
+        self::assertStringStartsWith('00-' . $call->getTraceId() . '-' . $call->getSpanId() . '-', $sent->headers['traceparent']);
+    }
+
     public function testHttpClientFacadeCallsAreTracedAndPropagated(): void
     {
         $fake = Http::fake(['payments.example/*' => Http::response(['ok' => true], 202)]);

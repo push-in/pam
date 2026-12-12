@@ -38,16 +38,12 @@ final readonly class TracingHttpClient implements HttpClient
             ->startSpan();
         $scope = $span->activate();
         try {
-            $headers = $request->headers;
-            TraceContextPropagator::getInstance()->inject($headers);
-            $response = $this->client->send(new HttpRequest(
-                $request->method,
-                $request->url,
-                self::stringHeaders($headers),
-                $request->body,
-                $request->timeout,
-                $request->http2,
-            ));
+            $carrier = [];
+            TraceContextPropagator::getInstance()->inject($carrier);
+            foreach (self::stringHeaders($carrier) as $name => $value) {
+                $request = $request->withHeader($name, $value);
+            }
+            $response = $this->client->send($request);
             $span->setAttribute('http.response.status_code', $response->status);
             if ($response->status >= 400) {
                 $span->setStatus(StatusCode::STATUS_ERROR);
@@ -64,7 +60,7 @@ final readonly class TracingHttpClient implements HttpClient
     }
 
     /**
-     * The carrier after the propagator wrote into it (typed `mixed` by the OpenTelemetry API).
+     * The headers the propagator wrote into the carrier (typed `mixed` by the OpenTelemetry API).
      *
      * @return array<string, string>
      */
