@@ -52,6 +52,13 @@ final class Passkeys
 
     private const string ANDROID_ORIGIN = 'android:apk-key-hash:';
 
+    // The values of AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_*, spelled
+    // out: a default parameter value or an argument that names a class of the library is
+    // evaluated before the constructor can say the library is missing.
+    private const string USER_VERIFICATION_PREFERRED = 'preferred';
+
+    private const string USER_VERIFICATION_DISCOURAGED = 'discouraged';
+
     private readonly SerializerInterface $serializer;
 
     private readonly CeremonyStepManagerFactory $ceremonies;
@@ -68,6 +75,7 @@ final class Passkeys
      *
      * @throws \InvalidArgumentException When the kind is unknown, or a restore-key origin is not
      *                                   an Android app origin.
+     * @throws \LogicException           When web-auth/webauthn-lib is not installed.
      */
     public function __construct(
         private readonly TwoFactorStore $store,
@@ -76,9 +84,13 @@ final class Passkeys
         array $allowedOrigins,
         private readonly int $timeoutMilliseconds = 60_000,
         private readonly int $ttlSeconds = 300,
-        string $userVerification = AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_PREFERRED,
+        string $userVerification = self::USER_VERIFICATION_PREFERRED,
         private readonly string $kind = self::KIND_PASSKEY,
     ) {
+        // Before anything that names a class of the library.
+        if (!class_exists(PublicKeyCredentialCreationOptions::class)) {
+            throw new \LogicException('Passkeys require web-auth/webauthn-lib: composer require web-auth/webauthn-lib.');
+        }
         if ($kind !== self::KIND_PASSKEY && $kind !== self::KIND_RESTORE) {
             throw new \InvalidArgumentException('The credential kind must be passkey or restore.');
         }
@@ -90,12 +102,9 @@ final class Passkeys
                     throw new \InvalidArgumentException('Restore keys accept only Android app origins (android:apk-key-hash:...).');
                 }
             }
-            $userVerification = AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_DISCOURAGED;
+            $userVerification = self::USER_VERIFICATION_DISCOURAGED;
         }
         $this->userVerification = $userVerification;
-        if (!class_exists(PublicKeyCredentialCreationOptions::class)) {
-            throw new \LogicException('Passkeys require web-auth/webauthn-lib: composer require web-auth/webauthn-lib.');
-        }
         if ($rpId === '' || $allowedOrigins === [] || $ttlSeconds < 30) {
             throw new \InvalidArgumentException('Passkeys need a relying party id, allowed origins and positive timeouts.');
         }
@@ -118,6 +127,7 @@ final class Passkeys
      * @param positive-int $timeoutMilliseconds
      *
      * @throws \InvalidArgumentException When an origin is not an Android app origin.
+     * @throws \LogicException           When web-auth/webauthn-lib is not installed.
      */
     public static function forRestoreKeys(
         TwoFactorStore $store,
@@ -134,7 +144,7 @@ final class Passkeys
             $appOrigins,
             $timeoutMilliseconds,
             $ttlSeconds,
-            AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_DISCOURAGED,
+            self::USER_VERIFICATION_DISCOURAGED,
             self::KIND_RESTORE,
         );
     }
