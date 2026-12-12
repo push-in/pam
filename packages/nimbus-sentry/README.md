@@ -1,6 +1,6 @@
 # pushinbr/nimbus-sentry
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md)
 
 Sentry exception reporting with worker-safe scopes for Nimbus.
 
@@ -14,12 +14,16 @@ Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application:
 
 ```bash
-pam composer require pushinbr/nimbus-sentry
+pam composer require pushinbr/nimbus-sentry sentry/sentry
 ```
 
 ```php
 SentryReporter::fromEnvironment($app->container())?->install($app);
 ```
+
+`sentry/sentry` (4.x) is only suggested by the package, but the reporter needs it:
+without the SDK, or without `SENTRY_DSN`, `fromEnvironment()` returns `null` and
+nothing is reported.
 
 ### One scope per request
 
@@ -52,9 +56,7 @@ monorepo (`packages/nimbus-sentry`); `push-in/nimbus-sentry` is a read-only spli
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-sentry
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-sentry
 ```
 
 ## License

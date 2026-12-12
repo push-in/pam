@@ -1,6 +1,6 @@
 # pushinbr/nimbus-profiler
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md)
 
 Request profiler and development debug panel for Nimbus.
 
@@ -30,9 +30,7 @@ monorepo (`packages/nimbus-profiler`); `push-in/nimbus-profiler` is a read-only 
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-profiler
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-profiler
 ```
 
 ## License

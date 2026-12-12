@@ -1,6 +1,6 @@
 # pushinbr/nimbus-rector
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/migracao-laravel.md)
 
 Rector rules that rewrite the mechanical part of a Laravel application for
 [Nimbus](../nimbus/README.md). The rest of the port (Eloquent models to Arcano

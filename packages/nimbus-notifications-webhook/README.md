@@ -1,6 +1,6 @@
 # pushinbr/nimbus-notifications-webhook
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/notificacoes.md)
 
 Signed webhook notification channel for Nimbus notifications.
 
@@ -73,9 +73,7 @@ monorepo (`packages/nimbus-notifications-webhook`); `push-in/nimbus-notification
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-notifications-webhook
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-notifications-webhook
 ```
 
 ## License

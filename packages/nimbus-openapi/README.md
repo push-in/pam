@@ -1,6 +1,6 @@
 # pushinbr/nimbus-openapi
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/openapi.md)
 
 OpenAPI 3.1 document, minimal client stubs and compatibility checks generated from Nimbus routes.
 For typed clients, run a community generator on `/docs/openapi.json` (see the docs).
@@ -44,9 +44,7 @@ monorepo (`packages/nimbus-openapi`); `push-in/nimbus-openapi` is a read-only sp
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-openapi
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-openapi
 ```
 
 ### Updating Scalar
