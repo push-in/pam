@@ -21,6 +21,17 @@ pam composer require pushinbr/nimbus-otel
 Telemetry::fromEnvironment()->install($app);
 ```
 
+Traces need the OpenTelemetry SDK, its OTLP exporter and a PSR-18 HTTP client with PSR-17
+factories (Guzzle provides both); without them `fromEnvironment()` logs a warning when an OTLP
+endpoint is set:
+
+```bash
+pam composer require open-telemetry/sdk open-telemetry/exporter-otlp guzzlehttp/guzzle
+```
+
+The PAM runtime does not read `OTEL_TRACES_SAMPLER` yet: it exports every server span and hands PHP
+a sampled `traceparent`, so sample in the collector.
+
 Documentation: [docs/nimbus/observabilidade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md).
 
 ## Development

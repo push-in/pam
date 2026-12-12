@@ -643,6 +643,11 @@ nunca segura uma resposta nem faz a memória crescer sem limite. Erros de rede e
 429/502/503/504 recebem até três tentativas curtas. HTTP sem TLS só é permitido
 para `localhost` e endereços loopback; endpoints remotos exigem HTTPS.
 
+O runtime ainda não faz amostragem na origem: `OTEL_TRACES_SAMPLER` e
+`OTEL_TRACES_SAMPLER_ARG` são ignorados, todo span de servidor é exportado e o
+`traceparent` entregue ao PHP sai marcado como amostrado. Para reduzir o
+volume, amostre no collector.
+
 O payload inclui somente método, status e o template de rota validado. URL
 concreta, query string e request ID não são exportados. Headers do collector
 aceitam percent-encoding e nunca são escritos nos logs. Monitore

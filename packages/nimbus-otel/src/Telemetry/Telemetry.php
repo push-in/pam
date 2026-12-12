@@ -84,6 +84,12 @@ final class Telemetry
         );
     }
 
+    /**
+     * Telemetry configured by the environment: `NIMBUS_METRICS`, `NIMBUS_TRACING` and the
+     * OpenTelemetry SDK's own variables. When an OTLP endpoint is set but the SDK gives no tracer
+     * (not installed, autoload off, or it failed to start), a warning goes to the PHP error log,
+     * since no Nimbus span would be sent.
+     */
     public static function fromEnvironment(): self
     {
         $metrics = self::flag('NIMBUS_METRICS') ? MetricsRegistry::shared() : null;
@@ -98,6 +104,14 @@ final class Telemetry
             if ($meterProvider instanceof \OpenTelemetry\API\Metrics\Noop\NoopMeterProvider) {
                 $meterProvider = null;
             }
+        }
+        if ($tracerProvider === null && self::otlpEndpoint() !== null && self::flag('NIMBUS_TRACING', true) && !self::flag('OTEL_SDK_DISABLED')) {
+            error_log(class_exists('OpenTelemetry\\SDK\\Sdk')
+                ? 'Nimbus telemetry: an OTLP endpoint is set but the OpenTelemetry SDK did not start, so no Nimbus span is sent. '
+                    . 'Set OTEL_PHP_AUTOLOAD_ENABLED=true and install a PSR-18 HTTP client with PSR-17 factories '
+                    . '(pam composer require guzzlehttp/guzzle); the SDK logs the cause. NIMBUS_TRACING=0 silences this.'
+                : 'Nimbus telemetry: an OTLP endpoint is set but the OpenTelemetry SDK is not installed, so no Nimbus span is sent: '
+                    . 'pam composer require open-telemetry/sdk open-telemetry/exporter-otlp guzzlehttp/guzzle. NIMBUS_TRACING=0 silences this.');
         }
         $path = getenv('NIMBUS_METRICS_PATH');
         $token = getenv('NIMBUS_METRICS_TOKEN');
@@ -236,8 +250,13 @@ final class Telemetry
     /** PAM exports its own server span whenever an OTLP endpoint is configured. */
     private static function runtimeExportsSpans(): bool
     {
+        return class_exists('Pam\\Internal\\Runtime', false) && self::otlpEndpoint() !== null;
+    }
+
+    private static function otlpEndpoint(): ?string
+    {
         $endpoint = getenv('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT') ?: getenv('OTEL_EXPORTER_OTLP_ENDPOINT');
-        return class_exists('Pam\\Internal\\Runtime', false) && is_string($endpoint) && $endpoint !== '';
+        return is_string($endpoint) && $endpoint !== '' ? $endpoint : null;
     }
 
     private static function flag(string $name, bool $default = false): bool
