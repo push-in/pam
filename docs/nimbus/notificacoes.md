@@ -134,6 +134,8 @@ WebhookSignature::verify($header, $body, $secret);
 
 O segredo nunca entra no payload do job; use `secretFor:` para segredos por URL.
 
+`WebhookMessage::header('X-Tenant', 'acme')` acrescenta um cabeçalho. O nome não diferencia maiúsculas: os cabeçalhos do canal (`Content-Type`, `User-Agent`, `Nimbus-Event`, `Nimbus-Delivery`, `Nimbus-Signature`) e os do transporte (`Content-Length`, `Host`, `Transfer-Encoding`, `Connection`) sempre vencem, e um cabeçalho com um desses nomes, em qualquer caixa, fica fora da entrega. Desde a versão 0.8.2.
+
 > **URL por destinatário:** quando o próprio usuário cadastra a URL do webhook (SaaS, multi-tenant), ela é entrada não confiável. Confira o esquema (`https`) e o host no cadastro, e não mostre ao usuário a exceção da entrega. A proteção abaixo vale mesmo sem essa validação.
 
 #### Destinos internos (SSRF)

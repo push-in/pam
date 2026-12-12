@@ -38,10 +38,22 @@ final class WebhookMessage
         return $this;
     }
 
+    /**
+     * An extra header. Names are case-insensitive: a second call with the same name in another
+     * case replaces the first. The channel's own headers (`Content-Type`, `User-Agent`,
+     * `Nimbus-Event`, `Nimbus-Delivery`, `Nimbus-Signature`) and the ones the transport sets
+     * (`Content-Length`, `Host`, `Transfer-Encoding`, `Connection`) are never replaced: such a
+     * header is left out of the delivery.
+     */
     public function header(string $name, string $value): self
     {
         if (preg_match('/^[A-Za-z0-9-]{1,64}$/D', $name) !== 1 || preg_match('/[\r\n\0]/', $value) === 1) {
             throw new \InvalidArgumentException('Webhook header is invalid.');
+        }
+        foreach (array_keys($this->headers) as $existing) {
+            if (strcasecmp($existing, $name) === 0) {
+                unset($this->headers[$existing]);
+            }
         }
         $this->headers[$name] = $value;
         return $this;

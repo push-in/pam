@@ -33,6 +33,14 @@ final readonly class WebhookChannel implements NotificationChannel
 {
     private const string NOT_PUBLIC = 'Webhook destination is not a public address.';
 
+    /** Headers the HTTP transport derives from the request (lower case). */
+    private const array TRANSPORT_HEADERS = [
+        'connection' => true,
+        'content-length' => true,
+        'host' => true,
+        'transfer-encoding' => true,
+    ];
+
     private HttpClient $http;
     /** @var \Closure(): int */
     private \Closure $clock;
@@ -116,19 +124,23 @@ final readonly class WebhookChannel implements NotificationChannel
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         [$target, $addresses] = $this->allowPrivateNetworks ? [$url, []] : $this->destination($url);
         $secret = $this->secretFor === null ? $this->secret : ($this->secretFor)($url);
-        $request = [];
-        foreach ($headers as $name => $value) {
-            if (is_string($name) && is_string($value)) {
-                $request[$name] = $value;
-            }
-        }
         $request = [
             'Content-Type' => 'application/json',
             'User-Agent' => 'Nimbus-Webhook/1',
             'Nimbus-Event' => $event,
             'Nimbus-Delivery' => $id,
             WebhookSignature::HEADER => WebhookSignature::sign($secret, $body, ($this->clock)()),
-        ] + $request;
+        ];
+        // Header names are case-insensitive (RFC 9110 §5.1): an application header that names
+        // one of the channel's, or one the transport derives from the request, in any case, is
+        // dropped instead of going out next to it.
+        $taken = array_fill_keys(array_map(strtolower(...), array_keys($request)), true) + self::TRANSPORT_HEADERS;
+        foreach ($headers as $name => $value) {
+            if (is_string($name) && is_string($value) && !isset($taken[strtolower($name)])) {
+                $request[$name] = $value;
+                $taken[strtolower($name)] = true;
+            }
+        }
         try {
             $response = $this->http->send(new HttpRequest('POST', $target, $request, $body, $this->timeout, resolve: $addresses));
         } catch (HttpTransportException $failure) {
