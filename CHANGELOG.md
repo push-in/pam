@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.2.36 - 2026-12-12
+
+- **Changed:** the Linux x86_64 engine builds libcurl (Ubuntu's 7.81.0 source package, the same
+  release as before) and OpenLDAP's client (2.6.16) from source on its OpenSSL, with libssh2 and
+  libpsl, instead of linking Ubuntu's archives. Those linked eight LGPL libraries into the
+  Apache-2.0 engine (GnuTLS, Nettle, GMP, libtasn1, libssh, librtmp, libidn2 and libunistring),
+  and with GnuTLS a second TLS stack. The only LGPL code the engine links is now PHP's own
+  libbcmath and libmbfl, and `THIRD-PARTY-NOTICES` lists the libraries earlier releases linked,
+  with their source packages. For PHP code: `curl_version()` reports `libssh2/1.11.1` for SCP and
+  SFTP, and no longer `rtmp` nor IDN, so a host name outside ASCII must be passed in its ASCII form
+  (`idn_to_ascii()`). Every other protocol and feature stays, NTLM and Kerberos included.
+- A second `pam` on the port of one that is already serving stops with `PAM-E008`
+  (exit 70), as in PAM 2.2.28, in `pam script.php`, `PAM_WORKERS=N` and
+  `pam start`. From 2.2.29 to 2.2.35 it started without an error and the kernel
+  split the connections between the two, because every listener had
+  `SO_REUSEPORT`. A single-process server no longer sets `SO_REUSEPORT`, and a
+  cluster checks the port with a bind without it before its workers listen. A
+  busy port in `pam start` is now `PAM-E008` instead of `PAM-E004`.
+- Security: the release build checks the Ubuntu source packages the x86_64 engine builds from
+  (curl and libxslt) against jammy-security and jammy-updates, and a release cannot go out while
+  Ubuntu has already shipped a newer revision of either, so a security fix in those packages no
+  longer waits for someone to notice it.
+
 ## 2.2.35 - 2026-12-11
 
 - Runtime: `pam start --workers N` on macOS no longer fails to boot, now and then, with
