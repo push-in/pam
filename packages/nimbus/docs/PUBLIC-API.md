@@ -3339,6 +3339,7 @@ final readonly class Nimbus\Notifications\Http\HttpRequest
 ### Methods
 
 - `public __construct(string $method, string $url, array $headers = [], string $body = "", float $timeout = 10, bool $http2 = false, array $resolve = []): mixed`
+- `public withHeader(string $name, string $value): self`
 
 ## `Nimbus\Notifications\Http\HttpResponse`
 

@@ -57,4 +57,25 @@ final readonly class HttpRequest
             }
         }
     }
+
+    /**
+     * A copy with the header set, every other field kept as is. A header of the same name in another
+     * case is replaced, so the request never carries the name twice. Decorators that add a header
+     * (tracing, signing) use this instead of rebuilding the request, which would drop fields they do
+     * not know about, such as `resolve`.
+     *
+     * @throws \InvalidArgumentException when the name is not a token or the value holds CR, LF or NUL
+     */
+    public function withHeader(string $name, string $value): self
+    {
+        $headers = [];
+        foreach ($this->headers as $current => $currentValue) {
+            if (strcasecmp((string) $current, $name) !== 0) {
+                $headers[$current] = $currentValue;
+            }
+        }
+        $headers[$name] = $value;
+
+        return new self($this->method, $this->url, $headers, $this->body, $this->timeout, $this->http2, $this->resolve);
+    }
 }
