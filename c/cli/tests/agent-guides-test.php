@@ -5,10 +5,12 @@ declare(strict_types=1);
 // The AGENTS.md that `pam init` writes for each template, and the one of
 // packages/skeleton, may only cite commands that exist: `pam help <command>`
 // answers for each `pam <command>`, or `pam <path>` names a file of the project.
+// Each `pam make:<generator> <args>` example also runs in a copy of the project.
 // Run with the binary under test: ./c/build/bin/pam c/cli/tests/agent-guides-test.php
 require dirname(__DIR__) . '/src/autoload.php';
 
 use Pam\Cli\Init\Scaffold;
+use Pam\Cli\Project;
 
 $pam = PHP_BINARY;
 $repository = dirname(__DIR__, 3);
@@ -52,6 +54,59 @@ function cited_commands(string $markdown): array
     }
     return array_values(array_unique($commands));
 }
+
+/** @return list<list<string>> each `pam make:<generator> <args>` of $markdown, as the argument list after `pam` */
+function cited_generators(string $markdown): array
+{
+    preg_match_all('/```[^\n]*\n(.*?)```|`([^`\n]+)`/s', $markdown, $code, PREG_SET_ORDER);
+    $invocations = [];
+    foreach ($code as $match) {
+        foreach (preg_split('/\n|&&|;|\|/', ($match[1] ?? '') . ($match[2] ?? '')) ?: [] as $line) {
+            if (preg_match('/(?:^|\s)pam\s+(make:\S+(?:\s+\S+)*)/', trim($line), $words) === 1) {
+                $invocations[] = preg_split('/\s+/', trim($words[1])) ?: [];
+            }
+        }
+    }
+    return array_values(array_unique($invocations, SORT_REGULAR));
+}
+
+/**
+ * Runs each generator example of $markdown in a copy of $project, so an example the
+ * generator refuses (a snake_case name where it wants PascalCase) fails the test.
+ *
+ * @return list<string> what is wrong with $markdown
+ */
+$generatorProblems = static function (string $markdown, string $project, string $scratch) use ($run, &$remove): array {
+    $found = [];
+    $invocations = cited_generators($markdown);
+    if ($invocations === []) {
+        return [];
+    }
+    $remove($scratch);
+    $copy = static function (string $from, string $to) use (&$copy): void {
+        mkdir($to, 0777, true);
+        foreach (scandir($from) ?: [] as $name) {
+            if ($name === '.' || $name === '..' || $name === 'vendor' || $name === 'node_modules') {
+                continue;
+            }
+            is_dir("{$from}/{$name}") && !is_link("{$from}/{$name}") ? $copy("{$from}/{$name}", "{$to}/{$name}") : copy("{$from}/{$name}", "{$to}/{$name}");
+        }
+    };
+    $copy($project, $scratch);
+    // PAM Native generators come from pushinbr/pam-native, which `--no-install` leaves out.
+    $native = Project::discover($scratch)?->kind === Project::NATIVE;
+    foreach ($invocations as $arguments) {
+        if ($native) {
+            continue;
+        }
+        $status = $run($arguments, $scratch);
+        if ($status !== 0) {
+            $found[] = '`pam ' . implode(' ', $arguments) . "` fails in the project (exit {$status})";
+        }
+    }
+    $remove($scratch);
+    return $found;
+};
 
 $known = [];
 /**
@@ -112,6 +167,9 @@ foreach ($mutants as $label => $markdown) {
 if ($problems("Run `pam test` or:\n\n```bash\ncd app && pam dev index.php\n```\n", []) !== []) {
     $fail('the checker rejects a valid guide');
 }
+if (cited_generators("Use `pam make:controller Name`, `pam make:view a.b`:\n\n```bash\npam make:test OrdersTest && pam test\n```\n") !== [['make:controller', 'Name'], ['make:view', 'a.b'], ['make:test', 'OrdersTest']]) {
+    $fail('the checker does not find the generator examples of a guide');
+}
 
 $guides = 0;
 foreach (['raw', 'api', 'web', 'native', 'native-ui', 'desktop', 'product'] as $template) {
@@ -135,7 +193,8 @@ foreach (['raw', 'api', 'web', 'native', 'native-ui', 'desktop', 'product'] as $
         if (file_get_contents("{$base}/CLAUDE.md") !== "@AGENTS.md\n") {
             $fail("{$label}/CLAUDE.md does not import AGENTS.md");
         }
-        foreach ($problems((string) file_get_contents("{$base}/AGENTS.md"), $filesOf($base)) as $problem) {
+        $guide = (string) file_get_contents("{$base}/AGENTS.md");
+        foreach ([...$problems($guide, $filesOf($base)), ...$generatorProblems($guide, $base, "{$root}/generators")] as $problem) {
             $fail("{$label}/AGENTS.md: {$problem}");
         }
         $guides++;
@@ -170,8 +229,16 @@ if (file_get_contents("{$laravel}/AGENTS.md") !== Scaffold::agentGuideText('lara
 $guides++;
 
 $skeleton = "{$repository}/packages/skeleton";
+// `composer create-project` leaves no pam.json: `pam make:*`, `pam lint` and `pam format`
+// still need to see a Nimbus API project there.
+mkdir("{$root}/skeleton-kind");
+copy("{$skeleton}/composer.json", "{$root}/skeleton-kind/composer.json");
+if (Project::discover("{$root}/skeleton-kind")?->kind !== Project::API) {
+    $fail('a project created from packages/skeleton is not discovered as a PAM API project');
+}
+$remove("{$root}/skeleton-kind");
 $skeletonGuide = (string) @file_get_contents("{$skeleton}/AGENTS.md");
-foreach ($problems($skeletonGuide, $filesOf($skeleton)) as $problem) {
+foreach ([...$problems($skeletonGuide, $filesOf($skeleton)), ...$generatorProblems($skeletonGuide, $skeleton, "{$root}/generators")] as $problem) {
     $fail("packages/skeleton/AGENTS.md: {$problem}");
 }
 if (!str_contains($skeletonGuide, rtrim((string) file_get_contents(dirname(__DIR__) . '/templates/agents/_runtime.md')))) {
