@@ -31,9 +31,15 @@ final class WebhookMessage
         return $this;
     }
 
-    /** Overrides the event name (defaults to `Notification::type()`). */
+    /**
+     * Overrides the event name (defaults to `Notification::type()`). It goes out in the
+     * `Nimbus-Event` header, so it must not hold CR, LF or NUL.
+     */
     public function event(string $event): self
     {
+        if (strpbrk($event, "\r\n\0") !== false) {
+            throw new \InvalidArgumentException('Webhook event is invalid.');
+        }
         $this->event = $event;
         return $this;
     }

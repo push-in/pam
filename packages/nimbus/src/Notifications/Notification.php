@@ -31,7 +31,11 @@ abstract class Notification
     /** Stable type stored by the database channel and sent as the webhook event. */
     public function type(): string
     {
-        return static::class;
+        // An anonymous class name holds a NUL and the path of the file that declares it: keep the
+        // part before it ("Nimbus\Notifications\Notification@anonymous").
+        $class = static::class;
+        $nul = strpos($class, "\0");
+        return $nul === false ? $class : substr($class, 0, $nul);
     }
 
     /** Delivery attempts of each queued channel job. */
