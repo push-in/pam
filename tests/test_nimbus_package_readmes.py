@@ -47,6 +47,10 @@ class NimbusPackageReadmesTest(unittest.TestCase):
                 homepage = manifest["homepage"]
                 self.assertTrue(homepage.startswith(DOCS_URL), homepage)
                 self.assertTrue((ROOT / homepage.removeprefix(DOCS_URL)).is_file(), homepage)
+                # 14 READMEs once sent every package to the routing guide (#162).
+                self.assertNotIn(
+                    "pamphp.com/basics/routing", readme, "link the package's own docs, not routing"
+                )
                 first_link = re.search(r"^\[Documentation\]\(([^)]+)\)", readme, re.M)
                 if first_link:
                     self.assertEqual(first_link.group(1), homepage)
