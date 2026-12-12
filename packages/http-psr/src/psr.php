@@ -454,7 +454,9 @@ namespace Pam\Http\Psr7 {
 
             protected function setHeader(string $name, mixed $value): void
             {
-                if (preg_match("/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/", $name) !== 1) {
+                // D: without it, `$` also matches before a final "\n", so
+                // "X-A\n" passed and went out as a malformed header line.
+                if (preg_match("/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/D", $name) !== 1) {
                     throw new \InvalidArgumentException('Invalid HTTP header name.');
                 }
                 $this->headers[strtolower($name)] = [
@@ -475,9 +477,14 @@ namespace Pam\Http\Psr7 {
                     if (!is_string($item) && !is_numeric($item)) {
                         throw new \InvalidArgumentException('HTTP header values must be strings.');
                     }
-                    $item = trim((string) $item);
+                    // RFC 9110 optional whitespace only: a CR, LF or NUL at
+                    // either end is refused like one inside, not dropped.
+                    $item = trim((string) $item, " \t");
                     if (preg_match('/[\r\n]/', $item) === 1) {
                         throw new \InvalidArgumentException('HTTP header values cannot contain newlines.');
+                    }
+                    if (str_contains($item, "\0")) {
+                        throw new \InvalidArgumentException('HTTP header values cannot contain NUL bytes.');
                     }
                     $normalized[] = $item;
                 }
@@ -677,6 +684,7 @@ namespace Pam\Http\Psr7 {
             ) {
                 parent::__construct($headers, $body);
                 $this->assertStatus($statusCode);
+                self::assertReasonPhrase($reasonPhrase);
                 $this->statusCode = $statusCode;
                 $this->reasonPhrase = $reasonPhrase;
             }
@@ -686,9 +694,7 @@ namespace Pam\Http\Psr7 {
             public function withStatus(int $code, string $reasonPhrase = ''): ResponseInterface
             {
                 $this->assertStatus($code);
-                if (preg_match('/[\r\n]/', $reasonPhrase) === 1) {
-                    throw new \InvalidArgumentException('Invalid HTTP reason phrase.');
-                }
+                self::assertReasonPhrase($reasonPhrase);
                 $clone = clone $this;
                 $clone->statusCode = $code;
                 $clone->reasonPhrase = $reasonPhrase;
@@ -696,6 +702,13 @@ namespace Pam\Http\Psr7 {
             }
 
             public function getReasonPhrase(): string { return $this->reasonPhrase; }
+
+            private static function assertReasonPhrase(string $reasonPhrase): void
+            {
+                if (preg_match('/[\r\n\0]/', $reasonPhrase) === 1) {
+                    throw new \InvalidArgumentException('Invalid HTTP reason phrase.');
+                }
+            }
 
             private function assertStatus(int $code): void
             {
