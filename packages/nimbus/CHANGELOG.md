@@ -3,6 +3,15 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
+## 0.8.15 - 2026-12-13
+
+### Added
+
+- `HttpRequest::withHeader($name, $value)` returns a copy with the header set (replacing the same
+  name in any case) and every other field kept, `resolve` included. The header is validated like
+  the constructor's (`InvalidArgumentException`). Decorators that add a header use it instead of
+  rebuilding the request, which dropped the fields they did not copy.
+
 ## 0.8.14 - 2026-12-12
 
 ### Security
