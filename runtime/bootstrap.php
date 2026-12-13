@@ -1432,7 +1432,7 @@ namespace Pam\Internal {
                         $psrUploads,
                     );
                     $serialized = self::encodeHttpResponse(
-                        self::mergeNativePsrHeaders(self::exportPsrResponse($psrResponse)),
+                        self::validatePsrResponse(self::mergeNativePsrHeaders(self::exportPsrResponse($psrResponse))),
                     );
                 } elseif (self::$nativeHttpHandler !== null) {
                     $result = (self::$nativeHttpHandler)($response);
@@ -2453,6 +2453,34 @@ namespace Pam\Internal {
                 [$name, $value] = explode(':', $header, 2);
                 $response->addHeader(trim($name), trim($value));
             }
+        }
+
+        /**
+         * A PSR-7 implementation may not validate what it is given: the
+         * response written for it follows the rules of Pam\Http\Response
+         * (status 100-599, token header names, no CR, LF or NUL in values),
+         * or the request fails with 500 instead of a split response.
+         *
+         * @param array{status: int, headers: array<string, list<string>>, body: string, chunks: list<string>} $response
+         * @return array{status: int, headers: array<string, list<string>>, body: string, chunks: list<string>}
+         */
+        private static function validatePsrResponse(array $response): array
+        {
+            if ($response['status'] < 100 || $response['status'] > 599) {
+                throw new \UnexpectedValueException('PSR response status must be between 100 and 599.');
+            }
+            foreach ($response['headers'] as $name => $values) {
+                // (string): a numeric name such as "123" is an int array key.
+                if (preg_match('/^[!#$%&\'*+.^_`|~0-9a-z-]+$/D', (string) $name) !== 1) {
+                    throw new \UnexpectedValueException('PSR response header name is invalid.');
+                }
+                foreach ($values as $value) {
+                    if (strpbrk($value, "\r\n\0") !== false) {
+                        throw new \UnexpectedValueException('PSR response header value contains forbidden bytes.');
+                    }
+                }
+            }
+            return $response;
         }
 
         /**
