@@ -1652,3 +1652,55 @@ def psr_responses_never_split_the_response_head(context):
     ensure(status.startswith(b"HTTP/1.1 302") and b"\r\nlocation: /dashboard" in head, "redirect: %s" % short(head))
     log = proc.log_tail(20000)
     ensure("PSR response header name is invalid" in log, "the refusal is logged: %s" % log[-2000:])
+
+
+@test
+def psr_headers_with_numeric_names_reach_the_wire(context):
+    # Board #674: "123" is a valid header name, but PHP turns the array key
+    # into an int, and the runtime (strict types) answered 500 with a
+    # TypeError from strtolower(). Response and request side, HTTP/1.1 and h2c.
+    require_vendor()
+    curl = shutil.which("curl")
+    if curl is None:
+        raise Skip("curl should be installed for the HTTP/2 half of this test")
+    port = free_port()
+    proc = Proc([lib.BIN, fixture("psr_lenient_response.php")], env={"PAM_TEST_PORT": str(port)},
+                log_name="psr-numeric")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        except OSError:
+            if proc.exited() or time.monotonic() > deadline:
+                raise AssertionError("PSR fixture did not accept connections: %s" % proc.log_tail())
+            time.sleep(0.02)
+
+    def get(target, extra=""):
+        response = raw_request(port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n"
+                               % (target, extra))
+        head, _, body = response.partition(b"\r\n\r\n")
+        return head.split(b"\r\n")[0], head.lower(), body
+
+    for target, body in (("/num", b"num"), ("/num-lenient", b"num-lenient")):
+        status, head, received = get(target)
+        ensure(status.startswith(b"HTTP/1.1 200"), "%s: expected 200, got %s; log: %s"
+               % (target, short(status), proc.log_tail(2000)[-800:]))
+        ensure(b"\r\n123: num" in head, "%s: numeric header on the wire: %s" % (target, short(head)))
+        ensure(received.endswith(body), "%s: body %s" % (target, short(received)))
+
+    status, head, _ = get("/num-request", "123: from-client\r\n")
+    ensure(status.startswith(b"HTTP/1.1 200"), "numeric request header: expected 200, got %s; log: %s"
+           % (short(status), proc.log_tail(2000)[-800:]))
+    ensure(b"\r\nx-seen: from-client" in head, "the PSR request reads it: %s" % short(head))
+
+    done = subprocess.run([curl, "--silent", "--show-error", "--http2-prior-knowledge", "--include",
+                           "--header", "123: over-h2", "http://127.0.0.1:%d/num" % port,
+                           "http://127.0.0.1:%d/num-request" % port],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    ensure(done.returncode == 0, "curl exited %d: %s" % (done.returncode, text(done.stderr)))
+    output = text(done.stdout).lower()
+    eq(output.count("http/2 200"), 2, "two h2 answers: %s" % output)
+    ensure("\r\n123: num\r\n" in output, "h2 response header: %s" % output)
+    ensure("\r\nx-seen: over-h2\r\n" in output, "h2 request header: %s" % output)

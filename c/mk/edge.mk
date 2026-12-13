@@ -14,10 +14,12 @@ EXTRA_LIBS += -l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(BROTLI_STATIC)
 # C unit tests of the page cache, policy, client address and OTLP payload.
 EDGE_TEST_SOURCES := tests/edge_test.c src/edge_util.c src/edge_cache_policy.c src/edge_cache.c src/edge_compress.c \
                      src/edge_net.c src/edge_otlp.c src/jsondom.c
+# Every local header they include, so an incremental build recompiles the test.
+EDGE_TEST_HEADERS := src/edge.h src/request.h src/loop.h src/jsondom.h src/pamc.h ../native/pam.h
 edge-test: $(BUILD)/edge_test
 	$(BUILD)/edge_test
 
-$(BUILD)/edge_test: $(EDGE_TEST_SOURCES) src/edge.h
+$(BUILD)/edge_test: $(EDGE_TEST_SOURCES) $(EDGE_TEST_HEADERS)
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(EDGE_TEST_SOURCES) $(TEST_COMPAT) -o $@ $(LDFLAGS) \
 		$(TEST_SSL) $(TEST_ZLIB) $(wildcard $(BROTLI_LIBDIR)/libbrotlidec.a) $(BROTLI_STATIC) \

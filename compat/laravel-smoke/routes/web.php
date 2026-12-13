@@ -117,3 +117,6 @@ Route::get('/identity', static function (): array {
         'owner' => session('owner'),
     ];
 });
+
+// "123" is a valid header name, but PHP stores the key as an int (push-in/pam-team#674).
+Route::get('/numeric-header', static fn () => response('numeric')->header('123', 'num'));

@@ -62,7 +62,7 @@ namespace Pam\Http {
             }
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /** @param array<array-key, string|list<string>> $headers */
         public function get(
             string $url,
             array $headers = [],
@@ -71,7 +71,7 @@ namespace Pam\Http {
             return $this->request('GET', $url, $headers, cancellation: $cancellation);
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /** @param array<array-key, string|list<string>> $headers */
         public function post(
             string $url,
             string $body = '',
@@ -81,7 +81,7 @@ namespace Pam\Http {
             return $this->request('POST', $url, $headers, $body, $cancellation);
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /** @param array<array-key, string|list<string>> $headers */
         public function request(
             string $method,
             string $url,
@@ -108,7 +108,7 @@ namespace Pam\Http {
                 $nextUrl = self::resolveUrl($url, $location);
                 if (parse_url($url, PHP_URL_HOST) !== parse_url($nextUrl, PHP_URL_HOST)) {
                     foreach (array_keys($headers) as $name) {
-                        if (strtolower($name) === 'authorization') {
+                        if (strtolower((string) $name) === 'authorization') {
                             unset($headers[$name]);
                         }
                     }
@@ -122,7 +122,7 @@ namespace Pam\Http {
             } while (true);
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /** @param array<array-key, string|list<string>> $headers */
         private function send(
             string $method,
             string $url,
@@ -251,10 +251,8 @@ namespace Pam\Http {
             /** @var array<string, list<string>> $result */
             $result = [];
             foreach ($headers as $name => $values) {
-                if (!is_string($name)) {
-                    throw new \InvalidArgumentException('HTTP header names must be strings.');
-                }
-                $name = strtolower($name);
+                // PHP stores a numeric name ("123", a valid token) as an int key.
+                $name = strtolower((string) $name);
                 if (!preg_match('/^[a-z0-9!#$%&\'*+.^_`|~-]+$/D', $name)) {
                     throw new \InvalidArgumentException('HTTP header name is invalid.');
                 }
