@@ -1194,6 +1194,11 @@ static void edge_configure(const char *config_json, size_t length, const pamc_se
     if (edge_cfg.proxies.any) {
         print_wildcard_warning();
     }
+    const char *sampler_warning = pamc_trace_sampler_configure(getenv("OTEL_TRACES_SAMPLER"), getenv("OTEL_TRACES_SAMPLER_ARG"));
+    if (sampler_warning != NULL) {
+        fprintf(stderr, "{\"event\":\"otel_traces_sampler_invalid\",\"level\":\"warning\",\"message\":\"%s\"}\n",
+                sampler_warning);
+    }
     pam_php_set_cache_purge_handler(native_purge);
 }
 

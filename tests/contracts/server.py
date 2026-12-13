@@ -697,6 +697,122 @@ def generates_random_trace_ids_in_every_worker(context):
         ensure(traceparent is not None and shape.match(traceparent), "%s: %r" % (inbound, traceparent))
         ensure(traceparent[3:35] not in (inbound[3:35], "4bf92f3577b34da6a3ce929d0e0e4736"), "%s continued: %s" % (inbound, traceparent))
 
+class _Collector:
+    """A local OTLP/HTTP JSON trace receiver: the server spans it was sent."""
+
+    def __init__(self, context):
+        import http.server
+
+        spans = self.spans = []
+        lock = self.lock = threading.Lock()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("content-length") or 0))
+                with lock:
+                    for resource in json.loads(body).get("resourceSpans", []):
+                        for scope in resource.get("scopeSpans", []):
+                            spans.extend(scope.get("spans", []))
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *arguments):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        context.defer(self.server.shutdown)
+        self.endpoint = "http://127.0.0.1:%d/v1/traces" % self.server.server_address[1]
+
+    def environment(self, sampler, argument=None):
+        environment = {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": self.endpoint,
+                       "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json", "OTEL_BSP_SCHEDULE_DELAY": "50"}
+        if sampler is not None:
+            environment["OTEL_TRACES_SAMPLER"] = sampler
+        if argument is not None:
+            environment["OTEL_TRACES_SAMPLER_ARG"] = argument
+        return environment
+
+    def received(self, expected):
+        """The spans received once `expected` arrived (or after 5 s), plus 300 ms for extras."""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with self.lock:
+                if len(self.spans) >= expected:
+                    break
+            time.sleep(0.02)
+        time.sleep(0.3)
+        with self.lock:
+            taken = list(self.spans)
+            self.spans.clear()
+        return taken
+
+
+def _sampled_traceparents(server, count, extra=""):
+    """The traceparents of `count` requests to /ping, and those with the sampled flag."""
+    shape = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-0[0-3]$")
+    every, sampled = [], []
+    for i in range(count):
+        _, traceparent = _telemetry_of(server.http_request(_get("/ping", extra)))
+        ensure(traceparent is not None and shape.match(traceparent), "request %d: traceparent %r" % (i, traceparent))
+        every.append(traceparent)
+        if int(traceparent[53:], 16) & 1:
+            sampled.append(traceparent)
+    return every, sampled
+
+
+@test
+def samples_traces_with_the_opentelemetry_sampler_variables(context):
+    # #666: OTEL_TRACES_SAMPLER / OTEL_TRACES_SAMPLER_ARG decide the sampled
+    # flag of the traceparent PHP gets and whether the server span is
+    # exported; before, every span was exported with flags 03.
+    collector = _Collector(context)
+
+    # parentbased_traceidratio 0.1: about 100 of 1000 new traces
+    server = ServerProcess(context, collector.environment("parentbased_traceidratio", "0.1"))
+    every, sampled = _sampled_traceparents(server, 1000)
+    ensure(70 <= len(sampled) <= 130, "%d of 1000 sampled (expected 100 +- 30)" % len(sampled))
+    ensure(all(tp.endswith("-02") for tp in every if tp not in sampled), "unsampled new traces carry 02")
+    spans = collector.received(len(sampled))
+    eq(sorted((span["traceId"], span["spanId"]) for span in spans),
+       sorted((tp[3:35], tp[36:52]) for tp in sampled), "the exported spans are the sampled requests")
+    ensure(all(span["flags"] == 3 for span in spans), "exported flags: %s" % sorted({span["flags"] for span in spans}))
+    # what PHP sees is the same traceparent
+    for _ in range(20):
+        response = server.http_request(_get("/server-headers"))
+        _, header = _telemetry_of(response)
+        eq(response_json(response).get("traceparent"), header, "PHP's PAM_TRACEPARENT")
+    collector.received(0)
+    # parent-based: the client's flag decides, whatever the trace-id
+    for flags, exported in (("01", True), ("00", False)):
+        inbound = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-" + flags
+        every, sampled = _sampled_traceparents(server, 20, "traceparent: %s\r\n" % inbound)
+        ensure(all(tp.startswith(inbound[:36]) and tp.endswith("-" + flags) for tp in every), "%s: %s" % (flags, every[:3]))
+        spans = collector.received(20 if exported else 1)
+        eq(len(spans), 20 if exported else 0, "spans exported for inbound flags %s" % flags)
+        ensure(all(span.get("parentSpanId") == "00f067aa0ba902b7" for span in spans), "parent of the continued spans")
+
+    # always_off: nothing exported, the client's flag is not followed
+    server = ServerProcess(context, collector.environment("always_off"))
+    every, sampled = _sampled_traceparents(server, 50)
+    eq(sampled, [], "always_off sampled")
+    every, sampled = _sampled_traceparents(server, 10, "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n")
+    eq(sampled, [], "always_off with a sampled parent")
+    eq(collector.received(1), [], "always_off spans")
+
+    # an invalid sampler is reported once and falls back to parentbased_always_on
+    server = ServerProcess(context, dict(collector.environment("jaeger_remote"), PAM_WORKERS="2"))
+    every, sampled = _sampled_traceparents(server, 30)
+    eq(len(sampled), 30, "parentbased_always_on samples new traces")
+    eq(len(collector.received(30)), 30, "spans exported with the fallback")
+    every, sampled = _sampled_traceparents(server, 5, "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00\r\n")
+    eq(sampled, [], "the fallback follows an unsampled parent")
+    eq(server.proc.log_tail(20000).count('"event":"otel_traces_sampler_invalid"'), 1, "warnings: %s" % server.proc.log_tail())
+
+
 @test
 def serves_stale_cache_entries_while_one_request_revalidates(context):
     server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1"})

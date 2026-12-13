@@ -328,6 +328,7 @@ $app->get('/client-ip', static fn (Request $request, Response $response): Respon
 $app->get('/server-headers', static fn (Request $request, Response $response): Response => $response->json([
     'forwardedFor' => $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null,
     'custom' => $_SERVER['HTTP_X_CUSTOM_TRACE'] ?? null,
+    'traceparent' => $_SERVER['PAM_TRACEPARENT'] ?? null,
     'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? null,
     'displayErrors' => ini_get('display_errors'),
     'exposePhp' => ini_get('expose_php'),
