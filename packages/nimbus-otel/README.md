@@ -25,18 +25,21 @@ Everything is off by default. `NIMBUS_METRICS=1` turns on the Prometheus route
 (`/metrics/app`), which only answers peers on loopback or a private network
 unless you set `NIMBUS_METRICS_TOKEN` (16+ characters, sent as
 `Authorization: Bearer <token>`); other clients get 404. Spans need the OpenTelemetry SDK, which the package only
-suggests, configured from the environment:
+suggests, its OTLP exporter and a PSR-18 HTTP client with PSR-17 factories (Guzzle provides both),
+configured from the environment:
 
 ```bash
-pam composer require open-telemetry/sdk open-telemetry/exporter-otlp
+pam composer require open-telemetry/sdk open-telemetry/exporter-otlp guzzlehttp/guzzle
 OTEL_PHP_AUTOLOAD_ENABLED=true OTEL_SERVICE_NAME=orders-api \
 OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example OTEL_EXPORTER_OTLP_PROTOCOL=http/json \
 pam index.php
 ```
 
 Without the SDK, or without `OTEL_PHP_AUTOLOAD_ENABLED=true`, Nimbus creates no
-span; the PAM runtime still exports one HTTP server span per request to the same
-endpoint (see `docs/production.md`), and with the SDK the Nimbus span is its child.
+span, and `fromEnvironment()` logs a warning when an OTLP endpoint is set; the PAM runtime still
+exports one HTTP server span per request to the same endpoint (see `docs/production.md`), and with
+the SDK the Nimbus span is its child. The PAM runtime does not read `OTEL_TRACES_SAMPLER` yet: it
+exports every server span and hands PHP a sampled `traceparent`, so sample in the collector.
 
 Documentation: [docs/nimbus/observabilidade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md).
 

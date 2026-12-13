@@ -219,21 +219,23 @@ Alertas sugeridos:
 ### OpenTelemetry
 
 ```bash
-pam composer require open-telemetry/sdk open-telemetry/exporter-otlp
+pam composer require open-telemetry/sdk open-telemetry/exporter-otlp guzzlehttp/guzzle
 ```
+
+O exportador OTLP envia por um cliente HTTP PSR-18 com fábricas PSR-17, e o SDK não traz nenhum: o `guzzlehttp/guzzle` fornece os dois, como na documentação do OpenTelemetry PHP (qualquer outra implementação serve). Sem ele, o SDK escreve `No PSR-17 url factory found` no log e não sobe. Quando há endpoint OTLP e o SDK não dá tracer, `Telemetry::fromEnvironment()` também avisa no log do PHP, porque nenhum span do Nimbus sairia.
 
 ```bash
 OTEL_PHP_AUTOLOAD_ENABLED=true
 OTEL_SERVICE_NAME=orders-api
 OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example
 OTEL_EXPORTER_OTLP_PROTOCOL=http/json
-OTEL_TRACES_SAMPLER=parentbased_traceidratio
-OTEL_TRACES_SAMPLER_ARG=0.1
 ```
 
 Com o SDK configurado, `Telemetry::fromEnvironment()` cria spans de requisição (`GET /orders/{id}`), de query (back-dated pela duração que o driver mediu, SQL com placeholders, nunca valores), de job (`job App\Jobs\SendInvoice`, trace próprio) e de chamada HTTP de saída pelo `Http` (instalado sozinho), por `$telemetry->httpTransport()` ou pelo cliente das notificações (`$telemetry->httpClient()`): só método, host e porta, e o `traceparent` vai no cabeçalho. O histograma `http.server.request.duration` também segue pelo OTLP.
 
-O PAM lê as mesmas variáveis e exporta o span de servidor dele (OTLP/HTTP JSON, por isso `http/json`). Quando o endpoint está definido, os spans do Nimbus viram filhos do span do PAM; sem ele, o span de requisição do Nimbus é o span de servidor e continua o `traceparent` do cliente. `NIMBUS_TRACING=0` desliga só os spans do Nimbus.
+O PAM lê as variáveis de exportação (`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_*`, `OTEL_BSP_*`) e exporta o span de servidor dele (OTLP/HTTP JSON, por isso `http/json`). Quando o endpoint está definido, os spans do Nimbus viram filhos do span do PAM; sem ele, o span de requisição do Nimbus é o span de servidor e continua o `traceparent` do cliente. `NIMBUS_TRACING=0` desliga só os spans do Nimbus.
+
+**Amostragem:** o runtime ainda não lê `OTEL_TRACES_SAMPLER` nem `OTEL_TRACES_SAMPLER_ARG`. Ele exporta o span de servidor de toda requisição e entrega ao PHP um `traceparent` marcado como amostrado, e o sampler padrão do SDK (`parentbased_always_on`) segue o pai: o Nimbus também rastreia 100% das requisições. Um `traceidratio` só no SDK não reduz os spans do PAM e deixa os spans dele sem filhos; para reduzir o volume, amostre no coletor (por exemplo, o `probabilistic_sampler` ou o `tail_sampling` do OpenTelemetry Collector).
 
 ### Sentry
 
