@@ -56,4 +56,95 @@ final class SecurityTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         (new Factory())->createUri('http://app.test/')->withHost($host);
     }
+
+    /** @return iterable<string, array{string}> */
+    public static function headerNamesThatBreakTheLine(): iterable
+    {
+        yield 'final LF (a `$` without D matched before it)' => ["X-A\n"];
+        yield 'CRLF and a second header' => ["X-A\r\nSet-Cookie: injected=1; x"];
+        yield 'NUL' => ["X-A\0"];
+        yield 'colon' => ['X-A: b'];
+        yield 'space' => ['X A'];
+        yield 'empty' => [''];
+    }
+
+    #[DataProvider('headerNamesThatBreakTheLine')]
+    public function testAHeaderNameOutsideTheTokenGrammarIsRejected(string $name): void
+    {
+        $factory = new Factory();
+        foreach ([
+            static fn () => $factory->createResponse()->withHeader($name, 'v'),
+            static fn () => $factory->createResponse()->withAddedHeader($name, 'v'),
+            static fn () => new \Pam\Http\Psr7\Response(200, [$name => 'v']),
+        ] as $build) {
+            try {
+                $build();
+                self::fail('Header name accepted: ' . json_encode($name));
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function headerValuesThatBreakTheLine(): iterable
+    {
+        yield 'CRLF and a second header' => ["/ok\r\nSet-Cookie: injected=1"];
+        yield 'LF inside' => ["a\nb"];
+        yield 'final LF (no longer trimmed away)' => ["a\n"];
+        yield 'final CRLF' => ["a\r\n"];
+        yield 'NUL inside' => ["/ok\0x"];
+        yield 'final NUL (no longer trimmed away)' => ["a\0"];
+    }
+
+    #[DataProvider('headerValuesThatBreakTheLine')]
+    public function testAHeaderValueWithCrLfOrNulIsRejected(string $value): void
+    {
+        $factory = new Factory();
+        foreach ([
+            static fn () => $factory->createResponse()->withHeader('Location', $value),
+            static fn () => $factory->createResponse()->withHeader('Location', ['/fine', $value]),
+            static fn () => $factory->createResponse()->withHeader('Location', '/fine')->withAddedHeader('location', $value),
+            static fn () => new \Pam\Http\Psr7\Response(302, ['Location' => $value]),
+        ] as $build) {
+            try {
+                $build();
+                self::fail('Header value accepted: ' . json_encode($value));
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testOptionalWhitespaceAroundAValueIsStillTrimmed(): void
+    {
+        $response = (new Factory())->createResponse()->withHeader('X-Trace', " \tabc \t");
+        self::assertSame(['abc'], $response->getHeader('x-trace'));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function reasonPhrasesThatBreakTheStatusLine(): iterable
+    {
+        yield 'CRLF and a header' => ["OK\r\nSet-Cookie: injected=1"];
+        yield 'LF' => ["OK\n"];
+        yield 'NUL' => ["OK\0"];
+    }
+
+    #[DataProvider('reasonPhrasesThatBreakTheStatusLine')]
+    public function testAReasonPhraseWithCrLfOrNulIsRejectedEverywhere(string $phrase): void
+    {
+        $factory = new Factory();
+        foreach ([
+            static fn () => $factory->createResponse(200, $phrase),
+            static fn () => $factory->createResponse()->withStatus(200, $phrase),
+            static fn () => new \Pam\Http\Psr7\Response(200, [], '', $phrase),
+        ] as $build) {
+            try {
+                $build();
+                self::fail('Reason phrase accepted: ' . json_encode($phrase));
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
 }
