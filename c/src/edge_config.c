@@ -144,6 +144,12 @@ bool edge_config_parse(const char *json, size_t length, edge_config *c, char *er
     c->telemetry_headers = boolean(root, "telemetryHeaders", false);
     uint64_t rate = number(root, "rateLimitPerSecond", 0);
     c->rate_limit_per_second = rate > UINT32_MAX ? UINT32_MAX : (uint32_t) rate;
+    uint64_t prefix = number(root, "rateLimitIpv6Prefix", RATE_LIMIT_DEFAULT_IPV6_PREFIX);
+    if (prefix < RATE_LIMIT_MIN_IPV6_PREFIX || prefix > 128) {
+        snprintf(error, error_size, "rateLimitIpv6Prefix must be from %u to 128", RATE_LIMIT_MIN_IPV6_PREFIX);
+        goto done;
+    }
+    c->rate_limit_ipv6_prefix = (unsigned) prefix;
     if (!strings_from(root, "corsOrigins", &c->cors_origins)) {
         snprintf(error, error_size, "out of memory");
         goto done;

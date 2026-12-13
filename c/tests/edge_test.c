@@ -1366,6 +1366,78 @@ static void test_client_address(void)
     CHECK(!edge_rate_limited("1.1.1.1", 2, t + 600000)); /* refilled 1.2 tokens */
     CHECK(!edge_rate_limited("1.1.1.1", 2, t + 3000000)); /* idle: full bucket */
     edge_rate_limit_free();
+
+    current = "rate_limit_key_ipv4_forms_and_ipv6_networks";
+    char key[48];
+    edge_rate_limit_key("192.0.2.7", 56, key, sizeof key);
+    CHECK(strcmp(key, "192.0.2.7") == 0);
+    edge_rate_limit_key("::ffff:192.0.2.7", 56, key, sizeof key);
+    CHECK(strcmp(key, "192.0.2.7") == 0);
+    edge_rate_limit_key("64:ff9b::192.0.2.7", 56, key, sizeof key);
+    CHECK(strcmp(key, "192.0.2.7") == 0);
+    edge_rate_limit_key("64:ff9b::c000:207", 128, key, sizeof key);
+    CHECK(strcmp(key, "192.0.2.7") == 0);
+    edge_rate_limit_key("2001:db8:ab:cd12:3456:789a:bcde:f012", 56, key, sizeof key);
+    CHECK(strcmp(key, "2001:db8:ab:cd00::/56") == 0);
+    edge_rate_limit_key("2001:db8:ab:cd12::1", 64, key, sizeof key);
+    CHECK(strcmp(key, "2001:db8:ab:cd12::/64") == 0);
+    edge_rate_limit_key("2001:db8:ab:cd12::1", 60, key, sizeof key);
+    CHECK(strcmp(key, "2001:db8:ab:cd10::/60") == 0);
+    edge_rate_limit_key("2001:db8:ab:cd12::1", 128, key, sizeof key);
+    CHECK(strcmp(key, "2001:db8:ab:cd12::1") == 0);
+    edge_rate_limit_key("2001:db8:ab:cd12::1", 8, key, sizeof key); /* below the floor: /32 */
+    CHECK(strcmp(key, "2001:db8::/32") == 0);
+    edge_rate_limit_key("unknown", 56, key, sizeof key);
+    CHECK(strcmp(key, "unknown") == 0);
+
+    current = "rate_limit_one_bucket_for_a_whole_ipv6_network";
+    {
+        /* 1,000 addresses from one /64 inside one /56, limit 200 per second:
+         * 200 pass, then the network is limited, whatever address it uses. */
+        uint64_t now = 5000000;
+        unsigned passed = 0;
+        for (unsigned i = 0; i < 1000; i++) {
+            char address[INET6_ADDRSTRLEN];
+            snprintf(address, sizeof address, "2001:db8:ab:cd12::%x:%x", i / 256 + 1, i % 256 + 1);
+            edge_rate_limit_key(address, RATE_LIMIT_DEFAULT_IPV6_PREFIX, key, sizeof key);
+            passed += edge_rate_limited(key, 200, now) ? 0 : 1;
+        }
+        CHECK(passed == 200);
+        CHECK(edge_rate_limit_clients() == 1);
+        edge_rate_limit_key("2001:db8:ab:cdff::1", RATE_LIMIT_DEFAULT_IPV6_PREFIX, key, sizeof key);
+        CHECK(edge_rate_limited(key, 200, now)); /* another /64 of the same /56 */
+        edge_rate_limit_key("2001:db8:ab:ce00::1", RATE_LIMIT_DEFAULT_IPV6_PREFIX, key, sizeof key);
+        CHECK(!edge_rate_limited(key, 200, now)); /* the next /56 */
+        edge_rate_limit_key("::ffff:192.0.2.7", RATE_LIMIT_DEFAULT_IPV6_PREFIX, key, sizeof key);
+        CHECK(!edge_rate_limited(key, 1, now));
+        edge_rate_limit_key("64:ff9b::192.0.2.7", RATE_LIMIT_DEFAULT_IPV6_PREFIX, key, sizeof key);
+        CHECK(edge_rate_limited(key, 1, now)); /* same IPv4 client: same bucket */
+        CHECK(edge_rate_limited("192.0.2.7", 1, now));
+        edge_rate_limit_free();
+    }
+
+    current = "rate_limit_full_table_evicts_the_least_recently_used_client";
+    {
+        uint64_t now = 9000000;
+        char client[48];
+        for (unsigned i = 0; i < 65536; i++) {
+            snprintf(client, sizeof client, "10.%u.%u.%u", i >> 16, (i >> 8) & 0xff, i & 0xff);
+            CHECK(!edge_rate_limited(client, 1, now));
+        }
+        CHECK(edge_rate_limit_clients() == 65536);
+        CHECK(edge_rate_limited("10.0.0.0", 1, now)); /* the oldest, now the most recent */
+        /* A legitimate new client still gets through, and the table stays bounded. */
+        CHECK(!edge_rate_limited("203.0.113.9", 1, now));
+        CHECK(edge_rate_limit_clients() == 65536);
+        /* The evicted one was 10.0.0.1 (least recently used): it starts over with a full bucket. */
+        CHECK(!edge_rate_limited("10.0.0.1", 1, now));
+        CHECK(edge_rate_limited("10.0.0.0", 1, now));
+        CHECK(edge_rate_limited("203.0.113.9", 1, now));
+        /* Idle buckets go first at the next sweep, and only those. */
+        CHECK(!edge_rate_limited("198.51.100.1", 1, now + 2500000));
+        CHECK(edge_rate_limit_clients() == 1);
+        edge_rate_limit_free();
+    }
 }
 
 static void test_formatting(void)
@@ -1505,6 +1577,38 @@ static void test_otlp(void)
     CHECK(exported == 1 && errors == 0);
 }
 
+/* ---- response header lines (request.h, used by the h1/h2/h3 writers) ---- */
+
+static bool line_safe(const char *name, size_t name_length, const char *value, size_t value_length)
+{
+    pamc_header_view h = {.name = name, .name_length = name_length, .value = value, .value_length = value_length};
+    return pamc_header_line_safe(&h);
+}
+
+#define LINE_SAFE(name, value) line_safe(name, sizeof(name) - 1, value, sizeof(value) - 1)
+
+static void test_header_line_safe(void)
+{
+    current = "header line safe";
+    CHECK(LINE_SAFE("location", "/ok"));
+    CHECK(LINE_SAFE("x-custom_1.!#$%&'*+^`|~", "a b\tc"));
+    CHECK(LINE_SAFE("X-Upper", ""));
+    /* names that split or bend the line */
+    CHECK(!LINE_SAFE("", "v"));
+    CHECK(!LINE_SAFE("x-a\r\nset-cookie: injected=1; x", "v"));
+    CHECK(!LINE_SAFE("x-a\n", "v"));
+    CHECK(!LINE_SAFE("x-a\0b", "v"));
+    CHECK(!LINE_SAFE("x-a:", "v"));
+    CHECK(!LINE_SAFE("x a", "v"));
+    CHECK(!LINE_SAFE(":status", "200"));
+    CHECK(!LINE_SAFE("x-\x80", "v"));
+    /* values */
+    CHECK(!LINE_SAFE("location", "/ok\r\nset-cookie: injected=1"));
+    CHECK(!LINE_SAFE("location", "/ok\n"));
+    CHECK(!LINE_SAFE("location", "/ok\r"));
+    CHECK(!LINE_SAFE("location", "/ok\0x"));
+}
+
 int main(void)
 {
     test_policy_requests();
@@ -1518,6 +1622,7 @@ int main(void)
     test_client_address();
     test_formatting();
     test_otlp();
+    test_header_line_safe();
     fprintf(stderr, "edge_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

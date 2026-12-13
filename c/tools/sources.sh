@@ -1,0 +1,52 @@
+# shellcheck shell=bash
+# Pinned upstream sources for the C core's build scripts (sourced by
+# c/tools/build-static-php.sh and c/tools/build-gd.sh, ADR 0014). Bash only.
+# The caller sets SRC (download cache) and WORK; every fetched source is
+# recorded in SOURCES_LOG (default WORK/sources.txt) as "file sha256 url".
+
+# fetch URL SHA256 [FALLBACK_URL...]: the file in SRC, downloaded unless
+# cached (from the first URL that serves it), and only if it matches SHA256
+# (a cached file too). A mismatch is an error, never a warning: the file
+# stays for inspection, to be removed by hand.
+fetch() {
+    local url=$1 sha256=${2:-} file=$SRC/${1##*/} source me=${0##*/}
+    if [[ ! $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+        echo "$me: no pinned SHA-256 for ${file##*/}" >&2
+        exit 1
+    fi
+    if [ ! -f "$file" ]; then
+        for source in "$url" "${@:3}"; do
+            if curl -fsSL --retry 3 -o "$file.part" "$source"; then
+                url=$source
+                break
+            fi
+            rm -f "$file.part"
+        done
+        [ -f "$file.part" ] || { echo "$me: cannot download ${file##*/}" >&2; exit 1; }
+        mv "$file.part" "$file"
+    fi
+    if ! printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --strict --status; then
+        echo "$me: $file does not match its pinned SHA-256 $sha256 ($url); remove it to download it again" >&2
+        exit 1
+    fi
+    printf '%s %s %s\n' "${file##*/}" "$sha256" "$url" >> "${SOURCES_LOG:-$WORK/sources.txt}"
+}
+
+# apply_series DIR: the patches DIR/series lists, in order, from the source
+# tree (quilt's format: one patch per line, `#` comments it out). A patch that
+# does not apply stops the build. Debian's series also edits configure.ac and
+# Makefile.am files, which its build regenerates with autoreconf. Here the
+# shipped configure and Makefile.in stay: touched after the patches, they are
+# newer than their inputs, so make never reruns autotools.
+apply_series() {
+    local dir=$1 line
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%%#*}
+        line=${line%% *}
+        [ -n "$line" ] || continue
+        # explicit: the caller's `&&` list turns `set -e` off in here
+        patch -p1 --forward --silent < "$dir/$line" ||
+            { echo "${0##*/}: $dir/$line does not apply" >&2; return 1; }
+    done < "$dir/series"
+    touch aclocal.m4 && touch configure config.h.in && find . -name Makefile.in -exec touch {} +
+}

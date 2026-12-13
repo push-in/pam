@@ -78,11 +78,16 @@ typedef struct pamc_zygote_message {
 } pamc_zygote_message;
 
 enum pamc_worker_message_type {
-    PAMC_W_CLAIM = 'C',    /* worker -> master: address; reply ok + listener */
+    PAMC_W_CLAIM = 'C',    /* worker -> master: address; reply ok + listener, or PAMC_CLAIM_BUSY */
     PAMC_W_REGISTER = 'G', /* worker -> master: address + listener; reply ok */
     PAMC_W_READY = 'R',
     PAMC_W_RECYCLE = 'X',  /* --max-requests reached: replace me */
 };
+
+/* The ok of a claim reply when the port is not free (another pam or program
+ * listens on it): the worker exits, and the master reports PAM-E008. The
+ * address field holds the errno. */
+#define PAMC_CLAIM_BUSY 2
 
 typedef struct pamc_worker_message {
     uint8_t type;

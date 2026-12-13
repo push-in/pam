@@ -93,7 +93,12 @@ int pamc_server_fail_listen(const pamc_server_config *config, int os_error)
                      strerror(os_error), os_error);
 }
 
-int pamc_server_open_listener(const pamc_server_config *config, int *os_error)
+/* SO_REUSEPORT lets the workers of one pam share the port, but the kernel
+ * also lets any other SO_REUSEPORT socket of the same user join it: a second
+ * pam on the port would split the traffic with the first instead of failing.
+ * So a lone server listens without it, and every pam that opens listeners
+ * with it first proves the port free with pamc_server_probe_port(). */
+static int bind_listener(const pamc_server_config *config, bool reuse_port, bool probe, int *os_error)
 {
     *os_error = 0;
     struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE | AI_NUMERICSERV};
@@ -103,6 +108,9 @@ int pamc_server_open_listener(const pamc_server_config *config, int *os_error)
     const char *host = strcmp(config->host, "localhost") == 0 ? "127.0.0.1" : config->host;
     int rc = getaddrinfo(host, port, &hints, &addresses);
     if (rc != 0) {
+        if (probe) {
+            return 0; /* the listener reports it, as without the probe */
+        }
         fprintf(stderr, "pam: cannot resolve %s: %s\n", config->host, gai_strerror(rc));
         return -1;
     }
@@ -115,7 +123,26 @@ int pamc_server_open_listener(const pamc_server_config *config, int *os_error)
         }
         int one = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+        if (reuse_port) {
+            setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+        }
+        if (probe) {
+            /* bind() alone conflicts with a listening socket, whatever its
+             * options; the address the listener would take decides */
+            if (bind(fd, a->ai_addr, a->ai_addrlen) == 0) {
+                close(fd);
+                fd = -1;
+                error = 0;
+                break;
+            }
+            error = errno;
+            close(fd);
+            fd = -1;
+            if (error == EADDRINUSE) {
+                break;
+            }
+            continue;
+        }
         int defer = 5;
         setsockopt(fd, IPPROTO_TCP, TCP_DEFER_ACCEPT, &defer, sizeof defer);
         if (bind(fd, a->ai_addr, a->ai_addrlen) == 0 && listen(fd, 4096) == 0) {
@@ -126,10 +153,31 @@ int pamc_server_open_listener(const pamc_server_config *config, int *os_error)
         fd = -1;
     }
     freeaddrinfo(addresses);
+    if (probe) {
+        *os_error = error;
+        return error == 0 ? 0 : -1;
+    }
     if (fd < 0) {
         *os_error = error != 0 ? error : EADDRNOTAVAIL;
     }
     return fd;
+}
+
+int pamc_server_open_listener(const pamc_server_config *config, int *os_error)
+{
+    return bind_listener(config, true, false, os_error);
+}
+
+int pamc_server_open_exclusive_listener(const pamc_server_config *config, int *os_error)
+{
+    return bind_listener(config, false, false, os_error);
+}
+
+int pamc_server_probe_port(const pamc_server_config *config)
+{
+    int error = 0;
+    (void) bind_listener(config, false, true, &error);
+    return error;
 }
 
 static void serve_accepted(int fd, const struct sockaddr *address, unsigned address_length)
@@ -408,7 +456,7 @@ int pamc_server_run(const pamc_server_config *config)
         return pamc_cluster_run_workers(config);
     }
     int error = 0;
-    int fd = pamc_server_open_listener(config, &error);
+    int fd = pamc_server_open_exclusive_listener(config, &error);
     if (fd < 0) {
         return error != 0 ? pamc_server_fail_listen(config, error) : PAMC_EX_SOFTWARE;
     }

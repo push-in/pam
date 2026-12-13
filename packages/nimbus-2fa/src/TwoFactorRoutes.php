@@ -100,6 +100,7 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
         foreach ($middleware as $layer) {
             $route->middleware($layer);
         }
+        $route->middleware(new LockedRetryAfter());
         $route->summary($summary)->tags(['auth']);
     }
 
@@ -273,13 +274,9 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
             throw new HttpException(403, ProblemCode::Forbidden, 'Changing a second factor needs a current one: send code, recovery_code or step_up_token.');
         }
         $twoFactor = $this->login->twoFactor();
-        if ($twoFactor->lockedUntil($subject) !== null) {
-            throw new HttpException(429, ProblemCode::RateLimited, 'Too many wrong codes; try again later.');
-        }
-        $valid = $code !== null ? $twoFactor->verify($subject, $code) : $twoFactor->useRecoveryCode($subject, (string) $recoveryCode);
-        if (!$valid) {
-            throw new ValidationException([$code !== null ? 'code' : 'recovery_code' => ['The code is not valid.']]);
-        }
+        $twoFactor->assertNotLocked($subject);
+        $result = $code !== null ? $twoFactor->check($subject, $code) : $twoFactor->checkRecoveryCode($subject, (string) $recoveryCode);
+        self::requireAccepted($twoFactor, $subject, $result, $code !== null ? 'code' : 'recovery_code');
     }
 
     /** @param array<array-key, mixed> $payload */
@@ -295,11 +292,24 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
     private function requireCurrentCode(Request $request, Principal $principal): void
     {
         $twoFactor = $this->login->twoFactor();
-        if ($twoFactor->lockedUntil($principal->identifier()) !== null) {
-            throw new HttpException(429, ProblemCode::RateLimited, 'Too many wrong codes; try again later.');
+        $subject = $principal->identifier();
+        $twoFactor->assertNotLocked($subject);
+        $result = $twoFactor->check($subject, self::string(self::payload($request), 'code', 16));
+        self::requireAccepted($twoFactor, $subject, $result, 'code');
+    }
+
+    /**
+     * @throws TwoFactorLockedException 429 when a concurrent request locked the subject after the
+     *         lock check (no code was checked).
+     * @throws ValidationException 422 for a wrong code.
+     */
+    private static function requireAccepted(TwoFactor $twoFactor, string $subject, CodeCheck $result, string $field): void
+    {
+        if ($result === CodeCheck::Locked) {
+            throw $twoFactor->lockedError($subject);
         }
-        if (!$twoFactor->verify($principal->identifier(), self::string(self::payload($request), 'code', 16))) {
-            throw new ValidationException(['code' => ['The code is not valid.']]);
+        if ($result !== CodeCheck::Accepted) {
+            throw new ValidationException([$field => ['The code is not valid.']]);
         }
     }
 

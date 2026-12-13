@@ -755,8 +755,7 @@ static bool submit_head(h2_stream *s, int status, const pamc_header_view *header
             || name_is(h->name, h->name_length, "transfer-encoding") || name_is(h->name, h->name_length, "upgrade")
             || name_is(h->name, h->name_length, "te") || name_is(h->name, h->name_length, "date")
             || (!keep_content_length && name_is(h->name, h->name_length, "content-length"))
-            || memchr(h->value, '\n', h->value_length) != NULL || memchr(h->value, '\r', h->value_length) != NULL
-            || memchr(h->value, '\0', h->value_length) != NULL) {
+            || !pamc_header_line_safe(h)) {
             continue;
         }
         char *lower = names + names_used;

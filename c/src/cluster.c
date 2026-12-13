@@ -16,7 +16,9 @@
  * listener it could not open. The supervisor prints "pam: serving" when the
  * first worker is ready, not before (Darwin: once the shared listener opens),
  * and PAM-E008 when every worker could not listen, as PAM 2.2.28 did for a
- * busy port. Any other worker that exits before it was ready stops the
+ * busy port. Before forking, the supervisor checks the port with a bind
+ * without SO_REUSEPORT: the workers' SO_REUSEPORT listeners would otherwise
+ * join another pam already serving it and split its traffic. Any other worker that exits before it was ready stops the
  * cluster with PAM-E004, as `pam start` does: forking it again cannot free a
  * busy port, and that loop never ended. A worker that was ready is replaced,
  * with crash-loop damping.
@@ -156,9 +158,10 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
     bool announced = false;
 #ifdef __APPLE__
     /* Darwin's SO_REUSEPORT does not balance a port between sockets (the
-     * newest one gets every connection): the workers share one listener. */
+     * newest one gets every connection): the workers share one listener,
+     * which needs no SO_REUSEPORT, so no other pam can join it either. */
     int listen_error = 0;
-    shared_listener = pamc_server_open_listener(config, &listen_error);
+    shared_listener = pamc_server_open_exclusive_listener(config, &listen_error);
     if (shared_listener < 0) {
         close(ready_pipe[0]);
         close(ready_pipe[1]);
@@ -169,6 +172,18 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
     }
     pamc_server_announce(config);
     announced = true;
+#else
+    /* Each worker opens its own SO_REUSEPORT listener, which would join a pam
+     * already on the port: the port must be free before the first one. */
+    int listen_error = pamc_server_probe_port(config);
+    if (listen_error != 0) {
+        close(ready_pipe[0]);
+        close(ready_pipe[1]);
+        free(children);
+        free(ready);
+        free(listen_errors);
+        return pamc_server_fail_listen(config, listen_error);
+    }
 #endif
     int failed = 0;
     while (!supervisor_stop) {

@@ -40,6 +40,9 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
 
     private bool $databasePinned = false;
 
+    /** The error handler on top of the stack before the application booted. */
+    private mixed $errorHandlerBeforeBoot = null;
+
     /** @var array<string, true> Databases migrated by this process, by connection and directory. */
     private static array $migrated = [];
 
@@ -49,6 +52,7 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->errorHandlerBeforeBoot = self::currentErrorHandler();
         $this->app = $this->createApplication()->boot();
         $this->client = new TestClient($this->app);
         Fakes::begin($this->app);
@@ -78,7 +82,29 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         $this->databasePinned = false;
         $this->client = null;
         $this->app = null;
+        $this->restoreErrorHandlers();
         parent::tearDown();
+    }
+
+    /**
+     * Pops the error handlers pushed since setUp(), such as the one a package installs when the
+     * application boots (nimbus-view's template warnings). PHPUnit 11 restores the stack it saw
+     * before each test, so a handler left installed would be gone in the next test anyway, and
+     * every test would be reported as risky for not removing it.
+     */
+    private function restoreErrorHandlers(): void
+    {
+        while (($current = self::currentErrorHandler()) !== null && $current !== $this->errorHandlerBeforeBoot) {
+            restore_error_handler();
+        }
+        $this->errorHandlerBeforeBoot = null;
+    }
+
+    private static function currentErrorHandler(): mixed
+    {
+        $current = set_error_handler(null);
+        restore_error_handler();
+        return $current;
     }
 
     /**

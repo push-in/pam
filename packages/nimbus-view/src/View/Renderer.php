@@ -331,7 +331,7 @@ final class Renderer
     {
         [$path, $closure] = $this->factory->compiled($view);
         try {
-            return $closure($this, $data);
+            return TemplateErrorHandler::during(fn (): string => $closure($this, $data));
         } catch (ViewException | HttpException $error) {
             throw $error;
         } catch (\Throwable $error) {

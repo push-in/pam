@@ -9,7 +9,7 @@
         "templates",
         "views"
     ],
-    "homepage": "https://pamphp.com/basics/routing/",
+    "homepage": "https://github.com/push-in/pam/blob/main/docs/nimbus/views.md",
     "support": {
         "docs": "https://github.com/push-in/pam/blob/main/docs/nimbus/views.md",
         "issues": "https://github.com/push-in/pam/issues",
@@ -17,7 +17,7 @@
     },
     "require": {
         "php": "^8.4",
-        "pushinbr/nimbus": "^0.8"
+        "pushinbr/nimbus": "^0.8.11"
     },
     "require-dev": {
         "phpunit/phpunit": "^11.5",

@@ -10,6 +10,16 @@ use Psr\Http\Server\RequestHandlerInterface;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
+// Any PHP error, deprecations included, fails the run (the PHPUnit suites use
+// failOnDeprecation for the same purpose).
+error_reporting(E_ALL);
+set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+    if ((error_reporting() & $severity) === 0) {
+        return false;
+    }
+    throw new ErrorException($message, 0, $severity, $file, $line);
+});
+
 $factory = new Factory();
 $request = $factory->createServerRequest('GET', 'https://example.test/users/42');
 $handler = new class($factory) implements RequestHandlerInterface {

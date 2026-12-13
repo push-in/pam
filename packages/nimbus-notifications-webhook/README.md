@@ -1,6 +1,6 @@
 # pushinbr/nimbus-notifications-webhook
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/notificacoes.md)
 
 Signed webhook notification channel for Nimbus notifications.
 
@@ -21,6 +21,13 @@ pam composer require pushinbr/nimbus-notifications-webhook
 $sender = new NotificationSender(['webhook' => new WebhookChannel((string) getenv('WEBHOOK_SECRET'))]);
 ```
 
+`toWebhook()` returns a `WebhookMessage` (or an array of data). `->event('invoice.paid')`
+renames the event, and `->header('X-Tenant', 'acme')` adds a header. Header names are
+case-insensitive: the channel's own headers (`Content-Type`, `User-Agent`, `Nimbus-Event`,
+`Nimbus-Delivery`, `Nimbus-Signature`) and those the HTTP transport sets (`Content-Length`, `Host`,
+`Transfer-Encoding`, `Connection`) always win, so a header that names one of them in any case is
+left out of the delivery.
+
 Documentation: [docs/nimbus/notificacoes.md](https://github.com/push-in/pam/blob/main/docs/nimbus/notificacoes.md).
 
 ## Security
@@ -35,6 +42,9 @@ addresses it checked. A refusal is permanent: `Webhook destination is not a publ
   also inside PAM, where curl blocks the worker while it delivers. With another `HttpClient` the
   destination is still checked, but the transport resolves the host again (a DNS rebinding window).
   With an HTTP proxy in the environment, the proxy resolves the host.
+- A decorator around `CurlHttpClient` keeps the pin only if it passes the request on whole:
+  `Telemetry::httpClient()` of `pushinbr/nimbus-otel` does from 0.8.1 (0.8.0 dropped it). Your own
+  decorator should add headers with `HttpRequest::withHeader()` rather than build a new request.
 - Failure messages do not tell a timeout from a refused connection, nor one HTTP status from
   another (`Webhook delivery failed.`, `Webhook endpoint rejected the delivery.`), so they cannot map
   an internal network. Log `$e->getPrevious()` and `$e->status` instead.
@@ -66,9 +76,7 @@ monorepo (`packages/nimbus-notifications-webhook`); `push-in/nimbus-notification
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-notifications-webhook
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-notifications-webhook
 ```
 
 ## License

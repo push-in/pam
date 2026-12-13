@@ -60,6 +60,21 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # The static engine builds curl and libxslt from Ubuntu source packages
+      # at a pinned revision (c/tools/build-curl-ldap.sh, build-static-php.sh):
+      # a newer revision in jammy-updates or jammy-security fails the release
+      # and warns on a pull request. It reads the indexes the apt-get update
+      # above fetched (Ubuntu archive only), so no other network.
+      - name: Check the Ubuntu source package pins
+        if: matrix.variant == 'pgo'
+        env:
+          PAM_RELEASE: ${{ inputs.release }}
+        run: |
+          if test "${PAM_RELEASE}" = true; then
+            python3 scripts/check-ubuntu-source-pins.py
+          else
+            python3 scripts/check-ubuntu-source-pins.py --warn-only
+          fi
       - name: Validate tag matches the runtime version
         if: inputs.release
         env:

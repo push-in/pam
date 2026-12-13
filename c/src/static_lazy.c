@@ -1,27 +1,31 @@
 /*
  * Lazy binding for the static build (make STATIC_PHP=...), x86_64 only.
  *
- * libgd links libavif and libheif, whose codec chain (aom, dav1d, gav1,
- * x265, de265, abseil, libstdc++) costs about 4 ms of startup when loaded
- * eagerly, for AVIF/HEIF calls that almost no script makes. Each function
- * libgd imports from them is defined here as a small trampoline: the first
+ * libgd links libavif (built by c/tools/build-static-php.sh with libaom and
+ * dav1d inside), which costs startup time when loaded eagerly, for AVIF calls
+ * that almost no script makes. Each function libgd's AVIF code imports from
+ * it is defined here as a small trampoline: the first
  * call dlopen()s the library from <install root>/lib (falling back to the
  * default search path), resolves the symbol and caches it; later calls are
  * one indirect jump. Behaviour is the same as the shared bundle, minus the
  * startup cost.
  *
  * The same applies to the libraries that stay shared because Ubuntu has no
- * usable archive of them: Kerberos GSS-API (libcurl and libssh, for
- * Negotiate/GSSAPI authentication), p11-kit (GnuTLS, for PKCS#11 tokens) and
- * SASL (libldap). Linked eagerly they and their dependencies (krb5,
- * k5crypto, com_err, krb5support, keyutils, resolv, ffi) cost ~0.6 ms of
- * every start, for calls a run almost never makes.
+ * usable archive of them: Kerberos GSS-API (libcurl and libpq, for
+ * Negotiate/GSSAPI authentication) and SASL (libldap). Linked eagerly they
+ * and their dependencies (krb5, k5crypto, com_err, krb5support, keyutils,
+ * resolv) cost ~0.6 ms of every start, for calls a run almost never makes.
  *
- * Only functions may be listed (no data symbols): the two GSS-API name-type
- * OIDs libcurl and libssh read are defined below with their RFC values.
- * c/tools/build-static-php.sh checks that this list covers every avif/heif
- * import of libgd.a and every GSS-API, p11-kit and SASL import of the SDK's
- * archives.
+ * Only functions may be listed (no data symbols): the GSS-API name-type OID
+ * libcurl and libpq read is defined below with its RFC value.
+ * c/tools/build-static-php.sh checks that this list is exactly the avif
+ * imports of libgd.a and the GSS-API and SASL imports of the SDK's archives:
+ * nothing missing, nothing left over.
+ *
+ * libheif has no trampolines and is not shipped: PHP has no HEIF function,
+ * so libgd's gd_heif.o is never linked. Should a PHP release start calling
+ * it, the link fails on the undefined heif_* symbols instead of `pam`
+ * aborting at run time on a library the bundle lacks.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -36,13 +40,11 @@
 #error "static_lazy.c supports Linux x86_64 only"
 #endif
 
-enum { LAZY_AVIF, LAZY_HEIF, LAZY_GSSAPI, LAZY_P11KIT, LAZY_SASL, LAZY_LIBRARY_COUNT };
+enum { LAZY_AVIF, LAZY_GSSAPI, LAZY_SASL, LAZY_LIBRARY_COUNT };
 
 static const char *const lazy_library_names[LAZY_LIBRARY_COUNT] = {
-    [LAZY_AVIF] = "libavif.so.13",
-    [LAZY_HEIF] = "libheif.so.1",
+    [LAZY_AVIF] = "libavif.so.16",
     [LAZY_GSSAPI] = "libgssapi_krb5.so.2",
-    [LAZY_P11KIT] = "libp11-kit.so.0",
     [LAZY_SASL] = "libsasl2.so.2",
 };
 
@@ -65,85 +67,19 @@ static const char *const lazy_library_names[LAZY_LIBRARY_COUNT] = {
     X(LAZY_AVIF, avifRGBImageFreePixels)                                                                             \
     X(LAZY_AVIF, avifRGBImageSetDefaults)                                                                            \
     X(LAZY_AVIF, avifRWDataFree)                                                                                     \
-    X(LAZY_HEIF, heif_context_alloc)                                                                                 \
-    X(LAZY_HEIF, heif_context_encode_image)                                                                          \
-    X(LAZY_HEIF, heif_context_free)                                                                                  \
-    X(LAZY_HEIF, heif_context_get_encoder_for_format)                                                                \
-    X(LAZY_HEIF, heif_context_get_primary_image_handle)                                                              \
-    X(LAZY_HEIF, heif_context_read_from_memory_without_copy)                                                         \
-    X(LAZY_HEIF, heif_context_write)                                                                                 \
-    X(LAZY_HEIF, heif_decode_image)                                                                                  \
-    X(LAZY_HEIF, heif_decoding_options_alloc)                                                                        \
-    X(LAZY_HEIF, heif_decoding_options_free)                                                                         \
-    X(LAZY_HEIF, heif_encoder_release)                                                                               \
-    X(LAZY_HEIF, heif_encoder_set_lossless)                                                                          \
-    X(LAZY_HEIF, heif_encoder_set_lossy_quality)                                                                     \
-    X(LAZY_HEIF, heif_encoder_set_parameter_string)                                                                  \
-    X(LAZY_HEIF, heif_get_version_number_major)                                                                      \
-    X(LAZY_HEIF, heif_get_version_number_minor)                                                                      \
-    X(LAZY_HEIF, heif_image_add_plane)                                                                               \
-    X(LAZY_HEIF, heif_image_create)                                                                                  \
-    X(LAZY_HEIF, heif_image_get_height)                                                                              \
-    X(LAZY_HEIF, heif_image_get_plane_readonly)                                                                      \
-    X(LAZY_HEIF, heif_image_get_width)                                                                               \
-    X(LAZY_HEIF, heif_image_handle_release)                                                                          \
-    X(LAZY_HEIF, heif_image_release)                                                                                 \
-    X(LAZY_GSSAPI, gss_accept_sec_context)                                                                           \
     X(LAZY_GSSAPI, gss_acquire_cred)                                                                                 \
-    X(LAZY_GSSAPI, gss_add_oid_set_member)                                                                           \
-    X(LAZY_GSSAPI, gss_create_empty_oid_set)                                                                         \
     X(LAZY_GSSAPI, gss_delete_sec_context)                                                                           \
     X(LAZY_GSSAPI, gss_display_name)                                                                                 \
     X(LAZY_GSSAPI, gss_display_status)                                                                               \
-    X(LAZY_GSSAPI, gss_get_mic)                                                                                      \
     X(LAZY_GSSAPI, gss_import_name)                                                                                  \
-    X(LAZY_GSSAPI, gss_indicate_mechs)                                                                               \
     X(LAZY_GSSAPI, gss_init_sec_context)                                                                             \
     X(LAZY_GSSAPI, gss_inquire_context)                                                                              \
-    X(LAZY_GSSAPI, gss_inquire_cred)                                                                                 \
-    X(LAZY_GSSAPI, gss_inquire_cred_by_mech)                                                                         \
     X(LAZY_GSSAPI, gss_release_buffer)                                                                               \
     X(LAZY_GSSAPI, gss_release_cred)                                                                                 \
     X(LAZY_GSSAPI, gss_release_name)                                                                                 \
-    X(LAZY_GSSAPI, gss_release_oid_set)                                                                              \
-    X(LAZY_GSSAPI, gss_test_oid_set_member)                                                                          \
     X(LAZY_GSSAPI, gss_unwrap)                                                                                       \
-    X(LAZY_GSSAPI, gss_verify_mic)                                                                                   \
     X(LAZY_GSSAPI, gss_wrap)                                                                                         \
     X(LAZY_GSSAPI, gss_wrap_size_limit)                                                                              \
-    X(LAZY_P11KIT, p11_kit_config_option)                                                                            \
-    X(LAZY_P11KIT, p11_kit_message)                                                                                  \
-    X(LAZY_P11KIT, p11_kit_module_finalize)                                                                          \
-    X(LAZY_P11KIT, p11_kit_module_get_flags)                                                                         \
-    X(LAZY_P11KIT, p11_kit_module_get_name)                                                                          \
-    X(LAZY_P11KIT, p11_kit_module_initialize)                                                                        \
-    X(LAZY_P11KIT, p11_kit_module_load)                                                                              \
-    X(LAZY_P11KIT, p11_kit_module_release)                                                                           \
-    X(LAZY_P11KIT, p11_kit_modules_load_and_initialize)                                                              \
-    X(LAZY_P11KIT, p11_kit_pin_file_callback)                                                                        \
-    X(LAZY_P11KIT, p11_kit_pin_get_length)                                                                           \
-    X(LAZY_P11KIT, p11_kit_pin_get_value)                                                                            \
-    X(LAZY_P11KIT, p11_kit_pin_new_for_string)                                                                       \
-    X(LAZY_P11KIT, p11_kit_pin_register_callback)                                                                    \
-    X(LAZY_P11KIT, p11_kit_pin_request)                                                                              \
-    X(LAZY_P11KIT, p11_kit_pin_unref)                                                                                \
-    X(LAZY_P11KIT, p11_kit_pin_unregister_callback)                                                                  \
-    X(LAZY_P11KIT, p11_kit_space_strdup)                                                                             \
-    X(LAZY_P11KIT, p11_kit_space_strlen)                                                                             \
-    X(LAZY_P11KIT, p11_kit_strerror)                                                                                 \
-    X(LAZY_P11KIT, p11_kit_uri_format)                                                                               \
-    X(LAZY_P11KIT, p11_kit_uri_free)                                                                                 \
-    X(LAZY_P11KIT, p11_kit_uri_get_attribute)                                                                        \
-    X(LAZY_P11KIT, p11_kit_uri_get_attributes)                                                                       \
-    X(LAZY_P11KIT, p11_kit_uri_get_module_info)                                                                      \
-    X(LAZY_P11KIT, p11_kit_uri_get_pin_source)                                                                       \
-    X(LAZY_P11KIT, p11_kit_uri_get_pin_value)                                                                        \
-    X(LAZY_P11KIT, p11_kit_uri_get_token_info)                                                                       \
-    X(LAZY_P11KIT, p11_kit_uri_match_module_info)                                                                    \
-    X(LAZY_P11KIT, p11_kit_uri_match_token_info)                                                                     \
-    X(LAZY_P11KIT, p11_kit_uri_new)                                                                                  \
-    X(LAZY_P11KIT, p11_kit_uri_parse)                                                                                \
-    X(LAZY_P11KIT, p11_kit_uri_set_attribute)                                                                        \
     X(LAZY_SASL, sasl_client_init)                                                                                   \
     X(LAZY_SASL, sasl_client_new)                                                                                    \
     X(LAZY_SASL, sasl_client_start)                                                                                  \
@@ -156,13 +92,14 @@ static const char *const lazy_library_names[LAZY_LIBRARY_COUNT] = {
     X(LAZY_SASL, sasl_getprop)                                                                                       \
     X(LAZY_SASL, sasl_global_listmech)                                                                               \
     X(LAZY_SASL, sasl_set_mutex)                                                                                     \
-    X(LAZY_SASL, sasl_setprop)
+    X(LAZY_SASL, sasl_setprop)                                                                                       \
+    X(LAZY_SASL, sasl_version)
 
 /*
- * GSS_C_NT_HOSTBASED_SERVICE and GSS_C_NT_USER_NAME (RFC 2743 4.1, 4.4), the
- * only data libcurl and libssh import from GSS-API. MIT krb5 compares name
- * types by value (g_OID_equal), so these copies stand for the library's own.
- * Hidden, so a dlopen()ed GSS-API keeps binding to its own definitions.
+ * GSS_C_NT_HOSTBASED_SERVICE (RFC 2743 4.1), the only data libcurl and libpq
+ * import from GSS-API. MIT krb5 compares name types by value (g_OID_equal),
+ * so this copy stands for the library's own. Hidden, so a dlopen()ed GSS-API
+ * keeps binding to its own definitions.
  */
 typedef struct pamc_gss_oid {
     unsigned int length;
@@ -170,9 +107,7 @@ typedef struct pamc_gss_oid {
 } pamc_gss_oid;
 
 static pamc_gss_oid gss_nt_hostbased_service = {10, (void *) "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x04"};
-static pamc_gss_oid gss_nt_user_name = {10, (void *) "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x01"};
 __attribute__((visibility("hidden"))) pamc_gss_oid *GSS_C_NT_HOSTBASED_SERVICE = &gss_nt_hostbased_service;
-__attribute__((visibility("hidden"))) pamc_gss_oid *GSS_C_NT_USER_NAME = &gss_nt_user_name;
 
 /* `target` must stay the first field: the trampolines load it at offset 0. */
 typedef struct pamc_lazy_symbol {

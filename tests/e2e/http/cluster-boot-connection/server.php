@@ -55,6 +55,12 @@ Server::create(static function (Request $request, Response $response) use (&$bac
         return $response->json(['pid' => $pid, 'reply' => trim((string) $line)]);
     }
     if ($request->path === '/state') {
+        // ?hold=<ms> keeps this worker busy in PHP, so it cannot accept: the
+        // test sends its other requests meanwhile and they reach the sibling.
+        $hold = min(1000, max(0, (int) ($request->query()['hold'] ?? 0)));
+        if ($hold > 0) {
+            usleep($hold * 1000);
+        }
         $node = (new \ReflectionProperty(\Pam\Internal\Runtime::class, 'nodeId'))->getValue();
         return $response->json(['pid' => $pid, 'forkHookRan' => $forked === $pid, 'node' => $node]);
     }

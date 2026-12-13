@@ -3,7 +3,10 @@
 # release container) or 24.04 (CI runners): a C toolchain, the PHP Embed SDK
 # from packages.sury.org with the extensions the bundle ships, the pinned
 # timezonedb extension, the headers of the C core's direct dependencies, and
-# the tools of the static/PGO builds (apt-get download, cmake, wrk).
+# the tools of the static/PGO builds (apt-get download, cmake, wrk). meson,
+# ninja and nasm (AVIF codecs) and the image libraries' headers are for
+# c/tools/build-gd.sh, which builds libgd for both the static engine and the
+# shared aarch64 bundle.
 #   PHP_SERIES=8.5   PHP release line
 set -euo pipefail
 
@@ -17,7 +20,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
     ca-certificates curl git gnupg patchelf unzip zstd xz-utils file jq \
-    build-essential pkg-config autoconf automake libtool cmake python3 wrk procps \
+    build-essential pkg-config autoconf automake libtool cmake meson ninja-build nasm python3 wrk procps \
     libssl-dev libbrotli-dev zlib1g-dev \
     libicu-dev
 # libicu-dev: the static bundle's src/icu_data.c includes ICU's headers; on
@@ -34,6 +37,11 @@ apt-get install -y --no-install-recommends \
     "php${php}-gd" "php${php}-intl" "php${php}-mbstring" "php${php}-mysql" "php${php}-pgsql" \
     "php${php}-sqlite3" "php${php}-xml" "php${php}-zip" "php${php}-soap" \
     libpcre2-8-0 libpcre2-dev
+# The headers libgd builds against (c/tools/build-gd.sh shared), from the same
+# repositories as the libraries php-gd installed, so they match.
+apt-get install -y --no-install-recommends \
+    libpng-dev libjpeg-dev libwebp-dev libtiff-dev libfreetype-dev libfontconfig-dev \
+    libxpm-dev libimagequant-dev
 update-alternatives --set php-config "/usr/bin/php-config${php}" 2>/dev/null || true
 update-alternatives --set phpize "/usr/bin/phpize${php}" 2>/dev/null || true
 

@@ -3,7 +3,60 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
-## Unreleased
+## 0.8.14 - 2026-12-12
+
+### Security
+
+- `HttpRequest` refuses a method that is not an RFC 9110 token, a URL with a control character, a
+  header name that is not a token and a header value with CR, LF or NUL
+  (`InvalidArgumentException`). `CurlHttpClient` writes headers as given, so a line break in a value
+  (a webhook event or a header built from outside data) added a header, or a body, the caller never
+  set; `PamHttpClient` already refused CR and LF but sent NUL.
+
+### Fixed
+
+- `Notification::type()` of an anonymous class stops at the NUL of its name: it no longer carries
+  the path of the file that declares it into the database channel or the webhook `Nimbus-Event`.
+
+## 0.8.13 - 2026-12-11
+
+### Fixed
+
+- `FormRequest::dto()` no longer drops validated fields without an error. A parameter
+  `$expiresInDays` also reads the validated key `expires_in_days` when `expiresInDays` is absent
+  (the exact key still wins), and `#[Field('key')]` on a promoted parameter names the key. A class
+  without constructor parameters gets its public, non-static properties filled, with the same
+  rules. A readonly property there is refused with `InvalidArgumentException`, unless an empty
+  constructor initialises it and the data has no key for it; a virtual property with only a `get`
+  hook is left alone. The error for a missing required value names the keys it looked for.
+
+## 0.8.12 - 2026-12-11
+
+### Added
+
+- `Nimbus\Console\Command` accepts Laravel's `protected $aliases = ['name', ...]`: other names
+  the command answers to, listed next to its name.
+
+### Fixed
+
+- `bin/nimbus list` shows `migrate:status` and `migrate:rollback` again with symfony/console
+  8.2, which collapses the commands below a registered command's name into that command's line.
+  The migrate command is now named `migrate:run`, with `migrate` as its alias: `bin/nimbus
+  migrate [--force]`, `Kernel::call('migrate')` and scheduled `migrate` tasks work as before.
+- `DatabaseSchedulerLock` no longer grows `scheduler_locks` forever. The scheduler claims each
+  minute of each task under its own key and never releases it, and `acquire()` only cleared the
+  expired row of the key it tried, so every claim stayed (an `everyMinute()` task left 1,440 rows
+  a day). At most once a minute per process, `acquire()` now clears the expired rows of every
+  key, which keeps the table at about an hour of claims per task. Live locks are untouched.
+
+## 0.8.11 - 2026-12-11
+
+### Fixed
+
+- `Nimbus\Testing\TestCase` pops the error handlers that booting the application pushed (as
+  `pushinbr/nimbus-view` does for template warnings) after each test. PHPUnit 11 restores the
+  handler stack it saw before every test and reported each such test as risky ("did not remove
+  its own error handlers").
 
 ## 0.8.10 - 2026-12-10
 

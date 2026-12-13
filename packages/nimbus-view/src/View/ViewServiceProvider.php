@@ -11,7 +11,8 @@ use Pam\Contracts\Package\ServiceProviderInterface;
 
 /**
  * Registers a ViewFactory over `resources/views` (or the given paths) as the container's
- * factory and the one used by `view()`.
+ * factory and the one used by `view()`. Booting it installs the error handler that turns a
+ * warning raised while a template renders into a ViewException (TemplateErrorHandler).
  */
 final readonly class ViewServiceProvider implements ServiceProviderInterface
 {
@@ -38,6 +39,7 @@ final readonly class ViewServiceProvider implements ServiceProviderInterface
 
     public function boot(ApplicationInterface $application): void
     {
+        TemplateErrorHandler::install();
         $container = $application instanceof App ? $application->container() : null;
         if ($container !== null && $container->has(Translator::class)) {
             $factory = $container->get(ViewFactory::class);

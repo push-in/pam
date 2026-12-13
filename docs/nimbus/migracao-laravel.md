@@ -596,6 +596,8 @@ class CreateOrders extends Migration
 
 :::
 
+A migration do Arcano precisa de uma classe com nome que estenda `Arcano\Migrations\Migration`. Uma migration que ficou no formato `return new class extends Migration` do Laravel faz todo comando `migrate*` parar com uma `RepositoryException` que aponta o arquivo (arcano 0.2.13+).
+
 | Laravel | Nimbus |
 | --- | --- |
 | `php artisan make:migration` | `pam make:migration`, ou `$migrations->generate()` pela diferença |

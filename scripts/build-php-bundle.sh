@@ -5,6 +5,7 @@
 #   <output>/lib/php/extensions/*.so    the reviewed extension surface
 #   <output>/lib/*.so*                  their non-libc dependencies
 #   <output>/etc/php.ini, etc/conf.d/   one ini per extension
+#   <output>/THIRD-PARTY-NOTICES        what the bundle includes and its licenses
 #
 # Every ELF gets a RUNPATH relative to itself, so nothing needs
 # LD_LIBRARY_PATH. Build the shared `pam` against it with
@@ -12,6 +13,14 @@
 # and hand the same directory to c/tools/build-static-php.sh (PHP_DIST) for
 # the static build. Needs php-config, ldd and patchelf; runs on the Ubuntu
 # 22.04 + packages.sury.org build image of the release workflow.
+#
+#   PAM_THIRD_PARTY_NOTICES=required   fail when THIRD-PARTY-NOTICES cannot be
+#                   written (the release build); by default a bundle without
+#                   them is only a warning
+#   GD_PREFIX=dir   ship dir/lib/libgd.so.3 and libavif.so.16 (built by
+#                   c/tools/build-gd.sh shared) instead of the distribution's
+#                   libgd and its HEIF and AVIF codec chain; the released
+#                   aarch64 bundle does (scripts/build-release-linux.sh)
 
 set -eu
 
@@ -21,6 +30,7 @@ test "$#" -eq 1 || {
 }
 
 bundle_root=$1
+repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 php_config=${PHP_CONFIG:-php-config}
 command -v "${php_config}" >/dev/null 2>&1 || {
     echo "php-config is required (set PHP_CONFIG)." >&2
@@ -60,14 +70,30 @@ test -d "${extension_directory}" || {
 
 rm -rf "${bundle_root}"
 mkdir -p "${bundle_root}/etc/conf.d" "${bundle_root}/lib/php/extensions"
+# Where each bundled library was copied from (soname|path), for the notices.
+origins=$(mktemp)
+trap 'rm -f -- "${origins}" "${origins}.used" "${origins}.vendored"' EXIT
 cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
+
+gd_prefix=${GD_PREFIX:-}
+if test -n "${gd_prefix}"; then
+    for library in libgd.so.3 libavif.so.16; do
+        test -f "${gd_prefix}/lib/${library}" || {
+            echo "GD_PREFIX has no lib/${library} (c/tools/build-gd.sh shared)." >&2
+            exit 66
+        }
+    done
+fi
 
 copy_dependencies() {
     # A tracer (CodeQL) preloads its own library into every process, ldd
     # included, and re-adds LD_PRELOAD on exec: ldd lists it by path, while
     # every NEEDED entry is a bare soname. Only sonames are bundled.
-    env -u LD_PRELOAD ldd "$1" | awk '$2 == "=>" { print $1 "|" $3 }' |
+    # ldd lists the whole closure, so it resolves through the bundle first,
+    # as the bundle loads: a library already shipped (the source-built libgd)
+    # does not pull the system copy's dependencies in.
+    env -u LD_PRELOAD LD_LIBRARY_PATH="${bundle_root}/lib" ldd "$1" | awk '$2 == "=>" { print $1 "|" $3 }' |
         while IFS='|' read -r library_name library_path; do
             case "${library_name}" in
                 */*)
@@ -87,6 +113,7 @@ copy_dependencies() {
             bundled_library="${bundle_root}/lib/${library_name}"
             test -f "${bundled_library}" && continue
             cp -L "${library_path}" "${bundled_library}"
+            printf '%s|%s\n' "${library_name}" "${library_path}" >> "${origins}"
             copy_dependencies "${bundled_library}"
         done
 }
@@ -98,6 +125,17 @@ log_errors=On
 variables_order=GPCS
 zend.assertions=-1
 INI
+
+# The source-built libgd goes in first: copy_dependencies keeps a library
+# already in the bundle and resolves through it, so gd.so then gets this
+# libgd and its closure, not the system's.
+if test -n "${gd_prefix}"; then
+    for library in libavif.so.16 libgd.so.3; do
+        cp -L "${gd_prefix}/lib/${library}" "${bundle_root}/lib/${library}"
+        patchelf --set-rpath '$ORIGIN' "${bundle_root}/lib/${library}"
+        copy_dependencies "${bundle_root}/lib/${library}"
+    done
+fi
 
 # This is the reviewed extension surface shipped by PAM. It does not inherit
 # arbitrary extensions enabled on the build machine.
@@ -138,4 +176,69 @@ for elf in "${bundle_root}"/lib/*.so* "${bundle_root}"/lib/php/extensions/*.so; 
         exit 69
     fi
 done
+# The source-built libgd has no HEIF, TIFF (whose jbigkit is GPL) nor
+# libimagequant (GPL); none of them may reach the bundle another way.
+if test -n "${gd_prefix}"; then
+    for library in "${bundle_root}"/lib/libheif.so.* "${bundle_root}"/lib/libavif.so.1[0-5] \
+        "${bundle_root}"/lib/libtiff.so.* "${bundle_root}"/lib/libjbig.so.* "${bundle_root}"/lib/libimagequant.so.*; do
+        test ! -e "${library}" || {
+            echo "The bundle still ships ${library##*/} next to the source-built libgd." >&2
+            exit 70
+        }
+    done
+fi
+# THIRD-PARTY-NOTICES (scripts/third-party-notices.sh, card #533): each
+# bundled library with the distribution package it came from, libphp.so and
+# the extensions with theirs, the source-built libgd, and the C core's
+# vendored code. A library no line of c/tools/third-party.tsv claims stops
+# the build. One unpacked outside dpkg (setup-php's PCRE2, card #354) has no
+# package to name its version, so its section says so. The GPL components of
+# earlier releases close the file (card #566).
+owner_deb() {
+    owner_package=$(dpkg -S "$(readlink -f "$1")" 2>/dev/null | head -n 1 | cut -d: -f1)
+    if test -n "${owner_package}"; then
+        dpkg-query -W -f 'deb ${Package}_${Version}_${Architecture}.deb\n' "${owner_package}"
+    else
+        echo "build-php-bundle: no package owns $1" >&2
+    fi
+}
+# The vendored code first, on its own: a git failure must stop the build.
+"${repository_root}/scripts/vendored-third-party.sh" > "${origins}.vendored"
+{
+    cat "${origins}.vendored"
+    echo "so libphp.so"
+    owner_deb "${php_library}"
+    for extension in "${bundle_root}"/lib/php/extensions/*.so; do
+        owner_deb "${extension_directory}/${extension##*/}"
+    done
+    while IFS='|' read -r library_name library_path; do
+        echo "so ${library_name}"
+        owner_deb "${library_path}"
+    done < "${origins}"
+    if test -n "${gd_prefix}"; then
+        echo "so libgd.so.3"
+        echo "so libavif.so.16"
+        cat "${gd_prefix}/third-party/used.txt"
+    fi
+} | sort -u > "${origins}.used"
+# The libraries PHP bundles under their own license, inside libphp.so and the
+# extensions (OPcache is part of every PHP 8.5).
+bundled_extensions=opcache
+for extension in "${bundle_root}"/lib/php/extensions/*.so; do
+    bundled_extensions="${bundled_extensions} $(basename "${extension}" .so)"
+done
+"${repository_root}/scripts/php-bundled-third-party.sh" --tarball "php-$("${php_config}" --version).tar.xz" \
+    --extensions "${bundled_extensions}" >> "${origins}.used"
+if ! "${repository_root}/scripts/third-party-notices.sh" --components "${repository_root}/c/tools/third-party.tsv" \
+    --used "${origins}.used" ${gd_prefix:+--sources "${gd_prefix}/third-party/sources"} --docroot / \
+    --repo "${repository_root}" --unknown-version-ok \
+    --noassertion "${repository_root}/c/tools/third-party-noassertion.tsv" \
+    --include "${repository_root}/c/tools/third-party-earlier-releases.txt" \
+    --out "${bundle_root}/THIRD-PARTY-NOTICES"; then
+    # A release build (scripts/build-release-linux.sh) stops here; a
+    # development bundle on another distribution goes on without the notices,
+    # which only the release archive needs (scripts/package-runtime.sh).
+    test "${PAM_THIRD_PARTY_NOTICES:-optional}" != required || exit 1
+    echo "build-php-bundle: no THIRD-PARTY-NOTICES for this bundle (see above)" >&2
+fi
 echo "PHP bundle ready at ${bundle_root}"

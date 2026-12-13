@@ -27,6 +27,25 @@ imageavif($image, $avifFile, 60, 10);
 $avif = imagecreatefromavif($avifFile);
 $out['avif'] = [filesize($avifFile) > 0, imagesx($avif), imagesy($avif)];
 unlink($avifFile);
+// Palette conversion is libgd's own quantizer: libimagequant (GPL) is not
+// built in (card #566). Four flat colors stay within a few steps of their own.
+$quadrants = [[0, 0, 0xC80A14], [4, 0, 0x14C80A], [0, 4, 0x0A14C8], [4, 4, 0xF0F0F0]];
+$four = imagecreatetruecolor(8, 8);
+foreach ($quadrants as [$x, $y, $color]) {
+    imagefilledrectangle($four, $x, $y, $x + 3, $y + 3, $color);
+}
+imagetruecolortopalette($four, false, 16);
+$close = true;
+foreach ($quadrants as [$x, $y, $color]) {
+    $got = imagecolorsforindex($four, imagecolorat($four, $x + 1, $y + 1));
+    foreach (['red' => 16, 'green' => 8, 'blue' => 0] as $channel => $shift) {
+        $close = $close && abs($got[$channel] - ($color >> $shift & 0xFF)) <= 8;
+    }
+}
+$out['palette'] = [imageistruecolor($four), imagecolorstotal($four), $close];
+// ext/gd has no TIFF function: libgd is built without TIFF, and gd_info()
+// has no key for it.
+$out['gd_info'] = array_keys(gd_info());
 $pdo = new PDO('sqlite::memory:');
 $pdo->exec('CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)');
 $insert = $pdo->prepare('INSERT INTO t (name) VALUES (?)');

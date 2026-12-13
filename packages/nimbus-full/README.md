@@ -1,6 +1,6 @@
 # pushinbr/nimbus-full
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/index.md)
 
 Installs `pushinbr/nimbus` together with every first-party Nimbus package, the
 same feature set `pushinbr/nimbus` 0.7 shipped in one package. Use it to upgrade

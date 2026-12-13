@@ -9,6 +9,7 @@ use Nimbus\Http\HttpException;
 use Nimbus\Security\Crypt;
 use Nimbus\TwoFactor\TotpEnrollment;
 use Nimbus\TwoFactor\TwoFactor;
+use Nimbus\TwoFactor\TwoFactorLockedException;
 use Nimbus\TwoFactor\TwoFactorLogin;
 use Nimbus\TwoFactor\TwoFactorStore;
 use Nimbus\TwoFactor\UnixClock;
@@ -39,6 +40,11 @@ final class TwoFactorConcurrencyTest extends TestCase
 
     private bool $interleave = false;
 
+    /** Runs once, inside the clock read number `$readsBeforeInterrupt` counted from interruptAt(). */
+    private ?\Closure $interrupt = null;
+
+    private int $readsBeforeInterrupt = 0;
+
     private TwoFactorStore $store;
 
     private TwoFactor $twoFactor;
@@ -47,6 +53,11 @@ final class TwoFactorConcurrencyTest extends TestCase
     {
         $this->database = TwoFactorTestDatabase::create();
         $this->store = new TwoFactorStore($this->database->databases, clock: function (): int {
+            if ($this->interrupt !== null && --$this->readsBeforeInterrupt === 0) {
+                $interrupt = $this->interrupt;
+                $this->interrupt = null;
+                $interrupt();
+            }
             if ($this->interleave && \Fiber::getCurrent() !== null) {
                 \Fiber::suspend();
             }
@@ -151,6 +162,84 @@ final class TwoFactorConcurrencyTest extends TestCase
     }
 
     /**
+     * The right code can take the last attempt while a concurrent wrong one finds none left and
+     * locks the subject; the right code still signs the user in, and that sign-in ends the lock
+     * (#84, note 1). Nine wrong codes, then the right one and a wrong one in lockstep.
+     */
+    public function testARightCodeThatRacesTheLockingWrongCodeLeavesTheSubjectUnlocked(): void
+    {
+        $enrollment = $this->enroll('user:4');
+        foreach ($this->wrongCodes($enrollment, 9) as $wrong) {
+            self::assertFalse($this->twoFactor->verify('user:4', $wrong));
+        }
+
+        $results = $this->concurrently([
+            fn (): bool => $this->twoFactor->verify('user:4', $this->code($enrollment)),
+            fn (): bool => $this->twoFactor->verify('user:4', $this->wrongCodes($enrollment, 10)[9]),
+        ]);
+
+        self::assertSame([true, false], $results, 'The right code took the last attempt.');
+        self::assertNull($this->twoFactor->lockedUntil('user:4'), 'A subject that just signed in is not locked.');
+        $this->assertFailedAttempts('user:4', 0);
+    }
+
+    /** The same race for a recovery code: the lock lands after it took the last attempt and before it is spent. */
+    public function testARecoveryCodeThatRacesTheLockingWrongCodeLeavesTheSubjectUnlocked(): void
+    {
+        $enrollment = $this->twoFactor->enable('user:6', 'user:6');
+        $codes = $this->twoFactor->confirm('user:6', $this->code($enrollment));
+        self::assertIsArray($codes);
+        foreach (range(1, 9) as $guess) {
+            self::assertFalse($this->twoFactor->useRecoveryCode('user:6', sprintf('QAQA-QAQA-QAQA-%04d', $guess)));
+        }
+        // Clock reads of useRecoveryCode(): the reservation, then the write that spends the code.
+        $this->interruptAt(2, fn () => self::assertFalse($this->twoFactor->useRecoveryCode('user:6', 'QAQA-QAQA-QAQA-0010')));
+
+        self::assertTrue($this->twoFactor->useRecoveryCode('user:6', $codes[0]));
+
+        self::assertNull($this->interrupt, 'The wrong code ran between the reservation and the write.');
+        self::assertNull($this->twoFactor->lockedUntil('user:6'), 'A subject that just signed in is not locked.');
+        $this->assertFailedAttempts('user:6', 0);
+        self::assertSame(count($codes) - 1, $this->twoFactor->remainingRecoveryCodes('user:6'));
+    }
+
+    /**
+     * A lock taken by another request between complete()'s lock check and its code check
+     * answers 429, like a lock seen up front, and leaves the challenge its attempt (#84, note 2).
+     */
+    public function testALockTakenAfterTheLockCheckAnswers429AndKeepsTheChallengeAttempt(): void
+    {
+        $enrollment = $this->enroll('user:5');
+        $login = new TwoFactorLogin(new class () implements LoginTokenIssuer {
+            public function issueLoginToken(string $subject, array $abilities = ['*']): array
+            {
+                return ['access_token' => 'token:' . $subject];
+            }
+        }, $this->twoFactor, maxAttempts: 5);
+        foreach ($this->wrongCodes($enrollment, 9) as $wrong) {
+            self::assertFalse($this->twoFactor->verify('user:5', $wrong));
+        }
+        $first = $login->issueLoginToken('user:5')['challenge_token'];
+        $second = $login->issueLoginToken('user:5')['challenge_token'];
+        self::assertIsString($first);
+        self::assertIsString($second);
+        $wrong = $this->wrongCodes($enrollment, 11);
+
+        // Both pass the lock check; the first takes the last attempt and locks, the second finds none.
+        $results = $this->concurrently([
+            fn (): array => $login->complete($first, $wrong[9]),
+            fn (): array => $login->complete($second, $wrong[10]),
+        ]);
+
+        self::assertInstanceOf(ValidationException::class, $results[0], 'The code that was checked is wrong: 422.');
+        self::assertInstanceOf(TwoFactorLockedException::class, $results[1]);
+        self::assertSame(429, $results[1]->status);
+        self::assertSame(900, $results[1]->retryAfter);
+        self::assertSame($this->now + 900, $this->twoFactor->lockedUntil('user:5'));
+        self::assertSame([1, 0], [$this->challengeAttempts($first), $this->challengeAttempts($second)], 'Only the checked code spends a challenge attempt.');
+    }
+
+    /**
      * Runs the calls in lockstep: each one runs until its next clock read, then the next one does.
      *
      * @param list<\Closure(): mixed> $calls
@@ -226,5 +315,25 @@ final class TwoFactorConcurrencyTest extends TestCase
     private function code(TotpEnrollment $enrollment, int $offset = 0): string
     {
         return TOTP::createFromSecret($enrollment->secret, new UnixClock($this->store))->at($this->now + $offset);
+    }
+
+    /** Runs `$interrupt` inside the `$read`-th clock read from now: another request at that point. */
+    private function interruptAt(int $read, \Closure $interrupt): void
+    {
+        $this->readsBeforeInterrupt = $read;
+        $this->interrupt = $interrupt;
+    }
+
+    private function assertFailedAttempts(string $subject, int $expected): void
+    {
+        $rows = $this->store->db()->select(['failed_attempts'])->from('two_factor_credentials')->where('subject', $subject)->fetchAll();
+        self::assertSame($expected, TwoFactorStore::int($rows[0]['failed_attempts'] ?? null));
+    }
+
+    private function challengeAttempts(string $token): int
+    {
+        $challenge = $this->store->challenge('login', $token);
+        self::assertNotNull($challenge, 'The challenge is still usable.');
+        return $challenge['attempts'];
     }
 }

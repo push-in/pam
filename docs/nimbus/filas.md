@@ -138,7 +138,7 @@ $app->background()
 
 - `job()` enfileira o job quando chega a hora; `call()` roda a closure direto.
 - Frequências: `cron()`, `everyMinute()`, `everyTwoMinutes()`, `everyFiveMinutes()`, `everyTenMinutes()`, `everyFifteenMinutes()`, `everyThirtyMinutes()`, `hourly()`, `hourlyAt()`, `daily()`, `dailyAt()`, `weekly()`, `weeklyOn()`, `monthly()`, `monthlyOn()`, mais `timezone()` por tarefa.
-- Cada tarefa devida primeiro reserva a chave (tarefa, minuto) no `SchedulerLock`, então roda uma vez por minuto não importa quantos workers ou servidores estejam rodando o agendador. Com mais de um processo, use `RedisSchedulerLock` ou `DatabaseSchedulerLock`; o `MemorySchedulerLock` (padrão) cobre só um.
+- Cada tarefa devida primeiro reserva a chave (tarefa, minuto) no `SchedulerLock`, então roda uma vez por minuto não importa quantos workers ou servidores estejam rodando o agendador. Com mais de um processo, use `RedisSchedulerLock` ou `DatabaseSchedulerLock`; o `MemorySchedulerLock` (padrão) cobre só um. A reserva do minuto vale 1 hora e nunca é liberada; o `DatabaseSchedulerLock` apaga as reservas vencidas de todas as tarefas no máximo uma vez por minuto, então a `scheduler_locks` fica com cerca de uma hora de reservas por tarefa.
 - `withoutOverlapping()` pula a execução enquanto a anterior segura o lock.
 - Jobs são identificados pelo `jobName()` e closures pelo arquivo e linha; dê `name()` às closures quando isso não for estável.
 

@@ -7,6 +7,8 @@
 #     lib/libphp.dylib   the verified PHP embed SDK (extensions and OpenSSL inside)
 #     etc/php.ini, etc/conf.d/
 #     share/pam/{cli,cli-text,runtime,native,update-authority.json,install.sh}
+#     THIRD-PARTY-NOTICES   what the archive includes and its licenses (also in
+#                           share/pam/, where `pam --version --verbose` points)
 #
 # <pam-build> is the C build directory (c/build after
 # `make -C c PHP_DIST=<php-sdk> PHP_INCLUDE=<php-sdk>/include/php`), <php-sdk>
@@ -127,6 +129,24 @@ chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
 cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
 
 cp LICENSE LICENSING.md README.md "${package_root}/"
+# THIRD-PARTY-NOTICES: the PHP SDK's (PHP, OpenSSL, libsodium; written by
+# runtime-builder/ios/build.sh), the static nghttp2 and brotli's
+# (c/tools/build-darwin-deps.sh) and the C core's vendored code. The vendored
+# nghttp2 headers are the darwin deps' nghttp2, listed once.
+darwin_deps=${DARWIN_DEPS:-c/third_party/darwin-deps}
+for notices in "${php_sdk}/THIRD-PARTY-NOTICES" "${darwin_deps}/THIRD-PARTY-NOTICES"; do
+    test -f "${notices}" || {
+        echo "THIRD-PARTY-NOTICES is missing: ${notices} (rebuild it with this checkout's scripts)." >&2
+        exit 66
+    }
+done
+vendored=$(mktemp)
+git ls-files c/third_party | cut -d/ -f1-3 | sort -u | grep -v '^c/third_party/nghttp2$' | sed 's/^/dir /' > "${vendored}"
+scripts/third-party-notices.sh --components c/tools/third-party.tsv --used "${vendored}" \
+    --include "${php_sdk}/THIRD-PARTY-NOTICES" --include "${darwin_deps}/THIRD-PARTY-NOTICES" \
+    --out "${package_root}/share/pam/THIRD-PARTY-NOTICES"
+rm -f "${vendored}"
+cp "${package_root}/share/pam/THIRD-PARTY-NOTICES" "${package_root}/THIRD-PARTY-NOTICES"
 
 if find "${package_root}" -type l -print -quit | grep -q .; then
     echo "The package must not contain symbolic links (installers refuse them)." >&2

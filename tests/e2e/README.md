@@ -64,7 +64,8 @@ started (TERM, then KILL after 5 s).
 Optional files: `args` replaces the `server.php` argument list (for example
 `start server.php --workers 2`; `@PORT@` becomes the case port and `@ADMIN_PORT@` a second free
 port), and `check.sh` runs after the requests from
-the case directory with `SERVER_PID`, `SERVER_PORT` and `ADMIN_PORT` set, for scenarios the
+the case directory with `SERVER_PID`, `SERVER_PORT`, `ADMIN_PORT` and `PAM_E2E_BIN` (the binary
+under test) set, for scenarios the
 request blocks cannot express (signals, reloads). A non-zero exit fails the
 case; the script may stop the server itself.
 

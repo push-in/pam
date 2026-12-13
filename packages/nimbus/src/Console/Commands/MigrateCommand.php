@@ -11,7 +11,14 @@ final class MigrateCommand extends Command
 {
     use UsesMigrations;
 
-    protected $signature = 'migrate {--force : Accepted for Laravel scripts; Nimbus never prompts}';
+    /**
+     * `migrate` is an alias: symfony/console 8.2 collapses the commands below a
+     * registered command's name into its line of `list`, which would hide
+     * migrate:status and migrate:rollback.
+     */
+    protected $signature = 'migrate:run {--force : Accepted for Laravel scripts; Nimbus never prompts}';
+
+    protected $aliases = ['migrate'];
 
     protected $description = 'Runs the pending Arcano migrations.';
 

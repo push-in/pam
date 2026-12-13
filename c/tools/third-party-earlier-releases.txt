@@ -1,0 +1,74 @@
+==============================================================================
+GPL components of earlier Linux releases (up to and including 2.2.33)
+License: GPL-3.0-or-later; GPL-2.0-or-later
+==============================================================================
+
+This archive contains none of the components below. The Linux archives of
+earlier PAM releases (linux-x86_64 and linux-aarch64, from 0.1.1 to 2.2.33,
+and the runtime-distribution archives that embed them) did, unmodified, as
+Ubuntu 22.04 ("jammy") built them, next to PAM's Apache-2.0 code:
+
+  libimagequant 2.17.0 (GPL-3.0-or-later)
+    Ubuntu source package libimagequant 2.17.0-1
+    https://launchpad.net/ubuntu/+source/libimagequant/2.17.0-1
+    0.1.1 to 2.2.28: lib/libimagequant.so.0 (both targets)
+    2.2.29 to 2.2.33: linked into libexec/pam-engine (linux-x86_64),
+    lib/libimagequant.so.0 (linux-aarch64)
+
+  JBIG-KIT 2.1 (GPL-2.0-or-later)
+    Ubuntu source package jbigkit 2.1-3.1ubuntu0.22.04.1
+    https://launchpad.net/ubuntu/+source/jbigkit/2.1-3.1ubuntu0.22.04.1
+    0.1.1 to 2.2.28: lib/libjbig.so.0 (both targets)
+    2.2.29 to 2.2.33: lib/libjbig.so.0 (linux-aarch64)
+
+  x265 3.5 (GPL-2.0-or-later)
+    Ubuntu source package x265 3.5-2
+    https://launchpad.net/ubuntu/+source/x265/3.5-2
+    0.1.1 to 2.2.33: lib/libx265.so.199 (both targets)
+
+Each was distributed under its own license, not under PAM's Apache-2.0. The
+complete corresponding source code is the Ubuntu source package named above
+(the upstream tarball and Ubuntu's patches), published at the address given;
+PAM did not modify these libraries. The license texts are at
+https://www.gnu.org/licenses/gpl-3.0.txt and
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.
+
+==============================================================================
+LGPL components linked into the engine of earlier Linux x86_64 releases
+License: LGPL-2.1-or-later; LGPL-3.0-or-later OR GPL-2.0-or-later
+==============================================================================
+
+This archive links none of the components below. The static engine
+(libexec/pam-engine) of the linux-x86_64 archives of earlier releases, from
+2.2.29 until libcurl and OpenLDAP were built from source on OpenSSL, linked
+them in, unmodified, as Ubuntu 22.04 ("jammy") built them, through Ubuntu's
+libcurl and libldap archives. Each release took the jammy
+version current when it was built; the last ones were:
+
+  GnuTLS 3.7.3 (LGPL-2.1-or-later)
+    https://launchpad.net/ubuntu/+source/gnutls28/3.7.3-4ubuntu1.9
+  Nettle 3.7.3 (LGPL-3.0-or-later OR GPL-2.0-or-later)
+    https://launchpad.net/ubuntu/+source/nettle/3.7.3-1build2
+  GMP 6.2.1 (LGPL-3.0-or-later OR GPL-2.0-or-later)
+    https://launchpad.net/ubuntu/+source/gmp/2:6.2.1+dfsg-3ubuntu1
+  libtasn1 4.18.0 (LGPL-2.1-or-later)
+    https://launchpad.net/ubuntu/+source/libtasn1-6/4.18.0-4ubuntu0.2
+  libssh 0.9.6 (LGPL-2.1-or-later)
+    https://launchpad.net/ubuntu/+source/libssh/0.9.6-2ubuntu0.22.04.9
+  librtmp 2.4 (LGPL-2.1-or-later)
+    https://launchpad.net/ubuntu/+source/rtmpdump/2.4+20151223.gitfa8646d.1-2build4
+  libidn2 2.3.2 (LGPL-3.0-or-later OR GPL-2.0-or-later)
+    https://launchpad.net/ubuntu/+source/libidn2/2.3.2-2build1
+  libunistring 1.0 (LGPL-3.0-or-later OR GPL-2.0-or-later)
+    https://launchpad.net/ubuntu/+source/libunistring/1.0-1
+
+Each was distributed under its own license, not under PAM's Apache-2.0. The
+complete corresponding source code is the Ubuntu source package at the
+address given (the upstream tarball and Ubuntu's patches); PAM did not modify
+these libraries. To relink an engine with a modified version of them, as
+these licenses allow, build it from the source of that PAM release (its tag
+at https://github.com/push-in/pam), whose c/tools/build-static-php.sh takes
+the libraries from the Ubuntu packages it names. The license texts are at
+https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt,
+https://www.gnu.org/licenses/lgpl-3.0.txt and
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.

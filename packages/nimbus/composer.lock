@@ -5775,35 +5775,31 @@
         },
         {
             "name": "yiisoft/friendly-exception",
-            "version": "1.2.0",
+            "version": "1.2.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yiisoft/friendly-exception.git",
-                "reference": "c6c36fd60a0b4f1514882d2ce8395f54352ec967"
+                "reference": "1e84518023195e8bf1916f1e0023fe1928879127"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yiisoft/friendly-exception/zipball/c6c36fd60a0b4f1514882d2ce8395f54352ec967",
-                "reference": "c6c36fd60a0b4f1514882d2ce8395f54352ec967",
+                "url": "https://api.github.com/repos/yiisoft/friendly-exception/zipball/1e84518023195e8bf1916f1e0023fe1928879127",
+                "reference": "1e84518023195e8bf1916f1e0023fe1928879127",
                 "shasum": ""
             },
             "require": {
-                "php": "7.4.* || 8.0 - 8.5"
+                "php": "7.4.* || 8.0 - 8.6"
             },
             "require-dev": {
-                "bamarni/composer-bin-plugin": "^1.8.3",
-                "maglnet/composer-require-checker": "^3.8 || ^4.3",
+                "friendsofphp/php-cs-fixer": "^3.95",
+                "phpstan/phpstan": "^2.3",
                 "phpunit/phpunit": "^9.6.22",
-                "spatie/phpunit-watcher": "^1.23.6"
+                "rector/rector": "^2.8",
+                "shipmonk/composer-dependency-analyser": "^1.8",
+                "spatie/phpunit-watcher": "^1.23.6",
+                "yiisoft/code-style": "^1.1"
             },
             "type": "library",
-            "extra": {
-                "bamarni-bin": {
-                    "bin-links": true,
-                    "forward-command": true,
-                    "target-directory": "tools"
-                }
-            },
             "autoload": {
                 "psr-4": {
                     "Yiisoft\\FriendlyException\\": "src"
@@ -5839,7 +5835,7 @@
                     "type": "opencollective"
                 }
             ],
-            "time": "2025-11-28T14:51:44+00:00"
+            "time": "2026-11-24T11:25:10+00:00"
         }
     ],
     "aliases": [],
@@ -5851,5 +5847,5 @@
         "php": "^8.4"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.6.0"
+    "plugin-api-version": "2.9.0"
 }

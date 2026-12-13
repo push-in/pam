@@ -576,6 +576,7 @@ typedef struct zygote {
     bool reaped;
     int status;
     bool disconnected;
+    bool booted;   /* PAMC_Z_BOOTED: it reads spawns now */
     bool fallback;
     bool forked_once;
     bool reply;
@@ -600,6 +601,7 @@ typedef struct worker {
     bool has_phases; /* phases: WorkerStartupPhases, sent with PAMC_W_READY */
     uint64_t phases[6];
     uint32_t failures;
+    bool claimed; /* asked for its listener (PAMC_W_CLAIM) */
     bool ready;
     bool recycle;
     bool watchdog_fired;
@@ -629,6 +631,16 @@ static zygote *current_zygote;
 static zygote *staged_zygote;
 static held_listener *registry;
 static size_t registry_capacity;
+/* Addresses this pam proved free (pamc_server_probe_port) whose first
+ * listener is not registered yet: the workers that claim one meanwhile bind
+ * their SO_REUSEPORT listeners without a probe of their own, which a
+ * sibling's listener would answer as busy. Up to registry_capacity entries. */
+static char (*probed)[PAMC_CLUSTER_ADDRESS_MAX];
+static size_t probed_count;
+/* The probe of the generation being started found its address busy: the
+ * failure is PAM-E008 for that address, not a worker that exited (PAM-E004). */
+static int busy_error;
+static char busy_address[PAMC_CLUSTER_ADDRESS_MAX];
 static uint64_t generation = 1;
 static int signal_fd = -1;
 static struct pollfd *poll_set;
@@ -690,6 +702,64 @@ static bool is_tcp_listener(int fd)
     return getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &value, &length) == 0 && (value == AF_INET || value == AF_INET6);
 }
 
+static bool registry_holds(const char *address)
+{
+    for (size_t i = 0; i < registry_capacity; i++) {
+        if (registry[i].used && strcmp(registry[i].address, address) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static size_t probed_find(const char *address)
+{
+    for (size_t i = 0; i < probed_count; i++) {
+        if (strcmp(probed[i], address) == 0) {
+            return i;
+        }
+    }
+    return SIZE_MAX;
+}
+
+static void probed_forget(const char *address)
+{
+    size_t i = probed_find(address);
+    if (i != SIZE_MAX) {
+        memmove(probed[i], probed[probed_count - 1], sizeof probed[i]);
+        probed_count--;
+    }
+}
+
+/* SO_REUSEPORT lets a worker's listener join any socket of this user on the
+ * port, another pam included, which then shares its traffic with this one.
+ * So the first listener of an address this pam does not hold yet waits for a
+ * bind without SO_REUSEPORT to prove the port free (server.c). Returns the
+ * errno that makes the port unusable, or 0. */
+static int probe_address(const char *address)
+{
+    if (registry_holds(address) || probed_find(address) != SIZE_MAX) {
+        return 0;
+    }
+    pamc_server_config config;
+    memset(&config, 0, sizeof config);
+    const char *colon = strrchr(address, ':');
+    if (colon == NULL || (size_t) (colon - address) >= sizeof config.host) {
+        return 0;
+    }
+    snprintf(config.host, sizeof config.host, "%.*s", (int) (colon - address), address);
+    unsigned long port = strtoul(colon + 1, NULL, 10);
+    if (port == 0 || port > 65535) {
+        return 0;
+    }
+    config.port = (uint16_t) port;
+    int error = pamc_server_probe_port(&config);
+    if (error == 0 && probed_count < registry_capacity) {
+        snprintf(probed[probed_count++], PAMC_CLUSTER_ADDRESS_MAX, "%s", address);
+    }
+    return error;
+}
+
 static void registry_claim(worker *w, const char *address)
 {
     held_listener *held = registry_find(w->id, address);
@@ -705,6 +775,16 @@ static void registry_claim(worker *w, const char *address)
     pamc_worker_message reply = {.type = PAMC_W_CLAIM, .ok = held != NULL};
     if (held != NULL && held->claimed < w->generation) {
         held->claimed = w->generation;
+    }
+    int error = held == NULL ? probe_address(address) : 0;
+    if (error != 0) {
+        /* the worker exits; the readiness wait reports the address */
+        reply.ok = PAMC_CLAIM_BUSY;
+        snprintf(reply.address, sizeof reply.address, "%d", error);
+        if (busy_error == 0) {
+            busy_error = error;
+            snprintf(busy_address, sizeof busy_address, "%s", address);
+        }
     }
     pamc_cluster_send(w->channel, &reply, sizeof reply, held != NULL ? held->fd : -1);
 }
@@ -740,6 +820,7 @@ static void registry_register(worker *w, const char *address, int fd)
             }
         }
         if (held != NULL) {
+            probed_forget(address);
             held->used = true;
             held->id = w->id;
             snprintf(held->address, sizeof held->address, "%s", address);
@@ -850,10 +931,9 @@ static void zygote_read(zygote *z)
             return;
         }
         if (got < 0 && errno == ECONNRESET && !reset) {
-            /* The zygote exited with a command of ours unread (a fallback
-             * zygote exits before it reads the spawn sent during its boot).
-             * Linux reports that once, before the messages it sent last:
-             * read them, the fallback first. */
+            /* The zygote exited with a command of ours unread (a signal
+             * sent as it died). Linux reports that once, before the messages
+             * it sent last: read them, its exit events first. */
             reset = true;
             continue;
         }
@@ -866,6 +946,9 @@ static void zygote_read(zygote *z)
         }
         message.text[sizeof message.text - 1] = '\0';
         switch (message.type) {
+        case PAMC_Z_BOOTED:
+            z->booted = true;
+            break;
         case PAMC_Z_FALLBACK:
             z->fallback = true;
             break;
@@ -957,6 +1040,7 @@ static void worker_read(worker *w)
         message.address[sizeof message.address - 1] = '\0';
         switch (message.type) {
         case PAMC_W_CLAIM:
+            w->claimed = true;
             registry_claim(w, message.address);
             break;
         case PAMC_W_REGISTER:
@@ -1231,12 +1315,61 @@ static void zygote_failure(const zygote *z, char *error, size_t size)
     }
 }
 
+/*
+ * Waits until the zygote booted (PAMC_Z_BOOTED) or fell back (PAMC_Z_FALLBACK).
+ *
+ * No spawn is sent before: a post-boot zygote that falls back exits without
+ * reading its channel, and the worker channel of a spawn queued there dies in
+ * flight. On Darwin the kernel's descriptor garbage collector, run by that
+ * exit, could then also sweep the channel in flight to the next zygote: its
+ * worker read end-of-file where the master's reply to its listener claim was
+ * (#121, "cannot adopt the listener (reply: Protocol error)").
+ */
+static bool zygote_wait_boot(zygote *z, char *error, size_t size)
+{
+    uint64_t deadline = now_ms() + (opts.startup_timeout_ms > SPAWN_TIMEOUT_MS ? opts.startup_timeout_ms : SPAWN_TIMEOUT_MS);
+    while (!z->booted && !z->fallback) {
+        if (z->reaped || z->disconnected) {
+            zygote_failure(z, error, size);
+            return false;
+        }
+        if (stop_requested) {
+            snprintf(error, size, "stopped before the PHP zygote booted");
+            return false;
+        }
+        uint64_t now = now_ms();
+        if (now >= deadline) {
+            snprintf(error, size, "the PHP zygote did not boot in time");
+            return false;
+        }
+        pump(deadline - now < 100 ? deadline - now : 100);
+    }
+    return true;
+}
+
 /* Forks one worker from `*slot`'s zygote (synchronous, like Zygote::fork_worker).
  * A zygote that fell back is replaced by an engine zygote of the same generation. */
 static bool spawn_from_zygote(zygote **slot, worker *w, const pamc_worker_spec *spec, char *error, size_t size)
 {
     for (int attempt = 0; attempt < 3; attempt++) {
         zygote *z = *slot;
+        if (!zygote_wait_boot(z, error, size)) {
+            return false;
+        }
+        if (z->fallback) {
+            zygote *engine = zygote_start(z->generation, false, error, size);
+            if (engine == NULL) {
+                return false;
+            }
+            if (current_zygote == z) {
+                current_zygote = engine;
+            }
+            if (staged_zygote == z) {
+                staged_zygote = engine;
+            }
+            *slot = engine;
+            continue;
+        }
         if (z->reaped || z->disconnected) {
             zygote_failure(z, error, size);
             return false;
@@ -1274,21 +1407,6 @@ static bool spawn_from_zygote(zygote **slot, worker *w, const pamc_worker_spec *
                 w->channel = pair[0];
                 fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
                 return true;
-            }
-            if (z->fallback) {
-                close(pair[0]);
-                zygote *engine = zygote_start(z->generation, false, error, size);
-                if (engine == NULL) {
-                    return false;
-                }
-                if (current_zygote == z) {
-                    current_zygote = engine;
-                }
-                if (staged_zygote == z) {
-                    staged_zygote = engine;
-                }
-                *slot = engine;
-                break;
             }
             if (z->reaped || z->disconnected) {
                 zygote_failure(z, error, size);
@@ -1520,6 +1638,8 @@ static void mark_lists(worker_list a, worker_list b)
 /* Spawns every worker of `for_generation` into W_STAGED. */
 static bool spawn_generation(uint64_t for_generation, char *error, size_t size)
 {
+    probed_count = 0;
+    busy_error = 0;
     zygote **slot = zygote_slot_for(for_generation);
     *slot = NULL;
     const char *prefork = getenv("PAM_PREFORK");
@@ -1539,18 +1659,51 @@ static bool spawn_generation(uint64_t for_generation, char *error, size_t size)
     return true;
 }
 
+/* A worker that read end-of-file on its channel while it claimed its listener
+ * (prefork.c: PAMC_EX_TEMPFAIL): its application booted, the channel broke. */
+static bool lost_its_channel(const worker *w)
+{
+    return w->claimed && !w->ready && WIFEXITED(w->status) && WEXITSTATUS(w->status) == PAMC_EX_TEMPFAIL;
+}
+
+/* Workers of one generation started again after losing their channel. */
+#define CHANNEL_RESTARTS 2u
+
 static bool wait_generation_ready(char *error, size_t size)
 {
     uint64_t deadline = now_ms() + opts.startup_timeout_ms;
+    unsigned restarts = 0;
     for (;;) {
         size_t total = 0, ready = 0;
-        for (size_t i = 0; i < worker_capacity; i++) {
+        bool restarted = false;
+        for (size_t i = 0; i < worker_capacity && !restarted; i++) {
             worker *w = &workers[i];
             if (w->list != W_STAGED) {
                 continue;
             }
             total++;
+            if (w->exited && lost_its_channel(w) && restarts < CHANNEL_RESTARTS) {
+                unsigned id = w->id;
+                uint64_t for_generation = w->generation;
+                bool task = w->task;
+                fprintf(stderr, "pam: worker %u generation %llu lost its channel to the master before readiness; "
+                                "starting it again\n",
+                        id, (unsigned long long) for_generation);
+                worker_free(w);
+                restarts++;
+                if (launch_worker(id, for_generation, 0, task, W_STAGED, error, size) == NULL) {
+                    return false;
+                }
+                restarted = true;
+                continue;
+            }
             if (w->exited) {
+                if (busy_error != 0) {
+                    /* the format of PAM-E008 (pamc_server_fail_listen) */
+                    snprintf(error, size, "cannot listen on %s: %s (os error %d)", busy_address, strerror(busy_error),
+                             busy_error);
+                    return false;
+                }
                 char status[64];
                 describe(w->status, status, sizeof status);
                 snprintf(error, size, "worker %u generation %llu exited before readiness with %s", w->id,
@@ -1558,6 +1711,9 @@ static bool wait_generation_ready(char *error, size_t size)
                 return false;
             }
             ready += w->ready ? 1 : 0;
+        }
+        if (restarted) {
+            continue;
         }
         if (ready == total) {
             return true;
@@ -2170,10 +2326,11 @@ static int run_master(void)
     poll_capacity = 1 + MAX_ZYGOTES + worker_capacity + 1;
     workers = calloc(worker_capacity, sizeof *workers);
     registry = calloc(registry_capacity, sizeof *registry);
+    probed = calloc(registry_capacity, sizeof *probed);
     poll_set = calloc(poll_capacity, sizeof *poll_set);
     poll_owner = calloc(poll_capacity, sizeof *poll_owner);
     slots = mmap(NULL, worker_capacity * sizeof *slots, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (workers == NULL || registry == NULL || poll_set == NULL || poll_owner == NULL || slots == MAP_FAILED) {
+    if (workers == NULL || registry == NULL || probed == NULL || poll_set == NULL || poll_owner == NULL || slots == MAP_FAILED) {
         return pamc_fail(PAMC_E_CLUSTER, "cannot create the cluster supervisor: out of memory");
     }
     for (size_t i = 0; i < worker_capacity; i++) {
@@ -2220,7 +2377,7 @@ static int run_master(void)
         registry_clear();
         shutdown_cluster();
         /* SIGTERM/SIGINT during startup is a clean stop, not a failure */
-        status = stop_requested ? 0 : pamc_fail(PAMC_E_CLUSTER, "%s", error);
+        status = stop_requested ? 0 : pamc_fail(busy_error != 0 ? PAMC_E_SERVER : PAMC_E_CLUSTER, "%s", error);
         goto done;
     }
     promote_staged();
@@ -2270,6 +2427,7 @@ done:
     munmap(slots, worker_capacity * sizeof *slots);
     free(workers);
     free(registry);
+    free(probed);
     free(poll_set);
     free(poll_owner);
     fflush(NULL);

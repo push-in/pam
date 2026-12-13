@@ -28,6 +28,16 @@ its own [checklist](docs/octane-release-checklist.md).
       request smoke builds of the image use the new runtime.
 - [ ] `scripts/package-release.sh validate` and
       `scripts/community-experience-gate.sh all` pass (see CONTRIBUTING.md).
+- [ ] **Build linux-x86_64** of the release PR's Platform validation has no
+      `Ubuntu source pin` warning. The x86_64 engine builds curl
+      (`CURL_UBUNTU`, `c/tools/build-curl-ldap.sh`) and libxslt
+      (`XSLT_UBUNTU`, `c/tools/build-static-php.sh`) from Ubuntu source
+      packages at a pinned revision, so a security update of jammy reaches the
+      engine only when the pin moves. `scripts/check-ubuntu-source-pins.py`
+      compares the pins with jammy, jammy-updates and jammy-security: a pull
+      request gets a warning, the tag's release build fails. The warning names
+      the variables to raise; take the new `.debian.tar.xz` hash from that
+      pocket's `Sources` index, verified through its signed `InRelease`.
 
 ## 2. Tag
 

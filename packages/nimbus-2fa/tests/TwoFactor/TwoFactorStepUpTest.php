@@ -155,7 +155,9 @@ final class TwoFactorStepUpTest extends TestCase
             $manager->postJson('/auth/two-factor/passkeys/options', ['code' => '000000']);
         }
         $this->now += 30;
-        $manager->postJson('/auth/two-factor/passkeys/options', ['code' => $this->codeFor($secret)])->assertStatus(429);
+        $manager->postJson('/auth/two-factor/passkeys/options', ['code' => $this->codeFor($secret)])
+            ->assertStatus(429)
+            ->assertHeader('retry-after', '870');
     }
 
     public function testTheUnsafeOptionRestoresTheBehaviourOfEarlierReleases(): void

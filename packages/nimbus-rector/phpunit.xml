@@ -5,7 +5,11 @@
          cacheDirectory=".phpunit.cache"
          colors="true"
          failOnWarning="true"
-         failOnRisky="true">
+         failOnRisky="true"
+         failOnDeprecation="true"
+         failOnPhpunitDeprecation="true"
+         displayDetailsOnTestsThatTriggerDeprecations="true"
+         displayDetailsOnPhpunitDeprecations="true">
     <testsuites>
         <testsuite name="Nimbus Rector">
             <directory suffix="Test.php">tests</directory>

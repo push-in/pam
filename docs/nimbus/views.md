@@ -2,7 +2,11 @@
 
 > Pacote `pushinbr/nimbus-view` (separado do núcleo desde o Nimbus 0.8): `pam composer require pushinbr/nimbus-view`. Namespaces e classes não mudaram.
 
-O Nimbus tem um motor de templates próprio com a sintaxe do Blade. Os templates ficam em `resources/views/**/*.nim.php`, são compilados uma vez por worker em closures que montam a string de saída (sem output buffering, seguro com Fibers) e mantêm as linhas do arquivo de origem nas mensagens de erro (`ViewException` com arquivo e linha).
+O Nimbus tem um motor de templates próprio com a sintaxe do Blade. Os templates ficam em `resources/views/**/*.nim.php`, são compilados uma vez por worker em closures que montam a string de saída (sem output buffering, seguro com Fibers) e mantêm as linhas do arquivo de origem nas mensagens de erro (`ViewException` com arquivo e linha). Isso vale também para warnings e notices durante a renderização: variável indefinida, chave de array inexistente ou propriedade lida de `null` fazem a renderização falhar com `ViewException` (resposta 500), em vez de imprimir vazio com status 200. Uma expressão com `@` (`{{ @$talvez }}`) e as deprecations seguem para o handler de erro anterior, como antes.
+
+O `ViewServiceProvider` instala um único handler de erro no boot da aplicação, como o `HandleExceptions` do Laravel. Ele só converte erros da Fiber que está renderizando: outra requisição que roda enquanto um template espera I/O não é afetada, e erros fora de render vão para o handler que estava instalado antes. Um handler instalado depois do boot (um rastreador de erros) recebe os erros primeiro. Se ele chamar o handler anterior, como o Monolog e o Sentry fazem por padrão, a conversão continua. Se ele devolver `true` sem chamar o anterior, os warnings de template deixam de virar `ViewException`. Sem o provider (um `ViewFactory` usado sozinho num script), a conversão vale para renders fora de Fiber.
+
+Nos testes, o `Nimbus\Testing\TestCase` (`pushinbr/nimbus` 0.8.11 ou mais novo) remove esse handler depois de cada teste, e o PHPUnit 11 não marca o teste como risky. Num teste que estende o `TestCase` do próprio PHPUnit e faz o boot de uma aplicação com o provider, desempilhe os handlers no `tearDown()` até voltar ao que estava no topo antes do teste.
 
 ## Registrar
 

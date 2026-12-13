@@ -13,7 +13,7 @@ use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
- * The `bin/nimbus` console: built-in commands (`migrate`, `migrate:status`, `migrate:rollback`,
+ * The `bin/nimbus` console: built-in commands (`migrate:run` alias `migrate`, `migrate:status`, `migrate:rollback`,
  * `db:seed`, `schema:cache`, `schema:clear`, `schedule:list`, `tinker`) and the application's
  * commands from `app/Console/Commands` (namespace `App\Console\Commands`) and `App::commands()`.
  *

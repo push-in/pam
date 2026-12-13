@@ -153,6 +153,118 @@ final class WebhookChannelTest extends TestCase
         self::assertSame(['127.0.0.1 POST /in'], $this->server->requests());
     }
 
+    /** Application headers that clash, in any case, with the channel's or the transport's (#628). */
+    private const array CLASHING_HEADERS = [
+        'content-type' => 'text/plain',
+        'nimbus-signature' => 't=1,v1=forged',
+        'NIMBUS-EVENT' => 'forged.event',
+        'nimbus-delivery' => 'forged-id',
+        'user-agent' => 'Forged/1',
+        'Content-Length' => '1',
+        'host' => 'forged.example',
+        'transfer-encoding' => 'chunked',
+        'connection' => 'close',
+        'X-Tenant' => 'acme',
+    ];
+
+    public function testApplicationHeadersNeverDoubleOrReplaceTheChannelsWhateverTheirCase(): void
+    {
+        $http = new FakeHttpClient([new HttpResponse(204)]);
+        $channel = new WebhookChannel('whsec_test', $http, clock: static fn (): int => 1_800_000_000, resolver: self::publicDns());
+
+        $channel->deliver(['url' => 'https://hooks.example.test/in', 'id' => 'd1', 'event' => 'invoice.paid', 'headers' => self::CLASHING_HEADERS]);
+
+        $headers = $http->requests[0]->headers;
+        self::assertSame(
+            ['content-type', 'user-agent', 'nimbus-event', 'nimbus-delivery', 'nimbus-signature', 'x-tenant'],
+            array_map(strtolower(...), array_keys($headers)),
+        );
+        self::assertSame('application/json', $headers['Content-Type']);
+        self::assertSame('Nimbus-Webhook/1', $headers['User-Agent']);
+        self::assertSame('invoice.paid', $headers['Nimbus-Event']);
+        self::assertSame('d1', $headers['Nimbus-Delivery']);
+        self::assertTrue(WebhookSignature::verify($headers[WebhookSignature::HEADER], $http->requests[0]->body, 'whsec_test', now: 1_800_000_000));
+        // A header that clashes with nothing keeps the application's case.
+        self::assertSame('acme', $headers['X-Tenant']);
+    }
+
+    public function testAQueuedPayloadWithTheSameHeaderTwiceSendsTheFirst(): void
+    {
+        $http = new FakeHttpClient([new HttpResponse(204)]);
+        $channel = new WebhookChannel('secret', $http, resolver: self::publicDns());
+
+        $channel->deliver(['url' => 'https://hooks.example.test/in', 'id' => 'd', 'event' => 'e', 'headers' => ['X-Tenant' => 'a', 'x-tenant' => 'b']]);
+
+        self::assertSame('a', $http->requests[0]->headers['X-Tenant']);
+        self::assertArrayNotHasKey('x-tenant', $http->requests[0]->headers);
+    }
+
+    public function testAHeaderSetAgainInAnotherCaseReplacesTheFirst(): void
+    {
+        $message = WebhookMessage::make()->header('X-Tenant', 'a')->header('x-request', 'r')->header('x-tenant', 'b');
+
+        self::assertSame(['x-request' => 'r', 'x-tenant' => 'b'], $message->toArray()['headers']);
+    }
+
+    #[RequiresPhpExtension('curl')]
+    public function testOnTheWireEachChannelHeaderGoesOutOnceAndTheBodyWhole(): void
+    {
+        $output = (string) tempnam(sys_get_temp_dir(), 'nimbus-webhook-');
+        $port = self::freePort();
+        $server = proc_open(
+            [PHP_BINARY, __DIR__ . '/Fixtures/raw-capture-server.php', $output, "tcp://127.0.0.1:{$port}"],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        self::assertIsResource($server);
+        try {
+            $ready = fgets($pipes[1]);
+            if ($ready !== "ready\n") {
+                self::fail('The capture server did not start: ' . stream_get_contents($pipes[2]));
+            }
+            $channel = new WebhookChannel('whsec_test', new CurlHttpClient(), allowPrivateNetworks: true, clock: static fn (): int => 1_800_000_000);
+
+            $channel->deliver(['url' => "http://127.0.0.1:{$port}/in", 'id' => 'd1', 'event' => 'invoice.paid', 'data' => ['amount' => 990], 'headers' => self::CLASHING_HEADERS]);
+
+            self::assertSame(0, proc_close($server));
+            $server = null;
+            $captured = json_decode((string) file_get_contents($output), true, flags: JSON_THROW_ON_ERROR);
+            self::assertIsArray($captured);
+            self::assertIsString($captured['head']);
+            self::assertIsString($captured['body']);
+            $fields = [];
+            foreach (array_slice(explode("\r\n", $captured['head']), 1) as $line) {
+                [$name, $value] = explode(':', $line, 2);
+                $fields[strtolower($name)][] = trim($value);
+            }
+            foreach (['content-type', 'user-agent', 'nimbus-event', 'nimbus-delivery', 'nimbus-signature', 'host', 'content-length'] as $name) {
+                self::assertCount(1, $fields[$name] ?? [], "{$name}: " . $captured['head']);
+            }
+            self::assertSame(['application/json'], $fields['content-type']);
+            self::assertSame(["127.0.0.1:{$port}"], $fields['host']);
+            self::assertArrayNotHasKey('transfer-encoding', $fields);
+            self::assertSame([(string) strlen($captured['body'])], $fields['content-length']);
+            self::assertSame(['acme'], $fields['x-tenant']);
+            self::assertSame(990, json_decode($captured['body'], true, flags: JSON_THROW_ON_ERROR)['data']['amount']);
+            self::assertTrue(WebhookSignature::verify($fields['nimbus-signature'][0], $captured['body'], 'whsec_test', now: 1_800_000_000));
+        } finally {
+            if (is_resource($server)) {
+                proc_terminate($server);
+                proc_close($server);
+            }
+            @unlink($output);
+        }
+    }
+
+    private static function freePort(): int
+    {
+        $socket = stream_socket_server('tcp://127.0.0.1:0');
+        self::assertIsResource($socket);
+        $name = (string) stream_socket_get_name($socket, false);
+        fclose($socket);
+        return (int) substr($name, (int) strrpos($name, ':') + 1);
+    }
+
     public function testTheRequestConnectsToTheAddressesThatWereChecked(): void
     {
         $answers = [[self::PUBLIC_ADDRESS, '2606:4700::1111'], ['127.0.0.1']];
@@ -255,5 +367,45 @@ final class WebhookChannelTest extends TestCase
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('does not implement toWebhook()');
         $channel->prepare(new User(1, webhookUrl: 'https://a.example.test/x'), new InvoicePaid(1, ['webhook']), 'id');
+    }
+
+    public function testAnEventWithALineBreakOrNulIsRefused(): void
+    {
+        foreach (["invoice.paid\r\nX-Injected: yes", "invoice.paid\nX-Injected: yes", "invoice.paid\rX", "invoice.paid\0tail"] as $event) {
+            try {
+                WebhookMessage::make([])->event($event);
+                self::fail('Expected the event to be refused: ' . json_encode($event));
+            } catch (\InvalidArgumentException $failure) {
+                self::assertSame('Webhook event is invalid.', $failure->getMessage());
+            }
+        }
+        self::assertSame('invoice.paid', WebhookMessage::make([])->event('invoice.paid')->toArray()['event']);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function queuedPayloadsWithALineBreak(): iterable
+    {
+        $payload = ['url' => 'https://hooks.example.test/in', 'id' => 'd1', 'event' => 'invoice.paid', 'headers' => []];
+        yield 'event' => [['event' => "invoice.paid\r\nX-Injected: yes"] + $payload];
+        yield 'event with NUL' => [['event' => "invoice.paid\0/srv/app/Notification.php"] + $payload];
+        yield 'header value' => [['headers' => ['X-Tenant' => "acme\r\nX-Injected: yes"]] + $payload];
+        yield 'header name' => [['headers' => ["X-Tenant\r\nX-Injected" => 'yes']] + $payload];
+    }
+
+    /** @param array<string, mixed> $payload */
+    #[DataProvider('queuedPayloadsWithALineBreak')]
+    public function testAQueuedPayloadWithALineBreakIsDeadLetteredWithoutARequest(array $payload): void
+    {
+        $http = new FakeHttpClient([new HttpResponse(204)]);
+        $channel = new WebhookChannel('secret', $http, resolver: self::publicDns());
+
+        try {
+            $channel->deliver($payload);
+            self::fail('Expected the payload to be refused.');
+        } catch (NotificationDeliveryException $failure) {
+            self::assertSame('Webhook payload is invalid.', $failure->getMessage());
+            self::assertFalse($failure->retryable);
+        }
+        self::assertSame([], $http->requests);
     }
 }

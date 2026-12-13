@@ -66,13 +66,19 @@ $(PAM_ENGINE): $(OBJECTS)
 	$(CC) $(CFLAGS) $(OBJECTS) -o $@ $(LDFLAGS) -L$(PHP_DIST)/lib -lphp $(EXTRA_LIBS) -lpthread -ldl -lm
 
 # Install layout next to the binary: lib/ and etc/ from PHP_DIST, the PAM
-# runtime prelude from this checkout (edits apply without a rebuild).
+# runtime prelude from this checkout (edits apply without a rebuild), and the
+# THIRD-PARTY-NOTICES the PHP build wrote (c/tools/build-static-php.sh,
+# scripts/build-php-bundle.sh), when it wrote one: the release packaging
+# refuses a layout without it.
+THIRD_PARTY_NOTICES = $(abspath $(if $(STATIC_PHP),$(STATIC_PHP),$(PHP_DIST))/THIRD-PARTY-NOTICES)
 layout: $(BUILD)/bin/pam
 	@test -n "$(PHP_DIST)" || { echo "PHP_DIST is not set"; exit 1; }
 	ln -sfn $(PHP_DIST)/lib $(BUILD)/lib
 	ln -sfn $(PHP_DIST)/etc $(BUILD)/etc
 	mkdir -p $(BUILD)/share/pam
 	ln -sfn $(abspath ../runtime) $(BUILD)/share/pam/runtime
+	if test -f $(THIRD_PARTY_NOTICES); then ln -sfn $(THIRD_PARTY_NOTICES) $(BUILD)/share/pam/THIRD-PARTY-NOTICES; \
+	else rm -f $(BUILD)/share/pam/THIRD-PARTY-NOTICES; fi
 	ln -sfn bin/pam $(BUILD)/pam-run
 
 clean:

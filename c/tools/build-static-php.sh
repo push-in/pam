@@ -13,17 +13,27 @@
 #     releases, except libxslt, which is Ubuntu jammy-security's source
 #     package (upstream 1.1.34 with Ubuntu's CVE patches; libxslt 1.1.44 and
 #     later need libxml2 2.15, and the engine links jammy's 2.9.13);
+#   - GD is built from source too, without HEIF: libgd from Ubuntu's 2.3.3
+#     source package with its patch series, and libavif 1.4 with libaom and
+#     dav1d (jammy's libavif 0.9.3, libaom, dav1d and libheif get security
+#     fixes only through Ubuntu Pro);
 #   - OpenSSL is the upstream 3.5 LTS instead of Ubuntu's 3.0.2 (3.0 reached
 #     its end of life in September 2026, and 3.5 runs a TLS 1.3 handshake
-#     15-20% faster). The Ubuntu archives built against 3.0 (curl, libssh,
-#     libpq, libzip) link unchanged: OpenSSL keeps the ABI within 3.x.
-#     OPENSSLDIR stays Ubuntu's /usr/lib/ssl (CA store, openssl.cnf);
-#   - Kerberos (gssapi_krb5) and p11-kit stay shared (Ubuntu has no archive),
-#     and so does SASL (Ubuntu's archive embeds every plugin and their
-#     database clients, unlike the shared library); libavif and libheif stay
-#     shared too. All of them are loaded lazily on first use
-#     (c/src/static_lazy.c): the avif/heif codec chain (aom, dav1d, x265,
-#     abseil) alone costs ~4 ms of startup, Kerberos, p11-kit and SASL ~0.6 ms.
+#     15-20% faster). The Ubuntu archives built against 3.0 (libpq) link
+#     unchanged: OpenSSL keeps the ABI within 3.x. OPENSSLDIR stays Ubuntu's
+#     /usr/lib/ssl (CA store, openssl.cnf);
+#   - libcurl and OpenLDAP's client are built from source on that OpenSSL,
+#     with libssh2 and libpsl (c/tools/build-curl-ldap.sh, ADR 0027): Ubuntu's
+#     archives linked GnuTLS, Nettle, GMP, libtasn1, libssh, librtmp, libidn2
+#     and libunistring, LGPL code the Apache-2.0 engine must not link;
+#   - Kerberos (gssapi_krb5) stays shared (Ubuntu has no archive), and so
+#     does SASL (Ubuntu's archive embeds every plugin and their database
+#     clients, unlike the shared library); libavif stays shared too. All of
+#     them are loaded lazily on first use (c/src/static_lazy.c): the AVIF
+#     codecs (libaom, dav1d) cost startup time when loaded eagerly, Kerberos
+#     and SASL ~0.6 ms. libheif and its codecs (de265, x265, numa: 17 MB) are
+#     left out: PHP has no HEIF function, so libgd's HEIF code is never
+#     linked, and its security fixes for jammy are ESM-only.
 #
 # Usage:  c/tools/build-static-php.sh            # -> c/third_party/php-static
 #   OUT=dir        output directory (default c/third_party/php-static)
@@ -65,8 +75,8 @@
 #
 # Then: cd c && make STATIC_PHP=$PWD/third_party/php-static
 #
-# Needs Ubuntu 22.04 apt sources plus packages.sury.org/php (libgd 2.3.3), gcc,
-# cmake (or the Android SDK's), autoconf, curl and pkg-config. Only
+# Needs Ubuntu 22.04 apt sources plus packages.sury.org/php, gcc, cmake (or
+# the Android SDK's), meson, ninja, nasm, autoconf, curl and pkg-config. Only
 # apt-get download is used, so nothing is installed system-wide.
 #
 # Peak disk use is about 1.5 GB in WORK; OUT is about 130 MB.
@@ -103,7 +113,9 @@ PCRE2_SHA256=53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384
 ONIG_VERSION=6.9.10
 ONIG_SHA256=2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05
 # libxslt: the orig tarball and Ubuntu's debian/ directory of jammy-security's
-# libxslt 1.1.34-4ubuntu0.22.04.5 (its patch series is applied in order).
+# libxslt 1.1.34-4ubuntu0.22.04.5 (its patch series is applied in order). A
+# release fails while jammy publishes a newer revision than XSLT_UBUNTU
+# (scripts/check-ubuntu-source-pins.py).
 XSLT_VERSION=1.1.34
 XSLT_UBUNTU=4ubuntu0.22.04.5
 XSLT_SHA256=98b1bd46d6792925ad2dfe9a87452ea2adebf69dcb9919ffd55bf926a7f93f7f
@@ -112,37 +124,38 @@ LIBZIP_VERSION=1.12.1
 LIBZIP_SHA256=c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913
 OPENSSL_VERSION=3.5.10
 OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+# GD and its AVIF codecs: c/tools/build-gd.sh; curl, libssh2, libpsl and
+# OpenLDAP: c/tools/build-curl-ldap.sh (their own pins).
 
-# Ubuntu 22.04 packages providing the static archives and headers. libgd
-# 2.3.3 comes from packages.sury.org like in the bundle; libxml2 and liblzma
-# are pinned to Ubuntu's own builds (the bundle's), not newer sury ones.
-DEBS="libicu-dev libxml2-dev/jammy-updates libpng-dev libfreetype-dev libfontconfig-dev libcurl4-openssl-dev
+# Ubuntu 22.04 packages providing the static archives and headers. libgd and
+# libavif are built here (step 3); libxml2 and liblzma are pinned to Ubuntu's
+# own builds (the bundle's), not newer sury ones. libkeyutils-dev only names
+# the version of the libkeyutils.so.1 Kerberos loads (THIRD-PARTY-NOTICES).
+DEBS="libicu-dev libxml2-dev/jammy-updates libpng-dev libfreetype-dev libfontconfig-dev
 libssl-dev zlib1g-dev libbrotli-dev libffi-dev libexpat1-dev libx11-dev uuid-dev x11proto-dev
 libonig-dev libsodium-dev libargon2-dev libsqlite3-dev libbz2-dev liblzma-dev/jammy-updates libxslt1-dev
-libjpeg-turbo8-dev libwebp-dev libzstd-dev libgd-dev libtiff-dev libxpm-dev libpq-dev
-postgresql-server-dev-14 libnghttp2-dev libidn2-dev librtmp-dev libpsl-dev libssh-dev libldap-dev
-libsasl2-dev libkrb5-dev libgnutls28-dev libdeflate-dev libjbig-dev libimagequant-dev
-libunistring-dev libgcrypt20-dev libgpg-error-dev libxcb1-dev libxau-dev libxdmcp-dev libbsd-dev
-libmd-dev libavif-dev libheif-dev libgmp-dev nettle-dev libp11-kit-dev libtasn1-6-dev
+libjpeg-turbo8-dev libwebp-dev libzstd-dev libxpm-dev libpq-dev
+postgresql-server-dev-14 libnghttp2-dev libsasl2-dev libkrb5-dev
+libxcb1-dev libxau-dev libxdmcp-dev libbsd-dev libmd-dev
 libkeyutils-dev comerr-dev"
 
 # Archives linked into `pam`, in dependency order (the link uses a group).
 ARCHIVES="libxslt.a libexslt.a libxml2.a libicuio.a libicui18n.a libicuuc.a libicudata.a
-libcurl.a libnghttp2.a librtmp.a libssh.a libpsl.a libldap.a liblber.a
-libgnutls.a libhogweed.a libnettle.a libgmp.a libtasn1.a libidn2.a libunistring.a
+libcurl.a libnghttp2.a libssh2.a libpsl.a libldap.a liblber.a
 libpq.a libpgcommon_shlib.a libpgport_shlib.a
-libgd.a libimagequant.a libXpm.a libX11.a libxcb.a libXau.a libXdmcp.a libbsd.a libmd.a
-libtiff.a libjbig.a libdeflate.a libwebp.a libjpeg.a libpng16.a libfontconfig.a libfreetype.a
+libgd.a libXpm.a libX11.a libxcb.a libXau.a libXdmcp.a libbsd.a libmd.a
+libwebp.a libjpeg.a libpng16.a libfontconfig.a libfreetype.a
 libexpat.a libuuid.a
 libzip.a libbz2.a libonig.a libsodium.a libargon2.a libsqlite3.a libpcre2-8.a
-libffi.a libgcrypt.a libgpg-error.a libssl.a libcrypto.a libzstd.a liblzma.a
-libbrotlidec.a libbrotlienc.a libbrotlicommon.a libz.a libkeyutils.a libcom_err.a"
+libffi.a libssl.a libcrypto.a libzstd.a liblzma.a
+libbrotlidec.a libbrotlienc.a libbrotlicommon.a libz.a libcom_err.a"
 
 # Shared libraries `pam` loads lazily at run time (copied from PHP_DIST/lib).
 RUNTIME_SHARED="libgssapi_krb5.so.2 libkrb5.so.3 libk5crypto.so.3 libkrb5support.so.0
-libcom_err.so.2 libkeyutils.so.1 libp11-kit.so.0 libsasl2.so.2"
+libcom_err.so.2 libkeyutils.so.1 libsasl2.so.2"
 # Loaded lazily (dlopen on first call) with their whole dependency closure.
-LAZY_SHARED="libavif.so.13 libheif.so.1"
+# libavif.so.16 (with libaom and dav1d linked in) is built in step 3 and
+# loaded lazily too.
 
 log() { printf '\n== %s (disk free: %s)\n' "$*" "$(df -h --output=avail "$WORK" | tail -n 1 | tr -d ' ')"; }
 nice_make() { nice -n 10 make -j"$JOBS" "$@"; }
@@ -167,52 +180,9 @@ mkdir -p "$SRC" "$SYSROOT" "$PREFIX/lib" "$PREFIX/include" "$DEV"
 step_done() { [ -f "$WORK/.done-$1" ]; }
 mark_done() { touch "$WORK/.done-$1"; }
 
-# fetch URL SHA256 [FALLBACK_URL...]: the file in SRC, downloaded unless
-# cached (from the first URL that serves it), and only if it matches SHA256
-# (a cached file too). A mismatch is an error, never a warning: the file
-# stays for inspection, to be removed by hand.
-fetch() {
-    local url=$1 sha256=${2:-} file=$SRC/${1##*/} source
-    if [[ ! $sha256 =~ ^[0-9a-f]{64}$ ]]; then
-        echo "build-static-php: no pinned SHA-256 for ${file##*/}" >&2
-        exit 1
-    fi
-    if [ ! -f "$file" ]; then
-        for source in "$url" "${@:3}"; do
-            if curl -fsSL --retry 3 -o "$file.part" "$source"; then
-                url=$source
-                break
-            fi
-            rm -f "$file.part"
-        done
-        [ -f "$file.part" ] || { echo "build-static-php: cannot download ${file##*/}" >&2; exit 1; }
-        mv "$file.part" "$file"
-    fi
-    if ! printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --strict --status; then
-        echo "build-static-php: $file does not match its pinned SHA-256 $sha256 ($url); remove it to download it again" >&2
-        exit 1
-    fi
-    printf '%s %s %s\n' "${file##*/}" "$sha256" "$url" >> "$WORK/sources.txt"
-}
-
-# apply_series DIR: the patches DIR/series lists, in order, from the source
-# tree (quilt's format: one patch per line, `#` comments it out). A patch that
-# does not apply stops the build. Debian's series also edits configure.ac and
-# Makefile.am files, which its build regenerates with autoreconf. Here the
-# shipped configure and Makefile.in stay: touched after the patches, they are
-# newer than their inputs, so make never reruns autotools.
-apply_series() {
-    local dir=$1 line
-    while IFS= read -r line || [ -n "$line" ]; do
-        line=${line%%#*}
-        line=${line%% *}
-        [ -n "$line" ] || continue
-        # explicit: the caller's `&&` list turns `set -e` off in here
-        patch -p1 --forward --silent < "$dir/$line" ||
-            { echo "build-static-php: $dir/$line does not apply" >&2; return 1; }
-    done < "$dir/series"
-    touch aclocal.m4 && touch configure config.h.in && find . -name Makefile.in -exec touch {} +
-}
+# fetch() and apply_series(), shared with build-gd.sh.
+# shellcheck source=c/tools/sources.sh
+. "$here/sources.sh"
 
 # --- 1. sources -------------------------------------------------------------
 log "fetching sources"
@@ -231,6 +201,9 @@ fetch "$xslt_pool/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz" "$XSLT_DEBIA
     "$xslt_launchpad/libxslt_$XSLT_VERSION-$XSLT_UBUNTU.debian.tar.xz"
 fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz" "$LIBZIP_SHA256"
 fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" "$OPENSSL_SHA256"
+sources_log=$WORK/sources.txt
+SRC_CACHE=$SRC SOURCES_LOG=$sources_log WORK=$WORK/gd "$here/build-gd.sh" fetch
+SRC_CACHE=$SRC SOURCES_LOG=$sources_log WORK=$WORK/curl "$here/build-curl-ldap.sh" fetch
 if [ "${VERIFY_SOURCES_ONLY:-0}" = 1 ]; then
     log "every source matches its pinned SHA-256"
     exit 0
@@ -250,8 +223,7 @@ fi
 mark_done debs
 # libpq.a needs PostgreSQL's common/port archives from the server -dev package.
 cp "$SYSROOT"/usr/lib/postgresql/14/lib/libpg*_shlib.a "$SYSLIB/"
-# libstdc++.a (ICU) and libgomp.a (OpenMP, used by libimagequant) come from
-# the compiler.
+# libstdc++.a (ICU) comes from the compiler.
 
 # Configure checks link against the bundle's real shared libraries: an
 # unversioned symlink per library, and pkg-config files pointing there.
@@ -324,10 +296,10 @@ rm -rf "$WORK/libxslt-$XSLT_VERSION"
 fi
 mark_done xslt-$XSLT_UBUNTU
 
-if ! step_done libzip; then
-log "building libzip $LIBZIP_VERSION"
 CMAKE=$(command -v cmake || ls -d "$HOME"/Android/Sdk/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -n 1)
 test -x "$CMAKE" || { echo "cmake is required for libzip" >&2; exit 1; }
+if ! step_done libzip; then
+log "building libzip $LIBZIP_VERSION"
 tar -xJf "$SRC/libzip-$LIBZIP_VERSION.tar.xz" -C "$WORK"
 (cd "$WORK/libzip-$LIBZIP_VERSION" && mkdir build && cd build &&
     CFLAGS="$BASE_CFLAGS $CPPFLAGS" "$CMAKE" .. -G "Unix Makefiles" -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -345,6 +317,29 @@ rm -rf "$WORK/libzip-$LIBZIP_VERSION"
 sed -i "s#^libdir=.*#libdir=$DEV#" "$PREFIX"/lib/pkgconfig/*.pc
 fi
 mark_done libzip
+
+# libgd and libavif.so.16 (libaom and dav1d inside), without HEIF; `pam`
+# loads libavif on the first AVIF call (c/src/static_lazy.c).
+gd_step=gd-avif-$(sha256sum "$here/build-gd.sh" | cut -c1-12)
+if ! step_done "$gd_step"; then
+SRC_CACHE=$SRC WORK=$WORK/gd DEPS_ROOT=$SYSROOT/usr JOBS=$JOBS "$here/build-gd.sh" static "$PREFIX"
+rm -rf "$WORK/gd"
+fi
+mark_done "$gd_step"
+
+# libcurl, libssh2, libpsl and OpenLDAP's libldap/liblber on the OpenSSL
+# above (ADR 0027), with Kerberos at the version of jammy's packages.
+curl_step=curl-ldap-$(sha256sum "$here/build-curl-ldap.sh" | cut -c1-12)
+if ! step_done "$curl_step"; then
+krb5_version=$(sed -n 's/^libkrb5-dev_\([0-9.]*\)-.*/\1/p' "$WORK/debs.txt")
+KRB5_VERSION=$krb5_version SRC_CACHE=$SRC WORK=$WORK/curl PREFIX_DEPS=$PREFIX DEPS_ROOT=$SYSROOT/usr \
+    DEPS_LIB=$SYSLIB DEPS_SHARED=$DEV JOBS=$JOBS "$here/build-curl-ldap.sh" static "$PREFIX"
+# configure checks of ext/curl link with pkg-config flags: the bundle's shared
+# libcurl, the same release (the link takes libcurl.a from ARCHIVES).
+sed -i -e "s#^libdir=.*#libdir=$DEV#" -e '/^Requires.private:/d' "$PREFIX/lib/pkgconfig/libcurl.pc"
+rm -rf "$WORK/curl"
+fi
+mark_done "$curl_step"
 
 # --- 4. PHP -----------------------------------------------------------------
 PHPSRC=$WORK/php-$PHP_VERSION
@@ -417,7 +412,7 @@ PHP_CONFIGURE=(
     --enable-tokenizer --enable-xml --enable-xmlreader --enable-xmlwriter --with-xsl --with-zip
     --with-mysql-sock=/var/run/mysqld/mysqld.sock
 )
-GDLIB_CFLAGS="-I$SYSROOT/usr/include" GDLIB_LIBS="-L$DEV -lgd" \
+GDLIB_CFLAGS="-I$PREFIX/include" GDLIB_LIBS="-L$DEV -lgd" \
 EXTENSION_DIR=/usr/lib/php/20250925 PROG_SENDMAIL=/usr/sbin/sendmail PHP_BUILD_PROVIDER="PAM static" \
 CFLAGS="$BASE_CFLAGS -fno-semantic-interposition" CXXFLAGS="$BASE_CFLAGS" \
     nice -n 10 ./configure "${PHP_CONFIGURE[@]}" "${PHP_CONFIGURE_TOOLS[@]}" >"$WORK/configure.log" 2>&1 ||
@@ -445,6 +440,10 @@ mkdir -p "$WORK/php-out/lib"
 cp libs/libphp.a "$WORK/php-out/lib/"
 make install-headers INSTALL_ROOT="$WORK/install" >/dev/null
 mv "$WORK/install/usr/include" "$WORK/php-out/include"
+# The libraries PHP's source bundles under their own license, as compiled,
+# for THIRD-PARTY-NOTICES (the tree goes away now).
+"$repo/scripts/php-bundled-third-party.sh" --tarball "php-$PHP_VERSION.tar.xz" \
+    --objects "$PHPSRC" --source "$PHPSRC" > "$WORK/php-out/third-party-used.txt"
 cd "$WORK"
 rm -rf "$PHPSRC" "$WORK/install"
 fi
@@ -476,14 +475,18 @@ defined() { nm -g --defined-only "$1" 2>/dev/null | awk 'NF == 3 {print $3}' | s
 comm -12 <(defined "$OUT/lib/libargon2.a") <(defined "$OUT/lib/libsodium.a") |
     awk '{print $1, "pam_sodium_" $1}' > "$WORK/sodium-renames.txt"
 objcopy --redefine-syms="$WORK/sodium-renames.txt" "$OUT/lib/libsodium.a"
-# Every avif/heif import of libgd, and every GSS-API, p11-kit and SASL import
-# of the archives, must have a lazy trampoline.
+# Every avif import of libgd, and every GSS-API and SASL import of the
+# archives, must have a lazy trampoline, and every trampoline an import.
+# libgd's heif_* imports have none on purpose (gd_heif.o is never linked; see
+# c/src/static_lazy.c).
 lazy_listed=$(grep -oE 'X\(LAZY_[A-Z0-9]+, [A-Za-z0-9_]+\)' "$repo/c/src/static_lazy.c" | sed 's/.*, //; s/)//' | sort -u)
-lazy_needed=$( (nm -u "$OUT/lib/libgd.a" | awk '$2 ~ /^(avif|heif_)/ {print $2}'
+lazy_needed=$( (nm -u "$OUT/lib/libgd.a" | awk '$2 ~ /^avif/ {print $2}'
     for archive in $ARCHIVES; do nm -u "$OUT/lib/$archive" 2>/dev/null; done |
         awk '$2 ~ /^(gss_|p11_kit_|sasl_)/ {print $2}') | sort -u)
 uncovered=$(comm -13 <(echo "$lazy_listed") <(echo "$lazy_needed"))
 [ -z "$uncovered" ] || { echo "c/src/static_lazy.c lacks: $uncovered" >&2; exit 1; }
+unused=$(comm -23 <(echo "$lazy_listed") <(echo "$lazy_needed"))
+[ -z "$unused" ] || { echo "c/src/static_lazy.c has trampolines nothing imports: $unused" >&2; exit 1; }
 # Make fragment read by c/mk/static.mk: dependency archives (linked as a
 # group), the libraries that stay shared (loaded lazily), and PHP's own
 # EXTRA_LIBS for reference.
@@ -492,9 +495,9 @@ uncovered=$(comm -13 <(echo "$lazy_listed") <(echo "$lazy_needed"))
     echo "STATIC_PHP_VERSION := $PHP_VERSION"
     echo "STATIC_PHP_ARCHIVES :=" $ARCHIVES
     echo "# shared at run time, loaded on first call (c/src/static_lazy.c), never linked"
-    echo "STATIC_PHP_LAZY := libgssapi_krb5.so.2 libp11-kit.so.0 libsasl2.so.2 libavif.so.13 libheif.so.1"
+    echo "STATIC_PHP_LAZY := libgssapi_krb5.so.2 libsasl2.so.2 libavif.so.16"
     echo "STATIC_PHP_SYSTEM := -lresolv -lrt -ldl -lpthread -lm"
-    echo "STATIC_PHP_TOOLCHAIN := -l:libstdc++.a -l:libgomp.a"
+    echo "STATIC_PHP_TOOLCHAIN := -l:libstdc++.a"
     if [ -n "$PHP_OPT_FLAGS" ]; then
         # how `pam` must be linked against this libphp.a (c/mk/static.mk)
         echo "STATIC_PHP_PGO := $PGO"
@@ -510,13 +513,15 @@ cp "$PHP_DIST/etc/php.ini" "$OUT/dist/etc/php.ini"
 closure() {
     LD_LIBRARY_PATH="$PHP_DIST/lib" ldd "$@" | awk '$3 ~ "^'"$PHP_DIST"'/lib/" {print $3}' | sort -u
 }
-for lib in $RUNTIME_SHARED $LAZY_SHARED; do
+for lib in $RUNTIME_SHARED; do
     echo "$PHP_DIST/lib/$lib"
 done | sort -u > "$WORK/shared.txt"
 closure $(cat "$WORK/shared.txt") >> "$WORK/shared.txt"
 for lib in $(sort -u "$WORK/shared.txt"); do
     cp -L "$lib" "$OUT/dist/lib/"
 done
+# The libavif of step 3 (build-gd.sh checked it needs only libc and libm).
+cp -L "$PREFIX/lib/libavif.so.16" "$OUT/dist/lib/"
 # The Makefile's `-lphp` must resolve to something: an empty archive (the
 # real one is linked whole by c/mk/static.mk).
 rm -f "$OUT/dist/lib/libphp.a"
@@ -530,6 +535,33 @@ printf '%s\n' "PHP $PHP_VERSION static SDK" "built from: $PHP_DIST" "date: $(dat
     echo "# Ubuntu packages"
     cat "$WORK/debs.txt" 2>/dev/null || echo "(not recorded: WORK was kept from an older build)"
 } > "$OUT/SOURCES"
+# THIRD-PARTY-NOTICES for the archive built on this SDK: the upstream
+# sources, the Ubuntu packages, the archives linked into the engine (the
+# compiler's runtime included), the shared libraries next to it and the C
+# core's vendored code. Something without a line in c/tools/third-party.tsv
+# stops the build (card #533), and so does a GPL component or an LGPL one
+# linked in outside c/tools/third-party-static-lgpl.tsv (cards #566, #571).
+owner_deb() {
+    local package
+    package=$(dpkg -S "$(readlink -f "$1")" | head -n 1 | cut -d: -f1)
+    dpkg-query -W -f '${Package}_${Version}_${Architecture}.deb\n' "$package"
+}
+{
+    grep -v '^#' "$WORK/sources.txt" | awk '{print "src", $1}'
+    sed 's/^/deb /' "$WORK/debs.txt"
+    for archive in $ARCHIVES libstdc++.a; do echo "a $archive"; done
+    for lib in "$OUT"/dist/lib/*.so*; do echo "so ${lib##*/}"; done
+    "$repo/scripts/vendored-third-party.sh"
+    echo "deb $(owner_deb "$(${CC:-cc} -print-file-name=libstdc++.a)")"
+    cat "$WORK/php-out/third-party-used.txt" || {
+        echo "WORK's PHP build predates its third-party list: remove $WORK/.done-php* and rebuild" >&2
+        exit 1
+    }
+} > "$WORK/third-party-used.txt"
+"$repo/scripts/third-party-notices.sh" --components "$here/third-party.tsv" --used "$WORK/third-party-used.txt" \
+    --static-lgpl "$here/third-party-static-lgpl.tsv" --noassertion "$here/third-party-noassertion.tsv" \
+    --include "$here/third-party-earlier-releases.txt" \
+    --sources "$SRC" --docroot "$SYSROOT" --docroot / --repo "$repo" --out "$OUT/THIRD-PARTY-NOTICES"
 [ -z "$PHP_OPT_FLAGS" ] || echo "PHP optimization flags: $PHP_OPT_FLAGS" >> "$OUT/BUILD-INFO"
 log "done"
 du -sh "$OUT"

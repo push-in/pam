@@ -1,6 +1,7 @@
 /*
  * Client address behind trusted proxies (port of src/client_ip.rs) and the
- * per-client token buckets of rateLimitPerSecond (src/server.rs RateLimiter).
+ * per-client token buckets of rateLimitPerSecond (src/server.rs RateLimiter),
+ * keyed by IPv4 address or IPv6 network (rateLimitIpv6Prefix).
  *
  * A proxy appends the address it received the connection from to
  * X-Forwarded-For, so only the right end of the header is trustworthy: the
@@ -246,32 +247,128 @@ void edge_client_address(const edge_proxies *proxies, const char *peer, const ed
 #define RATE_LIMIT_SWEEP_US 1000000u
 #define RATE_BUCKETS 16384
 
+/* One token bucket per client key, in a hash chain and in a list ordered from
+ * the least to the most recently used, so a full table evicts in O(1) and the
+ * sweep stops at the first bucket that is still active. */
 typedef struct rate_bucket {
     struct rate_bucket *next;
+    struct rate_bucket *older;
+    struct rate_bucket *newer;
     double available;
     uint64_t updated;
     char client[48];
 } rate_bucket;
 
 static rate_bucket **rate_table;
+static rate_bucket *rate_oldest;
+static rate_bucket *rate_newest;
 static size_t rate_count;
 static uint64_t last_sweep;
 static bool swept;
 
+void edge_rate_limit_key(const char *client, unsigned ipv6_prefix, char *out, size_t size)
+{
+    /* NAT64 (RFC 6052 well-known prefix): the IPv4 client behind the gateway. */
+    static const unsigned char nat64[12] = {0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
+    size_t length = strlen(client);
+    /* The runtime hands over canonical text (edge_client_address, the peer's
+     * inet_ntop), so without a colon it is an IPv4 address (or not an
+     * address at all) and is its own key: no parsing on the common path. */
+    if (memchr(client, ':', length) == NULL) {
+        size_t copied = length < size ? length : size - 1;
+        memcpy(out, client, copied);
+        out[copied] = '\0';
+        return;
+    }
+    ip_address address;
+    if (!parse_ip(client, length, &address)) {
+        snprintf(out, size, "%s", client);
+        return;
+    }
+    if (address.v6 && memcmp(address.bytes, nat64, sizeof nat64) == 0) {
+        memmove(address.bytes, address.bytes + 12, 4);
+        memset(address.bytes + 4, 0, 12);
+        address.v6 = false;
+    }
+    if (!address.v6 || ipv6_prefix >= 128) {
+        format_ip(&address, out, size);
+        return;
+    }
+    if (ipv6_prefix < RATE_LIMIT_MIN_IPV6_PREFIX) {
+        ipv6_prefix = RATE_LIMIT_MIN_IPV6_PREFIX;
+    }
+    unsigned full = ipv6_prefix / 8;
+    unsigned bits = ipv6_prefix % 8;
+    if (bits != 0) {
+        address.bytes[full] &= (unsigned char) (0xffu << (8 - bits));
+        full++;
+    }
+    memset(address.bytes + full, 0, 16 - full);
+    /* "<network>/<prefix>", the prefix (32..127) written by hand: this runs
+     * for every request of an IPv6 client. */
+    format_ip(&address, out, size);
+    size_t used = strlen(out);
+    if (used + 5 <= size) {
+        char *end = out + used;
+        *end++ = '/';
+        if (ipv6_prefix >= 100) {
+            *end++ = (char) ('0' + ipv6_prefix / 100);
+        }
+        *end++ = (char) ('0' + ipv6_prefix / 10 % 10);
+        *end++ = (char) ('0' + ipv6_prefix % 10);
+        *end = '\0';
+    }
+}
+
+static void lru_unlink(rate_bucket *bucket)
+{
+    if (bucket->older != NULL) {
+        bucket->older->newer = bucket->newer;
+    } else {
+        rate_oldest = bucket->newer;
+    }
+    if (bucket->newer != NULL) {
+        bucket->newer->older = bucket->older;
+    } else {
+        rate_newest = bucket->older;
+    }
+    bucket->older = bucket->newer = NULL;
+}
+
+static void lru_append(rate_bucket *bucket)
+{
+    bucket->older = rate_newest;
+    bucket->newer = NULL;
+    if (rate_newest != NULL) {
+        rate_newest->newer = bucket;
+    } else {
+        rate_oldest = bucket;
+    }
+    rate_newest = bucket;
+}
+
+static size_t rate_index(const char *client)
+{
+    return edge_hash(client, strlen(client)) & (RATE_BUCKETS - 1);
+}
+
+static void rate_remove(rate_bucket *bucket)
+{
+    rate_bucket **slot = &rate_table[rate_index(bucket->client)];
+    while (*slot != bucket) {
+        slot = &(*slot)->next;
+    }
+    *slot = bucket->next;
+    lru_unlink(bucket);
+    free(bucket);
+    rate_count--;
+}
+
+/* Buckets idle for RATE_LIMIT_IDLE_US are full again: drop them, oldest first. */
 static void sweep(uint64_t now)
 {
-    for (size_t i = 0; i < RATE_BUCKETS; i++) {
-        rate_bucket **slot = &rate_table[i];
-        while (*slot != NULL) {
-            rate_bucket *bucket = *slot;
-            if (now - bucket->updated >= RATE_LIMIT_IDLE_US) {
-                *slot = bucket->next;
-                free(bucket);
-                rate_count--;
-            } else {
-                slot = &bucket->next;
-            }
-        }
+    while (rate_oldest != NULL && now - rate_oldest->updated >= RATE_LIMIT_IDLE_US) {
+        rate_remove(rate_oldest);
     }
     last_sweep = now;
     swept = true;
@@ -292,8 +389,7 @@ bool edge_rate_limited(const char *client, uint32_t limit, uint64_t now)
         sweep(now);
     }
     double capacity = (double) limit;
-    size_t length = strlen(client);
-    size_t index = edge_hash(client, length) & (RATE_BUCKETS - 1);
+    size_t index = rate_index(client);
     rate_bucket *bucket = rate_table[index];
     while (bucket != NULL && strcmp(bucket->client, client) != 0) {
         bucket = bucket->next;
@@ -303,9 +399,12 @@ bool edge_rate_limited(const char *client, uint32_t limit, uint64_t now)
             bucket->available = capacity;
             bucket->updated = now;
         }
+        lru_unlink(bucket);
     } else {
+        /* A full table forgets the client seen least recently instead of
+         * refusing every new one. */
         if (rate_count >= RATE_LIMIT_MAX_CLIENTS) {
-            return true;
+            rate_remove(rate_oldest);
         }
         bucket = malloc(sizeof *bucket);
         if (bucket == NULL) {
@@ -318,6 +417,7 @@ bool edge_rate_limited(const char *client, uint32_t limit, uint64_t now)
         rate_table[index] = bucket;
         rate_count++;
     }
+    lru_append(bucket);
     double elapsed = (double) (now - bucket->updated) / 1e6;
     bucket->available += elapsed * capacity;
     if (bucket->available > capacity) {
@@ -329,6 +429,11 @@ bool edge_rate_limited(const char *client, uint32_t limit, uint64_t now)
     }
     bucket->available -= 1.0;
     return false;
+}
+
+size_t edge_rate_limit_clients(void)
+{
+    return rate_count;
 }
 
 void edge_rate_limit_free(void)
@@ -346,6 +451,7 @@ void edge_rate_limit_free(void)
     }
     free(rate_table);
     rate_table = NULL;
+    rate_oldest = rate_newest = NULL;
     rate_count = 0;
     swept = false;
 }

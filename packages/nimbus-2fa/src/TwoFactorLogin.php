@@ -92,26 +92,31 @@ final readonly class TwoFactorLogin implements LoginTokenIssuer
      * Finishes the login with a TOTP code or a recovery code and returns the token response.
      *
      * @return array<string, mixed>
-     * @throws HttpException 401 for an unknown, expired or exhausted challenge, 429 while locked.
+     * @throws HttpException 401 for an unknown, expired or exhausted challenge.
+     * @throws TwoFactorLockedException 429 while wrong codes keep the subject locked; the
+     *         challenge keeps its attempts.
      * @throws ValidationException 422 for a wrong code.
      */
     public function complete(#[\SensitiveParameter] string $challengeToken, #[\SensitiveParameter] ?string $code = null, #[\SensitiveParameter] ?string $recoveryCode = null): array
     {
         $challenge = $this->challenge($challengeToken);
         $subject = $challenge['subject'];
-        if ($this->twoFactor->lockedUntil($subject) !== null) {
-            throw new HttpException(429, ProblemCode::RateLimited, 'Too many wrong codes; try again later.');
-        }
+        $this->twoFactor->assertNotLocked($subject);
         $field = match (true) {
             $code !== null && $code !== '' => 'code',
             $recoveryCode !== null && $recoveryCode !== '' => 'recovery_code',
             default => throw new ValidationException(['code' => ['A code or a recovery code is required.']]),
         };
         $this->reserveAttempt($challenge);
-        $valid = $field === 'code'
-            ? $this->twoFactor->verify($subject, (string) $code)
-            : $this->twoFactor->useRecoveryCode($subject, (string) $recoveryCode);
-        if (!$valid) {
+        $result = $field === 'code'
+            ? $this->twoFactor->check($subject, (string) $code)
+            : $this->twoFactor->checkRecoveryCode($subject, (string) $recoveryCode);
+        if ($result === CodeCheck::Locked) {
+            // Locked by another request after the check above: no code was checked.
+            $this->twoFactor->store()->releaseChallengeAttempt($challenge['id']);
+            throw $this->twoFactor->lockedError($subject);
+        }
+        if ($result !== CodeCheck::Accepted) {
             $this->failAttempt($challenge);
             throw new ValidationException([$field => ['The code is not valid.']]);
         }

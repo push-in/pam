@@ -10,7 +10,7 @@ Com `symfony/console` instalado (`pam composer require symfony/console`), o `bin
 
 | Comando | O que faz |
 | --- | --- |
-| `migrate [--force]` | roda as migrations pendentes do `ArcanoServiceProvider` (`migrations:`) |
+| `migrate [--force]` | roda as migrations pendentes do `ArcanoServiceProvider` (`migrations:`). O nome do comando é `migrate:run`, e `migrate` é alias: com o `symfony/console` 8.2, um comando chamado `migrate` esconderia `migrate:status` e `migrate:rollback` no `list` |
 | `migrate:status` | lista as migrations e quando rodaram |
 | `migrate:rollback [--step=1]` | desfaz as últimas migrations |
 | `db:seed [--class=Database\Seeders\DatabaseSeeder]` | roda um seeder e os que ele chama |
@@ -55,6 +55,7 @@ final class SyncAccounts extends Command
 ```
 
 - Classes em `app/Console/Commands` (namespace `App\Console\Commands`, autoload do Composer) são descobertas; outras entram com `$app->commands([SyncAccounts::class])`.
+- `protected $aliases = ['outro-nome'];` dá outros nomes ao comando, como no Laravel. Evite dar a um comando o nome de um grupo que tem subcomandos (`relatorio` e `relatorio:diario`): o `symfony/console` 8.2 mostra no `list` só a linha do comando, e os subcomandos aparecem em `help relatorio`. Use `relatorio:gerar` com o alias `relatorio`.
 - A assinatura aceita `{arg}`, `{arg?}`, `{arg=padrão}`, `{arg*}`, `{--flag}`, `{--opcao=}`, `{--opcao=padrão}`, `{--O|opcao}`, `{--opcao=*}` e descrições depois de ` : `.
 - Saída: `info()`, `comment()`, `warn()`, `error()`, `line()`, `newLine()`, `table()`; entrada: `ask()`, `confirm()`; `call('outro:comando', [...])` roda outro comando.
 - Um comando escrito direto com `Symfony\Component\Console\Command\Command` também funciona.

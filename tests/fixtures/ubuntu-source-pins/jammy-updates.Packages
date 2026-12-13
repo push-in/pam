@@ -1,0 +1,11 @@
+Package: libcurl4-openssl-dev
+Architecture: amd64
+Version: 7.81.0-1ubuntu1.30
+Source: curl
+Description: development files and documentation for libcurl (OpenSSL flavour)
+
+Package: libxslt1-dev
+Architecture: amd64
+Version: 1.1.34-4ubuntu0.22.04.5
+Source: libxslt
+Description: XSLT 1.0 processing library - development kit

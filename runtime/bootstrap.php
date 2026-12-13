@@ -759,6 +759,7 @@ namespace Pam\Internal {
                 'http2ConnectionWindowBytes' => self::integerOption($options, 'http2ConnectionWindowBytes', 4 * 1024 * 1024),
                 'bodyReadTimeoutMs' => self::integerOption($options, 'bodyReadTimeoutMs', 30_000),
                 'rateLimitPerSecond' => self::integerOption($options, 'rateLimitPerSecond', 0, true),
+                'rateLimitIpv6Prefix' => self::rateLimitIpv6PrefixOption($options),
                 'corsOrigins' => self::stringListOption($options, 'corsOrigins'),
                 'trustedProxies' => self::stringListOption($options, 'trustedProxies'),
                 'metricsPath' => self::stringOption($options, 'metricsPath', '/metrics'),
@@ -916,6 +917,22 @@ namespace Pam\Internal {
             $value = $options['websocketAdapterPollMs'] ?? 100;
             if (!is_int($value) || $value < 0 || ($value > 0 && $value < 10)) {
                 throw new \InvalidArgumentException('websocketAdapterPollMs must be 0 or at least 10.');
+            }
+            return $value;
+        }
+
+        /**
+         * Leading bits of an IPv6 client address that rateLimitPerSecond keys on
+         * (32 to 128, default 56): one bucket per customer network, not per
+         * address. IPv4 clients are always keyed by address.
+         *
+         * @param array<string, mixed> $options
+         */
+        private static function rateLimitIpv6PrefixOption(array $options): int
+        {
+            $value = $options['rateLimitIpv6Prefix'] ?? 56;
+            if (!is_int($value) || $value < 32 || $value > 128) {
+                throw new \InvalidArgumentException('rateLimitIpv6Prefix must be an integer from 32 to 128.');
             }
             return $value;
         }
@@ -1415,7 +1432,7 @@ namespace Pam\Internal {
                         $psrUploads,
                     );
                     $serialized = self::encodeHttpResponse(
-                        self::mergeNativePsrHeaders(self::exportPsrResponse($psrResponse)),
+                        self::validatePsrResponse(self::mergeNativePsrHeaders(self::exportPsrResponse($psrResponse))),
                     );
                 } elseif (self::$nativeHttpHandler !== null) {
                     $result = (self::$nativeHttpHandler)($response);
@@ -2436,6 +2453,34 @@ namespace Pam\Internal {
                 [$name, $value] = explode(':', $header, 2);
                 $response->addHeader(trim($name), trim($value));
             }
+        }
+
+        /**
+         * A PSR-7 implementation may not validate what it is given: the
+         * response written for it follows the rules of Pam\Http\Response
+         * (status 100-599, token header names, no CR, LF or NUL in values),
+         * or the request fails with 500 instead of a split response.
+         *
+         * @param array{status: int, headers: array<string, list<string>>, body: string, chunks: list<string>} $response
+         * @return array{status: int, headers: array<string, list<string>>, body: string, chunks: list<string>}
+         */
+        private static function validatePsrResponse(array $response): array
+        {
+            if ($response['status'] < 100 || $response['status'] > 599) {
+                throw new \UnexpectedValueException('PSR response status must be between 100 and 599.');
+            }
+            foreach ($response['headers'] as $name => $values) {
+                // (string): a numeric name such as "123" is an int array key.
+                if (preg_match('/^[!#$%&\'*+.^_`|~0-9a-z-]+$/D', (string) $name) !== 1) {
+                    throw new \UnexpectedValueException('PSR response header name is invalid.');
+                }
+                foreach ($values as $value) {
+                    if (strpbrk($value, "\r\n\0") !== false) {
+                        throw new \UnexpectedValueException('PSR response header value contains forbidden bytes.');
+                    }
+                }
+            }
+            return $response;
         }
 
         /**

@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 sys.path.insert(0, os.environ["PAM_E2E_LIB"])
 from wsclient import check, main  # noqa: E402
@@ -26,13 +27,39 @@ def get(host, port, path):
         connection.close()
 
 
-def test(host, port):
+def find_two_workers(host, port):
+    """Reaches both workers without relying on how they share the listener.
+
+    With PAM_WORKERS the workers accept from one listener with no balancing,
+    so sequential requests can all reach the worker that just answered (on
+    Darwin it is back in accept() first). Each round parks one worker in a
+    blocking /state?hold request and sends 8 parallel requests meanwhile: a
+    worker running PHP cannot accept, so they reach the other one.
+    """
     states = {}
-    for _ in range(40):
-        state = get(host, port, "/state")
-        states[state["pid"]] = state
+    for _ in range(5):
+        replies = []
+
+        def fetch(path):
+            replies.append(get(host, port, path))
+
+        holder = threading.Thread(target=fetch, args=("/state?hold=400",))
+        holder.start()
+        time.sleep(0.1)
+        threads = [threading.Thread(target=fetch, args=("/state",)) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads + [holder]:
+            thread.join(30)
+        for state in replies:
+            states[state["pid"]] = state
         if len(states) == 2:
             break
+    return states
+
+
+def test(host, port):
+    states = find_two_workers(host, port)
     check(len(states) == 2, "requests reached one worker only: %r" % states)
     for state in states.values():
         check(state["forkHookRan"], "pam_on_fork did not run in worker %s" % state["pid"])

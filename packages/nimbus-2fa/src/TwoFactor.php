@@ -122,26 +122,65 @@ final readonly class TwoFactor
         return $locked !== null && $locked > $this->store->now() ? $locked : null;
     }
 
+    /** @throws TwoFactorLockedException 429, with the seconds until the lock ends, while the subject is locked. */
+    public function assertNotLocked(string $subject): void
+    {
+        if ($this->lockedUntil($subject) !== null) {
+            throw $this->lockedError($subject);
+        }
+    }
+
+    /**
+     * The 429 for a `CodeCheck::Locked` result: `retryAfter` is the time left on the lock, or 1
+     * second if it ended in between.
+     */
+    public function lockedError(string $subject): TwoFactorLockedException
+    {
+        $lockedUntil = $this->lockedUntil($subject);
+        return new TwoFactorLockedException($lockedUntil === null ? 1 : $lockedUntil - $this->store->now());
+    }
+
     /** Checks a TOTP code of a confirmed subject (once per time step). */
     public function verify(string $subject, #[\SensitiveParameter] string $code): bool
     {
+        return $this->check($subject, $code) === CodeCheck::Accepted;
+    }
+
+    /**
+     * Checks a TOTP code of a confirmed subject (once per time step) and tells a wrong code
+     * (`Rejected`) from one that was not checked because the subject is locked (`Locked`).
+     */
+    public function check(string $subject, #[\SensitiveParameter] string $code): CodeCheck
+    {
         $row = $this->row($subject);
-        if ($row === null || !$row['confirmed'] || !$this->reserveAttempt($subject)) {
-            return false;
+        if ($row === null || !$row['confirmed']) {
+            return CodeCheck::Rejected;
+        }
+        if (!$this->reserveAttempt($subject)) {
+            return CodeCheck::Locked;
         }
         if ($this->acceptCode($subject, $row, $code)) {
-            return true;
+            return CodeCheck::Accepted;
         }
         $this->lockIfExhausted($subject);
-        return false;
+        return CodeCheck::Rejected;
     }
 
     /** Spends a recovery code of a confirmed subject. */
     public function useRecoveryCode(string $subject, #[\SensitiveParameter] string $code): bool
     {
+        return $this->checkRecoveryCode($subject, $code) === CodeCheck::Accepted;
+    }
+
+    /** Spends a recovery code of a confirmed subject; like `check()`, `Locked` means it was not checked. */
+    public function checkRecoveryCode(string $subject, #[\SensitiveParameter] string $code): CodeCheck
+    {
         $row = $this->row($subject);
-        if ($row === null || !$row['confirmed'] || !$this->reserveAttempt($subject)) {
-            return false;
+        if ($row === null || !$row['confirmed']) {
+            return CodeCheck::Rejected;
+        }
+        if (!$this->reserveAttempt($subject)) {
+            return CodeCheck::Locked;
         }
         $hash = hash('sha256', self::normalizeRecoveryCode($code));
         $remaining = [];
@@ -156,14 +195,14 @@ final readonly class TwoFactor
         }
         if (!$found) {
             $this->lockIfExhausted($subject);
-            return false;
+            return CodeCheck::Rejected;
         }
         // Compare-and-swap: a concurrent use of the same code updates nothing.
-        return $this->store->db()->update('two_factor_credentials', [
+        $spent = $this->store->db()->update('two_factor_credentials', [
             'recovery_codes' => json_encode($remaining, JSON_THROW_ON_ERROR),
-            'failed_attempts' => 0,
-            'updated_at' => $this->store->now(),
+            ...$this->signedIn(),
         ], ['subject' => $subject, 'recovery_codes' => $row['recovery_codes_raw']])->run() === 1;
+        return $spent ? CodeCheck::Accepted : CodeCheck::Rejected;
     }
 
     /**
@@ -229,9 +268,22 @@ final readonly class TwoFactor
         }
         return $this->store->db()->update('two_factor_credentials', [
             'totp_last_step' => $matched,
-            'failed_attempts' => 0,
-            'updated_at' => $this->store->now(),
+            ...$this->signedIn(),
         ])->where('subject', $subject)->where('totp_last_step', '<', $matched)->run() === 1;
+    }
+
+    /**
+     * The columns a right code resets: the failure count and the lock. The lock is cleared too
+     * because a right code can take the last attempt while a concurrent wrong one, finding none
+     * left, locks the subject; without this the user who just signed in would be locked out.
+     * A lock seen before the right code was reserved cannot be cleared this way: while locked,
+     * no attempt is reserved and no code is checked.
+     *
+     * @return array{failed_attempts: int, locked_until: null, updated_at: int}
+     */
+    private function signedIn(): array
+    {
+        return ['failed_attempts' => 0, 'locked_until' => null, 'updated_at' => $this->store->now()];
     }
 
     /**
