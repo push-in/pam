@@ -73,7 +73,7 @@ ausente), o token vai no header `Authorization`, mas só quando a API é
 que pede autenticação, use `PAM_RELEASE_API_TOKEN`, que vai para a API
 configurada, seja qual for o host. O token segue por um arquivo `0600` passado
 ao curl, nunca no argv, e não aparece em saída nem erro. Sem token, a API do
-GitHub aceita 60 consultas por hora por IP. Desde a 2.2.33, se a API falha
+GitHub aceita 60 consultas por hora por IP. Se a API falha
 ou responde 403/429, o CLI lê o redirect de `https://github.com/push-in/pam/releases/latest`
 (`PAM_RELEASE_LATEST_URL`) para `/releases/tag/vX.Y.Z`, sem segui-lo. A tag
 descoberta é só candidata: a release ainda passa pelo manifesto assinado. Se os
