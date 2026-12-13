@@ -1,6 +1,6 @@
 # pushinbr/nimbus-tenancy
 
-[Documentation](https://pamphp.com/basics/routing/)
+[Documentation](https://github.com/push-in/pam/blob/main/docs/nimbus/tenancy.md)
 
 Tenant resolution middleware and Arcano tenant scopes for Nimbus.
 
@@ -14,8 +14,11 @@ Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application:
 
 ```bash
-pam composer require pushinbr/nimbus-tenancy
+pam composer require pushinbr/nimbus-tenancy pushinbr/arcano
 ```
+
+`pushinbr/arcano` is only suggested: tenant resolution works without it, but
+`ArcanoTenancy::protect()` below needs the Arcano ORM.
 
 ```php
 ArcanoTenancy::protect($arcano, 'order');
@@ -30,9 +33,7 @@ monorepo (`packages/nimbus-tenancy`); `push-in/nimbus-tenancy` is a read-only sp
 tests share the runtime stubs and fixtures of `packages/nimbus/tests`:
 
 ```bash
-cd packages/nimbus-tenancy
-composer config repositories.monorepo '{"type": "path", "url": "../*", "options": {"symlink": true}}'
-composer update && composer test
+scripts/nimbus-package-test.sh nimbus-tenancy
 ```
 
 ## License

@@ -4,6 +4,7 @@
 # first released version of each CHANGELOG.md, then tests and PHPStan at level max.
 #
 # Usage: scripts/nimbus-package-test.sh <package directory> [--no-analyse] [phpunit args...]
+# PHPStan comes from PHPSTAN_BIN, or from packages/nimbus/vendor (installed on first use).
 # The manifest is copied to composer.local.json, so composer.json stays untouched.
 set -euo pipefail
 
@@ -42,6 +43,12 @@ if [ -f phpunit.xml ]; then
 fi
 if [ "${analyse}" = 1 ] && [ -d src ]; then
     phpstan="${PHPSTAN_BIN:-${repository_root}/packages/nimbus/vendor/bin/phpstan}"
+    if [ -z "${PHPSTAN_BIN:-}" ] && [ ! -x "${phpstan}" ]; then
+        # A fresh clone has no packages/nimbus/vendor: take PHPStan from the core's lock.
+        echo "Installing packages/nimbus (dev) for PHPStan..." >&2
+        COMPOSER=composer.json composer install --working-dir="${repository_root}/packages/nimbus" \
+            --no-interaction --no-progress --quiet
+    fi
     config=$(mktemp --suffix=.neon)
     trap 'rm -f "${config}"' EXIT
     cat >"${config}" <<EOF
@@ -53,7 +60,7 @@ parameters:
     - ${repository_root}/runtime
   excludePaths:
     analyseAndScan:
-      - ${repository_root}/runtime/android
+      - ${repository_root}/runtime/android (?)
   tmpDir: ${directory}/.build/phpstan
 EOF
     "${phpstan}" analyse --configuration="${config}" --autoload-file=vendor/autoload.php --no-progress --memory-limit=1G

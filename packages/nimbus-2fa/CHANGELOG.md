@@ -4,6 +4,17 @@ All notable changes to `pushinbr/nimbus-2fa` are documented here. The package fo
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.6 - 2026-12-12
+
+### Fixed
+
+- Without `web-auth/webauthn-lib` (only suggested), `new Passkeys(...)` and
+  `Passkeys::forRestoreKeys(...)` throw the `LogicException` that says to run
+  `composer require web-auth/webauthn-lib`, instead of
+  `Error: Class "Webauthn\AuthenticatorSelectionCriteria" not found`: the default user
+  verification and the restore-key argument named a class of the library, evaluated before
+  the constructor could check for it.
+
 ## 0.8.5 - 2026-12-11
 
 ### Security

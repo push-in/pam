@@ -521,7 +521,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
         const pamc_header_view *h = &head->headers[i];
         if (header_is(h->name, h->name_length, "content-length") || header_is(h->name, h->name_length, "transfer-encoding")
             || header_is(h->name, h->name_length, "connection") || header_is(h->name, h->name_length, "date")
-            || memchr(h->value, '\n', h->value_length) != NULL || memchr(h->value, '\r', h->value_length) != NULL) {
+            || !pamc_header_line_safe(h)) {
             continue;
         }
         head_append(&b, h->name, h->name_length);
@@ -606,8 +606,7 @@ static bool responder_stream_start(void *transport, const pamc_response_head *he
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
         if (header_is(h->name, h->name_length, "transfer-encoding") || header_is(h->name, h->name_length, "connection")
-            || header_is(h->name, h->name_length, "date") || memchr(h->value, '\n', h->value_length) != NULL
-            || memchr(h->value, '\r', h->value_length) != NULL) {
+            || header_is(h->name, h->name_length, "date") || !pamc_header_line_safe(h)) {
             continue;
         }
         head_append(&b, h->name, h->name_length);
