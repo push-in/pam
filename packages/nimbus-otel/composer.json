@@ -18,7 +18,7 @@
     },
     "require": {
         "php": "^8.4",
-        "pushinbr/nimbus": "^0.8"
+        "pushinbr/nimbus": "^0.8.15"
     },
     "suggest": {
         "open-telemetry/exporter-otlp": "OTLP exporter of the OpenTelemetry SDK.",
