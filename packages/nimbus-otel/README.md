@@ -18,6 +18,8 @@ pam composer require pushinbr/nimbus-otel
 ```
 
 ```php
+use Nimbus\Telemetry\Telemetry;
+
 Telemetry::fromEnvironment()->install($app);
 ```
 

@@ -18,6 +18,9 @@ pam composer require pushinbr/nimbus-notifications-webhook
 ```
 
 ```php
+use Nimbus\Notifications\NotificationSender;
+use Nimbus\Notifications\Webhook\WebhookChannel;
+
 $sender = new NotificationSender(['webhook' => new WebhookChannel((string) getenv('WEBHOOK_SECRET'))]);
 ```
 

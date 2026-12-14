@@ -18,6 +18,10 @@ pam composer require pushinbr/nimbus-notifications-push
 ```
 
 ```php
+use Nimbus\Notifications\NotificationSender;
+use Nimbus\Notifications\Push\FcmProvider;
+use Nimbus\Notifications\Push\PushChannel;
+
 $sender = new NotificationSender([
     'push' => new PushChannel(fcm: FcmProvider::fromServiceAccountFile('/run/secrets/fcm.json')),
 ]);

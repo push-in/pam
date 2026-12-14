@@ -21,6 +21,8 @@ pam composer require pushinbr/nimbus-tenancy pushinbr/arcano
 `ArcanoTenancy::protect()` below needs the Arcano ORM.
 
 ```php
+use Nimbus\Tenancy\ArcanoTenancy;
+
 ArcanoTenancy::protect($arcano, 'order');
 ```
 

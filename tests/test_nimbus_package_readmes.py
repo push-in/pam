@@ -14,6 +14,39 @@ def section(readme: str, title: str) -> str:
     return match.group(1) if match else ""
 
 
+# Classes PHP resolves without an import (the snippets' own `self` and friends too).
+BUILTIN_CLASSES = {
+    "self", "static", "parent", "Closure", "DateTimeImmutable", "DateTimeInterface",
+    "DateInterval", "Exception", "RuntimeException", "InvalidArgumentException",
+    "LogicException", "Throwable", "PDO", "ArrayObject", "SplObjectStorage", "WeakMap",
+    "stdClass", "Generator", "Fiber", "Stringable", "JsonSerializable", "Countable",
+}
+
+
+def php_blocks(markdown: str) -> list[str]:
+    return re.findall(r"```php\n(.*?)```", markdown, re.S)
+
+
+def imported_names(code: str) -> set[str]:
+    """Short names a PHP snippet imports: `use A\\B;`, `use A\\B as C;`, `use A\\{B, C as D};`."""
+    names: set[str] = set()
+    for statement in re.findall(r"^\s*use\s+(?!function\b|const\b)([^;]+);", code, re.M):
+        group = re.fullmatch(r"([\w\\]+)\\\{([^}]*)\}", statement.strip())
+        members = [part.strip() for part in group.group(2).split(",")] if group else [statement.strip()]
+        for member in filter(None, members):
+            alias = re.search(r"\bas\s+(\w+)$", member)
+            names.add(alias.group(1) if alias else member.split("\\")[-1].strip())
+    return names
+
+
+def unimported_classes(code: str) -> set[str]:
+    """Unqualified classes a snippet instantiates or calls statically without importing or declaring them."""
+    declared = set(re.findall(r"\b(?:class|interface|trait|enum)\s+(\w+)", code))
+    used = set(re.findall(r"(?<![\\\w$>:])new\s+([A-Z]\w*)", code))
+    used |= set(re.findall(r"(?<![\\\w$>:])([A-Z]\w*)::", code))
+    return used - imported_names(code) - declared - BUILTIN_CLASSES
+
+
 class NimbusPackageReadmesTest(unittest.TestCase):
     """The split READMEs are what contributors and Packagist visitors read."""
 
@@ -56,6 +89,26 @@ class NimbusPackageReadmesTest(unittest.TestCase):
                     self.assertEqual(first_link.group(1), homepage)
                 for target in re.findall(r"Documentation: \[[^\]]+\]\(([^)]+)\)", readme):
                     self.assertEqual(target, homepage)
+
+    def test_start_here_snippets_import_every_class_they_use(self) -> None:
+        # A copied "Start here" whose class has no `use` dies at boot with
+        # `Class "DebugPanel" not found` in every worker (push-in/pam-team#705).
+        for manifest_path in PACKAGES:
+            readme = (manifest_path.parent / "README.md").read_text(encoding="utf-8")
+            snippets = "\n".join(php_blocks(section(readme, "Start here")))
+            with self.subTest(package=manifest_path.parent.name):
+                self.assertEqual(set(), unimported_classes(snippets))
+
+    def test_the_import_check_sees_what_a_reader_would_miss(self) -> None:
+        self.assertEqual({"DebugPanel"}, unimported_classes("DebugPanel::register($app);"))
+        self.assertEqual({"RedisPool"}, unimported_classes("$pool = new RedisPool($config);"))
+        self.assertEqual(set(), unimported_classes("use Nimbus\\Profiler\\DebugPanel;\nDebugPanel::register($app);"))
+        self.assertEqual(
+            set(),
+            unimported_classes("use Nimbus\\Cache\\{Repository, RedisCacheStore as Store};\nnew Repository(new Store($p));"),
+        )
+        self.assertEqual(set(), unimported_classes("final class PostController {}\nnew PostController();"))
+        self.assertEqual(set(), unimported_classes("$x = new \\Nimbus\\Admin\\Admin(); self::boot(); $a->Foo::bar;"))
 
 
 if __name__ == "__main__":

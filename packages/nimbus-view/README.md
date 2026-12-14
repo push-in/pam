@@ -18,6 +18,8 @@ pam composer require pushinbr/nimbus-view
 ```
 
 ```php
+use Nimbus\View\ViewServiceProvider;
+
 $app->provider(new ViewServiceProvider(__DIR__ . '/resources/views'));
 ```
 

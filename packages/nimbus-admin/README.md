@@ -18,6 +18,9 @@ pam composer require pushinbr/nimbus-admin
 ```
 
 ```php
+use App\Admin\ProductAdmin; // your resource
+use Nimbus\Admin\Admin;
+
 Admin::panel($app, '/admin')->resource(ProductAdmin::class);
 ```
 
