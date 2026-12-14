@@ -18,6 +18,10 @@ pam composer require pushinbr/nimbus-redis
 ```
 
 ```php
+use Nimbus\Cache\Repository;
+use Nimbus\Redis\RedisCacheStore;
+use Nimbus\Redis\RedisPool;
+
 $cache = new Repository(new RedisCacheStore(RedisPool::fromEnvironment()));
 ```
 

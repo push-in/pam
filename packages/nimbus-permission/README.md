@@ -48,6 +48,8 @@ $permissions->assignRole('user:42', 'editor');
 
 ```php
 // routes.php
+use App\Controllers\PostController; // your controller
+
 $router->post('posts', [PostController::class, 'store'])->auth()->middleware('permission:posts.edit');
 ```
 

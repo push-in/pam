@@ -23,6 +23,10 @@ and each login needs the `league/oauth2-client` provider package of its service
 (`league/oauth2-google` gives the `$google` below, `league/oauth2-github` the GitHub one).
 
 ```php
+use Nimbus\Auth\AuthRoutes;
+use Nimbus\Auth\OAuth\SocialLogin;
+use Nimbus\Redis\RedisOAuthStateStore;
+
 $social = new SocialLogin(['google' => $google], new RedisOAuthStateStore($redis), $users, $tokens);
 (new AuthRoutes(tokens: $pairs, social: $social))->register($app, '/auth');
 ```
