@@ -14,6 +14,9 @@ use Nimbus\Database\ArcanoSchemaCompiler;
 use Nimbus\Database\ArcanoServiceProvider;
 use Nimbus\Tests\Fixtures\Arcano\Author;
 use Nimbus\Tests\Fixtures\Arcano\Post;
+use Nimbus\Tests\Fixtures\PublishedMigrations\AddWidgetColorMigration;
+use Nimbus\Tests\Fixtures\PublishedMigrations\CreateGadgetsMigration;
+use Nimbus\Tests\Fixtures\PublishedMigrations\CreateWidgetsMigration;
 use Nimbus\App;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
@@ -151,6 +154,38 @@ final class ArcanoSchemaTest extends TestCase
         self::assertSame($executed, $migrations->rollback());
         self::assertFalse($databases->database()->hasTable('authors'));
         self::assertNull($migrations->status()[0]['executed_at']);
+        $databases->releaseCurrent();
+    }
+
+    public function testMigrationsPublishedInTheSameSecondRunInPublicationOrder(): void
+    {
+        $databases = $this->databases();
+        foreach (['widgets', 'gadgets'] as $table) {
+            $databases->database()->execute('DROP TABLE IF EXISTS ' . $table);
+        }
+        $migrations = new ArcanoMigrationManager($databases, $this->directory . '/migrations');
+
+        // Start early in a second so the files share a timestamp: then only their number orders
+        // them. By name, `add_gadgets` and `add_widget_color` come before `create_widgets`.
+        while (microtime(true) - floor(microtime(true)) > 0.5) {
+            usleep(50_000);
+        }
+        $files = [
+            $migrations->publish('create_widgets', CreateWidgetsMigration::class),
+            $migrations->publish('add_widget_color', AddWidgetColorMigration::class),
+            $migrations->publish('add_gadgets', CreateGadgetsMigration::class),
+        ];
+        self::assertNull($migrations->publish('create_widgets', CreateWidgetsMigration::class), 'Published once.');
+
+        $names = array_map(static fn (?string $file): string => basename((string) $file), $files);
+        self::assertCount(1, array_unique(array_map(static fn (string $name): string => substr($name, 0, 15), $names)), 'Same second.');
+        self::assertSame(['0', '1', '2'], array_map(static fn (string $name): string => explode('_', $name)[1], $names));
+
+        self::assertSame(['create_widgets', 'add_widget_color', 'add_gadgets'], $migrations->migrate());
+        self::assertTrue($databases->database()->table('widgets')->hasColumn('color'));
+        foreach (['widgets', 'gadgets'] as $table) {
+            $databases->database()->execute('DROP TABLE ' . $table);
+        }
         $databases->releaseCurrent();
     }
 

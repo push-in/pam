@@ -18,6 +18,13 @@ final class ArcanoMigrationManager
 {
     private readonly MigrationConfig $config;
 
+    /**
+     * One repository for the manager's lifetime: it numbers the files it writes within the
+     * same second (`{timestamp}_{n}_{name}`), and that number is what keeps two migrations
+     * published in the same second in publication order instead of name order.
+     */
+    private readonly FileRepository $repository;
+
     public function __construct(
         private readonly ArcanoDatabaseProvider $databases,
         string $directory,
@@ -31,6 +38,7 @@ final class ArcanoMigrationManager
             'namespace' => $namespace,
             'safe' => true,
         ]);
+        $this->repository = new FileRepository($this->config);
     }
 
     /**
@@ -122,7 +130,8 @@ final class ArcanoMigrationManager
 
     /**
      * Copies a migration shipped by a package (QueueTablesMigration, for example)
-     * into the migration directory, once.
+     * into the migration directory, once. Migrations published one after the other run in
+     * that order, also within the same second.
      *
      * @param class-string<MigrationInterface> $class
      * @return string|null Path of the new file; null when it was already published.
@@ -147,7 +156,7 @@ final class ArcanoMigrationManager
         return new Migrator(
             $this->config,
             $this->databases->manager(),
-            new FileRepository($this->config),
+            $this->repository,
         );
     }
 
