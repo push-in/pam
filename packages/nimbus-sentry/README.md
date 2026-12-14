@@ -18,6 +18,8 @@ pam composer require pushinbr/nimbus-sentry sentry/sentry
 ```
 
 ```php
+use Nimbus\Sentry\SentryReporter;
+
 SentryReporter::fromEnvironment($app->container())?->install($app);
 ```
 

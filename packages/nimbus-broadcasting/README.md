@@ -18,6 +18,9 @@ pam composer require pushinbr/nimbus-broadcasting pusher/pusher-php-server
 ```
 
 ```php
+use Nimbus\Broadcasting\BroadcastManager;
+use Nimbus\Broadcasting\PusherBroadcaster;
+
 $broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment()); // Pusher, Soketi or Reverb
 ```
 
@@ -27,6 +30,9 @@ subscription for a socket id; the client then sends `broadcasting:subscribe` wit
 the room once the signature matches its socket id:
 
 ```php
+use Nimbus\Broadcasting\BroadcastManager;
+use Nimbus\Broadcasting\PamSocketBroadcaster;
+
 $broadcaster = new PamSocketBroadcaster(); // signs with a key derived from APP_KEY
 $broadcasts = BroadcastManager::install($app, $broadcaster);
 

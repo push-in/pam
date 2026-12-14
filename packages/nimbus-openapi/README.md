@@ -19,6 +19,8 @@ pam composer require pushinbr/nimbus-openapi
 ```
 
 ```php
+use Nimbus\OpenApi\OpenApiGenerator;
+
 $document = OpenApiGenerator::forApp($app, 'Orders API', '1.0.0')->generate();
 ```
 
