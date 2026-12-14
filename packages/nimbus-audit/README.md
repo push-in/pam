@@ -17,9 +17,34 @@ add the package to a Nimbus application (Nimbus 0.8.1 or later):
 pam composer require pushinbr/nimbus-audit
 ```
 
+The log is the `activity_log` table, which ships as a migration; without it the first entry
+fails with `no such table: activity_log`. With the `ArcanoServiceProvider` registered, publish
+the migration into the application's migration directory and run it, once, from a booted
+application (a setup script, or `pam exec bin/nimbus tinker`, which starts with `$app`):
+
 ```php
+use Nimbus\Audit\AuditTablesMigration;
+use Nimbus\Database\ArcanoMigrationManager;
+
+$migrations = $app->container()->get(ArcanoMigrationManager::class);
+$migrations->publish('create_activity_log', AuditTablesMigration::class);
+$migrations->migrate();
+```
+
+`publish()` writes the migration to the directory once (`null` when it is already there):
+commit the file, and other environments only run `migrate()`.
+
+Entities that use the `Auditable` trait are then logged on their own. Manual entries and
+queries take the `AuditLog` the provider registers at boot (`activity()` is a namespaced
+function):
+
+```php
+use Nimbus\Audit\AuditLog;
+
+use function Nimbus\Audit\activity;
+
 activity('billing')->performedOn($invoice)->withProperties(['total' => 1990])->log('Invoice sent');
-$audit->forSubject($invoice);
+$app->container()->get(AuditLog::class)->forSubject($invoice);
 ```
 
 Documentation: [docs/nimbus/auditoria.md](https://github.com/push-in/pam/blob/main/docs/nimbus/auditoria.md).

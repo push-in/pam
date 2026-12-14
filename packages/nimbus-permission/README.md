@@ -16,10 +16,39 @@ add the package to a Nimbus application (Nimbus 0.8.1 or later):
 pam composer require pushinbr/nimbus-permission
 ```
 
+Roles, permissions and assignments live in five tables (`permissions`, `roles`,
+`role_has_permissions`, `model_has_roles`, `model_has_permissions`) that ship as a migration;
+without them the first call fails with `no such table: roles`. With the
+`ArcanoServiceProvider` registered, publish the migration into the application's migration
+directory and run it, once, from a booted application (a setup script, or
+`pam exec bin/nimbus tinker`, which starts with `$app`):
+
 ```php
+use Nimbus\Database\ArcanoMigrationManager;
+use Nimbus\Permission\PermissionTablesMigration;
+
+$migrations = $app->container()->get(ArcanoMigrationManager::class);
+$migrations->publish('create_permission_tables', PermissionTablesMigration::class);
+$migrations->migrate();
+```
+
+`publish()` writes the migration to the directory once (`null` when it is already there):
+commit the file, and other environments only run `migrate()`.
+
+`Permissions` is registered at boot: take it as a route or controller parameter, or from the
+container of the booted application in a seeder, command or script:
+
+```php
+use Nimbus\Permission\Permissions;
+
+$permissions = $app->container()->get(Permissions::class);
 $permissions->createRole('editor', permissions: ['posts.edit']);
 $permissions->assignRole('user:42', 'editor');
-$app->post('/posts', PostController::class)->auth()->middleware('permission:posts.edit');
+```
+
+```php
+// routes.php
+$router->post('posts', [PostController::class, 'store'])->auth()->middleware('permission:posts.edit');
 ```
 
 A token principal counts only the roles its scope names: `role:admin`, `role:*` or `*`. A token
