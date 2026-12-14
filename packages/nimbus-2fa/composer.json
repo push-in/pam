@@ -21,7 +21,7 @@
     "require": {
         "php": "^8.4",
         "pushinbr/arcano": "^0.2.9",
-        "pushinbr/nimbus": "^0.8.1",
+        "pushinbr/nimbus": "^0.8.16",
         "spomky-labs/otphp": "^11.4"
     },
     "suggest": {

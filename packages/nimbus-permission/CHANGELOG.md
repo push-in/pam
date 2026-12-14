@@ -4,7 +4,13 @@ All notable changes to `pushinbr/nimbus-permission` are documented here. The pac
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
-## Unreleased
+## 0.8.2 - 2026-12-14
+
+### Fixed
+
+- The README's "Start here" publishes and runs the permission tables migration and takes
+  `Permissions` from the container; the snippet as it was failed with `no such table: roles`.
+  The route example is a `routes.php` line, since routes cannot be added after boot.
 
 ## 0.8.1 - 2026-12-10
 
