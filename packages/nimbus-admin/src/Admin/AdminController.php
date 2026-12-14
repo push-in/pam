@@ -455,7 +455,7 @@ final class AdminController
     private function related(Request $request, AdminField $field, string $id, object $entity): ?object
     {
         $current = $this->currentRelated($field, $entity);
-        if ($current !== null && $this->identifier($current, $this->metadataOf($current::class)) === $id) {
+        if ($current !== null && $field->target !== null && $this->identifier($current, $this->metadataOf($field->target)) === $id) {
             return $current;
         }
         $select = $this->relationSelect($request, $field);
@@ -487,7 +487,7 @@ final class AdminController
         }
         $current = $entity === null ? null : $this->currentRelated($field, $entity);
         if ($current !== null) {
-            $options[$this->identifier($current, $this->metadataOf($current::class))] ??= $this->panel->resourceFor($current::class)->title($current);
+            $options[$this->identifier($current, $metadata)] ??= $target->title($current);
         }
         return $options;
     }
@@ -523,7 +523,7 @@ final class AdminController
             return '';
         }
         return match (true) {
-            $field->type === 'belongsTo' && is_object($value) => $this->panel->resourceFor($value::class)->title($value),
+            $field->type === 'belongsTo' && is_object($value) => $this->panel->resourceFor($field->target ?? $value::class)->title($value),
             is_bool($value) => $this->panel->text($value ? 'yes' : 'no'),
             $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, false),
             $value instanceof \BackedEnum => $field->options[$value->value] ?? (string) $value->value,
@@ -539,7 +539,7 @@ final class AdminController
         $value = self::read($entity, $field->name);
         return match (true) {
             $value === null => '',
-            $field->type === 'belongsTo' && is_object($value) => $this->identifier($value, $this->metadataOf($value::class)),
+            $field->type === 'belongsTo' && is_object($value) => $this->identifier($value, $this->metadataOf($field->target ?? $value::class)),
             is_bool($value) => $value ? '1' : '0',
             $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, true),
             $value instanceof \BackedEnum => (string) $value->value,
