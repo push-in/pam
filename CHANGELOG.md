@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.2.38 - 2026-12-14
+
+- **Security:** the Linux x86_64 engine builds libssh2 (curl's SCP and SFTP) from Ubuntu's
+  `1.11.1-1ubuntu0.26.04.4` source package, with its security patches, instead of the 1.11.1
+  release 2.2.37 compiled as published. That release lacks the fixes of 2026, which upstream has
+  only on its development branch: a server could overflow the client's heap before
+  authentication (CVE-2026-55200, CVE-2026-66035, CVE-2026-66033 in AES-GCM on OpenSSL), and
+  CVE-2026-55199, CVE-2026-66032, CVE-2025-15661, CVE-2026-58050, CVE-2026-58051 and
+  CVE-2026-7598 cover SFTP, public key and user authentication parsing. PHP code that opens an
+  `sftp://` or `scp://` URL with curl, or passes a user's URL to curl without restricting
+  `CURLOPT_PROTOCOLS_STR`, was exposed to a hostile server. `curl_version()` still reports
+  `libssh2/1.11.1`, and `THIRD-PARTY-NOTICES` names the Ubuntu revision. A release now also fails
+  while Ubuntu 26.04 publishes a newer libssh2 revision than the build's.
+- **Security:** a response from a PSR-15 handler follows the rules of `Pam\Http\Response`: a status
+  outside 100-599, a header name that is not an HTTP token or a header value with CR, LF or NUL
+  makes the request fail with 500 (logged as `Unhandled request exception`) instead of reaching the
+  client. A PSR-7 implementation that does not validate header names let a name such as
+  `"X-A\r\nSet-Cookie: ..."` add a header to the response (response splitting), a NUL in a value
+  went out as it was and status 700 was written as `HTTP/1.1 700`. The HTTP/1.1, HTTP/2 and HTTP/3
+  writers also drop any header whose name is not a token or whose value has CR, LF or NUL,
+  whichever PHP code produced it.
+- **Security:** a WebSocket client's invalid messages no longer flood the log. A message that is
+  not JSON, not a JSON object, has no `event`, names an event with no handler, carries an
+  acknowledgement id that is neither a string nor an integer, or is binary with no binary handler
+  is the client's error: it gets the `error` event as before, and the log gets one `warning`
+  (`Invalid WebSocket message`) instead of an `error` (`Unhandled WebSocket exception`). The event
+  name in that line is cut to 128 bytes, where a 900 KB name made a 900 KB line. The 11th such
+  message within 60 s closes the socket with 1008 (policy violation, reason `too many invalid
+  messages`) and logs one more `warning`; nothing the client sends while the close completes is
+  logged. Before, four unauthenticated sockets wrote 104 MB of `error` lines in 1.2 s, and a
+  socket stayed open through any number of them. An exception thrown by the application's own
+  handler is still an `error` line, and does not count.
+
 ## 2.2.37 - 2026-12-12
 
 - Ecosystem: the catalog lists `pushinbr/pam-native-credentials` (Android Restore Credentials),
