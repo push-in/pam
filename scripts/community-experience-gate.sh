@@ -53,6 +53,7 @@ cleanup() {
   stop_dev
   if command -v adb >/dev/null 2>&1; then
     adb shell am force-stop dev.pam.communitygate.debug >/dev/null 2>&1 || true
+    adb shell am force-stop dev.pam.communitygate >/dev/null 2>&1 || true
     adb shell am force-stop dev.pam.communityuigate.debug >/dev/null 2>&1 || true
   fi
   if [[ "${keep}" != 1 && "${owns_gate_root}" == 1 && -d "${gate_root}" ]]; then
@@ -175,11 +176,139 @@ init_mobile() {
   else
     expected_content='Persistent PHP, native UI'
   fi
+  await_android_content "${directory}" "${package}" "${expected_content}" android
+  stop_dev
+  active_log=
+  adb shell am force-stop "${package}" >/dev/null 2>&1 || true
+
+  if [[ "${template}" == native || "${template}" == mobile ]]; then
+    release_mobile "${directory}" "${application_id}"
+  fi
+}
+
+# release_mobile <directory> <application id>: what `pam dev` never runs. The
+# release-optimized build (release bundle staging, R8, strict on-device
+# component compilation), signed with the debug key, installed from dist/ the
+# way a tester installs it, opened and tapped once.
+release_mobile() {
+  local directory=$1
+  local package=$2
+  local started=${SECONDS}
+  (cd "${directory}" && "${pam_bin}" mobile build . --benchmark --abi x86_64)
+  local apk
+  apk=$(find "${directory}/dist" -maxdepth 1 -type f -name '*-android-benchmark.apk' -print -quit)
+  if [[ -z "${apk}" ]]; then
+    printf 'Community gate: pam mobile build --benchmark left no APK in %s/dist\n' "${directory}" >&2
+    return 1
+  fi
+  (cd "${directory}/dist" && sha256sum --check --quiet "$(basename "${apk}").sha256")
+  printf 'Community gate: release build of %s took %ss\n' "${package}" "$((SECONDS - started))"
+
+  adb uninstall "${package}" >/dev/null 2>&1 || true
+  local attempt
+  for attempt in 1 2 3; do
+    adb install -r "${apk}" && break
+    if (( attempt == 3 )); then
+      printf 'Community gate: could not install %s\n' "${apk}" >&2
+      return 1
+    fi
+    sleep 5
+  done
+  adb logcat -b crash -c >/dev/null 2>&1 || true
+  adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+  adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+  adb shell am start -W -n "${package}/dev.pam.nativeapp.PamActivity"
+  await_android_content "${directory}" "${package}" 'Hello from persistent PHP' android-release
+
+  local deadline=$((SECONDS + ${PAM_COMMUNITY_GATE_TAP_TIMEOUT_SECONDS:-60}))
+  local tapped=0 next_tap=0 ui_dump point
+  while (( SECONDS < deadline )); do
+    ui_dump=$(android_window_dump)
+    if [[ -n "$(printf '%s' "${ui_dump}" | \
+      python3 "${script_dir}/find-android-text.py" "${package}" 'Native taps: 1')" ]]; then
+      tapped=1
+      break
+    fi
+    point=$(printf '%s' "${ui_dump}" | \
+      python3 "${script_dir}/find-android-text.py" "${package}" 'Native taps: 0')
+    # One tap, then 10 s for PHP to re-render before trying again: two taps
+    # in flight would end at "Native taps: 2".
+    if [[ -n "${point}" ]] && (( SECONDS >= next_tap )); then
+      local tap_x tap_y
+      read -r tap_x tap_y <<<"${point}"
+      adb shell input tap "${tap_x}" "${tap_y}"
+      next_tap=$((SECONDS + 10))
+    fi
+    sleep 1
+  done
+  if [[ "${tapped}" != 1 ]]; then
+    printf 'Community gate: the release build of %s never showed "Native taps: 1" after a tap\n' \
+      "${package}" >&2
+    printf 'Community gate: last UI hierarchy: %.3000s\n' "$(android_window_dump)" >&2
+    return 1
+  fi
+  assert_android_logcat_clean "${directory}" "${package}" android-release
+  adb shell am force-stop "${package}" >/dev/null 2>&1 || true
+  printf 'Community gate: release build proven for %s (tap handled in PHP; %ss in total)\n' \
+    "${package}" "$((SECONDS - started))"
+}
+
+android_window_dump() {
+  { adb shell uiautomator dump /sdcard/pam-community-window.xml 2>/dev/null && \
+    adb shell cat /sdcard/pam-community-window.xml 2>/dev/null; } || true
+}
+
+# assert_android_logcat_clean <directory> <package> <label>: the running
+# process logged no PAM Native or PHP error. Without `pam dev` (the release
+# build), the package must also be absent from the crash buffer.
+assert_android_logcat_clean() {
+  local directory=$1
+  local package=$2
+  local label=$3
+  # Outside the project: a file in it would be synced and hot-reloaded on
+  # every poll, keeping the app busy while the gate waits for it.
+  local logcat_file=${gate_root}/$(basename "${directory}")-${label}-logcat.txt
+  local pid
+  pid=$(adb shell pidof "${package}" 2>/dev/null | tr -d '\r' || true)
+  if [[ -n "${pid}" ]]; then
+    adb logcat -d --pid="${pid}" -t 400 >"${logcat_file}" 2>&1 || true
+  else
+    : >"${logcat_file}"
+  fi
+  if [[ -z "${dev_pid}" ]]; then
+    local crash_file=${gate_root}/$(basename "${directory}")-${label}-crash.txt
+    adb logcat -b crash -d >"${crash_file}" 2>&1 || true
+    if grep -Fq "Process: ${package}," "${crash_file}"; then
+      printf 'Community gate: %s crashed\n' "${package}" >&2
+      tail -200 "${crash_file}" >&2
+      return 1
+    fi
+  fi
+  if grep -Eiq \
+    'PluginException|TemplateException|FATAL EXCEPTION|E PamNative:|PAMERR1|Pam Native failed' \
+    "${logcat_file}"; then
+    printf 'Community gate: native runtime reported an error for %s\n' "${package}" >&2
+    tail -400 "${logcat_file}" >&2
+    return 1
+  fi
+}
+
+# await_android_content <directory> <package> <text> <evidence name>: waits
+# until the package's own window shows the text, then saves a screenshot to
+# <directory>/evidence/<evidence name>.png. While `pam dev` runs (dev_pid), its
+# exit fails the wait; without it, a crash of the package does.
+await_android_content() {
+  local directory=$1
+  local package=$2
+  local expected_content=$3
+  local evidence=$4
   local deadline=$((SECONDS + ${PAM_COMMUNITY_GATE_TIMEOUT_SECONDS:-1200}))
   local last_ui_dump=
   local launcher_anr_dismissals=0
+  local missing_since=-1
   while (( SECONDS < deadline )); do
     if adb shell pidof "${package}" 2>/dev/null | grep -Eq '[0-9]'; then
+      missing_since=-1
       sleep 3
       local pid
       pid=$(adb shell pidof "${package}" 2>/dev/null | tr -d '\r' || true)
@@ -189,20 +318,9 @@ init_mobile() {
         sleep 2
         continue
       fi
-      # Outside the project: a file in it would be synced and hot-reloaded on
-      # every poll, keeping the app busy while the gate waits for it.
-      local logcat_file=${gate_root}/$(basename "${directory}")-android-logcat.txt
-      adb logcat -d --pid="${pid}" -t 400 >"${logcat_file}" 2>&1 || true
-      if grep -Eiq \
-        'PluginException|TemplateException|FATAL EXCEPTION|E PamNative:|PAMERR1|Pam Native failed' \
-        "${logcat_file}"; then
-        printf 'Community gate: native runtime reported an error for %s\n' "${package}" >&2
-        tail -400 "${logcat_file}" >&2
-        return 1
-      fi
+      assert_android_logcat_clean "${directory}" "${package}" "${evidence}"
       local ui_dump
-      ui_dump=$(adb shell uiautomator dump /sdcard/pam-community-window.xml 2>/dev/null && \
-        adb shell cat /sdcard/pam-community-window.xml 2>/dev/null) || true
+      ui_dump=$(android_window_dump)
       last_ui_dump=${ui_dump}
       local wait_point anr_button=
       # Waiting does not help a launcher that stays hung (a loaded CI
@@ -226,13 +344,14 @@ init_mobile() {
         sleep 2
         continue
       fi
-      if [[ "${ui_dump}" != *"${expected_content}"* ]]; then
+      if [[ -z "$(printf '%s' "${ui_dump}" | \
+        python3 "${script_dir}/find-android-text.py" "${package}" "${expected_content}")" ]]; then
         printf 'Community gate: waiting for rendered content in %s\n' "${package}"
         sleep 2
         continue
       fi
       mkdir -p "${directory}/evidence"
-      local screenshot=${directory}/evidence/android.png
+      local screenshot=${directory}/evidence/${evidence}.png
       local screenshot_ok=0
       local screenshot_attempt
       for screenshot_attempt in 1 2 3 4 5; do
@@ -253,16 +372,26 @@ init_mobile() {
       fi
       printf 'Community gate: Android launch proven for %s (pid %s, screenshot %s)\n' \
         "${package}" "${pid}" "${screenshot}"
-      stop_dev
-      active_log=
       return 0
     fi
-    if ! kill -0 "${dev_pid}" 2>/dev/null; then
-      wait "${dev_pid}" || true
-      dev_pid=
-      printf 'Community gate: pam dev exited before Android launch for %s\n' "${package}" >&2
-      tail -240 "${log}" >&2
-      return 1
+    if [[ -n "${dev_pid}" ]]; then
+      if ! kill -0 "${dev_pid}" 2>/dev/null; then
+        wait "${dev_pid}" || true
+        dev_pid=
+        printf 'Community gate: pam dev exited before Android launch for %s\n' "${package}" >&2
+        tail -240 "${active_log}" >&2
+        return 1
+      fi
+    else
+      # No `pam dev` restarts the app: gone for 15 s means it crashed or
+      # never started.
+      assert_android_logcat_clean "${directory}" "${package}" "${evidence}"
+      if (( missing_since < 0 )); then
+        missing_since=${SECONDS}
+      elif (( SECONDS - missing_since >= 15 )); then
+        printf 'Community gate: %s is not running\n' "${package}" >&2
+        return 1
+      fi
     fi
     sleep 2
   done
@@ -270,7 +399,9 @@ init_mobile() {
   if [[ -n "${last_ui_dump}" ]]; then
     printf 'Community gate: last UI hierarchy: %.3000s\n' "${last_ui_dump}" >&2
   fi
-  tail -240 "${log}" >&2
+  if [[ -n "${active_log}" ]]; then
+    tail -240 "${active_log}" >&2
+  fi
   return 1
 }
 
