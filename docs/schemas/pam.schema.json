@@ -30,7 +30,7 @@
         "native": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["applicationId", "starter", "platforms"],
+            "required": ["applicationId", "platforms"],
             "properties": {
                 "applicationId": {
                     "type": "string",
@@ -42,7 +42,7 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 6,
-                    "description": "1 Blank, 2 Tabs, 3 Authentication, 4 E-commerce, 5 Chat, 6 Showcase"
+                    "description": "The starter screen pam init built: 1 Blank, 2 Tabs, 3 Authentication, 4 E-commerce, 5 Chat, 6 Showcase. Only native-ui projects have one."
                 },
                 "platforms": {
                     "type": "array",

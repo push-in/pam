@@ -435,7 +435,7 @@ def initializes_and_discovers_a_contextual_native_project(context):
     os.makedirs(parent)
     code, stdout, stderr = run_pam(
         ["init", "shop", "--template", "mobile", "--name", "PAM Shop", "--application-id", "com.example.shop",
-         "--starter", "ecommerce", "--platform", "android", "--no-install", "--no-interaction"],
+         "--platform", "android", "--no-install", "--no-interaction"],
         cwd=parent,
     )
     _ok(code, stdout, stderr, "pam init shop")
@@ -443,7 +443,7 @@ def initializes_and_discovers_a_contextual_native_project(context):
     eq(manifest.get("type"), 2, "pam.json type")
     eq(manifest.get("name"), "shop", "pam.json name")
     eq(manifest["native"].get("applicationId"), "com.example.shop", "native.applicationId")
-    eq(manifest["native"].get("starter"), 4, "native.starter")
+    ensure("starter" not in manifest["native"], "pam.json of a core native project has native.starter")
     eq(manifest["native"].get("platforms"), [1], "native.platforms")
     composer = _read_json(os.path.join(project, "composer.json"))
     eq(composer["require"].get("pushinbr/pam-native"), "^1.0", "require pushinbr/pam-native")
@@ -1439,6 +1439,45 @@ def initializes_mobile_with_the_official_ui_and_single_file_components(context):
     ensure('"defaultMode": "system"' in _read(os.path.join(directory, "pam-native.json")), "pam-native.json")
     for needle in ("<PamUIProvider", "<Heading", "<ButtonText"):
         ensure(needle not in hello, "%r in %s" % (needle, hello))
+
+
+@test
+def starter_is_refused_outside_the_official_ui(context):
+    # Only native-ui (also inside a product) builds a starter screen; elsewhere
+    # --starter used to be dropped without a word (#659).
+    for template in ("native", "api", "web", "raw", "desktop"):
+        directory = _temp_dir(context, "init-starter-" + template)
+        code, stdout, stderr = run_pam(["init", directory, "--template", template, "--starter", "chat",
+                                        "--no-install", "--no-interaction"])
+        eq(code, 70, "pam init --template %s --starter chat exit code" % template)
+        ensure("[PAM-E005] --starter applies to --template native-ui or product" in text(stderr),
+               "%s: %s" % (template, text(stderr)))
+        ensure(not os.path.exists(directory), "pam init --template %s --starter chat created files" % template)
+    directory, _ = _init(context, "init-starter-native-ui",
+                         ["--template", "native-ui", "--starter", "chat", "--no-install", "--no-interaction"])
+    eq(_read_json(os.path.join(directory, "pam.json"))["native"].get("starter"), 5, "native-ui native.starter")
+
+
+@test
+def interactive_core_native_init_does_not_ask_for_a_starter(context):
+    import pty
+    import select
+    directory = _temp_dir(context, "init-native-interactive")
+    master, slave = pty.openpty()
+    process = subprocess.Popen([lib.BIN, "init", directory, "--template", "native", "--no-install"],
+                               stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    os.close(slave)
+    # Application name, application ID, platforms: a starter prompt would take
+    # "android" and fail with "invalid mobile starter choice".
+    os.write(master, b"My App\napp.pam.myapp\nandroid\n")
+    try:
+        stdout, stderr = process.communicate(timeout=60)
+    finally:
+        os.close(master)
+    _ok(process.returncode, stdout, stderr, "interactive pam init --template native")
+    ensure(b"Starter" not in stdout, "the core native preset asked for a starter: %s" % text(stdout))
+    manifest = _read_json(os.path.join(directory, "pam.json"))
+    eq(manifest["native"], {"applicationId": "app.pam.myapp", "platforms": [1]}, "pam.json native")
 
 
 @test
