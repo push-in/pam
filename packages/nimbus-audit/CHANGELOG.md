@@ -4,7 +4,13 @@ All notable changes to `pushinbr/nimbus-audit` are documented here. The package 
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
-## Unreleased
+## 0.8.6 - 2026-12-14
+
+### Fixed
+
+- The README's "Start here" publishes and runs the `activity_log` migration, imports the
+  namespaced `activity()` function and takes `AuditLog` from the container: the snippet as it was
+  failed with `Call to undefined function activity()`, then `no such table: activity_log`.
 
 ## 0.8.5 - 2026-12-10
 
