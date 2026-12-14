@@ -105,7 +105,7 @@ final class AdminController
             }
             $options = match ($field->type) {
                 'boolean' => ['1' => $this->panel->text('yes'), '0' => $this->panel->text('no')],
-                'belongsTo' => $this->relationOptions($field),
+                'belongsTo' => $this->relationOptions($field, $request),
                 default => $field->options,
             };
             $value = $active[$name] ?? null;
@@ -183,7 +183,7 @@ final class AdminController
     {
         [$slug, $resource] = $this->resource($request);
         $this->authorize('create', $resource->entity());
-        return $this->form($response, $slug, $resource, null);
+        return $this->form($request, $response, $slug, $resource, null);
     }
 
     public function store(Request $request, Response $response): Response
@@ -204,7 +204,7 @@ final class AdminController
         [$slug, $resource] = $this->resource($request);
         $entity = $this->find($request, $resource);
         $this->authorize('update', $entity);
-        return $this->form($response, $slug, $resource, $entity);
+        return $this->form($request, $response, $slug, $resource, $entity);
     }
 
     public function update(Request $request, Response $response): Response
@@ -275,7 +275,7 @@ final class AdminController
         return $this->redirect($response, $back);
     }
 
-    private function form(Response $response, string $slug, AdminResource $resource, ?object $entity): Response
+    private function form(Request $request, Response $response, string $slug, AdminResource $resource, ?object $entity): Response
     {
         $metadata = $this->metadata($resource);
         $session = $this->session();
@@ -294,7 +294,7 @@ final class AdminController
                 'field' => $field,
                 'id' => 'field-' . $name,
                 'value' => $value,
-                'options' => $field->type === 'belongsTo' ? $this->relationOptions($field) : $field->options,
+                'options' => $field->type === 'belongsTo' ? $this->relationOptions($field, $request, $entity) : $field->options,
                 'error' => $errors->first($name),
             ];
         }
@@ -339,7 +339,7 @@ final class AdminController
                 if (property_exists($validated, $name)) {
                     $value = (new \ReflectionProperty($validated, $name))->getValue($validated);
                     $values[$name] = match (true) {
-                        $field->type === 'belongsTo' => $this->cast($field, $value, $errors, $entity, $metadata),
+                        $field->type === 'belongsTo' => $this->cast($request, $field, $value, $errors, $entity, $metadata),
                         // An Input reads a day at midnight of the application zone and keeps a
                         // time of day as text: store them as the form does.
                         $field->type === 'date' && $value instanceof \DateTimeInterface => $this->dayOrTime($field, $value->format('Y-m-d'), $entity, $metadata),
@@ -355,7 +355,7 @@ final class AdminController
                 if ($field->type === 'password' && !$creating && (!is_string($raw) || trim($raw) === '')) {
                     continue; // a password input is rendered empty: left blank, it keeps the value
                 }
-                $values[$name] = $this->cast($field, $raw, $errors, $entity, $metadata);
+                $values[$name] = $this->cast($request, $field, $raw, $errors, $entity, $metadata);
             }
         }
         if ($errors !== []) {
@@ -382,7 +382,7 @@ final class AdminController
     }
 
     /** @param array<string, list<string>> $errors */
-    private function cast(AdminField $field, mixed $raw, array &$errors, object $entity, EntityMetadata $metadata): mixed
+    private function cast(Request $request, AdminField $field, mixed $raw, array &$errors, object $entity, EntityMetadata $metadata): mixed
     {
         $name = $field->name;
         $fail = function (string $key, array $replace = []) use (&$errors, $name, $field): null {
@@ -430,7 +430,7 @@ final class AdminController
             'select' => array_key_exists($raw, $field->options)
                 ? ($field->enum !== null ? $field->enum::tryFrom(is_numeric($raw) && is_int(array_key_first($field->options)) ? (int) $raw : $raw) : $raw)
                 : $fail('invalid'),
-            'belongsTo' => $this->related($field, $raw) ?? $fail('invalid'),
+            'belongsTo' => $this->related($request, $field, $raw, $entity) ?? $fail('invalid'),
             default => $raw,
         };
         if ($value === null) {
@@ -448,17 +448,30 @@ final class AdminController
         return $value;
     }
 
-    private function related(AdminField $field, string $id): ?object
+    /**
+     * The record a belongsTo field may point to: one the user could pick, or the one the
+     * record already points to (saving another field must not unlink it).
+     */
+    private function related(Request $request, AdminField $field, string $id, object $entity): ?object
     {
-        if ($field->target === null) {
+        $current = $this->currentRelated($field, $entity);
+        if ($current !== null && $field->target !== null && $this->identifier($current, $this->metadataOf($field->target)) === $id) {
+            return $current;
+        }
+        $select = $this->relationSelect($request, $field);
+        if ($select === null || $field->target === null) {
             return null;
         }
-        $metadata = $this->metadataOf($field->target);
-        return $this->arcano->select($field->target)->where($metadata->primaryKey, $id)->fetchOne();
+        return $select->where($this->metadataOf($field->target)->primaryKey, $id)->fetchOne();
     }
 
-    /** @return array<string, string> */
-    private function relationOptions(AdminField $field): array
+    /**
+     * The options of a belongsTo field: the target rows the user may list, through the target
+     * resource's query() and its viewAny ability, plus the record the edited one points to.
+     *
+     * @return array<string, string>
+     */
+    private function relationOptions(AdminField $field, Request $request, ?object $entity = null): array
     {
         if ($field->target === null) {
             return [];
@@ -466,10 +479,38 @@ final class AdminController
         $target = $this->panel->resourceFor($field->target);
         $metadata = $this->metadataOf($field->target);
         $options = [];
-        foreach ($this->arcano->select($field->target)->orderBy($metadata->primaryKey)->limit(self::MAX_OPTIONS)->fetchAll() as $entity) {
-            $options[$this->identifier($entity, $metadata)] = $target->title($entity);
+        $select = $this->relationSelect($request, $field);
+        if ($select !== null) {
+            foreach ($select->orderBy($metadata->primaryKey)->limit(self::MAX_OPTIONS)->fetchAll() as $option) {
+                $options[$this->identifier($option, $metadata)] = $target->title($option);
+            }
+        }
+        $current = $entity === null ? null : $this->currentRelated($field, $entity);
+        if ($current !== null) {
+            $options[$this->identifier($current, $metadata)] ??= $target->title($current);
         }
         return $options;
+    }
+
+    /**
+     * Target rows a belongsTo field may offer: none without viewAny on the target, else the
+     * target resource's query() (a resource scoped to some rows must not leak the others
+     * through a relation on another resource).
+     *
+     * @return Select<object>|null
+     */
+    private function relationSelect(Request $request, AdminField $field): ?Select
+    {
+        if ($field->target === null || !$this->allowed('viewAny', $field->target)) {
+            return null;
+        }
+        return $this->panel->resourceFor($field->target)->query($this->arcano->select($field->target), $request);
+    }
+
+    private function currentRelated(AdminField $field, object $entity): ?object
+    {
+        $value = self::read($entity, $field->name);
+        return is_object($value) && $field->target !== null && $value instanceof $field->target ? $value : null;
     }
 
     private function display(AdminField $field, object $entity, EntityMetadata $metadata): string
@@ -482,7 +523,7 @@ final class AdminController
             return '';
         }
         return match (true) {
-            $field->type === 'belongsTo' && is_object($value) => $this->panel->resourceFor($value::class)->title($value),
+            $field->type === 'belongsTo' && is_object($value) => $this->panel->resourceFor($field->target ?? $value::class)->title($value),
             is_bool($value) => $this->panel->text($value ? 'yes' : 'no'),
             $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, false),
             $value instanceof \BackedEnum => $field->options[$value->value] ?? (string) $value->value,
@@ -498,7 +539,7 @@ final class AdminController
         $value = self::read($entity, $field->name);
         return match (true) {
             $value === null => '',
-            $field->type === 'belongsTo' && is_object($value) => $this->identifier($value, $this->metadataOf($value::class)),
+            $field->type === 'belongsTo' && is_object($value) => $this->identifier($value, $this->metadataOf($field->target ?? $value::class)),
             is_bool($value) => $value ? '1' : '0',
             $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, true),
             $value instanceof \BackedEnum => (string) $value->value,
@@ -585,10 +626,17 @@ final class AdminController
     {
         $id = (string) $request->route('id');
         $metadata = $this->metadata($resource);
-        $entity = $id === '' || strlen($id) > 64 ? null : $resource
-            ->query($this->arcano->select($resource->entity()), $request)
-            ->where($metadata->primaryKey, $id)
-            ->fetchOne();
+        if ($id === '' || strlen($id) > 64) {
+            throw new HttpException(404, ProblemCode::NotFound, 'Record not found.');
+        }
+        $select = $resource->query($this->arcano->select($resource->entity()), $request)->where($metadata->primaryKey, $id);
+        // The form shows and keeps the record each belongsTo field points to.
+        foreach ($metadata->fields as $name => $field) {
+            if ($field->type === 'belongsTo') {
+                $select->load($name);
+            }
+        }
+        $entity = $select->fetchOne();
         return $entity ?? throw new HttpException(404, ProblemCode::NotFound, 'Record not found.');
     }
 

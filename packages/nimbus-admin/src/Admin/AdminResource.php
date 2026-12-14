@@ -29,7 +29,8 @@ use Pam\Http\Request;
  *
  * Authorization: every route needs the `viewAdmin` ability; when the entity has a Gate policy
  * (or the Gate defines the ability), the list needs `viewAny`, the form `create` or `update`
- * and removal `delete`, checked against the entity.
+ * and removal `delete`, checked against the entity. A belongsTo field to this entity on another
+ * resource offers and accepts only the rows query() returns, and none without `viewAny`.
  */
 class AdminResource
 {

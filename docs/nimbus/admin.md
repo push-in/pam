@@ -170,6 +170,7 @@ A busca usa `LIKE` (no Postgres, `ILIKE`) nos campos `searchable`; para tabelas 
 
 1. Toda rota exige a ability `viewAdmin` no `Gate`, e ela precisa estar definida com `define('viewAdmin', ...)` (ou decidida por um hook `before()`). Sem isso o painel responde 403 a todos, inclusive a tokens com escopo `*`.
 2. Se a entidade tem policy (`$app->gate()->policy(Product::class, ProductPolicy::class)`) ou o Gate define a ability, o painel verifica `viewAny` (lista e menu), `create`, `update` e `delete` contra a entidade. Sem policy, `viewAdmin` basta. Uma policy sem o método da ability nega.
+3. Um campo `belongsTo` segue as regras da entidade alvo: as opções do formulário e do filtro da lista são só os registros que o `query()` do recurso alvo devolve, e nenhuma quando o usuário não tem `viewAny` no alvo. Um id fora disso enviado no formulário é inválido. O registro para o qual o item editado já aponta continua aceito e aparece na lista de opções, para salvar outro campo não desfazer a relação.
 
 As ações em massa conferem a ability de cada registro selecionado (`delete` para excluir, `update` ou a ability da `AdminAction` para as demais).
 
