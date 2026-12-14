@@ -16,7 +16,10 @@
 #     on first use (c/src/static_lazy.c). Two clients link them: curl's
 #     ldap:// and ldaps://, and libpq's LDAP lookup of pg_service entries.
 #   - libssh2 (BSD-3-Clause) on OpenSSL, in place of libssh, for curl's SCP
-#     and SFTP.
+#     and SFTP: Ubuntu's 1.11.1 source package with its patch series. The
+#     upstream project has published no release since 1.11.1 (2024), and its
+#     security fixes of 2026 (transport.c, sftp.c, publickey.c, AES-GCM in
+#     openssl.c) reach distributions as patches only (ADR 0031).
 #   - libpsl with its built-in Public Suffix List and no IDNA library: curl
 #     still refuses cookies for a public suffix.
 #   - curl: Ubuntu's 7.81.0 source package with its patch series (CVE fixes
@@ -57,20 +60,29 @@ case $mode in
     *) sed -n '2,/^set -e/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' >&2; exit 64 ;;
 esac
 
-# Hashes: curl's two files carry those of jammy-security's Sources index,
-# verified through the archive's signed InRelease. The others are of tarballs
-# whose signatures were checked: libssh2 by Daniel Stenberg's key
-# (27EDEAF22F3ABCEB50DB9A125CC908FDB71E12C2), libpsl by Tim Rühsen's
+# Hashes: curl's two files carry those of jammy-security's Sources index and
+# libssh2's those of resolute-security's (Ubuntu 26.04), each verified
+# through the archive's signed InRelease; libssh2's .orig tarball is the
+# upstream release, signed by Daniel Stenberg's key
+# (27EDEAF22F3ABCEB50DB9A125CC908FDB71E12C2). The others are of tarballs
+# whose signatures were checked: libpsl by Tim Rühsen's
 # (1CB27DBC98614B2D5841646D08302DB6A2670428), OpenLDAP by the OpenLDAP
 # Project's (3CE269B5398BC8B785645E987F67D5FD1CE1CBCE), which also publishes
 # its SHA3-512. A release fails while jammy publishes a newer curl revision
-# than CURL_UBUNTU (scripts/check-ubuntu-source-pins.py).
+# than CURL_UBUNTU, or resolute a newer libssh2 revision than LIBSSH2_UBUNTU
+# (scripts/check-ubuntu-source-pins.py).
 CURL_VERSION=7.81.0
 CURL_UBUNTU=1ubuntu1.30
 CURL_SHA256=ac8e1087711084548d788ef18b9b732c8de887457b81f616fc681d1044b32f98
 CURL_DEBIAN_SHA256=02a6980d0bd699a2a379e6609a7335c2c11db2cbda226abb6ac55366e1792169
 LIBSSH2_VERSION=1.11.1
-LIBSSH2_SHA256=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769
+LIBSSH2_UBUNTU=1ubuntu0.26.04.4
+LIBSSH2_SHA256=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7
+LIBSSH2_DEBIAN_SHA256=b612e764ee6f0dc0487713d7c7738d00065fdddd0d13684279aa00298a875b07
+# Upstream commits libssh2's series must carry (the security fixes of 2026,
+# CVE-2026-55200 first): a new revision that drops one fails the build.
+LIBSSH2_FIXES="97acf3dfda80 42e33d81577e a2ed82d40964 17626857d20b 5e4776146552 2dae3024897e a13bb6c773f0
+    256d04b60d80 7c8a170c6dca"
 LIBPSL_VERSION=0.23.3
 LIBPSL_SHA256=93941f85a1e7bd593fa94f299233cb5dfc91cd144fd9a78a6ceb75001c5b03be
 OPENLDAP_VERSION=2.6.16
@@ -96,8 +108,12 @@ fetch "$curl_pool/curl_$CURL_VERSION.orig.tar.gz" "$CURL_SHA256" \
     "$curl_launchpad/curl_$CURL_VERSION.orig.tar.gz"
 fetch "$curl_pool/curl_$CURL_VERSION-$CURL_UBUNTU.debian.tar.xz" "$CURL_DEBIAN_SHA256" \
     "$curl_launchpad/curl_$CURL_VERSION-$CURL_UBUNTU.debian.tar.xz"
-fetch "https://libssh2.org/download/libssh2-$LIBSSH2_VERSION.tar.xz" "$LIBSSH2_SHA256" \
-    "https://github.com/libssh2/libssh2/releases/download/libssh2-$LIBSSH2_VERSION/libssh2-$LIBSSH2_VERSION.tar.xz"
+libssh2_pool=http://archive.ubuntu.com/ubuntu/pool/main/libs/libssh2
+libssh2_launchpad=https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/libssh2/$LIBSSH2_VERSION-$LIBSSH2_UBUNTU
+fetch "$libssh2_pool/libssh2_$LIBSSH2_VERSION.orig.tar.gz" "$LIBSSH2_SHA256" \
+    "$libssh2_launchpad/libssh2_$LIBSSH2_VERSION.orig.tar.gz"
+fetch "$libssh2_pool/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz" "$LIBSSH2_DEBIAN_SHA256" \
+    "$libssh2_launchpad/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz"
 fetch "https://github.com/rockdaboot/libpsl/releases/download/$LIBPSL_VERSION/libpsl-$LIBPSL_VERSION.tar.gz" "$LIBPSL_SHA256"
 fetch "https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-$OPENLDAP_VERSION.tgz" "$OPENLDAP_SHA256"
 [ "$mode" != fetch ] || exit 0
@@ -122,9 +138,23 @@ rm -rf "$build"
 mkdir -p "$build"
 quiet() { "$@" > "$build/step.log" 2>&1 || { tail -n 40 "$build/step.log"; exit 1; }; }
 
-log "libssh2 $LIBSSH2_VERSION (OpenSSL)"
-tar -xJf "$SRC/libssh2-$LIBSSH2_VERSION.tar.xz" -C "$build"
-(cd "$build/libssh2-$LIBSSH2_VERSION" &&
+log "libssh2 $LIBSSH2_VERSION-$LIBSSH2_UBUNTU (OpenSSL)"
+tar -xzf "$SRC/libssh2_$LIBSSH2_VERSION.orig.tar.gz" -C "$build"
+tar -xJf "$SRC/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz" -C "$build/libssh2-$LIBSSH2_VERSION"
+patches=$build/libssh2-$LIBSSH2_VERSION/debian/patches
+# Besides the CVE fixes, the series has one patch, for Debian's build: it adds
+# libgcrypt's -lgpg-error to libssh2.pc, and this libssh2 is built on OpenSSL.
+gpg_error_patch=0001-Add-lgpg-error-to-.pc-to-facilitate-static-linking.patch
+grep -qxF -- "$gpg_error_patch" "$patches/series" ||
+    { echo "build-curl-ldap: libssh2's series no longer has $gpg_error_patch" >&2; exit 1; }
+grep -vxF -- "$gpg_error_patch" "$patches/series" > "$patches/series.openssl"
+mv "$patches/series.openssl" "$patches/series"
+mapfile -t libssh2_series < <(grep -vE '^\s*(#|$)' "$patches/series" | sed "s#^#$patches/#")
+for fix in $LIBSSH2_FIXES; do
+    grep -q -- "^From $fix" "${libssh2_series[@]}" ||
+        { echo "build-curl-ldap: libssh2's series lacks upstream commit $fix" >&2; exit 1; }
+done
+(cd "$build/libssh2-$LIBSSH2_VERSION" && apply_series debian/patches &&
     quiet env CFLAGS="$BASE_CFLAGS" CPPFLAGS="$DEPS_CPPFLAGS" LDFLAGS="$DEPS_LDFLAGS" LIBS="-ldl -lpthread" \
         ./configure --prefix="$prefix" --libdir="$prefix/lib" --disable-shared --enable-static \
         --with-crypto=openssl --with-libssl-prefix="$PREFIX_DEPS" --with-libz --with-libz-prefix="$DEPS_ROOT" \

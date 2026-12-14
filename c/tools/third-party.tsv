@@ -88,5 +88,5 @@ libnuma	LGPL-2.1-only	deb:libnuma1_* so:libnuma.so.*	doc:libnuma1	-
 libgav1	Apache-2.0	deb:libgav1-0_* so:libgav1.so.*	doc:libgav1-0	-
 libyuv	BSD-3-Clause	deb:libyuv0_* so:libyuv.so.*	doc:libyuv0	-
 Abseil	Apache-2.0	deb:libabsl20210324_* so:libabsl_*.so.*	doc:libabsl20210324	-
-libssh2	BSD-3-Clause	src:libssh2-*.tar.xz deb:libssh2-1*_* a:libssh2.a so:libssh2.so.*	src:libssh2-*.tar.xz:COPYING|doc:libssh2-1*	-
+libssh2	BSD-3-Clause	src:libssh2_* deb:libssh2-1*_* a:libssh2.a so:libssh2.so.*	src:libssh2_*.orig.tar.gz:COPYING|doc:libssh2-1*	-
 LERC	Apache-2.0	deb:liblerc4_* so:libLerc.so.*	doc:liblerc4	-
