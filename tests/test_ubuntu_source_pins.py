@@ -2,15 +2,21 @@
 
 The fixtures model the apt indexes of the release container (ubuntu:22.04):
 jammy and jammy-updates as binary Packages indexes, jammy-security as a
-Sources index, and a fixture repository root with the pins of the two build
-scripts.
+Sources index; the Sources indexes of resolute (Ubuntu 26.04), which the
+check reads from the archive; and a fixture repository root with the pins of
+the two build scripts.
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import importlib.util
+import io
+import lzma
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,8 +31,12 @@ CURRENT = (
     f"jammy={FIXTURES / 'jammy.Packages'}",
     f"jammy-updates={FIXTURES / 'jammy-updates.Packages'}",
     f"jammy-security={FIXTURES / 'jammy-security.Sources'}",
+    f"resolute={FIXTURES / 'resolute.Sources'}",
+    f"resolute-updates={FIXTURES / 'resolute-updates.Sources'}",
+    f"resolute-security={FIXTURES / 'resolute-security.Sources'}",
 )
-NEWER_CURL = (*CURRENT[:2], f"jammy-security={FIXTURES / 'jammy-security-newer.Sources'}")
+NEWER_CURL = (*CURRENT[:2], f"jammy-security={FIXTURES / 'jammy-security-newer.Sources'}", *CURRENT[3:])
+NEWER_LIBSSH2 = (*CURRENT[:5], f"resolute-security={FIXTURES / 'resolute-security-newer.Sources'}")
 
 # `*_UBUNTU=` pins the check leaves out, with the reason. libgd's source
 # package comes from a newer Ubuntu series than the container's (jammy has no
@@ -75,6 +85,32 @@ class UbuntuSourcePinsTest(unittest.TestCase):
             "(jammy-updates, jammy-security)",
             result.stdout,
         )
+        self.assertIn(
+            "libssh2 1.11.1-1ubuntu0.26.04.4 (LIBSSH2_UBUNTU, c/tools/build-curl-ldap.sh): current "
+            "(resolute-updates, resolute-security)",
+            result.stdout,
+        )
+
+    def test_a_newer_libssh2_revision_in_resolute_fails_on_its_pin_line(self) -> None:
+        result = run(*indexes(*NEWER_LIBSSH2), github=True)
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(
+            "libssh2 1.11.1-1ubuntu0.26.04.4 (LIBSSH2_UBUNTU, c/tools/build-curl-ldap.sh) is behind "
+            "1.11.1-1ubuntu0.26.04.5 (resolute-security): set LIBSSH2_UBUNTU=1ubuntu0.26.04.5 in "
+            "c/tools/build-curl-ldap.sh and LIBSSH2_DEBIAN_SHA256 to the SHA-256 of "
+            "libssh2_1.11.1-1ubuntu0.26.04.5.debian.tar.xz",
+            result.stdout,
+        )
+        self.assertRegex(result.stdout, r"(?m)^::error file=c/tools/build-curl-ldap\.sh,line=8,title=Ubuntu source pin::libssh2 ")
+        self.assertIn("curl 7.81.0-1ubuntu1.30 (CURL_UBUNTU, c/tools/build-curl-ldap.sh): current", result.stdout)
+
+    def test_given_indexes_never_reach_for_the_archive(self) -> None:
+        result = run(*indexes(*CURRENT[:3]))
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no index for resolute-updates", result.stderr)
+        self.assertNotIn("archive.ubuntu.com", result.stdout + result.stderr)
 
     def test_a_newer_security_revision_fails_and_names_the_variables_to_raise(self) -> None:
         result = run(*indexes(*NEWER_CURL))
@@ -123,7 +159,7 @@ class UbuntuSourcePinsTest(unittest.TestCase):
     def test_a_new_upstream_release_names_the_tarball_hashes_too(self) -> None:
         newer = self.write("jammy-security.Sources", "Package: curl\nBinary: curl\nVersion: 7.88.1-10ubuntu0.22.04.1\n")
 
-        result = run(*indexes(*CURRENT[:2], f"jammy-security={newer}"))
+        result = run(*indexes(*CURRENT[:2], f"jammy-security={newer}", *CURRENT[3:]))
 
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(
@@ -139,16 +175,16 @@ class UbuntuSourcePinsTest(unittest.TestCase):
         self.assertNotIn("7.88.1", result.stdout)
 
     def test_without_the_security_index_the_check_cannot_run(self) -> None:
-        result = run(*indexes(*CURRENT[:2]))
+        result = run(*indexes(*CURRENT[:2], *CURRENT[3:]))
 
         self.assertEqual(result.returncode, 2)
-        self.assertIn("no apt index for jammy-security", result.stderr)
+        self.assertIn("no index for jammy-security", result.stderr)
         self.assertEqual(result.stdout, "")
 
     def test_a_source_package_missing_from_the_indexes_cannot_pass(self) -> None:
         empty = self.write("jammy.Packages", "Package: zlib1g\nVersion: 1:1.2.11.dfsg-2ubuntu9\nSource: zlib\n")
 
-        result = run(*indexes(f"jammy={empty}", f"jammy-updates={empty}", f"jammy-security={empty}"))
+        result = run(*indexes(f"jammy={empty}", f"jammy-updates={empty}", f"jammy-security={empty}", *CURRENT[3:]))
 
         self.assertEqual(result.returncode, 2)
         self.assertIn("no curl source package in the jammy indexes", result.stderr)
@@ -201,6 +237,73 @@ class UbuntuSourcePinsTest(unittest.TestCase):
         with unittest.mock.patch.object(module.subprocess, "run", fake_run):
             with self.assertRaisesRegex(module.CheckError, "cannot read /var/lib/apt/lists/jammy-security_Packages.lz4"):
                 module.apt_indexes()
+
+    def test_a_series_apt_lacks_comes_from_the_archive_through_its_signed_inrelease(self) -> None:
+        module = load_script()
+        archive = FakeArchive(module)
+        jammy = [(suite, "") for suite in ("jammy", "jammy-updates", "jammy-security")]
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            found = module.with_archive_indexes(jammy, archive.fetch, archive.verify)
+
+        self.assertEqual([suite for suite, _ in found[3:]], ["resolute", "resolute-updates", "resolute-security"])
+        self.assertEqual(module.source_versions(found[5][1])["libssh2"], {"1.11.1-1ubuntu0.26.04.4"})
+        self.assertEqual(
+            archive.fetched,
+            [
+                f"{module.ARCHIVE}/dists/{suite}/{name}"
+                for suite in ("resolute", "resolute-updates", "resolute-security")
+                for name in ("InRelease", "main/source/Sources.xz")
+            ],
+        )
+        self.assertIn("resolute: Sources indexes from http://archive.ubuntu.com/ubuntu", output.getvalue())
+
+        # apt already has the series: nothing is downloaded.
+        archive.fetched.clear()
+        self.assertEqual(module.with_archive_indexes(found, archive.fetch, archive.verify), found)
+        self.assertEqual(archive.fetched, [])
+
+    def test_the_archive_index_must_match_what_its_inrelease_signs(self) -> None:
+        module = load_script()
+        cases = {
+            "does not match the SHA-256 its InRelease signs": FakeArchive(module, tamper_sources="resolute-security"),
+            "signs suite 'resolute-proposed', not resolute-updates": FakeArchive(module, suites={"resolute-updates": "resolute-proposed"}),
+            "lists no main/source/Sources.xz": FakeArchive(module, omit="resolute"),
+            "bad signature: gpgv: BAD signature": FakeArchive(module, bad_signature="resolute-security"),
+        }
+        for message, archive in cases.items():
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(module.CheckError, re.escape(message)):
+                    module.archive_indexes("resolute", ["main"], archive.fetch, archive.verify)
+
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgv"), "needs gpg and gpgv")
+    def test_verify_inrelease_returns_only_what_a_trusted_key_signed(self) -> None:
+        module = load_script()
+        home = self.temporary_directory()
+        environment = {**os.environ, "GNUPGHOME": str(home)}
+        self.addCleanup(subprocess.run, ["gpgconf", "--kill", "all"], env=environment, check=False, capture_output=True)
+
+        def gpg(*arguments: str, data: bytes | None = None) -> bytes:
+            return subprocess.run(
+                ["gpg", "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "", *arguments],
+                input=data, env=environment, check=True, capture_output=True, timeout=60,
+            ).stdout
+
+        gpg("--quick-gen-key", "Archive <archive@example.org>", "ed25519", "sign", "never")
+        keyring = home / "archive.gpg"
+        keyring.write_bytes(gpg("--export", "archive@example.org"))
+        signed = gpg("--clearsign", data=b"Suite: resolute-security\n")
+
+        self.assertEqual(module.verify_inrelease(signed, str(keyring)), "Suite: resolute-security\n")
+        with self.assertRaisesRegex(module.CheckError, "bad signature"):
+            module.verify_inrelease(signed.replace(b"resolute-security", b"resolute-proposed"), str(keyring))
+        with self.assertRaisesRegex(module.CheckError, "bad signature"):
+            module.verify_inrelease(b"Suite: resolute-security\n", str(keyring))
+        gpg("--quick-gen-key", "Other <other@example.org>", "ed25519", "sign", "never")
+        other = home / "other.gpg"
+        other.write_bytes(gpg("--export", "other@example.org"))
+        with self.assertRaisesRegex(module.CheckError, "bad signature"):
+            module.verify_inrelease(signed, str(other))
 
     def test_every_ubuntu_source_pin_of_the_build_is_checked(self) -> None:
         module = load_script()
@@ -274,6 +377,37 @@ class UbuntuSourcePinsTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="pam-ubuntu-pins-")
         self.addCleanup(directory.cleanup)
         return Path(directory.name)
+
+
+class FakeArchive:
+    """archive.ubuntu.com for archive_indexes(): resolute's fixture indexes."""
+
+    def __init__(self, module, tamper_sources: str = "", suites: dict | None = None, omit: str = "", bad_signature: str = ""):
+        self.module, self.fetched, self.files, self.bad = module, [], {}, bad_signature
+        for suite in ("resolute", "resolute-updates", "resolute-security"):
+            sources = lzma.compress((FIXTURES / f"{suite}.Sources").read_bytes())
+            listed = "" if suite == omit else f" {hashlib.sha256(sources).hexdigest()} {len(sources)} main/source/Sources.xz\n"
+            release = (
+                f"Origin: Ubuntu\nSuite: {(suites or {}).get(suite, suite)}\nSHA256:\n"
+                f" {'0' * 64} 123 main/binary-amd64/Packages.xz\n{listed}"
+            )
+            if suite == tamper_sources:
+                sources = lzma.compress(b"Package: libssh2\nVersion: 1.11.1-1ubuntu0.26.04.9\n")
+            dists = f"{module.ARCHIVE}/dists/{suite}"
+            self.files[f"{dists}/InRelease"] = f"SIGNED {suite}\n{release}".encode()
+            self.files[f"{dists}/main/source/Sources.xz"] = sources
+
+    def fetch(self, url: str) -> bytes:
+        self.fetched.append(url)
+        if url not in self.files:
+            raise self.module.CheckError(f"cannot download {url}: 404")
+        return self.files[url]
+
+    def verify(self, signed: bytes) -> str:
+        suite, _, text = signed.decode().partition("\n")
+        if suite == f"SIGNED {self.bad}":
+            raise self.module.CheckError("bad signature: gpgv: BAD signature from \"Ubuntu Archive\"")
+        return text
 
 
 if __name__ == "__main__":

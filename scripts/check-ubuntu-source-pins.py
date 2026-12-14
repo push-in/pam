@@ -3,19 +3,24 @@
 
 The x86_64 engine builds some libraries from an Ubuntu source package at a
 pinned revision (orig tarball plus Ubuntu's debian/ directory, its security
-patches included): curl in c/tools/build-curl-ldap.sh and libxslt in
-c/tools/build-static-php.sh. Ubuntu ships a security fix as a new revision in
-<series>-security and <series>-updates, and the build only picks it up when
-someone raises the pin. This check compares every pin with the newest
-version of its source package in the apt indexes of the release container,
-so a release cannot go out with a revision Ubuntu has already replaced.
+patches included): curl and libssh2 in c/tools/build-curl-ldap.sh and libxslt
+in c/tools/build-static-php.sh. Ubuntu ships a security fix as a new revision
+in <series>-security and <series>-updates, and the build only picks it up
+when someone raises the pin. This check compares every pin with the newest
+version of its source package in the Ubuntu archive, so a release cannot go
+out with a revision Ubuntu has already replaced.
 
 By default it reads the indexes `apt-get update` fetched, through apt's own
 tools (`apt-get indextargets`, `apt-helper cat-file`), which also read the
 compressed indexes the Ubuntu container image keeps. Only the Ubuntu archive
 counts (Origin: Ubuntu; suites <series>, <series>-updates, <series>-security),
-so a third-party repository never satisfies nor fails a pin. --index
-SUITE=FILE reads an uncompressed Packages or Sources file instead, for tests.
+so a third-party repository never satisfies nor fails a pin. A pin from
+another series than the container's (libssh2 comes from resolute, Ubuntu
+26.04) has no apt index there: its Sources indexes come from the archive
+itself, like apt fetches them: each suite's InRelease, verified with gpgv
+against the Ubuntu archive keyring, then the Sources.xz it lists, checked
+against the SHA-256 it signs. --index SUITE=FILE reads an uncompressed
+Packages or Sources file instead, for tests, and never the network.
 
 Exit status: 0 when every pin is the newest published version, 1 when a pin
 is behind (or names a version the archive does not publish), 2 when the
@@ -30,15 +35,21 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
+import lzma
 import os
 import re
 import subprocess
 import sys
+import tempfile
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APT_HELPER = "/usr/lib/apt/apt-helper"
+ARCHIVE = "http://archive.ubuntu.com/ubuntu"
+ARCHIVE_KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 VERSION_TEXT = re.compile(r"[0-9][0-9A-Za-z.+~:-]*")
 SOURCE_FIELD = re.compile(r"(?P<name>[a-z0-9][a-z0-9.+-]*)(?:\s+\((?P<version>[^)\s]+)\))?")
 
@@ -52,11 +63,14 @@ class Pin:
     revision_var: str
     orig_hash_var: str
     debian_hash_var: str
+    component: str = "main"
 
 
 PINS = (
     Pin("curl", "jammy", "c/tools/build-curl-ldap.sh",
         "CURL_VERSION", "CURL_UBUNTU", "CURL_SHA256", "CURL_DEBIAN_SHA256"),
+    Pin("libssh2", "resolute", "c/tools/build-curl-ldap.sh",
+        "LIBSSH2_VERSION", "LIBSSH2_UBUNTU", "LIBSSH2_SHA256", "LIBSSH2_DEBIAN_SHA256"),
     Pin("libxslt", "jammy", "c/tools/build-static-php.sh",
         "XSLT_VERSION", "XSLT_UBUNTU", "XSLT_SHA256", "XSLT_DEBIAN_SHA256"),
 )
@@ -203,6 +217,79 @@ def file_indexes(specs: list[str]) -> list[tuple[str, str]]:
     return indexes
 
 
+def download(url: str) -> bytes:
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response:
+            return response.read()
+    except (OSError, ValueError) as error:
+        raise CheckError(f"cannot download {url}: {error}") from error
+
+
+def verify_inrelease(signed: bytes, keyring: str = ARCHIVE_KEYRING) -> str:
+    """The text an InRelease file signs, once gpgv accepts its signature.
+
+    Only gpgv's output is parsed: text outside the signed part never counts.
+    """
+    with tempfile.TemporaryDirectory(prefix="pam-ubuntu-pins-") as directory:
+        inrelease = Path(directory) / "InRelease"
+        inrelease.write_bytes(signed)
+        try:
+            result = subprocess.run(
+                ["gpgv", "--keyring", keyring, "--output", "-", str(inrelease)],
+                capture_output=True, check=False, timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise CheckError(f"cannot run gpgv: {error}") from error
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise CheckError(f"bad signature: {detail[-1] if detail else f'gpgv exit {result.returncode}'}")
+    return result.stdout.decode("utf-8")
+
+
+def archive_indexes(series: str, components: list[str], fetch=download, verify=verify_inrelease) -> list[tuple[str, str]]:
+    """(suite, text) of the Sources indexes of a series, from the archive."""
+    indexes = []
+    for suite in (series, f"{series}-updates", f"{series}-security"):
+        url = f"{ARCHIVE}/dists/{suite}/InRelease"
+        try:
+            release = next(stanzas(verify(fetch(url))), {})
+        except CheckError as error:
+            raise CheckError(f"{url}: {error}") from error
+        if release.get("Suite") != suite:
+            raise CheckError(f"{url} signs suite {release.get('Suite')!r}, not {suite}")
+        hashes = {
+            fields[2]: (fields[0], fields[1])
+            for fields in (line.split() for line in release.get("SHA256", "").splitlines())
+            if len(fields) == 3
+        }
+        for component in components:
+            name = f"{component}/source/Sources.xz"
+            if name not in hashes:
+                raise CheckError(f"{url} lists no {name}")
+            sha256, size = hashes[name]
+            data = fetch(f"{ARCHIVE}/dists/{suite}/{name}")
+            if str(len(data)) != size or hashlib.sha256(data).hexdigest() != sha256:
+                raise CheckError(f"{ARCHIVE}/dists/{suite}/{name} does not match the SHA-256 its InRelease signs")
+            try:
+                indexes.append((suite, lzma.decompress(data).decode("utf-8")))
+            except (lzma.LZMAError, UnicodeDecodeError) as error:
+                raise CheckError(f"cannot read {ARCHIVE}/dists/{suite}/{name}: {error}") from error
+    return indexes
+
+
+def with_archive_indexes(indexes: list[tuple[str, str]], fetch=download, verify=verify_inrelease) -> list[tuple[str, str]]:
+    """apt's indexes, plus the archive's for each pinned series apt lacks."""
+    suites = {suite for suite, _ in indexes}
+    missing: dict[str, list[str]] = {}
+    for pin in PINS:
+        if f"{pin.series}-security" not in suites and pin.component not in missing.setdefault(pin.series, []):
+            missing[pin.series].append(pin.component)
+    for series, components in missing.items():
+        print(f"{series}: Sources indexes from {ARCHIVE} (InRelease checked with gpgv), not in apt's lists")
+        indexes = indexes + archive_indexes(series, components, fetch, verify)
+    return indexes
+
+
 def read_pin(root: Path, script: str, variable: str) -> tuple[str, int]:
     """The value of `VARIABLE=value` in a build script, with its line number."""
     path = root / script
@@ -263,7 +350,7 @@ def check(root: Path, indexes: list[tuple[str, str]]) -> list[Finding]:
         suites = (pin.series, f"{pin.series}-updates", f"{pin.series}-security")
         for required in suites[1:]:
             if not any(suite == required for suite, _ in indexes):
-                raise CheckError(f"no apt index for {required}; run apt-get update with the Ubuntu archive")
+                raise CheckError(f"no index for {required}; run apt-get update with the Ubuntu archive")
         published: dict[str, set[str]] = {}
         for suite, text in indexes:
             if suite in suites:
@@ -294,7 +381,7 @@ def main() -> int:
     parser.add_argument("--warn-only", action="store_true", help="report a pin that is behind, exit 0")
     arguments = parser.parse_args()
     try:
-        indexes = file_indexes(arguments.index) if arguments.index else apt_indexes()
+        indexes = file_indexes(arguments.index) if arguments.index else with_archive_indexes(apt_indexes())
         findings = check(arguments.root, indexes)
     except CheckError as error:
         print(f"Ubuntu source pin check failed: {error}", file=sys.stderr)

@@ -1,0 +1,4 @@
+Package: libssh2
+Binary: libssh2-1t64, libssh2-1-dev, libssh2-1-doc
+Version: 1.11.1-1build2
+Directory: pool/main/libs/libssh2
