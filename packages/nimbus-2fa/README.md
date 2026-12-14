@@ -11,11 +11,33 @@ adds the `/two-factor` routes under the account routes.
 ## Start here
 
 Install PAM first (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`), then
-add the package to a Nimbus application (Nimbus 0.8.1 or later):
+add the package to a Nimbus application (Nimbus 0.8.16 or later):
 
 ```bash
 pam composer require pushinbr/nimbus-2fa
 ```
+
+The package stores its data in tables that ship as migrations (`two_factor_credentials`,
+`two_factor_challenges`, `webauthn_credentials`); without them the first login fails with
+`no such table: two_factor_credentials`. With the `ArcanoServiceProvider` registered, publish
+the migrations into the application's migration directory and run them, once, from a booted
+application (a setup script, or `pam exec bin/nimbus tinker`, which starts with `$app`):
+
+```php
+use Nimbus\Database\ArcanoMigrationManager;
+use Nimbus\TwoFactor\TwoFactorTablesMigration;
+use Nimbus\TwoFactor\WebauthnCredentialKindMigration;
+
+$migrations = $app->container()->get(ArcanoMigrationManager::class);
+$migrations->publish('create_two_factor_tables', TwoFactorTablesMigration::class);
+$migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);
+$migrations->migrate();
+```
+
+`publish()` writes each migration to the directory once (`null` when it is already there):
+commit the files, and other environments only run `migrate()`. An application that already
+has the 0.8.4 tables publishes `add_webauthn_credential_kind` alone: it adds
+`webauthn_credentials.kind`, which restore keys require.
 
 Register the provider in `bootstrap/app.php`, after the `ArcanoServiceProvider` and your
 `TokenPairIssuer` (`$pairs`). `APP_KEY` must be set: it encrypts the TOTP secrets.
