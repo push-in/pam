@@ -64,6 +64,18 @@ readonly PHP_ARCHIVE="php-${PHP_VERSION}.tar.xz"
 opcache_options=()
 if [[ "${PHP_VERSION}" == 8.4.* ]]; then
     opcache_options+=(--disable-opcache)
+else
+    # OPcache ships as the bytecode cache only, on every ABI. The PAM Native
+    # host turns the JIT off at startup (pam-native
+    # android/app/src/main/cpp/pam_android_bridge.cpp, apply_php_ini_defaults:
+    # opcache.jit=disable and opcache.jit_buffer_size=0, W^X), so a compiled-in
+    # JIT is ~0.8 MB of dead code in every app; on 32-bit ABIs it cannot run
+    # at all (it only knows 32-bit integers there, and patches/0002 keeps
+    # 64-bit ones). Turning the JIT back on takes both this build and the host.
+    # huge-code-pages remaps a server binary's code onto 2 MiB pages; Android
+    # never does that, and its 2 MiB-aligned .remap_stub section padded the
+    # host library with ~600 KB of zeros.
+    opcache_options+=(--disable-opcache-jit --disable-huge-code-pages)
 fi
 
 if [[ -z "${ANDROID_SDK}" ]]; then
@@ -104,13 +116,6 @@ build_abi() {
     local build="${BUILD_ROOT}/build-${android_abi}"
     local install="${BUILD_ROOT}/install-${android_abi}"
     local destination="${PAM_ROOT}/runtime/android/${RUNTIME_ID}/${android_abi}"
-    local abi_options=()
-    if [[ "${android_abi}" == "armeabi-v7a" || "${android_abi}" == "x86" ]]; then
-        # 32-bit Android keeps 64-bit PHP integers (patches/0002): the
-        # opcache JIT only knows 32-bit integers on 32-bit CPUs, so it stays
-        # out; the interpreter and opcache's bytecode cache remain.
-        abi_options+=(--disable-opcache-jit)
-    fi
 
     mkdir -p "${build}"
     (
@@ -152,7 +157,6 @@ build_abi() {
             --without-sqlite3 \
             --without-pdo-sqlite \
             "${opcache_options[@]}" \
-            "${abi_options[@]}" \
             --with-pcre-jit=no
 
         # PHP's cross checks see part of Android's private resolver surface and
@@ -165,6 +169,13 @@ build_abi() {
             -e '/^#define HAVE_DN_SKIPNAME 1$/d' \
             -e '/^#define HAVE_RES_NDESTROY 1$/d' \
             main/php_config.h
+
+        # configure only warns about an option it does not know: a renamed
+        # flag in a future PHP must not bring the JIT or the stub back.
+        if grep -E '^#define (HAVE_JIT|HAVE_HUGE_CODE_PAGES) ' main/php_config.h; then
+            echo "The Android runtime must not compile in the opcache JIT or huge code pages." >&2
+            exit 1
+        fi
 
         make -j"${PAM_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
         make install
