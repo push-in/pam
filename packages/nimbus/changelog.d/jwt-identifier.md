@@ -7,5 +7,5 @@
   `tokenIdentifier`: a revoked identity provider token was accepted again with its signature
   written another way. `verify()` now refuses segments outside the base64url alphabet.
   `BearerTokenAuthenticator` and `JwtAuthenticator` still honour revocations stored under the old
-  identifier until they expire; code that checks a `TokenRevocationStore` itself should revoke
-  such tokens again.
+  identifier until they expire, for every encoding of the revoked token's signature; code that
+  checks a `TokenRevocationStore` itself should revoke such tokens again.

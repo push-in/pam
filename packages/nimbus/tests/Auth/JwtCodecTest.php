@@ -139,6 +139,10 @@ final class JwtCodecTest extends TestCase
             $complement = self::withComplementS($token, $algorithm);
             self::assertNotSame($token, $complement);
             self::assertSame($identifier, $verifier->verify($complement)?->tokenIdentifier, "{$algorithm} with s = n - s");
+            $zeros = self::withZeroPaddedHalves($token);
+            self::assertSame($identifier, $verifier->verify($zeros)?->tokenIdentifier, "{$algorithm} with zero-padded r and s");
+            $trailing = self::withTrailingByte($token);
+            self::assertSame($identifier, $verifier->verify($trailing)?->tokenIdentifier, "{$algorithm} with a trailing byte");
         }
     }
 
@@ -170,10 +174,45 @@ final class JwtCodecTest extends TestCase
         $token = self::withoutJti(self::SECRET, 'HS256');
         $other = self::withoutJti(self::SECRET, 'HS256', 'user-2');
 
-        // The identifier Nimbus 0.8.16 and earlier gave a JWT without `jti`.
+        // The identifier Nimbus 0.8.16 and earlier gave a JWT without `jti`: the whole token as
+        // its issuer wrote it. Re-encoding the signature does not escape that revocation.
         $revocations->revoke('jwt:' . hash('sha256', $token), time() + 900);
         self::assertNull($authenticator->authenticate(self::bearer($token)));
+        self::assertNull($authenticator->authenticate(self::bearer(self::withPaddingBits($token))), 'padding bits');
         self::assertNotNull($authenticator->authenticate(self::bearer($other)));
+
+        foreach (['ES256' => 'prime256v1', 'ES384' => 'secp384r1'] as $algorithm => $curve) {
+            [$private, $public] = self::keyPair(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => $curve]);
+            $verifier = JwtCodec::asymmetric($public, null, 'iss', 'aud', $algorithm);
+            $ecdsa = new JwtAuthenticator($verifier, $revocations);
+            $token = self::withoutJti($private, $algorithm);
+            $complement = self::withComplementS($token, $algorithm);
+            $variants = [
+                $token,
+                $complement,
+                self::withZeroPaddedHalves($token),
+                self::withZeroPaddedHalves($complement),
+                self::withTrailingByte($token),
+            ];
+            if ($algorithm === 'ES256') {
+                // 64 bytes leave 2 padding bits in the last character; 96 bytes (ES384) leave none.
+                $variants[] = self::withPaddingBits($token);
+                $variants[] = self::withPaddingBits($complement);
+            }
+            foreach ($variants as $index => $variant) {
+                self::assertNotNull($ecdsa->authenticate(self::bearer($variant)), "{$algorithm} variant {$index} before");
+            }
+            // Revoked under the complement too: the issuer may have written either `s`.
+            foreach ([$token, $complement] as $revoked) {
+                $store = new MemoryTokenRevocationStore();
+                $store->revoke('jwt:' . hash('sha256', $revoked), time() + 900);
+                $ecdsa = new JwtAuthenticator($verifier, $store);
+                foreach ($variants as $index => $variant) {
+                    self::assertNull($ecdsa->authenticate(self::bearer($variant)), "{$algorithm} variant {$index}");
+                }
+                self::assertNotNull($ecdsa->authenticate(self::bearer(self::withoutJti($private, $algorithm, 'user-2'))));
+            }
+        }
 
         // A token with `jti` is looked up by its `jti` only.
         $issued = $codec->issue('user-1', ['*']);
@@ -228,6 +267,23 @@ final class JwtCodecTest extends TestCase
         }
         self::assertSame(0, $borrow);
         return substr($token, 0, $dot + 1) . JWT::urlsafeB64Encode(substr($signature, 0, $size) . $complement);
+    }
+
+    /** The same ECDSA signature with a zero byte before `r` and before `s`, which firebase/php-jwt trims. */
+    private static function withZeroPaddedHalves(string $token): string
+    {
+        $dot = (int) strrpos($token, '.');
+        $signature = JWT::urlsafeB64Decode(substr($token, $dot + 1));
+        $size = intdiv(strlen($signature), 2);
+        return substr($token, 0, $dot + 1)
+            . JWT::urlsafeB64Encode("\0" . substr($signature, 0, $size) . "\0" . substr($signature, $size));
+    }
+
+    /** The same ECDSA signature with one byte appended: firebase/php-jwt splits it as `r`, `s` and the ignored rest. */
+    private static function withTrailingByte(string $token): string
+    {
+        $dot = (int) strrpos($token, '.');
+        return substr($token, 0, $dot + 1) . JWT::urlsafeB64Encode(JWT::urlsafeB64Decode(substr($token, $dot + 1)) . "\x7f");
     }
 
     private static function bearer(string $token): Request

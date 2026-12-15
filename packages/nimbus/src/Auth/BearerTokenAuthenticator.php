@@ -41,8 +41,16 @@ final readonly class BearerTokenAuthenticator implements Authenticator
             return true;
         }
         // Nimbus 0.8.16 and earlier keyed a JWT without `jti` by the hash of the whole token;
-        // entries stored then keep revoking that token until they expire with it.
-        return $this->tokens instanceof JwtCodec && str_starts_with($principal->tokenIdentifier, 'jwt:')
-            && $this->revocations->isRevoked('jwt:' . hash('sha256', $token), $now);
+        // entries stored then keep revoking that token, however its signature is encoded,
+        // until they expire with it.
+        if (!$this->tokens instanceof JwtCodec || !str_starts_with($principal->tokenIdentifier, 'jwt:')) {
+            return false;
+        }
+        foreach (LegacyJwtIdentifiers::of($token) as $identifier) {
+            if ($this->revocations->isRevoked($identifier, $now)) {
+                return true;
+            }
+        }
+        return false;
     }
 }
