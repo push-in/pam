@@ -10,6 +10,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,10 +64,92 @@ static void make_directories(char *path)
 }
 
 /*
+ * PHP loads file-cache opcodes without checking who wrote them, so whoever can
+ * write the cache directory, or rename one of its parents, picks the code the
+ * next run executes. A parent directory must belong to us or to root and be
+ * writable by nobody else, unless it is sticky (/tmp): there nobody else can
+ * rename our entries.
+ */
+static bool safe_parent(const char *path)
+{
+    struct stat info;
+    if (lstat(path, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        return false;
+    }
+    if (info.st_uid != geteuid() && info.st_uid != 0) {
+        return false;
+    }
+    return (info.st_mode & (S_IWGRP | S_IWOTH)) == 0 || (info.st_mode & S_ISVTX) != 0;
+}
+
+/* safe_parent() for every directory of the canonical `path` from offset
+ * `from` on, `path` itself included ("/" when `from` is 0). */
+static bool safe_parents(char *path, size_t from)
+{
+    size_t length = strlen(path);
+    for (size_t i = from; i <= length; i++) {
+        if (path[i] != '/' && path[i] != '\0') {
+            continue;
+        }
+        if (i == 0) {
+            if (!safe_parent("/")) {
+                return false;
+            }
+            continue;
+        }
+        if (path[i - 1] == '/') {
+            continue;
+        }
+        char saved = path[i];
+        path[i] = '\0';
+        bool safe = safe_parent(path);
+        path[i] = saved;
+        if (!safe) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * The cache directory is used only when it is a real directory (not a
+ * symlink) of ours that nobody else can write, inside `base` ($XDG_CACHE_HOME
+ * or $HOME), every directory from `base` down passes safe_parent(), and we can
+ * write it (a read-only HOME, `docker run --read-only`, systemd ProtectHome).
+ * As root the whole path counts, from "/": `sudo -E pam` with a user's HOME
+ * finds that user's directories and runs without the cache. `resolved`
+ * receives the canonical path handed to PHP.
+ */
+static bool trusted_cache_directory(const char *base, const char *directory, char resolved[PATH_MAX])
+{
+    struct stat info;
+    char base_path[PATH_MAX];
+    if (lstat(directory, &info) != 0 || !S_ISDIR(info.st_mode) || realpath(base, base_path) == NULL ||
+        realpath(directory, resolved) == NULL) {
+        return false;
+    }
+    size_t base_length = strcmp(base_path, "/") == 0 ? 0 : strlen(base_path);
+    char *name = strrchr(resolved, '/');
+    if (strncmp(resolved, base_path, base_length) != 0 || resolved[base_length] != '/' || name == resolved + base_length) {
+        return false;
+    }
+    *name = '\0';
+    bool parents = safe_parents(resolved, geteuid() == 0 ? 0 : base_length);
+    *name = '/';
+    if (!parents || lstat(resolved, &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() ||
+        (info.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        return false;
+    }
+    return faccessat(AT_FDCWD, resolved, W_OK | X_OK, AT_EACCESS) == 0;
+}
+
+/*
  * OPcache file cache for one-shot runs: the runtime prelude and the app are
  * compiled once and later runs load the opcodes from disk. Entries go first
  * in PAM_INI_ENTRIES so the user's -d flags still win.
- * PAM_OPCACHE_FILE_CACHE=0 disables it.
+ * PAM_OPCACHE_FILE_CACHE=0 disables it, and so does a cache directory that
+ * trusted_cache_directory() refuses: the run goes on without it, silently
+ * (`pam -r` feeds scripts and health checks).
  *
  * Only the lean tooling engine, which runs nothing but c/cli, skips the SHM
  * segment (opcache.file_cache_only=1, ~1.5 ms less per start). Project code
@@ -92,18 +175,28 @@ static void prepare_opcache(bool file_cache_only)
         return;
     }
     char directory[PATH_MAX];
-    const char *cache_home = getenv("XDG_CACHE_HOME");
-    const char *home = getenv("HOME");
-    if (cache_home != NULL && cache_home[0] == '/') {
-        snprintf(directory, sizeof directory, "%s/pam/opcache-%s", cache_home, PAMC_VERSION);
-    } else if (home != NULL && home[0] == '/') {
-        snprintf(directory, sizeof directory, "%s/.cache/pam/opcache-%s", home, PAMC_VERSION);
-    } else {
+    const char *base = getenv("XDG_CACHE_HOME");
+    const char *cache = "/pam";
+    if (base == NULL || base[0] != '/') {
+        base = getenv("HOME");
+        cache = "/.cache/pam";
+    }
+    if (base == NULL || base[0] != '/' ||
+        snprintf(directory, sizeof directory, "%s%s/opcache-%s", base, cache, PAMC_VERSION) >= (int) sizeof directory) {
+        return;
+    }
+    /* root creates nothing under a directory another user could swap */
+    char base_path[PATH_MAX];
+    if (geteuid() == 0 && (realpath(base, base_path) == NULL || !safe_parents(base_path, 0))) {
         return;
     }
     make_directories(directory);
+    char resolved[PATH_MAX];
+    if (!trusted_cache_directory(base, directory, resolved)) {
+        return;
+    }
     const char *current = getenv("PAM_INI_ENTRIES");
-    size_t length = strlen(directory) + (current == NULL ? 0 : strlen(current)) + 192;
+    size_t length = strlen(resolved) + (current == NULL ? 0 : strlen(current)) + 192;
     char *entries = malloc(length);
     if (entries == NULL) {
         return;
@@ -115,7 +208,7 @@ static void prepare_opcache(bool file_cache_only)
      * its compile-time diagnostics (deprecations, warnings) with the opcodes,
      * so a script loaded from the file cache reports them on every run, as a
      * fresh compile does (the Rust pam had no file cache). */
-    snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=%d\n%s%s", directory,
+    snprintf(entries, length, "opcache.enable_cli=1\nopcache.file_cache=%s\nopcache.file_cache_only=%d\n%s%s", resolved,
              file_cache_only ? 1 : 0,
              file_cache_only ? "pcre.jit=0\nopcache.file_cache_consistency_checks=0\n" : "opcache.record_warnings=1\n",
              current == NULL ? "" : current);

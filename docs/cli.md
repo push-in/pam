@@ -295,6 +295,29 @@ named methods, ready for `[UserController::class, 'index']` route handlers.
 `pam make:view orders.index` creates `resources/views/orders/index.nim.php`,
 inside `<x-layout>` when the application has that component.
 
+## One-shot runs and the OPcache file cache
+
+One-shot runs (`pam script.php`, `pam -r`, `pam artisan`, Composer tools and
+the CLI itself) keep compiled opcodes in the OPcache file cache, so a later run
+skips compiling the PAM runtime prelude and your code again. The cache lives
+in `$XDG_CACHE_HOME/pam/opcache-<version>`, or `$HOME/.cache/pam/opcache-<version>`
+when `XDG_CACHE_HOME` is unset. Servers (`pam start`) do not use it.
+
+PHP loads cached opcodes without checking who wrote them, so PAM uses the
+directory only when nobody else can change what it holds:
+
+- the cache directory is a real directory (not a symlink), owned by the user
+  running `pam`, writable by that user and not by group or others;
+- every directory from `XDG_CACHE_HOME` or `HOME` down to it belongs to that
+  user (or root) and is not writable by group or others, unless it is sticky
+  like `/tmp`;
+- as root, every directory from `/` down belongs to root: `sudo -E pam` with
+  your `HOME` runs without the cache and creates nothing in your home.
+
+Otherwise the run goes on without the file cache, silently, so a read-only
+home (`docker run --read-only`, systemd `ProtectHome=`) or a home that does not
+exist is fine. `PAM_OPCACHE_FILE_CACHE=0` turns the file cache off.
+
 ## Nimbus starter kits
 
 ```bash

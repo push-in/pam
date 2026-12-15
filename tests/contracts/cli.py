@@ -275,6 +275,7 @@ import hashlib  # noqa: E402
 import platform  # noqa: E402
 import socket  # noqa: E402
 import subprocess  # noqa: E402
+import tempfile  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 
@@ -376,6 +377,142 @@ def _temp_dir(context, name):
     path = temporary_path(name)
     context.defer(lambda: remove(path))
     return path
+
+
+_FILE_CACHE_PROBE = "echo ini_get('opcache.file_cache'), '|ran';"
+
+
+def _file_cache_of(env, label, sudo=False):
+    """opcache.file_cache of a one-shot run (empty: no file cache), which must
+    still succeed."""
+    if sudo:
+        arguments = ["env"] + ["-u" + name for name, value in env.items() if value is None]
+        arguments += ["%s=%s" % pair for pair in env.items() if pair[1] is not None]
+        done = subprocess.run(["sudo", "-n"] + arguments + [lib.BIN, "-r", _FILE_CACHE_PROBE], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        code, stdout, stderr = done.returncode, done.stdout, done.stderr
+    else:
+        code, stdout, stderr = run_pam(["-r", _FILE_CACHE_PROBE], env=env)
+    _ok(code, stdout, stderr, label)
+    eq(text(stderr), "", label + ": stderr")
+    value, _, marker = text(stdout).rpartition("|")
+    eq(marker, "ran", label + ": stdout")
+    return value
+
+
+def _private_umask(context):
+    # every directory these tests create is 0700 unless chmod'ed on purpose
+    previous = os.umask(0o077)
+    context.defer(lambda: os.umask(previous))
+
+
+def _cache_dir(base, xdg=False):
+    return os.path.join(base, "pam" if xdg else ".cache/pam", "opcache-" + _pam_version())
+
+
+@test
+def one_shot_runs_without_the_file_cache_when_the_cache_home_is_read_only(context):
+    _private_umask(context)
+    # docker run --read-only, systemd ProtectHome: 2.2.29-2.2.38 died with
+    # "opcache.file_cache must be a full path of an accessible directory".
+    root = _temp_dir(context, "file-cache-read-only")
+    home, cache_home = os.path.join(root, "home"), os.path.join(root, "cache")
+    for path in (home, cache_home):
+        os.makedirs(path, 0o700)
+        os.chmod(path, 0o555)
+        context.defer(lambda path=path: os.chmod(path, 0o700))
+    eq(_file_cache_of({"HOME": home, "XDG_CACHE_HOME": None}, "read-only HOME"), "", "read-only HOME")
+    eq(_file_cache_of({"HOME": home, "XDG_CACHE_HOME": cache_home}, "read-only XDG_CACHE_HOME"), "",
+       "read-only XDG_CACHE_HOME")
+    # an existing cache directory of ours on a read-only mount
+    directory = _cache_dir(home)
+    os.chmod(home, 0o700)
+    os.makedirs(directory, 0o700)
+    os.chmod(directory, 0o500)
+    context.defer(lambda: os.chmod(directory, 0o700))
+    eq(_file_cache_of({"HOME": home, "XDG_CACHE_HOME": None}, "unwritable cache directory"), "",
+       "unwritable cache directory")
+
+
+@test
+def one_shot_file_cache_lives_only_in_a_directory_nobody_else_can_write(context):
+    _private_umask(context)
+    root = _temp_dir(context, "file-cache-trust")
+    os.makedirs(root, 0o700)
+    os.chmod(root, 0o700)
+    home = os.path.join(root, "own")
+    os.makedirs(home, 0o700)
+    directory = _cache_dir(home)
+    eq(_file_cache_of({"HOME": home, "XDG_CACHE_HOME": None}, "own HOME"), directory, "own HOME")
+    eq(stat.S_IMODE(os.stat(directory).st_mode), 0o700, "mode of the created cache directory")
+    cached = [name for _, _, names in os.walk(directory) for name in names if name.endswith(".php.bin")]
+    ensure(cached, "the run left no opcodes in %s" % directory)
+
+    cache_home = os.path.join(root, "xdg")
+    os.makedirs(cache_home, 0o700)
+    eq(_file_cache_of({"HOME": home, "XDG_CACHE_HOME": cache_home}, "own XDG_CACHE_HOME"),
+       _cache_dir(cache_home, xdg=True), "own XDG_CACHE_HOME")
+
+    # Another user could plant opcodes in, or swap, each of these.
+    def refused(name, prepare):
+        base = os.path.join(root, name)
+        os.makedirs(base, 0o700)
+        prepare(base, _cache_dir(base))
+        eq(_file_cache_of({"HOME": base, "XDG_CACHE_HOME": None}, name), "", name)
+
+    def writable_parent(base, directory):
+        os.makedirs(os.path.dirname(directory), 0o700)
+        os.chmod(os.path.dirname(directory), 0o777)
+
+    def group_writable_directory(base, directory):
+        os.makedirs(directory, 0o700)
+        os.chmod(directory, 0o770)
+
+    def symlinked_directory(base, directory):
+        target = os.path.join(base, "elsewhere")
+        os.makedirs(target, 0o700)
+        os.makedirs(os.path.dirname(directory), 0o700)
+        os.symlink(target, directory)
+
+    refused("world-writable-parent", writable_parent)
+    refused("group-writable-directory", group_writable_directory)
+    refused("symlinked-directory", symlinked_directory)
+
+    # A sticky parent (/tmp) cannot have our entries renamed: still trusted.
+    sticky = os.path.join(root, "sticky")
+    os.makedirs(os.path.dirname(_cache_dir(sticky)), 0o700)
+    os.chmod(os.path.dirname(_cache_dir(sticky)), 0o1777)
+    eq(_file_cache_of({"HOME": sticky, "XDG_CACHE_HOME": None}, "sticky parent"), _cache_dir(sticky),
+       "sticky parent")
+
+
+@test
+def root_never_uses_a_file_cache_another_user_owns(context):
+    _private_umask(context)
+    # sudo -E pam: root with a user's HOME would load opcodes that user wrote.
+    if shutil.which("sudo") is None or subprocess.run(["sudo", "-n", "true"], stdin=subprocess.DEVNULL,
+                                                      stdout=subprocess.DEVNULL,
+                                                      stderr=subprocess.DEVNULL).returncode != 0:
+        raise lib.Skip("needs passwordless sudo")
+    home = _temp_dir(context, "file-cache-user-home")
+    os.makedirs(home, 0o700)
+    os.chmod(home, 0o755)
+    eq(_file_cache_of({"HOME": home, "XDG_CACHE_HOME": None}, "root with a user's HOME", sudo=True), "",
+       "root with a user's HOME")
+    ensure(not os.path.exists(os.path.join(home, ".cache")), "root created directories in the user's HOME")
+    os.makedirs(os.path.dirname(_cache_dir(home)), 0o700)
+    eq(_file_cache_of({"HOME": "/nonexistent", "XDG_CACHE_HOME": home}, "root with a user's XDG_CACHE_HOME",
+                      sudo=True), "", "root with a user's XDG_CACHE_HOME")
+    ensure(not os.path.exists(os.path.join(home, "pam")), "root created directories in the user's cache")
+
+    done = subprocess.run(["sudo", "-n", "mktemp", "-d", os.path.join(tempfile.gettempdir(), "pam-root-home.XXXXXX")],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=30)
+    eq(done.returncode, 0, "sudo mktemp")
+    root_home = text(done.stdout).strip()
+    context.defer(lambda: subprocess.run(["sudo", "-n", "rm", "-rf", "--", root_home], stdin=subprocess.DEVNULL))
+    directory = os.path.join(os.path.realpath(root_home), ".cache/pam", "opcache-" + _pam_version())
+    eq(_file_cache_of({"HOME": root_home, "XDG_CACHE_HOME": None}, "root with its own HOME", sudo=True), directory,
+       "root with its own HOME")
 
 
 @test

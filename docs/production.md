@@ -934,7 +934,10 @@ CMD ["start", "artisan", "--workers", "4", "--max-requests", "100000", \
 ```
 
 A unit pronta em `packaging/pam-octane.service` aplica o mesmo contrato com
-`DynamicUser`, filesystem somente leitura e storage Laravel gravável. Filas,
+`DynamicUser`, filesystem somente leitura e storage Laravel gravável. Comandos
+one-shot (`pam -r`, `pam artisan`) rodam com o HOME somente leitura: sem
+diretório de cache gravável e só do usuário, seguem sem o file cache do OPcache
+(veja [One-shot runs and the OPcache file cache](cli.md#one-shot-runs-and-the-opcache-file-cache)). Filas,
 Horizon e scheduler continuam em units separadas.
 
 Um proxy Caddy mínimo termina TLS e mantém o control plane inacessível ao
