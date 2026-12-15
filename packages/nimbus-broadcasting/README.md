@@ -27,7 +27,9 @@ $broadcasts = BroadcastManager::install($app, PusherBroadcaster::fromEnvironment
 With `PamSocketBroadcaster` (PAM's own WebSocket server), the auth route only signs a private or presence
 subscription for a socket id; the client then sends `broadcasting:subscribe` with `channel`, `auth` (and
 `channel_data`) over its own connection, and the handler that `listen()` registers joins that connection to
-the room once the signature matches its socket id:
+the room once the signature matches its socket id. It signs with a key derived from `APP_KEY`, which a new
+application does not have yet: set `APP_KEY=base64:<32 random bytes>` in its environment (for example
+`APP_KEY=base64:$(head -c 32 /dev/urandom | base64)`); without it every subscription request fails with `500`.
 
 ```php
 use Nimbus\Broadcasting\BroadcastManager;
@@ -39,6 +41,32 @@ $broadcasts = BroadcastManager::install($app, $broadcaster);
 $ws = new \Pam\WS\Server();
 $ws->on('connection', static fn (\Pam\WS\Socket $socket) => $broadcaster->listen($socket));
 ```
+
+Both drivers authorize private and presence subscriptions through one route, which the application turns on
+with `routes()`, plus a `channel()` rule per channel pattern and an `Authenticator` in the container to tell who
+is asking. Without `routes()` the client's `POST /broadcasting/auth` is a `404`; without an `Authenticator` it
+is a `500` (`LogicException`); a subscription no rule allows is a `403`. The example authenticates bearer tokens
+signed with `AUTH_TOKEN_SECRET` (at least 32 bytes, kept out of version control):
+
+```php
+use Nimbus\Auth\Authenticator;
+use Nimbus\Auth\BearerTokenAuthenticator;
+use Nimbus\Auth\HmacTokenCodec;
+use Nimbus\Auth\Principal;
+
+// Who is subscribing: any Nimbus Authenticator (401 without a principal).
+$tokens = new HmacTokenCodec(secret: (string) getenv('AUTH_TOKEN_SECRET'), issuer: 'https://example.com', audience: 'my-app');
+$app->container()->instance(Authenticator::class, new BearerTokenAuthenticator($tokens));
+
+// The pattern is the channel name without `private-` or `presence-`; each {name} reaches the callback as a string.
+$broadcasts->channel('orders.{order}', fn (Principal $user, string $order): bool => $user->identifier() === 'user:' . $order);
+$broadcasts->channel('room.{room}', fn (Principal $user, string $room): array|false => ['id' => $user->identifier()]); // presence: the member's public data
+
+$broadcasts->routes($app); // POST /broadcasting/auth (socket_id and channel_name, as a form or JSON)
+```
+
+See [Authorizing private and presence channels](https://github.com/push-in/pam/blob/main/docs/nimbus/eventos.md#autorizar-canais-privados-e-de-presença)
+and the [authenticators](https://github.com/push-in/pam/blob/main/docs/nimbus/autenticacao.md) Nimbus ships.
 
 The connection gets `broadcasting:subscribed` or `broadcasting:subscription_error`. On a presence channel the room,
 the new member's own connection included, receives `presence:joined` (`{"user_id", "user_info"}`) before
