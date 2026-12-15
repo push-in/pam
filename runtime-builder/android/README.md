@@ -26,8 +26,16 @@ On the 32-bit ABIs (`armeabi-v7a`, `x86`) PHP keeps 64-bit integers
 see the same integers on every device. `patches/0002-android-32-bit-php-integers.patch`
 enables 64-bit `zend_long` on 32-bit Android, keeps it 8-byte aligned on x86
 (Zend stores flags in the low bits of `Bucket` offsets), and replaces the
-32-bit i386/ARM assembly paths that assumed a 32-bit `zend_long`. The opcache
-JIT is disabled there; the bytecode cache stays on.
+32-bit i386/ARM assembly paths that assumed a 32-bit `zend_long`.
+
+OPcache is built as a bytecode cache only, on every ABI (PHP 8.5 line; the 8.4
+line ships without OPcache). The PAM Native host turns the JIT off at startup
+(`opcache.jit=disable`, `opcache.jit_buffer_size=0` in pam-native's
+`android/app/src/main/cpp/pam_android_bridge.cpp`), so the build leaves the JIT
+compiler out (`--disable-opcache-jit`), along with the 2 MiB-aligned
+huge-code-pages stub (`--disable-huge-code-pages`) that only padded the app's
+native library. Together they take about 1.5 MB off the arm64 library of every
+app. The build fails if either comes back.
 
 The resulting `runtime/android/<php-version>-r<revision>/<abi>` directories are
 release inputs and stay out of Git. Release automation must archive them,
