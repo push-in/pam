@@ -120,7 +120,7 @@ return $response->json($pairs->issue('user:' . $user->id, ['orders:read'])->toAr
 - `refresh($refreshToken)` gasta o refresh token e devolve um par novo da mesma família.
 - Um refresh token já gasto que aparece de novo revoga a família inteira e responde `401` (detecção de reuso).
 - `RefreshTokens::revokeAll($subject)` desloga o usuário de todos os dispositivos.
-- Para revogar um access token sem estado antes de expirar, grave o `jti` (`TokenPrincipal::$tokenIdentifier`) num `TokenRevocationStore` compartilhado: `DatabaseTokenRevocationStore` ou `Nimbus\Redis\RedisTokenRevocationStore`, passado ao `BearerTokenAuthenticator` ou ao `JwtAuthenticator`. O `MemoryTokenRevocationStore` vale só para um worker.
+- Para revogar um access token sem estado antes de expirar, grave o `jti` (`TokenPrincipal::$tokenIdentifier`) num `TokenRevocationStore` compartilhado: `DatabaseTokenRevocationStore` ou `Nimbus\Redis\RedisTokenRevocationStore`, passado ao `BearerTokenAuthenticator` ou ao `JwtAuthenticator`. O `MemoryTokenRevocationStore` vale só para um worker. Um JWT sem `jti` (de um provedor de identidade, por exemplo) é identificado pelo hash do `header.payload` assinado, e assim continua revogado com qualquer codificação da assinatura.
 
 `ChainAuthenticator` combina formas de autenticação, por exemplo access tokens primeiro e tokens pessoais depois:
 
