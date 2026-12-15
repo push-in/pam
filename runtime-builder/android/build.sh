@@ -187,6 +187,23 @@ build_abi() {
     cp "${install}/lib/libphp.a" "${destination}/lib/libphp.a"
     "${TOOLCHAIN}/bin/llvm-strip" --strip-debug "${destination}/lib/libphp.a"
 
+    # Every app links libphp.a into its own library, so the app has to carry
+    # the license texts of what it holds: PHP and the libraries PHP bundles
+    # that this build compiled (PCRE2 is in PHP's README.REDIST.BINS). The
+    # PAM Native build copies this file into the app's notices. Same gate as
+    # the desktop archives: a bundled library no component claims, or one
+    # under a license the gate refuses, stops the build.
+    {
+        printf 'src %s\n' "${PHP_ARCHIVE}"
+        "${PAM_ROOT}/scripts/php-bundled-third-party.sh" --tarball "${PHP_ARCHIVE}" \
+            --objects "${build}" --source "${SOURCE}"
+    } > "${build}/third-party-used.txt"
+    "${PAM_ROOT}/scripts/third-party-notices.sh" --components "${PAM_ROOT}/c/tools/third-party.tsv" \
+        --used "${build}/third-party-used.txt" --sources "${BUILD_ROOT}" \
+        --static-lgpl "${PAM_ROOT}/c/tools/third-party-static-lgpl.tsv" \
+        --noassertion "${PAM_ROOT}/c/tools/third-party-noassertion.tsv" \
+        --out "${destination}/THIRD-PARTY-NOTICES"
+
     python3 - "${destination}/runtime.json" <<PY
 import json
 

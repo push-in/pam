@@ -37,6 +37,16 @@ huge-code-pages stub (`--disable-huge-code-pages`) that only padded the app's
 native library. Together they take about 1.5 MB off the arm64 library of every
 app. The build fails if either comes back.
 
+Each ABI directory also gets a `THIRD-PARTY-NOTICES` file with the license
+texts of what `libphp.a` holds: PHP (with its `README.REDIST.BINS`, which
+covers the bundled PCRE2) and every library PHP bundles under its own license
+that this build compiled, as `scripts/php-bundled-third-party.sh` finds them in
+the object files. It is written by `scripts/third-party-notices.sh`, with the
+license gate of the desktop archives, so a newly bundled library without a
+component in `c/tools/third-party.tsv` stops the build. Every app links
+`libphp.a`, so PAM Native copies these texts into the app's own notices;
+`scripts/package-android-runtime.sh` refuses a runtime without the file.
+
 The resulting `runtime/android/<php-version>-r<revision>/<abi>` directories are
 release inputs and stay out of Git. Release automation must archive them,
 publish a SHA-256 manifest, and sign that manifest. No unverified third-party
