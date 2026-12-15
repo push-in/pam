@@ -4,6 +4,9 @@ scripts/package-android-runtime.sh used to archive the whole runtime/android
 directory, so a runtime left there (8.5.8-r1, committed by mistake, replaced
 by a security release) shipped in every pam-android-runtime.tar.gz and onto
 the disk of every app that installed it.
+
+Each runtime also carries THIRD-PARTY-NOTICES (card #534): every app links
+libphp.a, so the app's notices take PHP's license texts from it.
 """
 
 import json
@@ -29,10 +32,12 @@ class AndroidRuntimeBundleTest(unittest.TestCase):
         self.native = self.work / "pam-native"
         (self.native / "engine/src").mkdir(parents=True)
 
-    def runtime(self, runtime_id: str) -> None:
+    def runtime(self, runtime_id: str, without: str | None = None) -> None:
         for abi in ABIS:
             root = self.repository / "runtime/android" / runtime_id / abi
-            for relative in ("runtime.json", "lib/libphp.a", "include/php/main/php.h", "include/php/sapi/embed/php_embed.h"):
+            for relative in ("runtime.json", "lib/libphp.a", "include/php/main/php.h", "include/php/sapi/embed/php_embed.h", "THIRD-PARTY-NOTICES"):
+                if f"{abi}/{relative}" == without:
+                    continue
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(f"{runtime_id} {abi}\n")
@@ -63,6 +68,7 @@ class AndroidRuntimeBundleTest(unittest.TestCase):
         self.assertEqual(runtimes, ["8.4.28-r1", "8.5.13-r1"])
         self.assertIn("runtime/catalog.json", names)
         self.assertIn("runtime/android/8.5.13-r1/x86_64/lib/libphp.a", names)
+        self.assertIn("runtime/android/8.4.28-r1/arm64-v8a/THIRD-PARTY-NOTICES", names)
         checksum = (self.work / "dist/pam-android-runtime.tar.gz.sha256").read_text()
         self.assertTrue(checksum.endswith("  pam-android-runtime.tar.gz\n"), checksum)
 
@@ -72,6 +78,15 @@ class AndroidRuntimeBundleTest(unittest.TestCase):
 
         result = self.package()
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.work / "dist/pam-android-runtime.tar.gz").exists())
+
+    def test_a_runtime_without_its_notices_fails(self) -> None:
+        self.runtime("8.5.13-r1", without="x86/THIRD-PARTY-NOTICES")
+        self.catalog("8.5.13-r1")
+
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("8.5.13-r1 x86 has no THIRD-PARTY-NOTICES", result.stderr)
         self.assertFalse((self.work / "dist/pam-android-runtime.tar.gz").exists())
 
     def test_an_empty_catalog_fails(self) -> None:

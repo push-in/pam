@@ -56,6 +56,16 @@ can execute the ABI: x86 and x86_64 on an x86_64 host, arm64-v8a on an aarch64
 one, and the ARM ABIs under qemu-user when `qemu-arm` or `qemu-aarch64` is on
 `PATH`; otherwise the build says the contract was skipped for that ABI.
 
+Each ABI directory also gets a `THIRD-PARTY-NOTICES` file with the license
+texts of what the app links from it: PHP, the pinned PCRE2 of
+`lib/libpcre2-8.a`, and every library PHP bundles under its own license that
+this build compiled, as `scripts/php-bundled-third-party.sh` finds them in the
+object files. It is written by `scripts/third-party-notices.sh`, with the
+license gate of the desktop archives, so a newly bundled library without a
+component in `c/tools/third-party.tsv` stops the build. Every app links
+these archives, so PAM Native copies these texts into the app's own notices;
+`scripts/package-android-runtime.sh` refuses a runtime without the file.
+
 The resulting `runtime/android/<php-version>-r<revision>/<abi>` directories are
 release inputs and stay out of Git. Release automation must archive them,
 publish a SHA-256 manifest, and sign that manifest. No unverified third-party
