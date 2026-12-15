@@ -18,8 +18,8 @@
   huge-code-pages stub, on every ABI. The PAM Native host already turned the JIT off at startup, so
   it was dead code, and the stub's 2 MiB-aligned section padded every app's native library with
   zeros. OPcache stays on as the bytecode cache. An empty app's arm64 library goes from 9,708,368
-  to 8,213,568 bytes, and to 7,605,696 bytes with the packed relocations of the next PAM Native
-  release. PHP behaviour does not change.
+  to 8,213,568 bytes, and to 7,605,696 bytes with the packed relocations of PAM Native 1.58.0.
+  PHP behaviour does not change.
 - **Fixed:** one-shot runs (`pam -r`, `pam script.php`, `pam artisan`) no longer
   die with `opcache.file_cache must be a full path of an accessible directory`
   (exit 254) when the cache directory cannot be created or written, as with a
