@@ -508,11 +508,20 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame, const
         if (flag == NULL || *flag) {
             return 0; /* nghttp2 already rejects duplicates */
         }
+        if (flag == &s->has_authority && !pamc_host_valid((const char *) value, value_length)) {
+            s->reject = 400; /* nghttp2 accepts userinfo ("app.test@evil.example") */
+            return 0;
+        }
         if (!arena_append(s, value, value_length)) {
             s->reject = 503;
             return 0;
         }
         *at_slot = at, *length_slot = value_length, *flag = true;
+        return 0;
+    }
+    if (name_length == 4 && memcmp(name, "host", 4) == 0
+        && (s->has_host || !pamc_host_valid((const char *) value, value_length))) {
+        s->reject = 400; /* one valid Host, as over HTTP/1.1 */
         return 0;
     }
     if (s->header_count >= cfg.max_headers) {

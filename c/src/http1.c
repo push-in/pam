@@ -1433,6 +1433,7 @@ static void connection_try_parse(connection *c)
         size_t header_count = 0, content_length = 0;
         bool has_length = false, chunked = false, has_te = false, keep_alive = minor == 1, expect = false, bad = false;
         int bad_status = 400;
+        size_t hosts = 0;
         char *p = line_end + 2;
         while (p < head_end + 2) {
             char *end = memmem(p, (size_t) (head_end + 2 - p), "\r\n", 2);
@@ -1503,8 +1504,19 @@ static void connection_try_parse(connection *c)
                                         : has_token(value, (size_t) (value_end - value), "keep-alive");
             } else if (name_length == 6 && memcmp(p, "expect", 6) == 0) {
                 expect = h->value_length == 12 && strncasecmp(value, "100-continue", 12) == 0;
+            } else if (name_length == 4 && memcmp(p, "host", 4) == 0) {
+                hosts++;
+                if (!pamc_host_valid(value, h->value_length)) {
+                    bad = true;
+                    break;
+                }
             }
             p = end + 2;
+        }
+        /* RFC 9112 section 3.2: 400 to an HTTP/1.1 request without Host and to
+         * any request with more than one (an HTTP/1.0 request may have none) */
+        if (!bad && (hosts > 1 || (hosts == 0 && minor == 1))) {
+            bad = true;
         }
         if (bad || (has_te && !chunked)) {
             protocol_error(c, bad ? bad_status : 400);
