@@ -13,7 +13,7 @@
 # at boot (Arcano schema, package discovery) is generated here, so the
 # container also runs with a read-only root filesystem (mount /tmp writable).
 
-ARG PAM_VERSION=v2.2.26
+ARG PAM_VERSION=v2.2.38
 ARG DEBIAN_IMAGE=debian:bookworm-slim
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot
 
@@ -64,12 +64,17 @@ COPY --from=pam /opt/pam /opt/pam
 # The code stays owned by root: the application user can read it, not change it.
 COPY --from=vendor /app /app
 COPY --from=vendor --chown=65532:65532 /app/storage /app/storage
-# What bin/pam-run exports, without needing a shell.
+# What bin/pam-run exports, without needing a shell. One-shot `pam` runs (the
+# health check, `docker exec ... pam bin/nimbus`) keep no OPcache file cache:
+# with a read-only root filesystem, PAM 2.2.29 to 2.2.38 stop with "Fatal Error
+# opcache.file_cache must be a full path of an accessible directory" when
+# $HOME/.cache cannot be created, and the container never turns healthy.
 ENV PAM_HOME=/opt/pam/share/pam \
     PAM_EXTENSION_DIR=/opt/pam/lib/php/extensions \
     PHPRC=/opt/pam/etc/php.ini \
     PHP_INI_SCAN_DIR=/opt/pam/etc/conf.d \
     PATH=/opt/pam/bin:/usr/local/bin:/usr/bin:/bin \
+    PAM_OPCACHE_FILE_CACHE=0 \
     PAM_ENV=production \
     PAM_HOST=0.0.0.0 \
     PAM_PORT=3000
