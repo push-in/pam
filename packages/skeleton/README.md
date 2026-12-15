@@ -68,6 +68,10 @@ docker run --read-only --tmpfs /tmp -p 3000:3000 \
     -e DB_CONNECTION=sqlite -e DB_DATABASE=/tmp/database.sqlite my-api
 ```
 
+It installs the PAM release that was current when this skeleton version came out
+(`ARG PAM_VERSION` in the `Dockerfile`). Pass `--build-arg PAM_VERSION=vX.Y.Z` to
+build on a newer [PAM release](https://github.com/push-in/pam/releases).
+
 Run the in-memory application test inside Pam's Embed SAPI:
 
 ```bash
