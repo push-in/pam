@@ -24,8 +24,12 @@ its own [checklist](docs/octane-release-checklist.md).
       Run `scripts/package-release.sh split <name> HEAD` and
       `scripts/package-release.sh verify-split <name> <sha>` locally for every
       package with a new top-level file or directory.
-- [ ] Optional: bump `ARG PAM_VERSION` in `packages/skeleton/Dockerfile` so pull
-      request smoke builds of the image use the new runtime.
+- [ ] `ARG PAM_VERSION` in `packages/skeleton/Dockerfile` and `appVersion` in
+      `deploy/helm/nimbus/Chart.yaml` carry the new version too. They are what
+      `docker build .` and the chart install when the user passes no override,
+      so a stale default ships a runtime without the latest security fixes. CI
+      fails while either differs from `PAMC_VERSION`
+      (`tests/test_runtime_distribution_workflow.py`).
 - [ ] `scripts/package-release.sh validate` and
       `scripts/community-experience-gate.sh all` pass (see CONTRIBUTING.md).
 - [ ] **Build linux-x86_64** of the release PR's Platform validation has no
