@@ -239,14 +239,15 @@ server, `PAM_WORKERS` clusters included, print it once at boot; see
 `pam composer` uses the verified Composer toolchain: `PAM_COMPOSER`, then the
 copy in the user cache (`~/.cache/pam/composer.phar`), then `composer` on
 `PATH`, then a download whose signature PAM checks. The release floor is
-Composer 2.11.4 (2.2.34 on the 2.2 LTS line), the current releases
-(2026-12-09): 2.11.4 fixes 11 security issues (GHSA-9hpw-685q-356f among them)
-and 2.2.34 ten of them, and older releases also miss earlier fixes such as
-GHSA-374h-4mh9-7rpm and CVE-2026-84361. None of them runs below the floor
-without `PAM-W003`:
+Composer 2.11.4, the current release (2026-12-09): it fixes 11 security issues
+(GHSA-9hpw-685q-356f among them), and older releases also miss earlier fixes
+such as GHSA-374h-4mh9-7rpm and CVE-2026-84361. The 2.2 LTS line is below the
+floor too: it only exists for PHP older than 7.2.5, and its support ends on
+2026-12-31. None of them runs below the floor without `PAM-W003`:
 
-- the cached copy updates itself with `composer self-update`, which checks the
-  signature;
+- the cached copy updates itself with `composer self-update` (with `--2` from
+  2.2 or 1.x: their plain self-update keeps a stored `2.2` or `1` channel),
+  which checks the signature;
 - an older `composer` on `PATH` is passed over for a verified download (set
   `PAM_COMPOSER` to that path to run it anyway);
 - `PAM_COMPOSER` is your explicit choice: it runs, with the warning;
