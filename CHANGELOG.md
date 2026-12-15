@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.2.39 - 2026-12-15
+
+- **Security:** the OPcache file cache of one-shot runs is used only in a cache
+  directory of the user running `pam` that nobody else can write, and with no
+  directory above it, from `XDG_CACHE_HOME` or `HOME` (from `/` for root), that
+  another user could swap. PHP loads cached opcodes without checking who wrote
+  them, so a cache directory another user could write (a shared `HOME=/tmp`,
+  `sudo -E pam` with a user's `HOME`) ran that user's code.
+- **Security:** the Nimbus skeleton's `Dockerfile` and the Helm chart in `deploy/helm/nimbus`
+  default to the current PAM release instead of 2.2.26, which lacked the security fixes
+  of 2.2.27 to 2.2.38. `docker build .` without `--build-arg PAM_VERSION=…` installed 2.2.26, and
+  the chart pulled the `nimbus-skeleton:2.2.26` image unless `image.tag` was set. CI now fails
+  while either default differs from `PAMC_VERSION`, so the version pull request moves them with
+  every release.
+- **PAM Native:** the PHP 8.5 Android runtime is built without the OPcache JIT and without the
+  huge-code-pages stub, on every ABI. The PAM Native host already turned the JIT off at startup, so
+  it was dead code, and the stub's 2 MiB-aligned section padded every app's native library with
+  zeros. OPcache stays on as the bytecode cache. An empty app's arm64 library goes from 9,708,368
+  to 8,213,568 bytes, and to 7,605,696 bytes with the packed relocations of the next PAM Native
+  release. PHP behaviour does not change.
+- **Fixed:** one-shot runs (`pam -r`, `pam script.php`, `pam artisan`) no longer
+  die with `opcache.file_cache must be a full path of an accessible directory`
+  (exit 254) when the cache directory cannot be created or written, as with a
+  read-only `HOME` (`docker run --read-only`, the `nimbus-skeleton` image health
+  check, systemd `ProtectHome=`); they run without the OPcache file cache.
+  Affected 2.2.29 to 2.2.38.
+- The Nimbus skeleton image sets `PAM_OPCACHE_FILE_CACHE=0`, so its `pam -r` health check works
+  with a read-only root filesystem.
+
 ## 2.2.38 - 2026-12-14
 
 - **Security:** the Linux x86_64 engine builds libssh2 (curl's SCP and SFTP) from Ubuntu's
