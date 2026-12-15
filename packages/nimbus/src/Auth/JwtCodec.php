@@ -24,6 +24,9 @@ final readonly class JwtCodec implements AccessTokenIssuer, AccessTokenVerifier
 
     private const array ASYMMETRIC = ['RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'EdDSA'];
 
+    /** Compact serialization: three base64url segments, the signature included. */
+    private const string COMPACT = '/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/D';
+
     /**
      * @param array<string, Key>|\ArrayAccess<string, Key> $keys Verification keys by `kid`.
      * @param array{string, string|\OpenSSLAsymmetricKey, string}|null $signing `kid`, key material and algorithm.
@@ -158,7 +161,8 @@ final readonly class JwtCodec implements AccessTokenIssuer, AccessTokenVerifier
 
     public function verify(string $token): ?TokenPrincipal
     {
-        if ($token === '' || strlen($token) > 8_192) {
+        // firebase/php-jwt decodes base64url leniently: it skips characters outside the alphabet.
+        if (strlen($token) > 8_192 || preg_match(self::COMPACT, $token) !== 1) {
             return null;
         }
         try {
@@ -183,10 +187,21 @@ final readonly class JwtCodec implements AccessTokenIssuer, AccessTokenVerifier
         }
         $identifier = $claims['jti'] ?? null;
         if (!is_string($identifier) || $identifier === '') {
-            $identifier = 'jwt:' . hash('sha256', $token);
+            $identifier = self::signedContentIdentifier($token);
         }
         $abilities = self::abilities($claims);
         return $abilities === null ? null : new TokenPrincipal($subject, $abilities, $identifier);
+    }
+
+    /**
+     * Identifier of a token without `jti`: the hash of the signed `header.payload`. The same
+     * signature has several encodings (base64url with non-zero padding bits in its last
+     * character, `s` and `n - s` for ES256/ES384), so hashing the whole token would let a
+     * revoked token through again with its signature written another way.
+     */
+    private static function signedContentIdentifier(string $token): string
+    {
+        return 'jwt:' . hash('sha256', substr($token, 0, (int) strrpos($token, '.')));
     }
 
     /**

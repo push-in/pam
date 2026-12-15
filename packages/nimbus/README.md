@@ -468,6 +468,9 @@ revokes the whole family (reuse detection) and answers 401.
 stateless access token by its `jti` (`TokenPrincipal::$tokenIdentifier`) in a
 shared `TokenRevocationStore`: `DatabaseTokenRevocationStore` or
 `Nimbus\Redis\RedisTokenRevocationStore` (the memory store is per worker).
+A JWT without `jti` (from an identity provider, for example) is identified by
+the hash of its signed `header.payload`, so every encoding of its signature
+stays revoked.
 
 ### JWT
 
