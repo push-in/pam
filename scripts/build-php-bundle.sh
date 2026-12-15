@@ -21,6 +21,11 @@
 #                   c/tools/build-gd.sh shared) instead of the distribution's
 #                   libgd and its HEIF and AVIF codec chain; the released
 #                   aarch64 bundle does (scripts/build-release-linux.sh)
+#   PCRE2_PREFIX=dir  ship dir/lib/libpcre2-8.so.0 (built by
+#                   c/tools/build-pcre2.sh shared, the static engine's pinned
+#                   PCRE2) instead of the distribution's, which can lag a
+#                   security release (card #348); the released aarch64 bundle
+#                   does
 
 set -eu
 
@@ -72,7 +77,7 @@ rm -rf "${bundle_root}"
 mkdir -p "${bundle_root}/etc/conf.d" "${bundle_root}/lib/php/extensions"
 # Where each bundled library was copied from (soname|path), for the notices.
 origins=$(mktemp)
-trap 'rm -f -- "${origins}" "${origins}.used" "${origins}.vendored"' EXIT
+trap 'rm -rf -- "${origins}" "${origins}.used" "${origins}.vendored" "${origins}.sources"' EXIT
 cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
 
@@ -84,6 +89,14 @@ if test -n "${gd_prefix}"; then
             exit 66
         }
     done
+fi
+
+pcre2_prefix=${PCRE2_PREFIX:-}
+if test -n "${pcre2_prefix}"; then
+    test -f "${pcre2_prefix}/lib/libpcre2-8.so.0" || {
+        echo "PCRE2_PREFIX has no lib/libpcre2-8.so.0 (c/tools/build-pcre2.sh shared)." >&2
+        exit 66
+    }
 fi
 
 copy_dependencies() {
@@ -126,9 +139,13 @@ variables_order=GPCS
 zend.assertions=-1
 INI
 
-# The source-built libgd goes in first: copy_dependencies keeps a library
-# already in the bundle and resolves through it, so gd.so then gets this
-# libgd and its closure, not the system's.
+# The source-built libgd and PCRE2 go in first: copy_dependencies keeps a
+# library already in the bundle and resolves through it, so gd.so, libphp.so
+# and the extensions then get these, not the system's.
+if test -n "${pcre2_prefix}"; then
+    cp -L "${pcre2_prefix}/lib/libpcre2-8.so.0" "${bundle_root}/lib/libpcre2-8.so.0"
+    patchelf --set-rpath '$ORIGIN' "${bundle_root}/lib/libpcre2-8.so.0"
+fi
 if test -n "${gd_prefix}"; then
     for library in libavif.so.16 libgd.so.3; do
         cp -L "${gd_prefix}/lib/${library}" "${bundle_root}/lib/${library}"
@@ -220,7 +237,18 @@ owner_deb() {
         echo "so libavif.so.16"
         cat "${gd_prefix}/third-party/used.txt"
     fi
+    if test -n "${pcre2_prefix}"; then
+        echo "so libpcre2-8.so.0"
+        cat "${pcre2_prefix}/third-party/used.txt"
+    fi
 } | sort -u > "${origins}.used"
+# The source tarballs of the source-built libraries, in one directory.
+mkdir "${origins}.sources"
+for prefix in ${gd_prefix:+"${gd_prefix}"} ${pcre2_prefix:+"${pcre2_prefix}"}; do
+    for tarball in "${prefix}"/third-party/sources/*; do
+        ln -s "${tarball}" "${origins}.sources/${tarball##*/}"
+    done
+done
 # The libraries PHP bundles under their own license, inside libphp.so and the
 # extensions (OPcache is part of every PHP 8.5).
 bundled_extensions=opcache
@@ -230,7 +258,7 @@ done
 "${repository_root}/scripts/php-bundled-third-party.sh" --tarball "php-$("${php_config}" --version).tar.xz" \
     --extensions "${bundled_extensions}" >> "${origins}.used"
 if ! "${repository_root}/scripts/third-party-notices.sh" --components "${repository_root}/c/tools/third-party.tsv" \
-    --used "${origins}.used" ${gd_prefix:+--sources "${gd_prefix}/third-party/sources"} --docroot / \
+    --used "${origins}.used" --sources "${origins}.sources" --docroot / \
     --repo "${repository_root}" --unknown-version-ok \
     --noassertion "${repository_root}/c/tools/third-party-noassertion.tsv" \
     --include "${repository_root}/c/tools/third-party-earlier-releases.txt" \
