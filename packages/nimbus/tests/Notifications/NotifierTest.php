@@ -15,8 +15,10 @@ use Nimbus\Notifications\Notifier;
 use Nimbus\Notifications\OnDemandNotifiable;
 use Nimbus\Notifications\SendNotificationHandler;
 use Nimbus\Notifications\SendNotificationJob;
+use Nimbus\Notifications\SplitsDeliveries;
 use Nimbus\Tests\Notifications\Fixtures\InvoicePaid;
 use Nimbus\Tests\Notifications\Fixtures\RecordingChannel;
+use Nimbus\Tests\Notifications\Fixtures\SplittingChannel;
 use Nimbus\Tests\Notifications\Fixtures\User;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -88,6 +90,43 @@ final class NotifierTest extends TestCase
         self::assertSame(JobRunResult::DeadLettered, $worker->runOne(time()));
         self::assertCount(1, $queue->deadLetters());
         self::assertSame([], $channel->delivered);
+    }
+
+    public function testAChannelThatSplitsDeliveriesGetsOneJobPerPartAndRetriesOnlyTheOneThatFailed(): void
+    {
+        $channel = new SplittingChannel();
+        $channel->failures = ['b' => 1];
+        $sender = new NotificationSender(['split' => $channel, 'recording' => new RecordingChannel()]);
+        $queue = new MemoryJobDispatcher();
+
+        $envelopes = (new Notifier($sender, $queue))->sendLater(new User(1), new InvoicePaid(5, ['split', 'recording']));
+
+        self::assertCount(4, $envelopes);
+        self::assertSame(['split', 'split', 'split', 'recording'], array_map(
+            static fn ($envelope): string => $envelope->job instanceof SendNotificationJob ? $envelope->job->channel : '',
+            $envelopes,
+        ));
+        $worker = new JobWorker($queue, new SendNotificationHandler($sender), retryDelaySeconds: 0);
+        $results = [];
+        while (($result = $worker->runOne(time())) !== JobRunResult::Idle) {
+            $results[] = $result->name;
+        }
+        self::assertSame(['Completed' => 4, 'Retried' => 1], array_count_values($results));
+        $inboxes = array_map(static fn (array $payload): mixed => $payload['inboxes'], $channel->delivered);
+        sort($inboxes);
+        self::assertSame([['a'], ['b'], ['c']], $inboxes);
+        self::assertSame([], $queue->deadLetters());
+    }
+
+    public function testSendDeliversTheWholePayloadOfASplittingChannel(): void
+    {
+        $channel = new SplittingChannel();
+        self::assertInstanceOf(SplitsDeliveries::class, $channel);
+
+        (new Notifier(new NotificationSender(['split' => $channel])))->send(new User(1), new InvoicePaid(5, ['split']));
+
+        self::assertCount(1, $channel->delivered);
+        self::assertSame(['a', 'b', 'c'], $channel->delivered[0]['inboxes']);
     }
 
     public function testSendLaterRequiresADispatcher(): void

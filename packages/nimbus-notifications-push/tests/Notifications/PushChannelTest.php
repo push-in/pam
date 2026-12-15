@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace Nimbus\Tests\Notifications;
 
+use Nimbus\Jobs\JobRunResult;
+use Nimbus\Jobs\JobWorker;
+use Nimbus\Jobs\MemoryJobDispatcher;
+use Nimbus\Notifications\Http\HttpRequest;
 use Nimbus\Notifications\Http\HttpResponse;
 use Nimbus\Notifications\Http\HttpTransportException;
 use Nimbus\Notifications\NotificationDeliveryException;
 use Nimbus\Notifications\NotificationSender;
+use Nimbus\Notifications\Notifier;
 use Nimbus\Notifications\Push\ApnsProvider;
 use Nimbus\Notifications\Push\FcmProvider;
 use Nimbus\Notifications\Push\JsonWebToken;
@@ -15,6 +20,8 @@ use Nimbus\Notifications\Push\PushChannel;
 use Nimbus\Notifications\Push\PushMessage;
 use Nimbus\Notifications\Push\PushOutcome;
 use Nimbus\Notifications\Push\PushTarget;
+use Nimbus\Notifications\SendNotificationHandler;
+use Nimbus\Notifications\SendNotificationJob;
 use Nimbus\Tests\Notifications\Fixtures\FakeHttpClient;
 use Nimbus\Tests\Notifications\Fixtures\InvoicePaid;
 use Nimbus\Tests\Notifications\Fixtures\PushInvoicePaid;
@@ -194,6 +201,81 @@ final class PushChannelTest extends TestCase
         self::assertCount(1, $apnsHttp->requests);
     }
 
+    public function testQueuedPushesGetOneJobPerDeviceSoARetryDoesNotRepeatTheOthers(): void
+    {
+        // Card #777: device b answers 503 once and device gone is unregistered. With one job
+        // for all devices, the retry pushed a and c again and reported gone twice.
+        $failOnce = ['dev-b' => 1];
+        $responses = ['dev-gone' => new HttpResponse(404, [], '{"error":{"details":[{"errorCode":"UNREGISTERED"}]}}')];
+        [$sender, $delivered, $invalid] = self::fcmDevices($failOnce, $responses);
+        $queue = new MemoryJobDispatcher();
+        $user = new User(1, devices: ['fcm:dev-a', 'fcm:dev-b', 'fcm:dev-c', 'fcm:dev-gone']);
+
+        $envelopes = (new Notifier($sender, $queue))->sendLater($user, new PushInvoicePaid(1));
+
+        self::assertCount(4, $envelopes);
+        self::assertSame([['fcm:dev-a'], ['fcm:dev-b'], ['fcm:dev-c'], ['fcm:dev-gone']], array_map(
+            static fn ($envelope): mixed => $envelope->job instanceof SendNotificationJob ? $envelope->job->payload['targets'] : null,
+            $envelopes,
+        ));
+        $ids = array_unique(array_map(static fn ($envelope): mixed => $envelope->job instanceof SendNotificationJob ? $envelope->job->payload['id'] : null, $envelopes));
+        self::assertCount(1, $ids, 'Every part keeps the notification id.');
+        $results = self::drain($queue, $sender);
+        self::assertSame([2 => 4, 3 => 1], array_count_values(array_map(static fn (JobRunResult $result): int => $result->value, $results)));
+        self::assertSame(['dev-a' => 1, 'dev-b' => 1, 'dev-c' => 1], $delivered->getArrayCopy());
+        self::assertSame(['fcm:dev-gone'], $invalid->getArrayCopy());
+        self::assertSame([], $queue->deadLetters());
+    }
+
+    public function testADeviceThatAlwaysFailsReachesTheDeadLetterAlone(): void
+    {
+        [$sender, $delivered] = self::fcmDevices(['dev-b' => PHP_INT_MAX]);
+        $queue = new MemoryJobDispatcher();
+        $user = new User(1, devices: ['fcm:dev-a', 'fcm:dev-b', 'fcm:dev-c']);
+
+        (new Notifier($sender, $queue))->sendLater($user, new PushInvoicePaid(1));
+        $results = self::drain($queue, $sender);
+
+        // maximumAttempts() is 3: dev-b is retried twice, then dead-lettered.
+        self::assertSame([2 => 2, 3 => 2, 4 => 1], array_count_values(array_map(static fn (JobRunResult $result): int => $result->value, $results)));
+        self::assertSame(['dev-a' => 1, 'dev-c' => 1], $delivered->getArrayCopy());
+        self::assertCount(1, $queue->deadLetters());
+        $deadLetter = $queue->deadLetters()[0]->job;
+        self::assertInstanceOf(SendNotificationJob::class, $deadLetter);
+        self::assertSame(['fcm:dev-b'], $deadLetter->payload['targets']);
+    }
+
+    public function testAJobQueuedWithEveryDeviceIsStillDeliveredToAllOfThem(): void
+    {
+        // A job queued by an earlier version, before split(), carries every target.
+        [$sender, $delivered, $invalid] = self::fcmDevices([], ['dev-gone' => new HttpResponse(404, [], '{"error":{"details":[{"errorCode":"UNREGISTERED"}]}}')]);
+        $channel = $sender->get('push');
+        $payload = $channel->prepare(new User(1, devices: ['fcm:dev-a', 'fcm:dev-c', 'fcm:dev-gone']), new PushInvoicePaid(1), 'n-1');
+        self::assertIsArray($payload);
+
+        $outcome = (new SendNotificationHandler($sender))->handle(new SendNotificationJob('push', $payload));
+
+        self::assertSame('Complete', $outcome->name);
+        self::assertSame(['dev-a' => 1, 'dev-c' => 1], $delivered->getArrayCopy());
+        self::assertSame(['fcm:dev-gone'], $invalid->getArrayCopy());
+    }
+
+    public function testSplitKeepsTheMessageAndIdAndLeavesSingleOrInvalidPayloadsAlone(): void
+    {
+        $channel = new PushChannel(new FcmProvider(self::serviceAccount(), new FakeHttpClient()));
+        $payload = $channel->prepare(new User(1, devices: ['fcm:a', 'apns:' . self::APNS_TOKEN]), new PushInvoicePaid(1), 'n-1');
+        self::assertIsArray($payload);
+
+        $parts = $channel->split($payload);
+
+        self::assertSame([
+            ['targets' => ['fcm:a'], 'id' => 'n-1', 'message' => $payload['message']],
+            ['targets' => ['apns:' . self::APNS_TOKEN], 'id' => 'n-1', 'message' => $payload['message']],
+        ], $parts);
+        self::assertSame([$parts[0]], $channel->split($parts[0]));
+        self::assertSame([['targets' => 'fcm:a']], $channel->split(['targets' => 'fcm:a']));
+    }
+
     public function testANotificationWithoutToPushIsNotRenderable(): void
     {
         $channel = new PushChannel(new FcmProvider(self::serviceAccount(), new FakeHttpClient()));
@@ -211,6 +293,60 @@ final class PushChannelTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         PushTarget::parse('gcm:abc');
     }
+
+    /**
+     * A sender whose FCM answers per token: 503 while `$failures[token]` lasts, then
+     * `$responses[token]` or 200. Returns the sender, the 200 answers per token and the
+     * tokens reported to `onInvalidToken`.
+     *
+     * @param array<string, int> $failures
+     * @param array<string, HttpResponse> $responses
+     * @return array{NotificationSender, \ArrayObject<string, int>, \ArrayObject<int, string>}
+     */
+    private static function fcmDevices(array $failures, array $responses = []): array
+    {
+        /** @var \ArrayObject<string, int> $delivered */
+        $delivered = new \ArrayObject();
+        $answer = static function (HttpRequest $request) use (&$failures, $responses, $delivered): HttpResponse {
+            if (str_contains($request->url, 'oauth2')) {
+                return new HttpResponse(200, [], '{"access_token":"t","expires_in":3599}');
+            }
+            $body = json_decode($request->body, true);
+            $token = is_array($body) && is_array($body['message'] ?? null) ? (string) ($body['message']['token'] ?? '') : '';
+            if (($failures[$token] ?? 0) > 0) {
+                $failures[$token]--;
+                return new HttpResponse(503, [], '{"error":{"status":"UNAVAILABLE"}}');
+            }
+            if (isset($responses[$token])) {
+                return $responses[$token];
+            }
+            $delivered[$token] = ($delivered[$token] ?? 0) + 1;
+            return new HttpResponse(200, [], '{"name":"projects/demo/messages/1"}');
+        };
+        $http = new FakeHttpClient(array_fill(0, 64, $answer));
+        /** @var \ArrayObject<int, string> $invalid */
+        $invalid = new \ArrayObject();
+        $channel = new PushChannel(
+            new FcmProvider(self::serviceAccount(), $http),
+            onInvalidToken: static function (PushTarget $target) use ($invalid): void {
+                $invalid->append($target->toString());
+            },
+        );
+        return [new NotificationSender(['push' => $channel]), $delivered, $invalid];
+    }
+
+    /** @return list<JobRunResult> */
+    private static function drain(MemoryJobDispatcher $queue, NotificationSender $sender): array
+    {
+        $worker = new JobWorker($queue, new SendNotificationHandler($sender), retryDelaySeconds: 0);
+        $results = [];
+        while (($result = $worker->runOne(time())) !== JobRunResult::Idle) {
+            $results[] = $result;
+            self::assertLessThan(20, count($results), 'The queue drains.');
+        }
+        return $results;
+    }
+
 
     /** @return array<string, string> */
     private static function serviceAccount(): array

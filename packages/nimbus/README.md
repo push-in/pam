@@ -888,7 +888,7 @@ $sender = new NotificationSender([
 $notifier = new Notifier($sender, $queue);
 
 $notifier->send($user, new InvoicePaid($invoice));       // now
-$notifier->sendLater($users, new InvoicePaid($invoice)); // one job per user and channel
+$notifier->sendLater($users, new InvoicePaid($invoice)); // one job per user and channel (per device for push)
 ```
 
 Register `SendNotificationJob` in your `JobCodec` and run `SendNotificationHandler`
@@ -896,7 +896,10 @@ in a `JobWorker`. Channels render the notification when it is queued, so the job
 payload is plain JSON and the worker never reloads the notifiable. Retryable
 failures (timeouts, HTTP 408/429/5xx, SMTP errors) return `JobOutcome::Retry`;
 permanent ones (other 4xx, invalid addresses) are dead-lettered. Override
-`maximumAttempts()` and `delaySeconds()` on the notification to tune them.
+`maximumAttempts()` and `delaySeconds()` on the notification to tune them. A
+channel whose payload holds independent deliveries implements `SplitsDeliveries`:
+`sendLater()` queues one job per part, so a retry or a dead letter repeats only
+the part that failed (the push channel splits per device).
 
 - **Mail** uses `symfony/mailer` (`composer require symfony/mailer`).
   `MailChannel::fromEnvironment()` reads `MAILER_DSN`, or `MAIL_MAILER` as a DSN

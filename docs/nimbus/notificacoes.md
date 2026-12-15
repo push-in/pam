@@ -94,10 +94,10 @@ $sender = new NotificationSender([
 $notifier = new Notifier($sender, $queue);
 
 $notifier->send($user, new InvoicePaid($invoice));        // agora
-$notifier->sendLater($users, new InvoicePaid($invoice));  // um job por usuário e canal
+$notifier->sendLater($users, new InvoicePaid($invoice));  // um job por usuário e canal (por aparelho no push)
 ```
 
-Para `sendLater()`, registre `SendNotificationJob` no `JobCodec` e rode `SendNotificationHandler` num `JobWorker` ([Filas](./filas.md)). Os canais renderizam a notificação na hora de enfileirar, então o payload do job é JSON simples e o worker não recarrega o destinatário. Falhas temporárias (timeout, HTTP 408/429/5xx, erro SMTP) voltam como `JobOutcome::Retry`; falhas permanentes (outros 4xx, endereço inválido) vão para dead-letter. Sobrescreva `maximumAttempts()` e `delaySeconds()` na notificação para ajustar.
+Para `sendLater()`, registre `SendNotificationJob` no `JobCodec` e rode `SendNotificationHandler` num `JobWorker` ([Filas](./filas.md)). Os canais renderizam a notificação na hora de enfileirar, então o payload do job é JSON simples e o worker não recarrega o destinatário. Falhas temporárias (timeout, HTTP 408/429/5xx, erro SMTP) voltam como `JobOutcome::Retry`; falhas permanentes (outros 4xx, endereço inválido) vão para dead-letter. Sobrescreva `maximumAttempts()` e `delaySeconds()` na notificação para ajustar. Um canal cujo payload reúne entregas independentes implementa `SplitsDeliveries`: o `sendLater()` enfileira um job por parte, e a nova tentativa ou o dead-letter repetem só a parte que falhou. O canal `push` divide por aparelho.
 
 ## Canais
 

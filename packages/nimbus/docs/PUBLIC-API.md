@@ -219,6 +219,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Notifications\OnDemandNotifiable`](#nimbusnotificationsondemandnotifiable)
 - [`Nimbus\Notifications\SendNotificationHandler`](#nimbusnotificationssendnotificationhandler)
 - [`Nimbus\Notifications\SendNotificationJob`](#nimbusnotificationssendnotificationjob)
+- [`Nimbus\Notifications\SplitsDeliveries`](#nimbusnotificationssplitsdeliveries)
 - [`Nimbus\Observability\RequestObservation`](#nimbusobservabilityrequestobservation)
 - [`Nimbus\Observability\RequestObserver`](#nimbusobservabilityrequestobserver)
 - [`Nimbus\Pagination\Page`](#nimbuspaginationpage)
@@ -3583,6 +3584,16 @@ final readonly class Nimbus\Notifications\SendNotificationJob implements Nimbus\
 - `public static fromJobPayload(array $payload): self`
 - `public static jobName(): string`
 - `public toJobPayload(): array`
+
+## `Nimbus\Notifications\SplitsDeliveries`
+
+```php
+abstract interface Nimbus\Notifications\SplitsDeliveries
+```
+
+### Methods
+
+- `public split(array $payload): array`
 
 ## `Nimbus\Observability\RequestObservation`
 
