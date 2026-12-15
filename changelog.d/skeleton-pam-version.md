@@ -4,3 +4,5 @@
   the chart pulled the `nimbus-skeleton:2.2.26` image unless `image.tag` was set. CI now fails
   while either default differs from `PAMC_VERSION`, so the version pull request moves them with
   every release.
+- The Nimbus skeleton image sets `PAM_OPCACHE_FILE_CACHE=0`, so its `pam -r` health check works
+  with a read-only root filesystem.
