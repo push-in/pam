@@ -16,7 +16,7 @@ final class LegacyJwtIdentifiers
 {
     /**
      * Order `n` of each ECDSA curve: `r || s` and `r || n - s` both verify, and firebase/php-jwt
-     * also accepts `r` and `s` with extra leading zero bytes.
+     * before 7.3 also accepts `r` and `s` with extra leading zero bytes or a trailing byte.
      */
     private const array ECDSA_ORDERS = [
         'ES256' => 'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551',

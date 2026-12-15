@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Nimbus\Tests\Auth;
 
 use Firebase\JWT\JWT;
+use Firebase\JWT\Key;
+use Firebase\JWT\SignatureInvalidException;
 use Nimbus\Auth\JwtAuthenticator;
 use Nimbus\Auth\JwtCodec;
 use Nimbus\Auth\MemoryTokenRevocationStore;
@@ -139,10 +141,13 @@ final class JwtCodecTest extends TestCase
             $complement = self::withComplementS($token, $algorithm);
             self::assertNotSame($token, $complement);
             self::assertSame($identifier, $verifier->verify($complement)?->tokenIdentifier, "{$algorithm} with s = n - s");
+            // firebase/php-jwt 7.3 refuses an R || S of the wrong length; 7.2 and earlier trim and
+            // split it. Either way the variant never gets an identifier of its own.
+            $lengthVariant = self::refusesWrongSignatureLength() ? null : $identifier;
             $zeros = self::withZeroPaddedHalves($token);
-            self::assertSame($identifier, $verifier->verify($zeros)?->tokenIdentifier, "{$algorithm} with zero-padded r and s");
+            self::assertSame($lengthVariant, $verifier->verify($zeros)?->tokenIdentifier, "{$algorithm} with zero-padded r and s");
             $trailing = self::withTrailingByte($token);
-            self::assertSame($identifier, $verifier->verify($trailing)?->tokenIdentifier, "{$algorithm} with a trailing byte");
+            self::assertSame($lengthVariant, $verifier->verify($trailing)?->tokenIdentifier, "{$algorithm} with a trailing byte");
         }
     }
 
@@ -187,17 +192,23 @@ final class JwtCodecTest extends TestCase
             $ecdsa = new JwtAuthenticator($verifier, $revocations);
             $token = self::withoutJti($private, $algorithm);
             $complement = self::withComplementS($token, $algorithm);
-            $variants = [
-                $token,
-                $complement,
-                self::withZeroPaddedHalves($token),
-                self::withZeroPaddedHalves($complement),
-                self::withTrailingByte($token),
-            ];
+            $variants = [$token, $complement];
             if ($algorithm === 'ES256') {
                 // 64 bytes leave 2 padding bits in the last character; 96 bytes (ES384) leave none.
                 $variants[] = self::withPaddingBits($token);
                 $variants[] = self::withPaddingBits($complement);
+            }
+            $lengthVariants = [
+                self::withZeroPaddedHalves($token),
+                self::withZeroPaddedHalves($complement),
+                self::withTrailingByte($token),
+            ];
+            if (self::refusesWrongSignatureLength()) {
+                foreach ($lengthVariants as $index => $variant) {
+                    self::assertNull($ecdsa->authenticate(self::bearer($variant)), "{$algorithm} length variant {$index}");
+                }
+            } else {
+                array_push($variants, ...$lengthVariants);
             }
             foreach ($variants as $index => $variant) {
                 self::assertNotNull($ecdsa->authenticate(self::bearer($variant)), "{$algorithm} variant {$index} before");
@@ -231,6 +242,25 @@ final class JwtCodecTest extends TestCase
     {
         $claims = ['iss' => 'iss', 'aud' => 'aud', 'sub' => $subject, 'exp' => time() + 600, 'scope' => 'orders:read'];
         return JWT::encode($claims, $key, $algorithm, 'primary');
+    }
+
+    /**
+     * Whether the installed firebase/php-jwt refuses an ECDSA signature that is not exactly R || S
+     * (7.3 and later) instead of trimming leading zeros and ignoring trailing bytes.
+     */
+    private static function refusesWrongSignatureLength(): bool
+    {
+        static $refuses = null;
+        if ($refuses === null) {
+            [$private, $public] = self::keyPair(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+            try {
+                JWT::decode(self::withTrailingByte(JWT::encode(['sub' => 'probe'], $private, 'ES256')), new Key($public, 'ES256'));
+                $refuses = false;
+            } catch (SignatureInvalidException) {
+                $refuses = true;
+            }
+        }
+        return $refuses;
     }
 
     /** The same signature with the unused low bits of its last base64url character set. */
