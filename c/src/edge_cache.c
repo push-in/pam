@@ -991,7 +991,7 @@ int edge_publish_invalidations(const char *path, const edge_purge *purges, size_
     if (fstat(fd, &st) == 0 && st.st_size > INVALIDATION_LOG_MAX_BYTES) {
         char rotated[4200];
         snprintf(rotated, sizeof rotated, "%s.rotate-%d", path, (int) getpid());
-        char *dot = NULL;
+        const char *dot = NULL;
         /* Rust's with_extension: replace the extension of the file name */
         const char *base = strrchr(path, '/');
         base = base != NULL ? base + 1 : path;
