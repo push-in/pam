@@ -1,3 +1,6 @@
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -275,6 +278,59 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
             workflow.count("certification-runtime-distribution-macos-"), 2
         )
 
+
+    def test_packaged_native_sdk_carries_no_vcs_metadata_or_build_output(self) -> None:
+        # Card #736: the macOS archive shipped share/pam/native/.git (25 MB of
+        # every v2.2.38 macOS tarball); the Linux one left it out. Both copies
+        # exclude it and fail closed through scripts/check-native-tree.sh.
+        linux = (ROOT / "scripts/package-runtime.sh").read_text(encoding="utf-8")
+        macos = (ROOT / "scripts/package-runtime-macos.sh").read_text(encoding="utf-8")
+        copy_end = '    tar -C "${package_root}/share/pam/native" -xf -\n'
+        for script, check in (
+            (linux, '"${repository_root}/scripts/check-native-tree.sh" "${package_root}/share/pam/native"\n'),
+            (macos, 'scripts/check-native-tree.sh "${package_root}/share/pam/native"\n'),
+        ):
+            excluded = "    --exclude='./.git' \\\n    -C pam-native -cf - . |\n" + copy_end
+            self.assertTrue(excluded in script, "the copy must leave ./.git out")
+            self.assertTrue(copy_end + check in script, "the copy must be checked right after it")
+        # A build-* exclusion on macOS would also drop scripts/build-ios-engine.sh,
+        # which `pam mobile` tells macOS users to run from share/pam/native.
+        self.assertNotIn("--exclude='*/build-*'", macos)
+
+        check = ROOT / "scripts/check-native-tree.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            native = Path(temporary) / "native"
+            (native / "scripts").mkdir(parents=True)
+            (native / "scripts/build-ios-engine.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (native / "docs").mkdir()
+            (native / "docs/build-hygiene.md").write_text("# Build\n", encoding="utf-8")
+            (native / ".gitignore").write_text("build/\n", encoding="utf-8")
+            (native / ".github").mkdir()
+
+            def run() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [str(check), str(native)], capture_output=True, text=True, check=False
+                )
+
+            clean = run()
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertEqual(clean.stderr, "")
+
+            for planted in (".git/objects", "plugins/kit/.git", "engine/build-ios", "android/app/build"):
+                path = native / planted
+                if planted.endswith("/.git"):
+                    path.parent.mkdir(parents=True)
+                    path.write_text("gitdir: /elsewhere\n", encoding="utf-8")
+                else:
+                    path.mkdir(parents=True)
+                result = run()
+                self.assertEqual(result.returncode, 65, planted)
+                self.assertIn(planted.removesuffix("/objects"), result.stderr)
+                top = native / planted.split("/")[0]
+                subprocess.run(["rm", "-rf", "--", str(top)], check=True)
+            self.assertEqual(run().returncode, 0)
+
+        self.assertTrue(os.access(check, os.X_OK))
 
 if __name__ == "__main__":
     unittest.main()
