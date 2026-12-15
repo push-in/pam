@@ -202,6 +202,17 @@ if [[ ${php_version} == 8.4.* ]]; then
     opcache_enabled=no
 fi
 
+# PHP 8.6 changed two configure switches of the embed build: Libtool 2.5
+# refuses the old --with-pic ("obsolete, use --enable-pic"), and the embed SAPI
+# now links the CLI objects into libphp (do_php_cli()), so --enable-embed
+# refuses --disable-cli. 8.4 and 8.5 keep their switches.
+pic_options=(--enable-pic)
+cli_options=()
+if [[ ${php_version} == 8.4.* || ${php_version} == 8.5.* ]]; then
+    pic_options=(--with-pic)
+    cli_options=(--disable-cli)
+fi
+
 # tvOS runs no other process: fork, exec and posix_spawn are not even declared
 # as available. PHP keeps compiling its process functions; on tvOS they fail
 # with ENOTSUP, like a sandbox refusing them.
@@ -265,9 +276,9 @@ build_php_slice() {
             --build="$(uname -m)-apple-darwin" \
             --host="${host}" \
             --prefix="${install}" \
-            --with-pic \
+            "${pic_options[@]}" \
             --enable-embed=static \
-            --disable-cli --disable-cgi --disable-phpdbg --disable-fpm --disable-all \
+            ${cli_options[@]+"${cli_options[@]}"} --disable-cgi --disable-phpdbg --disable-fpm --disable-all \
             --enable-ctype --enable-filter --enable-session --enable-tokenizer --enable-phar \
             --without-pear --without-iconv --without-libxml --without-openssl \
             --without-zlib --without-curl --without-sqlite3 --without-pdo-sqlite \
@@ -430,7 +441,7 @@ build_macos_embed_sdk() {
         "${source_root}/configure" \
             --prefix="${install}" \
             --enable-embed=shared \
-            --disable-cli --disable-cgi --disable-phpdbg --disable-fpm --disable-all \
+            ${cli_options[@]+"${cli_options[@]}"} --disable-cgi --disable-phpdbg --disable-fpm --disable-all \
             --enable-ctype --enable-filter --enable-session --enable-tokenizer --enable-phar \
             --enable-mbstring --disable-mbregex --enable-fileinfo --enable-posix --enable-pcntl --enable-sockets \
             --enable-bcmath --enable-calendar --enable-exif --enable-ftp \

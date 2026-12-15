@@ -77,6 +77,16 @@ else
     # host library with ~600 KB of zeros.
     opcache_options+=(--disable-opcache-jit --disable-huge-code-pages)
 fi
+# PHP 8.6 changed two configure switches of the embed build: Libtool 2.5
+# refuses the old --with-pic ("obsolete, use --enable-pic"), and the embed SAPI
+# now links the CLI objects into libphp (do_php_cli()), so --enable-embed
+# refuses --disable-cli. 8.4 and 8.5 keep their switches.
+pic_options=(--enable-pic)
+cli_options=()
+if [[ "${PHP_VERSION}" == 8.4.* || "${PHP_VERSION}" == 8.5.* ]]; then
+    pic_options=(--with-pic)
+    cli_options=(--disable-cli)
+fi
 
 if [[ -z "${ANDROID_SDK}" ]]; then
     echo "ANDROID_HOME must point to an Android SDK installation." >&2
@@ -136,9 +146,9 @@ build_abi() {
             --build=x86_64-pc-linux-gnu \
             --host="${host}" \
             --prefix="${install}" \
-            --with-pic \
+            "${pic_options[@]}" \
             --enable-embed=static \
-            --disable-cli \
+            ${cli_options[@]+"${cli_options[@]}"} \
             --disable-cgi \
             --disable-phpdbg \
             --disable-fpm \
