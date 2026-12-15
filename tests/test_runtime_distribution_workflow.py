@@ -1,8 +1,34 @@
+import re
+import tempfile
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def stale_release_defaults(root: Path) -> list[str]:
+    """Defaults that must name the PAM release in c/src/pamc.h, but do not.
+
+    The skeleton's Dockerfile and the Helm chart install whatever PAM release
+    they name when the user passes no override, so a stale default ships a
+    runtime without the security fixes of every release since.
+    """
+    pamc = (root / "c/src/pamc.h").read_text(encoding="utf-8")
+    version = re.search(r'^#define PAMC_VERSION "([^"]+)"$', pamc, re.MULTILINE)
+    if version is None:
+        return ["c/src/pamc.h: no PAMC_VERSION"]
+    expected = version.group(1)
+    defaults = (
+        ("packages/skeleton/Dockerfile", r"^ARG PAM_VERSION=(\S*)$", f"v{expected}"),
+        ("deploy/helm/nimbus/Chart.yaml", r'^appVersion: "([^"]*)"$', expected),
+    )
+    stale = []
+    for name, pattern, wanted in defaults:
+        found = re.findall(pattern, (root / name).read_text(encoding="utf-8"), re.MULTILINE)
+        if found != [wanted]:
+            stale.append(f"{name}: {found or 'no default'}, expected {wanted}")
+    return stale
 
 
 class RuntimeDistributionWorkflowTest(unittest.TestCase):
@@ -22,6 +48,31 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("composer_child_version", workflow)
         self.assertIn('test "${composer_child_version}" = "${embedded_version}"', workflow)
+
+    def test_image_and_chart_default_to_the_current_release(self) -> None:
+        # RELEASE.md: the version pull request moves both defaults with PAMC_VERSION.
+        self.assertEqual(stale_release_defaults(ROOT), [])
+
+        with tempfile.TemporaryDirectory(prefix="pam-release-defaults-") as directory:
+            copy = Path(directory)
+            for name in ("c/src/pamc.h", "packages/skeleton/Dockerfile", "deploy/helm/nimbus/Chart.yaml"):
+                (copy / name).parent.mkdir(parents=True, exist_ok=True)
+                (copy / name).write_text((ROOT / name).read_text(encoding="utf-8"), encoding="utf-8")
+            pamc = copy / "c/src/pamc.h"
+            pamc.write_text(
+                re.sub(r'(#define PAMC_VERSION ")[^"]+"', r'\g<1>97.0.0"', pamc.read_text(encoding="utf-8")),
+                encoding="utf-8",
+            )
+            stale = stale_release_defaults(copy)
+            self.assertEqual(len(stale), 2, stale)
+            self.assertIn("packages/skeleton/Dockerfile", stale[0])
+            self.assertIn("expected v97.0.0", stale[0])
+            self.assertIn("expected 97.0.0", stale[1])
+
+            # A second, unpinned ARG line must not pass for the pinned one.
+            dockerfile = copy / "packages/skeleton/Dockerfile"
+            dockerfile.write_text("ARG PAM_VERSION=v97.0.0\nARG PAM_VERSION=v1.0.0\n", encoding="utf-8")
+            self.assertTrue(any("Dockerfile" in line for line in stale_release_defaults(copy)))
 
     def test_clean_host_workflow_is_signed_bounded_and_fail_closed(self) -> None:
         workflow = (ROOT / ".github/workflows/runtime-distribution.yml").read_text(
