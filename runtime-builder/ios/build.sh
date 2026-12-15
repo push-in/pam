@@ -120,11 +120,11 @@ source_root=${build_root}/php-${php_version}
 destination=${pam_root}/runtime/ios/${runtime_id}
 mkdir -p "${destination}"
 
-openssl_version=3.5.9
+openssl_version=3.5.10
 openssl_url=https://github.com/openssl/openssl/releases/download/openssl-${openssl_version}/openssl-${openssl_version}.tar.gz
 # The same tarball (same SHA-256), served by openssl.org.
 openssl_fallback_url=https://www.openssl.org/source/openssl-${openssl_version}.tar.gz
-openssl_sha256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+openssl_sha256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 openssl_source_root=
 macos_openssl_install=
 
@@ -164,11 +164,11 @@ build_macos_openssl() {
 
 # libsodium for ext/sodium on macOS: the C CLI signs and verifies Ed25519
 # distribution evidence with it, as on Linux.
-sodium_version=1.0.20
+sodium_version=1.0.22
 sodium_url=https://github.com/jedisct1/libsodium/releases/download/${sodium_version}-RELEASE/libsodium-${sodium_version}.tar.gz
 # The same tarball (same SHA-256), served by libsodium.org.
 sodium_fallback_url=https://download.libsodium.org/libsodium/releases/libsodium-${sodium_version}.tar.gz
-sodium_sha256=ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07cb3a18cc18d30ce19
+sodium_sha256=adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349
 macos_sodium_install=
 
 build_macos_sodium() {
