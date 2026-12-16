@@ -6,5 +6,7 @@ $ pam init app --template desktop --name Pushin One --no-install
   Directory    app
   Next         cd app && pam composer install && pam desktop init && pam desktop dev
 exit 0
+app/AGENTS.md - 2cf0a8aa2c43e642445b43eab048dde1
+app/CLAUDE.md - 5c27369b226fcf2be8a6cfe52224e767
 app/composer.json - 5c9acc01d7f940f886bc3451f711026c
 app/pam.json - c77ac9240067ea8a2f5810342374cf9b

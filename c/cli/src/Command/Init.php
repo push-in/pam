@@ -138,6 +138,7 @@ final class Init implements Command
             default => Scaffold::api($directory, $options->socket),
         };
         Scaffold::writeProjectManifest($directory, $options->template, $options);
+        Scaffold::agentGuide($directory, $options->template);
         if (!$options->install) {
             return;
         }

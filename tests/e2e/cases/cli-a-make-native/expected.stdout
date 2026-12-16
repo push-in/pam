@@ -14,6 +14,8 @@ exit 70
 app/.gitignore - 55782d776723780259c652bb0b219646
 app/.vscode/
 app/.vscode/settings.json - abe5f051fb808508de1c431317343c81
+app/AGENTS.md - e426b4fc3d81758a74087737f4183744
+app/CLAUDE.md - 5c27369b226fcf2be8a6cfe52224e767
 app/composer.json - bbab609df11d1d0aefb318516e5ba5b7
 app/index.php - 4ab2e6ef20e88775a168436756750211
 app/pam-native.json - 9a83fe4ccc594426a82bae760542a9ad

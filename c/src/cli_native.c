@@ -1047,7 +1047,8 @@ static bool any_name(const jn *require, bool (*test)(const char *))
 
 static bool name_native(const char *name) { return strstr(name, "pam-native") != NULL; }
 static bool name_desktop(const char *name) { return strcmp(name, "pushinbr/pam-desktop") == 0 || strstr(name, "pam/desktop") != NULL; }
-static bool name_api(const char *name) { return strncmp(name, "pam/", 4) == 0; }
+/* pushinbr/nimbus: a Nimbus application without pam.json (composer create-project pushinbr/nimbus-skeleton). */
+static bool name_api(const char *name) { return strncmp(name, "pam/", 4) == 0 || strcmp(name, "pushinbr/nimbus") == 0; }
 
 /* Project::composerKind */
 static int composer_kind(const char *directory)
