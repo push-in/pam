@@ -314,11 +314,11 @@ final class Scaffold
             'version' => '0.1.0',
         ];
         if ($template === Options::MOBILE || $template === Options::MOBILE_UI) {
-            $manifest['native'] = [
-                'applicationId' => $options->applicationId,
-                'starter' => $options->starter ?? 1,
-                'platforms' => $options->platforms,
-            ];
+            $manifest['native'] = ['applicationId' => $options->applicationId];
+            if ($template === Options::MOBILE_UI) {
+                $manifest['native']['starter'] = $options->starter ?? 1;
+            }
+            $manifest['native']['platforms'] = $options->platforms;
         }
         if ($template === Options::PRODUCT) {
             $manifest['workspace'] = [

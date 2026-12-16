@@ -85,6 +85,11 @@ final class Init implements Command
                 : [Options::API, $options->socket];
         }
         $template = $options->template;
+        // Only the official UI builds a starter (the product's native app is one); anywhere
+        // else the choice would be dropped without a word.
+        if ($options->starter !== null && !Options::usesStarter($template)) {
+            throw new Fail('--starter applies to --template native-ui or product');
+        }
         if (in_array($template, [Options::MOBILE, Options::MOBILE_UI, Options::PRODUCT], true)) {
             $this->configureMobile($options, $interactive, $io);
         }
@@ -227,7 +232,7 @@ final class Init implements Command
         if (!Options::validApplicationId($options->applicationId)) {
             throw new Fail('application ID must contain at least two dot-separated lowercase identifier segments');
         }
-        if ($options->starter === null) {
+        if ($options->starter === null && Options::usesStarter($options->template)) {
             if ($interactive) {
                 $choice = self::prompt($io, 'Starter: 1 Blank, 2 Tabs, 3 Auth, 4 E-commerce, 5 Chat, 6 Showcase', '1');
                 if (!in_array($choice, ['1', '2', '3', '4', '5', '6'], true)) {
