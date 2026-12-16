@@ -9,6 +9,36 @@ structure, one routes file, the Arcano ORM, and persistent PAM workers.
 [Architecture](docs/ARCHITECTURE.md) ·
 [Report an issue](https://github.com/push-in/pam/issues)**
 
+**Contents:** [Start here](#start-here) ·
+[Core and packages](#core-and-packages) ·
+[Arcano ORM (optional)](#arcano-orm-optional) ·
+[Route groups](#route-groups) ·
+[Container lifetimes](#container-lifetimes) ·
+[Typed configuration](#typed-configuration) ·
+[Validation and resources](#validation-and-resources) ·
+[Quality gate](#quality-gate) ·
+[Distributed rate limiting](#distributed-rate-limiting) ·
+[Signed bearer tokens](#signed-bearer-tokens) ·
+[API authentication](#api-authentication) ·
+[File storage](#file-storage) ·
+[Production building blocks](#production-building-blocks) ·
+[Queues and the scheduler](#queues-and-the-scheduler) ·
+[Web: sessions, CSRF, views and translation (optional)](#web-sessions-csrf-views-and-translation-optional) ·
+[Notifications](#notifications) ·
+[HTTP client](#http-client) ·
+[Events, queued listeners and broadcasting](#events-queued-listeners-and-broadcasting) ·
+[Cache and tags](#cache-and-tags) ·
+[Tinker](#tinker) ·
+[Debug panel](#debug-panel) ·
+[Request lifecycle observers](#request-lifecycle-observers) ·
+[OpenAPI and generated clients](#openapi-and-generated-clients) ·
+[In-memory testing](#in-memory-testing) ·
+[Recommended PAM workflow](#recommended-pam-workflow) ·
+[API guide](#api-guide) ·
+[Production checklist](#production-checklist) ·
+[Troubleshooting](#troubleshooting) ·
+[Documentation and support](#documentation-and-support)
+
 ## Start here
 
 Nimbus is a Composer package for the PAM runtime; it is not a standalone
@@ -45,6 +75,13 @@ $app = new Nimbus\App();
 $app->routes(__DIR__ . '/routes.php');
 $app->listen(3000);
 ```
+
+For a complete application to start from, with these two files,
+controllers, migrations and tests, create one from the skeleton:
+`pam composer create-project pushinbr/nimbus-skeleton my-api`
+(`pam init my-api --template api` creates a smaller starter). Its
+[README](https://github.com/push-in/pam/blob/main/packages/skeleton/README.md)
+lists the commands to install, migrate and run it.
 
 ## Core and packages
 
