@@ -57,6 +57,8 @@ addresses it checked. A refusal is permanent: `Webhook destination is not a publ
 To deliver to services on your own network, opt out. This is unsafe when users choose the URL:
 
 ```php
+use Nimbus\Notifications\Webhook\WebhookChannel;
+
 new WebhookChannel((string) getenv('WEBHOOK_SECRET'), allowPrivateNetworks: true);
 ```
 

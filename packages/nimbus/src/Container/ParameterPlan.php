@@ -53,11 +53,21 @@ final readonly class ParameterPlan
                 $hasDefault,
                 is_object($default) ? null : $default,
                 $parameter->allowsNull(),
-                $parameter->getDeclaringFunction()->getName(),
+                self::functionName($parameter),
                 is_object($default) ? $parameter : null,
                 $scalar,
             );
         }
         return $plans;
+    }
+
+    /** `Class::method` for a method, so a resolution error names the class it was building. */
+    private static function functionName(\ReflectionParameter $parameter): string
+    {
+        $function = $parameter->getDeclaringFunction();
+        $class = $parameter->getDeclaringClass();
+        return $class !== null && !$function->isClosure()
+            ? $class->getName() . '::' . $function->getName()
+            : $function->getName();
     }
 }
