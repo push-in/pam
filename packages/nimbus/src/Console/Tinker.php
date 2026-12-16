@@ -67,17 +67,34 @@ final class Tinker
         return $scope;
     }
 
+    /**
+     * The PsySH configuration of the shell.
+     *
+     * PsySH forks a child for its input loop when pcntl and posix exist, and the child
+     * calls cli_set_process_title(), which only the `cli` SAPI defines. PAM runs PHP
+     * through the `embed` SAPI with pcntl and posix, so the fork died before the first
+     * prompt with "Call to undefined function cli_set_process_title()". Without that
+     * function the shell runs in-process; elsewhere PsySH keeps its own default.
+     */
+    public static function configuration(App $app, bool $interactive = true): Configuration
+    {
+        $options = [
+            'updateCheck' => 'never',
+            'startupMessage' => 'Nimbus tinker: $app, $container' . ($app->container()->has(ArcanoManager::class) ? ', $arcano, $orm' : '') . '.',
+            'interactiveMode' => $interactive ? Configuration::INTERACTIVE_MODE_AUTO : Configuration::INTERACTIVE_MODE_DISABLED,
+        ];
+        if (!\function_exists('cli_set_process_title')) {
+            $options['usePcntl'] = false;
+        }
+        return new Configuration($options);
+    }
+
     public static function shell(App $app, bool $interactive = true): Shell
     {
         if (!class_exists(Shell::class)) {
             throw new \LogicException('nimbus tinker requires psy/psysh: composer require --dev psy/psysh.');
         }
-        $configuration = new Configuration([
-            'updateCheck' => 'never',
-            'startupMessage' => 'Nimbus tinker: $app, $container' . ($app->container()->has(ArcanoManager::class) ? ', $arcano, $orm' : '') . '.',
-            'interactiveMode' => $interactive ? Configuration::INTERACTIVE_MODE_AUTO : Configuration::INTERACTIVE_MODE_DISABLED,
-        ]);
-        $shell = new Shell($configuration);
+        $shell = new Shell(self::configuration($app, $interactive));
         if (!$interactive) {
             $shell->setOutput(new \Symfony\Component\Console\Output\BufferedOutput());
         }
