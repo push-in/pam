@@ -4,7 +4,15 @@ All notable changes to `pushinbr/nimbus-profiler` are documented here. The packa
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
-## Unreleased
+## 0.8.4 - 2026-12-16
+
+### Fixed
+
+- The README's "Start here" imports `Nimbus\Profiler\DebugPanel` (copied as it was, it stopped
+  every worker at boot with `Class "DebugPanel" not found`) and lists the three conditions the
+  panel needs: a development `APP_ENV`/`PAM_ENV` (otherwise `register()` returns `null`), a bound
+  `Nimbus\Auth\Authenticator` (otherwise 403) and the `viewDebugPanel` ability, with a link to
+  the panel's documentation.
 
 ## 0.8.3 - 2026-12-10
 
