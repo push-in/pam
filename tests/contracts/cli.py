@@ -555,6 +555,100 @@ def artisan_scripts_run_with_cli_identity(context):
 
 
 @test
+def answers_php_cli_engine_information_flags(context):
+    # #528: IDEs and tools probe the interpreter with -v, -m, -i and --ini.
+    banner = re.compile(r"^PHP 8\.\d+\.\d+ \(cli\) \(built: [^)]+\) \((NTS|ZTS)[^)]*\)$")
+    code, stdout, stderr = run_pam(["-v"])
+    _ok(code, stdout, stderr, "-v")
+    lines = text(stdout).splitlines()
+    ensure(lines and banner.match(lines[0]), "-v first line: %r" % lines[:1])
+    ensure(any(line.startswith("Zend Engine v") for line in lines), "-v: %r" % lines)
+    _, stdout, _ = run_pam(["--version"])
+    ensure(text(stdout).startswith("pam "), "pam --version must stay the PAM version: %r" % text(stdout))
+
+    code, stdout, stderr = run_pam(["-m"])
+    _ok(code, stdout, stderr, "-m")
+    modules = text(stdout).splitlines()
+    ensure(modules[:1] == ["[PHP Modules]"] and "[Zend Modules]" in modules, "-m sections: %r" % modules)
+    php_modules = modules[1:modules.index("[Zend Modules]") - 1]
+    for name in ("Core", "json", "standard"):
+        ensure(name in php_modules, "-m lacks %s: %r" % (name, php_modules))
+    eq(php_modules, sorted(php_modules, key=str.lower), "-m order")
+    eq(modules[modules.index("[Zend Modules]") - 1], "", "-m blank line before [Zend Modules]")
+
+    code, stdout, stderr = run_pam(["-i"])
+    _ok(code, stdout, stderr, "-i")
+    ensure("\nPHP Version => " in text(stdout) and "<html" not in text(stdout), "-i: %r" % text(stdout)[:200])
+
+    ini = _temp_dir(context, "engine-flags.ini")
+    _write(ini, "precision=7\n")
+    code, stdout, stderr = run_pam(["--ini"], env={"PHPRC": ini})
+    _ok(code, stdout, stderr, "--ini")
+    lines = text(stdout).splitlines()
+    eq(lines[1] if len(lines) > 1 else None, 'Loaded Configuration File:         "%s"' % os.path.realpath(ini), "--ini")
+    code, stdout, stderr = run_pam(["-n", "--ini"])
+    _ok(code, stdout, stderr, "-n --ini")
+    lines = text(stdout).splitlines()
+    ensure(lines[0].startswith("Configuration File (php.ini) Path: "), "-n --ini: %r" % lines)
+    eq(lines[1:], ["Loaded Configuration File:         (none)", "Scan for additional .ini files in: (none)",
+                   "Additional .ini files parsed:      (none)"], "-n --ini")
+
+
+@test
+def answers_version_like_php_cli_when_called_as_php(context):
+    banner = re.compile(r"^PHP 8\.\d+\.\d+ \(cli\) ")
+    # the install's bin/php launcher exports the marker ...
+    code, stdout, stderr = run_pam(["--version"], env={"PAM_AS_PHP": "1"})
+    _ok(code, stdout, stderr, "PAM_AS_PHP=1 --version")
+    ensure(banner.match(text(stdout)), "PAM_AS_PHP=1 --version: %r" % text(stdout)[:120])
+    # ... which the script and the processes it starts do not inherit
+    code, stdout, stderr = run_pam(
+        ["-r", "var_export(getenv('PAM_AS_PHP')); echo '|'; passthru(escapeshellarg(PHP_BINARY) . ' --version');"],
+        env={"PAM_AS_PHP": "1"})
+    _ok(code, stdout, stderr, "marker inheritance")
+    ensure(text(stdout).startswith("false|pam "), "child of bin/php: %r" % text(stdout))
+    # ... and a `php` link to the binary keeps that name in argv[0]
+    directory = _temp_dir(context, "called-as-php")
+    os.makedirs(directory)
+    link = os.path.join(directory, "php")
+    os.symlink(os.path.realpath(lib.BIN), link)
+    process = subprocess.run([link, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    _ok(process.returncode, process.stdout, process.stderr, "php link --version")
+    ensure(banner.match(text(process.stdout)), "php link --version: %r" % text(process.stdout)[:120])
+
+
+@test
+def lints_php_files_like_php_cli(context):
+    directory = _temp_dir(context, "lint")
+    _write(os.path.join(directory, "a.php"), "<?php\nclass Same {}\necho 'must not run';\n")
+    _write(os.path.join(directory, "b.php"), "<?php\nclass Same {}\n")
+    _write(os.path.join(directory, "bad.php"), "<?php\necho (;\n")
+
+    code, stdout, stderr = run_pam(["-l", "a.php"], cwd=directory)
+    _ok(code, stdout, stderr, "-l a.php")
+    eq(text(stdout), "No syntax errors detected in a.php\n", "-l a.php")
+
+    # one request per file, like php-cli: two files may declare the same class
+    code, stdout, stderr = run_pam(["-l", "a.php", "b.php"], cwd=directory)
+    _ok(code, stdout, stderr, "-l a.php b.php")
+    eq(text(stdout), "No syntax errors detected in a.php\nNo syntax errors detected in b.php\n", "-l a.php b.php")
+
+    code, stdout, stderr = run_pam(["-d", "display_errors=On", "-d", "log_errors=Off", "-l", "bad.php"],
+                                   cwd=directory)
+    eq(code, 255, "-l bad.php exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in bad\.php on line 2", text(stdout)), text(stdout))
+    ensure(text(stdout).endswith("Errors parsing bad.php\n"), text(stdout))
+
+    code, stdout, stderr = run_pam(["-l", "a.php", "missing.php"], cwd=directory)
+    eq(code, 1, "-l missing file exit code")
+    ensure("Could not open input file: missing.php" in text(stderr), text(stderr))
+
+    code, stdout, stderr = run_pam(["-l"], stdin="<?php\necho 1;\n", cwd=directory)
+    _ok(code, stdout, stderr, "-l stdin")
+    eq(text(stdout), "No syntax errors detected in Standard input code\n", "-l stdin")
+
+
+@test
 def accepts_php_cli_no_ini_option_for_isolated_workers(context):
     ini = _temp_dir(context, "tool-worker-disabled.ini")
     _write(ini, "precision=7\n")
