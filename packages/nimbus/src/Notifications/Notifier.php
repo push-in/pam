@@ -9,7 +9,8 @@ use Nimbus\Jobs\JobEnvelope;
 
 /**
  * Sends notifications through the registered channels. `sendLater()` queues one
- * `SendNotificationJob` per notifiable and channel, so each channel retries on its own.
+ * `SendNotificationJob` per notifiable and channel, so each channel retries on its own;
+ * a channel that `SplitsDeliveries` gets one job per part (per device for push).
  */
 final readonly class Notifier implements NotificationDispatcher
 {
@@ -43,11 +44,15 @@ final readonly class Notifier implements NotificationDispatcher
         $envelopes = [];
         foreach (self::each($notifiables) as $notifiable) {
             foreach ($this->sender->prepare($notifiable, $notification) as $item) {
-                $envelopes[] = $this->jobs->dispatch(
-                    new SendNotificationJob($item['channel'], $item['payload']),
-                    $notification->maximumAttempts(),
-                    $delaySeconds,
-                );
+                $channel = $this->sender->get($item['channel']);
+                $payloads = $channel instanceof SplitsDeliveries ? $channel->split($item['payload']) : [$item['payload']];
+                foreach ($payloads as $payload) {
+                    $envelopes[] = $this->jobs->dispatch(
+                        new SendNotificationJob($item['channel'], $payload),
+                        $notification->maximumAttempts(),
+                        $delaySeconds,
+                    );
+                }
             }
         }
         return $envelopes;

@@ -27,6 +27,11 @@ $sender = new NotificationSender([
 ]);
 ```
 
+With `Notifier::sendLater()` each device gets its own job: a device that answers
+503 or 429 is retried (and finally dead-lettered) alone, without pushing the
+notification again to the user's other devices, and `onInvalidToken` runs once
+per token.
+
 Documentation: [docs/nimbus/notificacoes.md](https://github.com/push-in/pam/blob/main/docs/nimbus/notificacoes.md).
 
 ## Development

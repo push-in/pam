@@ -8,13 +8,17 @@ use Nimbus\Notifications\Notifiable;
 use Nimbus\Notifications\Notification;
 use Nimbus\Notifications\NotificationChannel;
 use Nimbus\Notifications\NotificationDeliveryException;
+use Nimbus\Notifications\SplitsDeliveries;
 
 /**
  * Push to every device routed by the notifiable: a `PushTarget`, an `fcm:`/`apns:` string
  * or a list of them. Invalid tokens are reported to `$onInvalidToken` so the application can
- * delete them; one retryable failure fails the delivery after the other devices were tried.
+ * delete them. `sendLater()` queues one job per device (`split()`), so a device that fails
+ * is retried or dead-lettered alone. A payload with several devices (`send()`, or a job
+ * queued by an earlier version) is delivered to all of them, and one retryable failure
+ * fails it after the other devices were tried.
  */
-final readonly class PushChannel implements NotificationChannel
+final readonly class PushChannel implements NotificationChannel, SplitsDeliveries
 {
     /** @param (\Closure(PushTarget): void)|null $onInvalidToken */
     public function __construct(
@@ -45,6 +49,19 @@ final readonly class PushChannel implements NotificationChannel
             'targets' => array_map(static fn (PushTarget $target): string => $target->toString(), $targets),
             'message' => $message->toArray(),
         ];
+    }
+
+    public function split(array $payload): array
+    {
+        $targets = $payload['targets'] ?? null;
+        if (!is_array($targets) || count($targets) < 2) {
+            return [$payload];
+        }
+        $parts = [];
+        foreach ($targets as $target) {
+            $parts[] = ['targets' => [$target]] + $payload;
+        }
+        return $parts;
     }
 
     public function deliver(array $payload): void
