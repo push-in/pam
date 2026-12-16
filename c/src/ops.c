@@ -667,10 +667,25 @@ static char *write_atomic(const char *path, const unsigned char *contents, size_
     }
     char reason[160];
     char *result = NULL;
-    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    /* rename() swaps the inode, so a replaced file would get the new one's 0666 & ~umask: a 0600
+     * secret would turn 0644. Keep its permission bits, like file_put_contents() on the same
+     * inode, and set them before the first write so the new contents are never more readable.
+     * Setuid, setgid and sticky are dropped, as a write by a non-root process clears them; the
+     * owner and group are the writer's. */
+    struct stat existing;
+    bool replaces_file = stat(path, &existing) == 0 && S_ISREG(existing.st_mode);
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, replaces_file ? 0600 : 0666);
     if (fd < 0) {
         ops_os_error(reason, sizeof reason, errno);
         result = ops_error_json("cannot create %s: %s", temporary, reason);
+        free(temporary);
+        return result;
+    }
+    if (replaces_file && fchmod(fd, existing.st_mode & 0777) != 0) {
+        ops_os_error(reason, sizeof reason, errno);
+        result = ops_error_json("cannot set the mode of %s: %s", temporary, reason);
+        close(fd);
+        unlink(temporary);
         free(temporary);
         return result;
     }

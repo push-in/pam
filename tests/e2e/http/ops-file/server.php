@@ -34,6 +34,31 @@ Server::create(static function (Request $request, Response $response): Response 
                     'leftovers' => $leftovers,
                 ]);
             })(),
+            '/keeps-mode' => (static function () use ($response, $directory): Response {
+                // rename() swaps the inode: the replaced file keeps its permission bits (board #652).
+                mkdir($directory);
+                $modes = [];
+                foreach (['secret' => 0600, 'group' => 0640, 'setuid' => 04755] as $name => $mode) {
+                    $path = "{$directory}/{$name}";
+                    file_put_contents($path, 'old');
+                    chmod($path, $mode);
+                    File::write($path, 'new');
+                    clearstatcache();
+                    $modes[$name] = sprintf('%o', fileperms($path) & 07777);
+                }
+                $previous = umask(0077);
+                try {
+                    File::write("{$directory}/new-private", 'new');
+                } finally {
+                    umask($previous);
+                }
+                File::write("{$directory}/new", 'new');
+                clearstatcache();
+                $modes['new-private'] = sprintf('%o', fileperms("{$directory}/new-private") & 07777);
+                $modes['new-follows-umask'] = (fileperms("{$directory}/new") & 07777) === (0666 & ~$previous);
+                $modes['contents'] = file_get_contents("{$directory}/secret");
+                return $response->json($modes);
+            })(),
             '/read-missing' => $response->json(['data' => File::read('/nonexistent-pam-e2e/file.txt')]),
             '/write-missing' => $response->json(['bytes' => File::write('/nonexistent-pam-e2e/file.txt', 'x', atomic: false)]),
             '/write-missing-atomic' => $response->json(['bytes' => File::write('/nonexistent-pam-e2e/file.txt', 'x')]),
