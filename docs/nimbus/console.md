@@ -156,7 +156,7 @@ As variáveis de ambiente valem como no servidor: o `DatabaseConfig::fromEnviron
 
 ## Rodar um trecho sem abrir o shell
 
-`--execute` roda o código e sai. Um resultado escalar é impresso com `var_export()`; outro valor, pelo tipo:
+`--execute` roda o código e sai. Primeiro sai o que o código imprime (`echo`, `print_r()`), depois o valor da última expressão: um escalar com `var_export()`, outro valor pelo tipo. Uma instrução sem valor, como `echo`, não imprime valor nenhum:
 
 ```bash
 pam exec bin/nimbus tinker --execute='$arcano->select(App\Models\Product::class)->count()'
@@ -164,6 +164,9 @@ pam exec bin/nimbus tinker --execute='$arcano->select(App\Models\Product::class)
 
 pam exec bin/nimbus tinker --execute='$container->get(Nimbus\Database\ArcanoMigrationManager::class)->migrate()'
 # array
+
+pam exec bin/nimbus tinker --execute='echo getenv("DB_HOST"), "\n";'
+# db.internal
 ```
 
 Use aspas simples no shell para que o `$` chegue ao PHP.

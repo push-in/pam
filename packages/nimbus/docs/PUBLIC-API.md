@@ -1268,6 +1268,7 @@ final class Nimbus\Console\Tinker
 
 - `public static application(?string $bootstrap, string $root): Nimbus\App`
 - `public static configuration(Nimbus\App $app, bool $interactive = true): Psy\Configuration`
+- `public static execute(Nimbus\App $app, string $code, Symfony\Component\Console\Output\OutputInterface $output): void`
 - `public static main(array $arguments, string $root): int`
 - `public static scope(Nimbus\App $app): array`
 - `public static shell(Nimbus\App $app, bool $interactive = true): Psy\Shell`

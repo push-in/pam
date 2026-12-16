@@ -1046,7 +1046,9 @@ TTL so the orphaned values expire.
 with the booted application in scope: `$app`, `$container` and, with Arcano, `$arcano` and `$orm`.
 The application comes from `bootstrap/app.php` (or `app.php`), a file that returns the `App` (or a
 closure building it) without calling `listen()`; pass `--bootstrap=path` for another file and
-`--execute='code'` to run one expression non-interactively.
+`--execute='code'` to run code non-interactively. It prints what the code prints, then the value of
+the last expression (`var_export()` for a scalar, the type otherwise), or no value for a statement
+such as `echo`. `Tinker::execute($app, $code, $output)` does the same from PHP.
 
 ```bash
 pam vendor/bin/nimbus tinker
