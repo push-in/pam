@@ -1466,10 +1466,14 @@ int pam_php_cli_info(char mode)
             break;
         }
         case 'i': {
-            /* plain text like php_cli.c's SAPI, whatever this SAPI's phpinfo() prints */
+            /* plain text like php_cli.c's SAPI, whatever this SAPI's phpinfo() prints,
+             * and the same "Server API" as the "(cli)" of -v */
             int as_text = sapi_module.phpinfo_as_text;
+            char *pretty_name = sapi_module.pretty_name;
             sapi_module.phpinfo_as_text = 1;
+            sapi_module.pretty_name = (char *) "Command Line Interface";
             php_print_info(PHP_INFO_ALL & ~PHP_INFO_CREDITS);
+            sapi_module.pretty_name = pretty_name;
             sapi_module.phpinfo_as_text = as_text;
             break;
         }

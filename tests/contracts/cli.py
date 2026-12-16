@@ -579,6 +579,7 @@ def answers_php_cli_engine_information_flags(context):
     code, stdout, stderr = run_pam(["-i"])
     _ok(code, stdout, stderr, "-i")
     ensure("\nPHP Version => " in text(stdout) and "<html" not in text(stdout), "-i: %r" % text(stdout)[:200])
+    ensure("\nServer API => Command Line Interface\n" in text(stdout), "-i Server API: %r" % text(stdout)[:600])
 
     ini = _temp_dir(context, "engine-flags.ini")
     _write(ini, "precision=7\n")
