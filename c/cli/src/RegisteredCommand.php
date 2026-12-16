@@ -45,8 +45,20 @@ final class RegisteredCommand
                 : Process::replace($binary, ['exec', $this->target, ...$arguments], $environment);
         }
         $environment['PAM_PACKAGE_COMMAND'] = '1';
-        unset($environment['LD_LIBRARY_PATH'], $environment['DYLD_LIBRARY_PATH'], $environment['PHPRC']);
-        $environment['PHP_INI_SCAN_DIR'] = '';
+        unset($environment['LD_LIBRARY_PATH'], $environment['DYLD_LIBRARY_PATH']);
+        // The PHP configuration goes back to the host's, so a system `php`,
+        // Composer or phpstan the tool starts reads its own php.ini and
+        // conf.d: what the user had before the launcher (bin/pam-run) pinned
+        // PAM's, or nothing. An empty PHP_INI_SCAN_DIR would turn conf.d off.
+        foreach (['PHPRC', 'PHP_INI_SCAN_DIR'] as $name) {
+            $host = $environment['PAM_HOST_' . $name] ?? null;
+            unset($environment[$name], $environment['PAM_HOST_' . $name]);
+            if ($host !== null) {
+                $environment[$name] = $host;
+            }
+        }
+        // A `pam` the tool runs is a first launcher again: it saves the host's.
+        unset($environment['PAM_HOST_PHP_SAVED']);
         if (getenv('PAM_NATIVE_HOME') === false) {
             $composerSdk = Paths::join($project->root, 'vendor/pushinbr/pam-native');
             $pamHome = getenv('PAM_HOME');
