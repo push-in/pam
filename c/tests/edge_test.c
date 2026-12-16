@@ -1782,6 +1782,140 @@ static void test_traceparent(void)
     free(ids);
 }
 
+/* ---- head sampler (OTEL_TRACES_SAMPLER, #666) ---- */
+
+/* The flags of a new trace whose trace-id ends in the 7 bytes `low` (56 bits). */
+static const char *new_trace_flags(const unsigned char low[7], char *out)
+{
+    unsigned char random[24];
+    memset(random, 0x5a, sizeof random);
+    memcpy(random + 9, low, 7);
+    if (!pamc_traceparent_build(out, 64, NULL, 0, random)) {
+        return "";
+    }
+    return out + 53;
+}
+
+/* The flags of a request continuing `inbound`. */
+static const char *continued_flags(const char *inbound, char *out)
+{
+    unsigned char random[24];
+    memset(random, 0x5a, sizeof random);
+    if (!pamc_traceparent_build(out, 64, inbound, strlen(inbound), random)) {
+        return "";
+    }
+    return out + 53;
+}
+
+/* Sampled new traces among `count` made with random ids. */
+static size_t sampled_of(size_t count)
+{
+    size_t sampled = 0;
+    char out[64];
+    for (size_t i = 0; i < count; i++) {
+        sampled += pamc_traceparent_make(out, sizeof out, NULL, 0) && (out[54] == '1' || out[54] == '3');
+    }
+    return sampled;
+}
+
+static void test_trace_sampler(void)
+{
+    static const unsigned char half[7] = {0x80, 0, 0, 0, 0, 0, 0};          /* 2^55 */
+    static const unsigned char below_half[7] = {0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    static const unsigned char lowest[7] = {0};
+    static const unsigned char highest[7] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    const char *sampled_in = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const char *unsampled_in = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
+    const char *random_in = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03";
+    const char *low_trace_in = "00-4bf92f3577b34da6a300000000000000-00f067aa0ba902b7-01"; /* 56 low bits = 0 */
+    char out[64];
+
+    CHECK(pamc_traceparent_valid(low_trace_in, strlen(low_trace_in)));
+
+    current = "sampler unset: parentbased_always_on";
+    CHECK(pamc_trace_sampler_configure(NULL, NULL) == NULL);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+    CHECK(strcmp(continued_flags(sampled_in, out), "01") == 0);
+    CHECK(strcmp(continued_flags(unsampled_in, out), "00") == 0);
+    CHECK(strcmp(continued_flags(random_in, out), "03") == 0);
+    /* reserved bits are not propagated */
+    CHECK(strcmp(continued_flags("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff", out), "03") == 0);
+    CHECK(strcmp(continued_flags("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-fc", out), "00") == 0);
+    CHECK(pamc_trace_sampler_configure("", "0.5") == NULL);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+    CHECK(sampled_of(1000) == 1000);
+
+    current = "sampler always_off";
+    CHECK(pamc_trace_sampler_configure("always_off", NULL) == NULL);
+    CHECK(strcmp(new_trace_flags(highest, out), "02") == 0);
+    CHECK(strcmp(continued_flags(sampled_in, out), "00") == 0);
+    CHECK(strcmp(continued_flags(random_in, out), "02") == 0);
+    CHECK(sampled_of(1000) == 0);
+    CHECK(memcmp(out, "00-", 3) == 0 && out[52] == '-'); /* the trace still carries its ids */
+
+    current = "sampler always_on";
+    CHECK(pamc_trace_sampler_configure("always_on", "0.1") == NULL); /* the argument is not read */
+    CHECK(strcmp(continued_flags(unsampled_in, out), "01") == 0);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+
+    current = "sampler parentbased_always_off";
+    CHECK(pamc_trace_sampler_configure("parentbased_always_off", NULL) == NULL);
+    CHECK(strcmp(new_trace_flags(highest, out), "02") == 0);
+    CHECK(strcmp(continued_flags(sampled_in, out), "01") == 0);
+    CHECK(strcmp(continued_flags(unsampled_in, out), "00") == 0);
+
+    current = "sampler traceidratio threshold";
+    CHECK(pamc_trace_sampler_configure("traceidratio", "0.5") == NULL);
+    CHECK(strcmp(new_trace_flags(half, out), "03") == 0);       /* 2^55 >= (1 - 0.5) * 2^56 */
+    CHECK(strcmp(new_trace_flags(below_half, out), "02") == 0);
+    CHECK(strcmp(new_trace_flags(highest, out), "03") == 0);
+    CHECK(strcmp(new_trace_flags(lowest, out), "02") == 0);
+    /* not parent-based: the trace-id decides, whatever the parent's flag */
+    CHECK(strcmp(continued_flags(low_trace_in, out), "00") == 0);
+    CHECK(strcmp(continued_flags("00-4bf92f3577b34da6a3ff000000000000-00f067aa0ba902b7-00", out), "01") == 0);
+    CHECK(pamc_trace_sampler_configure("traceidratio", "0") == NULL);
+    CHECK(strcmp(new_trace_flags(highest, out), "02") == 0);
+    CHECK(sampled_of(2000) == 0);
+    CHECK(pamc_trace_sampler_configure("traceidratio", "1") == NULL);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+    CHECK(sampled_of(2000) == 2000);
+
+    current = "sampler traceidratio 0.1 over 100000 traces";
+    CHECK(pamc_trace_sampler_configure("traceidratio", "0.1") == NULL);
+    size_t sampled = sampled_of(100000);
+    CHECK(sampled > 9100 && sampled < 10900); /* 10000 +- 3 sigma (sigma = 95) */
+
+    current = "sampler parentbased_traceidratio";
+    CHECK(pamc_trace_sampler_configure("ParentBased_TraceIdRatio", "0.25") == NULL); /* case does not matter */
+    CHECK(strcmp(continued_flags(low_trace_in, out), "01") == 0);   /* the parent decides */
+    CHECK(strcmp(continued_flags("00-4bf92f3577b34da6a3ff000000000000-00f067aa0ba902b7-00", out), "00") == 0);
+    CHECK(strcmp(new_trace_flags(highest, out), "03") == 0);
+    CHECK(strcmp(new_trace_flags(half, out), "02") == 0);           /* 2^55 < 0.75 * 2^56 */
+    sampled = sampled_of(100000);
+    CHECK(sampled > 24350 && sampled < 25650); /* 25000 +- 3 sigma (sigma = 137) */
+
+    current = "sampler invalid values";
+    const char *warning = pamc_trace_sampler_configure("jaeger_remote", "0.1");
+    CHECK(warning != NULL && strstr(warning, "OTEL_TRACES_SAMPLER") != NULL && strstr(warning, "parentbased_always_on") != NULL);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+    CHECK(strcmp(continued_flags(unsampled_in, out), "00") == 0);
+    CHECK(pamc_trace_sampler_configure("traceidratio ", NULL) != NULL);
+    static const char *const bad_ratios[] = {"abc", "1.5", "-0.1", "0,5", "1e-1", ".", "0.5x", " 0.5", "2"};
+    for (size_t i = 0; i < sizeof bad_ratios / sizeof bad_ratios[0]; i++) {
+        warning = pamc_trace_sampler_configure("parentbased_traceidratio", bad_ratios[i]);
+        CHECK(warning != NULL && strstr(warning, "OTEL_TRACES_SAMPLER_ARG") != NULL);
+        CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0); /* ratio 1.0 */
+    }
+    static const char *const good_ratios[] = {"1.0", "0.0", ".5", "1.", "0.000001", "01"};
+    for (size_t i = 0; i < sizeof good_ratios / sizeof good_ratios[0]; i++) {
+        CHECK(pamc_trace_sampler_configure("traceidratio", good_ratios[i]) == NULL);
+    }
+    CHECK(pamc_trace_sampler_configure("traceidratio", "") == NULL);   /* unset: 1.0 */
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+
+    CHECK(pamc_trace_sampler_configure(NULL, NULL) == NULL);
+}
+
 int main(void)
 {
     test_policy_requests();
@@ -1797,6 +1931,7 @@ int main(void)
     test_otlp();
     test_header_line_safe();
     test_traceparent();
+    test_trace_sampler();
     fprintf(stderr, "edge_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

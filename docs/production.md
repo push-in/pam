@@ -620,8 +620,9 @@ zerados ou versões desconhecidas não são continuados, evitando representar o
 cliente e o servidor como o mesmo span.
 
 Trace IDs novos e span IDs vêm de `getrandom(2)` a cada request, sem relógio, PID
-ou contador, e um trace novo sai com os flags `03` (amostrado e aleatório, nível 2
-da W3C Trace Context). Por isso a amostragem por razão no trace ID
+ou contador, e um trace novo sai com o flag aleatório da W3C Trace Context nível 2
+(`02`) e o de amostrado (`01`) quando o sampler o escolhe: `03` com o sampler
+padrão. Por isso a amostragem por razão no trace ID
 (`OTEL_TRACES_SAMPLER=traceidratio`, o `probabilistic_sampler` do Collector)
 recebe a taxa configurada, e réplicas com o mesmo PID não geram o mesmo trace.
 Se o sistema não tiver bytes aleatórios, a request sai sem `traceparent` gerado
@@ -651,10 +652,46 @@ nunca segura uma resposta nem faz a memória crescer sem limite. Erros de rede e
 429/502/503/504 recebem até três tentativas curtas. HTTP sem TLS só é permitido
 para `localhost` e endereços loopback; endpoints remotos exigem HTTPS.
 
-O runtime ainda não faz amostragem na origem: `OTEL_TRACES_SAMPLER` e
-`OTEL_TRACES_SAMPLER_ARG` são ignorados, todo span de servidor é exportado e o
-`traceparent` entregue ao PHP sai marcado como amostrado. Para reduzir o
-volume, amostre no collector.
+#### Amostragem na origem
+
+O runtime lê `OTEL_TRACES_SAMPLER` e `OTEL_TRACES_SAMPLER_ARG`, com os nomes e
+as regras dos samplers do SDK do OpenTelemetry. A decisão vale para a request
+inteira: ela define o flag de amostrado do `traceparent` que o PHP recebe
+(`$_SERVER['PAM_TRACEPARENT']` e o cabeçalho com `telemetryHeaders`) e decide se
+o span de servidor é exportado. O SDK no PHP com um sampler `parentbased_*`
+segue esse flag, então os spans da aplicação acompanham os do PAM.
+
+| `OTEL_TRACES_SAMPLER` | Trace novo | `traceparent` de entrada válido |
+| --- | --- | --- |
+| `parentbased_always_on` (padrão) | amostrado | segue o flag do pai |
+| `parentbased_always_off` | não amostrado | segue o flag do pai |
+| `parentbased_traceidratio` | pela razão | segue o flag do pai |
+| `always_on` | amostrado | amostrado |
+| `always_off` | não amostrado | não amostrado |
+| `traceidratio` | pela razão | pela razão, ignorando o pai |
+
+A razão é `OTEL_TRACES_SAMPLER_ARG`, de `0` a `1` (padrão `1`). Um trace é
+amostrado quando os 56 bits baixos do trace ID são pelo menos
+`(1 - razão) × 2^56`, o limiar do `TraceIdRatioBased` da especificação: com
+`0.1`, cerca de 10% dos traces novos. Prefira `parentbased_traceidratio`, que
+respeita a decisão de quem chamou e mantém o trace inteiro, em vez de
+`traceidratio`, cujo cálculo no SDK do PHP não é o mesmo.
+
+```bash
+OTEL_TRACES_SAMPLER=parentbased_traceidratio \
+OTEL_TRACES_SAMPLER_ARG=0.1 \
+OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example \
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/json \
+pam server.php
+```
+
+As variáveis são lidas uma vez, na partida, e valem para todos os workers. O
+nome do sampler não diferencia maiúsculas. Um nome desconhecido (por exemplo
+`jaeger_remote`) ou uma razão inválida não impedem a partida: o runtime escreve
+o evento `otel_traces_sampler_invalid` no stderr e usa o padrão da
+especificação (`parentbased_always_on`, ou a razão `1`). Um trace não amostrado
+continua com IDs e `traceparent`; ele só não é exportado. Flags reservados de um
+`traceparent` de entrada não são repassados.
 
 O payload inclui somente método, status e o template de rota validado. URL
 concreta, query string e request ID não são exportados. Headers do collector
