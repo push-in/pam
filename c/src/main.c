@@ -487,6 +487,24 @@ static void sanitize_package_command_environment(void)
 }
 
 /* Runs a script file and, when it registered an HTTP server, serves it. */
+/* A script's fclose(STDOUT) closes fd 1 like php-cli (card #418). The server
+ * that script starts must not hand fd 0, 1 or 2 to a connection: a closed one
+ * gets /dev/null before the listeners open (a handler's fclose(STDOUT) closes
+ * only its copy, pam_php_set_stdio_closes_descriptors is off by then). */
+static void serve_with_standard_descriptors(void)
+{
+    for (int fd = 0; fd <= 2; fd++) {
+        if (fcntl(fd, F_GETFD) >= 0 || errno != EBADF) {
+            continue;
+        }
+        int null = open("/dev/null", fd == 0 ? O_RDONLY : O_WRONLY);
+        if (null >= 0 && null != fd) {
+            dup2(null, fd);
+            close(null);
+        }
+    }
+}
+
 static int run_script(const char *script, char **arguments, int argument_count)
 {
     pamc_runtime_options options = {
@@ -503,7 +521,9 @@ static int run_script(const char *script, char **arguments, int argument_count)
     /* pamc_runtime_load() took the boot snapshot: what the application opened
      * since, a cluster (PAM_WORKERS) closes before forking
      * (pamc_cluster_prepare_fork). */
+    pam_php_set_stdio_closes_descriptors(1);
     status = pamc_runtime_execute(script);
+    pam_php_set_stdio_closes_descriptors(0);
     if (status == 0) {
         size_t length = 0;
         char *json = pamc_runtime_server_config(&length);
@@ -524,6 +544,7 @@ static int run_script(const char *script, char **arguments, int argument_count)
             }
             pamc_hook_configure(json, length, &config);
             pam_php_string_free(json);
+            serve_with_standard_descriptors();
             status = pamc_server_run(&config);
         }
     }
@@ -599,7 +620,9 @@ static int run_code(const char *code, char **arguments, int argument_count)
     if (strncmp(source, "<?php", 5) == 0) {
         source += 5;
     }
+    pam_php_set_stdio_closes_descriptors(1);
     status = pamc_runtime_eval(source, strlen(source));
+    pam_php_set_stdio_closes_descriptors(0);
     pamc_runtime_stop();
     return status;
 }

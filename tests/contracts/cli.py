@@ -7,8 +7,8 @@ import shutil
 import signal
 import stat
 
-from lib import (c_core_refused, ensure, eq, fixture, remove, run_pam, serde_compact, sha256_hex, temporary_path,
-                 test, text)
+from lib import (Proc, c_core_refused, ensure, eq, fixture, free_port, get, remove, run_pam, serde_compact, sha256_hex,
+                 temporary_path, test, text)
 
 
 def _start_rejected(context, env, address):
@@ -1919,3 +1919,84 @@ def benchmarks_an_http_endpoint(context):
     report = text(stdout)
     ensure("Successful" in report and "12" in report, report)
     ensure("Latency p95" in report, report)
+
+
+def _seconds_to_stdout_eof(arguments):
+    process = subprocess.Popen([lib.BIN] + arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        started = time.monotonic()
+        data = process.stdout.read()
+        elapsed = time.monotonic() - started
+        process.wait(30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    return elapsed, data, process.returncode, text(process.stderr.read())
+
+
+@test
+def closing_stdout_ends_the_pipe_like_php_cli(context):
+    # Board #418: STDOUT was a dup() of fd 1 (php://stdout outside the CLI SAPI),
+    # so fclose(STDOUT) left fd 1 open and the reader saw EOF only at exit.
+    script = temporary_path("stdio-close.php")
+    context.defer(lambda: remove(script))
+    with open(script, "w") as handle:
+        handle.write('<?php fwrite(STDOUT, "file"); fclose(STDOUT); sleep(3);')
+    for arguments in (["-r", 'fwrite(STDOUT, "code"); fclose(STDOUT); sleep(3);'], [script]):
+        elapsed, data, code, stderr = _seconds_to_stdout_eof(arguments)
+        eq(code, 0, "%s exit (stderr=%s)" % (arguments[0], stderr))
+        eq(data, b"file" if arguments == [script] else b"code", "%s stdout" % arguments[0])
+        ensure(elapsed < 1.5, "%s: EOF %.2fs after the read, the script still sleeps 3 s" % (arguments[0], elapsed))
+
+
+@test
+def a_file_opened_after_closing_stdout_becomes_fd_1(context):
+    # php-cli: fclose(STDOUT) frees fd 1, so the next file opened takes it and echo
+    # writes there; the same for STDERR, fd 2 and error_log().
+    target = temporary_path("stdio-close-target")
+    context.defer(lambda: remove(target))
+    context.defer(lambda: remove(target + ".2"))
+    code, stdout, stderr = run_pam(["-r", (
+        "fclose(STDOUT); fclose(STDERR); $out = fopen(getenv('TARGET'), 'w'); $err = fopen(getenv('TARGET') . '.2', 'w');"
+        "echo 'echo'; error_log('two');"
+    )], env={"TARGET": target})
+    eq(code, 0, "exit")
+    eq(stdout, b"", "stdout pipe after fclose(STDOUT)")
+    eq(stderr, b"", "stderr pipe after fclose(STDERR)")
+    with open(target, "rb") as handle:
+        eq(handle.read(), b"echo", "fd 1 is the file opened after fclose(STDOUT)")
+    with open(target + ".2", "rb") as handle:
+        ensure(b"two" in handle.read(), "fd 2 is the file opened after fclose(STDERR)")
+
+
+@test
+def a_server_never_serves_with_a_closed_standard_descriptor(context):
+    # A closed fd 1 must not become a listener or a connection: the boot's
+    # fclose(STDOUT) leaves /dev/null there, and a handler's fclose(STDOUT)
+    # closes only its copy, so the process output stays the log.
+    for close_at_boot in (False, True):
+        port = free_port()
+        proc = Proc([lib.BIN, fixture("stdio_close_server.php")],
+                    env={"PAM_TEST_PORT": str(port), "PAM_TEST_CLOSE_AT_BOOT": "1" if close_at_boot else "0"},
+                    log_name="stdio-close-server")
+        context.defer(proc.cleanup)
+        log = os.path.realpath(proc.log_path)
+        for target in ("/close", "/after"):
+            response = _get_when_listening(port, target, proc)
+            ensure(response is not None, "no answer on %s: %s" % (target, proc.log_tail()))
+            eq(response.status, 200, "%s status (boot close=%s): %s" % (target, close_at_boot, proc.log_tail()))
+            eq(response.json(), {"fd1": "/dev/null" if close_at_boot else log, "fd2": log},
+               "fd 1 and 2 on %s (boot close=%s)" % (target, close_at_boot))
+        proc.stop()
+
+
+def _get_when_listening(port, target, proc):
+    deadline = time.monotonic() + 15
+    while not proc.exited() and time.monotonic() < deadline:
+        try:
+            return get(port, target, timeout=5.0)
+        except OSError:
+            time.sleep(0.05)
+    return None
