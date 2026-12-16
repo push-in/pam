@@ -647,6 +647,18 @@ def lints_php_files_like_php_cli(context):
     _ok(code, stdout, stderr, "-l stdin")
     eq(text(stdout), "No syntax errors detected in Standard input code\n", "-l stdin")
 
+    # The VS Code PHP validator puts the engine flags after -l: -f <file> on save, stdin while typing.
+    validator = ["-l", "-n", "-d", "display_errors=On", "-d", "log_errors=Off"]
+    code, stdout, stderr = run_pam(validator + ["-f", "a.php"], cwd=directory)
+    _ok(code, stdout, stderr, "validator -f a.php")
+    eq(text(stdout), "No syntax errors detected in a.php\n", "validator -f a.php")
+    code, stdout, stderr = run_pam(validator + ["-f", "bad.php"], cwd=directory)
+    eq(code, 255, "validator -f bad.php exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in bad\.php on line 2", text(stdout)), text(stdout))
+    code, stdout, stderr = run_pam(validator, stdin="<?php\necho (;\n", cwd=directory)
+    eq(code, 255, "validator stdin exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in Standard input code on line 2", text(stdout)), text(stdout))
+
 
 @test
 def accepts_php_cli_no_ini_option_for_isolated_workers(context):
