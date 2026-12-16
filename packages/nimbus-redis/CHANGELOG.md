@@ -4,6 +4,13 @@ All notable changes to `pushinbr/nimbus-redis` are documented here. The package 
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.2 - 2026-12-16
+
+### Fixed
+
+- The README's "Start here" imports what it uses (`Repository` (`Nimbus\Cache\Repository`), `RedisCacheStore` and `RedisPool`). Copied as it was, it
+  stopped every worker at boot with `Class "…" not found`.
+
 ## 0.8.1 - 2026-12-09
 
 ### Security
