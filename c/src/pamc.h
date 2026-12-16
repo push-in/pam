@@ -27,6 +27,9 @@
 
 typedef struct pamc_runtime_options {
     const char *script;       /* absolute path of the main script, or logical name */
+    /* $argv[0] when it is not the script (`-r`: "Standard input code", like
+     * php -r); NULL uses script. Composer autoload is still found from script. */
+    const char *argv0;
     char **arguments;         /* script arguments (argv after the script) */
     int argument_count;
     bool preload_composer;

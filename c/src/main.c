@@ -587,6 +587,7 @@ static int run_code(const char *code, char **arguments, int argument_count)
     snprintf(logical, sizeof logical, "%s/Command line code", cwd);
     pamc_runtime_options options = {
         .script = logical,
+        .argv0 = "Standard input code",
         .arguments = arguments,
         .argument_count = argument_count,
         .preload_composer = true,
@@ -974,12 +975,19 @@ int main(int argc, char **argv)
         }
         return run_engine_info('l', argv + index, argc - index);
     }
+    /* `php -- args`: the script comes from stdin, every later argument is the script's */
+    if (strcmp(command, "--") == 0) {
+        return run_stdin_script(argv + index + 1, argc - index - 1, false);
+    }
+    /* `php -f file -- args` drops that "--" (without -f, `php file -- a` keeps it) */
+    bool explicit_file = false;
     if (strcmp(command, "-f") == 0) {
         index++;
         if (index >= argc) {
             return pamc_fail(PAMC_E_COMMAND, "-f requires a PHP script");
         }
         command = argv[index];
+        explicit_file = true;
     }
     if (strcmp(command, "-") == 0) {
         index++;
@@ -1012,7 +1020,11 @@ int main(int argc, char **argv)
         if (pamc_cli_project_first(NULL)) {
             return run_tooling(argv + index, argc - index); /* reports the registration error */
         }
-        return run_code(argv[index + 1], argv + index + 2, argc - index - 2);
+        int first = index + 2;
+        if (first < argc && strcmp(argv[first], "--") == 0) {
+            first++; /* `php -r code -- args`: the "--" is not one of the script's arguments */
+        }
+        return run_code(argv[index + 1], argv + first, argc - first);
     }
     if (strcmp(command, "start") == 0 || (strcmp(command, "cache:purge") == 0 && pamc_cache_purge_main != NULL)) {
         /* PAM_PROJECT_CHECKED: the PHP CLI already resolved project commands and handed the command back */
@@ -1076,6 +1088,10 @@ int main(int argc, char **argv)
         setenv("PAM_CLI_MODE", "1", 1);
         setenv("APP_RUNNING_IN_CONSOLE", "true", 0);
     }
-    return run_script(script, argv + index + 1, argc - index - 1);
+    int first = index + 1;
+    if (explicit_file && first < argc && strcmp(argv[first], "--") == 0) {
+        first++;
+    }
+    return run_script(script, argv + first, argc - first);
 }
 #endif /* PAMC_FRONT */

@@ -139,10 +139,8 @@ final class JwtCodecTest extends TestCase
             $complement = self::withComplementS($token, $algorithm);
             self::assertNotSame($token, $complement);
             self::assertSame($identifier, $verifier->verify($complement)?->tokenIdentifier, "{$algorithm} with s = n - s");
-            $zeros = self::withZeroPaddedHalves($token);
-            self::assertSame($identifier, $verifier->verify($zeros)?->tokenIdentifier, "{$algorithm} with zero-padded r and s");
-            $trailing = self::withTrailingByte($token);
-            self::assertSame($identifier, $verifier->verify($trailing)?->tokenIdentifier, "{$algorithm} with a trailing byte");
+            $this->assertSameIdentifierOrRefused($identifier, $verifier, self::withZeroPaddedHalves($token), "{$algorithm} with zero-padded r and s");
+            $this->assertSameIdentifierOrRefused($identifier, $verifier, self::withTrailingByte($token), "{$algorithm} with a trailing byte");
         }
     }
 
@@ -187,13 +185,7 @@ final class JwtCodecTest extends TestCase
             $ecdsa = new JwtAuthenticator($verifier, $revocations);
             $token = self::withoutJti($private, $algorithm);
             $complement = self::withComplementS($token, $algorithm);
-            $variants = [
-                $token,
-                $complement,
-                self::withZeroPaddedHalves($token),
-                self::withZeroPaddedHalves($complement),
-                self::withTrailingByte($token),
-            ];
+            $variants = [$token, $complement];
             if ($algorithm === 'ES256') {
                 // 64 bytes leave 2 padding bits in the last character; 96 bytes (ES384) leave none.
                 $variants[] = self::withPaddingBits($token);
@@ -202,6 +194,11 @@ final class JwtCodecTest extends TestCase
             foreach ($variants as $index => $variant) {
                 self::assertNotNull($ecdsa->authenticate(self::bearer($variant)), "{$algorithm} variant {$index} before");
             }
+            // Signatures that are not the fixed-width R || S: firebase/php-jwt 7.2 accepts them,
+            // 7.3 refuses them (RFC 7518, section 3.4). Either way they must not escape the revocation.
+            $variants[] = self::withZeroPaddedHalves($token);
+            $variants[] = self::withZeroPaddedHalves($complement);
+            $variants[] = self::withTrailingByte($token);
             // Revoked under the complement too: the issuer may have written either `s`.
             foreach ([$token, $complement] as $revoked) {
                 $store = new MemoryTokenRevocationStore();
@@ -243,6 +240,21 @@ final class JwtCodecTest extends TestCase
         $last = strpos($alphabet, $token[-1]);
         self::assertIsInt($last);
         return substr($token, 0, -1) . $alphabet[$last | ((1 << $unusedBits) - 1)];
+    }
+
+    /**
+     * A re-encoded signature may be refused (the safe outcome, which firebase/php-jwt 7.3 picks for
+     * ECDSA signatures that are not the fixed-width R || S); if it is accepted, it must keep the
+     * identifier of the original, or revoking that one would not revoke it.
+     */
+    private function assertSameIdentifierOrRefused(string $identifier, JwtCodec $verifier, string $variant, string $message): void
+    {
+        $principal = $verifier->verify($variant);
+        if ($principal === null) {
+            $this->addToAssertionCount(1);
+            return;
+        }
+        self::assertSame($identifier, $principal->tokenIdentifier, $message);
     }
 
     /** The other valid ECDSA signature of the same content: `r || n - s`. */
