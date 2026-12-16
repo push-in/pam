@@ -213,6 +213,7 @@ final class Scaffold
         Paths::mkdir(Paths::join($directory, 'tests'));
         Paths::writeNew(Paths::join($directory, 'phpunit.xml'), self::template('native/phpunit.xml'));
         Paths::writeNew(Paths::join($directory, 'tests/ApplicationTest.php'), self::template('native/tests/ApplicationTest.php'));
+        Paths::writeNew(Paths::join($directory, 'tests/HelloTest.php'), self::template('native/tests/HelloTest.php'));
         Paths::writeNew(Paths::join($directory, '.gitignore'), "/vendor/\n/.pam/\n/.pam-native/\n");
         Paths::mkdir(Paths::join($directory, '.vscode'));
         Paths::writeNew(Paths::join($directory, '.vscode/settings.json'), self::template('native/vscode-settings.json'));

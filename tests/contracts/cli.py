@@ -1553,6 +1553,16 @@ def initializes_mobile_with_tree_default_and_pam_components_enabled(context):
     ensure("App::components(__DIR__.'/src'" in entry and "App::run(new Hello())" in entry, entry)
     ensure("public function render(): Element" in hello and "Screen::make(" in hello, hello)
     ensure(not os.path.exists(os.path.join(directory, "resources/native/screens/hello.pam")), "hello.pam exists")
+    _ensure_native_screen_test(directory)
+
+
+def _ensure_native_screen_test(directory):
+    # The generated test renders the first screen (board #800); a manifest
+    # check alone passed with a broken tag, handler or p-model.
+    screen_test = _read(os.path.join(directory, "tests/HelloTest.php"))
+    for needle in ("App::components(dirname(__DIR__).'/src', dirname(__DIR__).'/.pam-native/components');",
+                   "PluginManager::boot(dirname(__DIR__));", "Testing\\mount(Hello::class)"):
+        ensure(needle in screen_test, "%r not in tests/HelloTest.php" % needle)
 
 
 @test
@@ -1576,6 +1586,7 @@ def initializes_mobile_with_the_official_ui_and_single_file_components(context):
     ensure('"defaultMode": "system"' in _read(os.path.join(directory, "pam-native.json")), "pam-native.json")
     for needle in ("<PamUIProvider", "<Heading", "<ButtonText"):
         ensure(needle not in hello, "%r in %s" % (needle, hello))
+    _ensure_native_screen_test(directory)
 
 
 @test

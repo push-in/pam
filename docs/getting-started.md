@@ -175,6 +175,11 @@ pam test
 pam build
 ```
 
+In a Native project, `pam test` runs `tests/HelloTest.php`, which mounts the
+first screen the way the device does: an unknown component tag, a missing event
+handler or a `p-model` without its state in `src/Hello.pam` fails there with
+the file line, before `pam dev` or a device build.
+
 For a Native project, install `.pam` syntax highlighting, diagnostics,
 completion, hover help, and format-on-save in VS Code with:
 
