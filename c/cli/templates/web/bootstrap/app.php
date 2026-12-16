@@ -37,7 +37,7 @@ $sessions = getenv('SESSION_DRIVER') === 'memory'
     ? new MemorySessionStore()
     : new FileSessionStore($root . '/storage/sessions');
 
-$app = new App(discoverPackages: false);
+$app = new App();
 $app->provider(new ArcanoServiceProvider(
     DatabaseConfig::fromEnvironment(),
     new ArcanoSchemaCompiler($root . '/app/Models', $root . '/storage/cache/arcano-schema.php', refresh: !$production),

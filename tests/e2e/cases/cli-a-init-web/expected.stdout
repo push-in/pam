@@ -30,7 +30,7 @@ app/bin/
 app/bin/migrate x 48b09bf6e4e21b84e09a450308661480
 app/bin/nimbus x 0f0095194f4ba699044dd4d100883595
 app/bootstrap/
-app/bootstrap/app.php - 08c1dcc64978e5ab2248b3a474ced31e
+app/bootstrap/app.php - 05577ce7d92431cdd210e0dafd203d40
 app/composer.json - 01429bdb3c4da9b67a0e3d846443fd5b
 app/database/
 app/database/factories/

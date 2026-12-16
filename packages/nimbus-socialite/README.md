@@ -41,6 +41,7 @@ GitHub, more when it is slow), every other route of that worker waits. Give each
 client of `OAuthHttpHandler::client()` as its `httpClient`:
 
 ```php
+use League\OAuth2\Client\Provider\Google;
 use Nimbus\Auth\OAuth\OAuthHttpHandler;
 
 $google = new Google([...], ['httpClient' => OAuthHttpHandler::client(['timeout' => 10])]);
