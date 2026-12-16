@@ -19,7 +19,7 @@
     },
     "require": {
         "php": "^8.4",
-        "pushinbr/nimbus": "^0.8"
+        "pushinbr/nimbus": "^0.8.18"
     },
     "suggest": {
         "ext-curl": "HTTP/2 transport of the APNs provider outside PAM.",

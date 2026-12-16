@@ -161,7 +161,8 @@ expect() { # NAME EXPECTED_CODE TEXT
     fi
 }
 
-current=$("${runtime}" --version | sed -n 's/^pam //p')
+# The version the CLI sources report (a released binary can run newer sources).
+current=$("${runtime}" -r 'require $argv[1]; echo Pam\Cli\Ship\Runtime::version();' "${here}/../src/autoload.php")
 
 run "${identity}" --check
 expect "check discovers and authorizes the latest release" 10 \
@@ -243,7 +244,8 @@ mkdir -p "${work}/home/.config/systemd/user"
 printf '[Service]\nExecStart=%s __pamd\n' "${work}/install/v0.0.1-${target}/bin/pam-run" \
     > "${work}/home/.config/systemd/user/pamd.service"
 run "${identity}"
-expect "install the discovered release" 0 "PAM update complete. The next command uses the new release."
+expect "install the discovered release" 0 "PAM update complete: ${work}/bin/pam runs ${version}."
+expect "a build tree that no pam link runs says it stays behind" 0 "so that copy stays on v${current}."
 expect "the update names a boot unit pinned to an earlier release" 0 "pam startup --install"
 rm -f "${work}/home/.config/systemd/user/pamd.service"
 if test "$(readlink "${work}/bin/pam")" = "${work}/install/${version}-${target}/bin/pam-run" &&
@@ -263,6 +265,110 @@ tar -C "${work}/stage" -czf "${work}/mirror/${version}/${archive}" "${root}"
 run "${identity}" "${version}"
 expect "an archive that differs from the signed manifest is refused" 70 \
     "release checksum does not match the signed update authorization"
+
+# --- installations under a prefix (#790) ------------------------------------
+# A release installed by install.sh with PAM_INSTALL_DIR and PAM_BIN_DIR,
+# updated later from a shell that no longer exports them: the update goes to
+# the running release's directories and moves the link on PATH.
+# installed INSTALL_DIR BIN_DIR: a fake running release
+# INSTALL_DIR/v<current>-<target> linked from BIN_DIR/pam; sets installed_root.
+installed() {
+    installed_root="$1/v${current}-${target}"
+    mkdir -p "${installed_root}/bin" "$2"
+    printf '#!/bin/sh\nprintf '"'"'pam %s\\n'"'"'\n' "${current}" > "${installed_root}/bin/pam-run"
+    chmod 755 "${installed_root}/bin/pam-run"
+    ln -sfn "${installed_root}/bin/pam-run" "$2/pam"
+}
+# run_installed HOME BIN_DIR IDENTITY [NAME=value...] -- [ARGS...]: self-update
+# run by installed()'s release, with BIN_DIR on PATH and only NAME exported.
+run_installed() {
+    installed_home=$1
+    installed_bin=$2
+    pinned=$3
+    shift 3
+    variables=
+    while test "$1" != --; do
+        variables="${variables} $1"
+        shift
+    done
+    shift
+    code=0
+    # shellcheck disable=SC2086 # NAME=value words, without spaces
+    out=$(env -u XDG_DATA_HOME -u XDG_BIN_HOME -u PAM_INSTALL_DIR -u PAM_BIN_DIR \
+        HOME="${installed_home}" \
+        PATH="${installed_bin}:${PATH}" \
+        PAM_TEST_INSTALL_ROOT="${installed_root}" \
+        PAM_MANAGER_STATE_DIR="${work}/manager" \
+        PAM_MANAGER_RUNTIME_DIR="${work}/manager-run" \
+        CURL_CA_BUNDLE="${work}/server.pem" \
+        PAM_RELEASE_API_URL="https://127.0.0.1:${port}/latest.json" \
+        PAM_RELEASE_BASE_URL="https://127.0.0.1:${port}" \
+        NO_COLOR=1 PAM_COLOR=never ${variables} \
+        "${runtime}" "${here}/self-update-harness.php" "${pinned}" "$@" 2>&1) || code=$?
+}
+# activated LINK INSTALL_DIR: LINK runs the update installed in INSTALL_DIR.
+activated() {
+    test "$(readlink "$1")" = "$2/${version}-${target}/bin/pam-run" && test "$("$1" --version)" = "pam 9.9.9"
+}
+check() { # NAME COMMAND...
+    name=$1
+    shift
+    if "$@"; then pass "${name}"; else fail "${name}"; fi
+}
+
+# The archive was replaced above; serve the signed one again.
+cp "${evidence}/files/candidate.tar.gz" "${work}/mirror/${version}/${archive}"
+(cd "${work}/mirror/${version}" && sha256sum "${archive}" > "${archive}.sha256")
+
+opt=${work}/opt
+installed "${opt}/install" "${opt}/bin"
+run_installed "${work}/home-opt" "${opt}/bin" "${identity}" --
+expect "a prefix installation updates in place" 0 "PAM update complete. The next command uses the new release."
+check "the prefix link runs the update from the prefix" activated "${opt}/bin/pam" "${opt}/install"
+check "nothing is installed under ~/.local" test ! -e "${work}/home-opt/.local"
+check "the previous release stays for rollback" test -x "${installed_root}/bin/pam-run"
+
+# install.sh's defaults: the same, without PATH help.
+local_home=${work}/home-local
+installed "${local_home}/.local/share/pam" "${local_home}/.local/bin"
+run_installed "${local_home}" "${work}/no-such-bin" "${identity}" --
+expect "a default installation updates in place" 0 "PAM update complete. The next command uses the new release."
+check "the HOME/.local/bin link runs the update from HOME/.local/share/pam" \
+    activated "${local_home}/.local/bin/pam" "${local_home}/.local/share/pam"
+
+# An exported variable wins over the running installation's.
+installed "${work}/wins/install" "${work}/wins/bin"
+run_installed "${work}/home-wins" "${work}/wins/bin" "${identity}" PAM_INSTALL_DIR="${work}/wins/elsewhere" --
+expect "an exported PAM_INSTALL_DIR wins, the link still moves" 0 \
+    "PAM update complete. The next command uses the new release."
+check "the update is in the exported PAM_INSTALL_DIR" activated "${work}/wins/bin/pam" "${work}/wins/elsewhere"
+installed "${work}/both/install" "${work}/both/bin"
+run_installed "${work}/home-both" "${work}/both/bin" "${identity}" \
+    PAM_INSTALL_DIR="${work}/both/exported" PAM_BIN_DIR="${work}/both/exported-bin" --
+expect "an exported PAM_BIN_DIR elsewhere is not reported as complete" 70 \
+    "${work}/both/bin/pam, the pam that ran this update, still runs v${current}"
+expect "it says how to update that link in place" 70 "Fix: unset PAM_BIN_DIR and PAM_INSTALL_DIR to update ${work}/both/bin/pam in place"
+check "the exported variables received the update" \
+    activated "${work}/both/exported-bin/pam" "${work}/both/exported"
+check "the running installation's link is left alone" \
+    test "$(readlink "${work}/both/bin/pam")" = "${installed_root}/bin/pam-run"
+
+# An installation the user cannot write stops before downloading anything.
+if test "$(id -u)" -ne 0; then
+    installed "${work}/locked/install" "${work}/locked/bin"
+    chmod 555 "${work}/locked/install"
+    run_installed "${work}/home-locked" "${work}/locked/bin" "${identity}" --
+    chmod 755 "${work}/locked/install"
+    expect "an unwritable installation fails clearly" 70 \
+        "cannot update PAM in place: ${work}/locked/install (PAM_INSTALL_DIR of the running installation) is not writable"
+    expect "it names the user that can update" 70 "Fix: run \`pam self-update\` as the user that installed PAM"
+    check "nothing is installed instead" test ! -e "${work}/home-locked/.local"
+    if printf '%s\n' "${out}" | grep -Fq 'update complete'; then
+        fail "the unwritable installation does not claim completion"
+    else
+        pass "the unwritable installation does not claim completion"
+    fi
+fi
 
 code=0
 out=$(PAM_RELEASE_BASE_URL="http://127.0.0.1:${port}" NO_COLOR=1 \

@@ -3,6 +3,15 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
+## 0.8.18 - 2026-12-16
+
+### Added
+
+- `SplitsDeliveries`: a notification channel whose payload holds independent deliveries splits
+  it, and `Notifier::sendLater()` queues one `SendNotificationJob` per part, so a retry or a dead
+  letter repeats only the part that failed (push-in/pam-team#777). `send()` still delivers the
+  whole payload.
+
 ## 0.8.17 - 2026-12-15
 
 ### Security

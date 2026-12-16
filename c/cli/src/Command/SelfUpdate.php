@@ -33,11 +33,15 @@ final class SelfUpdate implements Command
     private ?UpdateAuthority $authority;
 
     /**
-     * Tests inject the authority and the installer; production uses the
-     * identities pinned into the installation and its install.sh.
+     * Tests inject the authority, the installer and the installation root;
+     * production uses the identities pinned into the installation, its
+     * install.sh and the root of the running binary.
      */
-    public function __construct(?UpdateAuthority $authority = null, private readonly ?string $installer = null)
-    {
+    public function __construct(
+        ?UpdateAuthority $authority = null,
+        private readonly ?string $installer = null,
+        private readonly ?string $installRoot = null,
+    ) {
         $this->authority = $authority;
     }
 
@@ -414,10 +418,15 @@ final class SelfUpdate implements Command
         if (Runtime::os() === 'windows') {
             throw Runtime::fail('official PAM self-update currently supports Linux releases');
         }
+        $placement = $this->placement();
         $authorization = $this->authorization($version, $requireFreshness);
         $path = $this->temporaryInstaller();
         try {
-            $code = Runtime::passthru([$path, $version], null, ['PAM_EXPECTED_ARCHIVE_SHA256' => $authorization['sha256']]);
+            $code = Runtime::passthru(
+                [$path, $version],
+                null,
+                ['PAM_EXPECTED_ARCHIVE_SHA256' => $authorization['sha256']] + $placement['environment'],
+            );
         } catch (\Throwable $error) {
             $removed = @unlink($path);
             throw $removed ? $error : Runtime::fail(
@@ -434,11 +443,91 @@ final class SelfUpdate implements Command
         if (!$removed) {
             throw Runtime::fail('cannot remove temporary installer: ' . Runtime::osError($path));
         }
-        $io->out("PAM update complete. The next command uses the new release.\n");
-        foreach (Manager::updateNotice() as $line) {
+        $binDirectory = $placement['environment']['PAM_BIN_DIR'] ?? null;
+        $this->reportActivation($version, $placement['root'], $placement['link'], $binDirectory, $io);
+        foreach (Manager::updateNotice($binDirectory) as $line) {
             $io->out("{$line}\n");
         }
         return 0;
+    }
+
+    /**
+     * Where install.sh must put the update so that the `pam` the user runs
+     * moves to it. An installer layout is <PAM_INSTALL_DIR>/v<version>-<target>,
+     * activated by <PAM_BIN_DIR>/pam. Without the two variables the installer
+     * falls back to ~/.local, so an installation under another prefix got a
+     * second copy there and kept running the old release. A variable the user
+     * exported wins. Outside the installer layout (a source build, an archive
+     * unpacked by hand), or when no `pam` link runs this release, the
+     * installer keeps its own choice and reportActivation() says so.
+     *
+     * @return array{root: string, link: ?string, environment: array<string, string>}
+     */
+    private function placement(): array
+    {
+        $root = $this->installRoot ?? Runtime::installRoot();
+        $link = Manager::installedLink($root . '/bin/pam-run');
+        $environment = [];
+        [$target] = self::updateTarget();
+        if ($link !== null && basename($root) === 'v' . Runtime::version() . '-' . $target) {
+            if (!self::exported('PAM_INSTALL_DIR')) {
+                $environment['PAM_INSTALL_DIR'] = dirname($root);
+            }
+            if (!self::exported('PAM_BIN_DIR')) {
+                $environment['PAM_BIN_DIR'] = dirname($link);
+            }
+        }
+        foreach ($environment as $name => $directory) {
+            if (!is_dir($directory) || !is_writable($directory)) {
+                throw new Fail(
+                    "cannot update PAM in place: {$directory} ({$name} of the running installation) is not writable",
+                    Fail::COMMAND,
+                    null,
+                    "run `pam self-update` as the user that installed PAM, or export {$name} to install elsewhere",
+                );
+            }
+        }
+        return ['root' => $root, 'link' => $link, 'environment' => $environment];
+    }
+
+    /**
+     * Says "complete" only when the `pam` link that runs this release now
+     * runs $version: an exported PAM_BIN_DIR elsewhere, or an installation
+     * that install.sh did not make, leaves that link on the old release.
+     */
+    private function reportActivation(string $version, string $root, ?string $link, ?string $binDirectory, Io $io): void
+    {
+        [$target] = self::updateTarget();
+        $current = 'v' . Runtime::version();
+        $activated = rtrim($binDirectory ?? Manager::activationDirectory() ?? '~/.local/bin', '/') . '/pam';
+        if ($link === null) {
+            $io->out(
+                "PAM update complete: {$activated} runs {$version}. No `pam` link runs the release at {$root}, "
+                . "so that copy stays on {$current}.\n",
+            );
+            return;
+        }
+        $resolved = realpath($link);
+        if ($resolved !== false && basename(dirname($resolved, 2)) === "{$version}-{$target}") {
+            $io->out("PAM update complete. The next command uses the new release.\n");
+            return;
+        }
+        throw new Fail(
+            "PAM {$version} was installed and {$activated} runs it, but {$link}, the pam that ran this update, "
+            . "still runs {$current}",
+            Fail::COMMAND,
+            null,
+            self::exported('PAM_BIN_DIR')
+                ? "unset PAM_BIN_DIR and PAM_INSTALL_DIR to update {$link} in place, or put " . dirname($activated) . ' first on PATH'
+                : "reinstall {$link} with install.sh (PAM_INSTALL_DIR and PAM_BIN_DIR name its directories) so that updates move it",
+        );
+    }
+
+    /** A variable install.sh reads as set (`${NAME:-default}`: set and not empty). */
+    private static function exported(string $name): bool
+    {
+        $value = getenv($name);
+        return is_string($value) && $value !== '';
     }
 
     /** The release installer: the installation's copy, else the source checkout's. */

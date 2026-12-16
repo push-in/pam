@@ -972,18 +972,18 @@ final class Manager
      * written before 2.2.31 runs a versioned path. Nothing is restarted here
      * (the operator picks the moment); the lines say what to run.
      *
+     * $binDirectory is the PAM_BIN_DIR the installer ran with, when the
+     * update chose it; otherwise install.sh's own choice applies.
+     *
      * @return list<string>
      */
-    public static function updateNotice(): array
+    public static function updateNotice(?string $binDirectory = null): array
     {
-        $home = getenv('HOME');
-        if (!is_string($home) || $home === '') {
+        // install.sh's activation link, whose target is the new release.
+        $directory = $binDirectory ?? self::activationDirectory();
+        if ($directory === null) {
             return [];
         }
-        // install.sh's activation link, whose target is the new release.
-        $bin = getenv('PAM_BIN_DIR');
-        $xdg = getenv('XDG_BIN_HOME');
-        $directory = is_string($bin) && $bin !== '' ? $bin : (is_string($xdg) && $xdg !== '' ? $xdg : "{$home}/.local/bin");
         $active = realpath(rtrim($directory, '/') . '/pam');
         $release = $active === false ? null : dirname($active, 2);
         $lines = [];
@@ -1049,6 +1049,22 @@ final class Manager
             }
         }
         return null;
+    }
+
+    /**
+     * The directory of the `pam` link install.sh activates: PAM_BIN_DIR, else
+     * XDG_BIN_HOME, else ~/.local/bin (null without HOME).
+     */
+    public static function activationDirectory(): ?string
+    {
+        foreach (['PAM_BIN_DIR', 'XDG_BIN_HOME'] as $name) {
+            $value = getenv($name);
+            if (is_string($value) && $value !== '') {
+                return $value;
+            }
+        }
+        $home = getenv('HOME');
+        return is_string($home) && $home !== '' ? "{$home}/.local/bin" : null;
     }
 
     /** @return list<string> absolute directories, in install.sh's order, then PATH */
