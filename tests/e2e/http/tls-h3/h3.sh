@@ -73,6 +73,14 @@ for i in $(seq 1 120); do many+=(-H "x-h$i: v"); done
 out=$(q "${many[@]}" -w ' %{http_code}' "$U/")
 [ "$out" = '{"error":"Request Header Fields Too Large","message":"request headers exceed the configured limit"} 431' ] || fail "431: $out"
 
+# :authority is uri-host [":" port] as Host over HTTP/1.1 (push-in/pam-team#306).
+# curl sends -H Host as :authority; nghttp3 already ends the connection on
+# userinfo ("@"), so these are values only the server's check refuses.
+for bad in 'app.test:80x' '[not-v6]:443' 'app.test,evil.example'; do
+    out=$(q -H "Host: $bad" -w '%{http_code}' "$U/ping")
+    [ "$out" = $'malformed request headers\n400' ] || fail "Host $bad: $out"
+done
+
 # 20 parallel requests multiplexed on one QUIC connection, 300 ms each
 urls=()
 for i in $(seq 1 20); do urls+=(-o /dev/null "$U/slow"); done

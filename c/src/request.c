@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -119,6 +120,63 @@ size_t pamc_request_live(void)
 }
 
 static bool engine_unusable(void);
+
+static bool hex_digit(unsigned char ch)
+{
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+
+bool pamc_host_valid(const char *value, size_t length)
+{
+    size_t at = 0;
+    if (length > 0 && value[0] == '[') {
+        /* IP-literal: IPv6 only (no IPvFuture, no zone identifier) */
+        const char *close = memchr(value, ']', length);
+        size_t inner = close != NULL ? (size_t) (close - value) - 1 : 0;
+        char address[INET6_ADDRSTRLEN];
+        unsigned char parsed[16];
+        if (inner == 0 || inner >= sizeof address) {
+            return false;
+        }
+        memcpy(address, value + 1, inner);
+        address[inner] = '\0';
+        if (inet_pton(AF_INET6, address, parsed) != 1) {
+            return false;
+        }
+        at = inner + 2;
+    } else {
+        while (at < length && value[at] != ':') {
+            unsigned char ch = (unsigned char) value[at];
+            if (ch == '%') {
+                if (at + 2 >= length || !hex_digit((unsigned char) value[at + 1]) || !hex_digit((unsigned char) value[at + 2])) {
+                    return false;
+                }
+                at += 3;
+                continue;
+            }
+            bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+            if (!alnum && (ch == '\0' || strchr("-._~!$&'()*+;=", ch) == NULL)) {
+                return false;
+            }
+            at++;
+        }
+        if (at == 0) {
+            return false; /* an http(s) URI has a non-empty host (RFC 9110 section 4.2.1) */
+        }
+    }
+    if (at == length) {
+        return true;
+    }
+    if (value[at] != ':' || length - at - 1 > 5) {
+        return false;
+    }
+    for (size_t i = at + 1; i < length; i++) {
+        if (value[i] < '0' || value[i] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
 
 bool pamc_request_engine_failed(void)
 {
