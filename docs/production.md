@@ -19,6 +19,13 @@ rm pam-install.sh
 pam doctor
 ```
 
+Para atualizar, rode `sudo pam self-update`. A partir da 2.2.40, a release nova
+vai para o `PAM_INSTALL_DIR` e para o `PAM_BIN_DIR` da instalação em execução,
+sem exportá-los de novo. Até a 2.2.39, sem as variáveis o self-update instalava
+em `~/.local` e o `pam` da instalação continuava na versão antiga; quem instalou
+com prefixo roda o instalador acima uma vez para chegar à 2.2.40. Sem permissão
+de escrita nesses diretórios, o self-update falha antes de baixar a release.
+
 O instalador detecta Linux/macOS e x86_64/ARM64, exige exatamente uma entrada
 SHA-256 minúscula para o nome exato do pacote, calcula o digest sem entregar o
 manifesto à ferramenta de checksum, rejeita caminhos e symlinks inesperados no
