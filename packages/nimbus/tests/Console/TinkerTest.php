@@ -5,12 +5,17 @@ declare(strict_types=1);
 namespace Nimbus\Tests\Console;
 
 use Nimbus\App;
+use Nimbus\Console\Commands\TinkerCommand;
+use Nimbus\Console\Kernel;
 use Nimbus\Console\Tinker;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psy\ExecutionLoop\ProcessForker;
+use Symfony\Component\Console\Output\BufferedOutput;
 
 #[CoversClass(Tinker::class)]
+#[CoversClass(TinkerCommand::class)]
 final class TinkerTest extends TestCase
 {
     private string $root;
@@ -54,6 +59,50 @@ final class TinkerTest extends TestCase
         self::assertSame($app, $shell->execute('$app', true));
     }
 
+    /** @return iterable<string, array{string, string}> */
+    public static function executedCode(): iterable
+    {
+        // Board #827: the output of the code was lost, and a statement printed Psy\CodeCleaner\NoReturnValue.
+        yield 'echo' => ['echo 6*7;', "42\n"];
+        yield 'print_r and its value' => ['print_r([1, 2]);', "Array\n(\n    [0] => 1\n    [1] => 2\n)\ntrue\n"];
+        yield 'output, then the value' => ['echo "hi"; 5', "hi\n5\n"];
+        yield 'a scalar value' => ['6*7', "42\n"];
+        yield 'a value from the scope' => ['$container->get("greeting")', "'hello from the app'\n"];
+        yield 'an object value' => ['$app', "Nimbus\\App\n"];
+        yield 'markup is not interpreted' => ['echo "<info>x</info>"; "<error>y</error>"', "<info>x</info>\n'<error>y</error>'\n"];
+        yield 'null' => ['null', ''];
+        yield 'a statement without a value' => ['$unused = null;', ''];
+    }
+
+    #[DataProvider('executedCode')]
+    public function testExecutePrintsTheOutputOfTheCodeThenItsValue(string $code, string $expected): void
+    {
+        $output = new BufferedOutput();
+        Tinker::execute(Tinker::application(null, $this->root), $code, $output);
+        self::assertSame($expected, $output->fetch());
+    }
+
+    public function testExecuteLetsAThrowableOfTheCodeThrough(): void
+    {
+        $output = new BufferedOutput();
+        try {
+            Tinker::execute(Tinker::application(null, $this->root), 'echo "before"; throw new \DomainException("x");', $output);
+            self::fail('The exception reaches the caller.');
+        } catch (\DomainException $expected) {
+            self::assertSame('x', $expected->getMessage());
+        }
+    }
+
+    public function testTheTinkerCommandPrintsTheOutputOfTheCode(): void
+    {
+        $kernel = new Kernel(Tinker::application(null, $this->root), $this->root);
+
+        self::assertSame(0, $kernel->call('tinker', ['--execute' => 'echo 6*7;']));
+        self::assertSame("42\n", $kernel->output());
+        self::assertSame(0, $kernel->call('tinker', ['--execute' => 'print_r(["a" => 1]); $container->get("greeting")']));
+        self::assertSame("Array\n(\n    [a] => 1\n)\n'hello from the app'\n", $kernel->output());
+    }
+
     public function testBootstrapFilesMayReturnAFactory(): void
     {
         self::assertInstanceOf(App::class, Tinker::application($this->root . '/factory.php', $this->root));
@@ -84,6 +133,20 @@ final class TinkerTest extends TestCase
         );
         self::assertSame(0, $status, implode("\n", $output));
         self::assertContains("'HELLO FROM THE APP'", $output);
+    }
+
+    public function testTheCommandLinePrintsWhatTheCodePrints(): void
+    {
+        $output = [];
+        exec(
+            'cd ' . escapeshellarg($this->root) . ' && ' . escapeshellarg(PHP_BINARY) . ' '
+                . escapeshellarg(dirname(__DIR__, 2) . '/bin/nimbus')
+                . ' tinker --execute=' . escapeshellarg('echo strtoupper($container->get("greeting")), "\n"; print_r([7]);') . ' 2>&1',
+            $output,
+            $status,
+        );
+        self::assertSame(0, $status, implode("\n", $output));
+        self::assertSame(['HELLO FROM THE APP', 'Array', '(', '    [0] => 7', ')', 'true'], $output);
     }
 
     /**
