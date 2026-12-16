@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pam\Cli\Command;
 
 use Pam\Cli\Command;
+use Pam\Cli\Fail;
 use Pam\Cli\Io;
 use Pam\Cli\Ops\Manager\Manager;
 use Pam\Cli\Ship\Distribution;
@@ -129,19 +130,92 @@ final class SelfUpdate implements Command
         return 10;
     }
 
+    /**
+     * The latest release tag: the GitHub API first, with a token when one is
+     * set (`releaseApiToken()`; anonymous calls get 60 an hour per IP), then the
+     * `releases/latest` page, whose redirect names the tag without the API
+     * or its rate limit. The tag is only a candidate: install and --check
+     * still require its signed update manifest.
+     */
     private function latestRelease(): string
     {
         $repository = self::environment('PAM_GITHUB_REPOSITORY') ?? 'push-in/pam';
-        $url = self::environment('PAM_RELEASE_API_URL') ?? "https://api.github.com/repos/{$repository}/releases/latest";
-        self::validateHttpsUrl($url, 'release API');
-        $output = self::download($url, self::MAX_RELEASE_METADATA_BYTES, 'cannot query PAM releases with curl');
-        if ($output['code'] !== 0) {
-            throw Runtime::fail("release lookup failed with exit status: {$output['code']}");
+        $api = self::environment('PAM_RELEASE_API_URL') ?? "https://api.github.com/repos/{$repository}/releases/latest";
+        $page = self::environment('PAM_RELEASE_LATEST_URL') ?? "https://github.com/{$repository}/releases/latest";
+        self::validateHttpsUrl($api, 'release API');
+        self::validateHttpsUrl($page, 'latest release page');
+        $lookup = self::queryReleaseApi($api);
+        if ($lookup['tag'] !== null) {
+            return $lookup['tag'];
         }
-        if ($output['truncated'] || strlen($output['stdout']) > self::MAX_RELEASE_METADATA_BYTES) {
+        $redirect = self::followLatestRedirect($page);
+        if ($redirect['tag'] !== null) {
+            return $redirect['tag'];
+        }
+        $explicit = 'or name the release: `pam self-update vX.Y.Z` (the releases are listed at '
+            . "https://github.com/{$repository}/releases)";
+        throw new Fail(
+            "cannot find the latest PAM release: {$lookup['problem']}, and {$redirect['problem']}",
+            Fail::NETWORK,
+            fix: $lookup['rateLimited']
+                ? 'wait for the GitHub API rate limit to reset, set '
+                    . (self::isGitHubApi($api) ? 'GITHUB_TOKEN' : 'PAM_RELEASE_API_TOKEN') . ", {$explicit}"
+                : "check the network connection and proxy settings, {$explicit}",
+        );
+    }
+
+    /**
+     * The API's `tag_name`, or why there is none. A metadata document that
+     * arrives but is not valid stays a hard failure: it is not a network issue.
+     *
+     * @return array{tag: ?string, problem: string, rateLimited: bool}
+     */
+    private static function queryReleaseApi(string $url): array
+    {
+        $directory = self::privateDirectory();
+        try {
+            $headers = "{$directory}/headers";
+            $arguments = ['--dump-header', $headers, '--header', 'Accept: application/vnd.github+json'];
+            [$token, $variable] = self::releaseApiToken($url);
+            if ($token !== null) {
+                if (preg_match('/^[\x21-\x7e]{1,1024}$/', $token) !== 1) {
+                    throw Runtime::fail("{$variable} is not a valid token");
+                }
+                // From a 0600 file, never in argv, where other users can read it.
+                $authorization = "{$directory}/authorization";
+                if (@file_put_contents($authorization, "Authorization: Bearer {$token}\n") === false || !@chmod($authorization, 0600)) {
+                    throw Runtime::fail('cannot prepare the GitHub API request');
+                }
+                $arguments = [...$arguments, '--header', "@{$authorization}"];
+            }
+            $output = self::request($url, self::MAX_RELEASE_METADATA_BYTES, $arguments, true);
+            $response = is_file($headers) ? (string) file_get_contents($headers, false, null, 0, 65536) : '';
+        } finally {
+            self::removeDirectory($directory);
+        }
+        if ($output['code'] === -1) {
+            throw Runtime::fail('cannot query PAM releases with curl: No such file or directory (os error 2)');
+        }
+        $status = (int) substr($output['stdout'], -3);
+        $body = substr($output['stdout'], 0, -3);
+        if ($output['code'] !== 0 || $status === 0) {
+            return ['tag' => null, 'problem' => "the release API could not be reached (curl exit status {$output['code']})", 'rateLimited' => false];
+        }
+        if ($status !== 200) {
+            $rateLimited = $status === 429
+                || ($status === 403 && preg_match('/^x-ratelimit-remaining:\s*0\s*$/mi', $response) === 1);
+            return [
+                'tag' => null,
+                'problem' => $rateLimited
+                    ? "the GitHub API rate limit is exhausted (HTTP {$status})"
+                    : "the release API answered HTTP {$status}",
+                'rateLimited' => $rateLimited,
+            ];
+        }
+        if ($output['truncated'] || strlen($body) > self::MAX_RELEASE_METADATA_BYTES) {
             throw Runtime::fail('release metadata exceeds one MiB');
         }
-        $metadata = json_decode($output['stdout'], false, 512);
+        $metadata = json_decode($body, false, 512);
         if (json_last_error() !== JSON_ERROR_NONE) {
             throw Runtime::fail('invalid release metadata: ' . json_last_error_msg());
         }
@@ -151,7 +225,98 @@ final class SelfUpdate implements Command
         if ($tag === null || !Semver::validRelease($tag)) {
             throw Runtime::fail('latest release does not contain a valid SemVer tag');
         }
-        return $tag;
+        return ['tag' => $tag, 'problem' => '', 'rateLimited' => false];
+    }
+
+    /**
+     * The bearer token for the release API and the variable that holds it.
+     * PAM_RELEASE_API_TOKEN goes to whichever API is configured (a mirror).
+     * GH_TOKEN, then GITHUB_TOKEN (the order of `gh`), go only to
+     * https://api.github.com: a CI that exports its GitHub token and points
+     * PAM_RELEASE_API_URL at a mirror must not hand that token to the mirror.
+     * An empty variable counts as unset.
+     *
+     * @return array{0: ?string, 1: string}
+     */
+    private static function releaseApiToken(string $api): array
+    {
+        $names = self::isGitHubApi($api)
+            ? ['PAM_RELEASE_API_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN']
+            : ['PAM_RELEASE_API_TOKEN'];
+        foreach ($names as $name) {
+            $token = self::environment($name);
+            if ($token !== null && $token !== '') {
+                return [$token, $name];
+            }
+        }
+        return [null, ''];
+    }
+
+    /**
+     * Whether the URL is on https://api.github.com itself. A literal prefix up
+     * to the first slash of the path leaves no room for userinfo, a port or a
+     * look-alike host, whatever parser reads the URL afterwards.
+     */
+    private static function isGitHubApi(string $url): bool
+    {
+        return str_starts_with($url, 'https://api.github.com/');
+    }
+
+    /**
+     * The tag that `<repository>/releases/latest` redirects to
+     * (`<repository>/releases/tag/vX.Y.Z`), without following it.
+     *
+     * @return array{tag: ?string, problem: string}
+     */
+    private static function followLatestRedirect(string $page): array
+    {
+        $output = Runtime::capture([
+            'curl',
+            '--proto', '=https',
+            '--tlsv1.2',
+            '--connect-timeout', self::RELEASE_CONNECT_TIMEOUT_SECONDS,
+            '--max-time', self::RELEASE_MAX_TIME_SECONDS,
+            '--silent',
+            '--output', '/dev/null',
+            '--write-out', '%{http_code} %{redirect_url}',
+            $page,
+        ], null, 8192);
+        if ($output['code'] === -1) {
+            throw Runtime::fail('cannot query PAM releases with curl: No such file or directory (os error 2)');
+        }
+        if ($output['code'] !== 0) {
+            return ['tag' => null, 'problem' => "{$page} could not be reached (curl exit status {$output['code']})"];
+        }
+        [$status, $location] = explode(' ', trim($output['stdout']), 2) + [1 => ''];
+        $prefix = preg_replace('~/latest$~', '/tag/', $page);
+        if (!in_array($status, ['301', '302', '303', '307', '308'], true) || !is_string($prefix) || !str_starts_with($location, $prefix)) {
+            return ['tag' => null, 'problem' => "{$page} did not redirect to a release (HTTP {$status})"];
+        }
+        $tag = rawurldecode(substr($location, strlen($prefix)));
+        if (!Semver::validRelease($tag)) {
+            return ['tag' => null, 'problem' => "{$page} did not redirect to a release tag"];
+        }
+        return ['tag' => $tag, 'problem' => ''];
+    }
+
+    private static function privateDirectory(): string
+    {
+        $base = rtrim(sys_get_temp_dir(), '/');
+        for ($attempt = 0; $attempt < 8; $attempt++) {
+            $directory = "{$base}/pam-release-lookup-" . bin2hex(random_bytes(8));
+            if (@mkdir($directory, 0700)) {
+                return $directory;
+            }
+        }
+        throw Runtime::fail('cannot create a private temporary directory for the release lookup');
+    }
+
+    private static function removeDirectory(string $directory): void
+    {
+        foreach (['headers', 'authorization'] as $name) {
+            @unlink("{$directory}/{$name}");
+        }
+        @rmdir($directory);
     }
 
     private static function validateHttpsUrl(string $url, string $label): void
@@ -167,7 +332,23 @@ final class SelfUpdate implements Command
     /** curl with the Rust flags; stdout bounded, stderr captured (not shown). */
     private static function download(string $url, int $maximum, string $startError): array
     {
-        $output = Runtime::capture([
+        $output = self::request($url, $maximum, [], false);
+        if ($output['code'] === -1) {
+            throw Runtime::fail("{$startError}: No such file or directory (os error 2)");
+        }
+        return $output;
+    }
+
+    /**
+     * One HTTPS GET with the Rust flags. With $status, HTTP errors do not fail
+     * curl and the 3-digit status ends stdout.
+     *
+     * @param list<string> $arguments
+     * @return array{code: int, stdout: string, stderr: string, truncated: bool}
+     */
+    private static function request(string $url, int $maximum, array $arguments, bool $status): array
+    {
+        return Runtime::capture([
             'curl',
             '--proto', '=https',
             '--proto-redir', '=https',
@@ -175,16 +356,13 @@ final class SelfUpdate implements Command
             '--connect-timeout', self::RELEASE_CONNECT_TIMEOUT_SECONDS,
             '--max-time', self::RELEASE_MAX_TIME_SECONDS,
             '--max-filesize', (string) $maximum,
-            '--fail',
+            ...($status ? ['--write-out', '%{http_code}'] : ['--fail']),
             '--silent',
             '--show-error',
             '--location',
+            ...$arguments,
             $url,
-        ], null, $maximum + 1);
-        if ($output['code'] === -1) {
-            throw Runtime::fail("{$startError}: No such file or directory (os error 2)");
-        }
-        return $output;
+        ], null, $maximum + ($status ? 4 : 1));
     }
 
     /** @return array{sha256: string, bytes: int} */
