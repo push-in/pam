@@ -274,6 +274,71 @@ init_mobile() {
   return 1
 }
 
+# The generated test mounts the first screen like the device does (board
+# #800): every native template and starter passes its own `pam test`, and a
+# wrong tag, event handler or p-model fails it with the line of the .pam file.
+native_template_tests() {
+  local core=${gate_root}/native-tests-core
+  "${pam_bin}" init "${core}" --template native --no-interaction --platform android
+  assert_dependency_install "${core}"
+  native_test_passes "${core}" native
+  local starter directory
+  for starter in blank tabs auth ecommerce chat showcase; do
+    directory=${gate_root}/native-tests-${starter}
+    "${pam_bin}" init "${directory}" --template native-ui --starter "${starter}" --no-interaction \
+      --platform android
+    assert_dependency_install "${directory}"
+    native_test_passes "${directory}" "native-ui ${starter}"
+  done
+  directory=${gate_root}/native-tests-auth
+  local hello=${directory}/src/Hello.pam
+  cp "${hello}" "${gate_root}/native-tests-Hello.pam"
+  native_test_fails "${directory}" '<p-btn ' '<p-buton ' 'Unknown Pam Native tag p-buton'
+  native_test_fails "${directory}" '@press="submit"' '@press="sumbit"' 'handler sumbit does not exist'
+  # shellcheck disable=SC2016 # literal PHP variables in the .pam source
+  native_test_fails "${directory}" 'p-model="$email"' 'p-model="$emial"' 'p-model $emial on p-text-field'
+  printf 'Community gate: native template tests mount every starter and catch broken screens\n'
+}
+
+native_test_passes() {
+  local directory=$1
+  local label=$2
+  local log=${gate_root}/${directory##*/}-test.log
+  if ! (cd "${directory}" && "${pam_bin}" test) >"${log}" 2>&1; then
+    printf 'Community gate: the generated pam test fails in a new %s project\n' "${label}" >&2
+    tail -60 "${log}" >&2
+    return 1
+  fi
+}
+
+# native_test_fails <project> <text> <broken text> <expected error>: breaks
+# one occurrence in src/Hello.pam, expects `pam test` to fail naming the
+# error and the file line, then restores the file.
+native_test_fails() {
+  local directory=$1
+  local hello=${directory}/src/Hello.pam
+  local log=${gate_root}/${directory##*/}-broken-test.log
+  python3 - "${hello}" "$2" "$3" <<'PY'
+import pathlib
+import sys
+
+path, text, broken = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+source = path.read_text(encoding="utf-8")
+if text not in source:
+    sys.exit(f"Community gate: {text!r} is not in {path}")
+path.write_text(source.replace(text, broken, 1), encoding="utf-8")
+PY
+  local status=0
+  (cd "${directory}" && "${pam_bin}" test) >"${log}" 2>&1 || status=$?
+  cp "${gate_root}/native-tests-Hello.pam" "${hello}"
+  if [[ ${status} -eq 0 ]] || ! grep -qF -- "$4" "${log}" || ! grep -Eq 'src/Hello\.pam:[0-9]+' "${log}"; then
+    printf 'Community gate: pam test did not report %s at a src/Hello.pam line (exit %s)\n' \
+      "$3" "${status}" >&2
+    tail -60 "${log}" >&2
+    return 1
+  fi
+}
+
 # The official installer puts only `pam` on PATH, with no system PHP. Run
 # the scripts a new project has the way its docs say: the generated
 # bin/nimbus and bin/migrate directly (#!/usr/bin/env pam), and Composer's
@@ -336,8 +401,10 @@ case "${surface}" in
   native|mobile) init_mobile native mobile-app dev.pam.communitygate ;;
   native-ui|mobile-ui) init_mobile native-ui native-ui-app dev.pam.communityuigate ;;
   pam-only) pam_only_journey ;;
+  native-tests) native_template_tests ;;
   all)
     pam_only_journey
+    native_template_tests
     init_server raw raw-app
     init_server http http-app
     init_server laravel laravel-app
@@ -345,7 +412,7 @@ case "${surface}" in
     init_mobile native-ui native-ui-app dev.pam.communityuigate
     ;;
   *)
-    printf 'Usage: %s [pam-only|raw|http|laravel|native|native-ui|all]\n' "$0" >&2
+    printf 'Usage: %s [pam-only|native-tests|raw|http|laravel|native|native-ui|all]\n' "$0" >&2
     exit 64
     ;;
 esac

@@ -33,6 +33,15 @@ class CommunityExperienceGateTest(unittest.TestCase):
         self.assertIn("parse-system-anr-wait.py", script)
         self.assertIn("for attempt in 1 2 3 4 5", script)
 
+    def test_gate_runs_the_generated_native_tests_against_broken_screens(self) -> None:
+        script = (ROOT / "scripts/community-experience-gate.sh").read_text(encoding="utf-8")
+        everything = script.split("\n  all)\n", 1)[1].split(";;", 1)[0]
+        self.assertIn("native_template_tests", everything)
+        self.assertIn("for starter in blank tabs auth ecommerce chat showcase; do", script)
+        for broken in ("'<p-buton '", "'@press=\"sumbit\"'", "'p-model=\"$emial\"'"):
+            self.assertIn(broken, script)
+        self.assertIn("src/Hello\\.pam:[0-9]+", script)
+
     def test_release_publication_requires_a_real_first_run(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("community-first-run:", workflow)
