@@ -93,6 +93,13 @@ namespace Pam\Http {
             if (!preg_match('/^[A-Z!#$%&\'*+.^_`|~-]+$/D', $method)) {
                 throw new \InvalidArgumentException('HTTP method is invalid.');
             }
+            // A curl-style line (['Authorization: Bearer t'], or $headers[] = '…' on a keyed array)
+            // would go out as "0: Authorization: …", a header the cross-host redirect check cannot
+            // recognise, so the secret would follow the redirect. Such a line gets key 0 (the
+            // first index PHP assigns when no int key exists); no real header is named "0".
+            if (array_key_exists(0, $headers)) {
+                throw new \InvalidArgumentException("HTTP headers must be keyed by name, not a list of 'Name: value' lines.");
+            }
             $deadline = microtime(true) + $this->timeout;
             $redirects = 0;
             do {

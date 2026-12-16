@@ -23,6 +23,11 @@ DNS (`getaddrinfo`) e arquivos usam o pool de threads do runtime, processos
 recebem argv sem shell e output limitado, e sinais usam o watcher nativo. Todas as
 operações respeitam o menor valor entre seu timeout e o deadline da requisição.
 
+Os cabeçalhos do `Client` vão num array indexado pelo nome
+(`['Authorization' => 'Bearer …']`). Uma lista de linhas ao estilo do curl
+(`['Authorization: Bearer …']`) dá `InvalidArgumentException` antes da conexão. Num
+redirect para outro host, o cliente tira o `Authorization`.
+
 ## Streams e backpressure
 
 ```php
