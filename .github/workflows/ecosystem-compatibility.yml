@@ -139,7 +139,10 @@ jobs:
         env:
           CANDIDATE_TAG: ${{ inputs.native_ref != '' && inputs.native_ref || ((github.event.repository.name == 'pam-native' || github.event.repository.name == 'pam-native-php') && github.ref_type == 'tag' && github.ref_name || '') }}
         run: |
-          if test -n "${CANDIDATE_TAG}"; then
+          # A vX.Y.Z tag names its version. A commit SHA (a PAM Native
+          # release builds a commit of main into a draft before its tag
+          # exists) or no ref: Protocol::SDK_VERSION of the checkout.
+          if [[ ${CANDIDATE_TAG} == v[0-9]* ]]; then
             candidate_version=${CANDIDATE_TAG#v}
           else
             candidate_version=$(sed -n "s/.*SDK_VERSION = '\([^']*\)'.*/\1/p" \
