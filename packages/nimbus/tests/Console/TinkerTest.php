@@ -166,8 +166,11 @@ final class TinkerTest extends TestCase
     public function testTheShellForksOnlyWhereCliSetProcessTitleExists(): void
     {
         $app = Tinker::application(null, $this->root);
-        // Here (the cli SAPI) PsySH keeps its default: fork when pcntl and posix exist.
-        self::assertSame(ProcessForker::isSupported(), Tinker::configuration($app)->usePcntl());
+        // The cli SAPI keeps PsySH's default (fork when pcntl and posix exist); PAM's embed SAPI never forks.
+        self::assertSame(
+            ProcessForker::isSupported() && \function_exists('cli_set_process_title'),
+            Tinker::configuration($app)->usePcntl(),
+        );
 
         $code = 'require ' . var_export(dirname(__DIR__, 2) . '/vendor/autoload.php', true) . ';'
             . 'chdir(' . var_export($this->root, true) . ');'
