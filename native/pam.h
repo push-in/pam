@@ -17,6 +17,9 @@ enum pam_native_status {
 };
 
 uint32_t pam_native_abi_version(void);
+/* Default extension_dir (php.ini and -d still override it); call before
+ * pam_php_init. NULL keeps the directory PHP was built with. */
+void pam_php_set_default_extension_dir(const char *directory);
 int pam_php_init(int argc, char **argv);
 int pam_php_eval(const char *source, size_t source_length, const char *source_name);
 int pam_php_execute_file(const char *filename, int primary);

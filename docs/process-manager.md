@@ -237,7 +237,15 @@ cannot leave one out there: the workers keep all of them, `FFI`, `curl`, `soap`,
 same warning, `pam extensions` does not recommend the arguments, and the
 `conf.d` scan stays on. The scan only goes off when a requested extension is a
 shared module of the install rather than built in (a PECL `.so` added to it):
-`PAM_PHP_INI_SCAN_DIR` then no longer applies, and the warning says so.
+`PAM_PHP_INI_SCAN_DIR` then no longer applies, and the warning says so. A
+requested name that is neither built in nor a module of the install is not
+passed to PHP, and the warning lists it as ignored: on those builds PHP's
+`extension_dir` defaults to the install's `lib/php/extensions` (shown by
+`pam -r 'echo ini_get("extension_dir");'`), never to the distribution's
+`/usr/lib/php/<api>`, whose `php8.5-*` modules are built for another PHP. An
+`extension=` line of your own in a `PAM_PHP_INI_SCAN_DIR` file still loads
+what it names; give it an absolute path (or set `extension_dir` there), and
+only load a module built for this PHP.
 Harden those workers instead with `disable_functions` in an
 `.ini` file of a directory listed in `PAM_PHP_INI_SCAN_DIR`. PHP 8.5 has no
 `disable_classes`, so a class such as `SoapClient` cannot be removed through
