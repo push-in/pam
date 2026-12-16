@@ -172,6 +172,49 @@ def executes_a_php_script_given_with_dash_f(context):
     eq(text(stdout), "via -f|arg", "stdout (stderr=%s)" % text(stderr))
 
 
+_ARGV_PROBE = "echo json_encode([$argv, $argc, $_SERVER['argv'], $_SERVER['argc']]);"
+
+
+@test
+def passes_arguments_like_php_cli(context):
+    """`-r`, `-f` and stdin take `--` and name `$argv[0]` as php-cli does (#357)."""
+    directory = _temp_dir(context, "php-cli-argv")
+    os.makedirs(directory)
+    script = os.path.join(directory, "argv.php")
+    _write(script, "<?php " + _ARGV_PROBE)
+    cases = [
+        (["-r", _ARGV_PROBE, "--", "a", "b"], None, ["Standard input code", "a", "b"]),
+        (["-r", _ARGV_PROBE, "a", "b"], None, ["Standard input code", "a", "b"]),
+        (["-r", _ARGV_PROBE, "--", "-x", "--", "a"], None, ["Standard input code", "-x", "--", "a"]),
+        (["-n", "-d", "precision=5", "-r", _ARGV_PROBE, "--", "a"], None, ["Standard input code", "a"]),
+        (["-f", script, "--", "a"], None, [script, "a"]),
+        ([script, "--", "a"], None, [script, "--", "a"]),
+        (["--", "a", "-b"], "<?php " + _ARGV_PROBE, None),
+    ]
+    php = shutil.which("php")
+    for arguments, stdin, expected in cases:
+        code, stdout, stderr = run_pam(arguments, cwd=directory, stdin=stdin)
+        _ok(code, stdout, stderr, " ".join(arguments[-4:]))
+        argv, argc, server_argv, server_argc = _json(text(stdout), " ".join(arguments))
+        eq(server_argv, argv, "$_SERVER['argv'] for %r" % arguments)
+        eq(server_argc, argc, "$_SERVER['argc'] for %r" % arguments)
+        eq(argc, len(argv), "$argc for %r" % arguments)
+        if expected is None:  # stdin is staged in a private file: only the arguments are php-cli's
+            eq(argv[1:], ["a", "-b"], "$argv for %r" % arguments)
+        else:
+            eq(argv, expected, "$argv for %r" % arguments)
+        if php is not None and stdin is None:
+            reference = subprocess.run([php] + arguments, cwd=directory, stdin=subprocess.DEVNULL,
+                                       capture_output=True, timeout=60)
+            if reference.returncode == 0:  # the system php may lack an -n/-d setting; then only the fixed value
+                eq(argv, _json(text(reference.stdout), "php " + " ".join(arguments))[0], "php-cli $argv for %r"
+                   % arguments)
+
+    code, stdout, stderr = run_pam(["-r", "echo \\Fixture\\Greeter::message();"], cwd=fixture("composer-app"))
+    _ok(code, stdout, stderr, "-r inside a Composer project")
+    eq(text(stdout), "Composer autoload works", "-r keeps the Composer autoload of the current directory")
+
+
 @test
 def accepts_php_cli_ini_options_for_composer_tool_workers(context):
     ini = temporary_path("tool-worker.ini")
