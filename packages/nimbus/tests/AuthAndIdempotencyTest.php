@@ -13,6 +13,7 @@ use Nimbus\Idempotency\IdempotencyStore;
 use Nimbus\Idempotency\MemoryIdempotencyStore;
 use Nimbus\Middleware\AuthenticateMiddleware;
 use Nimbus\Middleware\IdempotencyMiddleware;
+use Nimbus\Tests\Support\TelemetryLog;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use PHPUnit\Framework\TestCase;
@@ -184,8 +185,6 @@ final class AuthAndIdempotencyTest extends TestCase
 
     public function testAStoreThatCannotReserveKeysKeepsRunningRepeatsAndWarns(): void
     {
-        $logged = property_exists(\Pam\Observability\Telemetry::class, 'entries');
-        $before = $logged ? count(\Pam\Observability\Telemetry::$entries) : 0;
         $store = new class implements IdempotencyStore {
             /** @var array<string, IdempotencyRecord> */
             private array $records = [];
@@ -200,13 +199,21 @@ final class AuthAndIdempotencyTest extends TestCase
                 $this->records[$key] = $record;
             }
         };
+        $middleware = null;
+        $warnings = TelemetryLog::during(static function () use ($store, &$middleware): void {
+            $middleware = new IdempotencyMiddleware($store);
+        });
+        self::assertInstanceOf(IdempotencyMiddleware::class, $middleware);
+        self::assertSame('warning', $warnings[0]['level'] ?? null);
+        self::assertSame($store::class, $warnings[0]['context']['store'] ?? null);
+
         $app = new App(discoverPackages: false);
         $calls = 0;
         $app->post('/orders', static function (Request $request, Response $response) use (&$calls): Response {
             ++$calls;
             \Fiber::suspend();
             return $response->json(['sequence' => $calls], 201);
-        })->middleware(new IdempotencyMiddleware($store));
+        })->middleware($middleware);
 
         $first = new \Fiber(fn (): Response => $app->handle($this->idempotentRequest('{"amount":10}'), new Response()));
         $first->start();
@@ -216,12 +223,6 @@ final class AuthAndIdempotencyTest extends TestCase
         $second->resume();
 
         self::assertSame(2, $calls);
-        if (!$logged) {
-            self::markTestIncomplete('The PAM runtime logs the warning itself; it is checked outside it.');
-        }
-        $warnings = array_slice(\Pam\Observability\Telemetry::$entries, $before);
-        self::assertSame('warning', $warnings[0]['level'] ?? null);
-        self::assertSame($store::class, $warnings[0]['context']['store'] ?? null);
     }
 
     /**

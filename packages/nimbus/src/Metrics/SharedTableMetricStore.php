@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Metrics;
 
+use Nimbus\Runtime\SharedTables;
 use Pam\Shared\Table;
 
 /**
@@ -26,9 +27,10 @@ final class SharedTableMetricStore implements MetricStore
     ) {
     }
 
+    /** Whether the running PAM runtime offers named shared tables. */
     public static function available(): bool
     {
-        return class_exists(Table::class) && Table::available();
+        return SharedTables::available();
     }
 
     public function describe(string $key, string $name, string $labels): void

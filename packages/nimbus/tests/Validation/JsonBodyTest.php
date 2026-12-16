@@ -8,6 +8,7 @@ use Nimbus\App;
 use Nimbus\Auth\AuthInput;
 use Nimbus\Testing\TestClient;
 use Nimbus\Tests\Fixtures\LoginController;
+use Nimbus\Tests\Support\TelemetryLog;
 use Nimbus\Validation\FormRequest;
 use Nimbus\Validation\Input;
 use Nimbus\Validation\JsonBody;
@@ -149,16 +150,13 @@ final class JsonBodyTest extends TestCase
 
     private function assertRefusedWithoutAnErrorLog(TestClient $client, string $path, string $body, ?string $type): void
     {
-        $logged = count(\Pam\Observability\Telemetry::$entries);
+        $logged = TelemetryLog::during(static function () use ($client, $path, $body, $type): void {
+            $client->request('POST', $path, headers: $type === null ? [] : ['content-type' => $type], body: $body)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors(['body' => JsonBody::MESSAGE]);
+        });
 
-        $client->request('POST', $path, headers: $type === null ? [] : ['content-type' => $type], body: $body)
-            ->assertStatus(422)
-            ->assertJsonValidationErrors(['body' => JsonBody::MESSAGE]);
-
-        $errors = array_filter(
-            array_slice(\Pam\Observability\Telemetry::$entries, $logged),
-            static fn (array $entry): bool => $entry['level'] === 'error',
-        );
+        $errors = array_filter($logged, static fn (array $entry): bool => $entry['level'] === 'error');
         self::assertSame([], array_values($errors));
     }
 }

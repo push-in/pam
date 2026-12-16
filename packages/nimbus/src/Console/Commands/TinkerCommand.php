@@ -17,14 +17,10 @@ final class TinkerCommand extends Command
     public function handle(): int
     {
         $code = $this->option('execute');
-        $shell = Tinker::shell($this->app(), !is_string($code));
         if (!is_string($code)) {
-            return $shell->run();
+            return Tinker::shell($this->app())->run();
         }
-        $result = $shell->execute($code, true);
-        if ($result !== null) {
-            $this->line(is_scalar($result) ? var_export($result, true) : get_debug_type($result));
-        }
+        Tinker::execute($this->app(), $code, $this->output);
         return self::SUCCESS;
     }
 }

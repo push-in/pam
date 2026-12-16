@@ -9,6 +9,7 @@ use Nimbus\Metrics\MemoryMetricStore;
 use Nimbus\Metrics\MetricsEndpoint;
 use Nimbus\Metrics\MetricsRegistry;
 use Nimbus\Metrics\SharedTableMetricStore;
+use Nimbus\Runtime\SharedTables;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -76,11 +77,15 @@ final class MetricsTest extends TestCase
 
     public function testSharedRegistryFallsBackToProcessMemoryOutsidePam(): void
     {
-        \Pam\Shared\Table::$available = false;
-        self::assertFalse(SharedTableMetricStore::available());
-        $metrics = MetricsRegistry::shared();
-        $metrics->counter('boots_total', 'Boots.')->inc();
-        self::assertStringContainsString("boots_total 1\n", $metrics->render());
+        SharedTables::assume(false);
+        try {
+            self::assertFalse(SharedTableMetricStore::available());
+            $metrics = MetricsRegistry::shared();
+            $metrics->counter('boots_total', 'Boots.')->inc();
+            self::assertStringContainsString("boots_total 1\n", $metrics->render());
+        } finally {
+            SharedTables::assume(null);
+        }
     }
 
     public function testRejectsInvalidDefinitions(): void

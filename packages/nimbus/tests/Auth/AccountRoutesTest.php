@@ -17,6 +17,7 @@ use Nimbus\Auth\SendPasswordResetLink;
 use Nimbus\Jobs\MemoryJobDispatcher;
 use Nimbus\RateLimit\MemoryRateLimitStore;
 use Nimbus\RateLimit\SharedTableRateLimitStore;
+use Nimbus\Runtime\SharedTables;
 use Nimbus\Auth\TokenPairIssuer;
 use Nimbus\Auth\TokenPrincipal;
 use Nimbus\Auth\VerifyEmailNotification;
@@ -97,7 +98,7 @@ final class AccountRoutesTest extends TestCase
                 $revoked[] = $user->authIdentifier();
             },
         );
-        $client = new TestClient($this->app(new AuthRoutes(passwords: $passwords)));
+        $client = new TestClient($this->app(new AuthRoutes(passwords: $passwords, throttleStore: new MemoryRateLimitStore())));
 
         $client->postJson('/auth/password/forgot', ['email' => 'nobody@example.com'])->assertStatus(202);
         self::assertSame([], $this->mail->sent());
@@ -125,7 +126,7 @@ final class AccountRoutesTest extends TestCase
     public function testEmailVerificationByApi(): void
     {
         $verification = new EmailVerification($this->users, $this->tokens, $this->mail, 'https://app.test/verify/{token}');
-        $app = $this->app(new AuthRoutes(verification: $verification));
+        $app = $this->app(new AuthRoutes(verification: $verification, throttleStore: new MemoryRateLimitStore()));
         $client = (new TestClient($app))->actingAs(new TokenPrincipal('u7', ['*'], 'jti'));
 
         $client->postJson('/auth/email/resend')->assertStatus(202)->assertJsonPath('verified', false);
@@ -143,7 +144,7 @@ final class AccountRoutesTest extends TestCase
     {
         $codec = new HmacTokenCodec(str_repeat('k', 32), 'iss', 'aud');
         $pairs = new TokenPairIssuer($codec, new RefreshTokens($this->database->databases));
-        $client = new TestClient($this->app(new AuthRoutes(tokens: $pairs)));
+        $client = new TestClient($this->app(new AuthRoutes(tokens: $pairs, throttleStore: new MemoryRateLimitStore())));
         $pair = $pairs->issue('u7', ['orders:read']);
 
         $refreshed = $client->postJson('/auth/token/refresh', ['refresh_token' => $pair->refreshToken])->assertOk();
@@ -160,7 +161,7 @@ final class AccountRoutesTest extends TestCase
     public function testAuthRoutesAreThrottledPerClient(): void
     {
         $passwords = new PasswordResets($this->users, $this->tokens, $this->mail, 'https://app.test/{token}', revoke: []);
-        $client = new TestClient($this->app(new AuthRoutes(passwords: $passwords, throttleBurst: 2)));
+        $client = new TestClient($this->app(new AuthRoutes(passwords: $passwords, throttleBurst: 2, throttleStore: new MemoryRateLimitStore())));
 
         $client->postJson('/auth/password/forgot', ['email' => 'x@example.com'])->assertStatus(202);
         $client->postJson('/auth/password/forgot', ['email' => 'x@example.com'])->assertStatus(202);
@@ -201,7 +202,7 @@ final class AccountRoutesTest extends TestCase
     public function testForgotPasswordAnswersAlikeForKnownAndUnknownAddresses(): void
     {
         $passwords = new PasswordResets($this->users, $this->tokens, $this->mail, 'https://app.test/{token}', revoke: []);
-        $client = new TestClient($this->app(new AuthRoutes(passwords: $passwords, forgotPasswordMinimumMilliseconds: 50)));
+        $client = new TestClient($this->app(new AuthRoutes(passwords: $passwords, forgotPasswordMinimumMilliseconds: 50, throttleStore: new MemoryRateLimitStore())));
 
         $started = hrtime(true);
         $unknown = $client->postJson('/auth/password/forgot', ['email' => 'nobody@example.com'])->assertStatus(202);
@@ -236,7 +237,7 @@ final class AccountRoutesTest extends TestCase
             revoke: [],
         );
         $this->clock->now += 120;
-        $client = new TestClient($this->app(new AuthRoutes(passwords: $failing, forgotPasswordMinimumMilliseconds: 0)));
+        $client = new TestClient($this->app(new AuthRoutes(passwords: $failing, forgotPasswordMinimumMilliseconds: 0, throttleStore: new MemoryRateLimitStore())));
         self::assertSame($unknown->body(), $client->postJson('/auth/password/forgot', ['email' => 'ada@example.com'])->assertStatus(202)->body());
     }
 
@@ -244,7 +245,7 @@ final class AccountRoutesTest extends TestCase
     {
         $queue = new MemoryJobDispatcher();
         $passwords = new PasswordResets($this->users, $this->tokens, $this->mail, 'https://app.test/{token}', revoke: [], queue: $queue);
-        $client = new TestClient($this->app(new AuthRoutes(passwords: $passwords, forgotPasswordMinimumMilliseconds: 0)));
+        $client = new TestClient($this->app(new AuthRoutes(passwords: $passwords, forgotPasswordMinimumMilliseconds: 0, throttleStore: new MemoryRateLimitStore())));
 
         $client->postJson('/auth/password/forgot', ['email' => 'ada@example.com'])->assertStatus(202);
         $client->postJson('/auth/password/forgot', ['email' => 'nobody@example.com'])->assertStatus(202);
@@ -282,12 +283,13 @@ final class AccountRoutesTest extends TestCase
 
     public function testTheAuthThrottleIsSharedByEveryWorkerUnderPam(): void
     {
-        self::assertInstanceOf(MemoryRateLimitStore::class, AuthRoutes::defaultThrottleStore());
-        \Pam\Shared\Table::$runtime = true;
         try {
+            SharedTables::assume(false);
+            self::assertInstanceOf(MemoryRateLimitStore::class, AuthRoutes::defaultThrottleStore());
+            SharedTables::assume(true);
             self::assertInstanceOf(SharedTableRateLimitStore::class, AuthRoutes::defaultThrottleStore());
         } finally {
-            \Pam\Shared\Table::$runtime = false;
+            SharedTables::assume(null);
         }
     }
 

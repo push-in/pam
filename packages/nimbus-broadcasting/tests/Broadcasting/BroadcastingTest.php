@@ -29,6 +29,7 @@ use Nimbus\Redis\Connection;
 use Nimbus\Testing\TestClient;
 use Nimbus\Tests\Events\Fixtures\OrderStatusChanged;
 use Nimbus\Tests\Events\Fixtures\PriceTicked;
+use Nimbus\Tests\Support\TelemetryLog;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use Pusher\Pusher;
@@ -293,20 +294,17 @@ final class BroadcastingTest extends TestCase
         $broadcasts->routes($app);
         $client = new TestClient($app->boot());
         $headers = ['x-user' => 'u1', 'content-type' => 'application/json'];
-        $logged = count(\Pam\Observability\Telemetry::$entries);
+        $logged = TelemetryLog::during(static function () use ($client, $headers): void {
+            foreach (['{"socket_id":"socket-1",', 'not json', "{\"socket_id\":\"\xff\"}", str_repeat('[', 600) . str_repeat(']', 600)] as $body) {
+                $client->request('POST', '/broadcasting/auth', headers: $headers, body: $body)
+                    ->assertStatus(422)
+                    ->assertJsonPath('title', 'The request body must be a JSON object.');
+            }
+            $client->request('POST', '/broadcasting/auth', headers: $headers, body: '{"socket_id":"socket-1","channel_name":"private-orders.9"}')
+                ->assertOk();
+        });
 
-        foreach (['{"socket_id":"socket-1",', 'not json', "{\"socket_id\":\"\xff\"}", str_repeat('[', 600) . str_repeat(']', 600)] as $body) {
-            $client->request('POST', '/broadcasting/auth', headers: $headers, body: $body)
-                ->assertStatus(422)
-                ->assertJsonPath('title', 'The request body must be a JSON object.');
-        }
-        $client->request('POST', '/broadcasting/auth', headers: $headers, body: '{"socket_id":"socket-1","channel_name":"private-orders.9"}')
-            ->assertOk();
-
-        $errors = array_filter(
-            array_slice(\Pam\Observability\Telemetry::$entries, $logged),
-            static fn (array $entry): bool => $entry['level'] === 'error',
-        );
+        $errors = array_filter($logged, static fn (array $entry): bool => $entry['level'] === 'error');
         self::assertSame([], array_values($errors));
     }
 
