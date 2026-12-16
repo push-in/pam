@@ -93,11 +93,11 @@ final class TinkerTest extends TestCase
      */
     public function testTheInteractiveShellRunsWithoutCliSetProcessTitle(): void
     {
-        [$status, $stdout, $stderr] = $this->runTinker(['-d', 'disable_functions=cli_set_process_title'], "echo 40+2;\n");
+        [$status, $output] = $this->runTinkerOnATerminal(['-d', 'disable_functions=cli_set_process_title'], ['echo 40+2;', 'exit']);
 
-        self::assertSame(0, $status, $stdout . $stderr);
-        self::assertStringNotContainsString('cli_set_process_title', $stdout . $stderr);
-        self::assertMatchesRegularExpression('/^42$/m', $stdout);
+        self::assertSame(0, $status, $output);
+        self::assertStringNotContainsString('cli_set_process_title', $output);
+        self::assertStringContainsString('42', str_replace('echo 40+2;', '', $output));
     }
 
     public function testTheShellForksOnlyWhereCliSetProcessTitleExists(): void
@@ -115,36 +115,85 @@ final class TinkerTest extends TestCase
     }
 
     /**
-     * Runs `bin/nimbus tinker` in the app root with $input on a pipe (not a terminal) and
-     * a private HOME, so PsySH reads and writes no user configuration or history.
+     * Runs `bin/nimbus tinker` in the app root on a pseudo-terminal, as a user does, and
+     * types each line after a prompt. Without the readline extension (PAM, many builds)
+     * PsySH reads piped input without evaluating it, so a pipe would prove nothing. The
+     * private HOME keeps PsySH away from the user's configuration and history.
      *
      * @param list<string> $phpOptions
-     * @return array{int, string, string}
+     * @param list<string> $lines
+     * @return array{int, string} The exit status and everything the shell wrote.
      */
-    private function runTinker(array $phpOptions, string $input): array
+    private function runTinkerOnATerminal(array $phpOptions, array $lines): array
     {
-        return $this->runPhp([...$phpOptions, dirname(__DIR__, 2) . '/bin/nimbus', 'tinker'], $input);
+        $command = [PHP_BINARY, ...$phpOptions, dirname(__DIR__, 2) . '/bin/nimbus', 'tinker'];
+        try {
+            $process = proc_open($command, [0 => ['pty'], 1 => ['pty'], 2 => ['pty']], $pipes, $this->root, $this->environment());
+        } catch (\ValueError $unsupported) {
+            self::markTestSkipped('proc_open() has no pseudo-terminal support here: ' . $unsupported->getMessage());
+        }
+        self::assertIsResource($process);
+        stream_set_blocking($pipes[1], false);
+        $output = '';
+        $prompts = 0;
+        $deadline = microtime(true) + 30;
+        while (microtime(true) < $deadline) {
+            $read = [$pipes[1]];
+            $write = $except = null;
+            if (stream_select($read, $write, $except, 0, 100_000) === 1) {
+                // A pseudo-terminal reports a closed child as EIO.
+                $chunk = @fread($pipes[1], 8192);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $output .= $chunk;
+            }
+            // One line per prompt, so no line reaches the terminal before the shell reads it.
+            if ($lines !== [] && substr_count($output, '> ') > $prompts) {
+                $prompts = substr_count($output, '> ');
+                fwrite($pipes[0], array_shift($lines) . "\n");
+            }
+            if (!proc_get_status($process)['running']) {
+                break;
+            }
+        }
+        $output .= (string) @stream_get_contents($pipes[1]);
+        foreach ($pipes as $pipe) {
+            fclose($pipe);
+        }
+        return [proc_close($process), $output];
     }
 
     /**
      * @param list<string> $arguments
      * @return array{int, string, string}
      */
-    private function runPhp(array $arguments, string $input = ''): array
+    private function runPhp(array $arguments): array
     {
-        $home = $this->root . '/home';
-        if (!is_dir($home)) {
-            mkdir($home, 0700);
-        }
-        $environment = ['HOME' => $home, 'XDG_CONFIG_HOME' => $home . '/config', 'XDG_DATA_HOME' => $home . '/data', 'XDG_RUNTIME_DIR' => $home, 'PATH' => (string) getenv('PATH')];
-        $process = proc_open([PHP_BINARY, ...$arguments], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $this->root, $environment);
+        $process = proc_open([PHP_BINARY, ...$arguments], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $this->root, $this->environment());
         self::assertIsResource($process);
-        fwrite($pipes[0], $input);
         fclose($pipes[0]);
         $stdout = (string) stream_get_contents($pipes[1]);
         $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
         return [proc_close($process), $stdout, $stderr];
+    }
+
+    /** @return array<string, string> */
+    private function environment(): array
+    {
+        $home = $this->root . '/home';
+        if (!is_dir($home)) {
+            mkdir($home, 0700);
+        }
+        return [
+            'HOME' => $home,
+            'XDG_CONFIG_HOME' => $home . '/config',
+            'XDG_DATA_HOME' => $home . '/data',
+            'XDG_RUNTIME_DIR' => $home,
+            'PATH' => (string) getenv('PATH'),
+            'TERM' => 'dumb',
+        ];
     }
 }
