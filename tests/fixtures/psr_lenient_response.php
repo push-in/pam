@@ -54,6 +54,11 @@ final class LenientResponse implements ResponseInterface
         '/name-space' => new LenientResponse(200, ['X A' => ['v']], new Stream('name-space')),
         '/redirect' => new LenientResponse(302, ['Location' => [$next]], new Stream('')),
         '/value-nul' => new LenientResponse(302, ['Location' => ["/ok\0x"]], new Stream('')),
+        // A numeric header name is a valid token, and PHP turns its array
+        // key into an int (board #674).
+        '/num' => (new \Pam\Http\Psr7\Response(200, [], 'num'))->withHeader('123', 'num'),
+        '/num-lenient' => new LenientResponse(200, ['123' => ['num']], new Stream('num-lenient')),
+        '/num-request' => new \Pam\Http\Psr7\Response(200, ['X-Seen' => $request->getHeaderLine('123')], 'num-request'),
         '/status' => new LenientResponse((int) ($request->getQueryParams()['s'] ?? 200), [], new Stream('status')),
         '/native-header' => (static function (): ResponseInterface {
             // header() refuses CR/LF itself; a name with a space it lets through.

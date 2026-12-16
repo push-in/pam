@@ -1949,7 +1949,8 @@ namespace Pam\Internal {
                     }
                     $normalizedValues[] = (string) $value;
                 }
-                $normalized[strtolower($name)] = $normalizedValues;
+                // A numeric name ("123") is a valid token, but PHP made its key an int.
+                $normalized[strtolower((string) $name)] = $normalizedValues;
             }
             return $normalized;
         }
@@ -2336,7 +2337,8 @@ namespace Pam\Internal {
                 $_SERVER['PAM_TRACEPARENT'],
             );
             foreach ($headers as $name => $values) {
-                if (str_contains((string) $name, '_')) {
+                $name = (string) $name;
+                if (str_contains($name, '_')) {
                     // Would collide with the dashed name (audit M13).
                     continue;
                 }

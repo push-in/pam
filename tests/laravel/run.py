@@ -1389,6 +1389,18 @@ def cancels_disconnected_streams_and_enforces_response_limits():
         limited.stop()
 
 
+def sends_numeric_header_names():
+    # "123" is a valid header name, but Symfony's header bag returns it under
+    # an int key, and the bridge answered 500 (TypeError from strtolower()).
+    with LaravelProcess() as pam:
+        response = request(pam.port, "GET", "/numeric-header")
+        head = response.partition("\r\n\r\n")[0].lower()
+        check(head.startswith("http/1.1 200"), f"expected 200: {response[:300]}\n{pam.stderr_tail()}")
+        check("\r\n123: num" in head, f"the numeric header should reach the wire: {head}")
+        check(response_body(response) == "numeric", response)
+        pam.stop()
+
+
 SCENARIOS = [
     runs_artisan_with_real_cli_identity_and_arguments,
     runs_migrations_and_a_real_database_queue_through_artisan,
@@ -1413,6 +1425,7 @@ SCENARIOS = [
     streams_laravel_responses_progressively_and_preserves_binary_ranges,
     cancels_disconnected_streams_and_enforces_response_limits,
     stops_a_timed_out_request_without_leaking_it_to_the_next,
+    sends_numeric_header_names,
 ]
 
 
