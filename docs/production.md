@@ -619,6 +619,31 @@ o label e injetar outra série no scrape do control plane.
 Logs HTTP são JSON em stderr quando `accessLog` está ativo; erros 5xx continuam
 sendo registrados mesmo com ele desligado. Em tráfego alto, configure
 `accessLogSampleRate` (por exemplo, `100`) e use `/metrics` para a visão agregada.
+
+O `target` do log não leva valores de parâmetros sensíveis da query string.
+Por padrão, o valor de `token`, `access_token`, `refresh_token`, `id_token`,
+`jwt`, `code`, `state`, `password`, `secret`, `client_secret`, `api_key`,
+`apikey`, `key`, `signature`, `sig`, `X-Amz-Signature`, `X-Amz-Security-Token` e
+`X-Amz-Credential` sai como `[FILTERED]`: `GET /reset?token=abc&page=2`
+vira `"target":"/reset?token=[FILTERED]&page=2"`. O nome é comparado como o PHP
+o lê: sem diferenciar maiúsculas e minúsculas, depois do percent-decoding
+(`to%6Ben`), sem os espaços do início, até um byte NUL, com `.` e espaço no
+lugar de `_`, em cada chave de um nome de array (`user[password]`) e com um `[`
+sem `]` lido como `_` (`api[key` é `$_GET['api_key']`). Como no PHP, só `&` separa
+parâmetros: em `token=abc;resto`, o valor inteiro sai filtrado. Um `nome=valor`
+depois de `;` dentro de um parâmetro também é filtrado, para quem lê o log
+separando em `;`. `accessLogRedactQuery` controla isso:
+
+- uma lista de nomes (`['token', 'session_id']`) substitui a lista padrão (cada
+  nome é comparado sem diferenciar maiúsculas e minúsculas, com `.`, espaço e
+  `[` lidos como `_`);
+- `true` grava só o caminho, sem a query;
+- `false` grava a query como chegou (o comportamento até a 2.2.39).
+
+O filtro vale para o access log. O evento `RequestStart` dos diagnósticos, que o
+`PAM_TRACE=1` grava no stderr, leva o alvo como chegou, com a query inteira:
+ligue o `PAM_TRACE` só para depurar, e não em produção com tráfego real.
+
 `Telemetry::log()` permanece explícito. O supervisor da máquina ou do container
 deve coletar os logs e reiniciar o master caso ele próprio falhe.
 

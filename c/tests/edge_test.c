@@ -1916,6 +1916,102 @@ static void test_trace_sampler(void)
     CHECK(pamc_trace_sampler_configure(NULL, NULL) == NULL);
 }
 
+static void test_access_log_targets(void)
+{
+    char *defaults[] = {"token", "access_token", "refresh_token", "id_token", "jwt", "code", "state", "password",
+                        "secret", "client_secret", "api_key", "apikey", "key", "signature", "sig",
+                        "x-amz-signature", "x-amz-security-token", "x-amz-credential"};
+    edge_strings names = {defaults, sizeof defaults / sizeof defaults[0]};
+    struct { const char *in, *out; } filtered[] = {
+        {"/reset?token=abc&page=2", "/reset?token=[FILTERED]&page=2"},
+        {"/cb?code=c1&state=s1", "/cb?code=[FILTERED]&state=[FILTERED]"},
+        {"/x?token=a&token=b", "/x?token=[FILTERED]&token=[FILTERED]"},
+        {"/x?token", "/x?token"},
+        {"/x?token=", "/x?token=[FILTERED]"},
+        {"/x?to%6Ben=abc", "/x?to%6Ben=[FILTERED]"},
+        {"/x?TOKEN=abc&Password=p", "/x?TOKEN=[FILTERED]&Password=[FILTERED]"},
+        {"/x?a=1;token=abc;b=2", "/x?a=1;token=[FILTERED];b=2"},
+        /* PHP splits on '&' only: the value of token is "abc;SECRETTAIL" */
+        {"/x?token=abc;SECRETTAIL&page=2", "/x?token=[FILTERED]&page=2"},
+        {"/x?a=1;b=2;token=c;d", "/x?a=1;b=2;token=[FILTERED];d"},
+        {"/x?a=1;", "/x?a=1;"},
+        {"/x?refresh_token=r&client_secret=s&id_token=i&jwt=j", "/x?refresh_token=[FILTERED]&client_secret=[FILTERED]&id_token=[FILTERED]&jwt=[FILTERED]"},
+        {"/f?X-Amz-Signature=s&X-Amz-Security-Token=t&X-Amz-Credential=c&X-Amz-Date=d",
+         "/f?X-Amz-Signature=[FILTERED]&X-Amz-Security-Token=[FILTERED]&X-Amz-Credential=[FILTERED]&X-Amz-Date=d"},
+        {"/b?sv=2024&sig=abc&api_key=k&apikey=k2&key=k3&keys=k4", "/b?sv=2024&sig=[FILTERED]&api_key=[FILTERED]&apikey=[FILTERED]&key=[FILTERED]&keys=k4"},
+        /* a '[' with no ']' is part of the name: api[key is $_GET['api_key'] */
+        {"/x?api[key=k&api[key]=v&api.key=w", "/x?api[key=[FILTERED]&api[key]=[FILTERED]&api.key=[FILTERED]"},
+        {"/x?access.token=t&access+token=u", "/x?access.token=[FILTERED]&access+token=[FILTERED]"},
+        {"/x?user[password]=p&user[name]=n", "/x?user[password]=[FILTERED]&user[name]=n"},
+        {"/x?user%5Bpassword%5D=p", "/x?user%5Bpassword%5D=[FILTERED]"},
+        {"/x?password[]=p", "/x?password[]=[FILTERED]"},
+        {"/x?user[access token]=t&a[b][Access.Token]=u", "/x?user[access token]=[FILTERED]&a[b][Access.Token]=[FILTERED]"},
+        {"/x?user[token=t", "/x?user[token=[FILTERED]"},
+        {"/x?tokens=a&mytoken=b&token_x=c", "/x?tokens=a&mytoken=b&token_x=c"},
+        {"/x?q=token%3Dabc", "/x?q=token%3Dabc"},
+        {"/x?&&token=a&", "/x?&&token=[FILTERED]&"},
+        {"/x?%=1&%zz=2&token=%", "/x?%=1&%zz=2&token=[FILTERED]"},
+        {"/x?+token=a&%20%20token=b&+access.token=c", "/x?+token=[FILTERED]&%20%20token=[FILTERED]&+access.token=[FILTERED]"},
+        {"/x?token%00x=a&%20user%00[q]=n&%20user[password]=p", "/x?token%00x=[FILTERED]&%20user%00[q]=n&%20user[password]=[FILTERED]"},
+        {"/x?user[%20password]=p&%00token=q", "/x?user[%20password]=p&%00token=q"},
+        {"/x?", "/x?"},
+        {"/plain", "/plain"},
+    };
+    for (size_t i = 0; i < sizeof filtered / sizeof filtered[0]; i++) {
+        edge_buf out = {0};
+        edge_redact_target(filtered[i].in, strlen(filtered[i].in), EDGE_QUERY_FILTER, &names, &out);
+        edge_buf_char(&out, '\0');
+        CHECK(!out.failed && strcmp(out.data, filtered[i].out) == 0);
+        if (out.data != NULL && strcmp(out.data, filtered[i].out) != 0) {
+            fprintf(stderr, "  %s -> %s\n", filtered[i].in, out.data);
+        }
+        edge_buf_free(&out);
+    }
+    /* a name longer than the decode buffer is filtered */
+    char longer[1200] = "/x?";
+    memset(longer + 3, 'a', 1000);
+    strcpy(longer + 1003, "=v&b=2");
+    edge_buf out = {0};
+    edge_redact_target(longer, strlen(longer), EDGE_QUERY_FILTER, &names, &out);
+    edge_buf_char(&out, '\0');
+    CHECK(strstr(out.data, "=[FILTERED]&b=2") != NULL);
+    edge_buf_free(&out);
+
+    const char *target = "/reset?token=abc&page=2";
+    edge_buf drop = {0}, raw = {0};
+    edge_redact_target(target, strlen(target), EDGE_QUERY_DROP, &names, &drop);
+    edge_redact_target(target, strlen(target), EDGE_QUERY_RAW, &names, &raw);
+    CHECK(drop.length == 6 && memcmp(drop.data, "/reset", 6) == 0);
+    CHECK(raw.length == strlen(target) && memcmp(raw.data, target, raw.length) == 0);
+    edge_buf_free(&drop);
+    edge_buf_free(&raw);
+
+    /* a configured list (normalized as edge_config.c does: lowercase, ' ', '.'
+     * and '[' as '_') */
+    char *custom[] = {"api_key", "session_id"};
+    edge_strings configured = {custom, 2};
+    struct { const char *in, *out; } listed[] = {
+        {"/x?session[id=S&session_id=T&Session.Id=U&session=V", "/x?session[id=[FILTERED]&session_id=[FILTERED]&Session.Id=[FILTERED]&session=V"},
+        {"/x?api[key=k&token=t", "/x?api[key=[FILTERED]&token=t"},
+    };
+    for (size_t i = 0; i < sizeof listed / sizeof listed[0]; i++) {
+        edge_buf out = {0};
+        edge_redact_target(listed[i].in, strlen(listed[i].in), EDGE_QUERY_FILTER, &configured, &out);
+        edge_buf_char(&out, '\0');
+        CHECK(!out.failed && strcmp(out.data, listed[i].out) == 0);
+        if (out.data != NULL && strcmp(out.data, listed[i].out) != 0) {
+            fprintf(stderr, "  %s -> %s\n", listed[i].in, out.data);
+        }
+        edge_buf_free(&out);
+    }
+
+    edge_strings none = {0};
+    edge_buf empty = {0};
+    edge_redact_target(target, strlen(target), EDGE_QUERY_FILTER, &none, &empty);
+    CHECK(empty.length == strlen(target) && memcmp(empty.data, target, empty.length) == 0);
+    edge_buf_free(&empty);
+}
+
 int main(void)
 {
     test_policy_requests();
@@ -1932,6 +2028,7 @@ int main(void)
     test_header_line_safe();
     test_traceparent();
     test_trace_sampler();
+    test_access_log_targets();
     fprintf(stderr, "edge_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
