@@ -1,0 +1,6 @@
+GET /cb?api_key=k&session[id=s&Session.Id=t&token=u;page=2
+request-header X-Request-Id: log-list
+status 200
+
+LOG
+matches ^\{"durationMs":[0-9.e-]+,"event":"http\.request","level":"info","method":"GET","requestId":"log-list","status":200,"target":"/cb\?api_key=\[FILTERED\]&session\[id=\[FILTERED\]&Session\.Id=\[FILTERED\]&token=u;page=2","timestamp":[0-9]{13},"traceparent":"[^"]*","worker":"standalone"\}$

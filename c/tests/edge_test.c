@@ -1611,7 +1611,9 @@ static void test_header_line_safe(void)
 
 static void test_access_log_targets(void)
 {
-    char *defaults[] = {"token", "access_token", "code", "state", "password", "signature", "secret"};
+    char *defaults[] = {"token", "access_token", "refresh_token", "id_token", "jwt", "code", "state", "password",
+                        "secret", "client_secret", "api_key", "apikey", "key", "signature", "sig",
+                        "x-amz-signature", "x-amz-security-token", "x-amz-credential"};
     edge_strings names = {defaults, sizeof defaults / sizeof defaults[0]};
     struct { const char *in, *out; } filtered[] = {
         {"/reset?token=abc&page=2", "/reset?token=[FILTERED]&page=2"},
@@ -1622,6 +1624,16 @@ static void test_access_log_targets(void)
         {"/x?to%6Ben=abc", "/x?to%6Ben=[FILTERED]"},
         {"/x?TOKEN=abc&Password=p", "/x?TOKEN=[FILTERED]&Password=[FILTERED]"},
         {"/x?a=1;token=abc;b=2", "/x?a=1;token=[FILTERED];b=2"},
+        /* PHP splits on '&' only: the value of token is "abc;SECRETTAIL" */
+        {"/x?token=abc;SECRETTAIL&page=2", "/x?token=[FILTERED]&page=2"},
+        {"/x?a=1;b=2;token=c;d", "/x?a=1;b=2;token=[FILTERED];d"},
+        {"/x?a=1;", "/x?a=1;"},
+        {"/x?refresh_token=r&client_secret=s&id_token=i&jwt=j", "/x?refresh_token=[FILTERED]&client_secret=[FILTERED]&id_token=[FILTERED]&jwt=[FILTERED]"},
+        {"/f?X-Amz-Signature=s&X-Amz-Security-Token=t&X-Amz-Credential=c&X-Amz-Date=d",
+         "/f?X-Amz-Signature=[FILTERED]&X-Amz-Security-Token=[FILTERED]&X-Amz-Credential=[FILTERED]&X-Amz-Date=d"},
+        {"/b?sv=2024&sig=abc&api_key=k&apikey=k2&key=k3&keys=k4", "/b?sv=2024&sig=[FILTERED]&api_key=[FILTERED]&apikey=[FILTERED]&key=[FILTERED]&keys=k4"},
+        /* a '[' with no ']' is part of the name: api[key is $_GET['api_key'] */
+        {"/x?api[key=k&api[key]=v&api.key=w", "/x?api[key=[FILTERED]&api[key]=[FILTERED]&api.key=[FILTERED]"},
         {"/x?access.token=t&access+token=u", "/x?access.token=[FILTERED]&access+token=[FILTERED]"},
         {"/x?user[password]=p&user[name]=n", "/x?user[password]=[FILTERED]&user[name]=n"},
         {"/x?user%5Bpassword%5D=p", "/x?user%5Bpassword%5D=[FILTERED]"},
@@ -1666,6 +1678,25 @@ static void test_access_log_targets(void)
     CHECK(raw.length == strlen(target) && memcmp(raw.data, target, raw.length) == 0);
     edge_buf_free(&drop);
     edge_buf_free(&raw);
+
+    /* a configured list (normalized as edge_config.c does: lowercase, ' ', '.'
+     * and '[' as '_') */
+    char *custom[] = {"api_key", "session_id"};
+    edge_strings configured = {custom, 2};
+    struct { const char *in, *out; } listed[] = {
+        {"/x?session[id=S&session_id=T&Session.Id=U&session=V", "/x?session[id=[FILTERED]&session_id=[FILTERED]&Session.Id=[FILTERED]&session=V"},
+        {"/x?api[key=k&token=t", "/x?api[key=[FILTERED]&token=t"},
+    };
+    for (size_t i = 0; i < sizeof listed / sizeof listed[0]; i++) {
+        edge_buf out = {0};
+        edge_redact_target(listed[i].in, strlen(listed[i].in), EDGE_QUERY_FILTER, &configured, &out);
+        edge_buf_char(&out, '\0');
+        CHECK(!out.failed && strcmp(out.data, listed[i].out) == 0);
+        if (out.data != NULL && strcmp(out.data, listed[i].out) != 0) {
+            fprintf(stderr, "  %s -> %s\n", listed[i].in, out.data);
+        }
+        edge_buf_free(&out);
+    }
 
     edge_strings none = {0};
     edge_buf empty = {0};

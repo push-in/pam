@@ -82,11 +82,26 @@ static char *string_or_null(const jnode *root, const char *key)
     return edge_strndup(node->string, node->length);
 }
 
-/* Parameter names whose values the access log filters by default: tokens,
- * the OAuth code and state, passwords, and signed-link signatures. */
+/* Parameter names whose values the access log filters by default: tokens
+ * (OAuth access, refresh and ID tokens, JWTs), the OAuth code, state and
+ * client secret, passwords, API keys, and the signatures and credentials of
+ * signed links (S3 presigned URLs, Azure SAS). */
 static const char *const default_filtered_params[] = {
-    "token", "access_token", "code", "state", "password", "signature", "secret", NULL,
+    "token", "access_token", "refresh_token", "id_token", "jwt", "code", "state", "password", "secret",
+    "client_secret", "api_key", "apikey", "key", "signature", "sig", "x-amz-signature", "x-amz-security-token",
+    "x-amz-credential", NULL,
 };
+
+/* A configured name as the matching compares it (edge_util.c): lowercase,
+ * with ' ', '.' and '[' as '_', PHP's spelling of a parameter name. */
+static void normalize_filtered_param(char *name)
+{
+    for (char *p = name; *p != '\0'; p++) {
+        if (*p == ' ' || *p == '.' || *p == '[') {
+            *p = '_';
+        }
+    }
+}
 
 /* accessLogRedactQuery: true drops the query, false keeps it raw, a list of
  * names filters their values (lowercased here; matching is case-insensitive). */
@@ -104,9 +119,13 @@ static bool access_log_redaction(const jnode *root, edge_config *c)
     c->access_log_query = EDGE_QUERY_FILTER;
     if (node != NULL && node->type == J_ARRAY) {
         for (const jnode *item = node->first; item != NULL; item = item->next) {
-            if (item->type == J_STRING && !strings_push(&c->access_log_filtered_params, item->string, item->length, true)) {
+            if (item->type != J_STRING) {
+                continue;
+            }
+            if (!strings_push(&c->access_log_filtered_params, item->string, item->length, true)) {
                 return false;
             }
+            normalize_filtered_param(c->access_log_filtered_params.items[c->access_log_filtered_params.count - 1]);
         }
         return true;
     }

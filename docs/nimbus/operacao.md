@@ -153,7 +153,7 @@ server {
 
 ## Logs
 
-- O runtime escreve JSON em stderr: erros 5xx sempre, access log quando `accessLog` está ativo (use `accessLogSampleRate` em tráfego alto). O `target` sai com `[FILTERED]` no valor de `token`, `access_token`, `code`, `state`, `password`, `signature` e `secret` da query string; `accessLogRedactQuery` troca a lista, grava só o caminho (`true`) ou a query crua (`false`), veja [operação em produção](../production.md). `Psr\Log\LoggerInterface` grava no mesmo stream com `requestId` e `traceparent`.
+- O runtime escreve JSON em stderr: erros 5xx sempre, access log quando `accessLog` está ativo (use `accessLogSampleRate` em tráfego alto). O `target` sai com `[FILTERED]` no valor dos parâmetros de credencial da query string (`token`, `access_token`, `refresh_token`, `code`, `state`, `password`, `client_secret`, `api_key`, `signature`, `sig`, `X-Amz-Signature` e outros; a lista completa está em [operação em produção](../production.md)); `accessLogRedactQuery` troca a lista, grava só o caminho (`true`) ou a query crua (`false`), veja [operação em produção](../production.md). `Psr\Log\LoggerInterface` grava no mesmo stream com `requestId` e `traceparent`.
 - Em container, deixe em stdout/stderr e colete com o agente do cluster (Fluent Bit, Vector, Promtail). Com systemd, o journald rotaciona; não escreva arquivo de log dentro do container.
 - Ligue `telemetryHeaders` para devolver `x-request-id` e `traceparent`: o cliente informa o id e você encontra a linha no log e o trace.
 - Nunca registre corpo de requisição, tokens, senhas ou dados pessoais no contexto do log.
