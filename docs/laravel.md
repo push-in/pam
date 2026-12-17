@@ -215,7 +215,7 @@ workers (`--task-workers=N`) and `Octane::tick()` work as on Swoole; see
 [Tables, cache, tasks and ticks](../packages/octane/README.md#tables-cache-tasks-and-ticks).
 
 Octane owns Laravel's worker lifecycle. The maintained package matrix is PHP 8.4,
-Laravel 12 or 13, and Laravel Octane 2.19 or newer. Use `pam octane:status`,
+Laravel 12 or 13, and Laravel Octane 2.27 or newer. Use `pam octane:status`,
 `pam octane:reload` and `pam octane:stop` for the supervised lifecycle.
 
 For production, run behind a reverse proxy, keep the admin listener private and

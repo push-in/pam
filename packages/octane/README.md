@@ -22,7 +22,7 @@ HTTP ← PAM / C core ← PamClient ← Octane Worker ← Laravel
 
 ## Start here
 
-With stock `laravel/octane` (2.19+), Octane's own commands run on PAM:
+With stock `laravel/octane` (2.27+), Octane's own commands run on PAM:
 
 ```bash
 composer require laravel/octane pushinbr/pam-octane
@@ -368,10 +368,10 @@ The maintained matrix is:
 
 | PHP | Laravel | Octane |
 | --- | --- | --- |
-| 8.5 (default) | 12.x | 2.19+ |
-| 8.5 (default) | 13.x | 2.19+ |
-| 8.4 (supported) | 12.x | 2.19+ |
-| 8.4 (supported) | 13.x | 2.19+ |
+| 8.5 (default) | 12.x | 2.27+ |
+| 8.5 (default) | 13.x | 2.27+ |
+| 8.4 (supported) | 12.x | 2.27+ |
+| 8.4 (supported) | 13.x | 2.27+ |
 
 PAM Octane requires the PAM runtime. Running `php artisan pam:octane` reports a
 clear error because ordinary PHP CLI does not contain PAM's native server.

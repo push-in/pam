@@ -41,6 +41,9 @@ final class CacheResponse
     public const STATEFUL = [
         StartSession::class,
         ShareErrorsFromSession::class,
+        // Laravel 13 puts this base class in the web group, and the two CSRF
+        // classes below extend it; on Laravel 12 the name matches nothing.
+        \Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class,
         VerifyCsrfToken::class,
         \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,
         AddQueuedCookiesToResponse::class,

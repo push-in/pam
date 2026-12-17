@@ -9,6 +9,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Routing\Router;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Routing\Route;
@@ -228,6 +229,42 @@ final class PageCacheTest extends TestCase
         $unmarked = $middleware->handle(Request::create('/', 'POST'), static fn (): Response => new Response('x'), '600');
         self::assertInstanceOf(Response::class, $unmarked);
         self::assertFalse($unmarked->headers->has('Vary'), 'an unmarked response is left alone');
+    }
+
+    /**
+     * The documented web route: the framework's own `web` group with the
+     * stateful middleware removed. Laravel 13 lists PreventRequestForgery
+     * there, which needs a session; left in, every cached page answered 500
+     * "Session store not set on request." (pam-team#859).
+     */
+    public function testAWebRouteWithoutTheStatefulMiddlewareIsMarked(): void
+    {
+        $router = $this->app?->make('router');
+        self::assertInstanceOf(Router::class, $router);
+        $web = (new Middleware())->getMiddlewareGroups()['web'];
+        $router->middlewareGroup('web', $web);
+        $router->middleware(['web', CacheResponse::for(ttl: 600)])
+            ->withoutMiddleware(CacheResponse::STATEFUL)
+            ->get('/pam-octane/web-page', static fn (): string => 'page');
+
+        $route = $router->getRoutes()->match(Request::create('/pam-octane/web-page'));
+        $gathered = $router->gatherRouteMiddleware($route);
+        foreach ($web as $class) {
+            $stateful = array_filter(
+                CacheResponse::STATEFUL,
+                // A parent of a stateful middleware (PreventRequestForgery) reads the session too.
+                static fn (string $removed): bool => is_a($class, $removed, true) || is_a($removed, $class, true),
+            );
+            if ($stateful !== []) {
+                self::assertNotContains($class, $gathered, $class.' still runs');
+            }
+        }
+
+        $response = $this->get('/pam-octane/web-page');
+        $response->assertOk();
+        self::assertSame('page', $response->getContent());
+        self::assertStringContainsString('s-maxage=600', (string) $response->headers->get('Cache-Control'));
+        self::assertSame([], $response->headers->getCookies());
     }
 
     public function testTheMiddlewareAliasIsRegistered(): void

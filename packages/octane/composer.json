@@ -19,7 +19,7 @@
     },
     "require": {
         "php": "^8.4",
-        "laravel/octane": "^2.19",
+        "laravel/octane": "^2.27",
         "pushinbr/pam-contracts": "^1.1"
     },
     "bin": [

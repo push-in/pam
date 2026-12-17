@@ -4,7 +4,7 @@
     "require": {
         "php": "^8.4",
         "laravel/framework": "^13.0",
-        "laravel/octane": "^2.19",
+        "laravel/octane": "^2.27",
         "pushinbr/pam-octane": "@dev"
     },
     "repositories": [

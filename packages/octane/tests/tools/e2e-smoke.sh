@@ -8,10 +8,10 @@
 # Arguments: the Laravel major version (12 or 13). Env:
 #   PAM_OCTANE_VERSION  install this pushinbr/pam-octane version from
 #                       Packagist instead of the mounted /package checkout.
-#   OCTANE_VERSION      laravel/octane constraint (default ^2.19).
+#   OCTANE_VERSION      laravel/octane constraint (default ^2.27).
 set -euo pipefail
 laravel="${1:-13}"
-octane="${OCTANE_VERSION:-^2.19}"
+octane="${OCTANE_VERSION:-^2.27}"
 package_dir="${PACKAGE_DIR:-/package}"
 port=8000
 log() { printf '\n==> %s\n' "$*"; }
