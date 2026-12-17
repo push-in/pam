@@ -37,7 +37,11 @@ static void check_line(const char *line, size_t length, size_t cap)
     jdoc_free(&doc);
     for (size_t i = 0; i < length;) {
         unsigned char c = (unsigned char) line[i];
-        size_t sequence = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+        size_t sequence = c < 0x80                ? 1
+                          : c >= 0xC2 && c <= 0xDF ? 2
+                          : c >= 0xE0 && c <= 0xEF ? 3
+                          : c >= 0xF0 && c <= 0xF4 ? 4
+                                                   : 0;
         CHECK(sequence > 0 && i + sequence <= length);
         for (size_t k = 1; k < sequence; k++) {
             CHECK(((unsigned char) line[i + k] & 0xC0) == 0x80);
@@ -49,8 +53,9 @@ static void check_line(const char *line, size_t length, size_t cap)
 static void test_watchdog_record_is_unchanged(void)
 {
     pamc_log_field fields[] = {PAMC_LOG_TEXT("requestId", "8-33573-1"), PAMC_LOG_NUMBER("timeoutMs", 1000)};
-    size_t length = pamc_log_line_format(out, sizeof out, "error", "php_request_timeout", fields, 2,
-                                         "a request exceeded its hard deadline; answered 504 and recycling this worker");
+    size_t length =
+        pamc_log_line_format(out, sizeof out, "error", "php_request_timeout", fields, 2,
+                             "a request exceeded its hard deadline; answered 504 and recycling this worker");
     const char *expected = "{\"level\":\"error\",\"event\":\"php_request_timeout\",\"requestId\":\"8-33573-1\","
                            "\"timeoutMs\":1000,\"message\":\"a request exceeded its hard deadline; answered 504 and "
                            "recycling this worker\"}\n";
@@ -60,10 +65,11 @@ static void test_watchdog_record_is_unchanged(void)
 
 static void test_strings_are_escaped(void)
 {
-    size_t length = pamc_log_line_format(out, sizeof out, "warning", "e\"vent", NULL, 0,
-                                         "quote \" backslash \\ tab \t newline \n bell \a vt \v del \x7f é \xff\xc3");
+    const char *message = "quote \" backslash \\ tab \t newline \n bell \a vt \v del \x7f é \xff\xc3";
+    size_t length = pamc_log_line_format(out, sizeof out, "warning", "e\"vent", NULL, 0, message);
     const char *expected = "{\"level\":\"warning\",\"event\":\"e\\\"vent\",\"message\":\"quote \\\" backslash \\\\ "
-                           "tab \\t newline \\n bell \\u0007 vt \\u000b del \x7f \xc3\xa9 \xef\xbf\xbd\xef\xbf\xbd\"}\n";
+                           "tab \\t newline \\n bell \\u0007 vt \\u000b del \x7f \xc3\xa9 "
+                           "\xef\xbf\xbd\xef\xbf\xbd\"}\n";
     CHECK(length == strlen(expected));
     CHECK(memcmp(out, expected, length) == 0);
     check_line(out, length, sizeof out);

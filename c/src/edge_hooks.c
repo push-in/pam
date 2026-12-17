@@ -1197,8 +1197,8 @@ static void edge_response_failed(const pamc_request_input *in, int status, uint6
 static void print_wildcard_warning(void)
 {
     pamc_log_line("warning", "trusted_proxies_wildcard", NULL, 0,
-                  "trustedProxies contains \"*\": any client can choose its address with X-Forwarded-For; list the proxy "
-                  "addresses or CIDR ranges instead");
+                  "trustedProxies contains \"*\": any client can choose its address with X-Forwarded-For; "
+                  "list the proxy addresses or CIDR ranges instead");
 }
 
 static void edge_configure(const char *config_json, size_t length, const pamc_server_config *config)

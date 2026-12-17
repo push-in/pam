@@ -2096,24 +2096,29 @@ def a_watchdog_timeout_record_stays_whole_while_workers_log(context):
     # the workers still logging landed inside its record, and a log collector
     # lost the timeout event (push-in/pam-team#505). The C runtime writes each
     # of its records with one write now. 12 workers, a 1 s deadline: 12
-    # requests spin past it while 24 clients keep the others logging.
+    # requests spin past it, twice, while 24 clients keep the others logging;
+    # every timeout record must parse.
     cluster = ClusterProcess(context, 1000, 12, request_timeout_ms=1000, script=fixture("plain-log.php"),
                              environment={"PAM_TEST_MAX_CONNECTIONS": "64"})
     try:
         done = threading.Event()
 
         def burst():
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + 40
             while not done.is_set() and time.monotonic() < deadline:
                 cluster.request_path("/burst")  # a stuck worker may hold it: only the log counts
 
+        answers = []
+
         def spin():
             time.sleep(0.3)  # the bursts are under way
-            cluster.request_path("/spin")
+            answers.append(cluster.request_path("/spin")[1])
 
         def spins():
             try:
-                run_threads([spin] * 12, timeout=30)
+                for _ in range(2):  # a second wave once the stuck workers are replaced
+                    run_threads([spin] * 12, timeout=30)
+                    cluster.wait_for_workers(12)
                 time.sleep(0.5)  # the bursts keep going while the deadlines pass
             finally:
                 done.set()
@@ -2136,7 +2141,11 @@ def a_watchdog_timeout_record_stays_whole_while_workers_log(context):
             else:
                 broken.append(line)
         ensure(not broken, "%d broken timeout records, for example:\n%s" % (len(broken), "\n".join(broken[:2])[:1500]))
-        ensure(timeouts >= 12, "%d php_request_timeout records for 12 stuck requests" % timeouts)
+        # A spin that a stuck worker already held gets 503 instead of its own deadline.
+        timed_out = sum(1 for answer in answers if answer.startswith("HTTP/1.1 504"))
+        ensure(timed_out >= 6,
+               "only %d of 24 spins hit the deadline: %s" % (timed_out, [short(a) for a in answers][:3]))
+        eq(timeouts, timed_out, "php_request_timeout records for the 504 answers")
     finally:
         cluster.stop()
 
