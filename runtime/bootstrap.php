@@ -13,9 +13,9 @@ namespace Pam\Http {
         public function __construct(
             public readonly string $method,
             public readonly string $path,
-            private readonly array $query,
-            private readonly array $headers,
-            private readonly string $body,
+            #[\SensitiveParameter] private readonly array $query,
+            #[\SensitiveParameter] private readonly array $headers,
+            #[\SensitiveParameter] private readonly string $body,
             private readonly array $routeParameters = [],
         ) {
         }
@@ -50,7 +50,13 @@ namespace Pam\Http {
 
         public function json(): mixed
         {
-            return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
+            try {
+                return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $error) {
+                // Thrown from here, not from json_decode(), whose frame
+                // would carry the body in the trace arguments (#848).
+                throw new \JsonException($error->getMessage(), $error->getCode());
+            }
         }
 
         public function route(string $key, ?string $default = null): ?string
@@ -106,20 +112,20 @@ namespace Pam\Http {
             return $this;
         }
 
-        public function header(string $name, string $value): self
+        public function header(string $name, #[\SensitiveParameter] string $value): self
         {
             $this->headers[self::normalizeHeaderName($name)] = [self::validateHeaderValue($value)];
             return $this;
         }
 
-        public function addHeader(string $name, string $value): self
+        public function addHeader(string $name, #[\SensitiveParameter] string $value): self
         {
             $this->headers[self::normalizeHeaderName($name)][] = self::validateHeaderValue($value);
             return $this;
         }
 
         /** @param array<string, scalar|null> $options */
-        public function cookie(string $name, string $value = '', array $options = []): self
+        public function cookie(string $name, #[\SensitiveParameter] string $value = '', array $options = []): self
         {
             $parts = [rawurlencode($name) . '=' . rawurlencode($value)];
             foreach ($options as $key => $option) {
@@ -155,11 +161,17 @@ namespace Pam\Http {
             return $this;
         }
 
-        public function json(mixed $data, int $statusCode = 200): self
+        public function json(#[\SensitiveParameter] mixed $data, int $statusCode = 200): self
         {
             $this->status($statusCode);
             $this->header('content-type', 'application/json; charset=utf-8');
-            $this->body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            try {
+                $this->body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            } catch (\JsonException $error) {
+                // Thrown from here, not from json_encode(), whose frame
+                // would carry $data in the trace arguments (#848).
+                throw new \JsonException($error->getMessage(), $error->getCode());
+            }
             return $this;
         }
 
@@ -293,7 +305,7 @@ namespace Pam\Http {
             return $name;
         }
 
-        private static function validateHeaderValue(string $value): string
+        private static function validateHeaderValue(#[\SensitiveParameter] string $value): string
         {
             if (str_contains($value, "\r") || str_contains($value, "\n") || str_contains($value, "\0")) {
                 throw new \InvalidArgumentException('HTTP header value contains forbidden bytes.');
@@ -1155,12 +1167,12 @@ namespace Pam\Internal {
          */
         public static function beginHttpDispatch(
             string $method,
-            string $target,
-            string|array $headers,
-            string $body,
-            string|array $context = '{}',
+            #[\SensitiveParameter] string $target,
+            #[\SensitiveParameter] string|array $headers,
+            #[\SensitiveParameter] string $body,
+            #[\SensitiveParameter] string|array $context = '{}',
             string $requestId = '',
-            ?array $server = null,
+            #[\SensitiveParameter] ?array $server = null,
         ): string {
             // Protocol errors answer 500 instead of throwing: an exception
             // escaping to the C boundary has no PHP frame to land in, turns
@@ -1275,10 +1287,10 @@ namespace Pam\Internal {
          */
         public static function dispatchHttp(
             string $method,
-            string $target,
-            string $headersJson,
-            string $body,
-            string $contextJson = '{}',
+            #[\SensitiveParameter] string $target,
+            #[\SensitiveParameter] string $headersJson,
+            #[\SensitiveParameter] string $body,
+            #[\SensitiveParameter] string $contextJson = '{}',
         ): string {
             $context = self::decodeObject($contextJson, 32);
             $requestId = self::contextString($context, 'requestId', 'embedded-' . bin2hex(random_bytes(8)));
@@ -1336,11 +1348,11 @@ namespace Pam\Internal {
          */
         private static function executeHttp(
             string $method,
-            string $target,
-            string|array $headers,
-            string $body,
-            string|array $context,
-            ?array $server = null,
+            #[\SensitiveParameter] string $target,
+            #[\SensitiveParameter] string|array $headers,
+            #[\SensitiveParameter] string $body,
+            #[\SensitiveParameter] string|array $context,
+            #[\SensitiveParameter] ?array $server = null,
         ): string {
             $request = null;
             $method = strtoupper($method);
@@ -1907,7 +1919,7 @@ namespace Pam\Internal {
          * @param array<string, mixed> $headers
          * @return array<string, list<string>>
          */
-        private static function normalizeHeaders(array $headers): array
+        private static function normalizeHeaders(#[\SensitiveParameter] array $headers): array
         {
             $normalized = [];
             foreach ($headers as $name => $values) {
@@ -1926,7 +1938,7 @@ namespace Pam\Internal {
         }
 
         /** @return array<string, mixed> */
-        private static function decodeObject(string $json, int $depth): array
+        private static function decodeObject(#[\SensitiveParameter] string $json, int $depth): array
         {
             $decoded = json_decode($json, true, max(1, $depth), JSON_THROW_ON_ERROR);
             if (!is_array($decoded)) {
@@ -1942,7 +1954,7 @@ namespace Pam\Internal {
         }
 
         /** @return array<string, mixed> */
-        private static function parseQuery(string $queryString): array
+        private static function parseQuery(#[\SensitiveParameter] string $queryString): array
         {
             $parsed = [];
             parse_str($queryString, $parsed);
@@ -1966,8 +1978,11 @@ namespace Pam\Internal {
          *   list<string>
          * }
          */
-        private static function requestData(array $headers, string $body, ?array $multipart = null): array
-        {
+        private static function requestData(
+            #[\SensitiveParameter] array $headers,
+            #[\SensitiveParameter] string $body,
+            #[\SensitiveParameter] ?array $multipart = null,
+        ): array {
             $cookies = [];
             foreach ($headers['cookie'] ?? [] as $line) {
                 foreach (explode(';', $line) as $pair) {
@@ -2014,7 +2029,7 @@ namespace Pam\Internal {
          *   list<string>
          * }
          */
-        private static function parseMultipart(string $contentType, string $body): array
+        private static function parseMultipart(string $contentType, #[\SensitiveParameter] string $body): array
         {
             if (preg_match('/boundary=(?:"([^"]+)"|([^;]+))/i', $contentType, $matches) !== 1) {
                 throw new \InvalidArgumentException('Multipart request is missing its boundary.');
@@ -2263,15 +2278,15 @@ namespace Pam\Internal {
          */
         private static function populateSuperglobals(
             string $method,
-            string $target,
-            array $query,
-            array $headers,
-            array $cookies,
-            ?array $parsedBody,
-            array $files,
-            array $context,
-            ?array $server = null,
-            ?string $queryString = null,
+            #[\SensitiveParameter] string $target,
+            #[\SensitiveParameter] array $query,
+            #[\SensitiveParameter] array $headers,
+            #[\SensitiveParameter] array $cookies,
+            #[\SensitiveParameter] ?array $parsedBody,
+            #[\SensitiveParameter] array $files,
+            #[\SensitiveParameter] array $context,
+            #[\SensitiveParameter] ?array $server = null,
+            #[\SensitiveParameter] ?string $queryString = null,
         ): void {
             $_GET = $query;
             $_POST = is_array($parsedBody) ? $parsedBody : [];
@@ -2361,13 +2376,13 @@ namespace Pam\Internal {
          */
         private static function dispatchPsr(
             string $method,
-            string $target,
-            array $headers,
-            string $body,
-            array $query,
-            array $cookies,
-            ?array $parsedBody,
-            array $uploads,
+            #[\SensitiveParameter] string $target,
+            #[\SensitiveParameter] array $headers,
+            #[\SensitiveParameter] string $body,
+            #[\SensitiveParameter] array $query,
+            #[\SensitiveParameter] array $cookies,
+            #[\SensitiveParameter] ?array $parsedBody,
+            #[\SensitiveParameter] array $uploads,
         ): PsrResponseInterface {
             if (!class_exists(PsrServerRequest::class) || !class_exists(Pipeline::class)) {
                 throw new \LogicException('PSR-7 and PSR-15 Composer interfaces are required.');
@@ -2398,7 +2413,7 @@ namespace Pam\Internal {
          *
          * @return array{string, string}
          */
-        private static function splitTarget(string $target): array
+        private static function splitTarget(#[\SensitiveParameter] string $target): array
         {
             $target = explode('#', $target, 2)[0];
             [$path, $query] = array_pad(explode('?', $target, 2), 2, '');
@@ -2631,7 +2646,7 @@ namespace Pam\Internal {
             );
         }
 
-        public static function dispatchWs(int $eventKind, string $socketId, string $payload): string
+        public static function dispatchWs(int $eventKind, string $socketId, #[\SensitiveParameter] string $payload): string
         {
             self::$outbound = [];
             self::$dispatchingWs = true;
@@ -2668,7 +2683,7 @@ namespace Pam\Internal {
             return $serialized;
         }
 
-        private static function connect(string $socketId, string $payload): void
+        private static function connect(string $socketId, #[\SensitiveParameter] string $payload): void
         {
             $context = $payload === '' ? [] : self::decodeObject($payload, 64);
             $authenticator = self::$socketAuthenticator;
@@ -2699,7 +2714,7 @@ namespace Pam\Internal {
             }
         }
 
-        private static function message(string $socketId, string $payload): void
+        private static function message(string $socketId, #[\SensitiveParameter] string $payload): void
         {
             $message = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
             if (!is_array($message)) {
@@ -2725,7 +2740,7 @@ namespace Pam\Internal {
             );
         }
 
-        private static function binary(string $socketId, string $payload): void
+        private static function binary(string $socketId, #[\SensitiveParameter] string $payload): void
         {
             $handler = self::$socketHandlers[$socketId]['binary'] ?? null;
             if ($handler === null) {

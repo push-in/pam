@@ -168,13 +168,16 @@ def runtime_clients_keep_credentials_out_of_exception_traces(context):
     # error reporters and debug pages read getTrace()'s arguments. A failed
     # Pam\Http\Client call must not put the URL (token in the path or the
     # query), the headers or the body there, nor the Redis, NATS and PDO pool
-    # constructors their passwords and tokens.
+    # constructors their passwords and tokens. #848: an exception a handler
+    # creates must not carry the headers, cookies, query and body of the
+    # request (HTTP, native and embedded dispatch) or a WebSocket payload in
+    # the runtime frames that dispatched it.
     code, stdout, stderr = run_pam([fixture("sensitive-trace.php")])
     ensure(code == 0, "exit %d stdout=%s stderr=%s" % (code, text(stdout), text(stderr)))
     report = json.loads(text(stdout).strip().splitlines()[-1])
     for name, case in sorted(report["cases"].items()):
         ensure(case["class"] != "none", "%s: the call was expected to fail" % name)
-        eq(case["leaked"], [], "%s: secrets in getTrace()" % name)
+        eq(case["leaked"], [], "%s: secrets in getTrace() (frames %s)" % (name, case["frames"]))
         ensure(case["redacted"] > 0, "%s: no SensitiveParameterValue in the frames" % name)
     eq(report["unmarked"], [], "credential parameters without #[\\SensitiveParameter]")
 

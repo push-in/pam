@@ -14,6 +14,12 @@ de correções em [`SECURITY.md`](../SECURITY.md).
   (`PAM_METRICS_TOKEN`). Não use `metricsPublic` fora de rede privada.
 - [ ] `exposeErrors => false` (padrão). Com isso o servidor também desliga
   `display_errors`; erros vão para o log.
+- [ ] Rastreador de erro que envia os argumentos dos frames (o `vars` do Sentry,
+  `getTrace()` serializado): os frames do Pam já trocam a requisição (headers,
+  cookies, query, corpo, `$_SERVER`), o payload de WebSocket, a resposta e as
+  credenciais dos clientes por `SensitiveParameterValue`. Os seus frames não:
+  marque com `#[\SensitiveParameter]` os parâmetros do handler que recebem o
+  `Request`, uma senha ou um token, ou use `zend.exception_ignore_args=1`.
 - [ ] `ulimit -n` alto o bastante: o Pam deixa 256 descritores para o PHP e usa o
   resto como teto de conexões por worker (`maxConnections`).
 - [ ] Aplicações com chamadas bloqueantes (`sleep`, cURL síncrono, PDO sem o

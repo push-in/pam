@@ -10,8 +10,8 @@ namespace Pam\Http {
         /** @param array<string, list<string>> $headers */
         public function __construct(
             public int $status,
-            public array $headers,
-            public string $body,
+            #[\SensitiveParameter] public array $headers,
+            #[\SensitiveParameter] public string $body,
         ) {
         }
 
@@ -23,7 +23,13 @@ namespace Pam\Http {
 
         public function json(): mixed
         {
-            return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
+            try {
+                return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $error) {
+                // Thrown from here, not from json_decode(), whose frame
+                // would carry the body in the trace arguments (#848).
+                throw new \JsonException($error->getMessage(), $error->getCode());
+            }
         }
 
         /** @return \Generator<int, string> */
