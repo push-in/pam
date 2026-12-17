@@ -23,6 +23,19 @@ DNS (`getaddrinfo`) e arquivos usam o pool de threads do runtime, processos
 recebem argv sem shell e output limitado, e sinais usam o watcher nativo. Todas as
 operações respeitam o menor valor entre seu timeout e o deadline da requisição.
 
+Os cabeçalhos do `Client` vão num array indexado pelo nome
+(`['Authorization' => 'Bearer …']`). Uma lista de linhas ao estilo do curl
+(`['Authorization: Bearer …']`), uma linha acrescentada com `$headers[] = '…'` ou um nome
+numérico (`['123' => 'x']`) dão `InvalidArgumentException` antes da conexão.
+
+O cliente segue até `maxRedirects` redirects (5 por padrão; `0` desliga). Quando o redirect
+vai para outra origem (outro esquema, host ou porta, o que inclui o downgrade de `https` para
+`http`), ele tira `Authorization`, `Proxy-Authorization`, `Cookie` e o `Host` que você passou,
+sem diferenciar maiúsculas e minúsculas, como o curl ≥ 7.83 e o Guzzle ≥ 7.4.5. Na mesma
+origem, eles continuam. Num 303, ou num 301/302 de um `POST`, o pedido seguinte é um `GET`
+sem corpo, e saem também `Content-Type`, `Content-Length`, `Content-Encoding` e
+`Transfer-Encoding`.
+
 ## Streams e backpressure
 
 ```php

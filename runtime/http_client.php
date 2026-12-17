@@ -10,8 +10,8 @@ namespace Pam\Http {
         /** @param array<string, list<string>> $headers */
         public function __construct(
             public int $status,
-            public array $headers,
-            public string $body,
+            #[\SensitiveParameter] public array $headers,
+            #[\SensitiveParameter] public string $body,
         ) {
         }
 
@@ -23,7 +23,13 @@ namespace Pam\Http {
 
         public function json(): mixed
         {
-            return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
+            try {
+                return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $error) {
+                // Thrown from here, not from json_decode(), whose frame
+                // would carry the body in the trace arguments (#848).
+                throw new \JsonException($error->getMessage(), $error->getCode());
+            }
         }
 
         /** @return \Generator<int, string> */
@@ -62,37 +68,38 @@ namespace Pam\Http {
             }
         }
 
-        /** @param array<array-key, string|list<string>> $headers */
+        /** @param array<string, string|list<string>> $headers */
         public function get(
-            string $url,
-            array $headers = [],
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers = [],
             ?CancellationToken $cancellation = null,
         ): ClientResponse {
             return $this->request('GET', $url, $headers, cancellation: $cancellation);
         }
 
-        /** @param array<array-key, string|list<string>> $headers */
+        /** @param array<string, string|list<string>> $headers */
         public function post(
-            string $url,
-            string $body = '',
-            array $headers = [],
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] string $body = '',
+            #[\SensitiveParameter] array $headers = [],
             ?CancellationToken $cancellation = null,
         ): ClientResponse {
             return $this->request('POST', $url, $headers, $body, $cancellation);
         }
 
-        /** @param array<array-key, string|list<string>> $headers */
+        /** @param array<string, string|list<string>> $headers */
         public function request(
             string $method,
-            string $url,
-            array $headers = [],
-            string $body = '',
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers = [],
+            #[\SensitiveParameter] string $body = '',
             ?CancellationToken $cancellation = null,
         ): ClientResponse {
             $method = strtoupper($method);
             if (!preg_match('/^[A-Z!#$%&\'*+.^_`|~-]+$/D', $method)) {
                 throw new \InvalidArgumentException('HTTP method is invalid.');
             }
+            self::refuseIntKeys($headers);
             $deadline = microtime(true) + $this->timeout;
             $redirects = 0;
             do {
@@ -106,28 +113,59 @@ namespace Pam\Http {
                     return $response;
                 }
                 $nextUrl = self::resolveUrl($url, $location);
-                if (parse_url($url, PHP_URL_HOST) !== parse_url($nextUrl, PHP_URL_HOST)) {
-                    foreach (array_keys($headers) as $name) {
-                        if (strtolower((string) $name) === 'authorization') {
-                            unset($headers[$name]);
-                        }
-                    }
+                if (self::origin($url) !== self::origin($nextUrl)) {
+                    // Another scheme, host or port (an https -> http downgrade
+                    // included): the caller's credentials and Host were for
+                    // the first origin only, as in curl >= 7.83 and Guzzle >= 7.4.5.
+                    $headers = self::withoutHeaders($headers, ['authorization', 'proxy-authorization', 'cookie', 'host']);
                 }
                 if ($response->status === 303 || ($method === 'POST' && in_array($response->status, [301, 302], true))) {
                     $method = 'GET';
                     $body = '';
+                    // The body is dropped, so are the headers that described it.
+                    $headers = self::withoutHeaders($headers, ['content-type', 'content-length', 'content-encoding', 'transfer-encoding']);
                 }
                 $url = $nextUrl;
                 ++$redirects;
             } while (true);
         }
 
-        /** @param array<array-key, string|list<string>> $headers */
+        /** Scheme, lowercase host and effective port: what a redirect may not change and keep credentials. */
+        private static function origin(#[\SensitiveParameter] string $url): string
+        {
+            $parts = parse_url($url);
+            if (!is_array($parts)) {
+                return '';
+            }
+            $scheme = strtolower(is_string($parts['scheme'] ?? null) ? $parts['scheme'] : '');
+            $host = strtolower(is_string($parts['host'] ?? null) ? $parts['host'] : '');
+            $port = is_int($parts['port'] ?? null) ? $parts['port'] : ($scheme === 'https' ? 443 : 80);
+
+            return "{$scheme}://{$host}:{$port}";
+        }
+
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string> $names lowercase
+         * @return array<string, string|list<string>>
+         */
+        private static function withoutHeaders(#[\SensitiveParameter] array $headers, array $names): array
+        {
+            foreach (array_keys($headers) as $name) {
+                if (in_array(strtolower($name), $names, true)) {
+                    unset($headers[$name]);
+                }
+            }
+
+            return $headers;
+        }
+
+        /** @param array<string, string|list<string>> $headers */
         private function send(
             string $method,
-            string $url,
-            array $headers,
-            string $body,
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers,
+            #[\SensitiveParameter] string $body,
             float $deadline,
             ?CancellationToken $cancellation,
         ): ClientResponse {
@@ -243,16 +281,36 @@ namespace Pam\Http {
         }
 
         /**
+         * Names are string keys. An int key is either a curl-style line (['Authorization: Bearer t'],
+         * or $headers[] = '…' appended to a keyed array, which takes the next free int index) or a
+         * numeric name such as '123' (PHP stores it as an int). The two cannot be told apart, and a
+         * line sent as "124: Authorization: …" would escape the cross-host redirect check, so every
+         * int key is refused before anything reaches the network (board #816).
+         *
+         * @param array<array-key, mixed> $headers
+         */
+        private static function refuseIntKeys(#[\SensitiveParameter] array $headers): void
+        {
+            foreach (array_keys($headers) as $name) {
+                if (is_int($name)) {
+                    throw new \InvalidArgumentException("HTTP headers must be keyed by name, not a list of 'Name: value' lines; numeric header names are not supported.");
+                }
+            }
+        }
+
+        /**
          * @param array<array-key, mixed> $headers
          * @return array<string, list<string>>
          */
-        private static function normalizeHeaders(array $headers): array
+        private static function normalizeHeaders(#[\SensitiveParameter] array $headers): array
         {
             /** @var array<string, list<string>> $result */
             $result = [];
             foreach ($headers as $name => $values) {
-                // PHP stores a numeric name ("123", a valid token) as an int key.
-                $name = strtolower((string) $name);
+                if (!is_string($name)) {
+                    throw new \InvalidArgumentException('HTTP header names must be strings.');
+                }
+                $name = strtolower($name);
                 if (!preg_match('/^[a-z0-9!#$%&\'*+.^_`|~-]+$/D', $name)) {
                     throw new \InvalidArgumentException('HTTP header name is invalid.');
                 }
@@ -267,7 +325,7 @@ namespace Pam\Http {
         }
 
         /** @return array{int, array<string, list<string>>} */
-        private static function parseHead(string $head): array
+        private static function parseHead(#[\SensitiveParameter] string $head): array
         {
             $lines = explode("\r\n", $head);
             $statusLine = array_shift($lines);
@@ -293,7 +351,7 @@ namespace Pam\Http {
             return [(int) $match[1], $headers];
         }
 
-        private static function decodeChunked(string $body): string
+        private static function decodeChunked(#[\SensitiveParameter] string $body): string
         {
             $decoded = '';
             $offset = 0;
@@ -331,7 +389,7 @@ namespace Pam\Http {
             return $remaining;
         }
 
-        private static function resolveUrl(string $base, string $location): string
+        private static function resolveUrl(#[\SensitiveParameter] string $base, #[\SensitiveParameter] string $location): string
         {
             if (parse_url($location, PHP_URL_SCHEME) !== null) {
                 return $location;
