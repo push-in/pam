@@ -29,6 +29,7 @@ int pam_php_execute_file(const char *filename, int primary);
 int pam_php_cli_info(char mode);
 /* php-cli -l over files (none: stdin); 0, 1 (unreadable file) or 255 (syntax error). */
 int pam_php_lint(char **files, int file_count);
+void pam_php_set_stdio_closes_descriptors(int enabled);
 void pam_php_forget_included_file(const char *filename);
 int pam_php_server_config(char **output, size_t *output_length);
 int pam_php_runtime_info(char **output, size_t *output_length);

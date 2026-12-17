@@ -6,6 +6,7 @@
 #endif
 #include <Zend/zend_smart_str.h>
 #include <ext/standard/url.h>
+#include <ext/standard/file.h>
 #include <ext/date/php_date.h>
 #include <ext/standard/info.h>
 #include <ext/standard/file.h>
@@ -949,6 +950,61 @@ static zend_function *pam_runtime_function(const char *method)
     return *cache;
 }
 
+/* STDIN, STDOUT and STDERR as registered at startup. Outside the CLI SAPI,
+ * php://stdout is a dup() of fd 1 (ext/standard/php_fopen_wrapper.c), so
+ * fclose(STDOUT) closed only the copy: fd 1 stayed open and a reader of the
+ * pipe saw EOF when the process exited (push-in/pam-team#418). */
+static php_stream *pam_stdio_streams[3];
+static bool pam_stdio_closes_descriptors;
+static zif_handler pam_original_fclose;
+
+void pam_php_set_stdio_closes_descriptors(int enabled)
+{
+    pam_stdio_closes_descriptors = enabled != 0;
+}
+
+/* fclose() of a constant also closes fd 0, 1 or 2, as php-cli does (its
+ * STDOUT is fd 1 itself): only while the runtime runs a script or -r code
+ * (pam_php_set_stdio_closes_descriptors), never while it serves, where the
+ * worker's fd 1 and 2 are the process output and a closed one would be
+ * reused by the next accepted connection. Wraps the internal handler like
+ * opcache wraps file_exists(). */
+static ZEND_NAMED_FUNCTION(pam_fclose)
+{
+    int descriptor = -1;
+    if (ZEND_NUM_ARGS() == 1) {
+        zval *argument = ZEND_CALL_ARG(execute_data, 1);
+        if (Z_TYPE_P(argument) == IS_RESOURCE) {
+            php_stream *stream = zend_fetch_resource2(
+                Z_RES_P(argument), NULL, php_file_le_stream(), php_file_le_pstream()
+            );
+            for (int fd = 0; stream != NULL && fd < 3; fd++) {
+                if (stream == pam_stdio_streams[fd]) {
+                    descriptor = fd;
+                }
+            }
+        }
+    }
+    pam_original_fclose(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+    if (descriptor >= 0 && Z_TYPE_P(return_value) == IS_TRUE) {
+        /* freed: a stream opened later may get its address */
+        pam_stdio_streams[descriptor] = NULL;
+        if (pam_stdio_closes_descriptors) {
+            close(descriptor);
+        }
+    }
+}
+
+static void pam_wrap_fclose(void)
+{
+    zend_function *function = zend_hash_str_find_ptr(CG(function_table), "fclose", sizeof("fclose") - 1);
+    if (function != NULL && function->type == ZEND_INTERNAL_FUNCTION
+        && function->internal_function.handler != pam_fclose) {
+        pam_original_fclose = function->internal_function.handler;
+        function->internal_function.handler = pam_fclose;
+    }
+}
+
 static int pam_register_file_handles(void)
 {
     php_stream *input;
@@ -975,6 +1031,9 @@ static int pam_register_file_handles(void)
     input->flags |= PHP_STREAM_FLAG_NO_RSCR_DTOR_CLOSE;
     output->flags |= PHP_STREAM_FLAG_NO_RSCR_DTOR_CLOSE;
     error->flags |= PHP_STREAM_FLAG_NO_RSCR_DTOR_CLOSE;
+    pam_stdio_streams[0] = input;
+    pam_stdio_streams[1] = output;
+    pam_stdio_streams[2] = error;
 
     php_stream_to_zval(input, &constant.value);
     Z_CONSTANT_FLAGS(constant.value) = 0;
@@ -1338,6 +1397,7 @@ int pam_php_init(int argc, char **argv)
         pam_reset_runtime_cache();
         return PAM_INITIALIZATION_FAILURE;
     }
+    pam_wrap_fclose();
     pam_install_interrupt();
     return PAM_SUCCESS;
 }
@@ -2448,6 +2508,8 @@ void pam_php_shutdown(void)
     pam_remove_interrupt();
     pam_unregister_native_functions();
     pam_discard_ws_outbound();
+    memset(pam_stdio_streams, 0, sizeof pam_stdio_streams);
+    pam_stdio_closes_descriptors = false;
     php_embed_shutdown();
     php_embed_module.ini_entries = NULL;
     free(pam_ini_entries);
