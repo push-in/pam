@@ -227,6 +227,9 @@ everywhere, so for public pages:
 Only do 2. when every cached route renders the same page for everyone (no
 `@auth`, no CSRF tokens, no flashed messages).
 
+Removing `STATEFUL` also removes CSRF protection, so keep state-changing
+routes (`POST`, `PUT`, `DELETE`) out of a group that removes it.
+
 Purge when data changes:
 
 ```php

@@ -34,6 +34,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * `{parameter}` in a tag is replaced by the route parameter (a model's key).
  * PAM never stores a response that sets cookies, so cached routes must not
  * run the session/cookie middleware: remove `CacheResponse::STATEFUL`.
+ * That also removes CSRF protection, so keep state-changing routes out of a
+ * group that removes `STATEFUL`.
  */
 final class CacheResponse
 {
