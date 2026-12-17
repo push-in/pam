@@ -21,6 +21,9 @@ final class TwoFactorStore
     /** Set once `webauthn_credentials.kind` was found; a missing column is looked up again. */
     private bool $credentialKind = false;
 
+    /** Set once `two_factor_credentials.lock_count` was found; a missing column is looked up again. */
+    private bool $lockCount = false;
+
     /** @param (\Closure(): int)|null $clock */
     public function __construct(
         private readonly ArcanoDatabaseProvider|DatabaseInterface $database,
@@ -184,6 +187,20 @@ final class TwoFactorStore
             $this->credentialKind = $this->db()->table('webauthn_credentials')->hasColumn('kind');
         }
         return $this->credentialKind;
+    }
+
+    /**
+     * Whether `two_factor_credentials` has the `lock_count` column of
+     * `TwoFactorLockCountMigration`. Without it (the 0.8.7 schema) every lock lasts the same.
+     * Once found, the answer is kept; a missing column is looked up again, so a worker sees the
+     * migration run after it started.
+     */
+    public function hasLockCount(): bool
+    {
+        if (!$this->lockCount) {
+            $this->lockCount = $this->db()->table('two_factor_credentials')->hasColumn('lock_count');
+        }
+        return $this->lockCount;
     }
 
     /** Deletes the expired challenges and returns how many. */
