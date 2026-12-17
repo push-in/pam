@@ -8,6 +8,7 @@ use Nimbus\Auth\AuthTablesMigration;
 use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Database\ArcanoMigrationManager;
 use Nimbus\Tests\Database\ArcanoTestDatabase;
+use Nimbus\TwoFactor\TwoFactorLockCountMigration;
 use Nimbus\TwoFactor\TwoFactorTablesMigration;
 use Nimbus\TwoFactor\WebauthnCredentialKindMigration;
 
@@ -28,8 +29,9 @@ final class TwoFactorTestDatabase
     /**
      * @param bool $authTables Also the tables of the core auth services (`refresh_tokens`, ...).
      * @param bool $credentialKind Also `webauthn_credentials.kind` (0.8.5); false: the 0.8 schema.
+     * @param bool $lockCount Also `two_factor_credentials.lock_count` (0.8.8); false: the 0.8.7 schema.
      */
-    public static function create(bool $authTables = false, bool $credentialKind = true): self
+    public static function create(bool $authTables = false, bool $credentialKind = true, bool $lockCount = true): self
     {
         $database = new self(sys_get_temp_dir() . '/nimbus-2fa-' . bin2hex(random_bytes(6)));
         if ($authTables) {
@@ -40,7 +42,17 @@ final class TwoFactorTestDatabase
         if ($credentialKind) {
             $database->migrateCredentialKind();
         }
+        if ($lockCount) {
+            $database->migrateLockCount();
+        }
         return $database;
+    }
+
+    /** Upgrades a 0.8.7 schema as an application does: publish and run the 0.8.8 migration. */
+    public function migrateLockCount(): void
+    {
+        $this->migrations->publish('add_two_factor_lock_count', TwoFactorLockCountMigration::class);
+        $this->migrations->migrate();
     }
 
     /** Upgrades a 0.8 schema as an application does: publish and run the 0.8.5 migration. */
@@ -50,7 +62,7 @@ final class TwoFactorTestDatabase
         $this->migrations->migrate();
     }
 
-    /** Rolls back the 0.8.5 migration only (the last batch), as `migrate:rollback` does. */
+    /** Rolls back the last migration, as `migrate:rollback` does: the 0.8.5 one in a database created without `$lockCount`. */
     public function rollbackCredentialKind(): void
     {
         $this->migrations->rollback();
