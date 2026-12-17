@@ -56,7 +56,8 @@ $app->provider(new TranslationServiceProvider(
 ));
 $app->provider(new ViewServiceProvider($root . '/resources/views', reload: !$production));
 $app->provider(new AppServiceProvider());
-$app->middleware(new SecurityHeadersMiddleware());
+// No inline <script> or <style> runs: scripts, styles and form targets come from this origin.
+$app->middleware(new SecurityHeadersMiddleware(contentSecurityPolicy: SecurityHeadersMiddleware::DEFAULT_CSP));
 $app->routes($root . '/routes.php');
 
 return $app;

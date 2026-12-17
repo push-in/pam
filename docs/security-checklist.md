@@ -93,7 +93,7 @@ param N workers.
 | Templates | `renderString` só para fonte confiável (é `eval`); cache LRU de 256 |
 | Redirect | `Redirect::back` recusa `//host` e `/\host` |
 | Idempotência | Chave separada por usuário ou credencial |
-| Headers de segurança | Também em respostas de erro; HSTS respeita `X-Forwarded-Proto` só de proxy confiável; CSP opcional (`contentSecurityPolicy`, `DEFAULT_CSP`) |
+| Headers de segurança | Também em respostas de erro; HSTS respeita `X-Forwarded-Proto` só de proxy confiável; CSP opcional (`contentSecurityPolicy`, `DEFAULT_CSP`), ligada nos projetos do `pam init --template web` e no skeleton |
 | Crypt | secretbox, Argon2id, keyring com `APP_PREVIOUS_KEYS` |
 
 ## Arcano
