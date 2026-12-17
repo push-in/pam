@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the shared PCRE2 of the Linux PHP bundle from the pinned source the
-# static engine uses (card #348), for the shared aarch64 release.
+# static engine uses (card #348), for the shared aarch64 release and the
+# development and CI bundle of scripts/build-c.sh.
 #
 #   c/tools/build-pcre2.sh fetch            download and check the source only
 #   c/tools/build-pcre2.sh shared <prefix>  <prefix>/lib/libpcre2-8.so.0, with
@@ -12,10 +13,10 @@
 # The static x86_64 engine builds PCRE2 itself (c/tools/build-static-php.sh,
 # PCRE2_VERSION and PCRE2_SHA256, read from there so both stay one pin). The
 # shared bundle otherwise copies the libpcre2-8.so.0 of the build container,
-# packages.sury.org's, which can lag a security release (10.50: four
-# advisories, three in the JIT that PHP turns on). libphp.so and the
-# extensions only need the soname libpcre2-8.so.0 and PCRE2's stable ABI, so
-# a newer build loads in place of the distribution's.
+# packages.sury.org's, which can lag a security release (10.50: seven
+# advisories that reach PHP, three in the JIT that PHP turns on). libphp.so
+# and the extensions only need the soname libpcre2-8.so.0 and PCRE2's stable
+# ABI, so a newer build loads in place of the distribution's.
 #
 #   WORK=dir        scratch directory (default mktemp; removed at the end)
 #   SRC_CACHE=dir   where downloaded sources are kept (default WORK/src)

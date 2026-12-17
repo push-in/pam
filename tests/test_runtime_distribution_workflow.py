@@ -232,6 +232,15 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
             pcre2,
         )
         self.assertNotRegex(pcre2, r"(?m)^PCRE2_(VERSION|SHA256)=[0-9a-f.]")
+        # The development and CI bundle too: the e2e suite (pcre-jit-skipzero)
+        # and every workflow that runs scripts/build-c.sh test that PCRE2.
+        build_c = (ROOT / "scripts/build-c.sh").read_text(encoding="utf-8")
+        self.assertIn('"${repository_root}/c/tools/build-pcre2.sh" shared "${pcre2_prefix}"', build_c)
+        self.assertIn(
+            'PCRE2_PREFIX=${pcre2_prefix} "${repository_root}/scripts/build-php-bundle.sh" "${php_dist}"',
+            build_c,
+        )
+        self.assertNotIn('\n            "${repository_root}/scripts/build-php-bundle.sh"', build_c)
         # Card #566: only the shared variant ships the bundle's notices; every
         # release archive must have its own (the static SDK's on x86_64).
         shared = release.index('if test "${variant}" = shared; then')
