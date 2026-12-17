@@ -692,8 +692,12 @@ Regras de armazenamento (todas obrigatórias):
 
 A chave é esquema + host + caminho + query normalizada + headers que mudam a
 URL gerada pelo framework (`X-Forwarded-Host`, `X-Forwarded-Proto`,
-`X-Forwarded-Port`, `X-Forwarded-Prefix`, `Forwarded`, ...), o que impede
-envenenamento por headers fora da chave. A query só é reordenada quando todos
+`X-Forwarded-Port`, `X-Forwarded-Prefix`, `Forwarded`, ...). Isso impede
+envenenamento só pelos headers que mudam a URL: uma resposta que muda com
+outro header da requisição (`Accept`, `Accept-Language`, `X-Requested-With`,
+...) precisa listá-lo no `Vary`, senão a primeira variante gravada é servida a
+todos. O `CacheResponse` do `pushinbr/pam-octane` já põe `Vary: Accept,
+X-Requested-With`, os headers pelos quais o Laravel escolhe entre JSON e HTML. A query só é reordenada quando todos
 os nomes são simples e únicos (o `$_GET` não depende da ordem);
 `responseCacheIgnoredQueryParams` (`utm_*`, `gclid`) remove parâmetros de
 rastreamento. Cada header listado no `Vary` da resposta precisa coincidir

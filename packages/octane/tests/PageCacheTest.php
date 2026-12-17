@@ -175,6 +175,55 @@ final class PageCacheTest extends TestCase
         self::assertStringNotContainsString('s-maxage', (string) $disabled->headers->get('Cache-Control'));
     }
 
+    public function testMarkedResponsesVaryOnTheHeadersLaravelPicksJsonOrHtmlBy(): void
+    {
+        $router = $this->app?->make('router');
+        self::assertInstanceOf(Router::class, $router);
+        $router->get('/products/{product}', static fn () => abort(404))->middleware(CacheResponse::for(ttl: 600));
+        $router->get('/catalog', static fn (Request $request) => $request->wantsJson()
+            ? response()->json(['a', 'b'])
+            : response('<p>catalog</p>'))->middleware(CacheResponse::for(ttl: 600));
+
+        $cases = [
+            'handler 404 as JSON' => ['/products/999', ['Accept' => 'application/json'], 404, 'application/json'],
+            'handler 404 for XHR' => ['/products/999', ['X-Requested-With' => 'XMLHttpRequest', 'Accept' => '*/*'], 404, 'application/json'],
+            'wantsJson() JSON' => ['/catalog', ['Accept' => 'application/json'], 200, 'application/json'],
+            'wantsJson() HTML' => ['/catalog', ['Accept' => 'text/html'], 200, 'text/html'],
+        ];
+        foreach ($cases as $name => [$uri, $headers, $status, $type]) {
+            $response = $this->get($uri, $headers);
+            $response->assertStatus($status);
+            self::assertStringStartsWith($type, (string) $response->headers->get('Content-Type'), $name);
+            self::assertStringContainsString('s-maxage=600', (string) $response->headers->get('Cache-Control'), $name);
+            self::assertSame(['Accept, X-Requested-With'], $response->headers->all('vary'), $name);
+        }
+
+        // The handler's HTML error page arrives as an explicit "no-cache, private"
+        // response, so it is never stored: only the JSON one was, and served to browsers.
+        $html = $this->get('/products/999', ['Accept' => 'text/html']);
+        $html->assertStatus(404);
+        self::assertStringNotContainsString('s-maxage', (string) $html->headers->get('Cache-Control'));
+    }
+
+    public function testTheMiddlewareKeepsTheVaryTheApplicationSet(): void
+    {
+        $middleware = new CacheResponse();
+        $cases = [
+            'another header' => ['Accept-Language', 'Accept-Language, Accept, X-Requested-With'],
+            'already negotiated, any case' => ['accept, Accept-Language', 'accept, Accept-Language, X-Requested-With'],
+            'several lines' => [['Accept-Language', 'Origin'], 'Accept-Language, Origin, Accept, X-Requested-With'],
+        ];
+        foreach ($cases as $name => [$vary, $expected]) {
+            $response = $middleware->handle(Request::create('/'), static fn (): Response => new Response('x', 200, ['Vary' => $vary]), '600');
+            self::assertInstanceOf(Response::class, $response);
+            self::assertSame([$expected], $response->headers->all('vary'), $name);
+        }
+
+        $unmarked = $middleware->handle(Request::create('/', 'POST'), static fn (): Response => new Response('x'), '600');
+        self::assertInstanceOf(Response::class, $unmarked);
+        self::assertFalse($unmarked->headers->has('Vary'), 'an unmarked response is left alone');
+    }
+
     public function testTheMiddlewareAliasIsRegistered(): void
     {
         $router = $this->app?->make('router');
