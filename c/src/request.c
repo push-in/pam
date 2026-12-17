@@ -14,6 +14,7 @@
 
 #include "pamc.h"
 #include "jsondom.h"
+#include "log_line.h"
 #include "request.h"
 #include "control.h"
 #include "hooks.h"
@@ -647,10 +648,10 @@ static void *watchdog_main(void *data)
                 }
                 shutdown(call.fd, SHUT_RDWR);
             }
-            fprintf(stderr,
-                    "{\"level\":\"error\",\"event\":\"php_request_timeout\",\"requestId\":\"%s\",\"timeoutMs\":%llu,"
-                    "\"message\":\"a request exceeded its hard deadline; answered 504 and recycling this worker\"}\n",
-                    call.id, (unsigned long long) limits.timeout_ms);
+            pamc_log_line("error", "php_request_timeout",
+                          (pamc_log_field[]) {PAMC_LOG_TEXT("requestId", call.id),
+                                              PAMC_LOG_NUMBER("timeoutMs", limits.timeout_ms)},
+                          2, "a request exceeded its hard deadline; answered 504 and recycling this worker");
             /* Siblings stop handing connections to a worker whose loop is
              * stuck in PHP: with keep-alive clients, a replacement holding
              * more connections passed new ones here, where nothing would
@@ -681,10 +682,10 @@ static void *watchdog_main(void *data)
              * stop it with a fatal error, as under max_execution_time; the
              * worker then runs no more PHP */
             call.overdue = false;
-            fprintf(stderr,
-                    "{\"level\":\"error\",\"event\":\"php_request_timeout_ignored\",\"requestId\":\"%s\",\"timeoutMs\":%llu,"
-                    "\"message\":\"PHP kept running after Pam\\\\Http\\\\RequestTimedOut; stopping it with a fatal error\"}\n",
-                    call.id, (unsigned long long) limits.timeout_ms);
+            pamc_log_line("error", "php_request_timeout_ignored",
+                          (pamc_log_field[]) {PAMC_LOG_TEXT("requestId", call.id),
+                                              PAMC_LOG_NUMBER("timeoutMs", limits.timeout_ms)},
+                          2, "PHP kept running after Pam\\Http\\RequestTimedOut; stopping it with a fatal error");
             pam_php_interrupt_request((unsigned long long) limits.timeout_ms, PAM_INTERRUPT_FATAL);
             continue;
         }

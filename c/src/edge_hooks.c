@@ -22,6 +22,7 @@
 #include "edge.h"
 #include "hooks.h"
 #include "jsondom.h"
+#include "log_line.h"
 #include "loop.h"
 #include "traceparent.h"
 
@@ -335,7 +336,7 @@ static void answer_purge(pamc_request_input *in, const pamc_responder *responder
     }
     free(purges);
     if (purged < 0) {
-        fprintf(stderr, "{\"event\":\"runtime_internal_error\",\"level\":\"error\",\"message\":\"cannot publish cache invalidation\"}\n");
+        pamc_log_line("error", "runtime_internal_error", NULL, 0, "cannot publish cache invalidation");
         answer_json_error(in, responder, transport, 500, "Internal Server Error",
                           "The request failed. Use the request ID to inspect server logs.", NULL, 0);
         return;
@@ -1176,9 +1177,9 @@ static void edge_response_failed(const pamc_request_input *in, int status, uint6
 
 static void print_wildcard_warning(void)
 {
-    fprintf(stderr, "{\"event\":\"trusted_proxies_wildcard\",\"level\":\"warning\",\"message\":\"trustedProxies contains "
-                    "\\\"*\\\": any client can choose its address with X-Forwarded-For; list the proxy addresses or CIDR "
-                    "ranges instead\"}\n");
+    pamc_log_line("warning", "trusted_proxies_wildcard", NULL, 0,
+                  "trustedProxies contains \"*\": any client can choose its address with X-Forwarded-For; "
+                  "list the proxy addresses or CIDR ranges instead");
 }
 
 static void edge_configure(const char *config_json, size_t length, const pamc_server_config *config)

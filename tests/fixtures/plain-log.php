@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 // A handler without a framework that logs through the runtime
-// (push-in/pam-team#233, #230).
+// (push-in/pam-team#233, #230), and a route that only the watchdog stops
+// (#505: its record while other workers log).
 
 use Pam\Http\Request;
 use Pam\Http\Response;
@@ -28,6 +29,13 @@ Server::create(static function (Request $request, Response $response): Response 
             ]);
 
             return $response->send('logged');
+        case '/spin':
+            $spins = 0;
+            while ($spins >= 0) {
+                $spins = ($spins + 1) & 0x3fffffff;
+            }
+
+            return $response->send('unreachable');
         case '/invalid-utf8':
             // An exception message that copies the request, with bytes that
             // are not UTF-8.
@@ -37,4 +45,4 @@ Server::create(static function (Request $request, Response $response): Response 
     }
 })->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1', [
     'exposeErrors' => true,
-]);
+] + (getenv('PAM_TEST_REQUEST_TIMEOUT') ? ['requestTimeoutMs' => (int) getenv('PAM_TEST_REQUEST_TIMEOUT')] : []));
