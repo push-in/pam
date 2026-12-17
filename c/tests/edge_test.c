@@ -1632,6 +1632,9 @@ static void test_access_log_targets(void)
         {"/x?q=token%3Dabc", "/x?q=token%3Dabc"},
         {"/x?&&token=a&", "/x?&&token=[FILTERED]&"},
         {"/x?%=1&%zz=2&token=%", "/x?%=1&%zz=2&token=[FILTERED]"},
+        {"/x?+token=a&%20%20token=b&+access.token=c", "/x?+token=[FILTERED]&%20%20token=[FILTERED]&+access.token=[FILTERED]"},
+        {"/x?token%00x=a&%20user%00[q]=n&%20user[password]=p", "/x?token%00x=[FILTERED]&%20user%00[q]=n&%20user[password]=[FILTERED]"},
+        {"/x?user[%20password]=p&%00token=q", "/x?user[%20password]=p&%00token=q"},
         {"/x?", "/x?"},
         {"/plain", "/plain"},
     };

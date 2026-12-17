@@ -501,6 +501,21 @@ static bool filtered_parameter(const char *raw, size_t length, const edge_string
         }
         name[decoded++] = c;
     }
+    /* PHP reads the name up to a NUL byte and without its leading spaces
+     * (php_register_variable_ex): "+token", "%20token" and "token%00x" are all
+     * $_GET['token']. */
+    const char *nul = memchr(name, '\0', decoded);
+    if (nul != NULL) {
+        decoded = (size_t) (nul - name);
+    }
+    size_t lead = 0;
+    while (lead < decoded && name[lead] == ' ') {
+        lead++;
+    }
+    if (lead > 0) {
+        memmove(name, name + lead, decoded - lead);
+        decoded -= lead;
+    }
     const char *bracket = memchr(name, '[', decoded);
     size_t top = bracket != NULL ? (size_t) (bracket - name) : decoded;
     if (filtered_key(name, top, names)) {
