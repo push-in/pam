@@ -1115,6 +1115,49 @@ def response_calls(response):
         "calls"]
 
 
+OPCACHE_PROBE = """<?php
+declare(strict_types=1);
+\\Pam\\Http\\Server::create(static fn (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response)
+    => $response->json(['opcache' => in_array('Zend OPcache', get_loaded_extensions(), true),
+        'status' => opcache_get_status(false) !== false, 'pid' => getmypid()]))
+    ->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
+"""
+
+
+@test
+def php_extension_opcache_selects_the_built_in_opcache_without_a_warning(context):
+    # OPcache is part of the PHP 8.5 engine: there is no opcache.so. pam start
+    # once wrote zend_extension=opcache for --php-extension opcache (the
+    # docs' php_extensions example), and every worker boot, recycling
+    # included, logged "PHP Warning: Failed loading Zend extension 'opcache'".
+    port = free_port()
+    script = temporary_path("opcache-probe.php")
+    with open(script, "w") as handle:
+        handle.write(OPCACHE_PROBE)
+    context.defer(lambda: remove(script))
+    proc = Proc([lib.BIN, "start", script, "--workers", "1", "--max-requests", "2",
+                 "--php-extension", "pdo", "--php-extension", "opcache"],
+                env={"PAM_TEST_PORT": str(port)}, log_name="opcache")
+    context.defer(proc.cleanup)
+    bodies = []
+    deadline = time.monotonic() + 15
+    while len(bodies) < 8 and time.monotonic() < deadline:
+        try:
+            response = text(lib.raw_request(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 2))
+            if response.startswith("HTTP/1.1 200"):
+                bodies.append(json.loads(response.split("\r\n\r\n", 1)[1]))
+        except (OSError, ValueError):
+            pass
+        ensure(not proc.exited(), "pam start exited: %s" % proc.log_tail())
+        time.sleep(0.05)
+    proc.stop()
+    log = proc.log_tail(20000)
+    eq(len(bodies), 8, "answered requests")
+    ensure(len({body["pid"] for body in bodies}) >= 3, "the worker was not recycled: %r" % bodies)
+    ensure(all(body["opcache"] and body["status"] for body in bodies), "OPcache must stay on: %r" % bodies)
+    ensure("Failed loading Zend extension" not in log, "--php-extension opcache warned: %s" % log)
+
+
 @test
 def recycles_workers_after_the_request_limit(context):
     cluster = ClusterProcess(context, 3, 2)
