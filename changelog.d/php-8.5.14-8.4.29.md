@@ -3,9 +3,10 @@
   the mobile and macOS runtime catalog (`runtime/catalog.json`), from which the
   release builds the Android runtimes and the macOS engine, and the iOS PHP runtime
   workflow publishes `runtime-ios-8.5.14-r1` and `runtime-ios-8.4.29-r1`. Both
-  releases fix the same advisories, two of them in OPcache, which every PAM engine
-  turns on: shared cache type confusion that can crash a worker (GHSA-846w-7xwm-8x7c,
-  CVE-2026-150690) and, in the Linux and macOS engines, the only ones with the JIT,
+  releases fix the same advisories, two of them in OPcache, which every PHP 8.5 engine
+  of PAM turns on (the 8.4 mobile and macOS runtimes are built without OPcache):
+  shared cache type confusion that can crash a worker (GHSA-846w-7xwm-8x7c,
+  CVE-2026-150690) and, in the Linux engines, the only ones built with the JIT,
   JIT memory corruption after a process is terminated during a compilation
   (GHSA-72xx-jh52-448m, CVE-2026-150691). The others: `escapeshellarg()` and
   `escapeshellcmd()` bypass with legacy charsets (GHSA-8w5p-3fr7-83xp,
