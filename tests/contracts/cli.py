@@ -191,6 +191,49 @@ def executes_a_php_script_given_with_dash_f(context):
     eq(text(stdout), "via -f|arg", "stdout (stderr=%s)" % text(stderr))
 
 
+_ARGV_PROBE = "echo json_encode([$argv, $argc, $_SERVER['argv'], $_SERVER['argc']]);"
+
+
+@test
+def passes_arguments_like_php_cli(context):
+    """`-r`, `-f` and stdin take `--` and name `$argv[0]` as php-cli does (#357)."""
+    directory = _temp_dir(context, "php-cli-argv")
+    os.makedirs(directory)
+    script = os.path.join(directory, "argv.php")
+    _write(script, "<?php " + _ARGV_PROBE)
+    cases = [
+        (["-r", _ARGV_PROBE, "--", "a", "b"], None, ["Standard input code", "a", "b"]),
+        (["-r", _ARGV_PROBE, "a", "b"], None, ["Standard input code", "a", "b"]),
+        (["-r", _ARGV_PROBE, "--", "-x", "--", "a"], None, ["Standard input code", "-x", "--", "a"]),
+        (["-n", "-d", "precision=5", "-r", _ARGV_PROBE, "--", "a"], None, ["Standard input code", "a"]),
+        (["-f", script, "--", "a"], None, [script, "a"]),
+        ([script, "--", "a"], None, [script, "--", "a"]),
+        (["--", "a", "-b"], "<?php " + _ARGV_PROBE, None),
+    ]
+    php = shutil.which("php")
+    for arguments, stdin, expected in cases:
+        code, stdout, stderr = run_pam(arguments, cwd=directory, stdin=stdin)
+        _ok(code, stdout, stderr, " ".join(arguments[-4:]))
+        argv, argc, server_argv, server_argc = _json(text(stdout), " ".join(arguments))
+        eq(server_argv, argv, "$_SERVER['argv'] for %r" % arguments)
+        eq(server_argc, argc, "$_SERVER['argc'] for %r" % arguments)
+        eq(argc, len(argv), "$argc for %r" % arguments)
+        if expected is None:  # stdin is staged in a private file: only the arguments are php-cli's
+            eq(argv[1:], ["a", "-b"], "$argv for %r" % arguments)
+        else:
+            eq(argv, expected, "$argv for %r" % arguments)
+        if php is not None and stdin is None:
+            reference = subprocess.run([php] + arguments, cwd=directory, stdin=subprocess.DEVNULL,
+                                       capture_output=True, timeout=60)
+            if reference.returncode == 0:  # the system php may lack an -n/-d setting; then only the fixed value
+                eq(argv, _json(text(reference.stdout), "php " + " ".join(arguments))[0], "php-cli $argv for %r"
+                   % arguments)
+
+    code, stdout, stderr = run_pam(["-r", "echo \\Fixture\\Greeter::message();"], cwd=fixture("composer-app"))
+    _ok(code, stdout, stderr, "-r inside a Composer project")
+    eq(text(stdout), "Composer autoload works", "-r keeps the Composer autoload of the current directory")
+
+
 @test
 def accepts_php_cli_ini_options_for_composer_tool_workers(context):
     ini = temporary_path("tool-worker.ini")
@@ -550,6 +593,87 @@ def executes_inline_php_with_ini_entries(context):
     eq(text(stdout), "embed|6|pam", "stdout")
 
 
+# (code, stdout, stderr fragment, status) of php-cli -r (#842): uncaught
+# throwables and parse errors go through the error handler and exit 255.
+_EVAL_FAILURES = [
+    ('throw new Exception("boom");', "",
+     "PHP Fatal error:  Uncaught Exception: boom in Command line code:1", 255),
+    ('echo "a\\n"; undefined_fn(); echo "b\\n";', "a\n",
+     "PHP Fatal error:  Uncaught Error: Call to undefined function undefined_fn() in Command line code:1", 255),
+    ('throw new Error("e");', "", "PHP Fatal error:  Uncaught Error: e in Command line code:1", 255),
+    ("syntax error here", "",
+     'PHP Parse error:  syntax error, unexpected identifier "error" in Command line code on line 1', 255),
+    ('set_exception_handler(function ($e) { echo "handler\\n"; }); throw new Exception("x");', "",
+     "PHP Fatal error:  Uncaught Exception: x in Command line code:1", 255),
+    ('register_shutdown_function(function () { echo "shutdown\\n"; }); throw new Exception("x");', "shutdown\n",
+     "PHP Fatal error:  Uncaught Exception: x in Command line code:1", 255),
+    ('trigger_error("f", E_USER_ERROR);', "", "PHP Fatal error:  f in Command line code on line 1", 255),
+    ("exit(2);", "", None, 2),
+    ("exit(0);", "", None, 0),
+    ('try { throw new Exception("caught"); } catch (Exception $e) { echo "ok\\n"; }', "ok\n", None, 0),
+]
+
+
+@test
+def inline_code_reports_uncaught_errors_like_php_cli(context):
+    """`pam -r` printed nothing and exited 0 on an uncaught exception, 70 on a parse error (#842)."""
+    php = shutil.which("php")
+    for code_text, expected_stdout, fragment, expected_status in _EVAL_FAILURES:
+        # E_DEPRECATED off: PHP 8.4+ deprecates E_USER_ERROR in trigger_error().
+        arguments = ["-n", "-d", "log_errors=1", "-d", "display_errors=0", "-d", "error_reporting=24575",
+                     "-r", code_text]
+        code, stdout, stderr = run_pam(arguments)
+        eq(code, expected_status, "status of -r %r (stderr=%s)" % (code_text, text(stderr)))
+        eq(text(stdout), expected_stdout, "stdout of -r %r (stderr=%s)" % (code_text, text(stderr)))
+        if fragment is None:
+            eq(text(stderr), "", "stderr of -r %r" % code_text)
+        else:
+            ensure(fragment in text(stderr), "stderr of -r %r: %s" % (code_text, text(stderr)))
+            eq(text(stderr).count("PHP Fatal error") + text(stderr).count("PHP Parse error"), 1,
+               "one report for -r %r: %s" % (code_text, text(stderr)))
+        if php is not None:
+            reference = subprocess.run([php] + arguments, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            eq(code, reference.returncode, "php-cli status of -r %r" % code_text)
+            eq(text(stdout), text(reference.stdout), "php-cli stdout of -r %r" % code_text)
+            if fragment is not None:
+                ensure(fragment in text(reference.stderr), "php-cli stderr of -r %r: %s"
+                       % (code_text, text(reference.stderr)))
+
+
+def _status_after_stdout_closes(command, timeout=60):
+    """Exit status of `command | head -c1`: the reader takes one byte and closes the pipe."""
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        process.stdout.read(1)
+        process.stdout.close()
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise AssertionError("%r kept running after its stdout closed" % (command,))
+
+
+@test
+def a_failed_stdout_write_exits_255_like_php_cli(context):
+    """A closed stdout aborted the script with 0 (file) or 70 (-r) instead of php-cli's 255 (#842)."""
+    directory = _temp_dir(context, "stdout-closed")
+    os.makedirs(directory)
+    loop = "while (true) { echo str_repeat('x', 65536); }"
+    script = os.path.join(directory, "loop.php")
+    _write(script, "<?php " + loop)
+    # ignore_user_abort: php-cli goes on after the failed write; the embed SAPI retried it forever.
+    ignored = os.path.join(directory, "ignored.php")
+    _write(ignored, "<?php ignore_user_abort(true); echo str_repeat('x', 1 << 20); fwrite(STDERR, 'after'); exit(3);")
+    php = shutil.which("php")
+    for arguments, expected in (([script], 255), (["-r", loop], 255), ([ignored], 3)):
+        status = _status_after_stdout_closes([lib.BIN, "-n"] + arguments)
+        eq(status, expected, "pam %s | head -c1" % " ".join(arguments))
+        if php is not None:
+            eq(status, _status_after_stdout_closes([php, "-n"] + arguments), "php-cli %s | head -c1"
+               % " ".join(arguments))
+
+
 @test
 def executes_a_php_script_from_stdin_like_php_cli(context):
     # PHPUnit process isolation runs `php -d ... ` and pipes the job on stdin.
@@ -571,6 +695,113 @@ def artisan_scripts_run_with_cli_identity(context):
            "<?php echo PHP_SAPI, '|', getenv('APP_RUNNING_IN_CONSOLE'), '|', $argv[1] ?? '';")
     _, stdout, stderr = run_pam(["artisan", "list"], cwd=project)
     eq(text(stdout), "cli|true|list", text(stderr))
+
+
+@test
+def answers_php_cli_engine_information_flags(context):
+    # #528: IDEs and tools probe the interpreter with -v, -m, -i and --ini.
+    banner = re.compile(r"^PHP 8\.\d+\.\d+ \(cli\) \(built: [^)]+\) \((NTS|ZTS)[^)]*\)$")
+    code, stdout, stderr = run_pam(["-v"])
+    _ok(code, stdout, stderr, "-v")
+    lines = text(stdout).splitlines()
+    ensure(lines and banner.match(lines[0]), "-v first line: %r" % lines[:1])
+    ensure(any(line.startswith("Zend Engine v") for line in lines), "-v: %r" % lines)
+    _, stdout, _ = run_pam(["--version"])
+    ensure(text(stdout).startswith("pam "), "pam --version must stay the PAM version: %r" % text(stdout))
+
+    code, stdout, stderr = run_pam(["-m"])
+    _ok(code, stdout, stderr, "-m")
+    modules = text(stdout).splitlines()
+    ensure(modules[:1] == ["[PHP Modules]"] and "[Zend Modules]" in modules, "-m sections: %r" % modules)
+    php_modules = modules[1:modules.index("[Zend Modules]") - 1]
+    for name in ("Core", "json", "standard"):
+        ensure(name in php_modules, "-m lacks %s: %r" % (name, php_modules))
+    eq(php_modules, sorted(php_modules, key=str.lower), "-m order")
+    eq(modules[modules.index("[Zend Modules]") - 1], "", "-m blank line before [Zend Modules]")
+
+    code, stdout, stderr = run_pam(["-i"])
+    _ok(code, stdout, stderr, "-i")
+    ensure("\nPHP Version => " in text(stdout) and "<html" not in text(stdout), "-i: %r" % text(stdout)[:200])
+    ensure("\nServer API => Command Line Interface\n" in text(stdout), "-i Server API: %r" % text(stdout)[:600])
+
+    ini = _temp_dir(context, "engine-flags.ini")
+    _write(ini, "precision=7\n")
+    code, stdout, stderr = run_pam(["--ini"], env={"PHPRC": ini})
+    _ok(code, stdout, stderr, "--ini")
+    lines = text(stdout).splitlines()
+    eq(lines[1] if len(lines) > 1 else None, 'Loaded Configuration File:         "%s"' % os.path.realpath(ini), "--ini")
+    code, stdout, stderr = run_pam(["-n", "--ini"])
+    _ok(code, stdout, stderr, "-n --ini")
+    lines = text(stdout).splitlines()
+    ensure(lines[0].startswith("Configuration File (php.ini) Path: "), "-n --ini: %r" % lines)
+    eq(lines[1:], ["Loaded Configuration File:         (none)", "Scan for additional .ini files in: (none)",
+                   "Additional .ini files parsed:      (none)"], "-n --ini")
+
+
+@test
+def answers_version_like_php_cli_when_called_as_php(context):
+    banner = re.compile(r"^PHP 8\.\d+\.\d+ \(cli\) ")
+    # the install's bin/php launcher exports the marker ...
+    code, stdout, stderr = run_pam(["--version"], env={"PAM_AS_PHP": "1"})
+    _ok(code, stdout, stderr, "PAM_AS_PHP=1 --version")
+    ensure(banner.match(text(stdout)), "PAM_AS_PHP=1 --version: %r" % text(stdout)[:120])
+    # ... which the script and the processes it starts do not inherit
+    code, stdout, stderr = run_pam(
+        ["-r", "var_export(getenv('PAM_AS_PHP')); echo '|'; passthru(escapeshellarg(PHP_BINARY) . ' --version');"],
+        env={"PAM_AS_PHP": "1"})
+    _ok(code, stdout, stderr, "marker inheritance")
+    ensure(text(stdout).startswith("false|pam "), "child of bin/php: %r" % text(stdout))
+    # ... and a `php` link to the binary keeps that name in argv[0]
+    directory = _temp_dir(context, "called-as-php")
+    os.makedirs(directory)
+    link = os.path.join(directory, "php")
+    os.symlink(os.path.realpath(lib.BIN), link)
+    process = subprocess.run([link, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    _ok(process.returncode, process.stdout, process.stderr, "php link --version")
+    ensure(banner.match(text(process.stdout)), "php link --version: %r" % text(process.stdout)[:120])
+
+
+@test
+def lints_php_files_like_php_cli(context):
+    directory = _temp_dir(context, "lint")
+    _write(os.path.join(directory, "a.php"), "<?php\nclass Same {}\necho 'must not run';\n")
+    _write(os.path.join(directory, "b.php"), "<?php\nclass Same {}\n")
+    _write(os.path.join(directory, "bad.php"), "<?php\necho (;\n")
+
+    code, stdout, stderr = run_pam(["-l", "a.php"], cwd=directory)
+    _ok(code, stdout, stderr, "-l a.php")
+    eq(text(stdout), "No syntax errors detected in a.php\n", "-l a.php")
+
+    # one request per file, like php-cli: two files may declare the same class
+    code, stdout, stderr = run_pam(["-l", "a.php", "b.php"], cwd=directory)
+    _ok(code, stdout, stderr, "-l a.php b.php")
+    eq(text(stdout), "No syntax errors detected in a.php\nNo syntax errors detected in b.php\n", "-l a.php b.php")
+
+    code, stdout, stderr = run_pam(["-d", "display_errors=On", "-d", "log_errors=Off", "-l", "bad.php"],
+                                   cwd=directory)
+    eq(code, 255, "-l bad.php exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in bad\.php on line 2", text(stdout)), text(stdout))
+    ensure(text(stdout).endswith("Errors parsing bad.php\n"), text(stdout))
+
+    code, stdout, stderr = run_pam(["-l", "a.php", "missing.php"], cwd=directory)
+    eq(code, 1, "-l missing file exit code")
+    ensure("Could not open input file: missing.php" in text(stderr), text(stderr))
+
+    code, stdout, stderr = run_pam(["-l"], stdin="<?php\necho 1;\n", cwd=directory)
+    _ok(code, stdout, stderr, "-l stdin")
+    eq(text(stdout), "No syntax errors detected in Standard input code\n", "-l stdin")
+
+    # The VS Code PHP validator puts the engine flags after -l: -f <file> on save, stdin while typing.
+    validator = ["-l", "-n", "-d", "display_errors=On", "-d", "log_errors=Off"]
+    code, stdout, stderr = run_pam(validator + ["-f", "a.php"], cwd=directory)
+    _ok(code, stdout, stderr, "validator -f a.php")
+    eq(text(stdout), "No syntax errors detected in a.php\n", "validator -f a.php")
+    code, stdout, stderr = run_pam(validator + ["-f", "bad.php"], cwd=directory)
+    eq(code, 255, "validator -f bad.php exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in bad\.php on line 2", text(stdout)), text(stdout))
+    code, stdout, stderr = run_pam(validator, stdin="<?php\necho (;\n", cwd=directory)
+    eq(code, 255, "validator stdin exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in Standard input code on line 2", text(stdout)), text(stdout))
 
 
 @test

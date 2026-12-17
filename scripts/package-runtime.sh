@@ -155,7 +155,12 @@ export PATH="$PAM_INSTALL_ROOT/bin:$PATH"
 exec "$PAM_INSTALL_ROOT/bin/pam" "$@"
 LAUNCHER
 chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
-cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
+# bin/php is that launcher with PAM_AS_PHP=1 on the exec, so `php --version`
+# answers like the PHP CLI for IDEs and tools (#528); the engine drops the
+# marker before it runs any PHP.
+sed 's|^exec |PAM_AS_PHP=1 exec |' "${package_root}/bin/pam-run" >"${package_root}/bin/php"
+grep -q '^PAM_AS_PHP=1 exec ' "${package_root}/bin/php"
+chmod 0755 "${package_root}/bin/php"
 
 for elf in "${package_root}/bin/pam" "${package_root}/libexec/pam-engine"; do
     # A fully static ELF (the small front) has no dynamic section to patch.

@@ -136,7 +136,12 @@ export PATH="${pam_install_root}/bin:${PATH}"
 exec "${pam_install_root}/bin/pam" "$@"
 EOF
 chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
-cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
+# bin/php is that launcher with PAM_AS_PHP=1 on the exec, so `php --version`
+# answers like the PHP CLI for IDEs and tools (#528); the engine drops the
+# marker before it runs any PHP.
+sed 's|^exec |PAM_AS_PHP=1 exec |' "${package_root}/bin/pam-run" >"${package_root}/bin/php"
+grep -q '^PAM_AS_PHP=1 exec ' "${package_root}/bin/php"
+chmod 0755 "${package_root}/bin/php"
 
 cp LICENSE LICENSING.md README.md "${package_root}/"
 # THIRD-PARTY-NOTICES: the PHP SDK's (PHP, OpenSSL, libsodium; written by

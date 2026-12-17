@@ -589,6 +589,7 @@ static int run_code(const char *code, char **arguments, int argument_count)
     snprintf(logical, sizeof logical, "%s/Command line code", cwd);
     pamc_runtime_options options = {
         .script = logical,
+        .argv0 = "Standard input code",
         .arguments = arguments,
         .argument_count = argument_count,
         .preload_composer = true,
@@ -601,7 +602,7 @@ static int run_code(const char *code, char **arguments, int argument_count)
     if (strncmp(source, "<?php", 5) == 0) {
         source += 5;
     }
-    status = pamc_runtime_eval(source, strlen(source));
+    status = pamc_runtime_eval_main(source, strlen(source));
     pamc_runtime_stop();
     return status;
 }
@@ -763,6 +764,92 @@ static int print_version(bool verbose)
     return 0;
 }
 
+/* Called as `php` (#528): the install's bin/php launcher exports
+ * PAM_AS_PHP=1, and a `php` link to bin/pam keeps that argv[0]. Then
+ * --version answers like the PHP CLI, which IDEs read to detect PHP; `pam
+ * --version` stays the PAM version. The engine drops the marker
+ * (`consume`) so the processes the script starts do not inherit it. */
+static bool invoked_as_php(const char *argv0, bool consume)
+{
+    const char *marker = getenv("PAM_AS_PHP");
+    bool as_php = marker != NULL && strcmp(marker, "1") == 0;
+    if (consume) {
+        unsetenv("PAM_AS_PHP");
+    }
+    const char *name = argv0 == NULL ? NULL : strrchr(argv0, '/');
+    name = name == NULL ? argv0 : name + 1;
+    return as_php || (name != NULL && strcmp(name, "php") == 0);
+}
+
+#ifndef PAMC_FRONT
+/* php-cli engine flags (-n, -c, -d): before the script, and after -l as
+ * php-cli also takes them there (`php -l -n -d display_errors=On -f x.php`,
+ * the VS Code PHP validator, #528). Returns non-zero on a bad flag. */
+static int parse_engine_flags(int argc, char **argv, int *cursor)
+{
+    int index = *cursor;
+    for (;;) {
+        const char *argument = index < argc ? argv[index] : "-";
+        if (strcmp(argument, "-n") == 0) {
+            unsetenv("PHPRC");
+            setenv("PHP_INI_SCAN_DIR", "", 1);
+            setenv("PAM_INI_IGNORE", "1", 1);
+            index++;
+            continue;
+        }
+        if (strcmp(argument, "-c") == 0 || (strncmp(argument, "-c", 2) == 0 && argument[2] != '\0')) {
+            const char *path = argument[2] != '\0' ? argument + 2 : (index + 1 < argc ? argv[index + 1] : NULL);
+            if (path == NULL) {
+                return pamc_fail(PAMC_E_COMMAND, "-c requires a php.ini path");
+            }
+            if (path[0] == '\0' || strpbrk(path, "\r\n") != NULL) {
+                return pamc_fail(PAMC_E_COMMAND, "invalid -c php.ini path");
+            }
+            setenv("PHPRC", path, 1);
+            index += argument[2] != '\0' ? 1 : 2;
+            continue;
+        }
+        if (strcmp(argument, "-d") == 0 || strcmp(argument, "--define") == 0
+            || (strncmp(argument, "-d", 2) == 0 && argument[2] != '\0')) {
+            const char *directive = strncmp(argument, "-d", 2) == 0 && argument[2] != '\0'
+                ? argument + 2
+                : (index + 1 < argc ? argv[index + 1] : NULL);
+            if (directive == NULL) {
+                return pamc_fail(PAMC_E_COMMAND, "-d requires name=value");
+            }
+            int failed = add_ini_entry(directive);
+            if (failed != 0) {
+                return failed;
+            }
+            index += (strncmp(argument, "-d", 2) == 0 && argument[2] != '\0') ? 1 : 2;
+            continue;
+        }
+        *cursor = index;
+        return 0;
+    }
+}
+
+/* php-cli -v/-m/-i/--ini ('I') and -l: the bare engine, without the PAM
+ * runtime prelude or the Composer autoload, like the PHP CLI. */
+static int run_engine_info(char mode, char **files, int file_count)
+{
+    pamc_runtime_options options = {
+        .script = file_count > 0 ? files[0] : "Standard input code",
+        .arguments = files + (file_count > 0 ? 1 : 0),
+        .argument_count = file_count > 0 ? file_count - 1 : 0,
+        .preload_composer = false,
+    };
+    int status = pamc_runtime_start_engine(&options);
+    if (status != 0) {
+        pamc_runtime_stop();
+        return pamc_fail(PAMC_E_RUNTIME, "PHP initialization failed with status %d", status);
+    }
+    status = mode == 'l' ? pam_php_lint(files, file_count) : pam_php_cli_info(mode);
+    pamc_runtime_stop();
+    return status;
+}
+#endif
+
 #ifdef PAMC_FRONT
 static int exec_engine(char **argv)
 {
@@ -777,6 +864,9 @@ static int exec_engine(char **argv)
  * else, engine flags and scripts included, goes to the engine unchanged. */
 int main(int argc, char **argv)
 {
+    if (invoked_as_php(argv[0], false)) {
+        return exec_engine(argv); /* the engine answers as the PHP CLI */
+    }
     int index = 1;
     const char *format = getenv("PAM_ERROR_FORMAT");
     pamc_json_errors = format != NULL && strcmp(format, "json") == 0;
@@ -829,6 +919,7 @@ int main(int argc, char **argv)
     int index = 1;
     const char *format = getenv("PAM_ERROR_FORMAT");
     pamc_json_errors = format != NULL && strcmp(format, "json") == 0;
+    bool as_php = invoked_as_php(argv[0], true);
 
     if (index >= argc) {
         if (isatty(STDIN_FILENO) != 1) {
@@ -846,55 +937,59 @@ int main(int argc, char **argv)
     }
 
     /* php-cli compatible engine flags before the script. */
-    for (;;) {
-        const char *argument = index < argc ? argv[index] : "-";
-        if (strcmp(argument, "-n") == 0) {
-            unsetenv("PHPRC");
-            setenv("PHP_INI_SCAN_DIR", "", 1);
-            setenv("PAM_INI_IGNORE", "1", 1);
-            index++;
-            continue;
-        }
-        if (strcmp(argument, "-c") == 0 || (strncmp(argument, "-c", 2) == 0 && argument[2] != '\0')) {
-            const char *path = argument[2] != '\0' ? argument + 2 : (index + 1 < argc ? argv[index + 1] : NULL);
-            if (path == NULL) {
-                return pamc_fail(PAMC_E_COMMAND, "-c requires a php.ini path");
-            }
-            if (path[0] == '\0' || strpbrk(path, "\r\n") != NULL) {
-                return pamc_fail(PAMC_E_COMMAND, "invalid -c php.ini path");
-            }
-            setenv("PHPRC", path, 1);
-            index += argument[2] != '\0' ? 1 : 2;
-            continue;
-        }
-        if (strcmp(argument, "-d") == 0 || strcmp(argument, "--define") == 0
-            || (strncmp(argument, "-d", 2) == 0 && argument[2] != '\0')) {
-            const char *directive = strncmp(argument, "-d", 2) == 0 && argument[2] != '\0'
-                ? argument + 2
-                : (index + 1 < argc ? argv[index + 1] : NULL);
-            if (directive == NULL) {
-                return pamc_fail(PAMC_E_COMMAND, "-d requires name=value");
-            }
-            int failed = add_ini_entry(directive);
-            if (failed != 0) {
-                return failed;
-            }
-            index += (strncmp(argument, "-d", 2) == 0 && argument[2] != '\0') ? 1 : 2;
-            continue;
-        }
-        break;
+    int flags_failed = parse_engine_flags(argc, argv, &index);
+    if (flags_failed != 0) {
+        return flags_failed;
     }
     if (index >= argc) {
         return run_stdin_script(NULL, 0, false);
     }
 
     const char *command = argv[index];
+    /* php-cli flags that inspect the engine without running code (#528) */
+    if (strcmp(command, "-v") == 0 || (as_php && strcmp(command, "--version") == 0)) {
+        return run_engine_info('v', NULL, 0);
+    }
+    if (strcmp(command, "-m") == 0 || strcmp(command, "--modules") == 0) {
+        return run_engine_info('m', NULL, 0);
+    }
+    if (strcmp(command, "-i") == 0 || strcmp(command, "--info") == 0) {
+        return run_engine_info('i', NULL, 0);
+    }
+    if (strcmp(command, "--ini") == 0) {
+        return run_engine_info('I', NULL, 0);
+    }
+    if (strcmp(command, "-l") == 0 || strcmp(command, "--syntax-check") == 0) {
+        index++;
+        int failed = parse_engine_flags(argc, argv, &index);
+        if (failed != 0) {
+            return failed;
+        }
+        if (index < argc && strcmp(argv[index], "-f") == 0) {
+            index++;
+            if (index >= argc) {
+                return pamc_fail(PAMC_E_COMMAND, "-f requires a PHP script");
+            }
+            return run_engine_info('l', argv + index, 1);
+        }
+        if (index < argc && strcmp(argv[index], "--") == 0) {
+            index++;
+        }
+        return run_engine_info('l', argv + index, argc - index);
+    }
+    /* `php -- args`: the script comes from stdin, every later argument is the script's */
+    if (strcmp(command, "--") == 0) {
+        return run_stdin_script(argv + index + 1, argc - index - 1, false);
+    }
+    /* `php -f file -- args` drops that "--" (without -f, `php file -- a` keeps it) */
+    bool explicit_file = false;
     if (strcmp(command, "-f") == 0) {
         index++;
         if (index >= argc) {
             return pamc_fail(PAMC_E_COMMAND, "-f requires a PHP script");
         }
         command = argv[index];
+        explicit_file = true;
     }
     if (strcmp(command, "-") == 0) {
         index++;
@@ -927,7 +1022,11 @@ int main(int argc, char **argv)
         if (pamc_cli_project_first(NULL)) {
             return run_tooling(argv + index, argc - index); /* reports the registration error */
         }
-        return run_code(argv[index + 1], argv + index + 2, argc - index - 2);
+        int first = index + 2;
+        if (first < argc && strcmp(argv[first], "--") == 0) {
+            first++; /* `php -r code -- args`: the "--" is not one of the script's arguments */
+        }
+        return run_code(argv[index + 1], argv + first, argc - first);
     }
     if (strcmp(command, "start") == 0 || (strcmp(command, "cache:purge") == 0 && pamc_cache_purge_main != NULL)) {
         /* PAM_PROJECT_CHECKED: the PHP CLI already resolved project commands and handed the command back */
@@ -991,6 +1090,10 @@ int main(int argc, char **argv)
         setenv("PAM_CLI_MODE", "1", 1);
         setenv("APP_RUNNING_IN_CONSOLE", "true", 0);
     }
-    return run_script(script, argv + index + 1, argc - index - 1);
+    int first = index + 1;
+    if (explicit_file && first < argc && strcmp(argv[first], "--") == 0) {
+        first++;
+    }
+    return run_script(script, argv + first, argc - first);
 }
 #endif /* PAMC_FRONT */

@@ -40,16 +40,44 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
 
         self.assertIn('export PAM_HOME="$PAM_INSTALL_ROOT/share/pam"', linux)
         self.assertIn('export PATH="$PAM_INSTALL_ROOT/bin:$PATH"', linux)
-        self.assertIn('cp "${package_root}/bin/pam-run" "${package_root}/bin/php"', linux)
         bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
         self.assertIn("modules='timezonedb opcache ", bundle)
         self.assertIn('export PAM_HOME="${pam_install_root}/share/pam"', macos)
         self.assertIn('export PATH="${pam_install_root}/bin:${PATH}"', macos)
-        self.assertIn('cp "${package_root}/bin/pam-run" "${package_root}/bin/php"', macos)
 
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("composer_child_version", workflow)
         self.assertIn('test "${composer_child_version}" = "${embedded_version}"', workflow)
+
+    def test_bin_php_is_the_launcher_marked_as_php(self) -> None:
+        # #528: bin/php execs bin/pam with PAM_AS_PHP=1 (`php --version` then
+        # answers like the PHP CLI); bin/pam-run does not set it.
+        for script, delimiter in (("scripts/package-runtime.sh", "LAUNCHER"), ("scripts/package-runtime-macos.sh", "EOF")):
+            with self.subTest(script=script):
+                source = (ROOT / script).read_text(encoding="utf-8")
+                launcher = re.search(
+                    r"^cat > \"\$\{package_root\}/bin/pam-run\" <<'%s'\n(.*?)^%s$" % (delimiter, delimiter),
+                    source, re.MULTILINE | re.DOTALL)
+                self.assertIsNotNone(launcher)
+                generate = re.search(r"^sed .*bin/php\"\n(?:.*bin/php\"\n)*", source, re.MULTILINE)
+                self.assertIsNotNone(generate)
+                with tempfile.TemporaryDirectory(prefix="pam-bin-php-") as directory:
+                    package = Path(directory)
+                    (package / "bin").mkdir()
+                    (package / "bin/pam-run").write_text(launcher.group(1), encoding="utf-8")
+                    (package / "bin/pam").write_text(
+                        '#!/bin/sh\nprintf \'%s|\' "${PAM_AS_PHP-unset}" "$@"\n', encoding="utf-8")
+                    for name in ("pam", "pam-run"):
+                        (package / "bin" / name).chmod(0o755)
+                    subprocess.run(["sh", "-eu", "-c", generate.group(0)], check=True,
+                                   env={"package_root": directory, "PATH": "/usr/bin:/bin"})
+                    def run(name: str) -> str:
+                        return subprocess.run([str(package / "bin" / name), "--version", "a b"], check=True,
+                                              capture_output=True, text=True,
+                                              env={"PATH": "/usr/bin:/bin"}).stdout
+                    self.assertEqual(run("php"), "1|--version|a b|")
+                    self.assertEqual(run("pam-run"), "unset|--version|a b|")
+                    self.assertTrue((package / "bin/php").stat().st_mode & 0o111)
 
     def test_image_and_chart_default_to_the_current_release(self) -> None:
         # RELEASE.md: the version pull request moves both defaults with PAMC_VERSION.

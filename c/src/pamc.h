@@ -27,6 +27,9 @@
 
 typedef struct pamc_runtime_options {
     const char *script;       /* absolute path of the main script, or logical name */
+    /* $argv[0] when it is not the script (`-r`: "Standard input code", like
+     * php -r); NULL uses script. Composer autoload is still found from script. */
+    const char *argv0;
     char **arguments;         /* script arguments (argv after the script) */
     int argument_count;
     bool preload_composer;
@@ -48,6 +51,8 @@ extern uint64_t pamc_runtime_composer_ready_ms;
 int pamc_runtime_execute(const char *script);
 /* Runs inline code (`pam -r`); returns its exit status. */
 int pamc_runtime_eval(const char *code, size_t length);
+/* `pam -r`: php-cli's -r, uncaught exceptions and parse errors print and exit 255 (#842). */
+int pamc_runtime_eval_main(const char *code, size_t length);
 /* JSON server configuration registered by the script, or NULL (caller frees). */
 char *pamc_runtime_server_config(size_t *length);
 void pamc_runtime_stop(void);

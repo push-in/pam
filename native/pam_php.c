@@ -7,10 +7,16 @@
 #include <Zend/zend_smart_str.h>
 #include <ext/standard/url.h>
 #include <ext/date/php_date.h>
+#include <ext/standard/info.h>
+#include <ext/standard/file.h>
+#include <main/php_ini.h>
+#include <Zend/zend_extensions.h>
 
 #include "pam.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -770,6 +776,43 @@ static void pam_log_message(const char *message, int syslog_type)
 }
 #endif
 
+/*
+ * php_cli.c's sapi_cli_ub_write: a write to stdout that fails (a closed pipe,
+ * `| head -c1`, fclose(STDOUT)) sets the exit status to 255 before aborting
+ * the script. The embed SAPI aborted with status 0 (a script exited 0, `-r`
+ * 70) and, with ignore_user_abort, retried the failed write forever (#842).
+ */
+static size_t pam_cli_ub_write(const char *str, size_t str_length)
+{
+    const char *ptr = str;
+    size_t remaining = str_length;
+
+    while (remaining > 0) {
+        ssize_t written = write(STDOUT_FILENO, ptr, remaining);
+        if (written > 0) {
+            ptr += written;
+            remaining -= (size_t) written;
+            continue;
+        }
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            /* a non-blocking stdout: wait default_socket_timeout, as php-cli */
+            struct pollfd ready = {.fd = STDOUT_FILENO, .events = POLLOUT};
+            zend_long timeout = FG(default_socket_timeout);
+            int seconds = timeout < 0 || timeout > INT_MAX / 1000 ? -1 : (int) timeout;
+            if (poll(&ready, 1, seconds < 0 ? -1 : seconds * 1000) > 0) {
+                continue;
+            }
+        }
+        EG(exit_status) = 255;
+        php_handle_aborted_connection();
+        break;
+    }
+    return (size_t) (ptr - str);
+}
+
 static int pam_embed_init(int argc, char **argv)
 {
     static const char defaults[] =
@@ -806,6 +849,7 @@ static int pam_embed_init(int argc, char **argv)
     pam_ini_entries[defaults_length + overrides_length] = '\0';
     php_embed_module.ini_entries = pam_ini_entries;
     php_embed_module.ini_defaults = pam_ini_defaults;
+    php_embed_module.ub_write = pam_cli_ub_write;
 #ifndef PHP_WIN32
     php_embed_module.log_message = pam_log_message;
 #endif
@@ -1334,6 +1378,37 @@ int pam_php_eval(
 }
 
 /*
+ * `php -r`: php_cli.c runs the code with zend_eval_string_ex(..., 1), so an
+ * uncaught exception, an Error or a ParseError goes through the error handler
+ * ("PHP Fatal error:  Uncaught ...", "PHP Parse error: ...") and sets
+ * EG(exit_status) to 255. pam_php_eval leaves the exception pending (the code
+ * ran "successfully", status 0) and a parse error was a silent 70. The status
+ * is EG(exit_status) alone, as in php-cli: zend_exception_error() also returns
+ * FAILURE for the unwind of a plain exit(0).
+ */
+int pam_php_eval_main(
+    const char *source,
+    size_t source_length,
+    const char *source_name
+)
+{
+    int exit_code = PAM_SUCCESS;
+
+    if (!pam_initialized) {
+        return PAM_INITIALIZATION_FAILURE;
+    }
+
+    zend_first_try {
+        (void) zend_eval_stringl_ex(source, source_length, NULL, source_name, true);
+        exit_code = EG(exit_status);
+    } zend_catch {
+        exit_code = EG(exit_status);
+    } zend_end_try();
+
+    return exit_code;
+}
+
+/*
  * The PAM runtime prelude is required from files (so OPcache keeps its
  * opcodes), but it is part of the runtime, not of the application: the Rust
  * launcher eval'd it from strings and get_included_files() never listed it.
@@ -1409,6 +1484,159 @@ int pam_php_execute_file(const char *filename, int primary)
     } zend_end_try();
     zend_destroy_file_handle(&script);
 
+    return exit_code;
+}
+
+/* Exported by main/php_ini.c without a header; sapi/cli/php_cli.c declares them the same way. */
+PHPAPI extern char *php_ini_opened_path;
+PHPAPI extern char *php_ini_scanned_path;
+PHPAPI extern char *php_ini_scanned_files;
+
+/* php_cli.c's module_name_cmp: -m lists modules case-insensitively sorted. */
+static int pam_module_name_compare(Bucket *first, Bucket *second)
+{
+    return strcasecmp(((zend_module_entry *) Z_PTR(first->val))->name, ((zend_module_entry *) Z_PTR(second->val))->name);
+}
+
+static int pam_zend_extension_compare(const zend_llist_element **first, const zend_llist_element **second)
+{
+    return strcmp(((zend_extension *) (*first)->data)->name, ((zend_extension *) (*second)->data)->name);
+}
+
+static void pam_print_zend_extension(zend_extension *extension)
+{
+    php_printf("%s\n", extension->name);
+}
+
+/*
+ * The php-cli flags that inspect the engine without running code (#528):
+ * 'v' (-v), 'm' (-m), 'i' (-i) and 'I' (--ini), with php_cli.c's output.
+ */
+int pam_php_cli_info(char mode)
+{
+    if (!pam_initialized) {
+        return PAM_INITIALIZATION_FAILURE;
+    }
+    int exit_code = PAM_SUCCESS;
+    zend_first_try {
+        switch (mode) {
+        case 'v': {
+            /* the SAPI tools parse from the first line: "PHP 8.5.13 (cli) ..." */
+            const char *name = php_embed_module.name;
+            php_embed_module.name = "cli";
+            php_print_version(&php_embed_module);
+            php_embed_module.name = name;
+            break;
+        }
+        case 'm': {
+            HashTable sorted;
+            zend_hash_init(&sorted, zend_hash_num_elements(&module_registry), NULL, NULL, 0);
+            zend_hash_copy(&sorted, &module_registry, NULL);
+            zend_hash_sort(&sorted, pam_module_name_compare, 0);
+            php_printf("[PHP Modules]\n");
+            zend_module_entry *module;
+            ZEND_HASH_MAP_FOREACH_PTR(&sorted, module) {
+                php_printf("%s\n", module->name);
+            } ZEND_HASH_FOREACH_END();
+            zend_hash_destroy(&sorted);
+            php_printf("\n[Zend Modules]\n");
+            zend_llist extensions;
+            zend_llist_copy(&extensions, &zend_extensions);
+            extensions.dtor = NULL;
+            zend_llist_sort(&extensions, pam_zend_extension_compare);
+            zend_llist_apply(&extensions, (llist_apply_func_t) pam_print_zend_extension);
+            zend_llist_destroy(&extensions);
+            php_printf("\n");
+            break;
+        }
+        case 'i': {
+            /* plain text like php_cli.c's SAPI, whatever this SAPI's phpinfo() prints,
+             * and the same "Server API" as the "(cli)" of -v */
+            int as_text = sapi_module.phpinfo_as_text;
+            char *pretty_name = sapi_module.pretty_name;
+            sapi_module.phpinfo_as_text = 1;
+            sapi_module.pretty_name = (char *) "Command Line Interface";
+            php_print_info(PHP_INFO_ALL & ~PHP_INFO_CREDITS);
+            sapi_module.pretty_name = pretty_name;
+            sapi_module.phpinfo_as_text = as_text;
+            break;
+        }
+        case 'I':
+            php_printf("Configuration File (php.ini) Path: \"%s\"\n", PHP_CONFIG_FILE_PATH);
+            if (php_ini_opened_path != NULL) {
+                php_printf("Loaded Configuration File:         \"%s\"\n", php_ini_opened_path);
+            } else {
+                php_printf("Loaded Configuration File:         (none)\n");
+            }
+            if (php_ini_scanned_path != NULL) {
+                php_printf("Scan for additional .ini files in: \"%s\"\n", php_ini_scanned_path);
+            } else {
+                php_printf("Scan for additional .ini files in: (none)\n");
+            }
+            php_printf("Additional .ini files parsed:      %s\n",
+                       php_ini_scanned_files != NULL ? php_ini_scanned_files : "(none)");
+            break;
+        default:
+            exit_code = PAM_EXECUTION_FAILURE;
+            break;
+        }
+        php_output_end_all();
+    } zend_catch {
+        exit_code = EG(exit_status) != PAM_SUCCESS ? EG(exit_status) : PAM_EXECUTION_FAILURE;
+    } zend_end_try();
+    return exit_code;
+}
+
+/*
+ * php -l: compiles each file without running it, in a request of its own
+ * like php_cli.c (top-level classes are declared at compile time, so two
+ * files may define the same class). No file: stdin as "Standard input code".
+ * 0 when every file compiles, 255 after a syntax error, 1 when a file cannot
+ * be opened; the last failure wins, as in the PHP CLI.
+ */
+int pam_php_lint(char **files, int file_count)
+{
+    if (!pam_initialized) {
+        return PAM_INITIALIZATION_FAILURE;
+    }
+    int exit_code = PAM_SUCCESS;
+    int count = file_count > 0 ? file_count : 1;
+    for (int i = 0; i < count; i++) {
+        if (i > 0) {
+            /* Registered after the first request started, the pam_native_*
+             * functions would be dropped by its shutdown without being freed
+             * (see pam_shared_functions); compiling needs none of them. */
+            pam_unregister_native_functions();
+            php_request_shutdown(NULL);
+            if (php_request_startup() == FAILURE) {
+                return PAM_INITIALIZATION_FAILURE;
+            }
+            SG(headers_sent) = 1;
+            SG(request_info).no_headers = 1;
+        }
+        const char *name = file_count > 0 ? files[i] : "Standard input code";
+        FILE *input = file_count > 0 ? VCWD_FOPEN(name, "rb") : stdin;
+        if (input == NULL) {
+            fprintf(stderr, "Could not open input file: %s\n", name);
+            exit_code = PAM_EXECUTION_FAILURE;
+            continue;
+        }
+        zend_file_handle script;
+        zend_stream_init_fp(&script, input, name);
+        script.primary_script = 1;
+        zend_first_try {
+            if (php_lint_script(&script) == SUCCESS) {
+                zend_printf("No syntax errors detected in %s\n", name);
+            } else {
+                zend_printf("Errors parsing %s\n", name);
+                exit_code = 255;
+            }
+            php_output_end_all();
+        } zend_catch {
+            exit_code = 255;
+        } zend_end_try();
+        zend_destroy_file_handle(&script); /* zend_stream_stdio_closer never closes stdin */
+    }
     return exit_code;
 }
 

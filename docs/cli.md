@@ -263,6 +263,9 @@ Composer bin proxies run
 inside an isolated Embed lifecycle so PHAR-scoped dependencies do not collide
 with application classes. When a tool starts `PHP_BINARY`, PAM accepts the
 relevant PHP CLI options such as `-c` and `-d` and remains the child PHP binary.
+Script arguments arrive as with `php`: `pam -r '<code>' -- a b` and
+`pam -f script.php -- a b` drop the `--`, `pam -- a b` reads the script from
+stdin, and the `$argv[0]` of `-r` code is `Standard input code`.
 
 Laravel commands retain normal Artisan arguments, streams, environment, and
 exit codes:

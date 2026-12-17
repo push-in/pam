@@ -22,7 +22,13 @@ uint32_t pam_native_abi_version(void);
 void pam_php_set_default_extension_dir(const char *directory);
 int pam_php_init(int argc, char **argv);
 int pam_php_eval(const char *source, size_t source_length, const char *source_name);
+/* php-cli -r: uncaught exceptions and parse errors are reported, status EG(exit_status) (255). */
+int pam_php_eval_main(const char *source, size_t source_length, const char *source_name);
 int pam_php_execute_file(const char *filename, int primary);
+/* php-cli -v ('v'), -m ('m'), -i ('i') and --ini ('I') on the started engine. */
+int pam_php_cli_info(char mode);
+/* php-cli -l over files (none: stdin); 0, 1 (unreadable file) or 255 (syntax error). */
+int pam_php_lint(char **files, int file_count);
 void pam_php_forget_included_file(const char *filename);
 int pam_php_server_config(char **output, size_t *output_length);
 int pam_php_runtime_info(char **output, size_t *output_length);
