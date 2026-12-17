@@ -442,3 +442,135 @@ uint64_t edge_hash(const void *data, size_t length)
     hash ^= hash >> 33;
     return hash;
 }
+
+/* ---- access log targets ---- */
+
+static int hex_value(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* One key of a parameter name against the lowercase `names`: case-insensitive,
+ * with '.' and ' ' as '_' (PHP's reading of a top-level name, applied to every
+ * key so that no spelling of a name escapes). */
+static bool filtered_key(const char *key, size_t length, const edge_strings *names)
+{
+    for (size_t i = 0; i < names->count; i++) {
+        const char *name = names->items[i];
+        if (strlen(name) != length) {
+            continue;
+        }
+        size_t j = 0;
+        for (; j < length; j++) {
+            char c = lower(key[j]);
+            if (c == '.' || c == ' ') {
+                c = '_';
+            }
+            if (c != name[j]) {
+                break;
+            }
+        }
+        if (j == length) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether the value of the parameter called `raw` is filtered: its
+ * percent-decoded name, or any [key] of a PHP array name (user[password]),
+ * matches. A name too long to decode here is filtered. */
+static bool filtered_parameter(const char *raw, size_t length, const edge_strings *names)
+{
+    if (length == 0) {
+        return false;
+    }
+    char name[512];
+    size_t decoded = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (decoded == sizeof name) {
+            return true;
+        }
+        char c = raw[i];
+        int high, low;
+        if (c == '%' && i + 2 < length && (high = hex_value(raw[i + 1])) >= 0 && (low = hex_value(raw[i + 2])) >= 0) {
+            c = (char) (high * 16 + low);
+            i += 2;
+        } else if (c == '+') {
+            c = ' ';
+        }
+        name[decoded++] = c;
+    }
+    /* PHP reads the name up to a NUL byte and without its leading spaces
+     * (php_register_variable_ex): "+token", "%20token" and "token%00x" are all
+     * $_GET['token']. */
+    const char *nul = memchr(name, '\0', decoded);
+    if (nul != NULL) {
+        decoded = (size_t) (nul - name);
+    }
+    size_t lead = 0;
+    while (lead < decoded && name[lead] == ' ') {
+        lead++;
+    }
+    if (lead > 0) {
+        memmove(name, name + lead, decoded - lead);
+        decoded -= lead;
+    }
+    const char *bracket = memchr(name, '[', decoded);
+    size_t top = bracket != NULL ? (size_t) (bracket - name) : decoded;
+    if (filtered_key(name, top, names)) {
+        return true;
+    }
+    for (size_t at = top; at < decoded;) {
+        size_t start = at + 1;
+        const char *close = memchr(name + start, ']', decoded - start);
+        size_t end = close != NULL ? (size_t) (close - name) : decoded;
+        if (filtered_key(name + start, end - start, names)) {
+            return true;
+        }
+        const char *next = close != NULL ? memchr(close, '[', decoded - end) : NULL;
+        if (next == NULL) {
+            break;
+        }
+        at = (size_t) (next - name);
+    }
+    return false;
+}
+
+void edge_redact_target(const char *target, size_t length, edge_query_redaction mode, const edge_strings *names,
+                        edge_buf *out)
+{
+    const char *question = memchr(target, '?', length);
+    if (question == NULL || mode == EDGE_QUERY_RAW) {
+        edge_buf_put(out, target, length);
+        return;
+    }
+    size_t path_length = (size_t) (question - target);
+    edge_buf_put(out, target, path_length);
+    if (mode == EDGE_QUERY_DROP) {
+        return;
+    }
+    edge_buf_char(out, '?');
+    const char *at = question + 1;
+    const char *end = target + length;
+    while (at <= end) {
+        const char *stop = at;
+        while (stop < end && *stop != '&' && *stop != ';') {
+            stop++;
+        }
+        size_t pair_length = (size_t) (stop - at);
+        const char *equals = memchr(at, '=', pair_length);
+        size_t name_length = equals != NULL ? (size_t) (equals - at) : pair_length;
+        if (equals != NULL && filtered_parameter(at, name_length, names)) {
+            edge_buf_put(out, at, name_length + 1);
+            edge_buf_str(out, "[FILTERED]");
+        } else {
+            edge_buf_put(out, at, pair_length);
+        }
+        if (stop == end) {
+            break;
+        }
+        edge_buf_char(out, *stop);
+        at = stop + 1;
+    }
+}

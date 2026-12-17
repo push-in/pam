@@ -619,6 +619,19 @@ o label e injetar outra série no scrape do control plane.
 Logs HTTP são JSON em stderr quando `accessLog` está ativo; erros 5xx continuam
 sendo registrados mesmo com ele desligado. Em tráfego alto, configure
 `accessLogSampleRate` (por exemplo, `100`) e use `/metrics` para a visão agregada.
+
+O `target` do log não leva valores de parâmetros sensíveis da query string.
+Por padrão, o valor de `token`, `access_token`, `code`, `state`, `password`,
+`signature` e `secret` sai como `[FILTERED]`: `GET /reset?token=abc&page=2`
+vira `"target":"/reset?token=[FILTERED]&page=2"`. O nome é comparado como o PHP
+o lê: sem diferenciar maiúsculas e minúsculas, depois do percent-decoding
+(`to%6Ben`), sem os espaços do início, até um byte NUL, com `.` e espaço no
+lugar de `_` e em cada chave de um nome de array (`user[password]`). `&` e `;`
+separam parâmetros. `accessLogRedactQuery` controla isso:
+
+- uma lista de nomes (`['token', 'session_id']`) substitui a lista padrão;
+- `true` grava só o caminho, sem a query;
+- `false` grava a query como chegou (o comportamento até a 2.2.39).
 `Telemetry::log()` permanece explícito. O supervisor da máquina ou do container
 deve coletar os logs e reiniciar o master caso ele próprio falhe.
 

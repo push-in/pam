@@ -1,7 +1,7 @@
 /*
  * Deterministic unit fuzzers for the C core parsers (run under ASan+UBSan).
  *
- *   fuzz_core jsondom|base64|json ITERATIONS [SEED]
+ *   fuzz_core jsondom|base64|json|redact ITERATIONS [SEED]
  *
  * Every input lives in a heap block of exactly its length (no terminating
  * NUL), so any over-read is an ASan report. Besides "no crash", each target
@@ -10,7 +10,10 @@
  *     canonical form; parsed trees are well formed (child counts, NUL
  *     terminated strings, keys only inside objects);
  *   - base64: decode(encode(x)) == x, output never exceeds length*3/4;
- *   - json.c: string lookups always terminate within out_size.
+ *   - json.c: string lookups always terminate within out_size;
+ *   - redact (access log targets, edge_util.c): no value of a sensitive
+ *     parameter survives, however its name is encoded; the path and the other
+ *     parameters come out unchanged; raw and drop modes are exact.
  * Prints "PASS <target> iterations=N ..." or "FAIL ..." and exits non-zero.
  */
 #define _GNU_SOURCE
@@ -20,6 +23,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "../../src/edge.h"
 #include "../../src/jsondom.h"
 #include "../../src/pamc.h"
 
@@ -617,10 +621,103 @@ static void fuzz_json_one(unsigned long long i)
     free(json.data);
 }
 
+/* ---- access log query redaction (edge_util.c) ---- */
+
+static const char *const redact_names[] = {"token", "access_token", "code", "state", "password", "signature", "secret"};
+static const char *const plain_names[] = {"page", "q", "tokens", "mytoken", "codes", "x", ""};
+
+/* `name` with random case, percent-encoding, and the '.'/' ' spellings PHP
+ * reads as '_' (the redactor applies them to every key). */
+static void spell(buf *b, const char *name)
+{
+    for (const char *p = name; *p != '\0'; p++) {
+        char c = *p;
+        if (c == '_' && chance(30)) {
+            c = chance(50) ? '.' : ' ';
+        }
+        if (c >= 'a' && c <= 'z' && chance(30)) {
+            c = (char) (c - 32);
+        }
+        if (chance(15) || c == ' ' || c == '&' || c == ';' || c == '=') {
+            if (c == ' ' && chance(50)) {
+                putc_(b, '+');
+            } else {
+                putf(b, "%%%02llX", (long long) (unsigned char) c);
+            }
+        } else {
+            putc_(b, c);
+        }
+    }
+}
+
+static void fuzz_redact_one(unsigned long long i)
+{
+    char *items[sizeof redact_names / sizeof *redact_names];
+    memcpy(items, redact_names, sizeof items);
+    edge_strings names = {items, sizeof items / sizeof *items};
+    buf target = {0};
+    puts_(&target, chance(50) ? "/reset" : "/a/b");
+    putc_(&target, '?');
+    size_t params = below(8);
+    for (size_t k = 0; k < params; k++) {
+        if (k > 0) {
+            putc_(&target, chance(25) ? ';' : '&');
+        }
+        bool sensitive = chance(50);
+        if (sensitive) {
+            const char *name = redact_names[below(sizeof redact_names / sizeof *redact_names)];
+            if (chance(20)) {
+                puts_(&target, "user");
+                puts_(&target, chance(50) ? "[" : "%5B");
+                spell(&target, name);
+                puts_(&target, chance(50) ? "]" : "%5D");
+            } else {
+                spell(&target, name);
+                if (chance(10)) {
+                    puts_(&target, "[]");
+                }
+            }
+            putf(&target, "=zq9leak%lld", (long long) k);
+        } else {
+            puts_(&target, plain_names[below(sizeof plain_names / sizeof *plain_names)]);
+            puts_(&target, chance(80) ? "=keep" : "");
+        }
+    }
+    bool mutated = i % 2 == 1;
+    if (mutated) {
+        mutate(&target);
+    }
+    char *in = exact_copy(target.data, target.length);
+    const char *question = memchr(in, '?', target.length);
+    size_t path = question != NULL ? (size_t) (question - in) : target.length;
+
+    edge_buf raw = {0}, drop = {0}, filtered = {0};
+    edge_redact_target(in, target.length, EDGE_QUERY_RAW, &names, &raw);
+    edge_redact_target(in, target.length, EDGE_QUERY_DROP, &names, &drop);
+    edge_redact_target(in, target.length, EDGE_QUERY_FILTER, &names, &filtered);
+    CHECK(raw.length == target.length && (raw.length == 0 || memcmp(raw.data, in, raw.length) == 0), "raw mode changed the target");
+    CHECK(drop.length == path && (path == 0 || memcmp(drop.data, in, path) == 0), "drop mode kept more than the path");
+    CHECK(filtered.length >= path && (path == 0 || memcmp(filtered.data, in, path) == 0), "filter mode changed the path");
+    if (!mutated) {
+        CHECK(memmem(filtered.data, filtered.length, "zq9leak", 7) == NULL, "a sensitive value leaked: %.*s",
+              (int) filtered.length, filtered.data);
+        CHECK(memmem(in, target.length, "keep", 4) == NULL || memmem(filtered.data, filtered.length, "keep", 4) != NULL,
+              "a plain value was filtered");
+        accepted++;
+    } else {
+        rejected++;
+    }
+    edge_buf_free(&raw);
+    edge_buf_free(&drop);
+    edge_buf_free(&filtered);
+    free(in);
+    free(target.data);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s jsondom|base64|json ITERATIONS [SEED]\n", argv[0]);
+        fprintf(stderr, "usage: %s jsondom|base64|json|redact ITERATIONS [SEED]\n", argv[0]);
         return 2;
     }
     const char *target = argv[1];
@@ -634,6 +731,8 @@ int main(int argc, char **argv)
         one = fuzz_base64_one;
     } else if (strcmp(target, "json") == 0) {
         one = fuzz_json_one;
+    } else if (strcmp(target, "redact") == 0) {
+        one = fuzz_redact_one;
     } else {
         fprintf(stderr, "unknown target %s\n", target);
         return 2;

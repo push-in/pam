@@ -810,6 +810,8 @@ namespace Pam\Internal {
                 'telemetryHeaders' => self::booleanOption($options, 'telemetryHeaders', false),
                 'accessLog' => self::booleanOption($options, 'accessLog', false),
                 'accessLogSampleRate' => self::integerOption($options, 'accessLogSampleRate', 1),
+                // null: the core's default list of sensitive query parameters
+                'accessLogRedactQuery' => self::accessLogRedactQueryOption($options),
                 'routeMetrics' => self::booleanOption($options, 'routeMetrics', false),
                 'routeMetricsMaxEntries' => self::integerOption($options, 'routeMetricsMaxEntries', 256),
                 'responseCachePaths' => self::absolutePathListOption($options, 'responseCachePaths'),
@@ -894,6 +896,26 @@ namespace Pam\Internal {
                     ? $directory
                     : sys_get_temp_dir(),
             ];
+        }
+
+        /**
+         * true drops the query from logged targets, false keeps it raw, a
+         * list of parameter names filters their values.
+         *
+         * @param array<string, mixed> $options
+         * @return bool|list<string>|null
+         */
+        private static function accessLogRedactQueryOption(array $options): bool|array|null
+        {
+            $value = $options['accessLogRedactQuery'] ?? null;
+            if ($value === null || is_bool($value)) {
+                return $value;
+            }
+            $names = is_array($value) ? self::stringListOption($options, 'accessLogRedactQuery') : null;
+            if ($names === null || in_array('', $names, true)) {
+                throw new \InvalidArgumentException('accessLogRedactQuery must be a boolean or a list of parameter names.');
+            }
+            return $names;
         }
 
         /** @param array<string, mixed> $options */
