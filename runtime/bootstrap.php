@@ -2342,6 +2342,11 @@ namespace Pam\Internal {
                     // Would collide with the dashed name (audit M13).
                     continue;
                 }
+                if (strcasecmp((string) $name, 'proxy') === 0) {
+                    // httpoxy (CVE-2016-5385): HTTP clients take HTTP_PROXY
+                    // as the operator's proxy. The header list keeps it.
+                    continue;
+                }
                 $serverName = match ($name) {
                     'content-type' => 'CONTENT_TYPE',
                     'content-length' => 'CONTENT_LENGTH',

@@ -1744,6 +1744,13 @@ static void pam_header_keys_init(void)
     pam_header_key_count = count;
 }
 
+/* The "Proxy" request header, which never becomes $_SERVER['HTTP_PROXY']. */
+static bool pam_header_is_proxy(const char *name, size_t length)
+{
+    return length == sizeof("proxy") - 1
+        && zend_binary_strcasecmp(name, length, "proxy", length) == 0;
+}
+
 /* The cached keys of a common header name; NULL for any other name. */
 static const pam_header_key *pam_header_key_find(const char *name, size_t length)
 {
@@ -1848,6 +1855,15 @@ static bool pam_build_request_headers(
         if (key != NULL) {
             zend_hash_update(server, key->server_name, &joined_value);
             zend_hash_update(Z_ARRVAL_P(headers), key->name, &values);
+        } else if (pam_header_is_proxy(name, name_length)) {
+            /* httpoxy (CVE-2016-5385): HTTP_PROXY in $_SERVER is where CLI
+             * HTTP clients look for the operator's proxy, so a client's
+             * "Proxy:" header would pick where the app's outgoing requests
+             * (and their credentials) go. Like Apache, nginx and Go's CGI,
+             * the header stays out of $_SERVER; the header list (PSR-7,
+             * Request::header()) still has it. */
+            zval_ptr_dtor(&joined_value);
+            zend_hash_str_update(Z_ARRVAL_P(headers), name, name_length, &values);
         } else if (memchr(name, '_', name_length) != NULL) {
             /* x-forwarded_for and x-forwarded-for would both become
              * HTTP_X_FORWARDED_FOR, letting a client overwrite what the proxy

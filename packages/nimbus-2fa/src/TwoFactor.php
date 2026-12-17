@@ -18,9 +18,16 @@ use OTPHP\TOTP;
  *   earlier step is rejected (the update is conditional, so two workers cannot both accept it).
  * - Codes are compared in constant time; `$window` steps of clock drift are accepted each way.
  * - Recovery codes have 80 random bits; only their SHA-256 is stored and each works once.
- * - `$maxFailures` consecutive wrong codes lock the subject for `$lockSeconds`, across workers.
- *   Each attempt is counted with a conditional update before its code is checked, so concurrent
- *   requests cannot check more than `$maxFailures` codes between two locks.
+ * - `$maxFailures` consecutive wrong codes lock the subject, across workers. Each attempt is
+ *   counted with a conditional update before its code is checked, so concurrent requests cannot
+ *   check more than `$maxFailures` codes between two locks.
+ * - The first lock lasts `$lockSeconds` and each further one in a row twice as long, up to
+ *   `$maxLockSeconds` (with `TwoFactorLockCountMigration`; without it every lock lasts
+ *   `$lockSeconds`). Only a right code ends the series. With the defaults, at most 70 codes are
+ *   checked in the first day and 10 a day after that, instead of 960 a day.
+ * - `$onLocked(string $subject, int $lockedUntil, int $lockCount)` runs once per lock, after it
+ *   is stored, so the application can tell the owner that someone who knows the password is
+ *   guessing codes. Its exceptions are not caught.
  */
 final readonly class TwoFactor
 {
@@ -36,11 +43,14 @@ final readonly class TwoFactor
         private int $recoveryCodeCount = 8,
         private int $maxFailures = 10,
         private int $lockSeconds = 900,
+        private int $maxLockSeconds = 86_400,
+        /** @var (\Closure(string, int, int): void)|null */
+        private ?\Closure $onLocked = null,
     ) {
         if ($issuer === '' || str_contains($issuer, ':')) {
             throw new \InvalidArgumentException('The TOTP issuer must be a non-empty name without ":".');
         }
-        if ($window < 0 || $window > 2 || $recoveryCodeCount < 1 || $recoveryCodeCount > 32 || $maxFailures < 1 || $lockSeconds < 1) {
+        if ($window < 0 || $window > 2 || $recoveryCodeCount < 1 || $recoveryCodeCount > 32 || $maxFailures < 1 || $lockSeconds < 1 || $maxLockSeconds < $lockSeconds) {
             throw new \InvalidArgumentException('Invalid two-factor settings.');
         }
     }
@@ -75,6 +85,7 @@ final readonly class TwoFactor
             'failed_attempts' => 0,
             'locked_until' => null,
             'updated_at' => $now,
+            ...$this->lockCountReset(),
         ];
         $db = $this->store->db();
         $db->transaction(static function () use ($db, $subject, $values, $now): void {
@@ -235,7 +246,7 @@ final readonly class TwoFactor
     }
 
     /**
-     * @param array{secret: ?string, confirmed: bool, last_step: int, recovery_codes: list<string>, recovery_codes_raw: string, failed_attempts: int, locked_until: ?int} $row
+     * @param array{secret: ?string, confirmed: bool, last_step: int, recovery_codes: list<string>, recovery_codes_raw: string, failed_attempts: int, locked_until: ?int, lock_count: int} $row
      */
     private function acceptCode(string $subject, array $row, #[\SensitiveParameter] string $code): bool
     {
@@ -273,17 +284,23 @@ final readonly class TwoFactor
     }
 
     /**
-     * The columns a right code resets: the failure count and the lock. The lock is cleared too
+     * The columns a right code resets: the failure count, the lock and the series of locks. The lock is cleared too
      * because a right code can take the last attempt while a concurrent wrong one, finding none
      * left, locks the subject; without this the user who just signed in would be locked out.
      * A lock seen before the right code was reserved cannot be cleared this way: while locked,
      * no attempt is reserved and no code is checked.
      *
-     * @return array{failed_attempts: int, locked_until: null, updated_at: int}
+     * @return array<string, int|null>
      */
     private function signedIn(): array
     {
-        return ['failed_attempts' => 0, 'locked_until' => null, 'updated_at' => $this->store->now()];
+        return ['failed_attempts' => 0, 'locked_until' => null, 'updated_at' => $this->store->now(), ...$this->lockCountReset()];
+    }
+
+    /** @return array<string, int> `lock_count` back to 0, when the column exists. */
+    private function lockCountReset(): array
+    {
+        return $this->store->hasLockCount() ? ['lock_count' => 0] : [];
     }
 
     /**
@@ -310,26 +327,64 @@ final readonly class TwoFactor
         return $reserved;
     }
 
-    /** Locks the subject for `$lockSeconds` once its attempts are spent without a right code. */
+    /**
+     * Locks the subject once its attempts are spent without a right code: the next lock of the
+     * series (see `lockSeconds()`). The update is conditional on the spent attempts and on the
+     * series read before it, so of concurrent callers only one stores the lock and calls
+     * `$onLocked`.
+     */
     private function lockIfExhausted(string $subject): void
     {
-        $now = $this->store->now();
-        $this->store->db()->update('two_factor_credentials', [
-            'failed_attempts' => 0,
-            'locked_until' => $now + $this->lockSeconds,
-            'updated_at' => $now,
-        ])->where('subject', $subject)->where('failed_attempts', '>=', $this->maxFailures)->run();
+        $escalates = $this->store->hasLockCount();
+        for ($try = 0; $try < 3; $try++) {
+            $row = $this->row($subject);
+            if ($row === null || $row['failed_attempts'] < $this->maxFailures) {
+                return;
+            }
+            $now = $this->store->now();
+            $lockCount = $escalates ? $row['lock_count'] + 1 : 1;
+            $lockedUntil = $now + $this->lockSeconds($lockCount);
+            $query = $this->store->db()->update('two_factor_credentials', [
+                'failed_attempts' => 0,
+                'locked_until' => $lockedUntil,
+                'updated_at' => $now,
+                ...($escalates ? ['lock_count' => $lockCount] : []),
+            ])->where('subject', $subject)->where('failed_attempts', '>=', $this->maxFailures);
+            if ($escalates) {
+                $query->where('lock_count', $row['lock_count']);
+            }
+            if ($query->run() === 1) {
+                if ($this->onLocked !== null) {
+                    ($this->onLocked)($subject, $lockedUntil, $lockCount);
+                }
+                return;
+            }
+        }
+    }
+
+    /** `$lockSeconds` doubled for each earlier lock of the series, up to `$maxLockSeconds`. */
+    private function lockSeconds(int $lockCount): int
+    {
+        $seconds = $this->lockSeconds;
+        for ($lock = 1; $lock < $lockCount && $seconds < $this->maxLockSeconds; $lock++) {
+            $seconds *= 2;
+        }
+        return min($seconds, $this->maxLockSeconds);
     }
 
     /**
-     * @return array{secret: ?string, confirmed: bool, last_step: int, recovery_codes: list<string>, recovery_codes_raw: string, failed_attempts: int, locked_until: ?int}|null
+     * @return array{secret: ?string, confirmed: bool, last_step: int, recovery_codes: list<string>, recovery_codes_raw: string, failed_attempts: int, locked_until: ?int, lock_count: int}|null
      */
     private function row(string $subject): ?array
     {
         if ($subject === '' || strlen($subject) > 191) {
             return null;
         }
-        $row = $this->store->db()->select(['totp_secret', 'totp_confirmed_at', 'totp_last_step', 'recovery_codes', 'failed_attempts', 'locked_until'])
+        $columns = ['totp_secret', 'totp_confirmed_at', 'totp_last_step', 'recovery_codes', 'failed_attempts', 'locked_until'];
+        if ($this->store->hasLockCount()) {
+            $columns[] = 'lock_count';
+        }
+        $row = $this->store->db()->select($columns)
             ->from('two_factor_credentials')->where('subject', $subject)->limit(1)->fetchAll()[0] ?? null;
         if (!is_array($row)) {
             return null;
@@ -344,6 +399,7 @@ final readonly class TwoFactor
             'recovery_codes_raw' => $raw,
             'failed_attempts' => TwoFactorStore::int($row['failed_attempts'] ?? null),
             'locked_until' => ($row['locked_until'] ?? null) === null ? null : TwoFactorStore::int($row['locked_until']),
+            'lock_count' => TwoFactorStore::int($row['lock_count'] ?? null),
         ];
     }
 

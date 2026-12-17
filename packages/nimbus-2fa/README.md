@@ -25,19 +25,24 @@ application (a setup script, or `pam exec bin/nimbus tinker`, which starts with 
 
 ```php
 use Nimbus\Database\ArcanoMigrationManager;
+use Nimbus\TwoFactor\TwoFactorLockCountMigration;
 use Nimbus\TwoFactor\TwoFactorTablesMigration;
 use Nimbus\TwoFactor\WebauthnCredentialKindMigration;
 
 $migrations = $app->container()->get(ArcanoMigrationManager::class);
 $migrations->publish('create_two_factor_tables', TwoFactorTablesMigration::class);
 $migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);
+$migrations->publish('add_two_factor_lock_count', TwoFactorLockCountMigration::class);
 $migrations->migrate();
 ```
 
 `publish()` writes each migration to the directory once (`null` when it is already there):
 commit the files, and other environments only run `migrate()`. An application that already
 has the 0.8.4 tables publishes `add_webauthn_credential_kind` alone: it adds
-`webauthn_credentials.kind`, which restore keys require.
+`webauthn_credentials.kind`, which restore keys require. One that already has the 0.8.7
+tables publishes `add_two_factor_lock_count` alone: it adds `two_factor_credentials.lock_count`,
+which makes each lock in a row last longer (see "Wrong codes" below). Until it runs, every
+lock lasts 15 minutes, as in 0.8.7.
 
 Register the provider in `bootstrap/app.php`, after the `ArcanoServiceProvider` and your
 `TokenPairIssuer` (`$pairs`). `APP_KEY` must be set: it encrypts the TOTP secrets.
@@ -81,6 +86,40 @@ it first: `pam composer update web-auth/webauthn-lib -W` (it brings `cbor-php` a
 otphp, a dependency of this package, follows `pam composer require pushinbr/nimbus-2fa -W`.
 
 Documentation: [docs/nimbus/dois-fatores.md](https://github.com/push-in/pam/blob/main/docs/nimbus/dois-fatores.md).
+
+## Wrong codes
+
+Ten wrong TOTP or recovery codes in a row lock the subject, across workers. The first lock
+lasts 15 minutes, and each further lock in a row twice as long (30 minutes, 1 hour, ...), up to
+24 hours. Only a right code ends the series. So someone who knows the password gets at most 70
+codes checked in the first day and 10 a day after that (about 1% chance in a year with the
+default one-step drift window), instead of 960 a day, every day. While a subject is locked, its
+TOTP and recovery codes are not checked; passkeys still sign in.
+
+A lock means that someone who knows the password is guessing codes. Pass `onLocked` to tell the
+owner, so they change the password. It runs once per lock, after the lock is stored, with the
+subject, the end of the lock (Unix seconds) and the number of locks in the series; its
+exceptions are not caught. Bind your own `TwoFactor` in a provider's `register()`, and the
+package provider keeps it:
+
+```php
+use Nimbus\Database\ArcanoDatabaseProvider;
+use Nimbus\Security\Crypt;
+use Nimbus\TwoFactor\TwoFactor;
+use Nimbus\TwoFactor\TwoFactorStore;
+
+$app->container()->singleton(TwoFactor::class, static fn ($container): TwoFactor => new TwoFactor(
+    new TwoFactorStore($container->get(ArcanoDatabaseProvider::class)),
+    Crypt::fromEnvironment(),
+    'Acme',
+    maxFailures: 10,          // wrong codes before a lock
+    lockSeconds: 900,         // the first lock
+    maxLockSeconds: 86_400,   // the longest lock
+    onLocked: static function (string $subject, int $lockedUntil, int $lockCount) use ($container): void {
+        // e.g. queue an e-mail to the owner of $subject: "someone is trying to sign in to your account"
+    },
+));
+```
 
 ## Evaluated packages
 
