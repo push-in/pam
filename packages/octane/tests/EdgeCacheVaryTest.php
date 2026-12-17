@@ -57,7 +57,25 @@ final class EdgeCacheVaryTest extends TestCase
         self::assertSame('<p>html</p>', $again['body']);
         self::assertSame('HIT', $again['headers']['x-pam-cache'] ?? null, 'the HTML variant is stored on its own');
         self::assertSame('{"format":"json"}', $this->get($port, '/catalog', $xhr)['body']);
-        self::assertSame('Accept, X-Requested-With', $first['headers']['vary'] ?? null);
+        self::assertSame('Accept, X-Requested-With, X-PJAX', $first['headers']['vary'] ?? null);
+    }
+
+    public function testAPjaxVariantIsNotServedToAnXhr(): void
+    {
+        $port = $this->serve();
+
+        // Laravel's expectsJson() is false for a PJAX request even with
+        // X-Requested-With and Accept: */*, so it gets HTML on the XHR's key.
+        $pjax = ['X-Requested-With' => 'XMLHttpRequest', 'Accept' => '*/*', 'X-PJAX' => 'true'];
+        $xhr = ['X-Requested-With' => 'XMLHttpRequest', 'Accept' => '*/*'];
+
+        self::assertSame('<p>html</p>', $this->get($port, '/catalog', $pjax)['body']);
+        self::assertSame('HIT', $this->get($port, '/catalog', $pjax)['headers']['x-pam-cache'] ?? null, 'the PJAX variant is stored');
+
+        $json = $this->get($port, '/catalog', $xhr);
+        self::assertSame('{"format":"json"}', $json['body'], 'an XHR gets JSON, not the stored PJAX HTML');
+        self::assertNotSame('HIT', $json['headers']['x-pam-cache'] ?? null);
+        self::assertSame('HIT', $this->get($port, '/catalog', $xhr)['headers']['x-pam-cache'] ?? null, 'the XHR variant is stored on its own');
     }
 
     private function serve(): int

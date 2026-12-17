@@ -25,9 +25,10 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  *         ->withoutMiddleware(CacheResponse::STATEFUL);
  *
  * Only GET/HEAD responses with a cacheable status and no cookies are marked.
- * A marked response varies on `Accept` and `X-Requested-With`, the headers
- * Laravel picks JSON or HTML by (`expectsJson()`, `wantsJson()`), so the cache
- * keeps one variant per value instead of serving the first one to everybody.
+ * A marked response varies on `Accept`, `X-Requested-With` and `X-PJAX`, the
+ * headers Laravel picks JSON or HTML by (`expectsJson()`, `wantsJson()`), so
+ * the cache keeps one variant per value instead of serving the first one to
+ * everybody.
  * A response that changes with another request header must list it in `Vary`
  * itself (`Accept-Language`, for one); the middleware keeps what is there.
  * `{parameter}` in a tag is replaced by the route parameter (a model's key).
@@ -49,7 +50,7 @@ final class CacheResponse
     private const CACHEABLE_STATUSES = [200, 203, 204, 300, 301, 308, 404, 410];
 
     /** Request headers Laravel negotiates the response format by. */
-    private const NEGOTIATED = ['Accept', 'X-Requested-With'];
+    private const NEGOTIATED = ['Accept', 'X-Requested-With', 'X-PJAX'];
 
     /** @param list<string> $tags */
     public static function for(int $ttl, int $staleWhileRevalidate = 0, array $tags = []): string

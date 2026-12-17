@@ -183,10 +183,15 @@ final class PageCacheTest extends TestCase
         $router->get('/catalog', static fn (Request $request) => $request->wantsJson()
             ? response()->json(['a', 'b'])
             : response('<p>catalog</p>'))->middleware(CacheResponse::for(ttl: 600));
+        $router->get('/feed', static fn (Request $request) => $request->expectsJson()
+            ? response()->json(['a', 'b'])
+            : response('<p>feed</p>'))->middleware(CacheResponse::for(ttl: 600));
 
         $cases = [
             'handler 404 as JSON' => ['/products/999', ['Accept' => 'application/json'], 404, 'application/json'],
             'handler 404 for XHR' => ['/products/999', ['X-Requested-With' => 'XMLHttpRequest', 'Accept' => '*/*'], 404, 'application/json'],
+            'expectsJson() JSON for XHR' => ['/feed', ['X-Requested-With' => 'XMLHttpRequest', 'Accept' => '*/*'], 200, 'application/json'],
+            'expectsJson() HTML for PJAX' => ['/feed', ['X-Requested-With' => 'XMLHttpRequest', 'X-PJAX' => 'true', 'Accept' => '*/*'], 200, 'text/html'],
             'wantsJson() JSON' => ['/catalog', ['Accept' => 'application/json'], 200, 'application/json'],
             'wantsJson() HTML' => ['/catalog', ['Accept' => 'text/html'], 200, 'text/html'],
         ];
@@ -195,7 +200,7 @@ final class PageCacheTest extends TestCase
             $response->assertStatus($status);
             self::assertStringStartsWith($type, (string) $response->headers->get('Content-Type'), $name);
             self::assertStringContainsString('s-maxage=600', (string) $response->headers->get('Cache-Control'), $name);
-            self::assertSame(['Accept, X-Requested-With'], $response->headers->all('vary'), $name);
+            self::assertSame(['Accept, X-Requested-With, X-PJAX'], $response->headers->all('vary'), $name);
         }
 
         // The handler's HTML error page arrives as an explicit "no-cache, private"
@@ -209,9 +214,10 @@ final class PageCacheTest extends TestCase
     {
         $middleware = new CacheResponse();
         $cases = [
-            'another header' => ['Accept-Language', 'Accept-Language, Accept, X-Requested-With'],
-            'already negotiated, any case' => ['accept, Accept-Language', 'accept, Accept-Language, X-Requested-With'],
-            'several lines' => [['Accept-Language', 'Origin'], 'Accept-Language, Origin, Accept, X-Requested-With'],
+            'another header' => ['Accept-Language', 'Accept-Language, Accept, X-Requested-With, X-PJAX'],
+            'already negotiated, any case' => ['accept, Accept-Language', 'accept, Accept-Language, X-Requested-With, X-PJAX'],
+            'several lines' => [['Accept-Language', 'Origin'], 'Accept-Language, Origin, Accept, X-Requested-With, X-PJAX'],
+            'all negotiated' => ['X-Pjax, X-Requested-With, Accept', 'X-Pjax, X-Requested-With, Accept'],
         ];
         foreach ($cases as $name => [$vary, $expected]) {
             $response = $middleware->handle(Request::create('/'), static fn (): Response => new Response('x', 200, ['Vary' => $vary]), '600');

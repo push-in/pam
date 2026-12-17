@@ -206,11 +206,11 @@ parameter (a model's key). It leaves alone responses that set cookies, are
 streamed or downloads, have a non-cacheable status, or that the application
 marked `private`, `no-store` or `no-cache`.
 
-A marked response also gets `Vary: Accept, X-Requested-With`, after any names
-it already lists. Laravel answers JSON or HTML by those headers
+A marked response also gets `Vary: Accept, X-Requested-With, X-PJAX`, after
+any names it already lists. Laravel answers JSON or HTML by those headers
 (`expectsJson()` in the exception handler, `wantsJson()` in controllers), so
-the cache keeps one variant per value and an XHR's JSON is never served to a
-browser. The cache key is the URL plus the `X-Forwarded-*`/`Forwarded`
+the cache keeps one variant per value: an XHR's JSON is never served to a
+browser, nor a PJAX response's HTML to an XHR. The cache key is the URL plus the `X-Forwarded-*`/`Forwarded`
 headers: a page that changes with any other request header
 (`Accept-Language`, for one) must list it in `Vary` itself.
 
