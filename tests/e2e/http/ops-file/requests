@@ -3,6 +3,10 @@ GET /round-trip
 status 200
 body {"atomic":2014,"first":true,"plain":8,"second":"replaced","empty":0,"third":"","leftovers":[]}
 
+GET /keeps-mode
+status 200
+body {"secret":"600","group":"640","setuid":"755","new-private":"600","new-follows-umask":true,"contents":"new"}
+
 GET /read-missing
 status 500
 body {"error":"cannot inspect \/nonexistent-pam-e2e\/file.txt: No such file or directory (os error 2)"}

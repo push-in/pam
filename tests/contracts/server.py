@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import threading
@@ -218,6 +219,112 @@ def bounds_request_bodies_held_by_php_to_the_worker_memory_limit(context):
             eq(response_json(response).get("size"), size, "size seen by PHP")
     response = server.http_request(PING)
     ensure(response.startswith(b"HTTP/1.1 200 OK"), "worker must survive: %s" % short(response))
+
+
+FAIL_FCHOWN = r"""
+#include <errno.h>
+#include <sys/types.h>
+
+/* fchown() fails as it does for a writer outside the file's group (board #652). */
+int fchown(int fd, uid_t owner, gid_t group)
+{
+    (void) fd;
+    (void) owner;
+    (void) group;
+    errno = EPERM;
+    return -1;
+}
+"""
+
+ATOMIC_WRITE_SERVER = r"""<?php
+declare(strict_types=1);
+
+use Pam\Filesystem\File;
+use Pam\Http\Request;
+use Pam\Http\Response;
+use Pam\Http\Server;
+
+Server::create(static function (Request $request, Response $response): Response {
+    File::write((string) getenv('PAM_TEST_TARGET'), 'new');
+    return $response->send('written');
+})->listen((int) getenv('PAM_TEST_PORT'));
+"""
+
+
+def _group_to_give():
+    """A supplementary group, other than the effective one, that this user can give a file to."""
+    for group in os.getgroups():
+        if group == os.getegid():
+            continue
+        probe = temporary_path("group-probe")
+        open(probe, "w").close()
+        try:
+            os.chown(probe, -1, group)
+            return group
+        except OSError:
+            pass
+        finally:
+            remove(probe)
+    return None
+
+
+@test
+def atomic_file_write_keeps_the_group_or_drops_its_bits(context):
+    """An atomic File::write renames a new inode over the file, and the new
+    inode gets the writer's group. The replaced file keeps its group when the
+    writer belongs to it; otherwise it loses its group bits, so a 0640 file of
+    another group does not turn readable by the writer's own group (#652)."""
+    group = _group_to_give()
+    if group is None:
+        raise Skip("no supplementary group this user can give a file to")
+    compiler = shutil.which("cc")
+    ensure(compiler is not None, "a C compiler (cc) builds the fchown shim")
+    directory = temporary_path("atomic-group")
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    source = os.path.join(directory, "shim.c")
+    with open(source, "w") as handle:
+        handle.write(FAIL_FCHOWN)
+    shim = os.path.join(directory, "shim.so")
+    built = subprocess.run([compiler, "-shared", "-fPIC", "-o", shim, source], capture_output=True, text=True)
+    ensure(built.returncode == 0, "shim build: %s" % built.stderr)
+    script = os.path.join(directory, "server.php")
+    with open(script, "w") as handle:
+        handle.write(ATOMIC_WRITE_SERVER)
+    for name, preload, expected_group, expected_mode in (
+        ("member", None, group, 0o640),
+        ("outsider", shim, os.getegid(), 0o600),
+    ):
+        path = os.path.join(directory, name)
+        with open(path, "w") as handle:
+            handle.write("old")
+        os.chown(path, -1, group)
+        os.chmod(path, 0o640)
+        port = free_port()
+        environment = {"PAM_TEST_PORT": str(port), "PAM_TEST_TARGET": path}
+        if preload is not None:
+            environment["LD_PRELOAD"] = preload
+        server = Proc([lib.BIN, script], env=environment, log_name="atomic-group-" + name)
+        context.defer(server.cleanup)
+        poll_until(lambda: _accepts(port) or server.exited(), 15)
+        response = raw_request(port, PING)
+        ensure(first_line(response).startswith("HTTP/1.1 200"),
+               "%s: %s %s" % (name, short(response), server.log_tail()))
+        server.stop()
+        with open(path) as handle:
+            eq(handle.read(), "new", "%s: contents" % name)
+        info = os.stat(path)
+        eq((info.st_gid, oct(stat.S_IMODE(info.st_mode))), (expected_group, oct(expected_mode)),
+           "%s: group and mode" % name)
+    eq([entry for entry in os.listdir(directory) if ".pam-" in entry], [], "temporary files left behind")
+
+
+def _accepts(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        return True
+    except OSError:
+        return False
 
 
 @test

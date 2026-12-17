@@ -667,12 +667,38 @@ static char *write_atomic(const char *path, const unsigned char *contents, size_
     }
     char reason[160];
     char *result = NULL;
-    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    /* rename() swaps the inode, so a replaced file would get the new one's 0666 & ~umask: a 0600
+     * secret would turn 0644. Keep its permission bits, like file_put_contents() on the same
+     * inode, and set them before the first write so the new contents are never more readable.
+     * Setuid, setgid and sticky are dropped, as a write by a non-root process clears them; the
+     * owner is the writer. The group bits only mean the same thing for the same group: the new
+     * inode gets the writer's group (or a setgid directory's), so it takes the old group when
+     * the writer belongs to it, and loses the group bits otherwise (a deploy:secrets 0640 file
+     * rewritten by deploy must not turn readable by deploy's primary group). */
+    struct stat existing;
+    bool replaces_file = stat(path, &existing) == 0 && S_ISREG(existing.st_mode);
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, replaces_file ? 0600 : 0666);
     if (fd < 0) {
         ops_os_error(reason, sizeof reason, errno);
         result = ops_error_json("cannot create %s: %s", temporary, reason);
         free(temporary);
         return result;
+    }
+    if (replaces_file) {
+        mode_t mode = existing.st_mode & 0777;
+        struct stat created;
+        bool same_group = fstat(fd, &created) == 0 && created.st_gid == existing.st_gid;
+        if (!same_group && fchown(fd, (uid_t) -1, existing.st_gid) != 0) {
+            mode &= 0707;
+        }
+        if (fchmod(fd, mode) != 0) {
+            ops_os_error(reason, sizeof reason, errno);
+            result = ops_error_json("cannot set the mode of %s: %s", temporary, reason);
+            close(fd);
+            unlink(temporary);
+            free(temporary);
+            return result;
+        }
     }
     int error = write_all(fd, contents, length);
     if (error == 0 && fsync(fd) != 0) {
