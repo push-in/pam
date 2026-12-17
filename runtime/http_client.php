@@ -107,20 +107,51 @@ namespace Pam\Http {
                     return $response;
                 }
                 $nextUrl = self::resolveUrl($url, $location);
-                if (parse_url($url, PHP_URL_HOST) !== parse_url($nextUrl, PHP_URL_HOST)) {
-                    foreach (array_keys($headers) as $name) {
-                        if (strtolower($name) === 'authorization') {
-                            unset($headers[$name]);
-                        }
-                    }
+                if (self::origin($url) !== self::origin($nextUrl)) {
+                    // Another scheme, host or port (an https -> http downgrade
+                    // included): the caller's credentials and Host were for
+                    // the first origin only, as in curl >= 7.83 and Guzzle >= 7.4.5.
+                    $headers = self::withoutHeaders($headers, ['authorization', 'proxy-authorization', 'cookie', 'host']);
                 }
                 if ($response->status === 303 || ($method === 'POST' && in_array($response->status, [301, 302], true))) {
                     $method = 'GET';
                     $body = '';
+                    // The body is dropped, so are the headers that described it.
+                    $headers = self::withoutHeaders($headers, ['content-type', 'content-length', 'content-encoding', 'transfer-encoding']);
                 }
                 $url = $nextUrl;
                 ++$redirects;
             } while (true);
+        }
+
+        /** Scheme, lowercase host and effective port: what a redirect may not change and keep credentials. */
+        private static function origin(string $url): string
+        {
+            $parts = parse_url($url);
+            if (!is_array($parts)) {
+                return '';
+            }
+            $scheme = strtolower(is_string($parts['scheme'] ?? null) ? $parts['scheme'] : '');
+            $host = strtolower(is_string($parts['host'] ?? null) ? $parts['host'] : '');
+            $port = is_int($parts['port'] ?? null) ? $parts['port'] : ($scheme === 'https' ? 443 : 80);
+
+            return "{$scheme}://{$host}:{$port}";
+        }
+
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string> $names lowercase
+         * @return array<string, string|list<string>>
+         */
+        private static function withoutHeaders(array $headers, array $names): array
+        {
+            foreach (array_keys($headers) as $name) {
+                if (in_array(strtolower($name), $names, true)) {
+                    unset($headers[$name]);
+                }
+            }
+
+            return $headers;
         }
 
         /** @param array<string, string|list<string>> $headers */
