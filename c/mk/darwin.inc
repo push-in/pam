@@ -39,7 +39,7 @@ TEST_SSL = $(OPENSSL_PREFIX)/lib/libssl.a $(OPENSSL_PREFIX)/lib/libcrypto.a
 TEST_CRYPTO = $(OPENSSL_PREFIX)/lib/libcrypto.a
 TEST_ZLIB = -lz
 TEST_COMPAT = $(OBJ)/compat_darwin.o
-$(BUILD)/edge_test $(BUILD)/tests/shared_test $(BUILD)/tests/pg_test $(BUILD)/tests/upload_test \
+$(BUILD)/edge_test $(BUILD)/log_line_test $(BUILD)/tests/shared_test $(BUILD)/tests/pg_test $(BUILD)/tests/upload_test \
 $(BUILD)/bin/cluster_tasks_test $(BUILD)/bin/control-test $(BUILD)/bin/ws_test: $(OBJ)/compat_darwin.o
 
 darwin-compat-test: $(BUILD)/tests/darwin_compat_test

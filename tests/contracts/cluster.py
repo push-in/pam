@@ -2090,6 +2090,58 @@ def log_records(cluster, marker):
 
 
 @test
+def a_watchdog_timeout_record_stays_whole_while_workers_log(context):
+    # The watchdog wrote php_request_timeout with fprintf too, in 128-byte
+    # pieces on the unbuffered stderr: when a worker got stuck, the lines of
+    # the workers still logging landed inside its record, and a log collector
+    # lost the timeout event (push-in/pam-team#505). The C runtime writes each
+    # of its records with one write now. 12 workers, a 1 s deadline: 12
+    # requests spin past it while 24 clients keep the others logging.
+    cluster = ClusterProcess(context, 1000, 12, request_timeout_ms=1000, script=fixture("plain-log.php"),
+                             environment={"PAM_TEST_MAX_CONNECTIONS": "64"})
+    try:
+        done = threading.Event()
+
+        def burst():
+            deadline = time.monotonic() + 20
+            while not done.is_set() and time.monotonic() < deadline:
+                cluster.request_path("/burst")  # a stuck worker may hold it: only the log counts
+
+        def spin():
+            time.sleep(0.3)  # the bursts are under way
+            cluster.request_path("/spin")
+
+        def spins():
+            try:
+                run_threads([spin] * 12, timeout=30)
+                time.sleep(0.5)  # the bursts keep going while the deadlines pass
+            finally:
+                done.set()
+
+        run_threads([burst] * 24 + [spins], timeout=60)
+        time.sleep(0.5)  # the last lines reach the log
+        with open(cluster.proc.log_path, "rb") as handle:
+            lines = handle.read().decode("utf-8", "replace").splitlines()
+        timeouts, broken = 0, []
+        for line in lines:
+            if "php_request_timeout" not in line and "recycling this worker" not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                broken.append(line)
+                continue
+            if record.get("event") == "php_request_timeout" and record.get("timeoutMs") == 1000:
+                timeouts += 1
+            else:
+                broken.append(line)
+        ensure(not broken, "%d broken timeout records, for example:\n%s" % (len(broken), "\n".join(broken[:2])[:1500]))
+        ensure(timeouts >= 12, "%d php_request_timeout records for 12 stuck requests" % timeouts)
+    finally:
+        cluster.stop()
+
+
+@test
 def workers_logging_at_once_keep_every_record_whole(context):
     # The workers of `pam start` share stderr. The embed SAPI wrote a log line
     # with fprintf, which goes out in 128-byte pieces on an unbuffered stream:

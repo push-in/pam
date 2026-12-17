@@ -14,13 +14,19 @@ EXTRA_LIBS += -l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(BROTLI_STATIC)
 # C unit tests of the page cache, policy, client address and OTLP payload.
 EDGE_TEST_SOURCES := tests/edge_test.c src/edge_util.c src/edge_cache_policy.c src/edge_cache.c src/edge_compress.c \
                      src/edge_net.c src/edge_otlp.c src/jsondom.c
-edge-test: $(BUILD)/edge_test
+edge-test: $(BUILD)/edge_test $(BUILD)/log_line_test
 	$(BUILD)/edge_test
+	$(BUILD)/log_line_test
 
 $(BUILD)/edge_test: $(EDGE_TEST_SOURCES) src/edge.h
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(EDGE_TEST_SOURCES) $(TEST_COMPAT) -o $@ $(LDFLAGS) \
 		$(TEST_SSL) $(TEST_ZLIB) $(wildcard $(BROTLI_LIBDIR)/libbrotlidec.a) $(BROTLI_STATIC) \
 		-lpthread -lm
+
+# The C runtime's own JSON log records (src/log_line.c), one write(2) each.
+$(BUILD)/log_line_test: tests/log_line_test.c src/log_line.c src/log_line.h src/jsondom.c src/jsondom.h
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc tests/log_line_test.c src/log_line.c src/jsondom.c $(TEST_COMPAT) -o $@ $(LDFLAGS) -lm
 
 .PHONY: edge-test
