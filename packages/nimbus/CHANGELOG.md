@@ -3,6 +3,31 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
+## 0.8.19 - 2026-12-16
+
+### Fixed
+
+- `JwtCodecTest` passes with firebase/php-jwt 7.3, which refuses an ES256/ES384 signature
+  that is not the fixed-width `R || S` (RFC 7518, section 3.4) before Nimbus sees it
+  (push-in/pam-team#811). A re-encoded signature must now be refused or keep the original's
+  `tokenIdentifier`, never get a new one. `JwtCodec` itself is unchanged.
+- The package's own test suite passes on the PHP of PAM (`pam vendor/bin/phpunit`), as it does
+  on a plain PHP (push-in/pam-team#784). Under PAM the stand-ins of `tests/runtime.php` do not
+  load, and 68 tests failed: they read members that only the stand-ins have
+  (`Telemetry::$entries`, `Table::$available`), and the account routes shared one auth throttle
+  in a process-wide PAM shared table. The tests now read the Telemetry records from the error
+  log, and choose shared tables through an internal Nimbus seam.
+- `bin/nimbus tinker` opens its prompt under PAM (push-in/pam-team#813). PsySH forks its input
+  loop when pcntl and posix exist, and the child calls `cli_set_process_title()`, which PAM's
+  `embed` SAPI does not define, so the shell died before the first prompt with "Call to undefined
+  function cli_set_process_title()". Without that function the shell now runs in-process
+  (`usePcntl: false`); the new `Tinker::configuration()` returns the PsySH configuration.
+- `bin/nimbus tinker --execute=<code>` and the `tinker --execute` console command print what the
+  code prints (push-in/pam-team#827). The output of `echo` or `print_r()` went to a buffer that
+  nobody read, and a statement without a value printed `Psy\CodeCleaner\NoReturnValue`. Now the
+  code's output comes first, then the value of the last expression, if there is one. The new
+  `Tinker::execute($app, $code, $output)` does this for both entry points.
+
 ## 0.8.18 - 2026-12-16
 
 ### Added
