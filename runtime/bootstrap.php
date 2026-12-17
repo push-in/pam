@@ -1282,66 +1282,6 @@ namespace Pam\Internal {
         }
 
         /**
-         * Compatibility entry point for embedders that do not implement the
-         * suspend/resume protocol. Pam's native server uses the three methods above.
-         */
-        public static function dispatchHttp(
-            string $method,
-            #[\SensitiveParameter] string $target,
-            #[\SensitiveParameter] string $headersJson,
-            #[\SensitiveParameter] string $body,
-            #[\SensitiveParameter] string $contextJson = '{}',
-        ): string {
-            $context = self::decodeObject($contextJson, 32);
-            $requestId = self::contextString($context, 'requestId', 'embedded-' . bin2hex(random_bytes(8)));
-            $envelope = self::decodeObject(self::beginHttpDispatch(
-                $method,
-                $target,
-                $headersJson,
-                $body,
-                $contextJson,
-                $requestId,
-            ), 32);
-            $streamChunks = [];
-
-            while (($envelope['state'] ?? null) === HttpDispatchState::Suspended->value) {
-                $operation = is_array($envelope['operation'] ?? null) ? $envelope['operation'] : [];
-                if (($operation['kind'] ?? null) === \Pam\Async\OperationKind::ResponseChunk->value) {
-                    $chunk = is_string($operation['chunk'] ?? null)
-                        ? base64_decode($operation['chunk'], true)
-                        : false;
-                    if (is_string($chunk)) {
-                        $streamChunks[] = $chunk;
-                    }
-                }
-                $delayMicros = is_int($operation['delayMicros'] ?? null)
-                    ? max(0, $operation['delayMicros'])
-                    : 0;
-                if ($delayMicros > 0) {
-                    usleep($delayMicros);
-                }
-                $envelope = self::decodeObject(self::resumeHttpDispatch($requestId), 32);
-            }
-
-            $response = $envelope['response'] ?? null;
-            if (is_array($response)) {
-                $response = json_encode($response, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-            }
-            if (!is_string($response)) {
-                throw new \RuntimeException('The HTTP dispatch completed without a response.');
-            }
-            if ($streamChunks !== []) {
-                $decoded = self::decodeObject($response, 64);
-                $existingChunks = is_array($decoded['chunks'] ?? null)
-                    ? array_values(array_filter($decoded['chunks'], is_string(...)))
-                    : [];
-                $decoded['chunks'] = [...$existingChunks, ...$streamChunks];
-                $response = json_encode($decoded, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-            }
-            return $response;
-        }
-
-        /**
          * @param string|array<string, list<string>> $headers
          * @param string|array<string, mixed> $context
          * @param array<string, scalar|null>|null $server

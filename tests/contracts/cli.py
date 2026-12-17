@@ -170,7 +170,7 @@ def runtime_clients_keep_credentials_out_of_exception_traces(context):
     # query), the headers or the body there, nor the Redis, NATS and PDO pool
     # constructors their passwords and tokens. #848: an exception a handler
     # creates must not carry the headers, cookies, query and body of the
-    # request (HTTP, native and embedded dispatch) or a WebSocket payload in
+    # request (embedder and native dispatch) or a WebSocket payload in
     # the runtime frames that dispatched it.
     code, stdout, stderr = run_pam([fixture("sensitive-trace.php")])
     ensure(code == 0, "exit %d stdout=%s stderr=%s" % (code, text(stdout), text(stderr)))

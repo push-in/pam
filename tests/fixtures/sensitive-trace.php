@@ -160,9 +160,6 @@ $cases['server-handler-native'] = $dispatch(Pam\Internal\Runtime::beginHttpDispa
         'PAM_TRACEPARENT' => '',
     ],
 ]);
-$cases['embedded-dispatch'] = $dispatch(Pam\Internal\Runtime::dispatchHttp(...), [
-    'POST', $inboundTarget, json_encode($inboundHeaders, JSON_THROW_ON_ERROR), $inboundBody,
-]);
 Pam\Internal\Runtime::onServerEvent(
     'connection',
     static function (Pam\WS\Socket $socket, #[SensitiveParameter] array $context) use (&$created): void {
@@ -214,7 +211,6 @@ $expected = [
     [Pam\Http\Response::class, 'json', ['data']],
     [Pam\Http\Response::class, 'validateHeaderValue', ['value']],
     [Pam\Internal\Runtime::class, 'beginHttpDispatch', ['target', 'headers', 'body', 'context', 'server']],
-    [Pam\Internal\Runtime::class, 'dispatchHttp', ['target', 'headersJson', 'body', 'contextJson']],
     [Pam\Internal\Runtime::class, 'executeHttp', ['target', 'headers', 'body', 'context', 'server']],
     [Pam\Internal\Runtime::class, 'dispatchPsr', ['target', 'headers', 'body', 'query', 'cookies', 'parsedBody', 'uploads']],
     [Pam\Internal\Runtime::class, 'splitTarget', ['target']],

@@ -1,7 +1,7 @@
 - **Security:** an exception a handler creates no longer carries the incoming request in the trace
   arguments of the runtime frames that dispatched it: the `Authorization` and `Cookie` headers, the
-  query string, the body and the prebuilt `$_SERVER` of an HTTP request (native server, embedded
-  `Runtime::dispatchHttp()` and PSR-15 dispatch), and the payload of a WebSocket event. Error
+  query string, the body and the prebuilt `$_SERVER` of an HTTP request (native server, embedders'
+  `Runtime::beginHttpDispatch()` and PSR-15 dispatch), and the payload of a WebSocket event. Error
   reporters that export frame arguments (Sentry's `vars`) sent them out. `#[\SensitiveParameter]`
   also covers the headers, query and body given to `Pam\Http\Request`, the headers and body of a
   `Pam\Http\ClientResponse`, and the header values, cookie value and JSON data given to
