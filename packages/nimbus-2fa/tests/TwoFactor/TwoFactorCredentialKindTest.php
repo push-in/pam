@@ -210,7 +210,8 @@ final class TwoFactorCredentialKindTest extends TestCase
     /** A rollback cannot turn a restore key into a passkey for a later migrate (#531, QA). */
     public function testRollingBackTheKindMigrationDeletesRestoreKeys(): void
     {
-        $this->open(TwoFactorTestDatabase::create());
+        // Without the 0.8.8 migration, so the kind migration is the last one to roll back.
+        $this->open(TwoFactorTestDatabase::create(lockCount: false));
         $passkeys = new Passkeys($this->store, 'Acme', 'example.test', ['https://example.test', self::APP_ORIGIN]);
         $restoreKeys = Passkeys::forRestoreKeys($this->store, 'Acme', 'example.test', [self::APP_ORIGIN]);
         $passkey = new SoftwareAuthenticator('example.test', self::APP_ORIGIN);

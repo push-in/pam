@@ -12,15 +12,17 @@ O pacote cobre o segundo passo do login:
 ## Tabelas
 
 ```php
+use Nimbus\TwoFactor\TwoFactorLockCountMigration;
 use Nimbus\TwoFactor\TwoFactorTablesMigration;
 use Nimbus\TwoFactor\WebauthnCredentialKindMigration;
 
 $migrations->publish('create_two_factor_tables', TwoFactorTablesMigration::class);
 $migrations->publish('add_webauthn_credential_kind', WebauthnCredentialKindMigration::class);
+$migrations->publish('add_two_factor_lock_count', TwoFactorLockCountMigration::class);
 $migrations->migrate();
 ```
 
-Cria `two_factor_credentials`, `two_factor_challenges` e `webauthn_credentials`. A segunda migration (0.8.5) acrescenta `webauthn_credentials.kind`: `passkey` ou `restore` (veja a seção "Chaves de restauração (Android)", abaixo). Quem vem da 0.8 publica só ela e roda `migrate()`: as linhas que já existem ficam `passkey` e continuam valendo. Ela é necessária para usar chaves de restauração e recomendada para o resto. Sem ela, as passkeys (login e segundo fator) funcionam como na 0.8.4.
+Cria `two_factor_credentials`, `two_factor_challenges` e `webauthn_credentials`. A segunda migration (0.8.5) acrescenta `webauthn_credentials.kind`: `passkey` ou `restore` (veja a seção "Chaves de restauração (Android)", abaixo). Quem vem da 0.8 publica só ela e roda `migrate()`: as linhas que já existem ficam `passkey` e continuam valendo. Ela é necessária para usar chaves de restauração e recomendada para o resto. Sem ela, as passkeys (login e segundo fator) funcionam como na 0.8.4. A terceira (0.8.8) acrescenta `two_factor_credentials.lock_count`, que faz cada bloqueio seguido durar mais (veja "Regras de segurança"). Quem vem da 0.8.7 publica só ela e roda `migrate()`. Sem ela, todo bloqueio dura 15 minutos, como na 0.8.7.
 
 ## Montagem
 
@@ -172,7 +174,9 @@ await fetch(`/auth/two-factor/passkeys/${id}`, {
 - Cada código é aceito uma vez: o passo de tempo aceito fica gravado e a atualização é condicional (`totp_last_step < passo`), então dois workers não aceitam o mesmo código. Um código de passo anterior ao último aceito também é recusado.
 - A comparação dos códigos é em tempo constante (`hash_equals`), com tolerância de um passo (30 s) para cada lado.
 - Os códigos de recuperação têm 80 bits aleatórios (`XXXX-XXXX-XXXX-XXXX`); só o SHA-256 fica no banco, e o uso é compare-and-swap.
-- Dez códigos errados seguidos bloqueiam o sujeito por 15 minutos em todos os workers (contador no banco). Cada desafio de login aceita 5 tentativas e vence em 5 minutos. Cada tentativa é contada antes de o código ser conferido, então requisições simultâneas não conferem mais códigos do que esses limites.
+- Dez códigos errados seguidos (TOTP ou de recuperação) bloqueiam o sujeito em todos os workers (contador no banco). O primeiro bloqueio dura 15 minutos, e cada bloqueio seguido dura o dobro do anterior (30 minutos, 1 hora...), até 24 horas (`lockSeconds`, `maxLockSeconds`). Só um código certo encerra a série. Assim, quem tem a senha consegue conferir no máximo 70 códigos no primeiro dia e 10 por dia depois disso (cerca de 1% de chance em um ano, com a tolerância padrão de um passo), em vez de 960 por dia, todo dia. Durante o bloqueio, as passkeys continuam entrando.
+- Um bloqueio quer dizer que alguém que tem a senha está chutando códigos. O callback `onLocked(string $subject, int $lockedUntil, int $lockCount)` do `TwoFactor` roda uma vez por bloqueio, depois de gravado, para o app avisar o dono (que deve trocar a senha). As exceções dele não são capturadas. O README do pacote mostra como registrar o seu `TwoFactor` com ele.
+- Cada desafio de login aceita 5 tentativas e vence em 5 minutos. Cada tentativa é contada antes de o código ser conferido, então requisições simultâneas não conferem mais códigos do que esses limites.
 - Um código certo zera o contador e encerra o bloqueio. Isso cobre a corrida em que o código certo usa a última tentativa enquanto um errado simultâneo, sem tentativa, bloqueia o sujeito: quem acabou de entrar não fica bloqueado. Durante um bloqueio nenhum código é conferido, então um código certo não o encerra antes da hora.
 - Se outra requisição bloqueia o sujeito entre a checagem de bloqueio e a conferência do código, a resposta é `429`, como num bloqueio visto antes, e o desafio de login não perde a tentativa.
 - O `challenge_token` e os tokens das cerimônias de passkey têm 256 bits e só o SHA-256 fica no banco; cada um é de uso único (quem apaga a linha é quem emite os tokens).
