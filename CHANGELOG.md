@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.2.40 - 2026-12-17
+
+- **Security:** a request's `Proxy` header no longer becomes
+  `$_SERVER['HTTP_PROXY']` (httpoxy, CVE-2016-5385). Some HTTP clients and
+  libraries read `HTTP_PROXY` as the operator's proxy setting, so a client
+  could pick where the application's outgoing requests, and the credentials
+  they carry, were sent. Guzzle before 7.19.1 and 8.8.1
+  (GHSA-jxpx-53gf-mvvw) does this when `PHP_SAPI` is `cli`, which is the case
+  for `pam artisan`, `pam start artisan` and Laravel Octane workers
+  (`PAM_CLI_MODE`); update Guzzle as well. As in Apache, nginx and Go's CGI
+  fixes, the header stays out of `$_SERVER`, in the native server and in the
+  embedder entry points. `Pam\Http\Request::getHeader('proxy')`, Nimbus and
+  PAM's PSR-7 requests still see it; Laravel and Symfony requests, built from
+  `$_SERVER`, no longer see it either, as behind nginx or Apache with the
+  httpoxy fix. The `HTTP_PROXY` environment variable (`getenv()`) is
+  unchanged.
+- **Fixed:** `pam self-update` updates the installation that runs it. An
+  installation made with `PAM_INSTALL_DIR` and `PAM_BIN_DIR` (as in
+  `docs/production.md`) and updated from a shell that no longer exported them
+  got a second copy under `~/.local`, printed "PAM update complete", and its
+  `pam` kept the old release, so `pam self-update --check` kept offering the same
+  version. The update now passes the running release's directory and the `pam`
+  link on `PATH` that runs it to the installer; exported variables still win. It
+  fails before downloading when those directories are not writable, and fails
+  instead of printing "complete" when the `pam` that ran it still runs the old
+  release. Installations under a prefix updated by 2.2.39 or earlier: run the
+  installer once with `PAM_INSTALL_DIR` and `PAM_BIN_DIR` to reach this release,
+  and remove the stray `~/.local/share/pam/v*` copies and `~/.local/bin/pam` link.
+
 ## 2.2.39 - 2026-12-15
 
 - **Security:** the OPcache file cache of one-shot runs is used only in a cache

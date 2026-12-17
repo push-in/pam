@@ -45,6 +45,7 @@ de correções em [`SECURITY.md`](../SECURITY.md).
 | Corpo de requisição | `maxBodyBytes` 2 MiB. Até `memory_limit / 4` de corpos ao mesmo tempo por worker | `maxBodyBytes`, `maxInflightBodyBytes`, `PAM_MAX_INFLIGHT_BODY_BYTES` |
 | Headers | 100 headers, 32 KiB, 10 s para ler | `maxHeaders`, `maxHeaderBytes`, `headerReadTimeoutMs` |
 | Headers com `_` no nome | Ficam fora de `$_SERVER` (não sobrescrevem `HTTP_X_FORWARDED_FOR` e afins). Continuam na lista de headers da requisição | — |
+| Header `Proxy` | Fica fora de `$_SERVER` (httpoxy, CVE-2016-5385): não vira `HTTP_PROXY`, que os clientes HTTP leem como o proxy do operador. Continua na lista de headers da requisição, e a variável de ambiente `HTTP_PROXY` (`getenv()`) não muda | — |
 | Cache de nomes de header | Lista fixa de headers comuns; nomes inventados pelo cliente não ocupam o cache | — |
 | Conexões por worker | Limite do `ulimit -n` menos 256. Acima disso o worker para de aceitar e a conexão espera na fila do kernel | `maxConnections` |
 | `/metrics` | Só loopback sem headers de proxy, ou bearer | `metricsToken`, `metricsPublic` |

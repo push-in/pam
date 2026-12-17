@@ -1,0 +1,19 @@
+# The Proxy header stays out of $_SERVER; other headers, including the
+# similarly named Proxy-Authorization, still map to HTTP_*.
+GET /
+request-header Proxy: http://127.0.0.1:1
+request-header X-Forwarded-For: 203.0.113.9
+request-header Proxy-Authorization: Basic dGVzdDp0ZXN0
+status 200
+body {"serverHasProxy":false,"header":"http:\/\/127.0.0.1:1","env":"http:\/\/operator.example:3128","forwardedFor":"203.0.113.9","proxyAuthorization":"Basic dGVzdDp0ZXN0"}
+
+# Any case of the name.
+GET /
+request-header PROXY: http://127.0.0.1:2
+status 200
+body {"serverHasProxy":false,"header":"http:\/\/127.0.0.1:2","env":"http:\/\/operator.example:3128","forwardedFor":null,"proxyAuthorization":null}
+
+# Without the header.
+GET /
+status 200
+body {"serverHasProxy":false,"header":null,"env":"http:\/\/operator.example:3128","forwardedFor":null,"proxyAuthorization":null}
