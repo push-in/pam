@@ -32,28 +32,47 @@ def connect(port, ctx=None, session=None, timeout=10):
     return (ctx or context(["http/1.1"])).wrap_socket(raw, server_hostname="localhost", session=session)
 
 
+class Responses:
+    """Reads the HTTP/1.1 responses (Content-Length bodies) of one connection
+    in order. Bytes past one response are the start of the next: pipelined
+    responses can share a TLS record, since a helper thread (PAM_TLS_THREADS)
+    encrypts whatever the worker wrote by the time it reads, and the worker
+    answers a pipeline without waiting."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.data = bytearray()
+
+    def _more(self, what):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise EOFError("closed " + what)
+        self.data += chunk
+
+    def read(self):
+        """Returns (status, body) of the next response."""
+        while b"\r\n\r\n" not in self.data:
+            self._more("before the response head")
+        end = self.data.index(b"\r\n\r\n")
+        head = bytes(self.data[:end])
+        del self.data[: end + 4]
+        lines = head.decode("latin-1").split("\r\n")
+        status = int(lines[0].split()[1])
+        length = 0
+        for line in lines[1:]:
+            name, _, value = line.partition(":")
+            if name.strip().lower() == "content-length":
+                length = int(value.strip())
+        while len(self.data) < length:
+            self._more("in the body")
+        body = bytes(self.data[:length])
+        del self.data[:length]
+        return status, body
+
+
 def read_response(sock):
     """Reads one HTTP/1.1 response with a Content-Length body; returns (status, body)."""
-    data = b""
-    while b"\r\n\r\n" not in data:
-        chunk = sock.recv(65536)
-        if not chunk:
-            raise EOFError("closed before the response head")
-        data += chunk
-    head, body = data.split(b"\r\n\r\n", 1)
-    lines = head.decode("latin-1").split("\r\n")
-    status = int(lines[0].split()[1])
-    length = 0
-    for line in lines[1:]:
-        name, _, value = line.partition(":")
-        if name.strip().lower() == "content-length":
-            length = int(value.strip())
-    while len(body) < length:
-        chunk = sock.recv(min(1 << 20, length - len(body)))
-        if not chunk:
-            raise EOFError("closed in the body")
-        body += chunk
-    return status, body
+    return Responses(sock).read()
 
 
 def request(port, path="/text", method="GET", body=b"", ctx=None, session=None, close=True):
@@ -205,10 +224,13 @@ def upload(args):
 def pipeline(args):
     s = connect(args.port)
     s.sendall(b"GET /text HTTP/1.1\r\nHost: x\r\n\r\nGET /json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-    first = read_response(s)
-    second = read_response(s)
+    responses = Responses(s)
+    first = responses.read()
+    second = responses.read()
     assert first == (200, b"hello world"), first
     assert second[0] == 200 and b'"ok":true' in second[1], second
+    # Connection: close on the second request: nothing follows its response
+    assert responses.data == b"" and s.recv(1) == b"", responses.data[:80]
     s.close()
 
 
