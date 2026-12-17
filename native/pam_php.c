@@ -8,12 +8,15 @@
 #include <ext/standard/url.h>
 #include <ext/date/php_date.h>
 #include <ext/standard/info.h>
+#include <ext/standard/file.h>
 #include <main/php_ini.h>
 #include <Zend/zend_extensions.h>
 
 #include "pam.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -761,6 +764,43 @@ static void pam_log_message(const char *message, int syslog_type)
 }
 #endif
 
+/*
+ * php_cli.c's sapi_cli_ub_write: a write to stdout that fails (a closed pipe,
+ * `| head -c1`, fclose(STDOUT)) sets the exit status to 255 before aborting
+ * the script. The embed SAPI aborted with status 0 (a script exited 0, `-r`
+ * 70) and, with ignore_user_abort, retried the failed write forever (#842).
+ */
+static size_t pam_cli_ub_write(const char *str, size_t str_length)
+{
+    const char *ptr = str;
+    size_t remaining = str_length;
+
+    while (remaining > 0) {
+        ssize_t written = write(STDOUT_FILENO, ptr, remaining);
+        if (written > 0) {
+            ptr += written;
+            remaining -= (size_t) written;
+            continue;
+        }
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            /* a non-blocking stdout: wait default_socket_timeout, as php-cli */
+            struct pollfd ready = {.fd = STDOUT_FILENO, .events = POLLOUT};
+            zend_long timeout = FG(default_socket_timeout);
+            int seconds = timeout < 0 || timeout > INT_MAX / 1000 ? -1 : (int) timeout;
+            if (poll(&ready, 1, seconds < 0 ? -1 : seconds * 1000) > 0) {
+                continue;
+            }
+        }
+        EG(exit_status) = 255;
+        php_handle_aborted_connection();
+        break;
+    }
+    return (size_t) (ptr - str);
+}
+
 static int pam_embed_init(int argc, char **argv)
 {
     static const char defaults[] =
@@ -797,6 +837,7 @@ static int pam_embed_init(int argc, char **argv)
     pam_ini_entries[defaults_length + overrides_length] = '\0';
     php_embed_module.ini_entries = pam_ini_entries;
     php_embed_module.ini_defaults = pam_ini_defaults;
+    php_embed_module.ub_write = pam_cli_ub_write;
 #ifndef PHP_WIN32
     php_embed_module.log_message = pam_log_message;
 #endif

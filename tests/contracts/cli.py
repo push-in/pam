@@ -621,6 +621,40 @@ def inline_code_reports_uncaught_errors_like_php_cli(context):
                        % (code_text, text(reference.stderr)))
 
 
+def _status_after_stdout_closes(command, timeout=60):
+    """Exit status of `command | head -c1`: the reader takes one byte and closes the pipe."""
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        process.stdout.read(1)
+        process.stdout.close()
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise AssertionError("%r kept running after its stdout closed" % (command,))
+
+
+@test
+def a_failed_stdout_write_exits_255_like_php_cli(context):
+    """A closed stdout aborted the script with 0 (file) or 70 (-r) instead of php-cli's 255 (#842)."""
+    directory = _temp_dir(context, "stdout-closed")
+    os.makedirs(directory)
+    loop = "while (true) { echo str_repeat('x', 65536); }"
+    script = os.path.join(directory, "loop.php")
+    _write(script, "<?php " + loop)
+    # ignore_user_abort: php-cli goes on after the failed write; the embed SAPI retried it forever.
+    ignored = os.path.join(directory, "ignored.php")
+    _write(ignored, "<?php ignore_user_abort(true); echo str_repeat('x', 1 << 20); fwrite(STDERR, 'after'); exit(3);")
+    php = shutil.which("php")
+    for arguments, expected in (([script], 255), (["-r", loop], 255), ([ignored], 3)):
+        status = _status_after_stdout_closes([lib.BIN, "-n"] + arguments)
+        eq(status, expected, "pam %s | head -c1" % " ".join(arguments))
+        if php is not None:
+            eq(status, _status_after_stdout_closes([php, "-n"] + arguments), "php-cli %s | head -c1"
+               % " ".join(arguments))
+
+
 @test
 def executes_a_php_script_from_stdin_like_php_cli(context):
     # PHPUnit process isolation runs `php -d ... ` and pipes the job on stdin.
