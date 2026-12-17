@@ -62,7 +62,7 @@ namespace Pam\Http {
             }
         }
 
-        /** @param array<array-key, string|list<string>> $headers */
+        /** @param array<string, string|list<string>> $headers */
         public function get(
             string $url,
             array $headers = [],
@@ -71,7 +71,7 @@ namespace Pam\Http {
             return $this->request('GET', $url, $headers, cancellation: $cancellation);
         }
 
-        /** @param array<array-key, string|list<string>> $headers */
+        /** @param array<string, string|list<string>> $headers */
         public function post(
             string $url,
             string $body = '',
@@ -81,7 +81,7 @@ namespace Pam\Http {
             return $this->request('POST', $url, $headers, $body, $cancellation);
         }
 
-        /** @param array<array-key, string|list<string>> $headers */
+        /** @param array<string, string|list<string>> $headers */
         public function request(
             string $method,
             string $url,
@@ -93,13 +93,7 @@ namespace Pam\Http {
             if (!preg_match('/^[A-Z!#$%&\'*+.^_`|~-]+$/D', $method)) {
                 throw new \InvalidArgumentException('HTTP method is invalid.');
             }
-            // A curl-style line (['Authorization: Bearer t'], or $headers[] = '…' on a keyed array)
-            // would go out as "0: Authorization: …", a header the cross-host redirect check cannot
-            // recognise, so the secret would follow the redirect. Such a line gets key 0 (the
-            // first index PHP assigns when no int key exists); no real header is named "0".
-            if (array_key_exists(0, $headers)) {
-                throw new \InvalidArgumentException("HTTP headers must be keyed by name, not a list of 'Name: value' lines.");
-            }
+            self::refuseIntKeys($headers);
             $deadline = microtime(true) + $this->timeout;
             $redirects = 0;
             do {
@@ -115,7 +109,7 @@ namespace Pam\Http {
                 $nextUrl = self::resolveUrl($url, $location);
                 if (parse_url($url, PHP_URL_HOST) !== parse_url($nextUrl, PHP_URL_HOST)) {
                     foreach (array_keys($headers) as $name) {
-                        if (strtolower((string) $name) === 'authorization') {
+                        if (strtolower($name) === 'authorization') {
                             unset($headers[$name]);
                         }
                     }
@@ -129,7 +123,7 @@ namespace Pam\Http {
             } while (true);
         }
 
-        /** @param array<array-key, string|list<string>> $headers */
+        /** @param array<string, string|list<string>> $headers */
         private function send(
             string $method,
             string $url,
@@ -250,6 +244,24 @@ namespace Pam\Http {
         }
 
         /**
+         * Names are string keys. An int key is either a curl-style line (['Authorization: Bearer t'],
+         * or $headers[] = '…' appended to a keyed array, which takes the next free int index) or a
+         * numeric name such as '123' (PHP stores it as an int). The two cannot be told apart, and a
+         * line sent as "124: Authorization: …" would escape the cross-host redirect check, so every
+         * int key is refused before anything reaches the network (board #816).
+         *
+         * @param array<array-key, mixed> $headers
+         */
+        private static function refuseIntKeys(array $headers): void
+        {
+            foreach (array_keys($headers) as $name) {
+                if (is_int($name)) {
+                    throw new \InvalidArgumentException("HTTP headers must be keyed by name, not a list of 'Name: value' lines; numeric header names are not supported.");
+                }
+            }
+        }
+
+        /**
          * @param array<array-key, mixed> $headers
          * @return array<string, list<string>>
          */
@@ -258,8 +270,10 @@ namespace Pam\Http {
             /** @var array<string, list<string>> $result */
             $result = [];
             foreach ($headers as $name => $values) {
-                // PHP stores a numeric name ("123", a valid token) as an int key.
-                $name = strtolower((string) $name);
+                if (!is_string($name)) {
+                    throw new \InvalidArgumentException('HTTP header names must be strings.');
+                }
+                $name = strtolower($name);
                 if (!preg_match('/^[a-z0-9!#$%&\'*+.^_`|~-]+$/D', $name)) {
                     throw new \InvalidArgumentException('HTTP header name is invalid.');
                 }

@@ -25,8 +25,9 @@ operações respeitam o menor valor entre seu timeout e o deadline da requisiç�
 
 Os cabeçalhos do `Client` vão num array indexado pelo nome
 (`['Authorization' => 'Bearer …']`). Uma lista de linhas ao estilo do curl
-(`['Authorization: Bearer …']`) dá `InvalidArgumentException` antes da conexão. Num
-redirect para outro host, o cliente tira o `Authorization`.
+(`['Authorization: Bearer …']`), uma linha acrescentada com `$headers[] = '…'` ou um nome
+numérico (`['123' => 'x']`) dão `InvalidArgumentException` antes da conexão. Num redirect
+para outro host, o cliente tira o `Authorization`.
 
 ## Streams e backpressure
 

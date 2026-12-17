@@ -32,7 +32,7 @@ final class HttpClientSecurityTest extends TestCase
         self::assertSame(2, $rejected);
     }
 
-    public function testNumericHeaderNamesAreSent(): void
+    public function testNumericResponseHeaderNamesAreRead(): void
     {
         // "123" is a valid token, but PHP stores the key as an int (board #674).
         $server = <<<'PHP'
@@ -51,7 +51,7 @@ final class HttpClientSecurityTest extends TestCase
         try {
             $address = trim((string) fgets($pipes[1]));
             self::assertMatchesRegularExpression('/^127\.0\.0\.1:\d+$/D', $address);
-            $response = (new Client(timeout: 10.0))->get("http://{$address}/", ['123' => 'num', 'X-Other' => 'yes']);
+            $response = (new Client(timeout: 10.0))->get("http://{$address}/", ['X-Other' => 'yes']);
         } finally {
             foreach ($pipes as $pipe) {
                 fclose($pipe);
@@ -60,29 +60,42 @@ final class HttpClientSecurityTest extends TestCase
         }
 
         self::assertSame(200, $response->status);
-        self::assertStringContainsString("\r\n123: num\r\n", $response->body);
         self::assertStringContainsString("\r\nx-other: yes\r\n", $response->body);
         self::assertSame('back', $response->header('123'));
     }
 
     public function testCurlStyleHeaderLinesAreRejectedBeforeConnecting(): void
     {
-        // Sent as "0: Authorization: …", the secret would survive a cross-host redirect (board #816).
+        // Sent as "0: Authorization: …" (or "124: …" after a numeric name), the secret would
+        // survive a cross-host redirect (board #816).
         $appended = ['Accept' => 'text/plain'];
         $appended[] = 'Authorization: Bearer t';
+        $afterNumeric = ['123' => 'x'];
+        $afterNumeric[] = 'Authorization: Bearer t';
         $client = new Client(timeout: 0.1);
         $rejected = 0;
-        foreach ([['Authorization: Bearer t'], ['Accept: text/plain', 'Authorization: Bearer t'], $appended, ['0' => 'x']] as $headers) {
+        foreach ([
+            ['Authorization: Bearer t'],
+            ['Accept: text/plain', 'Authorization: Bearer t'],
+            $appended,
+            $afterNumeric,
+            ['0' => 'x'],
+            ['123' => 'x'],
+        ] as $headers) {
             try {
                 // Nothing listens on port 9: connecting first would fail with a RuntimeException.
+                // @phpstan-ignore argument.type (the int keys under test are what the type forbids)
                 $client->get('http://127.0.0.1:9/', $headers);
                 self::fail('A list of header lines was accepted: ' . json_encode($headers));
             } catch (\InvalidArgumentException $invalid) {
-                self::assertSame("HTTP headers must be keyed by name, not a list of 'Name: value' lines.", $invalid->getMessage());
+                self::assertSame(
+                    "HTTP headers must be keyed by name, not a list of 'Name: value' lines; numeric header names are not supported.",
+                    $invalid->getMessage(),
+                );
                 ++$rejected;
             }
         }
-        self::assertSame(4, $rejected);
+        self::assertSame(6, $rejected);
     }
 
     public function testCrossHostRedirectDropsAuthorization(): void
@@ -119,7 +132,7 @@ final class HttpClientSecurityTest extends TestCase
             self::assertStringStartsWith('127.0.0.1:', $hostA);
             $response = (new Client(timeout: 10.0))->get(
                 "http://{$hostA}/start",
-                ['Authorization' => 'Bearer t', '123' => 'num'],
+                ['Authorization' => 'Bearer t', 'X-Other' => 'yes'],
             );
             $headA = stream_get_contents($processes[1][1][2]);
         } finally {
@@ -136,7 +149,7 @@ final class HttpClientSecurityTest extends TestCase
         self::assertStringStartsWith("GET /landing HTTP/1.1\r\n", $response->body);
         self::assertStringNotContainsStringIgnoringCase('authorization', $response->body);
         self::assertStringNotContainsString('Bearer t', $response->body);
-        self::assertStringContainsString("\r\n123: num\r\n", $response->body);
+        self::assertStringContainsString("\r\nx-other: yes\r\n", $response->body);
     }
 
     /**
