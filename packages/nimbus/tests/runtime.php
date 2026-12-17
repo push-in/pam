@@ -40,15 +40,22 @@ namespace Pam\Contracts\Transport {
 }
 
 namespace Pam\Observability {
+    /** Writes one JSON record per line to the error log, like the runtime's Telemetry. */
     final class Telemetry
     {
-        /** @var list<array{level: string, message: string, context: array<string, mixed>}> what tests logged, outside the PAM runtime */
-        public static array $entries = [];
-
         /** @param array<string, mixed> $context */
         public static function log(string $level, string $message, array $context = []): void
         {
-            self::$entries[] = ['level' => $level, 'message' => $message, 'context' => $context];
+            $replace = [];
+            foreach ($context as $key => $value) {
+                if (is_scalar($value) || $value === null || $value instanceof \Stringable) {
+                    $replace['{' . $key . '}'] = (string) $value;
+                }
+            }
+            error_log(json_encode(
+                ['level' => strtolower($level), 'message' => strtr($message, $replace), 'context' => $context],
+                JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES,
+            ));
         }
     }
 }
@@ -320,11 +327,6 @@ namespace Pam\Shared {
         public const TYPE_FLOAT = 2;
         public const TYPE_STRING = 3;
 
-        public static bool $available = false;
-
-        /** Alias of $available kept for the tests that flip it under that name. */
-        public static bool $runtime = false;
-
         /** @var array<string, int> */
         private array $types = [];
 
@@ -344,9 +346,10 @@ namespace Pam\Shared {
         ) {
         }
 
+        /** As in the runtime: shared tables need PAM's native table functions. */
         public static function available(): bool
         {
-            return self::$available || self::$runtime;
+            return \function_exists('pam_native_table_open');
         }
 
         public function column(string $name, int $type, int $size = 0): bool

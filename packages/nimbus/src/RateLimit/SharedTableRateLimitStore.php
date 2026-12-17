@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\RateLimit;
 
+use Nimbus\Runtime\SharedTables;
 use Pam\Shared\Table;
 
 /**
@@ -51,7 +52,7 @@ final class SharedTableRateLimitStore implements RateLimitStore
     /** Whether the running PAM runtime offers named shared tables. */
     public static function available(): bool
     {
-        return class_exists(Table::class) && Table::available();
+        return SharedTables::available();
     }
 
     public function consume(

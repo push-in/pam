@@ -1,6 +1,9 @@
 import json
+import os
+import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -272,6 +275,58 @@ class EcosystemCompatibilityTests(unittest.TestCase):
             "RECORD_NATIVE_CANDIDATE: ${{ (inputs.native_ref != ''",
             workflow,
         )
+
+    def bind_native_candidate(self, candidate_tag: str, sdk_version: str) -> subprocess.CompletedProcess[str]:
+        """Run the step that binds dependents to the candidate, with composer stubbed."""
+        workflow = (ROOT / ".github/workflows/ecosystem-compatibility.yml").read_text(
+            encoding="utf-8"
+        )
+        step = workflow[workflow.index("name: Bind dependents to the PAM Native release candidate") :]
+        step = step[step.index("        run: |\n") + len("        run: |\n") : step.index("\n      - name: ")]
+        script = textwrap.dedent(step)
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        protocol = directory / "pam-native-candidate/packages/native/src/Protocol.php"
+        protocol.parent.mkdir(parents=True)
+        protocol.write_text(f"    public const SDK_VERSION = '{sdk_version}';\n", encoding="utf-8")
+        bin_directory = directory / "bin"
+        bin_directory.mkdir()
+        composer = bin_directory / "composer"
+        composer.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >>"$COMPOSER_LOG"\n', encoding="utf-8")
+        composer.chmod(0o755)
+        environment = {
+            **os.environ,
+            "PATH": f"{bin_directory}:{os.environ['PATH']}",
+            "CANDIDATE_TAG": candidate_tag,
+            "GITHUB_OUTPUT": str(directory / "output"),
+            "COMPOSER_LOG": str(directory / "composer.log"),
+        }
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", script],
+            cwd=directory,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        result.stdout = (directory / "output").read_text(encoding="utf-8") if (directory / "output").exists() else ""
+        return result
+
+    def test_a_native_tag_binds_the_version_it_names(self) -> None:
+        result = self.bind_native_candidate("v1.59.0", "1.58.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "version=1.59.0\n")
+
+    def test_a_native_commit_binds_the_version_its_protocol_declares(self) -> None:
+        # A PAM Native release certifies a commit of main before its tag exists (#759).
+        result = self.bind_native_candidate("2a545dc6" * 5, "1.59.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "version=1.59.0\n")
+
+    def test_a_native_commit_without_a_valid_protocol_version_fails(self) -> None:
+        result = self.bind_native_candidate("2a545dc6" * 5, "")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid PAM Native candidate version", result.stderr)
 
     def test_manual_runtime_release_certifies_the_exact_requested_tag(self) -> None:
         workflow = (ROOT / ".github/workflows/ecosystem-compatibility.yml").read_text(
