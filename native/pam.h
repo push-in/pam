@@ -19,6 +19,8 @@ enum pam_native_status {
 uint32_t pam_native_abi_version(void);
 int pam_php_init(int argc, char **argv);
 int pam_php_eval(const char *source, size_t source_length, const char *source_name);
+/* php-cli -r: uncaught exceptions and parse errors are reported, status EG(exit_status) (255). */
+int pam_php_eval_main(const char *source, size_t source_length, const char *source_name);
 int pam_php_execute_file(const char *filename, int primary);
 /* php-cli -v ('v'), -m ('m'), -i ('i') and --ini ('I') on the started engine. */
 int pam_php_cli_info(char mode);

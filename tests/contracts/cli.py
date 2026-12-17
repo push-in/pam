@@ -574,6 +574,53 @@ def executes_inline_php_with_ini_entries(context):
     eq(text(stdout), "embed|6|pam", "stdout")
 
 
+# (code, stdout, stderr fragment, status) of php-cli -r (#842): uncaught
+# throwables and parse errors go through the error handler and exit 255.
+_EVAL_FAILURES = [
+    ('throw new Exception("boom");', "",
+     "PHP Fatal error:  Uncaught Exception: boom in Command line code:1", 255),
+    ('echo "a\\n"; undefined_fn(); echo "b\\n";', "a\n",
+     "PHP Fatal error:  Uncaught Error: Call to undefined function undefined_fn() in Command line code:1", 255),
+    ('throw new Error("e");', "", "PHP Fatal error:  Uncaught Error: e in Command line code:1", 255),
+    ("syntax error here", "",
+     'PHP Parse error:  syntax error, unexpected identifier "error" in Command line code on line 1', 255),
+    ('set_exception_handler(function ($e) { echo "handler\\n"; }); throw new Exception("x");', "",
+     "PHP Fatal error:  Uncaught Exception: x in Command line code:1", 255),
+    ('register_shutdown_function(function () { echo "shutdown\\n"; }); throw new Exception("x");', "shutdown\n",
+     "PHP Fatal error:  Uncaught Exception: x in Command line code:1", 255),
+    ('trigger_error("f", E_USER_ERROR);', "", "PHP Fatal error:  f in Command line code on line 1", 255),
+    ("exit(2);", "", None, 2),
+    ("exit(0);", "", None, 0),
+    ('try { throw new Exception("caught"); } catch (Exception $e) { echo "ok\\n"; }', "ok\n", None, 0),
+]
+
+
+@test
+def inline_code_reports_uncaught_errors_like_php_cli(context):
+    """`pam -r` printed nothing and exited 0 on an uncaught exception, 70 on a parse error (#842)."""
+    php = shutil.which("php")
+    for code_text, expected_stdout, fragment, expected_status in _EVAL_FAILURES:
+        # E_DEPRECATED off: PHP 8.4+ deprecates E_USER_ERROR in trigger_error().
+        arguments = ["-n", "-d", "log_errors=1", "-d", "display_errors=0", "-d", "error_reporting=24575",
+                     "-r", code_text]
+        code, stdout, stderr = run_pam(arguments)
+        eq(code, expected_status, "status of -r %r (stderr=%s)" % (code_text, text(stderr)))
+        eq(text(stdout), expected_stdout, "stdout of -r %r (stderr=%s)" % (code_text, text(stderr)))
+        if fragment is None:
+            eq(text(stderr), "", "stderr of -r %r" % code_text)
+        else:
+            ensure(fragment in text(stderr), "stderr of -r %r: %s" % (code_text, text(stderr)))
+            eq(text(stderr).count("PHP Fatal error") + text(stderr).count("PHP Parse error"), 1,
+               "one report for -r %r: %s" % (code_text, text(stderr)))
+        if php is not None:
+            reference = subprocess.run([php] + arguments, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            eq(code, reference.returncode, "php-cli status of -r %r" % code_text)
+            eq(text(stdout), text(reference.stdout), "php-cli stdout of -r %r" % code_text)
+            if fragment is not None:
+                ensure(fragment in text(reference.stderr), "php-cli stderr of -r %r: %s"
+                       % (code_text, text(reference.stderr)))
+
+
 @test
 def executes_a_php_script_from_stdin_like_php_cli(context):
     # PHPUnit process isolation runs `php -d ... ` and pipes the job on stdin.

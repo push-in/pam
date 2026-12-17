@@ -600,7 +600,7 @@ static int run_code(const char *code, char **arguments, int argument_count)
     if (strncmp(source, "<?php", 5) == 0) {
         source += 5;
     }
-    status = pamc_runtime_eval(source, strlen(source));
+    status = pamc_runtime_eval_main(source, strlen(source));
     pamc_runtime_stop();
     return status;
 }

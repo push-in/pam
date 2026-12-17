@@ -515,6 +515,11 @@ int pamc_runtime_eval(const char *code, size_t length)
     return normalize_status(pam_php_eval(code, length, "Command line code"));
 }
 
+int pamc_runtime_eval_main(const char *code, size_t length)
+{
+    return normalize_status(pam_php_eval_main(code, length, "Command line code"));
+}
+
 char *pamc_runtime_server_config(size_t *length)
 {
     char *output = NULL;

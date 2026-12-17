@@ -1325,6 +1325,37 @@ int pam_php_eval(
 }
 
 /*
+ * `php -r`: php_cli.c runs the code with zend_eval_string_ex(..., 1), so an
+ * uncaught exception, an Error or a ParseError goes through the error handler
+ * ("PHP Fatal error:  Uncaught ...", "PHP Parse error: ...") and sets
+ * EG(exit_status) to 255. pam_php_eval leaves the exception pending (the code
+ * ran "successfully", status 0) and a parse error was a silent 70. The status
+ * is EG(exit_status) alone, as in php-cli: zend_exception_error() also returns
+ * FAILURE for the unwind of a plain exit(0).
+ */
+int pam_php_eval_main(
+    const char *source,
+    size_t source_length,
+    const char *source_name
+)
+{
+    int exit_code = PAM_SUCCESS;
+
+    if (!pam_initialized) {
+        return PAM_INITIALIZATION_FAILURE;
+    }
+
+    zend_first_try {
+        (void) zend_eval_stringl_ex(source, source_length, NULL, source_name, true);
+        exit_code = EG(exit_status);
+    } zend_catch {
+        exit_code = EG(exit_status);
+    } zend_end_try();
+
+    return exit_code;
+}
+
+/*
  * The PAM runtime prelude is required from files (so OPcache keeps its
  * opcodes), but it is part of the runtime, not of the application: the Rust
  * launcher eval'd it from strings and get_included_files() never listed it.
