@@ -623,7 +623,10 @@ static void fuzz_json_one(unsigned long long i)
 
 /* ---- access log query redaction (edge_util.c) ---- */
 
-static const char *const redact_names[] = {"token", "access_token", "code", "state", "password", "signature", "secret"};
+static const char *const redact_names[] = {"token", "access_token", "refresh_token", "id_token", "jwt", "code", "state",
+                                           "password", "secret", "client_secret", "api_key", "apikey", "key",
+                                           "signature", "sig", "x-amz-signature", "x-amz-security-token",
+                                           "x-amz-credential"};
 static const char *const plain_names[] = {"page", "q", "tokens", "mytoken", "codes", "x", ""};
 
 /* `name` with random case, percent-encoding, and the '.'/' ' spellings PHP
@@ -659,11 +662,20 @@ static void fuzz_redact_one(unsigned long long i)
     puts_(&target, chance(50) ? "/reset" : "/a/b");
     putc_(&target, '?');
     size_t params = below(8);
+    /* PHP splits pairs on '&' only: after "token=v;", a plain "page=keep" is
+     * part of the token's value and is filtered with it. */
+    bool previous_sensitive = false;
+    bool keep_may_hide = false;
     for (size_t k = 0; k < params; k++) {
         if (k > 0) {
-            putc_(&target, chance(25) ? ';' : '&');
+            bool semicolon = chance(25);
+            putc_(&target, semicolon ? ';' : '&');
+            if (semicolon && previous_sensitive) {
+                keep_may_hide = true;
+            }
         }
         bool sensitive = chance(50);
+        previous_sensitive = sensitive;
         if (sensitive) {
             const char *name = redact_names[below(sizeof redact_names / sizeof *redact_names)];
             if (chance(20)) {
@@ -701,7 +713,8 @@ static void fuzz_redact_one(unsigned long long i)
     if (!mutated) {
         CHECK(memmem(filtered.data, filtered.length, "zq9leak", 7) == NULL, "a sensitive value leaked: %.*s",
               (int) filtered.length, filtered.data);
-        CHECK(memmem(in, target.length, "keep", 4) == NULL || memmem(filtered.data, filtered.length, "keep", 4) != NULL,
+        CHECK(keep_may_hide || memmem(in, target.length, "keep", 4) == NULL
+                  || memmem(filtered.data, filtered.length, "keep", 4) != NULL,
               "a plain value was filtered");
         accepted++;
     } else {

@@ -451,8 +451,8 @@ static int hex_value(char c)
 }
 
 /* One key of a parameter name against the lowercase `names`: case-insensitive,
- * with '.' and ' ' as '_' (PHP's reading of a top-level name, applied to every
- * key so that no spelling of a name escapes). */
+ * with '.', ' ' and '[' as '_' (PHP's reading of a top-level name, applied to
+ * every key so that no spelling of a name escapes). */
 static bool filtered_key(const char *key, size_t length, const edge_strings *names)
 {
     for (size_t i = 0; i < names->count; i++) {
@@ -463,7 +463,7 @@ static bool filtered_key(const char *key, size_t length, const edge_strings *nam
         size_t j = 0;
         for (; j < length; j++) {
             char c = lower(key[j]);
-            if (c == '.' || c == ' ') {
+            if (c == '.' || c == ' ' || c == '[') {
                 c = '_';
             }
             if (c != name[j]) {
@@ -521,6 +521,11 @@ static bool filtered_parameter(const char *raw, size_t length, const edge_string
     if (filtered_key(name, top, names)) {
         return true;
     }
+    /* A '[' with no ']' after it is not an array: PHP reads the whole name
+     * with that '[' as '_' (api[key is $_GET['api_key']). */
+    if (bracket != NULL && memchr(bracket, ']', decoded - top) == NULL && filtered_key(name, decoded, names)) {
+        return true;
+    }
     for (size_t at = top; at < decoded;) {
         size_t start = at + 1;
         const char *close = memchr(name + start, ']', decoded - start);
@@ -535,6 +540,40 @@ static bool filtered_parameter(const char *raw, size_t length, const edge_string
         at = (size_t) (next - name);
     }
     return false;
+}
+
+/* A pair PHP does not filter, written with the value of any ';'-separated
+ * name=value inside it filtered too: PHP reads a=1;token=x as a = "1;token=x",
+ * but a proxy or a log reader that splits on ';' would see a token. */
+static void redact_semicolon_pairs(const char *pair, size_t length, const edge_strings *names, edge_buf *out)
+{
+    const char *end = pair + length;
+    const char *semicolon = memchr(pair, ';', length);
+    if (semicolon == NULL) {
+        edge_buf_put(out, pair, length);
+        return;
+    }
+    edge_buf_put(out, pair, (size_t) (semicolon - pair));
+    for (const char *at = semicolon + 1;;) {
+        edge_buf_char(out, ';');
+        const char *stop = memchr(at, ';', (size_t) (end - at));
+        if (stop == NULL) {
+            stop = end;
+        }
+        size_t part_length = (size_t) (stop - at);
+        const char *equals = memchr(at, '=', part_length);
+        size_t name_length = equals != NULL ? (size_t) (equals - at) : part_length;
+        if (equals != NULL && filtered_parameter(at, name_length, names)) {
+            edge_buf_put(out, at, name_length + 1);
+            edge_buf_str(out, "[FILTERED]");
+        } else {
+            edge_buf_put(out, at, part_length);
+        }
+        if (stop == end) {
+            return;
+        }
+        at = stop + 1;
+    }
 }
 
 void edge_redact_target(const char *target, size_t length, edge_query_redaction mode, const edge_strings *names,
@@ -553,10 +592,12 @@ void edge_redact_target(const char *target, size_t length, edge_query_redaction 
     edge_buf_char(out, '?');
     const char *at = question + 1;
     const char *end = target + length;
+    /* Pairs end at '&' only, as PHP reads them (arg_separator.input): the
+     * value of token=abc;tail is "abc;tail", and all of it is filtered. */
     while (at <= end) {
-        const char *stop = at;
-        while (stop < end && *stop != '&' && *stop != ';') {
-            stop++;
+        const char *stop = memchr(at, '&', (size_t) (end - at));
+        if (stop == NULL) {
+            stop = end;
         }
         size_t pair_length = (size_t) (stop - at);
         const char *equals = memchr(at, '=', pair_length);
@@ -565,12 +606,12 @@ void edge_redact_target(const char *target, size_t length, edge_query_redaction 
             edge_buf_put(out, at, name_length + 1);
             edge_buf_str(out, "[FILTERED]");
         } else {
-            edge_buf_put(out, at, pair_length);
+            redact_semicolon_pairs(at, pair_length, names, out);
         }
         if (stop == end) {
             break;
         }
-        edge_buf_char(out, *stop);
+        edge_buf_char(out, '&');
         at = stop + 1;
     }
 }
