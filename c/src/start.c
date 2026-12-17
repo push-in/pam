@@ -38,6 +38,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "php_version.h"
+#if PHP_VERSION_ID < 80500
+#error "pam start needs the PHP 8.5 engine: OPcache is part of it, never a module to load"
+#endif
+
 #include "cluster.h"
 #include "control.h"
 
@@ -2530,7 +2535,10 @@ int pamc_start_main(int argc, char **argv)
             char entry[2 * PATH_MAX];
             char directory[PATH_MAX];
             if (strcmp(opts.extensions[i], "opcache") == 0) {
-                snprintf(entry, sizeof entry, "zend_extension=opcache\n");
+                /* PHP 8.5 builds OPcache into the engine: there is no
+                 * opcache.so, and a zend_extension=opcache entry only made
+                 * every worker boot warn "Failed loading Zend extension". */
+                continue;
             } else if (pamc_static_extension(opts.extensions[i])) {
                 continue; /* linked into a static pam: already loaded */
             } else if (install_modules(opts.extensions[i]) > 0 && extension_directory(directory, sizeof directory)) {

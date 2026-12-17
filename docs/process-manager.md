@@ -216,15 +216,16 @@ retaining worker isolation and complete-generation readiness.
 PAM preserves the host PHP configuration by default. For applications whose
 extension requirements are known, repeatable `--php-extension NAME` options
 disable the host's global `conf.d` scan for workers and load only the selected
-dynamic modules. `opcache` is loaded as a Zend extension; all other names use
-PHP's normal extension loader. Names are deduplicated, limited to 64 entries
+dynamic modules. OPcache is part of the PHP 8.5 engine and always on, so it
+does not need to be listed (`opcache` is accepted and loads nothing); all other
+names use PHP's normal extension loader. Names are deduplicated, limited to 64 entries
 and 64 ASCII letters, digits, underscores or hyphens, so paths and injected INI
 directives are rejected. The main `php.ini` remains active. The selection is
 persisted by `pam up`, returned as `phpExtensions` by JSON inspection, accepted
 by `pam start` and `pam octane:start`, and declared in `pam.toml`:
 
 ```toml
-php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql", "opcache"]
+php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql"]
 ```
 
 **Which builds can isolate.** Isolation can only leave out extensions that
@@ -444,7 +445,7 @@ script = "public/index.php"
 workers = 4
 cwd = "."
 arguments = ["--port=8080"]
-php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql", "opcache"]
+php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql"]
 memory_warning_bytes = 536870912
 task_warning_count = 64
 memory_max_bytes = 805306368
@@ -467,7 +468,7 @@ kind_code = 1
 manifest_sha256 = "<64 lowercase hexadecimal characters>"
 lock_sha256 = "<64 lowercase hexadecimal characters>"
 lock_content_hash = "<32 lowercase hexadecimal characters>"
-extensions = ["iconv", "mbstring", "pdo", "pdo_mysql", "opcache"]
+extensions = ["iconv", "mbstring", "pdo", "pdo_mysql"]
 
 [applications.web]
 kind_code = 2
