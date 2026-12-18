@@ -58,23 +58,34 @@ jobs:
         run: scripts/cleanup-build-artifacts.sh
 
   octane:
+    # The released driver (push-in/pam-octane at the tag that
+    # scripts/pam-octane-checkout.sh pins) against the runtime classes of this
+    # commit: PHPStan and the tests load runtime/*.php (PAM_RUNTIME_DIR), so a
+    # runtime change that breaks the published driver fails here.
     name: Required PAM Octane
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: packages/octane
+        working-directory: .pam-octane
+    env:
+      PAM_RUNTIME_DIR: ${{ github.workspace }}/runtime
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Check out the pinned PAM Octane release
+        working-directory: ${{ github.workspace }}
+        run: scripts/pam-octane-checkout.sh
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
           tools: composer:v2
           coverage: none
-      - name: Preflight locked dependencies
+      - name: Preflight dependencies
         run: composer install --dry-run --no-interaction --prefer-dist
-      - name: Install locked dependencies
+      - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
-      - name: Verify the Octane package
+      - name: Verify the Octane package against this runtime
         run: composer verify
       - name: Remove regenerable build artifacts
         if: always()
@@ -168,11 +179,9 @@ jobs:
           composer install --working-dir=compat/composer-smoke --dry-run --no-interaction --prefer-dist
           composer install --working-dir=compat/laravel-smoke --dry-run --no-interaction --prefer-dist
           composer install --working-dir=packages/nimbus --dry-run --no-interaction --prefer-dist
-          composer install --working-dir=packages/octane --dry-run --no-interaction --prefer-dist
       - name: Install package dependencies for audit
         run: |
           composer install --working-dir=packages/nimbus --no-interaction --prefer-dist
-          composer install --working-dir=packages/octane --no-interaction --prefer-dist
       - name: Audit locked Composer dependencies
         run: |
           audit_with_retry() {
@@ -190,7 +199,7 @@ jobs:
           audit_with_retry --working-dir=compat/composer-smoke --locked --abandoned=report
           audit_with_retry --working-dir=compat/laravel-smoke --locked
           audit_with_retry --working-dir=packages/nimbus --locked
-          audit_with_retry --working-dir=packages/octane
+          # The Octane bridge is audited in its own repository, push-in/pam-octane.
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh

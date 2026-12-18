@@ -97,15 +97,17 @@ jobs:
         run: |
           composer validate --strict --working-dir=compat/composer-smoke
           composer validate --strict --working-dir=compat/laravel-smoke
-          composer validate --strict --no-check-lock --working-dir=packages/octane
+          # The released Octane bridge, pinned by scripts/pam-octane-checkout.sh.
+          scripts/pam-octane-checkout.sh
+          composer validate --strict --no-check-lock --working-dir=.pam-octane
       - name: Install locked Composer test dependencies
         run: |
           composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist --dry-run
           composer install --working-dir=compat/laravel-smoke --no-interaction --prefer-dist --dry-run
-          composer install --working-dir=packages/octane --no-interaction --prefer-dist --dry-run
+          composer install --working-dir=.pam-octane --no-interaction --prefer-dist --dry-run
           composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist
           composer install --working-dir=compat/laravel-smoke --no-interaction --prefer-dist
-          composer install --working-dir=packages/octane --no-interaction --prefer-dist
+          composer install --working-dir=.pam-octane --no-interaction --prefer-dist
       - name: Test, analyze, and build
         env:
           PAM_UPDATE_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_EVIDENCE_KEY_SHA256 }}
@@ -128,7 +130,7 @@ jobs:
           PAM_BIN="${PWD}/c/build/bin/pam" tests/e2e/run.sh
           compat/composer-smoke/vendor/bin/phpstan analyse -c compat/composer-smoke/phpstan.neon --no-progress
           compat/laravel-smoke/vendor/bin/phpstan analyse -c compat/laravel-smoke/phpstan.neon --no-progress
-          composer --working-dir=packages/octane verify
+          PAM_RUNTIME_DIR="${PWD}/runtime" composer --working-dir=.pam-octane verify
           scripts/package-release.sh validate
           ./c/build/bin/pam test compat/composer-smoke --phpunit --colors=never
           ./c/build/bin/pam test compat/composer-smoke --pest --colors=never

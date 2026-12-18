@@ -63,9 +63,11 @@ jobs:
           for package in packages/nimbus packages/http-psr packages/http-testing; do
             audit_with_retry --working-dir="${package}" --locked --abandoned=report
           done
-          # No lock committed for the Octane bridge: audit what it resolves to today.
-          composer update --working-dir=packages/octane --no-interaction --no-install --no-scripts --quiet
-          audit_with_retry --working-dir=packages/octane --locked --abandoned=report
+          # No lock committed for the Octane bridge: audit what the pinned
+          # release (scripts/pam-octane-checkout.sh) resolves to today.
+          scripts/pam-octane-checkout.sh
+          composer update --working-dir=.pam-octane --no-interaction --no-install --no-scripts --quiet
+          audit_with_retry --working-dir=.pam-octane --locked --abandoned=report
 
   fuzz:
     name: Fuzz ${{ matrix.target }}
