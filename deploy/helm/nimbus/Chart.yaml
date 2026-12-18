@@ -3,7 +3,7 @@ name: nimbus
 description: A Nimbus API on the PAM runtime, with zero-downtime rollouts, health probes, autoscaling and Prometheus metrics.
 type: application
 version: 0.1.0
-appVersion: "2.2.41"
+appVersion: "2.2.42"
 kubeVersion: ">=1.30.0-0"
 home: https://github.com/push-in/pam
 sources:

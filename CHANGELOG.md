@@ -1,6 +1,10 @@
 # Changelog
 
-## 2.2.41 - 2026-12-18
+## 2.2.42 - 2026-12-18
+
+2.2.41 was tagged but never released: its build stopped on the libcurl pin
+below. 2.2.42 is the first release with everything in this section; install it
+from 2.2.40 as usual (`pam self-update`).
 
 - **Security:** PHP 8.5.14 and 8.4.29, the security releases of 2026-12-17, in place
   of 8.5.13 and 8.4.28: the static x86_64 engine (`c/tools/build-static-php.sh`) and
@@ -56,7 +60,8 @@
   that could return the password of a different login for the same host
   (CVE-2026-8926). The third fix in that revision (CVE-2026-111951) is in the
   curl command-line tool, which PAM does not ship. The `.debian.tar.xz` is
-  pinned by the SHA-256 of jammy-security's signed Sources index.
+  pinned by the SHA-256 of jammy-security's signed Sources index, and the
+  release still fails while jammy publishes a newer curl revision than the pin.
 
 ## 2.2.40 - 2026-12-17
 
