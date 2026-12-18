@@ -1,7 +1,9 @@
 <?php
-// Regex contract of the Android PHP runtime, run by build.sh on every ABI it
-// can execute: smoke pcre.php <pinned PCRE2 version>. Prints one line per
-// check and exits 1 on the first one that fails.
+// Regex contract of the PHP runtimes that link the pinned PCRE2, run by
+// runtime-builder/android/build.sh on every ABI it can execute and by
+// runtime-builder/ios/build.sh on the macOS runtime:
+// smoke pcre.php <pinned PCRE2 version>. Prints one line per check and exits
+// 1 when one fails.
 declare(strict_types=1);
 
 $failed = false;
@@ -15,7 +17,7 @@ function check(string $name, mixed $actual, mixed $expected): void
 
 $pin = $argv[2] ?? '';
 // The pinned PCRE2 (c/tools/build-static-php.sh), not the pcre2lib of
-// php-src, and no JIT (W^X; the host turns it off anyway).
+// php-src, and no JIT (W^X on Android and iOS; the hosts turn it off anyway).
 check('PCRE_VERSION is the pin', explode(' ', PCRE_VERSION)[0], $pin);
 check('PCRE_VERSION_MAJOR.MINOR', PCRE_VERSION_MAJOR . '.' . PCRE_VERSION_MINOR, $pin);
 check('no JIT', PCRE_JIT_SUPPORT, false);

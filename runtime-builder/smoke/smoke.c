@@ -1,14 +1,16 @@
 /*
- * Runs one PHP file in the Android PHP runtime, linked statically against the
- * NDK's libc so that runtime-builder/android/build.sh can execute it on the
- * build host (x86 and x86_64) or under qemu-user (ARM): smoke <file> [args].
- * The exit status is the script's: exit()'s argument, 255 after a fatal error.
+ * Runs one PHP file in a PHP Embed runtime that runtime-builder just built:
+ * smoke <file> [args]. runtime-builder/android/build.sh links it statically
+ * against the NDK's libc, to execute it on the build host (x86 and x86_64) or
+ * under qemu-user (ARM); runtime-builder/ios/build.sh links it against the
+ * macOS libphp.dylib. The exit status is the script's: exit()'s argument, 255
+ * after a fatal error.
  */
 #include <sapi/embed/php_embed.h>
 
 #include <unistd.h>
 
-#if defined(__arm__) || defined(__aarch64__)
+#if defined(__ANDROID__) && (defined(__arm__) || defined(__aarch64__))
 /* Bionic refuses an ARM executable whose TLS segment is aligned to less than
  * 32 (arm) or 64 (arm64) bytes; the runtime's own TLS is 8-byte aligned. */
 static __thread char tls_alignment __attribute__((aligned(64), used));

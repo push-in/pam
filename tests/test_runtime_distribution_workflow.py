@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import subprocess
@@ -310,12 +311,12 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
             android,
         )
         self.assertIn('smoke_abi "${android_abi}" "${clang_prefix}" "${destination}"', android)
-        self.assertIn('"${SCRIPT_DIR}/smoke/pcre.php" "${PCRE2_PIN}"', android)
+        self.assertIn('"${PAM_ROOT}/runtime-builder/smoke/pcre.php" "${PCRE2_PIN}"', android)
         self.assertLess(
             android.index('cp "${pcre2}/lib/libpcre2-8.a"'),
             android.index('    smoke_abi "${android_abi}"'),
         )
-        contract = (ROOT / "runtime-builder/android/smoke/pcre.php").read_text(encoding="utf-8")
+        contract = (ROOT / "runtime-builder/smoke/pcre.php").read_text(encoding="utf-8")
         self.assertIn("check('PCRE_VERSION is the pin', explode(' ', PCRE_VERSION)[0], $pin);", contract)
         self.assertIn("check('no JIT', PCRE_JIT_SUPPORT, false);", contract)
         self.assertIn("{65535,}", contract)
@@ -323,6 +324,49 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertIn("--disable-shared --enable-static", pcre2)
         self.assertIn("--disable-jit --enable-unicode", pcre2)
         self.assertIn("the static PCRE2 must not compile in the JIT", pcre2)
+
+    def test_apple_runtimes_link_the_pinned_pcre2(self) -> None:
+        # Card #862: the iOS and tvOS slices and the macOS engine build the
+        # same pinned static PCRE2 as the Android runtime, never php-src's
+        # pcre2lib, and the runtime revision says the binaries changed.
+        ios = (ROOT / "runtime-builder/ios/build.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            "pcre2_pin=$(sed -n 's/^PCRE2_VERSION=//p' \"${pam_root}/c/tools/build-static-php.sh\")",
+            ios,
+        )
+        self.assertIn('"${pam_root}/c/tools/build-pcre2.sh" static "${build_root}/pcre2-${name}"', ios)
+        self.assertIn('BUILD="${host:+$(uname -m)-apple-darwin}"', ios)
+        self.assertEqual(ios.count('PCRE2_CFLAGS="-I${pcre2}/include"'), 2)
+        self.assertEqual(ios.count('PCRE2_LIBS="-L${pcre2}/lib -lpcre2-8"'), 2)
+        self.assertEqual(ios.count("--with-external-pcre --with-pcre-jit=no"), 2)
+        self.assertNotRegex(ios, r"(?<!--with-external-pcre) --with-pcre-jit=no")
+        self.assertIn("^#define (HAVE_BUNDLED_PCRE|HAVE_PCRE_JIT_SUPPORT) ", ios)
+        self.assertIn('verify_pcre2 "${install}" "iOS ${name}"', ios)
+        self.assertIn('verify_pcre2 "${install}" "macOS"', ios)
+        # iOS and tvOS: PCRE2 inside libphp.a, checked by member name.
+        self.assertIn('"${install}/lib/libphp.a" "${pcre2}/lib/libpcre2-8.a"', ios)
+        self.assertIn("grep -qx 'libpcre2_8_la-pcre2_compile.o'", ios)
+        self.assertIn("grep -qx 'pcre2_compile.o'", ios)
+        self.assertEqual(ios.count('cp "${pcre2}/include/pcre2.h" "${install}/include/php/ext/pcre/pcre2.h"'), 2)
+        # macOS: the regex contract runs in the libphp.dylib just built, and
+        # the notices take PCRE2's source.
+        self.assertIn('"${smoke}" "${pam_root}/runtime-builder/smoke/pcre.php" "${pcre2_pin}"', ios)
+        self.assertIn('cat "${pcre2}/third-party/used.txt"', ios)
+        self.assertIn('cp "${pcre2}"/third-party/sources/* "${build_root}/"', ios)
+        self.assertLess(ios.index('verify_pcre2 "${install}" "macOS"'), ios.index('"${smoke}" "${pam_root}'))
+        # build-pcre2.sh works with Apple's tools: target flags, --build and
+        # the strip flag Apple's strip knows; sources.sh hashes with shasum.
+        pcre2 = (ROOT / "c/tools/build-pcre2.sh").read_text(encoding="utf-8")
+        self.assertIn('configure_cross+=("--build=$BUILD")', pcre2)
+        self.assertIn('LDFLAGS="$TARGET_CFLAGS"', pcre2)
+        self.assertIn('"$STRIP" -S "$prefix/lib/libpcre2-8.a"', pcre2)
+        self.assertNotIn('"$STRIP" --strip-debug', pcre2)
+        sources = (ROOT / "c/tools/sources.sh").read_text(encoding="utf-8")
+        self.assertIn("shasum -a 256", sources)
+        catalog = json.loads((ROOT / "runtime/catalog.json").read_text(encoding="utf-8"))
+        for runtime_id, release in catalog["releases"].items():
+            self.assertGreaterEqual(release["runtimeRevision"], 2, runtime_id)
+            self.assertTrue(runtime_id.endswith(f"-r{release['runtimeRevision']}"), runtime_id)
 
     def test_linux_archives_hold_no_gpl_code(self) -> None:
         # Card #566: PAM is Apache-2.0. libgd without libimagequant and TIFF

@@ -111,8 +111,8 @@ for android_patch in "${SCRIPT_DIR}"/patches/*.patch; do
     patch --directory "${SOURCE}" --strip 1 < "${android_patch}"
 done
 
-# Runs smoke/pcre.php, the regex contract, in the runtime just built, on
-# every ABI this host can execute: a static NDK executable runs natively on
+# Runs runtime-builder/smoke/pcre.php, the regex contract, in the runtime just
+# built, on every ABI this host can execute: a static NDK executable runs natively on
 # an x86_64 host (x86, x86_64) or an aarch64 one (arm64-v8a), and the ARM ABIs
 # under qemu-user when qemu-arm or qemu-aarch64 is on PATH. 32-bit bionic
 # aborts in a process whose pid is above 65535 (its mutexes keep the owner in
@@ -156,9 +156,9 @@ smoke_abi() {
     "${TOOLCHAIN}/bin/${clang_prefix}${ANDROID_API}-clang" -static -O1 -fno-emulated-tls \
         -I"${include}" -I"${include}/main" -I"${include}/Zend" \
         -I"${include}/TSRM" -I"${include}/sapi/embed" \
-        "${SCRIPT_DIR}/smoke/smoke.c" -o "${smoke}" \
+        "${PAM_ROOT}/runtime-builder/smoke/smoke.c" -o "${smoke}" \
         "${destination}/lib/libphp.a" "${destination}/lib/libpcre2-8.a" -lm -ldl
-    "${runner[@]}" "${smoke}" "${SCRIPT_DIR}/smoke/pcre.php" "${PCRE2_PIN}"
+    "${runner[@]}" "${smoke}" "${PAM_ROOT}/runtime-builder/smoke/pcre.php" "${PCRE2_PIN}"
 }
 
 build_abi() {
