@@ -72,7 +72,9 @@ final class Nimbus08MovedApiRector extends AbstractRector
                 || !$this->receiverIs($call->var, self::APP, ['app'])) {
                 return null;
             }
-            return new Expression($this->staticCall('Nimbus\OpenApi\OpenApiDocs', 'register', $call));
+            // Replace the expression in place: the statement keeps its comments (`//`, `/** @var */`).
+            $node->expr = $this->staticCall('Nimbus\OpenApi\OpenApiDocs', 'register', $call);
+            return $node;
         }
         if ($node->isFirstClassCallable()) {
             return null;
