@@ -8,6 +8,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -17,7 +18,9 @@
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "pamc.h"
@@ -179,6 +182,83 @@ int pamc_server_probe_port(const pamc_server_config *config)
     (void) bind_listener(config, false, true, &error);
     return error;
 }
+
+#if defined(__linux__)
+int pamc_server_lock_port(const pamc_server_config *config, int *lock_fd)
+{
+    *lock_fd = -1;
+    struct sockaddr_un name = {.sun_family = AF_UNIX};
+    const char *host = strcmp(config->host, "localhost") == 0 ? "127.0.0.1" : config->host;
+    /* sun_path[0] == '\0': the abstract namespace, no file to clean up */
+    int length = snprintf(name.sun_path + 1, sizeof name.sun_path - 1, "pam/listen/%u/%s:%u", (unsigned) geteuid(),
+                          host, config->port);
+    if (length < 0 || (size_t) length >= sizeof name.sun_path - 1) {
+        return 0;
+    }
+    socklen_t size = (socklen_t) (offsetof(struct sockaddr_un, sun_path) + 1 + (size_t) length);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return 0;
+    }
+    if (bind(fd, (struct sockaddr *) &name, size) == 0 && listen(fd, SOMAXCONN) == 0) {
+        *lock_fd = fd;
+        return 0;
+    }
+    int error = errno;
+    close(fd);
+    if (error != EADDRINUSE) {
+        return 0;
+    }
+    /* Any user can bind an abstract name: the holder counts only when it is
+     * this user, the only one whose SO_REUSEPORT listener can join ours. A
+     * name another user took leaves the probe alone to decide. */
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return 0;
+    }
+    struct ucred holder = {.uid = (uid_t) -1};
+    socklen_t holder_size = sizeof holder;
+    bool ours = connect(fd, (struct sockaddr *) &name, size) == 0
+                && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &holder, &holder_size) == 0 && holder.uid == geteuid();
+    close(fd);
+    return ours ? EADDRINUSE : 0;
+}
+#elif defined(__APPLE__)
+int pamc_server_lock_port(const pamc_server_config *config, int *lock_fd)
+{
+    *lock_fd = -1;
+    char directory[1024];
+    size_t got = confstr(_CS_DARWIN_USER_TEMP_DIR, directory, sizeof directory);
+    if (got == 0 || got > sizeof directory) {
+        return 0;
+    }
+    const char *host = strcmp(config->host, "localhost") == 0 ? "127.0.0.1" : config->host;
+    char path[1200];
+    /* the directory ends with '/' and belongs to this user (mode 0700) */
+    int length = snprintf(path, sizeof path, "%spam-listen-%s-%u.lock", directory, host, config->port);
+    if (length < 0 || (size_t) length >= sizeof path || strchr(host, '/') != NULL) {
+        return 0;
+    }
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        return 0;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        *lock_fd = fd;
+        return 0;
+    }
+    int error = errno;
+    close(fd);
+    return error == EWOULDBLOCK ? EADDRINUSE : 0;
+}
+#else
+int pamc_server_lock_port(const pamc_server_config *config, int *lock_fd)
+{
+    (void) config;
+    *lock_fd = -1;
+    return 0;
+}
+#endif
 
 static void serve_accepted(int fd, const struct sockaddr *address, unsigned address_length)
 {

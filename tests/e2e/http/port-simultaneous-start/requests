@@ -1,0 +1,4 @@
+# The pam the runner started answers; check.sh races two more (#612).
+GET /
+status 200
+body first
