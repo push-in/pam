@@ -41,11 +41,14 @@ if **any** address is loopback, private (RFC 1918, ULA), link-local (including t
 address `169.254.169.254`), CGNAT, unspecified, multicast or reserved, and connects to the
 addresses it checked. A refusal is permanent: `Webhook destination is not a public address.`
 
-- The pin needs `CurlHttpClient` (`CURLOPT_RESOLVE`). The channel uses it when ext-curl is loaded,
-  also inside PAM, where curl blocks the worker while it delivers. With another `HttpClient` the
-  destination is still checked, but the transport resolves the host again (a DNS rebinding window).
-  With an HTTP proxy in the environment, the proxy resolves the host.
-- A decorator around `CurlHttpClient` keeps the pin only if it passes the request on whole:
+- The pin needs a transport that connects to given addresses. Inside PAM 2.2.42 and later (with
+  `pushinbr/nimbus` 0.8.20) the channel uses the PAM client, `PamHttpClient`, which passes them as
+  `Pam\Http\Client`'s `connectTo` and does not block the worker. Elsewhere, or on an older PAM, it
+  uses `CurlHttpClient` (`CURLOPT_RESOLVE`) when ext-curl is loaded. TLS still verifies the
+  certificate against the URL host. With another `HttpClient` the destination is still checked,
+  but the transport resolves the host again (a DNS rebinding window). With an HTTP proxy in the
+  environment, curl lets the proxy resolve the host.
+- A decorator around the transport keeps the pin only if it passes the request on whole:
   `Telemetry::httpClient()` of `pushinbr/nimbus-otel` does from 0.8.1 (0.8.0 dropped it). Your own
   decorator should add headers with `HttpRequest::withHeader()` rather than build a new request.
 - Failure messages do not tell a timeout from a refused connection, nor one HTTP status from

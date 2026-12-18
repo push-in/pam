@@ -7,6 +7,7 @@ namespace Nimbus\Tests\Notifications;
 use Nimbus\Notifications\Http\CurlHttpClient;
 use Nimbus\Notifications\Http\HttpResponse;
 use Nimbus\Notifications\Http\HttpTransportException;
+use Nimbus\Notifications\Http\PamHttpClient;
 use Nimbus\Notifications\NotificationDeliveryException;
 use Nimbus\Notifications\NotificationSender;
 use Nimbus\Notifications\Webhook\WebhookChannel;
@@ -139,6 +140,22 @@ final class WebhookChannelTest extends TestCase
         self::assertSame([], $this->server->requests());
         if ($dns === []) {
             self::assertSame([], $lookups, 'A host that is or reads as an IP address needs no DNS.');
+        }
+    }
+
+    #[RequiresPhpExtension('curl')]
+    public function testInsidePamTheDefaultTransportIsTheRuntimeClientWhenItPins(): void
+    {
+        // board #447: the runtime client connects to the checked addresses (connectTo) without
+        // blocking the worker, so it replaces curl. The runtime stubs of these tests are PAM's
+        // current client; on a runtime that cannot pin, PamHttpClient hands pinned requests to curl.
+        self::assertTrue(class_exists('Pam\Internal\Runtime', false));
+        self::assertTrue(PamHttpClient::pinsAddresses());
+
+        foreach ([false, true] as $allowPrivateNetworks) {
+            $channel = new WebhookChannel('secret', allowPrivateNetworks: $allowPrivateNetworks);
+            $transport = (new \ReflectionProperty(WebhookChannel::class, 'http'))->getValue($channel);
+            self::assertInstanceOf(PamHttpClient::class, $transport);
         }
     }
 

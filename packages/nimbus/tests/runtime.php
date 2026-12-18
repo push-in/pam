@@ -103,9 +103,17 @@ namespace Pam\Http {
         ) {
         }
 
-        /** @param array<string, string|list<string>> $headers */
-        public function request(string $method, string $url, array $headers = [], string $body = ''): ClientResponse
-        {
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string>|null $connectTo
+         */
+        public function request(
+            string $method,
+            string $url,
+            array $headers = [],
+            string $body = '',
+            ?array $connectTo = null,
+        ): ClientResponse {
             throw new \LogicException('The HTTP client is provided by the PAM runtime.');
         }
     }
