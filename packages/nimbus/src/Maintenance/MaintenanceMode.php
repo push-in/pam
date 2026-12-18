@@ -9,8 +9,9 @@ namespace Nimbus\Maintenance;
  * (`storage/framework/down` by default, or `NIMBUS_MAINTENANCE_FILE`).
  *
  * `current()` is meant for every request: it stats the one file at most once per
- * `$recheckSeconds` per worker and parses the JSON only when the file changed, so
- * a running worker sees `down` and `up` within a second. Writes go to a temporary
+ * `$recheckSeconds` per worker and parses the JSON only when the file changed (or
+ * while its mtime is still the current second), so a running worker sees `down`
+ * and `up` within a second. Writes go to a temporary
  * file renamed over the old one, so a worker never reads a half-written state.
  * A file that exists but cannot be parsed still means maintenance (plain 503).
  */
@@ -44,7 +45,10 @@ final class MaintenanceMode
         $this->clock = $clock ?? static fn (): float => hrtime(true) / 1e9;
     }
 
-    /** `NIMBUS_MAINTENANCE_FILE`, or `storage/framework/down` under `$root` (the working directory by default). */
+    /**
+     * `NIMBUS_MAINTENANCE_FILE`, or `storage/framework/down` under `$root`. Pass the
+     * application root (`bin/nimbus` does); the working directory is only the fallback.
+     */
     public static function fromEnvironment(?string $root = null): self
     {
         $file = getenv('NIMBUS_MAINTENANCE_FILE');
@@ -81,7 +85,10 @@ final class MaintenanceMode
         if ($signature === $this->signature) {
             return $this->state;
         }
-        $this->signature = $signature;
+        // mtime has whole seconds, and a rewrite can get the freed inode back with the
+        // same size (same `since` second, fixed-length hash): only trust the signature
+        // once the file is older than the current second, like git's racy-index rule.
+        $this->signature = $stat['mtime'] < time() ? $signature : null;
         return $this->state = $this->read();
     }
 

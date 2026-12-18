@@ -11,8 +11,11 @@
   SHA-256 of the secret is stored, the cookie carries an expiry and an HMAC, and every comparison
   uses `hash_equals`. The file is written under a temporary name and renamed into place, so a
   worker never reads half a state. Each persistent worker stats it at most once a second and
-  parses it only when it changed, so `down` and `up` reach running workers without a reload. A
-  state file that cannot be parsed still means maintenance. Guide: `docs/nimbus/manutencao.md`.
+  parses it only when it changed (or while its mtime is still the current second, since two
+  `down` in one second can produce the same inode, size and mtime), so `down` and `up` reach
+  running workers without a reload. A state file that cannot be parsed still means maintenance.
+  Register it with `MaintenanceMiddleware::fromEnvironment($root)`: `bin/nimbus` writes under the
+  application root, whatever directory the server was started from. Guide: `docs/nimbus/manutencao.md`.
 - `ProblemCode::ServiceUnavailable` (code `14`, type
   `https://pamphp.com/problems/service-unavailable/`). An exhaustive `match` over `ProblemCode`
   without a `default` arm needs the new case.

@@ -92,6 +92,7 @@ final class MaintenanceModeTest extends TestCase
 
         self::assertFalse($worker->active());
         $writer->down(new MaintenanceState(1, retryAfter: 30));
+        touch($file, time() - 5); // a file written this second is re-read on every check
         self::assertFalse($worker->active(), 'Cached until the interval passes.');
         $this->clock = 1.0;
         self::assertSame(30, $worker->current()?->retryAfter);
@@ -237,6 +238,25 @@ final class MaintenanceModeTest extends TestCase
         }
         self::assertSame([1, 60], [$mode->current()?->since, $mode->current()?->retryAfter]);
         self::assertSame([], glob($directory . '/down.*.tmp'));
+    }
+
+    public function testARewriteInTheSameSecondThatReusesTheInodeIsNotMistakenForTheCachedState(): void
+    {
+        $file = $this->root . '/storage/framework/down';
+        $writer = new MaintenanceMode($file, 0.0);
+        $worker = new MaintenanceMode($file, 0.0);
+        $since = time();
+        $old = MaintenanceState::hashSecret('old-secret-aaaaaaaa');
+        $new = MaintenanceState::hashSecret('new-secret-bbbbbbbb');
+
+        // down, a worker reads it, then up and down again: on ext4 the new file usually
+        // gets the freed inode back, with the same size and the same mtime second.
+        $writer->down(new MaintenanceState($since, secretHash: $old));
+        self::assertSame($old, $worker->current()?->secretHash);
+        $writer->up();
+        $writer->down(new MaintenanceState($since, secretHash: $new));
+
+        self::assertSame($new, $worker->current()?->secretHash, 'the worker kept the rotated-out secret');
     }
 
     public function testInvalidStatesAreRejected(): void
