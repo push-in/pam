@@ -166,6 +166,153 @@ def enforces_buffered_and_streaming_response_limits(context):
     )
 
 
+WORKER_STATE_PROBE = """<?php
+declare(strict_types=1);
+\\Pam\\Http\\Server::create(static function (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response) {
+    if ($request->path === '/memory') {
+        gc_collect_cycles();
+        return $response->json([
+            'memory' => memory_get_usage(),
+            'keys' => count($_GET) + count($_POST),
+            'opcache' => function_exists('opcache_get_status') && is_array(opcache_get_status(false)),
+        ]);
+    }
+    if ($request->getQuery('start') !== null) {
+        session_start();
+        if ($request->getQuery('close') !== null) {
+            session_write_close();
+        }
+    }
+    $wait = (int) $request->getQuery('wait', '0');
+    if ($wait > 0) {
+        \\Pam\\Async\\delay($wait / 1000);
+    }
+    // SID is deprecated since PHP 8.4: reading it raises E_DEPRECATED.
+    return $response->json(['id' => session_id(), 'sid' => defined('SID') ? @constant('SID') : null]);
+})->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
+"""
+
+
+@test
+def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(context):
+    # One worker serves many requests inside one PHP request, so state that
+    # PHP only clears in php_request_shutdown() outlives the request that made
+    # it (FrankenPHP 1.14.2, GHSA-6ch7-hcgm-ch56 and GHSA-m453-c8jm-qhv7,
+    # pam-team#869): ext/session's SID constant showed the previous client's
+    # session ID, and without OPcache every unique query or form key stayed
+    # in the request's interned strings (8 MiB per 100,000 keys).
+    port = free_port()
+    script = temporary_path("worker-state.php")
+    sessions = temporary_path("worker-state-sessions")
+    os.mkdir(sessions)
+    with open(script, "w") as handle:
+        handle.write(WORKER_STATE_PROBE)
+    context.defer(lambda: remove(script))
+    context.defer(lambda: shutil.rmtree(sessions, ignore_errors=True))
+    proc = Proc([lib.BIN, "-d", "opcache.enable=0", "-d", "opcache.enable_cli=0", "-d", "session.use_only_cookies=0",
+                 "-d", "session.save_path=" + sessions, script],
+                env={"PAM_TEST_PORT": str(port)}, log_name="worker-state")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while not _accepts(port):
+        ensure(not proc.exited() and time.monotonic() < deadline, "the probe did not start: %s" % proc.log_tail())
+        time.sleep(0.02)
+
+    def get(path):
+        response = lib.raw_request(port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path)
+        ensure(response.startswith(b"HTTP/1.1 200"), "%s: %s" % (path, short(response)))
+        return response_json(response)
+
+    opened = get("/sid?start=1")
+    ensure(opened["id"] != "", "session_start() gave no ID: %r" % opened)
+    eq(opened["sid"], "PHPSESSID=" + opened["id"], "SID of the request that started the session")
+    eq(get("/sid")["sid"] or "", "", "SID of the next request, which started no session")
+
+    # A request that suspends keeps its own SID, whatever ran meanwhile.
+    result = {}
+
+    def suspended():
+        result["value"] = get("/sid?start=1&close=1&wait=400")
+
+    waiter = threading.Thread(target=suspended)
+    waiter.start()
+    time.sleep(0.15)
+    other = get("/sid?start=1")
+    waiter.join(10)
+    ensure("value" in result, "the suspended request did not answer: %s" % proc.log_tail())
+    ensure(other["id"] not in ("", result["value"]["id"]), "two clients, two IDs: %r %r" % (other, result))
+    eq(result["value"]["sid"], "PHPSESSID=" + result["value"]["id"], "SID after the request resumed")
+    eq(get("/sid")["sid"] or "", "", "SID after both requests")
+
+    def memory(round_, body=None):
+        keys = "&".join("k%d_%d=1" % (round_, index) for index in range(500))
+        if body is None:
+            request = "GET /memory?%s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % keys
+        else:
+            request = ("POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded"
+                       "\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(keys), keys))
+        response = lib.raw_request(port, request)
+        ensure(response.startswith(b"HTTP/1.1 200"), "round %d: %s" % (round_, short(response)))
+        state = response_json(response)
+        eq(state["keys"], 500, "parsed keys in round %d" % round_)
+        eq(state["opcache"], False, "OPcache must be off for this check")
+        return state["memory"]
+
+    for form in (False, True):
+        offset = 1000 if form else 0
+        for round_ in range(10):
+            memory(offset + round_, form)
+        before = memory(offset + 10, form)
+        for round_ in range(11, 200):
+            after = memory(offset + round_, form)
+        growth = after - before
+        ensure(growth < 256 * 1024, "%s: %d bytes more after 95,000 unique keys" % ("form" if form else "query", growth))
+    proc.stop()
+
+
+PARSE_BAILOUT_PROBE = """<?php
+function retained(callable $parse, string $prefix): int
+{
+    $input = implode('&', array_map(static fn (int $i): string => $prefix . $i . '=1', range(1, 900)));
+    gc_collect_cycles();
+    $before = memory_get_usage();
+    $parse($input);
+    gc_collect_cycles();
+    return memory_get_usage() - $before;
+}
+$plain = static function (string $input): void { parse_str($input, $parsed); };
+echo 'native=', retained(static fn (string $input) => pam_native_parse_str($input), 'n'), "\\n";
+echo 'before=', retained($plain, 'b'), "\\n";
+register_shutdown_function(static function () use ($plain): void {
+    echo 'after=', retained($plain, 'a'), "\\n";
+});
+// A fatal error inside the warning's error handler unwinds through the parse.
+set_error_handler(static function (): bool { set_time_limit(1); while (true) {} });
+pam_native_parse_str(implode('&', array_map(static fn (int $i): string => 'v' . $i . '=1', range(1, 1001))));
+"""
+
+
+@test
+def native_parse_str_gives_the_engine_its_interning_back_after_a_bailout(context):
+    # pam_native_parse_str() swaps the engine's zend_string_init_interned for
+    # the call (pam-team#869). A fatal error raised while it runs (a timeout
+    # in the max_input_vars warning's error handler) must not leave the swap
+    # in place for the rest of the process: compiled code expects interned
+    # names. Without OPcache, parse_str() keeps its keys interned (memory
+    # stays allocated) and pam_native_parse_str() does not.
+    script = temporary_path("parse-bailout.php")
+    with open(script, "w") as handle:
+        handle.write(PARSE_BAILOUT_PROBE)
+    context.defer(lambda: remove(script))
+    _, stdout, stderr = lib.run_pam(["-d", "opcache.enable=0", "-d", "opcache.enable_cli=0", script], timeout=30)
+    values = dict(line.split("=", 1) for line in stdout.decode().split() if "=" in line)
+    ensure("Maximum execution time" in stdout.decode() + stderr.decode(), "no timeout: %r %r" % (stdout, stderr))
+    eq(int(values.get("native", -1)), 0, "pam_native_parse_str() kept memory: %r" % values)
+    ensure(int(values.get("before", 0)) > 0, "parse_str() kept nothing before the bailout: %r" % values)
+    # Without the engine's handler back, parse_str() would keep nothing here either.
+    ensure(int(values.get("after", 0)) > 0, "parse_str() kept nothing after the bailout: %r" % values)
+
+
 @test
 def bounds_request_bodies_held_by_php_to_the_worker_memory_limit(context):
     # Every PHP request of a worker shares one memory_limit, and a fatal
