@@ -6,4 +6,5 @@
   changes in between (DNS rebinding) cannot move the request. TLS still verifies the certificate
   against the URL host, which also stays the SNI name and the `Host` header. A name, an address
   with a port or an empty list throws `InvalidArgumentException` before connecting, and a redirect
-  to another host resolves that host.
+  to another host is not followed: the 3xx response is returned, so the server that was checked
+  cannot send the request to an address that was not.

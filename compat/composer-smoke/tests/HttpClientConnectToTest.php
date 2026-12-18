@@ -193,20 +193,35 @@ final class HttpClientConnectToTest extends TestCase
         self::assertStringStartsWith("GET /landing HTTP/1.1\r\n", $response->body);
     }
 
-    public function testARedirectToAnotherHostResolvesThatHost(): void
+    public function testARedirectToAnotherHostIsHandedBackInsteadOfFollowed(): void
     {
-        // The second host is 127.0.0.2 itself: had the pin followed the redirect, the request
-        // would have reached it. It resolves instead, and .invalid never does.
-        $port = $this->port($this->serve('tcp://127.0.0.2:0', 2));
+        // The vetted server sends the request to an address the caller never checked (as a
+        // metadata endpoint or 127.0.0.1 would be). The second server takes one connection:
+        // the probe below only gets it if the client did not.
+        $pinned = $this->port($this->serve('tcp://127.0.0.2:0', 1));
+        $other = $this->serve('tcp://127.0.0.3:0', 1);
 
-        try {
-            (new Client(timeout: 10.0))->get(
-                "http://hooks.invalid:{$port}/redirect-to/other.invalid:{$port}/landing",
-                connectTo: ['127.0.0.2'],
-            );
-            self::fail('The redirect to another host reached the pinned address.');
-        } catch (\RuntimeException $failure) {
-            self::assertStringContainsString("other.invalid:{$port}", $failure->getMessage());
+        $response = (new Client(timeout: 10.0))->get(
+            "http://hooks.invalid:{$pinned}/redirect-to/{$other}/landing",
+            connectTo: ['127.0.0.2'],
+        );
+
+        self::assertSame(302, $response->status);
+        self::assertSame("http://{$other}/landing", $response->header('location'));
+        $probe = (new Client(timeout: 10.0))->get("http://{$other}/probe");
+        self::assertStringStartsWith("GET /probe HTTP/1.1\r\n", $probe->body);
+    }
+
+    public function testARedirectToAnotherNameIsHandedBackWithoutResolvingIt(): void
+    {
+        // A trailing dot or another name is another host: no DNS lookup, no error, the 302.
+        $port = $this->port($this->serve('tcp://127.0.0.2:0', 2));
+        $client = new Client(timeout: 10.0);
+
+        foreach (["other.invalid:{$port}", "hooks.invalid.:{$port}"] as $authority) {
+            $response = $client->get("http://hooks.invalid:{$port}/redirect-to/{$authority}/landing", connectTo: ['127.0.0.2']);
+            self::assertSame(302, $response->status, $authority);
+            self::assertSame("http://{$authority}/landing", $response->header('location'));
         }
     }
 

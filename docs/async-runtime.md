@@ -43,7 +43,7 @@ entre a validação e a conexão. O TLS continua verificando o certificado pelo 
 também é o SNI e o `Host`.
 
 ```php
-$response = (new Client())->post(
+$response = (new Client(maxRedirects: 0))->post(
     'https://hooks.example.com/in',
     $payload,
     ['Content-Type' => 'application/json'],
@@ -54,8 +54,13 @@ $response = (new Client())->post(
 O cliente tenta o próximo IP quando um recusa a conexão ou o TLS, ou não responde a tempo: cada
 IP tem uma parte igual do prazo que resta (o último fica com todo o resto), então um endereço
 fora do ar não consome o `timeout` inteiro. Um nome, um IP com porta ou uma lista vazia dão
-`InvalidArgumentException` antes da conexão. Um redirect para outro host não herda os IPs: o host
-novo é resolvido. Um redirect para o mesmo host, mesmo em outra porta, continua nos mesmos IPs.
+`InvalidArgumentException` antes da conexão.
+
+Com `connectTo`, o cliente não segue redirect para outro host: devolve a resposta 3xx como
+está, igual a quando chega no `maxRedirects`. Se seguisse, o servidor que você validou poderia
+mandar o pedido para um endereço que você não validou (`169.254.169.254`, `127.0.0.1`). Um
+redirect para o mesmo host, mesmo em outra porta, é seguido e continua nos mesmos IPs. Para um
+webhook, que não deve seguir redirect nenhum, passe também `maxRedirects: 0`.
 
 ## Streams e backpressure
 

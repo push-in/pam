@@ -101,8 +101,9 @@ namespace Pam\Http {
          *     to connect to instead of resolving the URL host, tried in order until one accepts the
          *     connection, each with an even share of the time left: the addresses the caller
          *     already checked (DNS pinning, like curl's CURLOPT_RESOLVE). TLS still verifies the certificate against the URL host, which also
-         *     stays the SNI name and the Host header. A redirect to another host resolves that
-         *     host instead; one to the same host, on any port, keeps the addresses.
+         *     stays the SNI name and the Host header. A redirect to another host is not followed:
+         *     the 3xx response is returned, as when maxRedirects is reached. One to the same host,
+         *     on any port, is followed and keeps the addresses.
          */
         public function request(
             string $method,
@@ -131,15 +132,19 @@ namespace Pam\Http {
                     return $response;
                 }
                 $nextUrl = self::resolveUrl($url, $location);
+                if ($addresses !== null && self::host($url) !== self::host($nextUrl)) {
+                    // The pinned addresses were checked for the first host
+                    // only. Resolving the new one would let the server the
+                    // caller vetted send it anywhere (169.254.169.254,
+                    // 127.0.0.1), so the redirect is handed back as is, as
+                    // when maxRedirects is reached.
+                    return $response;
+                }
                 if (self::origin($url) !== self::origin($nextUrl)) {
                     // Another scheme, host or port (an https -> http downgrade
                     // included): the caller's credentials and Host were for
                     // the first origin only, as in curl >= 7.83 and Guzzle >= 7.4.5.
                     $headers = self::withoutHeaders($headers, ['authorization', 'proxy-authorization', 'cookie', 'host']);
-                }
-                if (self::host($url) !== self::host($nextUrl)) {
-                    // The pinned addresses were checked for the first host only.
-                    $addresses = null;
                 }
                 if ($response->status === 303 || ($method === 'POST' && in_array($response->status, [301, 302], true))) {
                     $method = 'GET';
