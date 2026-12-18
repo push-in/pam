@@ -6,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - 'packages/octane/**'
+      - 'scripts/pam-octane-checkout.sh'
       - 'runtime/**'
       - 'c/**'
       - 'native/**'
@@ -14,7 +14,7 @@ on:
       - '.github/workflows/octane.yml'
   pull_request:
     paths:
-      - 'packages/octane/**'
+      - 'scripts/pam-octane-checkout.sh'
       - 'runtime/**'
       - 'c/**'
       - 'native/**'
@@ -29,12 +29,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The released driver (push-in/pam-octane at the tag that
+  # scripts/pam-octane-checkout.sh pins) against the runtime of this commit.
   test:
     name: PHP ${{ matrix.php }} · Laravel ${{ matrix.laravel }}
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: packages/octane
+        working-directory: .pam-octane
+    env:
+      # PHPStan and the tests outside PAM load the runtime classes of this commit.
+      PAM_RUNTIME_DIR: ${{ github.workspace }}/runtime
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -44,13 +49,32 @@ jobs:
             laravel: '^12.0'
             testbench: '^10.0'
             phpunit: '^12.5'
+            script: verify
           - php: '8.5'
             laravel: '^13.0'
             testbench: '^11.0'
             phpunit: '^13.0'
+            script: verify
+          # The other two minors PAM supports: the tests only, as before in
+          # php-packages.yml (style and analysis stay on the 8.5 rows).
+          - php: '8.4'
+            laravel: '^13.0'
+            testbench: '^11.0'
+            phpunit: '^13.0'
+            script: test
+          - php: '8.6'
+            laravel: '^13.0'
+            testbench: '^11.0'
+            phpunit: '^13.0'
+            script: test
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Check out the pinned PAM Octane release
+        working-directory: ${{ github.workspace }}
+        run: scripts/pam-octane-checkout.sh
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: ${{ matrix.php }}
@@ -60,7 +84,7 @@ jobs:
         run: composer require --dev --dry-run --with-all-dependencies --no-interaction laravel/framework:${{ matrix.laravel }} orchestra/testbench:${{ matrix.testbench }} phpunit/phpunit:${{ matrix.phpunit }}
       - run: composer require --dev --no-update laravel/framework:${{ matrix.laravel }} orchestra/testbench:${{ matrix.testbench }} phpunit/phpunit:${{ matrix.phpunit }}
       - run: composer update --prefer-dist --no-interaction --no-progress
-      - run: composer verify
+      - run: composer ${{ matrix.script }}
       - name: Audit resolved dependencies
         run: |
           set -euo pipefail
@@ -78,6 +102,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Check out the pinned PAM Octane release
+        run: scripts/pam-octane-checkout.sh
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
@@ -86,16 +114,16 @@ jobs:
       - name: Install the C toolchain and the PHP Embed SDK
         run: .github/scripts/install-c-build-deps.sh
       - name: Preflight package dependencies
-        working-directory: packages/octane
+        working-directory: .pam-octane
         run: composer install --dry-run --no-interaction --prefer-dist
       - name: Install package dependencies
-        working-directory: packages/octane
+        working-directory: .pam-octane
         run: composer install --no-interaction --prefer-dist
       - name: Preflight Laravel fixture dependencies
-        working-directory: packages/octane/tests/Fixtures/laravel
+        working-directory: .pam-octane/tests/Fixtures/laravel
         run: composer install --dry-run --no-interaction --prefer-dist
       - name: Install Laravel fixture dependencies
-        working-directory: packages/octane/tests/Fixtures/laravel
+        working-directory: .pam-octane/tests/Fixtures/laravel
         run: composer install --no-interaction --prefer-dist
       - name: Preflight native fixture dependencies
         working-directory: compat/composer-smoke
@@ -112,10 +140,10 @@ jobs:
           # Every cluster contract again with workers forked from a booted application.
           PAM_PREFORK_BOOT=app PAM_BIN="${GITHUB_WORKSPACE}/c/build/bin/pam" tests/e2e/run.sh --filter '^(cluster|http:cluster)'
       - name: Serve Laravel through PAM Octane
-        working-directory: packages/octane/tests/Fixtures/laravel
+        working-directory: .pam-octane/tests/Fixtures/laravel
         run: |
           # 18080 is below the ephemeral port ranges: no outgoing connection can hold it.
-          ../../../../../c/build/bin/pam octane:start -- --host=127.0.0.1 --port=18080 >octane.log 2>&1 &
+          "${GITHUB_WORKSPACE}/c/build/bin/pam" octane:start -- --host=127.0.0.1 --port=18080 >octane.log 2>&1 &
           server_pid=$!
           trap 'kill -TERM "${server_pid}" 2>/dev/null || true; wait "${server_pid}" 2>/dev/null || true' EXIT
           show_logs() {

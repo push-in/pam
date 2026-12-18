@@ -3,7 +3,9 @@ name: PAM Octane readiness
 # Long-running certification of PAM as a Laravel Octane server: laravel/octane's
 # own suite, the Octane feature matrix on Laravel 12/13, an ecosystem app
 # (Livewire, Inertia, Filament, Sanctum, Horizon, Reverb) compared with
-# FrankenPHP, and the four-server benchmark. See packages/octane/READINESS.md.
+# FrankenPHP, and the four-server benchmark, with the pushinbr/pam-octane
+# release that scripts/pam-octane-checkout.sh pins. See
+# benchmarks/octane-readiness/README.md.
 
 on:
   workflow_dispatch:
@@ -15,7 +17,8 @@ on:
     - cron: '17 4 * * 1'
   pull_request:
     paths:
-      - 'packages/octane/**'
+      - 'benchmarks/octane-readiness/**'
+      - 'scripts/pam-octane-checkout.sh'
       - 'runtime/bootstrap.php'
       - 'runtime/laravel.php'
       - 'c/src/**'
@@ -39,6 +42,10 @@ jobs:
       CHROME_BIN: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Check out the pinned PAM Octane release
+        run: scripts/pam-octane-checkout.sh
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
@@ -62,7 +69,7 @@ jobs:
         with:
           node-version: '22'
       - name: Run readiness stages
-        run: packages/octane/readiness/run-local.sh ${{ github.event.inputs.stages || 'suite matrix ecosystem' }}
+        run: benchmarks/octane-readiness/run-local.sh ${{ github.event.inputs.stages || 'suite matrix ecosystem' }}
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
