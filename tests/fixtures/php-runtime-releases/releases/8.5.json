@@ -3,20 +3,20 @@
     "tags": [
         "security"
     ],
-    "date": "19 Nov 2026",
+    "date": "17 Dec 2026",
     "source": [
         {
-            "filename": "php-8.5.13.tar.gz",
-            "name": "PHP 8.5.13 (tar.gz)",
+            "filename": "php-8.5.14.tar.gz",
+            "name": "PHP 8.5.14 (tar.gz)",
             "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "date": "19 Nov 2026"
+            "date": "17 Dec 2026"
         },
         {
-            "filename": "php-8.5.13.tar.xz",
-            "name": "PHP 8.5.13 (tar.xz)",
-            "sha256": "607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f",
-            "date": "19 Nov 2026"
+            "filename": "php-8.5.14.tar.xz",
+            "name": "PHP 8.5.14 (tar.xz)",
+            "sha256": "1aa2b57cb65747377cb76c54c21780b6fb5b1906af431f8e2812e5ab3435e17e",
+            "date": "17 Dec 2026"
         }
     ],
-    "version": "8.5.13"
+    "version": "8.5.14"
 }

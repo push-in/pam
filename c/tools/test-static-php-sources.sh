@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# c/tools/build-static-php.sh and c/tools/build-gd.sh refuse an upstream
-# source whose SHA-256 is not the pinned one, a cached file included, before
-# anything is downloaded or compiled (ADR 0014). Needs neither a compiler nor
-# the network.
+# c/tools/build-static-php.sh, c/tools/build-gd.sh and c/tools/build-pcre2.sh
+# refuse an upstream source whose SHA-256 is not the pinned one, a cached file
+# included, before anything is downloaded or compiled (ADR 0014). Needs
+# neither a compiler nor the network.
 #
 # Usage: c/tools/test-static-php-sources.sh
 set -euo pipefail
@@ -55,6 +55,25 @@ output=$(PATH="$work/bin:$PATH" SRC_CACHE="$work/gdsrc" WORK="$work/gdwork" \
 grep -q "libgd2_$gd_version.orig.tar.gz does not match its pinned SHA-256" <<< "$output" ||
     fail "no SHA-256 error from build-gd.sh: $output"
 [ ! -e "$work/curl.log" ] || fail "build-gd.sh downloaded despite the mismatch: $(cat "$work/curl.log")"
+
+# And for build-pcre2.sh (the shared bundle's PCRE2), which reads its pin
+# from build-static-php.sh: the same version and hash, refused when tampered.
+pcre2_script=$here/build-pcre2.sh
+pcre2_version=$(sed -n 's/^PCRE2_VERSION=//p' "$script")
+[ -n "$pcre2_version" ] || fail "build-static-php.sh pins no PCRE2_VERSION"
+grep -q '^PCRE2_VERSION=$(sed .*build-static-php.sh")$' "$pcre2_script" ||
+    fail "build-pcre2.sh does not read PCRE2_VERSION from build-static-php.sh"
+grep -q '^PCRE2_SHA256=$(sed .*build-static-php.sh")$' "$pcre2_script" ||
+    fail "build-pcre2.sh does not read PCRE2_SHA256 from build-static-php.sh"
+mkdir -p "$work/pcre2src"
+printf 'not the PCRE2 tarball\n' > "$work/pcre2src/pcre2-$pcre2_version.tar.bz2"
+status=0
+output=$(PATH="$work/bin:$PATH" SRC_CACHE="$work/pcre2src" WORK="$work/pcre2work" \
+    bash "$pcre2_script" fetch 2>&1) || status=$?
+[ "$status" -ne 0 ] || fail "build-pcre2.sh accepted a tampered pcre2-$pcre2_version.tar.bz2"
+grep -q "pcre2-$pcre2_version.tar.bz2 does not match its pinned SHA-256 $(sed -n 's/^PCRE2_SHA256=//p' "$script")" \
+    <<< "$output" || fail "no SHA-256 error from build-pcre2.sh: $output"
+[ ! -e "$work/curl.log" ] || fail "build-pcre2.sh downloaded despite the mismatch: $(cat "$work/curl.log")"
 
 # fetch() and apply_series(), from c/tools/sources.sh, with a curl that serves
 # files from a directory and fails for any URL on the host "down".
