@@ -298,6 +298,104 @@ static PHP_FUNCTION(pam_native_reset_response)
     pam_reset_sapi_response((int) status_code);
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_set_sid, 0, 1, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, value, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_set_sid(string $value): string
+ * Replaces the value of ext/session's SID constant, if it was defined, and
+ * returns the previous value ('' when it was not defined): reading SID from
+ * PHP raises a deprecation since PHP 8.4, which applications turn into
+ * exceptions. The
+ * session extension defines SID on the first session_start() of a PHP
+ * request ("PHPSESSID=<id>" when the ID did not come from a cookie and
+ * session.use_only_cookies is 0) and keeps it until php_request_shutdown().
+ * A worker serves many logical requests inside one PHP request, so the
+ * runtime empties it after each one: the next request must not print the
+ * previous client's session ID. The value is replaced in place, as
+ * php_session_reset_id() does: the constant cannot be deleted, because the
+ * run-time caches of compiled code keep pointers to it.
+ */
+static PHP_FUNCTION(pam_native_set_sid)
+{
+    zend_string *value;
+    zval *sid;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(value)
+    ZEND_PARSE_PARAMETERS_END();
+
+    sid = zend_get_constant_str("SID", sizeof("SID") - 1);
+    if (sid == NULL || Z_TYPE_P(sid) != IS_STRING) {
+        RETURN_EMPTY_STRING();
+    }
+    if (zend_string_equals(Z_STR_P(sid), value)) {
+        RETURN_STR_COPY(value);
+    }
+    /* The constant's reference moves to the return value. */
+    RETVAL_STR(Z_STR_P(sid));
+    ZVAL_STR_COPY(sid, value);
+}
+
+/*
+ * zend_string_init_interned while pam_native_parse_str() runs: a string that
+ * is not interned. Without OPcache, the engine's handler adds every new
+ * string to the request's interned table, which is only freed by
+ * php_request_shutdown(), so the keys of every parsed query and form body
+ * accumulated for the whole life of a worker (8 MiB per 100,000 unique
+ * keys). OPcache's handler already returns a plain string for a string its
+ * shared table does not hold.
+ */
+static zend_string *ZEND_FASTCALL pam_string_init_not_interned(const char *str, size_t size, bool permanent)
+{
+    if (size == 0) {
+        return ZSTR_EMPTY_ALLOC();
+    }
+    if (size == 1) {
+        return ZSTR_CHAR((zend_uchar) *str);
+    }
+    return zend_string_init(str, size, permanent);
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_parse_str, 0, 1, IS_ARRAY, 0)
+    ZEND_ARG_TYPE_INFO(0, input, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_parse_str(string $input): array
+ * parse_str() with the same rules (the SAPI's treat_data: arg_separator.input,
+ * max_input_vars, max_input_nesting_level, the input filter), returning the
+ * variables, without interning their names. PHP runs on the loop thread
+ * only, so swapping the engine's handler for the call is not observed by
+ * another thread; a bailout (a fatal error in an error handler that
+ * treat_data's warning ran) restores it before unwinding.
+ */
+static PHP_FUNCTION(pam_native_parse_str)
+{
+    zend_string *input;
+    zend_string_init_interned_func_t previous;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(input)
+    ZEND_PARSE_PARAMETERS_END();
+
+    array_init(return_value);
+    if (ZSTR_LEN(input) == 0) {
+        return;
+    }
+    previous = zend_string_init_interned;
+    zend_string_init_interned = pam_string_init_not_interned;
+    zend_try {
+        /* treat_data takes ownership of the copy, as for parse_str(). */
+        sapi_module.treat_data(PARSE_STRING, estrndup(ZSTR_VAL(input), ZSTR_LEN(input)), return_value);
+    } zend_catch {
+        zend_string_init_interned = previous;
+        zend_bailout();
+    } zend_end_try();
+    zend_string_init_interned = previous;
+}
+
 /*
  * WebSocket commands that PHP queued outside a WebSocket event (an HTTP
  * handler emitting to a room), in the order PHP handed them over, until the
@@ -607,6 +705,8 @@ static const zend_function_entry pam_native_functions[] = {
     PHP_FE(pam_native_fiber_stack_reuses, arginfo_pam_native_fiber_stack_reuses)
     PHP_FE(pam_native_stream_fd, arginfo_pam_native_stream_fd)
     PHP_FE(pam_native_reset_response, arginfo_pam_native_reset_response)
+    PHP_FE(pam_native_set_sid, arginfo_pam_native_set_sid)
+    PHP_FE(pam_native_parse_str, arginfo_pam_native_parse_str)
     PHP_FE(pam_native_encode_http_response, arginfo_pam_native_encode_http_response)
     PHP_FE(pam_native_utc_datetime, arginfo_pam_native_utc_datetime)
     PHP_FE(pam_native_ws_outbound, arginfo_pam_native_ws_outbound)

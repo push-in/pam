@@ -44,6 +44,15 @@ function pam_native_task_flush(int $timeout_ms = 5000): int {}
 
 function pam_native_reset_response(int $status_code = 200): void {}
 
+/** Replaces the value of ext/session's SID constant, if it is defined, and returns the previous one ('' if undefined). */
+function pam_native_set_sid(string $value): string {}
+
+/**
+ * parse_str() without interning the variable names.
+ * @return array<array-key, mixed>
+ */
+function pam_native_parse_str(string $input): array {}
+
 /** @param array<string, list<string>> $headers
  * @param list<string> $chunks */
 function pam_native_encode_http_response(int $status, array $headers, string $body, array $chunks): ?string {}

@@ -577,6 +577,8 @@ namespace Pam\Internal {
         public bool $native = false;
         public string $output = '';
         public string $sessionId = '';
+        /** ext/session's SID constant while the dispatch was suspended. */
+        public string $sid = '';
         public bool $resumeSession = false;
         public ?int $outputBufferBaseLevel = null;
 
@@ -666,6 +668,8 @@ namespace Pam\Internal {
         private static ?bool $nativeEncoder = null;
 
         private static ?bool $nativeReset = null;
+        private static ?bool $nativeSid = null;
+        private static ?bool $nativeParseStr = null;
 
         /**
          * Per-request settings read from the server options once:
@@ -1520,6 +1524,7 @@ namespace Pam\Internal {
                     session_write_close();
                 }
                 session_id('');
+                self::replaceSid('');
                 // The native dispatch boundary resets the SAPI header bag and
                 // response code immediately before every logical request.
                 $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
@@ -1655,6 +1660,7 @@ namespace Pam\Internal {
             if ($dispatch->resumeSession) {
                 session_write_close();
             }
+            $dispatch->sid = self::replaceSid('');
             $dispatch->globals = [
                 '_GET' => $_GET,
                 '_POST' => $_POST,
@@ -1689,6 +1695,7 @@ namespace Pam\Internal {
             if ($dispatch->sessionId !== '') {
                 session_id($dispatch->sessionId);
             }
+            self::replaceSid($dispatch->sid);
             if ($dispatch->resumeSession && session_status() === PHP_SESSION_NONE) {
                 session_start();
             }
@@ -1744,9 +1751,45 @@ namespace Pam\Internal {
             if ($sessionStatus === PHP_SESSION_NONE && session_id() !== '') {
                 session_id('');
             }
+            self::replaceSid('');
             $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
             $_SESSION = [];
             self::resetNativeResponse();
+        }
+
+        /**
+         * Replaces the value of ext/session's SID constant and returns the
+         * previous one. The session extension defines SID on the first
+         * session_start() and keeps it until the end of the PHP request,
+         * which, in a worker, spans many logical requests: without this, a
+         * request that prints SID without starting a session shows the
+         * previous client's session ID (session.use_only_cookies=0). Only
+         * the native SAPI can change a constant; elsewhere every logical
+         * request is its own PHP request.
+         */
+        private static function replaceSid(string $value): string
+        {
+            self::$nativeSid ??= function_exists('pam_native_set_sid');
+            return self::$nativeSid ? pam_native_set_sid($value) : '';
+        }
+
+        /**
+         * parse_str(), without adding the variable names to the request's
+         * interned strings under the native SAPI. Without OPcache that table
+         * is only freed at the end of the PHP request, which a worker never
+         * reaches, so every unique query or form key stayed in memory.
+         *
+         * @return array<array-key, mixed>
+         */
+        private static function parseUrlEncoded(#[\SensitiveParameter] string $input): array
+        {
+            self::$nativeParseStr ??= function_exists('pam_native_parse_str');
+            if (self::$nativeParseStr) {
+                return pam_native_parse_str($input);
+            }
+            $parsed = [];
+            parse_str($input, $parsed);
+            return $parsed;
         }
 
         private static function mergeCapturedOutput(string $serialized, string $output): string
@@ -1948,8 +1991,7 @@ namespace Pam\Internal {
         /** @return array<string, mixed> */
         private static function parseQuery(#[\SensitiveParameter] string $queryString): array
         {
-            $parsed = [];
-            parse_str($queryString, $parsed);
+            $parsed = self::parseUrlEncoded($queryString);
             $result = [];
             foreach ($parsed as $key => $value) {
                 if (is_string($key)) {
@@ -1992,8 +2034,7 @@ namespace Pam\Internal {
             $contentType = $headers['content-type'][0] ?? '';
             $normalizedContentType = strtolower($contentType);
             if (str_starts_with($normalizedContentType, 'application/x-www-form-urlencoded')) {
-                $parsedBody = [];
-                parse_str($body, $parsedBody);
+                $parsedBody = self::parseUrlEncoded($body);
             } elseif (str_starts_with($normalizedContentType, 'application/json') && $body !== '') {
                 // A body that is not JSON is the client's error, and the application
                 // answers it (Request::json() still throws). As in PSR-7, the parsed
@@ -2135,7 +2176,7 @@ namespace Pam\Internal {
             // parse_str() applies exactly PHP's rules for `a[]`, `a[b][c]`, ...
             $fields = [];
             if ($fieldPairs !== []) {
-                parse_str(implode('&', $fieldPairs), $fields);
+                $fields = self::parseUrlEncoded(implode('&', $fieldPairs));
             }
 
             /** @var array<string, array<string, int|string>> $files */
@@ -2163,7 +2204,7 @@ namespace Pam\Internal {
             }
             $encoded = $multipart['fields'] ?? '';
             if (is_string($encoded) && $encoded !== '') {
-                parse_str($encoded, $fields);
+                $fields = self::parseUrlEncoded($encoded);
             }
             /** @var array<array-key, mixed> $files */
             $files = [];
