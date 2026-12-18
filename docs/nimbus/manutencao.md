@@ -10,16 +10,16 @@ Registre o `MaintenanceMiddleware` antes de qualquer outro middleware, para que 
 use Nimbus\Maintenance\MaintenanceMiddleware;
 
 $app = new Nimbus\App();
-$app->middleware(MaintenanceMiddleware::fromEnvironment());
+$app->middleware(MaintenanceMiddleware::fromEnvironment($root)); // $root = dirname(__DIR__) no bootstrap/app.php
 // depois: sessão, CSRF, autenticação...
 ```
 
-Sem o middleware, `down` só grava o arquivo e nada muda nas respostas.
+Sem o middleware, `down` só grava o arquivo e nada muda nas respostas. Passe sempre a raiz do app (`$root`): o `bin/nimbus` grava o arquivo na raiz do app, e sem o argumento o middleware procura no diretório de trabalho do servidor. Com `pam start` rodado de outro diretório (um serviço do systemd sem `WorkingDirectory`, por exemplo), os dois lados olhariam para arquivos diferentes, e a manutenção não ligaria.
 
 ## Comandos
 
 ```bash
-pam exec bin/nimbus down --retry=120 --secret=equipe-2026-12-02-x7k2 --allow=/webhooks/* --message="Volta às 10h."
+pam exec bin/nimbus down --retry=120 --secret="$(openssl rand -hex 16)" --allow=/webhooks/* --message="Volta às 10h."
 pam exec bin/nimbus up
 ```
 
@@ -45,7 +45,7 @@ Com `Retry-After` quando `--retry` foi passado e `Cache-Control: no-store`. O c�
 
 ## O que continua no ar
 
-- `/health`, `/ready`, `/metrics` e `/metrics/*`, para o orquestrador não reiniciar os pods e o Prometheus continuar coletando. Para trocar a lista, passe o segundo argumento: `MaintenanceMiddleware::fromEnvironment(except: ['/health', '/ready'])`.
+- `/health`, `/ready`, `/metrics` e `/metrics/*`, para o orquestrador não reiniciar os pods e o Prometheus continuar coletando. Para trocar a lista, passe o segundo argumento: `MaintenanceMiddleware::fromEnvironment($root, except: ['/health', '/ready'])`.
 - Os caminhos de `--allow`.
 
 A comparação é feita com o caminho da requisição sem a query string. Um caminho exato ignora a barra final, como o roteador (`/health/` também passa); com `*` no fim, vale o prefixo como foi escrito.
@@ -62,11 +62,11 @@ Cuidados com o segredo:
 
 ## Arquivo de estado
 
-O estado fica em `storage/framework/down` (JSON), relativo ao diretório de trabalho, ou no caminho de `NIMBUS_MAINTENANCE_FILE`. Use o mesmo valor no processo que roda `bin/nimbus` e nos workers; com vários servidores, aponte para um volume compartilhado ou rode o comando em cada um.
+O estado fica em `storage/framework/down` (JSON), na raiz do app, ou no caminho de `NIMBUS_MAINTENANCE_FILE`. O `bin/nimbus` usa sempre a raiz do app, seja qual for o diretório de onde foi chamado; o middleware usa a raiz que recebe em `fromEnvironment($root)`. Com `NIMBUS_MAINTENANCE_FILE`, use o mesmo valor no processo que roda `bin/nimbus` e nos workers; com vários servidores, aponte para um volume compartilhado ou rode o comando em cada um.
 
-- O arquivo guarda o SHA-256 do segredo, não o segredo. Mesmo assim, quem lê o arquivo consegue montar o cookie de acesso: mantenha `storage/` fora da raiz pública.
+- O arquivo guarda o SHA-256 do segredo, não o segredo. Mesmo assim, quem lê o arquivo consegue montar o cookie de acesso: mantenha `storage/` fora da raiz pública. O arquivo é gravado com permissão `0644`, para que os workers o leiam mesmo rodando com outro usuário (um arquivo ilegível deixaria tudo em 503, até o `/health`). Para fechar a leitura a outros usuários locais, restrinja o diretório: `chmod 0750 storage/framework`, com o grupo do usuário do servidor.
 - A gravação é atômica (arquivo temporário e `rename`), então um worker nunca lê um estado pela metade.
-- Cada worker consulta o arquivo no máximo uma vez por segundo (`stat` de um único caminho) e só relê o JSON quando ele muda. Uma mudança chega a todos os workers em até 1 s, sem reload.
+- Cada worker consulta o arquivo no máximo uma vez por segundo (`stat` de um único caminho) e só relê o JSON quando ele muda. Enquanto o arquivo for do segundo atual, o JSON é relido a cada consulta, porque dois `down` no mesmo segundo podem gerar arquivos com o mesmo inode, tamanho e data. Uma mudança chega a todos os workers em até 1 s, sem reload.
 - Um arquivo que existe mas não é JSON válido também conta como manutenção (503 sem segredo). Para sair, rode `up`.
 
 ## Manutenção e drenagem

@@ -19,8 +19,12 @@ use Pam\Http\Response;
  * is active. Register it first, so nothing else runs during maintenance:
  *
  * ```php
- * $app->middleware(MaintenanceMiddleware::fromEnvironment());
+ * $app->middleware(MaintenanceMiddleware::fromEnvironment($root)); // the application root
  * ```
+ *
+ * Pass the application root: `bin/nimbus` always writes under it, while the default
+ * is the worker's working directory, which differs when the server was started
+ * from elsewhere.
  *
  * Still served: the `$except` paths (health, readiness and metrics by default),
  * the `--allow` paths of `down`, and requests that carry the `--secret`, either in
