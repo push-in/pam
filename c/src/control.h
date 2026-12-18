@@ -144,6 +144,10 @@ const char *pamc_control_admin_address(void);
 /* set_cluster_health: replaces the snapshot the admin plane serves. */
 /* The master hands metrics slot `index` to a new worker incarnation. */
 void pamc_control_reset_slot(size_t index);
+/* The worker in metrics slot `index` has published a record past Starting
+ * (Ready, Busy or Draining), so a snapshot taken now counts it. Also true
+ * without an admin plane, where nothing is published. */
+bool pamc_control_slot_published(size_t index);
 void pamc_control_publish(bool live, bool startup_complete, uint64_t generation, size_t desired, const pamc_cp_worker *workers,
                           size_t count);
 /* Stops the ingress (graceful) and the admin plane, joins the thread. */

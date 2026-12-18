@@ -928,6 +928,47 @@ def recycles_workers_make_before_break_without_dropping_requests(context):
 
 
 @test
+def ready_stays_healthy_while_max_requests_recycles_workers(context):
+    # pam-team#299: the master retired the old worker as soon as its
+    # replacement reported ready on the channel, ~10 ms before the replacement
+    # published its Ready record. A snapshot taken in between listed neither,
+    # and /ready answered 503 until the next 100 ms publish. Make-before-break
+    # holds for the count too: /ready stays 200 through every recycle.
+    cluster = ClusterProcess(context, 40, 1, environment={"PAM_TEST_RATE_LIMIT": "0"})
+    cluster.gap_if_no_admin("/ready during --max-requests recycling")
+    cluster.wait_for_workers(1)
+    stop = threading.Event()
+
+    def client():
+        processes = set()
+        while not stop.is_set():
+            ok, response = cluster.request()
+            if ok:
+                processes.add(request_identity(response)[1])
+        return processes
+
+    def poller():
+        samples, unhealthy = 0, []
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = cluster.admin_request("/ready")
+            samples += 1
+            if not response.startswith("HTTP/1.1 200 OK"):
+                unhealthy.append(response.split("\r\n\r\n", 1)[-1][:200])
+            time.sleep(0.002)
+        stop.set()
+        return samples, unhealthy
+
+    results = run_threads([poller] + [client] * 4, timeout=60)
+    samples, unhealthy = results[0]
+    processes = set().union(*results[1:])
+    ensure(len(processes) >= 20, "too few recycles to cover the hand-over: %d worker processes" % len(processes))
+    ensure(not unhealthy, "/ready was unhealthy in %d of %d samples across %d workers: %r"
+           % (len(unhealthy), samples, len(processes), unhealthy[:3]))
+    cluster.stop()
+
+
+@test
 def exposes_independent_health_and_aggregate_metrics(context):
     cluster = ClusterProcess(context, 1000, 2)
     cluster.request_with_retry()

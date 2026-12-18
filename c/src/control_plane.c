@@ -318,6 +318,15 @@ static bool read_record(uint32_t slot, pamc_cp_metrics *out)
     return false;
 }
 
+bool pamc_control_slot_published(size_t index)
+{
+    if (metrics_slots == NULL) {
+        return true;
+    }
+    pamc_cp_metrics record;
+    return index < metrics_capacity && read_record((uint32_t) index, &record) && record.v[CPM_STATE] != CP_STARTING;
+}
+
 void pamc_control_publish(bool live, bool startup_complete, uint64_t generation, size_t desired, const pamc_cp_worker *workers,
                           size_t count)
 {
