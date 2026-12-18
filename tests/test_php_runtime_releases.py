@@ -48,7 +48,7 @@ class PhpRuntimeReleasesTest(unittest.TestCase):
         result = run("--releases-dir", str(FIXTURES / "releases"))
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("8.5: 8.5.14-r1 (8.5.14) current", result.stdout)
+        self.assertIn("8.5: 8.5.14-r2 (8.5.14) current", result.stdout)
         catalog = json.loads((ROOT / "runtime/catalog.json").read_text(encoding="utf-8"))
         for channel in ("8.4", "8.5"):
             answer = json.loads((FIXTURES / "releases" / f"{channel}.json").read_text(encoding="utf-8"))

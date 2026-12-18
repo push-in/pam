@@ -2,7 +2,7 @@
 # Build PCRE2 from the pinned source the static engine uses (card #348): the
 # shared library of the Linux PHP bundle (the shared aarch64 release and the
 # development and CI bundle of scripts/build-c.sh), and the static library of
-# the Android PHP runtime (card #862).
+# the Android, iOS, tvOS and macOS PHP runtimes (card #862).
 #
 #   c/tools/build-pcre2.sh fetch            download and check the source only
 #   c/tools/build-pcre2.sh shared <prefix>  <prefix>/lib/libpcre2-8.so.0, with
@@ -12,6 +12,7 @@
 #                                           <prefix>/include/pcre2.h, without
 #                                           JIT, for PHP's --with-external-pcre
 #                                           in runtime-builder/android/build.sh
+#                                           and runtime-builder/ios/build.sh
 # The build also leaves <prefix>/third-party/: used.txt and the source
 # tarball, for THIRD-PARTY-NOTICES.
 #
@@ -29,8 +30,13 @@
 #   JOBS=n          parallel jobs (default nproc)
 #   HOST=triplet    cross-compile (e.g. aarch64-linux-gnu) with CC and STRIP
 #                   from the environment, and AR and RANLIB when set (static)
+#   BUILD=triplet   the build machine, for a HOST that config.sub reads as the
+#                   same machine (aarch64-apple-darwin for an iOS device on an
+#                   Apple silicon Mac): keeps configure cross-compiling
+#   TARGET_CFLAGS=flags  added to CFLAGS and LDFLAGS (static): the Apple
+#                   runtimes' -arch, -isysroot and deployment target
 #
-# Needs gcc (or CC), make, curl and bzip2.
+# Needs gcc (or CC), make, curl, bzip2 and sha256sum or shasum.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -75,7 +81,9 @@ if [ -n "$HOST" ]; then
     configure_cross=("--host=$HOST" "CC=${CC:?HOST needs CC}")
     [ -z "${AR:-}" ] || configure_cross+=("AR=$AR")
     [ -z "${RANLIB:-}" ] || configure_cross+=("RANLIB=$RANLIB")
+    [ -z "${BUILD:-}" ] || configure_cross+=("--build=$BUILD")
 fi
+TARGET_CFLAGS=${TARGET_CFLAGS:-}
 
 log "PCRE2 $PCRE2_VERSION"
 rm -rf "$WORK/pcre2-$PCRE2_VERSION"
@@ -90,12 +98,14 @@ third_party() {
 }
 
 if [ "$mode" = static ]; then
-    # The Android runtime runs PHP with pcre.jit off (W^X; the bundled
-    # pcre2lib was built the same way, --with-pcre-jit=no), so no JIT here:
-    # it would be dead code in every app. Hidden visibility keeps PCRE2's
-    # symbols out of the dynamic symbol table of the library that links it.
+    # The mobile runtimes run PHP with pcre.jit off (W^X on Android, code
+    # signing on iOS; the bundled pcre2lib was built the same way,
+    # --with-pcre-jit=no), so no JIT here: it would be dead code in every app.
+    # Hidden visibility keeps PCRE2's symbols out of the dynamic symbol table
+    # of the library that links it.
     (cd "$WORK/pcre2-$PCRE2_VERSION" &&
-        CFLAGS="-O2 -fPIC -fstack-protector-strong -fvisibility=hidden -ffunction-sections -fdata-sections" \
+        CFLAGS="-O2 -fPIC -fstack-protector-strong -fvisibility=hidden -ffunction-sections -fdata-sections $TARGET_CFLAGS" \
+            LDFLAGS="$TARGET_CFLAGS" \
             ./configure "${configure_cross[@]}" \
             --prefix="$prefix" --libdir="$prefix/lib" --disable-shared --enable-static \
             --enable-pcre2-8 --disable-pcre2-16 --disable-pcre2-32 --disable-jit --enable-unicode \
@@ -113,7 +123,8 @@ if [ "$mode" = static ]; then
     mkdir -p "$prefix/lib" "$prefix/include"
     cp "$built/.libs/libpcre2-8.a" "$prefix/lib/libpcre2-8.a"
     cp "$built/src/pcre2.h" "$prefix/include/pcre2.h"
-    "$STRIP" --strip-debug "$prefix/lib/libpcre2-8.a"
+    # -S: --strip-debug for GNU and LLVM strip, the only spelling Apple's has.
+    "$STRIP" -S "$prefix/lib/libpcre2-8.a"
     rm -rf "$built"
     third_party
     log "done: $prefix/lib/libpcre2-8.a"

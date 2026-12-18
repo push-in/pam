@@ -129,7 +129,7 @@ chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
 cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
 
 cp LICENSE LICENSING.md README.md "${package_root}/"
-# THIRD-PARTY-NOTICES: the PHP SDK's (PHP, OpenSSL, libsodium; written by
+# THIRD-PARTY-NOTICES: the PHP SDK's (PHP, OpenSSL, libsodium, PCRE2; written by
 # runtime-builder/ios/build.sh), the static nghttp2 and brotli's
 # (c/tools/build-darwin-deps.sh) and the C core's vendored code. The vendored
 # nghttp2 headers are the darwin deps' nghttp2, listed once.
