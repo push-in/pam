@@ -717,12 +717,86 @@ static void describe(int status, char *out, size_t size)
 
 /* ---- listener registry ------------------------------------------------------ */
 
-static void registry_drop(held_listener *held)
+/*
+ * Private addresses (the task pool's, each --pool's): the master holds their
+ * loopback ports for the whole life of the cluster. A port it let go of,
+ * between the reservation and the bind of the first worker or while the only
+ * worker of the address waits for its restart, could be bound by another
+ * local user, who would then get the task token with the tasks, or the
+ * pool's requests (#239). While no listener holds such a port, a bound socket
+ * that does not listen does (connections are refused, as they were); the
+ * first worker that claims the address gets that socket, now listening, the
+ * way a restarted worker gets the listener the master kept for it.
+ */
+typedef struct private_address {
+    char address[PAMC_CLUSTER_ADDRESS_MAX];
+    int guard; /* bound, not listening; -1 while a listener holds the port */
+} private_address;
+
+static private_address private_addresses[PAMC_POOL_MAX + 1];
+static size_t private_count;
+
+static void private_add(const char *address, int fd)
+{
+    private_address *entry = &private_addresses[private_count++];
+    snprintf(entry->address, sizeof entry->address, "%s", address);
+    entry->guard = fd;
+}
+
+static private_address *private_find(const char *address)
+{
+    for (size_t i = 0; i < private_count; i++) {
+        if (strcmp(private_addresses[i].address, address) == 0) {
+            return &private_addresses[i];
+        }
+    }
+    return NULL;
+}
+
+/* A bound socket on the port of `listener`, which is about to close. */
+static int private_guard(const char *address, int listener)
+{
+    struct sockaddr_in bound;
+    socklen_t length = sizeof bound;
+    int one = 1;
+    int fd = getsockname(listener, (struct sockaddr *) &bound, &length) == 0 && bound.sin_family == AF_INET
+                 ? socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)
+                 : -1;
+    if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0
+        || bind(fd, (struct sockaddr *) &bound, sizeof bound) != 0) {
+        fprintf(stderr, "pam: cannot keep the private address %s while no worker serves it: %s\n", address,
+                strerror(errno));
+        if (fd >= 0) {
+            close(fd);
+        }
+        return -1;
+    }
+    return fd;
+}
+
+static bool registry_holds(const char *address);
+
+/* Closes the listener of `held` (the port goes with it: see registry_drop). */
+static void registry_close(held_listener *held)
 {
     if (held->used) {
         close(held->fd);
         held->used = false;
     }
+}
+
+/* Closes the listener of `held`; the port of a private address stays held. */
+static void registry_drop(held_listener *held)
+{
+    if (!held->used) {
+        return;
+    }
+    held->used = false;
+    private_address *private = private_find(held->address);
+    if (private != NULL && private->guard < 0 && !registry_holds(held->address)) {
+        private->guard = private_guard(held->address, held->fd);
+    }
+    close(held->fd);
 }
 
 static held_listener *registry_find(unsigned id, const char *address)
@@ -804,6 +878,40 @@ static int probe_address(const char *address)
     return error;
 }
 
+/* The guard of a private address that no listener holds, now listening and
+ * registered as the listener of worker `w` (NULL when there is none). */
+static held_listener *private_listen(const worker *w, const char *address)
+{
+    private_address *private = private_find(address);
+    if (private == NULL || private->guard < 0) {
+        return NULL;
+    }
+    held_listener *held = NULL;
+    for (size_t i = 0; i < registry_capacity && held == NULL; i++) {
+        if (!registry[i].used) {
+            held = &registry[i];
+        }
+    }
+    if (held == NULL) {
+        return NULL;
+    }
+    if (listen(private->guard, 4096) != 0) {
+        /* the worker binds a listener of its own, as before #239 */
+        fprintf(stderr, "pam: cannot listen on the private address %s: %s\n", address, strerror(errno));
+        close(private->guard);
+        private->guard = -1;
+        return NULL;
+    }
+    held->used = true;
+    held->id = w->id;
+    snprintf(held->address, sizeof held->address, "%s", address);
+    held->fd = private->guard;
+    held->created = w->generation;
+    held->claimed = w->generation;
+    private->guard = -1;
+    return held;
+}
+
 static void registry_claim(worker *w, const char *address)
 {
     held_listener *held = registry_find(w->id, address);
@@ -816,6 +924,9 @@ static void registry_claim(worker *w, const char *address)
         }
     }
 #endif
+    if (held == NULL) {
+        held = private_listen(w, address);
+    }
     pamc_worker_message reply = {.type = PAMC_W_CLAIM, .ok = held != NULL};
     if (held != NULL && held->claimed < w->generation) {
         held->claimed = w->generation;
@@ -855,7 +966,7 @@ static void registry_register(worker *w, const char *address, int fd)
     if (fd >= 0 && is_tcp_listener(fd)) {
         held_listener *held = registry_find(w->id, address);
         if (held != NULL) {
-            registry_drop(held);
+            registry_close(held); /* the new listener holds the port */
         } else {
             for (size_t i = 0; i < registry_capacity && held == NULL; i++) {
                 if (!registry[i].used) {
@@ -865,6 +976,11 @@ static void registry_register(worker *w, const char *address, int fd)
         }
         if (held != NULL) {
             probed_forget(address);
+            private_address *private = private_find(address);
+            if (private != NULL && private->guard >= 0) {
+                close(private->guard);
+                private->guard = -1;
+            }
             held->used = true;
             held->id = w->id;
             snprintf(held->address, sizeof held->address, "%s", address);
@@ -931,7 +1047,30 @@ static void registry_release(unsigned id, bool task)
 static void registry_clear(void)
 {
     for (size_t i = 0; i < registry_capacity; i++) {
-        registry_drop(&registry[i]);
+        registry_close(&registry[i]);
+    }
+    for (size_t i = 0; i < private_count; i++) {
+        if (private_addresses[i].guard >= 0) {
+            close(private_addresses[i].guard);
+            private_addresses[i].guard = -1;
+        }
+    }
+}
+
+/* In a child of the master: the master's listeners and guards are not the
+ * child's. A worker gets its listener through PAMC_W_CLAIM; a copy left in a
+ * zygote or a worker would keep a port the master dropped open (and queuing). */
+static void registry_close_inherited(void)
+{
+    for (size_t i = 0; i < registry_capacity; i++) {
+        if (registry[i].used) {
+            close(registry[i].fd);
+        }
+    }
+    for (size_t i = 0; i < private_count; i++) {
+        if (private_addresses[i].guard >= 0) {
+            close(private_addresses[i].guard);
+        }
     }
 }
 
@@ -1198,25 +1337,21 @@ static bool random_hex(char *out, size_t bytes)
 /* Reserves the task pool's private address and token (prepare_task_pool). */
 static bool prepare_task_pool(char *error, size_t size)
 {
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    socklen_t length = sizeof address;
-    if (fd < 0 || bind(fd, (struct sockaddr *) &address, sizeof address) != 0
-        || getsockname(fd, (struct sockaddr *) &address, &length) != 0) {
+    struct sockaddr_in address;
+    int fd = pamc_private_address_reserve(&address);
+    if (fd < 0) {
         snprintf(error, size, "cannot reserve the task worker address: %s", strerror(errno));
-        if (fd >= 0) {
-            close(fd);
-        }
         return false;
     }
-    close(fd);
     char token[129];
     if (!random_hex(token, 32)) {
         snprintf(error, size, "cannot read system randomness: %s", strerror(errno));
+        close(fd);
         return false;
     }
     char text[64];
     snprintf(text, sizeof text, "127.0.0.1:%u", ntohs(address.sin_port));
+    private_add(text, fd);
     setenv("PAM_TASK_ADDRESS", text, 1);
     setenv("PAM_TASK_TOKEN", token, 1);
     ticker.enabled = true;
@@ -1333,6 +1468,7 @@ static zygote *zygote_start(uint64_t for_generation, bool application, char *err
         return NULL;
     }
     if (pid == 0) {
+        registry_close_inherited();
         pamc_boot_plan child_plan = plan;
         child_plan.application = application;
         pamc_zygote_main(&child_plan, pair[1], for_generation);
@@ -1487,6 +1623,7 @@ static bool spawn_direct(worker *w, const pamc_worker_spec *spec, char *error, s
         return false;
     }
     if (pid == 0) {
+        registry_close_inherited();
         pamc_direct_worker_main(&plan, spec, pair[1]);
     }
     close(pair[1]);
@@ -2412,6 +2549,9 @@ static int run_master(void)
         || !pamc_control_start(opts.admin_address, opts.ingress_address, error, sizeof error)) {
         status = pamc_fail(PAMC_E_CLUSTER, "%s", error[0] != '\0' ? error : "cannot start the control plane: out of memory");
         goto done;
+    }
+    for (size_t i = 0; i < pamc_pool_count(); i++) {
+        private_add(pamc_pool_get(i)->address_text, pamc_pool_get(i)->reservation);
     }
     publish_health(true, false, W_FREE);
     if (!spawn_generation(generation, error, sizeof error) || !wait_generation_ready(error, sizeof error)) {

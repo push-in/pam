@@ -334,7 +334,10 @@ workers que não recebem tráfego público: eles executam tarefas
 (`Octane::concurrently()`, dispatch de tasks) e recebem um tick por segundo
 (`Octane::tick()`, intervalos do cache `octane`). Escutam apenas num endereço de
 loopback privado, autenticado por um token aleatório por servidor, e são
-reciclados, recarregados e reiniciados como os workers HTTP. Uma nova tarefa vai
+reciclados, recarregados e reiniciados como os workers HTTP. O master segura a
+porta desse endereço, e a de cada `--pool`, do boot até o fim do servidor, inclusive
+enquanto o único worker do endereço espera o restart: outro usuário da máquina não
+consegue ocupá-la para receber o token e as tarefas. Uma nova tarefa vai
 primeiro para um task worker ocioso. O padrão é 0: sem a opção não existe
 processo, timer nem conexão extra.
 
