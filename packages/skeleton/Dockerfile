@@ -13,7 +13,7 @@
 # at boot (Arcano schema, package discovery) is generated here, so the
 # container also runs with a read-only root filesystem (mount /tmp writable).
 
-ARG PAM_VERSION=v2.2.41
+ARG PAM_VERSION=v2.2.42
 ARG DEBIAN_IMAGE=debian:bookworm-slim
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot
 
