@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-$database = dirname(__DIR__, 2).'/packages/octane/tests/Fixtures/laravel/storage/benchmark.sqlite';
+$database = dirname(__DIR__, 2).'/.pam-octane/tests/Fixtures/laravel/storage/benchmark.sqlite';
 $pdo = new PDO('sqlite:'.$database, options: [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $pdo->exec('CREATE TABLE IF NOT EXISTS benchmark_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
 $pdo->beginTransaction();

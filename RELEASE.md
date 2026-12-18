@@ -1,8 +1,8 @@
 # Release checklist
 
 How a PAM release goes out, including the steps that are easy to miss. The
-package model is in [docs/packages.md](docs/packages.md); the Octane bridge has
-its own [checklist](docs/octane-release-checklist.md).
+package model is in [docs/packages.md](docs/packages.md); the Octane bridge is
+released from its own repository, [push-in/pam-octane](https://github.com/push-in/pam-octane).
 
 ## 1. Release PR
 

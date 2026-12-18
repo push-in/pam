@@ -16,6 +16,7 @@ paths=(
   c/third_party/php-static-pgo
   c/third_party/php-static-pgo-gen
   .pam-sdk
+  .pam-octane
   .pam/cache
   .pam/phpunit-cache
   .pam-native/android/app/build

@@ -6,6 +6,8 @@
 /artifacts/
 __pycache__/
 /benchmarks/octane/results/
+# The pinned pam-octane release (scripts/pam-octane-checkout.sh).
+/.pam-octane/
 /benchmarks/process-manager/results/
 /benchmarks/process-manager/pm2/node_modules/
 /fuzz/artifacts/
