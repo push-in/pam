@@ -68,42 +68,61 @@ namespace Pam\Http {
             }
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string>|null $connectTo see request()
+         */
         public function get(
             #[\SensitiveParameter] string $url,
             #[\SensitiveParameter] array $headers = [],
             ?CancellationToken $cancellation = null,
+            ?array $connectTo = null,
         ): ClientResponse {
-            return $this->request('GET', $url, $headers, cancellation: $cancellation);
+            return $this->request('GET', $url, $headers, cancellation: $cancellation, connectTo: $connectTo);
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string>|null $connectTo see request()
+         */
         public function post(
             #[\SensitiveParameter] string $url,
             #[\SensitiveParameter] string $body = '',
             #[\SensitiveParameter] array $headers = [],
             ?CancellationToken $cancellation = null,
+            ?array $connectTo = null,
         ): ClientResponse {
-            return $this->request('POST', $url, $headers, $body, $cancellation);
+            return $this->request('POST', $url, $headers, $body, $cancellation, $connectTo);
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string>|null $connectTo IP addresses (IPv4, or IPv6 with or without brackets)
+         *     to connect to instead of resolving the URL host, tried in order until one accepts the
+         *     connection, each with an even share of the time left: the addresses the caller
+         *     already checked (DNS pinning, like curl's CURLOPT_RESOLVE). TLS still verifies the certificate against the URL host, which also
+         *     stays the SNI name and the Host header. A redirect to another host is not followed:
+         *     the 3xx response is returned, as when maxRedirects is reached. One to the same host,
+         *     on any port, is followed and keeps the addresses.
+         */
         public function request(
             string $method,
             #[\SensitiveParameter] string $url,
             #[\SensitiveParameter] array $headers = [],
             #[\SensitiveParameter] string $body = '',
             ?CancellationToken $cancellation = null,
+            ?array $connectTo = null,
         ): ClientResponse {
             $method = strtoupper($method);
             if (!preg_match('/^[A-Z!#$%&\'*+.^_`|~-]+$/D', $method)) {
                 throw new \InvalidArgumentException('HTTP method is invalid.');
             }
             self::refuseIntKeys($headers);
+            $addresses = $connectTo === null ? null : self::connectAddresses($connectTo);
             $deadline = microtime(true) + $this->timeout;
             $redirects = 0;
             do {
-                $response = $this->send($method, $url, $headers, $body, $deadline, $cancellation);
+                $response = $this->send($method, $url, $headers, $body, $deadline, $cancellation, $addresses);
                 $location = $response->header('location');
                 if (
                     $location === null
@@ -113,6 +132,14 @@ namespace Pam\Http {
                     return $response;
                 }
                 $nextUrl = self::resolveUrl($url, $location);
+                if ($addresses !== null && self::host($url) !== self::host($nextUrl)) {
+                    // The pinned addresses were checked for the first host
+                    // only. Resolving the new one would let the server the
+                    // caller vetted send it anywhere (169.254.169.254,
+                    // 127.0.0.1), so the redirect is handed back as is, as
+                    // when maxRedirects is reached.
+                    return $response;
+                }
                 if (self::origin($url) !== self::origin($nextUrl)) {
                     // Another scheme, host or port (an https -> http downgrade
                     // included): the caller's credentials and Host were for
@@ -128,6 +155,39 @@ namespace Pam\Http {
                 $url = $nextUrl;
                 ++$redirects;
             } while (true);
+        }
+
+        private static function host(#[\SensitiveParameter] string $url): string
+        {
+            $host = parse_url($url, PHP_URL_HOST);
+
+            return is_string($host) ? strtolower($host) : '';
+        }
+
+        /**
+         * The connectTo entries as connect() addresses: IPv6 in brackets, nothing but IP literals.
+         *
+         * @param array<array-key, mixed> $connectTo
+         * @return non-empty-list<string>
+         */
+        private static function connectAddresses(array $connectTo): array
+        {
+            $addresses = [];
+            foreach ($connectTo as $entry) {
+                $address = is_string($entry) && str_starts_with($entry, '[') && str_ends_with($entry, ']')
+                    ? substr($entry, 1, -1)
+                    : $entry;
+                if (!is_string($address) || filter_var($address, FILTER_VALIDATE_IP) === false) {
+                    throw new \InvalidArgumentException('HTTP connectTo entries must be IP addresses.');
+                }
+                $addresses[] = filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false ? $address : "[{$address}]";
+            }
+            if ($addresses === []) {
+                // An empty list would fall back to DNS, the very lookup the caller pinned away.
+                throw new \InvalidArgumentException('HTTP connectTo needs at least one IP address.');
+            }
+
+            return $addresses;
         }
 
         /** Scheme, lowercase host and effective port: what a redirect may not change and keep credentials. */
@@ -160,7 +220,10 @@ namespace Pam\Http {
             return $headers;
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param non-empty-list<string>|null $addresses connect() addresses; null: the URL host
+         */
         private function send(
             string $method,
             #[\SensitiveParameter] string $url,
@@ -168,6 +231,7 @@ namespace Pam\Http {
             #[\SensitiveParameter] string $body,
             float $deadline,
             ?CancellationToken $cancellation,
+            ?array $addresses = null,
         ): ClientResponse {
             $parts = parse_url($url);
             if (!is_array($parts)) {
@@ -201,20 +265,14 @@ namespace Pam\Http {
             if (preg_match('/[\x00-\x20\x7f]/', $target)) {
                 throw new \InvalidArgumentException('HTTP request target contains invalid control characters.');
             }
-            $remaining = self::remaining($deadline);
-            $stream = \Pam\Async\connect(
-                "tcp://{$host}:{$port}",
-                $remaining,
-                $tls,
-                $cancellation,
-                ['ssl' => [
-                    'peer_name' => $peerName,
-                    'verify_peer' => $this->verifyTls,
-                    'verify_peer_name' => $this->verifyTls,
-                    'allow_self_signed' => !$this->verifyTls,
-                    'SNI_enabled' => true,
-                ]],
-            );
+            $context = ['ssl' => [
+                'peer_name' => $peerName,
+                'verify_peer' => $this->verifyTls,
+                'verify_peer_name' => $this->verifyTls,
+                'allow_self_signed' => !$this->verifyTls,
+                'SNI_enabled' => true,
+            ]];
+            $stream = self::connect($addresses ?? [$host], $port, $tls, $context, $deadline, $cancellation);
             try {
                 $normalized = self::normalizeHeaders($headers);
                 $normalized['host'] ??= [$host . (($tls && $port === 443) || (!$tls && $port === 80) ? '' : ":{$port}")];
@@ -378,6 +436,46 @@ namespace Pam\Http {
                 }
                 $offset += $size + 2;
             }
+        }
+
+        /**
+         * The first address that accepts the connection (and the TLS handshake); the next one is
+         * tried while time is left and nobody cancelled. Each address gets an even share of the
+         * time left (the last one all of it), so a silent address does not starve the others.
+         * connect() is asynchronous, so a refused plain connection only shows when the stream has
+         * no peer; the last address is returned as connect() gives it, and its failure surfaces on
+         * the first write as without connectTo.
+         *
+         * @param non-empty-list<string> $addresses
+         * @param array<string, array<string, mixed>> $context
+         * @return resource
+         */
+        private static function connect(
+            array $addresses,
+            int $port,
+            bool $tls,
+            array $context,
+            float $deadline,
+            ?CancellationToken $cancellation,
+        ) {
+            $last = count($addresses) - 1;
+            foreach ($addresses as $index => $address) {
+                try {
+                    // An address that never answers (SYN dropped) must not take the whole timeout:
+                    // each one gets an even share of what is left, the last one all of it.
+                    $budget = self::remaining($deadline) / ($last - $index + 1);
+                    $stream = \Pam\Async\connect("tcp://{$address}:{$port}", $budget, $tls, $cancellation, $context);
+                    if ($index === $last || stream_socket_get_name($stream, true) !== false) {
+                        return $stream;
+                    }
+                    fclose($stream);
+                } catch (\RuntimeException $failure) {
+                    if ($index === $last || $cancellation?->isCancelled() === true || microtime(true) >= $deadline) {
+                        throw $failure;
+                    }
+                }
+            }
+            throw new \LogicException('Unreachable: the last address returns or throws.');
         }
 
         private static function remaining(float $deadline): float

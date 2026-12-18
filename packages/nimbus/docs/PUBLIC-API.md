@@ -3378,6 +3378,7 @@ final class Nimbus\Notifications\Http\PamHttpClient implements Nimbus\Notificati
 ### Methods
 
 - `public __construct(?Nimbus\Notifications\Http\HttpClient $http2 = null): mixed`
+- `public static pinsAddresses(): bool`
 - `public send(Nimbus\Notifications\Http\HttpRequest $request): Nimbus\Notifications\Http\HttpResponse`
 
 ## `Nimbus\Notifications\Http\Psr18HttpClient`

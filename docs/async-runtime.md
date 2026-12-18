@@ -36,6 +36,32 @@ origem, eles continuam. Num 303, ou num 301/302 de um `POST`, o pedido seguinte 
 sem corpo, e saem também `Content-Type`, `Content-Length`, `Content-Encoding` e
 `Transfer-Encoding`.
 
+Com `connectTo`, o pedido conecta nos IPs que você passou, na ordem, em vez de resolver o host
+da URL, como o `CURLOPT_RESOLVE` do curl. É o caso de quem validou o destino antes de mandar o
+pedido (um webhook só para endereços públicos, por exemplo): o DNS não pode trocar o endereço
+entre a validação e a conexão. O TLS continua verificando o certificado pelo host da URL, que
+também é o SNI e o `Host`.
+
+```php
+$response = (new Client(maxRedirects: 0))->post(
+    'https://hooks.example.com/in',
+    $payload,
+    ['Content-Type' => 'application/json'],
+    connectTo: ['203.0.113.7', '2001:db8::7'],
+);
+```
+
+O cliente tenta o próximo IP quando um recusa a conexão ou o TLS, ou não responde a tempo: cada
+IP tem uma parte igual do prazo que resta (o último fica com todo o resto), então um endereço
+fora do ar não consome o `timeout` inteiro. Um nome, um IP com porta ou uma lista vazia dão
+`InvalidArgumentException` antes da conexão.
+
+Com `connectTo`, o cliente não segue redirect para outro host: devolve a resposta 3xx como
+está, igual a quando chega no `maxRedirects`. Se seguisse, o servidor que você validou poderia
+mandar o pedido para um endereço que você não validou (`169.254.169.254`, `127.0.0.1`). Um
+redirect para o mesmo host, mesmo em outra porta, é seguido e continua nos mesmos IPs. Para um
+webhook, que não deve seguir redirect nenhum, passe também `maxRedirects: 0`.
+
 ## Streams e backpressure
 
 ```php

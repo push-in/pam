@@ -22292,6 +22292,14 @@
                         }
                     ]
                 },
+                "pinsAddresses": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": []
+                },
                 "send": {
                     "static": false,
                     "final": false,
