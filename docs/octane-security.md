@@ -46,7 +46,8 @@ Run:
 
 ```bash
 PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh
-php packages/octane/vendor/bin/phpunit --configuration packages/octane/phpunit.xml
+scripts/pam-octane-checkout.sh && composer install --working-dir=.pam-octane
+PAM_RUNTIME_DIR="$PWD/runtime" composer --working-dir=.pam-octane test
 c/tests/stress/run-all.sh quick
 PAM_SOAK_DURATION=30m benchmarks/octane/soak.sh
 ```

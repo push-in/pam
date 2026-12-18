@@ -97,7 +97,7 @@ pam octane:start
 The bridge adds route-aware worker pools, cooperative Fiber HTTP/Redis clients, bounded PDO and
 process pools, and an opt-in response cache with tags, collapse and stale-while-revalidate.
 See the [Laravel guide](https://pamphp.com/laravel/overview/), the
-[Octane package](../packages/octane/README.md) and the [Octane security contract](octane-security.md).
+[Octane package](https://pamphp.com/laravel/octane/) and the [Octane security contract](octane-security.md).
 
 ## Process manager
 
@@ -197,7 +197,7 @@ Product features ship as Composer packages. You install them with `pam composer 
 | [`pushinbr/nimbus`](../packages/nimbus) | Express-like routing, middleware, controllers, validation and resources |
 | [`pushinbr/pam-socket`](../packages/socket) | WebSocket events and rooms |
 | [`pushinbr/pam-http-psr`](../packages/http-psr) | PSR-7, PSR-15 and PSR-17 interoperability |
-| [`pushinbr/pam-octane`](../packages/octane) | Laravel Octane bridge |
+| [`pushinbr/pam-octane`](https://github.com/push-in/pam-octane) | Laravel Octane bridge |
 | [`pushinbr/pam-laravel`](https://github.com/push-in/pam-laravel) | Laravel production tooling and lifecycle safety |
 | [`pushinbr/pam-native`](https://github.com/push-in/pam-native) | Android/iOS host and PHP application framework |
 | [`pushinbr/pam-desktop`](https://github.com/push-in/pam-desktop) | Desktop host and PHP application framework |

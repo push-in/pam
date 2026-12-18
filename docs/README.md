@@ -30,7 +30,7 @@ The report contract is embedded and available offline with
 | --- | --- | --- |
 | Nimbus | API-first PHP framework for HTTP and realtime services | `pam init app --template api`, [docs (pt-BR)](nimbus/index.md) |
 | PAM Laravel | Laravel hosted by the persistent runtime | [`laravel.md`](laravel.md) |
-| PAM Octane | Laravel Octane on the PAM transport | [`../packages/octane/README.md`](../packages/octane/README.md) |
+| PAM Octane | Laravel Octane on the PAM transport | [push-in/pam-octane](https://github.com/push-in/pam-octane) |
 | PAM Native | Android and iOS applications in PHP | [`push-in/pam-native`](https://github.com/push-in/pam-native/blob/main/README.md) |
 | PAM Desktop | Native desktop applications from PHP components (GTK 4, AppKit, Win32) | `pam init app --template desktop` |
 

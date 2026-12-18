@@ -57,6 +57,8 @@ $metadata = [
             'docker image inspect --format '.escapeshellarg('{{.Id}}').' '.escapeshellarg($swooleImage),
         ),
         'openswoole_dockerfile_sha256' => hash_file('sha256', __DIR__.'/Dockerfile.openswoole'),
+        // The driver and fixture under test (benchmarks/octane/fixture.sh).
+        'pam_octane_commit' => $command('git -C '.escapeshellarg($root.'/.pam-octane').' rev-parse HEAD'),
     ],
     'parameters' => [
         'workers' => (int) $environment('PAM_BENCH_WORKERS', '1'),
