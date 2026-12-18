@@ -245,9 +245,32 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
         self.assertIn('"${c_root}/tools/build-gd.sh" shared "${gd_prefix}"', release)
         self.assertIn(
-            'GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} "${repository_root}/scripts/build-php-bundle.sh"',
+            "GD_PREFIX=${gd_prefix} PCRE2_PREFIX=${pcre2_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} \\\n"
+            '    "${repository_root}/scripts/build-php-bundle.sh"',
             release,
         )
+        # Card #348: the shared bundle's PCRE2 is the static engine's pinned
+        # source, not packages.sury.org's, which can lag a security release.
+        self.assertIn('"${c_root}/tools/build-pcre2.sh" shared "${pcre2_prefix}"', release)
+        self.assertLess(
+            release.index('if test "${variant}" = shared; then'),
+            release.index("    pcre2_prefix=${WORK}/pcre2\n"),
+        )
+        pcre2 = (ROOT / "c/tools/build-pcre2.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            """PCRE2_SHA256=$(sed -n 's/^PCRE2_SHA256=//p' "$here/build-static-php.sh")""",
+            pcre2,
+        )
+        self.assertNotRegex(pcre2, r"(?m)^PCRE2_(VERSION|SHA256)=[0-9a-f.]")
+        # The development and CI bundle too: the e2e suite (pcre-jit-skipzero)
+        # and every workflow that runs scripts/build-c.sh test that PCRE2.
+        build_c = (ROOT / "scripts/build-c.sh").read_text(encoding="utf-8")
+        self.assertIn('"${repository_root}/c/tools/build-pcre2.sh" shared "${pcre2_prefix}"', build_c)
+        self.assertIn(
+            'PCRE2_PREFIX=${pcre2_prefix} "${repository_root}/scripts/build-php-bundle.sh" "${php_dist}"',
+            build_c,
+        )
+        self.assertNotIn('\n            "${repository_root}/scripts/build-php-bundle.sh"', build_c)
         # Card #566: only the shared variant ships the bundle's notices; every
         # release archive must have its own (the static SDK's on x86_64).
         shared = release.index('if test "${variant}" = shared; then')

@@ -9,6 +9,9 @@
 # PHP_DIST   an existing PHP bundle (default: .pam-sdk/php-bundle, built
 #            from the system's php-config / libphpX.Y-embed on first use by
 #            scripts/build-php-bundle.sh; see .github/scripts/install-c-build-deps.sh)
+# PCRE2_PREFIX  the PCRE2 that bundle ships (default: PHP_DIST's sibling
+#            pcre2/, built on first use by c/tools/build-pcre2.sh shared from
+#            the release engines' pinned source; needs network the first time)
 # PHP_SDK    macOS: the PHP embed SDK, runtime/macos/<runtime-id> from
 #            runtime-builder/ios/build.sh --php 8.5 macos (default: the newest
 #            runtime/macos/8.5.* with bin/php-config); nghttp2 and brotli come
@@ -22,7 +25,14 @@ case $(uname -s) in
     Linux)
         php_dist=${PHP_DIST:-${repository_root}/.pam-sdk/php-bundle}
         if [ ! -f "${php_dist}/lib/libphp.so" ]; then
-            "${repository_root}/scripts/build-php-bundle.sh" "${php_dist}"
+            # The bundle carries the pinned PCRE2 the release engines ship,
+            # not the build host's: the tests must run the regex engine
+            # users get (card #348, tests/e2e/cases/pcre-jit-skipzero).
+            pcre2_prefix=${PCRE2_PREFIX:-$(dirname -- "${php_dist}")/pcre2}
+            if [ ! -f "${pcre2_prefix}/lib/libpcre2-8.so.0" ]; then
+                JOBS=${jobs} "${repository_root}/c/tools/build-pcre2.sh" shared "${pcre2_prefix}"
+            fi
+            PCRE2_PREFIX=${pcre2_prefix} "${repository_root}/scripts/build-php-bundle.sh" "${php_dist}"
         fi
         exec make -C "${repository_root}/c" -j"${jobs}" \
             PHP_DIST="${php_dist}" PHP_INCLUDE="$(php-config --include-dir)" "$@"

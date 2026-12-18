@@ -50,18 +50,25 @@ log() { printf '\n== %s\n' "$*"; }
 # The static and PGO variants ship the static SDK's notices instead (c/Makefile
 # links them): their bundle is only the SDK's input, with the distribution's
 # libgd, and no notices for it is no error.
+# Its PCRE2 is the static engine's pinned one too (c/tools/build-pcre2.sh):
+# packages.sury.org's can lag a security release (card #348).
 gd_prefix=
+pcre2_prefix=
 bundle_notices=optional
 if test "${variant}" = shared; then
     log "libgd and libavif from pinned sources"
     gd_prefix=${WORK}/gd
     WORK=${WORK}/gd-work JOBS=${JOBS} "${c_root}/tools/build-gd.sh" shared "${gd_prefix}"
+    log "PCRE2 from its pinned source"
+    pcre2_prefix=${WORK}/pcre2
+    WORK=${WORK}/pcre2-work JOBS=${JOBS} "${c_root}/tools/build-pcre2.sh" shared "${pcre2_prefix}"
     bundle_notices=required
 fi
 
 log "PHP bundle (shared libphp + extensions)"
 php_bundle=${WORK}/php-bundle
-GD_PREFIX=${gd_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} "${repository_root}/scripts/build-php-bundle.sh" "${php_bundle}"
+GD_PREFIX=${gd_prefix} PCRE2_PREFIX=${pcre2_prefix} PAM_THIRD_PARTY_NOTICES=${bundle_notices} \
+    "${repository_root}/scripts/build-php-bundle.sh" "${php_bundle}"
 php_include=$(php-config --include-dir)
 
 log "shared build (c/build)"

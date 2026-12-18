@@ -28,7 +28,7 @@
 # (vector[0]), whose checksum is computed over the script, unset bytes
 # included. PHP marks both buffers as initialised for MemorySanitizer
 # (zend_file_cache_script_store):
-# https://github.com/php/php-src/blob/php-8.5.13/ext/opcache/zend_file_cache.c#L1191-L1197
+# https://github.com/php/php-src/blob/php-8.5.14/ext/opcache/zend_file_cache.c#L1191-L1197
 # Valgrind report upstream: https://bugs.php.net/bug.php?id=75353
 # That writev() is the only one in libphp.so, so a writev() called straight
 # from libphp.so is this one; vector[2] (the string table) and every writev()
