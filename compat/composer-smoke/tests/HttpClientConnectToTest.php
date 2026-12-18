@@ -108,6 +108,27 @@ final class HttpClientConnectToTest extends TestCase
         self::assertSame(200, $response->status);
     }
 
+    public function testAnAddressThatDropsTheConnectionDoesNotTakeTheWholeTimeout(): void
+    {
+        $port = $this->port($this->serve('tcp://127.0.0.2:0', 1));
+        // 127.0.0.4 listens on the same port with a full accept queue: the kernel drops the
+        // SYN, as an unreachable or firewalled address does (curl moves on after ~200 ms).
+        $silent = stream_socket_server("tcp://127.0.0.4:{$port}", $code, $error, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, stream_context_create(['socket' => ['backlog' => 0]]));
+        self::assertIsResource($silent, "Cannot listen on 127.0.0.4: {$error}");
+        $queued = [];
+        for ($index = 0; $index < 3; $index++) {
+            $queued[] = @stream_socket_client("tcp://127.0.0.4:{$port}", $code, $error, 0.3);
+        }
+
+        $started = microtime(true);
+        $response = (new Client(timeout: 4.0))->get("http://hooks.invalid:{$port}/", connectTo: ['127.0.0.4', '127.0.0.2']);
+
+        self::assertSame(200, $response->status);
+        self::assertLessThan(3.0, microtime(true) - $started);
+        unset($queued);
+        fclose($silent);
+    }
+
     public function testTheLastConnectionFailureIsThrownWhenNoAddressAnswers(): void
     {
         $port = $this->port($this->serve('tcp://127.0.0.2:0', 0));
@@ -215,8 +236,11 @@ final class HttpClientConnectToTest extends TestCase
     private function clientTrusting(string $ca, string $url, array $connectTo): array
     {
         $client = <<<'PHP'
-            require $argv[1] . '/runtime/async.php';
-            require $argv[1] . '/runtime/http_client.php';
+            // Under the pam binary (PHP_BINARY in `pam test`) the runtime is already loaded.
+            if (!class_exists('Pam\\Http\\Client', false)) {
+                require $argv[1] . '/runtime/async.php';
+                require $argv[1] . '/runtime/http_client.php';
+            }
             try {
                 $response = (new Pam\Http\Client(timeout: 10.0))->get($argv[2], connectTo: json_decode($argv[3], true));
                 echo $response->status, ' ', $response->body;

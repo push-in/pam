@@ -99,10 +99,10 @@ namespace Pam\Http {
          * @param array<string, string|list<string>> $headers
          * @param list<string>|null $connectTo IP addresses (IPv4, or IPv6 with or without brackets)
          *     to connect to instead of resolving the URL host, tried in order until one accepts the
-         *     connection: the addresses the caller already checked (DNS pinning, like curl's
-         *     CURLOPT_RESOLVE). TLS still verifies the certificate against the URL host, which also
+         *     connection, each with an even share of the time left: the addresses the caller
+         *     already checked (DNS pinning, like curl's CURLOPT_RESOLVE). TLS still verifies the certificate against the URL host, which also
          *     stays the SNI name and the Host header. A redirect to another host resolves that
-         *     host instead.
+         *     host instead; one to the same host, on any port, keeps the addresses.
          */
         public function request(
             string $method,
@@ -435,9 +435,11 @@ namespace Pam\Http {
 
         /**
          * The first address that accepts the connection (and the TLS handshake); the next one is
-         * tried while time is left and nobody cancelled. connect() is asynchronous, so a refused
-         * plain connection only shows when the stream has no peer; the last address is returned
-         * as connect() gives it, and its failure surfaces on the first write as without connectTo.
+         * tried while time is left and nobody cancelled. Each address gets an even share of the
+         * time left (the last one all of it), so a silent address does not starve the others.
+         * connect() is asynchronous, so a refused plain connection only shows when the stream has
+         * no peer; the last address is returned as connect() gives it, and its failure surfaces on
+         * the first write as without connectTo.
          *
          * @param non-empty-list<string> $addresses
          * @param array<string, array<string, mixed>> $context
@@ -454,7 +456,10 @@ namespace Pam\Http {
             $last = count($addresses) - 1;
             foreach ($addresses as $index => $address) {
                 try {
-                    $stream = \Pam\Async\connect("tcp://{$address}:{$port}", self::remaining($deadline), $tls, $cancellation, $context);
+                    // An address that never answers (SYN dropped) must not take the whole timeout:
+                    // each one gets an even share of what is left, the last one all of it.
+                    $budget = self::remaining($deadline) / ($last - $index + 1);
+                    $stream = \Pam\Async\connect("tcp://{$address}:{$port}", $budget, $tls, $cancellation, $context);
                     if ($index === $last || stream_socket_get_name($stream, true) !== false) {
                         return $stream;
                     }

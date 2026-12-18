@@ -51,9 +51,11 @@ $response = (new Client())->post(
 );
 ```
 
-O cliente tenta o próximo IP quando um recusa a conexão ou o TLS. Um nome, um IP com porta ou
-uma lista vazia dão `InvalidArgumentException` antes da conexão. Um redirect para outro host não
-herda os IPs: o host novo é resolvido.
+O cliente tenta o próximo IP quando um recusa a conexão ou o TLS, ou não responde a tempo: cada
+IP tem uma parte igual do prazo que resta (o último fica com todo o resto), então um endereço
+fora do ar não consome o `timeout` inteiro. Um nome, um IP com porta ou uma lista vazia dão
+`InvalidArgumentException` antes da conexão. Um redirect para outro host não herda os IPs: o host
+novo é resolvido. Um redirect para o mesmo host, mesmo em outra porta, continua nos mesmos IPs.
 
 ## Streams e backpressure
 

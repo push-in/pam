@@ -31,8 +31,11 @@ final class PamHttpClientTest extends TestCase
         $this->server = new LocalHttpServer('127.0.0.1', '[::1]');
         $port = $this->server->port;
         $script = <<<'PHP'
-            require $argv[1] . '/async.php';
-            require $argv[1] . '/http_client.php';
+            // Under the pam binary the runtime is already loaded.
+            if (!class_exists('Pam\\Http\\Client', false)) {
+                require $argv[1] . '/async.php';
+                require $argv[1] . '/http_client.php';
+            }
             // Only the package's classes: its Composer autoloader would also load the stubs.
             spl_autoload_register(static function (string $class) use ($argv): void {
                 if (str_starts_with($class, 'Nimbus\\')) {
@@ -80,20 +83,27 @@ final class PamHttpClientTest extends TestCase
         // A Pam\Http\Client with the request() of PAM 2.2.41 and earlier, without connectTo.
         $script = <<<'PHP'
             namespace Pam\Http {
-                final readonly class ClientResponse
-                {
-                    public function __construct(public int $status, public array $headers, public string $body)
+                // Under the pam binary the real runtime is loaded and cannot be replaced; the
+                // classes are declared conditionally so that they are not bound at compile time.
+                if (class_exists(Client::class, false)) {
+                    echo "runtime loaded\n";
+                    exit(0);
+                } else {
+                    final readonly class ClientResponse
                     {
+                        public function __construct(public int $status, public array $headers, public string $body)
+                        {
+                        }
                     }
-                }
-                final class Client
-                {
-                    public function __construct(float $timeout = 30.0, int $maxResponseBytes = 0, int $maxRedirects = 5)
+                    final class Client
                     {
-                    }
-                    public function request(string $method, string $url, array $headers = [], string $body = '', ?object $cancellation = null): ClientResponse
-                    {
-                        return new ClientResponse(200, [], "runtime {$url}");
+                        public function __construct(float $timeout = 30.0, int $maxResponseBytes = 0, int $maxRedirects = 5)
+                        {
+                        }
+                        public function request(string $method, string $url, array $headers = [], string $body = '', ?object $cancellation = null): ClientResponse
+                        {
+                            return new ClientResponse(200, [], "runtime {$url}");
+                        }
                     }
                 }
             }
@@ -129,6 +139,9 @@ final class PamHttpClientTest extends TestCase
         fclose($pipes[1]);
         fclose($pipes[2]);
         self::assertSame(0, proc_close($process), $errors);
+        if ($output === "runtime loaded\n") {
+            self::markTestSkipped('PHP_BINARY is pam, whose own runtime cannot be swapped for an older one.');
+        }
 
         self::assertSame(
             "false\nfallback 203.0.113.7\nruntime https://hooks.example.test/in\nruntime https://hooks.example.test/plain\n",
