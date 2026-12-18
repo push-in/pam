@@ -32,7 +32,7 @@ app/apps/native/.vscode/
 app/apps/native/.vscode/settings.json - abe5f051fb808508de1c431317343c81
 app/apps/native/composer.json - 291dcfb95ab5b92adc7813707ddd0b49
 app/apps/native/index.php - 0b403b9628c04bb65fe690c64d14c3cb
-app/apps/native/pam-native.json - dd49fc6d4818a21a65553954f5664bac
+app/apps/native/pam-native.json - 1ee87a9604d6f182bf1fc4dd46f9b0cd
 app/apps/native/pam.json - b02db7fbb04729ea3543f5b5f8571287
 app/apps/native/phpunit.xml - c87b5ddad51060a2c6070ef312f05993
 app/apps/native/src/
