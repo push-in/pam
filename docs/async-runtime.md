@@ -36,6 +36,25 @@ origem, eles continuam. Num 303, ou num 301/302 de um `POST`, o pedido seguinte 
 sem corpo, e saem também `Content-Type`, `Content-Length`, `Content-Encoding` e
 `Transfer-Encoding`.
 
+Com `connectTo`, o pedido conecta nos IPs que você passou, na ordem, em vez de resolver o host
+da URL, como o `CURLOPT_RESOLVE` do curl. É o caso de quem validou o destino antes de mandar o
+pedido (um webhook só para endereços públicos, por exemplo): o DNS não pode trocar o endereço
+entre a validação e a conexão. O TLS continua verificando o certificado pelo host da URL, que
+também é o SNI e o `Host`.
+
+```php
+$response = (new Client())->post(
+    'https://hooks.example.com/in',
+    $payload,
+    ['Content-Type' => 'application/json'],
+    connectTo: ['203.0.113.7', '2001:db8::7'],
+);
+```
+
+O cliente tenta o próximo IP quando um recusa a conexão ou o TLS. Um nome, um IP com porta ou
+uma lista vazia dão `InvalidArgumentException` antes da conexão. Um redirect para outro host não
+herda os IPs: o host novo é resolvido.
+
 ## Streams e backpressure
 
 ```php
