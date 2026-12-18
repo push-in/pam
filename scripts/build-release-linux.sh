@@ -17,12 +17,15 @@
 # pkg-config; pgo needs wrk, curl and python3.
 # PAM_UPDATE_SIGNING_IDENTITY_SHA256 / PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256
 # are pinned into share/pam/update-authority.json (c/mk/cli-c.mk).
+#   PAM_PHP_FLOOR=enforce|warn  a PHP behind c/tools/build-static-php.sh's
+#            PHP_VERSION fails the build (enforce, the default and the
+#            release's) or only warns (warn, pull requests): scripts/check-php-floor.sh
 #   JOBS=n   parallel jobs (default: nproc)
 #   WORK=dir scratch directory (default: mktemp)
 set -euo pipefail
 
 test "$#" -eq 4 || {
-    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 64
 }
 variant=$1
@@ -41,6 +44,21 @@ WORK=$(CDPATH= cd -- "${WORK}" && pwd)
 output_directory=$(CDPATH= cd -- "${output_directory}" && pwd)
 
 log() { printf '\n== %s\n' "$*"; }
+
+# The shared variant ships packages.sury.org's libphp, at whatever version apt
+# has today; sury can lag a PHP security release (card #872). Fail before an
+# hour of building when php-config is already behind the pinned PHP, and
+# check the built engine again below.
+php_floor=("${repository_root}/scripts/check-php-floor.sh")
+case ${PAM_PHP_FLOOR:-enforce} in
+    enforce) ;;
+    warn) php_floor+=(--warn-only) ;;
+    *) echo "PAM_PHP_FLOOR must be enforce or warn, not '${PAM_PHP_FLOOR}'" >&2; exit 64 ;;
+esac
+if test "${variant}" = shared; then
+    log "PHP floor (packages.sury.org)"
+    "${php_floor[@]}" --source "php-config (packages.sury.org)" "$(php-config --version)"
+fi
 
 # The shared variant ships the bundle's libraries as they are: its libgd is
 # built from pinned sources without HEIF (c/tools/build-gd.sh), like the
@@ -110,6 +128,10 @@ test "${actual}" = "pam ${release_tag#v}" || {
     echo "pam --version printed '${actual}', expected 'pam ${release_tag#v}'" >&2
     exit 1
 }
+# The PHP the archive actually carries: sury's libphp (shared) or the pinned
+# source (static, pgo).
+engine_php=$("${build_directory}/bin/pam" -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION, ".", PHP_RELEASE_VERSION, PHP_EXTRA_VERSION;')
+"${php_floor[@]}" --source "the built engine (${target})" "${engine_php}"
 
 log "package"
 (cd "${repository_root}" && PAM_THIRD_PARTY_NOTICES=required \
