@@ -10,9 +10,9 @@ use Pam\Http\Response;
 use Pam\Octane\PamClient;
 
 $root = dirname(__DIR__, 2);
-require $root.'/packages/octane/tests/bootstrap.php';
+require $root.'/.pam-octane/tests/bootstrap.php';
 
-$basePath = $root.'/packages/octane/tests/Fixtures/laravel';
+$basePath = $root.'/.pam-octane/tests/Fixtures/laravel';
 $_ENV['APP_ENV'] = $_SERVER['APP_ENV'] = 'production';
 $_ENV['APP_DEBUG'] = $_SERVER['APP_DEBUG'] = 'false';
 $_ENV['APP_KEY'] = $_SERVER['APP_KEY'] = 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
