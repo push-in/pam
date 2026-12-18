@@ -69,24 +69,41 @@ const pamc_pool *pamc_pool_get(size_t index)
     return index < pool_count ? &pools[index] : NULL;
 }
 
+int pamc_private_address_reserve(struct sockaddr_in *address)
+{
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    int one = 1;
+    *address = (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t length = sizeof *address;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0
+        || bind(fd, (struct sockaddr *) address, sizeof *address) != 0
+        || getsockname(fd, (struct sockaddr *) address, &length) != 0) {
+        int code = errno;
+        close(fd);
+        errno = code;
+        return -1;
+    }
+    return fd;
+}
+
+/* Each pool keeps its reservation open: start.c holds the port for the life
+ * of the cluster (#239). */
 bool pamc_pools_prepare(char *error, size_t size)
 {
     for (size_t i = 0; i < pool_count; i++) {
         pamc_pool *pool = &pools[i];
-        int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-        socklen_t length = sizeof address;
-        if (fd < 0 || bind(fd, (struct sockaddr *) &address, sizeof address) != 0
-            || getsockname(fd, (struct sockaddr *) &address, &length) != 0) {
+        struct sockaddr_in address;
+        int fd = pamc_private_address_reserve(&address);
+        if (fd < 0) {
             int code = errno;
-            if (fd >= 0) {
-                close(fd);
-            }
             snprintf(error, size, "cannot reserve address for pool %s: %s (os error %d)", pool->name, strerror(code), code);
             return false;
         }
-        close(fd);
         pool->address = address;
+        pool->reservation = fd;
         snprintf(pool->address_text, sizeof pool->address_text, "127.0.0.1:%u", ntohs(address.sin_port));
     }
     return true;

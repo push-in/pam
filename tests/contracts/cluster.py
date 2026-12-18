@@ -17,6 +17,7 @@ C-core adaptations, each kept as close to the Rust harness as possible:
   the worker and process identity of a response are both its PID.
 """
 
+import errno
 import json
 import os
 import re
@@ -2374,3 +2375,126 @@ def an_exception_message_that_is_not_utf8_still_reaches_the_log(context):
         ensure("HTTP dispatch protocol failure" not in tail, "the log lost the exception\n%s" % tail)
     finally:
         cluster.stop()
+
+
+class PrivateAddressCluster:
+    """`pam start tests/fixtures/private_address.php` with the admin plane, for
+    the private loopback addresses of the task pool and of --pool (#239)."""
+
+    def __init__(self, context, arguments, log_name):
+        self.port, self.admin_port, app_port = free_port(), free_port(), free_port()
+        ingress = "--ingress-address" in arguments
+        argv = [lib.BIN, "start", fixture("private_address.php")]
+        argv += [value.replace("@PORT@", str(self.port)) for value in arguments]
+        argv += ["--admin-address", "127.0.0.1:%d" % self.admin_port, "--startup-timeout", "10000",
+                 "--graceful-timeout", "1000"]
+        # behind --ingress-address the pool workers listen on their private address
+        self.proc = Proc(argv, env={"PAM_PORT": str(app_port if ingress else self.port)}, log_name=log_name)
+        context.defer(self.proc.cleanup)
+
+    def get(self, path):
+        response = text(lib.raw_request(
+            self.port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path, timeout=10))
+        ensure(response.startswith("HTTP/1.1 200"), "GET %s: %s" % (path, short(response)))
+        return response.split("\r\n\r\n", 1)[1]
+
+    def wait_ready(self, workers, replaced=None):
+        """The /ready snapshot once `workers` are ready and none of them is `replaced`."""
+        deadline = time.monotonic() + 20
+        last = ""
+        while time.monotonic() < deadline:
+            ensure(not self.proc.exited(), "the cluster exited: %s" % self.proc.log_tail())
+            try:
+                last = text(lib.raw_request(
+                    self.admin_port, "GET /ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 5))
+            except OSError as error:
+                last = str(error)
+            if last.startswith("HTTP/1.1 200"):
+                snapshot = lib.response_json(last.encode("utf-8"))
+                pids = [worker["pid"] for worker in snapshot["workers"]]
+                if snapshot.get("readyWorkers") == workers and replaced not in pids:
+                    return snapshot
+            time.sleep(0.05)
+        raise AssertionError("the cluster did not become ready: %s\n%s" % (short(last), self.proc.log_tail()))
+
+
+def bind_errors(address):
+    """What a plain bind and an SO_REUSEADDR bind on `address` got, as another
+    local program would try them: an errno name, or "bound"."""
+    host, port = address.rsplit(":", 1)
+    results = []
+    for reuse_address in (False, True):
+        candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if reuse_address:
+                candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            candidate.bind((host, int(port)))
+            candidate.listen(8)
+            results.append("bound")
+        except OSError as error:
+            results.append(errno.errorcode.get(error.errno, str(error.errno)))
+        finally:
+            candidate.close()
+    return results
+
+
+def connect_error(address):
+    host, port = address.rsplit(":", 1)
+    try:
+        socket.create_connection((host, int(port)), timeout=2).close()
+        return "connected"
+    except OSError as error:
+        return errno.errorcode.get(error.errno, str(error))
+
+
+def kill_and_wait(pid):
+    os.kill(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while process_is_running(pid):
+        ensure(time.monotonic() < deadline, "worker %d did not exit" % pid)
+        time.sleep(0.02)
+
+
+@test
+def the_master_holds_the_task_pool_address_from_its_reservation_to_every_restart(context):
+    # The master reserved the task pool's port with bind(:0), closed it and
+    # let the task worker bind it after the boot: in between (the boot of the
+    # application), and while a crashed task worker waited for its restart,
+    # another local user could bind the port and get the task token with
+    # every task (push-in/pam-team#239).
+    cluster = PrivateAddressCluster(
+        context, ["--workers", "1", "--task-workers", "1", "--restart-backoff", "2000"], "private-tasks")
+    snapshot = cluster.wait_ready(2)
+    probe = json.loads(cluster.get("/probe"))
+    address = probe["tasks"]
+    ensure(probe["boot"].startswith("refused:"), "the boot bound the task pool's address: %s" % probe)
+    eq(cluster.get("/task"), "sserdda-etavirp", "a task before any restart")
+    eq(bind_errors(address), ["EADDRINUSE", "EADDRINUSE"], "binds on the address the task worker serves")
+    for restart in (1, 2):
+        task_pid = next(worker["pid"] for worker in snapshot["workers"] if worker["pool"] == "tasks")
+        kill_and_wait(task_pid)
+        time.sleep(0.2)  # the master saw the exit; the restart waits for --restart-backoff
+        eq(bind_errors(address), ["EADDRINUSE", "EADDRINUSE"], "binds while the task worker waits (restart %d)" % restart)
+        eq(connect_error(address), "ECONNREFUSED", "a connection while no task worker serves (restart %d)" % restart)
+        snapshot = cluster.wait_ready(2, replaced=task_pid)
+        eq(cluster.get("/task"), "sserdda-etavirp", "a task after restart %d" % restart)
+    tail = cluster.proc.log_tail(6000)
+    ensure("private address" not in tail, "the master could not keep the address:\n%s" % tail)
+
+
+@test
+def the_master_holds_a_pool_address_while_its_only_worker_restarts(context):
+    cluster = PrivateAddressCluster(
+        context, ["--ingress-address", "127.0.0.1:@PORT@", "--pool", "web=1@*", "--restart-backoff", "2000"],
+        "private-pool")
+    snapshot = cluster.wait_ready(1)
+    probe = json.loads(cluster.get("/probe"))
+    eq(probe["pool"], "web", "the pool that answered")
+    address = probe["listen"]
+    eq(bind_errors(address), ["EADDRINUSE", "EADDRINUSE"], "binds on the address the pool worker serves")
+    pid = snapshot["workers"][0]["pid"]
+    kill_and_wait(pid)
+    time.sleep(0.2)
+    eq(bind_errors(address), ["EADDRINUSE", "EADDRINUSE"], "binds while the pool's only worker waits")
+    cluster.wait_ready(1, replaced=pid)
+    eq(json.loads(cluster.get("/probe"))["listen"], address, "the restarted worker's address")

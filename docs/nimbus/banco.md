@@ -19,9 +19,9 @@ pam composer require pushinbr/arcano
 | `DB_SSLMODE`, `DB_SOCKET`, `DB_TRUST_SERVER_CERTIFICATE` | opcionais |
 | `DB_ASYNC` | `true` liga o driver Postgres não bloqueante |
 | `DB_TIMEZONE` | fuso da conexão; sem ele, `APP_TIMEZONE`; sem os dois, UTC |
+| `DB_DRIVER` | `pdo` (padrão) ou `pam-pg`: cliente Postgres nativo do PAM |
 
 O `timezone` da conexão (`'timezone' => 'America/Sao_Paulo'` no array da conexão) define o fuso da sessão no pgsql (`TimeZone`, no connect) e no mysql (`SET time_zone`; nomes de fuso pedem as tabelas de fuso do MySQL, um deslocamento como `-03:00` sempre funciona). Também é o fuso em que o cast `datetime` do Arcano lê `timestamp without time zone` e grava parâmetros `DateTime`. Um banco que o Laravel gravou com `APP_TIMEZONE=America/Sao_Paulo` precisa do mesmo valor aqui; com UTC as datas saem deslocadas em 3 horas.
-| `DB_DRIVER` | `pdo` (padrão) ou `pam-pg`: cliente Postgres nativo do PAM |
 
 PostgreSQL é o padrão de produção; SQLite serve para testes e apps pequenos.
 

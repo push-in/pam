@@ -1,13 +1,13 @@
 {
     "schemaVersion": 1,
     "runtimes": {
-        "8.4.28-r1": {
-            "url": "https://github.com/push-in/pam/releases/download/runtime-ios-8.4.28-r1/pam-ios-runtime-8.4.28-r1.tar.gz",
-            "sha256": "13225d614c5f62cef0813f26ae6231520014f9e4699aa6114f2241c1af7f76be"
+        "8.4.29-r1": {
+            "url": "https://github.com/push-in/pam/releases/download/runtime-ios-8.4.29-r1/pam-ios-runtime-8.4.29-r1.tar.gz",
+            "sha256": "db71da2290465ee9c4220f8efee06ee42a21d7a72de067cb7d02270e64766bca"
         },
-        "8.5.13-r1": {
-            "url": "https://github.com/push-in/pam/releases/download/runtime-ios-8.5.13-r1/pam-ios-runtime-8.5.13-r1.tar.gz",
-            "sha256": "7a1ca1d5f5cfe919fc583801c5e6e1ac87377e02080fb7f7085d922ef6d9f472"
+        "8.5.14-r1": {
+            "url": "https://github.com/push-in/pam/releases/download/runtime-ios-8.5.14-r1/pam-ios-runtime-8.5.14-r1.tar.gz",
+            "sha256": "b74f09a508ec9e22678ddeadbdff333a2a6365ec769d32028200cbb3d46b56bc"
         }
     }
 }
