@@ -336,6 +336,60 @@ final class SentryReporterTest extends TestCase
         }
     }
 
+    public function testStackFrameArgumentsAreNotSent(): void
+    {
+        $previous = ini_set('zend.exception_ignore_args', '0'); // PAM's runtime default
+        try {
+            $app = new App(discoverPackages: false);
+            (new SentryReporter($app->container()))->install($app);
+            $app->get('/pay', static function (): never {
+                SentryFrameArguments::charge('tok_live_SECRET', ['password' => 'hunter2']);
+            });
+
+            $app->handle(new Request('GET', '/pay', [], [], ''), new Response());
+            (new SentryReporter())->capture(SentryFrameArguments::failure('Bearer sk_live_SECRET'));
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $previous);
+        }
+
+        self::assertCount(2, $this->transport->events);
+        foreach ($this->transport->events as $event) {
+            $frames = $event->getExceptions()[0]->getStacktrace()?->getFrames() ?? [];
+            self::assertNotSame([], $frames);
+            foreach ($frames as $frame) {
+                self::assertSame([], $frame->getVars(), (string) $frame->getFunctionName());
+            }
+            self::assertStringNotContainsString('SECRET', (string) json_encode(array_map(
+                static fn ($frame): array => $frame->getVars(),
+                $frames,
+            )));
+        }
+    }
+
+    public function testAnExplicitDataCollectionConfigurationDecidesAboutFrameVariables(): void
+    {
+        if (!class_exists(\Sentry\DataCollection\DataCollectionOptions::class)) {
+            self::markTestSkipped('sentry/sentry < 4.40 has no data_collection option.');
+        }
+        $client = ClientBuilder::create([
+            'dsn' => 'https://public@sentry.example/1',
+            'default_integrations' => false,
+            'data_collection' => ['stack_frame_variables' => true],
+        ])->setTransport($this->transport)->getClient();
+        SentrySdk::getCurrentHub()->bindClient($client);
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        try {
+            (new SentryReporter())->capture(SentryFrameArguments::failure('kept-by-choice'));
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $previous);
+        }
+
+        self::assertStringContainsString('kept-by-choice', (string) json_encode(array_map(
+            static fn ($frame): array => $frame->getVars(),
+            $this->transport->events[0]->getExceptions()[0]->getStacktrace()?->getFrames() ?? [],
+        )));
+    }
+
     public function testJobFailuresAreReportedAndRethrown(): void
     {
         $handler = new SentryJobHandler(
@@ -365,5 +419,28 @@ final class RecordingTransport implements TransportInterface
     public function close(?int $timeout = null): Result
     {
         return new Result(ResultStatus::success());
+    }
+}
+
+final class SentryFrameArguments
+{
+    /** @param array<string, string> $credentials */
+    public static function charge(string $token, array $credentials): never
+    {
+        throw new \RuntimeException('payment provider down');
+    }
+
+    public static function failure(string $reference): \RuntimeException
+    {
+        try {
+            self::send($reference);
+        } catch (\RuntimeException $error) {
+            return $error;
+        }
+    }
+
+    private static function send(string $reference): never
+    {
+        throw new \RuntimeException('upstream 502');
     }
 }
