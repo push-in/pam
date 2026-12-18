@@ -1,6 +1,10 @@
 # Changelog
 
-## 2.2.41 - 2026-12-18
+## 2.2.42 - 2026-12-18
+
+2.2.41 was tagged but never released: its build stopped on the libcurl pin
+below. 2.2.42 is the first release with everything in this section; install it
+from 2.2.40 as usual (`pam self-update`).
 
 - **Security:** PHP 8.5.14 and 8.4.29, the security releases of 2026-12-17, in place
   of 8.5.13 and 8.4.28: the static x86_64 engine (`c/tools/build-static-php.sh`) and
@@ -49,6 +53,15 @@
   until a later release builds them against 10.50; the two advisories that
   reach it without the JIT (GHSA-x6q9-rrjj-fq64, GHSA-x6g7-56qr-5xwv) need an
   application that passes a pattern from user input to `preg_*`.
+- **Security:** the x86_64 engine's libcurl is built from Ubuntu's
+  `7.81.0-1ubuntu1.32` source package (was `1ubuntu1.30`), published to
+  jammy-security on 2026-12-17. It fixes a use-after-free of MIME headers
+  after an easy handle is duplicated (CVE-2026-125700) and a netrc lookup
+  that could return the password of a different login for the same host
+  (CVE-2026-8926). The third fix in that revision (CVE-2026-111951) is in the
+  curl command-line tool, which PAM does not ship. The `.debian.tar.xz` is
+  pinned by the SHA-256 of jammy-security's signed Sources index, and the
+  release still fails while jammy publishes a newer curl revision than the pin.
 
 ## 2.2.40 - 2026-12-17
 
