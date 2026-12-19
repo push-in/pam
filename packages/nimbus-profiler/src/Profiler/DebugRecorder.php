@@ -107,8 +107,28 @@ final class DebugRecorder implements RequestLifecycleObserver
             'message' => $error->getMessage(),
             'file' => $error->getFile(),
             'line' => $error->getLine(),
-            'trace' => array_slice(explode("\n", $error->getTraceAsString()), 0, 30),
+            'trace' => self::trace($error),
         ]);
+    }
+
+    /**
+     * The first 30 frames like getTraceAsString(), without their arguments: the PAM runtime
+     * keeps them (zend.exception_ignore_args=0), and a password or token passed to the
+     * failing call would land in the panel unmasked.
+     *
+     * @return list<string>
+     */
+    private static function trace(\Throwable $error): array
+    {
+        $lines = [];
+        foreach (array_slice($error->getTrace(), 0, 30) as $index => $frame) {
+            $location = isset($frame['file']) ? $frame['file'] . '(' . ($frame['line'] ?? 0) . ')' : '[internal function]';
+            $lines[] = '#' . $index . ' ' . $location . ': ' . ($frame['class'] ?? '') . ($frame['type'] ?? '') . $frame['function'] . '()';
+        }
+        if (count($lines) < 30) {
+            $lines[] = '#' . count($lines) . ' {main}';
+        }
+        return $lines;
     }
 
     /** @param array<string, mixed> $data */
