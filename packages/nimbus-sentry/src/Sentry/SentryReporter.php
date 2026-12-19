@@ -14,6 +14,8 @@ use Pam\Http\Response;
 use Sentry\Event;
 use Sentry\EventHint;
 use Sentry\SentrySdk;
+use Sentry\Stacktrace;
+use Sentry\State\Scope;
 
 /**
  * Reports the exceptions of a long-lived worker to Sentry (`sentry/sentry`).
@@ -31,9 +33,20 @@ use Sentry\SentrySdk;
  * Only failures that become 5xx responses are reported: `HttpException` with
  * a 4xx status is a client error and a cancelled request is not a failure.
  * Query strings, bodies, cookies and headers are never sent.
+ *
+ * Nor are the arguments of the stack frames. PAM's runtime keeps them in
+ * exception traces (`zend.exception_ignore_args` is off, unlike
+ * php.ini-production), and the SDK sends them as frame variables whatever
+ * `send_default_pii` says: an outgoing `Authorization` header, a token or a
+ * password passed to the function that threw would reach Sentry. Every event
+ * goes out without them, unless the application set the SDK's
+ * `data_collection` option itself (sentry/sentry 4.40 and later), which then
+ * decides.
  */
 final class SentryReporter implements RequestLifecycleObserver
 {
+    private static bool $frameVariablesFilter = false;
+
     private readonly RequestScopedHub $hubs;
 
     /**
@@ -43,6 +56,40 @@ final class SentryReporter implements RequestLifecycleObserver
     public function __construct(private readonly ?Container $container = null)
     {
         $this->hubs = RequestScopedHub::install();
+        self::installFrameVariablesFilter();
+    }
+
+    /**
+     * Drops the variables of every stack frame from the events of the process
+     * (a global event processor, installed once), unless the client's options
+     * carry an explicit `data_collection` configuration.
+     */
+    private static function installFrameVariablesFilter(): void
+    {
+        if (self::$frameVariablesFilter) {
+            return;
+        }
+        self::$frameVariablesFilter = true;
+        Scope::addGlobalEventProcessor(static function (Event $event): Event {
+            $options = SentrySdk::getCurrentHub()->getClient()?->getOptions();
+            // data_collection exists from sentry/sentry 4.40 on; the package accepts any 4.x
+            // @phpstan-ignore function.alreadyNarrowedType
+            if ($options !== null && method_exists($options, 'getDataCollection') && $options->getDataCollection() !== null) {
+                return $event;
+            }
+            self::withoutFrameVariables($event->getStacktrace());
+            foreach ($event->getExceptions() as $exception) {
+                self::withoutFrameVariables($exception->getStacktrace());
+            }
+            return $event;
+        });
+    }
+
+    private static function withoutFrameVariables(?Stacktrace $stacktrace): void
+    {
+        foreach ($stacktrace?->getFrames() ?? [] as $frame) {
+            $frame->setVars([]);
+        }
     }
 
     /**

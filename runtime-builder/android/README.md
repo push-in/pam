@@ -37,6 +37,25 @@ huge-code-pages stub (`--disable-huge-code-pages`) that only padded the app's
 native library. Together they take about 1.5 MB off the arm64 library of every
 app. The build fails if either comes back.
 
+PCRE2 is not the `ext/pcre/pcre2lib` copy inside php-src, which lags PCRE2's
+security releases (PHP 8.5.14 and 8.4.29 bundle 10.44). Each ABI builds the
+PCRE2 pinned in `c/tools/build-static-php.sh` (`PCRE2_VERSION`, checked by
+SHA-256) with `c/tools/build-pcre2.sh static`: the 8-bit library, Unicode on,
+no JIT (PHP runs with `--with-pcre-jit=no` here) and hidden symbols. PHP is
+configured `--with-external-pcre` against it, and the runtime directory ships
+`lib/libpcre2-8.a` next to `lib/libphp.a` (pam-native links every `lib/*.a`)
+plus `include/pcre2.h`. The build fails if configure falls back to the bundled
+copy or turns the PCRE JIT on.
+
+After each ABI the build links `smoke/smoke.c`, a static PHP Embed executable,
+and runs `smoke/pcre.php`: `PCRE_VERSION` must be the pin and the JIT absent,
+and the usual `preg_*` behaviour (named groups, Unicode, callbacks, error
+codes for bad UTF-8, the backtrack limit and a bad pattern) must hold, as must
+the patterns of PCRE2 advisories that reach `preg_*`. It runs where the host
+can execute the ABI: x86 and x86_64 on an x86_64 host, arm64-v8a on an aarch64
+one, and the ARM ABIs under qemu-user when `qemu-arm` or `qemu-aarch64` is on
+`PATH`; otherwise the build says the contract was skipped for that ABI.
+
 The resulting `runtime/android/<php-version>-r<revision>/<abi>` directories are
 release inputs and stay out of Git. Release automation must archive them,
 publish a SHA-256 manifest, and sign that manifest. No unverified third-party

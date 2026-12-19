@@ -27,6 +27,19 @@ SentryReporter::fromEnvironment($app->container())?->install($app);
 without the SDK, or without `SENTRY_DSN`, `fromEnvironment()` returns `null` and
 nothing is reported.
 
+### What is sent
+
+The error, its stack (file, line, function and the lines of code around it),
+the method, the path without its query string, the route template
+(`/orders/{id}`) and the PAM request id, plus what the application puts in
+the scope. Not sent: query strings, bodies, cookies, headers, and the
+arguments of the stack frames. PAM's runtime keeps those arguments in exception traces
+(`zend.exception_ignore_args` is off), and the SDK would send them whatever
+`send_default_pii` says, so the reporter drops them from every event of the
+process. To choose yourself, set the SDK's `data_collection` option
+(sentry/sentry 4.40 and later) in `\Sentry\init()`: the reporter then leaves
+the frames as the SDK builds them.
+
 ### One scope per request
 
 A PAM worker serves several requests at a time: a request waiting on I/O
