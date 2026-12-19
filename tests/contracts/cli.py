@@ -787,6 +787,19 @@ def lints_php_files_like_php_cli(context):
     eq(code, 1, "-l missing file exit code")
     ensure("Could not open input file: missing.php" in text(stderr), text(stderr))
 
+    # Local files only, from the working directory, like php-cli's fopen(): no stream
+    # wrapper, no include_path search; open_basedir applies to the file being linted.
+    _write(os.path.join(directory, "included", "only-on-path.php"), "<?php\n")
+    for arguments, name in (
+        (["-l", "data://text/plain,<?php echo 1;"], "data://text/plain,<?php echo 1;"),
+        (["-d", "include_path=included", "-l", "only-on-path.php"], "only-on-path.php"),
+        (["-d", "open_basedir=" + os.path.join(directory, "included"), "-l", "a.php"], "a.php"),
+    ):
+        code, stdout, stderr = run_pam(arguments, cwd=directory)
+        eq(code, 1, "%s exit code" % arguments)
+        ensure("Could not open input file: %s" % name in text(stderr), text(stderr))
+        ensure("No syntax errors" not in text(stdout), text(stdout))
+
     code, stdout, stderr = run_pam(["-l"], stdin="<?php\necho 1;\n", cwd=directory)
     _ok(code, stdout, stderr, "-l stdin")
     eq(text(stdout), "No syntax errors detected in Standard input code\n", "-l stdin")

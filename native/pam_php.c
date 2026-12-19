@@ -1775,14 +1775,31 @@ int pam_php_lint(char **files, int file_count)
             SG(request_info).no_headers = 1;
         }
         const char *name = file_count > 0 ? files[i] : "Standard input code";
-        FILE *input = file_count > 0 ? VCWD_FOPEN(name, "rb") : stdin;
-        if (input == NULL) {
-            fprintf(stderr, "Could not open input file: %s\n", name);
-            exit_code = PAM_EXECUTION_FAILURE;
-            continue;
-        }
         zend_file_handle script;
-        zend_stream_init_fp(&script, input, name);
+        if (file_count > 0) {
+            /* Opened through PHP's stream layer like any script, so the file
+             * honours open_basedir. Local files only, as php_cli.c's fopen():
+             * a URL or phar:// name is not opened. Mode 0: no include_path
+             * search and no warning of its own (the message is php_cli.c's). */
+            zend_stream_init_filename(&script, name);
+            if (
+                php_stream_locate_url_wrapper(name, NULL, 0) != &php_plain_files_wrapper
+                || php_stream_open_for_zend_ex(&script, 0) == FAILURE
+            ) {
+                zend_destroy_file_handle(&script);
+                fprintf(stderr, "Could not open input file: %s\n", name);
+                exit_code = PAM_EXECUTION_FAILURE;
+                continue;
+            }
+            /* Errors name the file as given, like php_cli.c: the compiler
+             * prefers opened_path (the resolved path) when it is set. */
+            if (script.opened_path != NULL) {
+                zend_string_release(script.opened_path);
+                script.opened_path = NULL;
+            }
+        } else {
+            zend_stream_init_fp(&script, stdin, name);
+        }
         script.primary_script = 1;
         zend_first_try {
             if (php_lint_script(&script) == SUCCESS) {
