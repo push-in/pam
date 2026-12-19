@@ -115,6 +115,33 @@ final class DebugPanelTest extends TestCase
      * Two-factor recovery codes, the secrets of EntityFields and the fields of urlencoded forms
      * are masked; response bodies are not recorded at all.
      */
+    public function testExceptionTracesLeaveOutCallArguments(): void
+    {
+        // The PAM runtime defaults: arguments kept, strings up to 15 bytes.
+        $previous = ['zend.exception_ignore_args' => ini_set('zend.exception_ignore_args', '0'),
+            'zend.exception_string_param_max_len' => ini_set('zend.exception_string_param_max_len', '15')];
+        try {
+            $error = (static function (string $password): \RuntimeException {
+                return new \RuntimeException('Login failed');
+            })('hunter2-secret');
+            self::assertStringContainsString('hunter2', $error->getTraceAsString(), 'The runtime must keep arguments for this test to mean anything.');
+
+            $recorder = new DebugRecorder();
+            $recorder->exception($error);
+            [$entry] = $recorder->entries(DebugEntryType::Exception);
+            $trace = $entry->data['trace'];
+        } finally {
+            foreach ($previous as $name => $value) {
+                ini_set($name, (string) $value);
+            }
+        }
+
+        self::assertIsArray($trace);
+        self::assertStringNotContainsString('hunter2', implode("\n", $trace));
+        self::assertMatchesRegularExpression('/^#0 .+\(\d+\): .*\{closure.*\}\(\)$/', $trace[0]);
+        self::assertSame('#' . (count($trace) - 1) . ' {main}', $trace[count($trace) - 1]);
+    }
+
     public function testRecoveryCodesAndFormFieldsAreMasked(): void
     {
         $app = new App(discoverPackages: false);
