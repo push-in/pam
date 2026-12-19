@@ -261,6 +261,39 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertIn('LD_LIBRARY_PATH="${bundle_root}/lib" ldd', bundle)
         self.assertIn('"${bundle_root}"/lib/libheif.so.*', bundle)
 
+    def test_android_runtime_links_the_pinned_pcre2(self) -> None:
+        # Card #862: php-src's pcre2lib lags PCRE2's security releases (PHP
+        # 8.5.14 bundles 10.44), so the Android runtime builds the pin of
+        # c/tools/build-static-php.sh and configures PHP against it.
+        android = (ROOT / "runtime-builder/android/build.sh").read_text(encoding="utf-8")
+        self.assertIn('"${PAM_ROOT}/c/tools/build-pcre2.sh" static "${pcre2}"', android)
+        self.assertIn("            --with-external-pcre \\\n            --with-pcre-jit=no\n", android)
+        self.assertIn('PCRE2_CFLAGS="-I${pcre2}/include"', android)
+        self.assertIn('PCRE2_LIBS="-L${pcre2}/lib -lpcre2-8"', android)
+        self.assertIn("^#define (HAVE_BUNDLED_PCRE|HAVE_PCRE_JIT_SUPPORT) ", android)
+        # pam-native links every lib/*.a of the runtime next to libphp.a.
+        self.assertIn('cp "${pcre2}/lib/libpcre2-8.a" "${destination}/lib/libpcre2-8.a"', android)
+        self.assertIn('cp "${pcre2}/include/pcre2.h" "${destination}/include/pcre2.h"', android)
+        # Every build runs the regex contract against the pin where it can.
+        self.assertIn(
+            'PCRE2_PIN="$(sed -n \'s/^PCRE2_VERSION=//p\' "${PAM_ROOT}/c/tools/build-static-php.sh")"',
+            android,
+        )
+        self.assertIn('smoke_abi "${android_abi}" "${clang_prefix}" "${destination}"', android)
+        self.assertIn('"${SCRIPT_DIR}/smoke/pcre.php" "${PCRE2_PIN}"', android)
+        self.assertLess(
+            android.index('cp "${pcre2}/lib/libpcre2-8.a"'),
+            android.index('    smoke_abi "${android_abi}"'),
+        )
+        contract = (ROOT / "runtime-builder/android/smoke/pcre.php").read_text(encoding="utf-8")
+        self.assertIn("check('PCRE_VERSION is the pin', explode(' ', PCRE_VERSION)[0], $pin);", contract)
+        self.assertIn("check('no JIT', PCRE_JIT_SUPPORT, false);", contract)
+        self.assertIn("{65535,}", contract)
+        pcre2 = (ROOT / "c/tools/build-pcre2.sh").read_text(encoding="utf-8")
+        self.assertIn("--disable-shared --enable-static", pcre2)
+        self.assertIn("--disable-jit --enable-unicode", pcre2)
+        self.assertIn("the static PCRE2 must not compile in the JIT", pcre2)
+
     def test_linux_archives_hold_no_gpl_code(self) -> None:
         # Card #566: PAM is Apache-2.0. libgd without libimagequant and TIFF
         # (jbigkit), on both Linux targets; the notices gate refuses GPL and

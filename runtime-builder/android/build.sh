@@ -90,7 +90,7 @@ if [[ ! -x "${TOOLCHAIN}/bin/llvm-ar" ]]; then
     exit 1
 fi
 
-for command in curl sha256sum tar patch make; do
+for command in curl sha256sum tar bzip2 patch make; do
     command -v "${command}" >/dev/null || {
         echo "Required build command is missing: ${command}" >&2
         exit 1
@@ -105,9 +105,61 @@ echo "${PHP_SHA256}  ${BUILD_ROOT}/${PHP_ARCHIVE}" | sha256sum --check --strict
 tar -xf "${BUILD_ROOT}/${PHP_ARCHIVE}" -C "${BUILD_ROOT}"
 
 readonly SOURCE="${BUILD_ROOT}/php-${PHP_VERSION}"
+PCRE2_PIN="$(sed -n 's/^PCRE2_VERSION=//p' "${PAM_ROOT}/c/tools/build-static-php.sh")"
+readonly PCRE2_PIN
 for android_patch in "${SCRIPT_DIR}"/patches/*.patch; do
     patch --directory "${SOURCE}" --strip 1 < "${android_patch}"
 done
+
+# Runs smoke/pcre.php, the regex contract, in the runtime just built, on
+# every ABI this host can execute: a static NDK executable runs natively on
+# an x86_64 host (x86, x86_64) or an aarch64 one (arm64-v8a), and the ARM ABIs
+# under qemu-user when qemu-arm or qemu-aarch64 is on PATH. 32-bit bionic
+# aborts in a process whose pid is above 65535 (its mutexes keep the owner in
+# 16 bits; 32-bit Android caps pid_max at 32768), so x86 and armeabi-v7a run
+# in a new pid namespace, where the host allows unprivileged ones.
+smoke_abi() {
+    local android_abi="$1"
+    local clang_prefix="$2"
+    local destination="$3"
+    local smoke="${BUILD_ROOT}/smoke-${android_abi}"
+    local runner=()
+    local qemu=""
+
+    case "${android_abi}:$(uname -m)" in
+        x86_64:x86_64 | x86:x86_64 | arm64-v8a:aarch64) ;;
+        arm64-v8a:*) qemu="qemu-aarch64" ;;
+        armeabi-v7a:*) qemu="qemu-arm" ;;
+        *)
+            echo "Skipped the regex contract of ${android_abi}: this host cannot run it."
+            return 0
+            ;;
+    esac
+    if [[ "${android_abi}" == x86 || "${android_abi}" == armeabi-v7a ]]; then
+        if ! unshare --user --pid --fork true 2>/dev/null; then
+            echo "Skipped the regex contract of ${android_abi}: 32-bit bionic needs a pid <= 65535, and this host has no unprivileged pid namespaces."
+            return 0
+        fi
+        runner=(unshare --user --pid --fork)
+    fi
+    if [[ -n "${qemu}" ]]; then
+        if ! command -v "${qemu}" >/dev/null; then
+            echo "Skipped the regex contract of ${android_abi}: ${qemu} is not on PATH."
+            return 0
+        fi
+        runner+=("${qemu}")
+    fi
+
+    # -fno-emulated-tls: below API 29 the NDK emulates TLS, and the aligned
+    # variable of smoke.c must be a real TLS one.
+    local include="${destination}/include/php"
+    "${TOOLCHAIN}/bin/${clang_prefix}${ANDROID_API}-clang" -static -O1 -fno-emulated-tls \
+        -I"${include}" -I"${include}/main" -I"${include}/Zend" \
+        -I"${include}/TSRM" -I"${include}/sapi/embed" \
+        "${SCRIPT_DIR}/smoke/smoke.c" -o "${smoke}" \
+        "${destination}/lib/libphp.a" "${destination}/lib/libpcre2-8.a" -lm -ldl
+    "${runner[@]}" "${smoke}" "${SCRIPT_DIR}/smoke/pcre.php" "${PCRE2_PIN}"
+}
 
 build_abi() {
     local android_abi="$1"
@@ -116,6 +168,21 @@ build_abi() {
     local build="${BUILD_ROOT}/build-${android_abi}"
     local install="${BUILD_ROOT}/install-${android_abi}"
     local destination="${PAM_ROOT}/runtime/android/${RUNTIME_ID}/${android_abi}"
+    local pcre2="${BUILD_ROOT}/pcre2-${android_abi}"
+
+    # PCRE2 from the pin of c/tools/build-static-php.sh, not the pcre2lib
+    # copy inside php-src: PHP releases lag PCRE2's security releases (PHP
+    # 8.5.14 still bundles 10.44; 10.45-10.50 fix out-of-bounds writes that
+    # preg_* reaches with a pattern from the app's input, card #862).
+    HOST="${host}" \
+    CC="${TOOLCHAIN}/bin/${clang_prefix}${ANDROID_API}-clang" \
+    AR="${TOOLCHAIN}/bin/llvm-ar" \
+    RANLIB="${TOOLCHAIN}/bin/llvm-ranlib" \
+    STRIP="${TOOLCHAIN}/bin/llvm-strip" \
+    WORK="${BUILD_ROOT}/pcre2-work-${android_abi}" \
+    SRC_CACHE="${BUILD_ROOT}/sources" \
+    JOBS="${PAM_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}" \
+        "${PAM_ROOT}/c/tools/build-pcre2.sh" static "${pcre2}"
 
     mkdir -p "${build}"
     (
@@ -132,6 +199,8 @@ build_abi() {
         ac_cv_func_arc4random_buf=no \
         ac_cv_func_getrandom=no \
         php_cv_sizeof_intmax_t=8 \
+        PCRE2_CFLAGS="-I${pcre2}/include" \
+        PCRE2_LIBS="-L${pcre2}/lib -lpcre2-8" \
         "${SOURCE}/configure" \
             --build=x86_64-pc-linux-gnu \
             --host="${host}" \
@@ -157,6 +226,7 @@ build_abi() {
             --without-sqlite3 \
             --without-pdo-sqlite \
             "${opcache_options[@]}" \
+            --with-external-pcre \
             --with-pcre-jit=no
 
         # PHP's cross checks see part of Android's private resolver surface and
@@ -176,6 +246,11 @@ build_abi() {
             echo "The Android runtime must not compile in the opcache JIT or huge code pages." >&2
             exit 1
         fi
+        # Nor fall back to the pcre2lib inside php-src.
+        if grep -E '^#define (HAVE_BUNDLED_PCRE|HAVE_PCRE_JIT_SUPPORT) ' main/php_config.h; then
+            echo "The Android runtime must link the pinned PCRE2, without JIT." >&2
+            exit 1
+        fi
 
         make -j"${PAM_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
         make install
@@ -186,6 +261,11 @@ build_abi() {
     cp -a "${install}/include" "${destination}/include"
     cp "${install}/lib/libphp.a" "${destination}/lib/libphp.a"
     "${TOOLCHAIN}/bin/llvm-strip" --strip-debug "${destination}/lib/libphp.a"
+    # pam-native's CMakeLists.txt links every other lib/*.a of the runtime
+    # after libphp.a; pcre2.h is what php_pcre.h includes.
+    cp "${pcre2}/lib/libpcre2-8.a" "${destination}/lib/libpcre2-8.a"
+    cp "${pcre2}/include/pcre2.h" "${destination}/include/pcre2.h"
+    smoke_abi "${android_abi}" "${clang_prefix}" "${destination}"
 
     python3 - "${destination}/runtime.json" <<PY
 import json
