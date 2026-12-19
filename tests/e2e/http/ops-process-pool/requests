@@ -1,7 +1,7 @@
-# Pam\Task\ProcessPool puts each child in its own process group, so a timeout
-# kills the whole tree (push-in/pam-team#916). run() on the request Fiber goes
-# through the runtime's native process operation; submit() (a future) takes
-# the proc_open path, covered with setsid(1) by cases/script-process-pool-tree.
+# A Pam\Task\ProcessPool timeout kills the whole tree (push-in/pam-team#916).
+# run() on the request Fiber goes through the runtime's native process
+# operation, with the child in its own process group; submit() (a future)
+# takes the proc_open path, covered by cases/script-process-pool-tree.
 GET /timeout-tree
 status 200
 body {"kind":"TimedOut","exitCode":-1,"stdout":"own-group\\n","grandchild":"gone"}

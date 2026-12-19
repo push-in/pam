@@ -35,14 +35,19 @@ namespace Pam\Task {
     }
 
     /**
-     * Runs commands in child processes, each in its own process group so a
-     * timeout kills the whole tree (and whatever the command leaves behind
-     * when it exits).
+     * Runs commands in child processes; a timeout kills the whole tree, not
+     * only the direct child.
      *
      * On the request Fiber the child is spawned by the runtime's native
-     * process operation (the one behind Pam\Process\Command), which sets the
-     * group before exec. Elsewhere (futures, CLI scripts) the child is started
-     * through setsid(1); without setsid the group is best effort.
+     * process operation (the one behind Pam\Process\Command): it gets its own
+     * process group before exec, the timeout signals the group, and whatever
+     * the command leaves in the group dies when it exits.
+     *
+     * Elsewhere (futures, CLI scripts) the child stays in the caller's process
+     * group, so Ctrl+C and a closed terminal still reach it like any job. On
+     * timeout the pool signals the child and every descendant it can find
+     * (/proc on Linux, ps(1) elsewhere), including the ones the child's exit
+     * re-parents during the grace period.
      */
     final class ProcessPool
     {
@@ -50,8 +55,6 @@ namespace Pam\Task {
         private const NATIVE_MAX_BYTES = 64 * 1024 * 1024;
         private const NATIVE_MAX_ARGUMENTS = 4096;
         private const NATIVE_MAX_GRACE_MS = 600_000;
-
-        private static string|false|null $setsid = null;
 
         private int $activeProcesses = 0;
 
@@ -173,48 +176,9 @@ namespace Pam\Task {
             );
         }
 
-        /**
-         * setsid(1) from PATH, resolved once per process. It makes the child a
-         * session and group leader before exec, so the pid is the group id.
-         */
-        private static function setsid(): ?string
-        {
-            if (self::$setsid === null) {
-                self::$setsid = self::findExecutable('setsid') ?? false;
-            }
-            return self::$setsid === false ? null : self::$setsid;
-        }
-
-        private static function findExecutable(string $program): ?string
-        {
-            if ($program === '') {
-                return null;
-            }
-            if (str_contains($program, '/')) {
-                return is_file($program) && is_executable($program) ? $program : null;
-            }
-            $path = getenv('PATH');
-            foreach (explode(PATH_SEPARATOR, is_string($path) && $path !== '' ? $path : '/bin:/usr/bin') as $directory) {
-                $candidate = ($directory === '' ? '.' : rtrim($directory, '/')) . '/' . $program;
-                if (is_file($candidate) && is_executable($candidate)) {
-                    return $candidate;
-                }
-            }
-            return null;
-        }
-
         /** @param list<string> $command */
         private function execute(array $command, string $stdin, float $started, float $deadline): ProcessResult
         {
-            $setsid = self::setsid();
-            if ($setsid !== null) {
-                // setsid would report a missing program as exit 127; keep
-                // proc_open's behavior of failing before anything runs.
-                if (self::findExecutable($command[0]) === null) {
-                    throw new \RuntimeException('Unable to start isolated process.');
-                }
-                $command = [$setsid, '--', ...$command];
-            }
             $pipes = [];
             $process = proc_open(
                 $command,
@@ -241,14 +205,7 @@ namespace Pam\Task {
             $kind = ProcessExitKind::Exited;
             $knownExitCode = -1;
             $stdinOffset = 0;
-            $pid = null;
-
-            $initialStatus = proc_get_status($process);
-            $pid = $initialStatus['pid'];
-            if ($setsid === null && $pid > 0 && function_exists('posix_setpgid')) {
-                // Best effort: fails with EACCES once the child has exec'd.
-                @posix_setpgid($pid, $pid);
-            }
+            $pid = proc_get_status($process)['pid'];
 
             try {
                 while (true) {
@@ -276,7 +233,10 @@ namespace Pam\Task {
                     }
                     if (microtime(true) >= $deadline) {
                         $kind = ProcessExitKind::TimedOut;
-                        $this->terminate($process, $pid, 15);
+                        // Snapshot the tree first: once the child exits, its
+                        // descendants are re-parented and no longer findable.
+                        $descendants = self::descendants($pid);
+                        $this->terminate($process, $pid, $descendants, 15);
                         $graceDeadline = microtime(true) + $this->terminationGrace;
                         do {
                             delay(0.001);
@@ -285,8 +245,10 @@ namespace Pam\Task {
                             $this->drain($pipes[2], $stderr, $stderrTruncated);
                         } while ($status['running'] && microtime(true) < $graceDeadline);
                         if ($status['running']) {
-                            $this->terminate($process, $pid, 9);
+                            // Also what was forked during the grace period.
+                            $descendants += self::descendants($pid);
                         }
+                        $this->terminate($status['running'] ? $process : null, $pid, $descendants, 9);
                         break;
                     }
                     delay(0.001);
@@ -301,12 +263,6 @@ namespace Pam\Task {
                 fclose($pipes[2]);
             }
 
-            if ($setsid !== null && $pid > 0 && function_exists('posix_kill')) {
-                // Like the native operation: descendants left in the group
-                // must not outlive the command (the group id stays reserved
-                // while any member is alive, so this cannot hit another group).
-                @posix_kill(-$pid, 9);
-            }
             $exitCode = proc_close($process);
             if ($exitCode === -1 && $knownExitCode >= 0) {
                 $exitCode = $knownExitCode;
@@ -340,16 +296,122 @@ namespace Pam\Task {
             }
         }
 
-        /** @param resource $process */
-        private function terminate($process, ?int $pid, int $signal): void
+        /**
+         * Signals the child (null once it was reaped: its pid may be reused)
+         * and the descendants of the snapshot that are still the same
+         * processes.
+         *
+         * @param resource|null $process
+         * @param array<int, string|null> $descendants pid => start time
+         */
+        private function terminate($process, int $pid, array $descendants, int $signal): void
         {
-            if ($pid !== null && $pid > 0 && function_exists('posix_kill')) {
-                if (@posix_kill(-$pid, $signal)) {
-                    return;
+            if ($process !== null) {
+                if ($pid > 0 && function_exists('posix_kill')) {
+                    @posix_kill($pid, $signal);
+                } else {
+                    @proc_terminate($process, $signal);
                 }
-                @posix_kill($pid, $signal);
             }
-            @proc_terminate($process, $signal);
+            if (!function_exists('posix_kill')) {
+                return;
+            }
+            $current = null;
+            foreach ($descendants as $descendant => $startTime) {
+                if ($startTime === null) {
+                    // ps(1) gives no start time: only signal pids still listed.
+                    $current ??= self::processTable();
+                    if (!isset($current[$descendant])) {
+                        continue;
+                    }
+                } elseif ((self::linuxStat($descendant)[1] ?? null) !== $startTime) {
+                    continue;
+                }
+                @posix_kill($descendant, $signal);
+            }
+        }
+
+        /**
+         * Every live descendant of $root, found by walking parent links.
+         *
+         * @return array<int, string|null> pid => start time (null without /proc)
+         */
+        private static function descendants(int $root): array
+        {
+            if ($root <= 0) {
+                return [];
+            }
+            $table = self::processTable();
+            $children = [];
+            foreach ($table as $pid => [$parent]) {
+                $children[$parent][] = $pid;
+            }
+            $found = [];
+            $queue = [$root];
+            while ($queue !== []) {
+                foreach ($children[array_pop($queue)] ?? [] as $child) {
+                    if (!isset($found[$child])) {
+                        $found[$child] = $table[$child][1];
+                        $queue[] = $child;
+                    }
+                }
+            }
+            return $found;
+        }
+
+        /** @return array<int, array{0: int, 1: string|null}> pid => [parent pid, start time] */
+        private static function processTable(): array
+        {
+            $table = [];
+            $entries = is_dir('/proc/self/task') ? @scandir('/proc') : false;
+            if (is_array($entries)) {
+                foreach ($entries as $entry) {
+                    if (ctype_digit($entry) && ($stat = self::linuxStat((int) $entry)) !== null) {
+                        $table[(int) $entry] = $stat;
+                    }
+                }
+                return $table;
+            }
+            $pipes = [];
+            $ps = @proc_open(
+                ['ps', '-A', '-o', 'pid=', '-o', 'ppid='],
+                [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']],
+                $pipes,
+            );
+            if (!is_resource($ps)) {
+                return [];
+            }
+            $listing = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            proc_close($ps);
+            foreach (explode("\n", is_string($listing) ? $listing : '') as $line) {
+                $fields = preg_split('/\s+/', trim($line));
+                if (is_array($fields) && count($fields) === 2 && ctype_digit($fields[0]) && ctype_digit($fields[1])) {
+                    $table[(int) $fields[0]] = [(int) $fields[1], null];
+                }
+            }
+            return $table;
+        }
+
+        /**
+         * Parent pid and start time from /proc/<pid>/stat; null for a missing
+         * or zombie process. The command name may hold spaces and ')'.
+         *
+         * @return array{0: int, 1: string}|null
+         */
+        private static function linuxStat(int $pid): ?array
+        {
+            $stat = @file_get_contents("/proc/{$pid}/stat");
+            $close = is_string($stat) ? strrpos($stat, ')') : false;
+            if (!is_string($stat) || $close === false) {
+                return null;
+            }
+            // Fields after the name: state, ppid, ... starttime (field 22).
+            $fields = explode(' ', substr($stat, $close + 2));
+            if (!isset($fields[19]) || $fields[0] === 'Z' || $fields[0] === 'X') {
+                return null;
+            }
+            return [(int) $fields[1], $fields[19]];
         }
 
         /** @param list<string> $arguments */

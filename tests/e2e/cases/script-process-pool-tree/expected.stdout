@@ -1,5 +1,12 @@
-run TimedOut own-group grandchild=gone
-run Exited own-group grandchild=gone
-submit TimedOut own-group grandchild=gone
-submit Exited own-group grandchild=gone
+run wait TimedOut grandchild=gone
+run exit 0 Exited grandchild=alive
+submit wait TimedOut grandchild=gone
+submit exit 0 Exited grandchild=alive
+term-ignored TimedOut grandchild=gone
+run SIGINT job-group child=gone script=killed
+run SIGHUP job-group child=gone script=killed
+run SIGTERM job-group child=gone script=killed
+submit SIGINT job-group child=gone script=killed
+submit SIGHUP job-group child=gone script=killed
+submit SIGTERM job-group child=gone script=killed
 Unable to start isolated process.
