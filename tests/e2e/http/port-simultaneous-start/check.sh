@@ -79,10 +79,52 @@ trial() { # trial MODE N: 0 when exactly one pam serves and the other stopped wi
     return "$failed"
 }
 
+# A single pam lets the port go when it starts draining, not when it exits:
+# with a half-sent request held open it drains for up to the request
+# timeout, and a pam started meanwhile serves (the lock goes with the
+# listener).
+handover() {
+    local a b holder i body failed=0
+    launch single a; a=$!
+    for i in $(seq 1 100); do
+        curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$PORT/" 2>/dev/null && break
+        sleep 0.1
+    done
+    python3 -I -c '
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+s.sendall(b"GET / HTTP/1.1\r\nHost: e2e\r\n")
+time.sleep(8)
+' "$PORT" & holder=$!
+    sleep 0.3
+    kill -TERM "$a"
+    sleep 0.3
+    launch single b; b=$!
+    for i in $(seq 1 50); do
+        body=$(curl -s --max-time 1 -H 'Connection: close' "http://127.0.0.1:$PORT/" 2>/dev/null) && [ "$body" = b ] && break
+        sleep 0.1
+    done
+    if [ "$body" != b ]; then
+        echo "handover: a pam started while another drains did not serve (got '$body')" >&2
+        failed=1
+    fi
+    if ! kill -0 "$a" 2>/dev/null; then
+        echo "handover: the draining pam exited before the new one served; nothing was checked" >&2
+        failed=1
+    fi
+    [ "$failed" = 0 ] || { sed "s/^/  [handover a] /" "$work/a.log"; sed "s/^/  [handover b] /" "$work/b.log"; } >&2
+    kill "$holder" 2>/dev/null
+    kill -TERM "$a" "$b" 2>/dev/null
+    wait "$holder" "$a" "$b" 2>/dev/null
+    for i in $(seq 1 100); do port_free && break; sleep 0.1; done
+    return "$failed"
+}
+
 status=0
 for mode in single workers start; do
     for n in $(seq 1 "$TRIALS"); do
         trial "$mode" "$n" || status=1
     done
 done
+handover || status=1
 exit "$status"
