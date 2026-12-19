@@ -37,6 +37,9 @@ static volatile sig_atomic_t signals_received;
  * afterwards must not count as the second, immediate-stop signal. */
 static _Atomic int drain_requested;
 static int listen_fd = -1;
+/* The port lock of a single pam (pamc_server_run): released with its
+ * listener, so a pam started while this one drains can take the port. */
+static int single_port_lock = -1;
 static pamc_watch listen_watch;
 static pamc_timer tick_timer;
 static pamc_timer accept_timer; /* re-arms the listener after EMFILE & co. */
@@ -384,6 +387,10 @@ static void begin_drain(void)
         close(listen_fd);
         listen_fd = -1;
     }
+    if (single_port_lock >= 0) {
+        close(single_port_lock);
+        single_port_lock = -1;
+    }
     pam_php_set_draining(1);
     pamc_http1_drain();
     pamc_hook_drain();
@@ -535,11 +542,25 @@ int pamc_server_run(const pamc_server_config *config)
         pamc_worker_count = config->workers;
         return pamc_cluster_run_workers(config);
     }
-    int error = 0;
+    /* SO_REUSEADDR lets two pams started at the same instant both bind, and
+     * when their listen() calls revalidate the port together the kernel
+     * fails both with EADDRINUSE: neither serves. The lock lets one through
+     * and stops the other with PAM-E008, as in a cluster; it is held
+     * while this pam listens (closed on exec, released by the drain or when
+     * the process exits). */
+    int port_lock = -1;
+    int error = pamc_server_lock_port(config, &port_lock);
+    if (error != 0) {
+        return pamc_server_fail_listen(config, error);
+    }
     int fd = pamc_server_open_exclusive_listener(config, &error);
     if (fd < 0) {
+        if (port_lock >= 0) {
+            close(port_lock);
+        }
         return error != 0 ? pamc_server_fail_listen(config, error) : PAMC_EX_SOFTWARE;
     }
+    single_port_lock = port_lock;
     pamc_server_announce(config);
     return pamc_server_serve(config, fd);
 }
