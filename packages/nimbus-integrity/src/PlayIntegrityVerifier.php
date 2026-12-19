@@ -124,7 +124,7 @@ final readonly class PlayIntegrityVerifier
     }
 
     /** @return array<string, mixed> The decoded `tokenPayloadExternal`. */
-    private function decode(string $token): array
+    private function decode(#[\SensitiveParameter] string $token): array
     {
         $accessToken = $this->tokens->token();
         try {

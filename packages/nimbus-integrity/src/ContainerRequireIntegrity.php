@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Integrity;
 
+use Nimbus\Auth\AuthContext;
 use Nimbus\Container\Container;
 use Pam\Contracts\Http\MiddlewareInterface;
 use Pam\Contracts\Http\RequestHandlerInterface;
@@ -13,7 +14,9 @@ use Psr\Log\LoggerInterface;
 
 /**
  * The `integrity:<purpose>` route middleware: a `RequireIntegrity` built from the container on
- * the first request, so a route declared before boot uses the verifiers bound at boot.
+ * the first request, so a route declared before boot uses the verifiers bound at boot. On an
+ * authenticated route (`->auth()` before it), a nonce issued with the principal's identifier as
+ * its binding is spent only by that principal.
  *
  * @internal Registered by IntegrityServiceProvider; use `->middleware('integrity:payment')`.
  */
@@ -54,7 +57,14 @@ final class ContainerRequireIntegrity implements MiddlewareInterface
             $play instanceof PlayIntegrityVerifier ? $play : null,
             $appAttest instanceof AppAttestVerifier ? $appAttest : null,
             $logger instanceof LoggerInterface ? $logger : null,
+            binding: $this->principal(...),
         );
+    }
+
+    private function principal(): ?string
+    {
+        $auth = $this->container->scopedValue(AuthContext::class);
+        return $auth instanceof AuthContext ? $auth->principal->identifier() : null;
     }
 
     private function get(string $id): mixed

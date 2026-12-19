@@ -11,6 +11,8 @@ use AppAttest\Testing\TestAuthority;
 use AppAttest\ValidationCategory;
 use AppAttest\Verifier;
 use Nimbus\App;
+use Nimbus\Auth\Authenticator;
+use Nimbus\Auth\TokenPrincipal;
 use Nimbus\Cache\MemoryStore;
 use Nimbus\Cache\Repository;
 use Nimbus\Database\ArcanoDatabaseProvider;
@@ -90,11 +92,10 @@ final class IntegrityDocumentedWiringTest extends TestCase
         $app->boot();
         $client = new TestClient($app);
 
-        // iOS: enroll the key with a challenge from the nonce route's sibling, then sign a payment.
+        // iOS: enroll the key with a challenge from the challenge route, then sign a payment.
         $device = $authority->device($appId, Environment::Production, ValidationCategory::AppStore);
-        $nonces = $app->container()->get(IntegrityNonces::class);
-        self::assertInstanceOf(IntegrityNonces::class, $nonces);
-        $challenge = $nonces->issue('attest');
+        $challenge = $client->postJson('/integrity/app-attest/challenge')->assertOk()->json('challenge');
+        self::assertIsString($challenge);
         $keyId = base64_encode($device->keyId);
         $enrollment = [
             'keyId' => $keyId,
@@ -125,6 +126,61 @@ final class IntegrityDocumentedWiringTest extends TestCase
             static fn (array $record): mixed => $record['context']['reason'] ?? null,
             $logger->records,
         ));
+
+        // The routes that hand out nonces are throttled: free nonces would fill the store and
+        // spend Google's quota. Three nonces were issued above; the limit is 10 a minute.
+        for ($issued = 3; $issued < 10; $issued++) {
+            $client->postJson('/integrity/nonce')->assertOk();
+        }
+        $refused = $client->postJson('/integrity/nonce')->assertStatus(429);
+        self::assertNotNull($refused->header('retry-after'));
+        for ($issued = 1; $issued < 5; $issued++) {
+            $client->postJson('/integrity/app-attest/challenge')->assertOk();
+        }
+        $client->postJson('/integrity/app-attest/challenge')->assertStatus(429);
+        for ($attempt = 2; $attempt < 5; $attempt++) {
+            $client->postJson('/integrity/app-attest', $enrollment)->assertUnauthorized();
+        }
+        $client->postJson('/integrity/app-attest', $enrollment)->assertStatus(429);
+    }
+
+    public function testTheReadmeRoutesBehindLoginBindTheNonceToTheUser(): void
+    {
+        $app = $this->application();
+        $app->container()->instance(PlayIntegrityVerifier::class, $this->play());
+        $router = new RouteRegistrar($app);
+        eval(self::block('// Behind login'));
+        // The application's Authenticator, here one that knows no one.
+        $app->container()->instance(Authenticator::class, new class implements Authenticator {
+            public function authenticate(\Pam\Http\Request $request): ?\Nimbus\Auth\Principal
+            {
+                return null;
+            }
+        });
+        $app->boot();
+        $client = new TestClient($app);
+
+        $client->postJson('/integrity/nonce')->assertUnauthorized();
+
+        $client->actingAs(new TokenPrincipal('user-1', ['*'], 'token-1'));
+        $body = $this->paymentBody($client);
+        $this->signedHash = base64_encode(hash('sha256', $body, true));
+        $headers = ['x-integrity-token' => PlayIntegrityVerifierTest::TOKEN];
+
+        // Another user with the same body, nonce and token: refused, and the nonce is not spent.
+        $client->actingAs(new TokenPrincipal('user-2', ['*'], 'token-2'));
+        $client->request('POST', '/payments', [], $headers, $body)->assertUnauthorized();
+        $client->actingAs(new TokenPrincipal('user-1', ['*'], 'token-1'));
+        $client->request('POST', '/payments', [], $headers, $body)->assertOk()->assertJsonPath('paid', true);
+        $client->request('POST', '/payments', [], $headers, $body)->assertUnauthorized();
+
+        // The throttle counts per user: user-1 used 1 of 10, user-2 has its own 10.
+        for ($issued = 1; $issued < 10; $issued++) {
+            $client->postJson('/integrity/nonce')->assertOk();
+        }
+        $client->postJson('/integrity/nonce')->assertStatus(429);
+        $client->actingAs(new TokenPrincipal('user-2', ['*'], 'token-2'));
+        $client->postJson('/integrity/nonce')->assertOk();
     }
 
     public function testTheProviderBindsWhatTheEnvironmentConfigures(): void

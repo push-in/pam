@@ -23,9 +23,14 @@ use Psr\Log\LoggerInterface;
  * The body is JSON with a nonce from `IntegrityNonces::issue($purpose)` in `$nonceField`, which is
  * spent before the proof is checked, so a request can be sent once. Anything else answers 401;
  * the reason goes to the log (never the token, the assertion, the nonce or the body).
+ *
+ * `$binding` returns the caller a nonce was bound to (`IntegrityNonces::issue($purpose, $binding)`),
+ * for example the authenticated user; an unbound nonce is accepted from any caller, and a nonce
+ * bound to someone else is refused without being spent.
  */
 final readonly class RequireIntegrity implements MiddlewareInterface
 {
+    /** @param (\Closure(Request): ?string)|null $binding */
     public function __construct(
         private IntegrityNonces $nonces,
         private string $purpose,
@@ -33,6 +38,7 @@ final readonly class RequireIntegrity implements MiddlewareInterface
         private ?AppAttestVerifier $appAttest = null,
         private ?LoggerInterface $logger = null,
         private string $nonceField = 'nonce',
+        private ?\Closure $binding = null,
     ) {
         if ($play === null && $appAttest === null) {
             throw new \InvalidArgumentException('RequireIntegrity needs a PlayIntegrityVerifier, an AppAttestVerifier or both.');
@@ -57,7 +63,8 @@ final readonly class RequireIntegrity implements MiddlewareInterface
             }
             $decoded = json_decode($body, true, 32);
             $nonce = is_array($decoded) ? ($decoded[$this->nonceField] ?? null) : null;
-            if (!is_string($nonce) || !$this->nonces->consume($nonce, $this->purpose)) {
+            $binding = $this->binding === null ? null : ($this->binding)($request);
+            if (!is_string($nonce) || !$this->nonces->consume($nonce, $this->purpose, $binding)) {
                 throw new IntegrityException('invalid_nonce', 'The request nonce is missing, unknown, expired or used.');
             }
             $check();

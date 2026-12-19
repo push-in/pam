@@ -10,4 +10,6 @@
   assertions over `jewei/app-attest-php`, keeping keys and counters in `app_attest_keys`
   (`AppAttestKeysMigration`) with a compare-and-set counter; the `integrity:<purpose>` route
   middleware (`RequireIntegrity`) lets a request through only with a proof bound to its body,
-  answers 401 otherwise and logs the reason without tokens, nonces or bodies.
+  answers 401 otherwise and logs the reason without tokens, nonces or bodies; after `auth()`,
+  it spends a nonce bound to the principal's identifier only for that principal. The README
+  routes that issue nonces are throttled.

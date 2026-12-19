@@ -120,6 +120,38 @@ final class RequireIntegrityTest extends TestCase
         ));
     }
 
+    public function testABoundNonceIsSpentOnlyForItsCaller(): void
+    {
+        $caller = 'user-1';
+        $middleware = new RequireIntegrity(
+            $this->nonces,
+            'payment',
+            play: $this->play(),
+            logger: $this->logger,
+            binding: static function (Request $request) use (&$caller): ?string {
+                return $caller;
+            },
+        );
+        $headers = ['x-integrity-token' => [PlayIntegrityVerifierTest::TOKEN]];
+        $body = json_encode(['amount' => 1500, 'nonce' => $this->nonces->issue('payment', 'user-1')], JSON_THROW_ON_ERROR);
+        $this->signedHash = base64_encode(hash('sha256', $body, true));
+
+        $caller = 'user-2';
+        self::assertSame(401, $this->send($middleware, $body, $headers), 'another caller');
+        $caller = null;
+        self::assertSame(401, $this->send($middleware, $body, $headers), 'no caller');
+        $caller = 'user-1';
+        self::assertSame(204, $this->send($middleware, $body, $headers), 'the refusals did not spend it');
+        self::assertSame(401, $this->send($middleware, $body, $headers), 'spent');
+
+        // An unbound nonce still passes for an identified caller.
+        $body = $this->body('payment');
+        $this->signedHash = base64_encode(hash('sha256', $body, true));
+        self::assertSame(204, $this->send($middleware, $body, $headers));
+
+        $this->assertLoggedWithoutSecrets(['invalid_nonce', 'invalid_nonce', 'invalid_nonce'], [PlayIntegrityVerifierTest::TOKEN, 'user-1']);
+    }
+
     public function testItNeedsAVerifier(): void
     {
         $this->expectException(\InvalidArgumentException::class);

@@ -66,11 +66,14 @@ use Nimbus\Integrity\IntegrityNonces;
 use Pam\Http\Request;
 use Pam\Http\Response;
 
-// A one-time nonce for the app to put in the request it protects.
+// A one-time nonce for the app to put in the request it protects. Keep the throttle: each
+// nonce takes room in the store and, on Android, a call from Google's daily quota (see Limits).
 $router->post('integrity/nonce', fn (Request $request, Response $response, IntegrityNonces $nonces): Response
-    => $response->json(['nonce' => $nonces->issue('payment')]));
+    => $response->json(['nonce' => $nonces->issue('payment')]))->throttle(10, 1);
 
-// iOS, once per install: attest the key that the app generated.
+// iOS, once per install: a challenge, then the attestation of the key that the app generated.
+$router->post('integrity/app-attest/challenge', fn (Request $request, Response $response, IntegrityNonces $nonces): Response
+    => $response->json(['challenge' => $nonces->issue('attest')]))->throttle(5, 1);
 $router->post('integrity/app-attest', function (Request $request, Response $response, IntegrityNonces $nonces, AppAttestVerifier $appAttest): Response {
     $input = $request->json();
     $challenge = is_array($input) && is_string($input['challenge'] ?? null) ? $input['challenge'] : '';
@@ -83,14 +86,30 @@ $router->post('integrity/app-attest', function (Request $request, Response $resp
         return $response->json(['error' => 'attestation refused'], 401);
     }
     return $response->json(['attested' => true], 201);
-});
+})->throttle(5, 1);
 
 // Only requests with a valid proof over their body reach the handler.
 $router->post('payments', fn (Request $request, Response $response): Response
     => $response->json(['paid' => true]))->middleware('integrity:payment');
 ```
 
-(The attestation route issues its challenge with `$nonces->issue('attest')`, the same way.)
+When the protected action needs a login, put the nonce route behind it too and bind the nonce
+to the user: `integrity:<purpose>` after `auth()` spends it only for the same principal, and
+the throttle counts per user instead of per IP.
+
+```php
+// Behind login
+use Nimbus\Auth\AuthContext;
+use Nimbus\Integrity\IntegrityNonces;
+use Pam\Http\Request;
+use Pam\Http\Response;
+
+$router->post('integrity/nonce', fn (Request $request, Response $response, IntegrityNonces $nonces, AuthContext $auth): Response
+    => $response->json(['nonce' => $nonces->issue('payment', $auth->principal->identifier())]))->auth()->throttle(10, 1);
+
+$router->post('payments', fn (Request $request, Response $response): Response
+    => $response->json(['paid' => true]))->auth()->middleware('integrity:payment');
+```
 
 Documentation: [docs/nimbus/integridade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/integridade.md).
 
@@ -164,12 +183,27 @@ do not report how the app was signed; they are accepted in both.
   per-process memory store, with a warning in the error log in production. A per-worker cache
   refuses most valid requests with `invalid_nonce`: a nonce issued by one worker is unknown to
   the others.
-- A shared table full of unexpired nonces refuses to issue more (`issue()` throws) instead of
-  dropping one a client is about to spend: rate-limit the route that issues them.
+- Nonces cost the server, so the routes that issue them are throttled above. A shared table
+  full of unexpired nonces refuses to issue more (`issue()` throws) instead of dropping one a
+  client is about to spend: without a limit, about 220 requests a second from anyone keep
+  the 65,536 rows full within the 5-minute lifetime, and no user gets a nonce (in a
+  shared cache, the same flood grows its memory instead). And every nonce lets a request reach
+  Google: `integrity:<purpose>` spends the nonce and then asks Google to decode the token, so
+  free nonces let anyone use up the Play Integrity quota, after which every Android request is
+  refused until the quota resets. `throttle()` counts in the application's cache: without a
+  shared one, each worker of `pam start` keeps its own count, so the limit is per IP (or per
+  user, behind `auth()`) times the number of workers. Behind a proxy, set PAM's
+  `PAM_TRUSTED_PROXIES`, or every client shares the proxy's address.
+- A nonce issued with a binding is spent by `integrity:<purpose>` only for the principal whose
+  identifier is the binding (the route needs `auth()` before it); `consume()` takes the binding
+  directly.
 - Play Integrity: 10,000 decodes a day per Cloud project by default. The access token of the
   service account is kept in memory per worker for its lifetime (an hour).
 - App Attest: iPhone and iPad keys. The receipt for Apple's fraud metric is not checked (see
   [jewei/app-attest-php](https://github.com/jewei/app-attest-php#what-your-server-still-does)).
+  On a device that does not report how the app was signed, a modified app can claim the
+  validation category and the bundle version of the attestation: the category policy is a hint
+  there, not a guarantee.
 
 ## Evaluated packages
 

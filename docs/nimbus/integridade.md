@@ -37,12 +37,24 @@ $migrations->migrate();
 
 ## Fluxo
 
-1. O servidor emite um nonce para uma ação: `$nonces->issue('payment')`.
+1. O servidor emite um nonce para uma ação: `$nonces->issue('payment')`, numa rota com `->throttle(10, 1)` (ver Limites).
 2. O app monta o corpo com o nonce dentro e gera a prova sobre esse corpo exato: no Android, `requestHash = base64(SHA-256(corpo))`; no iOS, uma asserção com `clientDataHash = SHA-256(corpo)`.
 3. O app manda o corpo com `X-Integrity-Token` (Android) ou `X-App-Attest-Key-Id` e `X-App-Attest-Assertion` (iOS).
 4. A rota com `->middleware('integrity:payment')` gasta o nonce e confere a prova. Só então o handler roda.
 
-No iOS, antes do passo 4, o app atesta a chave uma vez por instalação: o servidor emite um nonce `attest`, o app chama `attestKey($keyId, hash('sha256', $nonce, true))`, e uma rota sua chama `$appAttest->attest($keyId, $atestacao, $nonce)` depois de `$nonces->consume($nonce, 'attest')`. O README do pacote tem as rotas completas.
+No iOS, antes do passo 4, o app atesta a chave uma vez por instalação: o servidor emite um nonce `attest`, o app chama `attestKey($keyId, hash('sha256', $nonce, true))`, e uma rota sua chama `$appAttest->attest($keyId, $atestacao, $nonce)` depois de `$nonces->consume($nonce, 'attest')`. O README do pacote tem as rotas completas, já com o limite de taxa.
+
+Quando a ação protegida exige login, ponha a rota do nonce atrás dele também e prenda o nonce ao usuário: `$nonces->issue('payment', $auth->principal->identifier())` numa rota com `->auth()`. O `integrity:payment` depois de `->auth()` só gasta esse nonce para o mesmo principal, e o `throttle()` passa a contar por usuário em vez de por IP:
+
+```php
+use Nimbus\Auth\AuthContext;
+
+$router->post('integrity/nonce', fn (Request $request, Response $response, IntegrityNonces $nonces, AuthContext $auth): Response
+    => $response->json(['nonce' => $nonces->issue('payment', $auth->principal->identifier())]))->auth()->throttle(10, 1);
+
+$router->post('payments', fn (Request $request, Response $response): Response
+    => $response->json(['paid' => true]))->auth()->middleware('integrity:payment');
+```
 
 ## O que é recusado
 
@@ -92,6 +104,10 @@ No App Attest, o padrão aceita chaves de produção de builds da App Store e do
   2. senão, sob o PAM, na tabela compartilhada `nimbus_integrity_nonces` (`SharedTableIntegrityNonceStore`, `INTEGRITY_NONCE_TABLE_ROWS` linhas, 65.536 no padrão). Todos os workers do `pam start` (um por CPU no padrão) a veem, e ela esvazia quando o servidor para;
   3. senão, num cache em memória por processo, com um aviso no log de erro em produção.
 - Com mais de um servidor, registre um cache compartilhado antes do boot, e os nonces vão para ele: `$app->container()->instance(Repository::class, new Repository(new RedisCacheStore(RedisPool::fromEnvironment())));`. Num cache por worker ou por servidor, um nonce emitido num lugar é recusado (`invalid_nonce`) nos outros.
-- Uma tabela cheia de nonces ainda válidos recusa emitir outro (`issue()` lança exceção) em vez de descartar um que o cliente vai usar: limite a taxa da rota que emite nonces.
+- Nonce custa ao servidor, por isso as rotas que emitem nonce têm `throttle()`. Sem limite, há dois efeitos:
+  1. Uma tabela cheia de nonces ainda válidos recusa emitir outro (`issue()` lança exceção) em vez de descartar um que o cliente vai usar. Cerca de 220 requisições por segundo, de qualquer um, mantêm as 65.536 linhas cheias dentro dos 5 minutos de validade, e nenhum usuário consegue nonce. Num cache compartilhado, a mesma enxurrada faz a memória dele crescer.
+  2. O `integrity:<propósito>` gasta o nonce e depois pede ao Google para decodificar o token. Com nonce de graça, qualquer um gasta a cota do Play Integrity, e depois disso toda requisição Android é recusada até a cota virar.
+- O `throttle()` conta no cache da aplicação. Sem um cache compartilhado, cada worker do `pam start` tem a sua contagem, e o limite vale por IP (ou por usuário, atrás de `auth()`) vezes o número de workers. Atrás de proxy, configure o `PAM_TRUSTED_PROXIES` do PAM, senão todos os clientes dividem o endereço do proxy.
+- Um nonce emitido com binding só é gasto pelo `integrity:<propósito>` para o principal cujo `identifier()` é o binding (a rota precisa de `auth()` antes). O `consume()` recebe o binding direto.
 - Play Integrity: 10.000 decodificações por dia por projeto Cloud no padrão. O token de acesso da conta de serviço fica na memória do worker até perto de vencer (1 hora).
-- O recibo do App Attest para a métrica de fraude da Apple não é conferido.
+- O recibo do App Attest para a métrica de fraude da Apple não é conferido. Num aparelho que não informa como o app foi assinado, um app modificado consegue declarar a categoria e a versão do bundle da atestação: ali, a política de categoria é uma pista, não uma garantia.
