@@ -226,7 +226,10 @@ Duas instâncias disparadas no mesmo instante (duas units no boot, um deploy que
 duas vezes) também não dividem a porta: antes do `bind` de conferência, o Pam pega um
 lock do endereço, e a que não consegue sai com `PAM-E008`. O lock vale para o mesmo
 usuário, o único que o kernel deixa entrar no grupo do `SO_REUSEPORT`, e some com o
-processo, mesmo num `kill -9`. No Linux é um socket Unix abstrato
+processo, mesmo num `kill -9`. Uma instância sem `PAM_WORKERS` pega o mesmo lock antes do
+`bind` (sem ele, os dois `listen()` podiam falhar juntos e nenhuma servir) e o solta com o
+listener quando começa o drain (o `SIGTERM` é atendido assim que o handler PHP em curso
+volta), então uma instância nova sobe enquanto a antiga fecha as conexões que ainda tem. No Linux é um socket Unix abstrato
 (`@pam/listen/<uid>/<host>:<porta>`, visível em `ss -xlp`), por namespace de rede como
 o próprio `SO_REUSEPORT`; no macOS, um `flock` num arquivo do diretório temporário do
 usuário.
