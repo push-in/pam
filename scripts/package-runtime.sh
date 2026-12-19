@@ -139,13 +139,28 @@ PAM_LAUNCHER=$(readlink -f -- "$0")
 PAM_INSTALL_ROOT=$(CDPATH= cd -- "$(dirname -- "$PAM_LAUNCHER")/.." && pwd)
 export PAM_HOME="$PAM_INSTALL_ROOT/share/pam"
 export PAM_EXTENSION_DIR="$PAM_INSTALL_ROOT/lib/php/extensions"
+# The host's own PHPRC and PHP_INI_SCAN_DIR (when set), for the package
+# commands that run host tools (c/cli/src/RegisteredCommand.php). A launcher
+# started under PAM (PAM_HOST_PHP_SAVED) keeps what the first one saved: its
+# PHPRC and PHP_INI_SCAN_DIR are PAM's own by then.
+if test -z "${PAM_HOST_PHP_SAVED:-}"; then
+    export PAM_HOST_PHP_SAVED=1
+    unset PAM_HOST_PHPRC PAM_HOST_PHP_INI_SCAN_DIR
+    if test -n "${PHPRC+set}"; then export PAM_HOST_PHPRC="$PHPRC"; fi
+    if test -n "${PHP_INI_SCAN_DIR+set}"; then export PAM_HOST_PHP_INI_SCAN_DIR="$PHP_INI_SCAN_DIR"; fi
+fi
 export PHPRC="$PAM_INSTALL_ROOT/etc/php.ini"
 export PHP_INI_SCAN_DIR="$PAM_INSTALL_ROOT/etc/conf.d${PAM_PHP_INI_SCAN_DIR:+:$PAM_PHP_INI_SCAN_DIR}"
 export PATH="$PAM_INSTALL_ROOT/bin:$PATH"
 exec "$PAM_INSTALL_ROOT/bin/pam" "$@"
 LAUNCHER
 chmod 0755 "${package_root}/bin/pam" "${package_root}/bin/pam-run"
-cp "${package_root}/bin/pam-run" "${package_root}/bin/php"
+# bin/php is that launcher with PAM_AS_PHP=1 on the exec, so `php --version`
+# answers like the PHP CLI for IDEs and tools (#528); the engine drops the
+# marker before it runs any PHP.
+sed 's|^exec |PAM_AS_PHP=1 exec |' "${package_root}/bin/pam-run" >"${package_root}/bin/php"
+grep -q '^PAM_AS_PHP=1 exec ' "${package_root}/bin/php"
+chmod 0755 "${package_root}/bin/php"
 
 for elf in "${package_root}/bin/pam" "${package_root}/libexec/pam-engine"; do
     # A fully static ELF (the small front) has no dynamic section to patch.

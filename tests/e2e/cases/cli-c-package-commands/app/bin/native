@@ -1,5 +1,5 @@
 #!/bin/sh
 echo "native: $*"
 echo "  cwd=$(basename "$PWD") package=${PAM_PACKAGE_COMMAND:-unset} flag=${PAM_SAMPLE_FLAG:-unset}"
-echo "  phprc=${PHPRC:+set} scan_dir=[${PHP_INI_SCAN_DIR-unset}] ld=${LD_LIBRARY_PATH:+set} binary=${PAM_BINARY:+set}"
+echo "  phprc=[${PHPRC-unset}] scan_dir=[${PHP_INI_SCAN_DIR-unset}] ld=${LD_LIBRARY_PATH:+set} binary=${PAM_BINARY:+set} saved=[${PAM_HOST_PHP_SAVED-}${PAM_HOST_PHPRC-}${PAM_HOST_PHP_INI_SCAN_DIR-}]"
 case "$*" in *fail*) exit 4 ;; esac

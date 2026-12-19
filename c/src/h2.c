@@ -508,11 +508,20 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame, const
         if (flag == NULL || *flag) {
             return 0; /* nghttp2 already rejects duplicates */
         }
+        if (flag == &s->has_authority && !pamc_host_valid((const char *) value, value_length)) {
+            s->reject = 400; /* nghttp2 accepts userinfo ("app.test@evil.example") */
+            return 0;
+        }
         if (!arena_append(s, value, value_length)) {
             s->reject = 503;
             return 0;
         }
         *at_slot = at, *length_slot = value_length, *flag = true;
+        return 0;
+    }
+    if (name_length == 4 && memcmp(name, "host", 4) == 0
+        && (s->has_host || !pamc_host_valid((const char *) value, value_length))) {
+        s->reject = 400; /* one valid Host, as over HTTP/1.1 */
         return 0;
     }
     if (s->header_count >= cfg.max_headers) {
@@ -854,10 +863,12 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     }
     char content_length[24];
     snprintf(content_length, sizeof content_length, "%zu", body_length);
-    /* HEAD: keep the length PHP declared for the GET body it dropped, as hyper did */
-    bool declared = s->head_only && body_length == 0 && head->has_content_length;
+    /* HEAD: keep the length PHP declared for the GET body it dropped, as hyper did;
+     * without one, no content-length (0 is not the GET body's size, RFC 9110 8.6) */
+    bool emptied = s->head_only && body_length == 0;
+    bool declared = emptied && head->has_content_length;
     if (!submit_head(s, head->status, head->headers, head->header_count, declared,
-                     no_body || declared ? NULL : content_length, NULL, with_data)) {
+                     no_body || emptied ? NULL : content_length, NULL, with_data)) {
         nghttp2_submit_rst_stream(c->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_INTERNAL_ERROR);
     }
     request_ended(s);

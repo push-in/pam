@@ -26,7 +26,8 @@ $app->provider(new ArcanoServiceProvider(
     migrations: $root . '/database/migrations',
 ));
 $app->provider(new AppServiceProvider());
-$app->middleware(new SecurityHeadersMiddleware());
+// Only this origin's scripts, styles and form targets, should a response ever be rendered as HTML.
+$app->middleware(new SecurityHeadersMiddleware(contentSecurityPolicy: SecurityHeadersMiddleware::DEFAULT_CSP));
 
 // GET /health (liveness) and GET /ready (readiness: database reachable, worker not draining).
 $arcano = $app->container()->get(ArcanoManager::class);

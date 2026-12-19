@@ -40,8 +40,10 @@ pam index.php
 Without the SDK, or without `OTEL_PHP_AUTOLOAD_ENABLED=true`, Nimbus creates no
 span, and `fromEnvironment()` logs a warning when an OTLP endpoint is set; the PAM runtime still
 exports one HTTP server span per request to the same endpoint (see `docs/production.md`), and with
-the SDK the Nimbus span is its child. The PAM runtime does not read `OTEL_TRACES_SAMPLER` yet: it
-exports every server span and hands PHP a sampled `traceparent`, so sample in the collector.
+the SDK the Nimbus span is its child. The PAM runtime samples with `OTEL_TRACES_SAMPLER` and
+`OTEL_TRACES_SAMPLER_ARG` (PAM 2.2.38 and later): use a `parentbased_*` sampler, such as
+`parentbased_traceidratio` with a ratio, so the SDK follows the runtime's decision and Nimbus spans
+stay with the server span.
 
 Documentation: [docs/nimbus/observabilidade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md).
 

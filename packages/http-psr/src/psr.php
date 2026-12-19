@@ -377,12 +377,13 @@ namespace Pam\Http\Psr7 {
 
             protected StreamInterface $body;
 
-            /** @param array<string, string|list<string>> $headers */
+            /** @param array<array-key, string|list<string>> $headers */
             public function __construct(array $headers = [], StreamInterface|string $body = '')
             {
                 $this->body = is_string($body) ? new Stream($body) : $body;
                 foreach ($headers as $name => $values) {
-                    $this->setHeader($name, $values);
+                    // PHP stores a numeric name ("123", a valid token) as an int key.
+                    $this->setHeader((string) $name, $values);
                 }
             }
 
@@ -511,7 +512,7 @@ namespace Pam\Http\Psr7 {
             private array $attributes = [];
 
             /**
-             * @param array<string, string|list<string>> $headers
+             * @param array<array-key, string|list<string>> $headers
              * @param array<string, mixed> $serverParams
              */
             public function __construct(
@@ -675,7 +676,7 @@ namespace Pam\Http\Psr7 {
             private int $statusCode;
             private string $reasonPhrase;
 
-            /** @param array<string, string|list<string>> $headers */
+            /** @param array<array-key, string|list<string>> $headers */
             public function __construct(
                 int $statusCode = 200,
                 array $headers = [],

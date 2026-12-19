@@ -27,6 +27,9 @@
 
 typedef struct pamc_runtime_options {
     const char *script;       /* absolute path of the main script, or logical name */
+    /* $argv[0] when it is not the script (`-r`: "Standard input code", like
+     * php -r); NULL uses script. Composer autoload is still found from script. */
+    const char *argv0;
     char **arguments;         /* script arguments (argv after the script) */
     int argument_count;
     bool preload_composer;
@@ -48,6 +51,8 @@ extern uint64_t pamc_runtime_composer_ready_ms;
 int pamc_runtime_execute(const char *script);
 /* Runs inline code (`pam -r`); returns its exit status. */
 int pamc_runtime_eval(const char *code, size_t length);
+/* `pam -r`: php-cli's -r, uncaught exceptions and parse errors print and exit 255 (#842). */
+int pamc_runtime_eval_main(const char *code, size_t length);
 /* JSON server configuration registered by the script, or NULL (caller frees). */
 char *pamc_runtime_server_config(size_t *length);
 void pamc_runtime_stop(void);
@@ -93,6 +98,16 @@ int pamc_server_open_exclusive_listener(const pamc_server_config *config, int *o
  * does not resolve gives 0: the listener reports it. Call it before the first
  * SO_REUSEPORT listener of a pam, which would join a pam already there. */
 int pamc_server_probe_port(const pamc_server_config *config);
+/* Two pams started at the same instant both pass the probe before either
+ * listens, then both open SO_REUSEPORT listeners and split the port. The lock
+ * closes that window: take it before the probe and keep *lock_fd open while
+ * the pam serves (it is released when the last process holding it exits, by
+ * kill -9 too). Returns EADDRINUSE when another pam of this user holds the
+ * address; else 0 with *lock_fd >= 0, or -1 where no lock can be taken (the
+ * probe alone decides, as before). Linux: an abstract unix socket, scoped to
+ * the network namespace like SO_REUSEPORT groups; Darwin: flock(2) in the
+ * per-user temporary directory. */
+int pamc_server_lock_port(const pamc_server_config *config, int *lock_fd);
 /* PAM-E008 for a port pam cannot listen on, as PAM 2.2.28 printed it. */
 int pamc_server_fail_listen(const pamc_server_config *config, int os_error);
 /* The "pam: serving <url>" line, unless PAM_QUIET: only once pam listens. */
@@ -181,10 +196,14 @@ typedef enum pamc_error_kind {
     PAMC_E_DOCTOR = 6,
     PAMC_E_RUNTIME = 7,
     PAMC_E_SERVER = 8,
+    PAMC_E_NETWORK = 9, /* a download or lookup over the network failed (the PHP CLI reports it) */
 } pamc_error_kind;
 
 /* Prints the CLI error envelope (text or JSON) and returns the exit code. */
 int pamc_fail(pamc_error_kind kind, const char *format, ...) __attribute__((format(printf, 2, 3)));
+/* pamc_fail() with another Fix line than the kind's usual one. */
+int pamc_fail_with(pamc_error_kind kind, const char *remediation, const char *format, ...)
+    __attribute__((format(printf, 3, 4)));
 /* Warning codes (PAM-W001...): stable identifiers, like the error kinds. */
 typedef enum pamc_warning_kind {
     PAMC_W_EXTENSION_ISOLATION = 1, /* --php-extension on a pam with every extension built in */
@@ -201,6 +220,12 @@ extern bool pamc_cli_helpers;
 /* Shared-bundle extensions linked into a static `pam` (NULL-terminated; empty in the shared build). */
 extern const char *const pamc_static_extensions[];
 bool pamc_static_extension(const char *name);
+/* The install's shared PHP module directory (PAM_EXTENSION_DIR, else
+ * <root>/lib/php/extensions); false when unknown. */
+bool pamc_extension_directory(char *out, size_t size);
+/* 1 when that directory holds `name`.so (any module for NULL), 0 when not,
+ * -1 when the directory is unknown. */
+int pamc_install_modules(const char *name);
 /* Writes the focused `pam help <command>` text to stderr; false when there is none. */
 bool pamc_print_command_help(const char *command);
 /* `pam completion` / `pam catalog` texts without PHP (cli_text.c): exit status, or -1 to run the PHP command. */

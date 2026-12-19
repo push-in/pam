@@ -24,7 +24,7 @@ namespace Pam\Redis {
             private readonly string $host = '127.0.0.1',
             private readonly int $port = 6379,
             private readonly float $timeout = 5.0,
-            private readonly ?string $password = null,
+            #[\SensitiveParameter] private readonly ?string $password = null,
             private readonly int $database = 0,
             private readonly int $maxResponseBytes = 16 * 1024 * 1024,
             private readonly ?CancellationToken $cancellation = null,

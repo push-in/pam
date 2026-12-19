@@ -295,6 +295,8 @@ namespace Pam\Laravel {
             $target->status($source->getStatusCode());
 
             foreach ($source->headers->allPreserveCaseWithoutCookies() as $name => $values) {
+                // PHP stores a numeric name ("123", a valid token) as an int key.
+                $name = (string) $name;
                 $normalized = strtolower($name);
                 if (in_array($normalized, ['connection', 'transfer-encoding'], true)) {
                     continue;

@@ -153,7 +153,7 @@ server {
 
 ## Logs
 
-- O runtime escreve JSON em stderr: erros 5xx sempre, access log quando `accessLog` está ativo (use `accessLogSampleRate` em tráfego alto). `Psr\Log\LoggerInterface` grava no mesmo stream com `requestId` e `traceparent`.
+- O runtime escreve JSON em stderr: erros 5xx sempre, access log quando `accessLog` está ativo (use `accessLogSampleRate` em tráfego alto). O `target` sai com `[FILTERED]` no valor dos parâmetros de credencial da query string (`token`, `access_token`, `refresh_token`, `code`, `state`, `password`, `client_secret`, `api_key`, `signature`, `sig`, `X-Amz-Signature` e outros; a lista completa está em [operação em produção](../production.md)); `accessLogRedactQuery` troca a lista, grava só o caminho (`true`) ou a query crua (`false`), veja [operação em produção](../production.md). `Psr\Log\LoggerInterface` grava no mesmo stream com `requestId` e `traceparent`.
 - Em container, deixe em stdout/stderr e colete com o agente do cluster (Fluent Bit, Vector, Promtail). Com systemd, o journald rotaciona; não escreva arquivo de log dentro do container.
 - Ligue `telemetryHeaders` para devolver `x-request-id` e `traceparent`: o cliente informa o id e você encontra a linha no log e o trace.
 - Nunca registre corpo de requisição, tokens, senhas ou dados pessoais no contexto do log.
@@ -235,7 +235,14 @@ Com o SDK configurado, `Telemetry::fromEnvironment()` cria spans de requisição
 
 O PAM lê as variáveis de exportação (`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_*`, `OTEL_BSP_*`) e exporta o span de servidor dele (OTLP/HTTP JSON, por isso `http/json`). Quando o endpoint está definido, os spans do Nimbus viram filhos do span do PAM; sem ele, o span de requisição do Nimbus é o span de servidor e continua o `traceparent` do cliente. `NIMBUS_TRACING=0` desliga só os spans do Nimbus.
 
-**Amostragem:** o runtime ainda não lê `OTEL_TRACES_SAMPLER` nem `OTEL_TRACES_SAMPLER_ARG`. Ele exporta o span de servidor de toda requisição e entrega ao PHP um `traceparent` marcado como amostrado, e o sampler padrão do SDK (`parentbased_always_on`) segue o pai: o Nimbus também rastreia 100% das requisições. Um `traceidratio` só no SDK não reduz os spans do PAM e deixa os spans dele sem filhos; para reduzir o volume, amostre no coletor (por exemplo, o `probabilistic_sampler` ou o `tail_sampling` do OpenTelemetry Collector).
+**Amostragem:** o PAM lê `OTEL_TRACES_SAMPLER` e `OTEL_TRACES_SAMPLER_ARG` e decide na origem: o span de servidor só é exportado quando o trace é amostrado, e o `traceparent` entregue ao PHP leva essa decisão. Use um sampler `parentbased_*`, que o SDK também lê da mesma variável e que segue o pai: os spans do Nimbus acompanham os do PAM.
+
+```bash
+OTEL_TRACES_SAMPLER=parentbased_traceidratio
+OTEL_TRACES_SAMPLER_ARG=0.1
+```
+
+Com isso, cerca de 10% das requisições sem `traceparent` de entrada são rastreadas, e uma requisição que já chega num trace segue a decisão de quem chamou. Um `traceidratio` puro decide de novo no SDK com outro cálculo e pode separar os spans do Nimbus dos do PAM. Os valores aceitos e o comportamento com valor inválido estão em [Produção](../production.md#amostragem-na-origem).
 
 ### Sentry
 

@@ -766,6 +766,10 @@ static int on_recv_header(nghttp3_conn *conn, int64_t stream_id, int32_t token, 
         s->has_path = true;
         return head_append(s, v.base, v.len) ? 0 : NGHTTP3_ERR_CALLBACK_FAILURE;
     case NGHTTP3_QPACK_TOKEN__AUTHORITY:
+        if (!pamc_host_valid((const char *) v.base, v.len)) {
+            s->reject = 400; /* nghttp3 accepts userinfo ("app.test@evil.example") */
+            return 0;
+        }
         s->authority_at = s->head_length;
         s->authority_length = v.len;
         s->has_authority = true;
@@ -780,6 +784,10 @@ static int on_recv_header(nghttp3_conn *conn, int64_t stream_id, int32_t token, 
         return 0;
     }
     if (token == NGHTTP3_QPACK_TOKEN_HOST) {
+        if (s->has_host || !pamc_host_valid((const char *) v.base, v.len)) {
+            s->reject = 400; /* one valid Host, as over HTTP/1.1 */
+            return 0;
+        }
         s->has_host = true;
     }
     if (token == NGHTTP3_QPACK_TOKEN_COOKIE) {
@@ -1257,8 +1265,12 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     }
     char content_length[24];
     snprintf(content_length, sizeof content_length, "%zu", body_length);
-    bool ok = submit_head(s, head->status, head->headers, head->header_count, false, no_body ? NULL : content_length,
-                          NULL, with_data);
+    /* HEAD as on HTTP/1.1 and HTTP/2: the length PHP declared for the GET body it
+     * dropped, or no content-length (0 is not the GET body's size, RFC 9110 8.6) */
+    bool emptied = s->head_only && body_length == 0;
+    bool declared = emptied && head->has_content_length;
+    bool ok = submit_head(s, head->status, head->headers, head->header_count, declared,
+                          no_body || emptied ? NULL : content_length, NULL, with_data);
     request_ended(s); /* the head views are no longer needed */
     if (!ok) {
         stream_abort(s);

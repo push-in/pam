@@ -39,6 +39,9 @@ jobs:
           done
           # The static engine's sources stay pinned by SHA-256 (ADR 0014).
           c/tools/test-static-php-sources.sh
+          # A runtime whose PHP is behind the pinned one fails the release
+          # (scripts/check-php-floor.sh, card #872).
+          c/tools/test-php-floor.sh
           runtime-builder/ios/test-fetch.sh
       - name: Check the documentation links
         run: python3 scripts/check-docs.py

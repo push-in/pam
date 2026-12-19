@@ -9,13 +9,13 @@ OPTIONS
   --socket                        Add Pam Socket support
   --name NAME                     Human-readable mobile application name
   --application-id ID             Mobile bundle/application identifier
-  --starter PRESET                blank, tabs, auth, ecommerce, chat, or showcase
+  --starter PRESET                native-ui and product: blank, tabs, auth, ecommerce, chat, or showcase
   --platform TARGET               android, ios, android-tv, all, or a comma list
   --no-install                    Create files without installing packages
   --no-interaction                Use API when no preset is supplied
 
 EXAMPLES
-  $ pam init my-api --template http
+  $ pam init my-api --template api
   $ pam init my-app --template web
   $ pam init my-app --template laravel --socket
   $ pam init native-app --template native --no-install

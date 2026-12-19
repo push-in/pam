@@ -67,6 +67,27 @@ final class ContainerTest extends TestCase
         $first->resume();
         $second->resume();
     }
+
+    /** Board #814: the error names the class the container was building, not only `__construct()`. */
+    public function testAnUnresolvableParameterNamesItsClass(): void
+    {
+        try {
+            (new Container())->get(NeedsAName::class);
+            self::fail('A string parameter without a default cannot be resolved.');
+        } catch (\RuntimeException $error) {
+            self::assertSame(
+                'Unable to resolve parameter $name for ' . NeedsAName::class . '::__construct(): bind '
+                    . NeedsAName::class . ' in the container, or register and boot the service provider that binds it.',
+                $error->getMessage(),
+            );
+        }
+    }
+
+    public function testAnUnresolvableClosureParameterKeepsTheShortMessage(): void
+    {
+        $this->expectExceptionMessage('Unable to resolve parameter $name for {closure');
+        (new Container())->callFunction(static fn (string $name): string => $name);
+    }
 }
 
 final class Dependency
@@ -82,4 +103,11 @@ final readonly class DependentService
 
 final class ScopedValue
 {
+}
+
+final class NeedsAName
+{
+    public function __construct(public readonly string $name)
+    {
+    }
 }

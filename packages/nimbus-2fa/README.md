@@ -10,7 +10,7 @@ adds the `/two-factor` routes under the account routes.
 
 ## Start here
 
-Install PAM first (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`), then
+Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application (Nimbus 0.8.16 or later):
 
 ```bash

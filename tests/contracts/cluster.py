@@ -17,6 +17,7 @@ C-core adaptations, each kept as close to the Rust harness as possible:
   the worker and process identity of a response are both its PID.
 """
 
+import errno
 import json
 import os
 import re
@@ -257,10 +258,11 @@ declare(strict_types=1);
 """
 
 
-def isolation_probe(context, root, ini_directory, extra_env=None):
-    """`pam start --php-extension pdo` of the install at `root`, the INI scan
-    as the distribution launcher sets it (conf.d plus PAM_PHP_INI_SCAN_DIR):
-    the worker's disable_functions and the master's output."""
+def isolation_probe(context, root, ini_directory, extra_env=None, extensions=("pdo",)):
+    """`pam start --php-extension pdo` (or each of `extensions`) of the
+    install at `root`, the INI scan as the distribution launcher sets it
+    (conf.d plus PAM_PHP_INI_SCAN_DIR): the worker's disable_functions and
+    the master's output."""
     port = free_port()
     script = temporary_path("isolation-probe.php")
     with open(script, "w") as handle:
@@ -269,8 +271,10 @@ def isolation_probe(context, root, ini_directory, extra_env=None):
     env = {"PAM_TEST_PORT": str(port),
            "PHP_INI_SCAN_DIR": "%s:%s" % (os.path.join(root, "etc", "conf.d"), ini_directory)}
     env.update(extra_env or {})
-    proc = Proc([os.path.join(root, "bin", "pam"), "start", script, "--workers", "1", "--php-extension", "pdo"],
-                env=env, log_name="isolation")
+    argv = [os.path.join(root, "bin", "pam"), "start", script, "--workers", "1"]
+    for extension in extensions:
+        argv += ["--php-extension", extension]
+    proc = Proc(argv, env=env, log_name="isolation")
     context.defer(proc.cleanup)
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -285,6 +289,29 @@ def isolation_probe(context, root, ini_directory, extra_env=None):
             break
         time.sleep(0.05)
     raise AssertionError("the isolation probe did not answer: %s" % proc.log_tail())
+
+
+def built_in_install(context, root):
+    """The install at `root` without a single shared module, like the static
+    and the macOS layouts. Built from links, never by deleting: a dev build's
+    lib and etc are themselves links into the PHP bundle it was built with."""
+    built_in = temporary_path("isolation-built-in")
+    context.defer(lambda: remove(built_in))
+    os.makedirs(os.path.join(built_in, "bin"))
+    shutil.copy2(os.path.join(root, "bin", "pam"), os.path.join(built_in, "bin", "pam"))  # its install root
+    os.symlink(os.path.join(root, "share"), os.path.join(built_in, "share"))
+    if os.path.isdir(os.path.join(root, "libexec")):
+        # the static bundle's bin/pam is a front that execs libexec/pam-engine
+        os.symlink(os.path.join(root, "libexec"), os.path.join(built_in, "libexec"))
+    os.makedirs(os.path.join(built_in, "lib", "php", "extensions"))
+    for name in os.listdir(os.path.join(root, "lib")):
+        if name != "php":
+            os.symlink(os.path.join(root, "lib", name), os.path.join(built_in, "lib", name))
+    os.makedirs(os.path.join(built_in, "etc", "conf.d"))
+    for name in os.listdir(os.path.join(root, "etc")):
+        if name != "conf.d":
+            os.symlink(os.path.join(root, "etc", name), os.path.join(built_in, "etc", name))
+    return built_in
 
 
 @test
@@ -317,27 +344,49 @@ def extension_isolation_warns_when_every_extension_is_built_in(context):
         ensure('"disabled":"curl_init"' in body, "the INI scan must stay on: %s" % body)
 
     # The same install without a single shared module, like the static and
-    # the macOS layouts. Built from links, never by deleting: a dev build's
-    # lib and etc are themselves links into the PHP bundle it was built with.
-    built_in = temporary_path("isolation-built-in")
-    context.defer(lambda: remove(built_in))
-    os.makedirs(os.path.join(built_in, "bin"))
-    shutil.copy2(os.path.join(root, "bin", "pam"), os.path.join(built_in, "bin", "pam"))  # its install root
-    os.symlink(os.path.join(root, "share"), os.path.join(built_in, "share"))
-    if os.path.isdir(os.path.join(root, "libexec")):
-        # the static bundle's bin/pam is a front that execs libexec/pam-engine
-        os.symlink(os.path.join(root, "libexec"), os.path.join(built_in, "libexec"))
-    os.makedirs(os.path.join(built_in, "lib", "php", "extensions"))
-    for name in os.listdir(os.path.join(root, "lib")):
-        if name != "php":
-            os.symlink(os.path.join(root, "lib", name), os.path.join(built_in, "lib", name))
-    os.makedirs(os.path.join(built_in, "etc", "conf.d"))
-    for name in os.listdir(os.path.join(root, "etc")):
-        if name != "conf.d":
-            os.symlink(os.path.join(root, "etc", name), os.path.join(built_in, "etc", name))
+    # the macOS layouts.
+    built_in = built_in_install(context, root)
     body, log = isolation_probe(context, built_in, hardening)
     ensure("[PAM-W001]" in log and "has no effect on this build" in log, "no PAM-W001 on a built-in build: %s" % log)
     ensure('"disabled":"curl_init"' in body, "the INI scan must stay on when nothing can be isolated: %s" % body)
+
+
+@test
+def extension_isolation_loads_no_module_from_outside_a_built_in_install(context):
+    # #478: PHP's compiled extension_dir in the static Linux x86_64 build is
+    # the distribution's /usr/lib/php/<api>, so `--php-extension NAME` loaded
+    # the machine's php8.5-* module, built for another PHP, right after
+    # PAM-W001 said the option had no effect. A name that is neither built in
+    # nor a module of the install is not passed to PHP, and PAM-W001 names
+    # it. Here a PAM_PHP_INI_SCAN_DIR file points extension_dir at a foreign
+    # directory holding NAME.so, which is not a module: PHP would warn while
+    # loading it.
+    root = os.path.dirname(os.path.dirname(os.path.realpath(lib.BIN)))
+    built_in = built_in_install(context, root)
+    foreign = temporary_path("isolation-foreign")
+    os.makedirs(os.path.join(foreign, "modules"))
+    context.defer(lambda: remove(foreign))
+    with open(os.path.join(foreign, "modules", "pamforeign.so"), "w") as handle:
+        handle.write("not a PHP module\n")
+    with open(os.path.join(foreign, "foreign.ini"), "w") as handle:
+        handle.write("extension_dir=%s\n" % os.path.join(foreign, "modules"))
+    body, log = isolation_probe(context, built_in, foreign, extensions=("pamforeign",))
+    ensure("[PAM-W001]" in log and "ignored (not a module of this install): pamforeign" in log,
+           "PAM-W001 must name the ignored extension: %s" % log)
+    ensure("pamforeign.so" not in log and "Unable to load" not in log,
+           "PHP was asked to load a module from outside the install: %s" % log)
+    ensure(body.startswith("{"), "the worker must serve: %s" % body)
+
+    # Without a php.ini, scan file or -d of its own, PHP's extension_dir stays
+    # inside the install (a static bundle's front runs its own libexec).
+    process = subprocess.run([os.path.join(built_in, "bin", "pam"), "-r", 'echo ini_get("extension_dir");'],
+                             env=dict(os.environ, PHP_INI_SCAN_DIR="", NO_COLOR="1"),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    directory = text(process.stdout).strip()
+    eq(process.returncode, 0, "pam -r: %s" % text(process.stderr))
+    ensure(any(directory == os.path.join(install, "lib", "php", "extensions")
+               for install in (built_in, os.path.realpath(built_in), root)),
+           "extension_dir must stay inside the install, got %r" % directory)
 
 
 def queued_response(port, path):
@@ -1067,6 +1116,49 @@ def response_calls(response):
         "calls"]
 
 
+OPCACHE_PROBE = """<?php
+declare(strict_types=1);
+\\Pam\\Http\\Server::create(static fn (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response)
+    => $response->json(['opcache' => in_array('Zend OPcache', get_loaded_extensions(), true),
+        'status' => opcache_get_status(false) !== false, 'pid' => getmypid()]))
+    ->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
+"""
+
+
+@test
+def php_extension_opcache_selects_the_built_in_opcache_without_a_warning(context):
+    # OPcache is part of the PHP 8.5 engine: there is no opcache.so. pam start
+    # once wrote zend_extension=opcache for --php-extension opcache (the
+    # docs' php_extensions example), and every worker boot, recycling
+    # included, logged "PHP Warning: Failed loading Zend extension 'opcache'".
+    port = free_port()
+    script = temporary_path("opcache-probe.php")
+    with open(script, "w") as handle:
+        handle.write(OPCACHE_PROBE)
+    context.defer(lambda: remove(script))
+    proc = Proc([lib.BIN, "start", script, "--workers", "1", "--max-requests", "2",
+                 "--php-extension", "pdo", "--php-extension", "opcache"],
+                env={"PAM_TEST_PORT": str(port)}, log_name="opcache")
+    context.defer(proc.cleanup)
+    bodies = []
+    deadline = time.monotonic() + 15
+    while len(bodies) < 8 and time.monotonic() < deadline:
+        try:
+            response = text(lib.raw_request(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 2))
+            if response.startswith("HTTP/1.1 200"):
+                bodies.append(json.loads(response.split("\r\n\r\n", 1)[1]))
+        except (OSError, ValueError):
+            pass
+        ensure(not proc.exited(), "pam start exited: %s" % proc.log_tail())
+        time.sleep(0.05)
+    proc.stop()
+    log = proc.log_tail(20000)
+    eq(len(bodies), 8, "answered requests")
+    ensure(len({body["pid"] for body in bodies}) >= 3, "the worker was not recycled: %r" % bodies)
+    ensure(all(body["opcache"] and body["status"] for body in bodies), "OPcache must stay on: %r" % bodies)
+    ensure("Failed loading Zend extension" not in log, "--php-extension opcache warned: %s" % log)
+
+
 @test
 def recycles_workers_after_the_request_limit(context):
     cluster = ClusterProcess(context, 3, 2)
@@ -1430,7 +1522,7 @@ def post_boot_zygote_falls_back_to_pre_boot_forking_with_a_log_line(context):
     cluster = ClusterProcess(
         context, 1000, 2,
         environment={
-            "PAM_PREFORK_BOOT": "app", "PAM_TEST_FORK": "1", "PAM_TEST_FORK_FAIL_IN_ZYGOTE": "1",
+            "PAM_PREFORK_BOOT": "app", "PAM_TEST_FORK": "1", "PAM_TEST_FORK_NO_SERVER_IN_ZYGOTE": "1",
             "PAM_TEST_FORK_LOG": log,
         },
     )
@@ -1442,9 +1534,72 @@ def post_boot_zygote_falls_back_to_pre_boot_forking_with_a_log_line(context):
     cluster.stop()
     # Rust redirected the master's stderr to a file; the Proc log holds it.
     output = cluster.proc.log_tail(1 << 20)
-    ensure("post-boot zygote disabled (the application" in output and "falling back to pre-boot forking" in output,
+    ensure("post-boot zygote disabled (the script did not start an HTTP server)" in output
+           and "falling back to pre-boot forking" in output,
            "master output: %s" % output[-2000:])
     ensure("before:" not in read_file(log), "before-fork hooks ran: %r" % read_file(log))
+
+
+def start_with_a_boot_that_throws(workers):
+    """`pam start` on the fixture whose boot throws (generation 1): exit code and stderr."""
+    require_vendor()
+    code, _, stderr = lib.run_pam(
+        ["start", fixture("server.php"), "--workers", str(workers), "--startup-timeout", "10000"],
+        env={"PAM_TEST_PORT": str(free_port()), "PAM_TEST_FAIL_GENERATION": "1"},
+    )
+    return code, text(stderr)
+
+
+def ensure_the_boot_error_was_reported_once(code, output):
+    eq(code, 70, "exit code; stderr: %s" % output[-2000:])
+    eq(output.count("Uncaught RuntimeException: Intentional startup failure for generation 1"), 1,
+       "the application's error, once: %s" % output[-4000:])
+    ensure("falling back to pre-boot forking" not in output, "fell back: %s" % output[-2000:])
+    ensure("[PAM-E004]" in output and "the application failed while booting" in output
+           and "Fix: fix the application error printed above, then retry the command" in output
+           and "run `pam doctor`" not in output, "PAM-E004: %s" % output[-2000:])
+
+
+@test
+def a_boot_that_throws_is_reported_once_and_not_repeated_in_every_worker(context):
+    """The post-boot zygote ran the application's boot and it threw: the
+    error is the application's, and booting it again in each worker (the
+    fallback, which is for connections and pipes left open) only printed it
+    N + 1 times."""
+    code, output = start_with_a_boot_that_throws(4)
+    ensure_the_boot_error_was_reported_once(code, output)
+    ensure("cannot start worker 1: the application failed while booting (exit status 255)" in output,
+           "zygote report: %s" % output[-2000:])
+
+
+@test
+def a_single_worker_whose_boot_throws_points_to_the_application_error(context):
+    """--workers 1 has no zygote: its worker exits with PHP's 255 before
+    readiness, and PAM-E004 points to the error above, not to `pam doctor`."""
+    code, output = start_with_a_boot_that_throws(1)
+    ensure_the_boot_error_was_reported_once(code, output)
+    ensure("worker 1 generation 1 exited before readiness with exit status: 255; the application failed while "
+           "booting, see the error above" in output, "worker report: %s" % output[-2000:])
+
+
+@test
+def a_reload_whose_boot_throws_keeps_the_generation_without_booting_every_worker(context):
+    cluster = ClusterProcess(context, 1000, 3, failed_generation=2)
+    original = cluster.children()
+    cluster.signal(signal.SIGHUP)
+    deadline = time.monotonic() + 10
+    while "failed readiness; keeping generation 1" not in master_output(cluster):
+        ensure(time.monotonic() < deadline, "no reload failure: %s" % master_output(cluster)[-2000:])
+        time.sleep(0.02)
+    ok, response = cluster.request()
+    ensure(ok, "the healthy generation stopped serving: %s" % short(response))
+    eq(cluster.children(), original, "workers after the failed reload")
+    output = master_output(cluster)
+    eq(output.count("Uncaught RuntimeException: Intentional startup failure for generation 2"), 1,
+       "generation 2 booted once: %s" % output[-4000:])
+    ensure("the application failed while booting (exit status 255)" in output
+           and "falling back to pre-boot forking" not in output, "master output: %s" % output[-2000:])
+    cluster.stop()
 
 
 def boot_peer(context):
@@ -2090,6 +2245,67 @@ def log_records(cluster, marker):
 
 
 @test
+def a_watchdog_timeout_record_stays_whole_while_workers_log(context):
+    # The watchdog wrote php_request_timeout with fprintf too, in 128-byte
+    # pieces on the unbuffered stderr: when a worker got stuck, the lines of
+    # the workers still logging landed inside its record, and a log collector
+    # lost the timeout event (push-in/pam-team#505). The C runtime writes each
+    # of its records with one write now. 12 workers, a 1 s deadline: 12
+    # requests spin past it, twice, while 24 clients keep the others logging;
+    # every timeout record must parse.
+    cluster = ClusterProcess(context, 1000, 12, request_timeout_ms=1000, script=fixture("plain-log.php"),
+                             environment={"PAM_TEST_MAX_CONNECTIONS": "64"})
+    try:
+        done = threading.Event()
+
+        def burst():
+            deadline = time.monotonic() + 40
+            while not done.is_set() and time.monotonic() < deadline:
+                cluster.request_path("/burst")  # a stuck worker may hold it: only the log counts
+
+        answers = []
+
+        def spin():
+            time.sleep(0.3)  # the bursts are under way
+            answers.append(cluster.request_path("/spin")[1])
+
+        def spins():
+            try:
+                for _ in range(2):  # a second wave once the stuck workers are replaced
+                    run_threads([spin] * 12, timeout=30)
+                    cluster.wait_for_workers(12)
+                time.sleep(0.5)  # the bursts keep going while the deadlines pass
+            finally:
+                done.set()
+
+        run_threads([burst] * 24 + [spins], timeout=60)
+        time.sleep(0.5)  # the last lines reach the log
+        with open(cluster.proc.log_path, "rb") as handle:
+            lines = handle.read().decode("utf-8", "replace").splitlines()
+        timeouts, broken = 0, []
+        for line in lines:
+            if "php_request_timeout" not in line and "recycling this worker" not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                broken.append(line)
+                continue
+            if record.get("event") == "php_request_timeout" and record.get("timeoutMs") == 1000:
+                timeouts += 1
+            else:
+                broken.append(line)
+        ensure(not broken, "%d broken timeout records, for example:\n%s" % (len(broken), "\n".join(broken[:2])[:1500]))
+        # A spin that a stuck worker already held gets 503 instead of its own deadline.
+        timed_out = sum(1 for answer in answers if answer.startswith("HTTP/1.1 504"))
+        ensure(timed_out >= 6,
+               "only %d of 24 spins hit the deadline: %s" % (timed_out, [short(a) for a in answers][:3]))
+        eq(timeouts, timed_out, "php_request_timeout records for the 504 answers")
+    finally:
+        cluster.stop()
+
+
+@test
 def workers_logging_at_once_keep_every_record_whole(context):
     # The workers of `pam start` share stderr. The embed SAPI wrote a log line
     # with fprintf, which goes out in 128-byte pieces on an unbuffered stream:
@@ -2159,3 +2375,126 @@ def an_exception_message_that_is_not_utf8_still_reaches_the_log(context):
         ensure("HTTP dispatch protocol failure" not in tail, "the log lost the exception\n%s" % tail)
     finally:
         cluster.stop()
+
+
+class PrivateAddressCluster:
+    """`pam start tests/fixtures/private_address.php` with the admin plane, for
+    the private loopback addresses of the task pool and of --pool (#239)."""
+
+    def __init__(self, context, arguments, log_name):
+        self.port, self.admin_port, app_port = free_port(), free_port(), free_port()
+        ingress = "--ingress-address" in arguments
+        argv = [lib.BIN, "start", fixture("private_address.php")]
+        argv += [value.replace("@PORT@", str(self.port)) for value in arguments]
+        argv += ["--admin-address", "127.0.0.1:%d" % self.admin_port, "--startup-timeout", "10000",
+                 "--graceful-timeout", "1000"]
+        # behind --ingress-address the pool workers listen on their private address
+        self.proc = Proc(argv, env={"PAM_PORT": str(app_port if ingress else self.port)}, log_name=log_name)
+        context.defer(self.proc.cleanup)
+
+    def get(self, path):
+        response = text(lib.raw_request(
+            self.port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path, timeout=10))
+        ensure(response.startswith("HTTP/1.1 200"), "GET %s: %s" % (path, short(response)))
+        return response.split("\r\n\r\n", 1)[1]
+
+    def wait_ready(self, workers, replaced=None):
+        """The /ready snapshot once `workers` are ready and none of them is `replaced`."""
+        deadline = time.monotonic() + 20
+        last = ""
+        while time.monotonic() < deadline:
+            ensure(not self.proc.exited(), "the cluster exited: %s" % self.proc.log_tail())
+            try:
+                last = text(lib.raw_request(
+                    self.admin_port, "GET /ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", 5))
+            except OSError as error:
+                last = str(error)
+            if last.startswith("HTTP/1.1 200"):
+                snapshot = lib.response_json(last.encode("utf-8"))
+                pids = [worker["pid"] for worker in snapshot["workers"]]
+                if snapshot.get("readyWorkers") == workers and replaced not in pids:
+                    return snapshot
+            time.sleep(0.05)
+        raise AssertionError("the cluster did not become ready: %s\n%s" % (short(last), self.proc.log_tail()))
+
+
+def bind_errors(address):
+    """What a plain bind and an SO_REUSEADDR bind on `address` got, as another
+    local program would try them: an errno name, or "bound"."""
+    host, port = address.rsplit(":", 1)
+    results = []
+    for reuse_address in (False, True):
+        candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if reuse_address:
+                candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            candidate.bind((host, int(port)))
+            candidate.listen(8)
+            results.append("bound")
+        except OSError as error:
+            results.append(errno.errorcode.get(error.errno, str(error.errno)))
+        finally:
+            candidate.close()
+    return results
+
+
+def connect_error(address):
+    host, port = address.rsplit(":", 1)
+    try:
+        socket.create_connection((host, int(port)), timeout=2).close()
+        return "connected"
+    except OSError as error:
+        return errno.errorcode.get(error.errno, str(error))
+
+
+def kill_and_wait(pid):
+    os.kill(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while process_is_running(pid):
+        ensure(time.monotonic() < deadline, "worker %d did not exit" % pid)
+        time.sleep(0.02)
+
+
+@test
+def the_master_holds_the_task_pool_address_from_its_reservation_to_every_restart(context):
+    # The master reserved the task pool's port with bind(:0), closed it and
+    # let the task worker bind it after the boot: in between (the boot of the
+    # application), and while a crashed task worker waited for its restart,
+    # another local user could bind the port and get the task token with
+    # every task (push-in/pam-team#239).
+    cluster = PrivateAddressCluster(
+        context, ["--workers", "1", "--task-workers", "1", "--restart-backoff", "2000"], "private-tasks")
+    snapshot = cluster.wait_ready(2)
+    probe = json.loads(cluster.get("/probe"))
+    address = probe["tasks"]
+    ensure(probe["boot"].startswith("refused:"), "the boot bound the task pool's address: %s" % probe)
+    eq(cluster.get("/task"), "sserdda-etavirp", "a task before any restart")
+    eq(bind_errors(address), ["EADDRINUSE", "EADDRINUSE"], "binds on the address the task worker serves")
+    for restart in (1, 2):
+        task_pid = next(worker["pid"] for worker in snapshot["workers"] if worker["pool"] == "tasks")
+        kill_and_wait(task_pid)
+        time.sleep(0.2)  # the master saw the exit; the restart waits for --restart-backoff
+        eq(bind_errors(address), ["EADDRINUSE", "EADDRINUSE"], "binds while the task worker waits (restart %d)" % restart)
+        eq(connect_error(address), "ECONNREFUSED", "a connection while no task worker serves (restart %d)" % restart)
+        snapshot = cluster.wait_ready(2, replaced=task_pid)
+        eq(cluster.get("/task"), "sserdda-etavirp", "a task after restart %d" % restart)
+    tail = cluster.proc.log_tail(6000)
+    ensure("private address" not in tail, "the master could not keep the address:\n%s" % tail)
+
+
+@test
+def the_master_holds_a_pool_address_while_its_only_worker_restarts(context):
+    cluster = PrivateAddressCluster(
+        context, ["--ingress-address", "127.0.0.1:@PORT@", "--pool", "web=1@*", "--restart-backoff", "2000"],
+        "private-pool")
+    snapshot = cluster.wait_ready(1)
+    probe = json.loads(cluster.get("/probe"))
+    eq(probe["pool"], "web", "the pool that answered")
+    address = probe["listen"]
+    eq(bind_errors(address), ["EADDRINUSE", "EADDRINUSE"], "binds on the address the pool worker serves")
+    pid = snapshot["workers"][0]["pid"]
+    kill_and_wait(pid)
+    time.sleep(0.2)
+    eq(bind_errors(address), ["EADDRINUSE", "EADDRINUSE"], "binds while the pool's only worker waits")
+    cluster.wait_ready(1, replaced=pid)
+    eq(json.loads(cluster.get("/probe"))["listen"], address, "the restarted worker's address")

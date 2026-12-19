@@ -55,6 +55,12 @@ final class Options
         };
     }
 
+    /** Whether the template builds a starter screen: the official UI, also inside a product. */
+    public static function usesStarter(?string $template): bool
+    {
+        return $template === self::MOBILE_UI || $template === self::PRODUCT;
+    }
+
     public static function parseStarter(string $value): int
     {
         return match ($value) {

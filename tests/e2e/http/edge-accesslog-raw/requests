@@ -1,0 +1,6 @@
+GET /reset?token=abc&page=2
+request-header X-Request-Id: log-raw
+status 200
+
+LOG
+matches ^\{"durationMs":[0-9.e-]+,"event":"http\.request","level":"info","method":"GET","requestId":"log-raw","status":200,"target":"/reset\?token=abc&page=2","timestamp":[0-9]{13},"traceparent":"[^"]*","worker":"standalone"\}$

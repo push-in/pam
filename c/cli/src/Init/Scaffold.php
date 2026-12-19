@@ -172,7 +172,7 @@ final class Scaffold
         self::writeJsonNew(Paths::join($directory, 'composer.json'), $manifest);
 
         $native = [
-            '$schema' => 'vendor/pushinbr/pam-native/resources/pam-native.schema.json',
+            '$schema' => 'vendor/pushinbr/pam-native/packages/native/resources/pam-native.schema.json',
             'version' => 1,
             'applicationId' => $options->applicationId ?? 'app.pam.hello',
             'name' => $options->applicationName ?? 'PAM App',
@@ -213,6 +213,7 @@ final class Scaffold
         Paths::mkdir(Paths::join($directory, 'tests'));
         Paths::writeNew(Paths::join($directory, 'phpunit.xml'), self::template('native/phpunit.xml'));
         Paths::writeNew(Paths::join($directory, 'tests/ApplicationTest.php'), self::template('native/tests/ApplicationTest.php'));
+        Paths::writeNew(Paths::join($directory, 'tests/HelloTest.php'), self::template('native/tests/HelloTest.php'));
         Paths::writeNew(Paths::join($directory, '.gitignore'), "/vendor/\n/.pam/\n/.pam-native/\n");
         Paths::mkdir(Paths::join($directory, '.vscode'));
         Paths::writeNew(Paths::join($directory, '.vscode/settings.json'), self::template('native/vscode-settings.json'));
@@ -251,6 +252,9 @@ final class Scaffold
         self::writeProjectManifest($server, Options::API, $options);
         self::writeProjectManifest($native, Options::MOBILE_UI, $options);
         self::writeProjectManifest($desktop, Options::DESKTOP, $options);
+        self::agentGuide($server, Options::API);
+        self::agentGuide($native, Options::MOBILE_UI);
+        self::agentGuide($desktop, Options::DESKTOP);
         $replace = Paths::templates('product/replace');
         foreach (self::files($replace) as $relative) {
             self::replaceGenerated(Paths::join($directory, $relative), Paths::read($replace . '/' . $relative));
@@ -261,6 +265,35 @@ final class Scaffold
             }
         }
         self::useProductThemeTokens($native, $desktop);
+    }
+
+    /**
+     * AGENTS.md (agents.md) with the commands, the layout and the runtime rules of
+     * the template, for code agents, and a CLAUDE.md that imports it.
+     *
+     * The Laravel skeleton ships its own AGENTS.md and CLAUDE.md (Laravel Boost's
+     * setup, which installs PHP and runs `php` and `composer`). They are kept,
+     * after the PAM guide and a line that maps those commands to `pam`.
+     */
+    public static function agentGuide(string $directory, string $template): void
+    {
+        $guide = self::agentGuideText($template);
+        foreach (['AGENTS.md' => $guide, 'CLAUDE.md' => self::template('agents/CLAUDE.md')] as $name => $contents) {
+            $path = Paths::join($directory, $name);
+            if ($template === Options::LARAVEL && (file_exists($path) || is_link($path))) {
+                if (is_file($path) && !is_link($path)) {
+                    Paths::write($path, $guide . "\n" . self::template('agents/laravel-skeleton.md') . "\n" . Paths::read($path));
+                }
+                continue;
+            }
+            Paths::writeNew($path, $contents);
+        }
+    }
+
+    /** The AGENTS.md of a template: its own part, then the runtime rules every template shares. */
+    public static function agentGuideText(string $template): string
+    {
+        return str_replace('__RUNTIME__', rtrim(self::template('agents/_runtime.md')), self::template("agents/{$template}.md"));
     }
 
     /** `pam.json` of a new project. */
@@ -282,11 +315,11 @@ final class Scaffold
             'version' => '0.1.0',
         ];
         if ($template === Options::MOBILE || $template === Options::MOBILE_UI) {
-            $manifest['native'] = [
-                'applicationId' => $options->applicationId,
-                'starter' => $options->starter ?? 1,
-                'platforms' => $options->platforms,
-            ];
+            $manifest['native'] = ['applicationId' => $options->applicationId];
+            if ($template === Options::MOBILE_UI) {
+                $manifest['native']['starter'] = $options->starter ?? 1;
+            }
+            $manifest['native']['platforms'] = $options->platforms;
         }
         if ($template === Options::PRODUCT) {
             $manifest['workspace'] = [
@@ -342,6 +375,7 @@ final class Scaffold
         // depends on the order of `require`, so sorting would make the lock stale.
         Paths::write($composer, json_encode($manifest, Json::FLAGS | JSON_PRETTY_PRINT) . "\n");
         self::writeProjectManifest($directory, Options::LARAVEL, $options);
+        self::agentGuide($directory, Options::LARAVEL);
     }
 
     /** Runs `pam composer <arguments>` inside $directory. */

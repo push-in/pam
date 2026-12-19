@@ -32,6 +32,16 @@ $app->get('/ping', static fn (Request $request, Response $response) => $response
     'message' => 'pong',
     'query' => $request->getQuery('query'),
 ]));
+$app->get('/json-status/after-status', static fn (Request $request, Response $response) => $response
+    ->status(201)
+    ->json(['created' => true]));
+$app->get('/json-status/argument', static fn (Request $request, Response $response) => $response
+    ->json(['created' => true], 201));
+$app->get('/json-status/argument-wins', static fn (Request $request, Response $response) => $response
+    ->status(201)
+    ->json(['failed' => true], 500));
+$app->get('/json-status/default', static fn (Request $request, Response $response) => $response
+    ->json(['ok' => true]));
 $app->options('/preflight', static fn (Request $request, Response $response) => $response
     ->status(204)
     ->header('Access-Control-Allow-Origin', 'https://app.example')
@@ -328,6 +338,7 @@ $app->get('/client-ip', static fn (Request $request, Response $response): Respon
 $app->get('/server-headers', static fn (Request $request, Response $response): Response => $response->json([
     'forwardedFor' => $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null,
     'custom' => $_SERVER['HTTP_X_CUSTOM_TRACE'] ?? null,
+    'traceparent' => $_SERVER['PAM_TRACEPARENT'] ?? null,
     'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? null,
     'displayErrors' => ini_get('display_errors'),
     'exposePhp' => ini_get('expose_php'),
@@ -675,8 +686,10 @@ if (getenv('PAM_TEST_FORK') === '1') {
     pam_on_fork(static function () use ($forkLog): void {
         file_put_contents($forkLog, 'after:' . getmypid() . ':' . getenv('PAM_WORKER_ID') . "\n", FILE_APPEND | LOCK_EX);
     });
-    if (getenv('PAM_TEST_FORK_FAIL_IN_ZYGOTE') === '1' && getenv('PAM_WORKER_ID') === false) {
-        throw new RuntimeException('Intentional boot failure in the zygote only');
+    // In the zygote only, end the script without a server: a reason to fall
+    // back to pre-boot forking. (A boot that fails is not: it is reported once.)
+    if (getenv('PAM_TEST_FORK_NO_SERVER_IN_ZYGOTE') === '1' && getenv('PAM_WORKER_ID') === false) {
+        return;
     }
     // The post-boot zygote ends its boot only once the test creates this file
     // (its pid is in "<file>.booting" meanwhile): the test can stop the master
