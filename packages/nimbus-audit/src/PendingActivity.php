@@ -62,7 +62,10 @@ final class PendingActivity
         return $this;
     }
 
-    /** Writes the entry and returns its id. */
+    /**
+     * Writes the entry and returns its id. The value of every secret-named key of the
+     * properties, at any depth, is recorded as `***` (see `AuditLog::maskedProperties()`).
+     */
     public function log(string $description): int
     {
         return $this->log->write(
@@ -71,7 +74,7 @@ final class PendingActivity
             $description,
             $this->subjectType,
             $this->subjectId,
-            $this->properties,
+            AuditLog::maskedProperties($this->properties),
             $this->causerSet ? [$this->causer] : null,
         );
     }
