@@ -259,6 +259,18 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
                            for name in names) + "--b--\r\n"
             request = ("POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=b"
                        "\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body))
+        if kind == "multipart-h2":
+            # HTTP/2 does not stream multipart: parseMultipart() parses the
+            # buffered body (another call site than the HTTP/1.1 stream).
+            done = subprocess.run(
+                [curl, "--silent", "--show-error", "--fail", "--http2-prior-knowledge",
+                 "-H", "Content-Type: multipart/form-data; boundary=b", "--data-binary", "@-",
+                 "http://127.0.0.1:%d/memory" % port],
+                input=body.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            ensure(done.returncode == 0, "round %d: curl exited %d: %s" % (round_, done.returncode, text(done.stderr)))
+            state = json.loads(text(done.stdout))
+            eq(state["opcache"], False, "OPcache must be off for this check")
+            return state["memory"]
         response = lib.raw_request(port, request)
         ensure(response.startswith(b"HTTP/1.1 200"), "round %d: %s" % (round_, short(response)))
         state = response_json(response)
@@ -266,7 +278,9 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
         eq(state["opcache"], False, "OPcache must be off for this check")
         return state["memory"]
 
-    for number, kind in enumerate(("query", "form", "multipart")):
+    curl = shutil.which("curl")
+    kinds = ("query", "form", "multipart") + (("multipart-h2",) if curl is not None else ())
+    for number, kind in enumerate(kinds):
         offset = 1000 * number
         for round_ in range(10):
             memory(offset + round_, kind)
