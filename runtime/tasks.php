@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Pam\Task {
     use Pam\Async\Future;
+    use Pam\Async\NativeOperation;
+    use Pam\Async\OperationKind;
     use function Pam\Async\delay;
 
     enum ProcessExitKind: int
@@ -32,8 +34,25 @@ namespace Pam\Task {
         }
     }
 
+    /**
+     * Runs commands in child processes, each in its own process group so a
+     * timeout kills the whole tree (and whatever the command leaves behind
+     * when it exits).
+     *
+     * On the request Fiber the child is spawned by the runtime's native
+     * process operation (the one behind Pam\Process\Command), which sets the
+     * group before exec. Elsewhere (futures, CLI scripts) the child is started
+     * through setsid(1); without setsid the group is best effort.
+     */
     final class ProcessPool
     {
+        /** Limits of the native process operation (c/src/ops_process.c). */
+        private const NATIVE_MAX_BYTES = 64 * 1024 * 1024;
+        private const NATIVE_MAX_ARGUMENTS = 4096;
+        private const NATIVE_MAX_GRACE_MS = 600_000;
+
+        private static string|false|null $setsid = null;
+
         private int $activeProcesses = 0;
 
         public function __construct(
@@ -87,6 +106,12 @@ namespace Pam\Task {
             ++$this->activeProcesses;
 
             try {
+                if ($this->nativeEligible($command, $stdin)) {
+                    $result = $this->executeNative($command, $stdin, $started, $deadline);
+                    if ($result !== null) {
+                        return $result;
+                    }
+                }
                 return $this->execute($command, $stdin, $started, $deadline);
             } finally {
                 --$this->activeProcesses;
@@ -94,8 +119,102 @@ namespace Pam\Task {
         }
 
         /** @param list<string> $command */
+        private function nativeEligible(array $command, string $stdin): bool
+        {
+            return NativeOperation::available()
+                && $this->maxOutputBytes <= self::NATIVE_MAX_BYTES
+                && strlen($stdin) <= self::NATIVE_MAX_BYTES
+                && count($command) <= self::NATIVE_MAX_ARGUMENTS
+                && $this->terminationGrace * 1000 <= self::NATIVE_MAX_GRACE_MS;
+        }
+
+        /**
+         * Returns null when the runtime has no slot for another native process,
+         * before anything was started; the caller then uses proc_open.
+         *
+         * @param list<string> $command
+         */
+        private function executeNative(array $command, string $stdin, float $started, float $deadline): ?ProcessResult
+        {
+            try {
+                $result = NativeOperation::execute(OperationKind::Process, [
+                    'arguments' => $command,
+                    'stdin' => base64_encode($stdin),
+                    'maxOutputBytes' => $this->maxOutputBytes,
+                    'terminationGraceMs' => (int) ceil($this->terminationGrace * 1000),
+                    'drainOverflow' => true,
+                ], max(0.001, $deadline - microtime(true)));
+            } catch (\RuntimeException $error) {
+                $message = $error->getMessage();
+                if ($message === 'too many native processes are running') {
+                    return null;
+                }
+                if (str_starts_with($message, 'cannot start ')) {
+                    throw new \RuntimeException('Unable to start isolated process.', 0, $error);
+                }
+                throw $error;
+            }
+            if (!is_array($result)) {
+                throw new \RuntimeException('The native process runner returned an invalid result.');
+            }
+            $stdout = base64_decode(is_string($result['stdout'] ?? null) ? $result['stdout'] : '', true);
+            $stderr = base64_decode(is_string($result['stderr'] ?? null) ? $result['stderr'] : '', true);
+            if ($stdout === false || $stderr === false) {
+                throw new \RuntimeException('The native process runner returned invalid output.');
+            }
+            return new ProcessResult(
+                ProcessExitKind::from(is_int($result['kind'] ?? null) ? $result['kind'] : 1),
+                is_int($result['exitCode'] ?? null) ? $result['exitCode'] : -1,
+                $stdout,
+                $stderr,
+                microtime(true) - $started,
+                ($result['stdoutTruncated'] ?? false) === true,
+                ($result['stderrTruncated'] ?? false) === true,
+            );
+        }
+
+        /**
+         * setsid(1) from PATH, resolved once per process. It makes the child a
+         * session and group leader before exec, so the pid is the group id.
+         */
+        private static function setsid(): ?string
+        {
+            if (self::$setsid === null) {
+                self::$setsid = self::findExecutable('setsid') ?? false;
+            }
+            return self::$setsid === false ? null : self::$setsid;
+        }
+
+        private static function findExecutable(string $program): ?string
+        {
+            if ($program === '') {
+                return null;
+            }
+            if (str_contains($program, '/')) {
+                return is_file($program) && is_executable($program) ? $program : null;
+            }
+            $path = getenv('PATH');
+            foreach (explode(PATH_SEPARATOR, is_string($path) && $path !== '' ? $path : '/bin:/usr/bin') as $directory) {
+                $candidate = ($directory === '' ? '.' : rtrim($directory, '/')) . '/' . $program;
+                if (is_file($candidate) && is_executable($candidate)) {
+                    return $candidate;
+                }
+            }
+            return null;
+        }
+
+        /** @param list<string> $command */
         private function execute(array $command, string $stdin, float $started, float $deadline): ProcessResult
         {
+            $setsid = self::setsid();
+            if ($setsid !== null) {
+                // setsid would report a missing program as exit 127; keep
+                // proc_open's behavior of failing before anything runs.
+                if (self::findExecutable($command[0]) === null) {
+                    throw new \RuntimeException('Unable to start isolated process.');
+                }
+                $command = [$setsid, '--', ...$command];
+            }
             $pipes = [];
             $process = proc_open(
                 $command,
@@ -126,7 +245,8 @@ namespace Pam\Task {
 
             $initialStatus = proc_get_status($process);
             $pid = $initialStatus['pid'];
-            if ($pid > 0 && function_exists('posix_setpgid')) {
+            if ($setsid === null && $pid > 0 && function_exists('posix_setpgid')) {
+                // Best effort: fails with EACCES once the child has exec'd.
                 @posix_setpgid($pid, $pid);
             }
 
@@ -181,6 +301,12 @@ namespace Pam\Task {
                 fclose($pipes[2]);
             }
 
+            if ($setsid !== null && $pid > 0 && function_exists('posix_kill')) {
+                // Like the native operation: descendants left in the group
+                // must not outlive the command (the group id stays reserved
+                // while any member is alive, so this cannot hit another group).
+                @posix_kill(-$pid, 9);
+            }
             $exitCode = proc_close($process);
             if ($exitCode === -1 && $knownExitCode >= 0) {
                 $exitCode = $knownExitCode;

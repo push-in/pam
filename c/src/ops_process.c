@@ -4,9 +4,15 @@
  * The child starts with posix_spawnp in its own process group, with stdin,
  * stdout and stderr on non-blocking pipes watched by the loop. Its exit is
  * watched through a pidfd (a short polling timer where pidfds are missing).
- * On timeout the group gets SIGTERM, then SIGKILL 100 ms later; on exit the
- * group gets SIGKILL so leftovers cannot hold the pipes open. The child is
- * always reaped, also when the request is cancelled first.
+ * On timeout the group gets SIGTERM, then SIGKILL after the termination grace
+ * (100 ms unless the operation sets terminationGraceMs); on exit the group
+ * gets SIGKILL so leftovers cannot hold the pipes open. The child is always
+ * reaped, also when the request is cancelled first.
+ *
+ * Output past maxOutputBytes is dropped and reported as truncated. By default
+ * the pipe is then closed (the child gets EPIPE, like Rust's take());
+ * drainOverflow keeps reading and discarding instead, so a chatty child still
+ * exits normally (Pam\Task\ProcessPool).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -33,6 +39,7 @@
 #define READ_CHUNK (64u * 1024)
 #define READS_PER_EVENT 16
 #define TERMINATE_GRACE_MS 100
+#define MAX_TERMINATE_GRACE_MS 600000u
 #define REAP_POLL_MS 5
 
 extern char **environ;
@@ -55,8 +62,10 @@ struct proc {
     pamc_timer reap_timer; /* polling fallback without pidfd */
     int phase;             /* 0 running, 1 SIGTERM sent, 2 SIGKILL sent */
     bool reaped, timed_out, released;
+    bool drain_overflow;   /* keep reading past the limit, discarding */
     int status;
     size_t limit;
+    uint64_t grace_ms;     /* SIGTERM -> SIGKILL on timeout */
     output out[2];         /* stdout, stderr */
     int in_fd;
     pamc_watch in_watch;
@@ -138,7 +147,9 @@ static void complete(proc *p)
     size_t stderr_length = p->out[1].buffer.length < p->limit ? p->out[1].buffer.length : p->limit;
     sbuf b = {0};
     sbuf_reserve(&b, (stdout_length + stderr_length) / 3 * 4 + 96);
-    sbuf_printf(&b, "{\"kind\":%d,\"exitCode\":%d,\"stdout\":\"", kind, exit_code);
+    sbuf_printf(&b, "{\"kind\":%d,\"exitCode\":%d,\"stdoutTruncated\":%s,\"stderrTruncated\":%s,\"stdout\":\"",
+                kind, exit_code, p->out[0].buffer.length > p->limit ? "true" : "false",
+                p->out[1].buffer.length > p->limit ? "true" : "false");
     sbuf_base64(&b, (const unsigned char *) p->out[0].buffer.data, stdout_length);
     sbuf_puts(&b, "\",\"stderr\":\"");
     sbuf_base64(&b, (const unsigned char *) p->out[1].buffer.data, stderr_length);
@@ -232,7 +243,7 @@ static void on_timeout(pamc_timer *timer)
         p->timed_out = true;
         p->phase = 1;
         kill(-p->pid, SIGTERM);
-        pamc_timer_start(timer, pamc_now_ms() + TERMINATE_GRACE_MS);
+        pamc_timer_start(timer, pamc_now_ms() + p->grace_ms);
         return;
     }
     p->phase = 2;
@@ -247,7 +258,24 @@ static void on_output(pamc_watch *watch, uint32_t events)
     for (int i = 0; i < READS_PER_EVENT; i++) {
         size_t want = p->limit + 1 - o->buffer.length;
         if (want == 0) {
-            break; /* over the limit: stop reading, the child gets EPIPE like Rust's take() */
+            if (!p->drain_overflow) {
+                break; /* over the limit: stop reading, the child gets EPIPE like Rust's take() */
+            }
+            char discard[READ_CHUNK];
+            ssize_t dropped = read(o->fd, discard, sizeof discard);
+            if (dropped > 0) {
+                if (i + 1 == READS_PER_EVENT) {
+                    return;
+                }
+                continue;
+            }
+            if (dropped < 0 && errno == EINTR) {
+                continue;
+            }
+            if (dropped < 0 && errno == EAGAIN) {
+                return;
+            }
+            break; /* EOF or error */
         }
         if (want > READ_CHUNK) {
             want = READ_CHUNK;
@@ -330,6 +358,18 @@ static void close_pair(int pair[2])
     }
 }
 
+uint64_t pamc_ops_process_grace_ms(const struct jnode *operation)
+{
+    const jnode *grace = jobj_get(operation, "terminationGraceMs");
+    if (grace == NULL || grace->type != J_NUMBER) {
+        return TERMINATE_GRACE_MS;
+    }
+    if (grace->integer < 0) {
+        return 0;
+    }
+    return (uint64_t) grace->integer > MAX_TERMINATE_GRACE_MS ? MAX_TERMINATE_GRACE_MS : (uint64_t) grace->integer;
+}
+
 void ops_process_start(pamc_request *request, const struct jnode *operation, uint64_t timeout_ms)
 {
     const jnode *list = jobj_get(operation, "arguments");
@@ -387,6 +427,9 @@ void ops_process_start(pamc_request *request, const struct jnode *operation, uin
     p->in_fd = -1;
     p->out[0].fd = p->out[1].fd = -1;
     p->limit = limit;
+    p->grace_ms = pamc_ops_process_grace_ms(operation);
+    const jnode *drain = jobj_get(operation, "drainOverflow");
+    p->drain_overflow = drain != NULL && drain->type == J_TRUE;
 
     size_t stdin_length = 0;
     const char *stdin_text = ops_json_string(operation, "stdin", &stdin_length);
