@@ -244,13 +244,21 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
     eq(result["value"]["sid"], "PHPSESSID=" + result["value"]["id"], "SID after the request resumed")
     eq(get("/sid")["sid"] or "", "", "SID after both requests")
 
-    def memory(round_, body=None):
-        keys = "&".join("k%d_%d=1" % (round_, index) for index in range(500))
-        if body is None:
+    def memory(round_, kind):
+        names = ["k%d_%d" % (round_, index) for index in range(500)]
+        keys = "&".join(name + "=1" for name in names)
+        if kind == "query":
             request = "GET /memory?%s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % keys
-        else:
+        elif kind == "form":
             request = ("POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded"
                        "\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(keys), keys))
+        else:
+            # The transport streams multipart bodies and hands PHP the fields
+            # urlencoded (pam-team#891: 14 MiB kept after these rounds).
+            body = "".join('--b\r\nContent-Disposition: form-data; name="%s"\r\n\r\n1\r\n' % name
+                           for name in names) + "--b--\r\n"
+            request = ("POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=b"
+                       "\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body))
         response = lib.raw_request(port, request)
         ensure(response.startswith(b"HTTP/1.1 200"), "round %d: %s" % (round_, short(response)))
         state = response_json(response)
@@ -258,15 +266,15 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
         eq(state["opcache"], False, "OPcache must be off for this check")
         return state["memory"]
 
-    for form in (False, True):
-        offset = 1000 if form else 0
+    for number, kind in enumerate(("query", "form", "multipart")):
+        offset = 1000 * number
         for round_ in range(10):
-            memory(offset + round_, form)
-        before = memory(offset + 10, form)
+            memory(offset + round_, kind)
+        before = memory(offset + 10, kind)
         for round_ in range(11, 200):
-            after = memory(offset + round_, form)
+            after = memory(offset + round_, kind)
         growth = after - before
-        ensure(growth < 256 * 1024, "%s: %d bytes more after 95,000 unique keys" % ("form" if form else "query", growth))
+        ensure(growth < 256 * 1024, "%s: %d bytes more after 95,000 unique keys" % (kind, growth))
     proc.stop()
 
 
