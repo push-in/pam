@@ -44,6 +44,18 @@ $migrations->publish('create_app_attest_keys', AppAttestKeysMigration::class);
 $migrations->migrate();
 ```
 
+The nonces need no setup on one server: under `pam start`, which runs one worker per CPU, they
+live in a PAM shared table that every worker sees, so a nonce issued by one worker is spent on
+any other. With several servers, bind a shared cache before boot, and the nonces go there:
+
+```php
+use Nimbus\Cache\Repository;
+use Nimbus\Redis\RedisCacheStore;
+use Nimbus\Redis\RedisPool;
+
+$app->container()->instance(Repository::class, new Repository(new RedisCacheStore(RedisPool::fromEnvironment())));
+```
+
 Then give out nonces and protect routes:
 
 ```php
@@ -144,8 +156,16 @@ do not report how the app was signed; they are accepted in both.
 
 ## Limits
 
-- The nonce store is the application's cache. With more than one server, use a shared cache
-  (Redis): with a per-process cache, a nonce issued on one server is unknown on another.
+- Where the nonces live (`IntegrityServiceProvider::defaultNonceStore()`): the application's
+  cache when the container has a `Repository` (or `Cache::useRepository()` set one that is not
+  the per-worker `MemoryStore`); otherwise, under PAM, the shared table `nimbus_integrity_nonces`
+  (`SharedTableIntegrityNonceStore`, `INTEGRITY_NONCE_TABLE_ROWS` rows, 65,536 by default),
+  which every worker of the server sees and which empties when the server stops; otherwise a
+  per-process memory store, with a warning in the error log in production. A per-worker cache
+  refuses most valid requests with `invalid_nonce`: a nonce issued by one worker is unknown to
+  the others.
+- A shared table full of unexpired nonces refuses to issue more (`issue()` throws) instead of
+  dropping one a client is about to spend: rate-limit the route that issues them.
 - Play Integrity: 10,000 decodes a day per Cloud project by default. The access token of the
   service account is kept in memory per worker for its lifetime (an hour).
 - App Attest: iPhone and iPad keys. The receipt for Apple's fraud metric is not checked (see

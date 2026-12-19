@@ -4,7 +4,7 @@
 
 O lado do app é o plugin [`pushinbr/pam-native-integrity`](https://github.com/push-in/pam-native-integrity): ele pede ao Android um token do Play Integrity e ao iOS uma atestação e asserções do App Attest. Nada disso prova coisa alguma até o servidor conferir. Este pacote faz essa conferência:
 
-- **nonces de uso único** (`IntegrityNonces`), guardados no cache da aplicação;
+- **nonces de uso único** (`IntegrityNonces`), guardados onde todos os workers veem (tabela compartilhada do PAM ou cache compartilhado);
 - **Play Integrity** (`PlayIntegrityVerifier`): o Google decifra o token, e o pacote confere pacote, `requestHash`, idade do token e os vereditos contra uma política;
 - **App Attest** (`AppAttestVerifier`): atestação da chave uma vez, depois cada asserção com o contador (proteção contra replay);
 - o middleware de rota **`integrity:<propósito>`**, que só deixa passar requisição com prova válida sobre o próprio corpo.
@@ -87,6 +87,11 @@ No App Attest, o padrão aceita chaves de produção de builds da App Store e do
 
 ## Limites
 
-- Com mais de um servidor, o cache precisa ser compartilhado (Redis): um nonce emitido num servidor não existe no cache em memória de outro.
+- Onde ficam os nonces (`IntegrityServiceProvider::defaultNonceStore()`):
+  1. no cache da aplicação, se o container tiver um `Repository` (ou se `Cache::useRepository()` tiver um que não seja o `MemoryStore` por worker);
+  2. senão, sob o PAM, na tabela compartilhada `nimbus_integrity_nonces` (`SharedTableIntegrityNonceStore`, `INTEGRITY_NONCE_TABLE_ROWS` linhas, 65.536 no padrão). Todos os workers do `pam start` (um por CPU no padrão) a veem, e ela esvazia quando o servidor para;
+  3. senão, num cache em memória por processo, com um aviso no log de erro em produção.
+- Com mais de um servidor, registre um cache compartilhado antes do boot, e os nonces vão para ele: `$app->container()->instance(Repository::class, new Repository(new RedisCacheStore(RedisPool::fromEnvironment())));`. Num cache por worker ou por servidor, um nonce emitido num lugar é recusado (`invalid_nonce`) nos outros.
+- Uma tabela cheia de nonces ainda válidos recusa emitir outro (`issue()` lança exceção) em vez de descartar um que o cliente vai usar: limite a taxa da rota que emite nonces.
 - Play Integrity: 10.000 decodificações por dia por projeto Cloud no padrão. O token de acesso da conta de serviço fica na memória do worker até perto de vencer (1 hora).
 - O recibo do App Attest para a métrica de fraude da Apple não é conferido.

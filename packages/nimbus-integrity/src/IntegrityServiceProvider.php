@@ -11,6 +11,7 @@ use AppAttest\ValidationCategory;
 use AppAttest\Verifier;
 use Nimbus\App;
 use Nimbus\Cache\Cache;
+use Nimbus\Cache\MemoryStore;
 use Nimbus\Cache\Repository;
 use Nimbus\Container\Container;
 use Nimbus\Database\ArcanoDatabaseProvider;
@@ -23,8 +24,8 @@ use Pam\Contracts\Package\ServiceProviderInterface;
  * route middleware (a `RequireIntegrity` for that nonce purpose), and at boot binds what the
  * application did not bind itself:
  *
- * - `IntegrityNonces` over the application's cache repository (`INTEGRITY_NONCE_TTL` seconds,
- *   default 300);
+ * - `IntegrityNonces` (`INTEGRITY_NONCE_TTL` seconds, default 300) over the store that
+ *   `defaultNonceStore()` picks;
  * - `PlayIntegrityVerifier`, when `PLAY_INTEGRITY_PACKAGE` (the Android application ID) and
  *   `GOOGLE_APPLICATION_CREDENTIALS` (the service account JSON key file) are set, with the
  *   default `PlayIntegrityPolicy`;
@@ -57,10 +58,10 @@ final class IntegrityServiceProvider implements ServiceProviderInterface
         }
         $container = $application->container();
         if (!$container->has(IntegrityNonces::class)) {
-            $cache = $container->has(Repository::class) ? $container->get(Repository::class) : null;
+            $repository = $container->has(Repository::class) ? $container->get(Repository::class) : null;
             $ttl = self::env('INTEGRITY_NONCE_TTL');
             $container->instance(IntegrityNonces::class, new IntegrityNonces(
-                $cache instanceof Repository ? $cache : Cache::repository(),
+                self::defaultNonceStore($repository instanceof Repository ? $repository : null),
                 $ttl !== null && ctype_digit($ttl) && (int) $ttl > 0 ? (int) $ttl : 300,
             ));
         }
@@ -95,6 +96,44 @@ final class IntegrityServiceProvider implements ServiceProviderInterface
                 new DatabaseAppAttestKeyStore($databases),
             ));
         }
+    }
+
+    /**
+     * Where the nonces go when the application binds no `IntegrityNonces`, so that a nonce issued
+     * by one worker can be spent on another:
+     *
+     * 1. the application's cache: `$repository` (the container's `Repository`), or the one set
+     *    with `Cache::useRepository()` when it is not the per-worker `MemoryStore`. A shared
+     *    cache (Redis) is what serves several servers;
+     * 2. otherwise, under PAM, the shared table `nimbus_integrity_nonces`, seen by every worker of
+     *    the server (`INTEGRITY_NONCE_TABLE_ROWS` rows, default 65,536);
+     * 3. otherwise (another runtime, or a test), the per-process `MemoryStore`, with a warning in
+     *    the error log when `APP_ENV`/`PAM_ENV` is `production`.
+     *
+     * @param ?bool $sharedTables Whether PAM shared tables are available; asks the runtime when null.
+     */
+    public static function defaultNonceStore(?Repository $repository = null, ?bool $sharedTables = null): IntegrityNonceStore
+    {
+        if ($repository !== null) {
+            return new CacheIntegrityNonceStore($repository);
+        }
+        $cache = Cache::repository();
+        if (!$cache->store() instanceof MemoryStore) {
+            return new CacheIntegrityNonceStore($cache);
+        }
+        if ($sharedTables ?? SharedTableIntegrityNonceStore::available()) {
+            $rows = self::env('INTEGRITY_NONCE_TABLE_ROWS');
+            return new SharedTableIntegrityNonceStore(
+                rows: $rows !== null && ctype_digit($rows) && (int) $rows > 0 ? (int) $rows : 65_536,
+            );
+        }
+        $environment = self::env('APP_ENV') ?? self::env('PAM_ENV') ?? '';
+        if (strtolower($environment) === 'production') {
+            error_log('Nimbus integrity: the nonces are kept per process (no PAM shared table and no shared cache), '
+                . 'so a nonce issued by one process is refused (invalid_nonce) on the others; bind a '
+                . 'Repository over RedisCacheStore in the container.');
+        }
+        return new CacheIntegrityNonceStore($cache);
     }
 
     private static function env(string $name): ?string
