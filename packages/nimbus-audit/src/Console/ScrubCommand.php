@@ -12,7 +12,7 @@ final class ScrubCommand extends Command
 {
     protected $signature = 'audit:scrub {--dry-run : Count the entries that would change, without writing}';
 
-    protected $description = 'Removes secrets and applies the current exclusions and masks to the entity changes already in the activity log.';
+    protected $description = 'Removes secrets and applies the current exclusions and masks to the entries already in the activity log.';
 
     public function handle(): int
     {

@@ -689,6 +689,95 @@ final class AuditLogTest extends TestCase
         self::assertSame(['changed' => 0, 'scanned' => 5], $log->scrub(), 'Scrubbing again changes nothing.');
     }
 
+    public function testManualEntryPropertiesMaskSecretNamedKeysAtAnyDepth(): void
+    {
+        AuditLog::setDefault($log = $this->log());
+
+        $id = activity('auth')->withProperties([
+            'input' => ['email' => 'a@b.test', 'password' => 'SECRET-VALUE-1', 'nested' => ['apiToken' => 'SECRET-VALUE-2']],
+            'count' => 3,
+            'payload' => new PepperPayload('SECRET-VALUE-3'),
+            'body' => '{"user":"ada","new_password":"SECRET-VALUE-4"}',
+            'clientSecret' => new PepperSecret('SECRET-VALUE-5'),
+            'list' => [['token' => 'SECRET-VALUE-6'], ['label' => 'kept']],
+        ])->withProperty('tokenExpiresAt', new \DateTimeImmutable('2026-12-19 16:00:00', new \DateTimeZone('UTC')))
+            ->withProperty('passwordVersion', 2)
+            ->withProperty('passwordChangedAt', '2026-12-10T05:00:00.000+00:00')
+            ->event('password-changed')->log('Password changed');
+
+        $properties = $this->properties()[$id];
+        self::assertSame([
+            'input' => ['email' => 'a@b.test', 'password' => '***', 'nested' => ['apiToken' => '***']],
+            'count' => 3,
+            'payload' => ['token' => '***'],
+            'body' => '{"user":"ada","new_password":"***"}',
+            'clientSecret' => '***',
+            'list' => [['token' => '***'], ['label' => 'kept']],
+            'tokenExpiresAt' => ['date' => '2026-12-19 16:00:00.000000', 'timezone_type' => 3, 'timezone' => 'UTC'],
+            'passwordVersion' => 2,
+            'passwordChangedAt' => '2026-12-10T05:00:00.000+00:00',
+        ], $properties, 'Secret-named keys are masked at any depth, in objects and in JSON text; numbers and dates stay.');
+        self::assertDoesNotMatchRegularExpression('/SECRET-VALUE/', json_encode($properties, JSON_THROW_ON_ERROR));
+        self::assertSame(['changed' => 0, 'scanned' => 1], $log->scrub(), 'A manual entry recorded now needs no scrub.');
+
+        $plain = activity()->withProperties(['total' => 10, 'meta' => new \stdClass(), 'note' => 'ação'])->log('Plain');
+        $text = $this->arcano->database()->select(['properties'])->from('activity_log')->where('id', $plain)->fetchAll()[0]['properties'] ?? null;
+        self::assertSame('{"total":10,"meta":{},"note":"ação"}', $text, 'Properties with no secret are written exactly as before.');
+    }
+
+    public function testManualPropertiesDeeperThanTheLimitAreMaskedWhole(): void
+    {
+        AuditLog::setDefault($this->log());
+        $deep = 'SECRET-VALUE-1';
+        for ($i = 0; $i < 40; ++$i) {
+            $deep = ['level' => $deep];
+        }
+
+        $id = activity()->withProperties(['deep' => $deep])->log('Deep');
+
+        self::assertDoesNotMatchRegularExpression('/SECRET-VALUE/', json_encode($this->properties()[$id], JSON_THROW_ON_ERROR));
+    }
+
+    public function testScrubMasksTheSecretsOfManualEntriesRecordedBefore(): void
+    {
+        $log = $this->log();
+        // As 0.8.6 wrote them: manual properties in clear.
+        $manual = $log->write('auth', 'password-changed', 'Password changed', 'user', '1', [
+            'input' => ['email' => 'a@b.test', 'password' => 'SECRET-VALUE-1', 'nested' => ['apiToken' => 'SECRET-VALUE-2']],
+            'count' => 3,
+            'body' => '{"new_password":"SECRET-VALUE-3"}',
+            'tokenExpiresAt' => ['date' => '2026-12-19 16:00:00.000000', 'timezone_type' => 3, 'timezone' => 'UTC'],
+        ], null);
+        // A manual entry with entity-like sections and event: still a manual entry by its description.
+        $imported = $log->write('import', 'created', 'Imported from CSV', 'invoice', '7', [
+            'attributes' => ['total' => 10, 'sessionId' => 'SECRET-VALUE-4'],
+        ], null);
+        // An entity change with a key no entity change has: masked by the manual rule.
+        $entity = $log->write('default', 'created', 'invoice created', 'invoice', '8', [
+            'attributes' => ['total' => 20],
+            'context' => ['token' => 'SECRET-VALUE-5'],
+        ], null);
+        $clean = $log->write('billing', 'sent', 'Invoice sent', 'invoice', '7', ['total' => 10, 'currency' => 'BRL'], null);
+        $before = $this->properties();
+
+        self::assertSame(['changed' => 3, 'scanned' => 4], $log->scrub(dryRun: true));
+        self::assertSame($before, $this->properties(), 'A dry run writes nothing.');
+        self::assertSame(['changed' => 3, 'scanned' => 4], $log->scrub());
+
+        $after = $this->properties();
+        self::assertSame([
+            'input' => ['email' => 'a@b.test', 'password' => '***', 'nested' => ['apiToken' => '***']],
+            'count' => 3,
+            'body' => '{"new_password":"***"}',
+            'tokenExpiresAt' => ['date' => '2026-12-19 16:00:00.000000', 'timezone_type' => 3, 'timezone' => 'UTC'],
+        ], $after[$manual]);
+        self::assertSame(['attributes' => ['total' => 10, 'sessionId' => '***']], $after[$imported]);
+        self::assertSame(['attributes' => ['total' => 20], 'context' => ['token' => '***']], $after[$entity]);
+        self::assertSame($before[$clean], $after[$clean], 'Properties with no secret are left alone.');
+        self::assertDoesNotMatchRegularExpression('/SECRET-VALUE/', json_encode($after, JSON_THROW_ON_ERROR));
+        self::assertSame(['changed' => 0, 'scanned' => 4], $log->scrub(), 'Scrubbing again changes nothing.');
+    }
+
     /** @return array<int, mixed> The decoded properties of every entry, by id. */
     private function properties(): array
     {

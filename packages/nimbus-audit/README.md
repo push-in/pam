@@ -47,6 +47,11 @@ activity('billing')->performedOn($invoice)->withProperties(['total' => 1990])->l
 $app->container()->get(AuditLog::class)->forSubject($invoice);
 ```
 
+Manual entries follow the same secret rule: the value of a key whose name holds a credential
+(`password`, `token`, `secret`, `apiKey`…), at any depth of the properties and inside JSON
+text, is recorded as `***`, so `withProperties(['input' => $request->json()])` does not keep
+a new password.
+
 Documentation: [docs/nimbus/auditoria.md](https://github.com/push-in/pam/blob/main/docs/nimbus/auditoria.md).
 
 ## Evaluated packages
