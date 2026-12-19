@@ -34,7 +34,7 @@ jobs:
     outputs:
       runtimes: ${{ steps.plan.outputs.runtimes }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,11 +65,11 @@ jobs:
       matrix:
         runtime: ${{ fromJSON(needs.plan.outputs.runtimes) }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # build.sh compiles the C engine too; only PamPhp.xcframework is
       # published (pam-native releases ship their own engine).
       - name: Check out PAM Native for the engine slices
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: push-in/pam-native
           ref: main
