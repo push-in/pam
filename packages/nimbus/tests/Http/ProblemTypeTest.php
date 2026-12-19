@@ -51,6 +51,7 @@ final class ProblemTypeTest extends TestCase
             11 => 'payload-too-large',
             12 => 'unsupported-media-type',
             13 => 'csrf-token-mismatch',
+            14 => 'service-unavailable',
         ], array_combine(
             array_map(static fn (ProblemCode $code): int => $code->value, ProblemCode::cases()),
             array_map(static fn (ProblemCode $code): string => $code->slug(), ProblemCode::cases()),

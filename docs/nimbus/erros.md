@@ -43,6 +43,7 @@ Assinatura: `new HttpException(int $status, ProblemCode $problemCode, string $me
 | 11 | `PayloadTooLarge` | `payload-too-large` | 413 |
 | 12 | `UnsupportedMediaType` | `unsupported-media-type` | 415 |
 | 13 | `CsrfTokenMismatch` | `csrf-token-mismatch` | 419, token CSRF ausente ou errado |
+| 14 | `ServiceUnavailable` | `service-unavailable` | 503 (ou o `--status` do `down`), aplicação em [manutenção](./manutencao.md) |
 
 Até a 0.8.6, o `type` terminava em `/problems/<código>`, num domínio que nunca foi do projeto e não resolve. Quem compara o `type` como texto deve trocar para o novo valor, ou passar a comparar o `code` (veja o UPGRADE do pacote).
 

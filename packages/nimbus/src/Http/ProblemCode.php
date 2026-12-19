@@ -22,6 +22,7 @@ enum ProblemCode: int
     case PayloadTooLarge = 11;
     case UnsupportedMediaType = 12;
     case CsrfTokenMismatch = 13;
+    case ServiceUnavailable = 14;
 
     /** The stable name of the problem's page, such as `not-found`. */
     public function slug(): string
@@ -40,6 +41,7 @@ enum ProblemCode: int
             self::PayloadTooLarge => 'payload-too-large',
             self::UnsupportedMediaType => 'unsupported-media-type',
             self::CsrfTokenMismatch => 'csrf-token-mismatch',
+            self::ServiceUnavailable => 'service-unavailable',
         };
     }
 
