@@ -1,0 +1,34 @@
+{
+    "tokenPayloadExternal": {
+        "requestDetails": {
+            "requestPackageName": "com.example.pam",
+            "requestHash": "REQUEST_HASH",
+            "timestampMillis": "TIMESTAMP_MILLIS"
+        },
+        "appIntegrity": {
+            "appRecognitionVerdict": "PLAY_RECOGNIZED",
+            "packageName": "com.example.pam",
+            "certificateSha256Digest": [
+                "6a6a1474b5cbbb2b1aa57e0bc3"
+            ],
+            "versionCode": "42"
+        },
+        "deviceIntegrity": {
+            "deviceRecognitionVerdict": [
+                "MEETS_BASIC_INTEGRITY",
+                "MEETS_DEVICE_INTEGRITY"
+            ]
+        },
+        "accountDetails": {
+            "appLicensingVerdict": "LICENSED"
+        },
+        "environmentDetails": {
+            "appAccessRiskVerdict": {
+                "appsDetected": [
+                    "KNOWN_INSTALLED",
+                    "UNKNOWN_INSTALLED"
+                ]
+            }
+        }
+    }
+}
