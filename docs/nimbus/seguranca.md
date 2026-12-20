@@ -30,7 +30,7 @@ $payload = $crypt->encrypt('12345678900');
 $cpf = $crypt->decrypt($payload);           // DecryptException se o payload foi alterado
 ```
 
-`Crypt::generateKey()` gera uma chave nova no formato `base64:...`. O `pam init` e o `pam deploy:remote --init` já criam o `APP_KEY`. A mesma chave deriva a chave do `UrlSigner` ([URLs assinadas](./storage.md#urls-assinadas)) e dos cookies cifrados ([Sessão](./sessao.md)).
+`Crypt::generateKey()` gera uma chave nova no formato `base64:...` (no shell, `echo "base64:$(head -c 32 /dev/urandom | base64)"`). O `pam init` e o `pam deploy:remote --init` já criam o `APP_KEY`. Uma chave com menos de 32 bytes, no `APP_KEY` ou no `APP_PREVIOUS_KEYS`, é recusada com erro. A mesma chave deriva a chave do `UrlSigner` ([URLs assinadas](./storage.md#urls-assinadas)) e dos cookies cifrados ([Sessão](./sessao.md)).
 
 ## CORS
 

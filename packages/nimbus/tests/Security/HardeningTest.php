@@ -119,6 +119,44 @@ final class HardeningTest extends TestCase
         (new Crypt($new))->decrypt($legacy);
     }
 
+    public function testShortApplicationKeysAreRefused(): void
+    {
+        $environment = ['APP_KEY' => getenv('APP_KEY'), 'APP_PREVIOUS_KEYS' => getenv('APP_PREVIOUS_KEYS')];
+        try {
+            putenv('APP_PREVIOUS_KEYS');
+            foreach (['empty' => '', 'one byte' => 'x', 'thirty-one bytes' => str_repeat('k', 31)] as $case => $bytes) {
+                putenv('APP_KEY=base64:' . base64_encode($bytes));
+                $message = 'no exception';
+                try {
+                    Crypt::keyFromEnvironment();
+                } catch (\RuntimeException $error) {
+                    $message = $error->getMessage();
+                }
+                self::assertStringContainsString(sprintf('APP_KEY is %d bytes', strlen($bytes)), $message, $case);
+                self::assertStringContainsString('head -c 32 /dev/urandom | base64', $message, $case);
+                if ($bytes !== '') {
+                    self::assertStringNotContainsString(base64_encode($bytes), $message, $case);
+                }
+            }
+
+            foreach ([32, 64] as $length) {
+                $key = random_bytes($length);
+                putenv('APP_KEY=base64:' . base64_encode($key));
+                self::assertSame($key, Crypt::keyFromEnvironment());
+            }
+
+            putenv('APP_KEY=base64:' . base64_encode(random_bytes(32)));
+            putenv('APP_PREVIOUS_KEYS=base64:' . base64_encode(random_bytes(32)) . ', base64:' . base64_encode('x'));
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('APP_PREVIOUS_KEYS must hold');
+            Crypt::previousKeysFromEnvironment();
+        } finally {
+            foreach ($environment as $name => $value) {
+                putenv($value === false ? $name : $name . '=' . $value);
+            }
+        }
+    }
+
     private static function hsts(SecurityHeadersMiddleware $middleware, Request $request): bool
     {
         $app = new App(discoverPackages: false);

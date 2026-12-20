@@ -160,7 +160,12 @@ final readonly class PamSocketBroadcaster implements Broadcaster
      */
     private function signature(string $socketId, string $channel, int $expires, ?string $channelData): string
     {
-        $key = hash_hmac('sha256', 'nimbus.broadcasting.pam-socket.v1', $this->key ?? Crypt::keyFromEnvironment(), true);
+        $material = $this->key ?? Crypt::keyFromEnvironment();
+        if (strlen($material) < 32) {
+            // Older pushinbr/nimbus releases return a short APP_KEY as is.
+            throw new \RuntimeException(sprintf('APP_KEY is %d bytes; it must be base64:<32 random bytes> (generate one with `head -c 32 /dev/urandom | base64`).', strlen($material)));
+        }
+        $key = hash_hmac('sha256', 'nimbus.broadcasting.pam-socket.v1', $material, true);
         $message = json_encode(
             [$socketId, $channel, $expires, $channelData],
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
