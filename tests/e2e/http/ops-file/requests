@@ -22,3 +22,7 @@ body {"error":"cannot create \/nonexistent-pam-e2e\/.file.txt.pam-<ID>: No such 
 GET /read-directory
 status 500
 body {"error":"cannot read \/: Is a directory (os error 21)"}
+
+GET /failure-classes
+status 200
+body {"read-directory":"RuntimeException","read-missing":"RuntimeException","write-missing":"RuntimeException","write-directory":"RuntimeException"}
