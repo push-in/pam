@@ -794,11 +794,14 @@ def lints_php_files_like_php_cli(context):
         (["-l", "data://text/plain,<?php echo 1;"], "data://text/plain,<?php echo 1;"),
         (["-d", "include_path=included", "-l", "only-on-path.php"], "only-on-path.php"),
         (["-d", "open_basedir=" + os.path.join(directory, "included"), "-l", "a.php"], "a.php"),
+        # a directory opens but cannot be read; php-cli calls it free of syntax errors
+        (["-l", "included"], "included"),
     ):
         code, stdout, stderr = run_pam(arguments, cwd=directory)
         eq(code, 1, "%s exit code" % arguments)
         ensure("Could not open input file: %s" % name in text(stderr), text(stderr))
         ensure("No syntax errors" not in text(stdout), text(stdout))
+        ensure("include_path" not in text(stdout) + text(stderr), text(stdout) + text(stderr))
 
     code, stdout, stderr = run_pam(["-l"], stdin="<?php\necho 1;\n", cwd=directory)
     _ok(code, stdout, stderr, "-l stdin")
