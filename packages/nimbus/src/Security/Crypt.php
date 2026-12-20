@@ -17,7 +17,7 @@ final readonly class Crypt
 {
     private const MINIMUM_KEY_BYTES = 32;
 
-    private const KEY_HINT = ' (generate one with `head -c 32 /dev/urandom | base64` or Nimbus\\Security\\Crypt::generateKey()).';
+    private const KEY_HINT = ' (generate one with `echo "base64:$(head -c 32 /dev/urandom | base64)"` or Nimbus\\Security\\Crypt::generateKey()).';
 
     private string $key;
 

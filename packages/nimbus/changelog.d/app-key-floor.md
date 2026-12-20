@@ -6,7 +6,7 @@
   itself; the PAM socket broadcaster signed channel subscriptions with it (see
   `pushinbr/nimbus-broadcasting`). `Crypt`, `UrlSigner` and the cookie codec already refused such
   keys. The error says how long the key is and how to generate one
-  (`head -c 32 /dev/urandom | base64`, or `Crypt::generateKey()`), never the key itself.
+  (`echo "base64:$(head -c 32 /dev/urandom | base64)"`, or `Crypt::generateKey()`), never the key itself.
 
   **For applications:** `pam init` and `pam deploy:remote --init` write 32-byte keys, so nothing
   changes for them. An application whose `APP_KEY` or `APP_PREVIOUS_KEYS` holds a shorter key

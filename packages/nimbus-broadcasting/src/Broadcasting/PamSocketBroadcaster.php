@@ -163,7 +163,7 @@ final readonly class PamSocketBroadcaster implements Broadcaster
         $material = $this->key ?? Crypt::keyFromEnvironment();
         if (strlen($material) < 32) {
             // Older pushinbr/nimbus releases return a short APP_KEY as is.
-            throw new \RuntimeException(sprintf('APP_KEY is %d bytes; it must be base64:<32 random bytes> (generate one with `head -c 32 /dev/urandom | base64`).', strlen($material)));
+            throw new \RuntimeException(sprintf('APP_KEY is %d bytes; it must be base64:<32 random bytes> (generate one with `echo "base64:$(head -c 32 /dev/urandom | base64)"`).', strlen($material)));
         }
         $key = hash_hmac('sha256', 'nimbus.broadcasting.pam-socket.v1', $material, true);
         $message = json_encode(
