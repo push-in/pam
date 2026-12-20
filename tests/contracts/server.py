@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import threading
@@ -98,6 +99,24 @@ def io_threads_warning_comes_before_a_busy_port_error(context):
 
 
 @test
+def json_keeps_a_status_set_before_it_unless_given_one(context):
+    # Response::json() used to reset the status to 200, so status(201)->json()
+    # answered 200 while status(201)->send() kept 201 (pam-team#221).
+    server = ServerProcess(context)
+    for path, status, body in (
+        ("/json-status/after-status", 201, {"created": True}),
+        ("/json-status/argument", 201, {"created": True}),
+        ("/json-status/argument-wins", 500, {"failed": True}),
+        ("/json-status/default", 200, {"ok": True}),
+    ):
+        response = server.http_request("GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path)
+        status_line = first_line(response)
+        ensure(status_line.startswith("HTTP/1.1 %d " % status), "%s: %s" % (path, status_line))
+        ensure(b"content-type: application/json; charset=utf-8" in response.lower(), "%s: %s" % (path, short(response)))
+        eq(response_json(response), body, path)
+
+
+@test
 def underscore_header_names_never_reach_server_variables(context):
     # x-forwarded_for would become HTTP_X_FORWARDED_FOR too and overwrite the
     # value the proxy set (audit M13). Names outside the fixed cache list
@@ -145,6 +164,175 @@ def enforces_buffered_and_streaming_response_limits(context):
         not total.endswith(b"0\r\n\r\n"),
         "an over-limit stream must terminate as an HTTP body error, not a clean last chunk: ...%r" % total[-80:],
     )
+
+
+WORKER_STATE_PROBE = """<?php
+declare(strict_types=1);
+\\Pam\\Http\\Server::create(static function (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response) {
+    if ($request->path === '/memory') {
+        gc_collect_cycles();
+        return $response->json([
+            'memory' => memory_get_usage(),
+            'keys' => count($_GET) + count($_POST),
+            'opcache' => function_exists('opcache_get_status') && is_array(opcache_get_status(false)),
+        ]);
+    }
+    if ($request->getQuery('start') !== null) {
+        session_start();
+        if ($request->getQuery('close') !== null) {
+            session_write_close();
+        }
+    }
+    $wait = (int) $request->getQuery('wait', '0');
+    if ($wait > 0) {
+        \\Pam\\Async\\delay($wait / 1000);
+    }
+    // SID is deprecated since PHP 8.4: reading it raises E_DEPRECATED.
+    return $response->json(['id' => session_id(), 'sid' => defined('SID') ? @constant('SID') : null]);
+})->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
+"""
+
+
+@test
+def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(context):
+    # One worker serves many requests inside one PHP request, so state that
+    # PHP only clears in php_request_shutdown() outlives the request that made
+    # it (FrankenPHP 1.14.2, GHSA-6ch7-hcgm-ch56 and GHSA-m453-c8jm-qhv7,
+    # pam-team#869): ext/session's SID constant showed the previous client's
+    # session ID, and without OPcache every unique query or form key stayed
+    # in the request's interned strings (8 MiB per 100,000 keys).
+    port = free_port()
+    script = temporary_path("worker-state.php")
+    sessions = temporary_path("worker-state-sessions")
+    os.mkdir(sessions)
+    with open(script, "w") as handle:
+        handle.write(WORKER_STATE_PROBE)
+    context.defer(lambda: remove(script))
+    context.defer(lambda: shutil.rmtree(sessions, ignore_errors=True))
+    proc = Proc([lib.BIN, "-d", "opcache.enable=0", "-d", "opcache.enable_cli=0", "-d", "session.use_only_cookies=0",
+                 "-d", "session.save_path=" + sessions, script],
+                env={"PAM_TEST_PORT": str(port)}, log_name="worker-state")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while not _accepts(port):
+        ensure(not proc.exited() and time.monotonic() < deadline, "the probe did not start: %s" % proc.log_tail())
+        time.sleep(0.02)
+
+    def get(path):
+        response = lib.raw_request(port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % path)
+        ensure(response.startswith(b"HTTP/1.1 200"), "%s: %s" % (path, short(response)))
+        return response_json(response)
+
+    opened = get("/sid?start=1")
+    ensure(opened["id"] != "", "session_start() gave no ID: %r" % opened)
+    eq(opened["sid"], "PHPSESSID=" + opened["id"], "SID of the request that started the session")
+    eq(get("/sid")["sid"] or "", "", "SID of the next request, which started no session")
+
+    # A request that suspends keeps its own SID, whatever ran meanwhile.
+    result = {}
+
+    def suspended():
+        result["value"] = get("/sid?start=1&close=1&wait=400")
+
+    waiter = threading.Thread(target=suspended)
+    waiter.start()
+    time.sleep(0.15)
+    other = get("/sid?start=1")
+    waiter.join(10)
+    ensure("value" in result, "the suspended request did not answer: %s" % proc.log_tail())
+    ensure(other["id"] not in ("", result["value"]["id"]), "two clients, two IDs: %r %r" % (other, result))
+    eq(result["value"]["sid"], "PHPSESSID=" + result["value"]["id"], "SID after the request resumed")
+    eq(get("/sid")["sid"] or "", "", "SID after both requests")
+
+    def memory(round_, kind):
+        names = ["k%d_%d" % (round_, index) for index in range(500)]
+        keys = "&".join(name + "=1" for name in names)
+        if kind == "query":
+            request = "GET /memory?%s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % keys
+        elif kind == "form":
+            request = ("POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded"
+                       "\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(keys), keys))
+        else:
+            # The transport streams multipart bodies and hands PHP the fields
+            # urlencoded (pam-team#891: 14 MiB kept after these rounds).
+            body = "".join('--b\r\nContent-Disposition: form-data; name="%s"\r\n\r\n1\r\n' % name
+                           for name in names) + "--b--\r\n"
+            request = ("POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=b"
+                       "\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body))
+        if kind == "multipart-h2":
+            # HTTP/2 does not stream multipart: parseMultipart() parses the
+            # buffered body (another call site than the HTTP/1.1 stream).
+            done = subprocess.run(
+                [curl, "--silent", "--show-error", "--fail", "--http2-prior-knowledge",
+                 "-H", "Content-Type: multipart/form-data; boundary=b", "--data-binary", "@-",
+                 "http://127.0.0.1:%d/memory" % port],
+                input=body.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            ensure(done.returncode == 0, "round %d: curl exited %d: %s" % (round_, done.returncode, text(done.stderr)))
+            state = json.loads(text(done.stdout))
+            eq(state["opcache"], False, "OPcache must be off for this check")
+            return state["memory"]
+        response = lib.raw_request(port, request)
+        ensure(response.startswith(b"HTTP/1.1 200"), "round %d: %s" % (round_, short(response)))
+        state = response_json(response)
+        eq(state["keys"], 500, "parsed keys in round %d" % round_)
+        eq(state["opcache"], False, "OPcache must be off for this check")
+        return state["memory"]
+
+    curl = shutil.which("curl")
+    kinds = ("query", "form", "multipart") + (("multipart-h2",) if curl is not None else ())
+    for number, kind in enumerate(kinds):
+        offset = 1000 * number
+        for round_ in range(10):
+            memory(offset + round_, kind)
+        before = memory(offset + 10, kind)
+        for round_ in range(11, 200):
+            after = memory(offset + round_, kind)
+        growth = after - before
+        ensure(growth < 256 * 1024, "%s: %d bytes more after 95,000 unique keys" % (kind, growth))
+    proc.stop()
+
+
+PARSE_BAILOUT_PROBE = """<?php
+function retained(callable $parse, string $prefix): int
+{
+    $input = implode('&', array_map(static fn (int $i): string => $prefix . $i . '=1', range(1, 900)));
+    gc_collect_cycles();
+    $before = memory_get_usage();
+    $parse($input);
+    gc_collect_cycles();
+    return memory_get_usage() - $before;
+}
+$plain = static function (string $input): void { parse_str($input, $parsed); };
+echo 'native=', retained(static fn (string $input) => pam_native_parse_str($input), 'n'), "\\n";
+echo 'before=', retained($plain, 'b'), "\\n";
+register_shutdown_function(static function () use ($plain): void {
+    echo 'after=', retained($plain, 'a'), "\\n";
+});
+// A fatal error inside the warning's error handler unwinds through the parse.
+set_error_handler(static function (): bool { set_time_limit(1); while (true) {} });
+pam_native_parse_str(implode('&', array_map(static fn (int $i): string => 'v' . $i . '=1', range(1, 1001))));
+"""
+
+
+@test
+def native_parse_str_gives_the_engine_its_interning_back_after_a_bailout(context):
+    # pam_native_parse_str() swaps the engine's zend_string_init_interned for
+    # the call (pam-team#869). A fatal error raised while it runs (a timeout
+    # in the max_input_vars warning's error handler) must not leave the swap
+    # in place for the rest of the process: compiled code expects interned
+    # names. Without OPcache, parse_str() keeps its keys interned (memory
+    # stays allocated) and pam_native_parse_str() does not.
+    script = temporary_path("parse-bailout.php")
+    with open(script, "w") as handle:
+        handle.write(PARSE_BAILOUT_PROBE)
+    context.defer(lambda: remove(script))
+    _, stdout, stderr = lib.run_pam(["-d", "opcache.enable=0", "-d", "opcache.enable_cli=0", script], timeout=30)
+    values = dict(line.split("=", 1) for line in stdout.decode().split() if "=" in line)
+    ensure("Maximum execution time" in stdout.decode() + stderr.decode(), "no timeout: %r %r" % (stdout, stderr))
+    eq(int(values.get("native", -1)), 0, "pam_native_parse_str() kept memory: %r" % values)
+    ensure(int(values.get("before", 0)) > 0, "parse_str() kept nothing before the bailout: %r" % values)
+    # Without the engine's handler back, parse_str() would keep nothing here either.
+    ensure(int(values.get("after", 0)) > 0, "parse_str() kept nothing after the bailout: %r" % values)
 
 
 @test
@@ -200,6 +388,112 @@ def bounds_request_bodies_held_by_php_to_the_worker_memory_limit(context):
             eq(response_json(response).get("size"), size, "size seen by PHP")
     response = server.http_request(PING)
     ensure(response.startswith(b"HTTP/1.1 200 OK"), "worker must survive: %s" % short(response))
+
+
+FAIL_FCHOWN = r"""
+#include <errno.h>
+#include <sys/types.h>
+
+/* fchown() fails as it does for a writer outside the file's group (board #652). */
+int fchown(int fd, uid_t owner, gid_t group)
+{
+    (void) fd;
+    (void) owner;
+    (void) group;
+    errno = EPERM;
+    return -1;
+}
+"""
+
+ATOMIC_WRITE_SERVER = r"""<?php
+declare(strict_types=1);
+
+use Pam\Filesystem\File;
+use Pam\Http\Request;
+use Pam\Http\Response;
+use Pam\Http\Server;
+
+Server::create(static function (Request $request, Response $response): Response {
+    File::write((string) getenv('PAM_TEST_TARGET'), 'new');
+    return $response->send('written');
+})->listen((int) getenv('PAM_TEST_PORT'));
+"""
+
+
+def _group_to_give():
+    """A supplementary group, other than the effective one, that this user can give a file to."""
+    for group in os.getgroups():
+        if group == os.getegid():
+            continue
+        probe = temporary_path("group-probe")
+        open(probe, "w").close()
+        try:
+            os.chown(probe, -1, group)
+            return group
+        except OSError:
+            pass
+        finally:
+            remove(probe)
+    return None
+
+
+@test
+def atomic_file_write_keeps_the_group_or_drops_its_bits(context):
+    """An atomic File::write renames a new inode over the file, and the new
+    inode gets the writer's group. The replaced file keeps its group when the
+    writer belongs to it; otherwise it loses its group bits, so a 0640 file of
+    another group does not turn readable by the writer's own group (#652)."""
+    group = _group_to_give()
+    if group is None:
+        raise Skip("no supplementary group this user can give a file to")
+    compiler = shutil.which("cc")
+    ensure(compiler is not None, "a C compiler (cc) builds the fchown shim")
+    directory = temporary_path("atomic-group")
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    source = os.path.join(directory, "shim.c")
+    with open(source, "w") as handle:
+        handle.write(FAIL_FCHOWN)
+    shim = os.path.join(directory, "shim.so")
+    built = subprocess.run([compiler, "-shared", "-fPIC", "-o", shim, source], capture_output=True, text=True)
+    ensure(built.returncode == 0, "shim build: %s" % built.stderr)
+    script = os.path.join(directory, "server.php")
+    with open(script, "w") as handle:
+        handle.write(ATOMIC_WRITE_SERVER)
+    for name, preload, expected_group, expected_mode in (
+        ("member", None, group, 0o640),
+        ("outsider", shim, os.getegid(), 0o600),
+    ):
+        path = os.path.join(directory, name)
+        with open(path, "w") as handle:
+            handle.write("old")
+        os.chown(path, -1, group)
+        os.chmod(path, 0o640)
+        port = free_port()
+        environment = {"PAM_TEST_PORT": str(port), "PAM_TEST_TARGET": path}
+        if preload is not None:
+            environment["LD_PRELOAD"] = preload
+        server = Proc([lib.BIN, script], env=environment, log_name="atomic-group-" + name)
+        context.defer(server.cleanup)
+        poll_until(lambda: _accepts(port) or server.exited(), 15)
+        response = raw_request(port, PING)
+        ensure(first_line(response).startswith("HTTP/1.1 200"),
+               "%s: %s %s" % (name, short(response), server.log_tail()))
+        server.stop()
+        with open(path) as handle:
+            eq(handle.read(), "new", "%s: contents" % name)
+        info = os.stat(path)
+        eq((info.st_gid, oct(stat.S_IMODE(info.st_mode))), (expected_group, oct(expected_mode)),
+           "%s: group and mode" % name)
+    eq([entry for entry in os.listdir(directory) if ".pam-" in entry], [], "temporary files left behind")
+
+
+def _accepts(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        return True
+    except OSError:
+        return False
 
 
 @test
@@ -650,6 +944,167 @@ def continues_w3c_traces_with_a_distinct_server_span(context):
     ensure(outbound.startswith("00-4bf92f3577b34da6a3ce929d0e0e4736-"), outbound)
     ensure(outbound.endswith("-03"), outbound)
     eq(len(outbound), 55, "traceparent length (%s)" % outbound)
+
+
+def _telemetry_of(response):
+    """(x-request-id, traceparent) of a response, None for a missing one."""
+    request_id = traceparent = None
+    for line in text(response).split("\r\n\r\n", 1)[0].split("\r\n"):
+        name, _, value = line.partition(": ")
+        if name.lower() == "x-request-id":
+            request_id = value
+        elif name.lower() == "traceparent":
+            traceparent = value
+    return request_id, traceparent
+
+
+@test
+def generates_random_trace_ids_in_every_worker(context):
+    # #623: a new trace-id and every server span id come from getrandom(), not
+    # from the clock, the worker pid and a counter (ratio samplers read the
+    # trace-id's low 56 bits; same-pid replicas collided). Flags 03 = sampled
+    # + random (W3C Trace Context level 2).
+    server = ServerProcess(context, {"PAM_WORKERS": "2"})
+    shape = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-03$")
+    traces, spans, pids = set(), set(), set()
+    count = 400
+    previous = None
+    for i in range(count):
+        request_id, traceparent = _telemetry_of(server.http_request(_get("/ping")))
+        ensure(traceparent is not None and shape.match(traceparent), "request %d: traceparent %r" % (i, traceparent))
+        ensure(request_id is not None and re.match(r"^.+-\d+-\d+$", request_id), "request %d: x-request-id %r" % (i, request_id))
+        pids.add(request_id.rsplit("-", 2)[1])
+        traces.add(traceparent[3:35])
+        spans.add(traceparent[36:52])
+        if previous is not None:
+            ensure(traceparent[3:11] != previous[3:11], "a predictable prefix: %s after %s" % (traceparent, previous))
+        previous = traceparent
+    eq(len(pids), 2, "both workers answered (pids %s)" % sorted(pids))
+    eq(len(traces), count, "distinct trace-ids")
+    eq(len(spans), count, "distinct span ids")
+
+    # an invalid inbound traceparent starts a new trace instead of being continued
+    for inbound in ("00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+                    "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"):
+        _, traceparent = _telemetry_of(server.http_request(_get("/ping", "traceparent: %s\r\n" % inbound)))
+        ensure(traceparent is not None and shape.match(traceparent), "%s: %r" % (inbound, traceparent))
+        ensure(traceparent[3:35] not in (inbound[3:35], "4bf92f3577b34da6a3ce929d0e0e4736"), "%s continued: %s" % (inbound, traceparent))
+
+class _Collector:
+    """A local OTLP/HTTP JSON trace receiver: the server spans it was sent."""
+
+    def __init__(self, context):
+        import http.server
+
+        spans = self.spans = []
+        lock = self.lock = threading.Lock()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("content-length") or 0))
+                with lock:
+                    for resource in json.loads(body).get("resourceSpans", []):
+                        for scope in resource.get("scopeSpans", []):
+                            spans.extend(scope.get("spans", []))
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *arguments):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        context.defer(self.server.shutdown)
+        self.endpoint = "http://127.0.0.1:%d/v1/traces" % self.server.server_address[1]
+
+    def environment(self, sampler, argument=None):
+        environment = {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": self.endpoint,
+                       "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json", "OTEL_BSP_SCHEDULE_DELAY": "50"}
+        if sampler is not None:
+            environment["OTEL_TRACES_SAMPLER"] = sampler
+        if argument is not None:
+            environment["OTEL_TRACES_SAMPLER_ARG"] = argument
+        return environment
+
+    def received(self, expected):
+        """The spans received once `expected` arrived (or after 5 s), plus 300 ms for extras."""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with self.lock:
+                if len(self.spans) >= expected:
+                    break
+            time.sleep(0.02)
+        time.sleep(0.3)
+        with self.lock:
+            taken = list(self.spans)
+            self.spans.clear()
+        return taken
+
+
+def _sampled_traceparents(server, count, extra=""):
+    """The traceparents of `count` requests to /ping, and those with the sampled flag."""
+    shape = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-0[0-3]$")
+    every, sampled = [], []
+    for i in range(count):
+        _, traceparent = _telemetry_of(server.http_request(_get("/ping", extra)))
+        ensure(traceparent is not None and shape.match(traceparent), "request %d: traceparent %r" % (i, traceparent))
+        every.append(traceparent)
+        if int(traceparent[53:], 16) & 1:
+            sampled.append(traceparent)
+    return every, sampled
+
+
+@test
+def samples_traces_with_the_opentelemetry_sampler_variables(context):
+    # #666: OTEL_TRACES_SAMPLER / OTEL_TRACES_SAMPLER_ARG decide the sampled
+    # flag of the traceparent PHP gets and whether the server span is
+    # exported; before, every span was exported with flags 03.
+    collector = _Collector(context)
+
+    # parentbased_traceidratio 0.1: about 100 of 1000 new traces
+    server = ServerProcess(context, collector.environment("parentbased_traceidratio", "0.1"))
+    every, sampled = _sampled_traceparents(server, 1000)
+    ensure(70 <= len(sampled) <= 130, "%d of 1000 sampled (expected 100 +- 30)" % len(sampled))
+    ensure(all(tp.endswith("-02") for tp in every if tp not in sampled), "unsampled new traces carry 02")
+    spans = collector.received(len(sampled))
+    eq(sorted((span["traceId"], span["spanId"]) for span in spans),
+       sorted((tp[3:35], tp[36:52]) for tp in sampled), "the exported spans are the sampled requests")
+    ensure(all(span["flags"] == 3 for span in spans), "exported flags: %s" % sorted({span["flags"] for span in spans}))
+    # what PHP sees is the same traceparent
+    for _ in range(20):
+        response = server.http_request(_get("/server-headers"))
+        _, header = _telemetry_of(response)
+        eq(response_json(response).get("traceparent"), header, "PHP's PAM_TRACEPARENT")
+    collector.received(0)
+    # parent-based: the client's flag decides, whatever the trace-id
+    for flags, exported in (("01", True), ("00", False)):
+        inbound = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-" + flags
+        every, sampled = _sampled_traceparents(server, 20, "traceparent: %s\r\n" % inbound)
+        ensure(all(tp.startswith(inbound[:36]) and tp.endswith("-" + flags) for tp in every), "%s: %s" % (flags, every[:3]))
+        spans = collector.received(20 if exported else 1)
+        eq(len(spans), 20 if exported else 0, "spans exported for inbound flags %s" % flags)
+        ensure(all(span.get("parentSpanId") == "00f067aa0ba902b7" for span in spans), "parent of the continued spans")
+
+    # always_off: nothing exported, the client's flag is not followed
+    server = ServerProcess(context, collector.environment("always_off"))
+    every, sampled = _sampled_traceparents(server, 50)
+    eq(sampled, [], "always_off sampled")
+    every, sampled = _sampled_traceparents(server, 10, "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n")
+    eq(sampled, [], "always_off with a sampled parent")
+    eq(collector.received(1), [], "always_off spans")
+
+    # an invalid sampler is reported once and falls back to parentbased_always_on
+    server = ServerProcess(context, dict(collector.environment("jaeger_remote"), PAM_WORKERS="2"))
+    every, sampled = _sampled_traceparents(server, 30)
+    eq(len(sampled), 30, "parentbased_always_on samples new traces")
+    eq(len(collector.received(30)), 30, "spans exported with the fallback")
+    every, sampled = _sampled_traceparents(server, 5, "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00\r\n")
+    eq(sampled, [], "the fallback follows an unsampled parent")
+    eq(server.proc.log_tail(20000).count('"event":"otel_traces_sampler_invalid"'), 1, "warnings: %s" % server.proc.log_tail())
 
 
 @test
@@ -1345,7 +1800,7 @@ def _normalize_wire(data):
     Server-Timing and the pid/sequence of generated request ids."""
     out = data.decode("latin-1")
     out = re.sub(r"(?im)^date: [^\r\n]*", "date: <DATE>", out)
-    out = re.sub(r"(?im)^traceparent: 00-[0-9a-f]{32}-[0-9a-f]{16}-01", "traceparent: <TP>", out)
+    out = re.sub(r"(?im)^traceparent: 00-[0-9a-f]{32}-[0-9a-f]{16}-03", "traceparent: <TP>", out)
     out = re.sub(r"(?im)^server-timing: pam;dur=[0-9.]+", "server-timing: pam;dur=<N>", out)
     out = re.sub(r"(?im)^x-request-id: standalone-\d+-\d+", "x-request-id: standalone-<N>", out)
     return out
@@ -1652,3 +2107,55 @@ def psr_responses_never_split_the_response_head(context):
     ensure(status.startswith(b"HTTP/1.1 302") and b"\r\nlocation: /dashboard" in head, "redirect: %s" % short(head))
     log = proc.log_tail(20000)
     ensure("PSR response header name is invalid" in log, "the refusal is logged: %s" % log[-2000:])
+
+
+@test
+def psr_headers_with_numeric_names_reach_the_wire(context):
+    # Board #674: "123" is a valid header name, but PHP turns the array key
+    # into an int, and the runtime (strict types) answered 500 with a
+    # TypeError from strtolower(). Response and request side, HTTP/1.1 and h2c.
+    require_vendor()
+    curl = shutil.which("curl")
+    if curl is None:
+        raise Skip("curl should be installed for the HTTP/2 half of this test")
+    port = free_port()
+    proc = Proc([lib.BIN, fixture("psr_lenient_response.php")], env={"PAM_TEST_PORT": str(port)},
+                log_name="psr-numeric")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        except OSError:
+            if proc.exited() or time.monotonic() > deadline:
+                raise AssertionError("PSR fixture did not accept connections: %s" % proc.log_tail())
+            time.sleep(0.02)
+
+    def get(target, extra=""):
+        response = raw_request(port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n"
+                               % (target, extra))
+        head, _, body = response.partition(b"\r\n\r\n")
+        return head.split(b"\r\n")[0], head.lower(), body
+
+    for target, body in (("/num", b"num"), ("/num-lenient", b"num-lenient")):
+        status, head, received = get(target)
+        ensure(status.startswith(b"HTTP/1.1 200"), "%s: expected 200, got %s; log: %s"
+               % (target, short(status), proc.log_tail(2000)[-800:]))
+        ensure(b"\r\n123: num" in head, "%s: numeric header on the wire: %s" % (target, short(head)))
+        ensure(received.endswith(body), "%s: body %s" % (target, short(received)))
+
+    status, head, _ = get("/num-request", "123: from-client\r\n")
+    ensure(status.startswith(b"HTTP/1.1 200"), "numeric request header: expected 200, got %s; log: %s"
+           % (short(status), proc.log_tail(2000)[-800:]))
+    ensure(b"\r\nx-seen: from-client" in head, "the PSR request reads it: %s" % short(head))
+
+    done = subprocess.run([curl, "--silent", "--show-error", "--http2-prior-knowledge", "--include",
+                           "--header", "123: over-h2", "http://127.0.0.1:%d/num" % port,
+                           "http://127.0.0.1:%d/num-request" % port],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    ensure(done.returncode == 0, "curl exited %d: %s" % (done.returncode, text(done.stderr)))
+    output = text(done.stdout).lower()
+    eq(output.count("http/2 200"), 2, "two h2 answers: %s" % output)
+    ensure("\r\n123: num\r\n" in output, "h2 response header: %s" % output)
+    ensure("\r\nx-seen: over-h2\r\n" in output, "h2 request header: %s" % output)

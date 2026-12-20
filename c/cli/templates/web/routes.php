@@ -12,6 +12,7 @@ use Nimbus\Middleware\RateLimitMiddleware;
 use Nimbus\RouteRegistrar;
 use Nimbus\Session\Session;
 use Pam\Http\Request;
+use Pam\Http\Response;
 
 /** @var RouteRegistrar $router */
 
@@ -19,6 +20,19 @@ use Pam\Http\Request;
 $throttle = new RateLimitMiddleware(requestsPerSecond: 1, burst: 10);
 
 $router->get('/', static fn (): Redirect => Redirect::to('/dashboard'));
+
+// The layout's stylesheet. Served from the app's own origin, so the
+// Content-Security-Policy (bootstrap/app.php) needs no 'unsafe-inline'.
+$router->get('app.css', static function (Request $request, Response $response): Response {
+    $css = (string) file_get_contents(__DIR__ . '/resources/css/app.css');
+    $etag = '"' . hash('xxh128', $css) . '"';
+    $response->header('cache-control', 'no-cache')->header('etag', $etag);
+    if ($request->getHeader('if-none-match') === $etag) {
+        return $response->status(304)->send('');
+    }
+
+    return $response->header('content-type', 'text/css; charset=utf-8')->send($css);
+});
 
 $router->get('login', [LoginController::class, 'show']);
 $router->post('login', [LoginController::class, 'store'])->middleware($throttle);

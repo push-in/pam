@@ -112,6 +112,7 @@ jobs:
             tests.test_android_runtime_bundle \
             tests.test_changelog_release \
             tests.test_cli_catalog_contract \
+            tests.test_community_experience_gate \
             tests.test_control_plane_diagnostics_contract \
             tests.test_native_plugin_conformance \
             tests.test_desktop_distribution_workflow \

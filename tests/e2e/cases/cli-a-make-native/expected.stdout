@@ -14,12 +14,15 @@ exit 70
 app/.gitignore - 55782d776723780259c652bb0b219646
 app/.vscode/
 app/.vscode/settings.json - abe5f051fb808508de1c431317343c81
+app/AGENTS.md - e426b4fc3d81758a74087737f4183744
+app/CLAUDE.md - 5c27369b226fcf2be8a6cfe52224e767
 app/composer.json - bbab609df11d1d0aefb318516e5ba5b7
 app/index.php - 4ab2e6ef20e88775a168436756750211
-app/pam-native.json - 9a83fe4ccc594426a82bae760542a9ad
-app/pam.json - 05d870894b197bc217b3144d60af6e2d
+app/pam-native.json - bb4950d25c03185d5233dccd70e18268
+app/pam.json - b9a3064092c9ead541efb0bd88a9eeed
 app/phpunit.xml - c87b5ddad51060a2c6070ef312f05993
 app/src/
 app/src/Hello.php - 08c173374a7f3c60844f1de228420fa8
 app/tests/
 app/tests/ApplicationTest.php - 67be8b546979777eb206c5a1e4da10de
+app/tests/HelloTest.php - 4e5b79822f3c1d7c7639f069fa03b9af

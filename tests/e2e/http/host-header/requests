@@ -1,0 +1,8 @@
+# One syntactically valid Host (uri-host [":" port]) per request, else 400:
+# HTTP/1.1 without Host, two Host fields, userinfo, a path or a list
+# (RFC 9112 section 3.2). HTTP/2 checks :authority and host the same way.
+SCRIPT test.py
+
+# The worker still answers afterwards.
+GET /after
+status 200

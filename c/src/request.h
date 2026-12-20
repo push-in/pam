@@ -52,6 +52,18 @@ static inline bool pamc_header_line_safe(const pamc_header_view *h)
         && memchr(h->value, '\0', h->value_length) == NULL;
 }
 
+/*
+ * Whether a Host field value (HTTP/1.x) or an :authority (HTTP/2, HTTP/3) is
+ * uri-host [":" port] (RFC 9112 section 3.2, RFC 3986 section 3.2.2): a
+ * non-empty reg-name of unreserved, pct-encoded and sub-delims characters
+ * except ",", an IPv4 address (a reg-name) or a bracketed IPv6 address, then
+ * at most 5 port digits. Userinfo ("app.test@evil.example"), a path or query
+ * ("evil.example/y?"), spaces and a list of hosts ("a, b") are refused: PHP
+ * and applications glue HTTP_HOST in front of the path to build the URL of
+ * the request. Servers answer such a request with 400.
+ */
+bool pamc_host_valid(const char *value, size_t length);
+
 /* A response head; header views point into memory owned by the request layer
  * that stays valid until the callback returns. */
 typedef struct pamc_response_head {

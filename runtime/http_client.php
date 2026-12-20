@@ -10,8 +10,8 @@ namespace Pam\Http {
         /** @param array<string, list<string>> $headers */
         public function __construct(
             public int $status,
-            public array $headers,
-            public string $body,
+            #[\SensitiveParameter] public array $headers,
+            #[\SensitiveParameter] public string $body,
         ) {
         }
 
@@ -23,7 +23,13 @@ namespace Pam\Http {
 
         public function json(): mixed
         {
-            return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
+            try {
+                return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $error) {
+                // Thrown from here, not from json_decode(), whose frame
+                // would carry the body in the trace arguments (#848).
+                throw new \JsonException($error->getMessage(), $error->getCode());
+            }
         }
 
         /** @return \Generator<int, string> */
@@ -62,41 +68,61 @@ namespace Pam\Http {
             }
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string>|null $connectTo see request()
+         */
         public function get(
-            string $url,
-            array $headers = [],
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers = [],
             ?CancellationToken $cancellation = null,
+            ?array $connectTo = null,
         ): ClientResponse {
-            return $this->request('GET', $url, $headers, cancellation: $cancellation);
+            return $this->request('GET', $url, $headers, cancellation: $cancellation, connectTo: $connectTo);
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string>|null $connectTo see request()
+         */
         public function post(
-            string $url,
-            string $body = '',
-            array $headers = [],
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] string $body = '',
+            #[\SensitiveParameter] array $headers = [],
             ?CancellationToken $cancellation = null,
+            ?array $connectTo = null,
         ): ClientResponse {
-            return $this->request('POST', $url, $headers, $body, $cancellation);
+            return $this->request('POST', $url, $headers, $body, $cancellation, $connectTo);
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string>|null $connectTo IP addresses (IPv4, or IPv6 with or without brackets)
+         *     to connect to instead of resolving the URL host, tried in order until one accepts the
+         *     connection, each with an even share of the time left: the addresses the caller
+         *     already checked (DNS pinning, like curl's CURLOPT_RESOLVE). TLS still verifies the certificate against the URL host, which also
+         *     stays the SNI name and the Host header. A redirect to another host is not followed:
+         *     the 3xx response is returned, as when maxRedirects is reached. One to the same host,
+         *     on any port, is followed and keeps the addresses.
+         */
         public function request(
             string $method,
-            string $url,
-            array $headers = [],
-            string $body = '',
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers = [],
+            #[\SensitiveParameter] string $body = '',
             ?CancellationToken $cancellation = null,
+            ?array $connectTo = null,
         ): ClientResponse {
             $method = strtoupper($method);
             if (!preg_match('/^[A-Z!#$%&\'*+.^_`|~-]+$/D', $method)) {
                 throw new \InvalidArgumentException('HTTP method is invalid.');
             }
+            self::refuseIntKeys($headers);
+            $addresses = $connectTo === null ? null : self::connectAddresses($connectTo);
             $deadline = microtime(true) + $this->timeout;
             $redirects = 0;
             do {
-                $response = $this->send($method, $url, $headers, $body, $deadline, $cancellation);
+                $response = $this->send($method, $url, $headers, $body, $deadline, $cancellation, $addresses);
                 $location = $response->header('location');
                 if (
                     $location === null
@@ -106,30 +132,106 @@ namespace Pam\Http {
                     return $response;
                 }
                 $nextUrl = self::resolveUrl($url, $location);
-                if (parse_url($url, PHP_URL_HOST) !== parse_url($nextUrl, PHP_URL_HOST)) {
-                    foreach (array_keys($headers) as $name) {
-                        if (strtolower($name) === 'authorization') {
-                            unset($headers[$name]);
-                        }
-                    }
+                if ($addresses !== null && self::host($url) !== self::host($nextUrl)) {
+                    // The pinned addresses were checked for the first host
+                    // only. Resolving the new one would let the server the
+                    // caller vetted send it anywhere (169.254.169.254,
+                    // 127.0.0.1), so the redirect is handed back as is, as
+                    // when maxRedirects is reached.
+                    return $response;
+                }
+                if (self::origin($url) !== self::origin($nextUrl)) {
+                    // Another scheme, host or port (an https -> http downgrade
+                    // included): the caller's credentials and Host were for
+                    // the first origin only, as in curl >= 7.83 and Guzzle >= 7.4.5.
+                    $headers = self::withoutHeaders($headers, ['authorization', 'proxy-authorization', 'cookie', 'host']);
                 }
                 if ($response->status === 303 || ($method === 'POST' && in_array($response->status, [301, 302], true))) {
                     $method = 'GET';
                     $body = '';
+                    // The body is dropped, so are the headers that described it.
+                    $headers = self::withoutHeaders($headers, ['content-type', 'content-length', 'content-encoding', 'transfer-encoding']);
                 }
                 $url = $nextUrl;
                 ++$redirects;
             } while (true);
         }
 
-        /** @param array<string, string|list<string>> $headers */
+        private static function host(#[\SensitiveParameter] string $url): string
+        {
+            $host = parse_url($url, PHP_URL_HOST);
+
+            return is_string($host) ? strtolower($host) : '';
+        }
+
+        /**
+         * The connectTo entries as connect() addresses: IPv6 in brackets, nothing but IP literals.
+         *
+         * @param array<array-key, mixed> $connectTo
+         * @return non-empty-list<string>
+         */
+        private static function connectAddresses(array $connectTo): array
+        {
+            $addresses = [];
+            foreach ($connectTo as $entry) {
+                $address = is_string($entry) && str_starts_with($entry, '[') && str_ends_with($entry, ']')
+                    ? substr($entry, 1, -1)
+                    : $entry;
+                if (!is_string($address) || filter_var($address, FILTER_VALIDATE_IP) === false) {
+                    throw new \InvalidArgumentException('HTTP connectTo entries must be IP addresses.');
+                }
+                $addresses[] = filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false ? $address : "[{$address}]";
+            }
+            if ($addresses === []) {
+                // An empty list would fall back to DNS, the very lookup the caller pinned away.
+                throw new \InvalidArgumentException('HTTP connectTo needs at least one IP address.');
+            }
+
+            return $addresses;
+        }
+
+        /** Scheme, lowercase host and effective port: what a redirect may not change and keep credentials. */
+        private static function origin(#[\SensitiveParameter] string $url): string
+        {
+            $parts = parse_url($url);
+            if (!is_array($parts)) {
+                return '';
+            }
+            $scheme = strtolower(is_string($parts['scheme'] ?? null) ? $parts['scheme'] : '');
+            $host = strtolower(is_string($parts['host'] ?? null) ? $parts['host'] : '');
+            $port = is_int($parts['port'] ?? null) ? $parts['port'] : ($scheme === 'https' ? 443 : 80);
+
+            return "{$scheme}://{$host}:{$port}";
+        }
+
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string> $names lowercase
+         * @return array<string, string|list<string>>
+         */
+        private static function withoutHeaders(#[\SensitiveParameter] array $headers, array $names): array
+        {
+            foreach (array_keys($headers) as $name) {
+                if (in_array(strtolower($name), $names, true)) {
+                    unset($headers[$name]);
+                }
+            }
+
+            return $headers;
+        }
+
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param non-empty-list<string>|null $addresses connect() addresses; null: the URL host
+         */
         private function send(
             string $method,
-            string $url,
-            array $headers,
-            string $body,
+            #[\SensitiveParameter] string $url,
+            #[\SensitiveParameter] array $headers,
+            #[\SensitiveParameter] string $body,
             float $deadline,
             ?CancellationToken $cancellation,
+            ?array $addresses = null,
         ): ClientResponse {
             $parts = parse_url($url);
             if (!is_array($parts)) {
@@ -163,20 +265,14 @@ namespace Pam\Http {
             if (preg_match('/[\x00-\x20\x7f]/', $target)) {
                 throw new \InvalidArgumentException('HTTP request target contains invalid control characters.');
             }
-            $remaining = self::remaining($deadline);
-            $stream = \Pam\Async\connect(
-                "tcp://{$host}:{$port}",
-                $remaining,
-                $tls,
-                $cancellation,
-                ['ssl' => [
-                    'peer_name' => $peerName,
-                    'verify_peer' => $this->verifyTls,
-                    'verify_peer_name' => $this->verifyTls,
-                    'allow_self_signed' => !$this->verifyTls,
-                    'SNI_enabled' => true,
-                ]],
-            );
+            $context = ['ssl' => [
+                'peer_name' => $peerName,
+                'verify_peer' => $this->verifyTls,
+                'verify_peer_name' => $this->verifyTls,
+                'allow_self_signed' => !$this->verifyTls,
+                'SNI_enabled' => true,
+            ]];
+            $stream = self::connect($addresses ?? [$host], $port, $tls, $context, $deadline, $cancellation);
             try {
                 $normalized = self::normalizeHeaders($headers);
                 $normalized['host'] ??= [$host . (($tls && $port === 443) || (!$tls && $port === 80) ? '' : ":{$port}")];
@@ -243,10 +339,28 @@ namespace Pam\Http {
         }
 
         /**
+         * Names are string keys. An int key is either a curl-style line (['Authorization: Bearer t'],
+         * or $headers[] = '…' appended to a keyed array, which takes the next free int index) or a
+         * numeric name such as '123' (PHP stores it as an int). The two cannot be told apart, and a
+         * line sent as "124: Authorization: …" would escape the cross-host redirect check, so every
+         * int key is refused before anything reaches the network (board #816).
+         *
+         * @param array<array-key, mixed> $headers
+         */
+        private static function refuseIntKeys(#[\SensitiveParameter] array $headers): void
+        {
+            foreach (array_keys($headers) as $name) {
+                if (is_int($name)) {
+                    throw new \InvalidArgumentException("HTTP headers must be keyed by name, not a list of 'Name: value' lines; numeric header names are not supported.");
+                }
+            }
+        }
+
+        /**
          * @param array<array-key, mixed> $headers
          * @return array<string, list<string>>
          */
-        private static function normalizeHeaders(array $headers): array
+        private static function normalizeHeaders(#[\SensitiveParameter] array $headers): array
         {
             /** @var array<string, list<string>> $result */
             $result = [];
@@ -269,7 +383,7 @@ namespace Pam\Http {
         }
 
         /** @return array{int, array<string, list<string>>} */
-        private static function parseHead(string $head): array
+        private static function parseHead(#[\SensitiveParameter] string $head): array
         {
             $lines = explode("\r\n", $head);
             $statusLine = array_shift($lines);
@@ -295,7 +409,7 @@ namespace Pam\Http {
             return [(int) $match[1], $headers];
         }
 
-        private static function decodeChunked(string $body): string
+        private static function decodeChunked(#[\SensitiveParameter] string $body): string
         {
             $decoded = '';
             $offset = 0;
@@ -324,6 +438,46 @@ namespace Pam\Http {
             }
         }
 
+        /**
+         * The first address that accepts the connection (and the TLS handshake); the next one is
+         * tried while time is left and nobody cancelled. Each address gets an even share of the
+         * time left (the last one all of it), so a silent address does not starve the others.
+         * connect() is asynchronous, so a refused plain connection only shows when the stream has
+         * no peer; the last address is returned as connect() gives it, and its failure surfaces on
+         * the first write as without connectTo.
+         *
+         * @param non-empty-list<string> $addresses
+         * @param array<string, array<string, mixed>> $context
+         * @return resource
+         */
+        private static function connect(
+            array $addresses,
+            int $port,
+            bool $tls,
+            array $context,
+            float $deadline,
+            ?CancellationToken $cancellation,
+        ) {
+            $last = count($addresses) - 1;
+            foreach ($addresses as $index => $address) {
+                try {
+                    // An address that never answers (SYN dropped) must not take the whole timeout:
+                    // each one gets an even share of what is left, the last one all of it.
+                    $budget = self::remaining($deadline) / ($last - $index + 1);
+                    $stream = \Pam\Async\connect("tcp://{$address}:{$port}", $budget, $tls, $cancellation, $context);
+                    if ($index === $last || stream_socket_get_name($stream, true) !== false) {
+                        return $stream;
+                    }
+                    fclose($stream);
+                } catch (\RuntimeException $failure) {
+                    if ($index === $last || $cancellation?->isCancelled() === true || microtime(true) >= $deadline) {
+                        throw $failure;
+                    }
+                }
+            }
+            throw new \LogicException('Unreachable: the last address returns or throws.');
+        }
+
         private static function remaining(float $deadline): float
         {
             $remaining = $deadline - microtime(true);
@@ -333,7 +487,7 @@ namespace Pam\Http {
             return $remaining;
         }
 
-        private static function resolveUrl(string $base, string $location): string
+        private static function resolveUrl(#[\SensitiveParameter] string $base, #[\SensitiveParameter] string $location): string
         {
             if (parse_url($location, PHP_URL_SCHEME) !== null) {
                 return $location;

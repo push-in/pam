@@ -25,11 +25,19 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
 // The floor of each line, and unknown versions.
 foreach ([
     ['2.9.5', true], ['2.11.3', true], ['2.11.4', false], ['2.12.0', false], ['2.12.0-RC1', false],
-    ['2.2.33', true], ['2.2.34', false], ['1.10.27', true], [null, true],
+    // The 2.2 LTS line has no floor of its own: its support ends on 2026-12-31
+    // and it only exists for PHP < 7.2.5 (push-in/pam-team#503).
+    ['2.2.33', true], ['2.2.34', true], ['2.2.99', true], ['1.10.27', true], [null, true],
 ] as [$version, $below]) {
     $check(Composer::belowFloor($version) === $below, 'belowFloor(' . var_export($version, true) . ') must be ' . var_export($below, true));
 }
-$check(Composer::floorFor('2.2.20') === '2.2.34' && Composer::floorFor('2.9.5') === '2.11.4', 'the 2.2 LTS line has its own floor');
+// Before 2.3 a plain self-update can stay on the old line: the hint moves to 2.x.
+foreach ([
+    ['2.2.34', 'composer self-update --2'], ['1.10.27', 'composer self-update --2'], ['2.3.0-RC1', 'composer self-update'],
+    ['2.9.5', 'composer self-update'], [null, 'composer self-update'],
+] as [$version, $command]) {
+    $check(Composer::selfUpdateCommand($version) === $command, 'selfUpdateCommand(' . var_export($version, true) . ") must be {$command}");
+}
 
 $root = sys_get_temp_dir() . '/pam-composer-floor-' . getmypid();
 $bin = "{$root}/bin";
@@ -86,6 +94,14 @@ $check($path === "{$cache}/pam/composer.phar", "PATH Composer 2.9.5 must give wa
 $check(str_contains($err, '[PAM-W003]') && str_contains($err, "passed over {$bin}/composer (Composer 2.9.5, below 2.11.4)")
     && str_contains($err, "PAM_COMPOSER={$bin}/composer"), "no PAM-W003 for the passed-over Composer: {$err}");
 
+// 1b. A 2.2 LTS composer on PATH is below the floor too: passed over, with the --2 hint.
+$reset();
+$fake("{$bin}/composer", '2.2.34');
+[$path, $err] = $run($installed);
+$check($path === "{$cache}/pam/composer.phar", "PATH Composer 2.2.34 must give way to the verified copy, got {$path}");
+$check(str_contains($err, "passed over {$bin}/composer (Composer 2.2.34, below 2.11.4)") && str_contains($err, '(`composer self-update --2`)'),
+    "no --2 hint for the passed-over 2.2 Composer: {$err}");
+
 // 2. Offline, the old composer on PATH still runs, with the warning.
 $reset();
 $fake("{$bin}/composer", '2.9.5');
@@ -121,6 +137,15 @@ $fake("{$cache}/pam/composer.phar", '2.10.0', false);
 $check($path === "{$cache}/pam/composer.phar", "offline, the cached Composer must still run, got {$path}");
 $check(str_contains($err, '[PAM-W003]') && str_contains($err, 'Composer 2.10.0') && str_contains($err, 'did not update it'), "no PAM-W003 after a failed self-update: {$err}");
 
+// 5b. A cached copy on the 2.2 LTS line updates with --2: a plain self-update
+// can keep the LTS channel.
+$reset();
+$fake("{$cache}/pam/composer.phar", '2.2.34');
+[$path, $err] = $run();
+$check(in_array('composer.phar self-update --2 --no-interaction --no-ansi', $calls(), true), 'the 2.2 LTS cache must self-update with --2: ' . implode(' | ', $calls()));
+$check(!str_contains($err, '[PAM-W003]') && Composer::version("{$cache}/pam/composer.phar") === '2.11.4', "the updated 2.2 cache still warns: {$err}");
+$check(str_contains($err, 'with `composer self-update --2`...'), "the progress line must name the --2 update: {$err}");
+
 // 6. The cached copy's version is asked once, then kept with its size and mtime.
 $reset();
 $fake("{$cache}/pam/composer.phar", '2.11.4');
@@ -135,6 +160,12 @@ $fake("{$root}/mine/composer.phar", '2.9.5');
 putenv("PAM_COMPOSER={$root}/mine/composer.phar");
 [$path, $err] = $run();
 $check($path === "{$root}/mine/composer.phar" && str_contains($err, '[PAM-W003]') && str_contains($err, 'PAM_COMPOSER'), "PAM_COMPOSER 2.9.5 must run with a warning, got {$path}: {$err}");
+$check(str_contains($err, 'update it with `composer self-update`,'), "PAM_COMPOSER 2.9.5 must get the plain self-update hint: {$err}");
+// The 2.2 LTS line warns too, with the update that leaves it.
+$fake("{$root}/mine/composer.phar", '2.2.34');
+[$path, $err] = $run();
+$check($path === "{$root}/mine/composer.phar" && str_contains($err, '[PAM-W003]') && str_contains($err, 'Composer 2.2.34, below 2.11.4')
+    && str_contains($err, '`composer self-update --2`'), "PAM_COMPOSER 2.2.34 must run with the --2 hint, got {$path}: {$err}");
 $fake("{$root}/mine/composer.phar", '2.11.4');
 [$path, $err] = $run();
 $check($err === '', "PAM_COMPOSER 2.11.4 must run silently: {$err}");

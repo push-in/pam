@@ -24,6 +24,17 @@ exit 0
 $ pam make:migration CreateUsersTable
 Created <CASE>/app/database/migrations/<DATE>_0_0_default_create_users_table.php
 exit 0
+$ pam make:migration add_status_to_orders
+Created <CASE>/app/database/migrations/<DATE>_0_0_default_add_status_to_orders.php
+exit 0
+$ pam make:migration add_2fa_to_users
+Created <CASE>/app/database/migrations/<DATE>_0_0_default_add_2fa_to_users.php
+exit 0
+$ pam make:migration create-orders
+× ERROR [PAM-E005] migration names are PascalCase or snake_case ASCII letters and digits, such as CreateUsersTable or create_users_table
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+exit 70
 $ pam make:view products.index
 Created <CASE>/app/resources/views/products/index.nim.php
 exit 0
@@ -49,6 +60,8 @@ $ pam make:model
 exit 70
 app/.env.example - 93ff01eb1078f1068c69a163476b872b
 app/.gitignore - 1a37cb3b17430fabc235355f50406abb
+app/AGENTS.md - d45c18d62bcc68910c9a1b1a883146d2
+app/CLAUDE.md - 5c27369b226fcf2be8a6cfe52224e767
 app/app/
 app/app/Admin/
 app/app/Admin/ProductAdmin.php - 3470a7dd4b5da2cb8646f7a45612abeb
@@ -68,6 +81,8 @@ app/database/
 app/database/factories/
 app/database/factories/UserFactory.php - 6ece15bf245fce119becd892654b235d
 app/database/migrations/
+app/database/migrations/<DATE>_0_0_default_add_2fa_to_users.php - <varies>
+app/database/migrations/<DATE>_0_0_default_add_status_to_orders.php - <varies>
 app/database/migrations/<DATE>_0_0_default_create_users_table.php - <varies>
 app/database/seeders/
 app/index.php - e925a3dafc42b4d4fd5ce113a220d214

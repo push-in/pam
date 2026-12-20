@@ -1,0 +1,48 @@
+# HEAD on the plain server: the length of the body PHP sent and PAM dropped.
+GET /plain
+status 200
+header content-length: 18
+
+HEAD /plain
+status 200
+header content-length: 18
+
+# A body emptied for HEAD without a declared length: no content-length
+# (it used to be 0, which is not the GET body's size).
+HEAD /emptied
+status 200
+no-header content-length
+
+HEAD /emptied
+curl-arg --http2-prior-knowledge
+status 200
+protocol 2
+no-header content-length
+
+# The length the application declared for the GET body.
+HEAD /declared
+status 200
+header content-length: 18
+
+HEAD /declared
+curl-arg --http2-prior-knowledge
+status 200
+protocol 2
+header content-length: 18
+
+# GET of an empty body keeps content-length: 0.
+GET /nothing
+status 200
+header content-length: 0
+
+GET /nothing
+curl-arg --http2-prior-knowledge
+status 200
+protocol 2
+header content-length: 0
+
+GET /emptied
+curl-arg --http2-prior-knowledge
+status 200
+protocol 2
+header content-length: 18

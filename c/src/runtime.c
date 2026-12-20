@@ -25,6 +25,8 @@
 void pam_php_shutdown(void);
 
 static char **native_argv;
+/* where Composer autoload is looked up from: the script, or for -r "<cwd>/Command line code" */
+static char composer_search[PATH_MAX + 32];
 static bool started;
 static bool loaded;
 static bool load_composer;
@@ -310,6 +312,15 @@ static void prepare_environment(bool shared_opcache)
     set_default_env("PAM_HOME", path);
     snprintf(path, sizeof path, "%s/lib/php/extensions", root);
     set_default_env("PAM_EXTENSION_DIR", path);
+    /* An install with every extension built in (the static Linux x86_64
+     * build) ships no module, and the extension_dir PHP was built with is
+     * the distro's /usr/lib/php/<api>: `extension=NAME` would load a module
+     * built for another PHP. The default stays inside the install; php.ini
+     * and -d can still set one. The shared bundle's modules are that distro
+     * build's, so its extension_dir is unchanged. */
+    if (pamc_install_modules(NULL) == 0 && pamc_extension_directory(path, sizeof path)) {
+        pam_php_set_default_extension_dir(path);
+    }
     const char *ignore = getenv("PAM_INI_IGNORE");
     if (ignore == NULL || strcmp(ignore, "1") != 0) {
         snprintf(path, sizeof path, "%s/etc/php.ini", root);
@@ -421,7 +432,8 @@ int pamc_runtime_start_engine(const pamc_runtime_options *options)
         return PAMC_EX_SOFTWARE;
     }
     native_argv[0] = strdup(executable);
-    native_argv[1] = strdup(options->script);
+    native_argv[1] = strdup(options->argv0 != NULL ? options->argv0 : options->script);
+    snprintf(composer_search, sizeof composer_search, "%s", options->script);
     for (int i = 0; i < options->argument_count; i++) {
         native_argv[i + 2] = options->arguments[i];
     }
@@ -459,7 +471,7 @@ int pamc_runtime_load(void)
     int status;
     if (load_composer) {
         char autoload[PATH_MAX];
-        if (find_composer_autoload(native_argv[1], autoload, sizeof autoload)) {
+        if (find_composer_autoload(composer_search, autoload, sizeof autoload)) {
             status = require_file(autoload, "Composer autoload");
             if (status != 0) {
                 fprintf(stderr, "pam: Composer autoload failed with status %d: %s\n", status, autoload);
@@ -510,6 +522,11 @@ int pamc_runtime_execute(const char *script)
 int pamc_runtime_eval(const char *code, size_t length)
 {
     return normalize_status(pam_php_eval(code, length, "Command line code"));
+}
+
+int pamc_runtime_eval_main(const char *code, size_t length)
+{
+    return normalize_status(pam_php_eval_main(code, length, "Command line code"));
 }
 
 char *pamc_runtime_server_config(size_t *length)

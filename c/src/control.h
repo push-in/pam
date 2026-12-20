@@ -160,6 +160,7 @@ typedef struct pamc_pool {
     size_t prefix_count;
     struct sockaddr_in address; /* reserved 127.0.0.1 port */
     char address_text[32];
+    int reservation; /* bound socket holding the port (pamc_private_address_reserve); start.c owns it */
 } pamc_pool;
 
 /* Records a validated `--pool` value (start.c already checked it). */
@@ -168,6 +169,11 @@ size_t pamc_pool_count(void);
 const pamc_pool *pamc_pool_get(size_t index); /* 0-based */
 /* prepare_pools: reserves one loopback port per pool. */
 bool pamc_pools_prepare(char *error, size_t size);
+/* Binds a new socket to a free 127.0.0.1 port, without listening, and returns
+ * it (-1 with errno set on failure). It sets only SO_REUSEPORT: the listeners
+ * of this user's workers (SO_REUSEADDR + SO_REUSEPORT) join the port, while a
+ * socket of another user, or one with SO_REUSEADDR alone, gets EADDRINUSE. */
+int pamc_private_address_reserve(struct sockaddr_in *address);
 /* 1-based pool of HTTP worker `id` (ids are given in pool order), 0 if none. */
 unsigned pamc_pool_for_worker(unsigned id);
 const char *pamc_pool_name(int pool);

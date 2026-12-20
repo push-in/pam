@@ -7,8 +7,8 @@ import shutil
 import signal
 import stat
 
-from lib import (c_core_refused, ensure, eq, fixture, remove, run_pam, serde_compact, sha256_hex, temporary_path,
-                 test, text)
+from lib import (Proc, c_core_refused, ensure, eq, fixture, free_port, get, remove, run_pam, serde_compact, sha256_hex,
+                 temporary_path, test, text)
 
 
 def _start_rejected(context, env, address):
@@ -163,6 +163,25 @@ def treats_an_explicit_zero_exit_as_success(context):
 
 
 @test
+def runtime_clients_keep_credentials_out_of_exception_traces(context):
+    # #350 (CWE-532): with zend.exception_ignore_args=0 (the engine default),
+    # error reporters and debug pages read getTrace()'s arguments. A failed
+    # Pam\Http\Client call must not put the URL (token in the path or the
+    # query), the headers or the body there, nor the Redis, NATS and PDO pool
+    # constructors their passwords and tokens. #848: an exception a handler
+    # creates must not carry the headers, cookies, query and body of the
+    # request (embedder and native dispatch) or a WebSocket payload in
+    # the runtime frames that dispatched it.
+    code, stdout, stderr = run_pam([fixture("sensitive-trace.php")])
+    ensure(code == 0, "exit %d stdout=%s stderr=%s" % (code, text(stdout), text(stderr)))
+    report = json.loads(text(stdout).strip().splitlines()[-1])
+    for name, case in sorted(report["cases"].items()):
+        ensure(case["class"] != "none", "%s: the call was expected to fail" % name)
+        eq(case["leaked"], [], "%s: secrets in getTrace() (frames %s)" % (name, case["frames"]))
+        ensure(case["redacted"] > 0, "%s: no SensitiveParameterValue in the frames" % name)
+    eq(report["unmarked"], [], "credential parameters without #[\\SensitiveParameter]")
+
+@test
 def executes_a_php_script_given_with_dash_f(context):
     script = temporary_path("dash-f.php")
     context.defer(lambda: remove(script))
@@ -170,6 +189,49 @@ def executes_a_php_script_given_with_dash_f(context):
         handle.write("<?php echo 'via -f|', $argv[1] ?? '';")
     _, stdout, stderr = run_pam(["-d", "precision=5", "-f", script, "arg"])
     eq(text(stdout), "via -f|arg", "stdout (stderr=%s)" % text(stderr))
+
+
+_ARGV_PROBE = "echo json_encode([$argv, $argc, $_SERVER['argv'], $_SERVER['argc']]);"
+
+
+@test
+def passes_arguments_like_php_cli(context):
+    """`-r`, `-f` and stdin take `--` and name `$argv[0]` as php-cli does (#357)."""
+    directory = _temp_dir(context, "php-cli-argv")
+    os.makedirs(directory)
+    script = os.path.join(directory, "argv.php")
+    _write(script, "<?php " + _ARGV_PROBE)
+    cases = [
+        (["-r", _ARGV_PROBE, "--", "a", "b"], None, ["Standard input code", "a", "b"]),
+        (["-r", _ARGV_PROBE, "a", "b"], None, ["Standard input code", "a", "b"]),
+        (["-r", _ARGV_PROBE, "--", "-x", "--", "a"], None, ["Standard input code", "-x", "--", "a"]),
+        (["-n", "-d", "precision=5", "-r", _ARGV_PROBE, "--", "a"], None, ["Standard input code", "a"]),
+        (["-f", script, "--", "a"], None, [script, "a"]),
+        ([script, "--", "a"], None, [script, "--", "a"]),
+        (["--", "a", "-b"], "<?php " + _ARGV_PROBE, None),
+    ]
+    php = shutil.which("php")
+    for arguments, stdin, expected in cases:
+        code, stdout, stderr = run_pam(arguments, cwd=directory, stdin=stdin)
+        _ok(code, stdout, stderr, " ".join(arguments[-4:]))
+        argv, argc, server_argv, server_argc = _json(text(stdout), " ".join(arguments))
+        eq(server_argv, argv, "$_SERVER['argv'] for %r" % arguments)
+        eq(server_argc, argc, "$_SERVER['argc'] for %r" % arguments)
+        eq(argc, len(argv), "$argc for %r" % arguments)
+        if expected is None:  # stdin is staged in a private file: only the arguments are php-cli's
+            eq(argv[1:], ["a", "-b"], "$argv for %r" % arguments)
+        else:
+            eq(argv, expected, "$argv for %r" % arguments)
+        if php is not None and stdin is None:
+            reference = subprocess.run([php] + arguments, cwd=directory, stdin=subprocess.DEVNULL,
+                                       capture_output=True, timeout=60)
+            if reference.returncode == 0:  # the system php may lack an -n/-d setting; then only the fixed value
+                eq(argv, _json(text(reference.stdout), "php " + " ".join(arguments))[0], "php-cli $argv for %r"
+                   % arguments)
+
+    code, stdout, stderr = run_pam(["-r", "echo \\Fixture\\Greeter::message();"], cwd=fixture("composer-app"))
+    _ok(code, stdout, stderr, "-r inside a Composer project")
+    eq(text(stdout), "Composer autoload works", "-r keeps the Composer autoload of the current directory")
 
 
 @test
@@ -531,6 +593,87 @@ def executes_inline_php_with_ini_entries(context):
     eq(text(stdout), "embed|6|pam", "stdout")
 
 
+# (code, stdout, stderr fragment, status) of php-cli -r (#842): uncaught
+# throwables and parse errors go through the error handler and exit 255.
+_EVAL_FAILURES = [
+    ('throw new Exception("boom");', "",
+     "PHP Fatal error:  Uncaught Exception: boom in Command line code:1", 255),
+    ('echo "a\\n"; undefined_fn(); echo "b\\n";', "a\n",
+     "PHP Fatal error:  Uncaught Error: Call to undefined function undefined_fn() in Command line code:1", 255),
+    ('throw new Error("e");', "", "PHP Fatal error:  Uncaught Error: e in Command line code:1", 255),
+    ("syntax error here", "",
+     'PHP Parse error:  syntax error, unexpected identifier "error" in Command line code on line 1', 255),
+    ('set_exception_handler(function ($e) { echo "handler\\n"; }); throw new Exception("x");', "",
+     "PHP Fatal error:  Uncaught Exception: x in Command line code:1", 255),
+    ('register_shutdown_function(function () { echo "shutdown\\n"; }); throw new Exception("x");', "shutdown\n",
+     "PHP Fatal error:  Uncaught Exception: x in Command line code:1", 255),
+    ('trigger_error("f", E_USER_ERROR);', "", "PHP Fatal error:  f in Command line code on line 1", 255),
+    ("exit(2);", "", None, 2),
+    ("exit(0);", "", None, 0),
+    ('try { throw new Exception("caught"); } catch (Exception $e) { echo "ok\\n"; }', "ok\n", None, 0),
+]
+
+
+@test
+def inline_code_reports_uncaught_errors_like_php_cli(context):
+    """`pam -r` printed nothing and exited 0 on an uncaught exception, 70 on a parse error (#842)."""
+    php = shutil.which("php")
+    for code_text, expected_stdout, fragment, expected_status in _EVAL_FAILURES:
+        # E_DEPRECATED off: PHP 8.4+ deprecates E_USER_ERROR in trigger_error().
+        arguments = ["-n", "-d", "log_errors=1", "-d", "display_errors=0", "-d", "error_reporting=24575",
+                     "-r", code_text]
+        code, stdout, stderr = run_pam(arguments)
+        eq(code, expected_status, "status of -r %r (stderr=%s)" % (code_text, text(stderr)))
+        eq(text(stdout), expected_stdout, "stdout of -r %r (stderr=%s)" % (code_text, text(stderr)))
+        if fragment is None:
+            eq(text(stderr), "", "stderr of -r %r" % code_text)
+        else:
+            ensure(fragment in text(stderr), "stderr of -r %r: %s" % (code_text, text(stderr)))
+            eq(text(stderr).count("PHP Fatal error") + text(stderr).count("PHP Parse error"), 1,
+               "one report for -r %r: %s" % (code_text, text(stderr)))
+        if php is not None:
+            reference = subprocess.run([php] + arguments, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            eq(code, reference.returncode, "php-cli status of -r %r" % code_text)
+            eq(text(stdout), text(reference.stdout), "php-cli stdout of -r %r" % code_text)
+            if fragment is not None:
+                ensure(fragment in text(reference.stderr), "php-cli stderr of -r %r: %s"
+                       % (code_text, text(reference.stderr)))
+
+
+def _status_after_stdout_closes(command, timeout=60):
+    """Exit status of `command | head -c1`: the reader takes one byte and closes the pipe."""
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        process.stdout.read(1)
+        process.stdout.close()
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise AssertionError("%r kept running after its stdout closed" % (command,))
+
+
+@test
+def a_failed_stdout_write_exits_255_like_php_cli(context):
+    """A closed stdout aborted the script with 0 (file) or 70 (-r) instead of php-cli's 255 (#842)."""
+    directory = _temp_dir(context, "stdout-closed")
+    os.makedirs(directory)
+    loop = "while (true) { echo str_repeat('x', 65536); }"
+    script = os.path.join(directory, "loop.php")
+    _write(script, "<?php " + loop)
+    # ignore_user_abort: php-cli goes on after the failed write; the embed SAPI retried it forever.
+    ignored = os.path.join(directory, "ignored.php")
+    _write(ignored, "<?php ignore_user_abort(true); echo str_repeat('x', 1 << 20); fwrite(STDERR, 'after'); exit(3);")
+    php = shutil.which("php")
+    for arguments, expected in (([script], 255), (["-r", loop], 255), ([ignored], 3)):
+        status = _status_after_stdout_closes([lib.BIN, "-n"] + arguments)
+        eq(status, expected, "pam %s | head -c1" % " ".join(arguments))
+        if php is not None:
+            eq(status, _status_after_stdout_closes([php, "-n"] + arguments), "php-cli %s | head -c1"
+               % " ".join(arguments))
+
+
 @test
 def executes_a_php_script_from_stdin_like_php_cli(context):
     # PHPUnit process isolation runs `php -d ... ` and pipes the job on stdin.
@@ -555,6 +698,126 @@ def artisan_scripts_run_with_cli_identity(context):
 
 
 @test
+def answers_php_cli_engine_information_flags(context):
+    # #528: IDEs and tools probe the interpreter with -v, -m, -i and --ini.
+    banner = re.compile(r"^PHP 8\.\d+\.\d+ \(cli\) \(built: [^)]+\) \((NTS|ZTS)[^)]*\)$")
+    code, stdout, stderr = run_pam(["-v"])
+    _ok(code, stdout, stderr, "-v")
+    lines = text(stdout).splitlines()
+    ensure(lines and banner.match(lines[0]), "-v first line: %r" % lines[:1])
+    ensure(any(line.startswith("Zend Engine v") for line in lines), "-v: %r" % lines)
+    _, stdout, _ = run_pam(["--version"])
+    ensure(text(stdout).startswith("pam "), "pam --version must stay the PAM version: %r" % text(stdout))
+
+    code, stdout, stderr = run_pam(["-m"])
+    _ok(code, stdout, stderr, "-m")
+    modules = text(stdout).splitlines()
+    ensure(modules[:1] == ["[PHP Modules]"] and "[Zend Modules]" in modules, "-m sections: %r" % modules)
+    php_modules = modules[1:modules.index("[Zend Modules]") - 1]
+    for name in ("Core", "json", "standard"):
+        ensure(name in php_modules, "-m lacks %s: %r" % (name, php_modules))
+    eq(php_modules, sorted(php_modules, key=str.lower), "-m order")
+    eq(modules[modules.index("[Zend Modules]") - 1], "", "-m blank line before [Zend Modules]")
+
+    code, stdout, stderr = run_pam(["-i"])
+    _ok(code, stdout, stderr, "-i")
+    ensure("\nPHP Version => " in text(stdout) and "<html" not in text(stdout), "-i: %r" % text(stdout)[:200])
+    ensure("\nServer API => Command Line Interface\n" in text(stdout), "-i Server API: %r" % text(stdout)[:600])
+
+    ini = _temp_dir(context, "engine-flags.ini")
+    _write(ini, "precision=7\n")
+    code, stdout, stderr = run_pam(["--ini"], env={"PHPRC": ini})
+    _ok(code, stdout, stderr, "--ini")
+    lines = text(stdout).splitlines()
+    eq(lines[1] if len(lines) > 1 else None, 'Loaded Configuration File:         "%s"' % os.path.realpath(ini), "--ini")
+    code, stdout, stderr = run_pam(["-n", "--ini"])
+    _ok(code, stdout, stderr, "-n --ini")
+    lines = text(stdout).splitlines()
+    ensure(lines[0].startswith("Configuration File (php.ini) Path: "), "-n --ini: %r" % lines)
+    eq(lines[1:], ["Loaded Configuration File:         (none)", "Scan for additional .ini files in: (none)",
+                   "Additional .ini files parsed:      (none)"], "-n --ini")
+
+
+@test
+def answers_version_like_php_cli_when_called_as_php(context):
+    banner = re.compile(r"^PHP 8\.\d+\.\d+ \(cli\) ")
+    # the install's bin/php launcher exports the marker ...
+    code, stdout, stderr = run_pam(["--version"], env={"PAM_AS_PHP": "1"})
+    _ok(code, stdout, stderr, "PAM_AS_PHP=1 --version")
+    ensure(banner.match(text(stdout)), "PAM_AS_PHP=1 --version: %r" % text(stdout)[:120])
+    # ... which the script and the processes it starts do not inherit
+    code, stdout, stderr = run_pam(
+        ["-r", "var_export(getenv('PAM_AS_PHP')); echo '|'; passthru(escapeshellarg(PHP_BINARY) . ' --version');"],
+        env={"PAM_AS_PHP": "1"})
+    _ok(code, stdout, stderr, "marker inheritance")
+    ensure(text(stdout).startswith("false|pam "), "child of bin/php: %r" % text(stdout))
+    # ... and a `php` link to the binary keeps that name in argv[0]
+    directory = _temp_dir(context, "called-as-php")
+    os.makedirs(directory)
+    link = os.path.join(directory, "php")
+    os.symlink(os.path.realpath(lib.BIN), link)
+    process = subprocess.run([link, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    _ok(process.returncode, process.stdout, process.stderr, "php link --version")
+    ensure(banner.match(text(process.stdout)), "php link --version: %r" % text(process.stdout)[:120])
+
+
+@test
+def lints_php_files_like_php_cli(context):
+    directory = _temp_dir(context, "lint")
+    _write(os.path.join(directory, "a.php"), "<?php\nclass Same {}\necho 'must not run';\n")
+    _write(os.path.join(directory, "b.php"), "<?php\nclass Same {}\n")
+    _write(os.path.join(directory, "bad.php"), "<?php\necho (;\n")
+
+    code, stdout, stderr = run_pam(["-l", "a.php"], cwd=directory)
+    _ok(code, stdout, stderr, "-l a.php")
+    eq(text(stdout), "No syntax errors detected in a.php\n", "-l a.php")
+
+    # one request per file, like php-cli: two files may declare the same class
+    code, stdout, stderr = run_pam(["-l", "a.php", "b.php"], cwd=directory)
+    _ok(code, stdout, stderr, "-l a.php b.php")
+    eq(text(stdout), "No syntax errors detected in a.php\nNo syntax errors detected in b.php\n", "-l a.php b.php")
+
+    code, stdout, stderr = run_pam(["-d", "display_errors=On", "-d", "log_errors=Off", "-l", "bad.php"],
+                                   cwd=directory)
+    eq(code, 255, "-l bad.php exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in bad\.php on line 2", text(stdout)), text(stdout))
+    ensure(text(stdout).endswith("Errors parsing bad.php\n"), text(stdout))
+
+    code, stdout, stderr = run_pam(["-l", "a.php", "missing.php"], cwd=directory)
+    eq(code, 1, "-l missing file exit code")
+    ensure("Could not open input file: missing.php" in text(stderr), text(stderr))
+
+    # Local files only, from the working directory, like php-cli's fopen(): no stream
+    # wrapper, no include_path search; open_basedir applies to the file being linted.
+    _write(os.path.join(directory, "included", "only-on-path.php"), "<?php\n")
+    for arguments, name in (
+        (["-l", "data://text/plain,<?php echo 1;"], "data://text/plain,<?php echo 1;"),
+        (["-d", "include_path=included", "-l", "only-on-path.php"], "only-on-path.php"),
+        (["-d", "open_basedir=" + os.path.join(directory, "included"), "-l", "a.php"], "a.php"),
+    ):
+        code, stdout, stderr = run_pam(arguments, cwd=directory)
+        eq(code, 1, "%s exit code" % arguments)
+        ensure("Could not open input file: %s" % name in text(stderr), text(stderr))
+        ensure("No syntax errors" not in text(stdout), text(stdout))
+
+    code, stdout, stderr = run_pam(["-l"], stdin="<?php\necho 1;\n", cwd=directory)
+    _ok(code, stdout, stderr, "-l stdin")
+    eq(text(stdout), "No syntax errors detected in Standard input code\n", "-l stdin")
+
+    # The VS Code PHP validator puts the engine flags after -l: -f <file> on save, stdin while typing.
+    validator = ["-l", "-n", "-d", "display_errors=On", "-d", "log_errors=Off"]
+    code, stdout, stderr = run_pam(validator + ["-f", "a.php"], cwd=directory)
+    _ok(code, stdout, stderr, "validator -f a.php")
+    eq(text(stdout), "No syntax errors detected in a.php\n", "validator -f a.php")
+    code, stdout, stderr = run_pam(validator + ["-f", "bad.php"], cwd=directory)
+    eq(code, 255, "validator -f bad.php exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in bad\.php on line 2", text(stdout)), text(stdout))
+    code, stdout, stderr = run_pam(validator, stdin="<?php\necho (;\n", cwd=directory)
+    eq(code, 255, "validator stdin exit code")
+    ensure(re.search(r"Parse error: syntax error, .* in Standard input code on line 2", text(stdout)), text(stdout))
+
+
+@test
 def accepts_php_cli_no_ini_option_for_isolated_workers(context):
     ini = _temp_dir(context, "tool-worker-disabled.ini")
     _write(ini, "precision=7\n")
@@ -572,7 +835,7 @@ def initializes_and_discovers_a_contextual_native_project(context):
     os.makedirs(parent)
     code, stdout, stderr = run_pam(
         ["init", "shop", "--template", "mobile", "--name", "PAM Shop", "--application-id", "com.example.shop",
-         "--starter", "ecommerce", "--platform", "android", "--no-install", "--no-interaction"],
+         "--platform", "android", "--no-install", "--no-interaction"],
         cwd=parent,
     )
     _ok(code, stdout, stderr, "pam init shop")
@@ -580,7 +843,7 @@ def initializes_and_discovers_a_contextual_native_project(context):
     eq(manifest.get("type"), 2, "pam.json type")
     eq(manifest.get("name"), "shop", "pam.json name")
     eq(manifest["native"].get("applicationId"), "com.example.shop", "native.applicationId")
-    eq(manifest["native"].get("starter"), 4, "native.starter")
+    ensure("starter" not in manifest["native"], "pam.json of a core native project has native.starter")
     eq(manifest["native"].get("platforms"), [1], "native.platforms")
     composer = _read_json(os.path.join(project, "composer.json"))
     eq(composer["require"].get("pushinbr/pam-native"), "^1.0", "require pushinbr/pam-native")
@@ -589,6 +852,11 @@ def initializes_and_discovers_a_contextual_native_project(context):
     eq(native.get("name"), "PAM Shop", "pam-native.json name")
     ensure("starter" not in native, "pam-native.json has starter")
     ensure("platforms" not in native, "pam-native.json has platforms")
+    # Where pushinbr/pam-native ships the schema (its composer.json
+    # extra.pam-native.manifest-schema): editors resolve $schema from the
+    # project root, and resources/ at the package root never existed (#651).
+    eq(native.get("$schema"), "vendor/pushinbr/pam-native/packages/native/resources/pam-native.schema.json",
+       "pam-native.json $schema")
 
     code, stdout, stderr = run_pam(["info", "--json"], cwd=project)
     _ok(code, stdout, stderr, "pam info --json")
@@ -982,6 +1250,28 @@ def runs_fibers_and_isolated_process_tasks(context):
     eq(payload.get("successful"), True, "successful")
     eq(payload.get("timedOut"), 2, "timedOut")
     eq(payload.get("values"), ["first", "second"], "values")
+
+
+@test
+def failed_stream_calls_throw_the_cause_without_a_notice_even_under_a_strict_error_handler(context):
+    expected = {
+        "pipe": "Unable to write to stream: Broken pipe",
+        "refusedGet": "Unable to write to stream: Connection refused",
+        "refusedPost": "Unable to write to stream: Connection refused",
+        "reset": "Unable to read from stream.",
+        "directory": "Unable to read from stream: Is a directory",
+    }
+    for mode in ("default", "strict"):
+        code, stdout, stderr = run_pam([fixture("stream-errors.php"), mode])
+        _ok(code, stdout, stderr)
+        ensure("Notice" not in text(stderr) and "Warning" not in text(stderr), "%s stderr: %s" % (mode, text(stderr)))
+        payload = _json(stdout)
+        for name, message in expected.items():
+            eq(payload["results"].get(name), {"class": "RuntimeException", "message": message}, "%s %s" % (mode, name))
+        eq(payload.get("process"), {"class": "", "message": "no exception"}, "%s process" % mode)
+        eq(payload.get("processExitCode"), 3, "%s processExitCode" % mode)
+        eq(payload.get("handlerCallsDuringStreams"), 0, "%s handlerCallsDuringStreams" % mode)
+        eq(payload.get("handlerRestored"), True if mode == "strict" else None, "%s handlerRestored" % mode)
 
 
 @test
@@ -1553,6 +1843,16 @@ def initializes_mobile_with_tree_default_and_pam_components_enabled(context):
     ensure("App::components(__DIR__.'/src'" in entry and "App::run(new Hello())" in entry, entry)
     ensure("public function render(): Element" in hello and "Screen::make(" in hello, hello)
     ensure(not os.path.exists(os.path.join(directory, "resources/native/screens/hello.pam")), "hello.pam exists")
+    _ensure_native_screen_test(directory)
+
+
+def _ensure_native_screen_test(directory):
+    # The generated test renders the first screen (board #800); a manifest
+    # check alone passed with a broken tag, handler or p-model.
+    screen_test = _read(os.path.join(directory, "tests/HelloTest.php"))
+    for needle in ("App::components(dirname(__DIR__).'/src', dirname(__DIR__).'/.pam-native/components');",
+                   "PluginManager::boot(dirname(__DIR__));", "Testing\\mount(Hello::class)"):
+        ensure(needle in screen_test, "%r not in tests/HelloTest.php" % needle)
 
 
 @test
@@ -1576,6 +1876,46 @@ def initializes_mobile_with_the_official_ui_and_single_file_components(context):
     ensure('"defaultMode": "system"' in _read(os.path.join(directory, "pam-native.json")), "pam-native.json")
     for needle in ("<PamUIProvider", "<Heading", "<ButtonText"):
         ensure(needle not in hello, "%r in %s" % (needle, hello))
+    _ensure_native_screen_test(directory)
+
+
+@test
+def starter_is_refused_outside_the_official_ui(context):
+    # Only native-ui (also inside a product) builds a starter screen; elsewhere
+    # --starter used to be dropped without a word (#659).
+    for template in ("native", "api", "web", "raw", "desktop"):
+        directory = _temp_dir(context, "init-starter-" + template)
+        code, stdout, stderr = run_pam(["init", directory, "--template", template, "--starter", "chat",
+                                        "--no-install", "--no-interaction"])
+        eq(code, 70, "pam init --template %s --starter chat exit code" % template)
+        ensure("[PAM-E005] --starter applies to --template native-ui or product" in text(stderr),
+               "%s: %s" % (template, text(stderr)))
+        ensure(not os.path.exists(directory), "pam init --template %s --starter chat created files" % template)
+    directory, _ = _init(context, "init-starter-native-ui",
+                         ["--template", "native-ui", "--starter", "chat", "--no-install", "--no-interaction"])
+    eq(_read_json(os.path.join(directory, "pam.json"))["native"].get("starter"), 5, "native-ui native.starter")
+
+
+@test
+def interactive_core_native_init_does_not_ask_for_a_starter(context):
+    import pty
+    import select
+    directory = _temp_dir(context, "init-native-interactive")
+    master, slave = pty.openpty()
+    process = subprocess.Popen([lib.BIN, "init", directory, "--template", "native", "--no-install"],
+                               stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    os.close(slave)
+    # Application name, application ID, platforms: a starter prompt would take
+    # "android" and fail with "invalid mobile starter choice".
+    os.write(master, b"My App\napp.pam.myapp\nandroid\n")
+    try:
+        stdout, stderr = process.communicate(timeout=60)
+    finally:
+        os.close(master)
+    _ok(process.returncode, stdout, stderr, "interactive pam init --template native")
+    ensure(b"Starter" not in stdout, "the core native preset asked for a starter: %s" % text(stdout))
+    manifest = _read_json(os.path.join(directory, "pam.json"))
+    eq(manifest["native"], {"applicationId": "app.pam.myapp", "platforms": [1]}, "pam.json native")
 
 
 @test
@@ -1919,3 +2259,84 @@ def benchmarks_an_http_endpoint(context):
     report = text(stdout)
     ensure("Successful" in report and "12" in report, report)
     ensure("Latency p95" in report, report)
+
+
+def _seconds_to_stdout_eof(arguments):
+    process = subprocess.Popen([lib.BIN] + arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        started = time.monotonic()
+        data = process.stdout.read()
+        elapsed = time.monotonic() - started
+        process.wait(30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    return elapsed, data, process.returncode, text(process.stderr.read())
+
+
+@test
+def closing_stdout_ends_the_pipe_like_php_cli(context):
+    # Board #418: STDOUT was a dup() of fd 1 (php://stdout outside the CLI SAPI),
+    # so fclose(STDOUT) left fd 1 open and the reader saw EOF only at exit.
+    script = temporary_path("stdio-close.php")
+    context.defer(lambda: remove(script))
+    with open(script, "w") as handle:
+        handle.write('<?php fwrite(STDOUT, "file"); fclose(STDOUT); sleep(3);')
+    for arguments in (["-r", 'fwrite(STDOUT, "code"); fclose(STDOUT); sleep(3);'], [script]):
+        elapsed, data, code, stderr = _seconds_to_stdout_eof(arguments)
+        eq(code, 0, "%s exit (stderr=%s)" % (arguments[0], stderr))
+        eq(data, b"file" if arguments == [script] else b"code", "%s stdout" % arguments[0])
+        ensure(elapsed < 1.5, "%s: EOF %.2fs after the read, the script still sleeps 3 s" % (arguments[0], elapsed))
+
+
+@test
+def a_file_opened_after_closing_stdout_becomes_fd_1(context):
+    # php-cli: fclose(STDOUT) frees fd 1, so the next file opened takes it and echo
+    # writes there; the same for STDERR, fd 2 and error_log().
+    target = temporary_path("stdio-close-target")
+    context.defer(lambda: remove(target))
+    context.defer(lambda: remove(target + ".2"))
+    code, stdout, stderr = run_pam(["-r", (
+        "fclose(STDOUT); fclose(STDERR); $out = fopen(getenv('TARGET'), 'w'); $err = fopen(getenv('TARGET') . '.2', 'w');"
+        "echo 'echo'; error_log('two');"
+    )], env={"TARGET": target})
+    eq(code, 0, "exit")
+    eq(stdout, b"", "stdout pipe after fclose(STDOUT)")
+    eq(stderr, b"", "stderr pipe after fclose(STDERR)")
+    with open(target, "rb") as handle:
+        eq(handle.read(), b"echo", "fd 1 is the file opened after fclose(STDOUT)")
+    with open(target + ".2", "rb") as handle:
+        ensure(b"two" in handle.read(), "fd 2 is the file opened after fclose(STDERR)")
+
+
+@test
+def a_server_never_serves_with_a_closed_standard_descriptor(context):
+    # A closed fd 1 must not become a listener or a connection: the boot's
+    # fclose(STDOUT) leaves /dev/null there, and a handler's fclose(STDOUT)
+    # closes only its copy, so the process output stays the log.
+    for close_at_boot in (False, True):
+        port = free_port()
+        proc = Proc([lib.BIN, fixture("stdio_close_server.php")],
+                    env={"PAM_TEST_PORT": str(port), "PAM_TEST_CLOSE_AT_BOOT": "1" if close_at_boot else "0"},
+                    log_name="stdio-close-server")
+        context.defer(proc.cleanup)
+        log = os.path.realpath(proc.log_path)
+        for target in ("/close", "/after"):
+            response = _get_when_listening(port, target, proc)
+            ensure(response is not None, "no answer on %s: %s" % (target, proc.log_tail()))
+            eq(response.status, 200, "%s status (boot close=%s): %s" % (target, close_at_boot, proc.log_tail()))
+            eq(response.json(), {"fd1": "/dev/null" if close_at_boot else log, "fd2": log},
+               "fd 1 and 2 on %s (boot close=%s)" % (target, close_at_boot))
+        proc.stop()
+
+
+def _get_when_listening(port, target, proc):
+    deadline = time.monotonic() + 15
+    while not proc.exited() and time.monotonic() < deadline:
+        try:
+            return get(port, target, timeout=5.0)
+        except OSError:
+            time.sleep(0.05)
+    return None

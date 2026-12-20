@@ -44,6 +44,11 @@ Server::create(static function (Request $request, Response $response) use ($payl
         })(), 'application/octet-stream'),
         '/created' => $response->status(201)->header('X-Mixed-Case', 'Yes')->send('made'),
         '/empty' => $response->status(204)->send(''),
+        // HEAD with the body emptied (Symfony, Nimbus), with and without a declared length (#63)
+        '/head-emptied' => $response->send($request->method === 'HEAD' ? '' : 'eighteen byte body'),
+        '/head-declared' => $request->method === 'HEAD'
+            ? $response->header('Content-Length', '18')->send('')
+            : $response->send('eighteen byte body'),
         default => $response->status(404)->send('not found'),
     };
 })->listen($port, '127.0.0.1', [

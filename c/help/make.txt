@@ -12,6 +12,9 @@ USAGE
   (pushinbr/pam-native: make:screen, make:component, make:native-view,
   make:feature); a project can register its own in pam.json.
 
+  Names are PascalCase. make:migration also takes Laravel's snake_case
+  (create_users_table), and make:view takes dotted lowercase segments.
+
 EXAMPLES
   $ pam make:controller UserController
   $ pam make:migration create_users_table

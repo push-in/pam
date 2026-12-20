@@ -9,7 +9,7 @@ and the reads are cached per request and, with a shared cache repository, across
 
 ## Start here
 
-Install PAM first (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`), then
+Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application (Nimbus 0.8.1 or later):
 
 ```bash

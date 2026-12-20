@@ -217,8 +217,10 @@ PAM_ERROR_FORMAT=json pam doctor
 CLI validation, runtime, and server failures then write one JSON object to
 standard output containing `schema`, the sequential integer `errorCode`,
 `message`, `remediation`, `verificationCommand`, and `exitCode`. Human errors
-show the same stable identifier as `PAM-E001` through `PAM-E008`, a suggested
-fix, and the exact command that verifies the repaired state. Existing
+show the same stable identifier as `PAM-E001` through `PAM-E009`, a suggested
+fix, and the exact command that verifies the repaired state. `PAM-E009` means
+a lookup or download over the network failed, such as `pam self-update` not
+finding the latest release; the fix names the way around it. Existing
 scripts that do not opt in retain the human-readable error stream; application
 process exit codes remain application-owned.
 
@@ -239,14 +241,15 @@ server, `PAM_WORKERS` clusters included, print it once at boot; see
 `pam composer` uses the verified Composer toolchain: `PAM_COMPOSER`, then the
 copy in the user cache (`~/.cache/pam/composer.phar`), then `composer` on
 `PATH`, then a download whose signature PAM checks. The release floor is
-Composer 2.11.4 (2.2.34 on the 2.2 LTS line), the current releases
-(2026-12-09): 2.11.4 fixes 11 security issues (GHSA-9hpw-685q-356f among them)
-and 2.2.34 ten of them, and older releases also miss earlier fixes such as
-GHSA-374h-4mh9-7rpm and CVE-2026-84361. None of them runs below the floor
-without `PAM-W003`:
+Composer 2.11.4, the current release (2026-12-09): it fixes 11 security issues
+(GHSA-9hpw-685q-356f among them), and older releases also miss earlier fixes
+such as GHSA-374h-4mh9-7rpm and CVE-2026-84361. The 2.2 LTS line is below the
+floor too: it only exists for PHP older than 7.2.5, and its support ends on
+2026-12-31. None of them runs below the floor without `PAM-W003`:
 
-- the cached copy updates itself with `composer self-update`, which checks the
-  signature;
+- the cached copy updates itself with `composer self-update` (with `--2` from
+  2.2 or 1.x: their plain self-update keeps a stored `2.2` or `1` channel),
+  which checks the signature;
 - an older `composer` on `PATH` is passed over for a verified download (set
   `PAM_COMPOSER` to that path to run it anyway);
 - `PAM_COMPOSER` is your explicit choice: it runs, with the warning;
@@ -260,6 +263,9 @@ Composer bin proxies run
 inside an isolated Embed lifecycle so PHAR-scoped dependencies do not collide
 with application classes. When a tool starts `PHP_BINARY`, PAM accepts the
 relevant PHP CLI options such as `-c` and `-d` and remains the child PHP binary.
+Script arguments arrive as with `php`: `pam -r '<code>' -- a b` and
+`pam -f script.php -- a b` drop the `--`, `pam -- a b` reads the script from
+stdin, and the `$argv[0]` of `-r` code is `Standard input code`.
 
 Laravel commands retain normal Artisan arguments, streams, environment, and
 exit codes:
@@ -289,8 +295,11 @@ pam make:test UserApiTest
 pam make:admin Product          # app/Admin/ProductAdmin.php (Nimbus admin panel)
 ```
 
-Generators require a bounded PascalCase name, create missing application
-directories and refuse to overwrite existing files. Generated controllers use
+Generators require a bounded PascalCase name (`make:migration` also takes
+Laravel's snake_case, `pam make:migration create_users_table`), create missing
+application directories and refuse to overwrite existing files. They also work
+in a Nimbus application without `pam.json`, such as one created with
+`composer create-project pushinbr/nimbus-skeleton`. Generated controllers use
 named methods, ready for `[UserController::class, 'index']` route handlers.
 `pam make:view orders.index` creates `resources/views/orders/index.nim.php`,
 inside `<x-layout>` when the application has that component.

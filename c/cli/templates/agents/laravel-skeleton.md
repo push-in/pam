@@ -1,0 +1,1 @@
+The Laravel guidelines below come with the Laravel skeleton. On PAM, PHP and Composer come with `pam`: do not install PHP, and where they say `php artisan …`, `php …` or `composer …`, run `pam artisan …`, `pam …` and `pam composer …`.

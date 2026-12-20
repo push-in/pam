@@ -38,6 +38,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "php_version.h"
+#if PHP_VERSION_ID < 80500
+#error "pam start needs the PHP 8.5 engine: OPcache is part of it, never a module to load"
+#endif
+
 #include "cluster.h"
 #include "control.h"
 
@@ -73,50 +78,6 @@ typedef struct start_options {
 } start_options;
 
 static char option_error[512];
-
-/*
- * The install's shared PHP modules: PAM_EXTENSION_DIR, which the launcher
- * sets and the conf.d files load from, or <root>/lib/php/extensions. False
- * when neither is known.
- */
-static bool extension_directory(char *out, size_t size)
-{
-    const char *configured = getenv("PAM_EXTENSION_DIR");
-    if (configured != NULL && configured[0] != '\0') {
-        return (size_t) snprintf(out, size, "%s", configured) < size;
-    }
-    const char *root = pamc_install_root();
-    return root != NULL && (size_t) snprintf(out, size, "%s/lib/php/extensions", root) < size;
-}
-
-/*
- * Shared PHP modules in the install's extension directory: `name`.so, or any
- * module when name is NULL. 1 or 0, and -1 when the directory is unknown
- * (a layout that cannot tell; isolation is then trusted to work).
- */
-static int install_modules(const char *name)
-{
-    char directory[PATH_MAX];
-    if (!extension_directory(directory, sizeof directory)) {
-        return -1;
-    }
-    if (name != NULL) {
-        char path[PATH_MAX];
-        snprintf(path, sizeof path, "%s/%s.so", directory, name);
-        return access(path, R_OK) == 0 ? 1 : 0;
-    }
-    DIR *modules = opendir(directory);
-    if (modules == NULL) {
-        return 0;
-    }
-    int found = 0;
-    for (struct dirent *entry; found == 0 && (entry = readdir(modules)) != NULL;) {
-        size_t length = strlen(entry->d_name);
-        found = length > 3 && strcmp(entry->d_name + length - 3, ".so") == 0;
-    }
-    closedir(modules);
-    return found;
-}
 
 static bool option_fail(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static bool option_fail(const char *format, ...)
@@ -622,6 +583,8 @@ typedef struct zygote {
     bool disconnected;
     bool booted;   /* PAMC_Z_BOOTED: it reads spawns now */
     bool fallback;
+    bool boot_failed; /* PAMC_Z_BOOT_FAILED: the application's boot failed */
+    int boot_status;
     bool forked_once;
     bool reply;
     bool reply_failed;
@@ -681,6 +644,15 @@ static size_t registry_capacity;
  * sibling's listener would answer as busy. Up to registry_capacity entries. */
 static char (*probed)[PAMC_CLUSTER_ADDRESS_MAX];
 static size_t probed_count;
+/* pamc_server_lock_port() locks of the addresses this pam probed or holds,
+ * so a pam started at the same instant cannot pass its own probe before this
+ * one listens. Released once no listener nor probe needs the address. Up to
+ * registry_capacity entries. */
+static struct {
+    char address[PAMC_CLUSTER_ADDRESS_MAX];
+    int fd;
+} *port_locks;
+static size_t port_lock_count;
 /* The probe of the generation being started found its address busy: the
  * failure is PAM-E008 for that address, not a worker that exited (PAM-E004). */
 static int busy_error;
@@ -693,6 +665,8 @@ static size_t poll_capacity;
 static bool stop_requested;
 static bool reload_requested;
 static char fatal_error[512];
+/* The application failed while booting: PAM-E004 points to its own error. */
+static bool application_boot_failed;
 
 static struct {
     bool enabled;
@@ -717,12 +691,86 @@ static void describe(int status, char *out, size_t size)
 
 /* ---- listener registry ------------------------------------------------------ */
 
-static void registry_drop(held_listener *held)
+/*
+ * Private addresses (the task pool's, each --pool's): the master holds their
+ * loopback ports for the whole life of the cluster. A port it let go of,
+ * between the reservation and the bind of the first worker or while the only
+ * worker of the address waits for its restart, could be bound by another
+ * local user, who would then get the task token with the tasks, or the
+ * pool's requests (#239). While no listener holds such a port, a bound socket
+ * that does not listen does (connections are refused, as they were); the
+ * first worker that claims the address gets that socket, now listening, the
+ * way a restarted worker gets the listener the master kept for it.
+ */
+typedef struct private_address {
+    char address[PAMC_CLUSTER_ADDRESS_MAX];
+    int guard; /* bound, not listening; -1 while a listener holds the port */
+} private_address;
+
+static private_address private_addresses[PAMC_POOL_MAX + 1];
+static size_t private_count;
+
+static void private_add(const char *address, int fd)
+{
+    private_address *entry = &private_addresses[private_count++];
+    snprintf(entry->address, sizeof entry->address, "%s", address);
+    entry->guard = fd;
+}
+
+static private_address *private_find(const char *address)
+{
+    for (size_t i = 0; i < private_count; i++) {
+        if (strcmp(private_addresses[i].address, address) == 0) {
+            return &private_addresses[i];
+        }
+    }
+    return NULL;
+}
+
+/* A bound socket on the port of `listener`, which is about to close. */
+static int private_guard(const char *address, int listener)
+{
+    struct sockaddr_in bound;
+    socklen_t length = sizeof bound;
+    int one = 1;
+    int fd = getsockname(listener, (struct sockaddr *) &bound, &length) == 0 && bound.sin_family == AF_INET
+                 ? socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)
+                 : -1;
+    if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0
+        || bind(fd, (struct sockaddr *) &bound, sizeof bound) != 0) {
+        fprintf(stderr, "pam: cannot keep the private address %s while no worker serves it: %s\n", address,
+                strerror(errno));
+        if (fd >= 0) {
+            close(fd);
+        }
+        return -1;
+    }
+    return fd;
+}
+
+static bool registry_holds(const char *address);
+
+/* Closes the listener of `held` (the port goes with it: see registry_drop). */
+static void registry_close(held_listener *held)
 {
     if (held->used) {
         close(held->fd);
         held->used = false;
     }
+}
+
+/* Closes the listener of `held`; the port of a private address stays held. */
+static void registry_drop(held_listener *held)
+{
+    if (!held->used) {
+        return;
+    }
+    held->used = false;
+    private_address *private = private_find(held->address);
+    if (private != NULL && private->guard < 0 && !registry_holds(held->address)) {
+        private->guard = private_guard(held->address, held->fd);
+    }
+    close(held->fd);
 }
 
 static held_listener *registry_find(unsigned id, const char *address)
@@ -775,6 +823,31 @@ static void probed_forget(const char *address)
     }
 }
 
+static bool port_lock_held(const char *address)
+{
+    for (size_t i = 0; i < port_lock_count; i++) {
+        if (strcmp(port_locks[i].address, address) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Keeps the lock while a listener or a probe of this pam needs the address;
+ * `all` releases every lock (shutdown). */
+static void port_locks_release(bool all)
+{
+    for (size_t i = 0; i < port_lock_count;) {
+        const char *address = port_locks[i].address;
+        if (!all && (registry_holds(address) || probed_find(address) != SIZE_MAX)) {
+            i++;
+            continue;
+        }
+        close(port_locks[i].fd);
+        port_locks[i] = port_locks[--port_lock_count];
+    }
+}
+
 /* SO_REUSEPORT lets a worker's listener join any socket of this user on the
  * port, another pam included, which then shares its traffic with this one.
  * So the first listener of an address this pam does not hold yet waits for a
@@ -797,11 +870,57 @@ static int probe_address(const char *address)
         return 0;
     }
     config.port = (uint16_t) port;
-    int error = pamc_server_probe_port(&config);
+    int lock = -1;
+    int error = port_lock_held(address) ? 0 : pamc_server_lock_port(&config, &lock);
+    if (error == 0) {
+        error = pamc_server_probe_port(&config);
+    }
     if (error == 0 && probed_count < registry_capacity) {
         snprintf(probed[probed_count++], PAMC_CLUSTER_ADDRESS_MAX, "%s", address);
     }
+    if (lock >= 0) {
+        if (error == 0 && port_lock_count < registry_capacity) {
+            snprintf(port_locks[port_lock_count].address, PAMC_CLUSTER_ADDRESS_MAX, "%s", address);
+            port_locks[port_lock_count++].fd = lock;
+        } else {
+            close(lock);
+        }
+    }
     return error;
+}
+
+/* The guard of a private address that no listener holds, now listening and
+ * registered as the listener of worker `w` (NULL when there is none). */
+static held_listener *private_listen(const worker *w, const char *address)
+{
+    private_address *private = private_find(address);
+    if (private == NULL || private->guard < 0) {
+        return NULL;
+    }
+    held_listener *held = NULL;
+    for (size_t i = 0; i < registry_capacity && held == NULL; i++) {
+        if (!registry[i].used) {
+            held = &registry[i];
+        }
+    }
+    if (held == NULL) {
+        return NULL;
+    }
+    if (listen(private->guard, 4096) != 0) {
+        /* the worker binds a listener of its own, as before #239 */
+        fprintf(stderr, "pam: cannot listen on the private address %s: %s\n", address, strerror(errno));
+        close(private->guard);
+        private->guard = -1;
+        return NULL;
+    }
+    held->used = true;
+    held->id = w->id;
+    snprintf(held->address, sizeof held->address, "%s", address);
+    held->fd = private->guard;
+    held->created = w->generation;
+    held->claimed = w->generation;
+    private->guard = -1;
+    return held;
 }
 
 static void registry_claim(worker *w, const char *address)
@@ -816,6 +935,9 @@ static void registry_claim(worker *w, const char *address)
         }
     }
 #endif
+    if (held == NULL) {
+        held = private_listen(w, address);
+    }
     pamc_worker_message reply = {.type = PAMC_W_CLAIM, .ok = held != NULL};
     if (held != NULL && held->claimed < w->generation) {
         held->claimed = w->generation;
@@ -855,7 +977,7 @@ static void registry_register(worker *w, const char *address, int fd)
     if (fd >= 0 && is_tcp_listener(fd)) {
         held_listener *held = registry_find(w->id, address);
         if (held != NULL) {
-            registry_drop(held);
+            registry_close(held); /* the new listener holds the port */
         } else {
             for (size_t i = 0; i < registry_capacity && held == NULL; i++) {
                 if (!registry[i].used) {
@@ -865,6 +987,11 @@ static void registry_register(worker *w, const char *address, int fd)
         }
         if (held != NULL) {
             probed_forget(address);
+            private_address *private = private_find(address);
+            if (private != NULL && private->guard >= 0) {
+                close(private->guard);
+                private->guard = -1;
+            }
             held->used = true;
             held->id = w->id;
             snprintf(held->address, sizeof held->address, "%s", address);
@@ -889,6 +1016,7 @@ static void registry_activate(uint64_t active)
             registry_drop(&registry[i]);
         }
     }
+    port_locks_release(false);
 }
 
 /* Generation `failed` never served: listeners only it created close. */
@@ -899,6 +1027,7 @@ static void registry_discard(uint64_t failed)
             registry_drop(&registry[i]);
         }
     }
+    port_locks_release(false);
 }
 
 /* Worker `id` is not restarted at once: the kernel stops queuing on its listener. */
@@ -931,8 +1060,32 @@ static void registry_release(unsigned id, bool task)
 static void registry_clear(void)
 {
     for (size_t i = 0; i < registry_capacity; i++) {
-        registry_drop(&registry[i]);
+        registry_close(&registry[i]);
     }
+    for (size_t i = 0; i < private_count; i++) {
+        if (private_addresses[i].guard >= 0) {
+            close(private_addresses[i].guard);
+            private_addresses[i].guard = -1;
+        }
+    }
+}
+
+/* In a child of the master: the master's listeners and guards are not the
+ * child's. A worker gets its listener through PAMC_W_CLAIM; a copy left in a
+ * zygote or a worker would keep a port the master dropped open (and queuing). */
+static void registry_close_inherited(void)
+{
+    for (size_t i = 0; i < registry_capacity; i++) {
+        if (registry[i].used) {
+            close(registry[i].fd);
+        }
+    }
+    for (size_t i = 0; i < private_count; i++) {
+        if (private_addresses[i].guard >= 0) {
+            close(private_addresses[i].guard);
+        }
+    }
+    port_locks_release(true);
 }
 
 /* ---- events ------------------------------------------------------------------ */
@@ -995,6 +1148,10 @@ static void zygote_read(zygote *z)
             break;
         case PAMC_Z_FALLBACK:
             z->fallback = true;
+            break;
+        case PAMC_Z_BOOT_FAILED:
+            z->boot_failed = true;
+            z->boot_status = message.value;
             break;
         case PAMC_Z_SPAWNED:
             z->reply = true;
@@ -1198,25 +1355,21 @@ static bool random_hex(char *out, size_t bytes)
 /* Reserves the task pool's private address and token (prepare_task_pool). */
 static bool prepare_task_pool(char *error, size_t size)
 {
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    socklen_t length = sizeof address;
-    if (fd < 0 || bind(fd, (struct sockaddr *) &address, sizeof address) != 0
-        || getsockname(fd, (struct sockaddr *) &address, &length) != 0) {
+    struct sockaddr_in address;
+    int fd = pamc_private_address_reserve(&address);
+    if (fd < 0) {
         snprintf(error, size, "cannot reserve the task worker address: %s", strerror(errno));
-        if (fd >= 0) {
-            close(fd);
-        }
         return false;
     }
-    close(fd);
     char token[129];
     if (!random_hex(token, 32)) {
         snprintf(error, size, "cannot read system randomness: %s", strerror(errno));
+        close(fd);
         return false;
     }
     char text[64];
     snprintf(text, sizeof text, "127.0.0.1:%u", ntohs(address.sin_port));
+    private_add(text, fd);
     setenv("PAM_TASK_ADDRESS", text, 1);
     setenv("PAM_TASK_TOKEN", token, 1);
     ticker.enabled = true;
@@ -1333,6 +1486,7 @@ static zygote *zygote_start(uint64_t for_generation, bool application, char *err
         return NULL;
     }
     if (pid == 0) {
+        registry_close_inherited();
         pamc_boot_plan child_plan = plan;
         child_plan.application = application;
         pamc_zygote_main(&child_plan, pair[1], for_generation);
@@ -1361,6 +1515,8 @@ static void zygote_failure(const zygote *z, char *error, size_t size)
 
 /*
  * Waits until the zygote booted (PAMC_Z_BOOTED) or fell back (PAMC_Z_FALLBACK).
+ * When the application's own boot failed (PAMC_Z_BOOT_FAILED), fails once with
+ * that, instead of the zygote's exit a moment later.
  *
  * No spawn is sent before: a post-boot zygote that falls back exits without
  * reading its channel, and the worker channel of a spawn queued there dies in
@@ -1372,7 +1528,7 @@ static void zygote_failure(const zygote *z, char *error, size_t size)
 static bool zygote_wait_boot(zygote *z, char *error, size_t size)
 {
     uint64_t deadline = now_ms() + (opts.startup_timeout_ms > SPAWN_TIMEOUT_MS ? opts.startup_timeout_ms : SPAWN_TIMEOUT_MS);
-    while (!z->booted && !z->fallback) {
+    while (!z->booted && !z->fallback && !z->boot_failed) {
         if (z->reaped || z->disconnected) {
             zygote_failure(z, error, size);
             return false;
@@ -1387,6 +1543,12 @@ static bool zygote_wait_boot(zygote *z, char *error, size_t size)
             return false;
         }
         pump(deadline - now < 100 ? deadline - now : 100);
+    }
+    if (z->boot_failed) {
+        snprintf(error, size, "the application failed while booting (exit status %d); see the error above",
+                 z->boot_status);
+        application_boot_failed = true;
+        return false;
     }
     return true;
 }
@@ -1487,6 +1649,7 @@ static bool spawn_direct(worker *w, const pamc_worker_spec *spec, char *error, s
         return false;
     }
     if (pid == 0) {
+        registry_close_inherited();
         pamc_direct_worker_main(&plan, spec, pair[1]);
     }
     close(pair[1]);
@@ -1750,8 +1913,11 @@ static bool wait_generation_ready(char *error, size_t size)
                 }
                 char status[64];
                 describe(w->status, status, sizeof status);
-                snprintf(error, size, "worker %u generation %llu exited before readiness with %s", w->id,
-                         (unsigned long long) w->generation, status);
+                bool php_failed = WIFEXITED(w->status) && WEXITSTATUS(w->status) == PAMC_PHP_FAILURE_STATUS;
+                snprintf(error, size, "worker %u generation %llu exited before readiness with %s%s", w->id,
+                         (unsigned long long) w->generation, status,
+                         php_failed ? "; the application failed while booting, see the error above" : "");
+                application_boot_failed = application_boot_failed || php_failed;
                 return false;
             }
             ready += w->ready ? 1 : 0;
@@ -2371,10 +2537,11 @@ static int run_master(void)
     workers = calloc(worker_capacity, sizeof *workers);
     registry = calloc(registry_capacity, sizeof *registry);
     probed = calloc(registry_capacity, sizeof *probed);
+    port_locks = calloc(registry_capacity, sizeof *port_locks);
     poll_set = calloc(poll_capacity, sizeof *poll_set);
     poll_owner = calloc(poll_capacity, sizeof *poll_owner);
     slots = mmap(NULL, worker_capacity * sizeof *slots, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (workers == NULL || registry == NULL || probed == NULL || poll_set == NULL || poll_owner == NULL || slots == MAP_FAILED) {
+    if (workers == NULL || registry == NULL || probed == NULL || port_locks == NULL || poll_set == NULL || poll_owner == NULL || slots == MAP_FAILED) {
         return pamc_fail(PAMC_E_CLUSTER, "cannot create the cluster supervisor: out of memory");
     }
     for (size_t i = 0; i < worker_capacity; i++) {
@@ -2413,6 +2580,9 @@ static int run_master(void)
         status = pamc_fail(PAMC_E_CLUSTER, "%s", error[0] != '\0' ? error : "cannot start the control plane: out of memory");
         goto done;
     }
+    for (size_t i = 0; i < pamc_pool_count(); i++) {
+        private_add(pamc_pool_get(i)->address_text, pamc_pool_get(i)->reservation);
+    }
     publish_health(true, false, W_FREE);
     if (!spawn_generation(generation, error, sizeof error) || !wait_generation_ready(error, sizeof error)) {
         mark_lists(W_STAGED, W_STAGED);
@@ -2421,7 +2591,10 @@ static int run_master(void)
         registry_clear();
         shutdown_cluster();
         /* SIGTERM/SIGINT during startup is a clean stop, not a failure */
-        status = stop_requested ? 0 : pamc_fail(busy_error != 0 ? PAMC_E_SERVER : PAMC_E_CLUSTER, "%s", error);
+        status = stop_requested ? 0
+                 : application_boot_failed
+                     ? pamc_fail_with(PAMC_E_CLUSTER, PAMC_APPLICATION_BOOT_REMEDIATION, "%s", error)
+                     : pamc_fail(busy_error != 0 ? PAMC_E_SERVER : PAMC_E_CLUSTER, "%s", error);
         goto done;
     }
     promote_staged();
@@ -2472,6 +2645,7 @@ done:
     free(workers);
     free(registry);
     free(probed);
+    free(port_locks);
     free(poll_set);
     free(poll_owner);
     fflush(NULL);
@@ -2506,19 +2680,47 @@ int pamc_start_main(int argc, char **argv)
          * bundled extension into PHP: isolation cannot leave one out.
          * Clearing the INI scan would then only drop the operator's own .ini
          * files (a disable_functions hardening), so the scan stays unless a
-         * requested extension really is a module to load. */
-        bool built_in = pamc_static_extensions[0] != NULL || install_modules(NULL) == 0;
+         * requested extension really is a module to load. Any other name
+         * that is not linked into a static pam is not passed to PHP: the
+         * module it would find outside the install (the distro's php8.5-*
+         * packages) is built for another PHP. The warning names them. */
+        bool built_in = pamc_static_extensions[0] != NULL || pamc_install_modules(NULL) == 0;
         bool load_module = !built_in;
+        char ignored[512] = "";
+        size_t ignored_length = 0;
+        unsigned ignored_more = 0;
         for (unsigned i = 0; built_in && i < opts.extension_count; i++) {
-            if (strcmp(opts.extensions[i], "opcache") != 0 && !pamc_static_extension(opts.extensions[i])
-                && install_modules(opts.extensions[i]) > 0) {
+            const char *extension = opts.extensions[i];
+            if (strcmp(extension, "opcache") == 0 || pamc_static_extension(extension)) {
+                continue;
+            }
+            if (pamc_install_modules(extension) > 0) {
                 load_module = true;
+                continue;
+            }
+            int written = snprintf(ignored + ignored_length, sizeof ignored - ignored_length, "%s%s",
+                                   ignored_length == 0 ? "" : ", ", extension);
+            if (written < 0 || (size_t) written >= sizeof ignored - ignored_length) {
+                ignored[ignored_length] = '\0';
+                ignored_more++;
+            } else {
+                ignored_length += (size_t) written;
             }
         }
         if (built_in) {
+            char ignored_note[640] = "";
+            if (ignored_length > 0 || ignored_more > 0) {
+                char more[48] = "";
+                if (ignored_more > 0) {
+                    snprintf(more, sizeof more, "%s%u more", ignored_length == 0 ? "" : " and ", ignored_more);
+                }
+                snprintf(ignored_note, sizeof ignored_note,
+                         "; ignored (not a module of this install): %s%s", ignored, more);
+            }
             pamc_warn(PAMC_W_EXTENSION_ISOLATION,
                       "PHP extension isolation has no effect on this build: every PHP extension is built into pam, "
-                      "so workers keep all of them%s",
+                      "so workers keep all of them%s%s",
+                      ignored_note,
                       load_module ? "; a requested extension is a shared module of the install, so the INI scan "
                                     "(PAM_PHP_INI_SCAN_DIR) is off"
                                   : "; the INI scan (PAM_PHP_INI_SCAN_DIR) stays on");
@@ -2530,14 +2732,20 @@ int pamc_start_main(int argc, char **argv)
             char entry[2 * PATH_MAX];
             char directory[PATH_MAX];
             if (strcmp(opts.extensions[i], "opcache") == 0) {
-                snprintf(entry, sizeof entry, "zend_extension=opcache\n");
+                /* PHP 8.5 builds OPcache into the engine: there is no
+                 * opcache.so, and a zend_extension=opcache entry only made
+                 * every worker boot warn "Failed loading Zend extension". */
+                continue;
             } else if (pamc_static_extension(opts.extensions[i])) {
                 continue; /* linked into a static pam: already loaded */
-            } else if (install_modules(opts.extensions[i]) > 0 && extension_directory(directory, sizeof directory)) {
+            } else if (pamc_install_modules(opts.extensions[i]) > 0
+                       && pamc_extension_directory(directory, sizeof directory)) {
                 /* By path, as conf.d loads it: PHP's own extension_dir is
                  * where its build looked (/usr/lib/php/<api> for the Linux
                  * aarch64 release), not this install's modules. */
                 snprintf(entry, sizeof entry, "extension=\"%s/%s.so\"\n", directory, opts.extensions[i]);
+            } else if (built_in) {
+                continue; /* ignored, named in PAM-W001 */
             } else {
                 /* not shipped with pam: the operator's extension_dir decides */
                 snprintf(entry, sizeof entry, "extension=%s\n", opts.extensions[i]);

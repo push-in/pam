@@ -11,16 +11,24 @@ BROTLI_LIBDIR ?= /usr/lib/$(shell $(CC) -dumpmachine)
 BROTLI_STATIC ?= $(wildcard $(BROTLI_LIBDIR)/libbrotlienc.a) $(wildcard $(BROTLI_LIBDIR)/libbrotlicommon.a)
 EXTRA_LIBS += -l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(BROTLI_STATIC)
 
-# C unit tests of the page cache, policy, client address and OTLP payload.
+# C unit tests of the page cache, policy, client address, OTLP payload and traceparent.
 EDGE_TEST_SOURCES := tests/edge_test.c src/edge_util.c src/edge_cache_policy.c src/edge_cache.c src/edge_compress.c \
-                     src/edge_net.c src/edge_otlp.c src/jsondom.c
-edge-test: $(BUILD)/edge_test
+                     src/edge_net.c src/edge_otlp.c src/jsondom.c src/traceparent.c
+# Every local header they include, so an incremental build recompiles the test.
+EDGE_TEST_HEADERS := src/edge.h src/request.h src/loop.h src/jsondom.h src/pamc.h ../native/pam.h src/traceparent.h
+edge-test: $(BUILD)/edge_test $(BUILD)/log_line_test
 	$(BUILD)/edge_test
+	$(BUILD)/log_line_test
 
-$(BUILD)/edge_test: $(EDGE_TEST_SOURCES) src/edge.h
+$(BUILD)/edge_test: $(EDGE_TEST_SOURCES) $(EDGE_TEST_HEADERS)
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(EDGE_TEST_SOURCES) $(TEST_COMPAT) -o $@ $(LDFLAGS) \
 		$(TEST_SSL) $(TEST_ZLIB) $(wildcard $(BROTLI_LIBDIR)/libbrotlidec.a) $(BROTLI_STATIC) \
 		-lpthread -lm
+
+# The C runtime's own JSON log records (src/log_line.c), one write(2) each.
+$(BUILD)/log_line_test: tests/log_line_test.c src/log_line.c src/log_line.h src/jsondom.c src/jsondom.h
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc tests/log_line_test.c src/log_line.c src/jsondom.c $(TEST_COMPAT) -o $@ $(LDFLAGS) -lm
 
 .PHONY: edge-test

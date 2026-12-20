@@ -317,7 +317,14 @@ void edge_access_log(const char *method, size_t method_length, const char *targe
     edge_buf_str(&b, ",\"requestId\":");
     edge_buf_json_string(&b, request_id, strlen(request_id));
     edge_buf_printf(&b, ",\"status\":%d,\"target\":", status);
-    edge_buf_json_string(&b, target, target_length);
+    edge_buf logged = {0};
+    edge_redact_target(target, target_length, edge_cfg.access_log_query, &edge_cfg.access_log_filtered_params, &logged);
+    if (logged.failed) {
+        b.failed = true;
+    } else {
+        edge_buf_json_string(&b, logged.data != NULL ? logged.data : "", logged.length);
+    }
+    edge_buf_free(&logged);
     edge_buf_printf(&b, ",\"timestamp\":%llu,\"traceparent\":", (unsigned long long) (edge_realtime_ns() / 1000000u));
     edge_buf_json_string(&b, traceparent, strlen(traceparent));
     edge_buf_str(&b, ",\"worker\":");

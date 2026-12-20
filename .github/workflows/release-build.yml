@@ -139,8 +139,14 @@ jobs:
           PAM_VERSION: ${{ inputs.version }}
           PAM_UPDATE_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_EVIDENCE_KEY_SHA256 }}
           PAM_UPDATE_NEXT_SIGNING_IDENTITY_SHA256: ${{ vars.PAM_DISTRIBUTION_NEXT_EVIDENCE_KEY_SHA256 }}
+          # A runtime whose PHP is behind c/tools/build-static-php.sh's
+          # PHP_VERSION (the aarch64 libphp comes from packages.sury.org, which
+          # can lag a security release) fails a release and warns on a pull
+          # request (scripts/check-php-floor.sh, docs/php-version-policy.md).
+          PAM_PHP_FLOOR: ${{ inputs.release && 'enforce' || 'warn' }}
         run: |
-          # Fails unless `pam --version` prints the release tag.
+          # Fails unless `pam --version` prints the release tag and, on a
+          # release, unless its PHP is at least the pinned one.
           scripts/build-release-linux.sh "${PAM_VARIANT}" "${PAM_VERSION}" "${PAM_TARGET}" dist
           archive="dist/pam-${PAM_VERSION}-${PAM_TARGET}.tar.gz"
           smoke=$(mktemp -d)

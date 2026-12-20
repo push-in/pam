@@ -276,9 +276,20 @@ final class Container
                 $arguments[] = null;
                 continue;
             }
-            throw new \RuntimeException("Unable to resolve parameter \${$parameter->name} for {$parameter->function}().");
+            throw new \RuntimeException(self::unresolvableParameter($parameter));
         }
         return $arguments;
+    }
+
+    private static function unresolvableParameter(ParameterPlan $parameter): string
+    {
+        $message = "Unable to resolve parameter \${$parameter->name} for {$parameter->function}()";
+        if (str_ends_with($parameter->function, '::__construct')) {
+            $class = substr($parameter->function, 0, -strlen('::__construct'));
+            // Usually a package class whose service provider is not registered (or not booted yet).
+            $message .= ": bind {$class} in the container, or register and boot the service provider that binds it";
+        }
+        return $message . '.';
     }
 
     private function register(

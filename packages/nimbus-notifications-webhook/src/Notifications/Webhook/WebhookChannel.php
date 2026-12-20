@@ -12,6 +12,7 @@ use Nimbus\Notifications\Http\HttpClient;
 use Nimbus\Notifications\Http\HttpClients;
 use Nimbus\Notifications\Http\HttpRequest;
 use Nimbus\Notifications\Http\HttpTransportException;
+use Nimbus\Notifications\Http\PamHttpClient;
 use Nimbus\Notifications\Notifiable;
 use Nimbus\Notifications\Notification;
 use Nimbus\Notifications\NotificationChannel;
@@ -23,8 +24,9 @@ use Nimbus\Notifications\NotificationDeliveryException;
  * The secret never enters the job payload.
  *
  * Deliveries go only to public addresses: the host is resolved once, every address must be
- * public, and the request connects to those addresses (with `CurlHttpClient`, the default
- * transport here when ext-curl is loaded). Loopback, private, link-local, CGNAT, unspecified,
+ * public, and the request connects to those addresses. The default transport pins them: inside
+ * PAM 2.2.42 and later the runtime client (`PamHttpClient`, which does not block the worker),
+ * else `CurlHttpClient` when ext-curl is loaded. Loopback, private, link-local, CGNAT, unspecified,
  * multicast and reserved destinations fail permanently with "Webhook destination is not a
  * public address." Failure messages carry neither the network error nor the HTTP status, so
  * they cannot map an internal network; the cause is in `getPrevious()` and `$status`.
@@ -68,9 +70,24 @@ final readonly class WebhookChannel implements NotificationChannel
         if ($secret === '' && $secretFor === null) {
             throw new \InvalidArgumentException('Webhook signing secret is required.');
         }
-        $this->http = $http ?? ($allowPrivateNetworks || !extension_loaded('curl') ? HttpClients::detect() : new CurlHttpClient());
+        $this->http = $http ?? self::transport($allowPrivateNetworks);
         $this->clock = $clock ?? time(...);
         $this->resolver = $resolver ?? self::lookup(...);
+    }
+
+    /**
+     * The default transport: one that connects to the checked addresses, when there is one. The
+     * PAM client does since PAM 2.2.42 (`PamHttpClient::pinsAddresses()`, nimbus 0.8.20); with
+     * an older runtime or nimbus, curl does.
+     */
+    private static function transport(bool $allowPrivateNetworks): HttpClient
+    {
+        $pamPins = class_exists('Pam\Internal\Runtime', false)
+            // @phpstan-ignore function.alreadyNarrowedType (nimbus 0.8.19 and earlier, which ^0.8.14 allows)
+            && method_exists(PamHttpClient::class, 'pinsAddresses')
+            && PamHttpClient::pinsAddresses();
+
+        return $allowPrivateNetworks || $pamPins || !extension_loaded('curl') ? HttpClients::detect() : new CurlHttpClient();
     }
 
     public function prepare(Notifiable $notifiable, Notification $notification, string $id): ?array
