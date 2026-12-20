@@ -2011,6 +2011,21 @@ static bool warming_for(pid_t pid)
     return false;
 }
 
+/* Make-before-break in the admin snapshot too: a ready replacement takes over
+ * only once its control plane record says Ready (the worker publishes it about
+ * 10 ms after it reports ready on its channel). Promoting it earlier retired the
+ * old worker before the new one was counted, and a snapshot taken in between
+ * listed neither: /ready answered 503 until the next 100 ms publish
+ * (pam-team#299). A replacement whose record never comes takes over after
+ * REPLACEMENT_RECORD_WAIT_MS, as before. */
+#define REPLACEMENT_RECORD_WAIT_MS 1000u
+
+static bool replacement_published(const worker *r, size_t index)
+{
+    return pamc_control_slot_published(index)
+           || pamc_cluster_epoch_ms() - r->ready_at_millis >= REPLACEMENT_RECORD_WAIT_MS;
+}
+
 /* The supervision pass (the 100 ms `checks` branch of cluster.rs). */
 static bool supervise(void)
 {
@@ -2116,6 +2131,9 @@ static bool supervise(void)
         }
         if (!r->exited && r->ready) {
             worker *old = find_active(r->replaces);
+            if (old != NULL && !old->watchdog_fired && !replacement_published(r, i)) {
+                continue;
+            }
             if (old != NULL && old->watchdog_fired) {
                 /* One stuck worker per slot drains at a time: one stuck
                  * earlier and still retiring is killed now, or a client that
