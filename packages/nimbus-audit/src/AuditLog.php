@@ -65,6 +65,8 @@ final class AuditLog
 
     private const int SCRUB_BATCH = 500;
 
+    private const int JSON_FLAGS = JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
+
     private static ?self $default = null;
 
     /** @var \Closure(): int */
@@ -207,6 +209,10 @@ final class AuditLog
      * before 0.8.4 the values of other secret-named fields (`passwordResetToken`,
      * `accessToken`, `clientSecret`) and of secret-named keys inside JSON. Idempotent.
      *
+     * Manual entries (`activity()->log()`, anything that is not an entity change) get the rule
+     * `maskedProperties()` applies when they are written: those before 0.8.7 kept the secret-named
+     * keys of their properties in clear.
+     *
      * @param bool $dryRun Count the entries that would change, without writing.
      * @return array{changed: int, scanned: int}
      */
@@ -219,7 +225,7 @@ final class AuditLog
         /** @var array<string, array{list<string>, list<string>, array<string, true>}> $lists */
         $lists = [];
         do {
-            $rows = $db->select(['id', 'subject_type', 'properties'])->from(self::TABLE)
+            $rows = $db->select(['id', 'event', 'description', 'subject_type', 'properties'])->from(self::TABLE)
                 ->where('id', '>', $last)->orderBy('id')->limit(self::SCRUB_BATCH)->fetchAll();
             $first = $last;
             $updates = [];
@@ -229,18 +235,24 @@ final class AuditLog
                 }
                 $last = self::int($row['id'] ?? null);
                 ++$scanned;
+                // The depth json_encode() allows when writing, so no entry is skipped as too deep.
                 $properties = is_string($row['properties'] ?? null)
-                    ? json_decode($row['properties'], true, 64, JSON_INVALID_UTF8_SUBSTITUTE)
+                    ? json_decode($row['properties'], true, 512, JSON_INVALID_UTF8_SUBSTITUTE)
                     : null;
                 if (!is_array($properties)) {
                     continue;
                 }
                 $type = self::string($row['subject_type'] ?? null) ?? '';
-                [$exclude, $mask, $notText] = $lists[$type] ??= $this->entityLists($type);
-                $clean = $properties;
-                foreach (['old', 'attributes'] as $section) {
-                    if (is_array($clean[$section] ?? null)) {
-                        $clean[$section] = $this->scrubbed($type, $clean[$section], $exclude, $mask, $notText);
+                $event = self::string($row['event'] ?? null);
+                if (!self::entityChange($type, $event, self::string($row['description'] ?? null))) {
+                    $clean = self::maskedManual($properties, 1);
+                } else {
+                    [$exclude, $mask, $notText] = $lists[$type] ??= $this->entityLists($type);
+                    $clean = [];
+                    foreach ($properties as $key => $value) {
+                        $clean[$key] = ($key === 'old' || $key === 'attributes') && is_array($value)
+                            ? $this->scrubbed($type, $value, $exclude, $mask, $notText)
+                            : self::maskedManual([$key => $value], 1)[$key];
                     }
                 }
                 if ($clean !== $properties) {
@@ -251,10 +263,7 @@ final class AuditLog
             if (!$dryRun && $updates !== []) {
                 $db->transaction(static function () use ($db, $updates): void {
                     foreach ($updates as $id => $properties) {
-                        $db->update(self::TABLE, ['properties' => json_encode(
-                            $properties,
-                            JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE,
-                        )], ['id' => $id])->run();
+                        $db->update(self::TABLE, ['properties' => json_encode($properties, self::JSON_FLAGS)], ['id' => $id])->run();
                     }
                 });
             }
@@ -263,10 +272,33 @@ final class AuditLog
     }
 
     /**
+     * The properties of a manual entry with the value of every secret-named key masked, at any
+     * depth, by the rule of JSON values (`maskedKeys()`): null, a number, a boolean and a date
+     * (RFC 3339 text or a `\DateTimeInterface`) stay; text, an array, a list or an object under
+     * such a key becomes `***`. Values are read as `json_encode()` writes them, so a
+     * `JsonSerializable` holding a token is masked too (and a backed enum as its value), and
+     * JSON text under any key gets the entity rule (`maskedJson()`: a request body with a
+     * `password`). Nesting beyond MAX_NESTED_DEPTH is masked whole. Returns `$properties` itself
+     * when nothing changes, so an entry with no secret is written exactly as before.
+     *
+     * @internal Called by `PendingActivity::log()`; entity changes are masked by `recordChange()`.
+     * @param array<string, mixed> $properties
+     * @return array<mixed>
+     */
+    public static function maskedProperties(array $properties): array
+    {
+        // The JSON of an array is an object or a list, which decodes to an array.
+        /** @var array<mixed> $decoded */
+        $decoded = json_decode(json_encode($properties, self::JSON_FLAGS), true, 512, JSON_THROW_ON_ERROR);
+        $masked = self::maskedManual($decoded, 1);
+        return $masked === $decoded ? $properties : $masked;
+    }
+
+    /**
      * Writes one entry and returns its id.
      *
      * @internal Use activity()->log() or the AuditObserver.
-     * @param array<string, mixed> $properties
+     * @param array<mixed> $properties
      * @param array{0: ?string}|null $causer An explicit causer; null reads the request's principal.
      */
     public function write(
@@ -290,10 +322,7 @@ final class AuditLog
             'subject_type' => self::truncate($subjectType, 191),
             'subject_id' => self::truncate($subjectId, 64),
             'causer' => self::truncate($causer === null ? $this->currentCauser() : $causer[0], 191),
-            'properties' => json_encode(
-                $properties,
-                JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE,
-            ),
+            'properties' => json_encode($properties, self::JSON_FLAGS),
             'ip_address' => $this->recordIpAddress && $request !== null ? self::truncate($this->clientIp->resolve($request), 45) : null,
             'user_agent' => $this->recordUserAgent && $request !== null
                 ? self::truncate($request->getHeader('user-agent'), 255)
@@ -500,6 +529,52 @@ final class AuditLog
             }
         }
         return $values;
+    }
+
+    /**
+     * Decoded manual properties under the rule of `maskedProperties()`: `maskedKeys()` that
+     * also keeps a `\DateTimeInterface` as `json_encode()` writes it under a secret-named key,
+     * and masks the secret-named keys of JSON text under any other key. Idempotent: `***` is
+     * masked again to itself.
+     *
+     * @param array<mixed> $values
+     * @return array<mixed>
+     */
+    private static function maskedManual(array $values, int $depth): array
+    {
+        foreach ($values as $key => $value) {
+            if (is_string($key) && EntityFields::isSecretName($key)) {
+                $keep = $value === null || is_int($value) || is_float($value) || is_bool($value)
+                    || self::recordedDate($value) || self::encodedDate($value);
+                $values[$key] = $keep ? $value : self::MASK;
+            } elseif (is_array($value)) {
+                $values[$key] = $depth >= self::MAX_NESTED_DEPTH ? self::MASK : self::maskedManual($value, $depth + 1);
+            } elseif (is_string($value)) {
+                $values[$key] = self::maskedJson($value);
+            }
+        }
+        return $values;
+    }
+
+    /**
+     * Whether a row of the log is an entity change as `recordChange()` writes it: event
+     * `created`, `updated` or `deleted` and the description `<subject type> <event>`. Any other
+     * row is a manual entry.
+     */
+    private static function entityChange(string $type, ?string $event, ?string $description): bool
+    {
+        return in_array($event, ['created', 'updated', 'deleted'], true) && $description === $type . ' ' . $event;
+    }
+
+    /** Whether a decoded value is a `\DateTimeInterface` as `json_encode()` writes it. */
+    private static function encodedDate(mixed $value): bool
+    {
+        if (!is_array($value) || array_keys($value) !== ['date', 'timezone_type', 'timezone']
+            || !is_string($value['date']) || !is_int($value['timezone_type']) || !is_string($value['timezone'])) {
+            return false;
+        }
+        $date = \DateTimeImmutable::createFromFormat('Y-m-d H:i:s.u', $value['date']);
+        return $date !== false && $date->format('Y-m-d H:i:s.u') === $value['date'];
     }
 
     /** Whether a value of a secret-named field is recorded as it is: it holds no secret text. */
