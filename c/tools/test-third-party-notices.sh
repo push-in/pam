@@ -116,6 +116,34 @@ sed -i '$d' "$work/components.tsv"
 run || fail "the restored fixture was refused"
 [ ! -e "$work/NOTICES.tmp" ] || fail "a temporary file was left behind"
 
+# A define: version (the vendored headers' upstream version) gives way to the
+# Ubuntu source package or package built from that same upstream version,
+# which names the patched build (macOS's nghttp2, c/tools/build-darwin-deps.sh,
+# and the Linux libnghttp2-dev); the vendored directory alone keeps the
+# define, and so does a build of another upstream version.
+mkdir -p "$work/n2/src/nghttp2-1.43.0" "$work/n2/repo/c/third_party/nghttp2/nghttp2"
+printf 'NGHTTP2 COPYING TEXT\n' > "$work/n2/src/nghttp2-1.43.0/COPYING"
+tar -C "$work/n2/src" -cjf "$work/n2/src/nghttp2_1.43.0.orig.tar.bz2" nghttp2-1.43.0
+cp "$work/n2/src/nghttp2-1.43.0/COPYING" "$work/n2/repo/c/third_party/nghttp2/COPYING"
+printf '#define NGHTTP2_VERSION "1.43.0"\n' > "$work/n2/repo/c/third_party/nghttp2/nghttp2/nghttp2ver.h"
+printf 'nghttp2\tMIT\tsrc:nghttp2_* deb:libnghttp2-dev_* dir:c/third_party/nghttp2\t%s\t%s\n' \
+    'src:nghttp2_*.orig.tar.*:COPYING|repo:c/third_party/nghttp2/COPYING' \
+    'define:c/third_party/nghttp2/nghttp2/nghttp2ver.h:NGHTTP2_VERSION' > "$work/n2/components.tsv"
+nghttp2_notices() { # used items... -> the version line
+    printf '%s\n' "$@" > "$work/n2/used.txt"
+    bash "$script" --components "$work/n2/components.tsv" --used "$work/n2/used.txt" --sources "$work/n2/src" \
+        --repo "$work/n2/repo" --out "$work/n2/NOTICES" || fail "nghttp2 fixture refused: $*"
+    grep '^nghttp2 ' "$work/n2/NOTICES"
+}
+[ "$(nghttp2_notices 'src nghttp2_1.43.0.orig.tar.bz2' 'src nghttp2_1.43.0-1ubuntu0.5.debian.tar.xz' \
+    'dir c/third_party/nghttp2')" = 'nghttp2 1.43.0-1ubuntu0.5' ] || fail "the Ubuntu source package's revision is not the version"
+grep -qxF 'NGHTTP2 COPYING TEXT' "$work/n2/NOTICES" || fail "no nghttp2 text from the orig tarball"
+[ "$(nghttp2_notices 'deb libnghttp2-dev_1.43.0-1ubuntu0.5_amd64.deb' 'dir c/third_party/nghttp2')" = \
+    'nghttp2 1.43.0-1ubuntu0.5' ] || fail "the package's revision is not the version"
+[ "$(nghttp2_notices 'dir c/third_party/nghttp2')" = 'nghttp2 1.43.0' ] || fail "the vendored copy lost its define version"
+[ "$(nghttp2_notices 'deb libnghttp2-dev_1.52.0-1ubuntu0.1_amd64.deb' 'dir c/third_party/nghttp2')" = \
+    'nghttp2 1.43.0' ] || fail "a package of another upstream version replaced the define version"
+
 # The shared build: PHP comes from the distribution's package, so its text
 # is the package's copyright (the second alternative, a glob).
 rm "$work/src/php-8.5.13.tar.xz"

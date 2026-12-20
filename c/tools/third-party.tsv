@@ -31,7 +31,7 @@ dav1d	BSD-2-Clause	src:dav1d-*.tar.xz deb:libdav1d5_* so:libdav1d.so.*	src:dav1d
 ICU	ICU	deb:libicu-dev_* deb:libicu[0-9]*_* a:libicu*.a so:libicu*.so.*	doc:libicu-dev|doc:libicu[0-9]*	-
 libxml2	MIT	deb:libxml2-dev_* deb:libxml2_* deb:libxml2-[0-9]*_* a:libxml2.a so:libxml2.so.*	doc:libxml2-dev|doc:libxml2|doc:libxml2-[0-9]*	-
 libcurl	curl	src:curl_* deb:libcurl4-openssl-dev_* deb:libcurl4_* deb:libcurl4t64_* a:libcurl.a so:libcurl.so.*	src:curl_*.orig.tar.gz:COPYING|doc:libcurl4-openssl-dev|doc:libcurl4*	-
-nghttp2	MIT	src:nghttp2-*.tar.xz deb:libnghttp2-dev_* deb:libnghttp2-14_* a:libnghttp2.a so:libnghttp2.so.* dir:c/third_party/nghttp2	src:nghttp2-*.tar.xz:COPYING|doc:libnghttp2-dev|doc:libnghttp2-14*|repo:c/third_party/nghttp2/COPYING	define:c/third_party/nghttp2/nghttp2/nghttp2ver.h:NGHTTP2_VERSION
+nghttp2	MIT	src:nghttp2_* deb:libnghttp2-dev_* deb:libnghttp2-14_* a:libnghttp2.a so:libnghttp2.so.* dir:c/third_party/nghttp2	src:nghttp2_*.orig.tar.*:COPYING|doc:libnghttp2-dev|doc:libnghttp2-14*|repo:c/third_party/nghttp2/COPYING	define:c/third_party/nghttp2/nghttp2/nghttp2ver.h:NGHTTP2_VERSION
 nghttp3	MIT	dir:c/third_party/nghttp3	repo:c/third_party/nghttp3/COPYING	define:c/third_party/nghttp3/lib/includes/nghttp3/version.h:NGHTTP3_VERSION
 ngtcp2	MIT	dir:c/third_party/ngtcp2	repo:c/third_party/ngtcp2/COPYING	define:c/third_party/ngtcp2/lib/includes/ngtcp2/version.h:NGTCP2_VERSION
 librtmp	LGPL-2.1-or-later	deb:librtmp-dev_* deb:librtmp1_* a:librtmp.a so:librtmp.so.*	doc:librtmp-dev|doc:librtmp1	-

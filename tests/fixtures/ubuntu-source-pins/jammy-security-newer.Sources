@@ -19,3 +19,8 @@ Package: libxslt
 Binary: libxslt1.1, libxslt1-dev, xsltproc, python3-libxslt1
 Version: 1.1.34-4ubuntu0.22.04.5
 Directory: pool/main/libx/libxslt
+
+Package: nghttp2
+Binary: nghttp2-client, nghttp2-proxy, nghttp2-server, nghttp2, libnghttp2-14, libnghttp2-dev, libnghttp2-doc
+Version: 1.43.0-1ubuntu0.5
+Directory: pool/main/n/nghttp2
