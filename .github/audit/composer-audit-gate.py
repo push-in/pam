@@ -85,10 +85,18 @@ def warn_only(working_dir: str, event: str, changed_files: list[str] | None) -> 
     return not touches_gate(working_dir, changed_files)
 
 
+# Exit codes of `composer audit`. Composer 2.11 exits 1 for any failing
+# finding; up to 2.10 the exit code is a bitmask, 1 for advisories and 2 for
+# abandoned packages the audit fails on (3 is both). Both are accepted, each
+# bit only with the finding it stands for in the report.
+EXIT_FINDINGS = 1
+EXIT_ABANDONED = 2
+
+
 def parse_audit(returncode: int, stdout: str, abandoned_fails: bool) -> AuditResult:
     """Reads `composer audit --format=json`. Raises AuditError unless it is a
     complete result whose exit code matches what it reports."""
-    if returncode not in (0, 1):
+    if returncode not in (0, EXIT_FINDINGS, EXIT_ABANDONED, EXIT_FINDINGS | EXIT_ABANDONED):
         raise AuditError(f"composer audit exited with {returncode}")
     try:
         report = json.loads(stdout)
@@ -122,10 +130,13 @@ def parse_audit(returncode: int, stdout: str, abandoned_fails: bool) -> AuditRes
     abandoned = report.get("abandoned") or {}
     if not isinstance(abandoned, dict):
         raise AuditError("composer audit printed an unexpected abandoned value")
-    explained = bool(advisories) or (abandoned_fails and bool(abandoned)) or bool(report.get("filter")) or bool(report.get("cooldown"))
-    if returncode == 1 and not explained:
+    failing_abandoned = abandoned_fails and bool(abandoned)
+    explained = bool(advisories) or failing_abandoned or bool(report.get("filter")) or bool(report.get("cooldown"))
+    if returncode & EXIT_FINDINGS and not explained:
         raise AuditError("composer audit failed without reporting a finding")
-    return AuditResult(findings=returncode == 1, advisories=advisories, abandoned=abandoned)
+    if returncode & EXIT_ABANDONED and not failing_abandoned:
+        raise AuditError(f"composer audit exited with {returncode} without reporting a failing abandoned package")
+    return AuditResult(findings=returncode != 0, advisories=advisories, abandoned=abandoned)
 
 
 def _clean(value: object, limit: int = 200) -> str:
@@ -237,7 +248,8 @@ def pull_request_changes(cwd: Path) -> list[str] | None:
     if parents.returncode != 0 or len(parents.stdout.split()) != 3:
         return None
     diff = subprocess.run(
-        ["git", "diff", "--name-only", "-z", "HEAD^1", "HEAD"],
+        # --no-renames: a file moved out of a fixture shows both paths.
+        ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
         cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
     )
     if diff.returncode != 0:

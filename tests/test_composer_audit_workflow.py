@@ -146,6 +146,14 @@ class PathConditionTest(unittest.TestCase):
             git("commit", "-q", "-m", "main moved")
             git("merge", "-q", "--no-ff", "-m", "merge", "topic")
             self.assertEqual(["compat/note.txt"], GATE.pull_request_changes(repo))
+            # A file moved out of a fixture shows its old path too.
+            git("checkout", "-q", "topic")
+            git("mv", "compat/note.txt", "moved.txt")
+            git("commit", "-q", "-m", "move")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge 2", "topic")
+            git("config", "diff.renames", "true")
+            self.assertEqual(["compat/note.txt", "moved.txt"], GATE.pull_request_changes(repo))
 
 
 class AuditResultTest(unittest.TestCase):
@@ -162,10 +170,31 @@ class AuditResultTest(unittest.TestCase):
 
     def test_abandoned_packages_follow_the_abandoned_option(self) -> None:
         self.assertFalse(GATE.parse_audit(0, ABANDONED, abandoned_fails=False).findings)
+        # Composer 2.11 exits 1; up to 2.10 the abandoned bit is 2.
         self.assertTrue(GATE.parse_audit(1, ABANDONED, abandoned_fails=True).findings)
-        with self.assertRaises(GATE.AuditError):
-            # Reported only, yet a failure: not explained by the report.
-            GATE.parse_audit(1, ABANDONED, abandoned_fails=False)
+        self.assertTrue(GATE.parse_audit(2, ABANDONED, abandoned_fails=True).findings)
+        for returncode in (1, 2):
+            with self.subTest(returncode=returncode), self.assertRaises(GATE.AuditError):
+                # Reported only, yet a failure: not explained by the report.
+                GATE.parse_audit(returncode, ABANDONED, abandoned_fails=False)
+
+    def test_composer_bitmask_needs_each_finding_it_claims(self) -> None:
+        """Composer up to 2.10: 1 advisories, 2 abandoned, 3 both."""
+        both = json.dumps({"advisories": {"slim/slim": [ADVISORY]}, "abandoned": {"x/old": None}})
+        result = GATE.parse_audit(3, both, abandoned_fails=True)
+        self.assertTrue(result.findings)
+        self.assertEqual(1, len(result.advisories))
+        self.assertEqual({"x/old": None}, result.abandoned)
+        cases = [
+            (2, VULNERABLE, True, "abandoned bit, no abandoned package"),
+            (3, VULNERABLE, True, "both bits, no abandoned package"),
+            (3, ABANDONED, False, "both bits, abandoned only reported"),
+            (3, CLEAN, True, "both bits, nothing reported"),
+            (4, both, True, "a bit Composer does not use"),
+        ]
+        for returncode, stdout, abandoned_fails, why in cases:
+            with self.subTest(why=why), self.assertRaises(GATE.AuditError):
+                GATE.parse_audit(returncode, stdout, abandoned_fails=abandoned_fails)
 
     def test_a_broken_audit_is_an_error(self) -> None:
         cases = [
@@ -175,7 +204,8 @@ class AuditResultTest(unittest.TestCase):
             (0, "[]", "JSON that is not a report"),
             (0, json.dumps({"abandoned": []}), "no advisories key"),
             (1, CLEAN, "a failure with nothing reported"),
-            (2, CLEAN, "an unknown exit code"),
+            (2, CLEAN, "the abandoned bit with nothing reported"),
+            (5, CLEAN, "an unknown exit code"),
             (0, json.dumps({"advisories": [], "unreachable-repositories": ["https://repo.packagist.org"]}), "unreachable"),
             (1, json.dumps({"advisories": "x"}), "a malformed advisories value"),
         ]
@@ -288,6 +318,21 @@ class GateRunTest(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn("::error title=composer audit (compat/laravel-smoke)::composer audit exited with 100", output)
         self.assertEqual(3, len(self.calls.read_text().splitlines()), "three attempts, then it fails")
+
+    def test_an_abandoned_package_bitmask_warns_once_in_a_pull_request(self) -> None:
+        """Composer up to 2.10 exits 2 (abandoned) or 3 (with an advisory)."""
+        both = json.dumps({"advisories": {"slim/slim": [ADVISORY]}, "abandoned": {"x/old": None}})
+        for returncode, stdout in ((2, ABANDONED), (3, both)):
+            with self.subTest(returncode=returncode):
+                self.calls.unlink(missing_ok=True)
+                code, output = self.run_gate(self.composer((returncode, stdout)), "compat/laravel-smoke", "pull_request")
+                self.assertEqual(0, code)
+                self.assertIn("::warning ", output)
+                self.assertNotIn("::error", output)
+                self.assertEqual(1, len(self.calls.read_text().splitlines()), "a finding is never retried")
+                code, output = self.run_gate(self.composer((returncode, stdout)), "compat/laravel-smoke", "push")
+                self.assertEqual(1, code)
+                self.assertIn("::error ", output)
 
     def test_a_transient_error_is_retried(self) -> None:
         code, output = self.run_gate(self.composer((100, ""), (0, CLEAN)), "packages/nimbus", "push")
