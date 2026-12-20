@@ -129,3 +129,29 @@ param N workers.
 Para rodar localmente: `scripts/soak.sh c/build/bin/pam`,
 `scripts/perf-gate.sh base/c/build/bin/pam c/build/bin/pam`, `make -C c fuzz`
 e `c/tests/stress/run-all.sh quick`.
+
+### Auditoria de dependências
+
+O `Required security` (`required-gates.yml`) e o `Dependency audit`
+(`security.yml`) passam cada lock por `.github/audit/composer-audit-gate.py`, que roda
+`composer audit --format=json` (até 3 tentativas) e decide o que bloqueia:
+
+| Lock | PR que não mexe nele | PR que mexe nele, push na main, noturno, manual |
+| --- | --- | --- |
+| Fixtures só de CI: `compat/composer-smoke`, `compat/laravel-smoke`, `compat/symfony-smoke` | Advisory vira aviso (anotação e tabela no resumo do job) | Falha |
+| Pacotes publicados (`packages/nimbus`, `packages/octane`, `packages/http-*`) e qualquer outro lock | Falha | Falha |
+
+- A lista das fixtures é fixa no script. Lock novo, inclusive uma fixture nova,
+  bloqueia até entrar nela por um PR revisado pela segurança.
+- "Mexe" vale para qualquer arquivo em `compat/<fixture>/` ou em `.github/`
+  (o que inclui os workflows e o próprio script). Sem o merge commit do PR para
+  comparar, bloqueia.
+- Aviso só para resultado: rede fora depois das tentativas, lock inválido ou
+  saída que não é o JSON do Composer falham o job, mesmo numa fixture.
+- Advisory em fixture que deixa a `main` ou o noturno vermelho vira card no
+  `push-in/pam-team` (`tipo:security`, `area:core`, com o ID do advisory), e o
+  bump do lock entra no trem seguinte. O resumo do job repete essa instrução.
+
+Para rodar localmente: `python3 .github/audit/composer-audit-gate.py
+--working-dir=compat/laravel-smoke --event=push` e
+`python3 -m unittest tests.test_composer_audit_workflow`.

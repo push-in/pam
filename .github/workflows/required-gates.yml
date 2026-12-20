@@ -161,6 +161,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # A pull request's merge commit and its first parent: the audit of
+          # the CI-only fixtures reads which files the pull request changes.
+          fetch-depth: 2
+          persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
@@ -176,24 +181,26 @@ jobs:
         run: |
           composer install --working-dir=packages/nimbus --no-interaction --prefer-dist
           composer install --working-dir=packages/octane --no-interaction --prefer-dist
+      - name: Test the audit gate
+        run: python3 -m unittest tests.test_composer_audit_workflow
       - name: Audit locked Composer dependencies
         run: |
-          audit_with_retry() {
-            for attempt in 1 2 3; do
-              if composer audit "$@"; then
-                return 0
-              fi
-              test "${attempt}" -lt 3 || return 1
-              echo "Composer advisory audit attempt ${attempt} failed; retrying."
-            done
-          }
+          # .github/audit/composer-audit-gate.py: an advisory in a CI-only fixture
+          # (compat/composer-smoke, laravel-smoke, symfony-smoke) is a warning
+          # in a pull request that leaves the fixture and the audit alone, and
+          # fails on push to main; every other lock fails on any advisory.
+          status=0
           # This fixture intentionally installs the two abandoned legacy names
-          # to prove their migration bridges. Vulnerabilities still fail; only
+          # to prove their migration bridges. Vulnerabilities still count; only
           # the expected abandonment is reported here.
-          audit_with_retry --working-dir=compat/composer-smoke --locked --abandoned=report
-          audit_with_retry --working-dir=compat/laravel-smoke --locked
-          audit_with_retry --working-dir=packages/nimbus --locked
-          audit_with_retry --working-dir=packages/octane
+          python3 .github/audit/composer-audit-gate.py --working-dir=compat/composer-smoke --abandoned=report || status=1
+          python3 .github/audit/composer-audit-gate.py --working-dir=compat/laravel-smoke || status=1
+          python3 .github/audit/composer-audit-gate.py --working-dir=compat/symfony-smoke || status=1
+          python3 .github/audit/composer-audit-gate.py --working-dir=packages/nimbus || status=1
+          # No lock committed for the Octane bridge: the install above resolves
+          # it today, and the audit reads what it installed.
+          python3 .github/audit/composer-audit-gate.py --working-dir=packages/octane --no-locked || status=1
+          exit "${status}"
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh
