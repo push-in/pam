@@ -30,6 +30,8 @@ subscription for a socket id; the client then sends `broadcasting:subscribe` wit
 the room once the signature matches its socket id. It signs with a key derived from `APP_KEY`, which a new
 application does not have yet: set `APP_KEY=base64:<32 random bytes>` in its environment (for example
 `APP_KEY=base64:$(head -c 32 /dev/urandom | base64)`); without it every subscription request fails with `500`.
+A key that is set but malformed or shorter than 32 bytes (`APP_KEY=base64:`) fails as soon as the
+broadcaster is built, so the application does not start with a signing key anyone could guess.
 
 ```php
 use Nimbus\Broadcasting\BroadcastManager;

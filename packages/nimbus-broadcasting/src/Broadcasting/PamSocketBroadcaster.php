@@ -38,7 +38,8 @@ final readonly class PamSocketBroadcaster implements Broadcaster
      *        defaults to `Pam\WS\Server::to($room)->emit()`.
      * @param ?\Closure(string, string): void $join Joins a socket to a room; defaults to
      *        `Pam\WS\Socket::join()`.
-     * @param ?string $key Signing key material (32 bytes or more); defaults to APP_KEY.
+     * @param ?string $key Signing key material (32 bytes or more); defaults to APP_KEY, checked
+     *        here when it is set (`Crypt::keyFromEnvironment()`).
      * @param ?\Closure(): int $clock
      */
     public function __construct(
@@ -52,6 +53,13 @@ final readonly class PamSocketBroadcaster implements Broadcaster
         }
         if ($key !== null && strlen($key) < 32) {
             throw new \InvalidArgumentException('The broadcasting signing key must be at least 32 bytes.');
+        }
+        // A set but unusable APP_KEY fails at boot, not at the first private subscription
+        // (an API-only app has no cookie codec to refuse it first). Without APP_KEY, public
+        // channels still work (an empty `APP_KEY=` reads as none); signing a private one then
+        // fails.
+        if ($key === null && !in_array(getenv('APP_KEY'), [false, ''], true)) {
+            self::environmentKey();
         }
     }
 
@@ -160,12 +168,26 @@ final readonly class PamSocketBroadcaster implements Broadcaster
      */
     private function signature(string $socketId, string $channel, int $expires, ?string $channelData): string
     {
-        $key = hash_hmac('sha256', 'nimbus.broadcasting.pam-socket.v1', $this->key ?? Crypt::keyFromEnvironment(), true);
+        $key = hash_hmac('sha256', 'nimbus.broadcasting.pam-socket.v1', $this->key ?? self::environmentKey(), true);
         $message = json_encode(
             [$socketId, $channel, $expires, $channelData],
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
         );
         return hash_hmac('sha256', $message, $key);
+    }
+
+    /**
+     * APP_KEY's bytes, at least 32 of them also with a `pushinbr/nimbus` older than the one
+     * whose `Crypt::keyFromEnvironment()` refuses a shorter key itself (board #928).
+     */
+    private static function environmentKey(): string
+    {
+        $key = Crypt::keyFromEnvironment();
+        if (strlen($key) < 32) {
+            throw new \RuntimeException('APP_KEY must be base64:<32 random bytes>, but it decodes to ' . strlen($key)
+                . ' bytes. Generate one with Nimbus\\Security\\Crypt::generateKey().');
+        }
+        return $key;
     }
 
     private function now(): int

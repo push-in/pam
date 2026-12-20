@@ -324,6 +324,67 @@ final class BroadcastingTest extends TestCase
     }
 
     /**
+     * A set APP_KEY shorter than 32 bytes fails when the broadcaster is built (the app's
+     * boot), so an API-only app does not sign joins with a guessable key (board #928).
+     */
+    public function testAShortAppKeyFailsWhenThePamSocketBroadcasterIsBuilt(): void
+    {
+        $previous = getenv('APP_KEY');
+        $build = static fn (): PamSocketBroadcaster => new PamSocketBroadcaster(
+            static function (): void {},
+            static function (): void {},
+            clock: static fn (): int => 1_000_000,
+        );
+        try {
+            foreach (['base64:' => 0, 'base64:eA==' => 1, 'not-base64-prefixed' => null] as $value => $bytes) {
+                putenv('APP_KEY=' . $value);
+                try {
+                    $build();
+                    self::fail('APP_KEY=' . $value . ' was accepted');
+                } catch (\RuntimeException $e) {
+                    self::assertStringStartsWith('APP_KEY ', $e->getMessage());
+                    if ($bytes !== null) {
+                        self::assertStringContainsString('decodes to ' . $bytes . ' bytes. Generate one with', $e->getMessage());
+                    }
+                }
+            }
+
+            // Without APP_KEY (or with the empty one of a copied .env.example), public
+            // channels still work; signing a private join fails.
+            foreach (['APP_KEY', 'APP_KEY='] as $unset) {
+                putenv($unset);
+                $broadcaster = $build();
+                try {
+                    $broadcaster->authorizeSocket('private-orders.42', 'socket-1');
+                    self::fail('signed without APP_KEY');
+                } catch (\RuntimeException $e) {
+                    self::assertStringStartsWith('APP_KEY must be set as base64:<32 random bytes>.', $e->getMessage());
+                }
+            }
+
+            putenv('APP_KEY=base64:' . base64_encode(random_bytes(32)));
+            $broadcaster = $build();
+            $auth = $broadcaster->authorizeSocket('private-orders.42', 'socket-1')['auth'];
+            self::assertSame('private-orders.42', $broadcaster->subscribe('socket-1', ['channel' => 'private-orders.42', 'auth' => $auth]));
+            $forged = '1000300.' . hash_hmac(
+                'sha256',
+                json_encode(['socket-1', 'private-orders.42', 1_000_300, null], JSON_THROW_ON_ERROR),
+                hash_hmac('sha256', 'nimbus.broadcasting.pam-socket.v1', '', true),
+            );
+            self::assertNull($broadcaster->subscribe('socket-1', ['channel' => 'private-orders.42', 'auth' => $forged]), 'an auth signed with the empty key is refused');
+        } finally {
+            putenv($previous === false ? 'APP_KEY' : 'APP_KEY=' . $previous);
+        }
+    }
+
+    public function testAnExplicitSigningKeyShorterThan32BytesIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('The broadcasting signing key must be at least 32 bytes.');
+        new PamSocketBroadcaster(static function (): void {}, static function (): void {}, str_repeat('k', 31));
+    }
+
+    /**
      * A PamSocketBroadcaster that records joins and emits instead of reaching the runtime.
      *
      * @param ?\Closure(): int $clock

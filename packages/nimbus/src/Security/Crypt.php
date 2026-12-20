@@ -15,6 +15,11 @@ namespace Nimbus\Security;
  */
 final readonly class Crypt
 {
+    /** The shortest APP_KEY (and previous key) any of its uses accepts. */
+    private const int MIN_KEY_BYTES = 32;
+
+    private const string GENERATE_HINT = 'Generate one with Nimbus\\Security\\Crypt::generateKey() (pam init and pam deploy:remote --init write it to .env).';
+
     private string $key;
 
     /** @var list<string> */
@@ -53,7 +58,7 @@ final readonly class Crypt
         foreach (explode(',', $value) as $entry) {
             $entry = trim($entry);
             $key = str_starts_with($entry, 'base64:') ? base64_decode(substr($entry, 7), true) : false;
-            if ($key === false) {
+            if ($key === false || strlen($key) < self::MIN_KEY_BYTES) {
                 throw new \RuntimeException('APP_PREVIOUS_KEYS must hold comma-separated base64:<32 random bytes> keys.');
             }
             $keys[] = $key;
@@ -61,16 +66,23 @@ final readonly class Crypt
         return $keys;
     }
 
-    /** The raw bytes of APP_KEY, shared with `UrlSigner`. */
+    /**
+     * The raw bytes of APP_KEY, shared with `UrlSigner`, the cookie codec and the
+     * broadcasting signatures. A key shorter than 32 bytes (`base64:` alone decodes to an
+     * empty one) is refused here, so that no use of it signs with a guessable key.
+     */
     public static function keyFromEnvironment(): string
     {
         $value = getenv('APP_KEY');
         if (!is_string($value) || !str_starts_with($value, 'base64:')) {
-            throw new \RuntimeException('APP_KEY must be set as base64:<32 random bytes>.');
+            throw new \RuntimeException('APP_KEY must be set as base64:<32 random bytes>. ' . self::GENERATE_HINT);
         }
         $key = base64_decode(substr($value, 7), true);
         if ($key === false) {
-            throw new \RuntimeException('APP_KEY is not valid base64.');
+            throw new \RuntimeException('APP_KEY is not valid base64. ' . self::GENERATE_HINT);
+        }
+        if (strlen($key) < self::MIN_KEY_BYTES) {
+            throw new \RuntimeException('APP_KEY must be base64:<32 random bytes>, but it decodes to ' . strlen($key) . ' bytes. ' . self::GENERATE_HINT);
         }
         return $key;
     }
