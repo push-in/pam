@@ -106,7 +106,7 @@ if [ "$mode" = static ]; then
     (cd "$WORK/pcre2-$PCRE2_VERSION" &&
         CFLAGS="-O2 -fPIC -fstack-protector-strong -fvisibility=hidden -ffunction-sections -fdata-sections $TARGET_CFLAGS" \
             LDFLAGS="$TARGET_CFLAGS" \
-            ./configure "${configure_cross[@]}" \
+            ./configure ${configure_cross[@]+"${configure_cross[@]}"} \
             --prefix="$prefix" --libdir="$prefix/lib" --disable-shared --enable-static \
             --enable-pcre2-8 --disable-pcre2-16 --disable-pcre2-32 --disable-jit --enable-unicode \
             > "$WORK/pcre2-configure.log" 2>&1 &&
@@ -133,7 +133,7 @@ fi
 # Only the 8-bit library, as the distribution's libpcre2-8-0 package: JIT and
 # Unicode on, no pcre2grep, pcre2test nor POSIX wrapper in the prefix.
 (cd "$WORK/pcre2-$PCRE2_VERSION" &&
-    CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIC" ./configure "${configure_cross[@]}" \
+    CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIC" ./configure ${configure_cross[@]+"${configure_cross[@]}"} \
         --prefix="$prefix" --libdir="$prefix/lib" --enable-shared --disable-static \
         --enable-pcre2-8 --disable-pcre2-16 --disable-pcre2-32 --enable-jit --enable-unicode \
         > "$WORK/pcre2-configure.log" 2>&1 &&
