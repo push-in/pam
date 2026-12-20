@@ -103,9 +103,17 @@ namespace Pam\Http {
         ) {
         }
 
-        /** @param array<string, string|list<string>> $headers */
-        public function request(string $method, string $url, array $headers = [], string $body = ''): ClientResponse
-        {
+        /**
+         * @param array<string, string|list<string>> $headers
+         * @param list<string>|null $connectTo
+         */
+        public function request(
+            string $method,
+            string $url,
+            array $headers = [],
+            string $body = '',
+            ?array $connectTo = null,
+        ): ClientResponse {
             throw new \LogicException('The HTTP client is provided by the PAM runtime.');
         }
     }
@@ -212,9 +220,12 @@ namespace Pam\Http {
             return $this;
         }
 
-        public function json(mixed $data, int $status = 200): self
+        public function json(mixed $data, ?int $status = null): self
         {
-            $this->status($status)->header('content-type', 'application/json; charset=utf-8');
+            if ($status !== null) {
+                $this->status($status);
+            }
+            $this->header('content-type', 'application/json; charset=utf-8');
             $this->body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             return $this;
         }

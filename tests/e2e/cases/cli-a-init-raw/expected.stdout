@@ -8,5 +8,7 @@ $ pam init app --template raw --no-install --no-interaction
 exit 0
 app/.env.example - 93ff01eb1078f1068c69a163476b872b
 app/.gitignore - 70c019289d6f5c6d5f64de8cd29dfa1d
+app/AGENTS.md - beae0de1910c71e7ce6eec295bb6f564
+app/CLAUDE.md - 5c27369b226fcf2be8a6cfe52224e767
 app/index.php - 9a539e3b7dc5e04de15f75a16fd9bd2e
 app/pam.json - c50cfab5c2bce8161e573f7f95962f3d

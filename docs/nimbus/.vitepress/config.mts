@@ -57,6 +57,7 @@ export default defineConfig({
           { text: 'Papéis e permissões', link: '/permissoes' },
           { text: 'Dois fatores e passkeys', link: '/dois-fatores' },
           { text: 'Auditoria', link: '/auditoria' },
+          { text: 'Integridade do app', link: '/integridade' },
           { text: 'Hash, Crypt e cabeçalhos', link: '/seguranca' },
         ],
       },

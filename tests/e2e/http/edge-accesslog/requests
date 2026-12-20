@@ -7,6 +7,16 @@ GET /fail
 request-header X-Request-Id: log-check-2
 status 503
 
+GET /reset?token=abc&page=2
+request-header X-Request-Id: log-check-3
+status 200
+
+GET /fail?TOKEN=a;to%6Ben=b&token&code=c&user%5Bpassword%5D=p&q=%01
+request-header X-Request-Id: log-check-4
+status 503
+
 LOG
 matches ^\{"durationMs":[0-9.e-]+,"event":"http\.request","level":"info","method":"GET","requestId":"log-check-1","status":200,"target":"/hello\?x=1","timestamp":[0-9]{13},"traceparent":"[^"]*","worker":"standalone"\}$
 matches ^\{"durationMs":[0-9.e-]+,"event":"http\.request","level":"error","method":"GET","requestId":"log-check-2","status":503,"target":"/fail","timestamp":[0-9]{13},"traceparent":"[^"]*","worker":"standalone"\}$
+matches ^\{"durationMs":[0-9.e-]+,"event":"http\.request","level":"info","method":"GET","requestId":"log-check-3","status":200,"target":"/reset\?token=\[FILTERED\]&page=2","timestamp":[0-9]{13},"traceparent":"[^"]*","worker":"standalone"\}$
+matches ^\{"durationMs":[0-9.e-]+,"event":"http\.request","level":"error","method":"GET","requestId":"log-check-4","status":503,"target":"/fail\?TOKEN=\[FILTERED\]&token&code=\[FILTERED\]&user%5Bpassword%5D=\[FILTERED\]&q=%01","timestamp":[0-9]{13},"traceparent":"[^"]*","worker":"standalone"\}$

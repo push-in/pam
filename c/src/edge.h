@@ -367,6 +367,15 @@ void edge_metrics_start(void);
 void edge_metrics_stop(void);
 void edge_access_log(const char *method, size_t method_length, const char *target, size_t target_length, int status,
                      uint64_t duration_us, const char *request_id, const char *traceparent);
+/* What the access log keeps of a target's query string (accessLogRedactQuery). */
+typedef enum edge_query_redaction {
+    EDGE_QUERY_FILTER = 0, /* values of the configured parameter names become [FILTERED] */
+    EDGE_QUERY_RAW,        /* false: the query as received */
+    EDGE_QUERY_DROP,       /* true: the path only */
+} edge_query_redaction;
+/* The target as the access log writes it. `names` are lowercase. */
+void edge_redact_target(const char *target, size_t length, edge_query_redaction mode, const edge_strings *names,
+                        edge_buf *out);
 bool edge_valid_route_template(const char *route, size_t length);
 
 /* ---- edge_otlp.c ------------------------------------------------------ */
@@ -406,6 +415,8 @@ typedef struct edge_config {
     size_t route_metrics_max_entries;
     bool access_log;
     uint64_t access_log_sample_rate;
+    edge_query_redaction access_log_query;
+    edge_strings access_log_filtered_params; /* lowercase */
     bool telemetry_headers;
     edge_strings cors_origins;
     uint32_t rate_limit_per_second;

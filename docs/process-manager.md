@@ -216,15 +216,16 @@ retaining worker isolation and complete-generation readiness.
 PAM preserves the host PHP configuration by default. For applications whose
 extension requirements are known, repeatable `--php-extension NAME` options
 disable the host's global `conf.d` scan for workers and load only the selected
-dynamic modules. `opcache` is loaded as a Zend extension; all other names use
-PHP's normal extension loader. Names are deduplicated, limited to 64 entries
+dynamic modules. OPcache is part of the PHP 8.5 engine and always on, so it
+does not need to be listed (`opcache` is accepted and loads nothing); all other
+names use PHP's normal extension loader. Names are deduplicated, limited to 64 entries
 and 64 ASCII letters, digits, underscores or hyphens, so paths and injected INI
 directives are rejected. The main `php.ini` remains active. The selection is
 persisted by `pam up`, returned as `phpExtensions` by JSON inspection, accepted
 by `pam start` and `pam octane:start`, and declared in `pam.toml`:
 
 ```toml
-php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql", "opcache"]
+php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql"]
 ```
 
 **Which builds can isolate.** Isolation can only leave out extensions that
@@ -237,7 +238,15 @@ cannot leave one out there: the workers keep all of them, `FFI`, `curl`, `soap`,
 same warning, `pam extensions` does not recommend the arguments, and the
 `conf.d` scan stays on. The scan only goes off when a requested extension is a
 shared module of the install rather than built in (a PECL `.so` added to it):
-`PAM_PHP_INI_SCAN_DIR` then no longer applies, and the warning says so.
+`PAM_PHP_INI_SCAN_DIR` then no longer applies, and the warning says so. A
+requested name that is neither built in nor a module of the install is not
+passed to PHP, and the warning lists it as ignored: on those builds PHP's
+`extension_dir` defaults to the install's `lib/php/extensions` (shown by
+`pam -r 'echo ini_get("extension_dir");'`), never to the distribution's
+`/usr/lib/php/<api>`, whose `php8.5-*` modules are built for another PHP. An
+`extension=` line of your own in a `PAM_PHP_INI_SCAN_DIR` file still loads
+what it names; give it an absolute path (or set `extension_dir` there), and
+only load a module built for this PHP.
 Harden those workers instead with `disable_functions` in an
 `.ini` file of a directory listed in `PAM_PHP_INI_SCAN_DIR`. PHP 8.5 has no
 `disable_classes`, so a class such as `SoapClient` cannot be removed through
@@ -444,7 +453,7 @@ script = "public/index.php"
 workers = 4
 cwd = "."
 arguments = ["--port=8080"]
-php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql", "opcache"]
+php_extensions = ["iconv", "mbstring", "pdo", "pdo_mysql"]
 memory_warning_bytes = 536870912
 task_warning_count = 64
 memory_max_bytes = 805306368
@@ -467,7 +476,7 @@ kind_code = 1
 manifest_sha256 = "<64 lowercase hexadecimal characters>"
 lock_sha256 = "<64 lowercase hexadecimal characters>"
 lock_content_hash = "<32 lowercase hexadecimal characters>"
-extensions = ["iconv", "mbstring", "pdo", "pdo_mysql", "opcache"]
+extensions = ["iconv", "mbstring", "pdo", "pdo_mysql"]
 
 [applications.web]
 kind_code = 2

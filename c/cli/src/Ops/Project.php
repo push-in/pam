@@ -151,7 +151,8 @@ final class Project
             }
         }
         foreach ($names as $name) {
-            if (str_starts_with($name, 'pam/')) {
+            // A Nimbus application without pam.json (`composer create-project pushinbr/nimbus-skeleton`).
+            if (str_starts_with($name, 'pam/') || $name === 'pushinbr/nimbus') {
                 return self::API;
             }
         }

@@ -174,9 +174,18 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
     announced = true;
 #else
     /* Each worker opens its own SO_REUSEPORT listener, which would join a pam
-     * already on the port: the port must be free before the first one. */
-    int listen_error = pamc_server_probe_port(config);
+     * already on the port: the port must be free before the first one, and
+     * the lock keeps a pam started at the same instant from passing the probe
+     * too. The supervisor and its workers hold it until they exit. */
+    int port_lock = -1;
+    int listen_error = pamc_server_lock_port(config, &port_lock);
+    if (listen_error == 0) {
+        listen_error = pamc_server_probe_port(config);
+    }
     if (listen_error != 0) {
+        if (port_lock >= 0) {
+            close(port_lock);
+        }
         close(ready_pipe[0]);
         close(ready_pipe[1]);
         free(children);
@@ -270,7 +279,14 @@ int pamc_cluster_run_workers(const pamc_server_config *config)
             if (!ready[i]) {
                 char described[64];
                 pamc_cluster_describe_status(status, described, sizeof described);
-                failed = pamc_fail(PAMC_E_CLUSTER, "worker %u exited before readiness with %s", i + 1, described);
+                if (WIFEXITED(status) && WEXITSTATUS(status) == PAMC_PHP_FAILURE_STATUS) {
+                    failed = pamc_fail_with(PAMC_E_CLUSTER, PAMC_APPLICATION_BOOT_REMEDIATION,
+                                            "worker %u exited before readiness with %s; the application failed while "
+                                            "booting, see the error above",
+                                            i + 1, described);
+                } else {
+                    failed = pamc_fail(PAMC_E_CLUSTER, "worker %u exited before readiness with %s", i + 1, described);
+                }
                 supervisor_stop = 1;
                 break;
             }

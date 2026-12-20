@@ -37,7 +37,7 @@ $sessions = getenv('SESSION_DRIVER') === 'memory'
     ? new MemorySessionStore()
     : new FileSessionStore($root . '/storage/sessions');
 
-$app = new App(discoverPackages: false);
+$app = new App();
 $app->provider(new ArcanoServiceProvider(
     DatabaseConfig::fromEnvironment(),
     new ArcanoSchemaCompiler($root . '/app/Models', $root . '/storage/cache/arcano-schema.php', refresh: !$production),
@@ -56,7 +56,8 @@ $app->provider(new TranslationServiceProvider(
 ));
 $app->provider(new ViewServiceProvider($root . '/resources/views', reload: !$production));
 $app->provider(new AppServiceProvider());
-$app->middleware(new SecurityHeadersMiddleware());
+// No inline <script> or <style> runs: scripts, styles and form targets come from this origin.
+$app->middleware(new SecurityHeadersMiddleware(contentSecurityPolicy: SecurityHeadersMiddleware::DEFAULT_CSP));
 $app->routes($root . '/routes.php');
 
 return $app;

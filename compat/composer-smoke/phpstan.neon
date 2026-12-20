@@ -19,4 +19,5 @@ parameters:
         - src
         - tests/ProbeTest.php
         - tests/HttpClientSecurityTest.php
+        - tests/HttpClientConnectToTest.php
         - tests/ApiTest.php

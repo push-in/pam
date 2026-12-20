@@ -2,7 +2,7 @@
  * Unit tests of the edge module: page cache policy and store (ports of
  * src/page_cache/policy.rs tests and src/page_cache/tests.rs, including the
  * randomized model check), trusted proxies (src/client_ip.rs), Prometheus
- * label escaping, number formatting and the OTLP exporter.
+ * label escaping, number formatting, the OTLP exporter and traceparent ids.
  *
  *   make edge-test
  */
@@ -16,10 +16,12 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <zlib.h>
 
 #include "edge.h"
+#include "traceparent.h"
 
 /* ---- stubs of the loop and runtime the module links against ---- */
 
@@ -1609,6 +1611,407 @@ static void test_header_line_safe(void)
     CHECK(!LINE_SAFE("location", "/ok\0x"));
 }
 
+/* ---- traceparent (src/traceparent.c, #623) ---- */
+
+static int compare_strings(const void *a, const void *b)
+{
+    return strcmp((const char *) a, (const char *) b);
+}
+
+static bool traceparent_shape(const char *tp)
+{
+    if (strlen(tp) != PAMC_TRACEPARENT_LENGTH || memcmp(tp, "00-", 3) != 0 || tp[35] != '-' || tp[52] != '-') {
+        return false;
+    }
+    for (size_t i = 3; i < PAMC_TRACEPARENT_LENGTH; i++) {
+        char c = tp[i];
+        if (i != 35 && i != 52 && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* `count` new traceparents (no incoming header) into ids[count][56] */
+static void new_traceparents(char (*ids)[56], size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (!pamc_traceparent_make(ids[i], sizeof ids[i], NULL, 0)) {
+            ids[i][0] = '\0';
+        }
+    }
+}
+
+static void test_traceparent(void)
+{
+    current = "traceparent ids";
+    enum { COUNT = 100000 };
+    char (*ids)[56] = calloc(COUNT, sizeof *ids);
+    char (*traces)[33] = calloc(COUNT, sizeof *traces);
+    char (*spans)[17] = calloc(COUNT, sizeof *spans);
+    CHECK(ids != NULL && traces != NULL && spans != NULL);
+    if (ids == NULL || traces == NULL || spans == NULL) {
+        return;
+    }
+    new_traceparents(ids, COUNT);
+    size_t shaped = 0, sampled_random = 0, high = 0, zero_spans = 0;
+    for (size_t i = 0; i < COUNT; i++) {
+        shaped += traceparent_shape(ids[i]);
+        sampled_random += strcmp(ids[i] + 52, "-03") == 0;
+        memcpy(traces[i], ids[i] + 3, 32);
+        memcpy(spans[i], ids[i] + 36, 16);
+        zero_spans += strcmp(spans[i], "0000000000000000") == 0;
+        /* the 56 low bits are the last 14 hex digits: >= 2^55 when the first of them is >= 8 */
+        high += ids[i][3 + 18] >= '8';
+    }
+    CHECK(shaped == COUNT);
+    CHECK(sampled_random == COUNT);
+    CHECK(zero_spans == 0);
+    double fraction = (double) high / COUNT;
+    CHECK(fraction > 0.49 && fraction < 0.51);
+    qsort(traces, COUNT, sizeof *traces, compare_strings);
+    qsort(spans, COUNT, sizeof *spans, compare_strings);
+    size_t trace_repeats = 0, span_repeats = 0;
+    for (size_t i = 1; i < COUNT; i++) {
+        trace_repeats += strcmp(traces[i - 1], traces[i]) == 0;
+        span_repeats += strcmp(spans[i - 1], spans[i]) == 0;
+    }
+    CHECK(trace_repeats == 0);
+    CHECK(span_repeats == 0);
+    /* nothing of the clock, pid or a counter: two ids in a row share no prefix of 8 hex digits */
+    size_t shared_prefix = 0;
+    for (size_t i = 1; i < 1000; i++) {
+        shared_prefix += memcmp(ids[i - 1] + 3, ids[i] + 3, 8) == 0;
+    }
+    CHECK(shared_prefix == 0);
+    free(traces);
+    free(spans);
+
+    current = "traceparent continued";
+    const char *inbound = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03";
+    char out[64], again[64];
+    CHECK(pamc_traceparent_make(out, sizeof out, inbound, strlen(inbound)));
+    CHECK(traceparent_shape(out));
+    CHECK(memcmp(out, inbound, 36) == 0);       /* version and trace-id */
+    CHECK(strcmp(out + 52, "-03") == 0);        /* the client's flags */
+    CHECK(memcmp(out + 36, inbound + 36, 16) != 0); /* the server's own span */
+    CHECK(pamc_traceparent_make(again, sizeof again, inbound, strlen(inbound)));
+    CHECK(memcmp(again + 36, out + 36, 16) != 0); /* a new span per request */
+    const char *unsampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
+    CHECK(pamc_traceparent_make(out, sizeof out, unsampled, strlen(unsampled)) && strcmp(out + 52, "-00") == 0);
+
+    current = "traceparent refused";
+    static const char *const refused[] = {
+        "00-00000000000000000000000000000000-00f067aa0ba902b7-01", /* zero trace-id */
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", /* zero parent-id */
+        "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", /* version ff */
+        "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01", /* uppercase */
+        "00-4bf92f3577b34da6a3ce929d0e0e47-6-00f067aa0ba902b7-01", /* '-' inside the trace-id */
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0g", /* flags */
+        "0x-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", /* version */
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x", /* version 00 with more */
+        "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", /* a version this server does not know */
+        "cc-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-later", /* same, with more fields */
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0", /* short */
+        "00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", /* delimiter */
+    };
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        size_t length = strlen(refused[i]);
+        CHECK(!pamc_traceparent_valid(refused[i], length));
+        CHECK(pamc_traceparent_make(out, sizeof out, refused[i], length));
+        CHECK(traceparent_shape(out) && strcmp(out + 52, "-03") == 0);
+        CHECK(memcmp(out + 3, "4bf92f3577b34da6a3ce929d0e0e4736", 32) != 0
+              && memcmp(out + 3, "4BF92F3577B34DA6A3CE929D0E0E4736", 32) != 0);
+    }
+    CHECK(!pamc_traceparent_valid(NULL, 0));
+
+    current = "traceparent without random bytes";
+    unsigned char zeros[24] = {0};
+    CHECK(pamc_traceparent_build(out, sizeof out, NULL, 0, zeros));
+    CHECK(strcmp(out, "00-00000000000000000000000000000001-0000000000000001-03") == 0);
+    memset(out, 'x', sizeof out);
+    CHECK(!pamc_traceparent_build(out, sizeof out, NULL, 0, NULL));
+    CHECK(out[0] == '\0');
+    CHECK(!pamc_traceparent_build(out, sizeof out, inbound, strlen(inbound), NULL) && out[0] == '\0');
+    CHECK(!pamc_traceparent_build(out, PAMC_TRACEPARENT_LENGTH, NULL, 0, zeros) && out[0] == '\0');
+
+    current = "traceparent after fork";
+    /* a forked worker shares no generator state with its parent */
+    enum { FORKED = 2000 };
+    int pipe_fds[2];
+    CHECK(pipe(pipe_fds) == 0);
+    pid_t child = fork();
+    if (child == 0) {
+        char (*mine)[56] = calloc(FORKED, sizeof *mine);
+        new_traceparents(mine, FORKED);
+        size_t total = FORKED * sizeof *mine, done = 0;
+        while (done < total) {
+            ssize_t n = write(pipe_fds[1], (char *) mine + done, total - done);
+            if (n <= 0) {
+                _exit(1);
+            }
+            done += (size_t) n;
+        }
+        _exit(0);
+    }
+    close(pipe_fds[1]);
+    new_traceparents(ids, FORKED);
+    size_t total = FORKED * sizeof *ids, done = 0;
+    char *theirs = (char *) (ids + FORKED);
+    while (done < total) {
+        ssize_t n = read(pipe_fds[0], theirs + done, total - done);
+        if (n <= 0) {
+            break;
+        }
+        done += (size_t) n;
+    }
+    close(pipe_fds[0]);
+    int status = 0;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(done == total);
+    for (size_t i = 0; i < 2 * FORKED; i++) {
+        memmove(ids[i], ids[i] + 3, 32); /* the trace-id alone */
+        ids[i][32] = '\0';
+    }
+    qsort(ids, 2 * FORKED, sizeof *ids, compare_strings);
+    size_t repeats = 0;
+    for (size_t i = 1; i < 2 * FORKED; i++) {
+        repeats += strcmp(ids[i - 1], ids[i]) == 0;
+    }
+    CHECK(repeats == 0);
+    free(ids);
+}
+
+/* ---- head sampler (OTEL_TRACES_SAMPLER, #666) ---- */
+
+/* The flags of a new trace whose trace-id ends in the 7 bytes `low` (56 bits). */
+static const char *new_trace_flags(const unsigned char low[7], char *out)
+{
+    unsigned char random[24];
+    memset(random, 0x5a, sizeof random);
+    memcpy(random + 9, low, 7);
+    if (!pamc_traceparent_build(out, 64, NULL, 0, random)) {
+        return "";
+    }
+    return out + 53;
+}
+
+/* The flags of a request continuing `inbound`. */
+static const char *continued_flags(const char *inbound, char *out)
+{
+    unsigned char random[24];
+    memset(random, 0x5a, sizeof random);
+    if (!pamc_traceparent_build(out, 64, inbound, strlen(inbound), random)) {
+        return "";
+    }
+    return out + 53;
+}
+
+/* Sampled new traces among `count` made with random ids. */
+static size_t sampled_of(size_t count)
+{
+    size_t sampled = 0;
+    char out[64];
+    for (size_t i = 0; i < count; i++) {
+        sampled += pamc_traceparent_make(out, sizeof out, NULL, 0) && (out[54] == '1' || out[54] == '3');
+    }
+    return sampled;
+}
+
+static void test_trace_sampler(void)
+{
+    static const unsigned char half[7] = {0x80, 0, 0, 0, 0, 0, 0};          /* 2^55 */
+    static const unsigned char below_half[7] = {0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    static const unsigned char lowest[7] = {0};
+    static const unsigned char highest[7] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    const char *sampled_in = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const char *unsampled_in = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
+    const char *random_in = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03";
+    const char *low_trace_in = "00-4bf92f3577b34da6a300000000000000-00f067aa0ba902b7-01"; /* 56 low bits = 0 */
+    char out[64];
+
+    CHECK(pamc_traceparent_valid(low_trace_in, strlen(low_trace_in)));
+
+    current = "sampler unset: parentbased_always_on";
+    CHECK(pamc_trace_sampler_configure(NULL, NULL) == NULL);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+    CHECK(strcmp(continued_flags(sampled_in, out), "01") == 0);
+    CHECK(strcmp(continued_flags(unsampled_in, out), "00") == 0);
+    CHECK(strcmp(continued_flags(random_in, out), "03") == 0);
+    /* reserved bits are not propagated */
+    CHECK(strcmp(continued_flags("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff", out), "03") == 0);
+    CHECK(strcmp(continued_flags("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-fc", out), "00") == 0);
+    CHECK(pamc_trace_sampler_configure("", "0.5") == NULL);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+    CHECK(sampled_of(1000) == 1000);
+
+    current = "sampler always_off";
+    CHECK(pamc_trace_sampler_configure("always_off", NULL) == NULL);
+    CHECK(strcmp(new_trace_flags(highest, out), "02") == 0);
+    CHECK(strcmp(continued_flags(sampled_in, out), "00") == 0);
+    CHECK(strcmp(continued_flags(random_in, out), "02") == 0);
+    CHECK(sampled_of(1000) == 0);
+    CHECK(memcmp(out, "00-", 3) == 0 && out[52] == '-'); /* the trace still carries its ids */
+
+    current = "sampler always_on";
+    CHECK(pamc_trace_sampler_configure("always_on", "0.1") == NULL); /* the argument is not read */
+    CHECK(strcmp(continued_flags(unsampled_in, out), "01") == 0);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+
+    current = "sampler parentbased_always_off";
+    CHECK(pamc_trace_sampler_configure("parentbased_always_off", NULL) == NULL);
+    CHECK(strcmp(new_trace_flags(highest, out), "02") == 0);
+    CHECK(strcmp(continued_flags(sampled_in, out), "01") == 0);
+    CHECK(strcmp(continued_flags(unsampled_in, out), "00") == 0);
+
+    current = "sampler traceidratio threshold";
+    CHECK(pamc_trace_sampler_configure("traceidratio", "0.5") == NULL);
+    CHECK(strcmp(new_trace_flags(half, out), "03") == 0);       /* 2^55 >= (1 - 0.5) * 2^56 */
+    CHECK(strcmp(new_trace_flags(below_half, out), "02") == 0);
+    CHECK(strcmp(new_trace_flags(highest, out), "03") == 0);
+    CHECK(strcmp(new_trace_flags(lowest, out), "02") == 0);
+    /* not parent-based: the trace-id decides, whatever the parent's flag */
+    CHECK(strcmp(continued_flags(low_trace_in, out), "00") == 0);
+    CHECK(strcmp(continued_flags("00-4bf92f3577b34da6a3ff000000000000-00f067aa0ba902b7-00", out), "01") == 0);
+    CHECK(pamc_trace_sampler_configure("traceidratio", "0") == NULL);
+    CHECK(strcmp(new_trace_flags(highest, out), "02") == 0);
+    CHECK(sampled_of(2000) == 0);
+    CHECK(pamc_trace_sampler_configure("traceidratio", "1") == NULL);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+    CHECK(sampled_of(2000) == 2000);
+
+    current = "sampler traceidratio 0.1 over 100000 traces";
+    CHECK(pamc_trace_sampler_configure("traceidratio", "0.1") == NULL);
+    size_t sampled = sampled_of(100000);
+    CHECK(sampled > 9100 && sampled < 10900); /* 10000 +- 3 sigma (sigma = 95) */
+
+    current = "sampler parentbased_traceidratio";
+    CHECK(pamc_trace_sampler_configure("ParentBased_TraceIdRatio", "0.25") == NULL); /* case does not matter */
+    CHECK(strcmp(continued_flags(low_trace_in, out), "01") == 0);   /* the parent decides */
+    CHECK(strcmp(continued_flags("00-4bf92f3577b34da6a3ff000000000000-00f067aa0ba902b7-00", out), "00") == 0);
+    CHECK(strcmp(new_trace_flags(highest, out), "03") == 0);
+    CHECK(strcmp(new_trace_flags(half, out), "02") == 0);           /* 2^55 < 0.75 * 2^56 */
+    sampled = sampled_of(100000);
+    CHECK(sampled > 24350 && sampled < 25650); /* 25000 +- 3 sigma (sigma = 137) */
+
+    current = "sampler invalid values";
+    const char *warning = pamc_trace_sampler_configure("jaeger_remote", "0.1");
+    CHECK(warning != NULL && strstr(warning, "OTEL_TRACES_SAMPLER") != NULL && strstr(warning, "parentbased_always_on") != NULL);
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+    CHECK(strcmp(continued_flags(unsampled_in, out), "00") == 0);
+    CHECK(pamc_trace_sampler_configure("traceidratio ", NULL) != NULL);
+    static const char *const bad_ratios[] = {"abc", "1.5", "-0.1", "0,5", "1e-1", ".", "0.5x", " 0.5", "2"};
+    for (size_t i = 0; i < sizeof bad_ratios / sizeof bad_ratios[0]; i++) {
+        warning = pamc_trace_sampler_configure("parentbased_traceidratio", bad_ratios[i]);
+        CHECK(warning != NULL && strstr(warning, "OTEL_TRACES_SAMPLER_ARG") != NULL);
+        CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0); /* ratio 1.0 */
+    }
+    static const char *const good_ratios[] = {"1.0", "0.0", ".5", "1.", "0.000001", "01"};
+    for (size_t i = 0; i < sizeof good_ratios / sizeof good_ratios[0]; i++) {
+        CHECK(pamc_trace_sampler_configure("traceidratio", good_ratios[i]) == NULL);
+    }
+    CHECK(pamc_trace_sampler_configure("traceidratio", "") == NULL);   /* unset: 1.0 */
+    CHECK(strcmp(new_trace_flags(lowest, out), "03") == 0);
+
+    CHECK(pamc_trace_sampler_configure(NULL, NULL) == NULL);
+}
+
+static void test_access_log_targets(void)
+{
+    char *defaults[] = {"token", "access_token", "refresh_token", "id_token", "jwt", "code", "state", "password",
+                        "secret", "client_secret", "api_key", "apikey", "key", "signature", "sig",
+                        "x-amz-signature", "x-amz-security-token", "x-amz-credential"};
+    edge_strings names = {defaults, sizeof defaults / sizeof defaults[0]};
+    struct { const char *in, *out; } filtered[] = {
+        {"/reset?token=abc&page=2", "/reset?token=[FILTERED]&page=2"},
+        {"/cb?code=c1&state=s1", "/cb?code=[FILTERED]&state=[FILTERED]"},
+        {"/x?token=a&token=b", "/x?token=[FILTERED]&token=[FILTERED]"},
+        {"/x?token", "/x?token"},
+        {"/x?token=", "/x?token=[FILTERED]"},
+        {"/x?to%6Ben=abc", "/x?to%6Ben=[FILTERED]"},
+        {"/x?TOKEN=abc&Password=p", "/x?TOKEN=[FILTERED]&Password=[FILTERED]"},
+        {"/x?a=1;token=abc;b=2", "/x?a=1;token=[FILTERED];b=2"},
+        /* PHP splits on '&' only: the value of token is "abc;SECRETTAIL" */
+        {"/x?token=abc;SECRETTAIL&page=2", "/x?token=[FILTERED]&page=2"},
+        {"/x?a=1;b=2;token=c;d", "/x?a=1;b=2;token=[FILTERED];d"},
+        {"/x?a=1;", "/x?a=1;"},
+        {"/x?refresh_token=r&client_secret=s&id_token=i&jwt=j", "/x?refresh_token=[FILTERED]&client_secret=[FILTERED]&id_token=[FILTERED]&jwt=[FILTERED]"},
+        {"/f?X-Amz-Signature=s&X-Amz-Security-Token=t&X-Amz-Credential=c&X-Amz-Date=d",
+         "/f?X-Amz-Signature=[FILTERED]&X-Amz-Security-Token=[FILTERED]&X-Amz-Credential=[FILTERED]&X-Amz-Date=d"},
+        {"/b?sv=2024&sig=abc&api_key=k&apikey=k2&key=k3&keys=k4", "/b?sv=2024&sig=[FILTERED]&api_key=[FILTERED]&apikey=[FILTERED]&key=[FILTERED]&keys=k4"},
+        /* a '[' with no ']' is part of the name: api[key is $_GET['api_key'] */
+        {"/x?api[key=k&api[key]=v&api.key=w", "/x?api[key=[FILTERED]&api[key]=[FILTERED]&api.key=[FILTERED]"},
+        {"/x?access.token=t&access+token=u", "/x?access.token=[FILTERED]&access+token=[FILTERED]"},
+        {"/x?user[password]=p&user[name]=n", "/x?user[password]=[FILTERED]&user[name]=n"},
+        {"/x?user%5Bpassword%5D=p", "/x?user%5Bpassword%5D=[FILTERED]"},
+        {"/x?password[]=p", "/x?password[]=[FILTERED]"},
+        {"/x?user[access token]=t&a[b][Access.Token]=u", "/x?user[access token]=[FILTERED]&a[b][Access.Token]=[FILTERED]"},
+        {"/x?user[token=t", "/x?user[token=[FILTERED]"},
+        {"/x?tokens=a&mytoken=b&token_x=c", "/x?tokens=a&mytoken=b&token_x=c"},
+        {"/x?q=token%3Dabc", "/x?q=token%3Dabc"},
+        {"/x?&&token=a&", "/x?&&token=[FILTERED]&"},
+        {"/x?%=1&%zz=2&token=%", "/x?%=1&%zz=2&token=[FILTERED]"},
+        {"/x?+token=a&%20%20token=b&+access.token=c", "/x?+token=[FILTERED]&%20%20token=[FILTERED]&+access.token=[FILTERED]"},
+        {"/x?token%00x=a&%20user%00[q]=n&%20user[password]=p", "/x?token%00x=[FILTERED]&%20user%00[q]=n&%20user[password]=[FILTERED]"},
+        {"/x?user[%20password]=p&%00token=q", "/x?user[%20password]=p&%00token=q"},
+        {"/x?", "/x?"},
+        {"/plain", "/plain"},
+    };
+    for (size_t i = 0; i < sizeof filtered / sizeof filtered[0]; i++) {
+        edge_buf out = {0};
+        edge_redact_target(filtered[i].in, strlen(filtered[i].in), EDGE_QUERY_FILTER, &names, &out);
+        edge_buf_char(&out, '\0');
+        CHECK(!out.failed && strcmp(out.data, filtered[i].out) == 0);
+        if (out.data != NULL && strcmp(out.data, filtered[i].out) != 0) {
+            fprintf(stderr, "  %s -> %s\n", filtered[i].in, out.data);
+        }
+        edge_buf_free(&out);
+    }
+    /* a name longer than the decode buffer is filtered */
+    char longer[1200] = "/x?";
+    memset(longer + 3, 'a', 1000);
+    strcpy(longer + 1003, "=v&b=2");
+    edge_buf out = {0};
+    edge_redact_target(longer, strlen(longer), EDGE_QUERY_FILTER, &names, &out);
+    edge_buf_char(&out, '\0');
+    CHECK(strstr(out.data, "=[FILTERED]&b=2") != NULL);
+    edge_buf_free(&out);
+
+    const char *target = "/reset?token=abc&page=2";
+    edge_buf drop = {0}, raw = {0};
+    edge_redact_target(target, strlen(target), EDGE_QUERY_DROP, &names, &drop);
+    edge_redact_target(target, strlen(target), EDGE_QUERY_RAW, &names, &raw);
+    CHECK(drop.length == 6 && memcmp(drop.data, "/reset", 6) == 0);
+    CHECK(raw.length == strlen(target) && memcmp(raw.data, target, raw.length) == 0);
+    edge_buf_free(&drop);
+    edge_buf_free(&raw);
+
+    /* a configured list (normalized as edge_config.c does: lowercase, ' ', '.'
+     * and '[' as '_') */
+    char *custom[] = {"api_key", "session_id"};
+    edge_strings configured = {custom, 2};
+    struct { const char *in, *out; } listed[] = {
+        {"/x?session[id=S&session_id=T&Session.Id=U&session=V", "/x?session[id=[FILTERED]&session_id=[FILTERED]&Session.Id=[FILTERED]&session=V"},
+        {"/x?api[key=k&token=t", "/x?api[key=[FILTERED]&token=t"},
+    };
+    for (size_t i = 0; i < sizeof listed / sizeof listed[0]; i++) {
+        edge_buf out = {0};
+        edge_redact_target(listed[i].in, strlen(listed[i].in), EDGE_QUERY_FILTER, &configured, &out);
+        edge_buf_char(&out, '\0');
+        CHECK(!out.failed && strcmp(out.data, listed[i].out) == 0);
+        if (out.data != NULL && strcmp(out.data, listed[i].out) != 0) {
+            fprintf(stderr, "  %s -> %s\n", listed[i].in, out.data);
+        }
+        edge_buf_free(&out);
+    }
+
+    edge_strings none = {0};
+    edge_buf empty = {0};
+    edge_redact_target(target, strlen(target), EDGE_QUERY_FILTER, &none, &empty);
+    CHECK(empty.length == strlen(target) && memcmp(empty.data, target, empty.length) == 0);
+    edge_buf_free(&empty);
+}
+
 int main(void)
 {
     test_policy_requests();
@@ -1623,6 +2026,9 @@ int main(void)
     test_formatting();
     test_otlp();
     test_header_line_safe();
+    test_traceparent();
+    test_trace_sampler();
+    test_access_log_targets();
     fprintf(stderr, "edge_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

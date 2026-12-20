@@ -10,7 +10,7 @@ application's transaction through a savepoint and never break it.
 
 ## Start here
 
-Install PAM first (`curl -fsSL https://push-in.github.io/pam/install.sh | sh`), then
+Install PAM first (`curl -fsSL https://pamphp.com/install | sh`), then
 add the package to a Nimbus application (Nimbus 0.8.1 or later):
 
 ```bash

@@ -71,6 +71,21 @@ Um manifesto histórico válido também não pode provocar rollback silencioso: 
 binário compara SemVer antes de baixar o manifesto e rejeita versões anteriores.
 Downgrade de recuperação exige versão explícita e `--allow-downgrade`; a opção é
 inválida com `--check` ou seleção automática de latest.
+Sem versão na linha de comando, `pam self-update` e `--check` descobrem a última
+release pela API do GitHub (`PAM_RELEASE_API_URL`). Com `GH_TOKEN` ou
+`GITHUB_TOKEN` no ambiente (nessa ordem, como o `gh`; variável vazia conta como
+ausente), o token vai no header `Authorization`, mas só quando a API é
+`https://api.github.com`: um CI que exporta o token do GitHub e aponta
+`PAM_RELEASE_API_URL` para um espelho não o entrega ao espelho. Para um espelho
+que pede autenticação, use `PAM_RELEASE_API_TOKEN`, que vai para a API
+configurada, seja qual for o host. O token segue por um arquivo `0600` passado
+ao curl, nunca no argv, e não aparece em saída nem erro. Sem token, a API do
+GitHub aceita 60 consultas por hora por IP. Se a API falha
+ou responde 403/429, o CLI lê o redirect de `https://github.com/push-in/pam/releases/latest`
+(`PAM_RELEASE_LATEST_URL`) para `/releases/tag/vX.Y.Z`, sem segui-lo. A tag
+descoberta é só candidata: a release ainda passa pelo manifesto assinado. Se os
+dois caminhos falham, o erro é `PAM-E009`, e o Fix diz se foi limite de taxa,
+sugere o token e o comando com versão explícita, `pam self-update vX.Y.Z`.
 `pam self-update --check` também verifica o manifesto assinado completo do alvo
 antes de anunciar uma versão mais nova; ausência do asset, chave incorreta,
 assinatura inválida, alvo divergente ou pacote acima do limite tornam o check uma
@@ -207,6 +222,18 @@ segunda instância sai com `PAM-E008` em vez de dividir as conexões com a prime
 `PAM_WORKERS=N` e `pam start`, que antes dava `PAM-E004` para a porta ocupada. Pare a
 instância antiga antes, ou veja quem escuta a porta com `ss -ltnp 'sport = :8080'`.
 
+Duas instâncias disparadas no mesmo instante (duas units no boot, um deploy que roda
+duas vezes) também não dividem a porta: antes do `bind` de conferência, o Pam pega um
+lock do endereço, e a que não consegue sai com `PAM-E008`. O lock vale para o mesmo
+usuário, o único que o kernel deixa entrar no grupo do `SO_REUSEPORT`, e some com o
+processo, mesmo num `kill -9`. Uma instância sem `PAM_WORKERS` pega o mesmo lock antes do
+`bind` (sem ele, os dois `listen()` podiam falhar juntos e nenhuma servir) e o solta com o
+listener quando começa o drain (o `SIGTERM` é atendido assim que o handler PHP em curso
+volta), então uma instância nova sobe enquanto a antiga fecha as conexões que ainda tem. No Linux é um socket Unix abstrato
+(`@pam/listen/<uid>/<host>:<porta>`, visível em `ss -xlp`), por namespace de rede como
+o próprio `SO_REUSEPORT`; no macOS, um `flock` num arquivo do diretório temporário do
+usuário.
+
 O Pam trata de forma genérica o que não pode atravessar o `fork`:
 
 - **Conexões e pipes abertos no boot:** depois dos hooks `beforeFork`, o Pam
@@ -273,11 +300,18 @@ O `pushinbr/pam-octane` registra o `beforeFork` que fecha as conexões de banco
 
 O Pam volta sozinho ao fork pré-boot, com uma linha
 `pam: post-boot zygote disabled (<motivo>); falling back to pre-boot forking`,
-quando o boot da aplicação falha ou sai com status diferente de zero, quando o
-script não inicia um servidor HTTP, quando um hook `beforeFork` lança exceção,
+quando o script não inicia um servidor HTTP, quando um hook `beforeFork` lança exceção,
 quando o processo tem mais de uma thread depois do boot, quando o boot deixou
 conexões ou pipes abertos sem `PAM_PREFORK_BOOT=app` e quando há pools de
 runtime (`--pool`), que inicializam um runtime por pool.
+
+Um boot que lança exceção, tem erro fatal ou sai com status diferente de zero
+é erro da aplicação, e não motivo de fallback: o erro aparece uma vez, e o
+`pam start` para com o código 70 (`PAM-E004 ... the application failed while
+booting`), sem bootar a aplicação de novo em cada worker. Num `SIGHUP`, a
+geração em uso continua atendendo. Uma aplicação que só consegue bootar dentro
+de um worker (que depende de `PAM_WORKER_ID` no boot, por exemplo) usa
+`PAM_PREFORK_BOOT=engine`.
 
 Medido (build release, Laravel 12 + Octane, MySQL 8.4 e Redis 7 em containers,
 Intel Core Ultra 9 185H):
@@ -334,7 +368,10 @@ workers que não recebem tráfego público: eles executam tarefas
 (`Octane::concurrently()`, dispatch de tasks) e recebem um tick por segundo
 (`Octane::tick()`, intervalos do cache `octane`). Escutam apenas num endereço de
 loopback privado, autenticado por um token aleatório por servidor, e são
-reciclados, recarregados e reiniciados como os workers HTTP. Uma nova tarefa vai
+reciclados, recarregados e reiniciados como os workers HTTP. O master segura a
+porta desse endereço, e a de cada `--pool`, do boot até o fim do servidor, inclusive
+enquanto o único worker do endereço espera o restart: outro usuário da máquina não
+consegue ocupá-la para receber o token e as tarefas. Uma nova tarefa vai
 primeiro para um task worker ocioso. O padrão é 0: sem a opção não existe
 processo, timer nem conexão extra.
 
@@ -604,6 +641,31 @@ o label e injetar outra série no scrape do control plane.
 Logs HTTP são JSON em stderr quando `accessLog` está ativo; erros 5xx continuam
 sendo registrados mesmo com ele desligado. Em tráfego alto, configure
 `accessLogSampleRate` (por exemplo, `100`) e use `/metrics` para a visão agregada.
+
+O `target` do log não leva valores de parâmetros sensíveis da query string.
+Por padrão, o valor de `token`, `access_token`, `refresh_token`, `id_token`,
+`jwt`, `code`, `state`, `password`, `secret`, `client_secret`, `api_key`,
+`apikey`, `key`, `signature`, `sig`, `X-Amz-Signature`, `X-Amz-Security-Token` e
+`X-Amz-Credential` sai como `[FILTERED]`: `GET /reset?token=abc&page=2`
+vira `"target":"/reset?token=[FILTERED]&page=2"`. O nome é comparado como o PHP
+o lê: sem diferenciar maiúsculas e minúsculas, depois do percent-decoding
+(`to%6Ben`), sem os espaços do início, até um byte NUL, com `.` e espaço no
+lugar de `_`, em cada chave de um nome de array (`user[password]`) e com um `[`
+sem `]` lido como `_` (`api[key` é `$_GET['api_key']`). Como no PHP, só `&` separa
+parâmetros: em `token=abc;resto`, o valor inteiro sai filtrado. Um `nome=valor`
+depois de `;` dentro de um parâmetro também é filtrado, para quem lê o log
+separando em `;`. `accessLogRedactQuery` controla isso:
+
+- uma lista de nomes (`['token', 'session_id']`) substitui a lista padrão (cada
+  nome é comparado sem diferenciar maiúsculas e minúsculas, com `.`, espaço e
+  `[` lidos como `_`);
+- `true` grava só o caminho, sem a query;
+- `false` grava a query como chegou (o comportamento até a 2.2.39).
+
+O filtro vale para o access log. O evento `RequestStart` dos diagnósticos, que o
+`PAM_TRACE=1` grava no stderr, leva o alvo como chegou, com a query inteira:
+ligue o `PAM_TRACE` só para depurar, e não em produção com tráfego real.
+
 `Telemetry::log()` permanece explícito. O supervisor da máquina ou do container
 deve coletar os logs e reiniciar o master caso ele próprio falhe.
 
@@ -625,6 +687,15 @@ cada resposta; habilite quando a correlação distribuída for necessária. Um
 um span ID servidor distinto. Valores malformados, em maiúsculas, com IDs
 zerados ou versões desconhecidas não são continuados, evitando representar o
 cliente e o servidor como o mesmo span.
+
+Trace IDs novos e span IDs vêm de `getrandom(2)` a cada request, sem relógio, PID
+ou contador, e um trace novo sai com o flag aleatório da W3C Trace Context nível 2
+(`02`) e o de amostrado (`01`) quando o sampler o escolhe: `03` com o sampler
+padrão. Por isso a amostragem por razão no trace ID
+(`OTEL_TRACES_SAMPLER=traceidratio`, o `probabilistic_sampler` do Collector)
+recebe a taxa configurada, e réplicas com o mesmo PID não geram o mesmo trace.
+Se o sistema não tiver bytes aleatórios, a request sai sem `traceparent` gerado
+e o runtime avisa uma vez no stderr.
 
 ### Exportação OTLP/HTTP JSON
 
@@ -650,10 +721,46 @@ nunca segura uma resposta nem faz a memória crescer sem limite. Erros de rede e
 429/502/503/504 recebem até três tentativas curtas. HTTP sem TLS só é permitido
 para `localhost` e endereços loopback; endpoints remotos exigem HTTPS.
 
-O runtime ainda não faz amostragem na origem: `OTEL_TRACES_SAMPLER` e
-`OTEL_TRACES_SAMPLER_ARG` são ignorados, todo span de servidor é exportado e o
-`traceparent` entregue ao PHP sai marcado como amostrado. Para reduzir o
-volume, amostre no collector.
+#### Amostragem na origem
+
+O runtime lê `OTEL_TRACES_SAMPLER` e `OTEL_TRACES_SAMPLER_ARG`, com os nomes e
+as regras dos samplers do SDK do OpenTelemetry. A decisão vale para a request
+inteira: ela define o flag de amostrado do `traceparent` que o PHP recebe
+(`$_SERVER['PAM_TRACEPARENT']` e o cabeçalho com `telemetryHeaders`) e decide se
+o span de servidor é exportado. O SDK no PHP com um sampler `parentbased_*`
+segue esse flag, então os spans da aplicação acompanham os do PAM.
+
+| `OTEL_TRACES_SAMPLER` | Trace novo | `traceparent` de entrada válido |
+| --- | --- | --- |
+| `parentbased_always_on` (padrão) | amostrado | segue o flag do pai |
+| `parentbased_always_off` | não amostrado | segue o flag do pai |
+| `parentbased_traceidratio` | pela razão | segue o flag do pai |
+| `always_on` | amostrado | amostrado |
+| `always_off` | não amostrado | não amostrado |
+| `traceidratio` | pela razão | pela razão, ignorando o pai |
+
+A razão é `OTEL_TRACES_SAMPLER_ARG`, de `0` a `1` (padrão `1`). Um trace é
+amostrado quando os 56 bits baixos do trace ID são pelo menos
+`(1 - razão) × 2^56`, o limiar do `TraceIdRatioBased` da especificação: com
+`0.1`, cerca de 10% dos traces novos. Prefira `parentbased_traceidratio`, que
+respeita a decisão de quem chamou e mantém o trace inteiro, em vez de
+`traceidratio`, cujo cálculo no SDK do PHP não é o mesmo.
+
+```bash
+OTEL_TRACES_SAMPLER=parentbased_traceidratio \
+OTEL_TRACES_SAMPLER_ARG=0.1 \
+OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example \
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/json \
+pam server.php
+```
+
+As variáveis são lidas uma vez, na partida, e valem para todos os workers. O
+nome do sampler não diferencia maiúsculas. Um nome desconhecido (por exemplo
+`jaeger_remote`) ou uma razão inválida não impedem a partida: o runtime escreve
+o evento `otel_traces_sampler_invalid` no stderr e usa o padrão da
+especificação (`parentbased_always_on`, ou a razão `1`). Um trace não amostrado
+continua com IDs e `traceparent`; ele só não é exportado. Flags reservados de um
+`traceparent` de entrada não são repassados.
 
 O payload inclui somente método, status e o template de rota validado. URL
 concreta, query string e request ID não são exportados. Headers do collector

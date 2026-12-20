@@ -147,14 +147,14 @@ PHP;
             $next = match ($toolchain['source']) {
                 'cache' => '`pam composer` updates it with `composer self-update`',
                 'PATH' => '`pam composer` passes it over for a verified copy',
-                default => 'update it, or unset PAM_COMPOSER',
+                default => 'update it (`' . ComposerCommand::selfUpdateCommand($toolchain['version']) . '`), or unset PAM_COMPOSER',
             };
             $io->line($io->status('warn', sprintf(
                 '[PAM-W%03d] Composer toolchain: %s (%s) is below %s, which fixes security advisories; %s',
                 ComposerCommand::WARNING_OUTDATED,
                 $version,
                 $where,
-                ComposerCommand::floorFor($toolchain['version']),
+                ComposerCommand::FLOOR,
                 $next,
             )));
         }

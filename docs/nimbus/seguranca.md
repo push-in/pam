@@ -50,11 +50,15 @@ As origens são explícitas; a lista não pode ser vazia.
 
 ## Cabeçalhos de segurança
 
-`SecurityHeadersMiddleware` aplica cabeçalhos conservadores de navegador (o template web registra por padrão):
+`SecurityHeadersMiddleware` aplica cabeçalhos conservadores de navegador. A `Content-Security-Policy` só sai quando você passa uma; `DEFAULT_CSP` aceita scripts, estilos e destinos de formulário só da própria origem, e bloqueia frames e plugins. O template web e o skeleton registram assim:
 
 ```php
-$app->middleware(new Nimbus\Middleware\SecurityHeadersMiddleware());
+use Nimbus\Middleware\SecurityHeadersMiddleware;
+
+$app->middleware(new SecurityHeadersMiddleware(contentSecurityPolicy: SecurityHeadersMiddleware::DEFAULT_CSP));
 ```
+
+Com essa política, `<script>`, `<style>` e atributos `style=`/`on*=` dentro das views não rodam. Ponha CSS e JavaScript em arquivos servidos pela aplicação, como o `resources/css/app.css` que o template web serve em `/app.css`.
 
 ## Limites e prazos
 

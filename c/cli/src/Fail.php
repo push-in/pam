@@ -18,6 +18,7 @@ final class Fail extends \RuntimeException
     public const DOCTOR = 6;
     public const RUNTIME = 7;
     public const SERVER = 8;
+    public const NETWORK = 9;
 
     private const REMEDIATION = [
         self::SCRIPT_UNAVAILABLE => 'check that the path exists and points to the intended file',
@@ -28,6 +29,7 @@ final class Fail extends \RuntimeException
         self::DOCTOR => 'run `pam doctor --fix`, then repeat `pam doctor`',
         self::RUNTIME => 'run `pam doctor` and inspect the PHP runtime diagnostics',
         self::SERVER => 'inspect the server configuration and retry after `pam doctor`',
+        self::NETWORK => 'check the network connection and proxy settings, then retry',
     ];
 
     /** @param ?string $fix Remediation for this failure in place of the kind's generic one. */

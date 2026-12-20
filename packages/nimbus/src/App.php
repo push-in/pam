@@ -73,6 +73,14 @@ final class App implements ApplicationInterface
     /** @var list<class-string> */
     private array $commands = [];
 
+    /**
+     * Providers registered by package discovery, by class, until the application
+     * registers the same class itself.
+     *
+     * @var array<class-string, ServiceProviderInterface>
+     */
+    private array $discoveredProviders = [];
+
     public function __construct(bool $discoverPackages = true, ?Container $container = null)
     {
         $this->container = $container ?? new Container();
@@ -118,7 +126,9 @@ final class App implements ApplicationInterface
             $root = getcwd();
             if (is_string($root)) {
                 foreach (PackageDiscovery::providers($root) as $providerClass) {
-                    $this->provider(new $providerClass());
+                    $provider = new $providerClass();
+                    $this->provider($provider);
+                    $this->discoveredProviders[$providerClass] = $provider;
                 }
             }
         }
@@ -291,9 +301,24 @@ final class App implements ApplicationInterface
         return $this;
     }
 
+    /**
+     * Registers a service provider; it boots with the application.
+     *
+     * A provider of a class that package discovery already registered replaces the
+     * discovered one, as Laravel's `dont-discover` would: its `register()` runs after
+     * the discovered one (so its bindings win) and only it boots, in this position.
+     */
     public function provider(ServiceProviderInterface $provider): self
     {
         $this->assertMutable();
+        $discovered = $this->discoveredProviders[$provider::class] ?? null;
+        if ($discovered !== null && $discovered !== $provider) {
+            unset($this->discoveredProviders[$provider::class]);
+            $this->providers = array_values(array_filter(
+                $this->providers,
+                static fn (ServiceProviderInterface $registered): bool => $registered !== $discovered,
+            ));
+        }
         $provider->register($this);
         $this->providers[] = $provider;
         return $this;
@@ -366,7 +391,10 @@ final class App implements ApplicationInterface
             if (!class_exists($command) || !is_subclass_of($command, \Symfony\Component\Console\Command\Command::class)) {
                 throw new \InvalidArgumentException("{$command} is not a console command class.");
             }
-            $this->commands[] = $command;
+            // A provider registered twice (discovered, then explicit) lists its commands once.
+            if (!in_array($command, $this->commands, true)) {
+                $this->commands[] = $command;
+            }
         }
         return $this;
     }

@@ -31,15 +31,16 @@ final class Composer implements Command
     private const MAX_INSTALLER_BYTES = 1048576;
 
     /**
-     * The oldest Composer the CLI runs without a warning: 2.11.4 and, on the 2.2
-     * LTS line, 2.2.34, the current releases (2026-12-09). 2.11.4 fixes 11
-     * security issues (GHSA-9hpw-685q-356f among them), 2.2.34 ten of them;
-     * older releases also miss earlier fixes such as GHSA-374h-4mh9-7rpm (2.11.3,
-     * 2.2.33) and CVE-2026-84361 (2.10.3, 2.2.30). Ubuntu's composer 2.9.5 is
-     * affected by eight advisories that Packagist lists (push-in/pam-team#371).
+     * The oldest Composer the CLI runs without a warning: 2.11.4, the current
+     * release (2026-12-09). It fixes 11 security issues (GHSA-9hpw-685q-356f
+     * among them); older releases also miss earlier fixes such as
+     * GHSA-374h-4mh9-7rpm (2.11.3) and CVE-2026-84361 (2.10.3). Ubuntu's
+     * composer 2.9.5 is affected by eight advisories that Packagist lists
+     * (push-in/pam-team#371). The 2.2 LTS line has no floor of its own: it
+     * exists for PHP < 7.2.5, its support ends on 2026-12-31, and PAM runs
+     * PHP 8.5 (push-in/pam-team#503).
      */
     public const FLOOR = '2.11.4';
-    public const LTS_FLOOR = '2.2.34';
 
     public const WARNING_OUTDATED = 3;
 
@@ -88,8 +89,8 @@ final class Composer implements Command
             if ($version !== null && self::belowFloor($version)) {
                 $io->warn(
                     self::WARNING_OUTDATED,
-                    'PAM_COMPOSER ' . $override . ' is ' . self::describe($version) . ', below ' . self::floorFor($version) . ', which fixes security advisories',
-                    'update it with `composer self-update`, or unset PAM_COMPOSER and let `pam composer` use a verified copy',
+                    'PAM_COMPOSER ' . $override . ' is ' . self::describe($version) . ', below ' . self::FLOOR . ', which fixes security advisories',
+                    'update it with `' . self::selfUpdateCommand($version) . '`, or unset PAM_COMPOSER and let `pam composer` use a verified copy',
                 );
             }
             return $override;
@@ -116,15 +117,15 @@ final class Composer implements Command
         } catch (\Pam\Cli\Fail $error) {
             $io->warn(
                 self::WARNING_OUTDATED,
-                "running {$candidate} (" . self::describe($version) . ', below ' . self::floorFor($version) . '): a verified Composer could not be downloaded (' . $error->getMessage() . ')',
-                'update that Composer, or run `pam composer` again online',
+                "running {$candidate} (" . self::describe($version) . ', below ' . self::FLOOR . '): a verified Composer could not be downloaded (' . $error->getMessage() . ')',
+                'update that Composer (`' . self::selfUpdateCommand($version) . '`), or run `pam composer` again online',
             );
             return $candidate;
         }
         $io->warn(
             self::WARNING_OUTDATED,
-            "passed over {$candidate} (" . self::describe($version) . ', below ' . self::floorFor($version) . ") for the verified Composer in {$cached}",
-            "update that Composer, or set PAM_COMPOSER={$candidate} to run it anyway",
+            "passed over {$candidate} (" . self::describe($version) . ', below ' . self::FLOOR . ") for the verified Composer in {$cached}",
+            'update that Composer (`' . self::selfUpdateCommand($version) . "`), or set PAM_COMPOSER={$candidate} to run it anyway",
         );
         return $cached;
     }
@@ -156,16 +157,26 @@ final class Composer implements Command
         return ['source' => 'none', 'path' => null, 'version' => null, 'status' => 'missing'];
     }
 
-    /** The release floor of $version's line: the 2.2 LTS has its own. */
-    public static function floorFor(?string $version): string
-    {
-        return $version !== null && str_starts_with($version, '2.2.') ? self::LTS_FLOOR : self::FLOOR;
-    }
-
-    /** Below the floor of its line; an unknown version counts as below. */
+    /** Below the release floor; an unknown version counts as below. */
     public static function belowFloor(?string $version): bool
     {
-        return $version === null || version_compare($version, self::floorFor($version), '<');
+        return $version === null || version_compare($version, self::FLOOR, '<');
+    }
+
+    /**
+     * The update that reaches the floor. Before 2.3, a plain `self-update`
+     * keeps a channel stored in COMPOSER_HOME/update-channel (`2.2` after an
+     * install or update with `--2.2`, or `1`): `--2` moves to the current 2.x
+     * release and stores that channel.
+     */
+    public static function selfUpdateCommand(?string $version): string
+    {
+        return 'composer self-update' . (self::oldLine($version) ? ' --2' : '');
+    }
+
+    private static function oldLine(?string $version): bool
+    {
+        return $version !== null && version_compare($version, '2.3.0-dev', '<');
     }
 
     /** The version `composer --version` reports, or null when it does not answer. */
@@ -217,12 +228,13 @@ final class Composer implements Command
     /** `composer self-update` on the cached copy; offline, the old copy runs with PAM-W003. */
     private static function selfUpdate(Io $io, string $cached, ?string $version): void
     {
-        $io->errLine('Pam is updating ' . self::describe($version) . ' in ' . $cached . ' to ' . self::FLOOR . ' or later (security fixes) with `composer self-update`...');
+        $io->errLine('Pam is updating ' . self::describe($version) . ' in ' . $cached . ' to ' . self::FLOOR . ' or later (security fixes) with `' . self::selfUpdateCommand($version) . '`...');
         try {
             // Composer reports the update on its stdout, which belongs to the
             // command the user asked for (`pam composer show --format=json`
             // piped to a file): its lines go to stderr, as PAM's own.
-            $update = Proc::capture([Executable::path(), $cached, 'self-update', '--no-interaction', '--no-ansi'], null, self::environment());
+            $channel = self::oldLine($version) ? ['--2'] : [];
+            $update = Proc::capture([Executable::path(), $cached, 'self-update', ...$channel, '--no-interaction', '--no-ansi'], null, self::environment());
             $status = $update['code'];
             $io->err($update['stdout'] . $update['stderr']);
         } catch (\RuntimeException $error) {
@@ -233,7 +245,7 @@ final class Composer implements Command
         if (self::belowFloor($updated)) {
             $io->warn(
                 self::WARNING_OUTDATED,
-                'running ' . self::describe($updated) . " from {$cached}, below " . self::floorFor($updated) . ': `composer self-update` did not update it',
+                'running ' . self::describe($updated) . " from {$cached}, below " . self::FLOOR . ': `composer self-update` did not update it',
                 'run `pam composer self-update` once online, or delete ' . $cached . ' to download a verified copy',
             );
         }
