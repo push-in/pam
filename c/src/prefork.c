@@ -424,12 +424,93 @@ static void describe_socket(int fd, char *out, size_t size)
     }
 }
 
+/*
+ * What names a socket that fstat() leaves anonymous. macOS gives a TCP or UDP
+ * socket st_dev = st_ino = 0 (XNU's soo_stat() zeroes the stat, only AF_UNIX
+ * gets an inode), so there a socket the boot opened on an fd number it closed
+ * would pass for the one the process had before. Its family, type and
+ * addresses name it instead: a socket whose family or type changed, or that
+ * now has a local or peer address it did not have (or another one), is not
+ * the same. What can no longer be read (the address of a connection the peer
+ * reset, and with it the family Darwin's SO_DOMAIN derives from that address)
+ * is no change: that is still the same, dead, socket.
+ */
+typedef struct {
+    int family; /* -1: unknown */
+    int type;   /* -1: unknown */
+    socklen_t local_length; /* 0: none (getsockname failed) */
+    socklen_t peer_length;  /* 0: none (not connected) */
+    struct sockaddr_storage local;
+    struct sockaddr_storage peer;
+} socket_identity;
+
+static bool anonymous_socket(const struct stat *info)
+{
+    return S_ISSOCK(info->st_mode) && info->st_ino == 0;
+}
+
+static socklen_t socket_name(int fd, bool peer, struct sockaddr_storage *out)
+{
+    socklen_t length = sizeof *out;
+    memset(out, 0, sizeof *out);
+    int rc = peer ? getpeername(fd, (struct sockaddr *) out, &length) : getsockname(fd, (struct sockaddr *) out, &length);
+    return rc == 0 && length <= sizeof *out ? length : 0;
+}
+
+static void read_socket_identity(int fd, socket_identity *out)
+{
+    out->family = socket_option(fd, SO_DOMAIN);
+    out->type = socket_option(fd, SO_TYPE);
+    out->local_length = socket_name(fd, false, &out->local);
+    out->peer_length = socket_name(fd, true, &out->peer);
+}
+
+static bool same_address(socklen_t before_length, const struct sockaddr_storage *before, socklen_t now_length,
+                         const struct sockaddr_storage *now)
+{
+    return now_length == 0 || (before_length == now_length && memcmp(before, now, now_length) == 0);
+}
+
+static bool same_option(int before, int now)
+{
+    return now < 0 || before == now;
+}
+
+/* `now` is the socket `before` was (see socket_identity). */
+static bool same_socket(const socket_identity *before, const socket_identity *now)
+{
+    return same_option(before->family, now->family) && same_option(before->type, now->type)
+        && same_address(before->local_length, &before->local, now->local_length, &now->local)
+        && same_address(before->peer_length, &before->peer, now->peer_length, &now->peer);
+}
+
+/* Descriptor `fd` (`info`) and descriptor `other` (`other_info`) are the same
+ * file: by device and inode, and an anonymous socket by its identity too. */
+static bool same_file(int fd, const struct stat *info, int other, const struct stat *other_info)
+{
+    if (info->st_dev != other_info->st_dev || info->st_ino != other_info->st_ino
+        || anonymous_socket(info) != anonymous_socket(other_info)) {
+        return false;
+    }
+    if (!anonymous_socket(info)) {
+        return true;
+    }
+    socket_identity mine;
+    socket_identity theirs;
+    read_socket_identity(fd, &mine);
+    read_socket_identity(other, &theirs);
+    return same_socket(&theirs, &mine) && same_socket(&mine, &theirs);
+}
+
 /* The descriptors open before the application booted, by file (an fd number
- * the boot closed and reused names another file). */
+ * the boot closed and reused names another file), and an anonymous socket by
+ * its identity. */
 typedef struct {
     int fd;
     dev_t device;
     ino_t inode;
+    bool anonymous_socket;
+    socket_identity socket;
 } open_file;
 
 static open_file boot_snapshot[1024];
@@ -443,8 +524,14 @@ void pamc_fork_snapshot_boot(void)
     boot_snapshot_count = 0;
     for (size_t i = 0; i < found; i++) {
         struct stat info;
-        if (fstat(fds[i], &info) == 0) {
-            boot_snapshot[boot_snapshot_count++] = (open_file){fds[i], info.st_dev, info.st_ino};
+        if (fstat(fds[i], &info) != 0) {
+            continue;
+        }
+        open_file *entry = &boot_snapshot[boot_snapshot_count++];
+        *entry = (open_file){.fd = fds[i], .device = info.st_dev, .inode = info.st_ino,
+                             .anonymous_socket = anonymous_socket(&info)};
+        if (entry->anonymous_socket) {
+            read_socket_identity(fds[i], &entry->socket);
         }
     }
     boot_snapshot_taken = true;
@@ -457,10 +544,17 @@ static bool opened_by_boot(int fd, const struct stat *info)
         return false;
     }
     for (size_t i = 0; i < boot_snapshot_count; i++) {
-        if (boot_snapshot[i].fd == fd && boot_snapshot[i].device == info->st_dev
-            && boot_snapshot[i].inode == info->st_ino) {
+        const open_file *entry = &boot_snapshot[i];
+        if (entry->fd != fd || entry->device != info->st_dev || entry->inode != info->st_ino
+            || entry->anonymous_socket != anonymous_socket(info)) {
+            continue;
+        }
+        if (!entry->anonymous_socket) {
             return false;
         }
+        socket_identity now;
+        read_socket_identity(fd, &now);
+        return !same_socket(&entry->socket, &now);
     }
     return true;
 }
@@ -468,11 +562,11 @@ static bool opened_by_boot(int fd, const struct stat *info)
 /* The file behind stdin, stdout or stderr: a copy (php://stderr opened at
  * boot is a dup of fd 2, a pipe under Docker or a socket under journald) is
  * the process output every worker shares on purpose, not a connection. */
-static bool is_standard_stream(const struct stat *info)
+static bool is_standard_stream(int fd, const struct stat *info)
 {
-    for (int fd = 0; fd <= 2; fd++) {
+    for (int standard_fd = 0; standard_fd <= 2; standard_fd++) {
         struct stat standard;
-        if (fstat(fd, &standard) == 0 && standard.st_dev == info->st_dev && standard.st_ino == info->st_ino) {
+        if (fstat(standard_fd, &standard) == 0 && same_file(fd, info, standard_fd, &standard)) {
             return true;
         }
     }
@@ -490,7 +584,7 @@ static bool is_terminal(int fd, const struct stat *info)
 /* What workers must not share: a connected socket, a pipe or a terminal. */
 static bool shared_connection(int fd, const struct stat *info, char *out, size_t size)
 {
-    if (is_standard_stream(info)) {
+    if (is_standard_stream(fd, info)) {
         return false;
     }
     char address[200];
@@ -602,7 +696,7 @@ void pamc_fork_disconnect_sockets(int keep)
     for (size_t i = 0; i < found; i++) {
         int fd = fds[i];
         struct stat info;
-        if (fd == keep || fstat(fd, &info) != 0 || is_standard_stream(&info)) {
+        if (fd == keep || fstat(fd, &info) != 0 || is_standard_stream(fd, &info)) {
             continue;
         }
         bool terminal = is_terminal(fd, &info);

@@ -642,6 +642,39 @@ if (getenv('PAM_TEST_FORK') === '1') {
     if ($bootSocket === null && is_string($bootSocketPort) && $bootSocketPort !== '') {
         $bootSocket = stream_socket_client("tcp://127.0.0.1:{$bootSocketPort}", $errorCode, $errorMessage, 2.0);
     }
+    // PAM_TEST_BOOT_REUSE_FD=N: the boot closes the descriptor N the process
+    // inherited and its connection takes that number (dup2 through FFI, with
+    // ffi.enable=1), as a client that reconnects on a recycled fd does. The
+    // workers write into N itself, through FFI too.
+    $reuseFd = getenv('PAM_TEST_BOOT_REUSE_FD');
+    $reused = 'none';
+    $libc = null;
+    if ($bootSocket !== null && is_string($reuseFd) && $reuseFd !== '') {
+        $reused = 'unsupported';
+        try {
+            $libc = \FFI::cdef(
+                'int dup2(int, int); int getpeername(int, void *, unsigned int *); long write(int, const char *, unsigned long);',
+            );
+        } catch (\Throwable) {
+            // no FFI in this PHP, or ffi.enable is off
+        }
+        // The descriptor of $bootSocket: the one whose peer port is the boot
+        // peer's (sockaddr_in and sockaddr_in6 keep the port at bytes 2-3).
+        for ($fd = 3; $libc !== null && $fd < 1024; $fd++) {
+            $address = $libc->new('char[128]');
+            $length = $libc->new('unsigned int');
+            $length->cdata = 128;
+            if ($fd !== (int) $reuseFd && $libc->getpeername($fd, \FFI::addr($address), \FFI::addr($length)) === 0
+                && $length->cdata >= 4 && unpack('n', \FFI::string($address, 4), 2)[1] === (int) $bootSocketPort) {
+                $reused = $libc->dup2($fd, (int) $reuseFd) === (int) $reuseFd ? 'reused' : 'failed';
+                break;
+            }
+        }
+        if ($reused === 'reused') {
+            fclose($bootSocket); // only N holds the boot's connection now
+            $bootSocket = null;
+        }
+    }
     $bootFile = fopen(__FILE__, 'rb');
     // Unbuffered: every fread() uses the kernel file offset.
     stream_set_read_buffer($bootFile, 0);
@@ -703,7 +736,7 @@ if (getenv('PAM_TEST_FORK') === '1') {
             usleep(10_000);
         }
     }
-    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile, $bootPipes, $bootPipeSupported, $bootListener): Response {
+    $app->get('/fork', static function (Request $request, Response $response) use ($bootPid, $bootSocket, $bootFile, $bootPipes, $bootPipeSupported, $bootListener, $reuseFd, $reused, $libc): Response {
         $offset = ftell($bootFile);
         $chunk = fread($bootFile, 5);
         $written = $bootSocket === null ? null : @fwrite($bootSocket, "ping\n");
@@ -713,6 +746,11 @@ if (getenv('PAM_TEST_FORK') === '1') {
             $token = bin2hex(random_bytes(8));
             $line = @fwrite($bootPipes[0], "{$token}\n") ? fgets($bootPipes[1]) : false;
             $pipe = $line === false ? 'closed' : (rtrim($line) === $token ? 'echoed' : 'crossed');
+        }
+        // The descriptor the boot reused: written into, or not connected (a
+        // fresh socket in its place) once it was closed before the fork.
+        if ($reused === 'reused') {
+            $reused = $libc->write((int) $reuseFd, "ping\n", 5) === 5 ? 'written' : 'failed';
         }
         $listener = $bootListener === null ? null : (int) substr((string) strrchr((string) stream_socket_get_name($bootListener, false), ':'), 1);
         return $response->json([
@@ -731,6 +769,7 @@ if (getenv('PAM_TEST_FORK') === '1') {
             'socket' => $written === null ? 'none' : ($written === false || $written === 0 ? 'failed' : 'written'),
             'pipe' => $pipe,
             'listener' => $listener,
+            'reused' => $reused,
         ]);
     });
 }
