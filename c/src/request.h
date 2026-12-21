@@ -242,6 +242,8 @@ struct jnode;
  * thread with the JSON result PHP expects.
  */
 void pamc_ops_start(pamc_request *request, int kind, const struct jnode *operation, uint64_t timeout_ms);
+/* SIGTERM -> SIGKILL grace a process operation asked for (ops_process.c). */
+uint64_t pamc_ops_process_grace_ms(const struct jnode *operation);
 void pamc_ops_cancel(pamc_request *request);
 void pamc_request_resume_json(pamc_request *request, const char *json);
 /* Per-request slot for ops.c. */

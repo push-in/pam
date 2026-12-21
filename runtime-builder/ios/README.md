@@ -17,5 +17,19 @@ builder declares the `mmap(MAP_ANON)` model iOS supports and fails if a slice
 lacks it, lacks the file cache or carries JIT. The host enables OPcache with a
 persistent file cache in `Library/Caches`.
 
+PCRE2 is not the `ext/pcre/pcre2lib` copy inside php-src, which lags PCRE2's
+security releases (PHP 8.5.14 and 8.4.29 bundle 10.44). Every slice (iOS,
+tvOS and the macOS engine) builds the PCRE2 pinned in
+`c/tools/build-static-php.sh` (`PCRE2_VERSION`, checked by SHA-256) with
+`c/tools/build-pcre2.sh static`, the same build as the Android runtime's:
+the 8-bit library, Unicode on, no JIT and hidden symbols. PHP is configured
+`--with-external-pcre` against it, and the build fails if configure falls back
+to the bundled copy or turns the PCRE JIT on. The iOS and tvOS `libphp.a` take
+PCRE2's objects in, so `PamPhp.xcframework` stays one library (the build
+fails if it still holds a `pcre2lib` object), and `pcre2.h` sits next to
+`ext/pcre/php_pcre.h`, which includes it. The macOS `libphp.dylib` links it
+statically, and the build then runs `runtime-builder/smoke/pcre.php` in it:
+`PCRE_VERSION` must be the pin and the usual `preg_*` behaviour must hold.
+
 The runtime has no CLI, network stack or dynamic extensions. Platform services
 remain implemented by PAM Native modules. Xcode with its command-line tools (clang) is required.

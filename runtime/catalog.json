@@ -2,13 +2,13 @@
     "schemaVersion": 1,
     "default": "8.5",
     "channels": {
-        "8.4": "8.4.29-r1",
-        "8.5": "8.5.14-r1"
+        "8.4": "8.4.29-r2",
+        "8.5": "8.5.14-r2"
     },
     "releases": {
-        "8.4.29-r1": {
+        "8.4.29-r2": {
             "phpVersion": "8.4.29",
-            "runtimeRevision": 1,
+            "runtimeRevision": 2,
             "sourceUrl": "https://www.php.net/distributions/php-8.4.29.tar.xz",
             "sourceSha256": "f9b561a9990affaf48d0bec376a6b8c15c3324db0eac178b2a90a31bd285db47",
             "androidApi": 26,
@@ -22,9 +22,9 @@
                 "tokenizer"
             ]
         },
-        "8.5.14-r1": {
+        "8.5.14-r2": {
             "phpVersion": "8.5.14",
-            "runtimeRevision": 1,
+            "runtimeRevision": 2,
             "sourceUrl": "https://www.php.net/distributions/php-8.5.14.tar.xz",
             "sourceSha256": "1aa2b57cb65747377cb76c54c21780b6fb5b1906af431f8e2812e5ab3435e17e",
             "androidApi": 26,

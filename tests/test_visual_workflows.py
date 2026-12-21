@@ -1,3 +1,4 @@
+import json
 import re
 import unittest
 from pathlib import Path
@@ -25,6 +26,21 @@ class VisualWorkflowContractTest(unittest.TestCase):
             "${{ runner.temp }}/pam-ios-fixture/artifacts/screenshots/ios-simulator.png",
             workflow,
         )
+
+    def test_ios_runtime_matrix_matches_the_catalog_channel(self) -> None:
+        # runtime-builder/ios/build.sh names its output after the catalog
+        # channel, so a stale runtime_id makes the job look for a runtime
+        # directory that was never built (pam#441, 8.5.14-r1 vs -r2).
+        workflow = (ROOT / ".github/workflows/ios-native.yml").read_text(encoding="utf-8")
+        catalog = json.loads((ROOT / "runtime/catalog.json").read_text(encoding="utf-8"))
+        entries = re.findall(
+            r"^\s+php: '([0-9.]+)'\n\s+runtime_id: (\S+)$", workflow, re.MULTILINE
+        )
+
+        self.assertTrue(entries, "no php/runtime_id pair in the ios-native matrix")
+        for php, runtime_id in entries:
+            with self.subTest(php=php):
+                self.assertEqual(catalog["channels"][php], runtime_id)
 
     def test_android_product_capture_is_real_pinned_and_bimodal(self) -> None:
         workflow = (ROOT / ".github/workflows/android-visual.yml").read_text(

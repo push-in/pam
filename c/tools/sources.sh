@@ -4,6 +4,16 @@
 # The caller sets SRC (download cache) and WORK; every fetched source is
 # recorded in SOURCES_LOG (default WORK/sources.txt) as "file sha256 url".
 
+# sha256_of FILE: the file's SHA-256 in hex, with GNU coreutils' sha256sum or,
+# on macOS (runtime-builder/ios/build.sh builds PCRE2), shasum.
+sha256_of() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum -- "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 -- "$1" | cut -d' ' -f1
+    fi
+}
+
 # fetch URL SHA256 [FALLBACK_URL...]: the file in SRC, downloaded unless
 # cached (from the first URL that serves it), and only if it matches SHA256
 # (a cached file too). A mismatch is an error, never a warning: the file
@@ -25,7 +35,7 @@ fetch() {
         [ -f "$file.part" ] || { echo "$me: cannot download ${file##*/}" >&2; exit 1; }
         mv "$file.part" "$file"
     fi
-    if ! printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --strict --status; then
+    if [ "$(sha256_of "$file")" != "$sha256" ]; then
         echo "$me: $file does not match its pinned SHA-256 $sha256 ($url); remove it to download it again" >&2
         exit 1
     fi

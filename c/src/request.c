@@ -1218,8 +1218,14 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
     case 3: case 4: case 5: case 6: case 7: {
         r->park = PARK_OPERATION;
         uint64_t remaining = r->deadline > pamc_now_ms() ? r->deadline - pamc_now_ms() : 0;
-        /* a process reports its own timeout (kind 2) after SIGTERM/SIGKILL: 250 ms of slack, like Rust */
-        arm_timer(r, kind == 6 ? delay + 250000 : delay);
+        /* a process reports its own timeout (kind 2) after SIGTERM, its grace and SIGKILL:
+         * 250 ms of slack past the default 100 ms grace, like Rust, plus any longer grace */
+        uint64_t slack = 0;
+        if (kind == 6) {
+            uint64_t grace = pamc_ops_process_grace_ms(operation);
+            slack = 250000 + (grace > 100 ? (grace - 100) * 1000 : 0);
+        }
+        arm_timer(r, delay + slack);
         pamc_ops_start(r, kind, operation, remaining);
         break;
     }

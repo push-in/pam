@@ -1748,11 +1748,25 @@ int pam_php_cli_info(char mode)
 }
 
 /*
+ * A directory opens like a file but every read fails with EISDIR, which the
+ * compiler turns into a notice and an include_path error. php_cli.c even
+ * reports it as having no syntax errors; pam -l names it as not openable.
+ * fstat() of the stream already open, so the name is not looked up again.
+ */
+static bool pam_lint_opened_directory(zend_file_handle *script)
+{
+    php_stream_statbuf stat_buffer;
+    return script->type == ZEND_HANDLE_STREAM
+        && php_stream_stat((php_stream *) script->handle.stream.handle, &stat_buffer) == 0
+        && S_ISDIR(stat_buffer.sb.st_mode);
+}
+
+/*
  * php -l: compiles each file without running it, in a request of its own
  * like php_cli.c (top-level classes are declared at compile time, so two
  * files may define the same class). No file: stdin as "Standard input code".
  * 0 when every file compiles, 255 after a syntax error, 1 when a file cannot
- * be opened; the last failure wins, as in the PHP CLI.
+ * be opened (or is a directory); the last failure wins, as in the PHP CLI.
  */
 int pam_php_lint(char **files, int file_count)
 {
@@ -1785,6 +1799,7 @@ int pam_php_lint(char **files, int file_count)
             if (
                 php_stream_locate_url_wrapper(name, NULL, 0) != &php_plain_files_wrapper
                 || php_stream_open_for_zend_ex(&script, 0) == FAILURE
+                || pam_lint_opened_directory(&script)
             ) {
                 zend_destroy_file_handle(&script);
                 fprintf(stderr, "Could not open input file: %s\n", name);

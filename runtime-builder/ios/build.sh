@@ -226,6 +226,46 @@ write_tvos_compat_header() {
     echo "${header}"
 }
 
+# PCRE2 from the pin of c/tools/build-static-php.sh (PCRE2_VERSION, checked
+# by SHA-256), not the pcre2lib copy inside php-src: PHP releases lag PCRE2's
+# security releases (PHP 8.5.14 and 8.4.29 still bundle 10.44; 10.45 to 10.50
+# fix out-of-bounds writes that preg_* reaches with a pattern from the app's
+# input, card #862). The same static build as the Android runtime's: 8-bit,
+# Unicode, no JIT, hidden symbols.
+pcre2_pin=$(sed -n 's/^PCRE2_VERSION=//p' "${pam_root}/c/tools/build-static-php.sh")
+
+# build_pcre2 NAME SDK HOST TARGET_CFLAGS: builds it into
+# ${build_root}/pcre2-NAME with the SDK's tools; an empty HOST builds for the
+# Mac itself. HOST is the PHP slice's, with the same --build, so configure
+# cross-compiles exactly when PHP's does.
+build_pcre2() {
+    local name=$1
+    local sdk=$2
+    local host=$3
+    local target_cflags=$4
+    HOST="${host}" \
+    BUILD="${host:+$(uname -m)-apple-darwin}" \
+    CC="$(xcrun --sdk "${sdk}" --find clang)" \
+    AR="$(xcrun --sdk "${sdk}" --find ar)" \
+    RANLIB="$(xcrun --sdk "${sdk}" --find ranlib)" \
+    STRIP="$(xcrun --sdk "${sdk}" --find strip)" \
+    TARGET_CFLAGS="${target_cflags}" \
+    WORK="${build_root}/pcre2-work-${name}" \
+    SRC_CACHE="${build_root}/pcre2-sources" \
+    JOBS="${PAM_BUILD_JOBS:-$(sysctl -n hw.logicalcpu)}" \
+        "${pam_root}/c/tools/build-pcre2.sh" static "${build_root}/pcre2-${name}"
+}
+
+# verify_pcre2 INSTALL NAME: configure took the pinned PCRE2, not the bundled
+# copy, and no PCRE JIT (iOS code signing forbids it; PHP runs it off).
+verify_pcre2() {
+    local config=$1/include/php/main/php_config.h
+    if grep -E '^#define (HAVE_BUNDLED_PCRE|HAVE_PCRE_JIT_SUPPORT) ' "${config}"; then
+        echo "The $2 PHP runtime must link the pinned PCRE2 ${pcre2_pin}, without JIT." >&2
+        return 1
+    fi
+}
+
 build_php_slice() {
     local name=$1
     local sdk=$2
@@ -242,6 +282,8 @@ build_php_slice() {
         minimum=${tvos_minimum}
     fi
     sdk_path=$(xcrun --sdk "${sdk}" --show-sdk-path)
+    local pcre2=${build_root}/pcre2-${name}
+    build_pcre2 "${name}" "${sdk}" "${host}" "-arch ${arch} -isysroot ${sdk_path} ${deployment_flag}=${minimum}"
     mkdir -p "${build}"
     (
         cd "${build}"
@@ -261,6 +303,8 @@ build_php_slice() {
         php_cv_shm_mmap_anon=${opcache_enabled} \
         php_cv_shm_ipc=no \
         php_cv_shm_mmap_posix=no \
+        PCRE2_CFLAGS="-I${pcre2}/include" \
+        PCRE2_LIBS="-L${pcre2}/lib -lpcre2-8" \
         "${source_root}/configure" \
             --build="$(uname -m)-apple-darwin" \
             --host="${host}" \
@@ -271,7 +315,7 @@ build_php_slice() {
             --enable-ctype --enable-filter --enable-session --enable-tokenizer --enable-phar \
             --without-pear --without-iconv --without-libxml --without-openssl \
             --without-zlib --without-curl --without-sqlite3 --without-pdo-sqlite \
-            "${opcache_options[@]}" --with-pcre-jit=no
+            "${opcache_options[@]}" --with-external-pcre --with-pcre-jit=no
         # Darwin headers expose desktop-only spawn helpers while marking them
         # unavailable for iOS. Configure cannot distinguish that availability
         # annotation during a cross build, so remove only those unsupported
@@ -299,6 +343,21 @@ build_php_slice() {
         make install
     )
     verify_ios_opcache "${install}" "${name}"
+    verify_pcre2 "${install}" "iOS ${name}"
+    # libphp.a takes PCRE2's objects in: PamPhp.xcframework stays one library
+    # and pam-native links it as before. php_pcre.h includes "pcre2.h", found
+    # next to it whatever include path the app uses.
+    xcrun --sdk "${sdk}" libtool -static -o "${install}/lib/libphp-pcre2.a" \
+        "${install}/lib/libphp.a" "${pcre2}/lib/libpcre2-8.a"
+    mv -- "${install}/lib/libphp-pcre2.a" "${install}/lib/libphp.a"
+    cp "${pcre2}/include/pcre2.h" "${install}/include/php/ext/pcre/pcre2.h"
+    local members
+    members=$(ar -t "${install}/lib/libphp.a")
+    if ! grep -qx 'libpcre2_8_la-pcre2_compile.o' <<<"${members}" ||
+        grep -qx 'pcre2_compile.o' <<<"${members}"; then
+        echo "iOS ${name} libphp.a must hold the pinned PCRE2 ${pcre2_pin}, not php-src's pcre2lib." >&2
+        return 1
+    fi
 }
 
 # A cross build cannot run OPcache's shared memory probes, so Autoconf used to
@@ -401,6 +460,8 @@ build_macos_embed_sdk() {
     build_macos_openssl "${host_arch}" "${sdk_path}"
     openssl_install=${macos_openssl_install}
     build_macos_sodium "${host_arch}" "${sdk_path}"
+    local pcre2=${build_root}/pcre2-macos
+    build_pcre2 macos macosx "" "-arch ${host_arch} -isysroot ${sdk_path}"
     rm -rf -- "${install}"
     mkdir -p "${build}" "${install}"
     (
@@ -427,6 +488,8 @@ build_macos_embed_sdk() {
         ZLIB_LIBS="-lz" \
         CURL_CFLAGS="-I${sdk_path}/usr/include" \
         CURL_LIBS="-lcurl" \
+        PCRE2_CFLAGS="-I${pcre2}/include" \
+        PCRE2_LIBS="-L${pcre2}/lib -lpcre2-8" \
         "${source_root}/configure" \
             --prefix="${install}" \
             --enable-embed=shared \
@@ -440,7 +503,7 @@ build_macos_embed_sdk() {
             --enable-simplexml --with-xsl \
             --without-pear --with-iconv="${sdk_path}/usr" --with-openssl \
             --with-zlib --with-curl --with-sodium \
-            "${opcache_options[@]}" --with-pcre-jit=no; then
+            "${opcache_options[@]}" --with-external-pcre --with-pcre-jit=no; then
             tail -n 120 config.log >&2
             return 1
         fi
@@ -452,7 +515,19 @@ build_macos_embed_sdk() {
     grep -q "^#define HAVE_OPENSSL_EXT 1" "${install}/include/php/main/php_config.h"
     grep -q "^#define HAVE_MBSTRING 1" "${install}/include/php/main/php_config.h"
     grep -q "^#define HAVE_LIBSODIUMLIB 1" "${install}/include/php/main/php_config.h"
+    verify_pcre2 "${install}" "macOS"
+    cp "${pcre2}/include/pcre2.h" "${install}/include/php/ext/pcre/pcre2.h"
     xcrun install_name_tool -id @rpath/libphp.dylib "${install}/lib/libphp.dylib"
+    # The regex contract, in the libphp.dylib just built: PCRE_VERSION must be
+    # the pin, and preg_* must behave (runtime-builder/smoke).
+    local smoke=${build_root}/smoke-macos
+    xcrun --sdk macosx clang -O1 -arch "${host_arch}" -isysroot "${sdk_path}" \
+        -I"${install}/include/php" -I"${install}/include/php/main" \
+        -I"${install}/include/php/Zend" -I"${install}/include/php/TSRM" \
+        -I"${install}/include/php/sapi/embed" \
+        "${pam_root}/runtime-builder/smoke/smoke.c" -o "${smoke}" \
+        -L"${install}/lib" -lphp -Wl,-rpath,"${install}/lib"
+    "${smoke}" "${pam_root}/runtime-builder/smoke/pcre.php" "${pcre2_pin}"
     # The C `pam` (c/mk/darwin.inc) compiles its TLS code against the OpenSSL
     # linked into libphp.dylib, and resolves it from there.
     mkdir -p "${install}/openssl" "${install}/etc/conf.d"
@@ -469,15 +544,18 @@ zend.assertions=-1
 ; macOS ships this bundle, so HTTPS from PHP verifies on a fresh Mac.
 openssl.cafile=/etc/ssl/cert.pem
 INI
-    # THIRD-PARTY-NOTICES for what libphp.dylib links in (PHP, OpenSSL and
-    # libsodium; the rest is the system's), written while the sources are
-    # here; scripts/package-runtime-macos.sh appends it to the archive's.
+    # THIRD-PARTY-NOTICES for what libphp.dylib links in (PHP, OpenSSL,
+    # libsodium and PCRE2; the rest is the system's), written while the
+    # sources are here; scripts/package-runtime-macos.sh appends it to the
+    # archive's.
     {
         printf 'src %s\n' "php-${php_version}.tar.xz" "openssl-${openssl_version}.tar.gz" \
             "libsodium-${sodium_version}.tar.gz"
+        cat "${pcre2}/third-party/used.txt"
         "${pam_root}/scripts/php-bundled-third-party.sh" --tarball "php-${php_version}.tar.xz" \
             --objects "${build}" --source "${source_root}"
     } > "${build_root}/third-party-used.txt"
+    cp "${pcre2}"/third-party/sources/* "${build_root}/"
     "${pam_root}/scripts/third-party-notices.sh" --components "${pam_root}/c/tools/third-party.tsv" \
         --used "${build_root}/third-party-used.txt" --sources "${build_root}" \
         --static-lgpl "${pam_root}/c/tools/third-party-static-lgpl.tsv" \

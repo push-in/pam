@@ -47,11 +47,11 @@ configured `--with-external-pcre` against it, and the runtime directory ships
 plus `include/pcre2.h`. The build fails if configure falls back to the bundled
 copy or turns the PCRE JIT on.
 
-After each ABI the build links `smoke/smoke.c`, a static PHP Embed executable,
-and runs `smoke/pcre.php`: `PCRE_VERSION` must be the pin and the JIT absent,
-and the usual `preg_*` behaviour (named groups, Unicode, callbacks, error
-codes for bad UTF-8, the backtrack limit and a bad pattern) must hold, as must
-the patterns of PCRE2 advisories that reach `preg_*`. It runs where the host
+After each ABI the build links `runtime-builder/smoke/smoke.c`, a static PHP
+Embed executable, and runs `runtime-builder/smoke/pcre.php`: `PCRE_VERSION`
+must be the pin and the JIT absent, and the usual `preg_*` behaviour (named
+groups, Unicode, callbacks, error codes for bad UTF-8, the backtrack limit and
+a bad pattern) must hold, as must the patterns of PCRE2 advisories that reach `preg_*`. It runs where the host
 can execute the ABI: x86 and x86_64 on an x86_64 host, arm64-v8a on an aarch64
 one, and the ARM ABIs under qemu-user when `qemu-arm` or `qemu-aarch64` is on
 `PATH`; otherwise the build says the contract was skipped for that ABI.

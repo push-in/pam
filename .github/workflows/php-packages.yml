@@ -70,6 +70,7 @@ jobs:
           - nimbus-permission
           - nimbus-2fa
           - nimbus-audit
+          - nimbus-integrity
         analyse: [true]
         include:
           # Code-less aliases and the meta-package: manifest, resolution and
