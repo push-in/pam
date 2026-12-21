@@ -28,10 +28,13 @@ namespace Pam\Redis {
             private readonly int $database = 0,
             private readonly int $maxResponseBytes = 16 * 1024 * 1024,
             private readonly ?CancellationToken $cancellation = null,
+            private readonly ?string $username = null,
+            private readonly bool $tls = false,
         ) {
             if (
                 $host === '' || str_contains($host, "\0") || $port < 1 || $port > 65535
                 || $timeout <= 0 || $database < 0 || $maxResponseBytes < 1
+                || ($username !== null && $password === null)
             ) {
                 throw new \InvalidArgumentException('Redis connection options are invalid.');
             }
@@ -153,12 +156,17 @@ namespace Pam\Redis {
             $this->stream = \Pam\Async\connect(
                 "tcp://{$this->host}:{$this->port}",
                 self::remaining($deadline),
+                tls: $this->tls,
                 cancellation: $this->cancellation,
+                contextOptions: $this->tls ? ['ssl' => ['peer_name' => $this->host]] : [],
             );
             if ($this->password !== null) {
+                // Redis 6 ACL: AUTH username password; without one, the default user.
                 \Pam\Async\write(
                     $this->stream,
-                    self::encode(['AUTH', $this->password]),
+                    self::encode($this->username === null
+                        ? ['AUTH', $this->password]
+                        : ['AUTH', $this->username, $this->password]),
                     self::remaining($deadline),
                     $this->cancellation,
                 );

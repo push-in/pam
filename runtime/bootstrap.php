@@ -649,6 +649,8 @@ namespace Pam\Internal {
 
         private static ?Adapter $socketAdapter = null;
 
+        private static bool $warnedSocketsWithoutAdapter = false;
+
         private static string $nodeId = '';
 
         private static mixed $psrHandler = null;
@@ -1111,9 +1113,40 @@ namespace Pam\Internal {
             }
             // The adapter may be registered after listen(): the server reads
             // this once the application script finished.
+            self::warnSocketsWithoutAdapter();
             return json_encode(
                 self::$server + ['websocketAdapter' => self::$socketAdapter !== null],
                 JSON_THROW_ON_ERROR,
+            );
+        }
+
+        /**
+         * Without an adapter an event reaches only the sockets of the worker
+         * that emits it, and `pam start` runs one worker per core by default:
+         * most events are lost without an error. One warning per server, from
+         * the process that boots the application once (the zygote, or a
+         * PAM_WORKERS cluster before it forks) or else from worker 1.
+         */
+        private static function warnSocketsWithoutAdapter(): void
+        {
+            if (
+                self::$warnedSocketsWithoutAdapter
+                || self::$socketAdapter !== null
+                || !isset(self::$serverHandlers['connection'])
+            ) {
+                return;
+            }
+            $workers = max((int) getenv('PAM_WORKER_COUNT'), (int) getenv('PAM_WORKERS'));
+            $worker = getenv('PAM_WORKER_ID');
+            if ($workers < 2 || !in_array($worker, [false, '', '1'], true) || getenv('PAM_TASK_WORKER') === '1') {
+                return;
+            }
+            self::$warnedSocketsWithoutAdapter = true;
+            \Pam\Observability\Telemetry::log(
+                'warning',
+                'WebSocket events reach only the sockets of the worker that emits them: {workers} workers and no adapter. '
+                . "Share them through Redis or NATS: (new \\Pam\\WS\\Server())->adapter(new \\Pam\\WS\\RedisStreamsAdapter('127.0.0.1', 6379, 'app'))",
+                ['workers' => $workers],
             );
         }
 

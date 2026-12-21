@@ -1331,6 +1331,29 @@ def handles_bounded_adapter_queues_and_fragmented_nats_frames(context):
 
 
 @test
+def redis_streams_adapter_uses_phpredis_when_loaded(context):
+    # Board #991: with phpredis the adapter keeps using \Redis (a stand-in
+    # here, since no PAM build has the extension); without it, the runtime's
+    # RESP client (tests/e2e/http/ws-redis-streams).
+    code, stdout, stderr = run_pam([fixture("redis-streams-adapter.php")])
+    _ok(code, stdout, stderr)
+    payload = _json(stdout)
+    eq(payload["calls"], [
+        ["connect", ["redis.internal", 6390, 0.5]],
+        ["auth", [["user", "secret"]]],
+        ["select", [2]],
+        ["xRevRange", ["app", "+", "-", 1]],
+        ["xAdd", ["app", "*", {"channel": "broadcast", "payload": '{"event":"x"}'}, 50, True]],
+        ["xRead", [{"app": "5-0"}, 100, 1]],
+        ["ping", []],
+        ["connect", ["127.0.0.1", 1, 1]],
+    ], "calls")
+    eq(payload["messages"], [{"channel": "room:r", "payload": '{"event":"e"}'}], "messages")
+    eq(payload["healthy"], True, "healthy")
+    eq(payload["unreachable"], "Unable to connect to Redis at tcp://127.0.0.1:1.", "unreachable")
+
+
+@test
 def exposes_inspect_routes_exec_help_and_version_commands(context):
     code, stdout, stderr = run_pam(["inspect", fixture("hello.php")])
     _ok(code, stdout, stderr, "inspect")
