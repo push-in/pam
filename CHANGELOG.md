@@ -1,5 +1,423 @@
 # Changelog
 
+## 2.2.43 - 2026-12-23
+
+- **Security:** the Android PHP runtimes (PHP 8.5 and 8.4, every ABI) link
+  PCRE2 10.50 instead of the 10.44 copy bundled in php-src, which PHP 8.5.14
+  and 8.4.29 still ship. 10.45 to 10.50 fix out-of-bounds writes in pattern
+  compilation and matching (among them GHSA-x6q9-rrjj-fq64 and
+  GHSA-x6g7-56qr-5xwv) that `preg_*` reaches when an app builds a pattern
+  from user input. The library is built without JIT from the same pinned,
+  SHA-256-checked source as the Linux engines (`c/tools/build-pcre2.sh
+  static`) and ships as `lib/libpcre2-8.a` next to `lib/libphp.a`, which
+  every PAM Native release already links. Each build now runs a regex
+  contract in the runtime it produced (`PCRE_VERSION` must be the pin).
+- **Security:** the iOS and tvOS PHP runtimes and the PHP of the macOS engine
+  link PCRE2 10.50 instead of the 10.44 copy bundled in php-src, as the Android
+  runtimes do, so the runtime revision moves to `8.5.14-r2` and `8.4.29-r2`
+  (`runtime-ios-8.5.14-r2` and `runtime-ios-8.4.29-r2`). 10.45 to 10.50 fix
+  out-of-bounds writes in pattern compilation and matching (among them
+  GHSA-x6q9-rrjj-fq64 and GHSA-x6g7-56qr-5xwv) that `preg_*` reaches when an
+  app builds a pattern from user input. PCRE2 is built without JIT from the
+  same pinned, SHA-256-checked source (`c/tools/build-pcre2.sh static`) and
+  goes inside `PamPhp.xcframework`'s `libphp.a` and the macOS `libphp.dylib`,
+  so apps and pam-native link them as before. The macOS build runs a regex
+  contract in the runtime it produced, and its THIRD-PARTY-NOTICES now list
+  PCRE2.
+- **Security:** an atomic `Pam\Filesystem\File::write()` (the default) keeps the permission bits of
+  the file it replaces. The temporary file it renames into place was created with `0666` minus the
+  umask, so rewriting a `0600` secret left it `0644`, readable by every local user (CWE-732), while
+  the blocking fallback (`file_put_contents()`) kept `0600`. The temporary file now gets the old
+  bits before the first byte is written; setuid, setgid and sticky are dropped and the owner is the
+  writer, as before. The group is kept when the writer belongs to it; otherwise the group bits are
+  removed, so a `0640` file of another group does not become readable by the writer's group. A new
+  file still gets `0666` minus the umask.
+- **Security:** a registered command's `description` (`pam.json` `commands`, a package's
+  `extra.pam.commands`) can no longer write to the developer's terminal. `pam commands` printed
+  it as it came, so an installed package could clear the screen, retitle the window and forge
+  output with ANSI/OSC escapes (CWE-150). Discovery now refuses a description with a control
+  character (C0, DEL, C1) or longer than the documented 240 characters (counted in characters,
+  not bytes), with `PAM-E005` naming the command and `pam.json` or the package; the text
+  listing prints any control character left as `?`.
+- **Security:** `pam composer` no longer treats the Composer 2.2 LTS line as up to date: a 2.2.x
+  Composer is below the 2.11.4 floor and gets `PAM-W003`, like any older Composer. The 2.2 line
+  only exists for PHP older than 7.2.5 and its support ends on 2026-12-31: the warning comes
+  ahead of that date, so projects can move before the line stops getting fixes. A 2.2.x
+  `composer` on `PATH` is passed over for a verified copy, a cached 2.2.x copy updates with
+  `composer self-update --2` (a plain self-update keeps a stored `2.2` channel), and the
+  warnings name that command.
+- **Security:** a request with more than one `Host`, an HTTP/1.1 request without
+  `Host` and a `Host` that is not `host[:port]` (RFC 9112 section 3.2, RFC 3986)
+  are answered with 400, as nginx and Apache do; HTTP/1.0 may still omit it. The
+  same rule applies to `:authority` and `host` over HTTP/2 and HTTP/3. Until now
+  PHP received any value: `Host: app.test@evil.example` passed a check such as
+  `str_starts_with($host, 'app.test')` while the URL built from it
+  (`scheme://HTTP_HOST` + path) named `evil.example`, and two `Host` fields
+  reached PHP as `app.test, evil.example`. A host is a non-empty name of letters,
+  digits, `-._~!$&'()*+;=` and `%XX` escapes, an IPv4 address or a bracketed IPv6
+  address; the port has at most 5 digits.
+- **Security:** `Pam\Http\Client::request()`, `get()` and `post()` take `connectTo:`, a list of IP
+  addresses to connect to instead of resolving the URL host (DNS pinning, as curl's
+  `CURLOPT_RESOLVE`). They are tried in order, each with an even share of the time left, so an
+  address that never answers does not take the whole timeout. A caller that checked a destination,
+  such as a webhook limited to public addresses, connects to what it checked, so a DNS answer that
+  changes in between (DNS rebinding) cannot move the request. TLS still verifies the certificate
+  against the URL host, which also stays the SNI name and the `Host` header. A name, an address
+  with a port or an empty list throws `InvalidArgumentException` before connecting, and a redirect
+  to another host is not followed: the 3xx response is returned, so the server that was checked
+  cannot send the request to an address that was not.
+- **Security:** `Pam\Http\Client` no longer sends credentials to another origin when it follows a
+  redirect. It used to compare only the host and drop only `Authorization`, so `Cookie` and
+  `Proxy-Authorization` went to a redirect's other host, and all three went to the same host on
+  another port or over plain `http` after an `https` redirect (the class of curl CVE-2022-27776
+  and Guzzle CVE-2022-31042/31043). The client now compares the origin (scheme, lowercase host,
+  effective port) and, when it changes, drops `Authorization`, `Proxy-Authorization`, `Cookie`
+  and a `Host` the caller set, in any case of the name. A 303, or a 301/302 after a `POST`, also
+  drops the `Content-*` and `Transfer-Encoding` headers of the discarded body. This covers
+  Nimbus' `Http` client on PAM (`PamTransport`), which follows up to 5 redirects by default.
+- **Security:** on macOS, a connection the application's boot opened on the fd number of a TCP or
+  UDP socket the process inherited (one its supervisor passed, closed by the boot) is no longer taken
+  for the inherited socket. macOS's `fstat()` gives those sockets no device nor inode, so the boot
+  snapshot named them by their fd number only, and the `PAM_WORKERS` cluster and the post-boot
+  zygote let every worker share that connection, which Linux already prevented. Such a socket is
+  now named by its family, type and local and peer addresses: the cluster closes the connection
+  before forking, and `pam start --workers` boots the application in each worker. A stdout or stderr
+  that is such a socket is recognized the same way.
+- **Security:** the macOS `pam` builds its static nghttp2 1.43.0 from Ubuntu's
+  `1.43.0-1ubuntu0.5` source package with its security patches, as the Linux
+  builds already do. A malformed HTTP/2 frame sequence no longer aborts the
+  process on an assertion (CVE-2026-27135), and the library's own limits for
+  stream resets (CVE-2023-44487) and CONTINUATION frames (CVE-2024-28182)
+  apply on macOS too. `THIRD-PARTY-NOTICES` names that revision, as does the
+  Linux x86_64 archive's, which links Ubuntu's `libnghttp2-dev`.
+- **Security:** a release fails when the PHP of a Linux runtime is behind the PHP the release pins
+  (`PHP_VERSION` in `c/tools/build-static-php.sh`). The linux-aarch64 runtime ships the
+  packages.sury.org `libphp` of the day, which can lag a PHP security release; it used to publish
+  with the previous PHP under notes that named the new one. Pull requests get a warning. See
+  `docs/php-version-policy.md`.
+- **Security:** `pam start` keeps the loopback port of the task pool
+  (`--task-workers`) and of each `--pool` for the whole life of the server. The
+  master reserved the port, released it and let the first worker bind it after the
+  application booted, and released it again while the only worker of the address
+  waited for its restart (`--restart-backoff`). In either window another local user
+  could bind the port and receive the task token with every task (whose answer the
+  Octane task dispatcher unserializes) or the pool's requests. The master now hands
+  its reserved socket to the first worker that claims the address, and holds the
+  port with a bound socket that does not listen while no worker serves it, so
+  connections are still refused as before.
+- **Security:** the Linux x86_64 engine (`libexec/pam-engine`, the process that
+  serves HTTP) is a position-independent executable with full RELRO, so ASLR
+  moves its code and its GOT is read-only once it runs; 2.2.29 to 2.2.34
+  linked it at a fixed address with lazy binding. The aarch64 `lib/libgd.so.3`
+  is linked with `-z now` too, and packaging refuses an engine, `libphp.so` or
+  source-built library without this hardening. Each command starts about 1 ms
+  later.
+- **Security:** an exception from `Pam\Http\Client` (refused connection, timeout, TLS, cancellation)
+  no longer carries the URL, the request headers or the body in its trace arguments: a token in the
+  path or the query and an `Authorization` header used to reach error reporters (Sentry, Flare) and
+  debug pages that read `getTrace()`. The same `#[\SensitiveParameter]` now covers the data given to
+  `Pam\Async\write()`, the context options of `Pam\Async\connect()`, the response head and body the
+  client parses, the passwords and tokens of `Pam\Redis\Client`, `Pam\WS\RedisStreamsAdapter` and
+  `Pam\WS\NatsAdapter` (and its `CONNECT` frame), and the DSN and password of
+  `Pam\Database\IsolatedPdoPool`.
+- **Security:** an exception a handler creates no longer carries the incoming request in the trace
+  arguments of the runtime frames that dispatched it: the `Authorization` and `Cookie` headers, the
+  query string, the body and the prebuilt `$_SERVER` of an HTTP request (native server, embedders'
+  `Runtime::beginHttpDispatch()` and PSR-15 dispatch), and the payload of a WebSocket event. Error
+  reporters that export frame arguments (Sentry's `vars`) sent them out. `#[\SensitiveParameter]`
+  also covers the headers, query and body given to `Pam\Http\Request`, the headers and body of a
+  `Pam\Http\ClientResponse`, and the header values, cookie value and JSON data given to
+  `Pam\Http\Response`. `Request::json()`, `ClientResponse::json()` and `Response::json()` throw
+  their `JsonException` from their own frame, so `json_decode()`'s and `json_encode()`'s frame no
+  longer shows the body; the message and code are unchanged.
+- **Security:** a project from `pam init --template web` sends a strict
+  `Content-Security-Policy` (`SecurityHeadersMiddleware::DEFAULT_CSP`: scripts,
+  styles and form targets from its own origin, no framing, no plugins) on its
+  login, registration and password reset pages. It sent none, so the first
+  unescaped value written in a view could run a script. The layout's styles
+  moved from an inline `<style>` to `resources/css/app.css`, served at
+  `/app.css` with an `ETag`, so the policy needs no `'unsafe-inline'`. A test
+  in the new project (`tests/Feature/ContentSecurityPolicyTest.php`) fails if
+  the header goes away or a view gains inline code.
+- **Security:** a worker no longer hands ext/session's `SID` constant from one request to the next.
+  PHP defines `SID` on the first `session_start()` and keeps it until the end of the PHP request,
+  which a PAM worker never reaches between requests, so with `session.use_only_cookies=0` a page
+  that printed `SID` without starting a session showed the previous client's session ID (the
+  analogue of FrankenPHP's GHSA-6ch7-hcgm-ch56). The runtime empties `SID` after each request and
+  gives a suspended request its own value back when it resumes.
+- **Security:** without OPcache, parsing query strings and form bodies no longer grows a worker's
+  memory for good. `parse_str()` interns the variable names, and the request's interned strings
+  are only freed when the PHP request ends, so every unique key stayed in memory (8 MiB per
+  100,000 keys; the analogue of FrankenPHP's GHSA-m453-c8jm-qhv7). The runtime now parses them
+  with PHP's own rules (`arg_separator.input`, `max_input_vars`, `max_input_nesting_level`, the
+  input filter) without interning the names. OPcache is on by default, and its own handler already
+  avoided this; `opcache.enable=0` and engines built without OPcache were affected.
+- Two `pam` started at the same instant on one port no longer both serve it,
+  or both fail: with `PAM_WORKERS=N` or `pam start`, both could pass the
+  free-port check before either listened, then split the connections; a
+  single pam could see both `listen()` calls fail at once (`SO_REUSEADDR`), so
+  neither served. A per-user lock on the address, taken before the check or
+  the bind, lets one serve and stops the other with `PAM-E008` (exit 70). It
+  is released when the pam exits, `kill -9` included, and a single pam
+  releases it with its listener when it starts draining, so a pam started
+  meanwhile serves (Linux: an abstract unix socket
+  `@pam/listen/<uid>/<host>:<port>`; macOS: `flock(2)` in the user's temporary
+  directory).
+- **Fixed:** outside a request (`pam script.php`, boot code), `File::read()` of
+  a directory returned `""` with a PHP notice instead of throwing, and a missing
+  file or directory in `File::read()`/`File::write()` printed a PHP warning
+  before the `RuntimeException`. The blocking fallback now fails like the
+  native operation inside a request: a `RuntimeException` ("cannot read
+  <path>: Is a directory", "cannot inspect <path>: No such file or directory",
+  "cannot write <path>: …"), and no notice or warning.
+- **Changed:** `pam start` takes the first argument that is not an option as
+  the script wherever it comes, so `pam start --workers 2 app.php` serves
+  `app.php`. Before, a script after an option was silently passed to
+  `index.php` as `$argv[1]` (or failed with PAM-E001 when there was no
+  `index.php`). A second script-like argument before `--`, as in
+  `pam start a.php --workers 2 b.php`, now stops with PAM-E004 and the hint
+  `pam start <script.php> [options] -- [args]`: arguments for the script go
+  after `--`, as `pam start --help` shows.
+- **Changed:** the HTTP access log (`accessLog`, and the 5xx lines logged
+  without it) writes `[FILTERED]` in place of the values of the query
+  parameters `token`, `access_token`, `refresh_token`, `id_token`, `jwt`,
+  `code`, `state`, `password`, `secret`, `client_secret`, `api_key`, `apikey`,
+  `key`, `signature`, `sig`, `X-Amz-Signature`, `X-Amz-Security-Token` and
+  `X-Amz-Credential` (case-insensitive, after percent-decoding, PHP array keys
+  included, each name read the way PHP reads it). Until 2.2.39 the target was logged with its raw query string,
+  OAuth codes and reset tokens included. The new `accessLogRedactQuery` server
+  option takes a list of names (replacing the default list), `true` (log the
+  path only) or `false` (log the query as received).
+- `pam init` writes an `AGENTS.md` ([agents.md](https://agents.md/)) and a one-line `CLAUDE.md`
+  that imports it in every new project (each app of a product workspace has its own), so a code
+  agent learns how the project runs before it writes code: the `pam` commands of the template
+  (`pam dev`, `pam test`, `pam format`, `pam lint`, the generators, `pam artisan` on Laravel,
+  `pam desktop`/`pam mobile`), where routes, screens, tests and migrations live, and the runtime
+  rules (worker-lifetime state, PHP through the `pam` CLI and never a bare `php`). The Laravel
+  skeleton ships its own `AGENTS.md` and `CLAUDE.md` (Laravel Boost's setup, which installs PHP and
+  runs `php` and `composer`); they stay, after the PAM guide and a line that maps those commands to
+  `pam`. `c/cli/tests/agent-guides-test.php` fails when one of these guides cites a command that
+  `pam help` does not know or a script the project does not have, and it runs every
+  `pam make:* <name>` example of the guides in a copy of the project.
+- **Fixed:** `pam start --workers N` (and the default worker count) reports an application whose
+  boot fails once and stops, with exit code 70. When the boot threw or hit a fatal error in the
+  post-boot zygote, the zygote fell back to pre-boot forking and every worker booted the application
+  again: N + 1 copies of the same stack trace, interleaved, before PAM-E004. Now the zygote tells
+  the master that the application failed (a message of its own, apart from the fallback), and the
+  master starts no worker. A reload (`SIGHUP`) whose boot fails keeps the running generation, as
+  before, without booting the new one in every worker. The pre-boot fallback stays for its other
+  reasons: connections or pipes left open by the boot, a `beforeFork` hook that fails, a script that
+  starts no server, more than one thread, runtime pools. An application that can only boot inside a
+  worker sets `PAM_PREFORK_BOOT=engine`.
+- **Fixed:** PAM-E004 for a worker that exits with PHP's 255 before readiness (`--workers 1`, and
+  the `PAM_WORKERS` cluster) says the application failed while booting, and its Fix line points to
+  the error printed above instead of `pam doctor`, which cannot show it.
+- CLI: a package's `bin` command (`extra.pam.commands.*.bin`, such as `pam mobile`, `pam ios:*`
+  and `pam desktop`) gets the host's PHP configuration back, as the docs say. It received
+  `PHP_INI_SCAN_DIR=""`, and an empty scan directory turns `conf.d` off: a system `php`, Composer
+  or phpstan the tool started loaded 22 modules instead of 61 on Ubuntu (no `pdo_mysql`,
+  `mbstring`, `curl`, `intl`). Now `PHPRC` and `PHP_INI_SCAN_DIR` are what the user had before
+  the `pam` launcher pinned PAM's (it saves them as `PAM_HOST_PHPRC` and
+  `PAM_HOST_PHP_INI_SCAN_DIR`), or absent. `script` commands keep PAM's own `php.ini` and
+  `conf.d`.
+- **Fixed:** the JSON records that the C runtime writes itself (`php_request_timeout`
+  and `php_request_timeout_ignored` from the watchdog, `runtime_internal_error` and
+  `trusted_proxies_wildcard` from the edge) are written with one `write(2)` of at most
+  4096 bytes, like the PHP runtime's records since 2.2.33. `fprintf` sent them to the
+  unbuffered stderr in 128-byte pieces, so under load the lines of other workers
+  landed inside the timeout record of a stuck worker and a log collector lost it. A
+  record that would not fit keeps its fields, cuts its message on a character and
+  adds `"truncated": true`.
+- **Fixed:** an HTTP handler's output buffers survive the async waits of the
+  request. An `ob_start()` opened before `Pam\Async\delay()`, `Pam\Http\Client`
+  or another Pam operation is still open afterwards, at the same level and with
+  its callback. Before this fix, its contents were merged into the runtime's
+  buffer and the next `ob_get_clean()` closed the runtime's buffer, so the
+  client got an empty `200` and the body went to the worker log. While a
+  request waits, its buffers leave the worker's output stack, so concurrent
+  requests on the worker neither see nor close them.
+- **Fixed:** output that an HTTP handler sends below its last buffer reaches
+  the response body, as under PHP-FPM. This happens when Symfony's and Leaf's
+  `Response::send()` end every buffer down to level 0 outside the `cli` SAPI.
+  The worker used to print that output to its log and answer an empty `200`.
+- **Fixed:** output buffers that an HTTP handler leaves open when it returns
+  are flushed into the response body through their callbacks, as at the end
+  of a PHP-FPM request. They used to be discarded, so the client got an empty
+  `200`. A handler that throws still answers with the error body.
+- **Fixed:** after a request sent output below its last buffer, later requests
+  on the same worker no longer see the output as already sent.
+  `ini_set('zlib.output_compression', …)` used to fail with "headers already
+  sent" for the rest of the worker's life.
+- `fclose(STDOUT)`, `fclose(STDERR)` and `fclose(STDIN)` in a script (`pam script.php`, `pam -r`)
+  close fd 1, 2 or 0, as php-cli does. The constants were copies of the descriptors (what
+  `php://stdout` opens outside the CLI SAPI), so a process reading the script's output saw EOF only
+  when the script exited, and the next file opened did not take fd 1. A server keeps its standard
+  descriptors: one the script closed gets `/dev/null` before the listeners open, and a request
+  handler's `fclose(STDOUT)` closes only its copy, as before.
+- **Fixed:** a `HEAD` response whose body the application emptied without declaring a length (Laravel
+  through Symfony's `prepare()`, the Nimbus router) no longer carries `content-length: 0`, which is not
+  the size of the `GET` body (RFC 9110 §8.6): it has no `content-length`, on HTTP/1.1, HTTP/2 and
+  HTTP/3. A declared length and the length of a body PAM drops are kept as before. HTTP/3 now keeps
+  the declared length too; it used to send `content-length: 0`.
+- `Pam\Http\Client` refuses a header array with an int key before it connects: a list of curl-style
+  lines (`['Authorization: Bearer t']`), a line appended with `$headers[] = '…'`, or a numeric name
+  such as `['123' => 'x']`. The error is now "HTTP headers must be keyed by name, not a list of
+  'Name: value' lines; numeric header names are not supported." instead of "HTTP header names must
+  be strings.", raised after the connection was opened. A line sent as a header value could not be
+  recognised by the cross-host redirect check, so numeric names stay unsupported in the client.
+- **Fixed:** `pam init --starter` only applies to the templates that build a starter screen,
+  `native-ui` and `product`. With any other template, `--starter` now fails with `PAM-E005`
+  (`--starter applies to --template native-ui or product`). Before, it was dropped without a
+  word, so `pam init app --template native --starter chat` exited 0 with the core Hello screen. An
+  interactive `pam init --template native` no longer asks for a starter it does not build, and a
+  `native` project's `pam.json` no longer records `native.starter`. The `pam.json` schema makes
+  `native.starter` optional. `pam help init` shows `--template api` in its first example.
+- The macOS release archives no longer carry the PAM Native SDK checkout's
+  `.git` directory in `share/pam/native` (about 25 MB of every v2.2.38 macOS
+  archive, downloaded by each install and self-update). Both packaging
+  scripts now fail when the packaged SDK holds a `.git` entry or a `build`
+  or `build-*` directory (`scripts/check-native-tree.sh`).
+- `pam make:migration` also takes a snake_case name, as Laravel's does and as `pam help make` shows
+  (`pam make:migration create_users_table`); it refused every name that was not PascalCase. A
+  snake_case name is the migration's file name as typed (`add_2fa_to_users`).
+- `pam init --template native` writes `"$schema": "vendor/pushinbr/pam-native/packages/native/resources/pam-native.schema.json"`
+  in `pam-native.json`, where `pushinbr/pam-native` ships the schema. The path it wrote,
+  `vendor/pushinbr/pam-native/resources/...`, never existed, so editors found no schema for
+  completion and validation of the manifest. Existing projects can change the line by hand.
+- **Fixed:** the test that `pam init --template native` and `--template native-ui`
+  generate mounts the first screen (`tests/HelloTest.php`, the same pattern as
+  the `product` template). It used to check only that `pam-native.json` and
+  `index.php` exist, so a screen with an unknown component tag, a missing event
+  handler or a `p-model` without its state passed `pam lint`, `pam test` and
+  `pam mobile prepare`, and failed only on the device or in `pam dev`. Now
+  `pam test` fails with the error and the line of `src/Hello.pam`. Existing
+  projects can copy the file from a new `pam init`.
+- A Nimbus application without `pam.json` (`composer create-project pushinbr/nimbus-skeleton`) is
+  recognised as a PAM API project: `pam make:*`, `pam lint`, `pam format`, `pam info`,
+  `pam commands`, `pam clean` and `pam test` answered that they must run inside a PAM project.
+- A header with a numeric name, such as `123` (a valid HTTP token), no longer turns the response
+  into a 500. PHP stores such a name as an int array key, and the runtime passed it to
+  `strtolower()` under strict types: a PSR-15 response with `withHeader('123', …)` failed with a
+  `TypeError`, as did a Laravel response with that header.
+- **Added:** head sampling with OpenTelemetry's `OTEL_TRACES_SAMPLER` and
+  `OTEL_TRACES_SAMPLER_ARG` (`always_on`, `always_off`, `traceidratio` and
+  `parentbased_` with each of them; `parentbased_always_on` by default). The decision sets
+  the sampled flag of the `traceparent` PHP receives and whether the server span is
+  exported; `traceidratio` uses the specification's threshold on the trace id's 56 low bits.
+  The runtime used to ignore both variables, export every server span and hand PHP a sampled
+  `traceparent`, so `OTEL_TRACES_SAMPLER=parentbased_traceidratio` with a ratio of `0.1`
+  still traced every request. An unknown sampler or an invalid ratio is reported on stderr
+  (`otel_traces_sampler_invalid`) and falls back to the specification's default. Reserved
+  flags of an incoming `traceparent` are no longer passed on.
+- **Fixed:** the install's `bin/php` answers the PHP CLI flags that IDEs and
+  tools use to detect and check the interpreter: `-v`, `-m`, `-i`, `--ini`,
+  `-l` (one or more files, or stdin) and their long forms, with the PHP CLI's
+  output and exit codes (`-l` exits 255 on a syntax error and, like the PHP
+  CLI, opens only local files without an `include_path` search; it also
+  honours `open_basedir`; a directory is reported as a file it cannot open,
+  where the PHP CLI says it has no syntax errors). PhpStorm's CLI interpreter and VS Code's
+  `php.validate` work with it. They failed with `PAM-E001 cannot open -v`
+  before. `bin/php --version` prints the PHP version line (`PHP 8.5.x (cli)
+  …`); `pam --version` still prints the PAM version, and `pam -v`, `-m`, `-i`,
+  `--ini` and `-l` answer like `bin/php`.
+- **Fixed:** `pam -r` reports an uncaught exception, an uncaught `Error` (such
+  as a call to an undefined function) and a parse error like `php -r` does:
+  `PHP Fatal error:  Uncaught …` or `PHP Parse error: …` through the error
+  handler, and exit status 255. Before, the first two printed nothing and
+  exited 0, and a parse error exited 70 without a message, so a failing
+  `pam -r` step in CI or a deploy script passed as a success.
+- **Fixed:** `pam -r` passes script arguments as `php -r` does. The `--` that
+  separates the code from its arguments no longer reaches `$argv` (and
+  `$argc`), and `$argv[0]` is `Standard input code` instead of
+  `<cwd>/Command line code`, so a tool that runs `php -r '…' -- args` through
+  the `bin/php` launcher no longer gets its arguments shifted by one. In the
+  same way, `pam -f script.php -- args` drops that `--`, and `pam -- args` runs
+  the script read from stdin with `args`. Composer autoload for `-r` code is
+  still found from the current directory.
+- **Fixed:** a script whose output can no longer be written (stdout is a
+  closed pipe, as in `pam script.php | head -c1`) stops with exit status 255,
+  as with the PHP CLI. It exited 0 when run from a file and 70 with `pam -r`.
+  With `ignore_user_abort(true)` the script now goes on after the failed write
+  instead of retrying it forever.
+- **Fixed:** `pam start --php-extension opcache` (and `"opcache"` in
+  `php_extensions` of `pam.toml`, as the process manager docs showed) no longer
+  logs `PHP Warning: Failed loading Zend extension 'opcache'` at every worker
+  boot and recycle. OPcache is part of the PHP 8.5 engine, so the name is
+  accepted and nothing is loaded for it; OPcache stays on as before.
+- **Fixed:** a `Pam\Task\ProcessPool` timeout now kills the whole process tree
+  (`sh -c`, `npm run`, hooks) instead of only the direct child; before,
+  `posix_setpgid()` ran after `exec` and always failed, and grandchildren
+  outlived the timeout. `run()` on the request Fiber spawns through the
+  runtime's native process operation (the one behind `Pam\Process\Command`):
+  the child gets its own process group, the timeout signals the group, and
+  processes the command leaves in it are killed when it exits, like
+  `Command::run()`. Other callers (futures, CLI scripts) keep the child in the
+  caller's process group, so Ctrl+C and a closed terminal still reach it; on
+  timeout the pool signals the child and every descendant it finds (`/proc` on
+  Linux, `ps` elsewhere), also the ones re-parented during the grace period.
+  `maxOutputBytes`, the truncation flags and `terminationGrace` behave as
+  before on both paths. The native process operation gains
+  `terminationGraceMs`, `drainOverflow` and the `stdoutTruncated` /
+  `stderrTruncated` result fields; `Command::run()` is unchanged.
+- **Fixed:** trace ids and span ids in the runtime's `traceparent` come from `getrandom(2)`
+  for every request. They used to be the clock, the worker pid and a request counter, so an
+  OpenTelemetry ratio sampler on the trace id (`OTEL_TRACES_SAMPLER=traceidratio`, the
+  Collector's `probabilistic_sampler`) kept no trace below a ratio of about 0.99, two replicas
+  whose workers had the same pid could produce the same trace id, and `telemetryHeaders`
+  showed the pid and request count. A new trace carries the flags `03` (sampled and random,
+  W3C Trace Context level 2). An incoming `traceparent` with an all-zero trace id or parent
+  id now starts a new trace instead of being continued.
+- **Fixed:** `/ready` of the admin control plane no longer answers 503 for about
+  100 ms when `--max-requests` recycles a worker. The master retired the old
+  worker as soon as its replacement reported ready, a few milliseconds before the
+  replacement published its own Ready state, and a health snapshot taken in
+  between counted neither (`readyWorkers 0/1`, or 7 of 8). A load balancer or a
+  Kubernetes readiness probe with a failure threshold of 1 could take the node out
+  on a recycle. The replacement now takes over once it is counted as Ready; the old
+  worker keeps serving until then.
+- **Removed:** the unused internal `Pam\Internal\Runtime::dispatchHttp()` compatibility entry point,
+  broken since the binary dispatch envelope; embedders use the suspend/resume protocol.
+- `Pam\Http\Response::json()` keeps the status set before it: `->status(201)->json($data)` now
+  answers 201, as `->status(201)->send($body)` already did. `json()` reset the status to 200
+  unless it got one, so an error or creation answered with `status()` first went out as 200 with
+  the error in the body. The second argument is now `?int $statusCode = null` and still wins when
+  given (`->json($data, 201)`); `->json($data)` alone still answers 200. Code that called
+  `status()` and then relied on `json()` resetting it to 200 must pass `200` explicitly.
+- Fix: `pam self-update` and `pam self-update --check` without a version no longer fail when the
+  anonymous GitHub API rate limit (60 requests an hour per IP) is used up, as on shared CI
+  runners and office NAT. When the API fails or answers 403/429, the CLI reads the release tag
+  from the redirect of `https://github.com/push-in/pam/releases/latest` (without following it);
+  the release must still carry its signed update manifest. `GH_TOKEN` or `GITHUB_TOKEN`, when
+  set, goes as a bearer token only to `https://api.github.com`; a mirror set in
+  `PAM_RELEASE_API_URL` gets `PAM_RELEASE_API_TOKEN` instead. The token is passed to curl from a
+  `0600` file, never in `argv` or the output. When neither lookup works, the error is the new
+  `PAM-E009` (network), not `PAM-E005` (usage), and its fix says whether the rate limit was the
+  cause and how to install a named release (`pam self-update vX.Y.Z`).
+- Fix: on a build with every PHP extension built in (the Linux x86_64 release), `pam start
+  --php-extension NAME` no longer loads a module from outside the install. PHP's `extension_dir`
+  there was the distribution's `/usr/lib/php/20250925`, so a name that is not built in loaded the
+  `php8.5-*` package of the machine, a module built for another PHP, right after `PAM-W001` said
+  the option had no effect. Such names are no longer passed to PHP, and `PAM-W001` lists them as
+  ignored. `extension_dir` now defaults to the install's `lib/php/extensions` on those builds;
+  `php.ini`, a `PAM_PHP_INI_SCAN_DIR` file and `-d` still set it, and an `extension=` line of your
+  own still loads what it names (give it an absolute path). Builds with shared modules (Linux
+  aarch64) are unchanged.
+- Runtime: a failed read or write on a stream (`Pam\Async\read()`/`write()`,
+  `Pam\Stream`, `Pam\Http\Client`, `Pam\Task\ProcessPool`, the NATS adapter) no
+  longer lets PHP's `fread()`/`fwrite()` notice through. Before, every write to a
+  closed pipe or a refused connection logged `PHP Notice: fwrite(): … Broken pipe`
+  next to the `RuntimeException`, and an application with an error handler that
+  turns notices into `ErrorException` (Laravel, Symfony) got that instead of the
+  `RuntimeException`, so `catch (\RuntimeException)` around `Pam\Http\Client`
+  missed it and `ProcessPool::run()` threw when a child exited without reading
+  its stdin. The exception now names the cause: `Unable to write to stream:
+  Connection refused`.
+- **Fixed:** `pam init --template web` turns Composer package discovery on (`new App()`), as the `api`
+  template and the Nimbus skeleton do (push-in/pam-team#814). With it off, the providers that
+  nimbus-permission, nimbus-2fa, nimbus-audit and nimbus-broadcasting declare in
+  `extra.pam.providers` never registered, and their README "Start here" failed with
+  `Unable to resolve parameter $database`.
+
 ## 2.2.42 - 2026-12-18
 
 2.2.41 was tagged but never released: its build stopped on the libcurl pin
