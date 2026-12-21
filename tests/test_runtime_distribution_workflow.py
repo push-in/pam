@@ -480,7 +480,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
             (native / "scripts").mkdir(parents=True)
             (native / "scripts/build-ios-engine.sh").write_text("#!/bin/sh\n", encoding="utf-8")
             (native / "docs").mkdir()
-            (native / "docs/build-hygiene.md").write_text("# Build\n", encoding="utf-8")
+            (native / "docs" / "build-hygiene.md").write_text("# Build\n", encoding="utf-8")
             (native / ".gitignore").write_text("build/\n", encoding="utf-8")
             (native / ".github").mkdir()
 
