@@ -329,6 +329,61 @@ final class BroadcastingTest extends TestCase
      * @param ?\Closure(): int $clock
      * @return array{PamSocketBroadcaster, \stdClass}
      */
+    public function testAShortApplicationKeyNeverSignsOrAcceptsASubscription(): void
+    {
+        $environment = getenv('APP_KEY');
+        $log = new \stdClass();
+        $log->entries = [];
+        $broadcaster = new PamSocketBroadcaster(
+            static function (): void {
+            },
+            static function (string $socket, string $room) use ($log): void {
+                $log->entries[] = ['join', $socket, $room];
+            },
+            null,
+            static fn (): int => 1_000_000,
+        );
+        $expires = 1_000_000 + PamSocketBroadcaster::SIGNATURE_LIFETIME;
+        $forge = static function (string $key) use ($expires): string {
+            $derived = hash_hmac('sha256', 'nimbus.broadcasting.pam-socket.v1', $key, true);
+            return $expires . '.' . hash_hmac('sha256', json_encode(['socket-1', 'private-orders.42', $expires, null], JSON_THROW_ON_ERROR), $derived);
+        };
+
+        try {
+            $refusal = static function (\Closure $call): string {
+                try {
+                    $call();
+                } catch (\RuntimeException $error) {
+                    return $error->getMessage();
+                }
+                return 'no exception';
+            };
+            foreach (['' => 'empty', 'x' => 'one-byte'] as $weak => $case) {
+                putenv('APP_KEY=base64:' . base64_encode($weak));
+                self::assertStringContainsString(
+                    'APP_KEY is',
+                    $refusal(static fn () => $broadcaster->subscribe('socket-1', ['channel' => 'private-orders.42', 'auth' => $forge($weak)])),
+                    "A subscription signed with an {$case} APP_KEY must be refused before its signature is checked.",
+                );
+                self::assertStringContainsString(
+                    'APP_KEY is',
+                    $refusal(static fn () => $broadcaster->authorizeSocket('private-orders.42', 'socket-1')),
+                    "An {$case} APP_KEY must not sign.",
+                );
+            }
+            self::assertSame([], $log->entries);
+
+            $key = random_bytes(32);
+            putenv('APP_KEY=base64:' . base64_encode($key));
+            self::assertNull($broadcaster->subscribe('socket-1', ['channel' => 'private-orders.42', 'auth' => $forge('')]));
+            self::assertSame($forge($key), $broadcaster->authorizeSocket('private-orders.42', 'socket-1')['auth']);
+            self::assertSame('private-orders.42', $broadcaster->subscribe('socket-1', ['channel' => 'private-orders.42', 'auth' => $forge($key)]));
+            self::assertSame([['join', 'socket-1', 'private-orders.42']], $log->entries);
+        } finally {
+            putenv($environment === false ? 'APP_KEY' : 'APP_KEY=' . $environment);
+        }
+    }
+
     private static function pamSocket(?\Closure $clock = null): array
     {
         $log = new \stdClass();

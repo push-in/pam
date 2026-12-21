@@ -29,7 +29,8 @@ subscription for a socket id; the client then sends `broadcasting:subscribe` wit
 `channel_data`) over its own connection, and the handler that `listen()` registers joins that connection to
 the room once the signature matches its socket id. It signs with a key derived from `APP_KEY`, which a new
 application does not have yet: set `APP_KEY=base64:<32 random bytes>` in its environment (for example
-`APP_KEY=base64:$(head -c 32 /dev/urandom | base64)`); without it every subscription request fails with `500`.
+`APP_KEY=base64:$(head -c 32 /dev/urandom | base64)`); without it, or with a key shorter than 32 bytes, every
+subscription request fails with `500`.
 
 ```php
 use Nimbus\Broadcasting\BroadcastManager;

@@ -15,6 +15,10 @@ namespace Nimbus\Security;
  */
 final readonly class Crypt
 {
+    private const MINIMUM_KEY_BYTES = 32;
+
+    private const KEY_HINT = ' (generate one with `echo "base64:$(head -c 32 /dev/urandom | base64)"` or Nimbus\\Security\\Crypt::generateKey()).';
+
     private string $key;
 
     /** @var list<string> */
@@ -53,7 +57,7 @@ final readonly class Crypt
         foreach (explode(',', $value) as $entry) {
             $entry = trim($entry);
             $key = str_starts_with($entry, 'base64:') ? base64_decode(substr($entry, 7), true) : false;
-            if ($key === false) {
+            if ($key === false || strlen($key) < self::MINIMUM_KEY_BYTES) {
                 throw new \RuntimeException('APP_PREVIOUS_KEYS must hold comma-separated base64:<32 random bytes> keys.');
             }
             $keys[] = $key;
@@ -61,16 +65,23 @@ final readonly class Crypt
         return $keys;
     }
 
-    /** The raw bytes of APP_KEY, shared with `UrlSigner`. */
+    /**
+     * The raw bytes of APP_KEY, shared with `UrlSigner`, the cookie codec and broadcasting
+     * signatures. A key shorter than 32 bytes is refused: every key derived from it would be
+     * as easy to guess as the key itself.
+     */
     public static function keyFromEnvironment(): string
     {
         $value = getenv('APP_KEY');
         if (!is_string($value) || !str_starts_with($value, 'base64:')) {
-            throw new \RuntimeException('APP_KEY must be set as base64:<32 random bytes>.');
+            throw new \RuntimeException('APP_KEY must be set as base64:<32 random bytes>' . self::KEY_HINT);
         }
         $key = base64_decode(substr($value, 7), true);
         if ($key === false) {
-            throw new \RuntimeException('APP_KEY is not valid base64.');
+            throw new \RuntimeException('APP_KEY is not valid base64' . self::KEY_HINT);
+        }
+        if (strlen($key) < self::MINIMUM_KEY_BYTES) {
+            throw new \RuntimeException(sprintf('APP_KEY is %d bytes; it must be base64:<32 random bytes>', strlen($key)) . self::KEY_HINT);
         }
         return $key;
     }
