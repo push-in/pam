@@ -259,6 +259,12 @@ floor too: it only exists for PHP older than 7.2.5, and its support ends on
 from, and `pam doctor --json` reports it as `composer` (`source`, `path`,
 `version`, `status`).
 
+Composer runs with the PHP CLI identity (`PHP_SAPI` is `cli`), and so does
+what its scripts start with `PHP_BINARY`: `@php` commands and `pam <script>`,
+as under the PHP CLI. A server that a script starts with `pam start` (for
+example `"dev": "pam start"`) serves HTTP: its workers report the `embed`
+SAPI, as when you run `pam start` yourself.
+
 Composer bin proxies run
 inside an isolated Embed lifecycle so PHAR-scoped dependencies do not collide
 with application classes. When a tool starts `PHP_BINARY`, PAM accepts the
