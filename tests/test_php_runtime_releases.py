@@ -119,5 +119,27 @@ class PhpRuntimeReleasesTest(unittest.TestCase):
             self.assertIn("| 8.5 | `8.5.13-r1` (8.5.13) | 8.5.14 | (not listed) | `(not listed)` |", odd_types.stdout)
 
 
+class IosRuntimeManifestTest(unittest.TestCase):
+    """runtime/ios-runtimes.json ships with PAM and is the only place pam-native
+    finds the pinned iOS runtime of each catalog release. The release preflight
+    (scripts/verify-ios-runtimes.py --require-all) downloads every asset; this
+    catches a catalog bump without its manifest entry before the release does."""
+
+    def test_the_manifest_pins_exactly_the_catalog_releases(self) -> None:
+        catalog = json.loads((ROOT / "runtime/catalog.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "runtime/ios-runtimes.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(manifest["schemaVersion"], 1)
+        self.assertEqual(sorted(manifest["runtimes"]), sorted(catalog["releases"]))
+        for runtime_id, entry in manifest["runtimes"].items():
+            with self.subTest(runtime_id=runtime_id):
+                self.assertEqual(
+                    entry["url"],
+                    "https://github.com/push-in/pam/releases/download/"
+                    f"runtime-ios-{runtime_id}/pam-ios-runtime-{runtime_id}.tar.gz",
+                )
+                self.assertRegex(entry["sha256"], r"\A[0-9a-f]{64}\Z")
+
+
 if __name__ == "__main__":
     unittest.main()
