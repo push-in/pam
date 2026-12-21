@@ -63,6 +63,21 @@ Server::create(static function (Request $request, Response $response): Response 
             '/write-missing' => $response->json(['bytes' => File::write('/nonexistent-pam-e2e/file.txt', 'x', atomic: false)]),
             '/write-missing-atomic' => $response->json(['bytes' => File::write('/nonexistent-pam-e2e/file.txt', 'x')]),
             '/read-directory' => $response->json(['data' => File::read('/')]),
+            // The same exception class as the blocking fallback (board #944,
+            // cases/script-file-fallback).
+            '/failure-classes' => $response->json(array_map(static function (\Closure $operation): string {
+                try {
+                    $operation();
+                    return 'returned';
+                } catch (\Throwable $error) {
+                    return $error::class;
+                }
+            }, [
+                'read-directory' => static fn () => File::read('/'),
+                'read-missing' => static fn () => File::read('/nonexistent-pam-e2e/file.txt'),
+                'write-missing' => static fn () => File::write('/nonexistent-pam-e2e/file.txt', 'x', atomic: false),
+                'write-directory' => static fn () => File::write('/', 'x', atomic: false),
+            ])),
             default => $response->status(404)->send('not found'),
         };
     } catch (\Throwable $error) {

@@ -1,0 +1,6 @@
+read-directory {"class":"RuntimeException","message":"cannot read <DIR>: Is a directory"}
+read-missing {"class":"RuntimeException","message":"cannot inspect /nonexistent-pam-e2e/file.txt: No such file or directory"}
+write-missing {"class":"RuntimeException","message":"cannot write /nonexistent-pam-e2e/file.txt: No such file or directory"}
+write-directory {"class":"RuntimeException","message":"cannot write <DIR>: Is a directory"}
+round-trip {"returned":"5 hello"}
+reported []
