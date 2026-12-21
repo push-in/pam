@@ -127,6 +127,7 @@ tar \
     --exclude='./.git' \
     -C pam-native -cf - . |
     tar -C "${package_root}/share/pam/native" -xf -
+"${repository_root}/scripts/check-native-tree.sh" "${package_root}/share/pam/native"
 
 # The launcher of earlier releases, minus LD_LIBRARY_PATH (every ELF has a
 # RUNPATH): the C core would derive the same defaults from its own path, but
