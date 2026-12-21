@@ -141,6 +141,11 @@ PHP-FPM:
 - Fechar todos os buffers até o nível 0 (`Response::send()` do Symfony e do
   Leaf fora da SAPI `cli`) manda a saída para o corpo, não para o log do worker.
   `ob_end_clean()` até o nível 0 descarta o que foi escrito antes, como no FPM.
+  A requisição seguinte do worker não herda esse estado: `ini_set()` de
+  `zlib.output_compression` continua funcionando.
+- Buffers que o handler deixa abertos ao retornar são descarregados no corpo,
+  passando pelos callbacks, como no fim de uma requisição do FPM. Se o handler
+  lança exceção, a resposta é o erro, e o que estava nos buffers é descartado.
 
 Isso vale no servidor HTTP do `pam` (`pam app.php`, `pam start`). Escrever direto em
 `STDOUT` (`fwrite(STDOUT, ...)`) continua indo para o log do worker.

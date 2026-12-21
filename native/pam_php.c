@@ -275,6 +275,17 @@ static void pam_reset_sapi_response(int status_code)
     SG(headers_sent) = 0;
     SG(sapi_headers).http_response_code = status_code;
     SG(sapi_headers).send_default_content_type = 0;
+    /* Output that reached the SAPI in an earlier request (an application
+     * that ends every buffer, as Symfony's and Leaf's Response::send() do)
+     * sets PHP_OUTPUT_SENT, which ini settings such as
+     * zlib.output_compression treat as "headers already sent" for the rest
+     * of the worker. */
+    OG(flags) &= ~PHP_OUTPUT_SENT;
+    if (OG(output_start_filename) != NULL) {
+        zend_string_release(OG(output_start_filename));
+        OG(output_start_filename) = NULL;
+    }
+    OG(output_start_lineno) = 0;
 }
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(

@@ -53,6 +53,40 @@ GET /level
 status 200
 body level=1
 
+# Buffers left open when the handler returns end in the body, as under
+# PHP-FPM, through their handlers; a failed request drops them.
+GET /left-open
+status 200
+body OPEN-ONE;OPEN-TWO;
+
+GET /left-open?ms=20
+status 200
+body OPEN-ONE;OPEN-TWO;
+
+GET /left-open-error
+status 500
+
+GET /level
+status 200
+body level=1
+
+# A request that wrote below level 0 leaves no "output sent" state behind.
+GET /flush-all?mode=flush
+status 200
+body flushed-body
+
+GET /zlib
+status 200
+body ini_set=true warning=NULL
+
+GET /clean-all
+status 200
+body after-clean
+
+GET /zlib
+status 200
+body ini_set=true warning=NULL
+
 # Concurrent requests on one worker keep their buffers apart.
 SCRIPT isolated.py
 

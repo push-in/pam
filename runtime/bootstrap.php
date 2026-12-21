@@ -1364,6 +1364,7 @@ namespace Pam\Internal {
             $response = new Response();
             $temporaryUploads = [];
             $outputLevel = ob_get_level();
+            $responseCompleted = false;
 
             try {
                 if ($server !== null && is_array($headers) && is_array($context)) {
@@ -1480,6 +1481,7 @@ namespace Pam\Internal {
                     self::mergeNativeHeaders($response);
                     $serialized = self::encodeHttpResponse($response->export());
                 }
+                $responseCompleted = true;
             } catch (\Pam\Http\RequestTimedOut $error) {
                 $serialized = self::timedOutResponse($error);
             } catch (HttpRequestCancelled $error) {
@@ -1526,8 +1528,14 @@ namespace Pam\Internal {
                 if (isset($requestScope)) {
                     $requestScope->end((self::$requestConfig ?? self::requestConfig())[1]);
                 }
+                // Buffers the application left open belong to a completed
+                // response: like FPM at the end of a request, they are
+                // flushed through their handlers into the body. A failed
+                // request has its own body, so its output is dropped.
                 while (ob_get_level() > $outputLevel) {
-                    ob_end_clean();
+                    if (!($responseCompleted ? ob_end_flush() : ob_end_clean())) {
+                        break;
+                    }
                 }
                 if (session_status() === PHP_SESSION_ACTIVE) {
                     session_write_close();

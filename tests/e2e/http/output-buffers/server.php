@@ -87,6 +87,35 @@ Server::createNative(static function (Response $response): Response {
             $outer = ob_get_clean();
             echo 'levels=' . (ob_get_level() - $base) . ' ' . $outer;
             break;
+        case '/left-open':
+            // Buffers still open when the handler returns are flushed into
+            // the body through their handlers, with or without a wait.
+            ob_start(static fn (string $buffer): string => strtoupper($buffer));
+            echo 'open-one;';
+            ob_start();
+            if (isset($_GET['ms'])) {
+                $wait();
+            }
+            echo 'open-two;';
+            break;
+        case '/left-open-error':
+            // A failed request has its own body: what it buffered is dropped.
+            ob_start();
+            echo 'dropped-on-error;';
+            $wait();
+            throw new \RuntimeException('handler failed');
+        case '/zlib':
+            // Output that reached the SAPI in an earlier request must not
+            // make this one look like its headers were already sent.
+            $warning = null;
+            set_error_handler(static function (int $level, string $message) use (&$warning): bool {
+                $warning = $message;
+                return true;
+            });
+            $previous = ini_set('zlib.output_compression', 'Off');
+            restore_error_handler();
+            echo 'ini_set=' . var_export($previous !== false, true) . ' warning=' . var_export($warning, true);
+            break;
         case '/isolated':
             // Two of these run at once on one worker: each must read back only its own buffer.
             $id = (string) ($_GET['id'] ?? '');
