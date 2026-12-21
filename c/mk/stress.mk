@@ -17,8 +17,8 @@
 # ASan (`make asan STATIC_PHP=...` -> build-static-asan/; regress, abuse,
 # tls-abuse and netfuzz pass with it): the front bin/pam links dynamically
 # there (the ASan runtime is a shared library, c/mk/static.mk) and the
-# non-PIE engine is fine for ASan on x86_64 (image at 0x400000, below the
-# shadow at 0x7fff8000). It is not the gate because it checks no more: the
+# engine is a PIE as in a release (a STATIC_PIE=0 one, image at 0x400000,
+# also runs: it sits below the shadow at 0x7fff8000). It is not the gate because it checks no more: the
 # instrumented code is pam's own C in both, PHP and its libraries are
 # uninstrumented either way, and the shared one needs no static SDK (a
 # ~1.5 GB, long build) on the CI runners. Use the plain static SDK for it: a
