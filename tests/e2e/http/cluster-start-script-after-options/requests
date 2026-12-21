@@ -1,0 +1,5 @@
+# The first argument that is not an option is the script, even after an
+# option, and arguments after -- still reach it.
+GET /
+status 200
+body server.php foo
