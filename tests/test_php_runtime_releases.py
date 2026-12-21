@@ -301,6 +301,24 @@ class LexborUtf8OnlyTest(unittest.TestCase):
         self.assertIn('python3 "${LEXBOR_TOOL}" guard main/php_config.h', android)
         self.assertIn('python3 "${LEXBOR_TOOL}" verify --nm "${TOOLCHAIN}/bin/llvm-nm"', android)
 
+    def test_ios_workflows_rebuild_when_the_lexbor_patch_changes(self) -> None:
+        # The iOS builders read runtime-builder/lexbor/ during the build, so a
+        # change there alone must trigger the workflows and miss their caches.
+        workflows = ROOT / ".github/workflows"
+        ios_native = (workflows / "ios-native.yml").read_text(encoding="utf-8")
+        self.assertEqual(ios_native.count("      - runtime-builder/lexbor/**\n"), 2)
+        keys = re.findall(r"key: pam-ios-runtime-.*", ios_native)
+        self.assertEqual(len(keys), 2)
+        for key in keys:
+            self.assertIn("'runtime-builder/lexbor/**'", key)
+
+        ios_runtime = (workflows / "ios-runtime.yml").read_text(encoding="utf-8")
+        self.assertIn("      - runtime-builder/lexbor/**\n", ios_runtime)
+
+        release_build = (workflows / "release-build.yml").read_text(encoding="utf-8")
+        (key,) = re.findall(r"key: php-runtimes-.*", release_build)
+        self.assertIn("'runtime-builder/lexbor/**'", key)
+
 
 if __name__ == "__main__":
     unittest.main()

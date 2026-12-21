@@ -219,7 +219,7 @@ jobs:
             runtime/macos
             runtime/ios
             runtime/tvos
-          key: php-runtimes-${{ matrix.target }}-${{ hashFiles('runtime-builder/ios/**', 'runtime/catalog.json') }}-766dfb0bcd53bc94f13580742485b9f617713201
+          key: php-runtimes-${{ matrix.target }}-${{ hashFiles('runtime-builder/ios/**', 'runtime-builder/lexbor/**', 'runtime/catalog.json') }}-766dfb0bcd53bc94f13580742485b9f617713201
       - name: Build verified iOS and macOS PHP runtimes
         if: steps.runtime-cache.outputs.cache-hit != 'true'
         env:
