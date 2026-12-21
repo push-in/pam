@@ -262,7 +262,11 @@ O Pam trata de forma genérica o que não pode atravessar o `fork`:
     (`pam: closed a connection to 127.0.0.1:3306 left open after boot (fd 9) before forking the workers; ...`).
   - **Ficam como estão:** cópias de stdin, stdout e stderr (um `php://stderr`
     aberto no boot), que todos os processos dividem de propósito, e os pipes
-    que o processo já tinha antes do boot (um pipe passado pelo supervisor).
+    e sockets que o processo já tinha antes do boot (passados pelo
+    supervisor). Se o boot fecha um desses e abre outro que pega o mesmo
+    número de fd, o novo é do boot. No macOS, onde o `fstat()` não dá inode a
+    socket TCP ou UDP, o Pam reconhece o socket herdado pela família, pelo tipo
+    e pelos endereços local e remoto.
 - **Arquivos:** cada worker reabre os arquivos regulares herdados
   (`/proc/self/fd/N`) e ganha offset e `flock` próprios. A saída do processo
   fica de fora: as constantes `STDOUT`/`STDERR` e um `php://stdout` ou
