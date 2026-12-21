@@ -90,6 +90,32 @@ class UbuntuSourcePinsTest(unittest.TestCase):
             "(resolute-updates, resolute-security)",
             result.stdout,
         )
+        self.assertIn(
+            "nghttp2 1.43.0-1ubuntu0.5 (NGHTTP2_UBUNTU, c/tools/build-darwin-deps.sh): current "
+            "(jammy-updates, jammy-security)",
+            result.stdout,
+        )
+
+    def test_a_newer_nghttp2_revision_fails_on_the_macos_pin_line(self) -> None:
+        sources = (FIXTURES / "jammy-security.Sources").read_text(encoding="utf-8")
+        newer = self.write("jammy-security.Sources", sources + (
+            "\nPackage: nghttp2\nBinary: libnghttp2-14, libnghttp2-dev\n"
+            "Version: 1.43.0-1ubuntu0.6\nDirectory: pool/main/n/nghttp2\n"
+        ))
+
+        result = run(*indexes(*CURRENT[:2], f"jammy-security={newer}", *CURRENT[3:]), github=True)
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(
+            "nghttp2 1.43.0-1ubuntu0.5 (NGHTTP2_UBUNTU, c/tools/build-darwin-deps.sh) is behind "
+            "1.43.0-1ubuntu0.6 (jammy-security): set NGHTTP2_UBUNTU=1ubuntu0.6 in c/tools/build-darwin-deps.sh "
+            "and NGHTTP2_DEBIAN_SHA256 to the SHA-256 of nghttp2_1.43.0-1ubuntu0.6.debian.tar.xz",
+            result.stdout,
+        )
+        self.assertRegex(
+            result.stdout, r"(?m)^::error file=c/tools/build-darwin-deps\.sh,line=4,title=Ubuntu source pin::nghttp2 "
+        )
+        self.assertIn("curl 7.81.0-1ubuntu1.30 (CURL_UBUNTU, c/tools/build-curl-ldap.sh): current", result.stdout)
 
     def test_a_newer_libssh2_revision_in_resolute_fails_on_its_pin_line(self) -> None:
         result = run(*indexes(*NEWER_LIBSSH2), github=True)

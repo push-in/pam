@@ -54,9 +54,13 @@ case $(uname -s) in
             exit 69
         }
         deps=${DARWIN_DEPS:-${repository_root}/c/third_party/darwin-deps}
+        # Built again when the script pins another nghttp2 (an earlier build
+        # left an unpatched or older one).
+        deps_script=${repository_root}/c/tools/build-darwin-deps.sh
+        nghttp2_pin="nghttp2 $(sed -n 's/^NGHTTP2_VERSION=//p' "${deps_script}")-$(sed -n 's/^NGHTTP2_UBUNTU=//p' "${deps_script}")"
         if [ ! -f "${deps}/lib/libnghttp2.a" ] || [ ! -f "${deps}/lib/libbrotlienc.a" ] || [ ! -f "${deps}/lib/libbrotlidec.a" ] ||
-            [ ! -f "${deps}/THIRD-PARTY-NOTICES" ]; then
-            "${repository_root}/c/tools/build-darwin-deps.sh" "${deps}"
+            [ ! -f "${deps}/THIRD-PARTY-NOTICES" ] || ! grep -qxF "${nghttp2_pin}" "${deps}/BUILD-INFO" 2>/dev/null; then
+            "${deps_script}" "${deps}"
         fi
         exec make -C "${repository_root}/c" -j"${jobs}" \
             PHP_DIST="${php_sdk}" PHP_INCLUDE="${php_sdk}/include/php" DARWIN_DEPS="${deps}" "$@"

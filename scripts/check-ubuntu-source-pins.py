@@ -3,8 +3,10 @@
 
 The x86_64 engine builds some libraries from an Ubuntu source package at a
 pinned revision (orig tarball plus Ubuntu's debian/ directory, its security
-patches included): curl and libssh2 in c/tools/build-curl-ldap.sh and libxslt
-in c/tools/build-static-php.sh. Ubuntu ships a security fix as a new revision
+patches included): curl and libssh2 in c/tools/build-curl-ldap.sh, libxslt
+in c/tools/build-static-php.sh, and macOS's nghttp2 in
+c/tools/build-darwin-deps.sh (the Linux builds link jammy's libnghttp2, the
+same source package). Ubuntu ships a security fix as a new revision
 in <series>-security and <series>-updates, and the build only picks it up
 when someone raises the pin. This check compares every pin with the newest
 version of its source package in the Ubuntu archive, so a release cannot go
@@ -73,6 +75,8 @@ PINS = (
         "LIBSSH2_VERSION", "LIBSSH2_UBUNTU", "LIBSSH2_SHA256", "LIBSSH2_DEBIAN_SHA256"),
     Pin("libxslt", "jammy", "c/tools/build-static-php.sh",
         "XSLT_VERSION", "XSLT_UBUNTU", "XSLT_SHA256", "XSLT_DEBIAN_SHA256"),
+    Pin("nghttp2", "jammy", "c/tools/build-darwin-deps.sh",
+        "NGHTTP2_VERSION", "NGHTTP2_UBUNTU", "NGHTTP2_SHA256", "NGHTTP2_DEBIAN_SHA256"),
 )
 
 

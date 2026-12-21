@@ -141,3 +141,8 @@ echo "static PHP sources: pinned SHA-256 for every source; a tampered tarball st
 
 # The notices that list what those sources became (CI runs this script).
 bash "$here/test-third-party-notices.sh"
+
+# macOS's nghttp2 and brotli (c/tools/build-darwin-deps.sh): the same pins,
+# and Ubuntu's nghttp2 security patches; this one downloads the two pinned
+# Ubuntu nghttp2 files.
+bash "$here/test-darwin-deps-sources.sh"

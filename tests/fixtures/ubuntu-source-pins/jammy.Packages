@@ -25,3 +25,10 @@ Architecture: amd64
 Version: 1:1.2.11.dfsg-2ubuntu9
 Source: zlib
 Description: compression library - runtime
+
+Package: libnghttp2-14
+Architecture: amd64
+Version: 1.43.0-1build3
+Multi-Arch: same
+Source: nghttp2 (1.43.0-1build3)
+Description: library implementing HTTP/2 protocol (shared library)
