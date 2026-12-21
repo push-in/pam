@@ -308,9 +308,13 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
 {
     memset(options, 0, sizeof *options);
     int index = 0;
+    /* The first argument that is not an option, before `--`, is the script,
+     * wherever it comes: `pam start --workers 2 app.php` serves app.php. */
     *script_argument = "index.php";
+    bool script_given = false;
     if (index < argc && argv[index][0] != '-') {
         *script_argument = argv[index++];
+        script_given = true;
     }
     options->workers = available_parallelism();
     options->max_requests = DEFAULT_MAX_REQUESTS;
@@ -419,8 +423,14 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
             }
         } else if (text[0] == '-') {
             return option_fail("unknown start option: %s", text);
+        } else if (!script_given) {
+            *script_argument = text;
+            script_given = true;
         } else {
-            options->arguments[options->argument_count++] = (char *) text;
+            /* A second script would otherwise run as nothing but an argument. */
+            return option_fail("unexpected start argument: %s (the script is %s); script arguments go after --: "
+                               "pam start <script.php> [options] -- [args]",
+                               text, *script_argument);
         }
     }
 

@@ -4,6 +4,9 @@ PAM / START  Run a resilient multi-worker cluster with zero-downtime reloads.
 USAGE
   pam start [script.php] [options] [-- script arguments...]
 
+  The first argument that is not an option is the script (index.php when
+  there is none); arguments for the script go after --.
+
 OPTIONS
   --workers N                     Worker process count
   --max-requests N                Recycle a worker after N requests
@@ -22,3 +25,4 @@ EXAMPLES
   $ pam start index.php --workers 4
   $ pam start index.php --workers 16 --php-extension iconv --php-extension mbstring
   $ pam start index.php --workers 8 --admin-address 127.0.0.1:3010
+  $ pam start --workers 2 worker.php -- --queue emails
