@@ -1799,7 +1799,10 @@ def initializes_the_web_starter_with_login_views_and_tests(context):
     eq(manifest["require"].get("symfony/translation"), "^7.3", "symfony/translation")
     eq(manifest["require"].get("pushinbr/nimbus-view"), "^0.8", "pushinbr/nimbus-view")
     eq(manifest["require"].get("symfony/mailer"), "^7.3", "symfony/mailer")
-    ensure("APP_KEY=base64:" in _read(os.path.join(directory, ".env")), ".env has no APP_KEY")
+    environment = _read(os.path.join(directory, ".env"))
+    ensure("APP_KEY=base64:" in environment, ".env has no APP_KEY")
+    # The PAM is English everywhere; Portuguese is one line away (APP_LOCALE=pt_BR).
+    ensure("\nAPP_LOCALE=en\n" in environment, ".env does not default to English: %s" % environment)
     eq(_read_json(os.path.join(directory, "pam.json")).get("type"), 1, "pam.json type")
     layout = _read(os.path.join(directory, "resources/views/components/layout.nim.php"))
     ensure("radial-gradient" not in layout and "conic-gradient" not in layout, "layout uses gradients")

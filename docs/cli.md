@@ -339,8 +339,10 @@ The web starter is a Nimbus application with sessions (files in
 with the layout as the `<x-layout>` component, login, registration, logout,
 password reset by e-mail (`PasswordResets`, `MAILER_DSN`) and a dashboard that
 only signed-in users reach. Users are an Arcano entity (`app/Models/User.php`)
-hashed with `Nimbus\Security\Hash`; texts come from `lang/pt_BR` and `lang/en`
-(`/locale/en` switches the session). `bootstrap/app.php` builds the application
+hashed with `Nimbus\Security\Hash`; texts come from `lang/en` and `lang/pt_BR`.
+A visitor gets the language of `?lang=`, then of the session (`/locale/pt_BR`
+switches it), then of the browser's `Accept-Language`, and otherwise
+`APP_LOCALE` from `.env`: `en`, or `pt_BR` for Portuguese. `bootstrap/app.php` builds the application
 for `index.php`, `bin/migrate` and the tests, and reads `.env`, which `pam init`
 creates with a random `APP_KEY`. No JavaScript is required. `pam init` also
 installs the Composer packages and runs `bin/migrate` (SQLite in

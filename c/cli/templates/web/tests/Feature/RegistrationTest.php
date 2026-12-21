@@ -15,7 +15,7 @@ final class RegistrationTest extends TestCase
     public function test_new_users_register_and_are_signed_in(): void
     {
         $browser = $this->browser();
-        $browser->get('/register')->assertOk()->assertSee('Criar conta');
+        $browser->get('/register')->assertOk()->assertSee('Create account');
 
         $browser->post('/register', [
             'name' => 'Bruno Lima',
@@ -40,8 +40,8 @@ final class RegistrationTest extends TestCase
             'password_confirmation' => 'short',
         ])->assertRedirect('/register');
         $browser->get('/register')
-            ->assertSee('Já existe uma conta com esse e-mail.')
-            ->assertSee('A senha precisa ter pelo menos 8 caracteres.')
+            ->assertSee('An account already uses this e-mail.')
+            ->assertSee('The password needs at least 8 characters.')
             ->assertSee('value="Ana"', false);
 
         $browser->post('/register', [
@@ -50,7 +50,7 @@ final class RegistrationTest extends TestCase
             'password' => 'correct-horse',
             'password_confirmation' => 'other-horse',
         ])->assertRedirect('/register');
-        $browser->get('/register')->assertSee('As senhas não conferem.');
+        $browser->get('/register')->assertSee('The passwords do not match.');
         $this->assertDatabaseMissing('users', ['email' => 'nova@example.com']);
     }
 }
