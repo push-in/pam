@@ -31,5 +31,13 @@ fails if it still holds a `pcre2lib` object), and `pcre2.h` sits next to
 statically, and the build then runs `runtime-builder/smoke/pcre.php` in it:
 `PCRE_VERSION` must be the pin and the usual `preg_*` behaviour must hold.
 
+The iOS and tvOS slices compile php-src's bundled lexbor with its Unicode
+encodings only (`-DLXB_ENCODING_UTF8_ONLY`, see `runtime-builder/lexbor/`):
+without `ext/dom`, nothing uses the 36 legacy encodings, and their ~1 MB of
+tables would otherwise stay in every app. The build fails if the patch stops
+applying, if a slice enables `ext/dom`, or if `nm` finds a member of `libphp.a`
+other than lexbor's own encoders referencing a legacy encoding. The macOS SDK
+keeps every encoding.
+
 The runtime has no CLI, network stack or dynamic extensions. Platform services
 remain implemented by PAM Native modules. Xcode with its command-line tools (clang) is required.
