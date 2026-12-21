@@ -47,6 +47,18 @@ function pam_native_reset_response(int $status_code = 200): void {}
 /** Replaces the value of ext/session's SID constant, if it is defined, and returns the previous one ('' if undefined). */
 function pam_native_set_sid(string $value): string {}
 
+/** Returns what reached the SAPI writer since the last call; $capture sends the next writes to a buffer instead of stdout. */
+function pam_native_sapi_capture(bool $capture): string {}
+
+/** Takes the output handlers above $level off the stack and keeps them under $key; returns how many, or -1. */
+function pam_native_output_park(string $key, int $level): int {}
+
+/** Pushes the handlers parked under $key back on top of the output stack; returns how many, or -1. */
+function pam_native_output_unpark(string $key): int {}
+
+/** Frees the handlers parked under $key without flushing them. */
+function pam_native_output_drop(string $key): void {}
+
 /**
  * parse_str() without interning the variable names.
  * @return array<array-key, mixed>

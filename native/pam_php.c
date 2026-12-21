@@ -36,6 +36,11 @@ enum pam_exit_code {
 
 static bool pam_initialized = false;
 static bool pam_native_functions_registered = false;
+/* SAPI output of the HTTP dispatch step in progress: see pam_native_sapi_capture(). */
+static bool pam_sapi_capturing = false;
+static smart_str pam_sapi_captured = {0};
+/* Output handlers of suspended HTTP requests: see pam_native_output_park(). */
+static HashTable *pam_parked_output = NULL;
 static char *pam_ini_entries = NULL;
 static char *pam_default_extension_dir = NULL;
 static zend_class_entry *pam_runtime_class = NULL;
@@ -695,6 +700,183 @@ static PHP_FUNCTION(pam_native_utc_datetime)
     RETURN_OBJ(copy);
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_sapi_capture, 0, 1, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, capture, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_sapi_capture(bool $capture): string
+ * Returns what reached the SAPI writer since the previous call and sets
+ * where the next writes go: a buffer (true) or the worker's stdout (false).
+ * The runtime captures during each step of an HTTP dispatch, so output that
+ * passes below its own output buffer reaches the response body, as under
+ * PHP-FPM: Symfony's and Leaf's Response::send() end every buffer down to
+ * level 0 when PHP_SAPI is not 'cli'.
+ */
+static PHP_FUNCTION(pam_native_sapi_capture)
+{
+    bool capture;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_BOOL(capture)
+    ZEND_PARSE_PARAMETERS_END();
+
+    pam_sapi_capturing = capture;
+    if (pam_sapi_captured.s == NULL) {
+        RETURN_EMPTY_STRING();
+    }
+    RETURN_STR(smart_str_extract(&pam_sapi_captured));
+}
+
+static void pam_discard_sapi_capture(void)
+{
+    pam_sapi_capturing = false;
+    smart_str_free(&pam_sapi_captured);
+}
+
+typedef struct {
+    int count;
+    php_output_handler *handlers[];
+} pam_parked_handlers;
+
+static void pam_parked_output_dtor(zval *entry)
+{
+    pam_parked_handlers *parked = Z_PTR_P(entry);
+    for (int i = 0; i < parked->count; i++) {
+        php_output_handler_free(&parked->handlers[i]);
+    }
+    efree(parked);
+}
+
+static void pam_output_activate_top(void)
+{
+    php_output_handler **top = zend_stack_top(&OG(handlers));
+    OG(active) = top != NULL ? *top : NULL;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_output_park, 0, 2, IS_LONG, 0)
+    ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, level, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_output_park(string $key, int $level): int
+ * Takes the output handlers above $level off the stack, unchanged (contents,
+ * callbacks, flags), and keeps them under $key; returns how many moved, or
+ * -1 when none can (an output handler is running, or $key holds some).
+ * Concurrent requests of one worker share PHP's single output stack, so a
+ * request whose Fiber suspends parks the buffers it opened; another request
+ * cannot see or close them, and pam_native_output_unpark() puts them back
+ * on top when the request resumes. The worker drops what is left at shutdown.
+ */
+static PHP_FUNCTION(pam_native_output_park)
+{
+    zend_string *key;
+    zend_long level;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_STR(key)
+        Z_PARAM_LONG(level)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (level < 0) {
+        zend_argument_value_error(2, "must be greater than or equal to 0");
+        RETURN_THROWS();
+    }
+    int stacked = php_output_get_level();
+    if (level >= stacked) {
+        RETURN_LONG(0);
+    }
+    if (OG(running) != NULL || (pam_parked_output != NULL && zend_hash_exists(pam_parked_output, key))) {
+        RETURN_LONG(-1);
+    }
+    if (pam_parked_output == NULL) {
+        ALLOC_HASHTABLE(pam_parked_output);
+        zend_hash_init(pam_parked_output, 8, NULL, pam_parked_output_dtor, 0);
+    }
+
+    int count = stacked - (int) level;
+    pam_parked_handlers *parked = emalloc(
+        sizeof(pam_parked_handlers) + (size_t) count * sizeof(php_output_handler *)
+    );
+    parked->count = count;
+    for (int i = count - 1; i >= 0; i--) {
+        parked->handlers[i] = *(php_output_handler **) zend_stack_top(&OG(handlers));
+        zend_stack_del_top(&OG(handlers));
+    }
+    pam_output_activate_top();
+    zend_hash_add_new_ptr(pam_parked_output, key, parked);
+    RETURN_LONG(count);
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_output_unpark, 0, 1, IS_LONG, 0)
+    ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_output_unpark(string $key): int
+ * Pushes the handlers parked under $key back on top of the output stack, in
+ * their order, and returns how many (0 when none were parked, -1 while an
+ * output handler is running).
+ */
+static PHP_FUNCTION(pam_native_output_unpark)
+{
+    zend_string *key;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(key)
+    ZEND_PARSE_PARAMETERS_END();
+
+    pam_parked_handlers *parked = pam_parked_output != NULL
+        ? zend_hash_find_ptr(pam_parked_output, key)
+        : NULL;
+    if (parked == NULL) {
+        RETURN_LONG(0);
+    }
+    if (OG(running) != NULL) {
+        RETURN_LONG(-1);
+    }
+    int count = parked->count;
+    for (int i = 0; i < count; i++) {
+        php_output_handler *handler = parked->handlers[i];
+        /* The level is the handler's stack index: PHP passes the output of
+         * level 0 to the SAPI and of the others to the handler below. */
+        handler->level = zend_stack_push(&OG(handlers), &handler);
+        OG(active) = handler;
+    }
+    parked->count = 0;
+    zend_hash_del(pam_parked_output, key);
+    RETURN_LONG(count);
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_output_drop, 0, 1, IS_VOID, 0)
+    ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/* pam_native_output_drop(string $key): void, frees the handlers parked under $key unflushed. */
+static PHP_FUNCTION(pam_native_output_drop)
+{
+    zend_string *key;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(key)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (pam_parked_output != NULL) {
+        zend_hash_del(pam_parked_output, key);
+    }
+}
+
+static void pam_discard_parked_output(void)
+{
+    if (pam_parked_output == NULL) {
+        return;
+    }
+    zend_hash_destroy(pam_parked_output);
+    FREE_HASHTABLE(pam_parked_output);
+    pam_parked_output = NULL;
+}
+
 #include "pam_shared_php.inc"
 #include "pam_pg_php.inc"
 
@@ -710,6 +892,10 @@ static const zend_function_entry pam_native_functions[] = {
     PHP_FE(pam_native_encode_http_response, arginfo_pam_native_encode_http_response)
     PHP_FE(pam_native_utc_datetime, arginfo_pam_native_utc_datetime)
     PHP_FE(pam_native_ws_outbound, arginfo_pam_native_ws_outbound)
+    PHP_FE(pam_native_sapi_capture, arginfo_pam_native_sapi_capture)
+    PHP_FE(pam_native_output_park, arginfo_pam_native_output_park)
+    PHP_FE(pam_native_output_unpark, arginfo_pam_native_output_unpark)
+    PHP_FE(pam_native_output_drop, arginfo_pam_native_output_drop)
     PHP_FE_END
 };
 
@@ -885,6 +1071,11 @@ static void pam_log_message(const char *message, int syslog_type)
  */
 static size_t pam_cli_ub_write(const char *str, size_t str_length)
 {
+    if (pam_sapi_capturing) {
+        smart_str_appendl(&pam_sapi_captured, str, str_length);
+        return str_length;
+    }
+
     const char *ptr = str;
     size_t remaining = str_length;
 
@@ -2638,6 +2829,10 @@ void pam_php_shutdown(void)
     }
 
     pam_remove_interrupt();
+    /* Before the request shutdown flushes the output buffers and frees the
+     * callbacks the parked handlers still reference. */
+    pam_discard_sapi_capture();
+    pam_discard_parked_output();
     pam_unregister_native_functions();
     pam_discard_ws_outbound();
     memset(pam_stdio_streams, 0, sizeof pam_stdio_streams);

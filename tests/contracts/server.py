@@ -335,6 +335,69 @@ def native_parse_str_gives_the_engine_its_interning_back_after_a_bailout(context
     ensure(int(values.get("after", 0)) > 0, "parse_str() kept nothing after the bailout: %r" % values)
 
 
+OUTPUT_PARK_PROBE = """<?php
+$log = [];
+ob_start();
+ob_start(static fn (string $buffer): string => strtoupper($buffer));
+echo 'upper;';
+ob_start();
+echo 'inner;';
+$log[] = 'park=' . pam_native_output_park('a', 1);
+$log[] = 'level=' . ob_get_level();
+$log[] = 'again=' . pam_native_output_park('a', 0);
+$log[] = 'above=' . pam_native_output_park('b', 5);
+$log[] = 'unpark=' . pam_native_output_unpark('a');
+$log[] = 'levels=' . implode(',', array_column(ob_get_status(true), 'level'));
+ob_end_flush();
+ob_end_flush();
+$log[] = 'base=' . ob_get_clean();
+$log[] = 'unpark-again=' . pam_native_output_unpark('a');
+ob_start();
+echo 'dropped';
+$log[] = 'park-drop=' . pam_native_output_park('d', 0);
+pam_native_output_drop('d');
+pam_native_sapi_capture(true);
+echo 'captured;';
+$captured = pam_native_sapi_capture(false);
+$log[] = 'sapi=' . $captured . pam_native_sapi_capture(false);
+echo implode("\\n", $log), "\\n";
+// Parked when the process ends: freed with the request, never flushed.
+ob_start(static fn (string $buffer): string => 'flushed-at-exit');
+echo 'parked-at-exit';
+pam_native_output_park('exit', 0);
+"""
+
+
+@test
+def native_output_park_moves_whole_handlers_off_and_back_on_the_stack(context):
+    # pam_native_output_park()/unpark() keep a suspended request's output
+    # buffers (contents and callbacks) away from the requests that run while
+    # it waits (pam-team#963); pam_native_sapi_capture() takes what reaches
+    # the SAPI writer during a dispatch step (pam-team#958).
+    script = temporary_path("output-park.php")
+    with open(script, "w") as handle:
+        handle.write(OUTPUT_PARK_PROBE)
+    context.defer(lambda: remove(script))
+    code, stdout, stderr = lib.run_pam([script], timeout=30)
+    eq(code, 0, "exit status: %r" % stderr)
+    eq(
+        stdout.decode().splitlines(),
+        [
+            "park=2",
+            "level=1",
+            "again=-1",
+            "above=0",
+            "unpark=2",
+            "levels=0,1,2",
+            "base=UPPER;INNER;",
+            "unpark-again=0",
+            "park-drop=1",
+            "sapi=captured;",
+        ],
+        "stdout: %r stderr: %r" % (stdout, stderr),
+    )
+
+
 @test
 def bounds_request_bodies_held_by_php_to_the_worker_memory_limit(context):
     # Every PHP request of a worker shares one memory_limit, and a fatal
