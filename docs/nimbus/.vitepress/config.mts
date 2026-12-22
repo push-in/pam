@@ -65,6 +65,7 @@ export default defineConfig({
         text: 'Trabalho em segundo plano',
         items: [
           { text: 'Filas e agendador', link: '/filas' },
+          { text: 'Painel de filas', link: '/painel-filas' },
           { text: 'Eventos e broadcasting', link: '/eventos' },
           { text: 'Notificações', link: '/notificacoes' },
           { text: 'E-mail', link: '/email' },

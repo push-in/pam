@@ -41,6 +41,7 @@ O núcleo não referencia nenhuma classe dos pacotes. Onde havia acoplamento, en
 | `Database\EntityFields` (0.8.4: coluna de cada campo de um papel Arcano e o piso de nomes de credencial) | admin (`EntityMetadata`), audit (`AuditLog`) | exportações, logs e APIs genéricas sobre entidades |
 | `Metrics\DurationRecorder` (segundo destino das durações do `RequestMetrics`) | otel (`OtelHistogramRecorder`) | pulse |
 | `ArcanoManager::scopeRole()` e `ArcanoManager::container()` | tenancy (`ArcanoTenancy::protect()`) | soft delete, regras por linha |
+| `Jobs\InspectableQueue` (contagens e listagem de uma fila durável, sem reservar nada; `DatabaseJobQueue` e `RedisJobQueue` implementam) | queue-dashboard (`QueueDashboard`) | métricas de fila, autoscaling |
 | `App::router()` (leitura da tabela de rotas) | openapi (`OpenApiGenerator::forApp()`) | admin, listagem de rotas |
 | `Notification::notRenderable()` público | canais push e webhook | canais de outros pacotes |
 | `extra.pam.providers` no `composer.json` (descoberta que já existia em `PackageDiscovery`) | broadcasting (`BroadcastingServiceProvider`) | todo pacote com service provider |
