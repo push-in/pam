@@ -130,7 +130,7 @@ $router->post('payments', [PaymentController::class, 'store'])
     ->middleware(new IdempotencyMiddleware(new RedisIdempotencyStore($redis), ttlSeconds: 86_400));
 ```
 
-Com `required: true` (padrão), a falta do cabeçalho responde `422`. A resposta repetida traz o cabeçalho `idempotency-replayed: true`. A mesma chave com outro método, caminho ou corpo responde `409` (`Conflict`), para que um cliente não reaproveite uma chave em outra operação.
+Com `required: true` (padrão), a falta do cabeçalho responde `422`. A resposta repetida traz o cabeçalho `idempotency-replayed: true`. A mesma chave com outro método, caminho, query string, `Content-Type` ou corpo responde `409` (`Conflict`), para que um cliente não reaproveite uma chave em outra operação. A query é comparada em ordem canônica (`?a=1&b=2` e `?b=2&a=1` são a mesma requisição), e o `Content-Type` sem diferença de maiúsculas nem de espaços entre os parâmetros.
 
 Enquanto a primeira requisição com uma chave roda, a chave fica reservada. Uma repetição que chega nesse meio-tempo (o duplo clique, o SDK que refaz) recebe `409` com `Retry-After: 1` e não executa o handler, como pede o draft da IETF `draft-ietf-httpapi-idempotency-key-header`. Depois, a repetição recebe a resposta gravada.
 
