@@ -12,8 +12,12 @@ namespace Nimbus\Validation;
  */
 final class TableReference
 {
-    /** One to three dot-separated plain names: `email`, `users.email`, `app.users.email`. */
-    private const string IDENTIFIER = '/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/D';
+    /**
+     * One plain name or two dot-separated ones: `email`, `users.email`, `schema.users`. Never
+     * three: the query builder quotes `a.b` as `"a"."b"` and drops whatever follows a second dot,
+     * so `app.users.email` would query another column without an error.
+     */
+    private const string IDENTIFIER = '/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/D';
 
     private const string CLASS_NAME = '/^\\\\?[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*$/D';
 
@@ -27,7 +31,7 @@ final class TableReference
         if (preg_match(self::IDENTIFIER, $name) !== 1) {
             throw new \InvalidArgumentException(
                 "The {$role} of a database validation rule must be a plain identifier (letters, digits and _,"
-                . ' optionally dot-separated). Never build a rule string from request input; use'
+                . ' optionally one dot: table.column). Never build a rule string from request input; use'
                 . ' Rule::unique($table, $column)->ignore($id) instead.',
             );
         }

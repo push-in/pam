@@ -104,6 +104,34 @@ final class DatabaseRuleIdentifierTest extends TestCase
         self::assertSame([], $this->queries);
     }
 
+    /**
+     * The query builder quotes `a.b` as `"a"."b"` and drops anything after a second dot, so
+     * `app.users.email` would have queried the column `users` of the table `app` without error.
+     *
+     * @return iterable<string, array{\Closure(): mixed}>
+     */
+    public static function threePartNames(): iterable
+    {
+        yield 'string rule column' => [static fn () => new UniqueRule('users', 'app.users.email')];
+        yield 'string rule id column' => [static fn () => Rule::unique('users', 'email')->ignore(1, 'app.users.id')];
+        yield 'table after the connection' => [static fn () => Rule::exists('default.app.users.x', 'id')];
+        yield 'where column' => [static fn () => Rule::exists('users', 'id')->where('app.users.is_active', 1)];
+        yield 'verifier table' => [static fn () => (new ArcanoPresenceVerifier(new ArcanoManager(
+            new ArcanoDatabaseProvider(new DatabaseConfig('default', ['default' => ['driver' => 'sqlite', 'database' => ':memory:']])),
+            [],
+            new Container(),
+        )))->count('app.users.x', 'email', ['a'])];
+    }
+
+    /** @param \Closure(): mixed $build */
+    #[DataProvider('threePartNames')]
+    public function testANameTheQueryBuilderWouldTruncateIsRefused(\Closure $build): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('identifier');
+        $build();
+    }
+
     public function testAColumnTakenFromAnArbitraryInputKeyIsRefused(): void
     {
         $this->usersWithAVictim();
