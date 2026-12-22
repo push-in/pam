@@ -5,5 +5,7 @@
   longer reaches every app. The mobile runtimes have no `ext/dom`, and
   `ext/uri` parses and serializes URLs in UTF-8 only, so its behaviour does
   not change. The builders refuse the flag together with `ext/dom` and check
-  `libphp.a` with `nm`. Apps get it with the next runtime revision; the
+  `libphp.a` with `nm`. Apps get it with runtime revision `8.5.14-r3`
+  (`runtime-ios-8.5.14-r3`); `8.4.29-r2` does not change, because PHP 8.4
+  keeps lexbor inside `ext/dom`, which the mobile runtimes do not build. The
   macOS, desktop and server runtimes keep every encoding.

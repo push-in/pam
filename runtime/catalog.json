@@ -3,7 +3,7 @@
     "default": "8.5",
     "channels": {
         "8.4": "8.4.29-r2",
-        "8.5": "8.5.14-r2"
+        "8.5": "8.5.14-r3"
     },
     "releases": {
         "8.4.29-r2": {
@@ -22,9 +22,9 @@
                 "tokenizer"
             ]
         },
-        "8.5.14-r2": {
+        "8.5.14-r3": {
             "phpVersion": "8.5.14",
-            "runtimeRevision": 2,
+            "runtimeRevision": 3,
             "sourceUrl": "https://www.php.net/distributions/php-8.5.14.tar.xz",
             "sourceSha256": "1aa2b57cb65747377cb76c54c21780b6fb5b1906af431f8e2812e5ab3435e17e",
             "androidApi": 26,
