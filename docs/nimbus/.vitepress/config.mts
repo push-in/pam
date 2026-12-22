@@ -87,6 +87,7 @@ export default defineConfig({
           { text: 'Resiliência e transações', link: '/resiliencia' },
           { text: 'Deploy', link: '/deploy' },
           { text: 'Operação em produção', link: '/operacao' },
+          { text: 'Modo de manutenção', link: '/manutencao' },
           { text: 'Desempenho', link: '/desempenho' },
           { text: 'Núcleo enxuto e pacotes', link: '/core-enxuto' },
           { text: 'Migração do Laravel', link: '/migracao-laravel' },

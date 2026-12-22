@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 // Usage: nimbus <command> [--bootstrap=bootstrap/app.php]; `nimbus list` shows the commands.
 // Built-in: migrate, migrate:status, migrate:rollback, db:seed, schema:cache, schema:clear,
-// schedule:list and tinker; application commands come from app/Console/Commands.
+// schedule:list, down, up and tinker; application commands come from app/Console/Commands.
 
 $root = getcwd() ?: '.';
 $autoloaders = [

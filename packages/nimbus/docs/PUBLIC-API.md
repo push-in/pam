@@ -167,6 +167,9 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Mail\MailFake`](#nimbusmailmailfake)
 - [`Nimbus\Mail\Mailer`](#nimbusmailmailer)
 - [`Nimbus\Mail\PendingMail`](#nimbusmailpendingmail)
+- [`Nimbus\Maintenance\MaintenanceMiddleware`](#nimbusmaintenancemaintenancemiddleware)
+- [`Nimbus\Maintenance\MaintenanceMode`](#nimbusmaintenancemaintenancemode)
+- [`Nimbus\Maintenance\MaintenanceState`](#nimbusmaintenancemaintenancestate)
 - [`Nimbus\Metrics\Counter`](#nimbusmetricscounter)
 - [`Nimbus\Metrics\DurationRecorder`](#nimbusmetricsdurationrecorder)
 - [`Nimbus\Metrics\Gauge`](#nimbusmetricsgauge)
@@ -2316,6 +2319,7 @@ final enum Nimbus\Http\ProblemCode implements BackedEnum, UnitEnum: int
 - `PayloadTooLarge = 11`
 - `UnsupportedMediaType = 12`
 - `CsrfTokenMismatch = 13`
+- `ServiceUnavailable = 14`
 
 ### Constants
 
@@ -2328,6 +2332,7 @@ final enum Nimbus\Http\ProblemCode implements BackedEnum, UnitEnum: int
 - `NotFound = 4`
 - `PayloadTooLarge = 11`
 - `RateLimited = 6`
+- `ServiceUnavailable = 14`
 - `TYPE_BASE = "https://pamphp.com/problems/"`
 - `Timeout = 7`
 - `Unauthenticated = 2`
@@ -2879,6 +2884,71 @@ final readonly class Nimbus\Mail\PendingMail
 
 - `public __construct(Nimbus\Mail\Mailer $mailer, array $to): mixed`
 - `public send(Nimbus\Notifications\Mail\MailMessage|Symfony\Component\Mime\Email $message): void`
+
+## `Nimbus\Maintenance\MaintenanceMiddleware`
+
+```php
+final readonly class Nimbus\Maintenance\MaintenanceMiddleware implements Pam\Contracts\Http\MiddlewareInterface
+```
+
+### Constants
+
+- `BYPASS_COOKIE = "nimbus_maintenance"`
+- `BYPASS_HEADER = "x-maintenance-bypass"`
+- `DEFAULT_EXCEPT = ["/health","/ready","/metrics","/metrics/*"]`
+
+### Methods
+
+- `public __construct(Nimbus\Maintenance\MaintenanceMode $mode, array $except = ["/health","/ready","/metrics","/metrics/*"]): mixed`
+- `public static fromEnvironment(?string $root = null, array $except = ["/health","/ready","/metrics","/metrics/*"]): self`
+- `public process(Pam\Http\Request $request, Pam\Http\Response $response, Pam\Contracts\Http\RequestHandlerInterface $next): Pam\Http\Response`
+
+## `Nimbus\Maintenance\MaintenanceMode`
+
+```php
+final class Nimbus\Maintenance\MaintenanceMode
+```
+
+### Constants
+
+- `DEFAULT_FILE = "storage/framework/down"`
+
+### Methods
+
+- `public __construct(string $file, float $recheckSeconds = 1, ?Closure $clock = null): mixed`
+- `public active(): bool`
+- `public current(): ?Nimbus\Maintenance\MaintenanceState`
+- `public down(Nimbus\Maintenance\MaintenanceState $state): void`
+- `public file(): string`
+- `public static fromEnvironment(?string $root = null): self`
+- `public up(): bool`
+
+## `Nimbus\Maintenance\MaintenanceState`
+
+```php
+final readonly class Nimbus\Maintenance\MaintenanceState
+```
+
+### Properties
+
+- `public readonly array $allow`
+- `public readonly ?string $message`
+- `public readonly ?int $retryAfter`
+- `public readonly ?string $secretHash`
+- `public readonly int $since`
+- `public readonly int $status`
+
+### Methods
+
+- `public __construct(int $since, int $status = 503, ?int $retryAfter = null, array $allow = [], ?string $message = null, ?string $secretHash = null): mixed`
+- `public acceptsCookie(string $value, int $now): bool`
+- `public acceptsSecret(string $secret): bool`
+- `public allows(string $path): bool`
+- `public bypassCookie(int $expiresAt): string`
+- `public static fromArray(mixed $data): self`
+- `public static hashSecret(string $secret): string`
+- `public static matches(string $path, array $patterns): bool`
+- `public toArray(): array`
 
 ## `Nimbus\Metrics\Counter`
 

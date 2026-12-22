@@ -68,6 +68,8 @@ A liveness nunca consulta dependências: se o banco cair, o orquestrador tira os
 
 `NIMBUS_DRAIN_FILE=/tmp/drain` tira a instância do balanceamento manualmente: enquanto o arquivo existir, `/ready` responde 503 e o tráfego atual continua sendo atendido.
 
+Para tirar a aplicação inteira do ar durante uma migração ou troca de banco, use `bin/nimbus down` e `bin/nimbus up` com o `MaintenanceMiddleware`: todas as instâncias respondem 503 com `Retry-After`, e `/health`, `/ready` e `/metrics` continuam respondendo. Detalhes em [Modo de manutenção](./manutencao.md).
+
 O control plane do master (`--admin-address`) oferece `/live`, `/ready` e `/startup` sem passar pelo PHP. Use os dois juntos: o control plane prova que os processos estão de pé; o `/ready` da aplicação prova que o banco responde.
 
 ## Dimensionamento
