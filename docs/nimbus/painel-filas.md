@@ -30,7 +30,7 @@ $gate = $app->container()->get(Gate::class);
 $gate->define('viewQueues', static fn (Principal $user): bool => $user->identifier() === '1');
 $gate->define('manageQueues', static fn (Principal $user): bool => $user->identifier() === '1');
 
-// O store de cache guarda a vazão; use o do banco ou do Redis para somar todos os workers.
+// O store de cache guarda a vazão; use o RedisCacheStore para somar todos os workers.
 $dashboard = QueueDashboard::fromApp($app, $cacheStore)->queue($queue);
 
 // A API HTTP num prefixo próprio: sessão e CSRF primeiro, depois a autenticação.
@@ -93,7 +93,7 @@ As chamadas em lote tratam no máximo 1.000 jobs falhos: `ids` aceita de 1 a 1.0
 
 ## Vazão
 
-O `QueueStats` guarda, por fila e minuto, as execuções, as falhas e o tempo total em milissegundos, em qualquer `Nimbus\Cache\Store`. Com o cache do banco ou do Redis, todos os workers somam nos mesmos contadores; o store em memória só enxerga um processo.
+O `QueueStats` guarda, por fila e minuto, as execuções, as falhas e o tempo total em milissegundos, em qualquer `Nimbus\Cache\Store`. Com o `RedisCacheStore` (`pushinbr/nimbus-redis`), todos os workers somam nos mesmos contadores. Com o `MemoryStore`, a API só enxerga as execuções do próprio processo, e os workers que rodam em outro processo aparecem com vazão zero.
 
 O worker soma em memória e grava com poucos `increment()` no máximo a cada 5 segundos, na virada do minuto e quando o handler é destruído. Para gravar antes do próximo job num worker de longa duração, chame `$dashboard->stats()?->flush()`. As chaves expiram em 2 horas. Se o store falhar, o lote pendente é descartado e o job não é afetado. Ler uma fila custa um `get()` por minuto, mais dois nos minutos que tiveram execução.
 

@@ -38,7 +38,7 @@ $gate = $app->container()->get(Gate::class);
 $gate->define('viewQueues', static fn (Principal $user): bool => $user->identifier() === '1');
 $gate->define('manageQueues', static fn (Principal $user): bool => $user->identifier() === '1');
 
-// 2. The dashboard. Pass a cache store shared by the workers (database or Redis) to get throughput.
+// 2. The dashboard. Pass a cache store shared by the workers (RedisCacheStore) to get throughput.
 $dashboard = QueueDashboard::fromApp($app, $cacheStore)->queue($queue);
 
 // 3. The HTTP API under a prefix: session and CSRF middleware first, then authentication.
@@ -124,8 +124,9 @@ jobs, call `all` again.
 ## Throughput
 
 `QueueStats` keeps, per queue and minute, the runs, the failed runs and the total time in
-milliseconds, in any `Nimbus\Cache\Store`. Use the database or Redis cache so every worker adds to
-the same counters; the memory store only covers one process.
+milliseconds, in any `Nimbus\Cache\Store`. Use `RedisCacheStore` (`pushinbr/nimbus-redis`) so every
+worker adds to the same counters; with `MemoryStore` the API only sees runs of its own process, so
+workers running in other processes show zero throughput.
 
 Workers sum runs in memory and write them with a few `increment()` calls at most every 5 seconds,
 when the minute changes and when the handler is destroyed. Call `$dashboard->stats()?->flush()` if a
