@@ -17,6 +17,9 @@ final readonly class ExistsRule implements ValidationRule
         private string $column,
         private array $wheres = [],
     ) {
+        TableReference::parse($table);
+        TableReference::identifier($column, 'column');
+        TableReference::wheres($wheres);
     }
 
     public function where(string $column, string|int|float|bool|null $value): self
