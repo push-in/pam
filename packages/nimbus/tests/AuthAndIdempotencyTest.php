@@ -106,6 +106,20 @@ final class AuthAndIdempotencyTest extends TestCase
         self::assertSame(1, $calls->count);
     }
 
+    public function testBytesMovedBetweenTheQueryAndTheContentTypeGetConflict(): void
+    {
+        [$app, $calls] = $this->transfers(new MemoryIdempotencyStore());
+
+        // Joined without a boundary, `a=1` + `x` and `a=1x` + `` would spell the same fingerprint.
+        $first = $app->handle(new Request('POST', '/transfers', ['a' => '1'], ['idempotency-key' => ['k-1'], 'content-type' => ['x']], ''), new Response())->export();
+        $shifted = $app->handle(new Request('POST', '/transfers', ['a' => '1x'], ['idempotency-key' => ['k-1']], ''), new Response())->export();
+
+        self::assertSame(201, $first['status']);
+        self::assertSame(409, $shifted['status']);
+        self::assertArrayNotHasKey('idempotency-replayed', $shifted['headers']);
+        self::assertSame(1, $calls->count);
+    }
+
     public function testARecordStoredByAnEarlierReleaseKeepsReplayingUntilItExpires(): void
     {
         $store = new MemoryIdempotencyStore();
