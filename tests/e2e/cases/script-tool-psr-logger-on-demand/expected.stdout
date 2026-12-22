@@ -1,0 +1,9 @@
+app: logger
+== pam vendor/bin/runner (exit 0)
+before autoload: no logger
+after autoload: logger
+psr-3: yes
+== pam exec vendor/bin/runner (exit 0)
+before autoload: no logger
+after autoload: logger
+psr-3: yes

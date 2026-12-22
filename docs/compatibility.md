@@ -12,6 +12,15 @@ o `files` do projeto marcava o mesmo identificador da cópia prefixada que a
 ferramenta traz (o react/promise do PHPStan e do Rector), e a cópia dela nunca
 era carregada.
 
+A regra do phar olha só o conteúdo: um script do app que traga o token
+`__HALT_COMPILER();` (dados embutidos depois dele) também é tratado como phar e
+não recebe o pré-carregamento; ele precisa fazer o próprio `require` do
+`vendor/autoload.php`. O adaptador PSR-3 do runtime (`Pam\Observability\Logger`,
+que o Nimbus liga a `Psr\Log\LoggerInterface`) não depende do pré-carregamento:
+ele é declarado no primeiro uso, desde que o `psr/log` seja carregável nessa hora.
+Por isso o `vendor/bin/phpunit` sob o `pam` monta o app com o mesmo logger do
+`pam start`.
+
 ## Contrato
 
 | Categoria | Situação |

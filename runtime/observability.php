@@ -199,7 +199,15 @@ namespace Pam\Observability {
         }
     }
 
-    if (class_exists(\Psr\Log\AbstractLogger::class)) {
+    // The PSR-3 adapter extends psr/log's AbstractLogger, so it is declared on
+    // first use rather than here: a script whose Composer autoload is not
+    // preloaded (tools in vendor/, phars, PAM_EXEC_ISOLATED) requires it only
+    // after this prelude, and must still get the adapter (Nimbus binds it).
+    spl_autoload_register(static function (string $class): void {
+        if ($class !== Logger::class || !class_exists(\Psr\Log\AbstractLogger::class)) {
+            return;
+        }
+
         final class Logger extends \Psr\Log\AbstractLogger
         {
             public function log($level, string|\Stringable $message, array $context = []): void
@@ -208,5 +216,5 @@ namespace Pam\Observability {
                 Telemetry::log($level, (string) $message, $context);
             }
         }
-    }
+    });
 }
