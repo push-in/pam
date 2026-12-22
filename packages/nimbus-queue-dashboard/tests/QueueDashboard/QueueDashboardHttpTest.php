@@ -172,6 +172,14 @@ final class QueueDashboardHttpTest extends TestCase
         self::assertSame([], $this->queue->failedJobs);
     }
 
+    public function testTheBearerSchemeIsMatchedWithoutRegardToCase(): void
+    {
+        // RFC 9110 auth schemes are case-insensitive; clients send `Bearer` as RFC 6750 writes it.
+        $this->user('admin')->postJson('/queues/default/failed/f1/retry', headers: ['Sec-Fetch-Site' => 'cross-site', 'Authorization' => 'Bearer test-token'])->assertOk();
+        $this->user('admin')->deleteJson('/queues/default/failed/f2', headers: ['Origin' => 'https://evil.example', 'Host' => 'ops.example', 'Authorization' => 'BEARER test-token'])->assertOk();
+        self::assertSame(['f3'], array_keys($this->queue->failedJobs));
+    }
+
     public function testViewersCannotManage(): void
     {
         $this->user('viewer')->getJson('/queues')->assertOk()->assertJsonPath('canManage', false);
