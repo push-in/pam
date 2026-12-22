@@ -68,10 +68,10 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
         // Every key carries its scope's prefix, anonymous ones too: an anonymous key can then
         // never spell another scope's key, nor the `lock:` key of a reservation.
         $key = substr(hash('sha256', $this->scope($request)), 0, 32) . ':' . $key;
-        $fingerprint = hash('sha256', $request->method . "\n" . $request->path . "\n" . $request->body());
+        $fingerprint = self::fingerprint($request);
         $existing = $this->store->get($key, time());
         if ($existing !== null) {
-            return $this->replay($existing, $fingerprint, $response);
+            return $this->replay($existing, $fingerprint, $response, $request);
         }
         if (!$this->store instanceof IdempotencyLock) {
             return $this->run($key, $fingerprint, $request, $response, $next);
@@ -82,7 +82,7 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
             // The holder may have stored its response between the lookup and the reservation.
             $finished = $this->store->get($key, time());
             if ($finished !== null) {
-                return $this->replay($finished, $fingerprint, $response);
+                return $this->replay($finished, $fingerprint, $response, $request);
             }
             $response->header('retry-after', '1');
             throw new HttpException(409, ProblemCode::Conflict, 'A request with this Idempotency-Key is still being processed.');
@@ -91,7 +91,7 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
             // A holder that finished just before this reservation left its response behind.
             $finished = $this->store->get($key, time());
             $result = $finished !== null
-                ? $this->replay($finished, $fingerprint, $response)
+                ? $this->replay($finished, $fingerprint, $response, $request)
                 : $this->run($key, $fingerprint, $request, $response, $next);
         } catch (\Throwable $error) {
             // When the client leaves, the runtime throws its cancellation into this Fiber once and
@@ -116,8 +116,54 @@ final readonly class IdempotencyMiddleware implements MiddlewareInterface
         return false;
     }
 
-    private function replay(IdempotencyRecord $record, string $fingerprint, Response $response): Response
+    /**
+     * The request a key stands for: method, path, query (in canonical order, so `?a=1&b=2` and
+     * `?b=2&a=1` are one request), content type and body. The `v2:` prefix tells it from the
+     * fingerprint of earlier releases (method, path and body only), which records stored before
+     * an upgrade still carry until they expire.
+     */
+    private static function fingerprint(Request $request): string
     {
+        $query = $request->query();
+        self::sortKeys($query);
+        $contentType = $request->getHeader('content-type') ?? '';
+        $contentType = implode(';', array_filter(
+            array_map(trim(...), explode(';', strtolower($contentType))),
+            static fn (string $part): bool => $part !== '',
+        ));
+
+        // Length-prefixed parts cannot run into each other, whatever bytes the path carries.
+        $parts = [
+            $request->method,
+            $request->path,
+            http_build_query($query, '', '&', PHP_QUERY_RFC3986),
+            $contentType,
+            hash('sha256', $request->body()),
+        ];
+        return 'v2:' . hash('sha256', implode('', array_map(
+            static fn (string $part): string => strlen($part) . ':' . $part,
+            $parts,
+        )));
+    }
+
+    /** @param array<mixed> $values */
+    private static function sortKeys(array &$values): void
+    {
+        ksort($values, SORT_STRING);
+        foreach ($values as &$value) {
+            if (is_array($value)) {
+                self::sortKeys($value);
+            }
+        }
+        unset($value);
+    }
+
+    private function replay(IdempotencyRecord $record, string $fingerprint, Response $response, Request $request): Response
+    {
+        if (!str_starts_with($record->fingerprint, 'v2:')) {
+            // Stored before the query and content type counted: compare as that release did.
+            $fingerprint = hash('sha256', $request->method . "\n" . $request->path . "\n" . $request->body());
+        }
         if (!hash_equals($record->fingerprint, $fingerprint)) {
             throw new HttpException(409, ProblemCode::Conflict, 'Idempotency-Key was reused with another request.');
         }
