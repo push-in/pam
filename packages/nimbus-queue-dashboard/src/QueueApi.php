@@ -99,12 +99,14 @@ final readonly class QueueApi
      * session without VerifyCsrfTokenMiddleware: the same rule as Go's CrossOriginProtection.
      * `Sec-Fetch-Site` decides when the browser sends it (`same-origin` and `none` pass);
      * otherwise `Origin` must name the `Host` of the request. A request with neither header
-     * is not from a browser and passes, and so does one with an `Authorization` header,
-     * which a cross-site page cannot add without a CORS preflight.
+     * is not from a browser and passes, and so does one with a `Bearer` token, which a
+     * cross-site page cannot add without a CORS preflight. Other schemes do not pass: the
+     * browser stores Basic, Digest and Negotiate credentials and sends them by itself on a
+     * cross-site form POST.
      */
     private static function crossOrigin(Request $request): bool
     {
-        if ($request->getHeader('authorization') !== null) {
+        if (preg_match('/^\s*bearer\s+\S/i', $request->getHeader('authorization') ?? '') === 1) {
             return false;
         }
         $site = $request->getHeader('sec-fetch-site');

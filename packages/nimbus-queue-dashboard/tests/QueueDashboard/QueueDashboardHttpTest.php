@@ -154,14 +154,21 @@ final class QueueDashboardHttpTest extends TestCase
         $this->user('admin')->postJson('/queues/default/failed/retry', ['all' => true], ['Sec-Fetch-Site' => 'same-site'])->assertForbidden();
         $this->user('admin')->deleteJson('/queues/default/failed/f2', headers: ['Origin' => 'https://evil.example', 'Host' => 'ops.example'])->assertForbidden();
         $this->user('admin')->postJson('/queues/default/failed/forget', ['all' => true], ['Origin' => 'null', 'Host' => 'ops.example'])->assertForbidden();
+        // The browser attaches stored Basic, Digest and Negotiate credentials to a cross-site form POST by itself.
+        $this->user('admin')->postJson('/queues/default/failed/forget', ['all' => true], ['Sec-Fetch-Site' => 'cross-site', 'Authorization' => 'Basic YWRtaW46eA=='])->assertForbidden();
+        $this->user('admin')->postJson('/queues/default/failed/retry', ['all' => true], ['Origin' => 'https://evil.example', 'Host' => 'ops.example', 'Authorization' => 'Digest username="admin"'])->assertForbidden();
+        $this->user('admin')->postJson('/queues/default/failed/f1/retry', headers: ['Sec-Fetch-Site' => 'cross-site', 'Authorization' => 'Negotiate YIIB'])->assertForbidden();
+        $this->user('admin')->postJson('/queues/default/failed/f1/retry', headers: ['Sec-Fetch-Site' => 'cross-site', 'Authorization' => 'NTLM TlRMTVNTUAAB'])->assertForbidden();
+        // A bare scheme carries no token: it is not a Bearer request.
+        $this->user('admin')->postJson('/queues/default/failed/f1/retry', headers: ['Sec-Fetch-Site' => 'cross-site', 'Authorization' => 'Bearer'])->assertForbidden();
         self::assertCount(3, $this->queue->failedJobs, 'Nothing changed.');
         // Reads stay open to a cross-origin browser request, as any GET.
         $this->user('viewer')->getJson('/queues', ['Sec-Fetch-Site' => 'cross-site'])->assertOk();
 
-        // Same origin, a request without browser headers, and a request with an Authorization header pass.
+        // Same origin, a request without browser headers, and a request with a Bearer token pass.
         $this->user('admin')->postJson('/queues/default/failed/f1/retry', headers: ['Sec-Fetch-Site' => 'same-origin', 'Origin' => 'https://evil.example'])->assertOk();
         $this->user('admin')->deleteJson('/queues/default/failed/f2', headers: ['Origin' => 'https://ops.example:8443', 'Host' => 'OPS.example:8443'])->assertOk();
-        $this->user('admin')->postJson('/queues/default/failed/forget', ['ids' => ['f3']], ['Sec-Fetch-Site' => 'cross-site', 'Authorization' => 'Bearer test-token'])->assertOk();
+        $this->user('admin')->postJson('/queues/default/failed/forget', ['ids' => ['f3']], ['Sec-Fetch-Site' => 'cross-site', 'Authorization' => 'bearer test-token'])->assertOk();
         self::assertSame([], $this->queue->failedJobs);
     }
 

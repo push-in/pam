@@ -45,7 +45,7 @@ $dashboard->metrics($metricsRegistry);
 
 No `mount()`, os middlewares passados rodam primeiro e depois vem a autenticação pelo `Authenticator` do container. Com sessão por cookie, passe o middleware de sessão e o de CSRF; com token bearer, o CSRF não é necessário. O `routes(RouteRegistrar $routes)` registra os mesmos handlers num grupo montado por você.
 
-Como segunda barreira, os endpoints de escrita recusam um pedido que o navegador enviou de outra origem, mesmo sem o middleware de CSRF: o `Sec-Fetch-Site` tem de ser `same-origin` (ou `none`) e, sem ele, o `Origin` tem de bater com o `Host` do pedido. Pedidos sem nenhum dos dois (scripts, `curl`) e pedidos com o cabeçalho `Authorization` passam. Sirva o painel na mesma origem da página que o chama.
+Como segunda barreira, os endpoints de escrita recusam um pedido que o navegador enviou de outra origem, mesmo sem o middleware de CSRF: o `Sec-Fetch-Site` tem de ser `same-origin` (ou `none`) e, sem ele, o `Origin` tem de bater com o `Host` do pedido. Pedidos sem nenhum dos dois (scripts, `curl`) e pedidos com token `Bearer` passam. Outros esquemas de `Authorization` (Basic, Digest, Negotiate) não passam, porque o navegador manda essas credenciais sozinho. Sirva o painel na mesma origem da página que o chama.
 
 ## Permissões
 

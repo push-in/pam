@@ -59,7 +59,8 @@ you build yourself.
 As a second line of defence, the write endpoints refuse a request that a browser sent from another
 origin, even when the CSRF middleware is missing: `Sec-Fetch-Site` must be `same-origin` (or
 `none`), and without it `Origin` must name the request's `Host`. Requests without either header
-(scripts, `curl`) and requests with an `Authorization` header pass. Serve the dashboard from the
+(scripts, `curl`) and requests with a `Bearer` token pass; other `Authorization` schemes (Basic,
+Digest, Negotiate) do not, because the browser sends those credentials by itself. Serve the dashboard from the
 same origin as the page that calls it.
 
 ## Abilities
