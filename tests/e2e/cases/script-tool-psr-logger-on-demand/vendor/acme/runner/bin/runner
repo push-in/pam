@@ -1,0 +1,8 @@
+<?php
+// A test runner (like PHPUnit): it requires the project autoload itself, after
+// PAM's prelude, and the app it boots asks for PAM's PSR-3 adapter.
+echo 'before autoload: ', class_exists('Pam\Observability\Logger') ? 'logger' : 'no logger', "\n";
+require $GLOBALS['_composer_autoload_path'];
+echo 'after autoload: ', class_exists('Pam\Observability\Logger') ? 'logger' : 'no logger', "\n";
+$logger = new Pam\Observability\Logger();
+echo 'psr-3: ', $logger instanceof Psr\Log\LoggerInterface ? 'yes' : 'no', "\n";

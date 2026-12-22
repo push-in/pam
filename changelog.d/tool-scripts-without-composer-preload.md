@@ -10,3 +10,7 @@
   ...AnalyserResult`). This also covers the parallel workers the tool starts
   with `PHP_BINARY`, which `PAM_EXEC_ISOLATED` did not reach. Application
   scripts (`index.php`, `artisan`) keep the preload.
+  The runtime's PSR-3 adapter (`Pam\Observability\Logger`, which Nimbus binds
+  to `Psr\Log\LoggerInterface`) is now declared on first use instead of only
+  when `psr/log` was already loaded before the runtime prelude, so
+  `pam vendor/bin/phpunit` and `PAM_EXEC_ISOLATED=1 pam exec` also get it.
