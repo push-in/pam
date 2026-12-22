@@ -27,7 +27,8 @@ termina; os sockets dos outros workers e nós recebem pelo adapter.
 
 1. `php_embed_init()` inicia a Zend Engine com argv real.
 2. Pam procura o `composer.json` mais próximo, respeita `config.vendor-dir` e
-   carrega `vendor/autoload.php`.
+   carrega `vendor/autoload.php`. Um script de ferramenta (dentro do
+   `vendor-dir`, ou um phar) faz o próprio bootstrap, como no `php`.
 3. Os módulos do núcleo (async, I/O, streams, tasks, transporte WebSocket,
    observabilidade, HTTP e a ponte Laravel opcional) são avaliados.
 4. O entrypoint da aplicação é executado uma vez e registra closures/configuração.

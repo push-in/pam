@@ -286,9 +286,10 @@ def main_script_is_the_first_included_file_after_composer_preload(context):
     ensure(code == 0, text(stderr))
     eq(text(stdout).strip(), '["main.php","autoload.php","loaded.php"]', "pam main.php")
 
+    # A runner inside vendor/ bootstraps itself, as under php-cli: no preload (#1019).
     code, stdout, stderr = run_pam(["test", ".", "--phpunit"], cwd=project, timeout=120)
     ensure(code == 0, "pam test . --phpunit exited %d: %s" % (code, text(stderr)))
-    eq(text(stdout).strip(), '["phpunit","autoload.php","loaded.php"]', "pam test . --phpunit")
+    eq(text(stdout).strip(), '["phpunit"]', "pam test . --phpunit")
 
 
 @test

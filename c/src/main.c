@@ -486,7 +486,10 @@ static char *read_stdin(size_t *length)
     return buffer;
 }
 
-/* Set by the tooling CLI (PAM_EXEC_ISOLATED=1) for Composer bin proxies and PHARs. */
+/* Set by the tooling CLI (PAM_EXEC_ISOLATED=1) for Composer bin proxies and
+ * PHARs. run_script also skips the preload for those by path
+ * (pamc_runtime_script_is_tool), which reaches the workers a tool starts with
+ * PHP_BINARY: the variable is not passed on to them. */
 static bool skip_composer_preload;
 
 /* sanitize_package_command_environment of src/main.rs: a package executable
@@ -528,7 +531,7 @@ static int run_script(const char *script, char **arguments, int argument_count)
         .script = script,
         .arguments = arguments,
         .argument_count = argument_count,
-        .preload_composer = !skip_composer_preload,
+        .preload_composer = !skip_composer_preload && !pamc_runtime_script_is_tool(script),
     };
     int status = pamc_runtime_start(&options);
     if (status != 0) {

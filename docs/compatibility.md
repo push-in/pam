@@ -4,6 +4,14 @@ Pam usa Composer sem wrappers de pacote e sem lockfile próprio. O autoloader é
 descoberto a partir do entrypoint, inclusive quando `config.vendor-dir` aponta para
 outro diretório.
 
+Ferramentas não recebem esse autoloader pré-carregado: um script cujo caminho
+real fica dentro do `vendor-dir` (`pam vendor/bin/phpstan`, o alvo do proxy e os
+workers que a ferramenta sobe com `PHP_BINARY`) ou um phar (extensão `.phar` ou
+stub com `__HALT_COMPILER();`) faz o próprio bootstrap, como no `php`. Sem isso,
+o `files` do projeto marcava o mesmo identificador da cópia prefixada que a
+ferramenta traz (o react/promise do PHPStan e do Rector), e a cópia dela nunca
+era carregada.
+
 ## Contrato
 
 | Categoria | Situação |
