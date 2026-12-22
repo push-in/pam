@@ -1,0 +1,16 @@
+<?php
+// A tool shipped with its own vendor (PHPStan, Rector): an unqualified call
+// inside the prefixed namespace falls back to a global function of the same
+// name when the prefixed one was never loaded.
+namespace _Tool\Acme\Promise;
+
+require dirname(__DIR__) . '/tool-vendor/autoload.php';
+
+$role = ($_SERVER['argv'][1] ?? '') === 'worker' ? 'worker' : 'main';
+echo $role, ': ', resolve('value'), "\n";
+if (($_SERVER['argv'][1] ?? '') === '--parallel') {
+    // Like PHPStan's and Rector's workers: PHP_BINARY with the same script.
+    $worker = proc_open([PHP_BINARY, $_SERVER['argv'][0], 'worker'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    echo stream_get_contents($pipes[1]), stream_get_contents($pipes[2]);
+    proc_close($worker);
+}
