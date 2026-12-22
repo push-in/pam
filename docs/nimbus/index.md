@@ -65,6 +65,7 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 - [Retentativas, circuit breaker, transações e prazos](./resiliencia.md)
 - [Deploy com `pam deploy:remote`](./deploy.md)
 - [Operação em produção](./operacao.md): reload sem downtime, `/health` e `/ready`, dimensionamento, proxy, métricas, OpenTelemetry, Sentry, Docker, Helm, backups e runbooks.
+- [Modo de manutenção](./manutencao.md): `bin/nimbus down` e `up`, segredo de acesso, `Retry-After` e caminhos liberados.
 - [Desempenho: números do benchmark](./desempenho.md)
 - [Migração do Laravel](./migracao-laravel.md)
 
