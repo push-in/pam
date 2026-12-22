@@ -62,10 +62,21 @@ namespace Pam\WS {
      */
     final class RedisStreamsAdapter implements Adapter
     {
-        private \Redis|\Pam\Redis\Client|null $redis = null;
+        /**
+         * Two connections, by caller: the engine drains the adapter outside
+         * any Fiber (dispatchWs), while an HTTP request publishes from its
+         * Fiber and can be suspended halfway through a command. Sharing one
+         * socket would hand one caller the other's reply, and code outside a
+         * Fiber cannot wait for a suspended one to finish.
+         *
+         * @var array{sync: \Redis|\Pam\Redis\Client|null, fiber: \Redis|\Pam\Redis\Client|null}
+         */
+        private array $connections = ['sync' => null, 'fiber' => null];
         private readonly bool $extension;
         private string $cursor = '$';
         private bool $cursorInitialized = false;
+        /** One Fiber at a time on the Fiber connection. */
+        private readonly \Pam\Async\Mutex $fiberLock;
 
         public function __construct(
             private readonly string $host = '127.0.0.1',
@@ -90,7 +101,12 @@ namespace Pam\WS {
             }
             // phpredis when loaded (its \Redis class is internal: no autoload).
             $this->extension = class_exists(\Redis::class, false);
-            $this->connect();
+            $this->fiberLock = new \Pam\Async\Mutex();
+            // Fail fast at boot (unreachable server, credentials, database) and
+            // take the stream's cursor, then let go of the socket: a connection
+            // left open at boot turns off the post-boot zygote, and each worker
+            // opens its own on first use (withRetry()).
+            $this->connect()->close();
         }
 
         public function publish(string $channel, string $payload): void
@@ -123,6 +139,9 @@ namespace Pam\WS {
                 // empty stream answers at once instead of holding the worker.
                 : self::respEntries($redis->command(['XREAD', 'COUNT', 100, 'STREAMS', $this->stream, $this->cursor])));
             foreach ($entries as [$id, $fields]) {
+                if (self::compareIds($id, $this->cursor) <= 0) {
+                    continue; // already delivered by a read that finished first
+                }
                 $this->cursor = $id;
                 $channel = $fields['channel'] ?? null;
                 $payload = $fields['payload'] ?? null;
@@ -145,13 +164,13 @@ namespace Pam\WS {
 
         public function __destruct()
         {
-            $this->disconnect();
+            $this->disconnect('sync');
+            $this->disconnect('fiber');
         }
 
         private function connect(): \Redis|\Pam\Redis\Client
         {
             $redis = $this->extension ? $this->connectExtension() : $this->connectClient();
-            $this->redis = $redis;
             if (!$this->cursorInitialized) {
                 $latest = $redis instanceof \Redis
                     ? self::extensionEntries([$this->stream => $redis->xRevRange($this->stream, '+', '-', 1)], $this->stream)
@@ -289,14 +308,24 @@ namespace Pam\WS {
             return $entries;
         }
 
-        private function disconnect(): void
+        /** Stream ids are "milliseconds-sequence"; "0-0" sorts first. */
+        private static function compareIds(string $left, string $right): int
         {
-            if ($this->redis !== null) {
+            $leftParts = array_map('intval', explode('-', $left, 2) + [1 => '0']);
+            $rightParts = array_map('intval', explode('-', $right, 2) + [1 => '0']);
+            return $leftParts <=> $rightParts;
+        }
+
+        /** @param 'sync'|'fiber' $slot */
+        private function disconnect(string $slot): void
+        {
+            $redis = $this->connections[$slot];
+            $this->connections[$slot] = null;
+            if ($redis !== null) {
                 try {
-                    $this->redis->close();
+                    $redis->close();
                 } catch (\Throwable) {
                 }
-                $this->redis = null;
             }
         }
 
@@ -307,14 +336,28 @@ namespace Pam\WS {
          */
         private function withRetry(callable $operation): mixed
         {
+            if (\Fiber::getCurrent() === null) {
+                return $this->attempt('sync', $operation);
+            }
+            return $this->fiberLock->synchronized(fn (): mixed => $this->attempt('fiber', $operation));
+        }
+
+        /**
+         * @template T
+         * @param 'sync'|'fiber' $slot
+         * @param callable(\Redis|\Pam\Redis\Client): T $operation
+         * @return T
+         */
+        private function attempt(string $slot, callable $operation): mixed
+        {
             $lastError = null;
             for ($attempt = 0; $attempt <= $this->maxRetries; ++$attempt) {
                 try {
-                    $redis = $this->redis ?? $this->connect();
+                    $redis = $this->connections[$slot] ??= $this->connect();
                     return $operation($redis);
                 } catch (\Throwable $error) {
                     $lastError = $error;
-                    $this->disconnect();
+                    $this->disconnect($slot);
                     if ($attempt < $this->maxRetries) {
                         delay(min(1.0, 0.05 * (2 ** $attempt)));
                     }

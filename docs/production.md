@@ -957,7 +957,10 @@ segurança e o que configurar antes de expor a aplicação.
   extensão está carregada):
   `(new \Pam\WS\Server())->adapter(new \Pam\WS\RedisStreamsAdapter('127.0.0.1', 6379, 'app'))`
   (host, porta e nome do stream; também aceita `password:`, `username:`,
-  `database:` e `tls: true`). Com adapter,
+  `database:` e `tls: true`). Cada worker abre até 2 conexões com o Redis no
+  primeiro uso (a leitura do adapter e os emits das requisições HTTP); a conexão
+  do boot só confere o servidor e fecha, então o zygote pós-boot continua ligado.
+  Com adapter,
   cada worker que tem uma sessão aberta lê o adapter a cada `websocketAdapterPollMs`
   (padrão 100 ms; `0` desliga e o worker só lê em eventos e no heartbeat; desde a
   2.2.30, antes o worker só lia em eventos e no heartbeat). Se o

@@ -5,7 +5,8 @@ runtime's RESP client: an HTTP emit on either worker reaches the sockets of
 both, 20 of 20. With Redis gone the worker that served the emit still
 delivers to its own sockets and logs the failure with Redis's address; once
 Redis is back the workers reconnect and every socket gets the events again.
-The server never warned about sockets without an adapter.
+The server never warned about sockets without an adapter, and the
+connection the adapter opens at boot does not turn off the post-boot zygote.
 """
 import json
 import os
@@ -34,16 +35,27 @@ def log(text):
 
 
 def test(host, port):
-    sockets = []  # (client, pid)
-    for _ in range(16):
+    # Both workers accept before the first socket: on a busy machine the
+    # second one can still be forking when the port answers.
+    deadline = time.monotonic() + 10
+    while not log("started 2 worker(s)"):
+        check(time.monotonic() < deadline, "the master never started 2 workers")
+        time.sleep(0.05)
+    sockets = []  # (client, pid), two per worker
+    seen = []
+    for _ in range(64):
         c = Client(host, port)
         welcome = c.expect_event("welcome")
+        seen.append(welcome["pid"])
+        if sum(1 for _, pid in sockets if pid == welcome["pid"]) >= 2:
+            c.close()
+            continue
         c.send_event("join", "r")
         check(c.expect_event("joined") == "r", "joined")
         sockets.append((c, welcome["pid"]))
-        if len({pid for _, pid in sockets}) == 2 and len(sockets) >= 4:
+        if len(sockets) == 4:
             break
-    check(len({pid for _, pid in sockets}) == 2, "sockets on both workers: %r" % [pid for _, pid in sockets])
+    check(len({pid for _, pid in sockets}) == 2, "sockets on both workers: %r" % seen)
 
     served = {emit_everywhere(host, port, sockets, "n%d" % attempt) for attempt in range(20)}
     check(len(served) == 2, "both workers served emits: %r" % served)
@@ -74,6 +86,9 @@ def test(host, port):
     check(log("WebSocket adapter publish recovered") or log("WebSocket adapter poll failed"),
           "the outage was logged")
     check(not log("reach only the sockets"), "warned about sockets without an adapter")
+    # The adapter proves Redis at boot and closes that connection: the
+    # post-boot zygote stays on.
+    check(log("post-boot zygote ready"), "post-boot zygote disabled: %r" % log("zygote"))
 
 
 main(test)

@@ -1343,6 +1343,11 @@ def redis_streams_adapter_uses_phpredis_when_loaded(context):
         ["auth", [["user", "secret"]]],
         ["select", [2]],
         ["xRevRange", ["app", "+", "-", 1]],
+        # the boot connection only proves the server; workers open their own
+        ["close", []],
+        ["connect", ["redis.internal", 6390, 0.5]],
+        ["auth", [["user", "secret"]]],
+        ["select", [2]],
         ["xAdd", ["app", "*", {"channel": "broadcast", "payload": '{"event":"x"}'}, 50, True]],
         ["xRead", [{"app": "5-0"}, 100, 1]],
         ["ping", []],
@@ -1351,6 +1356,97 @@ def redis_streams_adapter_uses_phpredis_when_loaded(context):
     eq(payload["messages"], [{"channel": "room:r", "payload": '{"event":"e"}'}], "messages")
     eq(payload["healthy"], True, "healthy")
     eq(payload["unreachable"], "Unable to connect to Redis at tcp://127.0.0.1:1.", "unreachable")
+
+
+@test
+def redis_streams_adapter_keeps_fiber_and_sync_callers_on_their_own_connections(context):
+    # Board #991: the engine drains the adapter outside any Fiber while an HTTP
+    # request publishes from its Fiber. On one shared connection the drain read
+    # the XADD reply (no events) and the publish the XREAD reply ("Redis
+    # rejected the WebSocket event"). The mock answers XADD only after the
+    # drain's XREAD reached it, so the publish is always suspended mid-command.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(30)
+    context.defer(listener.close)
+    port = listener.getsockname()[1]
+    xread_seen = threading.Event()
+    connections = []
+    errors = []
+
+    def bulk(value):
+        return b"$%d\r\n%s\r\n" % (len(value), value)
+
+    def resp_command(buffer):
+        """(arguments, rest) for one complete RESP array, else (None, buffer)."""
+        lines = buffer.split(b"\r\n")
+        if len(lines) < 2 or not lines[0].startswith(b"*"):
+            return None, buffer
+        count, index, parts = int(lines[0][1:]), 1, []
+        for _ in range(count):
+            if index + 1 >= len(lines):
+                return None, buffer
+            parts.append(lines[index + 1])
+            index += 2
+        if index >= len(lines):
+            return None, buffer
+        return parts, b"\r\n".join(lines[index:])
+
+    def serve(stream):
+        try:
+            with stream:
+                stream.settimeout(10)
+                buffer = b""
+                while True:
+                    chunk = stream.recv(65536)
+                    if not chunk:
+                        return
+                    buffer += chunk
+                    while True:
+                        parts, buffer = resp_command(buffer)
+                        if parts is None:
+                            break
+                        command = parts[0].upper()
+                        if command == b"PING":
+                            stream.sendall(b"+PONG\r\n")
+                        elif command == b"XREVRANGE":
+                            stream.sendall(b"*0\r\n")
+                        elif command == b"XADD":
+                            ensure(xread_seen.wait(5), "XREAD never reached the mock")
+                            stream.sendall(bulk(b"9-0"))
+                        elif command == b"XREAD":
+                            xread_seen.set()
+                            stream.sendall(b"*1\r\n*2\r\n" + bulk(b"app") + b"*1\r\n*2\r\n" + bulk(b"8-0")
+                                           + b"*4\r\n" + bulk(b"channel") + bulk(b"room:r")
+                                           + bulk(b"payload") + bulk(b'{"event":"e"}'))
+                        else:
+                            stream.sendall(b"-ERR unexpected\r\n")
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    def accept():
+        try:
+            while len(connections) < 3:
+                stream, _ = listener.accept()
+                connections.append(stream)
+                threading.Thread(target=serve, args=(stream,), daemon=True).start()
+        except socket.timeout:
+            pass
+        except OSError:
+            pass  # listener closed by the test
+
+    threading.Thread(target=accept, daemon=True).start()
+    code, stdout, stderr = run_pam([fixture("redis-streams-adapter-fibers.php"), str(port)])
+    if errors:
+        raise errors[0]
+    _ok(code, stdout, stderr)
+    payload = _json(stdout)
+    eq(payload["suspendedDuringPoll"], True, "publish suspended while the drain ran")
+    eq(payload["messages"], [{"channel": "room:r", "payload": '{"event":"e"}'}], "messages")
+    eq(payload["published"], "ok", "published")
+    # boot (closed right away), then one for the drain and one for the Fiber
+    eq(len(connections), 3, "connections")
 
 
 @test
