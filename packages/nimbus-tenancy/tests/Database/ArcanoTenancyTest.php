@@ -95,6 +95,27 @@ final class ArcanoTenancyTest extends TestCase
         self::assertNull($leaked);
     }
 
+    /**
+     * An older job of tenant A opened the scope by hand and left A's order in the identity
+     * map; the run() of tenant B that follows on the same worker must not resolve B's lazy
+     * relation from it. Reported by the security review of push-in/pam#456.
+     */
+    public function testRunIgnoresTheIdentityMapLeftByAManualScope(): void
+    {
+        [$manager, , $container] = self::environment();
+        [$orderId, $invoiceId] = self::crossTenantInvoice($manager);
+
+        $order = self::inTenant($container, 'tenant-a', static fn (): ?object => $manager->repository(TenantRecord::class)->findByPK($orderId));
+        self::assertInstanceOf(TenantRecord::class, $order);
+
+        $leaked = ArcanoTenancy::run($manager, new TestTenant('tenant-b'), static function () use ($manager, $invoiceId): mixed {
+            $invoice = $manager->repository(TenantInvoice::class)->findByPK($invoiceId);
+            self::assertInstanceOf(TenantInvoice::class, $invoice);
+            return $invoice->order;
+        });
+        self::assertNull($leaked, 'leaked '.($leaked instanceof TenantRecord ? $leaked->title : get_debug_type($leaked)));
+    }
+
     /** The same jobs with only beginScope()/endScope(): the map of A's job answers B's relation. */
     public function testScopeWithoutRunLeaksTheIdentityMapAcrossTenants(): void
     {
@@ -141,7 +162,7 @@ final class ArcanoTenancyTest extends TestCase
 
     public function testRunEndsTheScopeAndEmptiesTheIdentityMapWhenTheWorkThrows(): void
     {
-        [$manager] = self::environment();
+        [$manager, , $container] = self::environment();
         [$orderId, $invoiceId] = self::crossTenantInvoice($manager);
 
         try {
@@ -155,7 +176,27 @@ final class ArcanoTenancyTest extends TestCase
         }
 
         self::assertLogicException('active TenantContext', static fn (): mixed => $manager->repository(TenantRecord::class)->findAll());
-        self::assertNull(ArcanoTenancy::run($manager, new TestTenant('tenant-b'), static function () use ($manager, $invoiceId): mixed {
+        // A manual scope does not empty the map, so this only passes if run() emptied it on the way out.
+        self::assertNull(self::inTenant($container, 'tenant-b', static function () use ($manager, $invoiceId): mixed {
+            $invoice = $manager->repository(TenantInvoice::class)->findByPK($invoiceId);
+            self::assertInstanceOf(TenantInvoice::class, $invoice);
+            return $invoice->order;
+        }));
+    }
+
+    /**
+     * run() also empties the map on the way out: a job of tenant B that still opens the
+     * scope by hand, after a run() of tenant A on the same worker, finds nothing of A there.
+     */
+    public function testRunLeavesNothingInTheIdentityMapForAManualScopeAfterIt(): void
+    {
+        [$manager, , $container] = self::environment();
+        [$orderId, $invoiceId] = self::crossTenantInvoice($manager);
+
+        ArcanoTenancy::run($manager, new TestTenant('tenant-a'), static function () use ($manager, $orderId): void {
+            self::assertInstanceOf(TenantRecord::class, $manager->repository(TenantRecord::class)->findByPK($orderId));
+        });
+        self::assertNull(self::inTenant($container, 'tenant-b', static function () use ($manager, $invoiceId): mixed {
             $invoice = $manager->repository(TenantInvoice::class)->findByPK($invoiceId);
             self::assertInstanceOf(TenantInvoice::class, $invoice);
             return $invoice->order;

@@ -30,10 +30,12 @@ final class ArcanoTenancy
 
     /**
      * Runs `$work` as `$tenant` outside a request (a queued job, a command): opens the
-     * container scope with the tenant and, when `$work` returns or throws, ends the scope
-     * and empties Arcano's identity map. A worker that runs jobs of several tenants
-     * otherwise keeps the entities of one tenant in the map, and a lazy relation of the
-     * next tenant's job resolves to them without the tenant condition.
+     * container scope with the tenant and empties Arcano's identity map; when `$work`
+     * returns or throws, it ends the scope and empties the map again. A worker that runs
+     * jobs of several tenants otherwise keeps the entities of one tenant in the map, and a
+     * lazy relation of the next tenant's job resolves to them without the tenant condition.
+     * Emptying it on entry also covers what a job that opened the scope by hand
+     * (`beginScope()`/`endScope()`, the pattern before 0.8.3) left behind.
      *
      * Entities loaded before or inside the run, the tenant included, are detached from
      * the identity map afterwards: load again what you persist later. The connection and
@@ -50,6 +52,7 @@ final class ArcanoTenancy
             ?? throw new \LogicException('Tenant runs require the application container.');
         $container->beginScope([Tenant::class => $tenant, TenantContext::class => new TenantContext($tenant)]);
         try {
+            $manager->orm()->getHeap()->clean();
             return $work($tenant);
         } finally {
             try {

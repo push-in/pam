@@ -28,9 +28,10 @@ ArcanoTenancy::protect($arcano, 'order');
 ```
 
 Outside a request (a queued job, a command), run the tenant's work through
-`ArcanoTenancy::run()`. It opens the container scope with the tenant and, at the
-end, closes it and empties Arcano's identity map, so a worker that serves several
-tenants never resolves a lazy relation from another tenant's entities:
+`ArcanoTenancy::run()`. It opens the container scope with the tenant and empties
+Arcano's identity map, and at the end closes the scope and empties the map again, so
+a worker that serves several tenants never resolves a lazy relation from another
+tenant's entities. Replace every `beginScope()`/`endScope()` pair of your jobs with it:
 
 ```php
 ArcanoTenancy::run($arcano, $company, function (Tenant $tenant) use ($arcano): void {
