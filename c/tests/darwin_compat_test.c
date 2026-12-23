@@ -3,15 +3,20 @@
  *   make darwin-compat-test        (Darwin only, c/mk/darwin.inc)
  */
 #include <assert.h>
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/time.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/random.h>
@@ -349,6 +354,133 @@ static void test_pdeathsig(void)
     CHECK(grandchild > 0 && kill(grandchild, 0) != 0 && errno == ESRCH);
 }
 
+/* Threads: of /proc/self/status, looked at again for up to 200 ms while it
+ * reads more than 1, as the zygotes do before fork(2) (prefork.c). */
+static long zygote_threads(void)
+{
+    long threads = -1;
+    for (int attempt = 0; attempt <= 40; attempt++) {
+        if (attempt > 0) {
+            usleep(5000);
+        }
+        FILE *status = fopen("/proc/self/status", "re");
+        char line[256];
+        threads = -1;
+        while (status != NULL && fgets(line, sizeof line, status) != NULL) {
+            if (strncmp(line, "Threads:", 8) == 0) {
+                threads = strtol(line + 8, NULL, 10);
+            }
+        }
+        if (status != NULL) {
+            fclose(status);
+        }
+        if (threads == 1) {
+            break;
+        }
+    }
+    return threads;
+}
+
+/* Threads that are neither the caller, nor parked in __workq_kernreturn, nor
+ * running a dispatch queue item: what Threads: counted before #1093. */
+static int unrecognised_threads(void)
+{
+    uintptr_t parked = (uintptr_t) dlsym(RTLD_DEFAULT, "__workq_kernreturn");
+    thread_act_array_t threads;
+    mach_msg_type_number_t count = 0;
+    if (parked == 0 || task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+        return -1;
+    }
+    thread_act_t self = mach_thread_self();
+    int unrecognised = 0;
+    for (mach_msg_type_number_t i = 0; i < count; i++) {
+        if (threads[i] != self && thread_suspend(threads[i]) == KERN_SUCCESS) {
+            uintptr_t pc = 0;
+            bool draining = false;
+#if defined(__x86_64__)
+            x86_thread_state64_t state;
+            mach_msg_type_number_t state_count = x86_THREAD_STATE64_COUNT;
+            if (thread_get_state(threads[i], x86_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
+                pc = (uintptr_t) state.__rip;
+            }
+#elif defined(__arm64__)
+            arm_thread_state64_t state;
+            mach_msg_type_number_t state_count = ARM_THREAD_STATE64_COUNT;
+            if (thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
+                pc = (uintptr_t) arm_thread_state64_get_pc(state);
+            }
+#endif
+            thread_identifier_info_data_t info;
+            mach_msg_type_number_t info_count = THREAD_IDENTIFIER_INFO_COUNT;
+            if (thread_info(threads[i], THREAD_IDENTIFIER_INFO, (thread_info_t) &info, &info_count) == KERN_SUCCESS
+                && info.dispatch_qaddr != 0) {
+                draining = *(void *volatile *) (uintptr_t) info.dispatch_qaddr != NULL;
+            }
+            thread_resume(threads[i]);
+            unrecognised += !(pc >= parked && pc < parked + 32) && !draining;
+        }
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    mach_port_deallocate(mach_task_self(), self);
+    vm_deallocate(mach_task_self(), (vm_address_t) threads, count * sizeof(thread_act_t));
+    return unrecognised;
+}
+
+static atomic_int dispatch_done;
+
+static void spin(void *context)
+{
+    struct timeval start, now;
+    gettimeofday(&start, NULL);
+    long micros = (long) (intptr_t) context;
+    do {
+        gettimeofday(&now, NULL);
+    } while ((now.tv_sec - start.tv_sec) * 1000000L + (now.tv_usec - start.tv_usec) < micros);
+    atomic_fetch_add(&dispatch_done, 1);
+}
+
+/* libdispatch workers never count, in any state (#1093): items of every QoS
+ * keep workers starting, running, returning and parking, and items of the
+ * highest QoS on every core keep the low-QoS ones waiting for a CPU, as on a
+ * loaded CI runner. */
+static void test_dispatch_threads(void)
+{
+    puts("dispatch threads");
+    const dispatch_qos_class_t classes[] = {QOS_CLASS_BACKGROUND, QOS_CLASS_UTILITY, QOS_CLASS_DEFAULT,
+                                            QOS_CLASS_USER_INITIATED};
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    dispatch_group_t group = dispatch_group_create();
+    int items = 0, samples = 0, counted = 0, missed = 0, max_extra = 0;
+    for (int round = 0; round < 300; round++) {
+        for (long i = 0; i < cpus; i++, items++) {
+            dispatch_group_async_f(group, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), (void *) (intptr_t) 3000, spin);
+        }
+        for (size_t c = 0; c < sizeof classes / sizeof classes[0]; c++, items++) {
+            dispatch_group_async_f(group, dispatch_get_global_queue(classes[c], 0), (void *) (intptr_t) (round % 5 * 100),
+                                   spin);
+        }
+        for (int s = 0; s < 3; s++) {
+            int before = unrecognised_threads();
+            long threads = zygote_threads();
+            samples++;
+            counted += threads != 1;
+            missed += before > 0;
+            max_extra = before > max_extra ? before : max_extra;
+            if (threads != 1) {
+                fprintf(stderr, "  round %d: Threads: %ld\n", round, threads);
+            }
+            usleep(round % 3 * 500);
+        }
+    }
+    CHECK(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC)) == 0);
+    CHECK(atomic_load(&dispatch_done) == items);
+    CHECK(counted == 0);
+    CHECK(zygote_threads() == 1);
+    printf("  %d dispatch items, %d samples: Threads: 1 in each; workers neither parked nor draining "
+           "in %d samples (up to %d at once)\n",
+           items, samples, missed, max_extra);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -360,6 +492,7 @@ int main(void)
     test_memfd();
     test_proc();
     test_pdeathsig();
+    test_dispatch_threads();
     if (failures != 0) {
         fprintf(stderr, "darwin compat: %d failure(s)\n", failures);
         return 1;

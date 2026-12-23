@@ -824,7 +824,8 @@ static bool ensure_single_threaded(char *error, size_t size)
 {
     long threads = count_threads(error, size);
 #ifdef __APPLE__
-    /* a libdispatch worker between a queue item and its park reads as a
+    /* libdispatch workers do not count (compat_darwin.c thread_count), but
+     * one created or exiting while the threads are counted can read as a
      * thread for a moment: look again before giving up the zygote */
     for (int attempt = 0; attempt < 40 && threads > 1; attempt++) {
         usleep(5000);

@@ -403,52 +403,112 @@ static bool dispatch_thread(thread_act_t thread)
     return draining;
 }
 
-static int thread_count(void)
+/* Threads of this process's workqueue (the libdispatch pool), as the kernel
+ * counts them: whether parked, running a queue item, between an item and the
+ * park, or created and not yet scheduled (#1093). 0 when the process has no
+ * workqueue yet, -1 when unknown (the workqueue lock was held). */
+static int workqueue_threads(void)
 {
-    thread_act_array_t threads;
-    mach_msg_type_number_t count = 0;
-    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
-        return -1;
+    struct proc_workqueueinfo info;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (proc_pidinfo(getpid(), PROC_PIDWORKQUEUEINFO, 0, &info, sizeof info) == (int) sizeof info) {
+            return (int) info.pwq_nthreads;
+        }
+        if (errno == EINVAL) {
+            return 0;
+        }
+        if (errno != EBUSY) {
+            break;
+        }
     }
-    /* libdispatch workqueue threads (system frameworks start them: the curl
-     * extension's proxy lookup, directory services) do not count: idle ones
-     * sit parked in __workq_kernreturn, busy ones run a dispatch queue item
-     * (their queue slot is set). They never run PHP code, do not survive
-     * fork(), and libdispatch resets its state in the child. */
+    return -1;
+}
+
+/* Workqueue threads recognised by where they are: parked in
+ * __workq_kernreturn, or running a dispatch queue item (their queue slot is
+ * set). Misses one between an item and its park, or not yet scheduled. */
+static int recognised_workqueue_threads(thread_act_array_t threads, mach_msg_type_number_t count)
+{
     static uintptr_t parked_entry;
     if (parked_entry == 0) {
         parked_entry = (uintptr_t) dlsym(RTLD_DEFAULT, "__workq_kernreturn");
     }
-    int parked = 0;
+    int recognised = 0;
     thread_act_t self = mach_thread_self();
     for (mach_msg_type_number_t i = 0; i < count; i++) {
-        if (parked_entry != 0 && threads[i] != self) {
-            uintptr_t pc = 0;
-#if defined(__x86_64__)
-            x86_thread_state64_t state;
-            mach_msg_type_number_t state_count = x86_THREAD_STATE64_COUNT;
-            if (thread_get_state(threads[i], x86_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
-                pc = (uintptr_t) state.__rip;
-            }
-#elif defined(__arm64__)
-            arm_thread_state64_t state;
-            mach_msg_type_number_t state_count = ARM_THREAD_STATE64_COUNT;
-            if (thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
-                pc = (uintptr_t) arm_thread_state64_get_pc(state);
-            }
-#endif
-            if (pc >= parked_entry && pc < parked_entry + 32) {
-                parked++;
-            } else if (dispatch_thread(threads[i])) {
-                parked++;
-            }
+        if (parked_entry == 0 || threads[i] == self) {
+            continue;
         }
-        mach_port_deallocate(mach_task_self(), threads[i]);
+        uintptr_t pc = 0;
+#if defined(__x86_64__)
+        x86_thread_state64_t state;
+        mach_msg_type_number_t state_count = x86_THREAD_STATE64_COUNT;
+        if (thread_get_state(threads[i], x86_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
+            pc = (uintptr_t) state.__rip;
+        }
+#elif defined(__arm64__)
+        arm_thread_state64_t state;
+        mach_msg_type_number_t state_count = ARM_THREAD_STATE64_COUNT;
+        if (thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
+            pc = (uintptr_t) arm_thread_state64_get_pc(state);
+        }
+#endif
+        if ((pc >= parked_entry && pc < parked_entry + 32) || dispatch_thread(threads[i])) {
+            recognised++;
+        }
     }
     mach_port_deallocate(mach_task_self(), self);
-    vm_deallocate(mach_task_self(), (vm_address_t) threads, count * sizeof(thread_act_t));
-    int own = atomic_load(&helper_owner) == (int) getpid() ? atomic_load(&helper_threads) : 0;
-    return (int) count - own - parked;
+    return recognised;
+}
+
+/*
+ * The threads that could run PHP code: Threads: of /proc/self/status, which
+ * the zygotes check before fork(2) (prefork.c ensure_single_threaded).
+ *
+ * libdispatch workqueue threads do not count (system frameworks start them:
+ * the curl extension's proxy lookup, directory services). They never run PHP
+ * code, do not survive fork(), and libdispatch resets its state in the child.
+ * The kernel's count of them is exact in every state; recognising each one by
+ * its program counter or queue slot was not: on a loaded machine a worker
+ * between a queue item and its park, or one created and not yet scheduled,
+ * stayed unrecognised for longer than the zygote's 200 ms of retries, and
+ * `pam start` failed with PAM-E004 (#1093). The recognised ones still count
+ * as workqueue threads when the kernel's count is lower: a dying worker
+ * leaves the count before the thread list. The compat helper threads (the
+ * PR_SET_PDEATHSIG watchers) do not count either.
+ */
+static int thread_count(void)
+{
+    int others = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        /* the kernel counts a new worker before it joins the task and drops
+         * a dying one before it leaves: with the lower of a count before and
+         * one after the thread list, a worker created or exiting meanwhile
+         * reads as a thread (the zygote looks again) instead of hiding one */
+        int before = workqueue_threads();
+        thread_act_array_t threads;
+        mach_msg_type_number_t count = 0;
+        if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+            return -1;
+        }
+        int recognised = recognised_workqueue_threads(threads, count);
+        for (mach_msg_type_number_t i = 0; i < count; i++) {
+            mach_port_deallocate(mach_task_self(), threads[i]);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t) threads, count * sizeof(thread_act_t));
+        int after = workqueue_threads();
+        int workqueue = before < 0 || after < 0 ? -1 : before < after ? before : after;
+        int pool = workqueue > recognised ? workqueue : recognised;
+        int own = atomic_load(&helper_owner) == (int) getpid() ? atomic_load(&helper_threads) : 0;
+        others = (int) count - own - pool;
+        if (others >= 1) {
+            return others;
+        }
+        /* below the calling thread: a worker was still being created during
+         * both counts (counted, not yet in the list, a few microseconds in
+         * the kernel); read again */
+    }
+    return others < 1 ? 1 : others;
 }
 
 static uint64_t resident_bytes(uint64_t *virtual_bytes)
