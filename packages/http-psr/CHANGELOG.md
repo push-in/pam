@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3 - 2026-12-23
+
+- `new Request()`, `new ServerRequest()` and `new Response()` accept a header array with a numeric
+  name such as `123`, a valid token that PHP stores as an int key, including the array
+  `getHeaders()` returns. They threw a `TypeError` instead.
+
 ## 1.0.2 - 2026-12-13
 
 - **Security:** a header name with a final line feed (`"X-A\n"`) is rejected: the name pattern

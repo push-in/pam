@@ -14,5 +14,4 @@
   cache store, written in batches at most every 5 seconds; the last 60 minutes in the API.
 - Prometheus gauges `nimbus_queue_pending`, `nimbus_queue_delayed`, `nimbus_queue_running`
   and `nimbus_queue_failed` by queue, read only at scrape time (`metrics()`).
-- Needs the `pushinbr/nimbus` release that adds `InspectableQueue`; the release raises the
-  constraint.
+- Requires `pushinbr/nimbus` ^0.8.21 (`InspectableQueue`, `JobCodec::nameOf()`).

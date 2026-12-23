@@ -41,7 +41,7 @@ if **any** address is loopback, private (RFC 1918, ULA), link-local (including t
 address `169.254.169.254`), CGNAT, unspecified, multicast or reserved, and connects to the
 addresses it checked. A refusal is permanent: `Webhook destination is not a public address.`
 
-- The pin needs a transport that connects to given addresses. Inside PAM 2.2.42 and later (with
+- The pin needs a transport that connects to given addresses. Inside PAM 2.2.43 and later (with
   `pushinbr/nimbus` 0.8.20) the channel uses the PAM client, `PamHttpClient`, which passes them as
   `Pam\Http\Client`'s `connectTo` and does not block the worker. Elsewhere, or on an older PAM, it
   uses `CurlHttpClient` (`CURLOPT_RESOLVE`) when ext-curl is loaded. TLS still verifies the

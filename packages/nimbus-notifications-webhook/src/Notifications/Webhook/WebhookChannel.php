@@ -25,7 +25,7 @@ use Nimbus\Notifications\NotificationDeliveryException;
  *
  * Deliveries go only to public addresses: the host is resolved once, every address must be
  * public, and the request connects to those addresses. The default transport pins them: inside
- * PAM 2.2.42 and later the runtime client (`PamHttpClient`, which does not block the worker),
+ * PAM 2.2.43 and later the runtime client (`PamHttpClient`, which does not block the worker),
  * else `CurlHttpClient` when ext-curl is loaded. Loopback, private, link-local, CGNAT, unspecified,
  * multicast and reserved destinations fail permanently with "Webhook destination is not a
  * public address." Failure messages carry neither the network error nor the HTTP status, so
@@ -77,7 +77,7 @@ final readonly class WebhookChannel implements NotificationChannel
 
     /**
      * The default transport: one that connects to the checked addresses, when there is one. The
-     * PAM client does since PAM 2.2.42 (`PamHttpClient::pinsAddresses()`, nimbus 0.8.20); with
+     * PAM client does since PAM 2.2.43 (`PamHttpClient::pinsAddresses()`, nimbus 0.8.20); with
      * an older runtime or nimbus, curl does.
      */
     private static function transport(bool $allowPrivateNetworks): HttpClient

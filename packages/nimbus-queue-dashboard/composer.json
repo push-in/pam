@@ -18,7 +18,7 @@
     },
     "require": {
         "php": "^8.4",
-        "pushinbr/nimbus": "^0.8.19"
+        "pushinbr/nimbus": "^0.8.21"
     },
     "suggest": {
         "pushinbr/nimbus-redis": "RedisJobQueue implements InspectableQueue and can be registered on the dashboard."

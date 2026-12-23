@@ -8,7 +8,7 @@ namespace Nimbus\Notifications\Http;
  * The PAM runtime HTTP client: non-blocking inside request Fibers, HTTP/1.1 only.
  * HTTP/2 requests (APNs) go to the fallback client.
  *
- * A request's `resolve` addresses become the client's `connectTo` (PAM 2.2.42 and later), so it
+ * A request's `resolve` addresses become the client's `connectTo` (PAM 2.2.43 and later), so it
  * connects to the addresses the caller checked while TLS still verifies the URL host. On an older
  * runtime, which cannot pin an address, such a request goes to the fallback client (curl pins with
  * `CURLOPT_RESOLVE`), or without one resolves the host as before.
@@ -60,7 +60,7 @@ final class PamHttpClient implements HttpClient
         return new HttpResponse($response->status, $headers, $response->body);
     }
 
-    /** Whether the runtime's `Pam\Http\Client` connects to given addresses (`connectTo`, PAM 2.2.42). */
+    /** Whether the runtime's `Pam\Http\Client` connects to given addresses (`connectTo`, PAM 2.2.43). */
     public static function pinsAddresses(): bool
     {
         if (self::$pins === null) {

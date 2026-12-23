@@ -3,6 +3,32 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
+## 0.8.21 - 2026-12-23
+
+### Added
+
+- `Nimbus\Jobs\InspectableQueue` (push-in/pam-team#1039, from push-in/pam#247): read access to a
+  durable queue for dashboards and metrics. `counts($now)` returns a `QueueCounts` (pending,
+  delayed, running, failed) and `jobs($state, $now, $limit)` lists up to 1,000 `QueuedJob`s of
+  one `QueuedJobState` (`Pending`, `Delayed`, `Running`), oldest first, without reserving or
+  changing them. A `QueuedJob` carries the job name, attempts, availability, lease and last
+  failure class, never the payload. It extends `FailedJobRepository`. `DatabaseJobQueue`
+  implements it with four `COUNT` queries and one bounded `SELECT` that reads only the first
+  192 bytes of each payload. A reservation whose lease expired counts and lists as pending.
+- `JobCodec::nameOf($encoded)`: the job name from the head of an encoded job, without decoding
+  the payload or loading the job class; `null` for anything `encode()` did not write.
+
+### Fixed
+
+- The `unique` and `exists` validation rules, and `ArcanoPresenceVerifier`, refuse a table,
+  column, id column or `where()` column with three dot-separated parts (`app.users.email`)
+  instead of querying the wrong column (push-in/pam-team#1043). The query builder quotes only
+  `table.column` and dropped the rest without an error. `users.email` and `connection.users`
+  keep working.
+- `PamHttpClient` documents `connectTo` as available from PAM 2.2.43; the 0.8.20 notes said
+  2.2.42, which does not have it (push-in/pam-team#1059). On 2.2.42 `pinsAddresses()` is
+  `false` and the fallback client is used, as before.
+
 ## 0.8.20 - 2026-12-22
 
 ### Security
