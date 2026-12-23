@@ -126,6 +126,32 @@ $arcano->entityManager()->delete($post)->run();
 
 `repository(Post::class)` devolve o repositório do papel; `database()` dá acesso ao query builder sem entidades.
 
+### Valor vindo da requisição
+
+Um valor da requisição só entra numa condição depois de ser conferido como `string` ou `int`. Um array não dá erro, muda a condição:
+
+- `where('code', $valor)` e `where('code', '=', $valor)` com uma lista viram `code IN (?, ?, ...)`. Um corpo `{"code": ["000000", ..., "029999"]}` testa 30.000 códigos de uso único num request só, por cima de qualquer limite de tentativas por request.
+- Na forma de array (`where(['code' => $valor])`, `findOne([...])`, `findAll([...])`), um mapa como `{"!=": ""}` ou `{"like": "a%"}` vira o operador, escolhido pelo cliente: casa com qualquer linha ou responde perguntas de prefixo.
+
+Os valores continuam indo como parâmetro e os operadores passam por uma lista fechada, então não há SQL injetado, mas quem decide a condição é o cliente. O Eloquent não faz isso (`where('code', [...])` não vira `IN`), então código portado do Laravel não espera esse comportamento.
+
+```php
+// errado: $code vem do corpo JSON e pode ser uma lista ou um mapa
+$code = RequestData::input($request, 'code');
+$otp = $arcano->repository(OtpCode::class)->findOne(['code' => $code]);
+
+// certo: o Input confere o tipo e responde 422 se não for string
+final class VerifyOtpRequest extends Input
+{
+    #[Max(6)]
+    public string $code;
+}
+
+$otp = $arcano->repository(OtpCode::class)->findOne(['code' => $request->code]);
+```
+
+Com `FormRequest` ou `Validator`, a regra `string` (ou `integer`) faz o mesmo. Um cast não confere nada: `(string) $array` dá `'Array'` com um aviso. Veja [Input e validação](./validacao.md).
+
 ### Transações
 
 ```php
@@ -150,6 +176,18 @@ $monitor = $arcano->createOrFirst(AccountMonitor::class, ['accountId' => $id]);
 ```
 
 As chaves são nomes de campo da entidade. Com um índice único sobre os campos de `$attributes`, chamadas concorrentes não duplicam a linha: o insert que perde a corrida falha no índice (num savepoint, se houver transação aberta) e a linha gravada pelo outro worker é devolvida, como o `createOrFirst()` do Laravel. Sem o índice, duas requisições simultâneas podem inserir duas linhas.
+
+As chaves de `$attributes` viram identificadores no SQL do `where`, então só campos da entidade (e dos pais dela, na herança) são aceitos; `$values` também aceita nomes de relação. Qualquer outra chave (nome de coluna diferente do campo, `relacao.campo`, expressão) lança `InvalidArgumentException` antes de a consulta ser montada. Nunca passe a requisição inteira como `$attributes`: diferente do Laravel, onde o nome desconhecido só dá erro de SQL, aqui ele chegaria ao SQL como expressão.
+
+Os valores de `$attributes` também precisam ser simples: escalar, `null`, data (`DateTimeInterface`), enum ou `Stringable`. O `where` lê um array como operador e operando (`['like' => 'S%']`, `['>' => 0]`), e um corpo JSON `{"email":{"like":"%"}}` ou um campo de formulário `email[like]=%` chegam assim mesmo pelo `RequestData::only()`. Qualquer outro valor lança `InvalidArgumentException` antes da consulta, sem repetir o valor na mensagem. `$values` não entra no `where` e aceita qualquer valor que o campo aceite. Escolha os campos:
+
+```php
+// errado: o cliente escolhe as chaves
+$arcano->firstOrCreate(Subscriber::class, RequestData::all($request));
+
+// certo: campos fixos; um valor array (email[like]=%) é recusado
+$arcano->firstOrCreate(Subscriber::class, RequestData::only($request, ['email']), ['name' => $name]);
+```
 
 ## Isolamento por requisição
 

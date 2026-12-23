@@ -41,8 +41,11 @@ final class TwoFactorDocumentedWiringTest extends TestCase
     protected function setUp(): void
     {
         // Every test boots the documented app again. Under PAM its auth throttle would live in a
-        // shared table for the whole process and carry one test's budget into the next.
-        SharedTables::assume(false);
+        // shared table for the whole process and carry one test's budget into the next. Cores before
+        // SharedTables (0.8.18 and earlier, which ^0.8.16 allows) keep the throttle per app.
+        if (class_exists(SharedTables::class)) {
+            SharedTables::assume(false);
+        }
         $this->database = TwoFactorTestDatabase::create(authTables: true);
         foreach (['APP_KEY' => 'base64:' . base64_encode(random_bytes(32)), 'APP_NAME' => 'Acme', 'WEBAUTHN_RP_ID' => false] as $name => $value) {
             $this->environment[$name] = getenv($name);
@@ -56,7 +59,9 @@ final class TwoFactorDocumentedWiringTest extends TestCase
             putenv($value === false ? $name : "{$name}={$value}");
         }
         $this->database->drop();
-        SharedTables::assume(null);
+        if (class_exists(SharedTables::class)) {
+            SharedTables::assume(null);
+        }
     }
 
     /** @return iterable<string, array{string, string, list<string>}> */
