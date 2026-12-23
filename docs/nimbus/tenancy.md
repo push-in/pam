@@ -134,6 +134,8 @@ ArcanoTenancy::run($arcano, $company, function (Tenant $tenant) use ($arcano): v
 
 `run()` abre o escopo com `Tenant` e `TenantContext`, esvazia o identity map do Arcano, devolve o que a função devolver e, ao terminar (inclusive com exceção), fecha o escopo e esvazia o identity map de novo. Abrir o escopo à mão com `beginScope()`/`endScope()` não basta num worker que roda jobs de vários tenants: as entidades do job do tenant A ficam no identity map, e uma relação lazy (`belongsTo` com o carregamento padrão) do job do tenant B é resolvida por ele, sem o `WHERE` do tenant. Depois do `run()`, as entidades carregadas antes ou dentro dele (o próprio tenant inclusive) ficam fora do identity map: carregue de novo o que for gravar depois. Troque todo `beginScope()`/`endScope()` de job por `run()`: enquanto um job do worker abrir o escopo à mão, ele deixa entidades no identity map, e só o próximo `run()` as descarta. A conexão e as transações abertas continuam, então um `run()` pode ficar dentro de uma transação.
 
+> **Task worker:** por enquanto, o `run()` só funciona em job no `Background::run()` standalone e em comando. Com o servidor em task workers (`pam start --task-workers`, como recomenda [Filas](./filas.md#rodar-dentro-do-pam)), o tick roda dentro do escopo da requisição que o `App::handle()` abre, e o `run()` lança `LogicException: A Nimbus container scope is already active.` em todo job.
+
 `run()` (como `beginScope()`) lança `LogicException` se já houver um escopo ativo na Fiber, como dentro de uma requisição. Use `pushinbr/nimbus-tenancy` 0.8.3 ou mais novo para ter `run()`.
 
 ### `exists` e `unique` não aplicam o escopo
