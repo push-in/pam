@@ -39,6 +39,9 @@ final class ArcanoManager implements TransactionManager
     /** @var list<EntityObserver> */
     private array $observers = [];
 
+    /** @var array<string, array{fields: array<string, true>, relations: array<string, true>}> By resolved role. */
+    private array $fieldNames = [];
+
     /** @param SchemaInterface|array<array-key, array<int, mixed>> $schema */
     public function __construct(
         private readonly ArcanoDatabaseProvider $databases,
@@ -130,7 +133,10 @@ final class ArcanoManager implements TransactionManager
 
     /**
      * The entity matching `$attributes`, or a new one with `$attributes + $values` inserted
-     * now (Laravel `firstOrCreate`). Keys are entity field names.
+     * now (Laravel `firstOrCreate`). Keys are entity field names; `$values` may also set
+     * relations. Any other key throws `InvalidArgumentException` before a query is built: the
+     * keys reach the SQL as identifiers, so never pass request data whole as `$attributes`
+     * (take `RequestData::only([...])` or fixed field names).
      *
      * Concurrent callers are safe when a unique index covers `$attributes`: the insert that
      * loses the race fails on the index (inside a savepoint when a transaction is open) and the
@@ -144,12 +150,13 @@ final class ArcanoManager implements TransactionManager
      */
     public function firstOrCreate(string $role, array $attributes, array $values = []): object
     {
+        $this->assertFieldKeys($role, $attributes, $values);
         return $this->first($role, $attributes) ?? $this->createOrFirst($role, $attributes, $values);
     }
 
     /**
      * Inserts `$attributes + $values`; when a unique index rejects it, returns the existing
-     * row matching `$attributes` instead (Laravel `createOrFirst`).
+     * row matching `$attributes` instead (Laravel `createOrFirst`). Keys as in `firstOrCreate()`.
      *
      * @template T of object
      * @param class-string<T>|non-empty-string $role
@@ -159,6 +166,7 @@ final class ArcanoManager implements TransactionManager
      */
     public function createOrFirst(string $role, array $attributes, array $values = []): object
     {
+        $this->assertFieldKeys($role, $attributes, $values);
         $orm = $this->orm();
         $entity = $orm->make($role, [...$attributes, ...$values]);
         try {
@@ -176,6 +184,7 @@ final class ArcanoManager implements TransactionManager
     /**
      * Updates the entity matching `$attributes` with `$values`, or inserts both (Laravel
      * `updateOrCreate`); race-safe under a unique index on `$attributes` like `firstOrCreate()`.
+     * Keys as in `firstOrCreate()`.
      *
      * @template T of object
      * @param class-string<T>|non-empty-string $role
@@ -185,6 +194,7 @@ final class ArcanoManager implements TransactionManager
      */
     public function updateOrCreate(string $role, array $attributes, array $values = []): object
     {
+        $this->assertFieldKeys($role, $attributes, $values);
         $entity = $this->first($role, $attributes);
         if ($entity === null) {
             $entity = $this->createOrFirst($role, $attributes, $values);
@@ -211,6 +221,73 @@ final class ArcanoManager implements TransactionManager
             throw new \InvalidArgumentException('firstOrCreate and updateOrCreate need the attributes to match.');
         }
         return $this->select($role)->where($attributes)->fetchOne();
+    }
+
+    /**
+     * The keys of `$attributes` go to `Select::where()` as identifiers, which the query builder
+     * passes through as raw expressions when they are not plain names (`id*0+(...)`): only field
+     * names of the role (and of its inheritance parents) may match, and `$values` may also name
+     * relations. Checked before any query, so a request-chosen key never reaches the SQL.
+     *
+     * @param class-string|non-empty-string $role
+     * @param array<array-key, mixed> $attributes
+     * @param array<array-key, mixed> $values
+     */
+    private function assertFieldKeys(string $role, array $attributes, array $values): void
+    {
+        $names = $this->fieldNames($role);
+        foreach ($attributes as $key => $_) {
+            if (!is_string($key) || !isset($names['fields'][$key])) {
+                throw new \InvalidArgumentException(self::unknownKey($role, $key, 'field'));
+            }
+        }
+        foreach ($values as $key => $_) {
+            if (!is_string($key) || (!isset($names['fields'][$key]) && !isset($names['relations'][$key]))) {
+                throw new \InvalidArgumentException(self::unknownKey($role, $key, 'field or relation'));
+            }
+        }
+    }
+
+    /**
+     * @param class-string|non-empty-string $role
+     * @return array{fields: array<string, true>, relations: array<string, true>}
+     */
+    private function fieldNames(string $role): array
+    {
+        $resolved = $this->schema->resolveAlias($role) ?? $role;
+        if (isset($this->fieldNames[$resolved])) {
+            return $this->fieldNames[$resolved];
+        }
+        if (!$this->schema->defines($resolved)) {
+            throw new \InvalidArgumentException("{$role} is not an Arcano role.");
+        }
+        $fields = [];
+        $relations = [];
+        // Joined-table inheritance: a child entity also has the fields of its parents.
+        for ($current = $resolved, $depth = 0; is_string($current) && $depth < 32; ++$depth) {
+            $columns = $this->schema->define($current, SchemaInterface::COLUMNS);
+            foreach (is_array($columns) ? $columns : [] as $key => $column) {
+                $field = is_string($key) ? $key : $column;
+                if (is_string($field)) {
+                    $fields[$field] = true;
+                }
+            }
+            $defined = $this->schema->define($current, SchemaInterface::RELATIONS);
+            foreach (is_array($defined) ? $defined : [] as $relation => $_) {
+                $relations[(string) $relation] = true;
+            }
+            $parent = $this->schema->define($current, SchemaInterface::PARENT);
+            $current = is_string($parent) ? ($this->schema->resolveAlias($parent) ?? $parent) : null;
+        }
+
+        return $this->fieldNames[$resolved] = ['fields' => $fields, 'relations' => $relations];
+    }
+
+    private static function unknownKey(string $role, int|string $key, string $kind): string
+    {
+        $name = is_string($key) && strlen($key) > 64 ? substr($key, 0, 64) . '...' : $key;
+        $quoted = json_encode($name, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_HEX_TAG | JSON_HEX_AMP);
+        return "firstOrCreate, createOrFirst and updateOrCreate take entity field names: {$quoted} is not a {$kind} of {$role}.";
     }
 
     /** @param array<string, mixed> $values */

@@ -151,6 +151,16 @@ $monitor = $arcano->createOrFirst(AccountMonitor::class, ['accountId' => $id]);
 
 As chaves são nomes de campo da entidade. Com um índice único sobre os campos de `$attributes`, chamadas concorrentes não duplicam a linha: o insert que perde a corrida falha no índice (num savepoint, se houver transação aberta) e a linha gravada pelo outro worker é devolvida, como o `createOrFirst()` do Laravel. Sem o índice, duas requisições simultâneas podem inserir duas linhas.
 
+As chaves de `$attributes` viram identificadores no SQL do `where`, então só campos da entidade (e dos pais dela, na herança) são aceitos; `$values` também aceita nomes de relação. Qualquer outra chave (nome de coluna diferente do campo, `relacao.campo`, expressão) lança `InvalidArgumentException` antes de a consulta ser montada. Nunca passe a requisição inteira como `$attributes`: diferente do Laravel, onde o nome desconhecido só dá erro de SQL, aqui ele chegaria ao SQL como expressão. Escolha os campos:
+
+```php
+// errado: o cliente escolhe as chaves
+$arcano->firstOrCreate(Subscriber::class, RequestData::all($request));
+
+// certo
+$arcano->firstOrCreate(Subscriber::class, RequestData::only($request, ['email']), ['name' => $name]);
+```
+
 ## Isolamento por requisição
 
 Cada Fiber de requisição tem suas próprias conexões e seu identity map, então transações e entidades carregadas não vazam entre requisições do mesmo worker. No fim da requisição, transações abertas sofrem rollback e as conexões voltam para o pool.
