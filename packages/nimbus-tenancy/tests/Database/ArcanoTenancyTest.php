@@ -6,6 +6,7 @@ namespace Nimbus\Tests\Database;
 
 use Arcano\ORM\Mapper\Mapper;
 use Arcano\ORM\ORM;
+use Arcano\ORM\Relation;
 use Arcano\ORM\Schema;
 use Nimbus\Container\Container;
 use Nimbus\Database\ArcanoDatabaseProvider;
@@ -66,6 +67,139 @@ final class ArcanoTenancyTest extends TestCase
         self::assertNull($manager->repository(TenantRecord::class)->findByPK(1));
         $container->endScope();
         $manager->releaseCurrentRequest();
+    }
+
+    /**
+     * A worker running jobs of several tenants: the job of tenant A loads its order, then
+     * the job of tenant B resolves the lazy order of an invoice whose order_id points at
+     * A's order (accepted by an unscoped `exists:orders,id`). The relation must not come
+     * from the identity map left by A's job.
+     */
+    public function testRunKeepsALazyRelationFromResolvingAnotherTenantsEntity(): void
+    {
+        [$manager] = self::environment();
+        [$orderId, $invoiceId] = self::crossTenantInvoice($manager);
+
+        $loaded = ArcanoTenancy::run($manager, new TestTenant('tenant-a'), static function () use ($manager, $orderId): ?string {
+            $order = $manager->repository(TenantRecord::class)->findByPK($orderId);
+            return $order instanceof TenantRecord ? $order->title : null;
+        });
+        self::assertSame('A-SECRET', $loaded);
+
+        $leaked = ArcanoTenancy::run($manager, new TestTenant('tenant-b'), static function () use ($manager, $invoiceId): mixed {
+            $invoice = $manager->repository(TenantInvoice::class)->findByPK($invoiceId);
+            self::assertInstanceOf(TenantInvoice::class, $invoice);
+            self::assertSame('B', $invoice->title);
+            return $invoice->order;
+        });
+        self::assertNull($leaked);
+    }
+
+    /** The same jobs with only beginScope()/endScope(): the map of A's job answers B's relation. */
+    public function testScopeWithoutRunLeaksTheIdentityMapAcrossTenants(): void
+    {
+        [$manager, , $container] = self::environment();
+        [$orderId, $invoiceId] = self::crossTenantInvoice($manager);
+
+        self::inTenant($container, 'tenant-a', static fn (): ?object => $manager->repository(TenantRecord::class)->findByPK($orderId));
+        $leaked = self::inTenant($container, 'tenant-b', static function () use ($manager, $invoiceId): mixed {
+            $invoice = $manager->repository(TenantInvoice::class)->findByPK($invoiceId);
+            self::assertInstanceOf(TenantInvoice::class, $invoice);
+            return $invoice->order;
+        });
+        // Documents why jobs use run(): if this starts returning null, the ORM resolves
+        // lazy references with the scope and run() only needs the scope handling.
+        self::assertInstanceOf(TenantRecord::class, $leaked);
+        self::assertSame('A-SECRET', $leaked->title);
+    }
+
+    public function testRunScopesTheTenantAndReturnsTheResult(): void
+    {
+        [$manager, , $container] = self::environment();
+        ArcanoTenancy::protect($manager, TenantRecord::class);
+        $tenant = new TestTenant('tenant-a');
+
+        $result = ArcanoTenancy::run($manager, $tenant, static function (Tenant $given) use ($manager, $container, $tenant): string {
+            self::assertSame($tenant, $given);
+            self::assertSame($tenant, $container->get(Tenant::class));
+            $context = $container->get(TenantContext::class);
+            self::assertInstanceOf(TenantContext::class, $context);
+            self::assertSame($tenant, $context->tenant);
+            $record = new TenantRecord();
+            $record->title = 'A';
+            $manager->entityManager()->persist($record)->run();
+            return 'done';
+        });
+
+        self::assertSame('done', $result);
+        self::assertSame([['tenant-a', 'A']], self::rows($manager, 'arcano_tenant_records'));
+        // The scope is gone: protected roles fail closed again.
+        self::assertLogicException('active TenantContext', static fn (): mixed => $manager->repository(TenantRecord::class)->findAll());
+        // And the next run can open its own.
+        self::assertSame(['A'], ArcanoTenancy::run($manager, $tenant, static fn (): array => self::titles($manager->repository(TenantRecord::class)->findAll())));
+    }
+
+    public function testRunEndsTheScopeAndEmptiesTheIdentityMapWhenTheWorkThrows(): void
+    {
+        [$manager] = self::environment();
+        [$orderId, $invoiceId] = self::crossTenantInvoice($manager);
+
+        try {
+            ArcanoTenancy::run($manager, new TestTenant('tenant-a'), static function () use ($manager, $orderId): never {
+                self::assertInstanceOf(TenantRecord::class, $manager->repository(TenantRecord::class)->findByPK($orderId));
+                throw new \RuntimeException('job failed');
+            });
+            self::fail('The failure of the work must reach the caller.');
+        } catch (\RuntimeException $failure) {
+            self::assertSame('job failed', $failure->getMessage());
+        }
+
+        self::assertLogicException('active TenantContext', static fn (): mixed => $manager->repository(TenantRecord::class)->findAll());
+        self::assertNull(ArcanoTenancy::run($manager, new TestTenant('tenant-b'), static function () use ($manager, $invoiceId): mixed {
+            $invoice = $manager->repository(TenantInvoice::class)->findByPK($invoiceId);
+            self::assertInstanceOf(TenantInvoice::class, $invoice);
+            return $invoice->order;
+        }));
+    }
+
+    public function testRunInsideAnActiveScopeFailsAndLeavesItUntouched(): void
+    {
+        [$manager, , $container] = self::environment();
+        [$orderId] = self::crossTenantInvoice($manager);
+
+        self::inTenant($container, 'tenant-a', function () use ($manager, $container, $orderId): void {
+            $order = $manager->repository(TenantRecord::class)->findByPK($orderId);
+            self::assertInstanceOf(TenantRecord::class, $order);
+            try {
+                ArcanoTenancy::run($manager, new TestTenant('tenant-b'), static fn (): never => self::fail('The work must not run.'));
+                self::fail('A run inside an active scope must fail.');
+            } catch (\LogicException $error) {
+                self::assertStringContainsString('already active', $error->getMessage());
+            }
+            // The request's scope and identity map are the caller's: still there.
+            $context = $container->get(TenantContext::class);
+            self::assertInstanceOf(TenantContext::class, $context);
+            self::assertSame('tenant-a', $context->tenant->identifier());
+            self::assertSame($order, $manager->orm()->getHeap()->find('arcano_record', ['id' => $orderId]));
+        });
+    }
+
+    public function testRunKeepsATransactionOpenedOutsideIt(): void
+    {
+        [$manager] = self::environment();
+        ArcanoTenancy::protect($manager, TenantRecord::class);
+        $database = $manager->database();
+
+        $database->begin();
+        ArcanoTenancy::run($manager, new TestTenant('tenant-a'), static function () use ($manager): void {
+            $record = new TenantRecord();
+            $record->title = 'A';
+            $manager->entityManager()->persist($record)->run();
+        });
+        self::assertSame(1, $database->getDriver()->getTransactionLevel());
+        $database->commit();
+
+        self::assertSame([['tenant-a', 'A']], self::rows($manager, 'arcano_tenant_records'));
     }
 
     public function testTenantRolesFailClosedWithoutTenantContext(): void
@@ -331,6 +465,27 @@ final class ArcanoTenancyTest extends TestCase
         return $ids;
     }
 
+    /**
+     * Protects both roles and writes A's order and B's invoice pointing at it, as an
+     * unscoped `exists:orders,id` rule lets B do.
+     *
+     * @return array{int, int} the order id and the invoice id
+     */
+    private static function crossTenantInvoice(ArcanoManager $manager): array
+    {
+        ArcanoTenancy::protect($manager, TenantRecord::class);
+        ArcanoTenancy::protect($manager, TenantInvoice::class);
+        $database = $manager->database();
+        $database->insert('arcano_tenant_records')->values(['tenant_id' => 'tenant-a', 'title' => 'A-SECRET'])->run();
+        $orderId = (int) $database->query('SELECT id FROM arcano_tenant_records WHERE title = ?', ['A-SECRET'])->fetchColumn();
+        $database->insert('arcano_tenant_invoices')->values(['tenant_id' => 'tenant-b', 'order_id' => $orderId, 'title' => 'B'])->run();
+        $invoiceId = (int) $database->query('SELECT id FROM arcano_tenant_invoices WHERE title = ?', ['B'])->fetchColumn();
+        $manager->releaseCurrentRequest();
+        self::assertGreaterThan(0, $orderId);
+        self::assertGreaterThan(0, $invoiceId);
+        return [$orderId, $invoiceId];
+    }
+
     /** @return list<array{mixed, mixed}> tenant column and title of every row of `$table`, by id */
     private static function rows(ArcanoManager $manager, string $table): array
     {
@@ -383,6 +538,30 @@ final class ArcanoTenancyTest extends TestCase
                 Schema::SCHEMA => [],
                 Schema::RELATIONS => [],
             ],
+            TenantInvoice::class => [
+                Schema::ROLE => 'arcano_invoice',
+                Schema::MAPPER => Mapper::class,
+                Schema::DATABASE => 'default',
+                Schema::TABLE => 'arcano_tenant_invoices',
+                Schema::PRIMARY_KEY => 'id',
+                Schema::COLUMNS => ['id', 'tenant_id', 'order_id', 'title'],
+                Schema::TYPECAST => ['id' => 'int', 'order_id' => 'int'],
+                Schema::SCHEMA => [],
+                Schema::RELATIONS => [
+                    // Lazy, the default load of a belongsTo.
+                    'order' => [
+                        Relation::TYPE => Relation::BELONGS_TO,
+                        Relation::TARGET => 'arcano_record',
+                        Relation::LOAD => Relation::LOAD_PROMISE,
+                        Relation::SCHEMA => [
+                            Relation::CASCADE => true,
+                            Relation::NULLABLE => true,
+                            Relation::INNER_KEY => 'order_id',
+                            Relation::OUTER_KEY => 'id',
+                        ],
+                    ],
+                ],
+            ],
         ], $container);
         $id = match ($driver) {
             'mysql' => 'INT AUTO_INCREMENT PRIMARY KEY',
@@ -401,6 +580,8 @@ final class ArcanoTenancyTest extends TestCase
         // Nullable, as in applications that add the tenant column to an existing table.
         $database->execute('DROP TABLE IF EXISTS arcano_tenant_camel_records');
         $database->execute("CREATE TABLE arcano_tenant_camel_records (id {$id}, tenant_id {$text} NULL, title {$text} NOT NULL)");
+        $database->execute('DROP TABLE IF EXISTS arcano_tenant_invoices');
+        $database->execute("CREATE TABLE arcano_tenant_invoices (id {$id}, tenant_id {$text} NOT NULL, order_id INTEGER NULL, title {$text} NOT NULL)");
         return [$manager, null, $container];
     }
 }
@@ -412,6 +593,19 @@ class TenantRecord
     public ?string $tenant_id = null;
 
     public string $title = '';
+}
+
+class TenantInvoice
+{
+    public ?int $id = null;
+
+    public ?string $tenant_id = null;
+
+    public ?int $order_id = null;
+
+    public string $title = '';
+
+    public ?TenantRecord $order = null;
 }
 
 class CamelTenantRecord
