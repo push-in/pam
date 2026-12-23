@@ -29,6 +29,9 @@ final class Background
 
     private bool $stopping = false;
 
+    /** @var list<\Closure(): void> */
+    private array $resets = [];
+
     /** @var \Closure(): int */
     private readonly \Closure $clock;
 
@@ -62,6 +65,20 @@ final class Background
         return $this;
     }
 
+    /**
+     * Runs `$reset` after every job of a queue() task and after every task, as the end
+     * of a request does for HTTP: ArcanoServiceProvider registers the release of Arcano's
+     * identity map and connection, so a job never sees the entities of the job before it.
+     * A reset that throws is reported like a failing task and does not stop the others.
+     *
+     * @param \Closure(): void $reset
+     */
+    public function afterEachJob(\Closure $reset): self
+    {
+        $this->resets[] = $reset;
+        return $this;
+    }
+
     public function scheduler(Scheduler $scheduler, string $name = 'scheduler'): self
     {
         return $this->add($name, static fn (int $now): array => $scheduler->runDue($now));
@@ -77,7 +94,12 @@ final class Background
         $clock = $this->clock;
         return $this->add(
             $name,
-            static fn (int $now): int => $worker->work($maximumJobs, $maximumSeconds, $clock),
+            fn (int $now): int => $worker->work(
+                $maximumJobs,
+                $maximumSeconds,
+                $clock,
+                fn () => $this->reset($name),
+            ),
         );
     }
 
@@ -89,6 +111,29 @@ final class Background
                 $task(($this->clock)());
             } catch (\Throwable $error) {
                 ($this->onFailure)($name, $error);
+            }
+            $this->reset($name);
+        }
+    }
+
+    /**
+     * Whether answer() handles `$request`: a request of the PAM task-worker protocol
+     * that reached a task worker. App::handle() runs it outside the request scope.
+     *
+     * @internal
+     */
+    public function handles(Request $request): bool
+    {
+        return $request->getHeader(self::KIND_HEADER) !== null && getenv('PAM_TASK_WORKER') === '1';
+    }
+
+    private function reset(string $task): void
+    {
+        foreach ($this->resets as $reset) {
+            try {
+                $reset();
+            } catch (\Throwable $error) {
+                ($this->onFailure)($task, $error);
             }
         }
     }
@@ -135,10 +180,10 @@ final class Background
      */
     public function answer(Request $request, Response $response): ?Response
     {
-        $kind = $request->getHeader(self::KIND_HEADER);
-        if ($kind === null || getenv('PAM_TASK_WORKER') !== '1') {
+        if (!$this->handles($request)) {
             return null;
         }
+        $kind = $request->getHeader(self::KIND_HEADER);
         $token = getenv('PAM_TASK_TOKEN');
         $given = $request->getHeader(self::TOKEN_HEADER);
         if (!is_string($token) || strlen($token) < 32 || $given === null || !hash_equals($token, $given)) {

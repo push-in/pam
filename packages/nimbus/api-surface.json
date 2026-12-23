@@ -17640,6 +17640,15 @@
                             "optional": true,
                             "default": null,
                             "hasDefault": true
+                        },
+                        {
+                            "name": "afterEach",
+                            "type": "?Closure",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
                         }
                     ]
                 }
@@ -28214,6 +28223,24 @@
                         }
                     ]
                 },
+                "afterEachJob": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "self",
+                    "parameters": [
+                        {
+                            "name": "reset",
+                            "type": "Closure",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
                 "answer": {
                     "static": false,
                     "final": false,
@@ -28233,6 +28260,24 @@
                         {
                             "name": "response",
                             "type": "Pam\\Http\\Response",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "handles": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": [
+                        {
+                            "name": "request",
+                            "type": "Pam\\Http\\Request",
                             "byReference": false,
                             "variadic": false,
                             "optional": false,

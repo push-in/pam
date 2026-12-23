@@ -59,10 +59,16 @@ final readonly class JobWorker
      * passed, so a tick of a PAM task worker stays short.
      *
      * @param (\Closure(): int)|null $clock Seconds since the epoch; defaults to time().
+     * @param (\Closure(): void)|null $afterEach Runs after every job that ran, before the next
+     *        reservation (Background passes its afterEachJob() resets).
      * @return int<0, max> Jobs that ran (completed, retried or dead-lettered).
      */
-    public function work(int $maximumJobs = 100, float $maximumSeconds = 1.0, ?\Closure $clock = null): int
-    {
+    public function work(
+        int $maximumJobs = 100,
+        float $maximumSeconds = 1.0,
+        ?\Closure $clock = null,
+        ?\Closure $afterEach = null,
+    ): int {
         if ($maximumJobs < 1 || $maximumSeconds <= 0.0) {
             throw new \InvalidArgumentException('Worker limits must be positive.');
         }
@@ -73,6 +79,9 @@ final readonly class JobWorker
                 break;
             }
             ++$ran;
+            if ($afterEach !== null) {
+                $afterEach();
+            }
         }
         return $ran;
     }

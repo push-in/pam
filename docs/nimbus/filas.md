@@ -173,6 +173,18 @@ pam start index.php --workers 4 --task-workers 1
 
 O master do PAM manda um tick por segundo para o pool de task workers, autenticado pelo token do cluster e nunca dois ao mesmo tempo. `App::handle()` responde chamando `Background::tick()`, que roda o agendador e depois consome a fila por no máximo 100 jobs ou 0,8 s, para não atrasar o próximo tick. Workers HTTP nunca fazem trabalho de segundo plano, e o cabeçalho do tick vindo de tráfego público é ignorado.
 
+O tick não é uma requisição: roda fora do escopo de requisição do container, então um job não resolve `Request`, `Response` nem outra entrada com escopo de requisição, mas pode abrir o próprio escopo (o `ArcanoTenancy::run()` do [multi-tenant](tenancy.md) faz isso).
+
+## Cada job começa limpo
+
+Um job termina como uma requisição. Depois de cada job, e depois de cada tarefa do agendador, o `Background` roda os resets registrados com `afterEachJob()`. O `ArcanoServiceProvider` registra o mesmo `ArcanoManager::releaseCurrentRequest()` que o `ArcanoLifecycleMiddleware` chama no fim de cada requisição: esvazia o identity map do Arcano, desfaz transação que o job deixou aberta e devolve a conexão ao pool. Assim, uma entidade que um job carregou nunca chega ao job seguinte, nos task workers e no processo separado. Registre ali o que mais o seu app precisa zerar entre jobs:
+
+```php
+$app->background()->afterEachJob(fn () => $auditLog->flush());
+```
+
+Um reset que lança é registrado no log como tarefa que falhou e não impede os outros. Quem chama `JobWorker::work()` direto passa o reset em `afterEach:`.
+
 ## Processo separado
 
 Sem task workers (um processo `php` comum, outro container), rode o mesmo `Background` em loop. Ele dorme com `Pam\Async\delay()` dentro do PAM e para com SIGTERM ou SIGINT:

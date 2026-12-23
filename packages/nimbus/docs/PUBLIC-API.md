@@ -2780,7 +2780,7 @@ final readonly class Nimbus\Jobs\JobWorker
 
 - `public __construct(Nimbus\Jobs\JobQueue $queue, Nimbus\Jobs\JobHandler|callable $handler, int $leaseSeconds = 30, int $retryDelaySeconds = 5, ?Nimbus\Jobs\RetryPolicy $retryPolicy = null): mixed`
 - `public runOne(?int $now = null): Nimbus\Jobs\JobRunResult`
-- `public work(int $maximumJobs = 100, float $maximumSeconds = 1, ?Closure $clock = null): int`
+- `public work(int $maximumJobs = 100, float $maximumSeconds = 1, ?Closure $clock = null, ?Closure $afterEach = null): int`
 
 ## `Nimbus\Jobs\MemoryJobDispatcher`
 
@@ -4191,7 +4191,9 @@ final class Nimbus\Runtime\Background
 
 - `public __construct(?Closure $clock = null, ?Closure $onFailure = null): mixed`
 - `public add(string $name, callable $task): self`
+- `public afterEachJob(Closure $reset): self`
 - `public answer(Pam\Http\Request $request, Pam\Http\Response $response): ?Pam\Http\Response`
+- `public handles(Pam\Http\Request $request): bool`
 - `public queue(Nimbus\Jobs\JobWorker $worker, string $name = "queue", int $maximumJobs = 100, float $maximumSeconds = 0.8): self`
 - `public run(float $intervalSeconds = 1, ?int $maximumTicks = null): void`
 - `public scheduler(Nimbus\Scheduling\Scheduler $scheduler, string $name = "scheduler"): self`
