@@ -4,6 +4,21 @@ All notable changes to `pushinbr/nimbus-audit` are documented here. The package 
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.7 - 2026-12-23
+
+### Security
+
+- Manual entries mask secrets like entity changes do (CWE-532). `withProperties()` and
+  `withProperty()` recorded their values in clear, so the common
+  `activity('auth')->withProperties(['input' => $request->json()])->log('Password changed')`
+  kept the new password, or a reset or API token, in `activity_log` for good, against the
+  README's "secrets are never recorded". The value of every secret-named key
+  (`AuditLog::SECRET_NAME_PARTS`), at any depth, is now recorded as `***`: in arrays, in
+  objects as `json_encode()` writes them (a `JsonSerializable` holding a `token`) and inside
+  JSON text under any key (a request body). `null`, numbers, booleans and dates stay, as for
+  entities; properties with no secret are written byte for byte as before. `audit:scrub` now
+  applies the same rule to the manual entries already in the log: run it after updating.
+
 ## 0.8.6 - 2026-12-14
 
 ### Fixed

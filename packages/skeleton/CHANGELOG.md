@@ -2,6 +2,24 @@
 
 All notable changes to the Nimbus skeleton are documented in this file.
 
+## 0.5.3 - 2026-12-23
+
+### Security
+
+- The application sends `Content-Security-Policy: SecurityHeadersMiddleware::DEFAULT_CSP` (scripts,
+  styles and form targets from its own origin, no framing, no plugins). It sent none: the policy is
+  off by default in `SecurityHeadersMiddleware`, and the skeleton did not turn it on.
+
+### Added
+
+- `AGENTS.md` ([agents.md](https://agents.md/)) and a `CLAUDE.md` that imports it: the `pam` commands,
+  the layout of the application and the runtime rules, for code agents. PAM's test suite checks
+  that every command it cites exists and runs each generator example in a copy of the skeleton.
+
+### Changed
+
+- The image's `ARG PAM_VERSION` follows the PAM release: `v2.2.43` instead of `v2.2.42`.
+
 ## 0.5.2 - 2026-12-16
 
 ### Security

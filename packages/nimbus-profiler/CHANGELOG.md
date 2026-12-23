@@ -4,6 +4,15 @@ All notable changes to `pushinbr/nimbus-profiler` are documented here. The packa
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.5 - 2026-12-23
+
+### Security
+
+- The debug panel no longer shows the arguments of an exception's stack frames (CWE-532).
+  PAM's runtime keeps them in traces (`zend.exception_ignore_args` is off, strings up to
+  15 bytes), so a password or token passed to the failing call appeared unmasked next to
+  the masked headers and bodies. Frames keep their file, line and function.
+
 ## 0.8.4 - 2026-12-16
 
 ### Fixed

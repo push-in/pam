@@ -2,6 +2,15 @@
 
 All notable changes to `pushinbr/nimbus-rector` are documented here.
 
+## 0.2.2 - 2026-12-23
+
+### Fixed
+
+- `NimbusSetList::NIMBUS_08` keeps the comment above a `$app->docs(...);` statement when it
+  rewrites it to `OpenApiDocs::register($app, ...)`. The rule built a new statement, so a `//`
+  comment or a `/** @var ... */` annotation above it was deleted; the `protectTenant()` and
+  `openApi()` rewrites already kept theirs.
+
 ## 0.2.1 - 2026-12-12
 
 ### Changed
