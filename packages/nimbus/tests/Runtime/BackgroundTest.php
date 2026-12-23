@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Nimbus\Tests\Runtime;
 
 use Nimbus\App;
+use Nimbus\Container\Container;
+use Nimbus\Container\ContainerState;
 use Nimbus\Jobs\JobOutcome;
 use Nimbus\Jobs\JobWorker;
 use Nimbus\Jobs\MemoryJobDispatcher;
@@ -111,6 +113,99 @@ final class BackgroundTest extends TestCase
         $task = self::request(['x-pam-task' => ['run'], 'x-pam-task-token' => [self::TOKEN]]);
         self::assertSame(404, $app->handle($task, new Response())->export()['status']);
         self::assertSame(200, $app->handle(new Request('GET', '/health', [], [], ''), new Response())->export()['status']);
+    }
+
+    /**
+     * The tick is not a request: its jobs open container scopes of their own (as
+     * ArcanoTenancy::run() does), which an enclosing request scope used to refuse with
+     * "A Nimbus container scope is already active" (push-in/pam-team#1097).
+     */
+    public function testATaskWorkerTickRunsOutsideTheRequestScope(): void
+    {
+        $app = new App(discoverPackages: false);
+        $container = $app->container();
+        $app->get('/scope', static fn (Request $request, Response $response, Container $container): Response => $response->json([
+            'request' => $container->scopedValue(Request::class) instanceof Request,
+        ]));
+        $states = [];
+        $app->background()->add('job', static function () use ($container, &$states): void {
+            $states[] = $container->diagnostics()['state'];
+            $container->beginScope(['tenant' => 'a']);
+            try {
+                $states[] = $container->scopedValue('tenant');
+            } finally {
+                $container->endScope();
+            }
+        });
+        putenv('PAM_TASK_WORKER=1');
+        putenv('PAM_TASK_TOKEN=' . self::TOKEN);
+
+        $tick = self::request(['x-pam-task' => ['tick'], 'x-pam-task-token' => [self::TOKEN]]);
+        self::assertSame(204, $app->handle($tick, new Response())->export()['status']);
+        self::assertSame([ContainerState::Idle->value, 'a'], $states);
+        self::assertSame(ContainerState::Idle->value, $container->diagnostics()['state']);
+
+        // Every other request still gets its scope, on a task worker too.
+        $page = $app->handle(new Request('GET', '/scope', [], [], ''), new Response())->export();
+        self::assertSame(200, $page['status']);
+        self::assertSame('{"request":true}', $page['body']);
+        self::assertSame(ContainerState::Idle->value, $container->diagnostics()['state']);
+    }
+
+    public function testResetsRunAfterEveryJobAndEveryTask(): void
+    {
+        $queue = new MemoryJobDispatcher();
+        foreach ([1, 2, 3] as $id) {
+            $queue->dispatch(new ReportJob($id));
+        }
+        $log = [];
+        $failures = [];
+        $background = (new Background(onFailure: static function (string $task, \Throwable $error) use (&$failures): void {
+            $failures[] = $task . ': ' . $error->getMessage();
+        }))
+            ->queue(new JobWorker($queue, static function (object $job) use (&$log): JobOutcome {
+                $log[] = $job instanceof ReportJob ? 'job ' . $job->reportId : 'job';
+                return JobOutcome::Complete;
+            }))
+            ->add('report', static function () use (&$log): void {
+                $log[] = 'report';
+            })
+            ->afterEachJob(static function () use (&$log): void {
+                $log[] = 'reset';
+                throw new \RuntimeException('reset failed');
+            })
+            ->afterEachJob(static function () use (&$log): void {
+                $log[] = 'second reset';
+            });
+
+        $background->tick();
+
+        self::assertSame([
+            'job 1', 'reset', 'second reset',
+            'job 2', 'reset', 'second reset',
+            'job 3', 'reset', 'second reset',
+            'reset', 'second reset',            // end of the queue task
+            'report', 'reset', 'second reset',
+        ], $log);
+        self::assertSame([...array_fill(0, 4, 'queue: reset failed'), 'report: reset failed'], $failures);
+    }
+
+    public function testTheWorkerCallsAfterEachOnlyForJobsThatRan(): void
+    {
+        $queue = new MemoryJobDispatcher();
+        $queue->dispatch(new ReportJob(1));
+        $queue->dispatch(new ReportJob(2));
+        $resets = 0;
+        $worker = new JobWorker($queue, static fn (object $job): JobOutcome => JobOutcome::Complete);
+
+        self::assertSame(2, $worker->work(afterEach: static function () use (&$resets): void {
+            ++$resets;
+        }));
+        self::assertSame(2, $resets);
+        self::assertSame(0, $worker->work(afterEach: static function () use (&$resets): void {
+            ++$resets;
+        }));
+        self::assertSame(2, $resets);
     }
 
     /** @param array<string, list<string>> $headers */

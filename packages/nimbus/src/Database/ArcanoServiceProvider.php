@@ -64,6 +64,8 @@ final readonly class ArcanoServiceProvider implements ServiceProviderInterface
         // `exists` and `unique` validation rules count rows on these connections.
         \Nimbus\Validation\Validator::usePresenceVerifier(new ArcanoPresenceVerifier($arcano));
         $application->middleware(new ArcanoLifecycleMiddleware($arcano));
+        // Jobs end like requests: the next job starts with an empty identity map.
+        $application->background()->afterEachJob($arcano->releaseCurrentRequest(...));
     }
 
     public function boot(ApplicationInterface $application): void

@@ -453,7 +453,12 @@ final class App implements ApplicationInterface
     public function handle(Request $request, Response $response): Response
     {
         $this->freeze();
-        $this->container->beginScope([Request::class => $request, Response::class => $response]);
+        // A task-worker tick runs jobs, not a request: jobs open scopes of their own
+        // (ArcanoTenancy::run()), which an enclosing request scope would refuse.
+        $scoped = $this->background === null || !$this->background->handles($request);
+        if ($scoped) {
+            $this->container->beginScope([Request::class => $request, Response::class => $response]);
+        }
         $failure = null;
         $startedObservers = [];
         try {
@@ -512,7 +517,9 @@ final class App implements ApplicationInterface
                     ]);
                 }
             }
-            $this->container->endScope();
+            if ($scoped) {
+                $this->container->endScope();
+            }
         }
     }
 

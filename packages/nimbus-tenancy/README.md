@@ -39,10 +39,11 @@ ArcanoTenancy::run($arcano, $company, function (Tenant $tenant) use ($arcano): v
 });
 ```
 
-For now `run()` works in jobs of a standalone `Background::run()` worker and in
-commands. Under task workers (`pam start --task-workers`) the tick runs inside the request
-scope that `App::handle()` opens, and `run()` throws `LogicException: A Nimbus container
-scope is already active.` for every job.
+`run()` works in both queue modes: under task workers (`pam start --task-workers`),
+whose tick runs outside the request scope, and in a standalone `Background::run()`
+worker. It needs `pushinbr/nimbus` 0.8.22 or newer: before it, the task-worker tick ran
+inside the request scope and every `run()` threw `LogicException: A Nimbus container
+scope is already active.`
 
 The `exists` and `unique` validation rules query the table without the tenant
 scope: add the tenant column with `Rule::exists('orders', 'id')->where('tenant_id', ...)`.

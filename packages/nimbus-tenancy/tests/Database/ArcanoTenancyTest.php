@@ -8,15 +8,24 @@ use Arcano\ORM\Mapper\Mapper;
 use Arcano\ORM\ORM;
 use Arcano\ORM\Relation;
 use Arcano\ORM\Schema;
+use Nimbus\App;
 use Nimbus\Container\Container;
 use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Database\ArcanoManager;
 use Nimbus\Database\ArcanoTenantMapper;
 use Nimbus\Database\ArcanoTenantScope;
+use Nimbus\Jobs\JobOutcome;
+use Nimbus\Jobs\JobWorker;
+use Nimbus\Jobs\MemoryJobDispatcher;
+use Nimbus\Runtime\Background;
 use Nimbus\Tenancy\ArcanoTenancy;
 use Nimbus\Tenancy\Tenant;
 use Nimbus\Tenancy\TenantContext;
+use Nimbus\Tests\Jobs\ReportJob;
+use Pam\Http\Request;
+use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\RequiresMethod;
 use PHPUnit\Framework\TestCase;
 
 #[CoversClass(ArcanoTenancy::class)]
@@ -114,6 +123,61 @@ final class ArcanoTenancyTest extends TestCase
             return $invoice->order;
         });
         self::assertNull($leaked, 'leaked '.($leaked instanceof TenantRecord ? $leaked->title : get_debug_type($leaked)));
+    }
+
+    /**
+     * The path the queue docs recommend: `pam start --task-workers`, whose tick App::handle()
+     * answers. Two jobs of different tenants in the same tick both run, each inside its
+     * run(), and B's lazy relation does not resolve to A's order (push-in/pam-team#1097:
+     * the tick ran inside the request scope and every run() threw). Needs pushinbr/nimbus
+     * 0.8.22; the lowest-versions job skips it until the constraint is raised.
+     */
+    #[RequiresMethod(Background::class, 'handles')]
+    public function testJobsOfTwoTenantsRunInTheSameTaskWorkerTick(): void
+    {
+        $app = new App(discoverPackages: false);
+        [$manager] = self::environment($app->container());
+        [$orderId, $invoiceId] = self::crossTenantInvoice($manager);
+        $queue = new MemoryJobDispatcher();
+        $queue->dispatch(new ReportJob(1));
+        $queue->dispatch(new ReportJob(2));
+        $failures = [];
+        $seen = new \ArrayObject();
+        $app->background()->queue(new JobWorker($queue, static function (object $job) use ($manager, $orderId, $invoiceId, $seen, &$failures): JobOutcome {
+            self::assertInstanceOf(ReportJob::class, $job);
+            try {
+                $seen[] = $job->reportId === 1
+                    ? ArcanoTenancy::run($manager, new TestTenant('tenant-a'), static function () use ($manager, $orderId): array {
+                        $order = $manager->repository(TenantRecord::class)->findByPK($orderId);
+                        return ['a', $order instanceof TenantRecord ? $order->title : null, count($manager->repository(TenantInvoice::class)->findAll())];
+                    })
+                    : ArcanoTenancy::run($manager, new TestTenant('tenant-b'), static function () use ($manager, $invoiceId): array {
+                        $invoice = $manager->repository(TenantInvoice::class)->findByPK($invoiceId);
+                        self::assertInstanceOf(TenantInvoice::class, $invoice);
+                        return ['b', $invoice->title, $invoice->order?->title];
+                    });
+            } catch (\Throwable $error) {
+                $failures[] = $error::class . ': ' . $error->getMessage();
+                throw $error;
+            }
+            return JobOutcome::Complete;
+        }));
+        putenv('PAM_TASK_WORKER=1');
+        putenv('PAM_TASK_TOKEN=0123456789abcdef0123456789abcdef');
+        try {
+            $tick = new Request('POST', '/', [], [
+                'x-pam-task' => ['tick'],
+                'x-pam-task-token' => ['0123456789abcdef0123456789abcdef'],
+            ], '');
+            self::assertSame(204, $app->handle($tick, new Response())->export()['status']);
+        } finally {
+            putenv('PAM_TASK_WORKER');
+            putenv('PAM_TASK_TOKEN');
+        }
+
+        self::assertSame([], $failures);
+        self::assertSame([['a', 'A-SECRET', 0], ['b', 'B', null]], $seen->getArrayCopy());
+        self::assertSame([], $queue->pending());
     }
 
     /** The same jobs with only beginScope()/endScope(): the map of A's job answers B's relation. */
@@ -550,11 +614,11 @@ final class ArcanoTenancyTest extends TestCase
     }
 
     /** @return array{ArcanoManager, null, Container} */
-    private static function environment(): array
+    private static function environment(?Container $container = null): array
     {
         $driver = ArcanoTestDatabase::driver();
         $databases = new ArcanoDatabaseProvider(ArcanoTestDatabase::config(self::$path ?? ':memory:'));
-        $container = new Container();
+        $container ??= new Container();
         $manager = new ArcanoManager($databases, [
             TenantRecord::class => [
                 Schema::ROLE => 'arcano_record',

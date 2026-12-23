@@ -787,7 +787,19 @@ The PAM master sends one tick per second to the task-worker pool, authenticated
 by the cluster's token and never two at once. `App::handle()` answers it by
 calling `Background::tick()`, which runs the scheduler and then drains the queue
 for at most 100 jobs or 0.8 s, so the next tick is not held up. HTTP workers never
-run background work, and the tick header from public traffic is ignored.
+run background work, and the tick header from public traffic is ignored. The tick
+is not a request: it runs outside the container's request scope, so a job cannot
+resolve `Request`, `Response` or other request-scoped entries, but it may open a
+scope of its own (as nimbus-tenancy's `ArcanoTenancy::run()` does).
+
+A job ends like a request. After every job, and after every scheduler task,
+`Background` runs the resets registered with `afterEachJob()`; `ArcanoServiceProvider`
+registers `ArcanoManager::releaseCurrentRequest()`, which `ArcanoLifecycleMiddleware`
+calls at the end of every request: it empties Arcano's identity map, rolls back a
+transaction the job left open and returns the connection to the pool, so an entity
+one job loaded never reaches the next one. Register what else your app must reset
+between jobs with `$app->background()->afterEachJob(fn () => ...)`; a reset that
+throws is logged like a failing task and does not stop the others.
 
 Without task workers (a plain `php` process, a separate container), run the same
 `Background` as a loop; it sleeps through `Pam\Async\delay()` under PAM and stops
