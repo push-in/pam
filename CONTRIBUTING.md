@@ -40,7 +40,8 @@ publication metadata. `scripts/nimbus-package-test.sh <package>` tests a package
 against the siblings of the same commit; `.github/php-packages/nimbus-package-lowest.sh <package>`
 (the `lowest` job of the PHP packages workflow) tests it against the lowest published
 `pushinbr/*` versions its constraints accept, so raise a constraint when the package
-starts using a newer core API. Performance changes must use the checked-in benchmark
+starts using a newer core API. It also fails when a direct `pushinbr/*` floor cannot be
+installed next to the other locked dependencies, since that floor would go untested. Performance changes must use the checked-in benchmark
 protocol and disclose the source commit, dirty state, hardware, runtime versions,
 worker count and complete results.
 

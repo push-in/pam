@@ -36,6 +36,14 @@ notice() {
     fi
 }
 
+warning() {
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "::warning title=${package} lowest::$1"
+    else
+        echo "warning: $1"
+    fi
+}
+
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
 
@@ -133,6 +141,71 @@ for entry in lock.get("packages", []) + lock.get("packages-dev", []):
     if entry["name"].startswith("pushinbr/"):
         print("  " + entry["name"] + " " + entry["version"])
 '
+
+# Without -W, the second update leaves a pushinbr/* package above its floor when the floor
+# needs another version of a third-party package than the first update locked: Composer
+# keeps the higher version without an error, and the floor goes untested. A direct
+# requirement that did not reach the lowest published version its constraint accepts fails
+# here (with Composer's reason) when that floor installs with the other dependencies moved;
+# a floor no set of dependencies accepts (other pushinbr/* floors need newer) gets a notice
+# and a dev requirement a warning. The -W of that check is a dry run: the tests keep the
+# third-party versions of the first update.
+above_floor=""
+while IFS=$'\t' read -r section name constraint resolved; do
+    versions=$(composer show --all --format=json "${name}" 2>/dev/null || echo '{}')
+    if floor=$(python3 - "${constraint}" "${resolved}" "${versions}" <<'EOF'
+import json, re, sys
+
+constraint, resolved, metadata = sys.argv[1], sys.argv[2], json.loads(sys.argv[3] or "{}")
+
+
+def key(version):
+    match = re.fullmatch(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", version.strip())
+    return tuple(int(part or 0) for part in match.groups()) if match else None
+
+
+floors = []
+for alternative in re.split(r"\s*\|\|?\s*", constraint):
+    match = re.match(r"^\s*(?:\^|~|>=)?\s*v?(\d+(?:\.\d+){0,2})", alternative)
+    if match is None:
+        sys.exit(1)  # not a floor this check understands (`*`, a branch): skip it
+    floors.append(key(match.group(1)))
+published = sorted(v for v in map(key, metadata.get("versions", [])) if v is not None and v >= min(floors))
+current = key(resolved)
+if published and current is not None and current > published[0]:
+    print(".".join(map(str, published[0])))
+    sys.exit(0)
+sys.exit(1)
+EOF
+    ); then
+        if [ "${section}" != require ]; then
+            warning "dev requirement ${name} resolved to ${resolved}, above its floor ${floor} (${constraint})."
+        elif composer require "${name}:${floor}" --dry-run --update-with-all-dependencies \
+            --no-interaction --no-progress >"${work}/floor.log" 2>&1; then
+            # The floor installs once other dependencies move, so a user can end up on it.
+            echo "packages/${package}: ${name} resolved to ${resolved}, above ${floor}, the lowest published version of ${constraint}." >&2
+            composer why-not "${name}" "${floor}" >&2 || true
+            above_floor="${above_floor}${name} "
+        else
+            # Not installable with the other requirements at all (another pushinbr/* floor
+            # needs a newer one): nobody gets it through this package.
+            notice "${name} ${floor} cannot be installed with the other requirements; tested ${resolved}."
+        fi
+    fi
+done < <(python3 -c '
+import json
+manifest = json.load(open("composer.json"))
+lock = json.load(open("composer.lock"))
+resolved = {entry["name"]: entry["version"] for entry in lock.get("packages", []) + lock.get("packages-dev", [])}
+for section in ("require", "require-dev"):
+    for name, constraint in manifest.get(section, {}).items():
+        if name.startswith("pushinbr/") and name in resolved:
+            print(f"{section}\t{name}\t{constraint}\t{resolved[name]}")
+')
+if [ -n "${above_floor}" ]; then
+    echo "packages/${package}: the floor of ${above_floor}cannot be installed next to the other locked dependencies, so it is not tested. Raise the constraint to a version that resolves, or fix what keeps the floor out." >&2
+    exit 1
+fi
 
 if composer run-script --list 2>/dev/null | grep -Eq '^ *test( |$)'; then
     composer test -- "$@"

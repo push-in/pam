@@ -64,7 +64,32 @@ class NimbusPackageLowestTest(unittest.TestCase):
             json.dumps({"packages": {"pushinbr/fake-core": versions}}),
         )
 
-    def package(self, constraint: str) -> None:
+    def publish_core_with_a_library(self) -> None:
+        """fake-core 1.0.0 needs vendor/lib ^1, 1.1.0 needs ^2; both lib majors are published."""
+        packages: dict[str, dict[str, object]] = {"pushinbr/fake-core": {}, "vendor/lib": {}}
+        for version in ("1.0.0", "2.0.0"):
+            archive = self.repository / f"lib-{version}.zip"
+            manifest = {"name": "vendor/lib", "version": version, "autoload": {"psr-4": {"Vendor\\Lib\\": "src/"}}}
+            with zipfile.ZipFile(archive, "w") as zipped:
+                zipped.writestr("composer.json", json.dumps(manifest))
+                zipped.writestr("src/Lib.php", "<?php\nnamespace Vendor\\Lib;\nfinal class Lib {}\n")
+            packages["vendor/lib"][version] = manifest | {"dist": {"type": "zip", "url": str(archive)}}
+        for version, lib, has_interface in (("1.0.0", "^1.0", False), ("1.1.0", "^2.0", True)):
+            archive = self.repository / f"fake-core-lib-{version}.zip"
+            manifest = {
+                "name": "pushinbr/fake-core",
+                "version": version,
+                "require": {"vendor/lib": lib},
+                "autoload": {"psr-4": {"Fake\\Core\\": "src/"}},
+            }
+            with zipfile.ZipFile(archive, "w") as zipped:
+                zipped.writestr("composer.json", json.dumps(manifest))
+                if has_interface:
+                    zipped.writestr("src/Inspectable.php", "<?php\nnamespace Fake\\Core;\ninterface Inspectable {}\n")
+            packages["pushinbr/fake-core"][version] = manifest | {"dist": {"type": "zip", "url": str(archive)}}
+        write(self.repository / "packages.json", json.dumps({"packages": packages}))
+
+    def package(self, constraint: str, *, extra: dict[str, str] | None = None, dev: bool = False) -> None:
         directory = self.monorepo / "packages" / "fake-package"
         shutil.rmtree(directory, ignore_errors=True)
         write(
@@ -72,7 +97,8 @@ class NimbusPackageLowestTest(unittest.TestCase):
             json.dumps(
                 {
                     "name": "pushinbr/fake-package",
-                    "require": {"pushinbr/fake-core": constraint},
+                    "require": ({} if dev else {"pushinbr/fake-core": constraint}) | (extra or {}),
+                    **({"require-dev": {"pushinbr/fake-core": constraint}} if dev else {}),
                     "autoload": {"psr-4": {"Fake\\Package\\": "src/"}},
                     "scripts": {"test": "php tests/check.php"},
                 }
@@ -152,6 +178,57 @@ class NimbusPackageLowestTest(unittest.TestCase):
         self.assertEqual(1, result.returncode, output)
         self.assertIn("do not resolve", output)
         self.assertNotIn("notice", output)
+
+    def test_a_floor_kept_out_by_a_locked_library_fails(self) -> None:
+        # The first update locks vendor/lib 2.0.0 (with fake-core 1.1.0); without -W the
+        # lowest pass cannot take fake-core 1.0.0, which needs vendor/lib ^1, and used to
+        # pass on 1.1.0 without testing the floor (QA of push-in/pam-team#1062).
+        self.publish_core_with_a_library()
+        self.package("^1.0", extra={"vendor/lib": "^1.0 || ^2.0"})
+        result = self.run_script()
+        output = result.stdout + result.stderr
+        self.assertEqual(1, result.returncode, output)
+        self.assertIn(
+            "pushinbr/fake-core resolved to 1.1.0, above 1.0.0, the lowest published version of ^1.0.",
+            output,
+        )
+        self.assertIn("vendor/lib", output)  # Composer's why-not names the blocker
+        self.assertNotIn("package works", output)
+
+    def test_a_floor_no_sibling_accepts_only_gets_a_notice(self) -> None:
+        # fake-addon needs fake-core ^1.1, so fake-core 1.0.0 is never installable next to
+        # it: there is no untested floor, and the package passes on 1.1.0.
+        self.publish_core()
+        packages = json.loads((self.repository / "packages.json").read_text())["packages"]
+        archive = self.repository / "fake-addon-1.0.0.zip"
+        manifest = {"name": "pushinbr/fake-addon", "version": "1.0.0", "require": {"pushinbr/fake-core": "^1.1"}}
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("composer.json", json.dumps(manifest))
+        packages["pushinbr/fake-addon"] = {"1.0.0": manifest | {"dist": {"type": "zip", "url": str(archive)}}}
+        write(self.repository / "packages.json", json.dumps({"packages": packages}))
+        self.package("^1.0", extra={"pushinbr/fake-addon": "^1.0"})
+        result = self.run_script(github=True)
+        output = result.stdout + result.stderr
+        self.assertEqual(0, result.returncode, output)
+        self.assertIn(
+            "::notice title=fake-package lowest::pushinbr/fake-core 1.0.0 cannot be installed with the"
+            " other requirements; tested 1.1.0.",
+            result.stdout,
+        )
+        self.assertIn("package works", output)
+
+    def test_a_dev_requirement_above_its_floor_only_gets_a_warning(self) -> None:
+        self.publish_core_with_a_library()
+        self.package("^1.0", extra={"vendor/lib": "^1.0 || ^2.0"}, dev=True)
+        result = self.run_script(github=True)
+        output = result.stdout + result.stderr
+        self.assertEqual(0, result.returncode, output)
+        self.assertIn(
+            "::warning title=fake-package lowest::dev requirement pushinbr/fake-core resolved to 1.1.0,"
+            " above its floor 1.0.0 (^1.0).",
+            result.stdout,
+        )
+        self.assertIn("package works", output)
 
 
 if __name__ == "__main__":
