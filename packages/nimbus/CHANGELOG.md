@@ -3,6 +3,89 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
+## 0.8.20 - 2026-12-22
+
+### Security
+
+- `Crypt::keyFromEnvironment()` and `Crypt::previousKeysFromEnvironment()` refuse a key shorter
+  than 32 bytes (CWE-326). They only checked the `base64:` prefix, so `APP_KEY=base64:` gave an
+  empty key and `base64:eA==` a one-byte key to every caller that did not check the length
+  itself; the PAM socket broadcaster signed channel subscriptions with it (see
+  `pushinbr/nimbus-broadcasting`). `Crypt`, `UrlSigner` and the cookie codec already refused such
+  keys. The error says how long the key is and how to generate one
+  (`echo "base64:$(head -c 32 /dev/urandom | base64)"`, or `Crypt::generateKey()`), never the key itself.
+
+  **For applications:** `pam init` and `pam deploy:remote --init` write 32-byte keys, so nothing
+  changes for them. An application whose `APP_KEY` or `APP_PREVIOUS_KEYS` holds a shorter key
+  now gets that error where it used to get a weak key: generate a new key and keep the old
+  one only if something encrypted or signed with it must still be read.
+- The `unique` and `exists` validation rules refuse a table, column, id column or `where()`
+  column that is not a plain identifier (letters, digits and `_`, up to three dot-separated
+  parts), with an `InvalidArgumentException` before any query runs (CWE-89, push-in/pam-team#1034).
+  The query builder quotes names but passes expressions through, so an application that built a
+  string rule from request input, the Laravel habit `'unique:users,email,' . $id`, let a comma
+  in `$id` put an SQL expression in the id column slot, and the outcome of the validation could
+  leak columns of the matched row. Affected: 0.7.0 to 0.8.19. The same check covers
+  `exists:table` with the column taken from a client-chosen key (`'meta.*'`) and the
+  `ArcanoPresenceVerifier` for any other caller; the entity-class check no longer hands a rule's
+  table name to the autoloaders unless it is shaped like a class name.
+
+  **For applications:** rules with literal names keep working. A rule whose table or column was
+  not an identifier now throws where it used to build SQL; build it with
+  `Rule::unique($table, $column)->ignore($id)` and keep request values out of rule strings.
+- `PamHttpClient` connects to a request's `resolve` addresses (the PAM client's `connectTo`, PAM
+  2.2.42 and later), as `CurlHttpClient` does, instead of resolving the host again
+  (push-in/pam-team#447). On an older runtime it hands such a request to its fallback client, or
+  without one resolves the host as before. `PamHttpClient::pinsAddresses()` tells whether the
+  runtime can pin.
+
+### Added
+
+- Maintenance mode (push-in/pam-team#6, from push-in/pam#247): `bin/nimbus down` writes a state
+  file (`storage/framework/down`, or `NIMBUS_MAINTENANCE_FILE`) and `bin/nimbus up` removes it.
+  `MaintenanceMiddleware`, registered first, then answers every request with 503
+  (`ProblemCode::ServiceUnavailable`; `--status` picks another 4xx or 5xx), `Retry-After` from
+  `--retry` and `Cache-Control: no-store`. `/health`, `/ready`, `/metrics` and `/metrics/*` stay
+  up, and so do the `--allow` paths. With `--secret`, a request gets through with the
+  `X-Maintenance-Bypass` header, or with the `nimbus_maintenance` cookie (`HttpOnly`,
+  `SameSite=Lax`, `Secure` over HTTPS, 12 hours) that a visit to `/<secret>` sets. Only the
+  SHA-256 of the secret is stored, the cookie carries an expiry and an HMAC, and every comparison
+  uses `hash_equals`. The file is written under a temporary name and renamed into place, so a
+  worker never reads half a state. Each persistent worker stats it at most once a second and
+  parses it only when it changed (or while its mtime is still the current second, since two
+  `down` in one second can produce the same inode, size and mtime), so `down` and `up` reach
+  running workers without a reload. A state file that cannot be parsed still means maintenance.
+  Register it with `MaintenanceMiddleware::fromEnvironment($root)`: `bin/nimbus` writes under the
+  application root, whatever directory the server was started from. Guide: `docs/nimbus/manutencao.md`.
+- `ProblemCode::ServiceUnavailable` (code `14`, type
+  `https://pamphp.com/problems/service-unavailable/`). An exhaustive `match` over `ProblemCode`
+  without a `default` arm needs the new case.
+
+### Fixed
+
+- An application that registers a service provider package discovery already registered gets one
+  provider, configured as it asked (push-in/pam-team#814): the explicit provider's `register()`
+  runs after the discovered one, so its bindings win, and only it boots, in its position (the
+  effect of Laravel's `dont-discover`). Before, both booted, and an observer or gate hook
+  installed in `boot()` ran twice. `App::commands()` lists a command class once.
+- A container resolution error names the class it was building
+  (`Unable to resolve parameter $database for Nimbus\Permission\Permissions::__construct(): bind …
+  or register and boot the service provider that binds it.`), not only `__construct()`.
+- `IdempotencyMiddleware` treats the query string and the `Content-Type` as part of the request
+  a key stands for (push-in/pam-team#1018). The fingerprint covered the method, the path and the
+  body only, and `Request::$path` carries no query, so `POST /transfers?to=carol&amount=900`
+  with the key of an earlier `POST /transfers?to=bob&amount=10` got the stored `201` of the
+  first transfer, with `idempotency-replayed: true`, and the second transfer never ran. It now
+  gets `409 Conflict` ("Idempotency-Key was reused with another request"), as
+  draft-ietf-httpapi-idempotency-key-header §2.4 asks, and so does the same body sent with
+  another content type. The query is compared in canonical order, so `?a=1&b=2` and `?b=2&a=1`
+  still replay; the content type is compared without case or spaces around its parameters.
+
+  **For applications:** nothing to change. Records stored by an earlier release keep replaying
+  as before (method, path and body) until they expire, so retries in flight during the upgrade
+  are not refused. A custom `IdempotencyStore` keeps working: the fingerprint is still an
+  opaque string, now prefixed with `v2:`.
+
 ## 0.8.19 - 2026-12-16
 
 ### Fixed
