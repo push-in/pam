@@ -22,9 +22,9 @@ sha256_of() {
 # (push-in/pam-team#370): `curl --retry 3` alone does not retry a refused
 # connection, and a 75 ms outage of www.openldap.org failed a build of the
 # release targets (push-in/pam-team#1063). A URL with a fallback after it
-# retries transient errors and refused connections, but moves on at once on
-# anything else (a 404 when Ubuntu's pool drops a superseded revision, a DNS
-# failure of that host); the last URL retries every error.
+# retries refused connections, DNS failures, timeouts and 408/429/5xx for the
+# whole window, but moves on at once on any other error (a 404 when Ubuntu's
+# pool drops a superseded revision); the last URL retries every error.
 # PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window in tests.
 fetch() {
     local url=$1 sha256=${2:-} file=$SRC/${1##*/} source me=${0##*/}

@@ -79,9 +79,10 @@ fi
 # github.com did not resolve twice in one hour, and `curl --retry 3` gave up
 # after 7 s (push-in/pam-team#370). A fallback is a second host for the same
 # file: a SHA-256 mismatch stops the build and never moves on to another URL.
-# A URL with a fallback after it retries only transient errors and refused
-# connections, so a 404 or a DNS failure of that host moves on at once; the
-# last URL retries every error (push-in/pam-team#1063, as in c/tools/sources.sh).
+# A URL with a fallback after it retries refused connections, DNS failures,
+# timeouts and 408/429/5xx for the whole window, and moves on at once on any
+# other error (a 404); the last URL retries every error (push-in/pam-team#1063,
+# as in c/tools/sources.sh).
 # PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window in tests.
 fetch() {
     local url=$1 sha256=$2 file=$3 source retry_on

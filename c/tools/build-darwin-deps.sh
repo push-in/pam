@@ -48,9 +48,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/pam-darwin-deps.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 # Downloads retry as fetch() in c/tools/sources.sh (push-in/pam-team#1063):
-# the URL before a fallback retries transient errors and refused connections
-# only (a 404 from Ubuntu's pool goes to launchpad at once), the last URL
-# every error. PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window.
+# the URL before a fallback retries refused connections, DNS failures, timeouts
+# and 408/429/5xx only (a 404 from Ubuntu's pool goes to launchpad at once), the
+# last URL every error. PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window.
 download() { # url file --retry-connrefused|--retry-all-errors
     curl --fail --silent --show-error --location --retry "${PAM_FETCH_RETRIES:-8}" \
         --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" --retry-max-time 300 "$3" "$1" --output "$work/$2"
