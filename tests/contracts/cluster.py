@@ -25,6 +25,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import http.client
 import threading
 import time
@@ -1975,38 +1976,138 @@ def post_boot_zygote_requested_closes_the_pipes_the_boot_left_open(context):
     ensure("closed a pipe left open after boot (fd " in output, "master output: %s" % output[-2000:])
 
 
-@test
-def forking_keeps_inherited_sockets_and_the_listeners_the_boot_opened(context):
-    """Only what the boot opened is closed before the PAM_WORKERS cluster
-    forks: a connected socket the process had before it booted (one its
-    supervisor passed) is the same socket in every worker, a listener the
-    boot opened keeps listening, and no socket open before the boot is
-    touched (macOS's libSystem opens AF_SYSTEM sockets before main)."""
+SOCKET_WITHOUT_INODE = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* What macOS's fstat() gives a TCP or UDP socket (XNU's soo_stat()): no
+ * device and no inode. A unix socket keeps its inode there too. */
+static void forget_identity(int fd, dev_t *device, ino_t *inode, mode_t mode)
+{
+    int family = 0;
+    socklen_t length = sizeof family;
+    if (S_ISSOCK(mode) && getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &family, &length) == 0 && family != AF_UNIX) {
+        *device = 0;
+        *inode = 0;
+        /* Proof the shim is in the process (a static pam ignores LD_PRELOAD). */
+        const char *marker = getenv("PAM_TEST_SOCKET_WITHOUT_INODE");
+        if (marker != NULL) {
+            close(open(marker, O_WRONLY | O_CREAT | O_CLOEXEC, 0600));
+        }
+    }
+}
+
+int fstat(int fd, struct stat *info)
+{
+    static int (*real)(int, struct stat *);
+    if (real == NULL) {
+        real = (int (*)(int, struct stat *)) dlsym(RTLD_NEXT, "fstat");
+    }
+    int rc = real(fd, info);
+    if (rc == 0) {
+        forget_identity(fd, &info->st_dev, &info->st_ino, info->st_mode);
+    }
+    return rc;
+}
+
+int fstat64(int fd, struct stat64 *info)
+{
+    static int (*real)(int, struct stat64 *);
+    if (real == NULL) {
+        real = (int (*)(int, struct stat64 *)) dlsym(RTLD_NEXT, "fstat64");
+    }
+    int rc = real(fd, info);
+    if (rc == 0) {
+        forget_identity(fd, &info->st_dev, &info->st_ino, info->st_mode);
+    }
+    return rc;
+}
+"""
+
+
+def socket_identity_environment(context, emulated):
+    """The environment of a run that sees sockets as macOS does: with
+    `emulated`, on Linux, an LD_PRELOAD shim makes fstat() give a TCP or UDP
+    socket st_dev = st_ino = 0, so the boot snapshot names it by its family,
+    type and addresses there too (#391). Without, the platform's own fstat()."""
+    if not emulated:
+        return {}
+    if not sys.platform.startswith("linux"):
+        raise lib.Skip("emulates macOS's socket fstat() with LD_PRELOAD on Linux; on macOS the plain contract runs")
+    compiler = shutil.which("cc")
+    ensure(compiler is not None, "a C compiler (cc) builds the fstat shim")
+    directory = temporary_path("socket-without-inode")
+    os.makedirs(directory)
+    context.defer(lambda: remove(directory))
+    source = os.path.join(directory, "shim.c")
+    with open(source, "w") as handle:
+        handle.write(SOCKET_WITHOUT_INODE)
+    shim = os.path.join(directory, "shim.so")
+    built = subprocess.run([compiler, "-shared", "-fPIC", "-o", shim, source, "-ldl"], capture_output=True, text=True)
+    ensure(built.returncode == 0, "shim build: %s" % built.stderr)
+    return {"LD_PRELOAD": shim, "PAM_TEST_SOCKET_WITHOUT_INODE": os.path.join(directory, "used")}
+
+
+def ensure_socket_identity_emulated(environment):
+    """With the shim of socket_identity_environment(), pam called fstat() on a
+    TCP socket through it (a static build ignores LD_PRELOAD)."""
+    marker = environment.get("PAM_TEST_SOCKET_WITHOUT_INODE")
+    ensure(marker is None or os.path.exists(marker), "pam never called fstat() on a TCP socket through the shim")
+
+
+def inherited_connection(context):
+    """A connected TCP socket the test passes to pam, as a supervisor would:
+    closed once pam has its copy."""
+    port = boot_peer(context)
+    connection = socket.create_connection(("127.0.0.1", port), timeout=2)
+    context.defer(connection.close)
+    return connection
+
+
+def start_inherited(context, environment, log_name, sockets, workers):
+    """`pam fixture/server.php` with PAM_WORKERS=`workers` and `sockets`
+    passed at their fd numbers (closed here once pam has them); the address
+    of its /fork endpoint and the process."""
     require_vendor()
-    workers = 2
-    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    context.defer(ours.close)
-    inherited = theirs.fileno()
-    inode = os.fstat(inherited).st_ino
     server = ClusterProcess.__new__(ClusterProcess)
     server.port = free_port()
-    environment = fork_environment(context, "boot-inherited", PAM_WORKERS=str(workers),
-                                   PAM_TEST_PORT=str(server.port), PAM_TEST_BOOT_LISTENER="1")
+    environment = dict(environment, PAM_WORKERS=str(workers), PAM_TEST_PORT=str(server.port))
     try:
-        proc = Proc([lib.BIN, fixture("server.php")], env=environment, log_name="cluster-inherited",
-                    pass_fds=(inherited,))
+        proc = Proc([lib.BIN, fixture("server.php")], env=environment, log_name=log_name,
+                    pass_fds=tuple(item.fileno() for item in sockets))
     finally:
-        theirs.close()
+        for item in sockets:
+            item.close()
     context.defer(proc.cleanup)
     deadline = time.monotonic() + 10
     while not server.request_path("/fork")[0]:
         ensure(time.monotonic() < deadline and not proc.exited(), "the cluster did not answer: %s" % proc.log_tail())
         time.sleep(0.05)
+    return server, proc
+
+
+def keeps_inherited_sockets(context, emulated):
+    workers = 2
+    environment = fork_environment(context, "boot-inherited", PAM_TEST_BOOT_LISTENER="1",
+                                   **socket_identity_environment(context, emulated))
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    context.defer(ours.close)
+    connection = inherited_connection(context)
+    inherited = {theirs.fileno(): os.fstat(theirs.fileno()).st_ino,
+                 connection.fileno(): os.fstat(connection.fileno()).st_ino}
+    server, proc = start_inherited(context, environment, "cluster-inherited", (theirs, connection), workers)
     probes = fork_probes(server, workers)
     if os.path.isdir("/proc/self/fd"):
         for pid in {probe["pid"] for probe in probes}:
-            eq(os.readlink("/proc/%d/fd/%d" % (pid, inherited)), "socket:[%d]" % inode,
-               "fd %d of worker %d (the inherited socket)" % (inherited, pid))
+            for fd, inode in inherited.items():
+                eq(os.readlink("/proc/%d/fd/%d" % (pid, fd)), "socket:[%d]" % inode,
+                   "fd %d of worker %d (an inherited socket)" % (fd, pid))
     listener = probes[0]["listener"]
     ensure(isinstance(listener, int) and listener > 0, "the boot listener: %r" % probes[0])
     with socket.create_connection(("127.0.0.1", listener), timeout=2):
@@ -2015,6 +2116,61 @@ def forking_keeps_inherited_sockets_and_the_listeners_the_boot_opened(context):
     output = proc.log_tail(1 << 20)
     ensure("cannot disconnect" not in output and "left open after boot" not in output,
            "cluster output: %s" % output[-2000:])
+    ensure_socket_identity_emulated(environment)
+
+
+@test
+def forking_keeps_inherited_sockets_and_the_listeners_the_boot_opened(context):
+    """Only what the boot opened is closed before the PAM_WORKERS cluster
+    forks: a connected socket the process had before it booted (one its
+    supervisor passed, unix or TCP) is the same socket in every worker, a
+    listener the boot opened keeps listening, and no socket open before the
+    boot is touched (macOS's libSystem opens AF_SYSTEM sockets before main)."""
+    keeps_inherited_sockets(context, emulated=False)
+
+
+@test
+def forking_keeps_inherited_sockets_without_an_inode(context):
+    """The same where a TCP socket has no inode (macOS, emulated on Linux):
+    its unchanged family, type and addresses keep it the inherited one."""
+    keeps_inherited_sockets(context, emulated=True)
+
+
+def closes_a_connection_on_a_reused_inherited_fd(context, emulated):
+    workers = 2
+    port = boot_peer(context)
+    connection = inherited_connection(context)
+    reused = connection.fileno()
+    environment = fork_environment(context, "boot-reused-fd", PAM_TEST_BOOT_SOCKET_PORT=str(port),
+                                   PAM_TEST_BOOT_REUSE_FD=str(reused), PAM_INI_ENTRIES="ffi.enable=1",
+                                   **socket_identity_environment(context, emulated))
+    server, proc = start_inherited(context, environment, "cluster-reused-fd", (connection,), workers)
+    probes = fork_probes(server, workers)
+    if probes[0]["reused"] == "unsupported":
+        proc.stop()
+        raise lib.Skip("this PHP has no FFI to reuse the inherited descriptor")
+    for probe in probes:
+        eq(probe["reused"], "failed", "a worker wrote into the connection the boot opened on fd %d: %r" % (reused, probe))
+    proc.stop()
+    output = proc.log_tail(1 << 20)
+    ensure("closed a connection to 127.0.0.1:%d left open after boot (fd %d)" % (port, reused) in output,
+           "cluster output: %s" % output[-2000:])
+    ensure_socket_identity_emulated(environment)
+
+
+@test
+def forking_closes_a_connection_the_boot_opened_on_an_inherited_fd_number(context):
+    """The boot closes a socket the process inherited and opens a connection
+    that takes the same fd number: that connection is the boot's, and the
+    PAM_WORKERS cluster closes it before forking (#209, #391)."""
+    closes_a_connection_on_a_reused_inherited_fd(context, emulated=False)
+
+
+@test
+def forking_closes_a_connection_the_boot_opened_on_an_inherited_fd_number_without_an_inode(context):
+    """The same where a TCP socket has no inode (macOS, emulated on Linux):
+    the new peer address tells the connection from the inherited one."""
+    closes_a_connection_on_a_reused_inherited_fd(context, emulated=True)
 
 
 def composer_autoload_app(context, name):

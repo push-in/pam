@@ -127,6 +127,7 @@ tar \
     --exclude='./.git' \
     -C pam-native -cf - . |
     tar -C "${package_root}/share/pam/native" -xf -
+"${repository_root}/scripts/check-native-tree.sh" "${package_root}/share/pam/native"
 
 # The launcher of earlier releases, minus LD_LIBRARY_PATH (every ELF has a
 # RUNPATH): the C core would derive the same defaults from its own path, but
@@ -178,6 +179,10 @@ for elf in "${package_root}/bin/pam" "${package_root}/libexec/pam-engine" "${pac
         exit 69
     fi
 done
+
+# PIE and full RELRO for the code that runs PHP (and the libraries the
+# release build names in PAM_ELF_HARDENED_LIBS).
+"${repository_root}/scripts/check-elf-hardening.sh" "${package_root}"
 
 # The installers reject archives with links or special files.
 if find "${package_root}" ! -type f ! -type d -print -quit | grep -q .; then

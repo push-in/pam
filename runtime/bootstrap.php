@@ -581,6 +581,8 @@ namespace Pam\Internal {
         public string $sid = '';
         public bool $resumeSession = false;
         public ?int $outputBufferBaseLevel = null;
+        /** The request's own output buffers are parked while it is suspended. */
+        public bool $outputParked = false;
 
         /** @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
         public function __construct(
@@ -594,6 +596,9 @@ namespace Pam\Internal {
     {
         /** How many waits of a cancelled request's cleanup are cancelled before it is dropped. */
         private const CANCEL_ATTEMPTS = 64;
+
+        /** The output handler of the buffer that captures a dispatch step's output. */
+        private const CAPTURE_HANDLER = 'Pam\\Internal\\Runtime::captureOutput';
 
         /** @var array<string, array<string, callable>> */
         private static array $routes = [];
@@ -669,6 +674,7 @@ namespace Pam\Internal {
 
         private static ?bool $nativeReset = null;
         private static ?bool $nativeSid = null;
+        private static ?bool $nativeOutput = null;
         private static ?bool $nativeParseStr = null;
 
         /**
@@ -1332,6 +1338,9 @@ namespace Pam\Internal {
             }
 
             unset(self::$httpDispatches[$requestId]);
+            if ($dispatch->outputParked) {
+                pam_native_output_drop($requestId);
+            }
             \Pam\Async\Scheduler::reset($requestId);
             self::clearHttpEnvironment();
             self::collectRequestMemory();
@@ -1355,6 +1364,7 @@ namespace Pam\Internal {
             $response = new Response();
             $temporaryUploads = [];
             $outputLevel = ob_get_level();
+            $responseCompleted = false;
 
             try {
                 if ($server !== null && is_array($headers) && is_array($context)) {
@@ -1471,6 +1481,7 @@ namespace Pam\Internal {
                     self::mergeNativeHeaders($response);
                     $serialized = self::encodeHttpResponse($response->export());
                 }
+                $responseCompleted = true;
             } catch (\Pam\Http\RequestTimedOut $error) {
                 $serialized = self::timedOutResponse($error);
             } catch (HttpRequestCancelled $error) {
@@ -1517,8 +1528,14 @@ namespace Pam\Internal {
                 if (isset($requestScope)) {
                     $requestScope->end((self::$requestConfig ?? self::requestConfig())[1]);
                 }
+                // Buffers the application left open belong to a completed
+                // response: like FPM at the end of a request, they are
+                // flushed through their handlers into the body. A failed
+                // request has its own body, so its output is dropped.
                 while (ob_get_level() > $outputLevel) {
-                    ob_end_clean();
+                    if (!($responseCompleted ? ob_end_flush() : ob_end_clean())) {
+                        break;
+                    }
                 }
                 if (session_status() === PHP_SESSION_ACTIVE) {
                     session_write_close();
@@ -1550,6 +1567,16 @@ namespace Pam\Internal {
             return $serialized;
         }
 
+        /**
+         * @internal The output handler of a dispatch step's capture buffer:
+         * PHP's default handler, under a name the runtime can find in the
+         * output stack after the application closed buffers.
+         */
+        public static function captureOutput(string $buffer): string
+        {
+            return $buffer;
+        }
+
         private static function advanceHttpDispatch(
             PendingHttpDispatch $dispatch,
             ?\Throwable $interruption = null,
@@ -1559,9 +1586,22 @@ namespace Pam\Internal {
                 self::restoreHttpEnvironment($dispatch);
             }
 
+            // Each step runs inside a capture buffer. Natively, output that
+            // passes below it (an application that ends every buffer, as
+            // Symfony's and Leaf's Response::send() do) is captured from the
+            // SAPI too, and the request's own buffers, parked while it was
+            // suspended, go back on top.
+            self::$nativeOutput ??= function_exists('pam_native_output_park');
             $outputLevel = $dispatch->outputBufferBaseLevel ?? ob_get_level();
             if ($dispatch->outputBufferBaseLevel === null) {
-                ob_start();
+                ob_start(self::CAPTURE_HANDLER);
+                if ($dispatch->outputParked) {
+                    pam_native_output_unpark($dispatch->requestId);
+                    $dispatch->outputParked = false;
+                }
+            }
+            if (self::$nativeOutput) {
+                pam_native_sapi_capture(true);
             }
             $suspension = null;
             try {
@@ -1590,14 +1630,31 @@ namespace Pam\Internal {
                     );
                 if ($preserveOutputBuffers) {
                     $dispatch->outputBufferBaseLevel ??= $outputLevel;
+                    if (self::$nativeOutput) {
+                        $dispatch->output .= pam_native_sapi_capture(false);
+                    }
                 } else {
-                    while (ob_get_level() > $outputLevel + 1) {
+                    // The capture buffer is gone if the application ended it.
+                    $captureOpen = (ob_list_handlers()[$outputLevel] ?? null) === self::CAPTURE_HANDLER;
+                    $requestLevel = $captureOpen ? $outputLevel + 1 : $outputLevel;
+                    if (
+                        self::$nativeOutput
+                        && $dispatch->fiber->isSuspended()
+                        && ob_get_level() > $requestLevel
+                    ) {
+                        $dispatch->outputParked = pam_native_output_park($dispatch->requestId, $requestLevel) > 0;
+                    }
+                    while (ob_get_level() > $requestLevel) {
                         $nestedOutput = ob_get_clean();
                         if ($nestedOutput !== '') {
                             echo $nestedOutput;
                         }
                     }
-                    $capturedOutput = ob_get_level() > $outputLevel ? ob_get_clean() : '';
+                    $capturedOutput = $captureOpen && ob_get_level() > $outputLevel ? ob_get_clean() : '';
+                    // What reached the SAPI was written before what is still buffered.
+                    if (self::$nativeOutput) {
+                        $dispatch->output .= pam_native_sapi_capture(false);
+                    }
                     if ($capturedOutput !== '') {
                         $dispatch->output .= $capturedOutput;
                     }

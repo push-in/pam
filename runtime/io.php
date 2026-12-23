@@ -43,10 +43,22 @@ namespace Pam\Filesystem {
         ): string {
             self::validate($path, $maxBytes);
             if (!NativeOperation::available()) {
+                // The blocking fallback (CLI, boot) fails like the native
+                // operation: a RuntimeException, and no warning or notice.
+                clearstatcache(true, $path);
+                if (is_dir($path)) {
+                    throw new \RuntimeException("cannot read {$path}: Is a directory");
+                }
                 $readLimit = max(1, min(256 * 1024 * 1024 + 1, $maxBytes + 1));
-                $contents = file_get_contents($path, false, null, 0, $readLimit);
+                $contents = self::quietly(
+                    static fn (): string|false => file_get_contents($path, false, null, 0, $readLimit),
+                    $reason,
+                );
                 if (!is_string($contents)) {
-                    throw new \RuntimeException("Unable to read {$path}.");
+                    // Like the native reader: a path that does not resolve
+                    // could not be inspected; anything else could not be read.
+                    $verb = file_exists($path) ? 'read' : 'inspect';
+                    throw new \RuntimeException("cannot {$verb} {$path}: {$reason}");
                 }
                 if (strlen($contents) > $maxBytes) {
                     throw new \RuntimeException("File {$path} exceeds the configured byte limit.");
@@ -72,9 +84,12 @@ namespace Pam\Filesystem {
         ): int {
             self::validate($path, max(1, strlen($contents)));
             if (!NativeOperation::available()) {
-                $written = file_put_contents($path, $contents, LOCK_EX);
+                $written = self::quietly(
+                    static fn (): int|false => file_put_contents($path, $contents, LOCK_EX),
+                    $reason,
+                );
                 if (!is_int($written)) {
-                    throw new \RuntimeException("Unable to write {$path}.");
+                    throw new \RuntimeException("cannot write {$path}: {$reason}");
                 }
                 return $written;
             }
@@ -88,6 +103,31 @@ namespace Pam\Filesystem {
                 throw new \RuntimeException('The native file writer returned an invalid result.');
             }
             return $written;
+        }
+
+        /**
+         * Runs a blocking filesystem call with its warning captured instead
+         * of reported: the exception that follows carries the reason.
+         *
+         * @template T
+         * @param \Closure(): T $operation
+         * @param-out string $reason
+         * @return T
+         */
+        private static function quietly(\Closure $operation, ?string &$reason): mixed
+        {
+            $reason = 'unknown error';
+            set_error_handler(static function (int $type, string $message) use (&$reason): bool {
+                // "file_get_contents(/a/b): Failed to open stream: No such file or directory"
+                $colon = strrpos($message, ': ');
+                $reason = $colon === false ? $message : substr($message, $colon + 2);
+                return true;
+            });
+            try {
+                return $operation();
+            } finally {
+                restore_error_handler();
+            }
         }
 
         private static function validate(string $path, int $maxBytes): void

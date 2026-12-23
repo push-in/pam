@@ -98,8 +98,10 @@ tar \
     --exclude='*/.kotlin' \
     --exclude='*/.cxx' \
     --exclude='*/local.properties' \
+    --exclude='./.git' \
     -C pam-native -cf - . |
     tar -C "${package_root}/share/pam/native" -xf -
+scripts/check-native-tree.sh "${package_root}/share/pam/native"
 
 # The launchers pin the install root like the Linux ones (and the old Rust
 # launcher): PAM_HOME, PAM_EXTENSION_DIR, PHPRC and PATH, plus

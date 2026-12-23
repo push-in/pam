@@ -14,7 +14,9 @@
 #                 copy as repo:PATH@TARBALL when it holds that tarball's
 #                 text), version
 #                 ("-" takes it from the first src or deb item matched,
-#                 define:PATH:MACRO from `#define MACRO "x"` in PATH).
+#                 define:PATH:MACRO from `#define MACRO "x"` in PATH, or
+#                 the src or deb item's version when it is that x plus a
+#                 Debian revision).
 #                 Lines starting with # and empty lines are ignored.
 #   --used        one "KIND NAME" per line, KIND being src (a source tarball
 #                 file name), deb (a .deb file name: package_version_arch.deb),
@@ -384,6 +386,12 @@ HEADER
                 header=${version#define:} macro=${header##*:} header=${header%:*}
                 version=$(sed -n "s/^#define $macro \"\(.*\)\"\$/\1/p" "$repo/$header" 2>/dev/null | head -n 1)
                 [ -n "$version" ] || fail "'${names[$index]}': no #define $macro \"...\" in $header"
+                # A package or Ubuntu source package of that same upstream
+                # version names the patched build (1.43.0-1ubuntu0.5).
+                seen=${seen_version[$index]:-}
+                upstream=${seen#*:}
+                upstream=${upstream%-*}
+                [ -z "$seen" ] || [ "$upstream" != "$version" ] || version=$seen
                 ;;
         esac
         if [ -z "$version" ]; then

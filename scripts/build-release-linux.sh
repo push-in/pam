@@ -134,5 +134,11 @@ engine_php=$("${build_directory}/bin/pam" -r 'echo PHP_MAJOR_VERSION, ".", PHP_M
 "${php_floor[@]}" --source "the built engine (${target})" "${engine_php}"
 
 log "package"
+# The libraries built from source here, checked for full RELRO with the
+# engine (scripts/check-elf-hardening.sh): libavif in every bundle, libgd
+# where it is shared.
+PAM_ELF_HARDENED_LIBS=libavif.so.16
+test -z "${gd_prefix}" || PAM_ELF_HARDENED_LIBS="libgd.so.3 ${PAM_ELF_HARDENED_LIBS}"
+export PAM_ELF_HARDENED_LIBS
 (cd "${repository_root}" && PAM_THIRD_PARTY_NOTICES=required \
     scripts/package-runtime.sh "${build_directory}" "${release_tag}" "${target}" "${output_directory}")

@@ -1,0 +1,94 @@
+# The handler starts one buffer above the runtime's capture buffer.
+GET /level
+status 200
+body level=1
+
+# Output flushed below the runtime's capture buffer reaches the client, as
+# under PHP-FPM: Symfony and Leaf Response::send() close buffers down to 0.
+GET /flush-all?mode=flush
+status 200
+body flushed-body
+header content-length: 12
+
+GET /flush-all?mode=keep
+status 200
+body kept-body
+
+# Discarding every buffer drops what was written before, not what follows.
+GET /clean-all
+status 200
+body after-clean
+
+GET /flush-then-buffer
+status 200
+body one;two;three
+
+GET /flush-then-wait
+status 200
+body before;after
+
+# The next request on the same worker starts at the same level.
+GET /level
+status 200
+body level=1
+
+# A buffer opened before an async wait is still there after it.
+GET /wait?ms=50
+status 200
+body level-before=1 after=2 got='pre-wait;'
+
+GET /wait-then-write
+status 200
+body got='x'
+
+GET /wait-handler
+status 200
+body A;B;c
+
+GET /wait-nested
+status 200
+body levels=0 outer;[inner]
+
+GET /level
+status 200
+body level=1
+
+# Buffers left open when the handler returns end in the body, as under
+# PHP-FPM, through their handlers; a failed request drops them.
+GET /left-open
+status 200
+body OPEN-ONE;OPEN-TWO;
+
+GET /left-open?ms=20
+status 200
+body OPEN-ONE;OPEN-TWO;
+
+GET /left-open-error
+status 500
+
+GET /level
+status 200
+body level=1
+
+# A request that wrote below level 0 leaves no "output sent" state behind.
+GET /flush-all?mode=flush
+status 200
+body flushed-body
+
+GET /zlib
+status 200
+body ini_set=true warning=NULL
+
+GET /clean-all
+status 200
+body after-clean
+
+GET /zlib
+status 200
+body ini_set=true warning=NULL
+
+# Concurrent requests on one worker keep their buffers apart.
+SCRIPT isolated.py
+
+# A request cancelled while its buffers are parked leaves nothing behind.
+SCRIPT cancelled.py
