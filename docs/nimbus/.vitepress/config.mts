@@ -65,6 +65,7 @@ export default defineConfig({
         text: 'Trabalho em segundo plano',
         items: [
           { text: 'Filas e agendador', link: '/filas' },
+          { text: 'Painel de filas', link: '/painel-filas' },
           { text: 'Eventos e broadcasting', link: '/eventos' },
           { text: 'Notificações', link: '/notificacoes' },
           { text: 'E-mail', link: '/email' },
@@ -87,6 +88,7 @@ export default defineConfig({
           { text: 'Resiliência e transações', link: '/resiliencia' },
           { text: 'Deploy', link: '/deploy' },
           { text: 'Operação em produção', link: '/operacao' },
+          { text: 'Modo de manutenção', link: '/manutencao' },
           { text: 'Desempenho', link: '/desempenho' },
           { text: 'Núcleo enxuto e pacotes', link: '/core-enxuto' },
           { text: 'Migração do Laravel', link: '/migracao-laravel' },

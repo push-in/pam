@@ -221,7 +221,7 @@ final class KernelTest extends TestCase
         $listing = implode("\n", $output);
         // Each on its own line: symfony/console 8.2 collapses the commands below a registered
         // command's name into that command's line, so `migrate` is only an alias.
-        foreach (['migrate:rollback', 'migrate:run', 'migrate:status', 'db:seed', 'schema:cache', 'schema:clear', 'schedule:list', 'tinker'] as $command) {
+        foreach (['migrate:rollback', 'migrate:run', 'migrate:status', 'db:seed', 'schema:cache', 'schema:clear', 'schedule:list', 'down', 'up', 'tinker'] as $command) {
             self::assertMatchesRegularExpression('/^  ' . preg_quote($command, '/') . ' /m', $listing);
         }
         self::assertMatchesRegularExpression('/^  migrate:run +\[migrate\] Runs the pending Arcano migrations\.$/m', $listing);

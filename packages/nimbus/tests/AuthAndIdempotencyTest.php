@@ -7,6 +7,7 @@ namespace Nimbus\Tests;
 use Nimbus\App;
 use Nimbus\Auth\Authenticator;
 use Nimbus\Auth\Principal;
+use Nimbus\Http\ResponseSnapshot;
 use Nimbus\Idempotency\IdempotencyLock;
 use Nimbus\Idempotency\IdempotencyRecord;
 use Nimbus\Idempotency\IdempotencyStore;
@@ -60,6 +61,85 @@ final class AuthAndIdempotencyTest extends TestCase
         self::assertSame($first['body'], $replay['body']);
         self::assertSame(['true'], $replay['headers']['idempotency-replayed']);
         self::assertSame(409, $conflict['status']);
+    }
+
+    public function testTheSameKeyWithAnotherQueryGetsConflictAndTheHandlerDoesNotReplay(): void
+    {
+        [$app, $calls] = $this->transfers(new MemoryIdempotencyStore());
+        $headers = ['idempotency-key' => ['k-1'], 'authorization' => ['Bearer alice']];
+
+        $first = $app->handle(new Request('POST', '/transfers', ['to' => 'bob', 'amount' => '10'], $headers, ''), new Response())->export();
+        $other = $app->handle(new Request('POST', '/transfers', ['to' => 'carol', 'amount' => '900'], $headers, ''), new Response())->export();
+
+        self::assertSame(201, $first['status']);
+        self::assertSame(409, $other['status']);
+        self::assertArrayNotHasKey('idempotency-replayed', $other['headers']);
+        self::assertSame(1, $calls->count);
+    }
+
+    public function testTheSameQueryInAnotherOrderReplays(): void
+    {
+        [$app, $calls] = $this->transfers(new MemoryIdempotencyStore());
+        $headers = ['idempotency-key' => ['k-1']];
+
+        $first = $app->handle(new Request('POST', '/transfers', ['to' => 'bob', 'amount' => '10', 'tags' => ['b' => '2', 'a' => '1']], $headers, ''), new Response())->export();
+        $replay = $app->handle(new Request('POST', '/transfers', ['tags' => ['a' => '1', 'b' => '2'], 'amount' => '10', 'to' => 'bob'], $headers, ''), new Response())->export();
+        $reordered = $app->handle(new Request('POST', '/transfers', ['to' => 'bob', 'amount' => '10', 'tags' => ['a' => '2', 'b' => '1']], $headers, ''), new Response())->export();
+
+        self::assertSame(['true'], $replay['headers']['idempotency-replayed']);
+        self::assertSame($first['body'], $replay['body']);
+        self::assertSame(409, $reordered['status']);
+        self::assertSame(1, $calls->count);
+    }
+
+    public function testTheSameBodyWithAnotherContentTypeGetsConflict(): void
+    {
+        [$app, $calls] = $this->transfers(new MemoryIdempotencyStore());
+        $request = static fn (string $type): Request => new Request('POST', '/transfers', [], ['idempotency-key' => ['k-1'], 'content-type' => [$type]], 'to=bob&amount=10');
+
+        $app->handle($request('application/x-www-form-urlencoded'), new Response());
+        $spaced = $app->handle($request('Application/X-WWW-Form-Urlencoded ; '), new Response())->export();
+        $other = $app->handle($request('text/plain'), new Response())->export();
+
+        self::assertSame(['true'], $spaced['headers']['idempotency-replayed']);
+        self::assertSame(409, $other['status']);
+        self::assertSame(1, $calls->count);
+    }
+
+    public function testBytesMovedBetweenTheQueryAndTheContentTypeGetConflict(): void
+    {
+        [$app, $calls] = $this->transfers(new MemoryIdempotencyStore());
+
+        // Joined without a boundary, `a=1` + `x` and `a=1x` + `` would spell the same fingerprint.
+        $first = $app->handle(new Request('POST', '/transfers', ['a' => '1'], ['idempotency-key' => ['k-1'], 'content-type' => ['x']], ''), new Response())->export();
+        $shifted = $app->handle(new Request('POST', '/transfers', ['a' => '1x'], ['idempotency-key' => ['k-1']], ''), new Response())->export();
+
+        self::assertSame(201, $first['status']);
+        self::assertSame(409, $shifted['status']);
+        self::assertArrayNotHasKey('idempotency-replayed', $shifted['headers']);
+        self::assertSame(1, $calls->count);
+    }
+
+    public function testARecordStoredByAnEarlierReleaseKeepsReplayingUntilItExpires(): void
+    {
+        $store = new MemoryIdempotencyStore();
+        [$app, $calls] = $this->transfers($store);
+        $body = '{"to":"bob","amount":10}';
+        // What the previous release stored: no version prefix, method, path and body only.
+        $store->put(self::anonymousKey('k-1'), new IdempotencyRecord(
+            hash('sha256', "POST\n/transfers\n" . $body),
+            ResponseSnapshot::capture((new Response())->json(['stored' => true], 201)),
+            time() + 60,
+        ));
+        $request = static fn (string $body): Request => new Request('POST', '/transfers', ['note' => 'retry'], ['idempotency-key' => ['k-1'], 'content-type' => ['application/json']], $body);
+
+        $replay = $app->handle($request($body), new Response())->export();
+        $other = $app->handle($request('{"to":"bob","amount":20}'), new Response())->export();
+
+        self::assertSame(['true'], $replay['headers']['idempotency-replayed']);
+        self::assertSame(201, $replay['status']);
+        self::assertSame(409, $other['status']);
+        self::assertSame(0, $calls->count);
     }
 
     public function testARepeatWhileTheFirstRequestRunsGetsConflictAndTheHandlerRunsOnce(): void
@@ -244,6 +324,21 @@ final class AuthAndIdempotencyTest extends TestCase
         })->middleware(new IdempotencyMiddleware($store));
 
         return [$app, $calls, $store];
+    }
+
+    /** @return array{App, object{count: int}} */
+    private function transfers(IdempotencyStore $store): array
+    {
+        $calls = new class {
+            public int $count = 0;
+        };
+        $app = new App(discoverPackages: false);
+        $app->post('/transfers', static function (Request $request, Response $response) use ($calls): Response {
+            ++$calls->count;
+            return $response->json(['to' => $request->query()['to'] ?? null, 'amount' => $request->query()['amount'] ?? null], 201);
+        })->middleware(new IdempotencyMiddleware($store));
+
+        return [$app, $calls];
     }
 
     private static function anonymousKey(string $key): string

@@ -18,6 +18,10 @@ final readonly class UniqueRule implements ValidationRule
         private string $idColumn = 'id',
         private array $wheres = [],
     ) {
+        TableReference::parse($table);
+        TableReference::identifier($column, 'column');
+        TableReference::identifier($idColumn, 'id column');
+        TableReference::wheres($wheres);
     }
 
     /** Skips the row being updated. */
