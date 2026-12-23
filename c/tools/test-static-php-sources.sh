@@ -76,7 +76,10 @@ grep -q "pcre2-$pcre2_version.tar.bz2 does not match its pinned SHA-256 $(sed -n
 [ ! -e "$work/curl.log" ] || fail "build-pcre2.sh downloaded despite the mismatch: $(cat "$work/curl.log")"
 
 # fetch() and apply_series(), from c/tools/sources.sh, with a curl that serves
-# files from a directory and fails for any URL on the host "down".
+# files from a directory and fails for any URL on the host "down". The host
+# "flaky" refuses the connection (curl exit 7) unless curl may retry every
+# error: `--retry 3` alone gave up on a refused connection at once
+# (push-in/pam-team#1063).
 # shellcheck source=c/tools/sources.sh
 . "$here/sources.sh"
 mkdir -p "$work/unit/src" "$work/unit/served"
@@ -86,6 +89,7 @@ cat > "$work/bin/curl" <<CURL
 #!/bin/sh
 for url; do :; done
 case \$url in *//down/*) exit 22 ;; esac
+case \$url in *//flaky/*) case " \$* " in *" --retry-all-errors "*) ;; *) exit 7 ;; esac ;; esac
 while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
 cp "$work/unit/served/\${url##*/}" "\$out"
 CURL
@@ -96,6 +100,13 @@ chmod +x "$work/bin/curl"
     fetch "https://down/lib-1.0.tar.gz" "$good" "https://up/lib-1.0.tar.gz"
     grep -qx "lib-1.0.tar.gz $good https://up/lib-1.0.tar.gz" "$WORK/sources.txt"
 ) || fail "fetch did not fall back to the next URL"
+rm -f "$work/unit/src/lib-1.0.tar.gz"
+(
+    PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
+    : > "$WORK/sources.txt"
+    fetch "https://flaky/lib-1.0.tar.gz" "$good"
+    grep -qx "lib-1.0.tar.gz $good https://flaky/lib-1.0.tar.gz" "$WORK/sources.txt"
+) 2>/dev/null || fail "fetch did not retry a refused connection"
 rm -f "$work/unit/src/lib-1.0.tar.gz"
 # shellcheck disable=SC2034 # SRC and WORK are read by fetch()
 if (PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
