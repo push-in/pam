@@ -150,12 +150,17 @@ final class WebhookChannelTest extends TestCase
         // blocking the worker, so it replaces curl. The runtime stubs of these tests are PAM's
         // current client; on a runtime that cannot pin, PamHttpClient hands pinned requests to curl.
         self::assertTrue(class_exists('Pam\Internal\Runtime', false));
-        self::assertTrue(PamHttpClient::pinsAddresses());
+        // nimbus 0.8.19 and earlier, which ^0.8.14 allows (the lowest job of php-packages.yml),
+        // have no pinsAddresses(): curl keeps delivering the requests to checked addresses.
+        $nimbusPins = method_exists(PamHttpClient::class, 'pinsAddresses');
+        if ($nimbusPins) {
+            self::assertTrue(PamHttpClient::pinsAddresses());
+        }
 
         foreach ([false, true] as $allowPrivateNetworks) {
             $channel = new WebhookChannel('secret', allowPrivateNetworks: $allowPrivateNetworks);
             $transport = (new \ReflectionProperty(WebhookChannel::class, 'http'))->getValue($channel);
-            self::assertInstanceOf(PamHttpClient::class, $transport);
+            self::assertInstanceOf($nimbusPins || $allowPrivateNetworks ? PamHttpClient::class : CurlHttpClient::class, $transport);
         }
     }
 

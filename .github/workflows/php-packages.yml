@@ -23,6 +23,8 @@ on:
       - 'packages/**'
       - 'runtime/**'
       - 'tests/test_nimbus_package_readmes.py'
+      - '.github/php-packages/nimbus-package-lowest.sh'
+      - 'tests/test_nimbus_package_lowest.py'
       - '.github/workflows/php-packages.yml'
   push:
     branches:
@@ -206,6 +208,53 @@ jobs:
           phpstan analyse --configuration="${RUNNER_TEMP}/phpstan.neon" \
             --autoload-file=vendor/autoload.php --no-progress --memory-limit=1G
 
+  lowest:
+    # The package job offers the siblings of the same commit. Here each nimbus-* runs its
+    # tests against the lowest published pushinbr/* versions its constraints accept (the
+    # core included), from Packagist: a package that uses a new core API while still
+    # accepting an older core fails here (push-in/pam-team#1062). A floor that is not
+    # published yet (the constraint points at the next release) passes with a notice.
+    name: ${{ matrix.package }} (lowest pushinbr/*)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - nimbus-rector
+          - nimbus-admin
+          - nimbus-broadcasting
+          - nimbus-notifications-push
+          - nimbus-notifications-webhook
+          - nimbus-openapi
+          - nimbus-otel
+          - nimbus-profiler
+          - nimbus-redis
+          - nimbus-sentry
+          - nimbus-socialite
+          - nimbus-tenancy
+          - nimbus-view
+          - nimbus-permission
+          - nimbus-2fa
+          - nimbus-audit
+          - nimbus-integrity
+          - nimbus-queue-dashboard
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        env:
+          fail-fast: true
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+          coverage: none
+      - name: Tests against the lowest pushinbr/* versions
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: .github/php-packages/nimbus-package-lowest.sh "${PACKAGE}"
+
   readmes:
     name: nimbus-* READMEs
     runs-on: ubuntu-24.04
@@ -216,15 +265,18 @@ jobs:
           persist-credentials: false
       - name: Development steps and documentation links
         run: python3 -m unittest tests.test_nimbus_package_readmes
+      - name: Lowest-dependency script (local Composer repository, no network)
+        run: python3 -m unittest tests.test_nimbus_package_lowest
 
   required:
     name: Required PHP packages
     if: always()
-    needs: [package, readmes]
+    needs: [package, lowest, readmes]
     runs-on: ubuntu-24.04
     steps:
       - name: Every package passed
         env:
           RESULT: ${{ needs.package.result }}
+          LOWEST: ${{ needs.lowest.result }}
           READMES: ${{ needs.readmes.result }}
-        run: test "${RESULT}" = success && test "${READMES}" = success
+        run: test "${RESULT}" = success && test "${LOWEST}" = success && test "${READMES}" = success
