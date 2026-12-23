@@ -25,6 +25,9 @@ Versioning; the 0.x line may still adjust public API between minor versions.
   instead of querying the wrong column (push-in/pam-team#1043). The query builder quotes only
   `table.column` and dropped the rest without an error. `users.email` and `connection.users`
   keep working.
+- `PamHttpClient` documents `connectTo` as available from PAM 2.2.43; the 0.8.20 notes said
+  2.2.42, which does not have it (push-in/pam-team#1059). On 2.2.42 `pinsAddresses()` is
+  `false` and the fallback client is used, as before.
 
 ## 0.8.20 - 2026-12-22
 

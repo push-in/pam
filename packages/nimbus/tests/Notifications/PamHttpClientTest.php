@@ -123,7 +123,7 @@ final class PamHttpClientTest extends TestCase
                 echo json_encode(PamHttpClient::pinsAddresses()), "\n";
                 $pinned = new HttpRequest('POST', 'https://hooks.example.test/in', resolve: ['203.0.113.7']);
                 echo (new PamHttpClient($fallback))->send($pinned)->body, "\n";
-                // Without a fallback the request resolves the host, as before 2.2.42.
+                // Without a fallback the request resolves the host, as before 2.2.43.
                 echo (new PamHttpClient())->send($pinned)->body, "\n";
                 echo (new PamHttpClient($fallback))->send(new HttpRequest('POST', 'https://hooks.example.test/plain'))->body, "\n";
             }
