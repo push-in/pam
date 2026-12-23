@@ -22,9 +22,30 @@ pam composer require pushinbr/nimbus-tenancy pushinbr/arcano
 
 ```php
 use Nimbus\Tenancy\ArcanoTenancy;
+use Nimbus\Tenancy\Tenant;
 
 ArcanoTenancy::protect($arcano, 'order');
 ```
+
+Outside a request (a queued job, a command), run the tenant's work through
+`ArcanoTenancy::run()`. It opens the container scope with the tenant and empties
+Arcano's identity map, and at the end closes the scope and empties the map again, so
+a worker that serves several tenants never resolves a lazy relation from another
+tenant's entities. Replace every `beginScope()`/`endScope()` pair of your jobs with it:
+
+```php
+ArcanoTenancy::run($arcano, $company, function (Tenant $tenant) use ($arcano): void {
+    // queries limited to $company
+});
+```
+
+For now `run()` works in jobs of a standalone `Background::run()` worker and in
+commands. Under task workers (`pam start --task-workers`) the tick runs inside the request
+scope that `App::handle()` opens, and `run()` throws `LogicException: A Nimbus container
+scope is already active.` for every job.
+
+The `exists` and `unique` validation rules query the table without the tenant
+scope: add the tenant column with `Rule::exists('orders', 'id')->where('tenant_id', ...)`.
 
 Documentation: [docs/nimbus/tenancy.md](https://github.com/push-in/pam/blob/main/docs/nimbus/tenancy.md).
 

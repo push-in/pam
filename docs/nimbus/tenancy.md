@@ -119,23 +119,45 @@ Para cada papel protegido:
 
 A coluna precisa existir na tabela; declare-a na entidade e na migration. A propriedade pode ter outro nome (`#[Column(name: 'tenant_id')] public ?string $tenantId`): `protect()` aceita o nome da coluna ou o da propriedade, e uma coluna que o papel não mapeia falha na primeira gravação. Use `pushinbr/nimbus-tenancy` 0.8.1 ou mais novo, que exige o `pushinbr/nimbus` 0.8.2: antes deles, o `select()` não aplicava o escopo e o update não conferia o tenant. Um papel com mapper próprio precisa estender `Nimbus\Database\ArcanoTenantMapper`. `ArcanoTenancy::protect()` usa o `ArcanoManager::scopeRole()` do núcleo e exige o `ArcanoManager` montado pelo `ArcanoServiceProvider` (com o container da aplicação).
 
-Fora de uma requisição (jobs, comandos, tinker), não há `TenantContext`. Um job de um tenant leva o identificador no payload e abre o escopo antes de tocar entidades protegidas:
+Fora de uma requisição (jobs, comandos, tinker), não há `TenantContext`. Um job de um tenant leva o identificador no payload e roda o trabalho dentro de `ArcanoTenancy::run()`:
 
 ```php
+use Nimbus\Tenancy\ArcanoTenancy;
 use Nimbus\Tenancy\Tenant;
-use Nimbus\Tenancy\TenantContext;
 
 $company = $arcano->select(Company::class)->wherePK($this->companyId)->fetchOne();
 
-$container->beginScope([Tenant::class => $company, TenantContext::class => new TenantContext($company)]);
-try {
+ArcanoTenancy::run($arcano, $company, function (Tenant $tenant) use ($arcano): void {
     // ... consultas limitadas ao tenant
-} finally {
-    $container->endScope();
+});
+```
+
+`run()` abre o escopo com `Tenant` e `TenantContext`, esvazia o identity map do Arcano, devolve o que a função devolver e, ao terminar (inclusive com exceção), fecha o escopo e esvazia o identity map de novo. Abrir o escopo à mão com `beginScope()`/`endScope()` não basta num worker que roda jobs de vários tenants: as entidades do job do tenant A ficam no identity map, e uma relação lazy (`belongsTo` com o carregamento padrão) do job do tenant B é resolvida por ele, sem o `WHERE` do tenant. Depois do `run()`, as entidades carregadas antes ou dentro dele (o próprio tenant inclusive) ficam fora do identity map: carregue de novo o que for gravar depois. Troque todo `beginScope()`/`endScope()` de job por `run()`: enquanto um job do worker abrir o escopo à mão, ele deixa entidades no identity map, e só o próximo `run()` as descarta. A conexão e as transações abertas continuam, então um `run()` pode ficar dentro de uma transação.
+
+> **Task worker:** por enquanto, o `run()` só funciona em job no `Background::run()` standalone e em comando. Com o servidor em task workers (`pam start --task-workers`, como recomenda [Filas](./filas.md#rodar-dentro-do-pam)), o tick roda dentro do escopo da requisição que o `App::handle()` abre, e o `run()` lança `LogicException: A Nimbus container scope is already active.` em todo job.
+
+`run()` (como `beginScope()`) lança `LogicException` se já houver um escopo ativo na Fiber, como dentro de uma requisição. Use `pushinbr/nimbus-tenancy` 0.8.3 ou mais novo para ter `run()`.
+
+### `exists` e `unique` não aplicam o escopo
+
+As regras `exists` e `unique` contam linhas direto na tabela, sem o escopo do tenant. `exists:orders,id` aceita o id de um pedido de outro tenant, e uma fatura do tenant B fica apontando para o pedido do tenant A. Numa chave estrangeira para um papel protegido, ponha a coluna do tenant na regra:
+
+```php
+use Nimbus\Http\RequestData;
+use Nimbus\Tenancy\Tenant;
+use Nimbus\Validation\Rule;
+use Nimbus\Validation\Validator;
+
+public function store(Request $request, Response $response, Tenant $tenant): Response
+{
+    $data = Validator::make(RequestData::all($request), [
+        'order_id' => ['required', 'integer', Rule::exists('orders', 'id')->where('tenant_id', $tenant->identifier())],
+    ])->validate();
+    // ...
 }
 ```
 
-`beginScope()` lança `LogicException` se já houver um escopo ativo na Fiber, como dentro de uma requisição.
+Outra saída é carregar a entidade pelo repositório (`$arcano->repository(Order::class)->findByPK($id)`), que aplica o escopo e devolve `null` para a linha de outro tenant. O mesmo vale para `unique`: `Rule::unique('invoices', 'number')->where('tenant_id', $tenant->identifier())` deixa dois tenants usarem o mesmo número.
 
 O papel do próprio tenant (`Company` acima) não deve ser protegido: o resolver precisa consultá-lo antes de existir um tenant.
 
