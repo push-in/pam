@@ -47,6 +47,7 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 **Segundo plano**
 
 - [Filas e agendador](./filas.md)
+- [Painel de filas](./painel-filas.md) (`pushinbr/nimbus-queue-dashboard`): pendentes, atrasados, em execução e falhos, retry e forget, vazão e métricas Prometheus.
 - [Eventos e broadcasting](./eventos.md): listeners, listeners na fila, canais WebSocket.
 - [Notificações](./notificacoes.md): e-mail, push, banco e webhook.
 - [E-mail com `Mailer`](./email.md)

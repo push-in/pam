@@ -46,6 +46,7 @@
         "pushinbr/nimbus-otel": "OpenTelemetry traces and metrics (Nimbus\\Telemetry).",
         "pushinbr/nimbus-permission": "Roles and permissions with teams, Gate hook and role:/permission: middleware (Nimbus\\Permission).",
         "pushinbr/nimbus-profiler": "Request profiler and debug panel (Nimbus\\Profiler).",
+        "pushinbr/nimbus-queue-dashboard": "Queue dashboard: pending, delayed, running and failed jobs, retries, throughput and Prometheus gauges (Nimbus\\QueueDashboard).",
         "pushinbr/nimbus-redis": "Redis connections and the Redis cache, session, lock, queue and rate limit drivers (Nimbus\\Redis).",
         "pushinbr/nimbus-sentry": "Sentry exception reporting (Nimbus\\Sentry).",
         "pushinbr/nimbus-socialite": "OAuth 2 social login (Nimbus\\Auth\\OAuth).",

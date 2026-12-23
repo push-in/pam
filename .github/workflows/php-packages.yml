@@ -71,6 +71,7 @@ jobs:
           - nimbus-2fa
           - nimbus-audit
           - nimbus-integrity
+          - nimbus-queue-dashboard
         analyse: [true]
         include:
           # Code-less aliases and the meta-package: manifest, resolution and

@@ -148,6 +148,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Jobs\ExponentialBackoff`](#nimbusjobsexponentialbackoff)
 - [`Nimbus\Jobs\FailedJob`](#nimbusjobsfailedjob)
 - [`Nimbus\Jobs\FailedJobRepository`](#nimbusjobsfailedjobrepository)
+- [`Nimbus\Jobs\InspectableQueue`](#nimbusjobsinspectablequeue)
 - [`Nimbus\Jobs\InvokableJobHandler`](#nimbusjobsinvokablejobhandler)
 - [`Nimbus\Jobs\JobCodec`](#nimbusjobsjobcodec)
 - [`Nimbus\Jobs\JobDispatcher`](#nimbusjobsjobdispatcher)
@@ -159,8 +160,11 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Jobs\JobState`](#nimbusjobsjobstate)
 - [`Nimbus\Jobs\JobWorker`](#nimbusjobsjobworker)
 - [`Nimbus\Jobs\MemoryJobDispatcher`](#nimbusjobsmemoryjobdispatcher)
+- [`Nimbus\Jobs\QueueCounts`](#nimbusjobsqueuecounts)
 - [`Nimbus\Jobs\QueueFake`](#nimbusjobsqueuefake)
 - [`Nimbus\Jobs\QueueTablesMigration`](#nimbusjobsqueuetablesmigration)
+- [`Nimbus\Jobs\QueuedJob`](#nimbusjobsqueuedjob)
+- [`Nimbus\Jobs\QueuedJobState`](#nimbusjobsqueuedjobstate)
 - [`Nimbus\Jobs\RetryPolicy`](#nimbusjobsretrypolicy)
 - [`Nimbus\Jobs\SerializableJob`](#nimbusjobsserializablejob)
 - [`Nimbus\Lifecycle\RequestLifecycleObserver`](#nimbuslifecyclerequestlifecycleobserver)
@@ -2522,17 +2526,20 @@ final class Nimbus\Idempotency\MemoryIdempotencyStore implements Nimbus\Idempote
 ## `Nimbus\Jobs\DatabaseJobQueue`
 
 ```php
-final class Nimbus\Jobs\DatabaseJobQueue implements Nimbus\Jobs\FailedJobRepository, Nimbus\Jobs\JobDispatcher, Nimbus\Jobs\JobQueue
+final class Nimbus\Jobs\DatabaseJobQueue implements Nimbus\Jobs\FailedJobRepository, Nimbus\Jobs\InspectableQueue, Nimbus\Jobs\JobDispatcher, Nimbus\Jobs\JobQueue
 ```
 
 ### Methods
 
 - `public __construct(Arcano\Database\DatabaseInterface|Nimbus\Database\ArcanoDatabaseProvider $database, Nimbus\Jobs\JobCodec $codec, string $queue = "default", ?string $connection = null, ?Closure $clock = null): mixed`
 - `public complete(Nimbus\Jobs\JobEnvelope $envelope): void`
+- `public counts(int $now): Nimbus\Jobs\QueueCounts`
 - `public deadLetter(Nimbus\Jobs\JobEnvelope $envelope, ?Throwable $failure = null): void`
 - `public dispatch(object $job, int $maximumAttempts = 3, int $delaySeconds = 0): Nimbus\Jobs\JobEnvelope`
 - `public failed(int $limit = 100): array`
 - `public forgetFailed(string $id): bool`
+- `public jobs(Nimbus\Jobs\QueuedJobState $state, int $now, int $limit = 50): array`
+- `public name(): string`
 - `public release(Nimbus\Jobs\JobEnvelope $envelope, int $availableAt, ?Throwable $failure = null): void`
 - `public reserve(int $now, int $leaseSeconds): ?Nimbus\Jobs\JobEnvelope`
 - `public retryFailed(string $id): bool`
@@ -2580,6 +2587,18 @@ abstract interface Nimbus\Jobs\FailedJobRepository
 - `public forgetFailed(string $id): bool`
 - `public retryFailed(string $id): bool`
 
+## `Nimbus\Jobs\InspectableQueue`
+
+```php
+abstract interface Nimbus\Jobs\InspectableQueue implements Nimbus\Jobs\FailedJobRepository
+```
+
+### Methods
+
+- `public counts(int $now): Nimbus\Jobs\QueueCounts`
+- `public jobs(Nimbus\Jobs\QueuedJobState $state, int $now, int $limit = 50): array`
+- `public name(): string`
+
 ## `Nimbus\Jobs\InvokableJobHandler`
 
 ```php
@@ -2602,6 +2621,7 @@ final readonly class Nimbus\Jobs\JobCodec
 - `public __construct(array $jobs): mixed`
 - `public decode(string $json): Nimbus\Jobs\SerializableJob`
 - `public encode(Nimbus\Jobs\SerializableJob $job): string`
+- `public static nameOf(string $encoded): ?string`
 
 ## `Nimbus\Jobs\JobDispatcher`
 
@@ -2779,6 +2799,23 @@ final class Nimbus\Jobs\MemoryJobDispatcher implements Nimbus\Jobs\JobDispatcher
 - `public release(Nimbus\Jobs\JobEnvelope $envelope, int $availableAt, ?Throwable $failure = null): void`
 - `public reserve(int $now, int $leaseSeconds): ?Nimbus\Jobs\JobEnvelope`
 
+## `Nimbus\Jobs\QueueCounts`
+
+```php
+final readonly class Nimbus\Jobs\QueueCounts
+```
+
+### Properties
+
+- `public readonly int $delayed`
+- `public readonly int $failed`
+- `public readonly int $pending`
+- `public readonly int $running`
+
+### Methods
+
+- `public __construct(int $pending, int $delayed, int $running, int $failed): mixed`
+
 ## `Nimbus\Jobs\QueueFake`
 
 ```php
@@ -2806,6 +2843,57 @@ final class Nimbus\Jobs\QueueTablesMigration extends Arcano\Migrations\Migration
 
 - `public down(): void`
 - `public up(): void`
+
+## `Nimbus\Jobs\QueuedJob`
+
+```php
+final readonly class Nimbus\Jobs\QueuedJob
+```
+
+### Properties
+
+- `public readonly int $attempts`
+- `public readonly int $availableAt`
+- `public readonly string $id`
+- `public readonly ?string $lastFailureClass`
+- `public readonly ?int $leaseUntil`
+- `public readonly int $maximumAttempts`
+- `public readonly ?string $name`
+- `public readonly string $queue`
+- `public readonly Nimbus\Jobs\QueuedJobState $state`
+
+### Methods
+
+- `public __construct(string $id, string $queue, ?string $name, Nimbus\Jobs\QueuedJobState $state, int $attempts, int $maximumAttempts, int $availableAt, ?int $leaseUntil, ?string $lastFailureClass): mixed`
+
+## `Nimbus\Jobs\QueuedJobState`
+
+```php
+final enum Nimbus\Jobs\QueuedJobState implements BackedEnum, UnitEnum: string
+```
+
+### Enum cases
+
+- `Pending = "pending"`
+- `Delayed = "delayed"`
+- `Running = "running"`
+
+### Constants
+
+- `Delayed = "delayed"`
+- `Pending = "pending"`
+- `Running = "running"`
+
+### Properties
+
+- `public readonly string $name`
+- `public readonly string $value`
+
+### Methods
+
+- `public static cases(): array`
+- `public static from(int|string $value): static`
+- `public static tryFrom(int|string $value): ?static`
 
 ## `Nimbus\Jobs\RetryPolicy`
 
