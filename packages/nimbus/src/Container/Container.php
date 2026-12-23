@@ -35,6 +35,9 @@ final class Container
      */
     private array $plans = [];
 
+    /** @var array<string, bool> whether each class an optional parameter names can be built, read once */
+    private array $instantiable = [];
+
     /** @var \WeakMap<\Closure, list<ParameterPlan>> */
     private \WeakMap $closurePlans;
 
@@ -265,6 +268,14 @@ final class Container
                         break;
                     }
                 }
+                $optional = $parameter->hasDefault || $parameter->nullable;
+                if ($matched === null && $optional && !$this->resolvable($class)) {
+                    // An optional dependency nothing provides (`?Tenant $tenant = null` on a route
+                    // without a tenant, `?LoggerInterface $logger = null` with no logger bound)
+                    // takes its default, as in PHP-DI and Laravel's container.
+                    $arguments[] = $parameter->hasDefault ? $parameter->defaultValue() : null;
+                    continue;
+                }
                 $arguments[] = $matched ?? $this->get($class);
                 continue;
             }
@@ -279,6 +290,20 @@ final class Container
             throw new \RuntimeException(self::unresolvableParameter($parameter));
         }
         return $arguments;
+    }
+
+    /**
+     * Whether `get()` has something to return for the class: an entry bound, registered or in
+     * the current scope, or a class it can build. A class that is resolvable but fails while
+     * being built still throws; only a missing entry falls back to the parameter's default.
+     */
+    private function resolvable(string $class): bool
+    {
+        if ($this->has($class)) {
+            return true;
+        }
+        return $this->instantiable[$class]
+            ??= class_exists($class) && (new \ReflectionClass($class))->isInstantiable();
     }
 
     private static function unresolvableParameter(ParameterPlan $parameter): string

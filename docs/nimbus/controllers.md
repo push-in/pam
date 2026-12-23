@@ -147,6 +147,8 @@ $container->instance(Clock::class, new SystemClock());                    // obj
 
 Workers do PAM vivem por muitas requisições. Um `singleton` sobrevive entre requisições, então não pode guardar estado do usuário. Valores `scoped` são criados uma vez por requisição e descartados no fim, mesmo quando o handler lança exceção. O plano de parâmetros de cada classe é compilado uma vez por worker, sem reflexão por requisição.
 
+Uma dependência opcional (`?LoggerInterface $logger = null`, ou `Clock $clock = new SystemClock()`) recebe o valor padrão quando o container não tem o que entregar: nada registrado para o tipo, nada no escopo da requisição e o tipo não é uma classe concreta. Sem valor padrão, um tipo que aceita `null` recebe `null`. Uma classe concreta continua sendo montada, e um erro ao montá-la sobe como exceção, sem virar `null`.
+
 ## Service providers
 
 Um provider agrupa registros no container e na aplicação. Os providers do Nimbus (`ArcanoServiceProvider`, `StorageServiceProvider`, `SessionServiceProvider`, `ViewServiceProvider`, `TranslationServiceProvider`) seguem o mesmo contrato:

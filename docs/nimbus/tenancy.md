@@ -93,6 +93,17 @@ public function show(Request $request, Response $response, Tenant $tenant): Resp
 }
 ```
 
+Numa rota com `required: false`, declare o tenant como opcional; ele chega `null` quando a requisição não tem tenant:
+
+```php
+use Nimbus\Tenancy\Tenant;
+
+public function store(Request $request, Response $response, ?Tenant $tenant = null): Response
+{
+    return $response->json(['tenant' => $tenant?->identifier()]);
+}
+```
+
 O valor vive só no escopo da requisição: duas requisições concorrentes no mesmo worker, de tenants diferentes, nunca enxergam o tenant uma da outra, e nada sobra para a próxima requisição.
 
 ## Proteger entidades no Arcano
