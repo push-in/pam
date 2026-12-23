@@ -151,13 +151,15 @@ $monitor = $arcano->createOrFirst(AccountMonitor::class, ['accountId' => $id]);
 
 As chaves são nomes de campo da entidade. Com um índice único sobre os campos de `$attributes`, chamadas concorrentes não duplicam a linha: o insert que perde a corrida falha no índice (num savepoint, se houver transação aberta) e a linha gravada pelo outro worker é devolvida, como o `createOrFirst()` do Laravel. Sem o índice, duas requisições simultâneas podem inserir duas linhas.
 
-As chaves de `$attributes` viram identificadores no SQL do `where`, então só campos da entidade (e dos pais dela, na herança) são aceitos; `$values` também aceita nomes de relação. Qualquer outra chave (nome de coluna diferente do campo, `relacao.campo`, expressão) lança `InvalidArgumentException` antes de a consulta ser montada. Nunca passe a requisição inteira como `$attributes`: diferente do Laravel, onde o nome desconhecido só dá erro de SQL, aqui ele chegaria ao SQL como expressão. Escolha os campos:
+As chaves de `$attributes` viram identificadores no SQL do `where`, então só campos da entidade (e dos pais dela, na herança) são aceitos; `$values` também aceita nomes de relação. Qualquer outra chave (nome de coluna diferente do campo, `relacao.campo`, expressão) lança `InvalidArgumentException` antes de a consulta ser montada. Nunca passe a requisição inteira como `$attributes`: diferente do Laravel, onde o nome desconhecido só dá erro de SQL, aqui ele chegaria ao SQL como expressão.
+
+Os valores de `$attributes` também precisam ser simples: escalar, `null`, data (`DateTimeInterface`), enum ou `Stringable`. O `where` lê um array como operador e operando (`['like' => 'S%']`, `['>' => 0]`), e um corpo JSON `{"email":{"like":"%"}}` ou um campo de formulário `email[like]=%` chegam assim mesmo pelo `RequestData::only()`. Qualquer outro valor lança `InvalidArgumentException` antes da consulta, sem repetir o valor na mensagem. `$values` não entra no `where` e aceita qualquer valor que o campo aceite. Escolha os campos:
 
 ```php
 // errado: o cliente escolhe as chaves
 $arcano->firstOrCreate(Subscriber::class, RequestData::all($request));
 
-// certo
+// certo: campos fixos; um valor array (email[like]=%) é recusado
 $arcano->firstOrCreate(Subscriber::class, RequestData::only($request, ['email']), ['name' => $name]);
 ```
 

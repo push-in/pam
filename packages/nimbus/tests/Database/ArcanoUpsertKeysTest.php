@@ -84,6 +84,69 @@ final class ArcanoUpsertKeysTest extends TestCase
         self::assertSame($before, $this->table($manager), 'no row found, written or inserted');
     }
 
+    /** @return iterable<string, array{string, array<string, mixed>}> */
+    public static function refusedValues(): iterable
+    {
+        foreach (['firstOrCreate', 'createOrFirst', 'updateOrCreate'] as $method) {
+            // What a JSON body {"email":{"like":"%"}} or a form field email[like]=% decodes to.
+            yield "{$method}: like any" => [$method, ['email' => ['like' => '%']]];
+            yield "{$method}: like oracle" => [$method, ['email' => ['like' => '%'], 'secret' => ['like' => 'S%']]];
+            yield "{$method}: comparison" => [$method, ['id' => ['>' => 0]]];
+            yield "{$method}: in list" => [$method, ['email' => ['in' => ['a@example.com', 'b@example.com']]]];
+            yield "{$method}: list value" => [$method, ['email' => ['a@example.com']]];
+            yield "{$method}: raw fragment (Stringable)" => [$method, ['id' => new \Arcano\Database\Injection\Fragment('id')]];
+            yield "{$method}: parameter" => [$method, ['email' => new \Arcano\Database\Injection\Parameter(['a@example.com'])]];
+            yield "{$method}: plain object" => [$method, ['email' => new \stdClass()]];
+            yield "{$method}: closure" => [$method, ['email' => static fn () => null]];
+        }
+    }
+
+    /** @param array<string, mixed> $attributes */
+    #[DataProvider('refusedValues')]
+    public function testAValueThatIsNotAPlainValueIsRefusedBeforeAnyQuery(string $method, array $attributes): void
+    {
+        $manager = $this->manager();
+        $before = $this->table($manager);
+        $queries = $this->countQueries($manager);
+
+        try {
+            $manager->{$method}(KeyAccount::class, $attributes, ['secret' => 'PWNED']);
+            self::fail('The value must be refused.');
+        } catch (\InvalidArgumentException $error) {
+            $message = $error->getMessage();
+            self::assertStringContainsString('match on plain values', $message);
+            self::assertStringNotContainsString('%', $message, 'the value is not echoed');
+            self::assertStringNotContainsString('a@example.com', $message, 'the value is not echoed');
+        }
+
+        self::assertSame(0, $queries(), 'no SQL ran');
+        self::assertSame($before, $this->table($manager), 'no row found, written or inserted');
+    }
+
+    public function testPlainValueTypesKeepMatching(): void
+    {
+        $manager = $this->manager();
+        $email = new class () implements \Stringable {
+            public function __toString(): string
+            {
+                return 'a@example.com';
+            }
+        };
+
+        self::assertSame(1, $manager->firstOrCreate(KeyAccount::class, ['email' => $email])->id);
+        self::assertSame(1, $manager->firstOrCreate(KeyAccount::class, ['email' => KeyEmail::A])->id);
+        self::assertSame(1, $manager->firstOrCreate(KeyAccount::class, ['id' => 1, 'ownerId' => 1])->id);
+        self::assertSame(1, $manager->firstOrCreate(KeyAccount::class, ['email' => 'a@example.com', 'ownerId' => 1.0])->id);
+        $created = $manager->firstOrCreate(KeyAccount::class, ['email' => 'n@example.com', 'ownerId' => null], ['secret' => 'N']);
+        self::assertNotSame(1, $created->id);
+        self::assertNull($created->ownerId);
+
+        // A date is bound as one parameter, in the driver's datetime format.
+        $stamp = new \DateTimeImmutable('2026-12-23 10:00:00', new \DateTimeZone('UTC'));
+        $manager->database()->execute("INSERT INTO key_accounts (email, secret) VALUES ('2026-12-23 10:00:00', 'D')");
+        self::assertSame('D', $manager->firstOrCreate(KeyAccount::class, ['email' => $stamp])->secret);
+    }
+
     public function testTheMessageQuotesTheKeyWithoutMarkupOrNewlines(): void
     {
         $manager = $this->manager();
@@ -259,6 +322,11 @@ class KeyAccount
     public ?int $ownerId = null;
 
     public ?KeyOwner $owner = null;
+}
+
+enum KeyEmail: string
+{
+    case A = 'a@example.com';
 }
 
 class KeyAdmin extends KeyAccount
