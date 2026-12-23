@@ -100,7 +100,11 @@ done
 BUILD_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pam-php-android.XXXXXX")"
 trap 'rm -rf -- "${BUILD_ROOT}"' EXIT
 
-curl --fail --location --retry 3 "${PHP_URL}" --output "${BUILD_ROOT}/${PHP_ARCHIVE}"
+# One URL: retry every error for up to five minutes, as fetch() in
+# c/tools/sources.sh does for a last URL (push-in/pam-team#1063); `--retry 3`
+# alone gives up at once on a refused connection or a DNS failure.
+curl --fail --location --retry "${PAM_FETCH_RETRIES:-8}" --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" \
+    --retry-max-time 300 --retry-all-errors "${PHP_URL}" --output "${BUILD_ROOT}/${PHP_ARCHIVE}"
 echo "${PHP_SHA256}  ${BUILD_ROOT}/${PHP_ARCHIVE}" | sha256sum --check --strict
 tar -xf "${BUILD_ROOT}/${PHP_ARCHIVE}" -C "${BUILD_ROOT}"
 

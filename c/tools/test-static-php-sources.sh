@@ -76,10 +76,11 @@ grep -q "pcre2-$pcre2_version.tar.bz2 does not match its pinned SHA-256 $(sed -n
 [ ! -e "$work/curl.log" ] || fail "build-pcre2.sh downloaded despite the mismatch: $(cat "$work/curl.log")"
 
 # fetch() and apply_series(), from c/tools/sources.sh, with a curl that serves
-# files from a directory and fails for any URL on the host "down". The host
-# "flaky" refuses the connection (curl exit 7) unless curl may retry every
-# error: `--retry 3` alone gave up on a refused connection at once
-# (push-in/pam-team#1063).
+# files from a directory, logs its retry flag per URL, and answers 404 (exit
+# 22) for any URL on the host "down". The host "flaky" refuses the connection
+# (exit 7) unless curl may retry it: `--retry 3` alone gave up at once
+# (push-in/pam-team#1063). A 404 before a fallback must not get
+# --retry-all-errors, which waits out the whole retry window on it.
 # shellcheck source=c/tools/sources.sh
 . "$here/sources.sh"
 mkdir -p "$work/unit/src" "$work/unit/served"
@@ -88,8 +89,14 @@ good=$(sha256sum "$work/unit/served/lib-1.0.tar.gz" | cut -d' ' -f1)
 cat > "$work/bin/curl" <<CURL
 #!/bin/sh
 for url; do :; done
+case " \$* " in
+    *" --retry-all-errors "*) retry=all ;;
+    *" --retry-connrefused "*) retry=connrefused ;;
+    *) retry=none ;;
+esac
+echo "\$url \$retry" >> "$work/unit/curl.log"
 case \$url in *//down/*) exit 22 ;; esac
-case \$url in *//flaky/*) case " \$* " in *" --retry-all-errors "*) ;; *) exit 7 ;; esac ;; esac
+case \$url in *//flaky/*) [ \$retry != none ] || exit 7 ;; esac
 while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
 cp "$work/unit/served/\${url##*/}" "\$out"
 CURL
@@ -100,19 +107,26 @@ chmod +x "$work/bin/curl"
     fetch "https://down/lib-1.0.tar.gz" "$good" "https://up/lib-1.0.tar.gz"
     grep -qx "lib-1.0.tar.gz $good https://up/lib-1.0.tar.gz" "$WORK/sources.txt"
 ) || fail "fetch did not fall back to the next URL"
-rm -f "$work/unit/src/lib-1.0.tar.gz"
-(
-    PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
-    : > "$WORK/sources.txt"
-    fetch "https://flaky/lib-1.0.tar.gz" "$good"
-    grep -qx "lib-1.0.tar.gz $good https://flaky/lib-1.0.tar.gz" "$WORK/sources.txt"
-) 2>/dev/null || fail "fetch did not retry a refused connection"
-rm -f "$work/unit/src/lib-1.0.tar.gz"
+grep -qx "https://down/lib-1.0.tar.gz connrefused" "$work/unit/curl.log" ||
+    fail "a URL with a fallback retried every error (a 404 waits out the window): $(cat "$work/unit/curl.log")"
+rm -f "$work/unit/src/lib-1.0.tar.gz" "$work/unit/curl.log"
+for fallback in "" "https://up/lib-1.0.tar.gz"; do
+    (
+        PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
+        : > "$WORK/sources.txt"
+        fetch "https://flaky/lib-1.0.tar.gz" "$good" ${fallback:+"$fallback"}
+        grep -qx "lib-1.0.tar.gz $good https://flaky/lib-1.0.tar.gz" "$WORK/sources.txt"
+    ) 2>/dev/null || fail "fetch did not retry a refused connection${fallback:+ before a fallback}"
+    rm -f "$work/unit/src/lib-1.0.tar.gz"
+done
+rm -f "$work/unit/curl.log"
 # shellcheck disable=SC2034 # SRC and WORK are read by fetch()
 if (PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit
     fetch "https://down/lib-1.0.tar.gz" "$good" "https://down/again/lib-1.0.tar.gz") 2>/dev/null; then
     fail "fetch succeeded with every URL down"
 fi
+tail -n 1 "$work/unit/curl.log" | grep -qx "https://down/again/lib-1.0.tar.gz all" ||
+    fail "the last URL did not retry every error: $(cat "$work/unit/curl.log")"
 [ ! -e "$work/unit/src/lib-1.0.tar.gz.part" ] || fail "a failed download left a .part file"
 # shellcheck disable=SC2034 # SRC and WORK are read by fetch()
 if (PATH="$work/bin:$PATH" SRC=$work/unit/src WORK=$work/unit

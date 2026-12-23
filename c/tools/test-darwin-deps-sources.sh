@@ -36,18 +36,27 @@ for patch in CVE-2023-44487.patch CVE-2024-28182-1.patch CVE-2024-28182-2.patch 
     grep -qxF "$patch" "$script" || fail "NGHTTP2_PATCHES has no $patch"
 done
 
-# A curl that serves files from a directory, logs every URL, and fails for
-# archive.ubuntu.com: the launchpad fallback serves a tampered orig tarball.
+# A curl that serves files from a directory, logs every URL with the errors
+# it may retry, and answers 404 for archive.ubuntu.com: the launchpad
+# fallback serves a tampered orig tarball. The archive URL must not retry
+# every error, or a 404 waits out the retry window (push-in/pam-team#1063).
 mkdir -p "$work/served" "$work/bin"
 printf 'not the nghttp2 tarball\n' > "$work/served/nghttp2_$version.orig.tar.bz2"
 cat > "$work/bin/curl" <<CURL
 #!/bin/sh
-out= url=
+out= url= retry=none
 while [ \$# -gt 0 ]; do
-    case \$1 in --output) out=\$2; shift ;; -*) ;; *) url=\$1 ;; esac
+    case \$1 in
+        --output) out=\$2; shift ;;
+        --retry|--retry-delay|--retry-max-time) shift ;;
+        --retry-connrefused) retry=connrefused ;;
+        --retry-all-errors) retry=all ;;
+        -*) ;;
+        *) url=\$1 ;;
+    esac
     shift
 done
-echo "\$url" >> "$work/curl.log"
+echo "\$url \$retry" >> "$work/curl.log"
 case \$url in *//archive.ubuntu.com/*) exit 22 ;; esac
 cp "$work/served/\${url##*/}" "\$out"
 CURL
@@ -57,10 +66,10 @@ output=$(PATH="$work/bin:$PATH" TMPDIR=$work sh "$script" "$work/out" 2>&1) || s
 [ "$status" -ne 0 ] || fail "a tampered nghttp2_$version.orig.tar.bz2 was accepted"
 grep -qx "checksum mismatch: nghttp2_$version.orig.tar.bz2" <<< "$output" ||
     fail "no SHA-256 error for the tampered tarball: $output"
-asked="http://archive.ubuntu.com/ubuntu/pool/main/n/nghttp2/nghttp2_$version.orig.tar.bz2
-https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/nghttp2/$version-$ubuntu/nghttp2_$version.orig.tar.bz2"
+asked="http://archive.ubuntu.com/ubuntu/pool/main/n/nghttp2/nghttp2_$version.orig.tar.bz2 connrefused
+https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/nghttp2/$version-$ubuntu/nghttp2_$version.orig.tar.bz2 all"
 [ "$(cat "$work/curl.log")" = "$asked" ] ||
-    fail "not the archive, then launchpad, and nothing more: $(cat "$work/curl.log")"
+    fail "not the archive (refused connections retried), then launchpad (every error), and nothing more: $(cat "$work/curl.log")"
 [ ! -e "$work/out" ] || fail "OUT was written"
 
 # The pinned sources: Ubuntu's series is NGHTTP2_PATCHES and every patch
