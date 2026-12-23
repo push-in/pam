@@ -126,6 +126,32 @@ $arcano->entityManager()->delete($post)->run();
 
 `repository(Post::class)` devolve o repositório do papel; `database()` dá acesso ao query builder sem entidades.
 
+### Valor vindo da requisição
+
+Um valor da requisição só entra numa condição depois de ser conferido como `string` ou `int`. Um array não dá erro, muda a condição:
+
+- `where('code', $valor)` e `where('code', '=', $valor)` com uma lista viram `code IN (?, ?, ...)`. Um corpo `{"code": ["000000", ..., "029999"]}` testa 30.000 códigos de uso único num request só, por cima de qualquer limite de tentativas por request.
+- Na forma de array (`where(['code' => $valor])`, `findOne([...])`, `findAll([...])`), um mapa como `{"!=": ""}` ou `{"like": "a%"}` vira o operador, escolhido pelo cliente: casa com qualquer linha ou responde perguntas de prefixo.
+
+Os valores continuam indo como parâmetro e os operadores passam por uma lista fechada, então não há SQL injetado, mas quem decide a condição é o cliente. O Eloquent não faz isso (`where('code', [...])` não vira `IN`), então código portado do Laravel não espera esse comportamento.
+
+```php
+// errado: $code vem do corpo JSON e pode ser uma lista ou um mapa
+$code = RequestData::input($request, 'code');
+$otp = $arcano->repository(OtpCode::class)->findOne(['code' => $code]);
+
+// certo: o Input confere o tipo e responde 422 se não for string
+final class VerifyOtpRequest extends Input
+{
+    #[Max(6)]
+    public string $code;
+}
+
+$otp = $arcano->repository(OtpCode::class)->findOne(['code' => $request->code]);
+```
+
+Com `FormRequest` ou `Validator`, a regra `string` (ou `integer`) faz o mesmo. Um cast não confere nada: `(string) $array` dá `'Array'` com um aviso. Veja [Input e validação](./validacao.md).
+
 ### Transações
 
 ```php

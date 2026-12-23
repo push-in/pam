@@ -475,6 +475,7 @@ $arcano->database()->table('audit_log')->insertOne(['event' => 'paid']);
 - `->with('items')` do Eloquent vira `->load('items')` (no Arcano, `with()` é join sem carregar).
 - `repository(Order::class)` tem `findByPK()`, `findOne($escopo)` e `findAll($escopo, $ordem)`.
 - Não há `firstOrFail()`: use `?? throw new HttpException(404, ...)`.
+- Valor da requisição precisa ser `string` ou `int` antes de entrar em `where()` ou `findOne()`. No Arcano, `where('code', $lista)` vira `IN (...)` e, em `findOne(['code' => $mapa])`, o mapa vira operador (`{"!=": ""}` casa com qualquer linha). No Laravel, nenhum dos dois acontece. Valide com um `Input` de propriedade `string` ou com a regra `string`; veja [Valor vindo da requisição](./banco.md#valor-vindo-da-requisicao).
 
 ### Repositórios
 
