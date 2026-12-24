@@ -36,6 +36,12 @@ for runtime_id in "${runtime_ids[@]}"; do
         test -f "${runtime_root}/lib/libphp.a"
         test -f "${runtime_root}/include/php/main/php.h"
         test -f "${runtime_root}/include/php/sapi/embed/php_embed.h"
+        # Apps built with this runtime ship its license texts (pam-native
+        # copies them into the app's notices): no runtime goes out without.
+        test -s "${runtime_root}/THIRD-PARTY-NOTICES" || {
+            echo "Android runtime ${runtime_id} ${abi} has no THIRD-PARTY-NOTICES" >&2
+            exit 1
+        }
     done
     bundled+=("runtime/android/${runtime_id}")
 done
