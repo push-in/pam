@@ -10,30 +10,66 @@ use Nimbus\Cache\Repository;
 /**
  * The scheduler lock over the application cache (`Repository::lock()`): the Redis store
  * shares it across servers, as `Cache::lock()` does for application code.
+ *
+ * The Scheduler never releases its minute claims, so the lock of a key is kept only until
+ * it expires: at most once a minute, acquire() forgets the expired ones, and a long-lived
+ * task worker holds about an hour of claims per task instead of every claim it ever made.
  */
 final class CacheSchedulerLock implements SchedulerLock
 {
-    /** @var array<string, Lock> */
+    /** @var array<string, array{Lock, int}> The lock of each key this instance holds, with its expiry. */
     private array $locks = [];
 
-    public function __construct(private readonly Repository $cache, private readonly string $prefix = 'schedule:')
-    {
+    /** @var \Closure(): int */
+    private readonly \Closure $clock;
+
+    private ?int $prunedAt = null;
+
+    /** @param (\Closure(): int)|null $clock Seconds since the epoch; defaults to time(). */
+    public function __construct(
+        private readonly Repository $cache,
+        private readonly string $prefix = 'schedule:',
+        ?\Closure $clock = null,
+    ) {
+        $this->clock = $clock ?? time(...);
     }
 
     public function acquire(string $key, int $seconds): bool
     {
-        $lock = $this->cache->lock($this->prefix . $key, max(1, $seconds));
+        $now = ($this->clock)();
+        $this->forgetExpired($now);
+        $seconds = max(1, $seconds);
+        $lock = $this->cache->lock($this->prefix . $key, $seconds);
         if (!$lock->acquire()) {
             return false;
         }
-        $this->locks[$key] = $lock;
+        $this->locks[$key] = [$lock, $now + $seconds];
         return true;
     }
 
     public function release(string $key): void
     {
-        $lock = $this->locks[$key] ?? null;
+        [$lock, $expiresAt] = $this->locks[$key] ?? [null, 0];
         unset($this->locks[$key]);
-        $lock?->release();
+        if ($expiresAt > ($this->clock)()) {
+            $lock?->release();
+        }
+    }
+
+    /**
+     * Once a minute at most: the Scheduler claims every due task in the same second, and a
+     * sweep per claim would cost tasks × held claims each minute.
+     */
+    private function forgetExpired(int $now): void
+    {
+        if ($this->prunedAt !== null && $now >= $this->prunedAt && $now - $this->prunedAt < 60) {
+            return;
+        }
+        $this->prunedAt = $now;
+        foreach ($this->locks as $heldKey => [, $expiresAt]) {
+            if ($expiresAt <= $now) {
+                unset($this->locks[$heldKey]);
+            }
+        }
     }
 }

@@ -15,13 +15,14 @@ use Nimbus\Database\ArcanoDatabaseProvider;
  * The Scheduler claims each minute of each task under its own key and never
  * releases it, so an expired row is rarely tried again: at most once a minute,
  * acquire() also clears the expired rows of every key, which keeps the table
- * at about an hour of claims per task.
+ * at about an hour of claims per task. The owner tokens this instance keeps for
+ * release() are cleared on the same schedule, once their lock has expired.
  */
 final class DatabaseSchedulerLock implements SchedulerLock
 {
     private const string TABLE = 'scheduler_locks';
 
-    /** @var array<string, string> Owner token of each key this instance holds. */
+    /** @var array<string, array{string, int}> Owner token of each key this instance holds, with its expiry. */
     private array $tokens = [];
 
     /** @var \Closure(): int */
@@ -49,27 +50,33 @@ final class DatabaseSchedulerLock implements SchedulerLock
         $expired = $db->delete(self::TABLE)->where('expires_at', '<=', $now);
         if ($this->prunedAt === null || $now - $this->prunedAt >= 60 || $now < $this->prunedAt) {
             $this->prunedAt = $now;
+            foreach ($this->tokens as $heldKey => [, $expiresAt]) {
+                if ($expiresAt <= $now) {
+                    unset($this->tokens[$heldKey]);
+                }
+            }
         } else {
             $expired->where('name', $key);
         }
         $expired->run();
         $token = bin2hex(random_bytes(16));
+        $expiresAt = $now + max(1, $seconds);
         try {
             $db->insert(self::TABLE)->values([
                 'name' => $key,
                 'owner' => $token,
-                'expires_at' => $now + max(1, $seconds),
+                'expires_at' => $expiresAt,
             ])->run();
         } catch (ConstrainException) {
             return false;
         }
-        $this->tokens[$key] = $token;
+        $this->tokens[$key] = [$token, $expiresAt];
         return true;
     }
 
     public function release(string $key): void
     {
-        $token = $this->tokens[$key] ?? null;
+        $token = $this->tokens[$key][0] ?? null;
         if ($token === null) {
             return;
         }
