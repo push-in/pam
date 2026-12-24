@@ -9,6 +9,7 @@ use Nimbus\Cache\MemoryStore;
 use Nimbus\Cache\Repository;
 use Nimbus\Scheduling\CacheSchedulerLock;
 use Nimbus\Scheduling\DatabaseSchedulerLock;
+use Nimbus\Scheduling\MemorySchedulerLock;
 use Nimbus\Scheduling\Schedule;
 use Nimbus\Scheduling\Scheduler;
 use Nimbus\Scheduling\SchedulerLock;
@@ -19,10 +20,13 @@ use PHPUnit\Framework\TestCase;
 /**
  * Board #1108: the Scheduler never releases its minute claims, so a lock that remembered every
  * key it took grew for the whole life of a task worker (~16 MiB a day with 20 tasks). What a
- * lock keeps for release() now ends when the claim expires.
+ * lock keeps for release() now ends when the claim expires, and it is swept at most once a
+ * minute: runDue() claims every due task in the same second, so a sweep per claim cost
+ * tasks × held claims (~0.8 s a minute with 500 tasks).
  */
 #[CoversClass(CacheSchedulerLock::class)]
 #[CoversClass(DatabaseSchedulerLock::class)]
+#[CoversClass(MemorySchedulerLock::class)]
 final class SchedulerLockHeldKeysTest extends TestCase
 {
     private const int TASKS = 20;
@@ -49,6 +53,42 @@ final class SchedulerLockHeldKeysTest extends TestCase
         $lock = new DatabaseSchedulerLock($this->database()->databases, clock: $this->clock());
 
         $this->assertHeldKeysStayBounded($lock, 'tokens');
+    }
+
+    public function testTheMemoryLockKeepsAboutAnHourOfClaimsPerTask(): void
+    {
+        $this->assertHeldKeysStayBounded(new MemorySchedulerLock($this->clock()), 'held');
+    }
+
+    public function testTheCacheLockSweepsExpiredClaimsAtMostOnceAMinute(): void
+    {
+        $lock = new CacheSchedulerLock(new Repository(new MemoryStore(clock: $this->clock())), clock: $this->clock());
+
+        $this->assertSweepsAtMostOnceAMinute($lock, 'locks');
+    }
+
+    public function testTheDatabaseLockSweepsExpiredClaimsAtMostOnceAMinute(): void
+    {
+        $lock = new DatabaseSchedulerLock($this->database()->databases, clock: $this->clock());
+
+        $this->assertSweepsAtMostOnceAMinute($lock, 'tokens');
+    }
+
+    public function testTheMemoryLockSweepsExpiredClaimsAtMostOnceAMinute(): void
+    {
+        $this->assertSweepsAtMostOnceAMinute(new MemorySchedulerLock($this->clock()), 'held');
+    }
+
+    public function testTheMemoryLockFreesAKeyThatExpiredBetweenSweeps(): void
+    {
+        $lock = new MemorySchedulerLock($this->clock());
+        self::assertTrue($lock->acquire('sync:running', 10));
+        self::assertFalse($lock->acquire('sync:running', 10));
+
+        $this->now += 30;
+
+        self::assertTrue($lock->acquire('sync:running', 10), 'An expired key is free before the next sweep.');
+        self::assertFalse($lock->acquire('sync:running', 10));
     }
 
     public function testTheCacheLockDoesNotReleaseAnExpiredLockTakenOverByAnotherOwner(): void
@@ -93,6 +133,19 @@ final class SchedulerLockHeldKeysTest extends TestCase
         // A claim lasts an hour: 60 minutes of claims per task, plus the minute being claimed.
         self::assertLessThanOrEqual(self::TASKS * 61, $peak);
         self::assertGreaterThanOrEqual(self::TASKS * 60, $peak, 'Live claims are kept.');
+    }
+
+    /** An expired claim stays until the next sweep, a minute after the previous one. */
+    private function assertSweepsAtMostOnceAMinute(SchedulerLock $lock, string $property): void
+    {
+        self::assertTrue($lock->acquire('short', 1));
+        $this->now += 30;
+        self::assertTrue($lock->acquire('second', 3_600));
+        self::assertSame(2, self::held($lock, $property), 'No sweep 30 s after the last one.');
+
+        $this->now += 30;
+        self::assertTrue($lock->acquire('third', 3_600));
+        self::assertSame(2, self::held($lock, $property), 'A minute later the expired claim is swept.');
     }
 
     /** As `withoutOverlapping()` after a run that outlived its lock. */

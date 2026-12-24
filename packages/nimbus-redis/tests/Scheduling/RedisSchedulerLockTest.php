@@ -41,6 +41,34 @@ final class RedisSchedulerLockTest extends TestCase
         self::assertGreaterThanOrEqual($tasks * 60, $peak, 'Live claims are kept.');
     }
 
+    public function testExpiredLocksAreSweptAtMostOnceAMinute(): void
+    {
+        $lock = new RedisSchedulerLock(new FakeRedis(), 'p:', fn (): int => $this->now);
+        $held = fn (): int => count((fn (): array => $this->locks)->call($lock));
+
+        self::assertTrue($lock->acquire('short', 1));
+        $this->now += 30;
+        self::assertTrue($lock->acquire('second', 3_600));
+        self::assertSame(2, $held(), 'No sweep 30 s after the last one.');
+
+        $this->now += 30;
+        self::assertTrue($lock->acquire('third', 3_600));
+        self::assertSame(2, $held(), 'A minute later the expired lock is swept.');
+    }
+
+    public function testReleasingAnExpiredLockBeforeTheSweepDoesNothing(): void
+    {
+        $redis = new FakeRedis();
+        $lock = new RedisSchedulerLock($redis, 'p:', fn (): int => $this->now);
+
+        self::assertTrue($lock->acquire('sync:running', 10));
+        $this->now += 30;
+        // The fake has no expiry: the key is still there, as if another owner had taken it over.
+        $lock->release('sync:running');
+
+        self::assertSame(1, $redis->command(['DEL', 'p:sync:running']), 'An expired lock is not released.');
+    }
+
     public function testReleasingAForgottenExpiredLockDoesNothing(): void
     {
         $redis = new FakeRedis();
