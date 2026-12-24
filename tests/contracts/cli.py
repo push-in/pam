@@ -7,8 +7,11 @@ import shutil
 import signal
 import stat
 
-from lib import (Proc, c_core_refused, ensure, eq, fixture, free_port, get, remove, run_pam, serde_compact, sha256_hex,
-                 temporary_path, test, text)
+import subprocess
+import sys
+
+from lib import (Proc, Skip, c_core_refused, ensure, eq, fixture, free_port, get, remove, run_pam, serde_compact,
+                 sha256_hex, temporary_path, test, text)
 
 
 def _start_rejected(context, env, address):
@@ -289,6 +292,150 @@ def main_script_is_the_first_included_file_after_composer_preload(context):
     code, stdout, stderr = run_pam(["test", ".", "--phpunit"], cwd=project, timeout=120)
     ensure(code == 0, "pam test . --phpunit exited %d: %s" % (code, text(stderr)))
     eq(text(stdout).strip(), '["phpunit","autoload.php","loaded.php"]', "pam test . --phpunit")
+
+
+def _planted_autoload_tree(context, name):
+    """root/{composer.json,vendor/autoload.php} and root/scratch/test.php,
+    all ours and in our own group, written by nobody else (0755/0644)."""
+    root = temporary_path(name)
+    context.defer(lambda: remove(root))
+    os.makedirs(os.path.join(root, "vendor"))
+    os.makedirs(os.path.join(root, "scratch"))
+    files = {
+        "composer.json": "{}",
+        "vendor/autoload.php": "<?php fwrite(STDERR, \"PLANTED\\n\");",
+        "scratch/test.php": "<?php echo in_array('autoload.php', array_map('basename', get_included_files())) "
+                            "? 'preloaded' : 'not preloaded', \"\\n\";",
+    }
+    for entry, content in files.items():
+        path = os.path.join(root, entry)
+        with open(path, "w") as handle:
+            handle.write(content)
+        os.chmod(path, 0o644)
+    for directory in (root, os.path.join(root, "vendor"), os.path.join(root, "scratch")):
+        os.chown(directory, -1, os.getegid())
+        os.chmod(directory, 0o755)
+    return root
+
+
+def _preloads(root, script="scratch/test.php", env=None):
+    code, stdout, stderr = run_pam([os.path.join(root, script)], env=env)
+    ensure(code == 0, "exit %d: %s" % (code, text(stderr)))
+    preloaded = text(stdout).strip() == "preloaded"
+    eq("PLANTED" in text(stderr), preloaded, "autoload output matches the included files")
+    return preloaded
+
+
+@test
+def composer_preload_skips_an_autoload_another_user_could_have_written(context):
+    """`pam <script>` preloads the nearest vendor/autoload.php above the
+    script. It must not run one from a directory other users can write
+    (/tmp, /dev/shm, a shared checkout), as `php <script>` would not (#1132)."""
+    def chmod(*entries):
+        def apply(root):
+            for entry, mode in entries:
+                os.chmod(os.path.join(root, entry), mode)
+        return apply
+
+    def vendor_dir_elsewhere(mode):
+        def apply(root):
+            shared = os.path.join(root, "shared")
+            os.makedirs(shared)
+            os.rename(os.path.join(root, "vendor"), os.path.join(shared, "vendor"))
+            os.chmod(shared, mode)
+            with open(os.path.join(root, "composer.json"), "w") as handle:
+                json.dump({"config": {"vendor-dir": os.path.join(shared, "vendor")}}, handle)
+        return apply
+
+    for name, setup, expected in (
+        ("0755 tree", chmod(), True),
+        ("group-writable, our own group (umask 002)", chmod(("", 0o775), ("vendor", 0o775)), True),
+        ("other-writable directory above the script", chmod(("", 0o777)), False),
+        ("sticky directory above the script (/tmp)", chmod(("", 0o1777)), False),
+        ("other-writable directory between", chmod(("", 0o755), ("scratch", 0o777)), False),
+        ("other-writable vendor directory", chmod(("vendor", 0o777)), False),
+        ("other-writable autoload.php", chmod(("vendor/autoload.php", 0o666)), False),
+        ("other-writable composer.json", chmod(("composer.json", 0o666)), False),
+        ("absolute vendor-dir in a 0755 directory", vendor_dir_elsewhere(0o755), True),
+        ("absolute vendor-dir in an other-writable directory", vendor_dir_elsewhere(0o777), False),
+    ):
+        root = _planted_autoload_tree(context, "planted-autoload")
+        setup(root)
+        eq(_preloads(root), expected, name)
+
+    root = _planted_autoload_tree(context, "planted-autoload-beside")
+    os.rename(os.path.join(root, "composer.json"), os.path.join(root, "scratch", "composer.json"))
+    os.rename(os.path.join(root, "vendor"), os.path.join(root, "scratch", "vendor"))
+    eq(_preloads(root), True, "composer.json beside the script")
+    os.chmod(os.path.join(root, "scratch"), 0o777)
+    eq(_preloads(root), False, "composer.json beside the script, other-writable directory")
+
+
+FOREIGN_OWNER_SHIM = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void disguise(const char *path, struct stat *info)
+{
+    const char *uid = getenv("PAM_TEST_FOREIGN_UID");
+    const char *gid = getenv("PAM_TEST_FOREIGN_GID");
+    if (uid != NULL && strcmp(path, uid) == 0) {
+        info->st_uid = geteuid() + 4242;
+    }
+    if (gid != NULL && strcmp(path, gid) == 0) {
+        info->st_gid = getegid() + 4242;
+    }
+}
+
+int stat(const char *path, struct stat *info)
+{
+    static int (*real)(const char *, struct stat *);
+    if (real == NULL) {
+        real = (int (*)(const char *, struct stat *)) dlsym(RTLD_NEXT, "stat");
+    }
+    int result = real(path, info);
+    if (result == 0) {
+        disguise(path, info);
+    }
+    return result;
+}
+"""
+
+
+@test
+def composer_preload_skips_an_autoload_owned_by_another_user(context):
+    """Owners and groups other than ours, faked with an LD_PRELOAD stat()
+    shim: changing them for real needs root (#1132)."""
+    if not sys.platform.startswith("linux"):
+        raise Skip("the stat() shim is Linux-only")
+    compiler = shutil.which("cc")
+    ensure(compiler is not None, "a C compiler (cc) builds the stat shim")
+    build = temporary_path("foreign-owner-shim")
+    os.makedirs(build)
+    context.defer(lambda: remove(build))
+    source = os.path.join(build, "shim.c")
+    with open(source, "w") as handle:
+        handle.write(FOREIGN_OWNER_SHIM)
+    shim = os.path.join(build, "shim.so")
+    built = subprocess.run([compiler, "-shared", "-fPIC", "-o", shim, source, "-ldl"], capture_output=True, text=True)
+    ensure(built.returncode == 0, "shim build: %s" % built.stderr)
+
+    root = _planted_autoload_tree(context, "foreign-owner")
+    eq(_preloads(root, env={"LD_PRELOAD": shim}), True, "the shim alone changes nothing")
+    for name, variable, entry, mode, expected in (
+        ("directory of another user", "PAM_TEST_FOREIGN_UID", "", 0o755, False),
+        ("composer.json of another user", "PAM_TEST_FOREIGN_UID", "composer.json", 0o644, False),
+        ("group-writable directory of another group", "PAM_TEST_FOREIGN_GID", "", 0o775, False),
+        ("directory of another group, not group-writable", "PAM_TEST_FOREIGN_GID", "", 0o755, True),
+    ):
+        os.chmod(os.path.join(root, entry), mode)
+        path = os.path.join(root, entry) if entry else root
+        eq(_preloads(root, env={"LD_PRELOAD": shim, variable: path}), expected, name)
+        os.chmod(os.path.join(root, entry), 0o755 if not entry else 0o644)
 
 
 @test

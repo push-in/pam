@@ -337,7 +337,65 @@ static void prepare_environment(bool shared_opcache)
     }
 }
 
-/* Nearest composer.json above the script whose vendor/autoload.php exists. */
+/*
+ * Who may have written an entry the Composer preload trusts: we or root, and
+ * nobody outside our group. Group write counts only for our own group, since
+ * with the user private groups of Debian and Ubuntu (umask 002) every project
+ * directory is group-writable. A sticky directory counts as writable only for
+ * a directory the walk looks into (`lookup`), where anyone can create a
+ * composer.json and a vendor/ next to ours (/tmp); above the autoload it is
+ * enough, since nobody else can rename our entries there.
+ */
+static bool trusted_by_owner(const struct stat *info, bool lookup)
+{
+    if (info->st_uid != geteuid() && info->st_uid != 0) {
+        return false;
+    }
+    if (!lookup && S_ISDIR(info->st_mode) && (info->st_mode & S_ISVTX) != 0) {
+        return true;
+    }
+    return (info->st_mode & S_IWOTH) == 0 && ((info->st_mode & S_IWGRP) == 0 || info->st_gid == getegid());
+}
+
+/*
+ * The composer.json naming the autoload, the autoload file and every
+ * directory above it pass trusted_by_owner(), followed through symlinks, up
+ * to the first one that holds the project `directory` as well: whoever can
+ * rename that one or its parents swaps the script too.
+ */
+static bool trusted_autoload(const char *directory, const char *manifest, const char *autoload)
+{
+    struct stat info;
+    char project[PATH_MAX];
+    char resolved[PATH_MAX];
+    if (realpath(directory[0] == '\0' ? "/" : directory, project) == NULL || stat(manifest, &info) != 0 ||
+        !trusted_by_owner(&info, true) || realpath(autoload, resolved) == NULL || stat(resolved, &info) != 0 ||
+        !S_ISREG(info.st_mode) || !trusted_by_owner(&info, true)) {
+        return false;
+    }
+    size_t project_length = strlen(project);
+    for (char *slash = strrchr(resolved, '/'); slash != NULL; slash = strrchr(resolved, '/')) {
+        *(slash == resolved ? slash + 1 : slash) = '\0';
+        size_t length = strlen(resolved);
+        if (strncmp(project, resolved, length) == 0 &&
+            (length == project_length || project[length] == '/' || length == 1)) {
+            return true;
+        }
+        if (stat(resolved, &info) != 0 || !trusted_by_owner(&info, false)) {
+            return false;
+        }
+    }
+    return false;
+}
+
+/*
+ * Nearest composer.json above the script whose vendor/autoload.php exists.
+ * The walk stops at the first directory someone else could have written
+ * (trusted_by_owner()): a script under /tmp, /var/tmp, /dev/shm or a shared
+ * checkout never runs an autoload another user planted above it. An autoload
+ * found there but not trusted is not preloaded either; the script still
+ * requires its own.
+ */
 static bool find_composer_autoload(const char *script, char *autoload, size_t size)
 {
     char directory[PATH_MAX];
@@ -351,6 +409,10 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
         *slash = '\0';
     }
     for (;;) {
+        if (stat(directory[0] == '\0' ? "/" : directory, &info) != 0 || !S_ISDIR(info.st_mode) ||
+            !trusted_by_owner(&info, true)) {
+            return false;
+        }
         char manifest[PATH_MAX];
         snprintf(manifest, sizeof manifest, "%s/composer.json", directory[0] == '\0' ? "" : directory);
         if (is_file(manifest)) {
@@ -371,7 +433,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
                 snprintf(autoload, size, "%s/%s/autoload.php", directory, vendor);
             }
             if (is_file(autoload)) {
-                return true;
+                return trusted_autoload(directory, manifest, autoload);
             }
         }
         char *slash = strrchr(directory, '/');
