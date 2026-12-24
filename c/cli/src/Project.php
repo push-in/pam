@@ -55,7 +55,7 @@ final class Project
         if (is_file($start)) {
             $start = dirname($start);
         }
-        foreach (Paths::ancestors($start) as $directory) {
+        foreach (Paths::trustedAncestors($start) as $directory) {
             $kind = self::manifestKind($directory);
             if ($kind !== null) {
                 return new self($directory, $kind);
@@ -189,7 +189,7 @@ final class Project
     {
         $commands = [];
         $manifest = Paths::join($this->root, 'pam.json');
-        if (is_file($manifest)) {
+        if (is_file($manifest) && self::trustedRegistrations($manifest)) {
             $data = self::readJson($manifest);
             if (is_array($data) && array_key_exists('commands', $data)) {
                 self::collectCommands($data['commands'], $this->root, $this->root, $commands, 'pam.json');
@@ -200,7 +200,7 @@ final class Project
             ? $composer['vendor']
             : Paths::join($this->root, 'vendor');
         $installed = Paths::join($vendor, 'composer/installed.json');
-        if (is_file($installed)) {
+        if (is_file($installed) && self::trustedRegistrations($installed)) {
             $data = self::readJson($installed);
             $packages = is_array($data) && isset($data['packages']) && is_array($data['packages'])
                 ? $data['packages']
@@ -232,6 +232,21 @@ final class Project
             }
         }
         return $commands;
+    }
+
+    /**
+     * Whether the commands $file registers may run: not when another user
+     * could have written it (Paths::untrustedBecause()), say a pam.json left
+     * world-writable. stderr says why (Paths::warnOnce()).
+     */
+    private static function trustedRegistrations(string $file): bool
+    {
+        $reason = Paths::untrustedBecause($file);
+        if ($reason === null) {
+            return true;
+        }
+        Paths::warnOnce("pam: ignoring the commands {$file} registers: it {$reason} (fix the owner or permissions)\n");
+        return false;
     }
 
     public function findCommand(string $name): ?RegisteredCommand

@@ -17,7 +17,7 @@ final class Composer
     {
         $start = is_dir($entry) ? $entry : dirname($entry);
         $nearest = null;
-        foreach (Paths::ancestors($start) as $directory) {
+        foreach (Paths::trustedAncestors($start) as $directory) {
             $manifest = Paths::join($directory, 'composer.json');
             if (!is_file($manifest)) {
                 continue;

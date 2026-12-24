@@ -21,6 +21,7 @@
 
 #include "pamc.h"
 #include "hooks.h"
+#include "owner_trust.h"
 
 void pam_php_shutdown(void);
 
@@ -338,40 +339,14 @@ static void prepare_environment(bool shared_opcache)
 }
 
 /*
- * Who may have written an entry the Composer preload trusts: we or root, and
- * nobody outside our group. Group write counts only for our own group, since
- * with the user private groups of Debian and Ubuntu (umask 002) every project
- * directory is group-writable. A sticky directory counts as writable only for
- * a directory the walk looks into (`lookup`), where anyone can create a
- * composer.json and a vendor/ next to ours (/tmp); above the autoload it is
- * enough, since nobody else can rename our entries there.
- */
-static bool trusted_by_owner(const struct stat *info, bool lookup)
-{
-    if (info->st_uid != geteuid() && info->st_uid != 0) {
-        return false;
-    }
-    if (!lookup && S_ISDIR(info->st_mode) && (info->st_mode & S_ISVTX) != 0) {
-        return true;
-    }
-    return (info->st_mode & S_IWOTH) == 0 && ((info->st_mode & S_IWGRP) == 0 || info->st_gid == getegid());
-}
-
-/*
- * Why trusted_by_owner() refused `path`, on stderr. The script then runs
+ * Why pamc_trusted_by_owner() refused `path`, on stderr. The script then runs
  * without the preload, as with `php`, and one that counts on it (the pam init
  * templates do) would otherwise fail later with a class not found.
  */
 static void report_untrusted(const char *project, const char *path, const struct stat *info)
 {
     char reason[96];
-    if (info->st_uid != geteuid() && info->st_uid != 0) {
-        snprintf(reason, sizeof reason, "is owned by uid %u, not by you or root", (unsigned) info->st_uid);
-    } else if ((info->st_mode & S_IWOTH) != 0) {
-        snprintf(reason, sizeof reason, "is writable by other users");
-    } else {
-        snprintf(reason, sizeof reason, "is writable by group %u, not yours", (unsigned) info->st_gid);
-    }
+    pamc_untrusted_reason(info, reason, sizeof reason);
     char line[2 * PATH_MAX + 256];
     int length = snprintf(line, sizeof line,
                           "pam: not preloading the Composer autoload of %s: %s %s (require vendor/autoload.php in the "
@@ -408,7 +383,7 @@ static void report_stopped_walk(const char *directory, const struct stat *info)
 }
 
 /*
- * The autoload file and every directory above it pass trusted_by_owner(),
+ * The autoload file and every directory above it pass pamc_trusted_by_owner(),
  * followed through symlinks, up to the first one that holds the project
  * `directory` as well: whoever can rename that one or its parents swaps the
  * script too.
@@ -422,7 +397,7 @@ static bool trusted_autoload(const char *directory, const char *autoload)
         stat(resolved, &info) != 0 || !S_ISREG(info.st_mode)) {
         return false;
     }
-    if (!trusted_by_owner(&info, true)) {
+    if (!pamc_trusted_by_owner(&info, true)) {
         report_untrusted(directory, resolved, &info);
         return false;
     }
@@ -437,7 +412,7 @@ static bool trusted_autoload(const char *directory, const char *autoload)
         if (stat(resolved, &info) != 0) {
             return false;
         }
-        if (!trusted_by_owner(&info, false)) {
+        if (!pamc_trusted_by_owner(&info, false)) {
             report_untrusted(directory, resolved, &info);
             return false;
         }
@@ -448,7 +423,7 @@ static bool trusted_autoload(const char *directory, const char *autoload)
 /*
  * Nearest composer.json above the script whose vendor/autoload.php exists.
  * The walk stops at the first directory someone else could have written
- * (trusted_by_owner()): a script under /tmp, /var/tmp, /dev/shm or a shared
+ * (pamc_trusted_by_owner(), owner_trust.h): a script under /tmp, /var/tmp, /dev/shm or a shared
  * checkout never runs an autoload another user planted above it. An autoload
  * found there but not trusted, or a composer.json not trusted, is not
  * preloaded either; the script still requires its own.
@@ -469,7 +444,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
         if (stat(directory[0] == '\0' ? "/" : directory, &info) != 0 || !S_ISDIR(info.st_mode)) {
             return false;
         }
-        if (!trusted_by_owner(&info, true)) {
+        if (!pamc_trusted_by_owner(&info, true)) {
             report_stopped_walk(directory, &info);
             return false;
         }
@@ -483,7 +458,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
                 return false;
             }
             bool examined = fstat(fileno(file), &info) == 0;
-            if (!examined || !trusted_by_owner(&info, true)) {
+            if (!examined || !pamc_trusted_by_owner(&info, true)) {
                 if (examined) {
                     report_untrusted(directory, manifest, &info);
                 }

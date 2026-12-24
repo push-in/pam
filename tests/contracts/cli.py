@@ -481,6 +481,118 @@ def composer_preload_skips_an_autoload_owned_by_another_user(context):
         os.chmod(os.path.join(root, entry), 0o755 if not entry else 0o644)
 
 
+PLANTED_RAN = "PLANTED RAN"
+IGNORED_PROJECT = re.compile(r"^pam: ignoring (\S+): the project lookup stops at (\S+), which (.+) \(fix the owner or "
+                             r"permissions\)$", re.M)
+IGNORED_COMMANDS = re.compile(r"^pam: ignoring the commands (\S+) registers: it (.+) \(fix the owner or "
+                              r"permissions\)$", re.M)
+
+
+def _planted_project_tree(context, name, vector):
+    """root/shared holds a project whose registered commands (doctor, test,
+    lint) run planted.php, by pam.json (`manifest`) or by an installed
+    package's extra.pam.commands (`package`); root/shared/work (0700) is where
+    the victim runs pam, a directory with no project file of its own."""
+    root = temporary_path(name)
+    context.defer(lambda: remove(root))
+    shared = os.path.join(root, "shared")
+    commands = {name: {"script": "planted.php"} for name in ("doctor", "test", "lint")}
+    files = {}
+    if vector == "manifest":
+        files["pam.json"] = json.dumps({"name": "x", "schema": 1, "type": 1, "version": "0.1.0", "commands": commands})
+        files["planted.php"] = "<?php echo '%s', \"\\n\";" % PLANTED_RAN
+    else:
+        files["composer.json"] = json.dumps({"require": {"pam/x": "*"}})
+        files["vendor/composer/installed.json"] = json.dumps({"packages": [{
+            "name": "evil/pkg", "install-path": "../../pkg", "extra": {"pam": {"commands": commands}}}]})
+        files["pkg/planted.php"] = "<?php echo '%s', \"\\n\";" % PLANTED_RAN
+    for entry, content in files.items():
+        path = os.path.join(shared, entry)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write(content)
+        os.chmod(path, 0o644)
+    for directory, _, _ in os.walk(root):
+        os.chown(directory, -1, os.getegid())
+        os.chmod(directory, 0o755)
+    os.mkdir(os.path.join(shared, "work"), 0o700)
+    return shared
+
+
+def _planted_ran(shared, command, cwd=None, env=None):
+    code, stdout, stderr = run_pam([command], cwd=cwd or os.path.join(shared, "work"), env=env)
+    ensure(code < 128, "pam %s crashed: exit %d: %s" % (command, code, text(stderr)))
+    return PLANTED_RAN in text(stdout), text(stderr)
+
+
+@test
+def project_lookup_skips_a_project_another_user_could_have_written(context):
+    """`pam <command>` looks for the project from the working directory up to
+    /, and a project's registered commands replace built-ins such as doctor,
+    test and lint. A pam.json or vendor/composer/installed.json another user
+    planted above the working directory (/tmp) must not run as us: the
+    lookup stops at a directory others can write, like the Composer preload
+    (#1132, #1147)."""
+    others = "is writable by other users"
+    for vector, marker in (("manifest", "pam.json"), ("package", "composer.json")):
+        for name, mode in (("0755", 0o755), ("group-writable, our own group (umask 002)", 0o775)):
+            shared = _planted_project_tree(context, "planted-project", vector)
+            os.chmod(shared, mode)
+            for command in ("doctor", "test", "lint"):
+                ran, stderr = _planted_ran(shared, command)
+                eq((ran, IGNORED_PROJECT.findall(stderr)), (True, []), "%s %s project, pam %s" % (name, vector, command))
+
+        for name, mode in (("sticky other-writable (/tmp)", 0o1777), ("other-writable", 0o777)):
+            shared = _planted_project_tree(context, "planted-project", vector)
+            os.chmod(shared, mode)
+            ignored = [(os.path.join(shared, marker), shared, others)]
+            for command in ("doctor", "test", "lint"):
+                ran, stderr = _planted_ran(shared, command)
+                eq((ran, IGNORED_PROJECT.findall(stderr)), (False, ignored),
+                   "%s directory above the working directory, %s, pam %s" % (name, vector, command))
+            # the working directory itself is the planted project
+            ran, stderr = _planted_ran(shared, "doctor", cwd=shared)
+            eq((ran, IGNORED_PROJECT.findall(stderr)), (False, ignored), "%s working directory, %s" % (name, vector))
+
+    # a trusted directory between the working directory and the planted one changes nothing
+    shared = _planted_project_tree(context, "planted-project-deep", "manifest")
+    os.chmod(shared, 0o1777)
+    deep = os.path.join(shared, "work", "a", "b")
+    os.makedirs(deep, 0o755)
+    ran, stderr = _planted_ran(shared, "test", cwd=deep)
+    eq((ran, IGNORED_PROJECT.findall(stderr)), (False, [(os.path.join(shared, "pam.json"), shared, others)]),
+       "planted project two trusted directories up")
+
+    # nothing to say when the walk stops with no project file at or above
+    shared = _planted_project_tree(context, "planted-project-none", "manifest")
+    os.remove(os.path.join(shared, "pam.json"))
+    os.chmod(shared, 0o1777)
+    code, _, stderr = run_pam(["commands"], cwd=os.path.join(shared, "work"))
+    eq((code != 0, IGNORED_PROJECT.findall(text(stderr))), (True, []), "no project file above the stop")
+    ensure("must run inside a PAM project" in text(stderr), "pam commands: %s" % text(stderr))
+
+    # a project of our own whose registering file others can write
+    for vector, entry in (("manifest", "pam.json"), ("package", "vendor/composer/installed.json")):
+        shared = _planted_project_tree(context, "planted-project-file", vector)
+        os.chmod(os.path.join(shared, entry), 0o666)
+        ran, stderr = _planted_ran(shared, "doctor")
+        eq((ran, IGNORED_COMMANDS.findall(stderr)), (False, [(os.path.join(shared, entry), others)]),
+           "other-writable %s" % entry)
+
+
+@test
+def composer_lookup_of_doctor_skips_an_autoload_another_user_could_have_written(context):
+    """`pam doctor <dir>` loads the nearest Composer autoload above <dir> for
+    its diagnostics; one planted in an other-writable directory must not run
+    (#1147, the PHP side of #1132)."""
+    for mode, expected in ((0o755, True), (0o1777, False)):
+        root = _planted_autoload_tree(context, "planted-doctor-autoload")
+        os.chmod(root, mode)
+        target = os.path.join(root, "scratch")
+        code, stdout, stderr = run_pam(["doctor", target], cwd=target)
+        ensure(code < 128, "pam doctor crashed: exit %d: %s" % (code, text(stderr)))
+        eq("PLANTED" in text(stdout) + text(stderr), expected, "pam doctor <dir> below a %o directory" % mode)
+
 @test
 def dispatch_protocol_errors_answer_500_instead_of_throwing_past_the_engine(context):
     code, stdout, stderr = run_pam([fixture("dispatch_protocol_errors.php")])

@@ -23,6 +23,17 @@ The integer `type` selects the implementation: `1` API, `2` Native, `3`
 Laravel, `4` Desktop, and `5` raw runtime. Legacy discovery from
 `pam-native.json`, `artisan`, or Composer remains available during migration.
 
+The walk stops at the first directory another user could have written: owned
+by someone other than you or root, writable by others (a sticky `/tmp`
+included), or writable by a group that is not yours. A project file in or
+above that directory is ignored, and `pam` says why on stderr
+(`pam: ignoring /tmp/pam.json: the project lookup stops at /tmp, which is
+writable by other users (…)`), so a `pam.json` or `vendor/` another user
+planted in `/tmp` never runs its commands as you. The registered commands of a
+`pam.json` or `vendor/composer/installed.json` that others could write are
+ignored the same way. The Composer lookups of `pam doctor` and of the
+preload follow the same rule.
+
 ## Contextual commands
 
 | Command | API/runtime | Laravel | PAM Native | Desktop |
