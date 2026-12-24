@@ -26,8 +26,16 @@ termina; os sockets dos outros workers e nós recebem pelo adapter.
 ## Boot
 
 1. `php_embed_init()` inicia a Zend Engine com argv real.
-2. Pam procura o `composer.json` mais próximo, respeita `config.vendor-dir` e
-   carrega `vendor/autoload.php`.
+2. Pam procura o `composer.json` mais próximo, subindo a partir do script,
+   respeita `config.vendor-dir` e carrega `vendor/autoload.php`. A busca para no
+   primeiro diretório que outro usuário pode ter escrito: dono que não é o
+   usuário nem o root, gravável por outros (o sticky de `/tmp` não basta) ou
+   gravável por um grupo que não é o do usuário. O `composer.json`, o
+   `autoload.php` e os diretórios do `vendor-dir` seguem a mesma regra. Fora
+   dela, nada é pré-carregado e o script carrega o próprio autoload, como no
+   `php`. Se houver um `composer.json` no caminho, o Pam diz no stderr qual
+   entrada recusou e por quê (`pam: not preloading the Composer autoload of
+   …`).
 3. Os módulos do núcleo (async, I/O, streams, tasks, transporte WebSocket,
    observabilidade, HTTP e a ponte Laravel opcional) são avaliados.
 4. O entrypoint da aplicação é executado uma vez e registra closures/configuração.

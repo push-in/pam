@@ -337,7 +337,122 @@ static void prepare_environment(bool shared_opcache)
     }
 }
 
-/* Nearest composer.json above the script whose vendor/autoload.php exists. */
+/*
+ * Who may have written an entry the Composer preload trusts: we or root, and
+ * nobody outside our group. Group write counts only for our own group, since
+ * with the user private groups of Debian and Ubuntu (umask 002) every project
+ * directory is group-writable. A sticky directory counts as writable only for
+ * a directory the walk looks into (`lookup`), where anyone can create a
+ * composer.json and a vendor/ next to ours (/tmp); above the autoload it is
+ * enough, since nobody else can rename our entries there.
+ */
+static bool trusted_by_owner(const struct stat *info, bool lookup)
+{
+    if (info->st_uid != geteuid() && info->st_uid != 0) {
+        return false;
+    }
+    if (!lookup && S_ISDIR(info->st_mode) && (info->st_mode & S_ISVTX) != 0) {
+        return true;
+    }
+    return (info->st_mode & S_IWOTH) == 0 && ((info->st_mode & S_IWGRP) == 0 || info->st_gid == getegid());
+}
+
+/*
+ * Why trusted_by_owner() refused `path`, on stderr. The script then runs
+ * without the preload, as with `php`, and one that counts on it (the pam init
+ * templates do) would otherwise fail later with a class not found.
+ */
+static void report_untrusted(const char *project, const char *path, const struct stat *info)
+{
+    char reason[96];
+    if (info->st_uid != geteuid() && info->st_uid != 0) {
+        snprintf(reason, sizeof reason, "is owned by uid %u, not by you or root", (unsigned) info->st_uid);
+    } else if ((info->st_mode & S_IWOTH) != 0) {
+        snprintf(reason, sizeof reason, "is writable by other users");
+    } else {
+        snprintf(reason, sizeof reason, "is writable by group %u, not yours", (unsigned) info->st_gid);
+    }
+    char line[2 * PATH_MAX + 256];
+    int length = snprintf(line, sizeof line,
+                          "pam: not preloading the Composer autoload of %s: %s %s (require vendor/autoload.php in the "
+                          "script, or fix the owner or permissions)\n",
+                          project[0] == '\0' ? "/" : project, path[0] == '\0' ? "/" : path, reason);
+    if (length > 0) {
+        /* one write: workers starting together do not interleave their lines */
+        ssize_t written = write(STDERR_FILENO, line, (size_t) length < sizeof line ? (size_t) length : sizeof line - 1);
+        (void) written;
+    }
+}
+
+/*
+ * The walk stopped at `directory`: say so if it, or a directory above it,
+ * holds a composer.json, which is only looked at, never read.
+ */
+static void report_stopped_walk(const char *directory, const struct stat *info)
+{
+    char project[PATH_MAX];
+    snprintf(project, sizeof project, "%s", directory);
+    for (;;) {
+        char manifest[PATH_MAX];
+        snprintf(manifest, sizeof manifest, "%s/composer.json", project);
+        if (is_file(manifest)) {
+            report_untrusted(project, directory, info);
+            return;
+        }
+        char *slash = strrchr(project, '/');
+        if (slash == NULL || project[0] == '\0') {
+            return;
+        }
+        *slash = '\0';
+    }
+}
+
+/*
+ * The autoload file and every directory above it pass trusted_by_owner(),
+ * followed through symlinks, up to the first one that holds the project
+ * `directory` as well: whoever can rename that one or its parents swaps the
+ * script too.
+ */
+static bool trusted_autoload(const char *directory, const char *autoload)
+{
+    struct stat info;
+    char project[PATH_MAX];
+    char resolved[PATH_MAX];
+    if (realpath(directory[0] == '\0' ? "/" : directory, project) == NULL || realpath(autoload, resolved) == NULL ||
+        stat(resolved, &info) != 0 || !S_ISREG(info.st_mode)) {
+        return false;
+    }
+    if (!trusted_by_owner(&info, true)) {
+        report_untrusted(directory, resolved, &info);
+        return false;
+    }
+    size_t project_length = strlen(project);
+    for (char *slash = strrchr(resolved, '/'); slash != NULL; slash = strrchr(resolved, '/')) {
+        *(slash == resolved ? slash + 1 : slash) = '\0';
+        size_t length = strlen(resolved);
+        if (strncmp(project, resolved, length) == 0 &&
+            (length == project_length || project[length] == '/' || length == 1)) {
+            return true;
+        }
+        if (stat(resolved, &info) != 0) {
+            return false;
+        }
+        if (!trusted_by_owner(&info, false)) {
+            report_untrusted(directory, resolved, &info);
+            return false;
+        }
+    }
+    return false;
+}
+
+/*
+ * Nearest composer.json above the script whose vendor/autoload.php exists.
+ * The walk stops at the first directory someone else could have written
+ * (trusted_by_owner()): a script under /tmp, /var/tmp, /dev/shm or a shared
+ * checkout never runs an autoload another user planted above it. An autoload
+ * found there but not trusted, or a composer.json not trusted, is not
+ * preloaded either; the script still requires its own.
+ */
 static bool find_composer_autoload(const char *script, char *autoload, size_t size)
 {
     char directory[PATH_MAX];
@@ -351,19 +466,36 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
         *slash = '\0';
     }
     for (;;) {
+        if (stat(directory[0] == '\0' ? "/" : directory, &info) != 0 || !S_ISDIR(info.st_mode)) {
+            return false;
+        }
+        if (!trusted_by_owner(&info, true)) {
+            report_stopped_walk(directory, &info);
+            return false;
+        }
         char manifest[PATH_MAX];
         snprintf(manifest, sizeof manifest, "%s/composer.json", directory[0] == '\0' ? "" : directory);
         if (is_file(manifest)) {
             char vendor[PATH_MAX] = "vendor";
+            /* The composer.json read is the one checked: the same descriptor */
             FILE *file = fopen(manifest, "rb");
-            if (file != NULL) {
-                char buffer[64 * 1024];
-                size_t length = fread(buffer, 1, sizeof buffer, file);
-                fclose(file);
-                char configured[PATH_MAX];
-                if (pamc_json_string(buffer, length, "vendor-dir", configured, sizeof configured)) {
-                    snprintf(vendor, sizeof vendor, "%s", configured);
+            if (file == NULL) {
+                return false;
+            }
+            bool examined = fstat(fileno(file), &info) == 0;
+            if (!examined || !trusted_by_owner(&info, true)) {
+                if (examined) {
+                    report_untrusted(directory, manifest, &info);
                 }
+                fclose(file);
+                return false;
+            }
+            char buffer[64 * 1024];
+            size_t length = fread(buffer, 1, sizeof buffer, file);
+            fclose(file);
+            char configured[PATH_MAX];
+            if (pamc_json_string(buffer, length, "vendor-dir", configured, sizeof configured)) {
+                snprintf(vendor, sizeof vendor, "%s", configured);
             }
             if (vendor[0] == '/') {
                 snprintf(autoload, size, "%s/autoload.php", vendor);
@@ -371,7 +503,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
                 snprintf(autoload, size, "%s/%s/autoload.php", directory, vendor);
             }
             if (is_file(autoload)) {
-                return true;
+                return trusted_autoload(directory, autoload);
             }
         }
         char *slash = strrchr(directory, '/');
