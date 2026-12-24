@@ -6,7 +6,6 @@ import re
 import shutil
 import signal
 import stat
-
 import subprocess
 import sys
 
@@ -318,11 +317,24 @@ def _planted_autoload_tree(context, name):
     return root
 
 
-def _preloads(root, script="scratch/test.php", env=None):
+REFUSED_PRELOAD = re.compile(r"^pam: not preloading the Composer autoload of (\S+): (\S+) (.+) \(require "
+                             r"vendor/autoload\.php in the script, or fix the owner or permissions\)$", re.M)
+
+
+def _preloads(root, script="scratch/test.php", env=None, refused=None):
+    """Whether the autoload of the tree ran. When it did not, stderr says why:
+    `refused` is (project, path, reason) of that line, relative to root."""
     code, stdout, stderr = run_pam([os.path.join(root, script)], env=env)
     ensure(code == 0, "exit %d: %s" % (code, text(stderr)))
     preloaded = text(stdout).strip() == "preloaded"
     eq("PLANTED" in text(stderr), preloaded, "autoload output matches the included files")
+    lines = REFUSED_PRELOAD.findall(text(stderr))
+    if preloaded:
+        eq(lines, [], "no refusal when the autoload runs")
+    elif refused is not None:
+        project, path, reason = refused
+        eq(lines, [(os.path.join(root, project).rstrip("/"), os.path.join(root, path).rstrip("/"), reason)],
+           "the refusal on stderr")
     return preloaded
 
 
@@ -347,28 +359,38 @@ def composer_preload_skips_an_autoload_another_user_could_have_written(context):
                 json.dump({"config": {"vendor-dir": os.path.join(shared, "vendor")}}, handle)
         return apply
 
-    for name, setup, expected in (
-        ("0755 tree", chmod(), True),
-        ("group-writable, our own group (umask 002)", chmod(("", 0o775), ("vendor", 0o775)), True),
-        ("other-writable directory above the script", chmod(("", 0o777)), False),
-        ("sticky directory above the script (/tmp)", chmod(("", 0o1777)), False),
-        ("other-writable directory between", chmod(("", 0o755), ("scratch", 0o777)), False),
-        ("other-writable vendor directory", chmod(("vendor", 0o777)), False),
-        ("other-writable autoload.php", chmod(("vendor/autoload.php", 0o666)), False),
-        ("other-writable composer.json", chmod(("composer.json", 0o666)), False),
-        ("absolute vendor-dir in a 0755 directory", vendor_dir_elsewhere(0o755), True),
-        ("absolute vendor-dir in an other-writable directory", vendor_dir_elsewhere(0o777), False),
+    others = "is writable by other users"
+    for name, setup, refused in (
+        ("0755 tree", chmod(), None),
+        ("group-writable, our own group (umask 002)", chmod(("", 0o775), ("vendor", 0o775)), None),
+        ("other-writable directory above the script", chmod(("", 0o777)), ("", "", others)),
+        ("sticky directory above the script (/tmp)", chmod(("", 0o1777)), ("", "", others)),
+        ("other-writable directory between", chmod(("", 0o755), ("scratch", 0o777)), ("", "scratch", others)),
+        ("other-writable vendor directory", chmod(("vendor", 0o777)), ("", "vendor", others)),
+        ("other-writable autoload.php", chmod(("vendor/autoload.php", 0o666)), ("", "vendor/autoload.php", others)),
+        ("other-writable composer.json", chmod(("composer.json", 0o666)), ("", "composer.json", others)),
+        ("absolute vendor-dir in a 0755 directory", vendor_dir_elsewhere(0o755), None),
+        ("absolute vendor-dir in an other-writable directory", vendor_dir_elsewhere(0o777), ("", "shared", others)),
     ):
         root = _planted_autoload_tree(context, "planted-autoload")
         setup(root)
-        eq(_preloads(root), expected, name)
+        eq(_preloads(root, refused=refused), refused is None, name)
 
     root = _planted_autoload_tree(context, "planted-autoload-beside")
     os.rename(os.path.join(root, "composer.json"), os.path.join(root, "scratch", "composer.json"))
     os.rename(os.path.join(root, "vendor"), os.path.join(root, "scratch", "vendor"))
     eq(_preloads(root), True, "composer.json beside the script")
     os.chmod(os.path.join(root, "scratch"), 0o777)
-    eq(_preloads(root), False, "composer.json beside the script, other-writable directory")
+    eq(_preloads(root, refused=("scratch", "scratch", others)), False,
+       "composer.json beside the script, other-writable directory")
+
+    # nothing to say without a composer.json: a script under /tmp, say
+    root = _planted_autoload_tree(context, "planted-autoload-none")
+    os.remove(os.path.join(root, "composer.json"))
+    os.chmod(os.path.join(root, "scratch"), 0o777)
+    code, stdout, stderr = run_pam([os.path.join(root, "scratch/test.php")])
+    eq((code, text(stdout).strip(), REFUSED_PRELOAD.findall(text(stderr))), (0, "not preloaded", []),
+       "no composer.json at or above the directory where the walk stops")
 
 
 FOREIGN_OWNER_SHIM = r"""
@@ -445,15 +467,17 @@ def composer_preload_skips_an_autoload_owned_by_another_user(context):
 
     root = _planted_autoload_tree(context, "foreign-owner")
     eq(_preloads(root, env={"LD_PRELOAD": shim}), True, "the shim alone changes nothing")
-    for name, variable, entry, mode, expected in (
-        ("directory of another user", "PAM_TEST_FOREIGN_UID", "", 0o755, False),
-        ("composer.json of another user", "PAM_TEST_FOREIGN_UID", "composer.json", 0o644, False),
-        ("group-writable directory of another group", "PAM_TEST_FOREIGN_GID", "", 0o775, False),
-        ("directory of another group, not group-writable", "PAM_TEST_FOREIGN_GID", "", 0o755, True),
+    owner = "is owned by uid %d, not by you or root" % (os.geteuid() + 4242)
+    group = "is writable by group %d, not yours" % (os.getegid() + 4242)
+    for name, variable, entry, mode, refused in (
+        ("directory of another user", "PAM_TEST_FOREIGN_UID", "", 0o755, ("", "", owner)),
+        ("composer.json of another user", "PAM_TEST_FOREIGN_UID", "composer.json", 0o644, ("", "composer.json", owner)),
+        ("group-writable directory of another group", "PAM_TEST_FOREIGN_GID", "", 0o775, ("", "", group)),
+        ("directory of another group, not group-writable", "PAM_TEST_FOREIGN_GID", "", 0o755, None),
     ):
         os.chmod(os.path.join(root, entry), mode)
         path = os.path.join(root, entry) if entry else root
-        eq(_preloads(root, env={"LD_PRELOAD": shim, variable: path}), expected, name)
+        eq(_preloads(root, env={"LD_PRELOAD": shim, variable: path}, refused=refused), refused is None, name)
         os.chmod(os.path.join(root, entry), 0o755 if not entry else 0o644)
 
 

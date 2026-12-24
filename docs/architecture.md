@@ -33,7 +33,9 @@ termina; os sockets dos outros workers e nós recebem pelo adapter.
    gravável por um grupo que não é o do usuário. O `composer.json`, o
    `autoload.php` e os diretórios do `vendor-dir` seguem a mesma regra. Fora
    dela, nada é pré-carregado e o script carrega o próprio autoload, como no
-   `php`.
+   `php`. Se houver um `composer.json` no caminho, o Pam diz no stderr qual
+   entrada recusou e por quê (`pam: not preloading the Composer autoload of
+   …`).
 3. Os módulos do núcleo (async, I/O, streams, tasks, transporte WebSocket,
    observabilidade, HTTP e a ponte Laravel opcional) são avaliados.
 4. O entrypoint da aplicação é executado uma vez e registra closures/configuração.

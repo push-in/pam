@@ -5,6 +5,15 @@
   user's own, and the `composer.json`, the `autoload.php` and the directories
   of its `vendor-dir` follow the same rule. Before, a `composer.json` and a
   `vendor/autoload.php` planted in `/tmp` ran, with the victim's uid, before
-  any script under `/tmp` started with `pam`. A script in a project another
-  user owns (root running a deploy user's app, say) is no longer preloaded
-  either; it still loads its own autoload, as with `php`.
+  any script under `/tmp` started with `pam`.
+  **Changes for users:** a project outside the rule is no longer preloaded, and
+  `pam` says why on stderr, for instance
+  `pam: not preloading the Composer autoload of /srv/app: /srv/app is owned by uid 1001, not by you or root (…)`.
+  This happens when a service user runs code another user deployed (`www-data`
+  running `deploy`'s checkout), when root runs a project on a volume owned by
+  the host user (`docker run -v $PWD:/app`), and when the project is writable
+  by a group the process is not in, or by everyone (`chmod 777`). A script that
+  relies on the preload, like the `pam init` templates, then fails with a class
+  not found. Give the project to the user that runs it (or to root), remove the
+  extra write permission (`chmod o-w`), or `require __DIR__.'/vendor/autoload.php'`
+  in the script, as with `php`.
