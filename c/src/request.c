@@ -807,9 +807,11 @@ static void on_park_timer(pamc_timer *timer)
     }
 }
 
+/* delay_micros is relative to when PHP suspended, which can be long after
+ * the loop last read the clock: arm from a fresh reading */
 static void arm_timer(pamc_request *r, uint64_t delay_micros)
 {
-    uint64_t at = delay_micros >= (UINT64_MAX - 999) / 2 ? UINT64_MAX : pamc_now_ms() + (delay_micros + 999) / 1000;
+    uint64_t at = pamc_clock_after_us(delay_micros);
     pamc_timer_start(&r->timer, at < r->deadline ? at : r->deadline);
 }
 

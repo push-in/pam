@@ -21,12 +21,29 @@ static bool use_uring;
 
 /* ---- clock ---- */
 
+static uint64_t clock_read(struct timespec *ts)
+{
+    clock_gettime(CLOCK_MONOTONIC, ts);
+    now_ms = (uint64_t) ts->tv_sec * 1000u + (uint64_t) ts->tv_nsec / 1000000u;
+    return now_ms;
+}
+
 uint64_t pamc_clock_update(void)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    now_ms = (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
-    return now_ms;
+    return clock_read(&ts);
+}
+
+uint64_t pamc_clock_after_us(uint64_t micros)
+{
+    struct timespec ts;
+    clock_read(&ts);
+    uint64_t now_ns = (uint64_t) ts.tv_sec * 1000000000u + (uint64_t) ts.tv_nsec;
+    if (micros > (UINT64_MAX - now_ns - 999999u) / 1000u) {
+        return UINT64_MAX;
+    }
+    /* round up: a timer fires once now_ms (truncated) reaches it */
+    return (now_ns + micros * 1000u + 999999u) / 1000000u;
 }
 
 uint64_t pamc_now_ms(void)
