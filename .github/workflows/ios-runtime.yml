@@ -18,6 +18,7 @@ on:
     paths:
       - runtime/catalog.json
       - runtime-builder/ios/build.sh
+      - runtime-builder/lexbor/**
       - .github/workflows/ios-runtime.yml
 
 permissions:

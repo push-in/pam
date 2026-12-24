@@ -7,6 +7,7 @@ on:
     paths:
       - runtime/catalog.json
       - runtime-builder/ios/**
+      - runtime-builder/lexbor/**
       - src/commands.rs
       - pam-native/**
       - .github/workflows/ios-native.yml
@@ -14,6 +15,7 @@ on:
     paths:
       - runtime/catalog.json
       - runtime-builder/ios/**
+      - runtime-builder/lexbor/**
       - src/commands.rs
       - pam-native/**
       - .github/workflows/ios-native.yml
@@ -36,7 +38,7 @@ jobs:
         include:
           - profile: php85-extensions
             php: '8.5'
-            runtime_id: 8.5.14-r2
+            runtime_id: 8.5.14-r3
             ios_minimum: '18.0'
             plugins: share-extension health media widgets intents live-activities
             foundation_extensions: PamShareExtension PamWidgets PamLiveActivities
@@ -106,7 +108,7 @@ jobs:
           path: |
             runtime/ios/${{ matrix.runtime_id }}
             runtime/macos/${{ matrix.runtime_id }}
-          key: pam-ios-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/catalog.json', 'runtime-builder/ios/build.sh', 'pam-native/engine/src/**', 'pam-native/engine/include/**', 'pam-native/native/pam_native_engine.h') }}-${{ matrix.cache_salt }}
+          key: pam-ios-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/catalog.json', 'runtime-builder/ios/build.sh', 'runtime-builder/lexbor/**', 'pam-native/engine/src/**', 'pam-native/engine/include/**', 'pam-native/native/pam_native_engine.h') }}-${{ matrix.cache_salt }}
       - name: Build verified PHP and engine XCFrameworks
         if: steps.runtime-cache.outputs.cache-hit != 'true'
         run: runtime-builder/ios/build.sh --php "${{ matrix.php }}" all
@@ -124,7 +126,7 @@ jobs:
           path: |
             runtime/ios/${{ matrix.runtime_id }}
             runtime/macos/${{ matrix.runtime_id }}
-          key: pam-ios-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/catalog.json', 'runtime-builder/ios/build.sh', 'pam-native/engine/src/**', 'pam-native/engine/include/**', 'pam-native/native/pam_native_engine.h') }}-${{ matrix.cache_salt }}
+          key: pam-ios-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/catalog.json', 'runtime-builder/ios/build.sh', 'runtime-builder/lexbor/**', 'pam-native/engine/src/**', 'pam-native/engine/include/**', 'pam-native/native/pam_native_engine.h') }}-${{ matrix.cache_salt }}
       - name: Build PAM CLI
         run: |
           php_config="runtime/macos/${{ matrix.runtime_id }}/bin/php-config"

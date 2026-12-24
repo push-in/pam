@@ -1,4 +1,6 @@
+import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,7 +50,7 @@ class PhpRuntimeReleasesTest(unittest.TestCase):
         result = run("--releases-dir", str(FIXTURES / "releases"))
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("8.5: 8.5.14-r2 (8.5.14) current", result.stdout)
+        self.assertIn("8.5: 8.5.14-r3 (8.5.14) current", result.stdout)
         catalog = json.loads((ROOT / "runtime/catalog.json").read_text(encoding="utf-8"))
         for channel in ("8.4", "8.5"):
             answer = json.loads((FIXTURES / "releases" / f"{channel}.json").read_text(encoding="utf-8"))
@@ -139,6 +141,183 @@ class IosRuntimeManifestTest(unittest.TestCase):
                     f"runtime-ios-{runtime_id}/pam-ios-runtime-{runtime_id}.tar.gz",
                 )
                 self.assertRegex(entry["sha256"], r"\A[0-9a-f]{64}\Z")
+
+
+def load_lexbor_tool():
+    spec = importlib.util.spec_from_file_location("lexbor_utf8_only", ROOT / "runtime-builder/lexbor/utf8_only.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+LEXBOR = load_lexbor_tool()
+
+# `nm` of a static libphp: GNU/llvm-nm name each member "res.o:", Apple's nm
+# "libphp.a(res.o):" with an underscore before every C symbol.
+GNU_ARCHIVE_UTF8_ONLY = """
+url.o:
+0000000000000000 T lxb_url_parse
+                 U lxb_encoding_data
+
+encoding.o:
+0000000000000000 T lxb_encoding_data
+                 U lxb_encoding_res_map
+
+res.o:
+0000000000000000 R lxb_encoding_res_map
+                 U lxb_encoding_encode_utf_8
+                 U lxb_encoding_decode_utf_8
+
+encode.o:
+0000000000000000 T lxb_encoding_encode_utf_8
+0000000000000100 T lxb_encoding_encode_big5
+                 U lxb_encoding_multi_big5_map
+
+decode.o:
+0000000000000000 T lxb_encoding_decode_utf_8
+0000000000000100 T lxb_encoding_decode_windows_1252_single
+                 U lxb_encoding_single_index_windows_1252
+
+multi.o:
+0000000000000000 R lxb_encoding_multi_big5_map
+
+single.o:
+0000000000000000 R lxb_encoding_single_index_windows_1252
+"""
+
+
+class LexborUtf8OnlyTest(unittest.TestCase):
+    """runtime-builder/lexbor: the mobile runtimes keep lexbor to its Unicode
+    encodings (ADR 0041), checked on the libphp the builders produce."""
+
+    def verify(self, nm_output: str) -> str:
+        return LEXBOR.verify(LEXBOR.parse_nm(nm_output), "libphp.a")
+
+    def test_an_archive_built_with_the_flag_passes(self) -> None:
+        report = self.verify(GNU_ARCHIVE_UTF8_ONLY)
+        self.assertIn("4 legacy encoding symbols", report)
+        self.assertIn("decode.o, encode.o, multi.o, single.o", report)
+
+    def test_apple_nm_output_is_read_the_same_way(self) -> None:
+        apple = []
+        for line in GNU_ARCHIVE_UTF8_ONLY.splitlines():
+            if line.endswith(".o:"):
+                apple.append(f"/tmp/install/lib/libphp.a({line[:-1]}):")
+            else:
+                apple.append(line.replace(" lxb_", " _lxb_"))
+        members = LEXBOR.parse_nm("\n".join(apple))
+        self.assertEqual(members, LEXBOR.parse_nm(GNU_ARCHIVE_UTF8_ONLY))
+        self.assertIn("lxb_encoding_res_map", members["res.o"][0])
+
+    def test_the_encoding_table_without_the_flag_fails(self) -> None:
+        without_flag = GNU_ARCHIVE_UTF8_ONLY.replace(
+            "                 U lxb_encoding_decode_utf_8\n",
+            "                 U lxb_encoding_decode_utf_8\n                 U lxb_encoding_encode_big5\n",
+        )
+        with self.assertRaisesRegex(LEXBOR.Failure, r"res\.o references 1 legacy .*LXB_ENCODING_UTF8_ONLY"):
+            self.verify(without_flag)
+
+    def test_any_other_user_of_a_legacy_table_fails(self) -> None:
+        url_uses_big5 = GNU_ARCHIVE_UTF8_ONLY.replace(
+            "                 U lxb_encoding_data\n",
+            "                 U lxb_encoding_data\n                 w lxb_encoding_multi_big5_map\n",
+        )
+        with self.assertRaisesRegex(LEXBOR.Failure, r"url\.o references"):
+            self.verify(url_uses_big5)
+
+    def test_a_linked_binary_may_not_define_any_legacy_symbol(self) -> None:
+        clean = "0000 T lxb_url_parse\n0010 R lxb_encoding_res_map\n0020 T lxb_encoding_encode_utf_8\n"
+        self.assertIn("0 legacy encoding symbols linked", self.verify(clean))
+        with self.assertRaisesRegex(LEXBOR.Failure, r"still links 1 legacy"):
+            self.verify(clean + "0030 R lxb_encoding_multi_gb18030_map\n")
+
+    def test_a_file_without_lexbor_or_without_legacy_symbols_is_not_a_pass(self) -> None:
+        with self.assertRaisesRegex(LEXBOR.Failure, r"no lxb_encoding_res_map"):
+            self.verify("0000 T php_embed_init\n")
+        renamed = "\n".join(
+            line for line in GNU_ARCHIVE_UTF8_ONLY.splitlines()
+            if not any(name in line for name in ("big5", "windows_1252"))
+        )
+        with self.assertRaisesRegex(LEXBOR.Failure, r"LEGACY is out of date"):
+            self.verify(renamed)
+
+    def test_the_patch_and_the_list_name_the_same_legacy_encodings(self) -> None:
+        patch = (ROOT / "runtime-builder/lexbor/encoding-utf8-only.patch").read_text(encoding="utf-8")
+        wrapped = {
+            name for name in re.findall(r"LXB_ENCODING_LEGACY\(lxb_encoding_encode_(\w+)\)", patch)
+            if not name.endswith("_single")
+        }
+        self.assertEqual(wrapped, set(LEXBOR.LEGACY))
+        self.assertEqual(len(LEXBOR.LEGACY), 36)
+        for name in LEXBOR.LEGACY:
+            for function in (f"encode_{name}", f"decode_{name}", f"encode_{name}_single", f"decode_{name}_single"):
+                with self.subTest(function=function):
+                    self.assertIn(f"LXB_ENCODING_LEGACY(lxb_encoding_{function})", patch)
+                    self.assertRegex(f"lxb_encoding_{function}", LEXBOR.LEGACY_SYMBOL)
+        for unicode in ("utf_8", "utf_16le", "utf_16be", "replacement", "default", "auto", "undefined"):
+            with self.subTest(unicode=unicode):
+                self.assertNotIn(f"LXB_ENCODING_LEGACY(lxb_encoding_encode_{unicode})", patch)
+                self.assertNotRegex(f"lxb_encoding_encode_{unicode}", LEXBOR.LEGACY_SYMBOL)
+
+    def test_the_guard_refuses_ext_dom(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "php_config.h"
+            config.write_text("#define HAVE_URI 1\n/* #undef HAVE_DOM */\n", encoding="utf-8")
+            LEXBOR.guard(config)
+            config.write_text("#define HAVE_URI 1\n#define HAVE_DOM 1\n", encoding="utf-8")
+            with self.assertRaisesRegex(LEXBOR.Failure, r"ext/dom cannot go together"):
+                LEXBOR.guard(config)
+            self.assertEqual(LEXBOR.main(["guard", str(config)]), 1)
+
+    def test_apply_skips_a_php_without_ext_lexbor_and_fails_loudly_when_it_does_not_apply(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            php84 = Path(directory) / "php-8.4.29"
+            (php84 / "ext/dom/lexbor/lexbor/encoding").mkdir(parents=True)
+            self.assertEqual(LEXBOR.apply(php84), "absent")
+
+            changed = Path(directory) / "php-8.5.99"
+            encoding = changed / "ext/lexbor/lexbor/encoding"
+            encoding.mkdir(parents=True)
+            (changed / "ext/lexbor/config.m4").write_text("dnl\n", encoding="utf-8")
+            (encoding / "res.c").write_text("/* regenerated by a newer lexbor */\n", encoding="utf-8")
+            (encoding / "encoding.c").write_text("/* regenerated by a newer lexbor */\n", encoding="utf-8")
+            with self.assertRaisesRegex(LEXBOR.Failure, r"does not apply to php-8\.5\.99"):
+                LEXBOR.apply(changed)
+            self.assertEqual((encoding / "res.c").read_text(encoding="utf-8"), "/* regenerated by a newer lexbor */\n")
+
+    def test_both_mobile_builders_use_it(self) -> None:
+        ios = (ROOT / "runtime-builder/ios/build.sh").read_text(encoding="utf-8")
+        self.assertIn('lexbor_patch=$(python3 "${lexbor_tool}" apply "${source_root}")', ios)
+        slice_function = ios[ios.index("build_php_slice() {"):ios.index("verify_ios_opcache() {")]
+        self.assertIn("-DLXB_ENCODING_UTF8_ONLY", slice_function)
+        self.assertIn('python3 "${lexbor_tool}" guard main/php_config.h', slice_function)
+        self.assertIn('python3 "${lexbor_tool}" verify --nm', slice_function)
+        macos_function = ios[ios.index("build_macos_embed_sdk() {"):]
+        self.assertNotIn("LXB_ENCODING_UTF8_ONLY", macos_function)
+
+        android = (ROOT / "runtime-builder/android/build.sh").read_text(encoding="utf-8")
+        self.assertIn('LEXBOR_PATCH="$(python3 "${LEXBOR_TOOL}" apply "${SOURCE}")"', android)
+        self.assertIn("-ffunction-sections -fdata-sections -DLXB_ENCODING_UTF8_ONLY", android)
+        self.assertIn('python3 "${LEXBOR_TOOL}" guard main/php_config.h', android)
+        self.assertIn('python3 "${LEXBOR_TOOL}" verify --nm "${TOOLCHAIN}/bin/llvm-nm"', android)
+
+    def test_ios_workflows_rebuild_when_the_lexbor_patch_changes(self) -> None:
+        # The iOS builders read runtime-builder/lexbor/ during the build, so a
+        # change there alone must trigger the workflows and miss their caches.
+        workflows = ROOT / ".github/workflows"
+        ios_native = (workflows / "ios-native.yml").read_text(encoding="utf-8")
+        self.assertEqual(ios_native.count("      - runtime-builder/lexbor/**\n"), 2)
+        keys = re.findall(r"key: pam-ios-runtime-.*", ios_native)
+        self.assertEqual(len(keys), 2)
+        for key in keys:
+            self.assertIn("'runtime-builder/lexbor/**'", key)
+
+        ios_runtime = (workflows / "ios-runtime.yml").read_text(encoding="utf-8")
+        self.assertIn("      - runtime-builder/lexbor/**\n", ios_runtime)
+
+        release_build = (workflows / "release-build.yml").read_text(encoding="utf-8")
+        (key,) = re.findall(r"key: php-runtimes-.*", release_build)
+        self.assertIn("'runtime-builder/lexbor/**'", key)
 
 
 if __name__ == "__main__":

@@ -4220,7 +4220,7 @@ final class Nimbus\Scheduling\CacheSchedulerLock implements Nimbus\Scheduling\Sc
 
 ### Methods
 
-- `public __construct(Nimbus\Cache\Repository $cache, string $prefix = "schedule:"): mixed`
+- `public __construct(Nimbus\Cache\Repository $cache, string $prefix = "schedule:", ?Closure $clock = null): mixed`
 - `public acquire(string $key, int $seconds): bool`
 - `public release(string $key): void`
 

@@ -47,6 +47,13 @@ configured `--with-external-pcre` against it, and the runtime directory ships
 plus `include/pcre2.h`. The build fails if configure falls back to the bundled
 copy or turns the PCRE JIT on.
 
+lexbor, which php-src bundles for `ext/uri`, keeps its Unicode encodings only
+(`-DLXB_ENCODING_UTF8_ONLY`, see `runtime-builder/lexbor/`): without `ext/dom`,
+nothing uses the 36 legacy encodings, and their ~1 MB of tables would
+otherwise stay in every app. The build fails if the patch stops applying, if
+`ext/dom` is enabled, or if `llvm-nm` finds a member of `libphp.a` other than
+lexbor's own encoders referencing a legacy encoding.
+
 After each ABI the build links `runtime-builder/smoke/smoke.c`, a static PHP
 Embed executable, and runs `runtime-builder/smoke/pcre.php`: `PCRE_VERSION`
 must be the pin and the JIT absent, and the usual `preg_*` behaviour (named

@@ -5,9 +5,9 @@
             "url": "https://github.com/push-in/pam/releases/download/runtime-ios-8.4.29-r2/pam-ios-runtime-8.4.29-r2.tar.gz",
             "sha256": "63850fa4759fa1d64a3c459d86c1934fd1a822497431fc83785d7153895aa05c"
         },
-        "8.5.14-r2": {
-            "url": "https://github.com/push-in/pam/releases/download/runtime-ios-8.5.14-r2/pam-ios-runtime-8.5.14-r2.tar.gz",
-            "sha256": "b438f4f6714b480f123c1778c2114df172542d6c50102ac21747c87df3524c35"
+        "8.5.14-r3": {
+            "url": "https://github.com/push-in/pam/releases/download/runtime-ios-8.5.14-r3/pam-ios-runtime-8.5.14-r3.tar.gz",
+            "sha256": "3bbf1439ae3f24cc8c05c8826e47f584231013246d525603b262430ff2cf3c9f"
         }
     }
 }
