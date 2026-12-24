@@ -593,7 +593,11 @@ def _trusted_dirs_cases(directory, cwd):
     command run in `cwd`, below `directory` (#1157, ADR 0048)."""
     link = temporary_path("trusted-dirs-link")
     os.symlink(directory, link)
-    return link, (
+    # an existing directory whose path is a prefix of `directory` (/tmp/app
+    # for /tmp/appx): only the physical path below or at an entry counts
+    prefix = directory.rstrip("/")[:-1]
+    os.mkdir(prefix)
+    return (link, prefix), (
         ("unset", None, False),
         ("empty", "", False),
         ("the directory", directory, True),
@@ -604,7 +608,9 @@ def _trusted_dirs_cases(directory, cwd):
         ("*", "*", True),
         ("relative path", os.path.relpath(directory, cwd), False),
         ("a directory below it", os.path.join(directory, "work"), False),
-        ("a sibling sharing its prefix", directory + "x", False),
+        ("a missing sibling sharing its prefix", directory + "x", False),
+        ("an existing directory whose path is its prefix", prefix, False),
+        ("/", "/", True),
     )
 
 
@@ -620,8 +626,8 @@ def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_project_the_lookup_refuse
         shared = _planted_project_tree(context, "trusted-dirs-project", vector)
         os.chmod(shared, 0o777)
         work = os.path.join(shared, "work")
-        link, cases = _trusted_dirs_cases(shared, work)
-        context.defer(lambda link=link: remove(link))
+        made, cases = _trusted_dirs_cases(shared, work)
+        context.defer(lambda made=made: [remove(path) for path in made])
         for name, value, trusted in cases:
             ran, stderr = _planted_ran(shared, "doctor", env={"PAM_TRUSTED_DIRS": value})
             expected = (True, []) if trusted else (False, [(os.path.join(shared, marker), shared, others)])
@@ -660,8 +666,8 @@ def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_composer_preload(context)
     others = "is writable by other users"
     root = _planted_autoload_tree(context, "trusted-dirs-preload")
     os.chmod(root, 0o777)
-    link, cases = _trusted_dirs_cases(root, os.getcwd())
-    context.defer(lambda: remove(link))
+    made, cases = _trusted_dirs_cases(root, os.getcwd())
+    context.defer(lambda: [remove(path) for path in made])
     for name, value, trusted in cases:
         eq(_preloads(root, env={"PAM_TRUSTED_DIRS": value}, refused=None if trusted else ("", "", others)), trusted,
            "other-writable project, PAM_TRUSTED_DIRS %s" % name)
