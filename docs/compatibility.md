@@ -71,6 +71,21 @@ CLI, e o FrameworkBundle renderiza os erros para terminal. Antes da 7.4.24 e da
   cada requisição (`kernel.runtime_mode.web` e `.worker`) e a página de erro HTML
   de produção; sem a variável, o `web` sai `false` e o contrato reprova.
 
+### symfony/runtime (`bin/console`, `public/index.php`)
+
+O `vendor/autoload_runtime.php` do `symfony/runtime` começa com
+`if (true === (require_once __DIR__.'/autoload.php') || ...) { return; }`: se o
+autoloader do Composer já foi carregado, ele entende que outro front controller o
+incluiu e não roda a aplicação.
+
+- `pam <script>` não pré-carrega o `vendor/autoload.php` quando o projeto tem
+  `vendor/autoload_runtime.php` e os primeiros 8 KiB do script citam
+  `autoload_runtime.php`. Assim `pam bin/console <comando>` roda o comando e sai
+  com o status dele. Os outros scripts continuam com o autoload pré-carregado.
+- `pam start public/index.php` mantém o pré-carregamento, e o worker que sai com
+  status 0 antes de ficar pronto vira `PAM-E004` com a causa. Para servir HTTP,
+  use o `pushinbr/pam-symfony-runtime`, que roda o kernel no worker do PAM.
+
 O projeto `compat/composer-smoke` é o contrato executável e possui lockfile. Antes
 de ampliar a matriz, faça preflight da versão e compatibilidade e só depois altere
 as dependências.

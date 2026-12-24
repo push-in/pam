@@ -528,7 +528,9 @@ static int run_script(const char *script, char **arguments, int argument_count)
         .script = script,
         .arguments = arguments,
         .argument_count = argument_count,
-        .preload_composer = !skip_composer_preload,
+        /* a symfony/runtime front controller loads the autoloader itself and
+         * runs nothing when it is already loaded (#1117) */
+        .preload_composer = !skip_composer_preload && !pamc_script_uses_autoload_runtime(script),
     };
     int status = pamc_runtime_start(&options);
     if (status != 0) {

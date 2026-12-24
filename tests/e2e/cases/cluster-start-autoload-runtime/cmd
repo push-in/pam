@@ -1,0 +1,1 @@
+start public/index.php --workers 1

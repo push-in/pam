@@ -382,6 +382,39 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
     }
 }
 
+bool pamc_script_uses_autoload_runtime(const char *script)
+{
+    char autoload[PATH_MAX];
+    if (script == NULL || !find_composer_autoload(script, autoload, sizeof autoload)) {
+        return false;
+    }
+    char runtime[PATH_MAX];
+    size_t directory = strlen(autoload) - strlen("autoload.php");
+    if ((size_t) snprintf(runtime, sizeof runtime, "%.*s%s", (int) directory, autoload, "autoload_runtime.php")
+            >= sizeof runtime
+        || !is_file(runtime)) {
+        return false;
+    }
+    int fd = open(script, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    char head[8192];
+    size_t used = 0;
+    while (used < sizeof head) {
+        ssize_t got = read(fd, head + used, sizeof head - used);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got <= 0) {
+            break;
+        }
+        used += (size_t) got;
+    }
+    close(fd);
+    return memmem(head, used, "autoload_runtime.php", strlen("autoload_runtime.php")) != NULL;
+}
+
 /* `require` of a file through the engine, so OPcache can cache it. */
 static int require_file(const char *path, const char *label)
 {
