@@ -1,0 +1,9 @@
+#!/usr/bin/env php
+<?php
+
+require_once dirname(__DIR__).'/vendor/autoload_runtime.php';
+
+return static function (array $context): int {
+    echo 'console: ', implode(' ', array_slice($context['argv'], 1)), "\n";
+    return (int) ($context['argv'][2] ?? 0);
+};
