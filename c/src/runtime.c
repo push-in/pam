@@ -358,19 +358,18 @@ static bool trusted_by_owner(const struct stat *info, bool lookup)
 }
 
 /*
- * The composer.json naming the autoload, the autoload file and every
- * directory above it pass trusted_by_owner(), followed through symlinks, up
- * to the first one that holds the project `directory` as well: whoever can
- * rename that one or its parents swaps the script too.
+ * The autoload file and every directory above it pass trusted_by_owner(),
+ * followed through symlinks, up to the first one that holds the project
+ * `directory` as well: whoever can rename that one or its parents swaps the
+ * script too.
  */
-static bool trusted_autoload(const char *directory, const char *manifest, const char *autoload)
+static bool trusted_autoload(const char *directory, const char *autoload)
 {
     struct stat info;
     char project[PATH_MAX];
     char resolved[PATH_MAX];
-    if (realpath(directory[0] == '\0' ? "/" : directory, project) == NULL || stat(manifest, &info) != 0 ||
-        !trusted_by_owner(&info, true) || realpath(autoload, resolved) == NULL || stat(resolved, &info) != 0 ||
-        !S_ISREG(info.st_mode) || !trusted_by_owner(&info, true)) {
+    if (realpath(directory[0] == '\0' ? "/" : directory, project) == NULL || realpath(autoload, resolved) == NULL ||
+        stat(resolved, &info) != 0 || !S_ISREG(info.st_mode) || !trusted_by_owner(&info, true)) {
         return false;
     }
     size_t project_length = strlen(project);
@@ -393,8 +392,8 @@ static bool trusted_autoload(const char *directory, const char *manifest, const 
  * The walk stops at the first directory someone else could have written
  * (trusted_by_owner()): a script under /tmp, /var/tmp, /dev/shm or a shared
  * checkout never runs an autoload another user planted above it. An autoload
- * found there but not trusted is not preloaded either; the script still
- * requires its own.
+ * found there but not trusted, or a composer.json not trusted, is not
+ * preloaded either; the script still requires its own.
  */
 static bool find_composer_autoload(const char *script, char *autoload, size_t size)
 {
@@ -417,15 +416,20 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
         snprintf(manifest, sizeof manifest, "%s/composer.json", directory[0] == '\0' ? "" : directory);
         if (is_file(manifest)) {
             char vendor[PATH_MAX] = "vendor";
+            /* The composer.json read is the one checked: the same descriptor */
             FILE *file = fopen(manifest, "rb");
-            if (file != NULL) {
-                char buffer[64 * 1024];
-                size_t length = fread(buffer, 1, sizeof buffer, file);
-                fclose(file);
-                char configured[PATH_MAX];
-                if (pamc_json_string(buffer, length, "vendor-dir", configured, sizeof configured)) {
-                    snprintf(vendor, sizeof vendor, "%s", configured);
+            if (file == NULL || fstat(fileno(file), &info) != 0 || !trusted_by_owner(&info, true)) {
+                if (file != NULL) {
+                    fclose(file);
                 }
+                return false;
+            }
+            char buffer[64 * 1024];
+            size_t length = fread(buffer, 1, sizeof buffer, file);
+            fclose(file);
+            char configured[PATH_MAX];
+            if (pamc_json_string(buffer, length, "vendor-dir", configured, sizeof configured)) {
+                snprintf(vendor, sizeof vendor, "%s", configured);
             }
             if (vendor[0] == '/') {
                 snprintf(autoload, size, "%s/autoload.php", vendor);
@@ -433,7 +437,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
                 snprintf(autoload, size, "%s/%s/autoload.php", directory, vendor);
             }
             if (is_file(autoload)) {
-                return trusted_autoload(directory, manifest, autoload);
+                return trusted_autoload(directory, autoload);
             }
         }
         char *slash = strrchr(directory, '/');

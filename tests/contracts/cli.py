@@ -374,6 +374,7 @@ def composer_preload_skips_an_autoload_another_user_could_have_written(context):
 FOREIGN_OWNER_SHIM = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -389,6 +390,24 @@ static void disguise(const char *path, struct stat *info)
     if (gid != NULL && strcmp(path, gid) == 0) {
         info->st_gid = getegid() + 4242;
     }
+}
+
+int fstat(int descriptor, struct stat *info)
+{
+    static int (*real)(int, struct stat *);
+    if (real == NULL) {
+        real = (int (*)(int, struct stat *)) dlsym(RTLD_NEXT, "fstat");
+    }
+    int result = real(descriptor, info);
+    char link[64];
+    char path[4096];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", descriptor);
+    ssize_t length = readlink(link, path, sizeof path - 1);
+    if (result == 0 && length > 0) {
+        path[length] = '\0';
+        disguise(path, info);
+    }
+    return result;
 }
 
 int stat(const char *path, struct stat *info)
@@ -408,10 +427,10 @@ int stat(const char *path, struct stat *info)
 
 @test
 def composer_preload_skips_an_autoload_owned_by_another_user(context):
-    """Owners and groups other than ours, faked with an LD_PRELOAD stat()
-    shim: changing them for real needs root (#1132)."""
+    """Owners and groups other than ours, faked with an LD_PRELOAD stat() and
+    fstat() shim: changing them for real needs root (#1132)."""
     if not sys.platform.startswith("linux"):
-        raise Skip("the stat() shim is Linux-only")
+        raise Skip("the stat() shim reads /proc and is Linux-only")
     compiler = shutil.which("cc")
     ensure(compiler is not None, "a C compiler (cc) builds the stat shim")
     build = temporary_path("foreign-owner-shim")
