@@ -22,6 +22,8 @@ use Pam\Http\Response;
  * - `POST /challenge` (`challenge_token`, `code` or `recovery_code`) returns the tokens;
  * - `POST /passkey/options` (`challenge_token`) and `POST /passkey` (`challenge_token`,
  *   `passkey_token`, `credential`) for a passkey.
+ * These answer `Cache-Control: no-store` with `Pragma: no-cache`, like the management
+ * routes that return secrets.
  *
  * Management (authenticated):
  * - `POST /totp` starts the enrollment (`secret`, `otpauth_uri`, and `qr_svg` with
@@ -107,7 +109,7 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
     public function challenge(Request $request, Response $response): Response
     {
         $payload = self::payload($request);
-        return $response->json($this->login->complete(
+        return self::noStore($response)->json($this->login->complete(
             self::string($payload, 'challenge_token', 64),
             self::optional($payload, 'code', 16),
             self::optional($payload, 'recovery_code', 32),
@@ -116,13 +118,14 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
 
     public function loginPasskeyOptions(Request $request, Response $response): Response
     {
-        return $response->json($this->login->passkeyOptions(self::string(self::payload($request), 'challenge_token', 64)));
+        return self::noStore($response)
+            ->json($this->login->passkeyOptions(self::string(self::payload($request), 'challenge_token', 64)));
     }
 
     public function loginPasskey(Request $request, Response $response): Response
     {
         $payload = self::payload($request);
-        return $response->json($this->login->completeWithPasskey(
+        return self::noStore($response)->json($this->login->completeWithPasskey(
             self::string($payload, 'challenge_token', 64),
             self::string($payload, 'passkey_token', 64),
             self::credential($payload),
@@ -316,6 +319,12 @@ final readonly class TwoFactorRoutes implements AuthRouteExtension
     private function passkeys(): Passkeys
     {
         return $this->login->passkeys() ?? throw new HttpException(404, ProblemCode::NotFound, 'Passkeys are not enabled.');
+    }
+
+    /** Login answers carry a token or a challenge: never cacheable (RFC 6749 section 5.1). */
+    private static function noStore(Response $response): Response
+    {
+        return $response->header('cache-control', 'no-store')->header('pragma', 'no-cache');
     }
 
     /** @return array<array-key, mixed> */

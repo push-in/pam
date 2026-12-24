@@ -531,7 +531,8 @@ against a remote JWKS cached through PSR-18/PSR-6.
 provider for API clients: `GET /auth/oauth/{provider}` returns
 `authorization_url` and `state`, the state and PKCE verifier stay on the
 server, and `POST /auth/oauth/{provider}/callback` (`code`, `state`) exchanges
-the code and returns a Nimbus token.
+the code and returns a Nimbus token. Both answer `Cache-Control: no-store`, so
+no browser, proxy or `ResponseCacheMiddleware` keeps the state or the token.
 
 ```php
 $social = new SocialLogin(
@@ -576,6 +577,10 @@ $sessionRevocations = new SessionRevocations($oneTime);
 | `POST /auth/email/resend` | authenticated | 202 |
 | `POST /auth/token/refresh` | `refresh_token` | token pair or 401 |
 | `POST /auth/token/revoke` | `refresh_token` | 204 |
+
+The token pair of `POST /auth/token/refresh` comes with `Cache-Control:
+no-store` and `Pragma: no-cache` (RFC 6749 section 5.1). A login route of your
+own that returns a token should send the same header.
 
 Reset and verification tokens are single-use, expire (one hour and one day by
 default) and replace the user's previous token. Links go out through the

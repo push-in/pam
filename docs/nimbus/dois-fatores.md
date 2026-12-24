@@ -59,9 +59,12 @@ $router->post('auth/login', function (Request $request, Response $response, TwoF
     if ($user === null || !Hash::check($input->password, $user->password)) {
         throw new HttpException(401, ProblemCode::Unauthenticated, 'Invalid credentials.');
     }
-    return $response->json($login->issueLoginToken('user:' . $user->id, ['orders:read']));
+    return $response->header('cache-control', 'no-store')
+        ->json($login->issueLoginToken('user:' . $user->id, ['orders:read']));
 });
 ```
+
+A resposta leva um token (ou o `challenge_token`), então o `Cache-Control: no-store` a mantém fora do navegador, de proxies e do `ResponseCacheMiddleware`. As rotas `/two-factor/challenge`, `/two-factor/passkey/options` e `/two-factor/passkey` do pacote já respondem assim.
 
 ### Montagem própria
 
