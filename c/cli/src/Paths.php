@@ -68,6 +68,114 @@ final class Paths
         }
     }
 
+    /**
+     * ancestors() for a project or Composer lookup: stops before the first
+     * directory another user could have written, so a pam.json, composer.json
+     * or vendor/ planted in /tmp, /var/tmp or a shared checkout never becomes
+     * the project of a command run below it (the rule of the Composer preload,
+     * trusted_by_owner() in c/src/owner_trust.h; git's safe.directory). A
+     * missing directory is passed over: it holds nothing to read. When the
+     * walk stops at a directory that, or one above it, holds a project file,
+     * stderr says why (warnOnce()).
+     *
+     * @return \Generator<int, string>
+     */
+    public static function trustedAncestors(string $path): \Generator
+    {
+        return self::untilUntrusted(self::ancestors($path));
+    }
+
+    /**
+     * The directories of a lookup walk, up to the first one trustedAncestors()
+     * stops at.
+     *
+     * @param iterable<string> $walk
+     * @return \Generator<int, string>
+     */
+    public static function untilUntrusted(iterable $walk): \Generator
+    {
+        foreach ($walk as $directory) {
+            $reason = self::untrustedBecause($directory);
+            if ($reason !== null) {
+                self::reportStoppedWalk($directory, $reason);
+                return;
+            }
+            yield $directory;
+        }
+    }
+
+    /**
+     * Why another user could have written the directory $path (owned by
+     * someone other than us or root, writable by others, or by a group not
+     * ours), or null. Group write of our own group is fine: with the user
+     * private groups of Debian and Ubuntu (umask 002) every project directory
+     * has it.
+     */
+    public static function untrustedBecause(string $path): ?string
+    {
+        if (!function_exists('posix_geteuid')) {
+            return null;
+        }
+        $info = @stat($path === '' ? '/' : $path);
+        if ($info === false) {
+            return null;
+        }
+        if ($info['uid'] !== posix_geteuid() && $info['uid'] !== 0) {
+            return "is owned by uid {$info['uid']}, not by you or root";
+        }
+        if (($info['mode'] & 0o002) !== 0) {
+            return 'is writable by other users';
+        }
+        if (($info['mode'] & 0o020) !== 0 && $info['gid'] !== posix_getegid()) {
+            return "is writable by group {$info['gid']}, not yours";
+        }
+        return null;
+    }
+
+    /** One line on stderr, for a warning that must not end the command. */
+    public static function warn(string $line): void
+    {
+        $stream = defined('STDERR') ? STDERR : fopen('php://stderr', 'wb');
+        if ($stream !== false) {
+            fwrite($stream, $line);
+        }
+    }
+
+    /**
+     * warn() for a line this process, or the pam that started it (`pam doctor`
+     * runs `pam doctor --ci`), has not printed yet: printed lines are kept in
+     * the environment children inherit.
+     */
+    public static function warnOnce(string $line): void
+    {
+        $key = substr(hash('sha256', $line), 0, 16);
+        $printed = getenv('PAM_WARNED_LINES');
+        $printed = is_string($printed) ? $printed : '';
+        if (in_array($key, explode(' ', $printed), true)) {
+            return;
+        }
+        putenv('PAM_WARNED_LINES=' . ltrim("{$printed} {$key}"));
+        self::warn($line);
+    }
+
+
+    private static function reportStoppedWalk(string $directory, string $reason): void
+    {
+        foreach (self::ancestors($directory) as $candidate) {
+            foreach (['pam.json', 'pam-native.json', 'artisan', 'composer.json'] as $marker) {
+                if (is_file(self::join($candidate, $marker))) {
+                    self::warnOnce(sprintf(
+                        "pam: ignoring %s: the project lookup stops at %s, which %s (fix the owner or permissions)\n",
+                        self::join($candidate, $marker),
+                        $directory === '' ? '/' : $directory,
+                        $reason,
+                    ));
+                    return;
+                }
+            }
+        }
+    }
+
     /** Component-wise prefix test (Rust Path::starts_with). */
     public static function startsWith(string $path, string $prefix): bool
     {
