@@ -413,7 +413,7 @@ static void report_stopped_walk(const char *directory, const struct stat *info)
  * `directory` as well: whoever can rename that one or its parents swaps the
  * script too.
  */
-static bool trusted_autoload(const char *directory, const char *autoload)
+static bool trusted_autoload(const char *directory, const char *autoload, bool report)
 {
     struct stat info;
     char project[PATH_MAX];
@@ -423,7 +423,9 @@ static bool trusted_autoload(const char *directory, const char *autoload)
         return false;
     }
     if (!trusted_by_owner(&info, true)) {
-        report_untrusted(directory, resolved, &info);
+        if (report) {
+            report_untrusted(directory, resolved, &info);
+        }
         return false;
     }
     size_t project_length = strlen(project);
@@ -438,7 +440,9 @@ static bool trusted_autoload(const char *directory, const char *autoload)
             return false;
         }
         if (!trusted_by_owner(&info, false)) {
-            report_untrusted(directory, resolved, &info);
+            if (report) {
+                report_untrusted(directory, resolved, &info);
+            }
             return false;
         }
     }
@@ -451,9 +455,11 @@ static bool trusted_autoload(const char *directory, const char *autoload)
  * (trusted_by_owner()): a script under /tmp, /var/tmp, /dev/shm or a shared
  * checkout never runs an autoload another user planted above it. An autoload
  * found there but not trusted, or a composer.json not trusted, is not
- * preloaded either; the script still requires its own.
+ * preloaded either; the script still requires its own. `report` says why on
+ * stderr; a probe that only looks at the script passes false, so the line is
+ * written once, by the preload.
  */
-static bool find_composer_autoload(const char *script, char *autoload, size_t size)
+static bool find_composer_autoload(const char *script, char *autoload, size_t size, bool report)
 {
     char directory[PATH_MAX];
     struct stat info;
@@ -470,7 +476,9 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
             return false;
         }
         if (!trusted_by_owner(&info, true)) {
-            report_stopped_walk(directory, &info);
+            if (report) {
+                report_stopped_walk(directory, &info);
+            }
             return false;
         }
         char manifest[PATH_MAX];
@@ -484,7 +492,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
             }
             bool examined = fstat(fileno(file), &info) == 0;
             if (!examined || !trusted_by_owner(&info, true)) {
-                if (examined) {
+                if (examined && report) {
                     report_untrusted(directory, manifest, &info);
                 }
                 fclose(file);
@@ -503,7 +511,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
                 snprintf(autoload, size, "%s/%s/autoload.php", directory, vendor);
             }
             if (is_file(autoload)) {
-                return trusted_autoload(directory, autoload);
+                return trusted_autoload(directory, autoload, report);
             }
         }
         char *slash = strrchr(directory, '/');
@@ -517,7 +525,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
 bool pamc_script_uses_autoload_runtime(const char *script)
 {
     char autoload[PATH_MAX];
-    if (script == NULL || !find_composer_autoload(script, autoload, sizeof autoload)) {
+    if (script == NULL || !find_composer_autoload(script, autoload, sizeof autoload, false)) {
         return false;
     }
     char runtime[PATH_MAX];
@@ -636,7 +644,7 @@ int pamc_runtime_load(void)
     int status;
     if (load_composer) {
         char autoload[PATH_MAX];
-        if (find_composer_autoload(composer_search, autoload, sizeof autoload)) {
+        if (find_composer_autoload(composer_search, autoload, sizeof autoload, true)) {
             status = require_file(autoload, "Composer autoload");
             if (status != 0) {
                 fprintf(stderr, "pam: Composer autoload failed with status %d: %s\n", status, autoload);
