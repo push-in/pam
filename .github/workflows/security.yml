@@ -38,6 +38,9 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          # A pull request's merge commit and its first parent: the audit of
+          # the CI-only fixtures reads which files the pull request changes.
+          fetch-depth: 2
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
@@ -46,26 +49,23 @@ jobs:
           coverage: none
       - name: composer audit
         run: |
-          audit_with_retry() {
-            for attempt in 1 2 3; do
-              if composer audit "$@"; then
-                return 0
-              fi
-              test "${attempt}" -lt 3 || return 1
-              echo "Composer advisory audit attempt ${attempt} failed; retrying."
-              sleep 5
-            done
-          }
+          # .github/audit/composer-audit-gate.py: an advisory in a CI-only fixture is
+          # a warning in a pull request that leaves the fixture and the audit
+          # alone; on push to main and at night it fails, and the bump gets a
+          # card (docs/security-checklist.md). Every other lock always fails.
+          status=0
           # composer-smoke installs the two abandoned legacy names on purpose
-          # to prove their migration bridges: vulnerabilities still fail.
-          audit_with_retry --working-dir=compat/composer-smoke --locked --abandoned=report
-          audit_with_retry --working-dir=compat/laravel-smoke --locked
+          # to prove their migration bridges: vulnerabilities still count.
+          python3 .github/audit/composer-audit-gate.py --working-dir=compat/composer-smoke --abandoned=report || status=1
+          python3 .github/audit/composer-audit-gate.py --working-dir=compat/laravel-smoke || status=1
+          python3 .github/audit/composer-audit-gate.py --working-dir=compat/symfony-smoke || status=1
           for package in packages/nimbus packages/http-psr packages/http-testing; do
-            audit_with_retry --working-dir="${package}" --locked --abandoned=report
+            python3 .github/audit/composer-audit-gate.py --working-dir="${package}" --abandoned=report || status=1
           done
           # No lock committed for the Octane bridge: audit what it resolves to today.
           composer update --working-dir=packages/octane --no-interaction --no-install --no-scripts --quiet
-          audit_with_retry --working-dir=packages/octane --locked --abandoned=report
+          python3 .github/audit/composer-audit-gate.py --working-dir=packages/octane --abandoned=report || status=1
+          exit "${status}"
 
   fuzz:
     name: Fuzz ${{ matrix.target }}
