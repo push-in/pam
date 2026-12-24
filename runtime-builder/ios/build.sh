@@ -117,6 +117,13 @@ archive=${build_root}/php-${php_version}.tar.xz
 fetch "${php_url}" "${php_sha256}" "${archive}"
 tar -xf "${archive}" -C "${build_root}"
 source_root=${build_root}/php-${php_version}
+# The iOS and tvOS slices keep lexbor to its Unicode encodings (ADR 0041,
+# runtime-builder/lexbor/README.md): they have no ext/dom, and ext/uri only
+# uses UTF-8, so ~1 MB of legacy encoding tables leaves every app. The patch
+# changes nothing without -DLXB_ENCODING_UTF8_ONLY, which only the slices pass:
+# the macOS SDK below builds ext/dom from the same tree and keeps them all.
+lexbor_tool=${pam_root}/runtime-builder/lexbor/utf8_only.py
+lexbor_patch=$(python3 "${lexbor_tool}" apply "${source_root}")
 destination=${pam_root}/runtime/ios/${runtime_id}
 mkdir -p "${destination}"
 
@@ -292,7 +299,7 @@ build_php_slice() {
         AR="$(xcrun --sdk "${sdk}" --find ar)" \
         RANLIB="$(xcrun --sdk "${sdk}" --find ranlib)" \
         STRIP="$(xcrun --sdk "${sdk}" --find strip)" \
-        CFLAGS="-O2 -fPIC -fvisibility=hidden -arch ${arch} -isysroot ${sdk_path} ${deployment_flag}=${minimum}" \
+        CFLAGS="-O2 -fPIC -fvisibility=hidden -arch ${arch} -isysroot ${sdk_path} ${deployment_flag}=${minimum} -DLXB_ENCODING_UTF8_ONLY" \
         CPPFLAGS="-arch ${arch} -isysroot ${sdk_path} -D__APPLE__" \
         LDFLAGS="-arch ${arch} -isysroot ${sdk_path} ${deployment_flag}=${minimum}" \
         ac_cv_c_bigendian_php=no \
@@ -326,6 +333,8 @@ build_php_slice() {
             -e '/^#define HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDFCHDIR 1$/d' \
             -e '/^#define HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDFCHDIR_NP 1$/d' \
             main/php_config.h
+        # Dom\HTMLDocument reads pages in the encodings the flag removes.
+        python3 "${lexbor_tool}" guard main/php_config.h
         if [[ -n ${platform_flags} ]]; then
             # After configure: its function probes must see the real SDK.
             sed -i '' "s|^CFLAGS_CLEAN = |CFLAGS_CLEAN = ${platform_flags} |" Makefile
@@ -357,6 +366,11 @@ build_php_slice() {
         grep -qx 'pcre2_compile.o' <<<"${members}"; then
         echo "iOS ${name} libphp.a must hold the pinned PCRE2 ${pcre2_pin}, not php-src's pcre2lib." >&2
         return 1
+    fi
+    # Only encode.o, decode.o, multi.o and single.o may still reference a legacy
+    # encoding: then the app's -dead_strip drops them all.
+    if [[ ${lexbor_patch} == patched ]]; then
+        python3 "${lexbor_tool}" verify --nm "$(xcrun --sdk "${sdk}" --find nm)" "${install}/lib/libphp.a"
     fi
 }
 

@@ -110,6 +110,12 @@ readonly PCRE2_PIN
 for android_patch in "${SCRIPT_DIR}"/patches/*.patch; do
     patch --directory "${SOURCE}" --strip 1 < "${android_patch}"
 done
+# lexbor keeps its Unicode encodings only (ADR 0041, runtime-builder/lexbor/):
+# the runtime has no ext/dom, and ext/uri only uses UTF-8, so the ~1 MB of
+# legacy encoding tables would be dead weight in every app.
+readonly LEXBOR_TOOL="${PAM_ROOT}/runtime-builder/lexbor/utf8_only.py"
+LEXBOR_PATCH="$(python3 "${LEXBOR_TOOL}" apply "${SOURCE}")"
+readonly LEXBOR_PATCH
 
 # Runs runtime-builder/smoke/pcre.php, the regex contract, in the runtime just
 # built, on every ABI this host can execute: a static NDK executable runs natively on
@@ -192,7 +198,7 @@ build_abi() {
         AR="${TOOLCHAIN}/bin/llvm-ar" \
         RANLIB="${TOOLCHAIN}/bin/llvm-ranlib" \
         STRIP="${TOOLCHAIN}/bin/llvm-strip" \
-        CFLAGS="-O2 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections" \
+        CFLAGS="-O2 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -DLXB_ENCODING_UTF8_ONLY" \
         CPPFLAGS="-D__ANDROID__ -DANDROID" \
         ac_cv_c_bigendian_php=no \
         ac_cv_func_getentropy=no \
@@ -251,6 +257,8 @@ build_abi() {
             echo "The Android runtime must link the pinned PCRE2, without JIT." >&2
             exit 1
         fi
+        # Nor take ext/dom: Dom\HTMLDocument reads the encodings lexbor lost.
+        python3 "${LEXBOR_TOOL}" guard main/php_config.h
 
         make -j"${PAM_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
         make install
@@ -261,6 +269,11 @@ build_abi() {
     cp -a "${install}/include" "${destination}/include"
     cp "${install}/lib/libphp.a" "${destination}/lib/libphp.a"
     "${TOOLCHAIN}/bin/llvm-strip" --strip-debug "${destination}/lib/libphp.a"
+    # Only lexbor's own encoders may still reference a legacy encoding: then
+    # the app's --gc-sections drops them all.
+    if [[ "${LEXBOR_PATCH}" == patched ]]; then
+        python3 "${LEXBOR_TOOL}" verify --nm "${TOOLCHAIN}/bin/llvm-nm" "${destination}/lib/libphp.a"
+    fi
     # pam-native's CMakeLists.txt links every other lib/*.a of the runtime
     # after libphp.a; pcre2.h is what php_pcre.h includes.
     cp "${pcre2}/lib/libpcre2-8.a" "${destination}/lib/libpcre2-8.a"
