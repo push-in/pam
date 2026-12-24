@@ -65,10 +65,13 @@ unset PAM_PORT
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pam-e2e.XXXXXX")
 WORK=$(cd "$WORK" && pwd -P)
 SERVER_PID=""
+SERVER_STATUS=""
 
 # Stop only the server PID this script started; never a group or a parent.
+# Sets SERVER_STATUS to the server's wait status (128+N: killed by signal N).
 stop_server() {
     local pid=$SERVER_PID
+    SERVER_STATUS=""
     [ -n "$pid" ] || return 0
     SERVER_PID=""
     if kill -0 "$pid" 2>/dev/null; then
@@ -83,7 +86,19 @@ stop_server() {
         fi
     fi
     wait "$pid" 2>/dev/null
+    SERVER_STATUS=$?
     return 0
+}
+
+# A server that crashes (SIGSEGV, SIGABRT, ...) fails its case, even when the
+# crash comes after the last check, while it shuts down: no case sends these.
+server_crash() {
+    case $SERVER_STATUS in
+        132 | 134 | 135 | 136 | 139)
+            printf 'server died with SIG%s (wait status %s)' "$(kill -l "$SERVER_STATUS")" "$SERVER_STATUS"
+            ;;
+        *) return 1 ;;
+    esac
 }
 
 cleanup() {
@@ -644,6 +659,10 @@ http_case() {
         requests=$((requests + 1))
     fi
     stop_server
+    local crash
+    if crash=$(server_crash); then
+        HTTP_ERRORS+=("$crash")
+    fi
 
     if [ ${#HTTP_ERRORS[@]} -eq 0 ]; then
         report PASS "$label" "$requests requests"
