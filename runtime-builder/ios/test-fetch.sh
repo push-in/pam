@@ -2,8 +2,9 @@
 # fetch() of runtime-builder/ios/build.sh against a local HTTP server and the
 # real curl: it waits out a host that is unreachable for a while, moves on to
 # the fallback when the first host stays down, and stops on a SHA-256 mismatch
-# without trying another URL (push-in/pam-team#370). Runs on Linux, without
-# Xcode or the network.
+# without trying another URL (push-in/pam-team#370). A 404 before a fallback
+# moves on at once, while a refused connection there is still waited out
+# (push-in/pam-team#1063). Runs on Linux, without Xcode or the network.
 #
 # Usage: runtime-builder/ios/test-fetch.sh
 set -euo pipefail
@@ -29,6 +30,7 @@ raw=$(grep -nE '^\s*curl ' "$script" || true)
 fetches=$(grep -cE '^\s*fetch "' "$script")
 [ "$fetches" -eq 3 ] || fail "expected the PHP, OpenSSL and libsodium downloads through fetch(), found $fetches"
 grep -q -- '--retry-all-errors' "$script" || fail "fetch() does not retry every error (a DNS failure is curl exit 6)"
+grep -q -- '--retry-connrefused' "$script" || fail "fetch() does not retry a refused connection before a fallback"
 grep -q -- '--retry-max-time 300' "$script" || fail "fetch() has no retry window of minutes"
 
 eval "$(sed -n '/^fetch() {/,/^}/p' "$script")"
@@ -121,7 +123,34 @@ status=0
 [ "$status" -ne 0 ] || fail "fetch succeeded with every source down"
 [ ! -e "$work/out/none.tar.gz.part" ] || fail "a failed download left a .part file"
 
-# 5. No pinned SHA-256, no download.
+# 5. A 404 before a fallback goes to the fallback at once: with
+#    --retry-all-errors there, it waited out the whole window first (8 x 2 s
+#    here, 2 minutes in a build). Ubuntu's pool answers 404 once a security
+#    update supersedes the pinned revision.
+start_server 0
+rm -f -- "$work/out/lib-1.0.tar.gz"
+started=$(date +%s)
+(PAM_FETCH_RETRIES=8 PAM_FETCH_RETRY_DELAY=2 \
+    fetch "http://127.0.0.1:$port/gone/lib-1.0.tar.gz" "$good" "$work/out/lib-1.0.tar.gz" \
+    "http://127.0.0.1:$port/lib-1.0.tar.gz") 2>/dev/null || fail "fetch did not move on from a 404 to the fallback"
+elapsed=$(($(date +%s) - started))
+[ "$elapsed" -lt 4 ] || fail "a 404 before a fallback was retried for ${elapsed} s"
+[ "$(tr '\n' ' ' < "$work/requests.log")" = '/gone/lib-1.0.tar.gz /lib-1.0.tar.gz ' ] ||
+    fail "not the 404 once, then the fallback: $(tr '\n' ' ' < "$work/requests.log")"
+stop_server
+
+# 6. A refused connection before a fallback is still waited out: the host
+#    answers after 5 s, and the (unreachable) fallback is never needed.
+start_server 5
+rm -f -- "$work/out/lib-1.0.tar.gz"
+(PAM_FETCH_RETRIES=8 PAM_FETCH_RETRY_DELAY=2 \
+    fetch "http://127.0.0.1:$port/lib-1.0.tar.gz" "$good" "$work/out/lib-1.0.tar.gz" \
+    "http://127.0.0.1:$down/lib-1.0.tar.gz") 2>/dev/null ||
+    fail "fetch gave up on a refused connection before a fallback"
+cmp -s "$served/lib-1.0.tar.gz" "$work/out/lib-1.0.tar.gz" || fail "the waited-for download is not the served file"
+stop_server
+
+# 7. No pinned SHA-256, no download.
 status=0
 (fetch "http://127.0.0.1:$down/lib-1.0.tar.gz" "" "$work/out/unpinned.tar.gz") 2>/dev/null || status=$?
 [ "$status" -ne 0 ] || fail "fetch downloaded without a pinned SHA-256"

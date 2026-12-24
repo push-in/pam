@@ -32,7 +32,9 @@ fi
 
 mkdir -p "$SRC"
 tarball=$SRC/openssl-$OPENSSL_VERSION.tar.gz
-[ -f "$tarball" ] || curl -fsSL --retry 3 -o "$tarball" \
+# Same retry window as fetch() in sources.sh (push-in/pam-team#1063).
+[ -f "$tarball" ] || curl -fsSL --retry "${PAM_FETCH_RETRIES:-8}" --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" \
+    --retry-max-time 300 --retry-all-errors -o "$tarball" \
     "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
 echo "$OPENSSL_SHA256  $tarball" | sha256sum -c - >/dev/null
 
