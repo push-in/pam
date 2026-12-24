@@ -953,8 +953,18 @@ segurança e o que configurar antes de expor a aplicação.
   middleware de CORS dela (por exemplo o `CorsMiddleware` do Nimbus) decide métodos,
   headers, credenciais e max age. Use um dos dois, não ambos.
 - Use autenticação WebSocket antes de registrar handlers e um adapter Redis/NATS
-  quando houver mais de um worker/nó. Sem adapter, um emit feito numa requisição
-  HTTP só chega aos sockets do worker que atendeu essa requisição. Com adapter,
+  quando houver mais de um worker/nó. O `pam start` sobe um worker por núcleo por
+  padrão. Sem adapter, um emit feito numa requisição HTTP só chega aos sockets do
+  worker que atendeu essa requisição, e o servidor avisa uma vez no log quando há
+  mais de um worker. O adapter Redis Streams funciona com o binário oficial, sem a
+  extensão phpredis (ele usa o cliente RESP do runtime, ou o `\Redis` quando a
+  extensão está carregada):
+  `(new \Pam\WS\Server())->adapter(new \Pam\WS\RedisStreamsAdapter('127.0.0.1', 6379, 'app'))`
+  (host, porta e nome do stream; também aceita `password:`, `username:`,
+  `database:` e `tls: true`). Cada worker abre até 2 conexões com o Redis no
+  primeiro uso (a leitura do adapter e os emits das requisições HTTP); a conexão
+  do boot só confere o servidor e fecha, então o zygote pós-boot continua ligado.
+  Com adapter,
   cada worker que tem uma sessão aberta lê o adapter a cada `websocketAdapterPollMs`
   (padrão 100 ms; `0` desliga e o worker só lê em eventos e no heartbeat; desde a
   2.2.30, antes o worker só lia em eventos e no heartbeat). Se o

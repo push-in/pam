@@ -1,0 +1,7 @@
+GET /
+status 200
+body ok
+
+LOG
+contains reach only the sockets of the worker that emits them: 3 workers and no adapter
+contains RedisStreamsAdapter('127.0.0.1', 6379, 'app')

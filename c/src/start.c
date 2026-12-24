@@ -455,6 +455,11 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
     options->workers = (unsigned) workers;
     options->task_workers = (unsigned) task_workers;
     pamc_worker_count = options->workers; /* inherited by the zygotes and workers */
+    /* The application sees the size of its cluster too: Pam\WS warns once
+     * when several workers serve WebSockets without an adapter. */
+    char worker_count[16];
+    snprintf(worker_count, sizeof worker_count, "%u", options->workers);
+    setenv("PAM_WORKER_COUNT", worker_count, 1);
     qsort(options->extensions, options->extension_count, sizeof(char *), compare_strings);
     unsigned unique = 0;
     for (unsigned i = 0; i < options->extension_count; i++) {
