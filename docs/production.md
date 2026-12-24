@@ -964,6 +964,12 @@ segurança e o que configurar antes de expor a aplicação.
   `database:` e `tls: true`). Cada worker abre até 2 conexões com o Redis no
   primeiro uso (a leitura do adapter e os emits das requisições HTTP); a conexão
   do boot só confere o servidor e fecha, então o zygote pós-boot continua ligado.
+  O adapter NATS (`new \Pam\WS\NatsAdapter('127.0.0.1', 4222, 'app')`; também
+  aceita `token:`, `username:`, `password:` e `tls: true`) assina o assunto já no
+  boot. Antes do fork do zygote ele fecha essa conexão, e cada worker assina de
+  novo na própria conexão logo depois do fork, antes de aceitar sockets: o NATS
+  não guarda histórico, então assinar só no primeiro uso perderia o que os
+  outros workers publicassem nesse meio-tempo.
   Com adapter,
   cada worker que tem uma sessão aberta lê o adapter a cada `websocketAdapterPollMs`
   (padrão 100 ms; `0` desliga e o worker só lê em eventos e no heartbeat; desde a

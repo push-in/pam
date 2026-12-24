@@ -1521,6 +1521,93 @@ def handles_bounded_adapter_queues_and_fragmented_nats_frames(context):
 
 
 @test
+def nats_adapter_closes_its_boot_connection_and_subscribes_again_in_each_forked_worker(context):
+    # Board #1011: the connection NatsAdapter opened at boot stayed open, which
+    # turned off the post-boot zygote (or, with PAM_PREFORK_BOOT=app, left one
+    # socket to every worker). The boot connection now closes in the zygote's
+    # Pam\Fork::prepare() and each worker subscribes in Pam\Fork::forked(),
+    # before it serves anything: NATS keeps no history to catch up from.
+    def serve(mode):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        listener.settimeout(10)
+        context.defer(listener.close)
+        seen = {"connects": [], "events": []}
+        errors = []
+
+        def subscribed(stream):
+            stream.settimeout(5)
+            received = b""
+            while b"SUB pam.ws 1\r\n" not in received:
+                chunk = stream.recv(4096)
+                ensure(chunk, "NATS client disconnected before SUB")
+                received += chunk
+            line = received.split(b"\r\n", 1)[0]
+            ensure(line.startswith(b"CONNECT "), "first frame: %r" % line)
+            seen["connects"].append(json.loads(line[len(b"CONNECT "):]))
+
+        def send(stream, text):
+            body = json.dumps({"channel": "c", "payload": text}).encode()
+            stream.sendall(b"MSG pam.ws 1 %d\r\n%s\r\n" % (len(body), body))
+
+        def closed(stream, label):
+            stream.settimeout(5)
+            try:
+                while stream.recv(4096):
+                    pass
+            except socket.timeout:
+                raise AssertionError("%s stays open" % label)
+            seen["events"].append(label + " closed")
+
+        def mock():
+            try:
+                boot, _ = listener.accept()
+                with boot:
+                    subscribed(boot)
+                    send(boot, "boot")
+                    if mode == "down":
+                        listener.close()
+                    closed(boot, "boot connection")
+                if mode == "down":
+                    return
+                worker, _ = listener.accept()
+                with worker:
+                    seen["events"].append("worker connected")
+                    subscribed(worker)
+                    send(worker, "worker")
+                    closed(worker, "worker connection")
+            except BaseException as error:  # noqa: BLE001
+                errors.append(error)
+
+        thread = threading.Thread(target=mock, daemon=True)
+        thread.start()
+        code, stdout, stderr = run_pam([fixture("nats-adapter-fork.php"), str(listener.getsockname()[1]), mode])
+        thread.join(35)
+        if errors:
+            raise errors[0]
+        _ok(code, stdout, stderr, mode)
+        return _json(stdout, mode), seen, text(stderr)
+
+    payload, seen, _ = serve("deliver")
+    eq(payload["boot"], [{"channel": "c", "payload": "boot"}], "boot messages")
+    eq(payload["healthyBeforeFork"], False, "boot connection after Pam\\Fork::prepare()")
+    eq(payload["forked"], "ok", "Pam\\Fork::forked()")
+    eq(payload["healthyAfterFork"], True, "worker connection after Pam\\Fork::forked()")
+    eq(payload["worker"], [{"channel": "c", "payload": "worker"}], "worker messages")
+    # the boot connection is gone before the worker opens its own
+    eq(seen["events"], ["boot connection closed", "worker connected", "worker connection closed"], "events")
+    eq([c.get("auth_token") for c in seen["connects"]], ["fork-token", "fork-token"], "CONNECT tokens")
+
+    payload, seen, stderr = serve("down")
+    eq(payload["forked"], "ok", "Pam\\Fork::forked() with NATS down")
+    eq(payload["healthyAfterFork"], False, "healthy with NATS down")
+    ensure("NATS adapter could not subscribe after fork; it reconnects on first use" in stderr,
+           "no warning with NATS down: %s" % stderr[-800:])
+    ensure("fork-token" not in stderr, "the token reached the log: %s" % stderr[-800:])
+
+
+@test
 def redis_streams_adapter_uses_phpredis_when_loaded(context):
     # Board #991: with phpredis the adapter keeps using \Redis (a stand-in
     # here, since no PAM build has the extension); without it, the runtime's

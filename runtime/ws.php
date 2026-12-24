@@ -408,7 +408,10 @@ namespace Pam\WS {
             if ($maxRetries < 0 || $maxMessageBytes < 1) {
                 throw new \InvalidArgumentException('NATS retry and message limits are invalid.');
             }
+            // Subscribe at boot: a process that serves what it booted (one
+            // worker, or each worker booting on its own) misses nothing.
             $this->connect();
+            self::followForks($this);
         }
 
         public function publish(string $channel, string $payload): void
@@ -446,8 +449,44 @@ namespace Pam\WS {
             $this->disconnect();
         }
 
+        /**
+         * NATS keeps no history, so a worker forked from a booted application
+         * subscribes on its own connection as soon as it is forked, before it
+         * accepts a socket: subscribing on the first poll would lose what was
+         * published in between. The boot connection closes before the fork,
+         * so it neither turns off the post-boot zygote nor ends up shared by
+         * every worker. A worker that cannot reach NATS still starts, and the
+         * first publish or poll reconnects, as after any outage.
+         */
+        private static function followForks(self $adapter): void
+        {
+            if (!class_exists(\Pam\Fork::class)) {
+                return;
+            }
+            $reference = \WeakReference::create($adapter);
+            \Pam\Fork::beforeFork(static function () use ($reference): void {
+                $reference->get()?->disconnect();
+            });
+            \Pam\Fork::afterFork(static function () use ($reference): void {
+                $adapter = $reference->get();
+                if ($adapter === null) {
+                    return;
+                }
+                try {
+                    $adapter->connect();
+                } catch (\Throwable $error) {
+                    $adapter->disconnect();
+                    \Pam\Observability\Telemetry::log('warning', 'NATS adapter could not subscribe after fork; it reconnects on first use', [
+                        'exception' => $error::class,
+                        'message' => $error->getMessage(),
+                    ]);
+                }
+            });
+        }
+
         private function connect(): void
         {
+            $this->disconnect();
             $scheme = $this->tls ? 'tls' : 'tcp';
             $context = stream_context_create(['ssl' => [
                 'peer_name' => $this->host,
