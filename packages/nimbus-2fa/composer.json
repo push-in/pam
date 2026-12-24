@@ -38,7 +38,7 @@
     "conflict": {
         "spomky-labs/cbor-php": "<3.3.5 || >=3.4.0,<3.4.3",
         "spomky-labs/otphp": "<11.4.5 || >=11.5.0,<11.5.2",
-        "spomky-labs/pki-framework": ">=1.6.2,<1.6.5",
+        "spomky-labs/pki-framework": "<1.6.5",
         "web-auth/webauthn-lib": "<5.3.13 || >=5.3.14,<5.3.18"
     },
     "autoload": {
