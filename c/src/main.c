@@ -820,46 +820,84 @@ static bool invoked_as_php(const char *argv0, bool consume)
 }
 
 #ifndef PAMC_FRONT
-/* php-cli engine flags (-n, -c, -d): before the script, and after -l as
- * php-cli also takes them there (`php -l -n -d display_errors=On -f x.php`,
- * the VS Code PHP validator, #528). Returns non-zero on a bad flag. */
+/* The value of an engine flag that takes one: `-c<v>`/`--php-ini=<v>` carry
+ * it, `-c <v>`/`--php-ini <v>` take the next argument. `*consumed` is the
+ * number of arguments used; NULL when the value is missing. */
+static const char *engine_flag_value(int argc, char **argv, int index, const char *attached, int *consumed)
+{
+    if (attached != NULL) {
+        *consumed = 1;
+        return attached;
+    }
+    *consumed = 2;
+    return index + 1 < argc ? argv[index + 1] : NULL;
+}
+
+/* Matches `argument` against a php-cli engine flag in its short (`-c`,
+ * `-c<v>`) and long (`--php-ini`, `--php-ini=<v>`) forms. `*attached` gets the
+ * value carried in the same argument, or NULL. */
+static bool engine_flag(const char *argument, const char *short_form, const char *long_form, const char **attached)
+{
+    size_t short_length = strlen(short_form);
+    size_t long_length = strlen(long_form);
+    *attached = NULL;
+    if (strcmp(argument, short_form) == 0 || strcmp(argument, long_form) == 0) {
+        return true;
+    }
+    if (strncmp(argument, short_form, short_length) == 0 && argument[1] != '-') {
+        *attached = argument + short_length;
+        return true;
+    }
+    if (strncmp(argument, long_form, long_length) == 0 && argument[long_length] == '=') {
+        *attached = argument + long_length + 1;
+        return true;
+    }
+    return false;
+}
+
+/* php-cli engine flags (-n/--no-php-ini, -c/--php-ini, -d/--define): before
+ * the script, and after -l as php-cli also takes them there (`php -l -n -d
+ * display_errors=On -f x.php`, the VS Code PHP validator, #528). Symfony Flex
+ * runs its auto-scripts with `--php-ini=<loaded ini>` (#1135). Returns
+ * non-zero on a bad flag. */
 static int parse_engine_flags(int argc, char **argv, int *cursor)
 {
     int index = *cursor;
     for (;;) {
         const char *argument = index < argc ? argv[index] : "-";
-        if (strcmp(argument, "-n") == 0) {
+        const char *attached = NULL;
+        int consumed = 1;
+        if (strcmp(argument, "-n") == 0 || strcmp(argument, "--no-php-ini") == 0) {
             unsetenv("PHPRC");
             setenv("PHP_INI_SCAN_DIR", "", 1);
             setenv("PAM_INI_IGNORE", "1", 1);
             index++;
             continue;
         }
-        if (strcmp(argument, "-c") == 0 || (strncmp(argument, "-c", 2) == 0 && argument[2] != '\0')) {
-            const char *path = argument[2] != '\0' ? argument + 2 : (index + 1 < argc ? argv[index + 1] : NULL);
+        if (engine_flag(argument, "-c", "--php-ini", &attached)) {
+            const char *name = argument[1] == '-' ? "--php-ini" : "-c";
+            const char *path = engine_flag_value(argc, argv, index, attached, &consumed);
             if (path == NULL) {
-                return pamc_fail(PAMC_E_COMMAND, "-c requires a php.ini path");
+                return pamc_fail(PAMC_E_COMMAND, "%s requires a php.ini path", name);
             }
             if (path[0] == '\0' || strpbrk(path, "\r\n") != NULL) {
-                return pamc_fail(PAMC_E_COMMAND, "invalid -c php.ini path");
+                return pamc_fail(PAMC_E_COMMAND, "invalid %s php.ini path", name);
             }
             setenv("PHPRC", path, 1);
-            index += argument[2] != '\0' ? 1 : 2;
+            index += consumed;
             continue;
         }
-        if (strcmp(argument, "-d") == 0 || strcmp(argument, "--define") == 0
-            || (strncmp(argument, "-d", 2) == 0 && argument[2] != '\0')) {
-            const char *directive = strncmp(argument, "-d", 2) == 0 && argument[2] != '\0'
-                ? argument + 2
-                : (index + 1 < argc ? argv[index + 1] : NULL);
+        if (engine_flag(argument, "-d", "--define", &attached)) {
+            const char *name = argument[1] == '-' ? "--define" : "-d";
+            const char *directive = engine_flag_value(argc, argv, index, attached, &consumed);
             if (directive == NULL) {
-                return pamc_fail(PAMC_E_COMMAND, "-d requires name=value");
+                return pamc_fail(PAMC_E_COMMAND, "%s requires name=value", name);
             }
             int failed = add_ini_entry(directive);
             if (failed != 0) {
                 return failed;
             }
-            index += (strncmp(argument, "-d", 2) == 0 && argument[2] != '\0') ? 1 : 2;
+            index += consumed;
             continue;
         }
         *cursor = index;

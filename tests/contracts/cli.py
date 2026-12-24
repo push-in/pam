@@ -249,6 +249,50 @@ def accepts_php_cli_ini_options_for_composer_tool_workers(context):
 
 
 @test
+def accepts_php_cli_long_ini_options(context):
+    # Symfony Flex runs its auto-scripts (cache:clear) with --php-ini=<php_ini_loaded_file()> (#1135).
+    ini = _temp_dir(context, "long-options.ini")
+    _write(ini, "precision=7\n")
+    probe = "echo ini_get('precision'), '|', ini_get('memory_limit');"
+    for arguments, expected, label in (
+        (["--php-ini=" + ini, "-r", probe], "7|", "--php-ini=<file>"),
+        (["--php-ini", ini, "-r", probe], "7|", "--php-ini <file>"),
+        (["-c" + ini, "-r", probe], "7|", "-c<file>"),
+        (["--php-ini=" + ini, "--define=memory_limit=77M", "-r", probe], "7|77M", "--define=<directive>"),
+        (["--php-ini=" + ini, "--define", "memory_limit=78M", "-r", probe], "7|78M", "--define <directive>"),
+        (["-c", ini, "-dmemory_limit=79M", "-r", probe], "7|79M", "-d<directive>"),
+    ):
+        code, stdout, stderr = run_pam(arguments)
+        _ok(code, stdout, stderr, label)
+        lines = text(stdout).splitlines()
+        ensure(lines and lines[-1].startswith(expected), "%s: %r" % (label, text(stdout)))
+
+    code, stdout, stderr = run_pam(
+        ["--no-php-ini", "-r", "echo php_ini_loaded_file() === false ? 'none' : 'loaded';"], env={"PHPRC": ini}
+    )
+    _ok(code, stdout, stderr, "--no-php-ini")
+    eq(text(stdout), "none", "--no-php-ini ignores PHPRC like -n")
+
+    script = _temp_dir(context, "long-options-script.php")
+    _write(script, "<?php echo ini_get('precision'), '|', $argv[1];\n")
+    code, stdout, stderr = run_pam(["--php-ini=" + ini, script, "--php-ini=x"])
+    _ok(code, stdout, stderr, "--php-ini=<file> script.php")
+    eq(text(stdout), "7|--php-ini=x", "flags after the script stay the script's arguments")
+
+    for arguments, message in (
+        (["--php-ini"], "--php-ini requires a php.ini path"),
+        (["--php-ini="], "invalid --php-ini php.ini path"),
+        (["--php-ini=a\nb", "-r", "echo 1;"], "invalid --php-ini php.ini path"),
+        (["-c"], "-c requires a php.ini path"),
+        (["--define"], "--define requires name=value"),
+        (["--define=", "-r", "echo 1;"], "invalid -d directive"),
+    ):
+        code, stdout, stderr = run_pam(arguments)
+        ensure(code not in (0, None) and code < 128, "%r exit code %r" % (arguments, code))
+        ensure(message in text(stderr), "%r stderr: %r" % (arguments, text(stderr)))
+
+
+@test
 def defaults_date_timezone_to_the_system_zone(context):
     def timezone(zone, extra=()):
         code, stdout, stderr = run_pam(
