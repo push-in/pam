@@ -63,12 +63,15 @@ through it once the password checks out:
 // routes.php
 $router->post('auth/login', function (Request $request, Response $response, TwoFactorLogin $login): Response {
     // ... check the password of $user
-    return $response->json($login->issueLoginToken('user:' . $user->id, ['orders:read']));
+    return $response->header('cache-control', 'no-store')
+        ->json($login->issueLoginToken('user:' . $user->id, ['orders:read']));
 });
 ```
 
 A subject without a second factor gets its tokens; one with a factor gets a `challenge_token`
-to send to `POST /auth/two-factor/challenge` (or the passkey routes). To change the challenge
+to send to `POST /auth/two-factor/challenge` (or the passkey routes). Either answer carries a
+token, so keep it out of every cache with `Cache-Control: no-store`; the package's own login
+routes already answer that way. To change the challenge
 lifetime or attempts, or to share one `AuthRoutes` with other account routes, write your own
 provider: the documentation shows it. The wiring has to run in a provider's `boot()`. In
 `bootstrap/app.php`, `TwoFactor` is not bound yet, and after `$app->boot()` routes are frozen.

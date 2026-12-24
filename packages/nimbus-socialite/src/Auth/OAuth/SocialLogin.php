@@ -33,6 +33,8 @@ use Pam\Http\Response;
  * refuses a state presented without it. Someone who starts a login with their own account cannot
  * make a victim finish it (login CSRF). `bindStateToClient: false` turns this off for clients
  * that cannot keep cookies between the two calls.
+ *
+ * Both routes answer `Cache-Control: no-store` with `Pragma: no-cache`.
  */
 final readonly class SocialLogin implements AuthRouteExtension
 {
@@ -177,7 +179,8 @@ final readonly class SocialLogin implements AuthRouteExtension
                     secure: $this->secureCookie,
                 ))->toHeader());
             }
-            return $response->json($this->authorizationUrl((string) $request->route('provider'), binding: $binding));
+            return self::noStore($response)
+                ->json($this->authorizationUrl((string) $request->route('provider'), binding: $binding));
         })->summary('Start a social login')->tags(['auth']);
         $callback = function (Request $request, Response $response) use ($cookiePath): Response {
             $binding = RequestCookies::fromRequest($request)->get(self::BINDING_COOKIE);
@@ -190,7 +193,7 @@ final readonly class SocialLogin implements AuthRouteExtension
             if ($binding !== null) {
                 $response->addHeader('set-cookie', Cookie::forget(self::BINDING_COOKIE, $cookiePath)->toHeader());
             }
-            return $response->json($result);
+            return self::noStore($response)->json($result);
         };
         $post = $app->post($path . '/{provider}/callback', $callback)->summary('Finish a social login')->tags(['auth']);
         $get = $app->get($path . '/{provider}/callback', $callback)->summary('Finish a social login (redirect)')->tags(['auth']);
@@ -199,6 +202,15 @@ final readonly class SocialLogin implements AuthRouteExtension
             $post->middleware($layer);
             $get->middleware($layer);
         }
+    }
+
+    /**
+     * The start response carries a fresh state and the callback a login token: neither may be
+     * cached (RFC 6749 section 5.1), or a cache would hand them to whoever repeats the URL.
+     */
+    private static function noStore(Response $response): Response
+    {
+        return $response->header('cache-control', 'no-store')->header('pragma', 'no-cache');
     }
 
     private function provider(string $name): AbstractProvider
