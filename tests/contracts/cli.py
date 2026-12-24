@@ -291,6 +291,12 @@ def accepts_php_cli_long_ini_options(context):
         ensure(code not in (0, None) and code < 128, "%r exit code %r" % (arguments, code))
         ensure(message in text(stderr), "%r stderr: %r" % (arguments, text(stderr)))
 
+    # A long name only matches when "=" follows it: lookalikes are not engine flags.
+    for arguments in (["--php-inix=" + ini, "-r", probe], ["--definex=memory_limit=80M", "-r", probe]):
+        code, stdout, stderr = run_pam(arguments)
+        ensure(code not in (0, None) and code < 128, "%r exit code %r" % (arguments, code))
+        ensure("cannot open " + arguments[0] in text(stderr), "%r stderr: %r" % (arguments, text(stderr)))
+
 
 @test
 def defaults_date_timezone_to_the_system_zone(context):
