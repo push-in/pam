@@ -17,10 +17,10 @@ final class PasswordResetTest extends TestCase
     {
         UserFactory::new()->create(['email' => 'ana@example.com']);
         $browser = $this->browser();
-        $browser->get('/forgot-password')->assertOk()->assertSee('Esqueci a senha');
+        $browser->get('/forgot-password')->assertOk()->assertSee('Forgot password');
 
         $browser->post('/forgot-password', ['email' => 'ana@example.com'])->assertRedirect('/forgot-password');
-        $browser->get('/forgot-password')->assertSee('Se houver uma conta com esse e-mail');
+        $browser->get('/forgot-password')->assertSee('If an account uses this e-mail');
         $sent = $this->notifications->sent(ResetPasswordNotification::class);
         self::assertCount(1, $sent);
         $path = (string) parse_url($sent[0]->url, PHP_URL_PATH);
@@ -47,7 +47,7 @@ final class PasswordResetTest extends TestCase
         $browser = $this->browser();
 
         $browser->post('/forgot-password', ['email' => 'nobody@example.com'])->assertRedirect('/forgot-password');
-        $browser->get('/forgot-password')->assertSee('Se houver uma conta com esse e-mail');
+        $browser->get('/forgot-password')->assertSee('If an account uses this e-mail');
         $this->notifications->assertNothingSent();
     }
 }

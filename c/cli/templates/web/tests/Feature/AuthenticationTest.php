@@ -14,8 +14,8 @@ final class AuthenticationTest extends TestCase
 
     public function test_login_screen_renders_in_both_languages(): void
     {
-        $this->get('/login')->assertOk()->assertSee('Entrar')->assertSee('name="_token"', false);
-        $this->get('/login?lang=en')->assertOk()->assertSee('Sign in');
+        $this->get('/login')->assertOk()->assertSee('<title>Sign in · Nimbus', false)->assertSee('name="_token"', false);
+        $this->get('/login?lang=pt_BR')->assertOk()->assertSee('<title>Entrar · Nimbus', false);
     }
 
     public function test_users_sign_in_and_reach_the_dashboard(): void
@@ -37,7 +37,7 @@ final class AuthenticationTest extends TestCase
         $browser->post('/login', ['email' => 'ana@example.com', 'password' => 'wrong-password'])
             ->assertRedirect('/login');
         $browser->get('/login')
-            ->assertSee('E-mail ou senha incorretos.')
+            ->assertSee('Wrong e-mail or password.')
             ->assertSee('value="ana@example.com"', false)
             ->assertDontSee('wrong-password');
         $browser->get('/dashboard')->assertRedirect('/login');
@@ -51,7 +51,7 @@ final class AuthenticationTest extends TestCase
         $browser->get('/dashboard')->assertOk();
 
         $browser->post('/logout')->assertRedirect('/login');
-        $browser->get('/login')->assertOk()->assertSee('Você saiu da sua conta.');
+        $browser->get('/login')->assertOk()->assertSee('You signed out.');
         $browser->get('/dashboard')->assertRedirect('/login');
     }
 

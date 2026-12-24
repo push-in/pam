@@ -50,7 +50,7 @@ $app->provider(new SessionServiceProvider(
 ));
 $app->provider(new TranslationServiceProvider(
     $root . '/lang',
-    getenv('APP_LOCALE') ?: 'pt_BR',
+    getenv('APP_LOCALE') ?: 'en',
     fallbackLocales: ['en'],
     supportedLocales: ['pt_BR', 'en'],
 ));
