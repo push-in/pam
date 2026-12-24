@@ -34,6 +34,22 @@ planted in `/tmp` never runs its commands as you. The registered commands of a
 ignored the same way. The Composer lookups of `pam doctor` and of the
 preload follow the same rule.
 
+When you run `pam` on a project you trust that belongs to someone else, list
+it in `PAM_TRUSTED_DIRS`: absolute paths separated by `:`, each one trusting
+the directory and everything below it, compared by physical path (symlinks
+resolved). `*` trusts every directory, like git's `safe.directory=*`. Relative
+and empty entries are ignored. `pam` reads the variable from its own
+environment only, never from the project's `pam.json`, `.env` or
+`composer.json`, so a planted project cannot vouch for itself.
+
+```bash
+# root in a container, on a checkout owned by the host user
+docker run -v "$PWD":/app -w /app -e PAM_TRUSTED_DIRS=/app my-image pam start public/index.php
+
+# www-data running the checkout the deploy user owns
+sudo -u www-data env PAM_TRUSTED_DIRS=/srv/app pam artisan queue:work
+```
+
 ## Contextual commands
 
 | Command | API/runtime | Laravel | PAM Native | Desktop |

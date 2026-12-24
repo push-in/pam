@@ -35,7 +35,9 @@ termina; os sockets dos outros workers e nós recebem pelo adapter.
    dela, nada é pré-carregado e o script carrega o próprio autoload, como no
    `php`. Se houver um `composer.json` no caminho, o Pam diz no stderr qual
    entrada recusou e por quê (`pam: not preloading the Composer autoload of
-   …`).
+   …`). Quem roda o `pam` pode confiar num diretório fora da regra pela
+   variável de ambiente `PAM_TRUSTED_DIRS` (caminhos absolutos separados por
+   `:`, ou `*`), lida só do ambiente do processo, nunca de arquivo do projeto.
 3. Os módulos do núcleo (async, I/O, streams, tasks, transporte WebSocket,
    observabilidade, HTTP e a ponte Laravel opcional) são avaliados.
 4. O entrypoint da aplicação é executado uma vez e registra closures/configuração.

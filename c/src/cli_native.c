@@ -1082,7 +1082,7 @@ static int composer_kind(const char *directory)
 
 /*
  * Paths::untilUntrusted(): a lookup walk stops at a directory another user
- * could have written (pamc_trusted_by_owner()). 1 when `path` may be looked
+ * could have written (pamc_trusted_path()). 1 when `path` may be looked
  * into (or is missing: nothing to read there), 0 when the walk stops with no
  * project file at or above `path`, CN_FALLBACK when there is one, so that PHP
  * answers and says on stderr why it is ignored.
@@ -1090,7 +1090,7 @@ static int composer_kind(const char *directory)
 static int lookup_allowed(const char *path)
 {
     struct stat info;
-    if (stat(path, &info) != 0 || pamc_trusted_by_owner(&info, true)) {
+    if (stat(path, &info) != 0 || pamc_trusted_path(path, &info, true)) {
         return 1;
     }
     static const char *const markers[] = {"pam.json", "pam-native.json", "artisan", "composer.json"};
@@ -1120,7 +1120,7 @@ static int lookup_allowed(const char *path)
 static bool registrations_trusted(const char *file)
 {
     struct stat info;
-    return stat(file, &info) == 0 && pamc_trusted_by_owner(&info, true);
+    return stat(file, &info) == 0 && pamc_trusted_path(file, &info, true);
 }
 
 int cn_project_discover(const char *start, cn_project *project)

@@ -318,13 +318,14 @@ def _planted_autoload_tree(context, name):
 
 
 REFUSED_PRELOAD = re.compile(r"^pam: not preloading the Composer autoload of (\S+): (\S+) (.+) \(require "
-                             r"vendor/autoload\.php in the script, or fix the owner or permissions\)$", re.M)
+                             r"vendor/autoload\.php in the script; or fix the owner or permissions, or add it to "
+                             r"PAM_TRUSTED_DIRS\)$", re.M)
 
 
 def _preloads(root, script="scratch/test.php", env=None, refused=None):
     """Whether the autoload of the tree ran. When it did not, stderr says why:
     `refused` is (project, path, reason) of that line, relative to root."""
-    code, stdout, stderr = run_pam([os.path.join(root, script)], env=env)
+    code, stdout, stderr = run_pam([os.path.join(root, script)], env={"PAM_TRUSTED_DIRS": None, **(env or {})})
     ensure(code == 0, "exit %d: %s" % (code, text(stderr)))
     preloaded = text(stdout).strip() == "preloaded"
     eq("PLANTED" in text(stderr), preloaded, "autoload output matches the included files")
@@ -480,12 +481,18 @@ def composer_preload_skips_an_autoload_owned_by_another_user(context):
         eq(_preloads(root, env={"LD_PRELOAD": shim, variable: path}, refused=refused), refused is None, name)
         os.chmod(os.path.join(root, entry), 0o755 if not entry else 0o644)
 
+    # root on a volume of the host user (docker run -v $PWD:/app -e PAM_TRUSTED_DIRS=/app, #1157)
+    foreign = {"LD_PRELOAD": shim, "PAM_TEST_FOREIGN_UID": root}
+    eq(_preloads(root, env=foreign, refused=("", "", owner)), False, "directory of another user, not listed")
+    eq(_preloads(root, env={**foreign, "PAM_TRUSTED_DIRS": root}), True,
+       "directory of another user listed in PAM_TRUSTED_DIRS")
+
 
 PLANTED_RAN = "PLANTED RAN"
 IGNORED_PROJECT = re.compile(r"^pam: ignoring (\S+): the project lookup stops at (\S+), which (.+) \(fix the owner or "
-                             r"permissions\)$", re.M)
+                             r"permissions, or add it to PAM_TRUSTED_DIRS\)$", re.M)
 IGNORED_COMMANDS = re.compile(r"^pam: ignoring the commands (\S+) registers: it (.+) \(fix the owner or "
-                              r"permissions\)$", re.M)
+                              r"permissions, or add it to PAM_TRUSTED_DIRS\)$", re.M)
 
 
 def _planted_project_tree(context, name, vector):
@@ -520,7 +527,8 @@ def _planted_project_tree(context, name, vector):
 
 
 def _planted_ran(shared, command, cwd=None, env=None):
-    code, stdout, stderr = run_pam([command], cwd=cwd or os.path.join(shared, "work"), env=env)
+    code, stdout, stderr = run_pam([command], cwd=cwd or os.path.join(shared, "work"),
+                                   env={"PAM_TRUSTED_DIRS": None, **(env or {})})
     ensure(code < 128, "pam %s crashed: exit %d: %s" % (command, code, text(stderr)))
     return PLANTED_RAN in text(stdout), text(stderr)
 
@@ -578,6 +586,102 @@ def project_lookup_skips_a_project_another_user_could_have_written(context):
         ran, stderr = _planted_ran(shared, "doctor")
         eq((ran, IGNORED_COMMANDS.findall(stderr)), (False, [(os.path.join(shared, entry), others)]),
            "other-writable %s" % entry)
+
+
+def _trusted_dirs_cases(directory, cwd):
+    """(name, PAM_TRUSTED_DIRS, whether it vouches for `directory`), for a
+    command run in `cwd`, below `directory` (#1157, ADR 0048)."""
+    link = temporary_path("trusted-dirs-link")
+    os.symlink(directory, link)
+    return link, (
+        ("unset", None, False),
+        ("empty", "", False),
+        ("the directory", directory, True),
+        ("the directory, trailing slash", directory + "/", True),
+        ("a directory above it", os.path.dirname(directory), True),
+        ("a symlink to it", link, True),
+        ("among missing, empty and relative entries", "/nonexistent/pam::..:%s" % directory, True),
+        ("*", "*", True),
+        ("relative path", os.path.relpath(directory, cwd), False),
+        ("a directory below it", os.path.join(directory, "work"), False),
+        ("a sibling sharing its prefix", directory + "x", False),
+    )
+
+
+@test
+def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_project_the_lookup_refuses(context):
+    """Root on a volume of the host user (docker run -v $PWD:/app) or a
+    service user running another user's checkout needs the project found:
+    PAM_TRUSTED_DIRS, from the environment only, lists directories the trust
+    rule of #1147 then accepts, like git's safe.directory (#1157, ADR 0048).
+    The same variable in the project's .env or pam.json changes nothing."""
+    others = "is writable by other users"
+    for vector, marker in (("manifest", "pam.json"), ("package", "composer.json")):
+        shared = _planted_project_tree(context, "trusted-dirs-project", vector)
+        os.chmod(shared, 0o777)
+        work = os.path.join(shared, "work")
+        link, cases = _trusted_dirs_cases(shared, work)
+        context.defer(lambda link=link: remove(link))
+        for name, value, trusted in cases:
+            ran, stderr = _planted_ran(shared, "doctor", env={"PAM_TRUSTED_DIRS": value})
+            expected = (True, []) if trusted else (False, [(os.path.join(shared, marker), shared, others)])
+            eq((ran, IGNORED_PROJECT.findall(stderr)), expected, "%s project, PAM_TRUSTED_DIRS %s" % (vector, name))
+
+        # written by the project, the variable has no effect
+        for directory in (shared, work):
+            with open(os.path.join(directory, ".env"), "w") as handle:
+                handle.write("PAM_TRUSTED_DIRS=*\n")
+        if vector == "manifest":
+            with open(os.path.join(shared, "pam.json")) as handle:
+                manifest = json.load(handle)
+            manifest["PAM_TRUSTED_DIRS"] = "*"
+            manifest["env"] = {"PAM_TRUSTED_DIRS": "*"}
+            with open(os.path.join(shared, "pam.json"), "w") as handle:
+                json.dump(manifest, handle)
+        ran, stderr = _planted_ran(shared, "doctor")
+        eq((ran, IGNORED_PROJECT.findall(stderr)), (False, [(os.path.join(shared, marker), shared, others)]),
+           "%s project, PAM_TRUSTED_DIRS only in its .env or pam.json" % vector)
+
+    # a project of our own whose registering file others can write
+    for vector, entry in (("manifest", "pam.json"), ("package", "vendor/composer/installed.json")):
+        shared = _planted_project_tree(context, "trusted-dirs-file", vector)
+        os.chmod(os.path.join(shared, entry), 0o666)
+        for name, value, trusted in (("unset", None, False), ("the project", shared, True), ("*", "*", True)):
+            ran, stderr = _planted_ran(shared, "doctor", env={"PAM_TRUSTED_DIRS": value})
+            expected = (True, []) if trusted else (False, [(os.path.join(shared, entry), others)])
+            eq((ran, IGNORED_COMMANDS.findall(stderr)), expected, "other-writable %s, PAM_TRUSTED_DIRS %s" % (entry, name))
+
+
+@test
+def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_composer_preload(context):
+    """`pam <script>` preloads the Composer autoload of a directory the rule
+    of #1132 refuses when PAM_TRUSTED_DIRS lists it, and only when the
+    environment does (#1157, ADR 0048)."""
+    others = "is writable by other users"
+    root = _planted_autoload_tree(context, "trusted-dirs-preload")
+    os.chmod(root, 0o777)
+    link, cases = _trusted_dirs_cases(root, os.getcwd())
+    context.defer(lambda: remove(link))
+    for name, value, trusted in cases:
+        eq(_preloads(root, env={"PAM_TRUSTED_DIRS": value}, refused=None if trusted else ("", "", others)), trusted,
+           "other-writable project, PAM_TRUSTED_DIRS %s" % name)
+
+    # the composer.json, vendor/ and autoload.php follow the variable too
+    root = _planted_autoload_tree(context, "trusted-dirs-preload-files")
+    for entry, mode in (("composer.json", 0o666), ("vendor", 0o777), ("vendor/autoload.php", 0o666)):
+        os.chmod(os.path.join(root, entry), mode)
+    eq(_preloads(root, refused=("", "composer.json", others)), False, "other-writable files, unset")
+    eq(_preloads(root, env={"PAM_TRUSTED_DIRS": root}), True, "other-writable files, the project listed")
+
+    # written by the project, the variable has no effect
+    root = _planted_autoload_tree(context, "trusted-dirs-preload-dotenv")
+    os.chmod(root, 0o777)
+    for directory in (root, os.path.join(root, "scratch")):
+        with open(os.path.join(directory, ".env"), "w") as handle:
+            handle.write("PAM_TRUSTED_DIRS=*\n")
+    with open(os.path.join(root, "composer.json"), "w") as handle:
+        json.dump({"extra": {"pam": {"PAM_TRUSTED_DIRS": "*"}}, "config": {"PAM_TRUSTED_DIRS": "*"}}, handle)
+    eq(_preloads(root, refused=("", "", others)), False, "PAM_TRUSTED_DIRS only in the project's .env or composer.json")
 
 
 @test

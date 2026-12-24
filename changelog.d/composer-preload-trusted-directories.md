@@ -15,5 +15,9 @@
   by a group the process is not in, or by everyone (`chmod 777`). A script that
   relies on the preload, like the `pam init` templates, then fails with a class
   not found. Give the project to the user that runs it (or to root), remove the
-  extra write permission (`chmod o-w`), or `require __DIR__.'/vendor/autoload.php'`
-  in the script, as with `php`.
+  extra write permission (`chmod o-w`), `require __DIR__.'/vendor/autoload.php'`
+  in the script, as with `php`, or list the directory in the new
+  `PAM_TRUSTED_DIRS` environment variable (absolute paths separated by `:`, `*`
+  for all, like git's `safe.directory`): `docker run -e PAM_TRUSTED_DIRS=/app …`,
+  or `sudo -u www-data env PAM_TRUSTED_DIRS=/srv/app pam start …`. `pam` reads it
+  from its own environment only, never from a file of the project.

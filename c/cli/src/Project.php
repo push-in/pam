@@ -245,7 +245,7 @@ final class Project
         if ($reason === null) {
             return true;
         }
-        Paths::warnOnce("pam: ignoring the commands {$file} registers: it {$reason} (fix the owner or permissions)\n");
+        Paths::warnOnce("pam: ignoring the commands {$file} registers: it {$reason} (fix the owner or permissions, or add it to PAM_TRUSTED_DIRS)\n");
         return false;
     }
 

@@ -350,7 +350,7 @@ static void report_untrusted(const char *project, const char *path, const struct
     char line[2 * PATH_MAX + 256];
     int length = snprintf(line, sizeof line,
                           "pam: not preloading the Composer autoload of %s: %s %s (require vendor/autoload.php in the "
-                          "script, or fix the owner or permissions)\n",
+                          "script; or fix the owner or permissions, or add it to PAM_TRUSTED_DIRS)\n",
                           project[0] == '\0' ? "/" : project, path[0] == '\0' ? "/" : path, reason);
     if (length > 0) {
         /* one write: workers starting together do not interleave their lines */
@@ -383,7 +383,7 @@ static void report_stopped_walk(const char *directory, const struct stat *info)
 }
 
 /*
- * The autoload file and every directory above it pass pamc_trusted_by_owner(),
+ * The autoload file and every directory above it pass pamc_trusted_path(),
  * followed through symlinks, up to the first one that holds the project
  * `directory` as well: whoever can rename that one or its parents swaps the
  * script too.
@@ -397,7 +397,7 @@ static bool trusted_autoload(const char *directory, const char *autoload, bool r
         stat(resolved, &info) != 0 || !S_ISREG(info.st_mode)) {
         return false;
     }
-    if (!pamc_trusted_by_owner(&info, true)) {
+    if (!pamc_trusted_path(resolved, &info, true)) {
         if (report) {
             report_untrusted(directory, resolved, &info);
         }
@@ -414,7 +414,7 @@ static bool trusted_autoload(const char *directory, const char *autoload, bool r
         if (stat(resolved, &info) != 0) {
             return false;
         }
-        if (!pamc_trusted_by_owner(&info, false)) {
+        if (!pamc_trusted_path(resolved, &info, false)) {
             if (report) {
                 report_untrusted(directory, resolved, &info);
             }
@@ -427,7 +427,7 @@ static bool trusted_autoload(const char *directory, const char *autoload, bool r
 /*
  * Nearest composer.json above the script whose vendor/autoload.php exists.
  * The walk stops at the first directory someone else could have written
- * (pamc_trusted_by_owner(), owner_trust.h): a script under /tmp, /var/tmp, /dev/shm or a shared
+ * (pamc_trusted_path(), owner_trust.h): a script under /tmp, /var/tmp, /dev/shm or a shared
  * checkout never runs an autoload another user planted above it. An autoload
  * found there but not trusted, or a composer.json not trusted, is not
  * preloaded either; the script still requires its own. `report` says why on
@@ -450,7 +450,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
         if (stat(directory[0] == '\0' ? "/" : directory, &info) != 0 || !S_ISDIR(info.st_mode)) {
             return false;
         }
-        if (!pamc_trusted_by_owner(&info, true)) {
+        if (!pamc_trusted_path(directory, &info, true)) {
             if (report) {
                 report_stopped_walk(directory, &info);
             }
@@ -466,7 +466,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
                 return false;
             }
             bool examined = fstat(fileno(file), &info) == 0;
-            if (!examined || !pamc_trusted_by_owner(&info, true)) {
+            if (!examined || !pamc_trusted_path(manifest, &info, true)) {
                 if (examined && report) {
                     report_untrusted(directory, manifest, &info);
                 }

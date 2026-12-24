@@ -109,7 +109,8 @@ final class Paths
      * someone other than us or root, writable by others, or by a group not
      * ours), or null. Group write of our own group is fine: with the user
      * private groups of Debian and Ubuntu (umask 002) every project directory
-     * has it.
+     * has it. A path listed in PAM_TRUSTED_DIRS (trustedDirListed()) is
+     * trusted whatever its owner and mode.
      */
     public static function untrustedBecause(string $path): ?string
     {
@@ -120,16 +121,49 @@ final class Paths
         if ($info === false) {
             return null;
         }
+        $reason = null;
         if ($info['uid'] !== posix_geteuid() && $info['uid'] !== 0) {
-            return "is owned by uid {$info['uid']}, not by you or root";
+            $reason = "is owned by uid {$info['uid']}, not by you or root";
+        } elseif (($info['mode'] & 0o002) !== 0) {
+            $reason = 'is writable by other users';
+        } elseif (($info['mode'] & 0o020) !== 0 && $info['gid'] !== posix_getegid()) {
+            $reason = "is writable by group {$info['gid']}, not yours";
         }
-        if (($info['mode'] & 0o002) !== 0) {
-            return 'is writable by other users';
+        return $reason !== null && self::trustedDirListed($path) ? null : $reason;
+    }
+
+    /**
+     * Whether $path is, or is below, a directory listed in PAM_TRUSTED_DIRS:
+     * absolute paths separated by ':', compared by their physical path
+     * (realpath), or `*` for every path, as git's safe.directory=*. Relative,
+     * empty and missing entries are ignored. Read from the environment of the
+     * process only, never from a file of the project, so whoever runs pam
+     * decides it (pamc_trusted_dir_listed() in c/src/owner_trust.h, ADR 0048).
+     */
+    public static function trustedDirListed(string $path): bool
+    {
+        $list = getenv('PAM_TRUSTED_DIRS');
+        if (!is_string($list) || $list === '') {
+            return false;
         }
-        if (($info['mode'] & 0o020) !== 0 && $info['gid'] !== posix_getegid()) {
-            return "is writable by group {$info['gid']}, not yours";
+        $physical = null;
+        foreach (explode(':', $list) as $entry) {
+            if ($entry === '*') {
+                return true;
+            }
+            if (!str_starts_with($entry, '/')) {
+                continue;
+            }
+            $physical ??= realpath($path === '' ? '/' : $path);
+            if ($physical === false) {
+                return false;
+            }
+            $listed = realpath($entry);
+            if ($listed !== false && ($physical === $listed || $listed === '/' || str_starts_with($physical, "{$listed}/"))) {
+                return true;
+            }
         }
-        return null;
+        return false;
     }
 
     /** One line on stderr, for a warning that must not end the command. */
@@ -165,7 +199,7 @@ final class Paths
             foreach (['pam.json', 'pam-native.json', 'artisan', 'composer.json'] as $marker) {
                 if (is_file(self::join($candidate, $marker))) {
                     self::warnOnce(sprintf(
-                        "pam: ignoring %s: the project lookup stops at %s, which %s (fix the owner or permissions)\n",
+                        "pam: ignoring %s: the project lookup stops at %s, which %s (fix the owner or permissions, or add it to PAM_TRUSTED_DIRS)\n",
                         self::join($candidate, $marker),
                         $directory === '' ? '/' : $directory,
                         $reason,

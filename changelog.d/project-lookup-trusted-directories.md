@@ -12,8 +12,14 @@
   directory of their own under `/tmp` with no project file.
   **Changes for users:** a project outside the rule is no longer found, and
   `pam` says why on stderr, for instance
-  `pam: ignoring /srv/app/pam.json: the project lookup stops at /srv/app, which is owned by uid 1001, not by you or root (fix the owner or permissions)`.
+  `pam: ignoring /srv/app/pam.json: the project lookup stops at /srv/app, which is owned by uid 1001, not by you or root (fix the owner or permissions, or add it to PAM_TRUSTED_DIRS)`.
   The same cases as the preload apply: a service user running another user's
   checkout, root on a volume owned by the host user (`docker run -v $PWD:/app`),
   and projects writable by a foreign group or by everyone. Give the project to
-  the user that runs `pam` (or to root) or remove the extra write permission.
+  the user that runs `pam` (or to root), remove the extra write permission, or
+  list the directory in the new `PAM_TRUSTED_DIRS` environment variable
+  (absolute paths separated by `:`, `*` for all, like git's `safe.directory`):
+  `docker run -e PAM_TRUSTED_DIRS=/app …`, or
+  `sudo -u www-data env PAM_TRUSTED_DIRS=/srv/app pam …`. `pam` reads it from
+  its own environment only, never from the project's `pam.json`, `.env` or
+  `composer.json`.
