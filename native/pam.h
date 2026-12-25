@@ -107,6 +107,12 @@ int pam_php_resume_http(
     size_t *output_length
 );
 int pam_php_cancel_http(const char *request_id, size_t request_id_length);
+/*
+ * The HTTP request ended (answered, failed or cancelled): restores the INI
+ * directives it changed, unless another running request changed them too
+ * (the last of them restores them). Never runs PHP code.
+ */
+void pam_php_end_http(const char *request_id, size_t request_id_length);
 int pam_php_engine_bailed_out(void);
 /*
  * Called by the request watchdog, on its own thread, when PHP keeps the loop
