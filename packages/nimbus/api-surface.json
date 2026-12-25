@@ -9259,6 +9259,19 @@
             "parent": null,
             "interfaces": [],
             "constants": {
+                "CODE_NAMES": [
+                    "otp",
+                    "pin",
+                    "otpcode",
+                    "pincode",
+                    "passcode",
+                    "smscode",
+                    "verificationcode",
+                    "resetcode",
+                    "onetimecode",
+                    "twofactorcode",
+                    "recoverycode"
+                ],
                 "SECRETS": [
                     "password",
                     "password_hash",
@@ -9291,7 +9304,21 @@
                     "encryptionkey",
                     "hmackey",
                     "accesskey",
-                    "recoverycode"
+                    "recoverycode",
+                    "passcode",
+                    "pincode",
+                    "pinhash",
+                    "verificationcode",
+                    "resetcode",
+                    "onetimecode",
+                    "twofactorcode",
+                    "smscode",
+                    "privkey",
+                    "mnemonic",
+                    "seedphrase"
+                ],
+                "SECRET_NAME_WORDS": [
+                    "otp"
                 ]
             },
             "properties": [],
@@ -9351,6 +9378,24 @@
                     ]
                 },
                 "isSecret": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "bool",
+                    "parameters": [
+                        {
+                            "name": "name",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "isSecretCodeName": {
                     "static": true,
                     "final": false,
                     "abstract": false,

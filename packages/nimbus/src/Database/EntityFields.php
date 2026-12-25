@@ -47,6 +47,27 @@ final class EntityFields
         'password', 'passwd', 'pwd', 'secret', 'token', 'apikey', 'privatekey', 'credential',
         'authorization', 'cookie', 'session', 'jwt', 'csrf', 'xsrf', 'dsn',
         'signingkey', 'encryptionkey', 'hmackey', 'accesskey', 'recoverycode',
+        'passcode', 'pincode', 'pinhash', 'verificationcode', 'resetcode', 'onetimecode',
+        'twofactorcode', 'smscode', 'privkey', 'mnemonic', 'seedphrase',
+    ];
+
+    /**
+     * Words that mark a name as holding a credential wherever they stand in it (`otp`,
+     * `otpHash`, `sms_otp`). They only match as a whole word (see words()): as a part, `otp`
+     * is inside `footprint` and `screenshotPath`.
+     */
+    public const array SECRET_NAME_WORDS = ['otp'];
+
+    /**
+     * Names of a code that is often a number, compared with the last words of a name joined
+     * (`otp`, `smsOtp`, `walletPin`, `pin_code`, `email_verification_code`): a field named so
+     * holds a credential even as an integer, so callers mask a number there too. `pin` only
+     * counts as the last word: `pinColor` is no secret, and as a part `pin` is inside
+     * `shipping` and `opinion`.
+     */
+    public const array CODE_NAMES = [
+        'otp', 'pin', 'otpcode', 'pincode', 'passcode', 'smscode', 'verificationcode', 'resetcode',
+        'onetimecode', 'twofactorcode', 'recoverycode',
     ];
 
     /** @var array<string, true>|null SECRETS, normalized. */
@@ -65,7 +86,10 @@ final class EntityFields
         return isset(self::$secrets[self::normalize($name)]);
     }
 
-    /** Whether a property, column or key name contains one of SECRET_NAME_PARTS, in any spelling. */
+    /**
+     * Whether a property, column or key name contains one of SECRET_NAME_PARTS or a word of
+     * SECRET_NAME_WORDS, or names a code (isSecretCodeName()), in any spelling.
+     */
     public static function isSecretName(string $name): bool
     {
         $normalized = self::normalize($name);
@@ -74,7 +98,37 @@ final class EntityFields
                 return true;
             }
         }
+        return array_intersect(self::words($name), self::SECRET_NAME_WORDS) !== []
+            || self::isSecretCodeName($name);
+    }
+
+    /**
+     * Whether the last words of a name, joined, are one of CODE_NAMES (`otpCode`, `sms_otp`,
+     * `userPin`, `EMAIL-VERIFICATION-CODE`): a code that a number can hold. Not `otpAttempts`
+     * or `pinColor`, whose value says nothing of the code.
+     */
+    public static function isSecretCodeName(string $name): bool
+    {
+        $words = self::words($name);
+        for ($i = count($words) - 1; $i >= 0; $i--) {
+            if (in_array(implode('', array_slice($words, $i)), self::CODE_NAMES, true)) {
+                return true;
+            }
+        }
         return false;
+    }
+
+    /**
+     * The words of a name, lowercase: split at `_`, `-`, `.`, spaces and the case changes of
+     * camelCase (`smsOTPCode` gives `sms`, `otp`, `code`).
+     *
+     * @return list<string>
+     */
+    private static function words(string $name): array
+    {
+        $spaced = (string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/', ' ', $name);
+        $words = preg_split('/[\s_.\-]+/', strtolower($spaced), -1, PREG_SPLIT_NO_EMPTY);
+        return $words === false ? [] : $words;
     }
 
     /**

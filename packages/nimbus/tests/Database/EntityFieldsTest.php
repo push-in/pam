@@ -50,6 +50,44 @@ final class EntityFieldsTest extends TestCase
         }
     }
 
+    /**
+     * #1180: one-time codes, PINs and wallet keys. `otp` only matches as a whole word and `pin`
+     * only as the last word (or in `pin_code`/`pin_hash`), so `footprint`, `screenshotPath`,
+     * `shipping`, `opinion` and `pinColor` stay plain names.
+     */
+    public function testCodePinAndWalletKeyNamesAreSecretNames(): void
+    {
+        foreach (['passcode', 'pinHash', 'pin_code', 'otp', 'otpCode', 'OTP_CODE', 'smsOTPCode', 'otp-hash', 'sms_otp',
+            'smsCode', 'verificationCode', 'email_verification_code', 'resetCode', 'oneTimeCode', 'twoFactorCode',
+            'privKey', 'mnemonic', 'seedPhrase', 'pin', 'walletPin', 'otpAttempts'] as $name) {
+            self::assertTrue(EntityFields::isSecretName($name), $name);
+        }
+        foreach (['footprint', 'screenshotPath', 'hotplug', 'shipping', 'opinion', 'mapping', 'pinColor', 'pinned', 'spin',
+            'barcode', 'postcode', 'zip_code'] as $name) {
+            self::assertFalse(EntityFields::isSecretName($name), $name);
+        }
+    }
+
+    /** A name whose last words name a code holds the code even as a number; a counter does not. */
+    public function testACodeNameEndsWithTheCode(): void
+    {
+        foreach (EntityFields::CODE_NAMES as $code) {
+            self::assertTrue(EntityFields::isSecretCodeName($code), $code);
+            self::assertTrue(EntityFields::isSecretName($code), $code);
+        }
+        foreach (['otp', 'smsOtp', 'otp_code', 'OTPCode', 'walletPin', 'user-pin', 'passCode', 'email_verification_code',
+            'twoFactorCode', 'recovery_code'] as $name) {
+            self::assertTrue(EntityFields::isSecretCodeName($name), $name);
+        }
+        foreach (['otpAttempts', 'otp_expires_at', 'pinColor', 'pinHash', 'passcodeLength', 'code', 'barcode', 'spin',
+            'apiToken'] as $name) {
+            self::assertFalse(EntityFields::isSecretCodeName($name), $name);
+        }
+        self::assertTrue(EntityFields::isSecretCodeName('email_verification-code'));
+        self::assertFalse(EntityFields::isSecretCodeName('user.pin2'));
+        self::assertFalse(EntityFields::isSecretName('__'));
+    }
+
     public function testAFieldIsASecretByItsPropertyOrItsColumn(): void
     {
         self::assertTrue(EntityFields::isSecretField('apiToken'));
