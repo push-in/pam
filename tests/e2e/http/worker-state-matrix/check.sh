@@ -1,0 +1,18 @@
+# The oracle: under `php -S`, one PHP request per HTTP request, every probe
+# but the `process` ones reads its boot value again. It needs a PHP CLI with
+# the probes' extensions; without one it is skipped.
+php=${PAM_E2E_ORACLE_PHP:-$(command -v php || true)}
+if [ -z "$php" ] || ! "$php" -r 'exit(PHP_VERSION_ID >= 80400 && extension_loaded("mbstring") ? 0 : 1);' 2>/dev/null; then
+    echo "oracle skipped: no PHP 8.4+ CLI with mbstring"
+    exit 0
+fi
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+mkdir -p oracle-state
+MATRIX_DIR="$PWD/oracle-state" "$php" -S "127.0.0.1:$port" oracle.php > oracle.log 2>&1 &
+oracle=$!
+trap 'kill "$oracle" 2>/dev/null' EXIT
+for _ in $(seq 1 100); do
+    curl -s -o /dev/null "http://127.0.0.1:$port/probes" && break
+    sleep 0.1
+done
+python3 -I -B matrix.py 127.0.0.1 "$port" --oracle
