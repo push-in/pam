@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -481,6 +482,77 @@ static void test_dispatch_threads(void)
            items, samples, missed, max_extra);
 }
 
+static pthread_mutex_t real_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t real_cond = PTHREAD_COND_INITIALIZER;
+static bool real_release;
+static atomic_bool real_spinning;
+
+static void *real_parked_thread(void *unused)
+{
+    (void) unused;
+    pthread_mutex_lock(&real_lock);
+    while (!real_release) {
+        pthread_cond_wait(&real_cond, &real_lock);
+    }
+    pthread_mutex_unlock(&real_lock);
+    return NULL;
+}
+
+static void *real_running_thread(void *unused)
+{
+    (void) unused;
+    while (atomic_load(&real_spinning)) {
+    }
+    return NULL;
+}
+
+/* Threads that are not libdispatch workers still count, with workers
+ * starting, running and parking around them (#1093): one parked in
+ * pthread_cond_wait (neither in __workq_kernreturn nor draining a queue) and
+ * one running. Counting them as workers would let the zygote fork(2) with a
+ * live thread. Each zygote_threads() call reads up to 41 times over 200 ms
+ * and stops at the first Threads: 1, so one read that hides both threads
+ * fails the test. */
+static void test_real_threads_count(void)
+{
+    puts("real threads count");
+    pthread_t parked, running;
+    atomic_store(&real_spinning, true);
+    CHECK(pthread_create(&parked, NULL, real_parked_thread, NULL) == 0);
+    CHECK(pthread_create(&running, NULL, real_running_thread, NULL) == 0);
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    dispatch_group_t group = dispatch_group_create();
+    int samples = 0, hidden = 0;
+    long fewest = -1;
+    for (int round = 0; round < 10; round++) {
+        for (long i = 0; i < 2 * cpus; i++) {
+            dispatch_group_async_f(group, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), (void *) (intptr_t) 20000, spin);
+        }
+        dispatch_group_async_f(group, dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), (void *) (intptr_t) 500, spin);
+        long threads = zygote_threads();
+        samples++;
+        hidden += threads < 3;
+        fewest = fewest < 0 || threads < fewest ? threads : fewest;
+        if (threads < 3) {
+            fprintf(stderr, "  round %d: Threads: %ld with 2 real threads alive\n", round, threads);
+        }
+    }
+    CHECK(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC)) == 0);
+    CHECK(hidden == 0);
+    long settled = zygote_threads();
+    CHECK(settled == 3);
+    atomic_store(&real_spinning, false);
+    CHECK(pthread_join(running, NULL) == 0);
+    pthread_mutex_lock(&real_lock);
+    real_release = true;
+    pthread_cond_broadcast(&real_cond);
+    pthread_mutex_unlock(&real_lock);
+    CHECK(pthread_join(parked, NULL) == 0);
+    CHECK(zygote_threads() == 1);
+    printf("  %d samples under load with 2 real threads: Threads: %ld or more; %ld once the workers idle\n", samples,
+           fewest, settled);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -493,6 +565,7 @@ int main(void)
     test_proc();
     test_pdeathsig();
     test_dispatch_threads();
+    test_real_threads_count();
     if (failures != 0) {
         fprintf(stderr, "darwin compat: %d failure(s)\n", failures);
         return 1;
