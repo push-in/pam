@@ -65,7 +65,8 @@ uint64_t pamc_now_ms(void);
 uint64_t pamc_clock_update(void);
 /*
  * Refreshes the cached clock and returns the first millisecond at which a
- * timer armed now has waited at least `micros` (UINT64_MAX on overflow).
+ * timer armed now has waited at least `micros` (UINT64_MAX on overflow;
+ * the current millisecond for 0, which is already due).
  * For delays measured from a point outside the loop (PHP that ran since the
  * last iteration): pamc_now_ms() + delay would fire early by the time spent.
  */

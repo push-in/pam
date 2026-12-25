@@ -39,6 +39,9 @@ uint64_t pamc_clock_after_us(uint64_t micros)
     struct timespec ts;
     clock_read(&ts);
     uint64_t now_ns = (uint64_t) ts.tv_sec * 1000000000u + (uint64_t) ts.tv_nsec;
+    if (micros == 0) {
+        return now_ms; /* no wait: due now (rounding up would add up to 1 ms) */
+    }
     if (micros > (UINT64_MAX - now_ns - 999999u) / 1000u) {
         return UINT64_MAX;
     }
