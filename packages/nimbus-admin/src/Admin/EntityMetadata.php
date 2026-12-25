@@ -18,7 +18,8 @@ use Nimbus\Validation\ValidationRule;
  * spelling: `apiToken`, `api_token`) is a hidden `password` field, whatever its column type.
  * Any other field with a secret name (`EntityFields::isSecretName()`, the rule of nimbus-audit
  * too: `accessToken`, `client_secret`, `smtpPassword`) is hidden too, unless it holds a number,
- * a boolean, a date or a time. It keeps the widget of its column (a `text` column a textarea, a
+ * a boolean, a date or a time; a number named as a code (`otpCode`, `pin`,
+ * `EntityFields::isSecretCodeName()`) is hidden as well. It keeps the widget of its column (a `text` column a textarea, a
  * `json` one the JSON editor, an `enum` a select), so a resource's `fields()` that shows it
  * again round-trips its value; only a plain string column is a `password` input.
  */
@@ -127,8 +128,12 @@ final readonly class EntityMetadata
         // string column is a `password` input; the others keep their column's widget: shown
         // again by a resource, a `password` input would come back empty and the save would
         // write NULL over the value.
-        $passwordLike = !in_array($base, [...$integers, ...$decimals, ...$booleans, 'date', ...$datetimes, 'time'], true)
-            && (EntityFields::isSecretName($name) || EntityFields::isSecretName($column));
+        // A number named as a code (otpCode, pin, verification_code) is the code itself: hidden
+        // too, with its number widget.
+        $passwordLike = (!in_array($base, [...$integers, ...$decimals, ...$booleans, 'date', ...$datetimes, 'time'], true)
+            && (EntityFields::isSecretName($name) || EntityFields::isSecretName($column)))
+            || (in_array($base, [...$integers, ...$decimals], true)
+                && (EntityFields::isSecretCodeName($name) || EntityFields::isSecretCodeName($column)));
         $field = match (true) {
             // A credential is never shown or edited, whatever the column type (text, json...).
             EntityFields::isSecret($name) || EntityFields::isSecret($column) => new AdminField($name, 'password'),

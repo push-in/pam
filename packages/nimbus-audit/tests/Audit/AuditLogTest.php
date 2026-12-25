@@ -532,6 +532,88 @@ final class AuditLogTest extends TestCase
     }
 
     /** #518: nesting deeper than masking follows (or than PHP decodes) hides nothing. */
+    /**
+     * #1180: names of one-time codes, PINs and wallet keys are secret names too, and a field
+     * named as a code (`otpCode`, `smsCode`, `walletPin`) masks a number as well, when recorded
+     * and when scrubbed, also with an `int` property. Counters and names that only contain the
+     * letters (`otpAttempts`, `pinColor`, `footprint`, `shipping`) stay readable.
+     */
+    public function testCodeAndPinNamesAreMaskedEvenAsNumbers(): void
+    {
+        $log = $this->log();
+        $credential = new AuditedCredential();
+        $credential->id = 12;
+        $values = static fn (string $round, int $code): array => [
+            'passcode' => "PASSCODE-{$round}",
+            'pinHash' => "PINHASH-{$round}",
+            'pin_code' => "PINCODE-{$round}",
+            'otpCode' => $code,
+            'smsCode' => $code + 1,
+            'walletPin' => $code + 2,
+            'verificationCode' => "VERIFY-{$round}",
+            'emailVerificationCode' => "EMAILVERIFY-{$round}",
+            'resetCode' => "RESET-{$round}",
+            'twoFactorCode' => "TWOFACTOR-{$round}",
+            'privKey' => "PRIVKEY-{$round}",
+            'mnemonic' => "MNEMONIC-{$round}",
+            'seedPhrase' => "SEED-{$round}",
+            'otpHash' => "OTPHASH-{$round}",
+            'settings' => ['otp' => $code + 3, 'otpTtl' => 300, 'sms' => ['verification_code' => $code + 4]],
+            'otpAttempts' => 2,
+            'pinColor' => 'red',
+            'footprint' => 'small',
+            'shipping' => 'express',
+            'title' => 'Login',
+        ];
+        $recorded = $log->recordChange(new EntityChange(
+            EntityChangeType::Created,
+            'audited_credential',
+            $credential,
+            [],
+            ['id' => 12, ...$values('RECORD', 811_111)],
+        ));
+        self::assertIsInt($recorded);
+        $expected = [
+            'passcode' => '***',
+            'pinHash' => '***',
+            'pin_code' => '***',
+            'otpCode' => '***',
+            'smsCode' => '***',
+            'walletPin' => '***',
+            'verificationCode' => '***',
+            'emailVerificationCode' => '***',
+            'resetCode' => '***',
+            'twoFactorCode' => '***',
+            'privKey' => '***',
+            'mnemonic' => '***',
+            'seedPhrase' => '***',
+            'otpHash' => '***',
+            'settings' => '{"otp":"***","otpTtl":300,"sms":{"verification_code":"***"}}',
+            'otpAttempts' => 2,
+            'pinColor' => 'red',
+            'footprint' => 'small',
+            'shipping' => 'express',
+            'title' => 'Login',
+        ];
+        self::assertSame(['attributes' => ['id' => 12, ...$expected]], $this->properties()[$recorded]);
+
+        // Written by an earlier release: the codes in clear, `otpCode` an `int` property.
+        $legacy = $log->write('default', 'updated', 'audited_credential updated', 'audited_credential', '12', [
+            'old' => ['settings' => '{"otp":922223,"otpTtl":300,"sms":{"verification_code":922224}}']
+                + $values('LEGACY', 922_220),
+            'attributes' => ['otpCode' => 922_225, 'otpAttempts' => 3],
+        ], null);
+
+        self::assertSame(['changed' => 1, 'scanned' => 2], $log->scrub());
+        $after = $this->properties();
+        self::assertSame(['attributes' => ['id' => 12, ...$expected]], $after[$recorded], 'Scrub leaves the entry recorded now as it is.');
+        self::assertSame(['old' => ['settings' => $expected['settings']] + $expected, 'attributes' => ['otpCode' => '***', 'otpAttempts' => 3]], $after[$legacy]);
+        $json = json_encode($after, JSON_THROW_ON_ERROR);
+        self::assertDoesNotMatchRegularExpression('/[A-Z]+-(RECORD|LEGACY)/', $json);
+        self::assertDoesNotMatchRegularExpression('/8111\d\d|9222\d\d/', $json);
+        self::assertSame(['changed' => 0, 'scanned' => 2], $log->scrub(), 'Scrubbing again changes nothing.');
+    }
+
     public function testDeeplyNestedSecretsAreMaskedWhole(): void
     {
         $log = $this->log();
@@ -975,6 +1057,10 @@ class AuditedCredential
     public ?StringableDate $passwordRotatedAt = null;
 
     public (\DateTimeInterface&\Stringable)|null $passwordExpiresAt = null;
+
+    public ?int $otpCode = null;
+
+    public ?int $otpAttempts = null;
 }
 
 final class PepperSecret implements \Stringable

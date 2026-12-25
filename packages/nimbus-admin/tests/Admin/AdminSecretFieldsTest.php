@@ -247,6 +247,42 @@ final class AdminSecretFieldsTest extends TestCase
     }
 
     /**
+     * #1180: names of one-time codes and PINs are hidden like the audit log masks them, and a
+     * number column named as a code (`otp_code`, `pin`, `verification_code`) is hidden too,
+     * with its number widget. Counters and names that only contain the letters stay shown.
+     */
+    public function testCodeAndPinNamesAreHiddenEvenAsNumbers(): void
+    {
+        $field = new \ReflectionMethod(EntityMetadata::class, 'field');
+        $text = new \ReflectionProperty(SecretNameProbe::class, 'value');
+        $number = new \ReflectionProperty(SecretNameProbe::class, 'number');
+        foreach (['passcode', 'pin_hash', 'pin_code', 'otp', 'otp_hash', 'sms_otp', 'verification_code', 'reset_code',
+            'two_factor_code', 'priv_key', 'mnemonic', 'seed_phrase', 'wallet_pin'] as $column) {
+            $admin = $field->invoke(null, $text, $column, false, null);
+            self::assertInstanceOf(AdminField::class, $admin);
+            self::assertSame('password', $admin->type, $column);
+            self::assertFalse($admin->onList || $admin->onForm, $column);
+        }
+        foreach (['otp', 'otp_code', 'sms_code', 'pin', 'wallet_pin', 'verification_code'] as $column) {
+            $admin = $field->invoke(null, $number, $column, false, 'int');
+            self::assertInstanceOf(AdminField::class, $admin);
+            self::assertSame('number', $admin->type, $column);
+            self::assertFalse($admin->onList || $admin->onForm || $admin->searchable || $admin->filterable, $column);
+        }
+        foreach (['otp_attempts', 'pin_count'] as $column) {
+            $admin = $field->invoke(null, $number, $column, false, 'int');
+            self::assertInstanceOf(AdminField::class, $admin);
+            self::assertTrue($admin->onList && $admin->onForm, $column);
+        }
+        foreach (['pin_color', 'shipping', 'opinion', 'footprint', 'screenshot_path', 'barcode'] as $column) {
+            $admin = $field->invoke(null, $text, $column, false, null);
+            self::assertInstanceOf(AdminField::class, $admin);
+            self::assertSame('text', $admin->type, $column);
+            self::assertTrue($admin->onForm, $column);
+        }
+    }
+
+    /**
      * A resource that shows the `password*` fields again gets their values in the form, and
      * saving the form as the browser sends it, with only the e-mail changed, changes no other
      * column. A `password` input is rendered empty: left blank, it keeps the value.
@@ -554,6 +590,8 @@ final class ExposedAccountAdmin extends AdminResource
 final class SecretNameProbe
 {
     public ?string $value = null;
+
+    public ?int $number = null;
 }
 
 /** A resource that shows the `password*` fields again, as the docs describe. */
