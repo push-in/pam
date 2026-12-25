@@ -133,7 +133,7 @@ final readonly class EntityMetadata
         $passwordLike = (!in_array($base, [...$integers, ...$decimals, ...$booleans, 'date', ...$datetimes, 'time'], true)
             && (EntityFields::isSecretName($name) || EntityFields::isSecretName($column)))
             || (in_array($base, [...$integers, ...$decimals], true)
-                && (EntityFields::isSecretCodeName($name) || EntityFields::isSecretCodeName($column)));
+                && (self::isSecretCodeName($name) || self::isSecretCodeName($column)));
         $field = match (true) {
             // A credential is never shown or edited, whatever the column type (text, json...).
             EntityFields::isSecret($name) || EntityFields::isSecret($column) => new AdminField($name, 'password'),
@@ -173,5 +173,16 @@ final readonly class EntityMetadata
             }
         }
         return $field;
+    }
+
+    /**
+     * EntityFields::isSecretCodeName(), new in the pushinbr/nimbus release after 0.8.21. With an
+     * older core no number counts as a code (the field keeps its widget), as before; the release
+     * that ships the method raises this package's floor and calls it directly.
+     */
+    private static function isSecretCodeName(string $name): bool
+    {
+        // @phpstan-ignore function.alreadyNarrowedType (true with the monorepo core, false with 0.8.21)
+        return method_exists(EntityFields::class, 'isSecretCodeName') && EntityFields::isSecretCodeName($name);
     }
 }

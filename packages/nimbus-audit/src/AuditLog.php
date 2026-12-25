@@ -489,14 +489,25 @@ final class AuditLog
     private static function secretNumber(string $field, array $columns, mixed $value): bool
     {
         return (is_int($value) || is_float($value))
-            && (EntityFields::isSecretCodeName($field) || EntityFields::isSecretCodeName(EntityFields::column($field, $columns)));
+            && (self::isSecretCodeName($field) || self::isSecretCodeName(EntityFields::column($field, $columns)));
+    }
+
+    /**
+     * EntityFields::isSecretCodeName(), new in the pushinbr/nimbus release after 0.8.21. With an
+     * older core no number counts as a code (numbers are recorded as they are), as before; the
+     * release that ships the method raises this package's floor and calls it directly.
+     */
+    private static function isSecretCodeName(string $name): bool
+    {
+        // @phpstan-ignore function.alreadyNarrowedType (true with the monorepo core, false with 0.8.21)
+        return method_exists(EntityFields::class, 'isSecretCodeName') && EntityFields::isSecretCodeName($name);
     }
 
     /** Whether the value under a secret-named key of a JSON value stays: no text a credential can be. */
     private static function keptUnderSecretKey(string $key, mixed $value): bool
     {
         if (is_int($value) || is_float($value)) {
-            return !EntityFields::isSecretCodeName($key);
+            return !self::isSecretCodeName($key);
         }
         return $value === null || is_bool($value) || self::recordedDate($value);
     }

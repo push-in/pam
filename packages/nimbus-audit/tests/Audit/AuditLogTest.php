@@ -26,6 +26,7 @@ use Nimbus\Database\EntityFields;
 use Nimbus\Tests\Database\ArcanoTestDatabase;
 use Pam\Http\Request;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\RequiresMethod;
 use PHPUnit\Framework\TestCase;
 
 use function Nimbus\Audit\activity;
@@ -538,6 +539,7 @@ final class AuditLogTest extends TestCase
      * and when scrubbed, also with an `int` property. Counters and names that only contain the
      * letters (`otpAttempts`, `pinColor`, `footprint`, `shipping`) stay readable.
      */
+    #[RequiresMethod(EntityFields::class, 'isSecretCodeName')]
     public function testCodeAndPinNamesAreMaskedEvenAsNumbers(): void
     {
         $log = $this->log();

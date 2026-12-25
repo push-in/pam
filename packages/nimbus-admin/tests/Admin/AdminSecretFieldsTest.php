@@ -27,6 +27,7 @@ use Nimbus\Tests\Fixtures\Credentials\Account;
 use Pam\Http\Request;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresMethod;
 
 /**
  * The credentials of an entity never reach the panel: camelCase properties, renamed columns
@@ -251,6 +252,7 @@ final class AdminSecretFieldsTest extends TestCase
      * number column named as a code (`otp_code`, `pin`, `verification_code`) is hidden too,
      * with its number widget. Counters and names that only contain the letters stay shown.
      */
+    #[RequiresMethod(EntityFields::class, 'isSecretCodeName')]
     public function testCodeAndPinNamesAreHiddenEvenAsNumbers(): void
     {
         $field = new \ReflectionMethod(EntityMetadata::class, 'field');
