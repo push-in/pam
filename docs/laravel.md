@@ -212,7 +212,7 @@ PAM's supervisor.
 PAM owns the native HTTP transport, event-loop I/O, streaming and process supervision;
 Octane tables, the shared `octane` cache store, `Octane::concurrently()` on task
 workers (`--task-workers=N`) and `Octane::tick()` work as on Swoole; see
-[Tables, cache, tasks and ticks](../packages/octane/README.md#tables-cache-tasks-and-ticks).
+[Tables, cache, tasks and ticks](https://pamphp.com/laravel/octane/#tables-cache-tasks-and-ticks).
 
 Octane owns Laravel's worker lifecycle. The maintained package matrix is PHP 8.4,
 Laravel 12 or 13, and Laravel Octane 2.19 or newer. Use `pam octane:status`,
@@ -230,7 +230,7 @@ pam start artisan \
 ```
 
 Queue workers, Horizon and the scheduler remain separate processes. See the
-[package guide](../packages/octane/README.md), the
+[package guide](https://pamphp.com/laravel/octane/), the
 [production guide](production.md) and the
 [Octane threat model](octane-security.md) before deploying.
 

@@ -28,10 +28,11 @@ mkdir -p "$RESULTS"
 find "$RESULTS" -maxdepth 1 -type f -delete
 WORK="$(mktemp -d)"
 [[ -x "$PAM_BINARY" ]] || "$ROOT/scripts/build-c.sh"
-"$PAM_BINARY" "$ROOT/benchmarks/octane/prepare-fixture.php"
+source "$ROOT/benchmarks/octane/fixture.sh"
+prepare_octane_fixture
 
 (
-    cd "$ROOT/packages/octane/tests/Fixtures/laravel"
+    cd "$OCTANE_FIXTURE"
     exec env PAM_PHP_QUEUE_CAPACITY="$QUEUE_CAPACITY" \
         "$PAM_BINARY" start artisan --workers 1 --max-requests 10000000 -- \
         pam:octane --host=127.0.0.1 --port="$PORT"

@@ -139,7 +139,7 @@ O `Required security` (`required-gates.yml`) e o `Dependency audit`
 | Lock | PR que não mexe nele | PR que mexe nele, push na main, noturno, manual |
 | --- | --- | --- |
 | Fixtures só de CI: `compat/composer-smoke`, `compat/laravel-smoke`, `compat/symfony-smoke` | Advisory vira aviso (anotação e tabela no resumo do job) | Falha |
-| Pacotes publicados (`packages/nimbus`, `packages/octane`, `packages/http-*`) e qualquer outro lock | Falha | Falha |
+| Pacotes publicados (`packages/nimbus`, `packages/http-*` e o PAM Octane da release fixada, `.pam-octane`, do `scripts/pam-octane-checkout.sh`) e qualquer outro lock | Falha | Falha |
 
 - A lista das fixtures é fixa no script. Lock novo, inclusive uma fixture nova,
   bloqueia até entrar nela por um PR revisado pela segurança.

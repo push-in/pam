@@ -26,14 +26,20 @@ PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh      # conformance suite
 c/tests/stress/run-all.sh quick                      # stress smoke
 ```
 
-For PAM Octane:
+PAM Octane (`pushinbr/pam-octane`) is developed in its own repository,
+[push-in/pam-octane](https://github.com/push-in/pam-octane). This repository tests
+the release that `scripts/pam-octane-checkout.sh` pins against the runtime of
+each commit; to run the same checks as the Required PAM Octane gate:
 
 ```bash
-composer install --working-dir=packages/octane --dry-run
-composer install --working-dir=packages/octane
-composer --working-dir=packages/octane verify
+scripts/pam-octane-checkout.sh                       # .pam-octane at the pinned tag
+composer install --working-dir=.pam-octane
+PAM_RUNTIME_DIR="$PWD/runtime" composer --working-dir=.pam-octane verify
 PAM_BIN="$PWD/c/build/bin/pam" tests/e2e/run.sh --filter '^(cluster|http:)'
 ```
+
+A new pam-octane release raises `pinned_ref` and `pinned_commit` in that script
+in a pull request of its own.
 
 Run `scripts/package-release.sh validate` after changing a Composer package or
 publication metadata. `scripts/nimbus-package-test.sh <package>` tests a package

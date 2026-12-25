@@ -166,7 +166,7 @@ measure_suite() {
 benchmark_pam() {
     echo "Benchmarking PAM"
     (
-        cd "$ROOT/packages/octane/tests/Fixtures/laravel"
+        cd "$OCTANE_FIXTURE"
         # The opt-in cache can exceed ten million requests during the
         # release matrix. Recycling here would benchmark supervisor churn
         # instead of the HTTP/cache implementation, so keep the release
@@ -189,7 +189,7 @@ benchmark_frankenphp() {
     docker run --rm --name pam-bench-franken --network host --cpuset-cpus "$SERVER_CPUSET" \
         -v "$ROOT:/workspace" -w /workspace \
         -e APP_ENV=production -e APP_DEBUG=false \
-        -e COMPOSER_VENDOR_DIR=/workspace/packages/octane/vendor \
+        -e COMPOSER_VENDOR_DIR=/workspace/.pam-octane/vendor \
         -e PAM_BENCH_PORT="$PORT" -e PAM_BENCH_WORKERS="$WORKERS" \
         -e PAM_BENCH_FRANKEN_THREADS="$FRANKEN_THREADS" \
         -v "$ROOT/benchmarks/octane/Caddyfile:/etc/caddy/Caddyfile:ro" \
@@ -209,10 +209,10 @@ benchmark_frankenphp() {
 benchmark_openswoole() {
     echo "Benchmarking OpenSwoole"
     docker run --rm --name pam-bench-swoole --network host --cpuset-cpus "$SERVER_CPUSET" \
-        -v "$ROOT:/workspace" -w /workspace/packages/octane/tests/Fixtures/laravel \
+        -v "$ROOT:/workspace" -w /workspace/.pam-octane/tests/Fixtures/laravel \
         -v "$ROOT/benchmarks/octane/opcache.ini:/usr/local/etc/php/conf.d/99-pam-benchmark.ini:ro" \
         -e APP_ENV=production -e APP_DEBUG=false \
-        -e COMPOSER_VENDOR_DIR=/workspace/packages/octane/vendor \
+        -e COMPOSER_VENDOR_DIR=/workspace/.pam-octane/vendor \
         "$SWOOLE_IMAGE" php artisan octane:start --server=swoole \
             --host=127.0.0.1 --port="$PORT" \
             --workers="$WORKERS" --max-requests=1000000 \
@@ -234,7 +234,8 @@ find "$RESULTS" -maxdepth 1 -type f -delete
 if [[ ! -x "$PAM_BINARY" ]]; then
     "$ROOT/scripts/build-c.sh"
 fi
-"$PAM_BINARY" "$ROOT/benchmarks/octane/prepare-fixture.php"
+source "$ROOT/benchmarks/octane/fixture.sh"
+prepare_octane_fixture
 php "$ROOT/benchmarks/octane/metadata.php" "$RESULTS"
 
 if ! docker image inspect "$SWOOLE_IMAGE" >/dev/null 2>&1; then
