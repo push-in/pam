@@ -30,8 +30,8 @@
 # Provenance (#354): every file copied in (libphp, the extensions, each of
 # their dependencies) must be a file of an installed dpkg package, unchanged
 # (scripts/check-dpkg-provenance.sh). PAM_BUNDLE_PROVENANCE=strict refuses
-# any other, `warn` (the default) names it on stderr and goes on, `off` skips
-# the check. scripts/build-release-linux.sh, the published runtime, is strict.
+# any other (it names them all, then exits 69 without a bundle), `warn` (the
+# default) names it on stderr and goes on, `off` skips the check. scripts/build-release-linux.sh, the published runtime, is strict.
 # The libgd, PCRE2 and timezonedb we build from pinned sources are exempt.
 
 set -eu
@@ -75,8 +75,11 @@ check_provenance() {
     test "${provenance}" = off && return 0
     "${provenance_check}" "$1" && return 0
     if test "${provenance}" = strict; then
+        # Listed now, refused after the copies (see below), so one build
+        # names every such file, not only the first.
         echo "Refusing to bundle $1: not an unchanged file of an installed package (PAM_BUNDLE_PROVENANCE=strict)." >&2
-        exit 69
+        printf '%s\n' "$1" >> "${refused}"
+        return 0
     fi
     echo "warning: bundling $1 anyway (PAM_BUNDLE_PROVENANCE=warn)." >&2
 }
@@ -112,7 +115,9 @@ rm -rf "${bundle_root}"
 mkdir -p "${bundle_root}/etc/conf.d" "${bundle_root}/lib/php/extensions"
 # Where each bundled library was copied from (soname|path), for the notices.
 origins=$(mktemp)
-trap 'rm -rf -- "${origins}" "${origins}.used" "${origins}.vendored" "${origins}.sources"' EXIT
+# Files PAM_BUNDLE_PROVENANCE=strict refuses (check_provenance).
+refused=$(mktemp)
+trap 'rm -rf -- "${origins}" "${origins}.used" "${origins}.vendored" "${origins}.sources" "${refused}"' EXIT
 check_provenance "${php_library}"
 cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
@@ -216,6 +221,13 @@ for module in ${modules}; do
 done
 
 copy_dependencies "${bundle_root}/lib/libphp.so"
+
+if test -s "${refused}"; then
+    echo "PAM_BUNDLE_PROVENANCE=strict refused $(wc -l < "${refused}" | tr -d ' ') file(s); the bundle is not built:" >&2
+    sed 's/^/  /' "${refused}" >&2
+    rm -rf -- "${bundle_root}"
+    exit 69
+fi
 
 # Every bundled ELF finds its bundled dependencies through its own RUNPATH,
 # so no launcher exports LD_LIBRARY_PATH. An exported LD_LIBRARY_PATH leaks
