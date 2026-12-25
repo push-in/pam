@@ -16,14 +16,33 @@ $settings = static fn (): array => [
     ini_get('memory_limit'),
     ini_get('include_path'),
     error_reporting(),
+    // not directives, but PHP-FPM also resets them when a request ends (#1219)
+    date_default_timezone_get(),
+    setlocale(LC_ALL, '0'),
+    mb_internal_encoding(),
 ];
 $boot = $settings();
 $show = static fn (Response $response): Response => $response->json([
     'boot' => $settings() === $boot,
     'precision' => ini_get('precision'),
 ]);
+$state = static fn (Response $response): Response => $response->json([
+    'boot' => $settings() === $boot,
+    'timezone' => date_default_timezone_get(),
+]);
+// A LC_CTYPE other than the boot one: C where boot has C.UTF-8 (Linux), a UTF-8 one where boot has C.
+$otherCtype = (static function (): string {
+    $boot = setlocale(LC_CTYPE, '0');
+    foreach (['C', 'C.UTF-8', 'en_US.UTF-8'] as $candidate) {
+        if ($candidate !== $boot && setlocale(LC_CTYPE, $candidate) === $candidate) {
+            setlocale(LC_CTYPE, $boot);
+            return $candidate;
+        }
+    }
+    throw new RuntimeException('no LC_CTYPE other than ' . $boot);
+})();
 
-Server::create(static function (Request $request, Response $response) use ($show): Response {
+Server::create(static function (Request $request, Response $response) use ($show, $state, $settings, $boot, $otherCtype): Response {
     switch ($request->path) {
         case '/show':
             return $show($response);
@@ -52,6 +71,26 @@ Server::create(static function (Request $request, Response $response) use ($show
         case '/ini-restore':
             ini_restore('precision');
             return $show($response);
+        case '/state':
+            return $state($response);
+        case '/set-timezone':
+            date_default_timezone_set('Asia/Tokyo');
+            return $state($response);
+        case '/set-locale':
+            setlocale(LC_ALL, 'C');
+            setlocale(LC_CTYPE, $otherCtype);
+            return $response->json(['boot' => $settings() === $boot]);
+        case '/set-encoding':
+            mb_internal_encoding('ISO-8859-1');
+            return $response->json(['boot' => $settings() === $boot, 'encoding' => mb_internal_encoding()]);
+        case '/ini-timezone':
+            // date.timezone applies again once date_default_timezone_set() is forgotten
+            ini_set('date.timezone', 'Europe/Lisbon');
+            return $state($response);
+        case '/timezone-wait':
+            date_default_timezone_set('Asia/Tokyo');
+            \Pam\Async\delay((int) $request->getQuery('ms', '500') / 1000);
+            return $state($response);
         case '/set-wait':
             // change a directive, then stay suspended while other requests run
             ini_set('precision', (string) $request->getQuery('precision', '4'));

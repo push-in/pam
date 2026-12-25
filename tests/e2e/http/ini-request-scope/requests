@@ -47,5 +47,47 @@ GET /show
 status 200
 body {"boot":true,"precision":"12"}
 
+# State PHP-FPM also resets when a request ends, though it is not a
+# directive (push-in/pam-team#1219): the zone of date_default_timezone_set()...
+GET /set-timezone
+status 200
+body {"boot":false,"timezone":"Asia\/Tokyo"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# ...is forgotten, not set back by name: date.timezone applies again.
+GET /ini-timezone
+status 200
+body {"boot":false,"timezone":"Europe\/Lisbon"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# The locale of setlocale(), every category back to the boot one.
+GET /set-locale
+status 200
+body {"boot":false}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# The encoding of mb_internal_encoding(), also when the request before set
+# the same one.
+GET /set-encoding
+status 200
+body {"boot":false,"encoding":"ISO-8859-1"}
+
+GET /set-encoding
+status 200
+body {"boot":false,"encoding":"ISO-8859-1"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
 # Requests running at the same time (one worker, suspended Fibers).
 SCRIPT concurrent.py

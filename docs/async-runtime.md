@@ -139,6 +139,19 @@ worker: o do `php.ini`, do `-d` ou do script de bootstrap, cujo `ini_set()`
 continua valendo. O temporizador de `set_time_limit()` para junto, então o tempo
 de CPU de uma requisição não conta para as seguintes.
 
+O mesmo vale para três estados que não são `ini`, mas que o PHP-FPM também zera
+no fim de cada requisição:
+
+- o fuso de `date_default_timezone_set()`: é esquecido, e o `date.timezone`
+  volta a valer (um `ini_set('date.timezone', ...)` posterior funciona);
+- o locale de `setlocale()`: todas as categorias voltam ao locale do boot do
+  worker, que não é necessariamente `C` (o PHP liga `LC_CTYPE=C.UTF-8` quando
+  existe);
+- o encoding de `mb_internal_encoding()`, quando o mbstring está carregado.
+
+Se o script de bootstrap chamou uma dessas funções, o valor dele continua
+valendo, como o `ini_set()` do bootstrap.
+
 As configurações são do processo, e as requisições de um worker rodam
 intercaladas em Fibers. Por isso:
 
@@ -147,6 +160,12 @@ intercaladas em Fibers. Por isso:
   o temporizador de `set_time_limit()` conta o tempo de CPU delas;
 - uma requisição que termina não desfaz a configuração que outra requisição em
   andamento também mudou: quem restaura é a última das duas a terminar.
+
+Isso inclui o fuso, o locale e o encoding acima: uma requisição que chama
+`date_default_timezone_set($usuario->fuso)` e espera um I/O muda o fuso também
+para as outras requisições que rodam no worker durante a espera. Para formatar
+para um usuário, prefira passar o fuso ou o locale explicitamente
+(`new DateTimeZone(...)`, `IntlDateFormatter`, `NumberFormatter`).
 
 Para um valor que só uma requisição deve ver, passe-o como argumento (por
 exemplo, `number_format()` em vez de `ini_set('precision', ...)`); para um

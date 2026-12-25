@@ -40,9 +40,10 @@ Composer. Laravel stays Laravel. Your code stays PHP.
   timer, HTTP call or process suspends to the event loop and resumes the same Fiber with the result.
   One Zend NTS engine belongs to one worker thread, and nothing calls into PHP from a foreign thread.
 - **Clean between requests.** When a request ends, its Fiber, output buffers, superglobals, request
-  scope and the PHP settings it changed (`ini_set()`, `set_time_limit()`, `error_reporting()`) are
-  reset, and allocator caches are released on a schedule. Settings belong to the worker process: a
-  change also applies to the requests running at the same time, until the request that made it ends
+  scope and the PHP settings it changed (`ini_set()`, `set_time_limit()`, `error_reporting()`,
+  `date_default_timezone_set()`, `setlocale()`, `mb_internal_encoding()`) are reset, and allocator
+  caches are released on a schedule. Settings belong to the worker process: a change also applies to
+  the requests running at the same time, until the request that made it ends
   (see [Async runtime](async-runtime.md#configurações-do-php-ini)). Static properties and other
   globals your code keeps are yours to reset.
 - **A small core.** The runtime owns execution, processes, transports and async I/O. Routing,

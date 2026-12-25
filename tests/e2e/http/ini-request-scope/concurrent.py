@@ -69,3 +69,18 @@ while (shown := get("/show")) != {"boot": True, "precision": "12"}:
     if time.monotonic() - sent > 3:
         sys.exit(f"after the disconnect: {shown!r}")
     time.sleep(0.05)
+
+# 4. The zone of date_default_timezone_set() follows the same rule
+#    (push-in/pam-team#1219).
+boot_zone = get("/state")["timezone"]
+d = start("/timezone-wait?ms=800", results, "d")
+time.sleep(0.3)
+during = get("/state")
+if during != {"boot": False, "timezone": "Asia/Tokyo"}:
+    sys.exit(f"during D: {during!r}")
+d.join()
+if results["d"] != {"boot": False, "timezone": "Asia/Tokyo"}:
+    sys.exit(f"D itself: {results['d']!r}")
+after = get("/state")
+if after != {"boot": True, "timezone": boot_zone}:
+    sys.exit(f"after D: {after!r}")
