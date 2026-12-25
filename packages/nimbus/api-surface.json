@@ -9270,7 +9270,16 @@
                     "resetcode",
                     "onetimecode",
                     "twofactorcode",
-                    "recoverycode"
+                    "recoverycode",
+                    "totp",
+                    "totpcode",
+                    "mfacode",
+                    "authcode",
+                    "backupcode",
+                    "securitycode",
+                    "cvv",
+                    "cvc",
+                    "pinnumber"
                 ],
                 "SECRETS": [
                     "password",
@@ -9315,10 +9324,17 @@
                     "smscode",
                     "privkey",
                     "mnemonic",
-                    "seedphrase"
+                    "seedphrase",
+                    "mfacode",
+                    "authcode",
+                    "backupcode",
+                    "securitycode"
                 ],
                 "SECRET_NAME_WORDS": [
-                    "otp"
+                    "otp",
+                    "totp",
+                    "cvv",
+                    "cvc"
                 ]
             },
             "properties": [],

@@ -48,15 +48,17 @@ final class EntityFields
         'authorization', 'cookie', 'session', 'jwt', 'csrf', 'xsrf', 'dsn',
         'signingkey', 'encryptionkey', 'hmackey', 'accesskey', 'recoverycode',
         'passcode', 'pincode', 'pinhash', 'verificationcode', 'resetcode', 'onetimecode',
-        'twofactorcode', 'smscode', 'privkey', 'mnemonic', 'seedphrase',
+        'twofactorcode', 'smscode', 'privkey', 'mnemonic', 'seedphrase', 'mfacode', 'authcode',
+        'backupcode', 'securitycode',
     ];
 
     /**
      * Words that mark a name as holding a credential wherever they stand in it (`otp`,
-     * `otpHash`, `sms_otp`). They only match as a whole word (see words()): as a part, `otp`
-     * is inside `footprint` and `screenshotPath`.
+     * `otpHash`, `sms_otp`, `totpCode`, `cardCvv`). They only match as a whole word (see
+     * words()): as a part, `otp` is inside `footprint` and `screenshotPath`, and `cvc` can be
+     * inside an acronym.
      */
-    public const array SECRET_NAME_WORDS = ['otp'];
+    public const array SECRET_NAME_WORDS = ['otp', 'totp', 'cvv', 'cvc'];
 
     /**
      * Names of a code that is often a number, compared with the last words of a name joined
@@ -67,7 +69,8 @@ final class EntityFields
      */
     public const array CODE_NAMES = [
         'otp', 'pin', 'otpcode', 'pincode', 'passcode', 'smscode', 'verificationcode', 'resetcode',
-        'onetimecode', 'twofactorcode', 'recoverycode',
+        'onetimecode', 'twofactorcode', 'recoverycode', 'totp', 'totpcode', 'mfacode', 'authcode',
+        'backupcode', 'securitycode', 'cvv', 'cvc', 'pinnumber',
     ];
 
     /** @var array<string, true>|null SECRETS, normalized. */
