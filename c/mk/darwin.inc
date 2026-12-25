@@ -50,4 +50,8 @@ $(BUILD)/tests/darwin_compat_test: tests/darwin_compat_test.c $(OBJ)/compat_darw
 	mkdir -p $(BUILD)/tests
 	$(CC) $(CFLAGS) $(WARN) -Isrc tests/darwin_compat_test.c $(OBJ)/compat_darwin.o -o $@ -lpthread
 
+# The macOS CI step runs the C core's tests by name (cluster-test among them):
+# the Darwin layer's own tests run with them.
+cluster-test: darwin-compat-test
+
 .PHONY: darwin-compat-test
