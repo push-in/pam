@@ -653,6 +653,79 @@ def socket_waits_suspend_the_request_and_time_out(context):
     ensure(elapsed < 1.5, "8 x 300 ms socket waits were serialized: %.3fs (limit 1.5s)" % elapsed)
 
 
+TIMER_AFTER_WORK_PROBE = """<?php
+declare(strict_types=1);
+\\Pam\\Http\\Server::create(static function (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response) {
+    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    // Run the rest after a resume: the server reads the clock before it
+    // resumes PHP and not again before PHP suspends.
+    \\Pam\\Async\\delay(0.001);
+    // Spin the CPU first: the event loop does not run while PHP works.
+    $busy = (int) $request->getQuery('busy', '0');
+    $until = hrtime(true) + $busy * 1_000_000;
+    while (hrtime(true) < $until) {
+    }
+    $started = hrtime(true);
+    if ($request->path === '/socket') {
+        $descriptor = pam_native_stream_fd($pair[0]);
+        $ready = \\Pam\\Async\\socketReady($pair[0], is_int($descriptor) ? $descriptor : -1, false, microtime(true) + 0.05);
+    } elseif ($request->path === '/yield') {
+        // A zero delay is already due: it yields without waiting for the next millisecond.
+        for ($i = 0; $i < 20; $i++) {
+            \\Pam\\Async\\delay(0);
+        }
+        $ready = false;
+    } elseif ($request->path === '/process') {
+        $ready = \\Pam\\Process\\Command::run(['sleep', '5'], '', 0.05)->kind->name;
+    } else {
+        \\Pam\\Async\\delay(0.05);
+        $ready = false;
+    }
+    $elapsed = (hrtime(true) - $started) / 1e6;
+    fclose($pair[0]);
+    fclose($pair[1]);
+    return $response->json(['elapsedMs' => $elapsed, 'ready' => $ready]);
+})->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
+"""
+
+
+@test
+def timers_never_fire_early_after_synchronous_php_work(context):
+    # The loop clock is read once per iteration, so a timer armed after PHP
+    # ran for 20 ms used to start counting 20 ms in the past (pam-team#1172).
+    port = free_port()
+    script = temporary_path("timer-after-work.php")
+    with open(script, "w") as handle:
+        handle.write(TIMER_AFTER_WORK_PROBE)
+    context.defer(lambda: remove(script))
+    proc = Proc([lib.BIN, script], env={"PAM_TEST_PORT": str(port)}, log_name="timer-after-work")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while not _accepts(port):
+        ensure(not proc.exited() and time.monotonic() < deadline, "the probe did not start: %s" % proc.log_tail())
+        time.sleep(0.02)
+    for path, outcome in (("/delay", False), ("/socket", False), ("/process", "TimedOut")):
+        for busy in (20, 40, 5, 0):
+            for _ in range(3):
+                response = lib.raw_request(
+                    port, "GET %s?busy=%d HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % (path, busy))
+                ensure(response.startswith(b"HTTP/1.1 200"), "%s?busy=%d: %s" % (path, busy, short(response)))
+                payload = response_json(response)
+                eq(payload["ready"], outcome, "%s?busy=%d outcome" % (path, busy))
+                elapsed = float(payload["elapsedMs"])
+                ensure(50.0 <= elapsed < 1000.0,
+                       "%s?busy=%d waited %.2f ms for a 50 ms timeout (expected 50..1000)" % (path, busy, elapsed))
+    # Rounding a zero delay up to the next millisecond made each delay(0)
+    # cost ~1 ms: 20 of them must stay far below 20 ms.
+    for busy in (20, 0):
+        for _ in range(3):
+            response = lib.raw_request(
+                port, "GET /yield?busy=%d HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % busy)
+            ensure(response.startswith(b"HTTP/1.1 200"), "/yield?busy=%d: %s" % (busy, short(response)))
+            elapsed = float(response_json(response)["elapsedMs"])
+            ensure(elapsed < 10.0, "/yield?busy=%d: 20 x delay(0) took %.2f ms (expected < 10)" % (busy, elapsed))
+
+
 def _fake_server(handler):
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))

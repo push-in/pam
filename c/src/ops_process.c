@@ -565,5 +565,6 @@ void ops_process_start(pamc_request *request, const struct jnode *operation, uin
             close_input(p);
         }
     }
-    pamc_timer_start(&p->timer, pamc_now_ms() + timeout);
+    /* the timeout counts from now, not from the loop's last clock reading */
+    pamc_timer_start(&p->timer, timeout >= UINT64_MAX / 1000u ? UINT64_MAX : pamc_clock_after_us(timeout * 1000u));
 }
