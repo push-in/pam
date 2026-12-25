@@ -187,10 +187,27 @@ ssize_t pamc_compat_recvmsg(int fd, struct msghdr *message, int flags)
 
 /* ---- private runtime directory (abstract sockets, eventfd FIFOs) --------- */
 
-static bool private_directory(char *out, size_t size)
+/* The longest tail map_abstract() appends to the directory: "/@", a hashed
+ * name ("h" and 16 hex digits) and the terminator. A directory that leaves no
+ * room for it is refused, so a socket path is never truncated. */
+#define PRIVATE_NAME_MIN sizeof "/@h0123456789abcdef"
+#define SUN_PATH_SIZE sizeof(((struct sockaddr_un *) 0)->sun_path)
+
+/* <base>/pam-<euid>, created 0700; used only when it is a real directory of
+ * this user that no one else can enter. */
+bool pamc_compat_private_directory_in(const char *base, char *out, size_t size)
 {
-    int n = snprintf(out, size, "/tmp/pam-%u", (unsigned) geteuid());
-    if (n < 0 || (size_t) n >= size) {
+    if (base == NULL || base[0] != '/') {
+        errno = EINVAL;
+        return false;
+    }
+    size_t length = strlen(base);
+    while (length > 0 && base[length - 1] == '/') {
+        length--;
+    }
+    int n = snprintf(out, size, "%.*s/pam-%u", (int) length, base, (unsigned) geteuid());
+    if (n < 0 || (size_t) n >= size || (size_t) n + PRIVATE_NAME_MIN > SUN_PATH_SIZE) {
+        errno = ENAMETOOLONG;
         return false;
     }
     if (mkdir(out, 0700) != 0 && errno != EEXIST) {
@@ -202,6 +219,44 @@ static bool private_directory(char *out, size_t size)
         return false;
     }
     return true;
+}
+
+/* The per-user temporary directory (confstr: depends on the user alone, so
+ * every process of the cluster and the CLI agree on it, and no other user can
+ * create a name in it), then $TMPDIR, then /tmp, where another local user
+ * can take /tmp/pam-<euid> first. A refused candidate is reported once per
+ * process. */
+static bool private_directory(char *out, size_t size)
+{
+    static atomic_bool warned[3];
+    char user_temp[PATH_MAX];
+    size_t got = confstr(_CS_DARWIN_USER_TEMP_DIR, user_temp, sizeof user_temp);
+    const char *tmpdir = getenv("TMPDIR");
+    const char *candidates[3] = {
+        got > 1 && got <= sizeof user_temp ? user_temp : NULL,
+        tmpdir != NULL && tmpdir[0] == '/' ? tmpdir : NULL,
+        "/tmp",
+    };
+    int error = EACCES;
+    for (size_t i = 0; i < 3; i++) {
+        bool repeated = candidates[i] == NULL;
+        for (size_t j = 0; j < i && !repeated; j++) {
+            repeated = candidates[j] != NULL && strcmp(candidates[i], candidates[j]) == 0;
+        }
+        if (repeated) {
+            continue;
+        }
+        if (pamc_compat_private_directory_in(candidates[i], out, size)) {
+            return true;
+        }
+        error = errno;
+        if (!atomic_exchange(&warned[i], true)) {
+            fprintf(stderr, "pam: private runtime directory under %s refused: %s\n", candidates[i],
+                    error == ENAMETOOLONG ? "path too long for a socket address" : strerror(error));
+        }
+    }
+    errno = error;
+    return false;
 }
 
 static uint64_t fnv1a(const unsigned char *data, size_t length)
@@ -225,7 +280,7 @@ static bool map_abstract(const struct sockaddr *address, socklen_t length, struc
     }
     size_t name_length = (size_t) length - offsetof(struct sockaddr_un, sun_path) - 1;
     const unsigned char *name = (const unsigned char *) unix_address->sun_path + 1;
-    char directory[64];
+    char directory[SUN_PATH_SIZE];
     if (!private_directory(directory, sizeof directory)) {
         return false;
     }
@@ -753,9 +808,9 @@ int eventfd(unsigned initval, int flags)
 {
     static atomic_uint counter;
     int fd = -1;
-    char directory[64];
+    char directory[SUN_PATH_SIZE];
     if (private_directory(directory, sizeof directory)) {
-        char path[128];
+        char path[sizeof directory + 64];
         uint32_t nonce;
         arc4random_buf(&nonce, sizeof nonce);
         snprintf(path, sizeof path, "%s/efd.%d.%u.%08x", directory, (int) getpid(), atomic_fetch_add(&counter, 1), nonce);
