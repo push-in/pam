@@ -35,6 +35,9 @@ use Pam\Http\Response;
  * share the limit across machines). The reset and verification flows also throttle each user's
  * e-mails.
  *
+ * The token responses are `Cache-Control: no-store` with `Pragma: no-cache`, as RFC 6749
+ * section 5.1 requires: no `ResponseCacheMiddleware`, browser, proxy or CDN keeps them.
+ *
  * `POST /password/forgot` answers the same 202 whether or not the address exists, and never
  * sooner than `$forgotPasswordMinimumMilliseconds`: with `PasswordResets(queue: ...)` the e-mail
  * leaves the request entirely, and the floor hides the account lookup; without a queue it also
@@ -165,7 +168,14 @@ final readonly class AuthRoutes
 
     public function refresh(Request $request, Response $response): Response
     {
-        return $response->json($this->tokenPairs()->refresh(AuthInput::string($request, 'refresh_token', 256))->toArray());
+        return self::noStore($response)
+            ->json($this->tokenPairs()->refresh(AuthInput::string($request, 'refresh_token', 256))->toArray());
+    }
+
+    /** Marks a response that carries a token as never cacheable (RFC 6749 section 5.1). */
+    private static function noStore(Response $response): Response
+    {
+        return $response->header('cache-control', 'no-store')->header('pragma', 'no-cache');
     }
 
     public function revoke(Request $request, Response $response): Response

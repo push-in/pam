@@ -35,7 +35,6 @@ enum pam_exit_code {
 };
 
 static bool pam_initialized = false;
-static bool pam_native_functions_registered = false;
 /* SAPI output of the HTTP dispatch step in progress: see pam_native_sapi_capture(). */
 static bool pam_sapi_capturing = false;
 static smart_str pam_sapi_captured = {0};
@@ -891,7 +890,21 @@ static void pam_discard_parked_output(void)
 #include "pam_shared_php.inc"
 #include "pam_pg_php.inc"
 
-static const zend_function_entry pam_native_functions[] = {
+/*
+ * The SAPI's own functions, the pam_native_* bridge included, stay registered
+ * until the engine itself shuts down: objects destructed and shutdown
+ * functions run during php_request_shutdown() may still call them, and their
+ * call sites cache the function. A request Fiber that is still suspended
+ * there (one the runtime gave up cancelling) unwinds through the runtime's
+ * cleanup, which calls pam_native_set_sid(); unregistered before
+ * php_embed_shutdown(), that call ran a freed function (SIGSEGV, #977).
+ * They are the SAPI's additional functions, registered by module startup
+ * and released by zend_shutdown() with the rest of the function table.
+ * Registered after the request had started, the executor's shutdown
+ * discarded them without freeing them (valgrind: 14 definitely lost blocks),
+ * and their request-interned names cannot be freed later.
+ */
+static const zend_function_entry pam_sapi_functions[] = {
     PHP_FE(pam_cache_purge, arginfo_pam_cache_purge)
     PHP_FE(pam_draining, arginfo_pam_draining)
     PHP_FE(pam_native_abi_version, arginfo_pam_native_abi_version)
@@ -907,39 +920,12 @@ static const zend_function_entry pam_native_functions[] = {
     PHP_FE(pam_native_output_park, arginfo_pam_native_output_park)
     PHP_FE(pam_native_output_unpark, arginfo_pam_native_output_unpark)
     PHP_FE(pam_native_output_drop, arginfo_pam_native_output_drop)
-    PHP_FE_END
-};
-
-/*
- * Shared tables and task workers stay registered until the engine itself
- * shuts down: objects destructed and shutdown functions run during
- * php_request_shutdown() (an Octane WorkerStopping listener, a table's
- * destructor) may still call them, and their call sites cache the function.
- * They are the SAPI's additional functions, registered by module startup
- * and released by zend_shutdown() with the rest of the function table.
- * Registered after the request had started (as before), the executor's
- * shutdown discarded them without freeing them (valgrind: 14 definitely lost
- * blocks), and their request-interned names cannot be freed later.
- */
-static const zend_function_entry pam_shared_functions[] = {
+    /* Shared tables and task workers (an Octane WorkerStopping listener or a
+     * table's destructor calls them during shutdown), and pgsql's. */
     PAM_SHARED_FUNCTION_ENTRIES
     PAM_PG_FUNCTION_ENTRIES
     PHP_FE_END
 };
-
-static void pam_unregister_native_functions(void)
-{
-    if (!pam_native_functions_registered) {
-        return;
-    }
-    zend_unregister_functions(
-        pam_native_functions,
-        (int) ((sizeof(pam_native_functions) /
-            sizeof(pam_native_functions[0])) - 1),
-        NULL
-    );
-    pam_native_functions_registered = false;
-}
 
 uint32_t pam_native_abi_version(void)
 {
@@ -1648,8 +1634,6 @@ void pam_php_forget_interrupt(void)
 
 int pam_php_init(int argc, char **argv)
 {
-    zend_result status;
-
     /*
      * Embed does not normally expose PHP_BINARY and identifies as a web SAPI.
      * Composer deliberately rejects PHAR execution in that mode, while Laravel
@@ -1666,34 +1650,15 @@ int pam_php_init(int argc, char **argv)
         php_embed_module.pretty_name = "PHP Embedded Library";
     }
     pam_reset_runtime_cache();
-    php_embed_module.additional_functions = pam_shared_functions;
+    php_embed_module.additional_functions = pam_sapi_functions;
     if (pam_embed_init(argc - 1, argv + 1) == FAILURE) {
         return PAM_INITIALIZATION_FAILURE;
     }
 
     pam_initialized = true;
     pam_set_php_binary(argc > 0 ? argv[0] : NULL);
-    /* Like PHP registers a SAPI's additional functions: under the standard
-     * module. Registered without one, opcache's optimizer dereferenced the
-     * NULL module when it folded a literal function_exists('pam_native_…')
-     * or is_callable() call and the worker crashed compiling that file. */
-    EG(current_module) = zend_hash_str_find_ptr(&module_registry, "standard", sizeof("standard") - 1);
-    status = zend_register_functions(
-        NULL,
-        pam_native_functions,
-        NULL,
-        MODULE_PERSISTENT
-    );
-    EG(current_module) = NULL;
-    if (status == FAILURE) {
-        php_embed_shutdown();
-        pam_initialized = false;
-        return PAM_INITIALIZATION_FAILURE;
-    }
-    pam_native_functions_registered = true;
     pam_install_date_format();
     if (pam_register_file_handles() == FAILURE) {
-        pam_unregister_native_functions();
         php_embed_shutdown();
         pam_initialized = false;
         pam_reset_runtime_cache();
@@ -1979,10 +1944,6 @@ int pam_php_lint(char **files, int file_count)
     int count = file_count > 0 ? file_count : 1;
     for (int i = 0; i < count; i++) {
         if (i > 0) {
-            /* Registered after the first request started, the pam_native_*
-             * functions would be dropped by its shutdown without being freed
-             * (see pam_shared_functions); compiling needs none of them. */
-            pam_unregister_native_functions();
             php_request_shutdown(NULL);
             if (php_request_startup() == FAILURE) {
                 return PAM_INITIALIZATION_FAILURE;
@@ -2844,11 +2805,11 @@ void pam_php_shutdown(void)
      * callbacks the parked handlers still reference. */
     pam_discard_sapi_capture();
     pam_discard_parked_output();
-    pam_unregister_native_functions();
-    pam_discard_ws_outbound();
     memset(pam_stdio_streams, 0, sizeof pam_stdio_streams);
     pam_stdio_closes_descriptors = false;
     php_embed_shutdown();
+    /* After it: a destructor may still queue WebSocket commands. */
+    pam_discard_ws_outbound();
     php_embed_module.ini_entries = NULL;
     free(pam_ini_entries);
     pam_ini_entries = NULL;

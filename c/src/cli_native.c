@@ -21,6 +21,7 @@
 #include "pamc.h"
 #include "cli_native.h"
 #include "cli_native_data.h"
+#include "owner_trust.h"
 
 cn_buf cn_out;
 cn_buf cn_err;
@@ -1079,6 +1080,49 @@ static int composer_kind(const char *directory)
     return 0;
 }
 
+/*
+ * Paths::untilUntrusted(): a lookup walk stops at a directory another user
+ * could have written (pamc_trusted_path()). 1 when `path` may be looked
+ * into (or is missing: nothing to read there), 0 when the walk stops with no
+ * project file at or above `path`, CN_FALLBACK when there is one, so that PHP
+ * answers and says on stderr why it is ignored.
+ */
+static int lookup_allowed(const char *path)
+{
+    struct stat info;
+    if (stat(path, &info) != 0 || pamc_trusted_path(path, &info, true)) {
+        return 1;
+    }
+    static const char *const markers[] = {"pam.json", "pam-native.json", "artisan", "composer.json"};
+    char directory[4096];
+    snprintf(directory, sizeof directory, "%s", path);
+    for (;;) {
+        for (size_t i = 0; i < sizeof markers / sizeof markers[0]; i++) {
+            char file[4096];
+            cn_join(file, directory, markers[i]);
+            if (cn_is_file(file)) {
+                return CN_FALLBACK;
+            }
+        }
+        char *slash = strrchr(directory, '/');
+        if (slash == NULL || strcmp(directory, "/") == 0) {
+            return 0;
+        }
+        if (slash == directory) {
+            directory[1] = '\0';
+        } else {
+            *slash = '\0';
+        }
+    }
+}
+
+/* Project::trustedRegistrations(): false when another user could have written `file`. */
+static bool registrations_trusted(const char *file)
+{
+    struct stat info;
+    return stat(file, &info) == 0 && pamc_trusted_path(file, &info, true);
+}
+
 int cn_project_discover(const char *start, cn_project *project)
 {
     char path[4096];
@@ -1099,6 +1143,10 @@ int cn_project_discover(const char *start, cn_project *project)
         path[--length] = '\0';
     }
     for (;;) {
+        int allowed = lookup_allowed(path);
+        if (allowed != 1) {
+            return allowed;
+        }
         char file[4096];
         int kind = manifest_kind(path);
         if (kind == CN_FALLBACK) {
@@ -1285,6 +1333,13 @@ static int composer_vendor(const char *root, char *vendor)
     char found_root[4096] = "";
     char found_vendor[4096] = "";
     for (;;) {
+        int allowed = lookup_allowed(path);
+        if (allowed == CN_FALLBACK) {
+            return CN_FALLBACK;
+        }
+        if (allowed == 0) {
+            break;
+        }
         char manifest[4096];
         cn_join(manifest, path, "composer.json");
         if (cn_is_file(manifest)) {
@@ -1350,6 +1405,9 @@ int cn_registered_commands(const cn_project *project, cn_command **commands)
     char manifest[4096];
     cn_join(manifest, project->root, "pam.json");
     if (cn_is_file(manifest)) {
+        if (!registrations_trusted(manifest)) {
+            return CN_FALLBACK; /* PHP ignores them and says why */
+        }
         size_t length;
         char *text = cn_read_file(manifest, &length, SIZE_MAX / 2);
         if (text == NULL) {
@@ -1403,6 +1461,9 @@ bool pamc_cli_project_first(const char *name)
     cn_join(manifest, project.root, "pam.json");
     if (!cn_is_file(manifest)) {
         return false;
+    }
+    if (!registrations_trusted(manifest)) {
+        return true;
     }
     size_t length;
     char *text = cn_read_file(manifest, &length, SIZE_MAX / 2);

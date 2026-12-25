@@ -147,7 +147,8 @@ final class AccountRoutesTest extends TestCase
         $client = new TestClient($this->app(new AuthRoutes(tokens: $pairs, throttleStore: new MemoryRateLimitStore())));
         $pair = $pairs->issue('u7', ['orders:read']);
 
-        $refreshed = $client->postJson('/auth/token/refresh', ['refresh_token' => $pair->refreshToken])->assertOk();
+        $refreshed = $client->postJson('/auth/token/refresh', ['refresh_token' => $pair->refreshToken])->assertOk()
+            ->assertHeader('cache-control', 'no-store')->assertHeader('pragma', 'no-cache');
         self::assertSame('u7', $codec->verify(self::text($refreshed->json('access_token')))?->identifier());
         $client->postJson('/auth/token/refresh', ['refresh_token' => $pair->refreshToken])->assertUnauthorized();
         $client->postJson('/auth/token/refresh', ['refresh_token' => self::text($refreshed->json('refresh_token'))])

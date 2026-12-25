@@ -115,7 +115,10 @@ fetch "$libssh2_pool/libssh2_$LIBSSH2_VERSION.orig.tar.gz" "$LIBSSH2_SHA256" \
 fetch "$libssh2_pool/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz" "$LIBSSH2_DEBIAN_SHA256" \
     "$libssh2_launchpad/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz"
 fetch "https://github.com/rockdaboot/libpsl/releases/download/$LIBPSL_VERSION/libpsl-$LIBPSL_VERSION.tar.gz" "$LIBPSL_SHA256"
-fetch "https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-$OPENLDAP_VERSION.tgz" "$OPENLDAP_SHA256"
+# OpenLDAP's site went down during a build (push-in/pam-team#1063): the
+# fallback is a mirror from openldap.org's own list, same file and hash.
+fetch "https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-$OPENLDAP_VERSION.tgz" "$OPENLDAP_SHA256" \
+    "https://mirror.eu.oneandone.net/software/openldap/openldap-release/openldap-$OPENLDAP_VERSION.tgz"
 [ "$mode" != fetch ] || exit 0
 
 log() { printf '\n== build-curl-ldap: %s\n' "$*"; }

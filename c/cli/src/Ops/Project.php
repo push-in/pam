@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Pam\Cli\Ops;
 
+use Pam\Cli\Paths;
+
 /**
  * Project and Composer discovery used by dev/test/composer
  * (project::discover and composer::discover in the Rust CLI).
@@ -23,7 +25,7 @@ final class Project
         if (is_file($start)) {
             $start = dirname($start);
         }
-        foreach (self::ancestors($start) as $directory) {
+        foreach (Paths::untilUntrusted(self::ancestors($start)) as $directory) {
             $kind = self::manifestKind($directory);
             if ($kind !== null) {
                 return ['root' => $directory, 'kind' => $kind];
@@ -59,7 +61,7 @@ final class Project
     {
         $start = is_dir($entry) ? $entry : dirname($entry);
         $nearest = null;
-        foreach (self::ancestors($start) as $directory) {
+        foreach (Paths::untilUntrusted(self::ancestors($start)) as $directory) {
             $manifest = self::join($directory, 'composer.json');
             if (!is_file($manifest)) {
                 continue;

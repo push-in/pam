@@ -179,6 +179,7 @@ $social = new SocialLogin(
 
 - `GET /auth/oauth/{provider}` devolve `authorization_url` e `state`.
 - `POST /auth/oauth/{provider}/callback` com `code` e `state` troca o código e devolve um token do Nimbus.
+- As duas respostas saem com `Cache-Control: no-store`: nem o navegador, nem um proxy, nem o `ResponseCacheMiddleware` guardam o `state` ou o token.
 
 O `league/oauth2-client` fala com o provider pelo Guzzle, que bloqueia o worker inteiro do PAM enquanto o provider responde à troca do código e ao pedido do perfil. Nesse tempo, todas as rotas daquele worker esperam. Com o `OAuthHttpHandler::client()` como `httpClient` do provider, as duas chamadas passam pelo cliente HTTP do PAM (o `PamTransport` do `Nimbus\Http\Client\Http`), que suspende só a requisição do login. Nos testes, quem responde é o `Http::fake()`. Fora do PAM, e quando o pedido precisa do que o cliente do PAM não tem (proxy, certificado de cliente, arquivo de CA no `verify`, resposta em stream ou comprimida, HTTP/2), o handler padrão do Guzzle continua mandando o pedido. Sem `timeout`, o pedido tem 30 segundos (o Guzzle sozinho esperaria para sempre). O teste `tests/nimbus/social-login-nonblocking.sh` mede isso num app real.
 
@@ -288,6 +289,7 @@ $sessionRevocations = new SessionRevocations($oneTime);
 | `POST /auth/token/refresh` | `refresh_token` | par de tokens ou 401 |
 | `POST /auth/token/revoke` | `refresh_token` | 204 |
 
+- O par de tokens do `POST /auth/token/refresh` sai com `Cache-Control: no-store` e `Pragma: no-cache` (RFC 6749, seção 5.1). Uma rota de login sua que devolve token deve mandar o mesmo header.
 - Tokens de reset e verificação são de uso único, expiram (uma hora e um dia por padrão) e substituem o token anterior do usuário.
 - O link sai pelas [Notificações](./notificacoes.md) com `send()`, nunca pela fila, para o token não entrar no payload de jobs. Passe `notification:` para personalizar o `MailMessage`.
 - Cada usuário recebe no máximo um e-mail por minuto, e toda rota tem limite por cliente (abaixo).

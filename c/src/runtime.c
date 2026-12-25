@@ -21,6 +21,7 @@
 
 #include "pamc.h"
 #include "hooks.h"
+#include "owner_trust.h"
 
 void pam_php_shutdown(void);
 
@@ -337,8 +338,103 @@ static void prepare_environment(bool shared_opcache)
     }
 }
 
-/* Nearest composer.json above the script whose vendor/autoload.php exists. */
-static bool find_composer_autoload(const char *script, char *autoload, size_t size)
+/*
+ * Why pamc_trusted_by_owner() refused `path`, on stderr. The script then runs
+ * without the preload, as with `php`, and one that counts on it (the pam init
+ * templates do) would otherwise fail later with a class not found.
+ */
+static void report_untrusted(const char *project, const char *path, const struct stat *info)
+{
+    char reason[96];
+    pamc_untrusted_reason(info, reason, sizeof reason);
+    char line[2 * PATH_MAX + 256];
+    int length = snprintf(line, sizeof line,
+                          "pam: not preloading the Composer autoload of %s: %s %s (require vendor/autoload.php in the "
+                          "script; or fix the owner or permissions, or add it to PAM_TRUSTED_DIRS)\n",
+                          project[0] == '\0' ? "/" : project, path[0] == '\0' ? "/" : path, reason);
+    if (length > 0) {
+        /* one write: workers starting together do not interleave their lines */
+        ssize_t written = write(STDERR_FILENO, line, (size_t) length < sizeof line ? (size_t) length : sizeof line - 1);
+        (void) written;
+    }
+}
+
+/*
+ * The walk stopped at `directory`: say so if it, or a directory above it,
+ * holds a composer.json, which is only looked at, never read.
+ */
+static void report_stopped_walk(const char *directory, const struct stat *info)
+{
+    char project[PATH_MAX];
+    snprintf(project, sizeof project, "%s", directory);
+    for (;;) {
+        char manifest[PATH_MAX];
+        snprintf(manifest, sizeof manifest, "%s/composer.json", project);
+        if (is_file(manifest)) {
+            report_untrusted(project, directory, info);
+            return;
+        }
+        char *slash = strrchr(project, '/');
+        if (slash == NULL || project[0] == '\0') {
+            return;
+        }
+        *slash = '\0';
+    }
+}
+
+/*
+ * The autoload file and every directory above it pass pamc_trusted_path(),
+ * followed through symlinks, up to the first one that holds the project
+ * `directory` as well: whoever can rename that one or its parents swaps the
+ * script too.
+ */
+static bool trusted_autoload(const char *directory, const char *autoload, bool report)
+{
+    struct stat info;
+    char project[PATH_MAX];
+    char resolved[PATH_MAX];
+    if (realpath(directory[0] == '\0' ? "/" : directory, project) == NULL || realpath(autoload, resolved) == NULL ||
+        stat(resolved, &info) != 0 || !S_ISREG(info.st_mode)) {
+        return false;
+    }
+    if (!pamc_trusted_path(resolved, &info, true)) {
+        if (report) {
+            report_untrusted(directory, resolved, &info);
+        }
+        return false;
+    }
+    size_t project_length = strlen(project);
+    for (char *slash = strrchr(resolved, '/'); slash != NULL; slash = strrchr(resolved, '/')) {
+        *(slash == resolved ? slash + 1 : slash) = '\0';
+        size_t length = strlen(resolved);
+        if (strncmp(project, resolved, length) == 0 &&
+            (length == project_length || project[length] == '/' || length == 1)) {
+            return true;
+        }
+        if (stat(resolved, &info) != 0) {
+            return false;
+        }
+        if (!pamc_trusted_path(resolved, &info, false)) {
+            if (report) {
+                report_untrusted(directory, resolved, &info);
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+/*
+ * Nearest composer.json above the script whose vendor/autoload.php exists.
+ * The walk stops at the first directory someone else could have written
+ * (pamc_trusted_path(), owner_trust.h): a script under /tmp, /var/tmp, /dev/shm or a shared
+ * checkout never runs an autoload another user planted above it. An autoload
+ * found there but not trusted, or a composer.json not trusted, is not
+ * preloaded either; the script still requires its own. `report` says why on
+ * stderr; a probe that only looks at the script passes false, so the line is
+ * written once, by the preload.
+ */
+static bool find_composer_autoload(const char *script, char *autoload, size_t size, bool report)
 {
     char directory[PATH_MAX];
     struct stat info;
@@ -351,19 +447,38 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
         *slash = '\0';
     }
     for (;;) {
+        if (stat(directory[0] == '\0' ? "/" : directory, &info) != 0 || !S_ISDIR(info.st_mode)) {
+            return false;
+        }
+        if (!pamc_trusted_path(directory, &info, true)) {
+            if (report) {
+                report_stopped_walk(directory, &info);
+            }
+            return false;
+        }
         char manifest[PATH_MAX];
         snprintf(manifest, sizeof manifest, "%s/composer.json", directory[0] == '\0' ? "" : directory);
         if (is_file(manifest)) {
             char vendor[PATH_MAX] = "vendor";
+            /* The composer.json read is the one checked: the same descriptor */
             FILE *file = fopen(manifest, "rb");
-            if (file != NULL) {
-                char buffer[64 * 1024];
-                size_t length = fread(buffer, 1, sizeof buffer, file);
-                fclose(file);
-                char configured[PATH_MAX];
-                if (pamc_json_string(buffer, length, "vendor-dir", configured, sizeof configured)) {
-                    snprintf(vendor, sizeof vendor, "%s", configured);
+            if (file == NULL) {
+                return false;
+            }
+            bool examined = fstat(fileno(file), &info) == 0;
+            if (!examined || !pamc_trusted_path(manifest, &info, true)) {
+                if (examined && report) {
+                    report_untrusted(directory, manifest, &info);
                 }
+                fclose(file);
+                return false;
+            }
+            char buffer[64 * 1024];
+            size_t length = fread(buffer, 1, sizeof buffer, file);
+            fclose(file);
+            char configured[PATH_MAX];
+            if (pamc_json_string(buffer, length, "vendor-dir", configured, sizeof configured)) {
+                snprintf(vendor, sizeof vendor, "%s", configured);
             }
             if (vendor[0] == '/') {
                 snprintf(autoload, size, "%s/autoload.php", vendor);
@@ -371,7 +486,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
                 snprintf(autoload, size, "%s/%s/autoload.php", directory, vendor);
             }
             if (is_file(autoload)) {
-                return true;
+                return trusted_autoload(directory, autoload, report);
             }
         }
         char *slash = strrchr(directory, '/');
@@ -380,6 +495,44 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
         }
         *slash = '\0';
     }
+}
+
+bool pamc_project_has_autoload_runtime(const char *script)
+{
+    char autoload[PATH_MAX];
+    if (script == NULL || !find_composer_autoload(script, autoload, sizeof autoload, false)) {
+        return false;
+    }
+    char runtime[PATH_MAX];
+    size_t directory = strlen(autoload) - strlen("autoload.php");
+    return (size_t) snprintf(runtime, sizeof runtime, "%.*s%s", (int) directory, autoload, "autoload_runtime.php")
+               < sizeof runtime
+           && is_file(runtime);
+}
+
+bool pamc_script_uses_autoload_runtime(const char *script)
+{
+    if (!pamc_project_has_autoload_runtime(script)) {
+        return false;
+    }
+    int fd = open(script, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    char head[8192];
+    size_t used = 0;
+    while (used < sizeof head) {
+        ssize_t got = read(fd, head + used, sizeof head - used);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got <= 0) {
+            break;
+        }
+        used += (size_t) got;
+    }
+    close(fd);
+    return memmem(head, used, "autoload_runtime.php", strlen("autoload_runtime.php")) != NULL;
 }
 
 /* `require` of a file through the engine, so OPcache can cache it. */
@@ -471,7 +624,7 @@ int pamc_runtime_load(void)
     int status;
     if (load_composer) {
         char autoload[PATH_MAX];
-        if (find_composer_autoload(composer_search, autoload, sizeof autoload)) {
+        if (find_composer_autoload(composer_search, autoload, sizeof autoload, true)) {
             status = require_file(autoload, "Composer autoload");
             if (status != 0) {
                 fprintf(stderr, "pam: Composer autoload failed with status %d: %s\n", status, autoload);

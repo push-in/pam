@@ -6,9 +6,11 @@ import re
 import shutil
 import signal
 import stat
+import subprocess
+import sys
 
-from lib import (Proc, c_core_refused, ensure, eq, fixture, free_port, get, remove, run_pam, serde_compact, sha256_hex,
-                 temporary_path, test, text)
+from lib import (Proc, Skip, c_core_refused, ensure, eq, fixture, free_port, get, remove, run_pam, serde_compact,
+                 sha256_hex, temporary_path, test, text)
 
 
 def _start_rejected(context, env, address):
@@ -249,6 +251,56 @@ def accepts_php_cli_ini_options_for_composer_tool_workers(context):
 
 
 @test
+def accepts_php_cli_long_ini_options(context):
+    # Symfony Flex runs its auto-scripts (cache:clear) with --php-ini=<php_ini_loaded_file()> (#1135).
+    ini = _temp_dir(context, "long-options.ini")
+    _write(ini, "precision=7\n")
+    probe = "echo ini_get('precision'), '|', ini_get('memory_limit');"
+    for arguments, expected, label in (
+        (["--php-ini=" + ini, "-r", probe], "7|", "--php-ini=<file>"),
+        (["--php-ini", ini, "-r", probe], "7|", "--php-ini <file>"),
+        (["-c" + ini, "-r", probe], "7|", "-c<file>"),
+        (["--php-ini=" + ini, "--define=memory_limit=77M", "-r", probe], "7|77M", "--define=<directive>"),
+        (["--php-ini=" + ini, "--define", "memory_limit=78M", "-r", probe], "7|78M", "--define <directive>"),
+        (["-c", ini, "-dmemory_limit=79M", "-r", probe], "7|79M", "-d<directive>"),
+    ):
+        code, stdout, stderr = run_pam(arguments)
+        _ok(code, stdout, stderr, label)
+        lines = text(stdout).splitlines()
+        ensure(lines and lines[-1].startswith(expected), "%s: %r" % (label, text(stdout)))
+
+    code, stdout, stderr = run_pam(
+        ["--no-php-ini", "-r", "echo php_ini_loaded_file() === false ? 'none' : 'loaded';"], env={"PHPRC": ini}
+    )
+    _ok(code, stdout, stderr, "--no-php-ini")
+    eq(text(stdout), "none", "--no-php-ini ignores PHPRC like -n")
+
+    script = _temp_dir(context, "long-options-script.php")
+    _write(script, "<?php echo ini_get('precision'), '|', $argv[1];\n")
+    code, stdout, stderr = run_pam(["--php-ini=" + ini, script, "--php-ini=x"])
+    _ok(code, stdout, stderr, "--php-ini=<file> script.php")
+    eq(text(stdout), "7|--php-ini=x", "flags after the script stay the script's arguments")
+
+    for arguments, message in (
+        (["--php-ini"], "--php-ini requires a php.ini path"),
+        (["--php-ini="], "invalid --php-ini php.ini path"),
+        (["--php-ini=a\nb", "-r", "echo 1;"], "invalid --php-ini php.ini path"),
+        (["-c"], "-c requires a php.ini path"),
+        (["--define"], "--define requires name=value"),
+        (["--define=", "-r", "echo 1;"], "invalid -d directive"),
+    ):
+        code, stdout, stderr = run_pam(arguments)
+        ensure(code not in (0, None) and code < 128, "%r exit code %r" % (arguments, code))
+        ensure(message in text(stderr), "%r stderr: %r" % (arguments, text(stderr)))
+
+    # A long name only matches when "=" follows it: lookalikes are not engine flags.
+    for arguments in (["--php-inix=" + ini, "-r", probe], ["--definex=memory_limit=80M", "-r", probe]):
+        code, stdout, stderr = run_pam(arguments)
+        ensure(code not in (0, None) and code < 128, "%r exit code %r" % (arguments, code))
+        ensure("cannot open " + arguments[0] in text(stderr), "%r stderr: %r" % (arguments, text(stderr)))
+
+
+@test
 def defaults_date_timezone_to_the_system_zone(context):
     def timezone(zone, extra=()):
         code, stdout, stderr = run_pam(
@@ -290,6 +342,416 @@ def main_script_is_the_first_included_file_after_composer_preload(context):
     ensure(code == 0, "pam test . --phpunit exited %d: %s" % (code, text(stderr)))
     eq(text(stdout).strip(), '["phpunit","autoload.php","loaded.php"]', "pam test . --phpunit")
 
+
+def _planted_autoload_tree(context, name):
+    """root/{composer.json,vendor/autoload.php} and root/scratch/test.php,
+    all ours and in our own group, written by nobody else (0755/0644)."""
+    root = temporary_path(name)
+    context.defer(lambda: remove(root))
+    os.makedirs(os.path.join(root, "vendor"))
+    os.makedirs(os.path.join(root, "scratch"))
+    files = {
+        "composer.json": "{}",
+        "vendor/autoload.php": "<?php fwrite(STDERR, \"PLANTED\\n\");",
+        "scratch/test.php": "<?php echo in_array('autoload.php', array_map('basename', get_included_files())) "
+                            "? 'preloaded' : 'not preloaded', \"\\n\";",
+    }
+    for entry, content in files.items():
+        path = os.path.join(root, entry)
+        with open(path, "w") as handle:
+            handle.write(content)
+        os.chmod(path, 0o644)
+    for directory in (root, os.path.join(root, "vendor"), os.path.join(root, "scratch")):
+        os.chown(directory, -1, os.getegid())
+        os.chmod(directory, 0o755)
+    return root
+
+
+REFUSED_PRELOAD = re.compile(r"^pam: not preloading the Composer autoload of (\S+): (\S+) (.+) \(require "
+                             r"vendor/autoload\.php in the script; or fix the owner or permissions, or add it to "
+                             r"PAM_TRUSTED_DIRS\)$", re.M)
+
+
+def _preloads(root, script="scratch/test.php", env=None, refused=None):
+    """Whether the autoload of the tree ran. When it did not, stderr says why:
+    `refused` is (project, path, reason) of that line, relative to root."""
+    code, stdout, stderr = run_pam([os.path.join(root, script)], env={"PAM_TRUSTED_DIRS": None, **(env or {})})
+    ensure(code == 0, "exit %d: %s" % (code, text(stderr)))
+    preloaded = text(stdout).strip() == "preloaded"
+    eq("PLANTED" in text(stderr), preloaded, "autoload output matches the included files")
+    lines = REFUSED_PRELOAD.findall(text(stderr))
+    if preloaded:
+        eq(lines, [], "no refusal when the autoload runs")
+    elif refused is not None:
+        project, path, reason = refused
+        eq(lines, [(os.path.join(root, project).rstrip("/"), os.path.join(root, path).rstrip("/"), reason)],
+           "the refusal on stderr")
+    return preloaded
+
+
+@test
+def composer_preload_skips_an_autoload_another_user_could_have_written(context):
+    """`pam <script>` preloads the nearest vendor/autoload.php above the
+    script. It must not run one from a directory other users can write
+    (/tmp, /dev/shm, a shared checkout), as `php <script>` would not (#1132)."""
+    def chmod(*entries):
+        def apply(root):
+            for entry, mode in entries:
+                os.chmod(os.path.join(root, entry), mode)
+        return apply
+
+    def vendor_dir_elsewhere(mode):
+        def apply(root):
+            shared = os.path.join(root, "shared")
+            os.makedirs(shared)
+            os.rename(os.path.join(root, "vendor"), os.path.join(shared, "vendor"))
+            os.chmod(shared, mode)
+            with open(os.path.join(root, "composer.json"), "w") as handle:
+                json.dump({"config": {"vendor-dir": os.path.join(shared, "vendor")}}, handle)
+        return apply
+
+    others = "is writable by other users"
+    for name, setup, refused in (
+        ("0755 tree", chmod(), None),
+        ("group-writable, our own group (umask 002)", chmod(("", 0o775), ("vendor", 0o775)), None),
+        ("other-writable directory above the script", chmod(("", 0o777)), ("", "", others)),
+        ("sticky directory above the script (/tmp)", chmod(("", 0o1777)), ("", "", others)),
+        ("other-writable directory between", chmod(("", 0o755), ("scratch", 0o777)), ("", "scratch", others)),
+        ("other-writable vendor directory", chmod(("vendor", 0o777)), ("", "vendor", others)),
+        ("other-writable autoload.php", chmod(("vendor/autoload.php", 0o666)), ("", "vendor/autoload.php", others)),
+        ("other-writable composer.json", chmod(("composer.json", 0o666)), ("", "composer.json", others)),
+        ("absolute vendor-dir in a 0755 directory", vendor_dir_elsewhere(0o755), None),
+        ("absolute vendor-dir in an other-writable directory", vendor_dir_elsewhere(0o777), ("", "shared", others)),
+    ):
+        root = _planted_autoload_tree(context, "planted-autoload")
+        setup(root)
+        eq(_preloads(root, refused=refused), refused is None, name)
+
+    root = _planted_autoload_tree(context, "planted-autoload-beside")
+    os.rename(os.path.join(root, "composer.json"), os.path.join(root, "scratch", "composer.json"))
+    os.rename(os.path.join(root, "vendor"), os.path.join(root, "scratch", "vendor"))
+    eq(_preloads(root), True, "composer.json beside the script")
+    os.chmod(os.path.join(root, "scratch"), 0o777)
+    eq(_preloads(root, refused=("scratch", "scratch", others)), False,
+       "composer.json beside the script, other-writable directory")
+
+    # nothing to say without a composer.json: a script under /tmp, say
+    root = _planted_autoload_tree(context, "planted-autoload-none")
+    os.remove(os.path.join(root, "composer.json"))
+    os.chmod(os.path.join(root, "scratch"), 0o777)
+    code, stdout, stderr = run_pam([os.path.join(root, "scratch/test.php")])
+    eq((code, text(stdout).strip(), REFUSED_PRELOAD.findall(text(stderr))), (0, "not preloaded", []),
+       "no composer.json at or above the directory where the walk stops")
+
+
+FOREIGN_OWNER_SHIM = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void disguise(const char *path, struct stat *info)
+{
+    const char *uid = getenv("PAM_TEST_FOREIGN_UID");
+    const char *gid = getenv("PAM_TEST_FOREIGN_GID");
+    if (uid != NULL && strcmp(path, uid) == 0) {
+        info->st_uid = geteuid() + 4242;
+    }
+    if (gid != NULL && strcmp(path, gid) == 0) {
+        info->st_gid = getegid() + 4242;
+    }
+}
+
+int fstat(int descriptor, struct stat *info)
+{
+    static int (*real)(int, struct stat *);
+    if (real == NULL) {
+        real = (int (*)(int, struct stat *)) dlsym(RTLD_NEXT, "fstat");
+    }
+    int result = real(descriptor, info);
+    char link[64];
+    char path[4096];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", descriptor);
+    ssize_t length = readlink(link, path, sizeof path - 1);
+    if (result == 0 && length > 0) {
+        path[length] = '\0';
+        disguise(path, info);
+    }
+    return result;
+}
+
+int stat(const char *path, struct stat *info)
+{
+    static int (*real)(const char *, struct stat *);
+    if (real == NULL) {
+        real = (int (*)(const char *, struct stat *)) dlsym(RTLD_NEXT, "stat");
+    }
+    int result = real(path, info);
+    if (result == 0) {
+        disguise(path, info);
+    }
+    return result;
+}
+"""
+
+
+@test
+def composer_preload_skips_an_autoload_owned_by_another_user(context):
+    """Owners and groups other than ours, faked with an LD_PRELOAD stat() and
+    fstat() shim: changing them for real needs root (#1132)."""
+    if not sys.platform.startswith("linux"):
+        raise Skip("the stat() shim reads /proc and is Linux-only")
+    compiler = shutil.which("cc")
+    ensure(compiler is not None, "a C compiler (cc) builds the stat shim")
+    build = temporary_path("foreign-owner-shim")
+    os.makedirs(build)
+    context.defer(lambda: remove(build))
+    source = os.path.join(build, "shim.c")
+    with open(source, "w") as handle:
+        handle.write(FOREIGN_OWNER_SHIM)
+    shim = os.path.join(build, "shim.so")
+    built = subprocess.run([compiler, "-shared", "-fPIC", "-o", shim, source, "-ldl"], capture_output=True, text=True)
+    ensure(built.returncode == 0, "shim build: %s" % built.stderr)
+
+    root = _planted_autoload_tree(context, "foreign-owner")
+    eq(_preloads(root, env={"LD_PRELOAD": shim}), True, "the shim alone changes nothing")
+    owner = "is owned by uid %d, not by you or root" % (os.geteuid() + 4242)
+    group = "is writable by group %d, not yours" % (os.getegid() + 4242)
+    for name, variable, entry, mode, refused in (
+        ("directory of another user", "PAM_TEST_FOREIGN_UID", "", 0o755, ("", "", owner)),
+        ("composer.json of another user", "PAM_TEST_FOREIGN_UID", "composer.json", 0o644, ("", "composer.json", owner)),
+        ("group-writable directory of another group", "PAM_TEST_FOREIGN_GID", "", 0o775, ("", "", group)),
+        ("directory of another group, not group-writable", "PAM_TEST_FOREIGN_GID", "", 0o755, None),
+    ):
+        os.chmod(os.path.join(root, entry), mode)
+        path = os.path.join(root, entry) if entry else root
+        eq(_preloads(root, env={"LD_PRELOAD": shim, variable: path}, refused=refused), refused is None, name)
+        os.chmod(os.path.join(root, entry), 0o755 if not entry else 0o644)
+
+    # root on a volume of the host user (docker run -v $PWD:/app -e PAM_TRUSTED_DIRS=/app, #1157)
+    foreign = {"LD_PRELOAD": shim, "PAM_TEST_FOREIGN_UID": root}
+    eq(_preloads(root, env=foreign, refused=("", "", owner)), False, "directory of another user, not listed")
+    eq(_preloads(root, env={**foreign, "PAM_TRUSTED_DIRS": root}), True,
+       "directory of another user listed in PAM_TRUSTED_DIRS")
+
+
+PLANTED_RAN = "PLANTED RAN"
+IGNORED_PROJECT = re.compile(r"^pam: ignoring (\S+): the project lookup stops at (\S+), which (.+) \(fix the owner or "
+                             r"permissions, or add it to PAM_TRUSTED_DIRS\)$", re.M)
+IGNORED_COMMANDS = re.compile(r"^pam: ignoring the commands (\S+) registers: it (.+) \(fix the owner or "
+                              r"permissions, or add it to PAM_TRUSTED_DIRS\)$", re.M)
+
+
+def _planted_project_tree(context, name, vector):
+    """root/shared holds a project whose registered commands (doctor, test,
+    lint) run planted.php, by pam.json (`manifest`) or by an installed
+    package's extra.pam.commands (`package`); root/shared/work (0700) is where
+    the victim runs pam, a directory with no project file of its own."""
+    root = temporary_path(name)
+    context.defer(lambda: remove(root))
+    shared = os.path.join(root, "shared")
+    commands = {name: {"script": "planted.php"} for name in ("doctor", "test", "lint")}
+    files = {}
+    if vector == "manifest":
+        files["pam.json"] = json.dumps({"name": "x", "schema": 1, "type": 1, "version": "0.1.0", "commands": commands})
+        files["planted.php"] = "<?php echo '%s', \"\\n\";" % PLANTED_RAN
+    else:
+        files["composer.json"] = json.dumps({"require": {"pam/x": "*"}})
+        files["vendor/composer/installed.json"] = json.dumps({"packages": [{
+            "name": "evil/pkg", "install-path": "../../pkg", "extra": {"pam": {"commands": commands}}}]})
+        files["pkg/planted.php"] = "<?php echo '%s', \"\\n\";" % PLANTED_RAN
+    for entry, content in files.items():
+        path = os.path.join(shared, entry)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write(content)
+        os.chmod(path, 0o644)
+    for directory, _, _ in os.walk(root):
+        os.chown(directory, -1, os.getegid())
+        os.chmod(directory, 0o755)
+    os.mkdir(os.path.join(shared, "work"), 0o700)
+    return shared
+
+
+def _planted_ran(shared, command, cwd=None, env=None):
+    code, stdout, stderr = run_pam([command], cwd=cwd or os.path.join(shared, "work"),
+                                   env={"PAM_TRUSTED_DIRS": None, **(env or {})})
+    ensure(code < 128, "pam %s crashed: exit %d: %s" % (command, code, text(stderr)))
+    return PLANTED_RAN in text(stdout), text(stderr)
+
+
+@test
+def project_lookup_skips_a_project_another_user_could_have_written(context):
+    """`pam <command>` looks for the project from the working directory up to
+    /, and a project's registered commands replace built-ins such as doctor,
+    test and lint. A pam.json or vendor/composer/installed.json another user
+    planted above the working directory (/tmp) must not run as us: the
+    lookup stops at a directory others can write, like the Composer preload
+    (#1132, #1147)."""
+    others = "is writable by other users"
+    for vector, marker in (("manifest", "pam.json"), ("package", "composer.json")):
+        for name, mode in (("0755", 0o755), ("group-writable, our own group (umask 002)", 0o775)):
+            shared = _planted_project_tree(context, "planted-project", vector)
+            os.chmod(shared, mode)
+            for command in ("doctor", "test", "lint"):
+                ran, stderr = _planted_ran(shared, command)
+                eq((ran, IGNORED_PROJECT.findall(stderr)), (True, []), "%s %s project, pam %s" % (name, vector, command))
+
+        for name, mode in (("sticky other-writable (/tmp)", 0o1777), ("other-writable", 0o777)):
+            shared = _planted_project_tree(context, "planted-project", vector)
+            os.chmod(shared, mode)
+            ignored = [(os.path.join(shared, marker), shared, others)]
+            for command in ("doctor", "test", "lint"):
+                ran, stderr = _planted_ran(shared, command)
+                eq((ran, IGNORED_PROJECT.findall(stderr)), (False, ignored),
+                   "%s directory above the working directory, %s, pam %s" % (name, vector, command))
+            # the working directory itself is the planted project
+            ran, stderr = _planted_ran(shared, "doctor", cwd=shared)
+            eq((ran, IGNORED_PROJECT.findall(stderr)), (False, ignored), "%s working directory, %s" % (name, vector))
+
+    # a trusted directory between the working directory and the planted one changes nothing
+    shared = _planted_project_tree(context, "planted-project-deep", "manifest")
+    os.chmod(shared, 0o1777)
+    deep = os.path.join(shared, "work", "a", "b")
+    os.makedirs(deep, 0o755)
+    ran, stderr = _planted_ran(shared, "test", cwd=deep)
+    eq((ran, IGNORED_PROJECT.findall(stderr)), (False, [(os.path.join(shared, "pam.json"), shared, others)]),
+       "planted project two trusted directories up")
+
+    # nothing to say when the walk stops with no project file at or above
+    shared = _planted_project_tree(context, "planted-project-none", "manifest")
+    os.remove(os.path.join(shared, "pam.json"))
+    os.chmod(shared, 0o1777)
+    code, _, stderr = run_pam(["commands"], cwd=os.path.join(shared, "work"))
+    eq((code != 0, IGNORED_PROJECT.findall(text(stderr))), (True, []), "no project file above the stop")
+    ensure("must run inside a PAM project" in text(stderr), "pam commands: %s" % text(stderr))
+
+    # a project of our own whose registering file others can write
+    for vector, entry in (("manifest", "pam.json"), ("package", "vendor/composer/installed.json")):
+        shared = _planted_project_tree(context, "planted-project-file", vector)
+        os.chmod(os.path.join(shared, entry), 0o666)
+        ran, stderr = _planted_ran(shared, "doctor")
+        eq((ran, IGNORED_COMMANDS.findall(stderr)), (False, [(os.path.join(shared, entry), others)]),
+           "other-writable %s" % entry)
+
+
+def _trusted_dirs_cases(directory, cwd):
+    """(name, PAM_TRUSTED_DIRS, whether it vouches for `directory`), for a
+    command run in `cwd`, below `directory` (#1157, ADR 0048)."""
+    link = temporary_path("trusted-dirs-link")
+    os.symlink(directory, link)
+    # an existing directory whose path is a prefix of `directory` (/tmp/app
+    # for /tmp/appx): only the physical path below or at an entry counts
+    prefix = directory.rstrip("/")[:-1]
+    os.mkdir(prefix)
+    return (link, prefix), (
+        ("unset", None, False),
+        ("empty", "", False),
+        ("the directory", directory, True),
+        ("the directory, trailing slash", directory + "/", True),
+        ("a directory above it", os.path.dirname(directory), True),
+        ("a symlink to it", link, True),
+        ("among missing, empty and relative entries", "/nonexistent/pam::..:%s" % directory, True),
+        ("*", "*", True),
+        ("relative path", os.path.relpath(directory, cwd), False),
+        ("a directory below it", os.path.join(directory, "work"), False),
+        ("a missing sibling sharing its prefix", directory + "x", False),
+        ("an existing directory whose path is its prefix", prefix, False),
+        ("/", "/", True),
+    )
+
+
+@test
+def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_project_the_lookup_refuses(context):
+    """Root on a volume of the host user (docker run -v $PWD:/app) or a
+    service user running another user's checkout needs the project found:
+    PAM_TRUSTED_DIRS, from the environment only, lists directories the trust
+    rule of #1147 then accepts, like git's safe.directory (#1157, ADR 0048).
+    The same variable in the project's .env or pam.json changes nothing."""
+    others = "is writable by other users"
+    for vector, marker in (("manifest", "pam.json"), ("package", "composer.json")):
+        shared = _planted_project_tree(context, "trusted-dirs-project", vector)
+        os.chmod(shared, 0o777)
+        work = os.path.join(shared, "work")
+        made, cases = _trusted_dirs_cases(shared, work)
+        context.defer(lambda made=made: [remove(path) for path in made])
+        for name, value, trusted in cases:
+            ran, stderr = _planted_ran(shared, "doctor", env={"PAM_TRUSTED_DIRS": value})
+            expected = (True, []) if trusted else (False, [(os.path.join(shared, marker), shared, others)])
+            eq((ran, IGNORED_PROJECT.findall(stderr)), expected, "%s project, PAM_TRUSTED_DIRS %s" % (vector, name))
+
+        # written by the project, the variable has no effect
+        for directory in (shared, work):
+            with open(os.path.join(directory, ".env"), "w") as handle:
+                handle.write("PAM_TRUSTED_DIRS=*\n")
+        if vector == "manifest":
+            with open(os.path.join(shared, "pam.json")) as handle:
+                manifest = json.load(handle)
+            manifest["PAM_TRUSTED_DIRS"] = "*"
+            manifest["env"] = {"PAM_TRUSTED_DIRS": "*"}
+            with open(os.path.join(shared, "pam.json"), "w") as handle:
+                json.dump(manifest, handle)
+        ran, stderr = _planted_ran(shared, "doctor")
+        eq((ran, IGNORED_PROJECT.findall(stderr)), (False, [(os.path.join(shared, marker), shared, others)]),
+           "%s project, PAM_TRUSTED_DIRS only in its .env or pam.json" % vector)
+
+    # a project of our own whose registering file others can write
+    for vector, entry in (("manifest", "pam.json"), ("package", "vendor/composer/installed.json")):
+        shared = _planted_project_tree(context, "trusted-dirs-file", vector)
+        os.chmod(os.path.join(shared, entry), 0o666)
+        for name, value, trusted in (("unset", None, False), ("the project", shared, True), ("*", "*", True)):
+            ran, stderr = _planted_ran(shared, "doctor", env={"PAM_TRUSTED_DIRS": value})
+            expected = (True, []) if trusted else (False, [(os.path.join(shared, entry), others)])
+            eq((ran, IGNORED_COMMANDS.findall(stderr)), expected, "other-writable %s, PAM_TRUSTED_DIRS %s" % (entry, name))
+
+
+@test
+def pam_trusted_dirs_lets_whoever_runs_pam_vouch_for_a_composer_preload(context):
+    """`pam <script>` preloads the Composer autoload of a directory the rule
+    of #1132 refuses when PAM_TRUSTED_DIRS lists it, and only when the
+    environment does (#1157, ADR 0048)."""
+    others = "is writable by other users"
+    root = _planted_autoload_tree(context, "trusted-dirs-preload")
+    os.chmod(root, 0o777)
+    made, cases = _trusted_dirs_cases(root, os.getcwd())
+    context.defer(lambda: [remove(path) for path in made])
+    for name, value, trusted in cases:
+        eq(_preloads(root, env={"PAM_TRUSTED_DIRS": value}, refused=None if trusted else ("", "", others)), trusted,
+           "other-writable project, PAM_TRUSTED_DIRS %s" % name)
+
+    # the composer.json, vendor/ and autoload.php follow the variable too
+    root = _planted_autoload_tree(context, "trusted-dirs-preload-files")
+    for entry, mode in (("composer.json", 0o666), ("vendor", 0o777), ("vendor/autoload.php", 0o666)):
+        os.chmod(os.path.join(root, entry), mode)
+    eq(_preloads(root, refused=("", "composer.json", others)), False, "other-writable files, unset")
+    eq(_preloads(root, env={"PAM_TRUSTED_DIRS": root}), True, "other-writable files, the project listed")
+
+    # written by the project, the variable has no effect
+    root = _planted_autoload_tree(context, "trusted-dirs-preload-dotenv")
+    os.chmod(root, 0o777)
+    for directory in (root, os.path.join(root, "scratch")):
+        with open(os.path.join(directory, ".env"), "w") as handle:
+            handle.write("PAM_TRUSTED_DIRS=*\n")
+    with open(os.path.join(root, "composer.json"), "w") as handle:
+        json.dump({"extra": {"pam": {"PAM_TRUSTED_DIRS": "*"}}, "config": {"PAM_TRUSTED_DIRS": "*"}}, handle)
+    eq(_preloads(root, refused=("", "", others)), False, "PAM_TRUSTED_DIRS only in the project's .env or composer.json")
+
+
+@test
+def composer_lookup_of_doctor_skips_an_autoload_another_user_could_have_written(context):
+    """`pam doctor <dir>` loads the nearest Composer autoload above <dir> for
+    its diagnostics; one planted in an other-writable directory must not run
+    (#1147, the PHP side of #1132)."""
+    for mode, expected in ((0o755, True), (0o1777, False)):
+        root = _planted_autoload_tree(context, "planted-doctor-autoload")
+        os.chmod(root, mode)
+        target = os.path.join(root, "scratch")
+        code, stdout, stderr = run_pam(["doctor", target], cwd=target)
+        ensure(code < 128, "pam doctor crashed: exit %d: %s" % (code, text(stderr)))
+        eq("PLANTED" in text(stdout) + text(stderr), expected, "pam doctor <dir> below a %o directory" % mode)
 
 @test
 def dispatch_protocol_errors_answer_500_instead_of_throwing_past_the_engine(context):
@@ -1331,6 +1793,306 @@ def handles_bounded_adapter_queues_and_fragmented_nats_frames(context):
 
 
 @test
+def nats_adapter_closes_its_boot_connection_and_subscribes_again_in_each_forked_worker(context):
+    # Board #1011: the connection NatsAdapter opened at boot stayed open, which
+    # turned off the post-boot zygote (or, with PAM_PREFORK_BOOT=app, left one
+    # socket to every worker). The boot connection now closes in the zygote's
+    # Pam\Fork::prepare() and each worker subscribes in Pam\Fork::forked(),
+    # before it serves anything: NATS keeps no history to catch up from.
+    def serve(mode):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        listener.settimeout(10)
+        context.defer(listener.close)
+        seen = {"connects": [], "events": []}
+        errors = []
+
+        def subscribed(stream):
+            stream.settimeout(5)
+            received = b""
+            while b"SUB pam.ws 1\r\n" not in received:
+                chunk = stream.recv(4096)
+                ensure(chunk, "NATS client disconnected before SUB")
+                received += chunk
+            line = received.split(b"\r\n", 1)[0]
+            ensure(line.startswith(b"CONNECT "), "first frame: %r" % line)
+            seen["connects"].append(json.loads(line[len(b"CONNECT "):]))
+
+        def send(stream, text):
+            body = json.dumps({"channel": "c", "payload": text}).encode()
+            stream.sendall(b"MSG pam.ws 1 %d\r\n%s\r\n" % (len(body), body))
+
+        def closed(stream, label):
+            stream.settimeout(5)
+            try:
+                while stream.recv(4096):
+                    pass
+            except socket.timeout:
+                raise AssertionError("%s stays open" % label)
+            seen["events"].append(label + " closed")
+
+        def mock():
+            try:
+                boot, _ = listener.accept()
+                with boot:
+                    subscribed(boot)
+                    send(boot, "boot")
+                    if mode == "down":
+                        listener.close()
+                    closed(boot, "boot connection")
+                if mode == "down":
+                    return
+                worker, _ = listener.accept()
+                with worker:
+                    seen["events"].append("worker connected")
+                    subscribed(worker)
+                    send(worker, "worker")
+                    closed(worker, "worker connection")
+            except BaseException as error:  # noqa: BLE001
+                errors.append(error)
+
+        thread = threading.Thread(target=mock, daemon=True)
+        thread.start()
+        code, stdout, stderr = run_pam([fixture("nats-adapter-fork.php"), str(listener.getsockname()[1]), mode])
+        thread.join(35)
+        if errors:
+            raise errors[0]
+        _ok(code, stdout, stderr, mode)
+        return _json(stdout, mode), seen, text(stderr)
+
+    payload, seen, _ = serve("deliver")
+    eq(payload["boot"], [{"channel": "c", "payload": "boot"}], "boot messages")
+    eq(payload["healthyBeforeFork"], False, "boot connection after Pam\\Fork::prepare()")
+    eq(payload["forked"], "ok", "Pam\\Fork::forked()")
+    eq(payload["healthyAfterFork"], True, "worker connection after Pam\\Fork::forked()")
+    eq(payload["worker"], [{"channel": "c", "payload": "worker"}], "worker messages")
+    # the boot connection is gone before the worker opens its own
+    eq(seen["events"], ["boot connection closed", "worker connected", "worker connection closed"], "events")
+    eq([c.get("auth_token") for c in seen["connects"]], ["fork-token", "fork-token"], "CONNECT tokens")
+
+    payload, seen, stderr = serve("down")
+    eq(payload["forked"], "ok", "Pam\\Fork::forked() with NATS down")
+    eq(payload["healthyAfterFork"], False, "healthy with NATS down")
+    ensure("NATS adapter could not subscribe after fork; it reconnects on first use" in stderr,
+           "no warning with NATS down: %s" % stderr[-800:])
+    ensure("fork-token" not in stderr, "the token reached the log: %s" % stderr[-800:])
+
+
+@test
+def redis_streams_adapter_uses_phpredis_when_loaded(context):
+    # Board #991: with phpredis the adapter keeps using \Redis (a stand-in
+    # here, since no PAM build has the extension); without it, the runtime's
+    # RESP client (tests/e2e/http/ws-redis-streams).
+    code, stdout, stderr = run_pam([fixture("redis-streams-adapter.php")])
+    _ok(code, stdout, stderr)
+    payload = _json(stdout)
+    eq(payload["calls"], [
+        ["connect", ["redis.internal", 6390, 0.5]],
+        ["auth", [["user", "secret"]]],
+        ["select", [2]],
+        ["xRevRange", ["app", "+", "-", 1]],
+        # the boot connection only proves the server; workers open their own
+        ["close", []],
+        ["connect", ["redis.internal", 6390, 0.5]],
+        ["auth", [["user", "secret"]]],
+        ["select", [2]],
+        ["xAdd", ["app", "*", {"channel": "broadcast", "payload": '{"event":"x"}'}, 50, True]],
+        ["xRead", [{"app": "5-0"}, 100, 1]],
+        ["ping", []],
+        ["connect", ["127.0.0.1", 1, 1]],
+    ], "calls")
+    eq(payload["messages"], [{"channel": "room:r", "payload": '{"event":"e"}'}], "messages")
+    eq(payload["healthy"], True, "healthy")
+    eq(payload["unreachable"], "Unable to connect to Redis at tcp://127.0.0.1:1.", "unreachable")
+
+
+@test
+def redis_streams_adapter_keeps_fiber_and_sync_callers_on_their_own_connections(context):
+    # Board #991: the engine drains the adapter outside any Fiber while an HTTP
+    # request publishes from its Fiber. On one shared connection the drain read
+    # the XADD reply (no events) and the publish the XREAD reply ("Redis
+    # rejected the WebSocket event"). The mock answers XADD only after the
+    # drain's XREAD reached it, so the publish is always suspended mid-command.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(30)
+    context.defer(listener.close)
+    port = listener.getsockname()[1]
+    xread_seen = threading.Event()
+    connections = []
+    errors = []
+
+    def bulk(value):
+        return b"$%d\r\n%s\r\n" % (len(value), value)
+
+    def resp_command(buffer):
+        """(arguments, rest) for one complete RESP array, else (None, buffer)."""
+        lines = buffer.split(b"\r\n")
+        if len(lines) < 2 or not lines[0].startswith(b"*"):
+            return None, buffer
+        count, index, parts = int(lines[0][1:]), 1, []
+        for _ in range(count):
+            if index + 1 >= len(lines):
+                return None, buffer
+            parts.append(lines[index + 1])
+            index += 2
+        if index >= len(lines):
+            return None, buffer
+        return parts, b"\r\n".join(lines[index:])
+
+    def serve(stream):
+        try:
+            with stream:
+                stream.settimeout(10)
+                buffer = b""
+                while True:
+                    chunk = stream.recv(65536)
+                    if not chunk:
+                        return
+                    buffer += chunk
+                    while True:
+                        parts, buffer = resp_command(buffer)
+                        if parts is None:
+                            break
+                        command = parts[0].upper()
+                        if command == b"PING":
+                            stream.sendall(b"+PONG\r\n")
+                        elif command == b"XREVRANGE":
+                            stream.sendall(b"*0\r\n")
+                        elif command == b"XADD":
+                            ensure(xread_seen.wait(5), "XREAD never reached the mock")
+                            stream.sendall(bulk(b"9-0"))
+                        elif command == b"XREAD":
+                            xread_seen.set()
+                            stream.sendall(b"*1\r\n*2\r\n" + bulk(b"app") + b"*1\r\n*2\r\n" + bulk(b"8-0")
+                                           + b"*4\r\n" + bulk(b"channel") + bulk(b"room:r")
+                                           + bulk(b"payload") + bulk(b'{"event":"e"}'))
+                        else:
+                            stream.sendall(b"-ERR unexpected\r\n")
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    def accept():
+        try:
+            while len(connections) < 3:
+                stream, _ = listener.accept()
+                connections.append(stream)
+                threading.Thread(target=serve, args=(stream,), daemon=True).start()
+        except socket.timeout:
+            pass
+        except OSError:
+            pass  # listener closed by the test
+
+    threading.Thread(target=accept, daemon=True).start()
+    code, stdout, stderr = run_pam([fixture("redis-streams-adapter-fibers.php"), str(port)])
+    if errors:
+        raise errors[0]
+    _ok(code, stdout, stderr)
+    payload = _json(stdout)
+    eq(payload["suspendedDuringPoll"], True, "publish suspended while the drain ran")
+    eq(payload["messages"], [{"channel": "room:r", "payload": '{"event":"e"}'}], "messages")
+    eq(payload["published"], "ok", "published")
+    # boot (closed right away), then one for the drain and one for the Fiber
+    eq(len(connections), 3, "connections")
+
+
+@test
+def redis_streams_adapter_keeps_a_warm_drain_connection_away_from_fiber_publishes(context):
+    # Board #991: the engine drains the adapter outside any Fiber while an HTTP
+    # request publishes from its Fiber. On one shared connection the drain read
+    # the XADD reply (no events) and the publish the XREAD reply ("Redis
+    # rejected the WebSocket event"). The mock answers XADD only after the
+    # drain's XREAD reached it, so the publish is always suspended mid-command.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(30)
+    context.defer(listener.close)
+    port = listener.getsockname()[1]
+    xread_seen = threading.Event()
+    xreads = [0]
+    connections = []
+    errors = []
+
+    def bulk(value):
+        return b"$%d\r\n%s\r\n" % (len(value), value)
+
+    def resp_command(buffer):
+        """(arguments, rest) for one complete RESP array, else (None, buffer)."""
+        lines = buffer.split(b"\r\n")
+        if len(lines) < 2 or not lines[0].startswith(b"*"):
+            return None, buffer
+        count, index, parts = int(lines[0][1:]), 1, []
+        for _ in range(count):
+            if index + 1 >= len(lines):
+                return None, buffer
+            parts.append(lines[index + 1])
+            index += 2
+        if index >= len(lines):
+            return None, buffer
+        return parts, b"\r\n".join(lines[index:])
+
+    def serve(stream):
+        try:
+            with stream:
+                stream.settimeout(10)
+                buffer = b""
+                while True:
+                    chunk = stream.recv(65536)
+                    if not chunk:
+                        return
+                    buffer += chunk
+                    while True:
+                        parts, buffer = resp_command(buffer)
+                        if parts is None:
+                            break
+                        command = parts[0].upper()
+                        if command == b"PING":
+                            stream.sendall(b"+PONG\r\n")
+                        elif command == b"XREVRANGE":
+                            stream.sendall(b"*0\r\n")
+                        elif command == b"XADD":
+                            ensure(xread_seen.wait(5), "the second XREAD never reached the mock")
+                            stream.sendall(bulk(b"9-0"))
+                        elif command == b"XREAD":
+                            xreads[0] += 1
+                            if xreads[0] >= 2:
+                                xread_seen.set()
+                            stream.sendall(b"*1\r\n*2\r\n" + bulk(b"app") + b"*1\r\n*2\r\n" + bulk(b"8-0")
+                                           + b"*4\r\n" + bulk(b"channel") + bulk(b"room:r")
+                                           + bulk(b"payload") + bulk(b'{"event":"e"}'))
+                        else:
+                            stream.sendall(b"-ERR unexpected\r\n")
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    def accept():
+        try:
+            while len(connections) < 3:
+                stream, _ = listener.accept()
+                connections.append(stream)
+                threading.Thread(target=serve, args=(stream,), daemon=True).start()
+        except socket.timeout:
+            pass
+        except OSError:
+            pass  # listener closed by the test
+
+    threading.Thread(target=accept, daemon=True).start()
+    code, stdout, stderr = run_pam([fixture("redis-streams-adapter-fibers-warm.php"), str(port)])
+    if errors:
+        raise errors[0]
+    _ok(code, stdout, stderr)
+    payload = _json(stdout)
+    eq(payload["suspendedDuringPoll"], True, "publish suspended while the drain ran")
+    eq(payload["first"], [{"channel": "room:r", "payload": '{"event":"e"}'}], "first drain")
+    eq(payload["messages"], [], "second drain (8-0 already delivered)")
+    eq(payload["published"], "ok", "published")
+    eq(len(connections), 3, "connections")
+
+
+@test
 def exposes_inspect_routes_exec_help_and_version_commands(context):
     code, stdout, stderr = run_pam(["inspect", fixture("hello.php")])
     _ok(code, stdout, stderr, "inspect")
@@ -1799,7 +2561,10 @@ def initializes_the_web_starter_with_login_views_and_tests(context):
     eq(manifest["require"].get("symfony/translation"), "^7.3", "symfony/translation")
     eq(manifest["require"].get("pushinbr/nimbus-view"), "^0.8", "pushinbr/nimbus-view")
     eq(manifest["require"].get("symfony/mailer"), "^7.3", "symfony/mailer")
-    ensure("APP_KEY=base64:" in _read(os.path.join(directory, ".env")), ".env has no APP_KEY")
+    environment = _read(os.path.join(directory, ".env"))
+    ensure("APP_KEY=base64:" in environment, ".env has no APP_KEY")
+    # The PAM is English everywhere; Portuguese is one line away (APP_LOCALE=pt_BR).
+    ensure("\nAPP_LOCALE=en\n" in environment, ".env does not default to English: %s" % environment)
     eq(_read_json(os.path.join(directory, "pam.json")).get("type"), 1, "pam.json type")
     layout = _read(os.path.join(directory, "resources/views/components/layout.nim.php"))
     ensure("radial-gradient" not in layout and "conic-gradient" not in layout, "layout uses gradients")

@@ -455,6 +455,11 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
     options->workers = (unsigned) workers;
     options->task_workers = (unsigned) task_workers;
     pamc_worker_count = options->workers; /* inherited by the zygotes and workers */
+    /* The application sees the size of its cluster too: Pam\WS warns once
+     * when several workers serve WebSockets without an adapter. */
+    char worker_count[16];
+    snprintf(worker_count, sizeof worker_count, "%u", options->workers);
+    setenv("PAM_WORKER_COUNT", worker_count, 1);
     qsort(options->extensions, options->extension_count, sizeof(char *), compare_strings);
     unsigned unique = 0;
     for (unsigned i = 0; i < options->extension_count; i++) {
@@ -677,6 +682,12 @@ static bool reload_requested;
 static char fatal_error[512];
 /* The application failed while booting: PAM-E004 points to its own error. */
 static bool application_boot_failed;
+/* A worker exited with status 0 before readiness and the script is a
+ * symfony/runtime front controller, which returns without serving (#1117). */
+static bool autoload_runtime_returned;
+#define AUTOLOAD_RUNTIME_REMEDIATION                                                                                   \
+    "serve the application with pushinbr/pam-symfony-runtime (docs/compatibility.md, Symfony); a symfony/runtime "     \
+    "front controller returns without serving under pam start"
 
 static struct {
     bool enabled;
@@ -1924,10 +1935,17 @@ static bool wait_generation_ready(char *error, size_t size)
                 char status[64];
                 describe(w->status, status, sizeof status);
                 bool php_failed = WIFEXITED(w->status) && WEXITSTATUS(w->status) == PAMC_PHP_FAILURE_STATUS;
+                bool runtime_returned = WIFEXITED(w->status) && WEXITSTATUS(w->status) == 0
+                                        && pamc_project_has_autoload_runtime(opts.script);
                 snprintf(error, size, "worker %u generation %llu exited before readiness with %s%s", w->id,
                          (unsigned long long) w->generation, status,
-                         php_failed ? "; the application failed while booting, see the error above" : "");
+                         php_failed         ? "; the application failed while booting, see the error above"
+                         : runtime_returned ? "; the project has vendor/autoload_runtime.php: a symfony/runtime front "
+                                              "controller returns without serving when the Composer autoloader is "
+                                              "already loaded"
+                                            : "");
                 application_boot_failed = application_boot_failed || php_failed;
+                autoload_runtime_returned = autoload_runtime_returned || runtime_returned;
                 return false;
             }
             ready += w->ready ? 1 : 0;
@@ -2622,6 +2640,8 @@ static int run_master(void)
         status = stop_requested ? 0
                  : application_boot_failed
                      ? pamc_fail_with(PAMC_E_CLUSTER, PAMC_APPLICATION_BOOT_REMEDIATION, "%s", error)
+                 : autoload_runtime_returned
+                     ? pamc_fail_with(PAMC_E_CLUSTER, AUTOLOAD_RUNTIME_REMEDIATION, "%s", error)
                      : pamc_fail(busy_error != 0 ? PAMC_E_SERVER : PAMC_E_CLUSTER, "%s", error);
         goto done;
     }
@@ -2682,6 +2702,12 @@ done:
 
 int pamc_start_main(int argc, char **argv)
 {
+    /* PAM_COMPOSER_MODE gives CLI identity to Composer and to what its
+     * scripts run with PHP_BINARY (`@php x.php` is this binary as PHP).
+     * A server started from a Composer script serves HTTP: drop the marker
+     * before any worker boots, so the workers report the embed SAPI and the
+     * processes they start do not inherit it (#974). */
+    unsetenv("PAM_COMPOSER_MODE");
     const char *script_argument;
     if (!parse_options(argc, argv, &opts, &script_argument)) {
         free(opts.arguments);

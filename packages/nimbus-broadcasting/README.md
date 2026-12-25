@@ -74,9 +74,19 @@ the new member's own connection included, receives `presence:joined` (`{"user_id
 `broadcasting:subscribed`: register the room's handlers before sending `broadcasting:subscribe`.
 
 Events sent from HTTP requests, jobs or controllers reach the sockets of the same worker from `pam` 2.2.30.
-With more than one worker or node, register a Redis Streams or NATS adapter on the WebSocket server
-(`$ws->adapter(...)`): every worker that holds a session drains it every `websocketAdapterPollMs` (100 ms by
-default), so an event reaches the other workers and nodes within that interval.
+`pam start` runs one worker per CPU core by default: with more than one worker or node, register a Redis
+Streams or NATS adapter on the WebSocket server, or most events never reach the socket (the server logs a
+warning about it from `pam` 2.2.44):
+
+```php
+$ws = new \Pam\WS\Server();
+$ws->adapter(new \Pam\WS\RedisStreamsAdapter('127.0.0.1', 6379, 'app')); // host, port, stream name
+```
+
+`RedisStreamsAdapter` works with the official `pam` builds, which have no phpredis extension, from `pam`
+2.2.44; it also takes `password:`, `username:`, `database:` and `tls: true`. Every worker that holds a
+session drains the adapter every `websocketAdapterPollMs` (100 ms by default), so an event reaches the
+other workers and nodes within that interval.
 
 The package registers `BroadcastingServiceProvider` through Nimbus package discovery (`extra.pam.providers`); with
 `new App(discoverPackages: false)` register it with `$app->provider(...)`.

@@ -18,6 +18,14 @@ sha256_of() {
 # cached (from the first URL that serves it), and only if it matches SHA256
 # (a cached file too). A mismatch is an error, never a warning: the file
 # stays for inspection, to be removed by hand.
+# Each URL gets a retry window of minutes, as in runtime-builder/ios/build.sh
+# (push-in/pam-team#370): `curl --retry 3` alone does not retry a refused
+# connection, and a 75 ms outage of www.openldap.org failed a build of the
+# release targets (push-in/pam-team#1063). A URL with a fallback after it
+# retries refused connections, DNS failures, timeouts and 408/429/5xx for the
+# whole window, but moves on at once on any other error (a 404 when Ubuntu's
+# pool drops a superseded revision); the last URL retries every error.
+# PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window in tests.
 fetch() {
     local url=$1 sha256=${2:-} file=$SRC/${1##*/} source me=${0##*/}
     if [[ ! $sha256 =~ ^[0-9a-f]{64}$ ]]; then
@@ -25,8 +33,13 @@ fetch() {
         exit 1
     fi
     if [ ! -f "$file" ]; then
-        for source in "$url" "${@:3}"; do
-            if curl -fsSL --retry 3 -o "$file.part" "$source"; then
+        local sources=("$url" "${@:3}") i retry_on
+        for i in "${!sources[@]}"; do
+            source=${sources[i]}
+            retry_on=--retry-connrefused
+            [ "$i" -lt $((${#sources[@]} - 1)) ] || retry_on=--retry-all-errors
+            if curl -fsSL --retry "${PAM_FETCH_RETRIES:-8}" --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" \
+                --retry-max-time 300 "$retry_on" -o "$file.part" "$source"; then
                 url=$source
                 break
             fi

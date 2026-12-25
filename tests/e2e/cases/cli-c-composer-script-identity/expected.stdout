@@ -1,0 +1,8 @@
+$ pam composer run-script dev
+composer: sapi=cli
+@php -r: sapi=cli marker=1 [exit 0]
+@php sapi.php: sapi=cli marker=1 [exit 0]
+pam sapi.php: sapi=cli marker=1 [exit 0]
+pam start: {"sapi":"embed","marker":"-","child":"-"}
+pam start exit: 0
+[exit 0]

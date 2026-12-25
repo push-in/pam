@@ -79,19 +79,28 @@ fi
 # github.com did not resolve twice in one hour, and `curl --retry 3` gave up
 # after 7 s (push-in/pam-team#370). A fallback is a second host for the same
 # file: a SHA-256 mismatch stops the build and never moves on to another URL.
+# A URL with a fallback after it retries refused connections, DNS failures,
+# timeouts and 408/429/5xx for the whole window, and moves on at once on any
+# other error (a 404); the last URL retries every error (push-in/pam-team#1063,
+# as in c/tools/sources.sh).
 # PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window in tests.
 fetch() {
-    local url=$1 sha256=$2 file=$3 source
+    local url=$1 sha256=$2 file=$3 source retry_on
     shift 3
     if [[ ! ${sha256} =~ ^[0-9a-f]{64}$ ]]; then
         echo "Refusing ${file##*/}: no pinned SHA-256" >&2
         return 1
     fi
-    for source in "${url}" "$@"; do
+    set -- "${url}" "$@"
+    while [ "$#" -gt 0 ]; do
+        source=$1
+        shift
+        retry_on=--retry-connrefused
+        [ "$#" -gt 0 ] || retry_on=--retry-all-errors
         rm -f -- "${file}.part"
         if curl --fail --location \
             --retry "${PAM_FETCH_RETRIES:-8}" --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" \
-            --retry-max-time 300 --retry-all-errors \
+            --retry-max-time 300 "${retry_on}" \
             --output "${file}.part" "${source}"; then
             if echo "${sha256}  ${file}.part" | shasum -a 256 --check --status; then
                 mv -- "${file}.part" "${file}"

@@ -163,14 +163,15 @@ final class TwoFactorTest extends TestCase
             ->assertUnprocessableEntity()->assertJsonValidationErrors('code');
         $this->now += 30;
         $client->postJson('/auth/two-factor/challenge', ['challenge_token' => $challenge, 'code' => $this->codeFor($secret)])
-            ->assertOk()->assertJsonPath('access_token', 'token:user:3')->assertJsonPath('scope', 'orders:read');
+            ->assertOk()->assertJsonPath('access_token', 'token:user:3')->assertJsonPath('scope', 'orders:read')
+            ->assertHeader('cache-control', 'no-store')->assertHeader('pragma', 'no-cache');
         $client->postJson('/auth/two-factor/challenge', ['challenge_token' => $challenge, 'code' => $this->codeFor($secret)])
             ->assertUnauthorized();
 
         $second = $login->issueLoginToken('user:3');
         self::assertIsString($second['challenge_token']);
         $client->postJson('/auth/two-factor/challenge', ['challenge_token' => $second['challenge_token'], 'recovery_code' => $codes[0]])
-            ->assertOk()->assertJsonPath('access_token', 'token:user:3');
+            ->assertOk()->assertJsonPath('access_token', 'token:user:3')->assertHeader('cache-control', 'no-store');
 
         $third = $login->issueLoginToken('user:3');
         self::assertIsString($third['challenge_token']);
@@ -240,7 +241,8 @@ final class TwoFactorTest extends TestCase
         self::assertSame(['passkey'], $first['methods']);
         self::assertIsString($first['challenge_token']);
         $client = new TestClient($app);
-        $request = $client->postJson('/auth/two-factor/passkey/options', ['challenge_token' => $first['challenge_token']])->assertOk();
+        $request = $client->postJson('/auth/two-factor/passkey/options', ['challenge_token' => $first['challenge_token']])
+            ->assertOk()->assertHeader('cache-control', 'no-store')->assertHeader('pragma', 'no-cache');
         $requestOptions = $request->json('options');
         self::assertIsArray($requestOptions);
         $assertion = $authenticator->get($requestOptions);
@@ -248,7 +250,8 @@ final class TwoFactorTest extends TestCase
             'challenge_token' => $first['challenge_token'],
             'passkey_token' => $request->json('token'),
             'credential' => $assertion,
-        ])->assertOk()->assertJsonPath('access_token', 'token:user:5')->assertJsonPath('scope', 'profile');
+        ])->assertOk()->assertJsonPath('access_token', 'token:user:5')->assertJsonPath('scope', 'profile')
+            ->assertHeader('cache-control', 'no-store')->assertHeader('pragma', 'no-cache');
 
         $replayed = $passkeys->authenticationOptions('user:5');
         self::assertNull($passkeys->authenticate($replayed['token'], $assertion), 'A signature over another challenge fails.');

@@ -23,6 +23,33 @@ The integer `type` selects the implementation: `1` API, `2` Native, `3`
 Laravel, `4` Desktop, and `5` raw runtime. Legacy discovery from
 `pam-native.json`, `artisan`, or Composer remains available during migration.
 
+The walk stops at the first directory another user could have written: owned
+by someone other than you or root, writable by others (a sticky `/tmp`
+included), or writable by a group that is not yours. A project file in or
+above that directory is ignored, and `pam` says why on stderr
+(`pam: ignoring /tmp/pam.json: the project lookup stops at /tmp, which is
+writable by other users (…)`), so a `pam.json` or `vendor/` another user
+planted in `/tmp` never runs its commands as you. The registered commands of a
+`pam.json` or `vendor/composer/installed.json` that others could write are
+ignored the same way. The Composer lookups of `pam doctor` and of the
+preload follow the same rule.
+
+When you run `pam` on a project you trust that belongs to someone else, list
+it in `PAM_TRUSTED_DIRS`: absolute paths separated by `:`, each one trusting
+the directory and everything below it, compared by physical path (symlinks
+resolved). `*` trusts every directory, like git's `safe.directory=*`. Relative
+and empty entries are ignored. `pam` reads the variable from its own
+environment only, never from the project's `pam.json`, `.env` or
+`composer.json`, so a planted project cannot vouch for itself.
+
+```bash
+# root in a container, on a checkout owned by the host user
+docker run -v "$PWD":/app -w /app -e PAM_TRUSTED_DIRS=/app my-image pam start public/index.php
+
+# www-data running the checkout the deploy user owns
+sudo -u www-data env PAM_TRUSTED_DIRS=/srv/app pam artisan queue:work
+```
+
 ## Contextual commands
 
 | Command | API/runtime | Laravel | PAM Native | Desktop |
@@ -259,6 +286,12 @@ floor too: it only exists for PHP older than 7.2.5, and its support ends on
 from, and `pam doctor --json` reports it as `composer` (`source`, `path`,
 `version`, `status`).
 
+Composer runs with the PHP CLI identity (`PHP_SAPI` is `cli`), and so does
+what its scripts start with `PHP_BINARY`: `@php` commands and `pam <script>`,
+as under the PHP CLI. A server that a script starts with `pam start` (for
+example `"dev": "pam start"`) serves HTTP: its workers report the `embed`
+SAPI, as when you run `pam start` yourself.
+
 Composer bin proxies run
 inside an isolated Embed lifecycle so PHAR-scoped dependencies do not collide
 with application classes. When a tool starts `PHP_BINARY`, PAM accepts the
@@ -339,8 +372,10 @@ The web starter is a Nimbus application with sessions (files in
 with the layout as the `<x-layout>` component, login, registration, logout,
 password reset by e-mail (`PasswordResets`, `MAILER_DSN`) and a dashboard that
 only signed-in users reach. Users are an Arcano entity (`app/Models/User.php`)
-hashed with `Nimbus\Security\Hash`; texts come from `lang/pt_BR` and `lang/en`
-(`/locale/en` switches the session). `bootstrap/app.php` builds the application
+hashed with `Nimbus\Security\Hash`; texts come from `lang/en` and `lang/pt_BR`.
+A visitor gets the language of `?lang=`, then of the session (`/locale/pt_BR`
+switches it), then of the browser's `Accept-Language`, and otherwise
+`APP_LOCALE` from `.env`: `en`, or `pt_BR` for Portuguese. `bootstrap/app.php` builds the application
 for `index.php`, `bin/migrate` and the tests, and reads `.env`, which `pam init`
 creates with a random `APP_KEY`. No JavaScript is required. `pam init` also
 installs the Composer packages and runs `bin/migrate` (SQLite in

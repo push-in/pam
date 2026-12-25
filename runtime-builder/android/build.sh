@@ -100,7 +100,11 @@ done
 BUILD_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pam-php-android.XXXXXX")"
 trap 'rm -rf -- "${BUILD_ROOT}"' EXIT
 
-curl --fail --location --retry 3 "${PHP_URL}" --output "${BUILD_ROOT}/${PHP_ARCHIVE}"
+# One URL: retry every error for up to five minutes, as fetch() in
+# c/tools/sources.sh does for a last URL (push-in/pam-team#1063); `--retry 3`
+# alone gives up at once on a refused connection and after 7 s on a DNS failure.
+curl --fail --location --retry "${PAM_FETCH_RETRIES:-8}" --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" \
+    --retry-max-time 300 --retry-all-errors "${PHP_URL}" --output "${BUILD_ROOT}/${PHP_ARCHIVE}"
 echo "${PHP_SHA256}  ${BUILD_ROOT}/${PHP_ARCHIVE}" | sha256sum --check --strict
 tar -xf "${BUILD_ROOT}/${PHP_ARCHIVE}" -C "${BUILD_ROOT}"
 
@@ -279,6 +283,26 @@ build_abi() {
     cp "${pcre2}/lib/libpcre2-8.a" "${destination}/lib/libpcre2-8.a"
     cp "${pcre2}/include/pcre2.h" "${destination}/include/pcre2.h"
     smoke_abi "${android_abi}" "${clang_prefix}" "${destination}"
+
+    # Every app links libphp.a and libpcre2-8.a into its own library, so the
+    # app has to carry the license texts of what they hold: PHP, the pinned
+    # PCRE2 (not PHP's bundled copy, so PHP's README.REDIST.BINS does not
+    # cover it) and the libraries PHP bundles that this build compiled. The
+    # PAM Native build copies this file into the app's notices. Same gate as
+    # the desktop archives: a bundled library no component claims, or one
+    # under a license the gate refuses, stops the build.
+    {
+        printf 'src %s\n' "${PHP_ARCHIVE}"
+        cat "${pcre2}/third-party/used.txt"
+        "${PAM_ROOT}/scripts/php-bundled-third-party.sh" --tarball "${PHP_ARCHIVE}" \
+            --objects "${build}" --source "${SOURCE}"
+    } > "${build}/third-party-used.txt"
+    cp "${pcre2}"/third-party/sources/* "${BUILD_ROOT}/"
+    "${PAM_ROOT}/scripts/third-party-notices.sh" --components "${PAM_ROOT}/c/tools/third-party.tsv" \
+        --used "${build}/third-party-used.txt" --sources "${BUILD_ROOT}" \
+        --static-lgpl "${PAM_ROOT}/c/tools/third-party-static-lgpl.tsv" \
+        --noassertion "${PAM_ROOT}/c/tools/third-party-noassertion.tsv" \
+        --out "${destination}/THIRD-PARTY-NOTICES"
 
     python3 - "${destination}/runtime.json" <<PY
 import json

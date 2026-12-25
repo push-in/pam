@@ -38,6 +38,19 @@ typedef struct pamc_runtime_options {
     bool shared_opcache;
 } pamc_runtime_options;
 
+/*
+ * True when the script is a symfony/runtime front controller: the project has
+ * vendor/autoload_runtime.php next to the autoload.php pam would preload, and
+ * the first 8 KiB of the script name it. That file returns without running the
+ * application when the Composer autoloader is already loaded (it takes it for
+ * another front controller's include), so `pam <script>` must not preload it
+ * (board #1117).
+ */
+bool pamc_script_uses_autoload_runtime(const char *script);
+/* Only the first half: vendor/autoload_runtime.php sits next to the script's
+ * Composer autoload.php. No read of the script itself, so `pam start` can name
+ * symfony/runtime when a worker returned before readiness. */
+bool pamc_project_has_autoload_runtime(const char *script);
 /* Starts PHP, loads Composer autoload (when found) and the PAM runtime. */
 int pamc_runtime_start(const pamc_runtime_options *options);
 /* The two halves of pamc_runtime_start: the bare engine (a prefork zygote

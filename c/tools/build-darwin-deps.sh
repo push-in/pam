@@ -47,10 +47,19 @@ BROTLI_SHA256=e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff
 work=$(mktemp -d "${TMPDIR:-/tmp}/pam-darwin-deps.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
+# Downloads retry as fetch() in c/tools/sources.sh (push-in/pam-team#1063):
+# the URL before a fallback retries refused connections, DNS failures, timeouts
+# and 408/429/5xx only (a 404 from Ubuntu's pool goes to launchpad at once), the
+# last URL every error. PAM_FETCH_RETRIES and PAM_FETCH_RETRY_DELAY shorten the window.
+download() { # url file --retry-connrefused|--retry-all-errors
+    curl --fail --silent --show-error --location --retry "${PAM_FETCH_RETRIES:-8}" \
+        --retry-delay "${PAM_FETCH_RETRY_DELAY:-15}" --retry-max-time 300 "$3" "$1" --output "$work/$2"
+}
 fetch() { # url sha256 file [fallback-url]
-    if ! curl --fail --silent --show-error --location "$1" --output "$work/$3"; then
-        test -n "${4:-}" || { echo "cannot download $3" >&2; exit 1; }
-        curl --fail --silent --show-error --location "$4" --output "$work/$3"
+    if [ -z "${4:-}" ]; then
+        download "$1" "$3" --retry-all-errors || { echo "cannot download $3" >&2; exit 1; }
+    elif ! download "$1" "$3" --retry-connrefused; then
+        download "$4" "$3" --retry-all-errors
     fi
     if command -v sha256sum >/dev/null 2>&1; then
         actual=$(sha256sum "$work/$3" | cut -d' ' -f1)
