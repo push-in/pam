@@ -275,6 +275,8 @@ static void end_request(pamc_request *r, bool counted)
     }
     unpark(r);
     budget_release(r);
+    /* the INI directives it changed go back to their boot values (#1210) */
+    pam_php_end_http(r->id, r->id_length);
     live_requests--;
     pamc_control_execution_end(r->execution);
     if (r->running) {

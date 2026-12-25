@@ -1,0 +1,51 @@
+# INI settings a request changes end with it (push-in/pam-team#1210).
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# set_time_limit(2), ini_set(), set_include_path() and error_reporting()
+# apply to the rest of the request...
+GET /set
+status 200
+body {"boot":false,"precision":"3"}
+
+# ...and the requests after it find the boot values: the bootstrap's
+# precision 12, not php.ini's.
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# The CPU timer set_time_limit(2) armed stopped with its request: 2.8 s of
+# CPU over four requests never reach "Maximum execution time of 2 seconds".
+GET /burn
+status 200
+body {"boot":true,"precision":"12"}
+
+GET /burn
+status 200
+body {"boot":true,"precision":"12"}
+
+GET /burn
+status 200
+body {"boot":true,"precision":"12"}
+
+GET /burn
+status 200
+body {"boot":true,"precision":"12"}
+
+# ini_restore() of a directive the bootstrap changed goes back to php.ini's
+# value for the rest of the request; the next one finds the bootstrap's again.
+GET /ini-restore
+status 200
+body {"boot":false,"precision":"14"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# Requests running at the same time (one worker, suspended Fibers).
+SCRIPT concurrent.py

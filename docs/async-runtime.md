@@ -129,6 +129,31 @@ Cleanups executam em LIFO em sucesso, exceção, timeout e cancelamento. Não co
 Request/Response em singletons: mantenha estado request-local no scope ou no
 `FiberContext`.
 
+## Configurações do PHP (ini)
+
+Uma configuração que a requisição muda vale até o fim dela, como no PHP-FPM:
+`ini_set()`, `set_time_limit()`, `error_reporting()`, `set_include_path()` e
+`ini_restore()`. Quando a requisição termina (respondida, com erro ou cancelada
+pela desconexão do cliente), a configuração volta ao valor que tinha no boot do
+worker: o do `php.ini`, do `-d` ou do script de bootstrap, cujo `ini_set()`
+continua valendo. O temporizador de `set_time_limit()` para junto, então o tempo
+de CPU de uma requisição não conta para as seguintes.
+
+As configurações são do processo, e as requisições de um worker rodam
+intercaladas em Fibers. Por isso:
+
+- enquanto a requisição que mudou uma configuração está em andamento, a mudança
+  vale também para as outras requisições do worker que rodam ao mesmo tempo, e
+  o temporizador de `set_time_limit()` conta o tempo de CPU delas;
+- uma requisição que termina não desfaz a configuração que outra requisição em
+  andamento também mudou: quem restaura é a última das duas a terminar.
+
+Para um valor que só uma requisição deve ver, passe-o como argumento (por
+exemplo, `number_format()` em vez de `ini_set('precision', ...)`); para um
+limite de tempo por requisição, use `requestTimeoutMs`. Isso vale para as
+requisições HTTP; mudanças feitas por handlers de WebSocket e por timers fora de
+uma requisição continuam valendo para o worker.
+
 ## Saída e buffers
 
 O que o handler escreve (`echo`, templates) vira o corpo da resposta, como no
