@@ -32,7 +32,7 @@ const gpu = process.env.SMOKE_SOFTWARE_GL === '1'
     : ['--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'];
 const browser = await puppeteer.launch({
     executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
-    headless: 'new',
+    headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage', ...gpu],
     env: process.env.SMOKE_SOFTWARE_GL === '1' ? process.env : {
         ...process.env,
