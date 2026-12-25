@@ -32,6 +32,7 @@
 # (scripts/check-dpkg-provenance.sh). PAM_BUNDLE_PROVENANCE=strict refuses
 # any other, `warn` (the default) names it on stderr and goes on, `off` skips
 # the check. scripts/build-release-linux.sh, the published runtime, is strict.
+# The libgd, PCRE2 and timezonedb we build from pinned sources are exempt.
 
 set -eu
 
@@ -197,7 +198,11 @@ priority=10
 for module in ${modules}; do
     module_file="${extension_directory}/${module}.so"
     test -f "${module_file}" || continue
-    check_provenance "${module_file}"
+    # timezonedb is no package file: .github/scripts/install-c-build-deps.sh
+    # builds it from a sha256-pinned source, as c/tools builds libgd and PCRE2.
+    if test "${module}" != timezonedb; then
+        check_provenance "${module_file}"
+    fi
     cp "${module_file}" "${bundle_root}/lib/php/extensions/${module}.so"
     if test "${module}" = opcache; then
         directive="zend_extension=\${PAM_EXTENSION_DIR}/${module}.so"
