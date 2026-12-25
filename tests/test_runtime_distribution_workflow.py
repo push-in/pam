@@ -782,8 +782,11 @@ class BundleProvenanceTest(unittest.TestCase):
         release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
         for copied in ('check_provenance "${php_library}"\ncp -L "${php_library}"',
                        'check_provenance "${library_path}"\n            cp -L "${library_path}"',
-                       'check_provenance "${module_file}"\n    cp "${module_file}"'):
+                       'check_provenance "${module_file}"\n    fi\n    cp "${module_file}"'):
             self.assertIn(copied, bundle)
+        # Only the source-built timezonedb skips the check among the extensions.
+        self.assertIn('if test "${module}" != timezonedb; then\n        check_provenance', bundle)
+        self.assertEqual(1, bundle.count('!= timezonedb'))
         self.assertIn("PAM_BUNDLE_PROVENANCE=${PAM_BUNDLE_PROVENANCE:-strict}", release)
 
 
