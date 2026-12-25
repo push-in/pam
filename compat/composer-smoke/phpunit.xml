@@ -10,6 +10,7 @@
             <file>tests/HttpClientSecurityTest.php</file>
             <file>tests/HttpClientConnectToTest.php</file>
             <file>tests/ApiTest.php</file>
+            <file>tests/DurationTest.php</file>
         </testsuite>
     </testsuites>
 </phpunit>

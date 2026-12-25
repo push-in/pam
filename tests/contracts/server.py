@@ -314,6 +314,64 @@ pam_native_parse_str(implode('&', array_map(static fn (int $i): string => 'v' . 
 """
 
 
+HUGE_WAIT_PROBE = """<?php
+declare(strict_types=1);
+\\Pam\\Http\\Server::create(static function (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response) {
+    $seconds = match ($request->getQuery('s')) {
+        'huge' => 1e15,
+        'max' => PHP_FLOAT_MAX,
+        'nan' => NAN,
+        default => 0.01,
+    };
+    [$socket, $peer] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    if ($request->path === '/readable' && $seconds === 0.01) {
+        fwrite($peer, 'x'); // readable() throws when its timeout passes
+    }
+    match ($request->path) {
+        '/delay' => \\Pam\\Async\\delay($seconds),
+        '/readable' => \\Pam\\Async\\readable($socket, $seconds),
+        '/socket' => \\Pam\\Async\\socketReady($socket, (int) pam_native_stream_fd($socket), false, microtime(true) + $seconds),
+        default => null,
+    };
+    return $response->json(['waited' => $request->path]);
+})->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1', ['requestTimeoutMs' => 300]);
+"""
+
+
+@test
+def waits_past_the_int_range_raise_no_warning_and_end_at_the_request_timeout(context):
+    # A wait in seconds becomes whole microseconds for the C core. PHP 8.5
+    # warns when a float outside the int range goes through (int), and the
+    # cast result means nothing (pam-team#1184): delay(1e15) logged "float
+    # 1.0E+21 is not representable as an int". Huge waits now saturate, end
+    # at requestTimeoutMs, and leave the worker serving.
+    port = free_port()
+    script = temporary_path("huge-wait.php")
+    with open(script, "w") as handle:
+        handle.write(HUGE_WAIT_PROBE)
+    context.defer(lambda: remove(script))
+    proc = Proc([lib.BIN, script], env={"PAM_TEST_PORT": str(port)}, log_name="huge-wait")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while not _accepts(port):
+        ensure(not proc.exited() and time.monotonic() < deadline, "the probe did not start: %s" % proc.log_tail())
+        time.sleep(0.02)
+
+    def status(target):
+        response = lib.raw_request(port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % target)
+        return first_line(response)
+
+    for path in ("/delay", "/readable", "/socket"):
+        eq(status(path + "?s=short"), "HTTP/1.1 200 OK", path + " with a short wait")
+        for value in ("huge", "max", "nan"):
+            started = time.monotonic()
+            eq(status("%s?s=%s" % (path, value)), "HTTP/1.1 504 Gateway Timeout", "%s?s=%s" % (path, value))
+            ensure(time.monotonic() - started < 5, "%s?s=%s outlived requestTimeoutMs" % (path, value))
+    eq(status("/ping"), "HTTP/1.1 200 OK", "the worker after the timed-out waits")
+    log = proc.log_tail(1 << 20)
+    ensure("Warning" not in log and "not representable" not in log, "warnings in the worker log: %s" % log)
+
+
 @test
 def native_parse_str_gives_the_engine_its_interning_back_after_a_bailout(context):
     # pam_native_parse_str() swaps the engine's zend_string_init_interned for
