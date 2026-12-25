@@ -21,3 +21,4 @@ parameters:
         - tests/HttpClientSecurityTest.php
         - tests/HttpClientConnectToTest.php
         - tests/ApiTest.php
+        - tests/DurationTest.php

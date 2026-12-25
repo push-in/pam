@@ -6,6 +6,7 @@ namespace Pam\Task {
     use Pam\Async\Future;
     use Pam\Async\NativeOperation;
     use Pam\Async\OperationKind;
+    use Pam\Internal\Duration;
     use function Pam\Async\delay;
     use function Pam\Async\streamCall;
 
@@ -145,7 +146,7 @@ namespace Pam\Task {
                     'arguments' => $command,
                     'stdin' => base64_encode($stdin),
                     'maxOutputBytes' => $this->maxOutputBytes,
-                    'terminationGraceMs' => (int) ceil($this->terminationGrace * 1000),
+                    'terminationGraceMs' => Duration::millis($this->terminationGrace),
                     'drainOverflow' => true,
                 ], max(0.001, $deadline - microtime(true)));
             } catch (\RuntimeException $error) {

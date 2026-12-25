@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 namespace Pam\Async {
+    use Pam\Internal\Duration;
+
     enum OperationKind: int
     {
         case Timer = 1;
@@ -52,7 +54,7 @@ namespace Pam\Async {
             return [
                 'kind' => $this->kind->value,
                 'delayMicros' => is_finite($this->resumeAt)
-                    ? max(0, (int) ceil(($this->resumeAt - microtime(true)) * 1_000_000))
+                    ? Duration::micros($this->resumeAt - microtime(true))
                     : PHP_INT_MAX,
                 ...$this->payload,
             ];
@@ -606,7 +608,10 @@ namespace Pam\Async {
         }
         $fiber = \Fiber::getCurrent();
         if ($fiber === null) {
-            usleep((int) ($seconds * 1_000_000));
+            // time_nanosleep() keeps 64-bit seconds; usleep() and sleep()
+            // truncate their argument to 32 bits.
+            $micros = Duration::micros($seconds);
+            time_nanosleep(intdiv($micros, 1_000_000), $micros % 1_000_000 * 1000);
             return;
         }
         \Fiber::suspend(new Suspension(microtime(true) + $seconds));
@@ -875,5 +880,41 @@ namespace Pam\Async {
             $results[$key] = $future->await($timeout);
         }
         return $results;
+    }
+}
+
+namespace Pam\Internal {
+    /**
+     * Whole time units for a duration in seconds, for the C core and for
+     * sleeps. A float outside the int range is never cast: PHP 8.5 warns and
+     * the result means nothing (pam-team#1184).
+     *
+     * @internal
+     */
+    final class Duration
+    {
+        /** Rounded up, so a wait never ends early; 0 for zero, negative or NAN; PHP_INT_MAX past the int range. */
+        public static function micros(float $seconds): int
+        {
+            return self::whole($seconds * 1_000_000);
+        }
+
+        /** Rounded up; 0 for zero, negative or NAN; PHP_INT_MAX past the int range. */
+        public static function millis(float $seconds): int
+        {
+            return self::whole($seconds * 1000);
+        }
+
+        private static function whole(float $units): int
+        {
+            // Not !($units > 0): OPcache's block pass turns that into
+            // $units <= 0, which is false for NAN (PHP 8.5.4 and 8.5.14).
+            if (is_nan($units) || $units <= 0) {
+                return 0;
+            }
+            $units = ceil($units);
+            // (float) PHP_INT_MAX is 2^63; every float below it fits an int.
+            return $units < PHP_INT_MAX ? (int) $units : PHP_INT_MAX;
+        }
     }
 }
