@@ -497,7 +497,7 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
     }
 }
 
-bool pamc_script_uses_autoload_runtime(const char *script)
+bool pamc_project_has_autoload_runtime(const char *script)
 {
     char autoload[PATH_MAX];
     if (script == NULL || !find_composer_autoload(script, autoload, sizeof autoload, false)) {
@@ -505,9 +505,14 @@ bool pamc_script_uses_autoload_runtime(const char *script)
     }
     char runtime[PATH_MAX];
     size_t directory = strlen(autoload) - strlen("autoload.php");
-    if ((size_t) snprintf(runtime, sizeof runtime, "%.*s%s", (int) directory, autoload, "autoload_runtime.php")
-            >= sizeof runtime
-        || !is_file(runtime)) {
+    return (size_t) snprintf(runtime, sizeof runtime, "%.*s%s", (int) directory, autoload, "autoload_runtime.php")
+               < sizeof runtime
+           && is_file(runtime);
+}
+
+bool pamc_script_uses_autoload_runtime(const char *script)
+{
+    if (!pamc_project_has_autoload_runtime(script)) {
         return false;
     }
     int fd = open(script, O_RDONLY | O_CLOEXEC);

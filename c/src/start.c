@@ -1936,12 +1936,13 @@ static bool wait_generation_ready(char *error, size_t size)
                 describe(w->status, status, sizeof status);
                 bool php_failed = WIFEXITED(w->status) && WEXITSTATUS(w->status) == PAMC_PHP_FAILURE_STATUS;
                 bool runtime_returned = WIFEXITED(w->status) && WEXITSTATUS(w->status) == 0
-                                        && pamc_script_uses_autoload_runtime(opts.script);
+                                        && pamc_project_has_autoload_runtime(opts.script);
                 snprintf(error, size, "worker %u generation %llu exited before readiness with %s%s", w->id,
                          (unsigned long long) w->generation, status,
                          php_failed         ? "; the application failed while booting, see the error above"
-                         : runtime_returned ? "; the script includes vendor/autoload_runtime.php, and symfony/runtime "
-                                              "returns without serving when the Composer autoloader is already loaded"
+                         : runtime_returned ? "; the project has vendor/autoload_runtime.php: a symfony/runtime front "
+                                              "controller returns without serving when the Composer autoloader is "
+                                              "already loaded"
                                             : "");
                 application_boot_failed = application_boot_failed || php_failed;
                 autoload_runtime_returned = autoload_runtime_returned || runtime_returned;

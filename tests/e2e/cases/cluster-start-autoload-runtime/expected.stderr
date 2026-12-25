@@ -1,3 +1,3 @@
-× ERROR [PAM-E004] worker 1 generation 1 exited before readiness with exit status: 0; the script includes vendor/autoload_runtime.php, and symfony/runtime returns without serving when the Composer autoloader is already loaded
+× ERROR [PAM-E004] worker 1 generation 1 exited before readiness with exit status: 0; the project has vendor/autoload_runtime.php: a symfony/runtime front controller returns without serving when the Composer autoloader is already loaded
   Fix: serve the application with pushinbr/pam-symfony-runtime (docs/compatibility.md, Symfony); a symfony/runtime front controller returns without serving under pam start
   Verify: pam doctor --json

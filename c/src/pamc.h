@@ -47,6 +47,10 @@ typedef struct pamc_runtime_options {
  * (board #1117).
  */
 bool pamc_script_uses_autoload_runtime(const char *script);
+/* Only the first half: vendor/autoload_runtime.php sits next to the script's
+ * Composer autoload.php. No read of the script itself, so `pam start` can name
+ * symfony/runtime when a worker returned before readiness. */
+bool pamc_project_has_autoload_runtime(const char *script);
 /* Starts PHP, loads Composer autoload (when found) and the PAM runtime. */
 int pamc_runtime_start(const pamc_runtime_options *options);
 /* The two halves of pamc_runtime_start: the bare engine (a prefork zygote
