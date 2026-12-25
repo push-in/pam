@@ -131,11 +131,15 @@ OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 # libavif are built here (step 3); libxml2 and liblzma are pinned to Ubuntu's
 # own builds (the bundle's), not newer sury ones. libkeyutils-dev only names
 # the version of the libkeyutils.so.1 Kerberos loads (THIRD-PARTY-NOTICES).
+# krb5-multidev holds the Kerberos headers: libkrb5-dev's include/gssapi/*.h
+# are symlinks into it, and `apt-get download` takes no dependencies. Without
+# it those symlinks dangle, and the compiler quietly falls back to the build
+# machine's /usr/include (or, with none there, curl drops GSS-API).
 DEBS="libicu-dev libxml2-dev/jammy-updates libpng-dev libfreetype-dev libfontconfig-dev
 libssl-dev zlib1g-dev libbrotli-dev libffi-dev libexpat1-dev libx11-dev uuid-dev x11proto-dev
 libonig-dev libsodium-dev libargon2-dev libsqlite3-dev libbz2-dev liblzma-dev/jammy-updates libxslt1-dev
 libjpeg-turbo8-dev libwebp-dev libzstd-dev libxpm-dev libpq-dev
-postgresql-server-dev-14 libnghttp2-dev libsasl2-dev libkrb5-dev
+postgresql-server-dev-14 libnghttp2-dev libsasl2-dev libkrb5-dev krb5-multidev
 libxcb1-dev libxau-dev libxdmcp-dev libbsd-dev libmd-dev
 libkeyutils-dev comerr-dev"
 
