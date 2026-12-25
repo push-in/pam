@@ -89,5 +89,20 @@ GET /show
 status 200
 body {"boot":true,"precision":"12"}
 
+# The detect order, regex encoding, substitute character and HTTP output
+# encoding of mbstring, which no directive resets (push-in/pam-team#1223),
+# also when the request before set the same ones.
+GET /set-mb
+status 200
+body {"boot":false,"mb":["ASCII","none","ISO-8859-1"]}
+
+GET /set-mb
+status 200
+body {"boot":false,"mb":["ASCII","none","ISO-8859-1"]}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
 # Requests running at the same time (one worker, suspended Fibers).
 SCRIPT concurrent.py

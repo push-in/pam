@@ -20,6 +20,11 @@ $settings = static fn (): array => [
     date_default_timezone_get(),
     setlocale(LC_ALL, '0'),
     mb_internal_encoding(),
+    // mbstring state without a directive (#1223)
+    mb_detect_order(),
+    function_exists('mb_regex_encoding') ? mb_regex_encoding() : null,
+    mb_substitute_character(),
+    mb_http_output(),
 ];
 $boot = $settings();
 $show = static fn (Response $response): Response => $response->json([
@@ -83,6 +88,23 @@ Server::create(static function (Request $request, Response $response) use ($show
         case '/set-encoding':
             mb_internal_encoding('ISO-8859-1');
             return $response->json(['boot' => $settings() === $boot, 'encoding' => mb_internal_encoding()]);
+        case '/set-mb':
+            mb_detect_order(['ASCII']);
+            if (function_exists('mb_regex_encoding')) {
+                mb_regex_encoding('ISO-8859-1');
+            }
+            mb_substitute_character('none');
+            mb_http_output('ISO-8859-1');
+            return $response->json([
+                'boot' => $settings() === $boot,
+                'mb' => [implode(',', mb_detect_order()), mb_substitute_character(), mb_http_output()],
+            ]);
+        case '/mb':
+            return $response->json(['boot' => $settings() === $boot, 'order' => implode(',', mb_detect_order())]);
+        case '/mb-wait':
+            mb_detect_order(['ASCII']);
+            \Pam\Async\delay((int) $request->getQuery('ms', '500') / 1000);
+            return $response->json(['boot' => $settings() === $boot, 'order' => implode(',', mb_detect_order())]);
         case '/ini-timezone':
             // date.timezone applies again once date_default_timezone_set() is forgotten
             ini_set('date.timezone', 'Europe/Lisbon');

@@ -84,3 +84,18 @@ if results["d"] != {"boot": False, "timezone": "Asia/Tokyo"}:
 after = get("/state")
 if after != {"boot": True, "timezone": boot_zone}:
     sys.exit(f"after D: {after!r}")
+
+# 5. So do mbstring's detect order and the other setters without a directive
+#    (push-in/pam-team#1223).
+boot_order = get("/mb")["order"]
+e = start("/mb-wait?ms=800", results, "e")
+time.sleep(0.3)
+during = get("/mb")
+if during != {"boot": False, "order": "ASCII"}:
+    sys.exit(f"during E: {during!r}")
+e.join()
+if results["e"] != {"boot": False, "order": "ASCII"}:
+    sys.exit(f"E itself: {results['e']!r}")
+after = get("/mb")
+if after != {"boot": True, "order": boot_order}:
+    sys.exit(f"after E: {after!r}")

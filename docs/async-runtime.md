@@ -147,7 +147,12 @@ no fim de cada requisição:
 - o locale de `setlocale()`: todas as categorias voltam ao locale do boot do
   worker, que não é necessariamente `C` (o PHP liga `LC_CTYPE=C.UTF-8` quando
   existe);
-- o encoding de `mb_internal_encoding()`, quando o mbstring está carregado.
+- o encoding de `mb_internal_encoding()`, quando o mbstring está carregado;
+- a ordem de detecção de `mb_detect_order()`, o encoding de regex de
+  `mb_regex_encoding()`, o caractere de substituição de
+  `mb_substitute_character()` e o encoding de saída de `mb_http_output()`,
+  também com o mbstring carregado. Só a requisição que chamou um desses setters
+  paga a restauração dele.
 
 Se o script de bootstrap chamou uma dessas funções, o valor dele continua
 valendo, como o `ini_set()` do bootstrap.
@@ -161,7 +166,7 @@ intercaladas em Fibers. Por isso:
 - uma requisição que termina não desfaz a configuração que outra requisição em
   andamento também mudou: quem restaura é a última das duas a terminar.
 
-Isso inclui o fuso, o locale e o encoding acima: uma requisição que chama
+Isso inclui o fuso, o locale e os estados do mbstring acima: uma requisição que chama
 `date_default_timezone_set($usuario->fuso)` e espera um I/O muda o fuso também
 para as outras requisições que rodam no worker durante a espera. Para formatar
 para um usuário, prefira passar o fuso ou o locale explicitamente
