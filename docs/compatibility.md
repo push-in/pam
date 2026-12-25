@@ -4,6 +4,23 @@ Pam usa Composer sem wrappers de pacote e sem lockfile próprio. O autoloader é
 descoberto a partir do entrypoint, inclusive quando `config.vendor-dir` aponta para
 outro diretório.
 
+Ferramentas não recebem esse autoloader pré-carregado: um script cujo caminho
+real fica dentro do `vendor-dir` (`pam vendor/bin/phpstan`, o alvo do proxy e os
+workers que a ferramenta sobe com `PHP_BINARY`) ou um phar (extensão `.phar` ou
+stub com `__HALT_COMPILER();`) faz o próprio bootstrap, como no `php`. Sem isso,
+o `files` do projeto marcava o mesmo identificador da cópia prefixada que a
+ferramenta traz (o react/promise do PHPStan e do Rector), e a cópia dela nunca
+era carregada.
+
+A regra do phar olha só o conteúdo: um script do app que traga o token
+`__HALT_COMPILER();` (dados embutidos depois dele) também é tratado como phar e
+não recebe o pré-carregamento; ele precisa fazer o próprio `require` do
+`vendor/autoload.php`. O adaptador PSR-3 do runtime (`Pam\Observability\Logger`,
+que o Nimbus liga a `Psr\Log\LoggerInterface`) não depende do pré-carregamento:
+ele é declarado no primeiro uso, desde que o `psr/log` seja carregável nessa hora.
+Por isso o `vendor/bin/phpunit` sob o `pam` monta o app com o mesmo logger do
+`pam start`.
+
 ## Contrato
 
 | Categoria | Situação |

@@ -38,6 +38,8 @@ termina; os sockets dos outros workers e nós recebem pelo adapter.
    …`). Quem roda o `pam` pode confiar num diretório fora da regra pela
    variável de ambiente `PAM_TRUSTED_DIRS` (caminhos absolutos separados por
    `:`, ou `*`), lida só do ambiente do processo, nunca de arquivo do projeto.
+   Um script de ferramenta (dentro do `vendor-dir`, ou um phar) faz o próprio
+   bootstrap, como no `php`.
 3. Os módulos do núcleo (async, I/O, streams, tasks, transporte WebSocket,
    observabilidade, HTTP e a ponte Laravel opcional) são avaliados.
 4. O entrypoint da aplicação é executado uma vez e registra closures/configuração.

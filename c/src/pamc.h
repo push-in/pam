@@ -57,6 +57,14 @@ int pamc_runtime_start(const pamc_runtime_options *options);
  * forks from here), then Composer autoload and the PAM runtime prelude. */
 int pamc_runtime_start_engine(const pamc_runtime_options *options);
 int pamc_runtime_load(void);
+/* A script that bootstraps itself like under php-cli, so the project's
+ * Composer autoload must not be preloaded before it (card #1019): its real
+ * path is inside the vendor-dir whose autoload.php would be preloaded
+ * (vendor/bin proxies and the package files they include), or it is a phar.
+ * A tool's bundled copy of a package with autoload "files" shares the file
+ * identifier with the project's copy, so the preload made Composer skip the
+ * tool's copy (react/promise in PHPStan and Rector). */
+bool pamc_runtime_script_is_tool(const char *script);
 /* Epoch milliseconds when pamc_runtime_load() finished Composer autoload
  * (worker startup phases, as StartupMilestones in src/php.rs). */
 extern uint64_t pamc_runtime_composer_ready_ms;
