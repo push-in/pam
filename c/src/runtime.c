@@ -557,7 +557,10 @@ static bool is_phar(const char *path)
     size_t kept = 0;
     bool found = false;
     for (;;) {
-        ssize_t got = read(fd, buffer + kept, sizeof buffer - kept);
+        /* kept <= token_length - 1, so this fixed length always fits; a
+         * length of `sizeof buffer - kept` trips GCC 13's fortified read()
+         * check (-Wstringop-overflow) on a path it cannot rule out */
+        ssize_t got = read(fd, buffer + kept, sizeof buffer - (token_length - 1));
         if (got < 0 && errno == EINTR) {
             continue;
         }

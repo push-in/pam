@@ -10,11 +10,12 @@ $phar->buildFromDirectory(__DIR__ . '/vendor/acme/tool');
 $phar->setStub("<?php Phar::mapPhar('tool.phar'); require 'phar://tool.phar/bin/tool'; __HALT_" . "COMPILER(); ?>");
 unset($phar);
 copy(__DIR__ . '/tools/tool.phar', __DIR__ . '/tools/tool');
-// An extensionless phar whose stub token straddles pam's 64 KiB read buffer.
+// An extensionless phar whose stub token straddles the first two reads of
+// pam's phar check (64 KiB buffer, 64 KiB - 17 bytes per read).
 $phar = new Phar(__DIR__ . '/tools/padded.phar');
 $phar->buildFromDirectory(__DIR__ . '/vendor/acme/tool');
 $head = "<?php Phar::mapPhar('padded.phar'); require 'phar://padded.phar/bin/tool'; /*";
-$head .= str_repeat(' ', 65536 - 7 - strlen($head) - 3) . '*/ ';
+$head .= str_repeat(' ', 65536 - 17 - 7 - strlen($head) - 3) . '*/ ';
 $phar->setStub($head . "__HALT_" . "COMPILER(); ?>");
 unset($phar);
 rename(__DIR__ . '/tools/padded.phar', __DIR__ . '/tools/padded');

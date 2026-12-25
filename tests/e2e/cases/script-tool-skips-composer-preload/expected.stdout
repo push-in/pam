@@ -1,5 +1,5 @@
 app: preloaded
-padded token offset: 65529
+padded token offset: 65512
 == pam vendor/bin/tool (exit 0)
 main: tool value
 worker: tool value
