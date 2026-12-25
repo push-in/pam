@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -533,6 +534,70 @@ bool pamc_script_uses_autoload_runtime(const char *script)
     }
     close(fd);
     return memmem(head, used, "autoload_runtime.php", strlen("autoload_runtime.php")) != NULL;
+}
+
+/* A phar: the .phar extension, or the stub token ext/phar itself looks for
+ * (phar_open_from_fp), so an extensionless phar (`composer`, a Box-built
+ * tool) counts too. */
+static bool is_phar(const char *path)
+{
+    const char *base = strrchr(path, '/');
+    base = base == NULL ? path : base + 1;
+    size_t name_length = strlen(base);
+    if (name_length > 5 && strcasecmp(base + name_length - 5, ".phar") == 0) {
+        return true;
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    static const char token[] = "__HALT_COMPILER();";
+    const size_t token_length = sizeof token - 1;
+    char buffer[64 * 1024];
+    size_t kept = 0;
+    bool found = false;
+    for (;;) {
+        ssize_t got = read(fd, buffer + kept, sizeof buffer - kept);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got <= 0) {
+            break;
+        }
+        size_t used = kept + (size_t) got;
+        if (memmem(buffer, used, token, token_length) != NULL) {
+            found = true;
+            break;
+        }
+        /* keep a token's worth minus one byte: a token split across reads */
+        kept = used < token_length - 1 ? used : token_length - 1;
+        memmove(buffer, buffer + used - kept, kept);
+    }
+    close(fd);
+    return found;
+}
+
+bool pamc_runtime_script_is_tool(const char *script)
+{
+    char autoload[PATH_MAX];
+    /* silent: the preload itself says why it refused an autoload, once */
+    if (script == NULL || !find_composer_autoload(script, autoload, sizeof autoload, false)) {
+        return false; /* nothing would be preloaded */
+    }
+    char *slash = strrchr(autoload, '/');
+    if (slash == NULL) {
+        return false;
+    }
+    *slash = '\0';
+    char vendor[PATH_MAX];
+    char real[PATH_MAX];
+    if (realpath(autoload, vendor) != NULL && realpath(script, real) != NULL) {
+        size_t length = strlen(vendor);
+        if (strncmp(real, vendor, length) == 0 && real[length] == '/') {
+            return true;
+        }
+    }
+    return is_phar(script);
 }
 
 /* `require` of a file through the engine, so OPcache can cache it. */

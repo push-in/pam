@@ -338,9 +338,10 @@ def main_script_is_the_first_included_file_after_composer_preload(context):
     ensure(code == 0, text(stderr))
     eq(text(stdout).strip(), '["main.php","autoload.php","loaded.php"]', "pam main.php")
 
+    # A runner inside vendor/ bootstraps itself, as under php-cli: no preload (#1019).
     code, stdout, stderr = run_pam(["test", ".", "--phpunit"], cwd=project, timeout=120)
     ensure(code == 0, "pam test . --phpunit exited %d: %s" % (code, text(stderr)))
-    eq(text(stdout).strip(), '["phpunit","autoload.php","loaded.php"]', "pam test . --phpunit")
+    eq(text(stdout).strip(), '["phpunit"]', "pam test . --phpunit")
 
 
 def _planted_autoload_tree(context, name):
@@ -442,6 +443,43 @@ def composer_preload_skips_an_autoload_another_user_could_have_written(context):
     code, stdout, stderr = run_pam([os.path.join(root, "scratch/test.php")])
     eq((code, text(stdout).strip(), REFUSED_PRELOAD.findall(text(stderr))), (0, "not preloaded", []),
        "no composer.json at or above the directory where the walk stops")
+
+
+@test
+def tool_and_symfony_runtime_probes_keep_the_preload_ownership_check(context):
+    """run_script asks three things of the autoload above a script: whether
+    the script is a tool (in the vendor-dir, or a phar: #1019), whether it is
+    a symfony/runtime front controller (#1117), and whether the autoload is
+    safe to preload (#1132). A tool skips the preload in a symfony/runtime
+    project too, and a refused autoload is reported once, whatever the script."""
+    def symfony_tree(mode):
+        root = _planted_autoload_tree(context, "tool-symfony-runtime")
+        os.makedirs(os.path.join(root, "vendor", "bin"))
+        os.chown(os.path.join(root, "vendor", "bin"), -1, os.getegid())
+        os.chmod(os.path.join(root, "vendor", "bin"), 0o755)
+        with open(os.path.join(root, "scratch", "test.php")) as handle:
+            report = handle.read()
+        for entry, content in (
+            ("vendor/autoload_runtime.php", "<?php fwrite(STDERR, \"PLANTED RUNTIME\\n\");"),
+            ("vendor/bin/tool", "#!/usr/bin/env php\n" + report),
+            ("scratch/tool.phar", report),
+        ):
+            path = os.path.join(root, entry)
+            with open(path, "w") as handle:
+                handle.write(content)
+            os.chmod(path, 0o644)
+        os.chmod(root, mode)
+        return root
+
+    root = symfony_tree(0o755)
+    eq(_preloads(root), True, "a plain script in a symfony/runtime project")
+    eq(_preloads(root, "vendor/bin/tool"), False, "a vendor-dir tool in a symfony/runtime project")
+    eq(_preloads(root, "scratch/tool.phar"), False, "a phar in a symfony/runtime project")
+
+    refused = ("", "", "is writable by other users")
+    root = symfony_tree(0o777)
+    for script in ("scratch/test.php", "vendor/bin/tool", "scratch/tool.phar"):
+        eq(_preloads(root, script, refused=refused), False, "%s under an other-writable project" % script)
 
 
 FOREIGN_OWNER_SHIM = r"""
