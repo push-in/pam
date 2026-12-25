@@ -61,8 +61,12 @@ Gradle, Android SDK/NDK, and license requirements needed by that journey; a
 developer must not need to repair the generated project manually. Mobile
 projects pass only after the application is installed and alive on an Android
 emulator, runtime errors are absent from logcat, and a real screenshot is
-captured. The release publication job must depend on this gate and must fail
-closed when any template cannot complete its first run.
+captured. The `native` project then also goes through the release path that
+`pam dev` never takes: `pam mobile build --benchmark` (release bundle staging,
+R8, debug-signed), installed from `dist/`, opened, and tapped once, with the
+count rendered back by PHP and no crash or runtime error in logcat. The
+release publication job must depend on this gate and must fail closed when any
+template cannot complete its first run.
 
 ## Pull requests
 
