@@ -7,6 +7,7 @@ namespace Nimbus\Tests\Profiler;
 use Nimbus\App;
 use Nimbus\Auth\Authenticator;
 use Nimbus\Auth\Principal;
+use Nimbus\Database\EntityFields;
 use Nimbus\Http\Client\Factory;
 use Nimbus\Http\Client\Http;
 use Nimbus\Http\Client\HttpFake;
@@ -29,6 +30,7 @@ use Nimbus\Testing\TestClient;
 use Nimbus\Tests\Broadcasting\HeaderAuthenticator;
 use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\RequiresMethod;
 use PHPUnit\Framework\TestCase;
 
 #[CoversClass(DebugPanel::class)]
@@ -179,6 +181,64 @@ final class DebugPanelTest extends TestCase
         ], $challenge->data['body']);
         self::assertSame(['email' => 'ana@example.test', 'password' => '********', '_token' => '********', 'remember' => '1'], $form->data['body']);
         self::assertSame(['recovery-code' => '********', 'email' => 'ana@example.test'], $formCode->data['body']);
+    }
+
+    /**
+     * The secret names of the admin panel and of the audit log (EntityFields::isSecretName())
+     * are masked too, at the top of a body, nested and in the query: key material, seed
+     * phrases, PINs and one-time, backup and verification codes.
+     */
+    #[RequiresMethod(EntityFields::class, 'isSecretCodeName')]
+    public function testTheSecretNamesOfTheAdminAndTheAuditLogAreMasked(): void
+    {
+        $names = [
+            'otpCode', 'otp', 'pin', 'pinHash', 'pin_code', 'verificationCode', 'resetCode', 'mfaCode', 'totp',
+            'backupCodes', 'twoFactorCode', 'privateKey', 'private_key', 'seedPhrase', 'mnemonic', 'cvc',
+        ];
+        $values = [];
+        foreach ($names as $index => $name) {
+            $values[$name] = 'LEAK-' . $index;
+        }
+        $values['backupCodes'] = ['LEAK-ARRAY-1', 'LEAK-ARRAY-2'];
+        $values['pin'] = 4321;
+        [$client, $panel] = $this->loginPanel();
+
+        $client->postJson('/login?seedPhrase=LEAK-QUERY&email=ana%40example.test', $values + ['email' => 'ana@example.test', 'wallet' => $values])->assertOk();
+
+        $listed = $client->getJson('/_debug/entries?type=request', ['x-user' => 'dev'])->assertOk()->body();
+        self::assertStringNotContainsString('LEAK', $listed);
+        self::assertStringNotContainsString('4321', $listed);
+        [$login] = $panel->recorder()->entries(DebugEntryType::Request);
+        $masked = array_fill_keys($names, '********');
+        self::assertSame(['seedPhrase' => '********', 'email' => 'ana@example.test'], $login->data['query']);
+        self::assertSame($masked + ['email' => 'ana@example.test', 'wallet' => $masked], $login->data['body']);
+    }
+
+    /** Names that only look like a secret stay readable, with any core: `code` alone is no credential. */
+    public function testFieldsThatAreNoSecretStayReadable(): void
+    {
+        $fields = [
+            'email' => 'ana@example.test', 'postcode' => '01000-000', 'country_code' => 'BR', 'code' => 'ORDER-7',
+            'zip' => '90210', 'pinColor' => 'red', 'shipping' => 'express', 'opinion' => 'fine',
+        ];
+        [$client, $panel] = $this->loginPanel();
+
+        $client->postJson('/login', $fields)->assertOk();
+
+        [$login] = $panel->recorder()->entries(DebugEntryType::Request);
+        self::assertSame($fields, $login->data['body']);
+    }
+
+    /** @return array{TestClient, DebugPanel} */
+    private function loginPanel(): array
+    {
+        $app = new App(discoverPackages: false);
+        $panel = DebugPanel::register($app, enabled: true);
+        self::assertInstanceOf(DebugPanel::class, $panel);
+        $app->container()->instance(Authenticator::class, new HeaderAuthenticator());
+        $app->gate()->define('viewDebugPanel', static fn (Principal $user): bool => $user->identifier() === 'dev');
+        $app->post('/login', static fn (Response $response): Response => $response->json(['ok' => true]));
+        return [new TestClient($app->boot()), $panel];
     }
 
     /**
