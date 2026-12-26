@@ -6,7 +6,11 @@ body level=1
 # The capture buffer's handler keeps the name integrations look for.
 GET /handlers
 status 200
-body Pam\Internal\Runtime::captureOutput
+body Pam\\Internal\\Runtime::captureOutput
+
+GET /handlers?ms=20
+status 200
+body Pam\\Internal\\Runtime::captureOutput;Pam\\Internal\\Runtime::captureOutput
 
 # Output flushed below the runtime's capture buffer reaches the client, as
 # under PHP-FPM: Symfony and Leaf Response::send() close buffers down to 0.
