@@ -11,10 +11,11 @@ mkdir -p "$MATRIX_RESULTS"
 matrix_index=0
 for workers in $WORKER_MATRIX; do
     echo "Running Octane matrix with $workers worker(s)"
-    case $((matrix_index % 3)) in
-        0) runtime_order="pam frankenphp openswoole" ;;
-        1) runtime_order="frankenphp openswoole pam" ;;
-        2) runtime_order="openswoole pam frankenphp" ;;
+    case $((matrix_index % 4)) in
+        0) runtime_order="pam frankenphp frankenphp-match openswoole" ;;
+        1) runtime_order="frankenphp frankenphp-match openswoole pam" ;;
+        2) runtime_order="frankenphp-match openswoole pam frankenphp" ;;
+        3) runtime_order="openswoole pam frankenphp frankenphp-match" ;;
     esac
     PAM_BENCH_WORKERS="$workers" \
     PAM_BENCH_RUNTIME_ORDER="$runtime_order" \

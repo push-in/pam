@@ -7,19 +7,23 @@
         # Laravel workers. The runner passes workers + 1 explicitly.
         num_threads {$PAM_BENCH_FRANKEN_THREADS:2}
         max_threads {$PAM_BENCH_FRANKEN_THREADS:2}
-        php_ini opcache.validate_timestamps 0
-        php_ini opcache.jit tracing
-        php_ini opcache.jit_buffer_size 128M
-        worker /workspace/.pam-octane/tests/Fixtures/laravel/public/frankenphp-worker.php {$PAM_BENCH_WORKERS:1}
     }
 }
 
+# OPcache and JIT come from benchmarks/octane/opcache.ini, which the runner
+# mounts into the image's conf.d, as for OpenSwoole.
 :{$PAM_BENCH_PORT:38080} {
     route {
         root * /workspace/.pam-octane/tests/Fixtures/laravel/public
+        # Every request goes straight to the worker, with no file lookup per
+        # request: `match *` (https://frankenphp.dev/docs/performance/).
         php_server {
-            index frankenphp-worker.php
-            try_files {path} frankenphp-worker.php
+            file_server off
+            worker {
+                file /workspace/.pam-octane/tests/Fixtures/laravel/public/frankenphp-worker.php
+                num {$PAM_BENCH_WORKERS:1}
+                match *
+            }
         }
     }
 }

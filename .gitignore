@@ -5,7 +5,9 @@
 /dist/
 /artifacts/
 __pycache__/
-/benchmarks/octane/results/
+/benchmarks/octane/results/*
+# Published runs (benchmarks/octane/export-results.php): cited by the README.
+!/benchmarks/octane/results/published/
 # The pinned pam-octane release (scripts/pam-octane-checkout.sh).
 /.pam-octane/
 /benchmarks/process-manager/results/

@@ -32,7 +32,10 @@ $metadata = [
     'generated_at' => gmdate(DATE_ATOM),
     'source' => [
         'commit' => $sourceCommit,
-        'dirty' => $command('git -C '.escapeshellarg($root).' status --porcelain') !== '',
+        // Tracked files only: CI checks other repositories out inside the
+        // workspace (pam-native/), which says nothing about this source.
+        'dirty' => $command('git -C '.escapeshellarg($root).' status --porcelain --untracked-files=no') !== '',
+        'dirty_scope' => 'tracked_files',
     ],
     'host' => [
         'kernel' => $command('uname -srmo'),
@@ -57,6 +60,11 @@ $metadata = [
             'docker image inspect --format '.escapeshellarg('{{.Id}}').' '.escapeshellarg($swooleImage),
         ),
         'openswoole_dockerfile_sha256' => hash_file('sha256', __DIR__.'/Dockerfile.openswoole'),
+        'frankenphp_match_caddyfile_sha256' => hash_file('sha256', __DIR__.'/Caddyfile'),
+        'laravel_octane_version' => $command(
+            'php -r '.escapeshellarg('$l = json_decode(file_get_contents($argv[1]), true); foreach ($l["packages"] ?? $l as $p) { if (($p["name"] ?? "") === "laravel/octane") { echo $p["version"]; } }')
+            .' '.escapeshellarg($root.'/.pam-octane/vendor/composer/installed.json'),
+        ),
         // The driver and fixture under test (benchmarks/octane/fixture.sh).
         'pam_octane_commit' => $command('git -C '.escapeshellarg($root.'/.pam-octane').' rev-parse HEAD'),
     ],

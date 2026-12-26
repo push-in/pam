@@ -1,8 +1,11 @@
-FROM php:8.4.24-cli-bookworm@sha256:5380a7dd17b978cd14fb2c84cd67ddc47adaf079b240f8138224bbadefae46f7
+# php:8.5.14-cli-bookworm: the PHP release PAM embeds.
+FROM php:8.5.14-cli-bookworm@sha256:a46a30aa1caf32c10565e24aba8c311842c48befea929bfe8881f4aaa6dd056d
 
-ARG OPENSWOOLE_VERSION=25.2.0
-ARG OPENSWOOLE_SHA256=bcc1fed4877b6646cb8f79b092ba03d5e495800465a3fff83c065c58d4312d40
+ARG OPENSWOOLE_VERSION=26.11.1
+ARG OPENSWOOLE_SHA256=0b3b05abfa1b57cc45fc303ec88c9eb33f5a4a90a7f7f125f960e009880d5f60
 
+# OPcache is part of PHP from 8.5 on; docker-php-ext-install only builds it on
+# older images.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && curl -fsSL "https://pecl.php.net/get/openswoole-${OPENSWOOLE_VERSION}.tgz" \
@@ -16,5 +19,7 @@ RUN apt-get update \
     && make -j"$(nproc)" \
     && make install \
     && docker-php-ext-enable openswoole \
-    && docker-php-ext-install -j"$(nproc)" opcache pcntl \
+    && docker-php-ext-install -j"$(nproc)" pcntl \
+    && { php -m | grep -qx 'Zend OPcache' || docker-php-ext-install opcache; } \
+    && php -m | grep -qx 'Zend OPcache' \
     && rm -rf /tmp/openswoole /tmp/openswoole.tgz /var/lib/apt/lists/*

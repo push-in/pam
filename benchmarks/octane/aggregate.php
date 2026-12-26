@@ -47,19 +47,19 @@ foreach ($runtimes as $runtime => $rounds) {
     ];
 }
 
+// frankenphp is FrankenPHP as `php artisan octane:frankenphp` runs it;
+// frankenphp_match is FrankenPHP with every request sent to the worker.
+$competitors = ['frankenphp' => 'frankenphp', 'frankenphp_match' => 'frankenphp-match', 'openswoole' => 'openswoole'];
 $comparison = [];
-$pairs = [
-    'uncached_frankenphp' => ['pam-uncached', 'frankenphp-uncached'],
-    'uncached_openswoole' => ['pam-uncached', 'openswoole-uncached'],
-    'blade_frankenphp' => ['pam-blade', 'frankenphp-blade'],
-    'blade_openswoole' => ['pam-blade', 'openswoole-blade'],
-    'database_frankenphp' => ['pam-database', 'frankenphp-database'],
-    'database_openswoole' => ['pam-database', 'openswoole-database'],
-    'large_json_frankenphp' => ['pam-large-json', 'frankenphp-large-json'],
-    'large_json_openswoole' => ['pam-large-json', 'openswoole-large-json'],
-    'edge_cache_frankenphp' => ['pam-edge-cache', 'frankenphp-edge-comparison'],
-    'edge_cache_openswoole' => ['pam-edge-cache', 'openswoole-edge-comparison'],
-];
+$pairs = [];
+foreach (['uncached', 'blade', 'database', 'large-json'] as $scenario) {
+    foreach ($competitors as $key => $competitor) {
+        $pairs[str_replace('-', '_', $scenario)."_{$key}"] = ["pam-{$scenario}", "{$competitor}-{$scenario}"];
+    }
+}
+foreach ($competitors as $key => $competitor) {
+    $pairs["edge_cache_{$key}"] = ['pam-edge-cache', "{$competitor}-edge-comparison"];
+}
 foreach ($pairs as $name => [$pamRuntime, $competitorRuntime]) {
     $pamRps = $summary[$pamRuntime]['median_rps'] ?? null;
     $competitorRps = $summary[$competitorRuntime]['median_rps'] ?? null;
@@ -73,9 +73,11 @@ foreach ($pairs as $name => [$pamRuntime, $competitorRuntime]) {
     }
 }
 
+// The floor holds against both FrankenPHP configurations.
 $dynamicFrankenRatios = array_filter(
     $comparison,
-    static fn (string $name): bool => str_ends_with($name, '_frankenphp_rps_ratio')
+    static fn (string $name): bool => (str_ends_with($name, '_frankenphp_rps_ratio')
+            || str_ends_with($name, '_frankenphp_match_rps_ratio'))
         && !str_starts_with($name, 'edge_cache_'),
     ARRAY_FILTER_USE_KEY,
 );
@@ -84,12 +86,6 @@ $failedDynamicScenarios = array_keys(array_filter(
     $dynamicFrankenRatios,
     static fn (float $ratio): bool => $ratio < $minimumDynamicRatio,
 ));
-$dynamicFrankenP99Ratios = array_filter(
-    $comparison,
-    static fn (string $name): bool => str_ends_with($name, '_frankenphp_p99_ratio')
-        && !str_starts_with($name, 'edge_cache_'),
-    ARRAY_FILTER_USE_KEY,
-);
 $maximumDynamicP99Micros = max(
     1,
     (int) (getenv('PAM_BENCH_MAX_DYNAMIC_P99_US') ?: 100_000),
@@ -115,7 +111,8 @@ $metadata = is_file($metadataPath)
     ? json_decode((string) file_get_contents($metadataPath), true, flags: JSON_THROW_ON_ERROR)
     : [];
 $runtimeIdentities = [];
-foreach (['pam', 'frankenphp', 'openswoole'] as $runtime) {
+$expectedRuntimes = ['pam', 'frankenphp', 'frankenphp-match', 'openswoole'];
+foreach ($expectedRuntimes as $runtime) {
     $path = rtrim($directory, '/')."/runtime.{$runtime}.json";
     if (is_file($path) && filesize($path) > 0) {
         $runtimeIdentities[$runtime] = json_decode(
@@ -126,8 +123,27 @@ foreach (['pam', 'frankenphp', 'openswoole'] as $runtime) {
     }
 }
 $phpVersions = array_unique(array_column($runtimeIdentities, 'php_version'));
-$runtimePreflightPassed = count($runtimeIdentities) === 3
+// The settings a fair comparison keeps equal, as each worker reported them
+// (pam-octane's /api/runtime fixture route).
+$comparedSettings = [
+    'opcache.enable',
+    'opcache.validate_timestamps',
+    'opcache.jit',
+    'opcache.jit_buffer_size',
+];
+$settings = [];
+foreach ($comparedSettings as $name) {
+    $settings[$name] = [];
+    foreach ($runtimeIdentities as $runtime => $identity) {
+        $settings[$name][$runtime] = $identity['ini'][$name] ?? null;
+    }
+}
+$sameSettings = count($runtimeIdentities) === count($expectedRuntimes)
+    && array_all($settings, static fn (array $values): bool =>
+        !in_array(null, $values, true) && count(array_unique($values)) === 1);
+$runtimePreflightPassed = count($runtimeIdentities) === count($expectedRuntimes)
     && count($phpVersions) === 1
+    && $sameSettings
     && array_all($runtimeIdentities, static fn (array $identity): bool =>
         ($identity['opcache'] ?? false) === true
         && ($identity['jit_enabled'] ?? false) === true
@@ -163,6 +179,8 @@ $report = [
         'unstable_or_incomplete_runtimes' => $unstableRuntimes,
         'runtime_preflight_passed' => $runtimePreflightPassed,
         'same_php_version' => count($phpVersions) === 1 ? reset($phpVersions) : false,
+        'same_settings' => $sameSettings,
+        'settings' => $settings,
         'clean_source_required' => true,
         'clean_source' => $cleanSource,
     ],

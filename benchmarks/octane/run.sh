@@ -21,11 +21,12 @@ export PAM_BENCH_LOAD_CPUSET="$LOAD_CPUSET"
 FRANKEN_THREADS=$((WORKERS + 1))
 PAM_BINARY="${PAM_BENCH_BINARY:-$ROOT/c/build/bin/pam}"
 export PAM_BENCH_BINARY="$PAM_BINARY"
-FRANKEN_IMAGE="dunglas/frankenphp@sha256:c27a8112bba186ceb309030d356a3474fba1fe66a1855d665cf5e447adf58eaf"
+# dunglas/frankenphp:1.14.2-php8.5.14-bookworm: the PHP release PAM embeds.
+FRANKEN_IMAGE="dunglas/frankenphp@sha256:9b08c89e0a9423cf93bae4e4390aa1dd13f7c1f3ba06707a05c23031fd637339"
 export PAM_BENCH_FRANKEN_IMAGE="$FRANKEN_IMAGE"
-SWOOLE_IMAGE="pam-bench-openswoole:25.2-php8.4.24"
+SWOOLE_IMAGE="pam-bench-openswoole:26.11.1-php8.5.14"
 export PAM_BENCH_SWOOLE_IMAGE="$SWOOLE_IMAGE"
-RUNTIME_ORDER="${PAM_BENCH_RUNTIME_ORDER:-pam frankenphp openswoole}"
+RUNTIME_ORDER="${PAM_BENCH_RUNTIME_ORDER:-pam frankenphp frankenphp-match openswoole}"
 export PAM_BENCH_RUNTIME_ORDER="$RUNTIME_ORDER"
 SERVER_PID=""
 SAMPLER_PID=""
@@ -44,6 +45,11 @@ cleanup() {
     docker rm -f pam-bench-franken pam-bench-swoole >/dev/null 2>&1 || true
 }
 trap cleanup EXIT INT TERM
+
+# Every runtime but PAM (which sets the same values for its workers) reads its
+# OPcache and JIT settings from this file; capture_runtime_identity records
+# what each worker actually runs with.
+OPCACHE_INI="$ROOT/benchmarks/octane/opcache.ini"
 
 start_sampler() {
     local runtime="$1"
@@ -85,7 +91,7 @@ wait_ready() {
                 exit 1
             }
             ;;
-        frankenphp)
+        frankenphp | frankenphp-match)
             identity="$(curl --silent --show-error --connect-timeout 1 --max-time 2 \
                 --head "http://127.0.0.1:$PORT/api/ping")"
             [[ "${identity,,}" == *"server: frankenphp"* ]] || {
@@ -184,22 +190,62 @@ benchmark_pam() {
     stop_local_server
 }
 
+# FrankenPHP the way Laravel Octane runs it for its users: `php artisan
+# octane:frankenphp`, which starts the image's frankenphp with the Caddyfile
+# that laravel/octane ships (src/Commands/stubs/Caddyfile: php_server with
+# try_files, compression, FrankenPHP's default thread count).
 benchmark_frankenphp() {
-    echo "Benchmarking FrankenPHP"
+    echo "Benchmarking FrankenPHP (php artisan octane:frankenphp)"
+    # Octane downloads a frankenphp binary when none is on the PATH; the
+    # measured one must be the image's.
+    docker run --rm "$FRANKEN_IMAGE" sh -c 'command -v frankenphp && command -v php' >/dev/null || {
+        echo "the FrankenPHP image has no frankenphp or php on the PATH" >&2
+        exit 1
+    }
+    docker run --rm --name pam-bench-franken --network host --cpuset-cpus "$SERVER_CPUSET" \
+        -v "$ROOT:/workspace" -w /workspace/.pam-octane/tests/Fixtures/laravel \
+        -v "$OPCACHE_INI:/usr/local/etc/php/conf.d/99-pam-benchmark.ini:ro" \
+        -e APP_ENV=production -e APP_DEBUG=false \
+        -e COMPOSER_VENDOR_DIR=/workspace/.pam-octane/vendor \
+        "$FRANKEN_IMAGE" php artisan octane:frankenphp --no-interaction \
+            --host=127.0.0.1 --port="$PORT" \
+            --workers="$WORKERS" --max-requests=1000000 \
+        >"$RESULTS/frankenphp.server.log" 2>&1 &
+    SERVER_PID=$!
+    wait_ready frankenphp
+    [[ ! -e "$OCTANE_FIXTURE/frankenphp" ]] || {
+        echo "Octane downloaded its own frankenphp binary" >&2
+        exit 1
+    }
+    capture_runtime_identity frankenphp
+    start_sampler frankenphp "container:pam-bench-franken"
+    measure_suite frankenphp edge-comparison
+    stop_sampler
+    docker rm -f pam-bench-franken >/dev/null 2>&1 || true
+    wait "$SERVER_PID" || true
+    SERVER_PID=""
+}
+
+# FrankenPHP with every request sent straight to the worker (`match *`, no
+# file lookup per request), as FrankenPHP's performance guide recommends:
+# benchmarks/octane/Caddyfile.
+benchmark_frankenphp-match() {
+    echo "Benchmarking FrankenPHP (worker with match *)"
     docker run --rm --name pam-bench-franken --network host --cpuset-cpus "$SERVER_CPUSET" \
         -v "$ROOT:/workspace" -w /workspace \
+        -v "$OPCACHE_INI:/usr/local/etc/php/conf.d/99-pam-benchmark.ini:ro" \
         -e APP_ENV=production -e APP_DEBUG=false \
         -e COMPOSER_VENDOR_DIR=/workspace/.pam-octane/vendor \
         -e PAM_BENCH_PORT="$PORT" -e PAM_BENCH_WORKERS="$WORKERS" \
         -e PAM_BENCH_FRANKEN_THREADS="$FRANKEN_THREADS" \
         -v "$ROOT/benchmarks/octane/Caddyfile:/etc/caddy/Caddyfile:ro" \
         "$FRANKEN_IMAGE" frankenphp run --config /etc/caddy/Caddyfile \
-        >"$RESULTS/frankenphp.server.log" 2>&1 &
+        >"$RESULTS/frankenphp-match.server.log" 2>&1 &
     SERVER_PID=$!
-    wait_ready frankenphp
-    capture_runtime_identity frankenphp
-    start_sampler frankenphp "container:pam-bench-franken"
-    measure_suite frankenphp edge-comparison
+    wait_ready frankenphp-match
+    capture_runtime_identity frankenphp-match
+    start_sampler frankenphp-match "container:pam-bench-franken"
+    measure_suite frankenphp-match edge-comparison
     stop_sampler
     docker rm -f pam-bench-franken >/dev/null 2>&1 || true
     wait "$SERVER_PID" || true
@@ -210,7 +256,7 @@ benchmark_openswoole() {
     echo "Benchmarking OpenSwoole"
     docker run --rm --name pam-bench-swoole --network host --cpuset-cpus "$SERVER_CPUSET" \
         -v "$ROOT:/workspace" -w /workspace/.pam-octane/tests/Fixtures/laravel \
-        -v "$ROOT/benchmarks/octane/opcache.ini:/usr/local/etc/php/conf.d/99-pam-benchmark.ini:ro" \
+        -v "$OPCACHE_INI:/usr/local/etc/php/conf.d/99-pam-benchmark.ini:ro" \
         -e APP_ENV=production -e APP_DEBUG=false \
         -e COMPOSER_VENDOR_DIR=/workspace/.pam-octane/vendor \
         "$SWOOLE_IMAGE" php artisan octane:start --server=swoole \
@@ -236,17 +282,20 @@ if [[ ! -x "$PAM_BINARY" ]]; then
 fi
 source "$ROOT/benchmarks/octane/fixture.sh"
 prepare_octane_fixture
-php "$ROOT/benchmarks/octane/metadata.php" "$RESULTS"
 
 if ! docker image inspect "$SWOOLE_IMAGE" >/dev/null 2>&1; then
     docker build --file "$ROOT/benchmarks/octane/Dockerfile.openswoole" \
         --tag "$SWOOLE_IMAGE" "$ROOT/benchmarks/octane"
 fi
+docker image inspect "$FRANKEN_IMAGE" >/dev/null 2>&1 || docker pull --quiet "$FRANKEN_IMAGE" >/dev/null
+# After the images exist, so that metadata.json records their digests.
+php "$ROOT/benchmarks/octane/metadata.php" "$RESULTS"
 
 read -r -a runtimes <<<"$RUNTIME_ORDER"
 [[ " ${runtimes[*]} " == *" pam "* && " ${runtimes[*]} " == *" frankenphp "* \
-    && " ${runtimes[*]} " == *" openswoole "* && "${#runtimes[@]}" == 3 ]] || {
-    echo "PAM_BENCH_RUNTIME_ORDER must contain pam, frankenphp and openswoole exactly once" >&2
+    && " ${runtimes[*]} " == *" frankenphp-match "* \
+    && " ${runtimes[*]} " == *" openswoole "* && "${#runtimes[@]}" == 4 ]] || {
+    echo "PAM_BENCH_RUNTIME_ORDER must contain pam, frankenphp, frankenphp-match and openswoole exactly once" >&2
     exit 64
 }
 for runtime in "${runtimes[@]}"; do
