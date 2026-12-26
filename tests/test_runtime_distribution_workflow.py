@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -702,6 +703,200 @@ class ElfHardeningTest(unittest.TestCase):
         self.assertIn('PAM_ELF_HARDENED_LIBS="libgd.so.3 ${PAM_ELF_HARDENED_LIBS}"', release)
         package = (ROOT / "scripts/package-runtime.sh").read_text(encoding="utf-8")
         self.assertIn('scripts/check-elf-hardening.sh" "${package_root}"', package)
+
+
+@unittest.skipUnless(shutil.which("pkg-config"), "pkg-config is not installed")
+class StaticCurlPkgConfigTest(unittest.TestCase):
+    """The libcurl.pc PHP's configure reads in c/tools/build-static-php.sh (#354).
+
+    A static-only curl lists libcurl.a's dependencies in Libs. libssh2,
+    libldap and liblber have no shared library in the bundle, so the check
+    found them only in a build machine with their -dev packages installed."""
+
+    STATIC_PC = """prefix=/build/prefix
+exec_prefix=${prefix}
+libdir=/build/prefix/lib
+includedir=${prefix}/include
+supported_features="SSL GSS-API Kerberos"
+
+Name: libcurl
+Description: Library to transfer files with ftp, http, etc.
+Version: 7.81.0
+Libs: -L${libdir} -lcurl -lnghttp2 -lssh2 -lpsl -lssl -lcrypto -lgssapi_krb5 -llber -lldap -lz
+Libs.private: -lnghttp2 -lssh2 -lpsl -lssl -lcrypto -lgssapi_krb5 -llber -lldap -lz
+Requires.private: libnghttp2
+Cflags: -I${includedir}
+"""
+
+    def rewrite(self, pc_text: str) -> subprocess.CompletedProcess[str]:
+        script = (ROOT / "c/tools/build-static-php.sh").read_text(encoding="utf-8")
+        start = script.index('sed -i -e "s#^libdir=.*#libdir=$DEV#" -e \'s#^Libs:')
+        end = script.index("exit 1; }", start) + len("exit 1; }")
+        with tempfile.TemporaryDirectory() as work:
+            prefix = Path(work) / "prefix"
+            (prefix / "lib/pkgconfig").mkdir(parents=True)
+            pc = prefix / "lib/pkgconfig/libcurl.pc"
+            pc.write_text(pc_text, encoding="utf-8")
+            env = {**os.environ, "PREFIX": str(prefix), "DEV": f"{work}/dev"}
+            # twice: a kept WORK runs it again on an already rewritten file
+            for _ in range(2):
+                result = subprocess.run(
+                    ["bash", "-c", "set -e\n" + script[start:end]],
+                    env=env, capture_output=True, text=True, check=False,
+                )
+                if result.returncode != 0:
+                    return result
+            self.rewritten = pc.read_text(encoding="utf-8")
+            self.dev = f"{work}/dev"
+            return result
+
+    def test_configure_links_the_bundles_shared_libcurl_alone(self) -> None:
+        result = self.rewrite(self.STATIC_PC)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"libdir={self.dev}\n", self.rewritten)
+        self.assertIn("Libs: -L${libdir} -lcurl\n", self.rewritten)
+        self.assertNotIn(".private:", self.rewritten)
+        # the feature list build-curl-ldap.sh checks stays
+        self.assertIn('supported_features="SSL GSS-API Kerberos"', self.rewritten)
+
+    def test_a_libcurl_pc_it_cannot_reduce_stops_the_build(self) -> None:
+        result = self.rewrite(self.STATIC_PC.replace("Libs: -L", "Libs:  -L").replace("\nLibs:", "\nLibs : "))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libcurl.pc still names more than the shared libcurl", result.stderr)
+
+
+@unittest.skipUnless(shutil.which("dpkg-query"), "dpkg-query is not installed")
+class BundleProvenanceTest(unittest.TestCase):
+    """scripts/check-dpkg-provenance.sh against a dpkg database of its own (#354):
+    the PHP bundle takes only unchanged files of installed packages."""
+
+    def setUp(self) -> None:
+        self.directory = Path(tempfile.mkdtemp(prefix="pam-provenance-"))
+        self.addCleanup(shutil.rmtree, self.directory)
+        self.lib = self.directory / "usr/lib/triplet"
+        self.lib.mkdir(parents=True)
+        self.admindir = self.directory / "dpkg"
+        (self.admindir / "info").mkdir(parents=True)
+        (self.admindir / "updates").mkdir()
+        # The multiarch layout of current dpkg: info/<package>:<arch>.list
+        (self.admindir / "info/format").write_text("1\n", encoding="utf-8")
+        packaged = self.lib / "libpackaged.so.1.0"
+        packaged.write_bytes(b"\x7fELF packaged library")
+        (self.lib / "libpackaged.so.1").symlink_to("libpackaged.so.1.0")
+        files = [packaged, self.lib / "libpackaged.so.1"]
+        (self.admindir / "status").write_text(
+            "Package: libpackaged1\nStatus: install ok installed\nPriority: optional\n"
+            "Section: libs\nMaintainer: PAM <pam@example.test>\nArchitecture: amd64\n"
+            "Multi-Arch: same\nVersion: 1.0\nDescription: test library\n\n",
+            encoding="utf-8",
+        )
+        (self.admindir / "info/libpackaged1:amd64.list").write_text(
+            "".join("%s\n" % path for path in files), encoding="utf-8"
+        )
+        (self.admindir / "info/libpackaged1:amd64.md5sums").write_text(
+            "%s  %s\n" % (hashlib.md5(packaged.read_bytes()).hexdigest(), str(packaged).lstrip("/")),
+            encoding="utf-8",
+        )
+
+    def check(self, *paths: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(ROOT / "scripts/check-dpkg-provenance.sh"), *map(str, paths)],
+            env={**os.environ, "DPKG_ADMINDIR": str(self.admindir)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_an_unchanged_packaged_file_and_its_symlink_pass(self) -> None:
+        result = self.check(self.lib / "libpackaged.so.1.0", self.lib / "libpackaged.so.1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stderr)
+
+    def test_a_file_dropped_outside_dpkg_fails_with_its_path(self) -> None:
+        dropped = self.lib / "libpcre2-8.so.0"
+        dropped.write_bytes(b"\x7fELF from a setup step")
+        result = self.check(self.lib / "libpackaged.so.1", dropped)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("%s: not installed by any dpkg package\n" % dropped, result.stderr)
+
+    def test_a_packaged_file_overwritten_fails_with_md5_mismatch(self) -> None:
+        packaged = self.lib / "libpackaged.so.1.0"
+        content = bytearray(packaged.read_bytes())
+        content[-1] ^= 1
+        packaged.write_bytes(bytes(content))
+        result = self.check(self.lib / "libpackaged.so.1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("%s: md5 mismatch with package libpackaged1:amd64" % packaged, result.stderr)
+
+    def test_a_packaged_symlink_to_a_foreign_file_fails_on_the_file(self) -> None:
+        foreign = self.lib / "libpackaged.so.1.9"
+        foreign.write_bytes(b"\x7fELF newer, from elsewhere")
+        (self.lib / "libpackaged.so.1").unlink()
+        (self.lib / "libpackaged.so.1").symlink_to(foreign.name)
+        result = self.check(self.lib / "libpackaged.so.1")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("%s: not installed by any dpkg package\n" % foreign, result.stderr)
+
+    def test_strict_names_every_refused_file_then_builds_no_bundle(self) -> None:
+        # build-php-bundle.sh with a stand-in php-config and patchelf: libphp
+        # and opcache are package files, timezonedb is the exempt source build,
+        # and bcmath and ctype were dropped outside dpkg.
+        prefix = self.directory / "php"
+        extensions = prefix / "extensions"
+        extensions.mkdir(parents=True)
+        packaged = {self.lib / "libphp.so": b"\x7fELF php embed", extensions / "opcache.so": b"\x7fELF opcache"}
+        for path, content in packaged.items():
+            path.write_bytes(content)
+        (self.admindir / "info/libpackaged1:amd64.list").write_text(
+            "".join("%s\n" % path for path in packaged), encoding="utf-8"
+        )
+        (self.admindir / "info/libpackaged1:amd64.md5sums").write_text(
+            "".join("%s  %s\n" % (hashlib.md5(content).hexdigest(), str(path).lstrip("/"))
+                    for path, content in packaged.items()),
+            encoding="utf-8",
+        )
+        for module in ("timezonedb", "bcmath", "ctype"):
+            (extensions / ("%s.so" % module)).write_bytes(b"\x7fELF " + module.encode())
+        tools = self.directory / "bin"
+        tools.mkdir()
+        (tools / "php-config").write_text(
+            "#!/bin/sh\ncase $1 in\n"
+            "--prefix) echo %s ;;\n--lib-dir) echo %s ;;\n--version) echo 8.5.1 ;;\n"
+            "--phpapi) echo 20990101 ;;\n--extension-dir) echo %s ;;\nesac\n" % (prefix, self.lib, extensions),
+            encoding="utf-8",
+        )
+        (tools / "patchelf").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        for tool in tools.iterdir():
+            tool.chmod(0o755)
+        bundle = self.directory / "bundle"
+        result = subprocess.run(
+            [str(ROOT / "scripts/build-php-bundle.sh"), str(bundle)],
+            env={**os.environ, "DPKG_ADMINDIR": str(self.admindir), "PAM_BUNDLE_PROVENANCE": "strict",
+                 "PHP_CONFIG": str(tools / "php-config"), "PATH": "%s:%s" % (tools, os.environ["PATH"])},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(69, result.returncode, result.stderr)
+        for module in ("bcmath", "ctype"):
+            self.assertIn("Refusing to bundle %s/%s.so:" % (extensions, module), result.stderr)
+            self.assertIn("\n  %s/%s.so\n" % (extensions, module), result.stderr)
+        self.assertIn("PAM_BUNDLE_PROVENANCE=strict refused 2 file(s); the bundle is not built:", result.stderr)
+        self.assertNotIn("timezonedb", result.stderr)
+        self.assertNotIn("opcache", result.stderr)
+        self.assertFalse(bundle.exists())
+
+    def test_the_release_build_refuses_what_the_check_refuses(self) -> None:
+        bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
+        release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
+        for copied in ('check_provenance "${php_library}"\ncp -L "${php_library}"',
+                       'check_provenance "${library_path}"\n            cp -L "${library_path}"',
+                       'check_provenance "${module_file}"\n    fi\n    cp "${module_file}"'):
+            self.assertIn(copied, bundle)
+        # Only the source-built timezonedb skips the check among the extensions.
+        self.assertIn('if test "${module}" != timezonedb; then\n        check_provenance', bundle)
+        self.assertEqual(1, bundle.count('!= timezonedb'))
+        self.assertIn("PAM_BUNDLE_PROVENANCE=${PAM_BUNDLE_PROVENANCE:-strict}", release)
 
 
 if __name__ == "__main__":

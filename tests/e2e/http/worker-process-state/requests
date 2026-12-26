@@ -1,0 +1,48 @@
+# Process state a request changes ends with it (push-in/pam-team#1241).
+GET /show
+status 200
+body {"boot":true,"handler":true}
+
+# putenv(), $_ENV, chdir(), umask(), set_error_handler(), libxml's error
+# list and libxml_set_streams_context() apply to the rest of the request...
+GET /set
+status 200
+body {"boot":false,"handler":false}
+
+# ...and the next request finds what the bootstrap left: its putenv() and
+# $_ENV variable, its error handler, libxml internal errors still on, no
+# streams context for the XML extensions.
+GET /show
+status 200
+body {"boot":true,"handler":true}
+
+# The oracle: mt_srand(42) in a request gives the sequence of seed 42.
+GET /seed42-check
+status 200
+body {"seed42":true}
+
+# A fixed seed in one request does not make the next one predictable.
+GET /seed
+status 200
+body {"seeded":true}
+
+GET /draw
+status 200
+body {"seed42":false}
+
+GET /show
+status 200
+body {"boot":true,"handler":true}
+
+# A request's error handler whose destructor calls putenv() and
+# set_error_handler() when the end of the request releases it: those changes
+# go too.
+GET /destructor
+status 200
+body {"boot":true,"handler":false}
+
+GET /show
+status 200
+body {"boot":true,"handler":true}
+
+SCRIPT concurrent.py

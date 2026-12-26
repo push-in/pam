@@ -26,6 +26,13 @@
 #                   PCRE2) instead of the distribution's, which can lag a
 #                   security release (card #348); the released aarch64 bundle
 #                   does
+#
+# Provenance (#354): every file copied in (libphp, the extensions, each of
+# their dependencies) must be a file of an installed dpkg package, unchanged
+# (scripts/check-dpkg-provenance.sh). PAM_BUNDLE_PROVENANCE=strict refuses
+# any other (it names them all, then exits 69 without a bundle), `warn` (the
+# default) names it on stderr and goes on, `off` skips the check. scripts/build-release-linux.sh, the published runtime, is strict.
+# The libgd, PCRE2 and timezonedb we build from pinned sources are exempt.
 
 set -eu
 
@@ -44,6 +51,37 @@ command -v "${php_config}" >/dev/null 2>&1 || {
 command -v patchelf >/dev/null 2>&1 || {
     echo "patchelf is required to build the PHP bundle." >&2
     exit 69
+}
+provenance=${PAM_BUNDLE_PROVENANCE:-warn}
+provenance_check=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/check-dpkg-provenance.sh
+case ${provenance} in
+    strict | warn | off) ;;
+    *)
+        echo "PAM_BUNDLE_PROVENANCE must be strict, warn or off (got ${provenance})." >&2
+        exit 64
+        ;;
+esac
+if test "${provenance}" != off && ! command -v dpkg-query >/dev/null 2>&1; then
+    if test "${provenance}" = strict; then
+        echo "PAM_BUNDLE_PROVENANCE=strict needs dpkg-query." >&2
+        exit 69
+    fi
+    echo "warning: no dpkg-query; the provenance of the bundled files is not checked." >&2
+    provenance=off
+fi
+
+# Whether a file from the build machine may enter the bundle (see Provenance).
+check_provenance() {
+    test "${provenance}" = off && return 0
+    "${provenance_check}" "$1" && return 0
+    if test "${provenance}" = strict; then
+        # Listed now, refused after the copies (see below), so one build
+        # names every such file, not only the first.
+        echo "Refusing to bundle $1: not an unchanged file of an installed package (PAM_BUNDLE_PROVENANCE=strict)." >&2
+        printf '%s\n' "$1" >> "${refused}"
+        return 0
+    fi
+    echo "warning: bundling $1 anyway (PAM_BUNDLE_PROVENANCE=warn)." >&2
 }
 
 php_prefix=$("${php_config}" --prefix)
@@ -77,7 +115,10 @@ rm -rf "${bundle_root}"
 mkdir -p "${bundle_root}/etc/conf.d" "${bundle_root}/lib/php/extensions"
 # Where each bundled library was copied from (soname|path), for the notices.
 origins=$(mktemp)
-trap 'rm -rf -- "${origins}" "${origins}.used" "${origins}.vendored" "${origins}.sources"' EXIT
+# Files PAM_BUNDLE_PROVENANCE=strict refuses (check_provenance).
+refused=$(mktemp)
+trap 'rm -rf -- "${origins}" "${origins}.used" "${origins}.vendored" "${origins}.sources" "${refused}"' EXIT
+check_provenance "${php_library}"
 cp -L "${php_library}" "${bundle_root}/lib/libphp.so"
 patchelf --set-soname libphp.so "${bundle_root}/lib/libphp.so"
 
@@ -125,6 +166,7 @@ copy_dependencies() {
 
             bundled_library="${bundle_root}/lib/${library_name}"
             test -f "${bundled_library}" && continue
+            check_provenance "${library_path}"
             cp -L "${library_path}" "${bundled_library}"
             printf '%s|%s\n' "${library_name}" "${library_path}" >> "${origins}"
             copy_dependencies "${bundled_library}"
@@ -161,6 +203,11 @@ priority=10
 for module in ${modules}; do
     module_file="${extension_directory}/${module}.so"
     test -f "${module_file}" || continue
+    # timezonedb is no package file: .github/scripts/install-c-build-deps.sh
+    # builds it from a sha256-pinned source, as c/tools builds libgd and PCRE2.
+    if test "${module}" != timezonedb; then
+        check_provenance "${module_file}"
+    fi
     cp "${module_file}" "${bundle_root}/lib/php/extensions/${module}.so"
     if test "${module}" = opcache; then
         directive="zend_extension=\${PAM_EXTENSION_DIR}/${module}.so"
@@ -174,6 +221,13 @@ for module in ${modules}; do
 done
 
 copy_dependencies "${bundle_root}/lib/libphp.so"
+
+if test -s "${refused}"; then
+    echo "PAM_BUNDLE_PROVENANCE=strict refused $(wc -l < "${refused}" | tr -d ' ') file(s); the bundle is not built:" >&2
+    sed 's/^/  /' "${refused}" >&2
+    rm -rf -- "${bundle_root}"
+    exit 69
+fi
 
 # Every bundled ELF finds its bundled dependencies through its own RUNPATH,
 # so no launcher exports LD_LIBRARY_PATH. An exported LD_LIBRARY_PATH leaks
