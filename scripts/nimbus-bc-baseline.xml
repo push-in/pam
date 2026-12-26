@@ -26,5 +26,8 @@
         <!-- 0.8.20: ProblemCode::ServiceUnavailable (code 14) for maintenance mode. Only an
              exhaustive match over ProblemCode without a default arm breaks (CHANGELOG). -->
         <ignored-regex>#Case Nimbus\\Http\\ProblemCode::ServiceUnavailable was added#</ignored-regex>
+        <!-- push-in/pam-team#1180: SECRET_NAME_PARTS gains the PIN, one-time code and wallet key
+             names (CHANGELOG, Security). A caller that reads the list gets more names, never fewer. -->
+        <ignored-regex>#Value of constant Nimbus\\Database\\EntityFields::SECRET_NAME_PARTS changed#</ignored-regex>
     </baseline>
 </roave-bc-check>

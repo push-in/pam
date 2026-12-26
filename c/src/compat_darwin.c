@@ -187,10 +187,27 @@ ssize_t pamc_compat_recvmsg(int fd, struct msghdr *message, int flags)
 
 /* ---- private runtime directory (abstract sockets, eventfd FIFOs) --------- */
 
-static bool private_directory(char *out, size_t size)
+/* The longest tail map_abstract() appends to the directory: "/@", a hashed
+ * name ("h" and 16 hex digits) and the terminator. A directory that leaves no
+ * room for it is refused, so a socket path is never truncated. */
+#define PRIVATE_NAME_MIN sizeof "/@h0123456789abcdef"
+#define SUN_PATH_SIZE sizeof(((struct sockaddr_un *) 0)->sun_path)
+
+/* <base>/pam-<euid>, created 0700; used only when it is a real directory of
+ * this user that no one else can enter. */
+bool pamc_compat_private_directory_in(const char *base, char *out, size_t size)
 {
-    int n = snprintf(out, size, "/tmp/pam-%u", (unsigned) geteuid());
-    if (n < 0 || (size_t) n >= size) {
+    if (base == NULL || base[0] != '/') {
+        errno = EINVAL;
+        return false;
+    }
+    size_t length = strlen(base);
+    while (length > 0 && base[length - 1] == '/') {
+        length--;
+    }
+    int n = snprintf(out, size, "%.*s/pam-%u", (int) length, base, (unsigned) geteuid());
+    if (n < 0 || (size_t) n >= size || (size_t) n + PRIVATE_NAME_MIN > SUN_PATH_SIZE) {
+        errno = ENAMETOOLONG;
         return false;
     }
     if (mkdir(out, 0700) != 0 && errno != EEXIST) {
@@ -202,6 +219,44 @@ static bool private_directory(char *out, size_t size)
         return false;
     }
     return true;
+}
+
+/* The per-user temporary directory (confstr: depends on the user alone, so
+ * every process of the cluster and the CLI agree on it, and no other user can
+ * create a name in it), then $TMPDIR, then /tmp, where another local user
+ * can take /tmp/pam-<euid> first. A refused candidate is reported once per
+ * process. */
+static bool private_directory(char *out, size_t size)
+{
+    static atomic_bool warned[3];
+    char user_temp[PATH_MAX];
+    size_t got = confstr(_CS_DARWIN_USER_TEMP_DIR, user_temp, sizeof user_temp);
+    const char *tmpdir = getenv("TMPDIR");
+    const char *candidates[3] = {
+        got > 1 && got <= sizeof user_temp ? user_temp : NULL,
+        tmpdir != NULL && tmpdir[0] == '/' ? tmpdir : NULL,
+        "/tmp",
+    };
+    int error = EACCES;
+    for (size_t i = 0; i < 3; i++) {
+        bool repeated = candidates[i] == NULL;
+        for (size_t j = 0; j < i && !repeated; j++) {
+            repeated = candidates[j] != NULL && strcmp(candidates[i], candidates[j]) == 0;
+        }
+        if (repeated) {
+            continue;
+        }
+        if (pamc_compat_private_directory_in(candidates[i], out, size)) {
+            return true;
+        }
+        error = errno;
+        if (!atomic_exchange(&warned[i], true)) {
+            fprintf(stderr, "pam: private runtime directory under %s refused: %s\n", candidates[i],
+                    error == ENAMETOOLONG ? "path too long for a socket address" : strerror(error));
+        }
+    }
+    errno = error;
+    return false;
 }
 
 static uint64_t fnv1a(const unsigned char *data, size_t length)
@@ -225,7 +280,7 @@ static bool map_abstract(const struct sockaddr *address, socklen_t length, struc
     }
     size_t name_length = (size_t) length - offsetof(struct sockaddr_un, sun_path) - 1;
     const unsigned char *name = (const unsigned char *) unix_address->sun_path + 1;
-    char directory[64];
+    char directory[SUN_PATH_SIZE];
     if (!private_directory(directory, sizeof directory)) {
         return false;
     }
@@ -403,52 +458,112 @@ static bool dispatch_thread(thread_act_t thread)
     return draining;
 }
 
-static int thread_count(void)
+/* Threads of this process's workqueue (the libdispatch pool), as the kernel
+ * counts them: whether parked, running a queue item, between an item and the
+ * park, or created and not yet scheduled (#1093). 0 when the process has no
+ * workqueue yet, -1 when unknown (the workqueue lock was held). */
+static int workqueue_threads(void)
 {
-    thread_act_array_t threads;
-    mach_msg_type_number_t count = 0;
-    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
-        return -1;
+    struct proc_workqueueinfo info;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (proc_pidinfo(getpid(), PROC_PIDWORKQUEUEINFO, 0, &info, sizeof info) == (int) sizeof info) {
+            return (int) info.pwq_nthreads;
+        }
+        if (errno == EINVAL) {
+            return 0;
+        }
+        if (errno != EBUSY) {
+            break;
+        }
     }
-    /* libdispatch workqueue threads (system frameworks start them: the curl
-     * extension's proxy lookup, directory services) do not count: idle ones
-     * sit parked in __workq_kernreturn, busy ones run a dispatch queue item
-     * (their queue slot is set). They never run PHP code, do not survive
-     * fork(), and libdispatch resets its state in the child. */
+    return -1;
+}
+
+/* Workqueue threads recognised by where they are: parked in
+ * __workq_kernreturn, or running a dispatch queue item (their queue slot is
+ * set). Misses one between an item and its park, or not yet scheduled. */
+static int recognised_workqueue_threads(thread_act_array_t threads, mach_msg_type_number_t count)
+{
     static uintptr_t parked_entry;
     if (parked_entry == 0) {
         parked_entry = (uintptr_t) dlsym(RTLD_DEFAULT, "__workq_kernreturn");
     }
-    int parked = 0;
+    int recognised = 0;
     thread_act_t self = mach_thread_self();
     for (mach_msg_type_number_t i = 0; i < count; i++) {
-        if (parked_entry != 0 && threads[i] != self) {
-            uintptr_t pc = 0;
-#if defined(__x86_64__)
-            x86_thread_state64_t state;
-            mach_msg_type_number_t state_count = x86_THREAD_STATE64_COUNT;
-            if (thread_get_state(threads[i], x86_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
-                pc = (uintptr_t) state.__rip;
-            }
-#elif defined(__arm64__)
-            arm_thread_state64_t state;
-            mach_msg_type_number_t state_count = ARM_THREAD_STATE64_COUNT;
-            if (thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
-                pc = (uintptr_t) arm_thread_state64_get_pc(state);
-            }
-#endif
-            if (pc >= parked_entry && pc < parked_entry + 32) {
-                parked++;
-            } else if (dispatch_thread(threads[i])) {
-                parked++;
-            }
+        if (parked_entry == 0 || threads[i] == self) {
+            continue;
         }
-        mach_port_deallocate(mach_task_self(), threads[i]);
+        uintptr_t pc = 0;
+#if defined(__x86_64__)
+        x86_thread_state64_t state;
+        mach_msg_type_number_t state_count = x86_THREAD_STATE64_COUNT;
+        if (thread_get_state(threads[i], x86_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
+            pc = (uintptr_t) state.__rip;
+        }
+#elif defined(__arm64__)
+        arm_thread_state64_t state;
+        mach_msg_type_number_t state_count = ARM_THREAD_STATE64_COUNT;
+        if (thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t) &state, &state_count) == KERN_SUCCESS) {
+            pc = (uintptr_t) arm_thread_state64_get_pc(state);
+        }
+#endif
+        if ((pc >= parked_entry && pc < parked_entry + 32) || dispatch_thread(threads[i])) {
+            recognised++;
+        }
     }
     mach_port_deallocate(mach_task_self(), self);
-    vm_deallocate(mach_task_self(), (vm_address_t) threads, count * sizeof(thread_act_t));
-    int own = atomic_load(&helper_owner) == (int) getpid() ? atomic_load(&helper_threads) : 0;
-    return (int) count - own - parked;
+    return recognised;
+}
+
+/*
+ * The threads that could run PHP code: Threads: of /proc/self/status, which
+ * the zygotes check before fork(2) (prefork.c ensure_single_threaded).
+ *
+ * libdispatch workqueue threads do not count (system frameworks start them:
+ * the curl extension's proxy lookup, directory services). They never run PHP
+ * code, do not survive fork(), and libdispatch resets its state in the child.
+ * The kernel's count of them is exact in every state; recognising each one by
+ * its program counter or queue slot was not: on a loaded machine a worker
+ * between a queue item and its park, or one created and not yet scheduled,
+ * stayed unrecognised for longer than the zygote's 200 ms of retries, and
+ * `pam start` failed with PAM-E004 (#1093). The recognised ones still count
+ * as workqueue threads when the kernel's count is lower: a dying worker
+ * leaves the count before the thread list. The compat helper threads (the
+ * PR_SET_PDEATHSIG watchers) do not count either.
+ */
+static int thread_count(void)
+{
+    int others = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        /* the kernel counts a new worker before it joins the task and drops
+         * a dying one before it leaves: with the lower of a count before and
+         * one after the thread list, a worker created or exiting meanwhile
+         * reads as a thread (the zygote looks again) instead of hiding one */
+        int before = workqueue_threads();
+        thread_act_array_t threads;
+        mach_msg_type_number_t count = 0;
+        if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+            return -1;
+        }
+        int recognised = recognised_workqueue_threads(threads, count);
+        for (mach_msg_type_number_t i = 0; i < count; i++) {
+            mach_port_deallocate(mach_task_self(), threads[i]);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t) threads, count * sizeof(thread_act_t));
+        int after = workqueue_threads();
+        int workqueue = before < 0 || after < 0 ? -1 : before < after ? before : after;
+        int pool = workqueue > recognised ? workqueue : recognised;
+        int own = atomic_load(&helper_owner) == (int) getpid() ? atomic_load(&helper_threads) : 0;
+        others = (int) count - own - pool;
+        if (others >= 1) {
+            return others;
+        }
+        /* below the calling thread: a worker was still being created during
+         * both counts (counted, not yet in the list, a few microseconds in
+         * the kernel); read again */
+    }
+    return others < 1 ? 1 : others;
 }
 
 static uint64_t resident_bytes(uint64_t *virtual_bytes)
@@ -753,9 +868,9 @@ int eventfd(unsigned initval, int flags)
 {
     static atomic_uint counter;
     int fd = -1;
-    char directory[64];
+    char directory[SUN_PATH_SIZE];
     if (private_directory(directory, sizeof directory)) {
-        char path[128];
+        char path[sizeof directory + 64];
         uint32_t nonce;
         arc4random_buf(&nonce, sizeof nonce);
         snprintf(path, sizeof path, "%s/efd.%d.%u.%08x", directory, (int) getpid(), atomic_fetch_add(&counter, 1), nonce);

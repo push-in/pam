@@ -1720,7 +1720,7 @@ namespace Pam\Internal {
                         $suspension->socketWrite ? 2 : 1,
                         $suspension->socket,
                         is_finite($suspension->resumeAt)
-                            ? max(0, (int) ceil(($suspension->resumeAt - microtime(true)) * 1_000_000))
+                            ? Duration::micros($suspension->resumeAt - microtime(true))
                             : PHP_INT_MAX,
                     );
                 }

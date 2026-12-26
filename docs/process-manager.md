@@ -81,7 +81,7 @@ codes were all `1`. The downloaded four-artifact bundle passed an independent
 offline manifest verification after the workflow's own verification.
 
 Suite `6` runs the same crash-recovery protocol against PAM and the exact
-lockfile-pinned PM2 7.0.3 on one Ubuntu host: one PHP application instance, the
+lockfile-pinned PM2 7.1.4 on one Ubuntu host: one PHP application instance, the
 same ten `SIGKILL` rounds, 10 ms configured restart delay, 10 ms polling and a
 10-second per-round deadline. It reports each system independently and uses
 topology code `1` for PAM's master/worker replacement and `2` for PM2's directly
@@ -90,9 +90,9 @@ that those topologies perform identical work; daemon RSS is explicitly marked
 non-comparable. Both systems must recover every round, and the recursive suite-6
 manifest binds the PAM report, both raw CSV/resource pairs, tool versions,
 PM2 package integrity and shared parameters.
-The isolated benchmark lock overrides PM2's vulnerable `js-yaml` 4.3.0 with the
-compatible 4.3.1 security release, and CI rejects high-severity production-tree
-advisories before running the comparison.
+The isolated benchmark lock overrides two dependencies that PM2 pins exactly with
+compatible security releases (`js-yaml` 4.3.3 and `semver` 7.8.6), and CI rejects
+high-severity production-tree advisories before running the comparison.
 Evidence provenance defines `source.dirty` over tracked files, so the pinned
 auxiliary `pam-native` checkout does not create a false dirty result; its exact
 40-character commit is recorded separately as `tools.pam_native_commit`.
@@ -102,7 +102,7 @@ on Linux commit `44a0304` recovered 10/10 processes for both systems. PAM's
 master/worker recovery measured p50 616 ms and p95/maximum 668 ms; PM2's direct
 single-process recovery measured p50 112 ms and p95/maximum 122 ms, a directional
 p95 delta of 546 ms. The evidence records `dirty=false`, PAM Native commit
-`26a768c`, PM2 7.0.3 and its package integrity. All gate codes were `1`, and the
+`26a768c`, PM2 7.0.3 (the version locked then) and its package integrity. All gate codes were `1`, and the
 downloaded eight-artifact bundle passed independent offline verification. The
 RSS values remain intentionally excluded from comparison because the daemon
 topologies and responsibilities differ.

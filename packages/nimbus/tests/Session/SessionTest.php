@@ -82,6 +82,11 @@ final class SessionTest extends TestCase
             'user' => ['name' => 'Ana', 'password' => 'NESTED', 'profile' => ['apiToken' => 'deep', 'city' => 'Recife']],
             'tags' => ['php', 'pam'],
             'rows' => [['title' => 'a', 'secret' => 'x'], ['title' => 'b']],
+            'passcode' => 'PASSCODE',
+            'otp' => '481516',
+            'verification' => ['email_verification_code' => 'VERIFY', 'resetCode' => 'RESET'],
+            'pin' => '2342',
+            'shipping' => 'express',
         ]);
 
         $old = $session->old();
@@ -90,9 +95,11 @@ final class SessionTest extends TestCase
             'user' => ['name' => 'Ana', 'profile' => ['city' => 'Recife']],
             'tags' => ['php', 'pam'],
             'rows' => [['title' => 'a'], ['title' => 'b']],
+            'verification' => [],
+            'shipping' => 'express',
         ], $old);
         $flashed = (string) json_encode((new Session($session->id(), $session->all(), true))->all());
-        foreach (['p1', 'p2', 'OLDSECRET', 'NEW', 'NEW2', '"k"', '"s"', '"t"', 'NESTED', 'deep', '"x"'] as $secret) {
+        foreach (['p1', 'p2', 'OLDSECRET', 'NEW', 'NEW2', '"k"', '"s"', '"t"', 'NESTED', 'deep', '"x"', 'PASSCODE', '481516', 'VERIFY', 'RESET', '2342'] as $secret) {
             self::assertStringNotContainsString($secret, $flashed, "{$secret} must not reach the session store");
         }
     }

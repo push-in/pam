@@ -63,6 +63,14 @@ void pamc_loop_run(volatile int *stop);
 uint64_t pamc_now_ms(void);
 /* Refreshes the cached clock (after long synchronous work). */
 uint64_t pamc_clock_update(void);
+/*
+ * Refreshes the cached clock and returns the first millisecond at which a
+ * timer armed now has waited at least `micros` (UINT64_MAX on overflow;
+ * the current millisecond for 0, which is already due).
+ * For delays measured from a point outside the loop (PHP that ran since the
+ * last iteration): pamc_now_ms() + delay would fire early by the time spent.
+ */
+uint64_t pamc_clock_after_us(uint64_t micros);
 
 void pamc_watch_init(pamc_watch *watch, int fd, pamc_io_cb callback, void *data);
 /* Registers or updates interest (PAMC_READ | PAMC_WRITE). 0 on success. */

@@ -3,7 +3,8 @@
 Branch `feat/edge-page-cache`, PAM 2.2.14 + edge page cache, local workstation
 (22 threads, Linux x86_64), 2026-11-10. Runtime: release build of this branch
 (`cargo build --release`, PHP 8.5). Apps: Laravel 12 and Laravel 13 readiness
-apps (`packages/octane/readiness`), `pushinbr/pam-octane` from this branch.
+apps (`benchmarks/octane-readiness`, then inside the monorepo copy of the
+package), `pushinbr/pam-octane` from this branch.
 
 ## Rust and PHP test suites
 
@@ -46,7 +47,7 @@ miss instead of reaching PHP); it passes now in both modes.
 
 ## Cross-user isolation (anti-leak) battery
 
-`edge_cache_isolation` in `packages/octane/readiness/matrix/matrix.py`.
+`edge_cache_isolation` in `benchmarks/octane-readiness/matrix/matrix.py`.
 48 concurrent users, each with its own identity (cookie, bearer token, query
 string, real Laravel session), mixed with 25% anonymous callers on the same
 URLs, random `Accept-Encoding` (gzip / br / identity / none), half on

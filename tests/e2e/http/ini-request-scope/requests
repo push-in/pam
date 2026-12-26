@@ -1,0 +1,108 @@
+# INI settings a request changes end with it (push-in/pam-team#1210).
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# set_time_limit(2), ini_set(), set_include_path() and error_reporting()
+# apply to the rest of the request...
+GET /set
+status 200
+body {"boot":false,"precision":"3"}
+
+# ...and the requests after it find the boot values: the bootstrap's
+# precision 12, not php.ini's.
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# The CPU timer set_time_limit(2) armed stopped with its request: 2.8 s of
+# CPU over four requests never reach "Maximum execution time of 2 seconds".
+GET /burn
+status 200
+body {"boot":true,"precision":"12"}
+
+GET /burn
+status 200
+body {"boot":true,"precision":"12"}
+
+GET /burn
+status 200
+body {"boot":true,"precision":"12"}
+
+GET /burn
+status 200
+body {"boot":true,"precision":"12"}
+
+# ini_restore() of a directive the bootstrap changed goes back to php.ini's
+# value for the rest of the request; the next one finds the bootstrap's again.
+GET /ini-restore
+status 200
+body {"boot":false,"precision":"14"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# State PHP-FPM also resets when a request ends, though it is not a
+# directive (push-in/pam-team#1219): the zone of date_default_timezone_set()...
+GET /set-timezone
+status 200
+body {"boot":false,"timezone":"Asia\/Tokyo"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# ...is forgotten, not set back by name: date.timezone applies again.
+GET /ini-timezone
+status 200
+body {"boot":false,"timezone":"Europe\/Lisbon"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# The locale of setlocale(), every category back to the boot one.
+GET /set-locale
+status 200
+body {"boot":false}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# The encoding of mb_internal_encoding(), also when the request before set
+# the same one.
+GET /set-encoding
+status 200
+body {"boot":false,"encoding":"ISO-8859-1"}
+
+GET /set-encoding
+status 200
+body {"boot":false,"encoding":"ISO-8859-1"}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# The detect order, regex encoding, substitute character and HTTP output
+# encoding of mbstring, which no directive resets (push-in/pam-team#1223),
+# also when the request before set the same ones.
+GET /set-mb
+status 200
+body {"boot":false,"mb":["ASCII","none","ISO-8859-1"]}
+
+GET /set-mb
+status 200
+body {"boot":false,"mb":["ASCII","none","ISO-8859-1"]}
+
+GET /show
+status 200
+body {"boot":true,"precision":"12"}
+
+# Requests running at the same time (one worker, suspended Fibers).
+SCRIPT concurrent.py

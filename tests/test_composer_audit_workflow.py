@@ -74,7 +74,7 @@ class WarnListTest(unittest.TestCase):
             "compat/laravel-smoke-next",
             "compat",
             "packages/nimbus",
-            "packages/octane",
+            ".pam-octane",
             "packages/http-psr",
             "packages/new-package",
         ):
@@ -301,7 +301,7 @@ class GateRunTest(unittest.TestCase):
 
     def test_an_advisory_in_a_published_package_always_fails(self) -> None:
         """Condition 6."""
-        for directory in ("packages/nimbus", "packages/octane", "packages/http-psr", "packages/http-testing"):
+        for directory in ("packages/nimbus", ".pam-octane", "packages/http-psr", "packages/http-testing"):
             for event in ("pull_request", "push", "schedule"):
                 with self.subTest(directory=directory, event=event):
                     code, output = self.run_gate(self.composer((1, VULNERABLE)), directory, event)
@@ -342,11 +342,11 @@ class GateRunTest(unittest.TestCase):
 
     def test_options_reach_composer(self) -> None:
         self.run_gate(self.composer((0, ABANDONED)), "compat/composer-smoke", "push", "--abandoned=report")
-        self.run_gate(self.composer((0, CLEAN)), "packages/octane", "push", "--no-locked")
+        self.run_gate(self.composer((0, CLEAN)), ".pam-octane", "push", "--no-locked")
         self.assertEqual(
             [
                 "audit --working-dir=compat/composer-smoke --format=json --no-interaction --locked --abandoned=report",
-                "audit --working-dir=packages/octane --format=json --no-interaction",
+                "audit --working-dir=.pam-octane --format=json --no-interaction",
             ],
             self.calls.read_text().splitlines(),
         )
@@ -381,7 +381,7 @@ class WorkflowTest(unittest.TestCase):
                 self.assertIn("compat/composer-smoke", audited)
                 self.assertIn("compat/laravel-smoke", audited)
                 self.assertIn("compat/symfony-smoke", audited, "condition 5: the symfony fixture is audited")
-                self.assertIn("packages/octane", audited)
+                self.assertIn(".pam-octane", audited)
                 self.assertTrue(
                     "packages/nimbus" in audited or "packages/nimbus" in block,
                     "condition 6: the published packages are audited",

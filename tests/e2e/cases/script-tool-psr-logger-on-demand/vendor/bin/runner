@@ -1,0 +1,5 @@
+<?php
+// A Composer bin proxy.
+$GLOBALS['_composer_bin_dir'] = __DIR__;
+$GLOBALS['_composer_autoload_path'] = __DIR__ . '/..' . '/autoload.php';
+return include __DIR__ . '/..' . '/acme/runner/bin/runner';

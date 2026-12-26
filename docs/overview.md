@@ -39,7 +39,13 @@ Composer. Laravel stays Laravel. Your code stays PHP.
 - **Fibers, not threads.** Each request runs in an isolated Fiber. A native wait such as a socket,
   timer, HTTP call or process suspends to the event loop and resumes the same Fiber with the result.
   One Zend NTS engine belongs to one worker thread, and nothing calls into PHP from a foreign thread.
-- **Clean between requests.** Request state is cleaned up deterministically, and allocator caches are released on a schedule.
+- **Clean between requests.** When a request ends, its Fiber, output buffers, superglobals, request
+  scope and the PHP settings it changed (`ini_set()`, `set_time_limit()`, `error_reporting()`,
+  `date_default_timezone_set()`, `setlocale()`, `mb_internal_encoding()` and mbstring's other
+  setters) are reset, and allocator caches are released on a schedule. Settings belong to the worker process: a change also applies to
+  the requests running at the same time, until the request that made it ends
+  (see [Async runtime](async-runtime.md#configurações-do-php-ini)). Static properties and other
+  globals your code keeps are yours to reset.
 - **A small core.** The runtime owns execution, processes, transports and async I/O. Routing,
   Laravel, Native, Desktop and every product feature live in Composer packages that add their own `pam` commands.
 
@@ -97,7 +103,7 @@ pam octane:start
 The bridge adds route-aware worker pools, cooperative Fiber HTTP/Redis clients, bounded PDO and
 process pools, and an opt-in response cache with tags, collapse and stale-while-revalidate.
 See the [Laravel guide](https://pamphp.com/laravel/overview/), the
-[Octane package](../packages/octane/README.md) and the [Octane security contract](octane-security.md).
+[Octane package](https://pamphp.com/laravel/octane/) and the [Octane security contract](octane-security.md).
 
 ## Process manager
 
@@ -197,7 +203,7 @@ Product features ship as Composer packages. You install them with `pam composer 
 | [`pushinbr/nimbus`](../packages/nimbus) | Express-like routing, middleware, controllers, validation and resources |
 | [`pushinbr/pam-socket`](../packages/socket) | WebSocket events and rooms |
 | [`pushinbr/pam-http-psr`](../packages/http-psr) | PSR-7, PSR-15 and PSR-17 interoperability |
-| [`pushinbr/pam-octane`](../packages/octane) | Laravel Octane bridge |
+| [`pushinbr/pam-octane`](https://github.com/push-in/pam-octane) | Laravel Octane bridge |
 | [`pushinbr/pam-laravel`](https://github.com/push-in/pam-laravel) | Laravel production tooling and lifecycle safety |
 | [`pushinbr/pam-native`](https://github.com/push-in/pam-native) | Android/iOS host and PHP application framework |
 | [`pushinbr/pam-desktop`](https://github.com/push-in/pam-desktop) | Desktop host and PHP application framework |

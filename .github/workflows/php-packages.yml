@@ -5,9 +5,10 @@ name: PHP packages
 # maximum level and a Composer advisory audit. The Nimbus packages extracted from the core in 0.8
 # (nimbus-*) are tested here against the core of the same commit; their tests
 # share the runtime stubs and fixtures of packages/nimbus/tests.
-# Nimbus (Required PAM HTTP, PHP 8.4) and the Octane bridge (Required Octane,
-# PHP 8.5) keep their own jobs in required-gates.yml, and their audit lives in
-# security.yml; here only their tests run, on the other two minors. The skeleton is analysed and tested against Nimbus in
+# Nimbus (Required PAM HTTP, PHP 8.4) keeps its own job in required-gates.yml,
+# and its audit lives in security.yml; here only its tests run, on the other
+# two minors. The Octane bridge lives in push-in/pam-octane: octane.yml and
+# Required PAM Octane test its pinned release. The skeleton is analysed and tested against Nimbus in
 # Required PAM HTTP, so here it only gets the audit. pam-psr and pam-testing
 # are code-less compatibility aliases: manifest, resolution and audit only.
 #
@@ -90,21 +91,13 @@ jobs:
           - package: skeleton
             php: '8.5'
             analyse: false
-          # Nimbus (8.4) and the Octane bridge (8.5) keep their full gates in
-          # required-gates.yml; here their tests run on the other minors.
+          # Nimbus (8.4) keeps its full gate in required-gates.yml; here its
+          # tests run on the other minors.
           - package: nimbus
             php: '8.5'
             analyse: false
             tests: true
           - package: nimbus
-            php: '8.6'
-            analyse: false
-            tests: true
-          - package: octane
-            php: '8.4'
-            analyse: false
-            tests: true
-          - package: octane
             php: '8.6'
             analyse: false
             tests: true
@@ -136,9 +129,8 @@ jobs:
       - name: Validate the manifest
         run: composer validate --strict --no-check-publish $(test -f composer.lock || echo --no-check-lock)
       - name: Offer the monorepo packages through a local path repository
-        # nimbus resolves from its lock and octane from Packagist, as in their
-        # required gates.
-        if: matrix.package != 'nimbus' && matrix.package != 'octane'
+        # nimbus resolves from its lock, as in its required gate.
+        if: matrix.package != 'nimbus'
         # Same rule as pam init (c/cli/src/Init/Scaffold.php): each package is offered at the first released
         # `## X.Y.Z` header of its CHANGELOG.md, so a release PR that bumps a
         # constraint resolves before the new version reaches Packagist.

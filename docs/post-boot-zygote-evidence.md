@@ -6,7 +6,7 @@ Build: release profile built like the Linux release job (Ubuntu 22.04, PHP 8.5
 headers, linked against the `libphp.so` 8.5.12 of the installed PAM 2.2.14
 layout), installed into a copy of that layout. App: Laravel 12 + Octane 2.24 +
 `pushinbr/pam-octane` from this branch, MySQL 8.4 and Redis 7 (predis) in
-disposable containers. Harness: `packages/octane/readiness/zygote/`.
+disposable containers. Harness: `benchmarks/octane-readiness/zygote/`.
 
 Every run is listed with its command and result. Nothing was retried away.
 
@@ -18,7 +18,7 @@ Every run is listed with its command and result. Nothing was retried away.
 | `cargo test --test cluster` (default mode) | 15 passed |
 | `PAM_PREFORK_BOOT=app cargo test --test cluster` (whole suite forked from a booted app) | 15 passed |
 | `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` | clean |
-| `packages/octane`: `phpunit`, `phpstan analyse` | 22 tests OK, no errors |
+| `pushinbr/pam-octane` (then in this repository): `phpunit`, `phpstan analyse` | 22 tests OK, no errors |
 
 Mutation checks (each guard removed, the isolation test must fail): without
 `pam_php_after_fork()` the test fails with "workers drew the same mt"; without

@@ -129,6 +129,55 @@ Cleanups executam em LIFO em sucesso, exceção, timeout e cancelamento. Não co
 Request/Response em singletons: mantenha estado request-local no scope ou no
 `FiberContext`.
 
+## Configurações do PHP (ini)
+
+Uma configuração que a requisição muda vale até o fim dela, como no PHP-FPM:
+`ini_set()`, `set_time_limit()`, `error_reporting()`, `set_include_path()` e
+`ini_restore()`. Quando a requisição termina (respondida, com erro ou cancelada
+pela desconexão do cliente), a configuração volta ao valor que tinha no boot do
+worker: o do `php.ini`, do `-d` ou do script de bootstrap, cujo `ini_set()`
+continua valendo. O temporizador de `set_time_limit()` para junto, então o tempo
+de CPU de uma requisição não conta para as seguintes.
+
+O mesmo vale para três estados que não são `ini`, mas que o PHP-FPM também zera
+no fim de cada requisição:
+
+- o fuso de `date_default_timezone_set()`: é esquecido, e o `date.timezone`
+  volta a valer (um `ini_set('date.timezone', ...)` posterior funciona);
+- o locale de `setlocale()`: todas as categorias voltam ao locale do boot do
+  worker, que não é necessariamente `C` (o PHP liga `LC_CTYPE=C.UTF-8` quando
+  existe);
+- o encoding de `mb_internal_encoding()`, quando o mbstring está carregado;
+- a ordem de detecção de `mb_detect_order()`, o encoding de regex de
+  `mb_regex_encoding()`, o caractere de substituição de
+  `mb_substitute_character()` e o encoding de saída de `mb_http_output()`,
+  também com o mbstring carregado. Só a requisição que chamou um desses setters
+  paga a restauração dele.
+
+Se o script de bootstrap chamou uma dessas funções, o valor dele continua
+valendo, como o `ini_set()` do bootstrap.
+
+As configurações são do processo, e as requisições de um worker rodam
+intercaladas em Fibers. Por isso:
+
+- enquanto a requisição que mudou uma configuração está em andamento, a mudança
+  vale também para as outras requisições do worker que rodam ao mesmo tempo, e
+  o temporizador de `set_time_limit()` conta o tempo de CPU delas;
+- uma requisição que termina não desfaz a configuração que outra requisição em
+  andamento também mudou: quem restaura é a última das duas a terminar.
+
+Isso inclui o fuso, o locale e os estados do mbstring acima: uma requisição que chama
+`date_default_timezone_set($usuario->fuso)` e espera um I/O muda o fuso também
+para as outras requisições que rodam no worker durante a espera. Para formatar
+para um usuário, prefira passar o fuso ou o locale explicitamente
+(`new DateTimeZone(...)`, `IntlDateFormatter`, `NumberFormatter`).
+
+Para um valor que só uma requisição deve ver, passe-o como argumento (por
+exemplo, `number_format()` em vez de `ini_set('precision', ...)`); para um
+limite de tempo por requisição, use `requestTimeoutMs`. Isso vale para as
+requisições HTTP; mudanças feitas por handlers de WebSocket e por timers fora de
+uma requisição continuam valendo para o worker.
+
 ## Saída e buffers
 
 O que o handler escreve (`echo`, templates) vira o corpo da resposta, como no

@@ -179,6 +179,9 @@ int pamc_compat_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, con
 bool pamc_compat_internal_fd(int fd);
 /* first thing in main(): see compat_darwin.c */
 void pamc_compat_startup(char **argv);
+/* one candidate of the private runtime directory (<base>/pam-<euid>) behind
+ * the emulated abstract sockets and eventfds: see compat_darwin.c */
+bool pamc_compat_private_directory_in(const char *base, char *out, size_t size);
 
 int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags);
 int pipe2(int fds[2], int flags);

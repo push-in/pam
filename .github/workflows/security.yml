@@ -62,9 +62,11 @@ jobs:
           for package in packages/nimbus packages/http-psr packages/http-testing; do
             python3 .github/audit/composer-audit-gate.py --working-dir="${package}" --abandoned=report || status=1
           done
-          # No lock committed for the Octane bridge: audit what it resolves to today.
-          composer update --working-dir=packages/octane --no-interaction --no-install --no-scripts --quiet
-          python3 .github/audit/composer-audit-gate.py --working-dir=packages/octane --abandoned=report || status=1
+          # No lock committed for the Octane bridge: audit what the pinned
+          # release (scripts/pam-octane-checkout.sh) resolves to today.
+          scripts/pam-octane-checkout.sh
+          composer update --working-dir=.pam-octane --no-interaction --no-install --no-scripts --quiet
+          python3 .github/audit/composer-audit-gate.py --working-dir=.pam-octane --abandoned=report || status=1
           exit "${status}"
 
   fuzz:

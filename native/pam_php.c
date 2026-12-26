@@ -9,6 +9,7 @@
 #include <ext/standard/file.h>
 #include <ext/date/php_date.h>
 #include <ext/standard/info.h>
+#include <ext/standard/basic_functions.h>
 #include <ext/standard/file.h>
 #include <main/php_ini.h>
 #include <Zend/zend_extensions.h>
@@ -17,6 +18,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <locale.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <signal.h>
@@ -1293,6 +1295,76 @@ static void pam_wrap_fclose(void)
     }
 }
 
+/*
+ * mbstring state that is neither a directive nor reset by a later call
+ * (push-in/pam-team#1223): PHP-FPM gets it back from ext/mbstring's request
+ * shutdown. The setters are wrapped, so that only a PHP call that changes one
+ * pays for its restore; the wrappers are in place before any script is
+ * compiled, so the JIT never calls the originals directly.
+ */
+enum {
+    PAM_MB_DETECT_ORDER,
+    PAM_MB_REGEX_ENCODING,
+    PAM_MB_SUBSTITUTE_CHARACTER,
+    PAM_MB_HTTP_OUTPUT,
+    PAM_MB_SETTERS
+};
+
+static struct {
+    const char *name;
+    size_t name_length;
+    zend_function *function; /* NULL: not loaded (mbstring, or its regex part) */
+    zif_handler original;
+    zval baseline;           /* what the getter returned at the worker's first request; IS_UNDEF: none */
+} pam_mb_setters[PAM_MB_SETTERS] = {
+    [PAM_MB_DETECT_ORDER] = {ZEND_STRL("mb_detect_order"), NULL, NULL, {{0}}},
+    [PAM_MB_REGEX_ENCODING] = {ZEND_STRL("mb_regex_encoding"), NULL, NULL, {{0}}},
+    [PAM_MB_SUBSTITUTE_CHARACTER] = {ZEND_STRL("mb_substitute_character"), NULL, NULL, {{0}}},
+    [PAM_MB_HTTP_OUTPUT] = {ZEND_STRL("mb_http_output"), NULL, NULL, {{0}}},
+};
+
+/* Setters that succeeded in the current PHP call, one bit per pam_mb_setters entry. */
+static uint32_t pam_mb_set_calls = 0;
+
+static void pam_mb_setter_call(int index, INTERNAL_FUNCTION_PARAMETERS)
+{
+    pam_mb_setters[index].original(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+    /* each setter returns true, and only a setter does: the getters return the value */
+    if (Z_TYPE_P(return_value) == IS_TRUE) {
+        pam_mb_set_calls |= 1u << index;
+    }
+}
+
+#define PAM_MB_SETTER(index) \
+    static ZEND_NAMED_FUNCTION(pam_mb_setter_##index) \
+    { \
+        pam_mb_setter_call(index, INTERNAL_FUNCTION_PARAM_PASSTHRU); \
+    }
+PAM_MB_SETTER(0)
+PAM_MB_SETTER(1)
+PAM_MB_SETTER(2)
+PAM_MB_SETTER(3)
+#undef PAM_MB_SETTER
+
+static void pam_wrap_mb_setters(void)
+{
+    static const zif_handler wrappers[PAM_MB_SETTERS] = {pam_mb_setter_0, pam_mb_setter_1, pam_mb_setter_2, pam_mb_setter_3};
+    for (int index = 0; index < PAM_MB_SETTERS; index++) {
+        zend_function *function = zend_hash_str_find_ptr(
+            CG(function_table),
+            pam_mb_setters[index].name,
+            pam_mb_setters[index].name_length
+        );
+        if (function == NULL || function->type != ZEND_INTERNAL_FUNCTION
+            || function->internal_function.handler == wrappers[index]) {
+            continue;
+        }
+        pam_mb_setters[index].function = function;
+        pam_mb_setters[index].original = function->internal_function.handler;
+        function->internal_function.handler = wrappers[index];
+    }
+}
+
 static int pam_register_file_handles(void)
 {
     php_stream *input;
@@ -1341,6 +1413,9 @@ static int pam_register_file_handles(void)
     return SUCCESS;
 }
 
+/* PHP entry points run since boot: the INI and state tracking knows when PHP ran in between. */
+static uint64_t pam_php_entries = 0;
+
 static int pam_runtime_call(
     const char *method,
     uint32_t parameter_count,
@@ -1348,6 +1423,7 @@ static int pam_runtime_call(
     zval *result
 )
 {
+    pam_php_entries++;
     zend_function *function = pam_runtime_function(method);
     if (function == NULL) {
         return FAILURE;
@@ -1665,6 +1741,7 @@ int pam_php_init(int argc, char **argv)
         return PAM_INITIALIZATION_FAILURE;
     }
     pam_wrap_fclose();
+    pam_wrap_mb_setters();
     pam_install_interrupt();
     return PAM_SUCCESS;
 }
@@ -1681,6 +1758,7 @@ int pam_php_eval(
         return PAM_INITIALIZATION_FAILURE;
     }
 
+    pam_php_entries++;
     zend_first_try {
         if (zend_eval_stringl(
             source,
@@ -1725,6 +1803,7 @@ int pam_php_eval_main(
         return PAM_INITIALIZATION_FAILURE;
     }
 
+    pam_php_entries++;
     zend_first_try {
         (void) zend_eval_stringl_ex(source, source_length, NULL, source_name, true);
         exit_code = EG(exit_status);
@@ -1791,6 +1870,7 @@ int pam_php_execute_file(const char *filename, int primary)
     zend_file_handle script;
     zend_stream_init_filename(&script, filename);
 
+    pam_php_entries++;
     zend_first_try {
         if (primary) {
             pam_list_primary_script_first(filename);
@@ -2132,10 +2212,550 @@ int pam_php_engine_bailed_out(void)
     return pam_engine_bailed_out ? 1 : 0;
 }
 
+/*
+ * INI settings a request changes end with it (push-in/pam-team#1210).
+ *
+ * Under FPM, php_request_shutdown() restores every directive the script
+ * changed with ini_set(), set_time_limit(), error_reporting(),
+ * set_include_path() or ini_restore(). Here every logical request runs inside
+ * the one PHP request the embed SAPI started at boot, so nothing restored
+ * them: set_time_limit(2) armed a CPU timer that went on counting through the
+ * requests after it, and ini_set('precision', '3') changed the next ones.
+ *
+ * The engine's settings belong to the process, and requests suspended in
+ * Fibers run interleaved, so a change cannot be confined to the request that
+ * made it. What PAM guarantees instead:
+ *  - a directive a request changes is attributed to it: whatever PHP call of
+ *    that request (dispatch, resume, cancellation) left the directive with a
+ *    different value, or restored it;
+ *  - while the request runs, the change applies to the whole worker,
+ *    requests running at the same time included;
+ *  - when the last running request that changed a directive ends, the
+ *    directive goes back to its value at the worker's first request: what
+ *    php.ini, -d and the bootstrap script set (the bootstrap's own ini_set()
+ *    calls stay).
+ * A request never undoes a directive another running request also changed:
+ * the last of them restores it.
+ *
+ * Cost: per PHP call, one pointer compare per modified directive (the
+ * runtime itself keeps display_errors and log_errors modified); per request,
+ * nothing unless it changed a directive.
+ */
+typedef struct pam_ini_seen {
+    zend_ini_entry *entry;
+    zend_string *value; /* a reference: it cannot be freed and reused during the call */
+} pam_ini_seen;
+
+static HashTable *pam_ini_baseline = NULL; /* entry -> value at the first request (IS_STRING or IS_NULL) */
+static HashTable *pam_ini_owners = NULL;   /* entry -> running requests that changed it */
+static HashTable *pam_ini_requests = NULL; /* request ID -> HashTable of the entries it changed */
+static HashTable *pam_ini_pending = NULL;  /* entries whose restore failed: retried when a request ends */
+static pam_ini_seen *pam_ini_before = NULL;
+static uint32_t pam_ini_before_count = 0;
+static uint32_t pam_ini_before_capacity = 0;
+
+#define PAM_INI_KEY(entry) ((zend_ulong) (uintptr_t) (entry))
+
+/*
+ * Request state that is not a directive (push-in/pam-team#1219). At the end
+ * of an FPM request, ext/date forgets the zone date_default_timezone_set()
+ * chose, ext/standard puts back the locale setlocale() changed, and
+ * ext/mbstring the encoding mb_internal_encoding() chose. Here they are
+ * attributed, counted and restored like a directive, under a key no
+ * zend_ini_entry pointer can have, and go back to their value at the
+ * worker's first request.
+ */
+enum {
+    PAM_STATE_TIMEZONE = 1,
+    PAM_STATE_LOCALE,
+    PAM_STATE_MB_ENCODING,
+    PAM_STATE_MB_SETTERS, /* PAM_STATE_MB_SETTERS + PAM_MB_DETECT_ORDER and the 3 after it (#1223) */
+    PAM_STATE_END = PAM_STATE_MB_SETTERS + PAM_MB_SETTERS /* keys below are states, keys from here on are entries */
+};
+
+/* ext/date's globals, reached through its module entry: libphp exports no symbol for them. */
+static zend_date_globals *pam_date_globals = NULL;
+static char *pam_timezone_baseline = NULL; /* persistent; NULL: the date.timezone directive applies */
+static char *pam_timezone_before = NULL;
+static char *pam_locale_baseline = NULL;   /* setlocale(LC_ALL, NULL), persistent */
+static zend_string *pam_ctype_baseline = NULL;
+static bool pam_locale_changed_baseline = false;
+static bool pam_locale_changed_before = false;
+static zend_function *pam_mb_internal_encoding = NULL; /* NULL: mbstring is not loaded */
+static char *pam_mb_baseline = NULL;
+static zend_string *pam_mb_before = NULL;
+/*
+ * The encoding read when the last request call ended. The next call starts
+ * from it without a PHP call (~350 instructions) as long as no PHP ran in
+ * between (pam_php_entries) and no restore changed it.
+ */
+static zend_string *pam_mb_known = NULL;
+static uint64_t pam_mb_known_entries = 0;
+
+static void pam_ini_request_dtor(zval *element)
+{
+    HashTable *changed = Z_PTR_P(element);
+    zend_hash_destroy(changed);
+    FREE_HASHTABLE(changed);
+}
+
+static HashTable *pam_ini_table(dtor_func_t destructor)
+{
+    HashTable *table;
+    ALLOC_HASHTABLE(table);
+    zend_hash_init(table, 8, NULL, destructor, 0);
+    return table;
+}
+
+static void *pam_module_globals(const char *name, size_t name_length, size_t size)
+{
+    zend_module_entry *module = zend_hash_str_find_ptr(&module_registry, name, name_length);
+    if (module == NULL || !module->module_started || module->globals_size != size) {
+        return NULL;
+    }
+#ifdef ZTS
+    return module->globals_id_ptr != NULL ? TSRMG_BULK(*module->globals_id_ptr, void *) : NULL;
+#else
+    return module->globals_ptr;
+#endif
+}
+
+/* mb_internal_encoding(): the encoding mbstring converts from when a call names none. */
+static zend_string *pam_mb_encoding(void)
+{
+    zval result;
+    ZVAL_UNDEF(&result);
+    zend_call_known_function(pam_mb_internal_encoding, NULL, NULL, &result, 0, NULL, NULL);
+    if (Z_TYPE(result) == IS_STRING) {
+        return Z_STR(result);
+    }
+    zval_ptr_dtor(&result);
+    return NULL;
+}
+
+static void pam_state_capture_baseline(void)
+{
+    pam_date_globals = pam_module_globals(ZEND_STRL("date"), sizeof(zend_date_globals));
+    if (pam_date_globals != NULL && pam_date_globals->timezone != NULL) {
+        pam_timezone_baseline = pestrdup(pam_date_globals->timezone, 1);
+    }
+
+    const char *locale = setlocale(LC_ALL, NULL);
+    pam_locale_baseline = locale != NULL ? pestrdup(locale, 1) : NULL;
+    pam_ctype_baseline = BG(ctype_string) != NULL ? zend_string_dup(BG(ctype_string), 1) : NULL;
+    pam_locale_changed_baseline = BG(locale_changed);
+
+    for (int index = 0; index < PAM_MB_SETTERS; index++) {
+        ZVAL_UNDEF(&pam_mb_setters[index].baseline);
+        if (pam_mb_setters[index].function != NULL) {
+            zend_call_known_function(pam_mb_setters[index].function, NULL, NULL, &pam_mb_setters[index].baseline, 0, NULL, NULL);
+        }
+    }
+
+    pam_mb_internal_encoding = zend_hash_str_find_ptr(CG(function_table), ZEND_STRL("mb_internal_encoding"));
+    if (pam_mb_internal_encoding != NULL) {
+        zend_string *encoding = pam_mb_encoding();
+        if (encoding != NULL) {
+            pam_mb_baseline = pestrndup(ZSTR_VAL(encoding), ZSTR_LEN(encoding), 1);
+            zend_string_release(encoding);
+        } else {
+            pam_mb_internal_encoding = NULL;
+        }
+    }
+}
+
+static void pam_mb_forget_known(void)
+{
+    if (pam_mb_known != NULL) {
+        zend_string_release(pam_mb_known);
+        pam_mb_known = NULL;
+    }
+}
+
+static void pam_state_call_begin(void)
+{
+    if (pam_date_globals != NULL && pam_date_globals->timezone != NULL) {
+        pam_timezone_before = estrdup(pam_date_globals->timezone);
+    }
+    /* setlocale() raises the flag on every change; it is lowered for the call and raised back after */
+    pam_locale_changed_before = BG(locale_changed);
+    BG(locale_changed) = 0;
+    pam_mb_set_calls = 0;
+    if (pam_mb_internal_encoding != NULL && !pam_engine_bailed_out) {
+        pam_mb_before = pam_mb_known != NULL && pam_mb_known_entries == pam_php_entries
+            ? zend_string_copy(pam_mb_known)
+            : pam_mb_encoding();
+    }
+}
+
+static void pam_ini_attribute(HashTable **changed, const char *request_id, size_t request_id_length, zend_ulong key);
+
+static void pam_state_call_end(bool track, HashTable **changed, const char *request_id, size_t request_id_length)
+{
+    if (pam_date_globals != NULL) {
+        const char *now = pam_date_globals->timezone;
+        if (track && (now == NULL || pam_timezone_before == NULL ? now != pam_timezone_before : strcmp(now, pam_timezone_before) != 0)) {
+            pam_ini_attribute(changed, request_id, request_id_length, PAM_STATE_TIMEZONE);
+        }
+    }
+    if (pam_timezone_before != NULL) {
+        efree(pam_timezone_before);
+        pam_timezone_before = NULL;
+    }
+
+    if (track && BG(locale_changed)) {
+        pam_ini_attribute(changed, request_id, request_id_length, PAM_STATE_LOCALE);
+    }
+    BG(locale_changed) = BG(locale_changed) || pam_locale_changed_before;
+
+    for (int index = 0; track && index < PAM_MB_SETTERS; index++) {
+        if ((pam_mb_set_calls & (1u << index)) != 0) {
+            pam_ini_attribute(changed, request_id, request_id_length, PAM_STATE_MB_SETTERS + index);
+        }
+    }
+    pam_mb_set_calls = 0;
+
+    if (pam_mb_internal_encoding != NULL && !pam_engine_bailed_out) {
+        zend_string *now = pam_mb_encoding();
+        if (track && (now == NULL || pam_mb_before == NULL ? now != pam_mb_before : !zend_string_equals(now, pam_mb_before))) {
+            pam_ini_attribute(changed, request_id, request_id_length, PAM_STATE_MB_ENCODING);
+        }
+        pam_mb_forget_known();
+        pam_mb_known = now;
+        pam_mb_known_entries = pam_php_entries;
+    }
+    if (pam_mb_before != NULL) {
+        zend_string_release(pam_mb_before);
+        pam_mb_before = NULL;
+    }
+}
+
+/* Calls the setter with the value its getter returned at the worker's first request. */
+static bool pam_mb_setter_restore(int index)
+{
+    if (pam_mb_setters[index].function == NULL || Z_ISUNDEF(pam_mb_setters[index].baseline)) {
+        return true; /* nothing to put back */
+    }
+    zval result, handler;
+    bool restored = false;
+    uint32_t set_calls = pam_mb_set_calls; /* a restore is no change of the call it may run in */
+    ZVAL_UNDEF(&result);
+    ZVAL_COPY_VALUE(&handler, &EG(user_error_handler));
+    ZVAL_UNDEF(&EG(user_error_handler));
+    zend_try {
+        zend_call_known_function(
+            pam_mb_setters[index].function,
+            NULL,
+            NULL,
+            &result,
+            1,
+            &pam_mb_setters[index].baseline,
+            NULL
+        );
+        restored = Z_TYPE(result) == IS_TRUE;
+    } zend_catch {
+        pam_engine_bailed_out = true;
+    } zend_end_try();
+    ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
+    zval_ptr_dtor(&result);
+    pam_mb_set_calls = set_calls;
+    return restored;
+}
+
+/* What the RSHUTDOWN of ext/date, ext/standard or ext/mbstring would undo, back to the boot value. */
+static bool pam_state_restore(zend_ulong key)
+{
+    switch (key) {
+        case PAM_STATE_TIMEZONE:
+            if (pam_date_globals->timezone != NULL) {
+                efree(pam_date_globals->timezone);
+            }
+            pam_date_globals->timezone = pam_timezone_baseline != NULL ? estrdup(pam_timezone_baseline) : NULL;
+            return true;
+        case PAM_STATE_LOCALE: {
+            bool restored = pam_locale_baseline != NULL && setlocale(LC_ALL, pam_locale_baseline) != NULL;
+            zend_update_current_locale();
+            if (BG(ctype_string) != NULL) {
+                zend_string_release_ex(BG(ctype_string), 0);
+            }
+            BG(ctype_string) = pam_ctype_baseline != NULL ? zend_string_dup(pam_ctype_baseline, 0) : NULL;
+            BG(locale_changed) = pam_locale_changed_baseline;
+            return restored;
+        }
+        case PAM_STATE_MB_ENCODING: {
+            zval argument, result;
+            bool restored = false;
+            zval handler;
+            ZVAL_STRING(&argument, pam_mb_baseline);
+            ZVAL_UNDEF(&result);
+            ZVAL_COPY_VALUE(&handler, &EG(user_error_handler));
+            ZVAL_UNDEF(&EG(user_error_handler));
+            zend_try {
+                zend_call_known_function(pam_mb_internal_encoding, NULL, NULL, &result, 1, &argument, NULL);
+                restored = Z_TYPE(result) == IS_TRUE;
+            } zend_catch {
+                pam_engine_bailed_out = true;
+            } zend_end_try();
+            ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
+            zval_ptr_dtor(&result);
+            zval_ptr_dtor(&argument);
+            return restored;
+        }
+    }
+    if (key >= PAM_STATE_MB_SETTERS && key < PAM_STATE_END) {
+        return pam_mb_setter_restore((int) (key - PAM_STATE_MB_SETTERS));
+    }
+    return false;
+}
+
+/* The worker's first request fixes what "the boot value" of a directive is. */
+static void pam_ini_capture_baseline(void)
+{
+    if (pam_ini_baseline != NULL) {
+        return;
+    }
+    pam_state_capture_baseline();
+    pam_ini_baseline = pam_ini_table(ZVAL_PTR_DTOR);
+    pam_ini_owners = pam_ini_table(NULL);
+    pam_ini_requests = pam_ini_table(pam_ini_request_dtor);
+    pam_ini_pending = pam_ini_table(NULL);
+    if (EG(modified_ini_directives) == NULL) {
+        return;
+    }
+    zend_ini_entry *entry;
+    ZEND_HASH_FOREACH_PTR(EG(modified_ini_directives), entry) {
+        zval value;
+        if (entry->value != NULL) {
+            ZVAL_STR_COPY(&value, entry->value);
+        } else {
+            ZVAL_NULL(&value);
+        }
+        zend_hash_index_update(pam_ini_baseline, PAM_INI_KEY(entry), &value);
+    } ZEND_HASH_FOREACH_END();
+}
+
+static void pam_ini_call_begin(void)
+{
+    pam_ini_capture_baseline();
+    pam_state_call_begin();
+    pam_ini_before_count = 0;
+    HashTable *modified = EG(modified_ini_directives);
+    if (modified == NULL || zend_hash_num_elements(modified) == 0) {
+        return;
+    }
+    if (zend_hash_num_elements(modified) > pam_ini_before_capacity) {
+        pam_ini_before_capacity = zend_hash_num_elements(modified) * 2;
+        pam_ini_before = perealloc(pam_ini_before, sizeof *pam_ini_before * pam_ini_before_capacity, 1);
+    }
+    zend_ini_entry *entry;
+    ZEND_HASH_FOREACH_PTR(modified, entry) {
+        pam_ini_before[pam_ini_before_count].entry = entry;
+        pam_ini_before[pam_ini_before_count].value = entry->value != NULL ? zend_string_copy(entry->value) : NULL;
+        pam_ini_before_count++;
+    } ZEND_HASH_FOREACH_END();
+}
+
+static void pam_ini_attribute(HashTable **changed, const char *request_id, size_t request_id_length, zend_ulong key)
+{
+    if (*changed == NULL) {
+        zval *existing = zend_hash_str_find(pam_ini_requests, request_id, request_id_length);
+        if (existing != NULL) {
+            *changed = Z_PTR_P(existing);
+        } else {
+            zval table;
+            *changed = pam_ini_table(NULL);
+            ZVAL_PTR(&table, *changed);
+            zend_hash_str_add_new(pam_ini_requests, request_id, request_id_length, &table);
+        }
+    }
+    if (zend_hash_index_add_empty_element(*changed, key) == NULL) {
+        return; /* already this request's */
+    }
+    zval *owners = zend_hash_index_find(pam_ini_owners, key);
+    if (owners != NULL) {
+        Z_LVAL_P(owners)++;
+    } else {
+        zval one;
+        ZVAL_LONG(&one, 1);
+        zend_hash_index_add_new(pam_ini_owners, key, &one);
+    }
+    /* a request that changes it again takes over a failed restore */
+    zend_hash_index_del(pam_ini_pending, key);
+}
+
+static bool pam_ini_seen_before(const zend_ini_entry *entry)
+{
+    for (uint32_t index = 0; index < pam_ini_before_count; index++) {
+        if (pam_ini_before[index].entry == entry) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Attributes to the request what its PHP call changed. */
+static void pam_ini_call_end(const char *request_id, size_t request_id_length)
+{
+    HashTable *changed = NULL;
+    HashTable *modified = EG(modified_ini_directives);
+    bool track = !pam_engine_bailed_out && pam_ini_requests != NULL;
+
+    for (uint32_t index = 0; index < pam_ini_before_count; index++) {
+        zend_ini_entry *entry = pam_ini_before[index].entry;
+        /* changed again, or ini_restore()d */
+        if (track && (!entry->modified || entry->value != pam_ini_before[index].value)) {
+            pam_ini_attribute(&changed, request_id, request_id_length, PAM_INI_KEY(entry));
+        }
+        if (pam_ini_before[index].value != NULL) {
+            zend_string_release(pam_ini_before[index].value);
+        }
+    }
+    if (track && modified != NULL) {
+        zend_ini_entry *entry;
+        ZEND_HASH_FOREACH_PTR(modified, entry) {
+            if (!pam_ini_seen_before(entry)) {
+                pam_ini_attribute(&changed, request_id, request_id_length, PAM_INI_KEY(entry));
+            }
+        } ZEND_HASH_FOREACH_END();
+    }
+    pam_ini_before_count = 0;
+    pam_state_call_end(track, &changed, request_id, request_id_length);
+}
+
+/*
+ * Restores one directive to its boot value. The engine is between PHP calls:
+ * a warning an on_modify handler raises (memory_limit below the memory in
+ * use) goes to the log, not to an error handler the application installed,
+ * which would run PHP code with no frame to run in.
+ */
+static bool pam_ini_restore(zend_ini_entry *entry)
+{
+    zval *baseline = zend_hash_index_find(pam_ini_baseline, PAM_INI_KEY(entry));
+    zend_result result = SUCCESS;
+    zval handler;
+    ZVAL_COPY_VALUE(&handler, &EG(user_error_handler));
+    ZVAL_UNDEF(&EG(user_error_handler));
+
+    zend_try {
+        if (baseline == NULL || Z_TYPE_P(baseline) != IS_STRING) {
+            if (entry->modified) {
+                result = zend_restore_ini_entry(entry->name, ZEND_INI_STAGE_RUNTIME);
+            }
+        } else if (!entry->modified || entry->value == NULL || !zend_string_equals(entry->value, Z_STR_P(baseline))) {
+            result = zend_alter_ini_entry_ex(entry->name, Z_STR_P(baseline), ZEND_INI_USER, ZEND_INI_STAGE_RUNTIME, 0);
+        }
+    } zend_catch {
+        result = FAILURE;
+        pam_engine_bailed_out = true;
+    } zend_end_try();
+
+    ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
+    return result == SUCCESS;
+}
+
+static bool pam_ini_restore_key(zend_ulong key)
+{
+    /* a directive's on_modify (mbstring.internal_encoding) can change the encoding too */
+    pam_mb_forget_known();
+    return key < PAM_STATE_END ? pam_state_restore(key) : pam_ini_restore((zend_ini_entry *) (uintptr_t) key);
+}
+
+static void pam_ini_restore_or_retry(zend_ulong key)
+{
+    if (pam_engine_bailed_out) {
+        return;
+    }
+    if (pam_ini_restore_key(key)) {
+        zend_hash_index_del(pam_ini_pending, key);
+    } else {
+        zend_hash_index_add_empty_element(pam_ini_pending, key);
+    }
+}
+
+void pam_php_end_http(const char *request_id, size_t request_id_length)
+{
+    if (!pam_initialized || pam_ini_requests == NULL) {
+        return;
+    }
+    if (zend_hash_num_elements(pam_ini_pending) != 0 && !pam_engine_bailed_out) {
+        zend_ulong key;
+        ZEND_HASH_FOREACH_NUM_KEY(pam_ini_pending, key) {
+            if (zend_hash_index_find(pam_ini_owners, key) == NULL && pam_ini_restore_key(key)) {
+                zend_hash_index_del(pam_ini_pending, key);
+            }
+        } ZEND_HASH_FOREACH_END();
+    }
+    if (zend_hash_num_elements(pam_ini_requests) == 0) {
+        return;
+    }
+    zval *found = zend_hash_str_find(pam_ini_requests, request_id, request_id_length);
+    if (found == NULL) {
+        return;
+    }
+    HashTable *changed = Z_PTR_P(found);
+    zend_ulong key;
+    uint32_t states = 0;
+    ZEND_HASH_FOREACH_NUM_KEY(changed, key) {
+        zval *owners = zend_hash_index_find(pam_ini_owners, key);
+        if (owners != NULL && --Z_LVAL_P(owners) > 0) {
+            continue; /* another running request changed it too: the last one restores it */
+        }
+        zend_hash_index_del(pam_ini_owners, key);
+        if (key < PAM_STATE_END) {
+            states |= 1u << key;
+        } else {
+            pam_ini_restore_or_retry(key);
+        }
+    } ZEND_HASH_FOREACH_END();
+    /* After the directives: restoring mbstring.internal_encoding also resets the current encoding. */
+    for (key = PAM_STATE_TIMEZONE; key < PAM_STATE_END; key++) {
+        if ((states & (1u << key)) != 0) {
+            pam_ini_restore_or_retry(key);
+        }
+    }
+    zend_hash_str_del(pam_ini_requests, request_id, request_id_length);
+}
+
+static void pam_ini_discard(void)
+{
+    if (pam_ini_baseline != NULL) {
+        HashTable **tables[] = {&pam_ini_baseline, &pam_ini_owners, &pam_ini_requests, &pam_ini_pending};
+        for (size_t index = 0; index < sizeof tables / sizeof tables[0]; index++) {
+            zend_hash_destroy(*tables[index]);
+            FREE_HASHTABLE(*tables[index]);
+            *tables[index] = NULL;
+        }
+    }
+    pefree(pam_ini_before, 1);
+    pam_ini_before = NULL;
+    char **strings[] = {&pam_timezone_baseline, &pam_locale_baseline, &pam_mb_baseline};
+    for (size_t index = 0; index < sizeof strings / sizeof strings[0]; index++) {
+        if (*strings[index] != NULL) {
+            pefree(*strings[index], 1);
+            *strings[index] = NULL;
+        }
+    }
+    if (pam_ctype_baseline != NULL) {
+        zend_string_release_ex(pam_ctype_baseline, 1);
+        pam_ctype_baseline = NULL;
+    }
+    for (int index = 0; index < PAM_MB_SETTERS; index++) {
+        zval_ptr_dtor(&pam_mb_setters[index].baseline);
+        ZVAL_UNDEF(&pam_mb_setters[index].baseline);
+    }
+    pam_date_globals = NULL;
+    pam_mb_internal_encoding = NULL;
+    pam_mb_forget_known();
+    pam_ini_before_count = 0;
+    pam_ini_before_capacity = 0;
+}
+
 static int pam_begin_http_dispatch(
     zval *parameters,
     uint32_t parameter_count,
     zend_string *body,
+    const char *request_id,
+    size_t request_id_length,
     char **output,
     size_t *output_length
 )
@@ -2162,6 +2782,7 @@ static int pam_begin_http_dispatch(
         return FAILURE;
     }
 
+    pam_ini_call_begin();
     zend_first_try {
         if (pam_runtime_call("beginHttpDispatch", parameter_count, parameters, &result) == SUCCESS) {
             status = pam_copy_string_result(&result, output, output_length);
@@ -2170,6 +2791,7 @@ static int pam_begin_http_dispatch(
         status = FAILURE;
         pam_engine_bailed_out = true;
     } zend_end_try();
+    pam_ini_call_end(request_id, request_id_length);
 
     if (SG(request_info).request_body != NULL) {
         php_stream_close(SG(request_info).request_body);
@@ -2212,7 +2834,7 @@ int pam_php_dispatch_http(
     ZVAL_STRINGL(&parameters[4], context, context_length);
     ZVAL_STRINGL(&parameters[5], request_id, request_id_length);
 
-    return pam_begin_http_dispatch(parameters, 6, Z_STR(parameters[3]), output, output_length);
+    return pam_begin_http_dispatch(parameters, 6, Z_STR(parameters[3]), request_id, request_id_length, output, output_length);
 }
 
 /* pam_header_read_u32() and pam_header_read_bytes(). */
@@ -2590,7 +3212,7 @@ int pam_php_dispatch_http_native(
     ZVAL_STRINGL_FAST(&parameters[3], body, body_length);
     ZVAL_STRINGL_FAST(&parameters[5], request_id, request_id_length);
 
-    return pam_begin_http_dispatch(parameters, 7, Z_STR(parameters[3]), output, output_length);
+    return pam_begin_http_dispatch(parameters, 7, Z_STR(parameters[3]), request_id, request_id_length, output, output_length);
 }
 
 int pam_php_resume_http(
@@ -2631,6 +3253,7 @@ int pam_php_resume_http(
         return FAILURE;
     }
 
+    pam_ini_call_begin();
     zend_first_try {
         if (pam_runtime_call("resumeHttpDispatch", 2, parameters, &result) == SUCCESS) {
             status = pam_copy_string_result(&result, output, output_length);
@@ -2639,6 +3262,7 @@ int pam_php_resume_http(
         status = FAILURE;
         pam_engine_bailed_out = true;
     } zend_end_try();
+    pam_ini_call_end(request_id, request_id_length);
 
     if (SG(request_info).request_body != NULL) {
         php_stream_close(SG(request_info).request_body);
@@ -2694,6 +3318,7 @@ int pam_php_cancel_http(const char *request_id, size_t request_id_length)
     ZVAL_UNDEF(&result);
     ZVAL_STRINGL(&parameter, request_id, request_id_length);
 
+    pam_ini_call_begin();
     zend_first_try {
         status = pam_runtime_call("cancelHttpDispatch", 1, &parameter, &result);
     } zend_catch {
@@ -2703,6 +3328,7 @@ int pam_php_cancel_http(const char *request_id, size_t request_id_length)
          * bailout (push-in/pam-team#361) */
         pam_engine_bailed_out = true;
     } zend_end_try();
+    pam_ini_call_end(request_id, request_id_length);
 
     zval_ptr_dtor(&parameter);
     if (!Z_ISUNDEF(result)) {
@@ -2805,6 +3431,8 @@ void pam_php_shutdown(void)
      * callbacks the parked handlers still reference. */
     pam_discard_sapi_capture();
     pam_discard_parked_output();
+    /* Before the request shutdown restores the directives and frees the memory. */
+    pam_ini_discard();
     memset(pam_stdio_streams, 0, sizeof pam_stdio_streams);
     pam_stdio_closes_descriptors = false;
     php_embed_shutdown();

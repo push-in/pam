@@ -1,0 +1,18 @@
+app: preloaded
+padded token offset: 65512
+== pam vendor/bin/tool (exit 0)
+main: tool value
+worker: tool value
+== pam vendor/acme/tool/bin/tool (exit 0)
+main: tool value
+== pam exec vendor/bin/tool (exit 0)
+main: tool value
+worker: tool value
+== pam tools/tool.phar (exit 0)
+main: tool value
+worker: tool value
+== pam tools/tool (exit 0)
+main: tool value
+worker: tool value
+== pam tools/padded (exit 0)
+main: tool value

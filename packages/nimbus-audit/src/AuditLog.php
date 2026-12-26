@@ -45,7 +45,8 @@ final class AuditLog
      * entry still says the field changed; a number, boolean, date or enum (`tokenExpiresAt`,
      * `passwordVersion`) is recorded as it is. Inside a value recorded as JSON (an array, a
      * `JsonSerializable`, JSON text), keys named the same way are masked too
-     * (`settings.smtp.password`).
+     * (`settings.smtp.password`). A field or key named as a code (`otpCode`, `pin`,
+     * `verification_code`; `EntityFields::isSecretCodeName()`) masks a number as well.
      */
     public const string MASK = '***';
 
@@ -441,6 +442,7 @@ final class AuditLog
                 // text, so the declared type of the property decides; without one, a date
                 // (RFC 3339, EntityChange::normalize()) still stays.
                 $masks = self::listed($field, $columns, $masked)
+                    || self::secretNumber($field, $columns, $value)
                     || (self::secretValue($field, $columns, $value)
                         && !isset($notText[$field]) && !self::recordedDate($value));
                 $kept[$key] = $masks ? self::MASK : self::maskedJson($value);
@@ -467,13 +469,47 @@ final class AuditLog
      * enum. Text, a list (a history of hashes) and any other object (a `Stringable` or
      * `JsonSerializable` token, whose text `EntityChange::normalize()` would record) are
      * masked. The mask already written (`***`) counts too, so scrubbing twice changes nothing.
+     * A field named as a code (secretNumber()) masks a number as well.
      *
      * @param array<string, string> $columns
      */
     private static function secretValue(string $field, array $columns, mixed $value): bool
     {
-        return !self::recordedAsIs($value)
-            && (EntityFields::isSecretName($field) || EntityFields::isSecretName(EntityFields::column($field, $columns)));
+        return self::secretNumber($field, $columns, $value) || (!self::recordedAsIs($value)
+            && (EntityFields::isSecretName($field) || EntityFields::isSecretName(EntityFields::column($field, $columns))));
+    }
+
+    /**
+     * Whether a field whose property or column is named as a code (`otpCode`, `pin`,
+     * `verification_code`; `EntityFields::isSecretCodeName()`) holds a number, which is then
+     * the code itself.
+     *
+     * @param array<string, string> $columns
+     */
+    private static function secretNumber(string $field, array $columns, mixed $value): bool
+    {
+        return (is_int($value) || is_float($value))
+            && (self::isSecretCodeName($field) || self::isSecretCodeName(EntityFields::column($field, $columns)));
+    }
+
+    /**
+     * EntityFields::isSecretCodeName(), new in the pushinbr/nimbus release after 0.8.21. With an
+     * older core no number counts as a code (numbers are recorded as they are), as before; the
+     * release that ships the method raises this package's floor and calls it directly.
+     */
+    private static function isSecretCodeName(string $name): bool
+    {
+        // @phpstan-ignore function.alreadyNarrowedType (true with the monorepo core, false with 0.8.21)
+        return method_exists(EntityFields::class, 'isSecretCodeName') && EntityFields::isSecretCodeName($name);
+    }
+
+    /** Whether the value under a secret-named key of a JSON value stays: no text a credential can be. */
+    private static function keptUnderSecretKey(string $key, mixed $value): bool
+    {
+        if (is_int($value) || is_float($value)) {
+            return !self::isSecretCodeName($key);
+        }
+        return $value === null || is_bool($value) || self::recordedDate($value);
     }
 
 
@@ -521,8 +557,7 @@ final class AuditLog
     private static function maskedKeys(array $values, int $depth): array
     {
         foreach ($values as $key => $value) {
-            if (is_string($key) && EntityFields::isSecretName($key)
-                && !($value === null || is_int($value) || is_float($value) || is_bool($value) || self::recordedDate($value))) {
+            if (is_string($key) && EntityFields::isSecretName($key) && !self::keptUnderSecretKey($key, $value)) {
                 $values[$key] = self::MASK;
             } elseif (is_array($value)) {
                 $values[$key] = $depth >= self::MAX_NESTED_DEPTH ? self::MASK : self::maskedKeys($value, $depth + 1);
@@ -544,8 +579,7 @@ final class AuditLog
     {
         foreach ($values as $key => $value) {
             if (is_string($key) && EntityFields::isSecretName($key)) {
-                $keep = $value === null || is_int($value) || is_float($value) || is_bool($value)
-                    || self::recordedDate($value) || self::encodedDate($value);
+                $keep = self::keptUnderSecretKey($key, $value) || self::encodedDate($value);
                 $values[$key] = $keep ? $value : self::MASK;
             } elseif (is_array($value)) {
                 $values[$key] = $depth >= self::MAX_NESTED_DEPTH ? self::MASK : self::maskedManual($value, $depth + 1);

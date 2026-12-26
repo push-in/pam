@@ -26,10 +26,11 @@ trap cleanup EXIT INT TERM
 mkdir -p "$RESULTS"
 find "$RESULTS" -maxdepth 1 -type f -delete
 [[ -x "$PAM_BINARY" ]] || "$ROOT/scripts/build-c.sh"
-"$PAM_BINARY" "$ROOT/benchmarks/octane/prepare-fixture.php"
+source "$ROOT/benchmarks/octane/fixture.sh"
+prepare_octane_fixture
 
 (
-    cd "$ROOT/packages/octane/tests/Fixtures/laravel"
+    cd "$OCTANE_FIXTURE"
     exec "$PAM_BINARY" start artisan --workers "$WORKERS" --max-requests 10000000 -- \
         pam:octane --host=127.0.0.1 --port="$PORT"
 ) >"$RESULTS/server.log" 2>&1 &

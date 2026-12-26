@@ -91,7 +91,7 @@ class CiPathFilterTest(unittest.TestCase):
         self.assertIsNotNone(base)
         folders = re.findall(r"=> '([a-z0-9-]+)'", base.group(1))
         self.assertIn("nimbus", folders)
-        for folder in folders + ["octane", "skeleton"]:
+        for folder in folders + ["skeleton"]:
             with self.subTest(folder=folder):
                 self.assertTrue(runs_for("ci.yml", f"packages/{folder}/composer.json"))
                 self.assertTrue(runs_for("ci.yml", f"packages/{folder}/src/Any.php"))
