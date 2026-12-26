@@ -1,0 +1,3 @@
+# Process state one request changes, read by the next request of the worker,
+# compared with each probe's `expect` in probes.php (push-in/pam-team#1233).
+SCRIPT matrix.py

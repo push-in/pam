@@ -1487,16 +1487,16 @@
         },
         {
             "name": "nesbot/carbon",
-            "version": "3.15.2",
+            "version": "3.17.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/CarbonPHP/carbon.git",
-                "reference": "43b160763c066ffa86450b215fde6253e5c866b1"
+                "reference": "05dde16e4a413e72ac500454b4890fb5e4c27057"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/CarbonPHP/carbon/zipball/43b160763c066ffa86450b215fde6253e5c866b1",
-                "reference": "43b160763c066ffa86450b215fde6253e5c866b1",
+                "url": "https://api.github.com/repos/CarbonPHP/carbon/zipball/05dde16e4a413e72ac500454b4890fb5e4c27057",
+                "reference": "05dde16e4a413e72ac500454b4890fb5e4c27057",
                 "shasum": ""
             },
             "require": {
@@ -1583,13 +1583,9 @@
                 {
                     "url": "https://opencollective.com/Carbon#sponsor",
                     "type": "opencollective"
-                },
-                {
-                    "url": "https://tidelift.com/subscription/pkg/packagist-nesbot-carbon?utm_source=packagist-nesbot-carbon&utm_medium=referral&utm_campaign=readme",
-                    "type": "tidelift"
                 }
             ],
-            "time": "2026-12-02T10:25:43+00:00"
+            "time": "2026-12-26T11:48:04+00:00"
         },
         {
             "name": "nikic/fast-route",
@@ -2730,7 +2726,7 @@
             "dist": {
                 "type": "path",
                 "url": "../../packages/nimbus",
-                "reference": "65b49b9bf73199b599d38bbefd2b621885019a0e"
+                "reference": "7a12732706706ed06a92d3ff99149d4c66bb1b6c"
             },
             "require": {
                 "php": "^8.4",
@@ -2779,6 +2775,7 @@
                 "pushinbr/nimbus-otel": "OpenTelemetry traces and metrics (Nimbus\\Telemetry).",
                 "pushinbr/nimbus-permission": "Roles and permissions with teams, Gate hook and role:/permission: middleware (Nimbus\\Permission).",
                 "pushinbr/nimbus-profiler": "Request profiler and debug panel (Nimbus\\Profiler).",
+                "pushinbr/nimbus-queue-dashboard": "Queue dashboard: pending, delayed, running and failed jobs, retries, throughput and Prometheus gauges (Nimbus\\QueueDashboard).",
                 "pushinbr/nimbus-redis": "Redis connections and the Redis cache, session, lock, queue and rate limit drivers (Nimbus\\Redis).",
                 "pushinbr/nimbus-sentry": "Sentry exception reporting (Nimbus\\Sentry).",
                 "pushinbr/nimbus-socialite": "OAuth 2 social login (Nimbus\\Auth\\OAuth).",
