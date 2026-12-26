@@ -178,6 +178,49 @@ limite de tempo por requisição, use `requestTimeoutMs`. Isso vale para as
 requisições HTTP; mudanças feitas por handlers de WebSocket e por timers fora de
 uma requisição continuam valendo para o worker.
 
+## O que persiste entre requisições
+
+O worker roda o bootstrap uma vez e atende muitas requisições no mesmo processo
+PHP. Quando uma requisição termina, o PAM volta ao estado que o worker tinha na
+primeira requisição o que o PHP-FPM zeraria no fim dela:
+
+- as configurações `ini` e os estados da seção anterior (fuso, locale,
+  mbstring);
+- os handlers de `set_error_handler()` e `set_exception_handler()`, e o
+  `error_get_last()`, que volta vazio;
+- o `umask()`, o diretório de `chdir()` e as variáveis de `putenv()`, e `$_ENV`;
+- a semente de `mt_srand()`/`srand()`: o próximo `mt_rand()`, `rand()`,
+  `shuffle()`, `str_shuffle()` ou `array_rand()` sorteia uma semente nova, então
+  uma semente fixa numa requisição não deixa as seguintes previsíveis;
+- o modo de `libxml_use_internal_errors()`, a lista de erros do libxml e o
+  loader de `libxml_set_external_entity_loader()`;
+- o contexto padrão de `stream_context_set_default()` (ou alterado pelo
+  `stream_context_get_default()`): um `verify_peer` desligado ou um proxy não
+  valem para o `file_get_contents()` da requisição seguinte;
+- o callback de `header_register_callback()`;
+- os superglobais, a sessão, os cabeçalhos, o código de status e os buffers de
+  saída.
+
+O que o script de bootstrap deixou continua valendo: as variáveis que ele pôs com
+`putenv()` (o `PutenvAdapter` do Dotenv, por exemplo), o handler de erros do
+framework, o `libxml_use_internal_errors(true)`. Só a requisição que chamou uma
+dessas funções paga a restauração dela.
+
+Persiste, por desenho, como no modo worker do FrankenPHP e no Laravel Octane: as
+variáveis globais, as propriedades estáticas, as constantes de `define()`, as
+classes e funções carregadas e os autoloaders. Persistem também o
+`textdomain()` do gettext e as opções de `mb_regex_set_options()`, que o próprio
+PHP não zera entre requisições (um processo do PHP-FPM também as mantém). Ainda
+persistem: um wrapper ou filtro de stream registrado numa requisição, um handler
+de `pcntl_signal()` e uma função de `register_shutdown_function()`, que só roda
+quando o worker sai.
+
+Esses estados são do processo, como as configurações `ini`: enquanto a
+requisição que mudou um deles está em andamento, a mudança vale também para as
+outras requisições do worker que rodam ao mesmo tempo em Fibers, e uma requisição
+que termina não desfaz o que outra em andamento também mudou. Quem restaura é a
+última das duas a terminar.
+
 ## Saída e buffers
 
 O que o handler escreve (`echo`, templates) vira o corpo da resposta, como no

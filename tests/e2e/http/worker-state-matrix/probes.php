@@ -175,7 +175,7 @@ function matrix_probes(): array
                 restore_error_handler();
                 return matrix_probe_describe($current);
             },
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'set_exception_handler' => [
             'set' => static fn () => set_exception_handler('matrix_probe_exception_handler'),
@@ -184,54 +184,54 @@ function matrix_probes(): array
                 restore_exception_handler();
                 return matrix_probe_describe($current);
             },
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'error_get_last' => [
             'set' => static fn () => @trigger_error('matrix probe', E_USER_NOTICE),
             'get' => static fn () => (string) (error_get_last()['message'] ?? ''),
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'umask' => [
             'set' => static fn () => umask(umask() === 0o077 ? 0o027 : 0o077),
             'get' => static fn () => sprintf('%04o', umask()),
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'chdir' => [
             'set' => static fn () => chdir(matrix_probe_dir()),
             'get' => static fn () => (string) getcwd(),
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'putenv' => [
             'set' => static fn () => putenv('MATRIX_PROBE_ENV=leaked'),
             'get' => static fn () => (string) getenv('MATRIX_PROBE_ENV'),
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         // A fixed seed in one request makes the next requests' mt_rand(),
         // rand(), shuffle(), str_shuffle() and array_rand() predictable.
         'mt_srand' => [
             'set' => static fn () => mt_srand(42),
             'get' => static fn () => matrix_probe_seeded(mt_rand(), 42) ? 'seed 42' : 'random',
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'srand' => [
             'set' => static fn () => srand(7),
             'get' => static fn () => matrix_probe_seeded(rand(), 7) ? 'seed 7' : 'random',
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'libxml_use_internal_errors' => [
             'set' => static fn () => libxml_use_internal_errors(!libxml_use_internal_errors()),
             'get' => static fn () => libxml_use_internal_errors() ? 'internal' : 'raised',
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'libxml_set_external_entity_loader' => [
             'set' => static fn () => libxml_set_external_entity_loader(static fn () => null),
             'get' => static fn () => matrix_probe_describe(libxml_get_external_entity_loader()),
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'stream_context_set_default' => [
             'set' => static fn () => stream_context_set_default(['http' => ['user_agent' => 'matrix-probe']]),
             'get' => static fn () => (string) (stream_context_get_options(stream_context_get_default())['http']['user_agent'] ?? ''),
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         'stream_wrapper_register' => [
             'set' => static fn () => stream_wrapper_register('matrixprobe', MatrixProbeWrapper::class),
@@ -323,7 +323,7 @@ function matrix_probes(): array
                 touch("$dir/header_register_callback.registered");
             },
             'get' => static fn () => matrix_probe_held('header_register_callback'),
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
         // Runs when its request ends under php -S. A function that only runs
         // when the worker exits keeps what it captured, and every request that
@@ -375,7 +375,7 @@ function matrix_probes(): array
                 $_ENV['MATRIX_PROBE'] = 'leaked';
             },
             'get' => static fn () => (string) ($_ENV['MATRIX_PROBE'] ?? ''),
-            'expect' => 'defect #1241',
+            'expect' => 'clean',
         ],
 
         // Live with the worker by design (FrankenPHP worker mode, Octane).
