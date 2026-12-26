@@ -397,6 +397,14 @@ sed -i -e 's/return tmpbuf->st_mtime;/return tmpbuf->st_ctime > tmpbuf->st_mtime
     -e 's/^\treturn statbuf.st_mtime;$/\treturn statbuf.st_ctime > statbuf.st_mtime ? statbuf.st_ctime : statbuf.st_mtime;/' \
     "$PHPSRC/ext/opcache/ZendAccelerator.c"
 [ "$(grep -c 'st_ctime > [a-z]*\(->\|\.\)st_mtime ?' "$PHPSRC/ext/opcache/ZendAccelerator.c")" = 2 ]
+# The config.log lines of the test that stopped configure: the compiler or
+# linker command, its errors and the program it tried. A release job keeps no
+# WORK, so without them "The libcurl check failed" is all its log says.
+last_configure_test() {
+    echo "== config.log, last test:"
+    awk '/^configure:[0-9]+: checking /{seen=1; n=0} seen && /^## -+ ##$/{exit}
+        seen && !/^\| #define /{line[++n]=$0} END{for(i=1;i<=n;i++)print line[i]}' "$1" | tail -n 80
+}
 cd "$PHPSRC"
 nice -n 10 ./buildconf --force >/dev/null 2>&1
 PHP_CONFIGURE=(
@@ -420,7 +428,7 @@ GDLIB_CFLAGS="-I$PREFIX/include" GDLIB_LIBS="-L$DEV -lgd" \
 EXTENSION_DIR=/usr/lib/php/20250925 PROG_SENDMAIL=/usr/sbin/sendmail PHP_BUILD_PROVIDER="PAM static" \
 CFLAGS="$BASE_CFLAGS -fno-semantic-interposition" CXXFLAGS="$BASE_CFLAGS" \
     nice -n 10 ./configure "${PHP_CONFIGURE[@]}" "${PHP_CONFIGURE_TOOLS[@]}" >"$WORK/configure.log" 2>&1 ||
-    { tail -n 40 "$WORK/configure.log"; exit 1; }
+    { tail -n 40 "$WORK/configure.log"; last_configure_test config.log; exit 1; }
 # Debian's include_path and PEAR directory defaults.
 sed -i -e 's#^\(\#define PHP_INCLUDE_PATH\s*\).*#\1".:/usr/share/php"#' \
     -e 's#^\(\#define PEAR_INSTALLDIR\s*\).*#\1"/usr/share/php"#' main/build-defs.h
