@@ -1369,8 +1369,9 @@ static void pam_wrap_mb_setters(void)
  * Process state PHP-FPM gets back when a request ends, and that no directive
  * holds (push-in/pam-team#1241): the engine's error and exception handlers,
  * the last error, the umask and environment ext/standard's request shutdown
- * puts back, the working directory, the mt_srand()/srand() seed ext/random
- * forgets at request start, ext/libxml's error mode, error list, entity
+ * puts back, the response headers of the last outgoing HTTP request it drops,
+ * the working directory, the mt_srand()/srand() seed ext/random forgets at
+ * request start, ext/libxml's error mode, error list, entity
  * loader and stream context, the default stream context and the SAPI's header callback, which
  * belong to the request. As with the mbstring setters, the functions that
  * change them are wrapped, so that only a PHP call that changes one pays for
@@ -1380,6 +1381,7 @@ enum {
     PAM_PROC_ERROR_HANDLER,
     PAM_PROC_EXCEPTION_HANDLER,
     PAM_PROC_LAST_ERROR, /* no wrapper: every error sets it */
+    PAM_PROC_LAST_HTTP_HEADERS, /* no wrapper: every http:// open sets it (#1295) */
     PAM_PROC_UMASK,
     PAM_PROC_CWD,
     PAM_PROC_PUTENV,
@@ -2407,6 +2409,9 @@ typedef struct pam_handlers_baseline {
 static pam_handlers_baseline pam_error_handlers_baseline; /* zeroed: IS_UNDEF, no stack */
 static pam_handlers_baseline pam_exception_handlers_baseline;
 static zend_string *pam_last_error_before = NULL; /* held, so that a new message cannot take its address */
+#if PHP_VERSION_ID >= 80400
+static zval pam_last_http_headers_before; /* IS_UNDEF; held, as the message above */
+#endif
 
 static void pam_last_error_forget(void)
 {
@@ -2414,6 +2419,10 @@ static void pam_last_error_forget(void)
         zend_string_release(pam_last_error_before);
         pam_last_error_before = NULL;
     }
+#if PHP_VERSION_ID >= 80400
+    zval_ptr_dtor(&pam_last_http_headers_before);
+    ZVAL_UNDEF(&pam_last_http_headers_before);
+#endif
 }
 static mode_t pam_umask_baseline = 0;
 static char *pam_cwd_baseline = NULL;      /* persistent; NULL: getcwd() failed at boot */
@@ -2805,6 +2814,13 @@ static bool pam_proc_restore(int state)
                 ZVAL_UNDEF(&EG(last_fatal_error_backtrace));
 #endif
                 break;
+            case PAM_PROC_LAST_HTTP_HEADERS:
+#if PHP_VERSION_ID >= 80400
+                /* http_clear_last_response_headers() */
+                zval_ptr_dtor(&BG(last_http_headers));
+                ZVAL_UNDEF(&BG(last_http_headers));
+#endif
+                break;
             case PAM_PROC_UMASK:
                 umask(pam_umask_baseline);
                 break;
@@ -2909,6 +2925,9 @@ static void pam_state_call_begin(void)
     pam_proc_set_calls = 0;
     pam_last_error_forget();
     pam_last_error_before = PG(last_error_message) != NULL ? zend_string_copy(PG(last_error_message)) : NULL;
+#if PHP_VERSION_ID >= 80400
+    ZVAL_COPY(&pam_last_http_headers_before, &BG(last_http_headers));
+#endif
     if (pam_mb_internal_encoding != NULL && !pam_engine_bailed_out) {
         pam_mb_before = pam_mb_known != NULL && pam_mb_known_entries == pam_php_entries
             ? zend_string_copy(pam_mb_known)
@@ -2951,6 +2970,13 @@ static void pam_state_call_end(bool track, HashTable **changed, const char *requ
     if (track && PG(last_error_message) != pam_last_error_before) {
         pam_ini_attribute(changed, request_id, request_id_length, PAM_STATE_PROC + PAM_PROC_LAST_ERROR);
     }
+#if PHP_VERSION_ID >= 80400
+    /* each response gets a new array; the held one keeps its address from being reused */
+    if (track && (Z_TYPE(BG(last_http_headers)) != Z_TYPE(pam_last_http_headers_before)
+            || (Z_TYPE(pam_last_http_headers_before) == IS_ARRAY && Z_ARR(BG(last_http_headers)) != Z_ARR(pam_last_http_headers_before)))) {
+        pam_ini_attribute(changed, request_id, request_id_length, PAM_STATE_PROC + PAM_PROC_LAST_HTTP_HEADERS);
+    }
+#endif
     /* With internal errors on at boot, any XML parse can add to the error list. */
     if (track && pam_libxml_internal_errors != NULL && pam_libxml_internal_baseline) {
         pam_ini_attribute(changed, request_id, request_id_length, PAM_STATE_PROC + PAM_PROC_LIBXML);

@@ -200,6 +200,8 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
   `stream_context_get_default()`): um `verify_peer` desligado ou um proxy não
   valem para o `file_get_contents()` da requisição seguinte;
 - o callback de `header_register_callback()`;
+- os cabeçalhos da última resposta HTTP de saída
+  (`http_get_last_response_headers()`), que voltam a `null`;
 - os superglobais, a sessão, os cabeçalhos, o código de status e os buffers de
   saída.
 
