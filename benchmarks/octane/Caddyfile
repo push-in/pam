@@ -3,9 +3,9 @@
     admin off
 
     frankenphp {
-        # FrankenPHP reserves one regular thread in addition to its configured
-        # Laravel workers. The runner passes workers + 1 explicitly.
-        num_threads {$PAM_BENCH_FRANKEN_THREADS:2}
+        # One regular thread plus the worker's threads (php_server below):
+        # workers + 1 in all, which the runner passes as max_threads.
+        num_threads 1
         max_threads {$PAM_BENCH_FRANKEN_THREADS:2}
     }
 }
