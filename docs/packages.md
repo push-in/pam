@@ -15,7 +15,7 @@ lifecycle and diagnostics. Composer owns every optional application feature.
 | `pushinbr/pam-http-testing` | In-memory HTTP client and fluent response assertions |
 | `pushinbr/nimbus-skeleton` | Starter API application for Nimbus |
 | `pushinbr/nimbus-rector` | Rector rules that port the mechanical parts of a Laravel app to Nimbus, and the Nimbus 0.8 upgrade check `nimbus-packages` |
-| `pushinbr/nimbus-admin` | Server-rendered admin panel over Arcano entities for Nimbus. |
+| `pushinbr/nimbus-admin` | Admin panel over Arcano entities for Nimbus: a JSON API and a pre-built Vue 3 app (no Node needed in the application). |
 | `pushinbr/nimbus-broadcasting` | Event broadcasting for Nimbus: PAM sockets, Pusher protocol (Pusher, Soketi, Reverb) and Redis drivers. |
 | `pushinbr/nimbus-notifications-push` | APNs and FCM push notification channel for Nimbus notifications. |
 | `pushinbr/nimbus-notifications-webhook` | Signed webhook notification channel for Nimbus notifications. |

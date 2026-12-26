@@ -21,7 +21,6 @@ use Nimbus\Session\MemorySessionStore;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestCase;
 use Nimbus\Testing\TestClient;
-use Nimbus\Testing\TestResponse;
 use Arcano\ORM\Select;
 use Nimbus\Tests\Fixtures\Credentials\Account;
 use Pam\Http\Request;
@@ -134,15 +133,8 @@ final class AdminSecretFieldsTest extends TestCase
     public function testListAndFormNeverShowCredentials(): void
     {
         $this->actingAs(new CredentialsAdmin());
-        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test');
-        $form = $this->client()->get('/admin/accounts/1/edit')->assertOk()->assertSee('value="ada@example.test"', false);
-
-        foreach ([$list, $form] as $page) {
-            foreach (self::SECRETS as $name => $marker) {
-                self::assertStringNotContainsString($marker, $page->body(), $name);
-                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
-            }
-        }
+        $this->client()->getJson('/admin/api/resources/accounts/1')->assertOk()->assertJsonPath('data.values.email', 'ada@example.test');
+        $this->assertNeverSent('accounts', array_keys(self::SECRETS), self::SECRETS);
     }
 
     public function testPasswordPrefixedFieldsAreHiddenByDefaultUnlessTheyHoldANumberOrADate(): void
@@ -158,23 +150,15 @@ final class AdminSecretFieldsTest extends TestCase
         self::assertSame('datetime', $fields['passwordChangedAt']->type);
 
         $this->actingAs(new CredentialsAdmin());
-        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test');
-        [$browser, $token] = $this->browser('/admin/accounts/1/edit');
-        $form = $browser->get('/admin/accounts/1/edit')->assertOk()->assertSee('name="passwordVersion"', false);
-        foreach ([$list, $form] as $page) {
-            self::assertStringNotContainsString('PWHISTORY-VALUE', $page->body());
-            self::assertStringNotContainsString('PWREUSE-VALUE', $page->body());
-            self::assertStringNotContainsString('PWHINT-VALUE', $page->body());
-            foreach (array_keys(self::PASSWORD_PREFIXED) as $name) {
-                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
-            }
-        }
+        self::assertContains('passwordVersion', $this->formFields('accounts'));
+        $this->assertNeverSent('accounts', array_keys(self::PASSWORD_PREFIXED), ['PWHISTORY-VALUE', 'PWREUSE-VALUE', 'PWHINT-VALUE']);
 
         // The default resource does not write them either.
-        $browser->post('/admin/accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test',
-            'passwordHistory' => 'ATTACKER', 'passwordReuse' => '["ATTACKER"]', 'passwordStrength' => 'weak', 'passwordHint' => 'ATTACKER'])
-            ->assertRedirect('/admin/accounts');
-        $row = $this->arcano()->database()->query('SELECT * FROM accounts WHERE id = 1')->fetchAll()[0] ?? [];
+        [$browser, $headers] = $this->browser();
+        $browser->putJson('/admin/api/resources/accounts/1', ['email' => 'grace@example.test',
+            'passwordHistory' => 'ATTACKER', 'passwordReuse' => ['ATTACKER'], 'passwordStrength' => 'weak', 'passwordHint' => 'ATTACKER'], $headers)
+            ->assertOk();
+        $row = $this->row();
         self::assertSame('grace@example.test', $row['email'] ?? null);
         self::assertSame('PWHISTORY-VALUE', $row['password_history'] ?? null);
         self::assertSame('["PWREUSE-VALUE"]', $row['password_reuse'] ?? null);
@@ -204,20 +188,15 @@ final class AdminSecretFieldsTest extends TestCase
         self::assertTrue($fields['tokenCount']->onList);
 
         $this->actingAs(new CredentialsAdmin());
-        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test')->assertSee('31');
-        [$browser, $token] = $this->browser('/admin/accounts/1/edit');
-        $form = $browser->get('/admin/accounts/1/edit')->assertOk()
-            ->assertSee('name="tokenCount"', false)->assertSee('name="tokenExpiresAt"', false);
-        foreach ([$list, $form] as $page) {
-            foreach (self::SECRET_NAMED as $name => $marker) {
-                self::assertStringNotContainsString($marker, $page->body(), $name);
-                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
-            }
-        }
+        $this->client()->getJson('/admin/api/resources/accounts')->assertOk()->assertJsonPath('data.0.display.tokenCount', '31');
+        self::assertContains('tokenCount', $this->formFields('accounts'));
+        self::assertContains('tokenExpiresAt', $this->formFields('accounts'));
+        $this->assertNeverSent('accounts', array_keys(self::SECRET_NAMED), self::SECRET_NAMED);
         // The default resource does not write them either.
-        $browser->post('/admin/accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test',
-            'tokenCount' => '32', ...array_map(static fn (): string => 'ATTACKER', self::SECRET_NAMED)])
-            ->assertRedirect('/admin/accounts');
+        [$browser, $headers] = $this->browser();
+        $browser->putJson('/admin/api/resources/accounts/1', ['email' => 'grace@example.test',
+            'tokenCount' => 32, ...array_map(static fn (): string => 'ATTACKER', self::SECRET_NAMED)], $headers)
+            ->assertOk();
         $row = $this->row();
         self::assertSame(32, $row['token_count'] ?? null);
         foreach (self::SECRET_NAMED as $name => $marker) {
@@ -285,60 +264,70 @@ final class AdminSecretFieldsTest extends TestCase
     }
 
     /**
-     * A resource that shows the `password*` fields again gets their values in the form, and
-     * saving the form as the browser sends it, with only the e-mail changed, changes no other
-     * column. A `password` input is rendered empty: left blank, it keeps the value.
+     * A resource that shows the `password*` fields again gets their values in the API, and
+     * saving the values as the client got them, with only the e-mail changed, changes no other
+     * column. A `password` field is never sent: left out or blank, it keeps the value.
      */
     public function testAResourceThatShowsPasswordPrefixedFieldsAgainKeepsTheirValuesOnSave(): void
     {
         $this->actingAs(new CredentialsAdmin());
-        [$browser, $token] = $this->browser('/admin/reshown-accounts/1/edit');
-        $page = $browser->get('/admin/reshown-accounts/1/edit')->assertOk();
-        $form = self::renderedForm($page->body());
-        self::assertSame('PWHISTORY-VALUE', $form['passwordHistory'] ?? null);
-        self::assertSame(['PWREUSE-VALUE'], json_decode($form['passwordReuse'] ?? '', true));
-        self::assertSame('strong', $form['passwordStrength'] ?? null);
-        self::assertSame('', $form['passwordHint'] ?? null, 'A password input is rendered empty.');
-        self::assertSame('', $form['accessToken'] ?? null, 'A secret-named string is a password input too.');
+        [$browser, $headers] = $this->browser();
+        $values = $this->values($browser, 'reshown-accounts');
+        self::assertSame('PWHISTORY-VALUE', $values['passwordHistory'] ?? null);
+        self::assertSame(['PWREUSE-VALUE'], $values['passwordReuse'] ?? null);
+        self::assertSame('strong', $values['passwordStrength'] ?? null);
+        self::assertArrayNotHasKey('passwordHint', $values, 'A password is never sent.');
+        self::assertArrayNotHasKey('accessToken', $values, 'A secret-named string is a password field too.');
+        self::assertContains('passwordHint', $this->formFields('reshown-accounts'));
+        // Listed again too, a password field shows no value in the list either.
+        $list = $browser->getJson('/admin/api/resources/reshown-accounts')->assertOk()
+            ->assertJsonPath('data.0.display.passwordHistory', 'PWHISTORY-VALUE');
+        self::assertArrayNotHasKey('passwordHint', (array) $list->json('data.0.display'));
+        self::assertArrayNotHasKey('accessToken', (array) $list->json('data.0.display'));
+        self::assertStringNotContainsString('PWHINT-VALUE', $list->body());
+        self::assertStringNotContainsString(self::SECRET_NAMED['accessToken'], $list->body());
         $before = $this->row();
 
-        $form['email'] = 'grace@example.test';
-        $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form])
-            ->assertRedirect('/admin/reshown-accounts');
+        $values['email'] = 'grace@example.test';
+        $browser->putJson('/admin/api/resources/reshown-accounts/1', $values, $headers)->assertOk();
         self::assertSame(array_replace($before, ['email' => 'grace@example.test']), $this->row());
+        $browser->putJson('/admin/api/resources/reshown-accounts/1', [...$values, 'passwordHint' => '  '], $headers)->assertOk();
+        self::assertSame(array_replace($before, ['email' => 'grace@example.test']), $this->row(), 'A blank password keeps the value.');
 
-        // A value typed in the password input is written.
-        $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'passwordHint' => 'NEW-HINT'])
-            ->assertRedirect('/admin/reshown-accounts');
+        // A value sent for the password field is written.
+        $browser->putJson('/admin/api/resources/reshown-accounts/1', [...$values, 'passwordHint' => 'NEW-HINT'], $headers)->assertOk();
         self::assertSame('NEW-HINT', $this->row()['password_hint'] ?? null);
     }
 
     /**
-     * JSON typed in a `json` field is saved, and JSON the property cannot hold (text for an
-     * `array` property) or text that is not JSON is a validation error, never a 500.
+     * JSON sent for a `json` field is saved, as text or decoded, and JSON the property cannot
+     * hold (text for an `array` property) or text that is not JSON is a validation error,
+     * never a 500.
      */
     public function testJsonThatThePropertyCannotHoldIsAValidationError(): void
     {
         $this->actingAs(new CredentialsAdmin());
-        [$browser, $token] = $this->browser('/admin/reshown-accounts/1/edit');
-        $form = self::renderedForm($browser->get('/admin/reshown-accounts/1/edit')->assertOk()->body());
+        [$browser, $headers] = $this->browser();
+        $values = $this->values($browser, 'reshown-accounts');
+        $url = '/admin/api/resources/reshown-accounts/1';
 
-        $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'passwordReuse' => '["x", "y"]'])
-            ->assertRedirect('/admin/reshown-accounts');
+        $browser->putJson($url, [...$values, 'passwordReuse' => '["x", "y"]'], $headers)->assertOk();
         self::assertSame('["x","y"]', $this->row()['password_reuse'] ?? null);
-        // A string property keeps the JSON as typed.
-        $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'preferences' => '{"theme": "dark"}'])
-            ->assertRedirect('/admin/reshown-accounts');
+        $browser->putJson($url, [...$values, 'passwordReuse' => ['z']], $headers)->assertOk();
+        self::assertSame('["z"]', $this->row()['password_reuse'] ?? null);
+        // A string property keeps the JSON as typed, and gets decoded JSON back as text.
+        $browser->putJson($url, [...$values, 'preferences' => '{"theme": "dark"}'], $headers)->assertOk();
         self::assertSame('{"theme": "dark"}', $this->row()['preferences'] ?? null);
+        $browser->putJson($url, [...$values, 'preferences' => ['theme' => 'light']], $headers)->assertOk();
+        self::assertSame('{"theme":"light"}', $this->row()['preferences'] ?? null);
 
-        foreach (['passwordReuse' => ['"text"', '12', 'not json'], 'settings' => ['"text"', 'true']] as $name => $inputs) {
+        foreach (['passwordReuse' => ['"text"', '12', 'not json', 12], 'settings' => ['"text"', 'true', true]] as $name => $inputs) {
             foreach ($inputs as $input) {
                 $before = $this->row();
-                $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, $name => $input])
-                    ->assertRedirect('/admin/reshown-accounts/1/edit');
-                self::assertSame($before, $this->row(), "{$name} = {$input}");
-                $browser->get('/admin/reshown-accounts/1/edit')->assertOk()
-                    ->assertSee('id="field-' . $name . '-error"', false);
+                $browser->putJson($url, [...$values, $name => $input], $headers)
+                    ->assertUnprocessableEntity()
+                    ->assertJsonValidationErrors([$name]);
+                self::assertSame($before, $this->row(), $name . ' = ' . json_encode($input));
             }
         }
     }
@@ -347,17 +336,16 @@ final class AdminSecretFieldsTest extends TestCase
     public function testQaJsonTextPropertyKeepsWhatIsStoredAndTyped(): void
     {
         $this->actingAs(new CredentialsAdmin());
-        [$browser, $token] = $this->browser('/admin/reshown-accounts/1/edit');
+        [$browser, $headers] = $this->browser();
+        $url = '/admin/api/resources/reshown-accounts/1';
         $results = [];
         foreach (['"dark"', 'null', '{"theme":"dark"}', '12'] as $stored) {
             $this->arcano()->database()->execute('UPDATE accounts SET preferences = ? WHERE id = 1', [$stored]);
-            $form = self::renderedForm($browser->get('/admin/reshown-accounts/1/edit')->assertOk()->body());
-            $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form]);
+            $browser->putJson($url, $this->values($browser, 'reshown-accounts'), $headers);
             $results['roundtrip ' . $stored] = $this->row()['preferences'] ?? 'SQL-NULL';
         }
         foreach (['"dark"', 'null'] as $typed) {
-            $form = self::renderedForm($browser->get('/admin/reshown-accounts/1/edit')->assertOk()->body());
-            $browser->post('/admin/reshown-accounts/1', ['_token' => $token, '_method' => 'PUT', ...$form, 'preferences' => $typed]);
+            $browser->putJson($url, [...$this->values($browser, 'reshown-accounts'), 'preferences' => $typed], $headers);
             $results['typed ' . $typed] = $this->row()['preferences'] ?? 'SQL-NULL';
         }
         self::assertSame(['roundtrip "dark"' => '"dark"', 'roundtrip null' => 'null', 'roundtrip {"theme":"dark"}' => '{"theme":"dark"}', 'roundtrip 12' => '12', 'typed "dark"' => '"dark"', 'typed null' => 'null'], $results);
@@ -366,25 +354,22 @@ final class AdminSecretFieldsTest extends TestCase
     public function testAResourceCannotShowSearchSortOrWriteCredentials(): void
     {
         $this->actingAs(new CredentialsAdmin());
-        $list = $this->client()->get('/admin/exposed-accounts')->assertOk()->assertSee('ada@example.test');
-        [$browser, $token] = $this->browser('/admin/exposed-accounts/1/edit');
-        $form = $browser->get('/admin/exposed-accounts/1/edit')->assertOk();
-        foreach ([$list, $form] as $page) {
-            foreach (self::SECRETS as $name => $marker) {
-                self::assertStringNotContainsString($marker, $page->body(), $name);
-            }
-        }
+        $this->client()->getJson('/admin/api/resources/exposed-accounts/1')->assertOk()->assertJsonPath('data.values.email', 'ada@example.test');
+        $this->assertNeverSent('exposed-accounts', array_keys(self::SECRETS), self::SECRETS);
 
         // Search matches no credential, and sorting or filtering by one is ignored.
-        $this->client()->get('/admin/exposed-accounts?q=APITOKEN')->assertOk()->assertDontSee('ada@example.test');
-        $this->client()->get('/admin/exposed-accounts?sort=apiToken&dir=asc')->assertOk()->assertDontSee('aria-sort="ascending"', false);
-        $this->client()->get('/admin/exposed-accounts?f[apiToken]=APITOKEN-VALUE')->assertOk()->assertSee('ada@example.test');
+        $this->client()->getJson('/admin/api/resources/exposed-accounts?q=APITOKEN')->assertOk()->assertJsonPath('meta.total', 0);
+        $this->client()->getJson('/admin/api/resources/exposed-accounts?q=ada@')->assertOk()->assertJsonPath('meta.total', 1);
+        $this->client()->getJson('/admin/api/resources/exposed-accounts/options/apiToken')->assertNotFound();
+        $this->client()->getJson('/admin/api/resources/exposed-accounts?filter[apiToken]=NO-SUCH-VALUE')->assertOk()->assertJsonPath('meta.total', 1);
+        self::assertSame($this->sql(), $this->sql(static function (TestClient $client): void {
+            $client->getJson('/admin/api/resources/exposed-accounts?sort=apiToken&dir=asc')->assertOk();
+        }), 'Sorting by a credential is ignored.');
 
+        [$browser, $headers] = $this->browser();
         $written = array_map(static fn (string $marker): string => 'ATTACKER-' . $marker, self::SECRETS);
-        $browser->post('/admin/exposed-accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test', ...$written])
-            ->assertRedirect('/admin/exposed-accounts');
-        $browser->post('/admin/exposed-accounts', ['_token' => $token, 'email' => 'new@example.test', ...$written])
-            ->assertRedirect('/admin/exposed-accounts');
+        $browser->putJson('/admin/api/resources/exposed-accounts/1', ['email' => 'grace@example.test', ...$written], $headers)->assertOk();
+        $browser->postJson('/admin/api/resources/exposed-accounts', ['email' => 'new@example.test', ...$written], $headers)->assertCreated();
 
         $rows = $this->arcano()->database()->query('SELECT * FROM accounts ORDER BY id')->fetchAll();
         self::assertSame(['grace@example.test', 'new@example.test'], array_column($rows, 'email'));
@@ -398,31 +383,23 @@ final class AdminSecretFieldsTest extends TestCase
      * every resource of an entity starts from the same defaults. A resource that shows fields again
      * must not change what another resource of the entity lists, searches, shows or writes.
      *
-     * @param list<string> $before pages opened before the default resource is used
+     * @param list<string> $before API calls made before the default resource is used
      */
     #[DataProvider('pagesBeforeTheDefaultResource')]
     public function testAResourceThatShowsCredentialsDoesNotChangeTheOtherResources(array $before): void
     {
         $this->actingAs(new CredentialsAdmin());
         foreach ($before as $page) {
-            $this->client()->get($page)->assertOk();
+            $this->client()->getJson($page)->assertOk();
         }
 
-        $list = $this->client()->get('/admin/accounts')->assertOk()->assertSee('ada@example.test');
-        [$browser, $token] = $this->browser('/admin/accounts/1/edit');
-        $form = $browser->get('/admin/accounts/1/edit')->assertOk();
-        foreach ([$list, $form] as $page) {
-            foreach (self::SECRETS as $name => $marker) {
-                self::assertStringNotContainsString($marker, $page->body(), $name);
-                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
-            }
-        }
-        $this->client()->get('/admin/accounts?q=APITOKEN')->assertOk()->assertDontSee('ada@example.test');
+        $this->assertNeverSent('accounts', array_keys(self::SECRETS), self::SECRETS);
+        $this->client()->getJson('/admin/api/resources/accounts?q=APITOKEN')->assertOk()->assertJsonPath('meta.total', 0);
 
+        [$browser, $headers] = $this->browser();
         $written = array_map(static fn (string $marker): string => 'ATTACKER-' . $marker, self::SECRETS);
-        $browser->post('/admin/accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test', ...$written])
-            ->assertRedirect('/admin/accounts');
-        $row = $this->arcano()->database()->query('SELECT * FROM accounts WHERE id = 1')->fetchAll()[0] ?? [];
+        $browser->putJson('/admin/api/resources/accounts/1', ['email' => 'grace@example.test', ...$written], $headers)->assertOk();
+        $row = $this->row();
         self::assertSame('grace@example.test', $row['email'] ?? null);
         self::assertSame(self::SECRETS['apiToken'], $row['api_token'] ?? null);
         self::assertSame(self::SECRETS['authenticator'], $row['totp_secret'] ?? null);
@@ -432,9 +409,10 @@ final class AdminSecretFieldsTest extends TestCase
     /** @return iterable<string, array{list<string>}> */
     public static function pagesBeforeTheDefaultResource(): iterable
     {
-        yield 'default list, then the exposing list' => [['/admin/accounts', '/admin/exposed-accounts']];
-        yield 'default form, then the exposing form' => [['/admin/accounts/1/edit', '/admin/exposed-accounts/1/edit']];
-        yield 'the exposing resource only' => [['/admin/exposed-accounts']];
+        yield 'default list, then the exposing list' => [['/admin/api/resources/accounts', '/admin/api/resources/exposed-accounts']];
+        yield 'default record, then the exposing record' => [['/admin/api/resources/accounts/1', '/admin/api/resources/exposed-accounts/1']];
+        yield 'meta first' => [['/admin/api/meta']];
+        yield 'the exposing resource only' => [['/admin/api/resources/exposed-accounts']];
     }
 
     /**
@@ -448,44 +426,35 @@ final class AdminSecretFieldsTest extends TestCase
     {
         $this->actingAs(new CredentialsAdmin());
         foreach ($before as $page) {
-            $this->client()->get($page)->assertOk();
+            $this->client()->getJson($page)->assertOk();
         }
-        [$browser, $token] = $this->browser('/admin/support-accounts/1/edit');
+        [$browser, $headers] = $this->browser();
 
-        $browser->post('/admin/support-accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'ada@example.test', 'bio' => 'SUPPORT-EDIT'])
-            ->assertRedirect('/admin/support-accounts');
+        $browser->putJson('/admin/api/resources/support-accounts/1', ['email' => 'ada@example.test', 'bio' => 'SUPPORT-EDIT'], $headers)->assertOk();
         self::assertSame('Mathematician', $this->bio(), 'support-accounts shows bio read-only and never writes it');
 
-        $browser->post('/admin/exposed-accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'ada@example.test', 'bio' => 'EXPOSED-EDIT'])
-            ->assertRedirect('/admin/exposed-accounts');
+        $browser->putJson('/admin/api/resources/exposed-accounts/1', ['email' => 'ada@example.test', 'bio' => 'EXPOSED-EDIT'], $headers)->assertOk();
         self::assertSame('EXPOSED-EDIT', $this->bio(), 'exposed-accounts keeps bio writable');
     }
 
     /** @return iterable<string, array{list<string>}> */
     public static function pagesBeforeTheReadonlyWrites(): iterable
     {
-        yield 'restricted resource first' => [['/admin/support-accounts/1/edit', '/admin/exposed-accounts/1/edit']];
-        yield 'exposing resource first' => [['/admin/exposed-accounts/1/edit', '/admin/support-accounts/1/edit']];
+        yield 'restricted resource first' => [['/admin/api/resources/support-accounts/1', '/admin/api/resources/exposed-accounts/1']];
+        yield 'exposing resource first' => [['/admin/api/resources/exposed-accounts/1', '/admin/api/resources/support-accounts/1']];
     }
 
     /** Changing the fields after the panel built them (here in query()) does not reach credentials either. */
     public function testAResourceThatChangesItsFieldsLaterCannotShowOrWriteCredentials(): void
     {
         $this->actingAs(new CredentialsAdmin());
-        $list = $this->client()->get('/admin/late-accounts')->assertOk()->assertSee('ada@example.test');
-        [$browser, $token] = $this->browser('/admin/late-accounts/1/edit');
-        $form = $browser->get('/admin/late-accounts/1/edit')->assertOk();
-        foreach ([$list, $form] as $page) {
-            foreach (self::SECRETS as $name => $marker) {
-                self::assertStringNotContainsString($marker, $page->body(), $name);
-                self::assertStringNotContainsString('name="' . $name . '"', $page->body(), $name);
-            }
-        }
+        $this->client()->getJson('/admin/api/resources/late-accounts')->assertOk()->assertJsonPath('data.0.values.email', 'ada@example.test');
+        $this->assertNeverSent('late-accounts', array_keys(self::SECRETS), self::SECRETS);
 
+        [$browser, $headers] = $this->browser();
         $written = array_map(static fn (string $marker): string => 'ATTACKER-' . $marker, self::SECRETS);
-        $browser->post('/admin/late-accounts/1', ['_token' => $token, '_method' => 'PUT', 'email' => 'grace@example.test', ...$written])
-            ->assertRedirect('/admin/late-accounts');
-        $row = $this->arcano()->database()->query('SELECT * FROM accounts WHERE id = 1')->fetchAll()[0] ?? [];
+        $browser->putJson('/admin/api/resources/late-accounts/1', ['email' => 'grace@example.test', ...$written], $headers)->assertOk();
+        $row = $this->row();
         self::assertSame('grace@example.test', $row['email'] ?? null);
         self::assertStringNotContainsString('ATTACKER', (string) json_encode($row));
     }
@@ -510,18 +479,101 @@ final class AdminSecretFieldsTest extends TestCase
         return $app;
     }
 
-    /** @return array{TestClient, string} A client with the session of the page and its CSRF token. */
-    private function browser(string $page): array
+    /** @return array{TestClient, array<string, string>} A client with the session cookie and the CSRF header from meta. */
+    private function browser(): array
     {
-        $response = $this->client()->get($page)->assertOk();
-        return [$this->client()->withCookiesFrom($response), self::token($response)];
+        $meta = $this->client()->getJson('/admin/api/meta')->assertOk();
+        $header = $meta->json('csrf.header');
+        $token = $meta->json('csrf.token');
+        self::assertIsString($header);
+        self::assertIsString($token);
+        return [$this->client()->withCookiesFrom($meta), [$header => $token]];
     }
 
-    private static function token(TestResponse $response): string
+    /**
+     * Neither the description of the resource, nor its list (with every filter, search and sort
+     * the client may ask), nor the record, nor the bulk or options answers carry a field or a
+     * stored value of these.
+     *
+     * @param list<string> $names
+     * @param array<array-key, string> $markers
+     */
+    private function assertNeverSent(string $slug, array $names, array $markers): void
     {
-        preg_match('/name="_token" value="([a-f0-9]{40})"/', $response->body(), $match);
-        self::assertArrayHasKey(1, $match, 'The page has a CSRF field.');
-        return $match[1] ?? '';
+        $responses = [
+            $this->client()->getJson('/admin/api/meta')->assertOk(),
+            $this->client()->getJson("/admin/api/resources/{$slug}")->assertOk(),
+            $this->client()->getJson("/admin/api/resources/{$slug}/1")->assertOk(),
+        ];
+        $resource = null;
+        foreach ((array) $responses[0]->json('resources') as $described) {
+            if (is_array($described) && ($described['slug'] ?? null) === $slug) {
+                $resource = $described;
+            }
+        }
+        self::assertIsArray($resource, "meta describes {$slug}");
+        $described = array_column((array) $resource['fields'], 'name');
+        $item = $responses[2]->json('data');
+        self::assertIsArray($item);
+        foreach ($names as $name) {
+            self::assertNotContains($name, $described, "meta of {$slug} describes {$name}");
+            self::assertArrayNotHasKey($name, (array) $item['values'], "values of {$slug} carry {$name}");
+            self::assertArrayNotHasKey($name, (array) $item['display'], "display of {$slug} carries {$name}");
+            $this->client()->getJson("/admin/api/resources/{$slug}/options/{$name}")->assertNotFound();
+        }
+        foreach ($responses as $response) {
+            foreach ($markers as $name => $marker) {
+                self::assertStringNotContainsString($marker, $response->body(), "{$slug}: {$name}");
+            }
+        }
+    }
+
+    /**
+     * Names of the fields the resource's form edits, from meta.
+     *
+     * @return list<string>
+     */
+    private function formFields(string $slug): array
+    {
+        foreach ((array) $this->client()->getJson('/admin/api/meta')->assertOk()->json('resources') as $resource) {
+            if (is_array($resource) && ($resource['slug'] ?? null) === $slug) {
+                $fields = array_filter((array) $resource['fields'], static fn (mixed $field): bool => is_array($field) && ($field['form'] ?? false) === true);
+                return array_values(array_map(static fn (array $field): string => (string) $field['name'], $fields));
+            }
+        }
+        self::fail("meta describes {$slug}");
+    }
+
+    /**
+     * The values of account 1 in the resource, as the client gets them to edit.
+     *
+     * @return array<string, mixed>
+     */
+    private function values(TestClient $client, string $slug): array
+    {
+        $values = $client->getJson("/admin/api/resources/{$slug}/1")->assertOk()->json('data.values');
+        self::assertIsArray($values);
+        /** @var array<string, mixed> $values */
+        return $values;
+    }
+
+    /**
+     * The SQL the panel runs for a list request, or the default list's when none is given.
+     *
+     * @param (\Closure(TestClient): void)|null $request
+     * @return list<string>
+     */
+    private function sql(?\Closure $request = null): array
+    {
+        $logger = new SqlLog();
+        $driver = $this->arcano()->database()->getDriver();
+        $driver->setLogger($logger);
+        try {
+            ($request ?? static fn (TestClient $client) => $client->getJson('/admin/api/resources/exposed-accounts')->assertOk())($this->client());
+        } finally {
+            $driver->setLogger(new \Psr\Log\NullLogger());
+        }
+        return $logger->queries;
     }
 
     /** @return array<string, mixed> */
@@ -531,33 +583,6 @@ final class AdminSecretFieldsTest extends TestCase
         self::assertIsArray($row);
         /** @var array<string, mixed> $row */
         return $row;
-    }
-
-    /**
-     * The fields of a rendered form as the browser sends them: inputs with their value, the
-     * text of each textarea and the selected option of each select.
-     *
-     * @return array<string, string>
-     */
-    private static function renderedForm(string $html): array
-    {
-        $decode = static fn (string $text): string => html_entity_decode($text, ENT_QUOTES | ENT_HTML5);
-        $form = [];
-        preg_match_all('/<input\b([^>]*)>/', $html, $inputs);
-        foreach ($inputs[1] as $attributes) {
-            if (preg_match('/\bname="([^"]*)"/', $attributes, $name) === 1 && preg_match('/\btype="(?:hidden|checkbox|submit)"/', $attributes) !== 1) {
-                $form[$name[1]] = preg_match('/\bvalue="([^"]*)"/', $attributes, $value) === 1 ? $decode($value[1]) : '';
-            }
-        }
-        preg_match_all('/<textarea\b[^>]*\bname="([^"]*)"[^>]*>(.*?)<\/textarea>/s', $html, $areas, PREG_SET_ORDER);
-        foreach ($areas as $area) {
-            $form[$area[1]] = $decode($area[2]);
-        }
-        preg_match_all('/<select\b[^>]*\bname="([^"]*)"[^>]*>(.*?)<\/select>/s', $html, $selects, PREG_SET_ORDER);
-        foreach ($selects as $select) {
-            $form[$select[1]] = preg_match('/<option value="([^"]*)"\s+selected/', $select[2], $chosen) === 1 ? $decode($chosen[1]) : '';
-        }
-        return $form;
     }
 
     private function bio(): mixed
@@ -672,5 +697,17 @@ final readonly class CredentialsAdmin implements Principal
     public function can(string $ability): bool
     {
         return true;
+    }
+}
+
+/** Collects the SQL a driver runs. */
+final class SqlLog extends \Psr\Log\AbstractLogger
+{
+    /** @var list<string> */
+    public array $queries = [];
+
+    public function log($level, string|\Stringable $message, array $context = []): void
+    {
+        $this->queries[] = (string) $message;
     }
 }

@@ -18,11 +18,15 @@ use Pam\Http\Request;
 use Pam\Http\Response;
 
 /**
- * @internal Signs the admin user in (or sends guests to the login page), requires the
- * `viewAdmin` ability and renders 403/404 errors as admin pages for browsers.
+ * @internal Signs the admin user in and requires the `viewAdmin` ability. Guests get 401 JSON
+ * on the API and a redirect to the login page on the application shell; 403/404 on the shell
+ * become a short HTML page. Adds the security headers of the panel.
  */
 final readonly class AdminMiddleware implements MiddlewareInterface
 {
+    public const string CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        . "font-src 'self' data:; connect-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
     public function __construct(
         private AdminPanel $panel,
         private Container $container,
@@ -38,10 +42,11 @@ final readonly class AdminMiddleware implements MiddlewareInterface
         if (!$authenticator instanceof Authenticator) {
             throw new \LogicException('The admin panel requires an Auth\\Authenticator such as SessionAuthenticator.');
         }
+        $api = $this->panel->isApi($request);
         $principal = $authenticator->authenticate($request);
         if ($principal === null) {
             $login = $this->panel->login();
-            if ($login !== null && $request->method === 'GET') {
+            if (!$api && $login !== null && in_array($request->method, ['GET', 'HEAD'], true)) {
                 $target = $request->path . (($query = http_build_query($request->query())) !== '' ? '?' . $query : '');
                 return $response->status(302)
                     ->header('location', $login . (str_contains($login, '?') ? '&' : '?') . 'redirect=' . rawurlencode($target))
@@ -64,30 +69,26 @@ final readonly class AdminMiddleware implements MiddlewareInterface
             }
             $response = $next->handle($request, $response);
         } catch (HttpException $error) {
-            if (!in_array($error->status, [403, 404], true) || !self::wantsHtml($request)) {
+            if ($api || !in_array($error->status, [403, 404], true)) {
                 throw $error;
             }
-            $html = $this->panel->views()->render('error', [
-                'admin' => $this->panel,
-                't' => $this->panel->text(...),
-                'status' => $error->status,
-                'message' => $this->panel->text($error->status === 403 ? 'forbidden' : 'not_found'),
-                'navigation' => [],
-                'current' => null,
-                'flash' => null,
-            ]);
-            $response = $response->status($error->status)->header('content-type', 'text/html; charset=utf-8')->send($html);
+            $response = $response->status($error->status)
+                ->header('content-type', 'text/html; charset=utf-8')
+                ->send($this->errorPage($this->panel->text($error->status === 403 ? 'forbidden' : 'not_found')));
         }
         return $response
             ->header('cache-control', 'no-store, private')
             ->header('x-frame-options', 'DENY')
+            ->header('x-content-type-options', 'nosniff')
             ->header('referrer-policy', 'same-origin')
-            ->header('content-security-policy', "default-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+            ->header('content-security-policy', self::CSP);
     }
 
-    private static function wantsHtml(Request $request): bool
+    private function errorPage(string $message): string
     {
-        $accept = strtolower($request->getHeader('accept') ?? '');
-        return $accept === '' || str_contains($accept, 'text/html') || str_contains($accept, '*/*');
+        $escape = static fn (string $text): string => htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8');
+        return '<!doctype html><html lang="' . $escape($this->panel->text('lang')) . '"><head><meta charset="utf-8">'
+            . '<meta name="viewport" content="width=device-width, initial-scale=1"><title>' . $escape($this->panel->displayTitle()) . '</title></head>'
+            . '<body><main><p>' . $escape($message) . '</p></main></body></html>';
     }
 }

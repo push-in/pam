@@ -19,14 +19,13 @@ use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\RefreshDatabase;
 use Nimbus\Testing\TestCase;
 use Nimbus\Testing\TestClient;
-use Nimbus\Testing\TestResponse;
 use Nimbus\Tests\Admin\Fixtures\Arcano\Event;
 use Nimbus\Validation\Input;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
- * Saving a form nobody touched stores the same dates. A datetime is an instant: the panel shows
+ * Saving a record nobody touched stores the same dates. A datetime is an instant: the API shows
  * it, and reads it back, in the zone of the application. A date is a calendar day: it stays in
  * the zone of the database connection, where Arcano reads and writes it.
  *
@@ -91,27 +90,29 @@ final class AdminDateTimeTest extends TestCase
         ], $stored);
 
         $local = $instant->setTimezone(new \DateTimeZone($application));
-        $this->client()->get('/admin/events')->assertOk()
-            ->assertSee('<td>' . $local->format('Y-m-d H:i') . '</td>', false)
-            ->assertSee('<td>2026-12-01</td>', false)
-            ->assertSee('<td>09:30</td>', false)
-            ->assertSee('<td>18:00:00</td>', false);
+        $this->client()->getJson('/admin/api/resources/events')->assertOk()
+            ->assertJsonPath('data.0.display', [
+                'id' => (string) $id,
+                'name' => 'Launch',
+                'startsAt' => $local->format('Y-m-d H:i'),
+                'day' => '2026-12-01',
+                'opensAt' => '09:30',
+                'closesAt' => '18:00:00',
+            ]);
 
-        [$browser, $token] = $this->browser("/admin/events/{$id}/edit");
+        [$browser, $headers] = $this->browser();
         for ($save = 1; $save <= 3; $save++) {
-            $form = $browser->get("/admin/events/{$id}/edit")->assertOk();
-            $values = [];
-            foreach (['name', 'startsAt', 'day', 'opensAt', 'closesAt'] as $name) {
-                $values[$name] = self::value($form, $name);
-            }
+            $values = $browser->getJson("/admin/api/resources/events/{$id}")->assertOk()->json('data.values');
+            self::assertIsArray($values);
+            unset($values['id']);
             self::assertSame([
                 'name' => 'Launch',
                 'startsAt' => $local->format('Y-m-d\TH:i:s'),
                 'day' => '2026-12-01',
                 'opensAt' => '09:30:15',
                 'closesAt' => '18:00:00',
-            ], $values, "Form of save {$save}.");
-            $browser->post("/admin/events/{$id}", ['_token' => $token, '_method' => 'PUT'] + $values)->assertRedirect('/admin/events');
+            ], $values, "Record of save {$save}.");
+            $browser->putJson("/admin/api/resources/events/{$id}", $values, $headers)->assertOk();
             self::assertSame($stored, $this->stored($id), "Stored values after save {$save}.");
         }
     }
@@ -119,17 +120,18 @@ final class AdminDateTimeTest extends TestCase
     #[DataProvider('zones')]
     public function testNewRecordsStoreTheDatesAsTyped(string $application, string $connection, bool $input): void
     {
-        [$browser, $token] = $this->browser('/admin/events/create');
+        [$browser, $headers] = $this->browser();
         $typed = static fn (string $local): string => (new \DateTimeImmutable($local, new \DateTimeZone($application)))
             ->setTimezone(new \DateTimeZone($connection))
             ->format('Y-m-d H:i:s');
 
-        $browser->post('/admin/events', ['_token' => $token, 'name' => 'Typed', 'startsAt' => '2026-12-01T10:00', 'day' => '2026-12-01', 'opensAt' => '09:30', 'closesAt' => '18:00'])
-            ->assertRedirect('/admin/events');
-        $browser->post('/admin/events', ['_token' => $token, 'name' => 'Seconds', 'startsAt' => '2026-12-01T10:00:37', 'opensAt' => '09:30:15'])
-            ->assertRedirect('/admin/events');
-        $browser->post('/admin/events', ['_token' => $token, 'name' => 'Invalid', 'opensAt' => '25:00'])
-            ->assertRedirect('/admin/events/create');
+        $browser->postJson('/admin/api/resources/events', ['name' => 'Typed', 'startsAt' => '2026-12-01T10:00', 'day' => '2026-12-01', 'opensAt' => '09:30', 'closesAt' => '18:00'], $headers)
+            ->assertCreated();
+        $browser->postJson('/admin/api/resources/events', ['name' => 'Seconds', 'startsAt' => '2026-12-01T10:00:37', 'opensAt' => '09:30:15'], $headers)
+            ->assertCreated();
+        $browser->postJson('/admin/api/resources/events', ['name' => 'Invalid', 'opensAt' => '25:00'], $headers)
+            ->assertUnprocessableEntity()
+            ->assertJsonValidationErrors(['opensAt' => 'The Opens at field is invalid.']);
 
         self::assertSame([
             'starts_at' => $typed('2026-12-01 10:00:00'),
@@ -144,24 +146,21 @@ final class AdminDateTimeTest extends TestCase
             'closes_at' => '',
         ], $this->stored(name: 'Seconds'));
         $this->assertDatabaseMissing('events', ['name' => 'Invalid']);
-        $browser->get('/admin/events/create')->assertOk()->assertSee('The Opens at field is invalid.');
     }
 
-    public function testTheFormShowsSecondsOnlyWhenTheValueHasThem(): void
+    public function testTheValuesCarrySecondsOnlyWhenTheyHaveThem(): void
     {
         $utc = new \DateTimeZone('UTC');
         $minute = $this->event('2026-12-01T13:00:00Z', new \DateTimeImmutable('2026-12-01 09:30:00', $utc), '18:00');
         $seconds = $this->event('2026-12-01T13:00:37Z', new \DateTimeImmutable('2026-12-01 09:30:15', $utc), '18:00:45');
 
-        $form = $this->client()->get("/admin/events/{$minute}/edit")->assertOk();
-        self::assertSame(['2026-12-01T10:00', '09:30', '18:00'], [self::value($form, 'startsAt'), self::value($form, 'opensAt'), self::value($form, 'closesAt')]);
-        self::assertDoesNotMatchRegularExpression('/<input type="(datetime-local|time)"[^>]* step=/', $form->body());
+        $values = $this->client()->getJson("/admin/api/resources/events/{$minute}")->assertOk()->json('data.values');
+        self::assertIsArray($values);
+        self::assertSame(['2026-12-01T10:00', '09:30', '18:00'], [$values['startsAt'], $values['opensAt'], $values['closesAt']]);
 
-        // Without step="1" a browser refuses to submit a value with seconds (step mismatch).
-        $form = $this->client()->get("/admin/events/{$seconds}/edit")->assertOk()->body();
-        self::assertMatchesRegularExpression('/<input type="datetime-local" value="2026-12-01T10:00:37"\s+step="1"\s[^>]*name="startsAt"/', $form);
-        self::assertMatchesRegularExpression('/<input type="time" value="09:30:15"\s+step="1"\s[^>]*name="opensAt"/', $form);
-        self::assertMatchesRegularExpression('/<input type="time" value="18:00:45"\s+step="1"\s[^>]*name="closesAt"/', $form);
+        $values = $this->client()->getJson("/admin/api/resources/events/{$seconds}")->assertOk()->json('data.values');
+        self::assertIsArray($values);
+        self::assertSame(['2026-12-01T10:00:37', '09:30:15', '18:00:45'], [$values['startsAt'], $values['opensAt'], $values['closesAt']]);
     }
 
     protected function setUp(): void
@@ -243,21 +242,15 @@ final class AdminDateTimeTest extends TestCase
         return $stored;
     }
 
-    /** @return array{TestClient, string} A client with the session of the page and its CSRF token. */
-    private function browser(string $page): array
+    /** @return array{TestClient, array<string, string>} A client with the session cookie and the CSRF header from meta. */
+    private function browser(): array
     {
-        $response = $this->client()->get($page)->assertOk();
-        preg_match('/name="_token" value="([a-f0-9]{40})"/', $response->body(), $match);
-        self::assertArrayHasKey(1, $match, 'The page has a CSRF field.');
-        return [$this->client()->withCookiesFrom($response), $match[1]];
-    }
-
-    /** The value a browser submits for the input named $name. */
-    private static function value(TestResponse $form, string $name): string
-    {
-        $found = preg_match('/<input [^>]*value="([^"]*)"[^>]* name="' . preg_quote($name, '/') . '"/', $form->body(), $match);
-        self::assertSame(1, $found, "The form has the {$name} input.");
-        return html_entity_decode($match[1], ENT_QUOTES | ENT_HTML5);
+        $meta = $this->client()->getJson('/admin/api/meta')->assertOk();
+        $header = $meta->json('csrf.header');
+        $token = $meta->json('csrf.token');
+        self::assertIsString($header);
+        self::assertIsString($token);
+        return [$this->client()->withCookiesFrom($meta), [$header => $token]];
     }
 }
 

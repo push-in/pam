@@ -15,7 +15,6 @@ use Nimbus\Auth\SessionAuthenticator;
 use Nimbus\Session\MemorySessionStore;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestClient;
-use Nimbus\Testing\TestResponse;
 use Nimbus\Tests\Fixtures\Arcano\Author;
 use Nimbus\Tests\Fixtures\Arcano\Post;
 use Nimbus\Tests\Testing\ArcanoTestCase;
@@ -34,28 +33,27 @@ final class AdminRelationScopeTest extends ArcanoTestCase
         $ids = $this->seedAuthors();
         $this->actingAs(new AdminUser('root'));
 
-        $this->client()->get('/admin/authors/' . $ids['grace'] . '/edit')->assertNotFound();
-        $this->client()->get('/admin/posts/create')->assertOk()
-            ->assertSee('>Ada</option>', false)
-            ->assertDontSee('Grace Secret');
-        // The list filter offers Ada only; the row of the post linked to Grace still says so.
-        $this->client()->get('/admin/posts')->assertOk()
-            ->assertSee('>Ada</option>', false)
-            ->assertDontSee('>Grace Secret</option>', false);
+        $this->client()->getJson('/admin/api/resources/authors/' . $ids['grace'])->assertNotFound();
+        $this->client()->getJson('/admin/api/resources/posts/options/author')->assertOk()
+            ->assertExactJson(['data' => [['value' => (string) $ids['ada'], 'label' => 'Ada']]]);
+        $this->client()->getJson('/admin/api/resources/posts/options/author?q=grace')->assertOk()->assertExactJson(['data' => []]);
+        // The row of the post linked to Grace still says so; the filter takes Ada only.
+        $this->client()->getJson('/admin/api/resources/posts')->assertOk()
+            ->assertJsonPath('data.0.display.author', 'Grace Secret');
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()->assertJsonPath('meta.total', 0);
     }
 
     public function testAnIdOutsideTheTargetScopeIsInvalid(): void
     {
         $ids = $this->seedAuthors();
         $this->actingAs(new AdminUser('root'));
-        [$browser, $token] = $this->browser('/admin/posts/create');
+        [$browser, $headers] = $this->browser();
 
-        $browser->post('/admin/posts', ['_token' => $token, 'title' => 'Linked', 'author' => (string) $ids['grace']])
-            ->assertRedirect('/admin/posts/create');
+        $browser->postJson('/admin/api/resources/posts', ['title' => 'Linked', 'author' => (string) $ids['grace']], $headers)
+            ->assertUnprocessableEntity()->assertJsonValidationErrors(['author']);
         $this->assertDatabaseMissing('posts', ['title' => 'Linked']);
 
-        $browser->post('/admin/posts', ['_token' => $token, 'title' => 'Linked', 'author' => (string) $ids['ada']])
-            ->assertRedirect('/admin/posts');
+        $browser->postJson('/admin/api/resources/posts', ['title' => 'Linked', 'author' => (string) $ids['ada']], $headers)->assertCreated();
         $this->assertDatabaseHas('posts', ['title' => 'Linked', 'author_id' => $ids['ada']]);
     }
 
@@ -63,37 +61,49 @@ final class AdminRelationScopeTest extends ArcanoTestCase
     {
         $ids = $this->seedAuthors();
         $this->actingAs(new AdminUser('root'));
-        [$browser, $token] = $this->browser('/admin/posts/' . $ids['post'] . '/edit');
+        [$browser, $headers] = $this->browser();
+        $post = '/admin/api/resources/posts/' . $ids['post'];
 
-        $browser->get('/admin/posts/' . $ids['post'] . '/edit')->assertOk()
-            ->assertSee('value="' . $ids['grace'] . '" selected', false)
-            ->assertSee('Grace Secret');
-        $browser->post('/admin/posts/' . $ids['post'], ['_token' => $token, '_method' => 'PUT', 'title' => 'Renamed', 'author' => (string) $ids['grace']])
-            ->assertRedirect('/admin/posts');
+        $browser->getJson($post)->assertOk()->assertJsonPath('data.values.author', (string) $ids['grace']);
+        $browser->getJson('/admin/api/resources/posts/options/author?record=' . $ids['post'])->assertOk()->assertExactJson(['data' => [
+            ['value' => (string) $ids['ada'], 'label' => 'Ada'],
+            ['value' => (string) $ids['grace'], 'label' => 'Grace Secret'],
+        ]]);
+        $browser->putJson($post, ['title' => 'Renamed', 'author' => (string) $ids['grace']], $headers)->assertOk();
         $this->assertDatabaseHas('posts', ['id' => $ids['post'], 'title' => 'Renamed', 'author_id' => $ids['grace']]);
 
-        $browser->post('/admin/posts/' . $ids['post'], ['_token' => $token, '_method' => 'PUT', 'title' => 'Moved', 'author' => (string) $ids['ada']])
-            ->assertRedirect('/admin/posts');
+        $browser->putJson($post, ['title' => 'Moved', 'author' => (string) $ids['ada']], $headers)->assertOk();
         $this->assertDatabaseHas('posts', ['id' => $ids['post'], 'author_id' => $ids['ada']]);
 
         // Once moved, the out-of-scope author is no longer the current one: it cannot come back.
-        $browser->post('/admin/posts/' . $ids['post'], ['_token' => $token, '_method' => 'PUT', 'title' => 'Back', 'author' => (string) $ids['grace']])
-            ->assertRedirect('/admin/posts/' . $ids['post'] . '/edit');
+        $browser->putJson($post, ['title' => 'Back', 'author' => (string) $ids['grace']], $headers)
+            ->assertUnprocessableEntity()->assertJsonValidationErrors(['author']);
         $this->assertDatabaseHas('posts', ['id' => $ids['post'], 'author_id' => $ids['ada']]);
+        $browser->getJson('/admin/api/resources/posts/options/author?record=' . $ids['post'])->assertOk()
+            ->assertExactJson(['data' => [['value' => (string) $ids['ada'], 'label' => 'Ada']]]);
+    }
+
+    public function testOptionsKeepTheCurrentRowOnlyForARecordTheUserMayUpdate(): void
+    {
+        $ids = $this->seedAuthors();
+        $this->actingAs(new AdminUser('reader'));
+        $this->client()->getJson('/admin/api/resources/posts/options/author?record=' . $ids['post'])->assertOk()
+            ->assertExactJson(['data' => [['value' => (string) $ids['ada'], 'label' => 'Ada']]]);
+        $this->client()->getJson('/admin/api/resources/posts/options/author?record=999')->assertOk()
+            ->assertExactJson(['data' => [['value' => (string) $ids['ada'], 'label' => 'Ada']]]);
     }
 
     public function testWithoutViewAnyOnTheTargetThereIsNothingToPick(): void
     {
         $ids = $this->seedAuthors();
         $this->actingAs(new AdminUser('intern'));
-        $this->client()->get('/admin/authors')->assertForbidden();
-        $this->client()->get('/admin/posts/create')->assertOk()
-            ->assertDontSee('>Ada</option>', false)
-            ->assertDontSee('Grace Secret');
+        $this->client()->getJson('/admin/api/resources/authors')->assertForbidden();
+        $this->client()->getJson('/admin/api/resources/posts/options/author')->assertOk()->assertExactJson(['data' => []]);
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()->assertJsonPath('meta.total', 1);
 
-        [$browser, $token] = $this->browser('/admin/posts/create');
-        $browser->post('/admin/posts', ['_token' => $token, 'title' => 'Linked', 'author' => (string) $ids['ada']])
-            ->assertRedirect('/admin/posts/create');
+        [$browser, $headers] = $this->browser();
+        $browser->postJson('/admin/api/resources/posts', ['title' => 'Linked', 'author' => (string) $ids['ada']], $headers)
+            ->assertUnprocessableEntity()->assertJsonValidationErrors(['author']);
         $this->assertDatabaseMissing('posts', ['title' => 'Linked']);
     }
 
@@ -105,25 +115,23 @@ final class AdminRelationScopeTest extends ArcanoTestCase
         $container->instance(Authenticator::class, new SessionAuthenticator($container, static fn (string $id): ?Principal => null));
         $app->gate()
             ->define('viewAdmin', static fn (Principal $user): bool => true)
-            ->policy(Author::class, ScopedAuthorPolicy::class);
+            ->policy(Author::class, ScopedAuthorPolicy::class)
+            ->policy(Post::class, ScopedPostPolicy::class);
         Admin::panel($app, '/admin', loginUrl: '/login')
             ->resource(new ScopedAuthorAdmin())
             ->resource(Post::class);
         return $app;
     }
 
-    /** @return array{TestClient, string} */
-    private function browser(string $page): array
+    /** @return array{TestClient, array<string, string>} A client with the session cookie and the CSRF header from meta. */
+    private function browser(): array
     {
-        $response = $this->client()->get($page)->assertOk();
-        return [$this->client()->withCookiesFrom($response), self::token($response)];
-    }
-
-    private static function token(TestResponse $response): string
-    {
-        preg_match('/name="_token" value="([a-f0-9]{40})"/', $response->body(), $match);
-        self::assertArrayHasKey(1, $match, 'The page has a CSRF field.');
-        return $match[1] ?? '';
+        $meta = $this->client()->getJson('/admin/api/meta')->assertOk();
+        $header = $meta->json('csrf.header');
+        $token = $meta->json('csrf.token');
+        self::assertIsString($header);
+        self::assertIsString($token);
+        return [$this->client()->withCookiesFrom($meta), [$header => $token]];
     }
 
     /** @return array{ada: int, grace: int, post: int} */
@@ -168,5 +176,24 @@ final class ScopedAuthorPolicy
     public function update(Principal $user, Author $author): bool
     {
         return true;
+    }
+}
+
+/** Posts anyone may list and create; a reader may not update them. */
+final class ScopedPostPolicy
+{
+    public function viewAny(Principal $user): bool
+    {
+        return true;
+    }
+
+    public function create(Principal $user): bool
+    {
+        return true;
+    }
+
+    public function update(Principal $user, Post $post): bool
+    {
+        return $user->identifier() !== 'reader';
     }
 }

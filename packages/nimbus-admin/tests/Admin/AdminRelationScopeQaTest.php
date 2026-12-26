@@ -13,7 +13,6 @@ use Nimbus\Auth\SessionAuthenticator;
 use Nimbus\Session\MemorySessionStore;
 use Nimbus\Session\SessionServiceProvider;
 use Nimbus\Testing\TestClient;
-use Nimbus\Testing\TestResponse;
 use Nimbus\Tests\Fixtures\Arcano\Author;
 use Nimbus\Tests\Fixtures\Arcano\Post;
 use Nimbus\Tests\Testing\ArcanoTestCase;
@@ -27,14 +26,14 @@ final class AdminRelationScopeQaTest extends ArcanoTestCase
     {
         $ids = $this->seedRows();
         $this->actingAs(new AdminUser('root'));
-        $this->client()->get('/admin/posts/create')->assertOk()
-            ->assertSee('>Ada</option>', false)->assertSee('>Grace Secret</option>', false);
-        $this->client()->get('/admin/posts')->assertOk()->assertSee('Grace Secret');
-        [$browser, $token] = $this->browser('/admin/posts/' . $ids['post'] . '/edit');
-        $browser->get('/admin/posts/' . $ids['post'] . '/edit')->assertOk()
-            ->assertSee('value="' . $ids['grace'] . '" selected', false);
-        $browser->post('/admin/posts/' . $ids['post'], ['_token' => $token, '_method' => 'PUT', 'title' => 'Renamed', 'author' => (string) $ids['grace']])
-            ->assertRedirect('/admin/posts');
+        $this->client()->getJson('/admin/api/resources/posts/options/author')->assertOk()->assertExactJson(['data' => [
+            ['value' => (string) $ids['ada'], 'label' => 'Ada'],
+            ['value' => (string) $ids['grace'], 'label' => 'Grace Secret'],
+        ]]);
+        $this->client()->getJson('/admin/api/resources/posts?sort=title&dir=asc')->assertOk()->assertJsonPath('data.1.display.author', 'Grace Secret');
+        [$browser, $headers] = $this->browser();
+        $browser->getJson('/admin/api/resources/posts/' . $ids['post'])->assertOk()->assertJsonPath('data.values.author', (string) $ids['grace']);
+        $browser->putJson('/admin/api/resources/posts/' . $ids['post'], ['title' => 'Renamed', 'author' => (string) $ids['grace']], $headers)->assertOk();
         $this->assertDatabaseHas('posts', ['id' => $ids['post'], 'title' => 'Renamed', 'author_id' => $ids['grace']]);
     }
 
@@ -42,24 +41,26 @@ final class AdminRelationScopeQaTest extends ArcanoTestCase
     {
         $ids = $this->seedRows();
         $this->actingAs(new AdminUser('root'));
-        $this->client()->get('/admin/posts?f[author]=' . $ids['grace'])->assertOk()
-            ->assertSee('Old')->assertSee('Mine')
-            ->assertDontSee('value="' . $ids['grace'] . '" selected', false);
+        $list = $this->client()->getJson('/admin/api/resources/posts?sort=title&dir=asc&filter[author]=' . $ids['grace'])->assertOk()
+            ->assertJsonPath('meta.total', 2);
+        self::assertSame(['Mine', 'Old'], array_column((array) $list->json('data'), 'title'));
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.title', 'Mine');
     }
 
     public function testWithoutViewAnyTheCurrentStaysButNothingElse(): void
     {
         $ids = $this->seedRows();
         $this->actingAs(new AdminUser('intern'));
-        [$browser, $token] = $this->browser('/admin/posts/' . $ids['post'] . '/edit');
-        $browser->get('/admin/posts/' . $ids['post'] . '/edit')->assertOk()
-            ->assertSee('value="' . $ids['grace'] . '" selected', false)
-            ->assertDontSee('>Ada</option>', false);
-        $browser->post('/admin/posts/' . $ids['post'], ['_token' => $token, '_method' => 'PUT', 'title' => 'Kept', 'author' => (string) $ids['grace']])
-            ->assertRedirect('/admin/posts');
+        [$browser, $headers] = $this->browser();
+        $post = '/admin/api/resources/posts/' . $ids['post'];
+        $browser->getJson($post)->assertOk()->assertJsonPath('data.values.author', (string) $ids['grace']);
+        $browser->getJson('/admin/api/resources/posts/options/author?record=' . $ids['post'])->assertOk()
+            ->assertExactJson(['data' => [['value' => (string) $ids['grace'], 'label' => 'Grace Secret']]]);
+        $browser->putJson($post, ['title' => 'Kept', 'author' => (string) $ids['grace']], $headers)->assertOk();
         $this->assertDatabaseHas('posts', ['id' => $ids['post'], 'title' => 'Kept', 'author_id' => $ids['grace']]);
-        $browser->post('/admin/posts/' . $ids['post'], ['_token' => $token, '_method' => 'PUT', 'title' => 'Moved', 'author' => (string) $ids['ada']])
-            ->assertRedirect('/admin/posts/' . $ids['post'] . '/edit');
+        $browser->putJson($post, ['title' => 'Moved', 'author' => (string) $ids['ada']], $headers)
+            ->assertUnprocessableEntity()->assertJsonValidationErrors(['author']);
         $this->assertDatabaseHas('posts', ['id' => $ids['post'], 'title' => 'Kept', 'author_id' => $ids['grace']]);
     }
 
@@ -67,22 +68,26 @@ final class AdminRelationScopeQaTest extends ArcanoTestCase
     {
         $ids = $this->seedRows();
         $this->actingAs(new AdminUser('root'));
-        [$browser, $token] = $this->browser('/admin/posts/create');
-        foreach (['0' . $ids['grace'], $ids['grace'] . ' ', $ids['grace'] . '.0', ' ' . $ids['grace'], '1 OR 1=1'] as $i => $crafted) {
-            $browser->post('/admin/posts', ['_token' => $token, 'title' => 'C' . $i, 'author' => $crafted]);
+        [$browser, $headers] = $this->browser();
+        foreach (['0' . $ids['grace'], $ids['grace'] . ' ', $ids['grace'] . '.0', ' ' . $ids['grace'], '1 OR 1=1', $ids['grace'] + 0.0, [$ids['grace']]] as $i => $crafted) {
+            $browser->postJson('/admin/api/resources/posts', ['title' => 'C' . $i, 'author' => $crafted], $headers);
             $this->assertDatabaseMissing('posts', ['author_id' => $ids['grace'], 'title' => 'C' . $i]);
         }
-        $browser->post('/admin/posts', ['_token' => $token, 'title' => 'Raw', 'author' => (string) $ids['ada'], 'author_id' => (string) $ids['grace']]);
+        $browser->postJson('/admin/api/resources/posts', ['title' => 'Raw', 'author' => (string) $ids['ada'], 'author_id' => (string) $ids['grace']], $headers);
         $this->assertDatabaseMissing('posts', ['title' => 'Raw', 'author_id' => $ids['grace']]);
+        $browser->patchJson('/admin/api/resources/posts/' . $ids['mine'], ['author_id' => (string) $ids['grace']], $headers)->assertOk();
+        $this->assertDatabaseHas('posts', ['id' => $ids['mine'], 'author_id' => $ids['ada']]);
     }
 
     public function testTheEditFormOfAnInScopeRelationPreselectsIt(): void
     {
         $ids = $this->seedRows();
         $this->actingAs(new AdminUser('root'));
-        $this->client()->get('/admin/posts/' . $ids['mine'] . '/edit')->assertOk()
-            ->assertSee('value="' . $ids['ada'] . '" selected', false)
-            ->assertDontSee('Grace Secret');
+        $this->client()->getJson('/admin/api/resources/posts/' . $ids['mine'])->assertOk()
+            ->assertJsonPath('data.values.author', (string) $ids['ada'])
+            ->assertJsonPath('data.display.author', 'Ada');
+        $this->client()->getJson('/admin/api/resources/posts/options/author?record=' . $ids['mine'])->assertOk()
+            ->assertExactJson(['data' => [['value' => (string) $ids['ada'], 'label' => 'Ada']]]);
     }
 
     protected function createApplication(): App
@@ -101,12 +106,15 @@ final class AdminRelationScopeQaTest extends ArcanoTestCase
         return $app;
     }
 
-    /** @return array{TestClient, string} */
-    private function browser(string $page): array
+    /** @return array{TestClient, array<string, string>} A client with the session cookie and the CSRF header from meta. */
+    private function browser(): array
     {
-        $response = $this->client()->get($page)->assertOk();
-        preg_match('/name="_token" value="([a-f0-9]{40})"/', $response->body(), $match);
-        return [$this->client()->withCookiesFrom($response), $match[1] ?? ''];
+        $meta = $this->client()->getJson('/admin/api/meta')->assertOk();
+        $header = $meta->json('csrf.header');
+        $token = $meta->json('csrf.token');
+        self::assertIsString($header);
+        self::assertIsString($token);
+        return [$this->client()->withCookiesFrom($meta), [$header => $token]];
     }
 
     /** @return array{ada: int, grace: int, post: int, mine: int} */
