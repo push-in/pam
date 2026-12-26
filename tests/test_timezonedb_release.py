@@ -107,6 +107,27 @@ class TimezonedbReleaseTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("::", result.stdout)
 
+    def test_the_x86_64_release_build_runs_the_check_and_ci_runs_this_test(self) -> None:
+        workflow = (ROOT / ".github/workflows/release-build.yml").read_text(encoding="utf-8")
+        linux = workflow[: workflow.index("\n  build-macos:\n")]
+        step = linux.index("      - name: Check the timezonedb pin\n")
+        # git comes from the job's first step; the check runs before the long build.
+        self.assertLess(linux.index("ca-certificates curl git "), step)
+        self.assertLess(step, linux.index("      - name: Install the C toolchain and the PHP Embed SDK\n"))
+        body = linux[step: linux.index("      - name:", step + 1)]
+        self.assertIn("        if: matrix.variant == 'pgo'\n", body)
+        self.assertIn("          PAM_RELEASE: ${{ inputs.release }}\n", body)
+        # A tag fails on a newer release; a pull request only gets the warning.
+        self.assertIn(
+            '          if test "${PAM_RELEASE}" = true; then\n'
+            "            python3 scripts/check-timezonedb-release.py\n"
+            "          else\n"
+            "            python3 scripts/check-timezonedb-release.py --warn-only\n"
+            "          fi\n",
+            body,
+        )
+        self.assertIn("tests.test_timezonedb_release", (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+
     def test_the_markdown_report_says_how_to_update(self) -> None:
         result = run(
             "--deps-script", self.deps_script(PIN_2026_6),
