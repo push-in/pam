@@ -609,6 +609,8 @@ namespace Pam\Internal {
          * resolve a callable string on every dispatch step. PHP 8.5 names a
          * first-class callable after its method in ob_list_handlers(); 8.4
          * names it Closure::__invoke, so there the string stays.
+         *
+         * @var (\Closure(string): string)|callable-string|null
          */
         private static \Closure|string|null $captureHandler = null;
 

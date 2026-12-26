@@ -19,8 +19,13 @@ Server::createNative(static function (Response $response): Response {
             echo 'level=' . ob_get_level();
             break;
         case '/handlers':
-            // Integrations find the capture buffer by this name (pushinbr/pam-leaf).
+            // Integrations find the capture buffer by this name (pushinbr/pam-leaf),
+            // and so does the runtime when the request resumes after a wait.
             echo implode(',', ob_list_handlers());
+            if (isset($_GET['ms'])) {
+                $wait();
+                echo ';' . implode(',', ob_list_handlers());
+            }
             break;
         case '/flush-all':
             // Response::send() of Symfony and Leaf when PHP_SAPI is not 'cli'.
