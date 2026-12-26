@@ -705,6 +705,66 @@ class ElfHardeningTest(unittest.TestCase):
         self.assertIn('scripts/check-elf-hardening.sh" "${package_root}"', package)
 
 
+@unittest.skipUnless(shutil.which("pkg-config"), "pkg-config is not installed")
+class StaticCurlPkgConfigTest(unittest.TestCase):
+    """The libcurl.pc PHP's configure reads in c/tools/build-static-php.sh (#354).
+
+    A static-only curl lists libcurl.a's dependencies in Libs. libssh2,
+    libldap and liblber have no shared library in the bundle, so the check
+    found them only in a build machine with their -dev packages installed."""
+
+    STATIC_PC = """prefix=/build/prefix
+exec_prefix=${prefix}
+libdir=/build/prefix/lib
+includedir=${prefix}/include
+supported_features="SSL GSS-API Kerberos"
+
+Name: libcurl
+Description: Library to transfer files with ftp, http, etc.
+Version: 7.81.0
+Libs: -L${libdir} -lcurl -lnghttp2 -lssh2 -lpsl -lssl -lcrypto -lgssapi_krb5 -llber -lldap -lz
+Libs.private: -lnghttp2 -lssh2 -lpsl -lssl -lcrypto -lgssapi_krb5 -llber -lldap -lz
+Requires.private: libnghttp2
+Cflags: -I${includedir}
+"""
+
+    def rewrite(self, pc_text: str) -> subprocess.CompletedProcess[str]:
+        script = (ROOT / "c/tools/build-static-php.sh").read_text(encoding="utf-8")
+        start = script.index('sed -i -e "s#^libdir=.*#libdir=$DEV#" -e \'s#^Libs:')
+        end = script.index("exit 1; }", start) + len("exit 1; }")
+        with tempfile.TemporaryDirectory() as work:
+            prefix = Path(work) / "prefix"
+            (prefix / "lib/pkgconfig").mkdir(parents=True)
+            pc = prefix / "lib/pkgconfig/libcurl.pc"
+            pc.write_text(pc_text, encoding="utf-8")
+            env = {**os.environ, "PREFIX": str(prefix), "DEV": f"{work}/dev"}
+            # twice: a kept WORK runs it again on an already rewritten file
+            for _ in range(2):
+                result = subprocess.run(
+                    ["bash", "-c", "set -e\n" + script[start:end]],
+                    env=env, capture_output=True, text=True, check=False,
+                )
+                if result.returncode != 0:
+                    return result
+            self.rewritten = pc.read_text(encoding="utf-8")
+            self.dev = f"{work}/dev"
+            return result
+
+    def test_configure_links_the_bundles_shared_libcurl_alone(self) -> None:
+        result = self.rewrite(self.STATIC_PC)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"libdir={self.dev}\n", self.rewritten)
+        self.assertIn("Libs: -L${libdir} -lcurl\n", self.rewritten)
+        self.assertNotIn(".private:", self.rewritten)
+        # the feature list build-curl-ldap.sh checks stays
+        self.assertIn('supported_features="SSL GSS-API Kerberos"', self.rewritten)
+
+    def test_a_libcurl_pc_it_cannot_reduce_stops_the_build(self) -> None:
+        result = self.rewrite(self.STATIC_PC.replace("Libs: -L", "Libs:  -L").replace("\nLibs:", "\nLibs : "))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libcurl.pc still names more than the shared libcurl", result.stderr)
+
+
 @unittest.skipUnless(shutil.which("dpkg-query"), "dpkg-query is not installed")
 class BundleProvenanceTest(unittest.TestCase):
     """scripts/check-dpkg-provenance.sh against a dpkg database of its own (#354):

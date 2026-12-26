@@ -338,12 +338,20 @@ if ! step_done "$curl_step"; then
 krb5_version=$(sed -n 's/^libkrb5-dev_\([0-9.]*\)-.*/\1/p' "$WORK/debs.txt")
 KRB5_VERSION=$krb5_version SRC_CACHE=$SRC WORK=$WORK/curl PREFIX_DEPS=$PREFIX DEPS_ROOT=$SYSROOT/usr \
     DEPS_LIB=$SYSLIB DEPS_SHARED=$DEV JOBS=$JOBS "$here/build-curl-ldap.sh" static "$PREFIX"
-# configure checks of ext/curl link with pkg-config flags: the bundle's shared
-# libcurl, the same release (the link takes libcurl.a from ARCHIVES).
-sed -i -e "s#^libdir=.*#libdir=$DEV#" -e '/^Requires.private:/d' "$PREFIX/lib/pkgconfig/libcurl.pc"
 rm -rf "$WORK/curl"
 fi
 mark_done "$curl_step"
+# configure checks of ext/curl link with pkg-config flags: the bundle's shared
+# libcurl, the same release (the link takes libcurl.a from ARCHIVES). A
+# static-only curl lists every library libcurl.a needs in Libs; libssh2,
+# libldap and liblber have no shared library in the bundle, so those -l
+# resolved only to the build machine's own -dev packages (setup-php's), and
+# without them "The libcurl check failed". The shared libcurl brings its own
+# dependencies (-rpath-link), so the check needs -lcurl alone.
+sed -i -e "s#^libdir=.*#libdir=$DEV#" -e 's#^Libs:.*#Libs: -L${libdir} -lcurl#' \
+    -e '/^\(Requires\|Libs\)\.private:/d' "$PREFIX/lib/pkgconfig/libcurl.pc"
+[ "$(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" pkg-config --libs libcurl)" = "-L$DEV -lcurl" ] ||
+    { echo "libcurl.pc still names more than the shared libcurl" >&2; exit 1; }
 
 # --- 4. PHP -----------------------------------------------------------------
 PHPSRC=$WORK/php-$PHP_VERSION
