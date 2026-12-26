@@ -175,7 +175,7 @@ function matrix_probes(): array
                 restore_error_handler();
                 return matrix_probe_describe($current);
             },
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'set_exception_handler' => [
             'set' => static fn () => set_exception_handler('matrix_probe_exception_handler'),
@@ -184,69 +184,69 @@ function matrix_probes(): array
                 restore_exception_handler();
                 return matrix_probe_describe($current);
             },
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'error_get_last' => [
             'set' => static fn () => @trigger_error('matrix probe', E_USER_NOTICE),
             'get' => static fn () => (string) (error_get_last()['message'] ?? ''),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'umask' => [
             'set' => static fn () => umask(umask() === 0o077 ? 0o027 : 0o077),
             'get' => static fn () => sprintf('%04o', umask()),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'chdir' => [
             'set' => static fn () => chdir(matrix_probe_dir()),
             'get' => static fn () => (string) getcwd(),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'putenv' => [
             'set' => static fn () => putenv('MATRIX_PROBE_ENV=leaked'),
             'get' => static fn () => (string) getenv('MATRIX_PROBE_ENV'),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         // A fixed seed in one request makes the next requests' mt_rand(),
         // rand(), shuffle(), str_shuffle() and array_rand() predictable.
         'mt_srand' => [
             'set' => static fn () => mt_srand(42),
             'get' => static fn () => matrix_probe_seeded(mt_rand(), 42) ? 'seed 42' : 'random',
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'srand' => [
             'set' => static fn () => srand(7),
             'get' => static fn () => matrix_probe_seeded(rand(), 7) ? 'seed 7' : 'random',
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'libxml_use_internal_errors' => [
             'set' => static fn () => libxml_use_internal_errors(!libxml_use_internal_errors()),
             'get' => static fn () => libxml_use_internal_errors() ? 'internal' : 'raised',
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'libxml_set_external_entity_loader' => [
             'set' => static fn () => libxml_set_external_entity_loader(static fn () => null),
             'get' => static fn () => matrix_probe_describe(libxml_get_external_entity_loader()),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'stream_context_set_default' => [
             'set' => static fn () => stream_context_set_default(['http' => ['user_agent' => 'matrix-probe']]),
             'get' => static fn () => (string) (stream_context_get_options(stream_context_get_default())['http']['user_agent'] ?? ''),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         'stream_wrapper_register' => [
             'set' => static fn () => stream_wrapper_register('matrixprobe', MatrixProbeWrapper::class),
             'get' => static fn () => in_array('matrixprobe', stream_get_wrappers(), true) ? 'registered' : 'none',
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1242',
         ],
         'stream_wrapper_unregister' => [
             'set' => static fn () => stream_wrapper_unregister('glob'),
             'get' => static fn () => in_array('glob', stream_get_wrappers(), true) ? 'glob' : 'no glob',
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1242',
         ],
         'stream_filter_register' => [
             'set' => static fn () => stream_filter_register('matrixprobe.*', MatrixProbeFilter::class),
             'get' => static fn () => in_array('matrixprobe.*', stream_get_filters(), true) ? 'registered' : 'none',
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1242',
         ],
         'bcscale' => [
             'set' => static fn () => bcscale(bcscale() === 7 ? 3 : 7),
@@ -258,7 +258,7 @@ function matrix_probes(): array
             'set' => static fn () => pcntl_signal(SIGWINCH, 'matrix_probe_signal'),
             'get' => static fn () => matrix_probe_describe(pcntl_signal_get_handler(SIGWINCH)),
             'requires' => 'pcntl',
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1242',
         ],
         // libc's text domain: PHP never restores it.
         'textdomain' => [
@@ -323,7 +323,7 @@ function matrix_probes(): array
                 touch("$dir/header_register_callback.registered");
             },
             'get' => static fn () => matrix_probe_held('header_register_callback'),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
         // Runs when its request ends under php -S. A function that only runs
         // when the worker exits keeps what it captured, and every request that
@@ -335,7 +335,7 @@ function matrix_probes(): array
                 touch("$dir/register_shutdown_function.registered");
             },
             'get' => static fn () => matrix_probe_held('register_shutdown_function'),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1242',
         ],
 
         // HTTP state of the request itself.
@@ -375,7 +375,7 @@ function matrix_probes(): array
                 $_ENV['MATRIX_PROBE'] = 'leaked';
             },
             'get' => static fn () => (string) ($_ENV['MATRIX_PROBE'] ?? ''),
-            'expect' => 'defect #1233',
+            'expect' => 'defect #1241',
         ],
 
         // Live with the worker by design (FrankenPHP worker mode, Octane).
