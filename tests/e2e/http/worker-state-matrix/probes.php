@@ -41,6 +41,54 @@ final class MatrixProbeFilter extends php_user_filter
 {
 }
 
+/*
+ * The XML extensions open remote documents with libxml_set_streams_context()'s
+ * context, and a stream wrapper sees it as $context: this one serves a
+ * document whose text is the context's HTTP user agent.
+ */
+final class MatrixProbeXmlSource
+{
+    /** @var resource|null */
+    public $context;
+    private string $document = '';
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool
+    {
+        $options = is_resource($this->context) ? stream_context_get_options($this->context) : [];
+        $agent = $options['http']['user_agent'] ?? 'none';
+        $this->document = '<agent>' . htmlspecialchars((string) $agent, ENT_XML1) . '</agent>';
+        return true;
+    }
+
+    public function stream_read(int $count): string
+    {
+        $chunk = substr($this->document, 0, $count);
+        $this->document = (string) substr($this->document, $count);
+        return $chunk;
+    }
+
+    public function stream_eof(): bool
+    {
+        return $this->document === '';
+    }
+
+    /** @return array<string, int> */
+    public function stream_stat(): array
+    {
+        return [];
+    }
+
+    /** @return array<string, int> */
+    public function url_stat(string $path, int $flags): array
+    {
+        return ['mode' => 0o100644];
+    }
+}
+
+if (!in_array('matrixxml', stream_get_wrappers(), true)) {
+    stream_wrapper_register('matrixxml', MatrixProbeXmlSource::class);
+}
+
 final class MatrixProbeReleased
 {
     public function __construct(private readonly string $marker)
@@ -227,6 +275,15 @@ function matrix_probes(): array
             'set' => static fn () => libxml_set_external_entity_loader(static fn () => null),
             'get' => static fn () => matrix_probe_describe(libxml_get_external_entity_loader()),
             'expect' => 'clean',
+        ],
+        'libxml_set_streams_context' => [
+            'set' => static fn () => libxml_set_streams_context(stream_context_create(['http' => ['user_agent' => 'matrix-probe']])),
+            'get' => static function (): string {
+                $document = simplexml_load_file('matrixxml://agent');
+                return $document === false ? 'unreadable' : (string) $document;
+            },
+            'expect' => 'clean',
+            'requires' => 'simplexml',
         ],
         'stream_context_set_default' => [
             'set' => static fn () => stream_context_set_default(['http' => ['user_agent' => 'matrix-probe']]),

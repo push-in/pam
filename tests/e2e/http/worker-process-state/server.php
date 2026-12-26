@@ -6,6 +6,65 @@ use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Http\Server;
 
+// What the XML extensions read remote documents with: a stream wrapper sees
+// libxml_set_streams_context()'s context as $context, and this one serves a
+// document whose text is that context's HTTP user agent.
+final class XmlAgentSource
+{
+    /** @var resource|null */
+    public $context;
+    private string $document = '';
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool
+    {
+        $agent = is_resource($this->context) ? stream_context_get_options($this->context)['http']['user_agent'] ?? 'none' : 'none';
+        $this->document = '<agent>' . htmlspecialchars((string) $agent, ENT_XML1) . '</agent>';
+        return true;
+    }
+
+    public function stream_read(int $count): string
+    {
+        $chunk = substr($this->document, 0, $count);
+        $this->document = (string) substr($this->document, $count);
+        return $chunk;
+    }
+
+    public function stream_eof(): bool
+    {
+        return $this->document === '';
+    }
+
+    /** @return array<string, int> */
+    public function stream_stat(): array
+    {
+        return [];
+    }
+
+    /** @return array<string, int> */
+    public function url_stat(string $path, int $flags): array
+    {
+        return ['mode' => 0o100644];
+    }
+}
+
+// An error handler whose destructor changes the state again: it runs when
+// the end of the request releases the handler, after the restore.
+final class ChangingErrorHandler
+{
+    public function __invoke(): bool
+    {
+        return true;
+    }
+
+    public function __destruct()
+    {
+        putenv('WORKER_REQUEST_ENV=destructor');
+        set_error_handler(static fn (): bool => true);
+    }
+}
+
+stream_wrapper_register('xmlagent', XmlAgentSource::class);
+
 // Process state a request changes ends with it, back to what the bootstrap
 // left (push-in/pam-team#1241). What the bootstrap set stays: a Dotenv
 // PutenvAdapter's variables, a framework's error handler.
@@ -28,6 +87,7 @@ $state = static fn (): array => [
     'umask' => umask(),
     'libxml_errors' => count(libxml_get_errors()),
     'internal_errors' => libxml_use_internal_errors(),
+    'xml_agent' => (string) simplexml_load_file('xmlagent://document'),
 ];
 $boot = $state();
 if ($bootDirectory === $otherDirectory) {
@@ -58,6 +118,7 @@ $change = static function () use ($otherDirectory): void {
     umask(0o077);
     set_error_handler(static fn (): bool => true);
     simplexml_load_string('<not-closed>');
+    libxml_set_streams_context(stream_context_create(['http' => ['user_agent' => 'request']]));
 };
 $show = static fn (Response $response): Response => $response->json([
     'boot' => $state() === $boot,
@@ -75,6 +136,9 @@ Server::create(static function (Request $request, Response $response) use ($show
             // change the state, then stay suspended while other requests run
             $change();
             \Pam\Async\delay((int) $request->getQuery('ms', '500') / 1000);
+            return $show($response);
+        case '/destructor':
+            set_error_handler(new ChangingErrorHandler());
             return $show($response);
         case '/seed':
             mt_srand(42);
