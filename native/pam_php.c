@@ -1370,8 +1370,8 @@ static void pam_wrap_mb_setters(void)
  * holds (push-in/pam-team#1241): the engine's error and exception handlers,
  * the last error, the umask and environment ext/standard's request shutdown
  * puts back, the working directory, the mt_srand()/srand() seed ext/random
- * forgets at request start, ext/libxml's error mode, error list and entity
- * loader, the default stream context and the SAPI's header callback, which
+ * forgets at request start, ext/libxml's error mode, error list, entity
+ * loader and stream context, the default stream context and the SAPI's header callback, which
  * belong to the request. As with the mbstring setters, the functions that
  * change them are wrapped, so that only a PHP call that changes one pays for
  * its restore.
@@ -1409,6 +1409,7 @@ static struct {
     {ZEND_STRL("srand"), PAM_PROC_MT_RAND, false, NULL, NULL},
     {ZEND_STRL("libxml_use_internal_errors"), PAM_PROC_LIBXML, true, NULL, NULL},
     {ZEND_STRL("libxml_set_external_entity_loader"), PAM_PROC_LIBXML, false, NULL, NULL},
+    {ZEND_STRL("libxml_set_streams_context"), PAM_PROC_LIBXML, false, NULL, NULL},
     /* the handle it returns is the only way to change the default context's options and notifier */
     {ZEND_STRL("stream_context_get_default"), PAM_PROC_STREAM_CONTEXT, false, NULL, NULL},
     {ZEND_STRL("stream_context_set_default"), PAM_PROC_STREAM_CONTEXT, false, NULL, NULL},
@@ -2405,7 +2406,15 @@ typedef struct pam_handlers_baseline {
 
 static pam_handlers_baseline pam_error_handlers_baseline; /* zeroed: IS_UNDEF, no stack */
 static pam_handlers_baseline pam_exception_handlers_baseline;
-static zend_string *pam_last_error_before = NULL; /* compared by address only */
+static zend_string *pam_last_error_before = NULL; /* held, so that a new message cannot take its address */
+
+static void pam_last_error_forget(void)
+{
+    if (pam_last_error_before != NULL) {
+        zend_string_release(pam_last_error_before);
+        pam_last_error_before = NULL;
+    }
+}
 static mode_t pam_umask_baseline = 0;
 static char *pam_cwd_baseline = NULL;      /* persistent; NULL: getcwd() failed at boot */
 static HashTable *pam_env_baseline = NULL; /* putenv() key -> its getenv() value at boot (IS_NULL: unset) */
@@ -2414,6 +2423,20 @@ static zend_function *pam_libxml_clear_errors = NULL;
 static zend_function *pam_libxml_set_loader = NULL;
 static bool pam_libxml_internal_baseline = false;
 static zval pam_libxml_loader_baseline;
+/*
+ * ext/libxml's globals, reached through its module entry like ext/date's: its
+ * header needs libxml2's, and libphp may come without libxml. The layout is
+ * the same from PHP 8.1 to 8.6; the module's globals size checks it.
+ */
+typedef struct {
+    zval stream_context; /* libxml_set_streams_context(): what remote loads of the XML extensions use */
+    smart_str error_buffer;
+    zend_llist *error_list;
+    zend_fcall_info_cache entity_loader_callback;
+    bool entity_loader_disabled;
+} pam_libxml_globals;
+static pam_libxml_globals *pam_libxml_globals_ptr = NULL;
+static zval pam_libxml_context_baseline; /* IS_UNDEF: none at boot */
 static zval pam_stream_context_baseline; /* the default context's options at boot; IS_UNDEF: none */
 static zval pam_header_callback_baseline;
 
@@ -2613,6 +2636,13 @@ static void pam_proc_capture_baseline(void)
         zval_ptr_dtor(&internal);
         pam_proc_call(get_loader, 0, NULL, &pam_libxml_loader_baseline);
     }
+    ZVAL_UNDEF(&pam_libxml_context_baseline);
+    pam_libxml_globals_ptr = pam_libxml_internal_errors != NULL
+        ? pam_module_globals(ZEND_STRL("libxml"), sizeof(pam_libxml_globals))
+        : NULL;
+    if (pam_libxml_globals_ptr != NULL && Z_TYPE(pam_libxml_globals_ptr->stream_context) == IS_RESOURCE) {
+        ZVAL_COPY(&pam_libxml_context_baseline, &pam_libxml_globals_ptr->stream_context);
+    }
 
     php_stream_context *context = FG(default_context);
     if (context != NULL && Z_TYPE(context->options) == IS_ARRAY && zend_hash_num_elements(Z_ARRVAL(context->options)) != 0) {
@@ -2638,12 +2668,13 @@ static void pam_proc_discard(void)
         pam_env_baseline = NULL;
     }
     pam_libxml_internal_errors = NULL;
-    zval *values[] = {&pam_libxml_loader_baseline, &pam_stream_context_baseline, &pam_header_callback_baseline};
+    pam_libxml_globals_ptr = NULL;
+    zval *values[] = {&pam_libxml_loader_baseline, &pam_libxml_context_baseline, &pam_stream_context_baseline, &pam_header_callback_baseline};
     for (size_t index = 0; index < sizeof values / sizeof values[0]; index++) {
         zval_ptr_dtor(values[index]);
         ZVAL_UNDEF(values[index]);
     }
-    pam_last_error_before = NULL;
+    pam_last_error_forget();
     pam_proc_set_calls = 0;
 }
 
@@ -2715,7 +2746,20 @@ static bool pam_libxml_restore(void)
     } else {
         ZVAL_COPY_VALUE(&loader, &pam_libxml_loader_baseline);
     }
-    return pam_proc_call(pam_libxml_set_loader, 1, &loader, NULL) && restored;
+    restored = pam_proc_call(pam_libxml_set_loader, 1, &loader, NULL) && restored;
+    /* What php_libxml_switch_context() does; ext/libxml's request shutdown only forgets it. */
+    if (pam_libxml_globals_ptr == NULL) {
+        return restored; /* a globals layout this build does not know */
+    }
+    zval previous;
+    ZVAL_COPY_VALUE(&previous, &pam_libxml_globals_ptr->stream_context);
+    if (Z_ISUNDEF(pam_libxml_context_baseline)) {
+        ZVAL_UNDEF(&pam_libxml_globals_ptr->stream_context);
+    } else {
+        ZVAL_COPY(&pam_libxml_globals_ptr->stream_context, &pam_libxml_context_baseline);
+    }
+    zval_ptr_dtor(&previous);
+    return restored;
 }
 
 /* What the request shutdown of PHP-FPM would undo, back to the value at the worker's first request. */
@@ -2850,7 +2894,8 @@ static void pam_state_call_begin(void)
     BG(locale_changed) = 0;
     pam_mb_set_calls = 0;
     pam_proc_set_calls = 0;
-    pam_last_error_before = PG(last_error_message);
+    pam_last_error_forget();
+    pam_last_error_before = PG(last_error_message) != NULL ? zend_string_copy(PG(last_error_message)) : NULL;
     if (pam_mb_internal_encoding != NULL && !pam_engine_bailed_out) {
         pam_mb_before = pam_mb_known != NULL && pam_mb_known_entries == pam_php_entries
             ? zend_string_copy(pam_mb_known)
@@ -2898,7 +2943,7 @@ static void pam_state_call_end(bool track, HashTable **changed, const char *requ
         pam_ini_attribute(changed, request_id, request_id_length, PAM_STATE_PROC + PAM_PROC_LIBXML);
     }
     pam_proc_set_calls = 0;
-    pam_last_error_before = NULL;
+    pam_last_error_forget();
 
     if (pam_mb_internal_encoding != NULL && !pam_engine_bailed_out) {
         zend_string *now = pam_mb_encoding();
@@ -3160,11 +3205,8 @@ static void pam_ini_restore_or_retry(zend_ulong key)
     }
 }
 
-void pam_php_end_http(const char *request_id, size_t request_id_length)
+static void pam_ini_end_request(const char *request_id, size_t request_id_length)
 {
-    if (!pam_initialized || pam_ini_requests == NULL) {
-        return;
-    }
     if (zend_hash_num_elements(pam_ini_pending) != 0 && !pam_engine_bailed_out) {
         zend_ulong key;
         ZEND_HASH_FOREACH_NUM_KEY(pam_ini_pending, key) {
@@ -3202,6 +3244,33 @@ void pam_php_end_http(const char *request_id, size_t request_id_length)
         }
     }
     zend_hash_str_del(pam_ini_requests, request_id, request_id_length);
+}
+
+void pam_php_end_http(const char *request_id, size_t request_id_length)
+{
+    if (!pam_initialized || pam_ini_requests == NULL) {
+        return;
+    }
+    /* A request can end inside the PHP call of another, whose changes these are not. */
+    uint32_t outer = pam_proc_set_calls;
+    pam_proc_set_calls = 0;
+    pam_ini_end_request(request_id, request_id_length);
+    /*
+     * Releasing the request's handlers runs their destructors, which can
+     * change a state again (putenv(), set_error_handler()): put it back too,
+     * unless a running request changed it as well and restores it at its end.
+     */
+    for (int round = 0; round < 3 && pam_proc_set_calls != 0 && !pam_engine_bailed_out; round++) {
+        uint32_t again = pam_proc_set_calls;
+        pam_proc_set_calls = 0;
+        for (int state = 0; state < PAM_PROC_STATES; state++) {
+            zend_ulong key = PAM_STATE_PROC + state;
+            if ((again & (1u << state)) != 0 && zend_hash_index_find(pam_ini_owners, key) == NULL) {
+                pam_ini_restore_or_retry(key);
+            }
+        }
+    }
+    pam_proc_set_calls = outer;
 }
 
 static void pam_ini_discard(void)

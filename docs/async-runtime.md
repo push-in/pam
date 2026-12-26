@@ -192,8 +192,10 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
 - a semente de `mt_srand()`/`srand()`: o próximo `mt_rand()`, `rand()`,
   `shuffle()`, `str_shuffle()` ou `array_rand()` sorteia uma semente nova, então
   uma semente fixa numa requisição não deixa as seguintes previsíveis;
-- o modo de `libxml_use_internal_errors()`, a lista de erros do libxml e o
-  loader de `libxml_set_external_entity_loader()`;
+- o modo de `libxml_use_internal_errors()`, a lista de erros do libxml, o
+  loader de `libxml_set_external_entity_loader()` e o contexto de
+  `libxml_set_streams_context()`, que o SimpleXML, o DOM, o XMLReader e o XSL
+  usam para abrir documentos remotos;
 - o contexto padrão de `stream_context_set_default()` (ou alterado pelo
   `stream_context_get_default()`): um `verify_peer` desligado ou um proxy não
   valem para o `file_get_contents()` da requisição seguinte;
@@ -204,7 +206,14 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
 O que o script de bootstrap deixou continua valendo: as variáveis que ele pôs com
 `putenv()` (o `PutenvAdapter` do Dotenv, por exemplo), o handler de erros do
 framework, o `libxml_use_internal_errors(true)`. Só a requisição que chamou uma
-dessas funções paga a restauração dela.
+dessas funções paga a restauração dela. O destrutor de um handler da requisição
+roda quando o fim dela solta o handler; o que ele mudar nesses estados também
+volta.
+
+Uma mudança que não passa por essas funções não volta: as opções que uma
+requisição põe com `stream_context_set_option()` num contexto que o bootstrap
+guardou (um `stream_context_get_default()` numa propriedade estática, por
+exemplo) ficam no contexto.
 
 Persiste, por desenho, como no modo worker do FrankenPHP e no Laravel Octane: as
 variáveis globais, as propriedades estáticas, as constantes de `define()`, as
