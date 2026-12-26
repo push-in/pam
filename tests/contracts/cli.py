@@ -537,6 +537,30 @@ int stat(const char *path, struct stat *info)
 
 
 @test
+def composer_preload_lookup_looks_into_a_directory_as_stat_does(context):
+    """The upward lookup opens each directory only to stat it and look into
+    it (#1218): a directory we may search but not list still passes, a
+    composer.json that is not a regular file is still skipped without being
+    opened, and one that is a symlink to our own file is still read."""
+    root = _planted_autoload_tree(context, "lookup-search-only")
+    os.chmod(os.path.join(root, "scratch"), 0o311)
+    context.defer(lambda: os.chmod(os.path.join(root, "scratch"), 0o755))
+    eq(_preloads(root), True, "directory above the composer.json searchable but not readable")
+
+    root = _planted_autoload_tree(context, "lookup-fifo")
+    os.mkfifo(os.path.join(root, "scratch", "composer.json"), 0o644)
+    eq(_preloads(root), True, "FIFO named composer.json beside the script, skipped")
+
+    root = _planted_autoload_tree(context, "lookup-symlink")
+    os.rename(os.path.join(root, "composer.json"), os.path.join(root, "composer.real.json"))
+    os.symlink("composer.real.json", os.path.join(root, "composer.json"))
+    eq(_preloads(root), True, "composer.json symlink to our own file")
+    os.chmod(os.path.join(root, "composer.real.json"), 0o666)
+    eq(_preloads(root, refused=("", "composer.json", "is writable by other users")), False,
+       "composer.json symlink to an other-writable file")
+
+
+@test
 def composer_preload_skips_an_autoload_owned_by_another_user(context):
     """Owners and groups other than ours, faked with an LD_PRELOAD stat() and
     fstat() shim: changing them for real needs root (#1132)."""

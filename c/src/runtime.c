@@ -384,6 +384,19 @@ static void report_stopped_walk(const char *directory, const struct stat *info)
 }
 
 /*
+ * A directory of the upward composer.json lookup, opened only to stat it and
+ * to look into it: like stat(), it needs search permission on the path, not
+ * read permission on the directory.
+ */
+#if defined(O_PATH)
+#define PAMC_DIRECTORY_LOOKUP (O_PATH | O_DIRECTORY | O_CLOEXEC)
+#elif defined(O_SEARCH)
+#define PAMC_DIRECTORY_LOOKUP (O_SEARCH | O_DIRECTORY | O_CLOEXEC)
+#else
+#define PAMC_DIRECTORY_LOOKUP (O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+#endif
+
+/*
  * The autoload file and every directory above it pass pamc_trusted_path(),
  * followed through symlinks, up to the first one that holds the project
  * `directory` as well: whoever can rename that one or its parents swaps the
@@ -448,25 +461,35 @@ static bool find_composer_autoload(const char *script, char *autoload, size_t si
         *slash = '\0';
     }
     for (;;) {
-        if (stat(directory[0] == '\0' ? "/" : directory, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        /* The composer.json read is the one checked, in the directory checked: the same descriptors */
+        int level = openat(AT_FDCWD, directory[0] == '\0' ? "/" : directory, PAMC_DIRECTORY_LOOKUP);
+        if (level < 0) {
             return false;
         }
-        if (!pamc_trusted_path(directory, &info, true)) {
-            if (report) {
+        bool examined = fstat(level, &info) == 0;
+        if (!examined || !pamc_trusted_path(directory, &info, true)) {
+            if (examined && report) {
                 report_stopped_walk(directory, &info);
             }
+            close(level);
             return false;
         }
-        char manifest[PATH_MAX];
-        snprintf(manifest, sizeof manifest, "%s/composer.json", directory[0] == '\0' ? "" : directory);
-        if (is_file(manifest)) {
+        struct stat manifest_info;
+        bool manifest_found = fstatat(level, "composer.json", &manifest_info, 0) == 0 && S_ISREG(manifest_info.st_mode);
+        int manifest_descriptor = manifest_found ? openat(level, "composer.json", O_RDONLY | O_CLOEXEC) : -1;
+        close(level);
+        if (manifest_found) {
+            char manifest[PATH_MAX];
             char vendor[PATH_MAX] = "vendor";
-            /* The composer.json read is the one checked: the same descriptor */
-            FILE *file = fopen(manifest, "rb");
+            snprintf(manifest, sizeof manifest, "%s/composer.json", directory[0] == '\0' ? "" : directory);
+            FILE *file = manifest_descriptor < 0 ? NULL : fdopen(manifest_descriptor, "rb");
             if (file == NULL) {
+                if (manifest_descriptor >= 0) {
+                    close(manifest_descriptor);
+                }
                 return false;
             }
-            bool examined = fstat(fileno(file), &info) == 0;
+            examined = fstat(fileno(file), &info) == 0;
             if (!examined || !pamc_trusted_path(manifest, &info, true)) {
                 if (examined && report) {
                     report_untrusted(directory, manifest, &info);
