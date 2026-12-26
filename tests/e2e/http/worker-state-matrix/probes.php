@@ -285,12 +285,12 @@ function matrix_probes(): array
         'mb_detect_order' => [
             'set' => static fn () => mb_detect_order(['ISO-8859-1', 'UTF-8']),
             'get' => static fn () => implode(',', mb_detect_order()),
-            'expect' => 'defect #1223',
+            'expect' => 'clean',
         ],
         'mb_regex_encoding' => [
             'set' => static fn () => mb_regex_encoding(mb_regex_encoding() === 'EUC-JP' ? 'UTF-8' : 'EUC-JP'),
             'get' => static fn () => (string) mb_regex_encoding(),
-            'expect' => 'defect #1223',
+            'expect' => 'clean',
         ],
         // PHP does not reset the default mbregex options between requests.
         'mb_regex_set_options' => [
@@ -301,12 +301,12 @@ function matrix_probes(): array
         'mb_substitute_character' => [
             'set' => static fn () => mb_substitute_character('none'),
             'get' => static fn () => (string) mb_substitute_character(),
-            'expect' => 'defect #1223',
+            'expect' => 'clean',
         ],
         'mb_http_output' => [
             'set' => static fn () => mb_http_output(mb_http_output() === 'ISO-8859-1' ? 'UTF-8' : 'ISO-8859-1'),
             'get' => static fn () => (string) mb_http_output(),
-            'expect' => 'defect #1223',
+            'expect' => 'clean',
         ],
         'ob_start' => [
             'set' => static fn () => ob_start(),
