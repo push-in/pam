@@ -1002,6 +1002,15 @@ static void pam_ini_defaults(HashTable *configuration_hash)
     /* No X-Powered-By version banner unless php.ini asks for it (audit B4). */
     ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
     zend_hash_str_update(configuration_hash, "expose_php", sizeof("expose_php") - 1, &value);
+    /* error_reporting=E_ALL, PHP's own default, as a value: PHP 8.6 starts
+     * every Fiber with the INI value, which is 0 when no php.ini sets one,
+     * so warnings in requests (each runs in a Fiber) were silenced (#54). */
+    {
+        char level[16];
+        int length = snprintf(level, sizeof level, "%d", E_ALL);
+        ZVAL_NEW_STR(&value, zend_string_init(level, (size_t) length, 1));
+        zend_hash_str_update(configuration_hash, "error_reporting", sizeof("error_reporting") - 1, &value);
+    }
     if (pam_default_extension_dir != NULL) {
         ZVAL_NEW_STR(&value, zend_string_init(pam_default_extension_dir, strlen(pam_default_extension_dir), 1));
         zend_hash_str_update(configuration_hash, "extension_dir", sizeof("extension_dir") - 1, &value);
