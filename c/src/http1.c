@@ -1002,15 +1002,6 @@ static void connection_readable_events(connection *c, uint32_t events_hint)
 
 /* ---- parsing ---- */
 
-static void lowercase(char *text, size_t length)
-{
-    for (size_t i = 0; i < length; i++) {
-        if (text[i] >= 'A' && text[i] <= 'Z') {
-            text[i] = (char) (text[i] + 32);
-        }
-    }
-}
-
 /* A bare LF in [from, to) of a head (a LF not preceded by CR). */
 static bool bare_lf(const char *head, size_t from, size_t to)
 {
@@ -1463,10 +1454,9 @@ static void connection_try_parse(connection *c)
                 break;
             }
             size_t name_length = (size_t) (colon - p);
-            for (size_t i = 0; i < name_length && !bad; i++) {
-                bad = !http1_token_char((unsigned char) p[i]);
-            }
-            if (bad) {
+            /* a bad value on the previous line ends the scan here, with 400 */
+            if (bad || !http1_token_lower(p, name_length)) {
+                bad = true;
                 break;
             }
             if (header_count >= HYPER_MAX_HEADERS) {
@@ -1482,12 +1472,10 @@ static void connection_try_parse(connection *c)
             while (value_end > value && (value_end[-1] == ' ' || value_end[-1] == '\t')) {
                 value_end--;
             }
-            for (char *v = value; v < value_end && !bad; v++) {
-                /* CTLs (NUL, bare CR, ...) and DEL are invalid in a field value */
-                unsigned char ch = (unsigned char) *v;
-                bad = (ch < 0x20 && ch != '\t') || ch == 0x7f;
+            /* CTLs (NUL, bare CR, ...) and DEL are invalid in a field value */
+            if (!http1_field_value_ok(value, (size_t) (value_end - value))) {
+                bad = true;
             }
-            lowercase(p, name_length);
             pamc_header_view *h = &c->headers[header_count++];
             *h = (pamc_header_view) {p, name_length, value, (size_t) (value_end - value)};
             if (name_length == 14 && memcmp(p, "content-length", 14) == 0 && !has_te) {

@@ -15,8 +15,10 @@
  *     parameter survives, however its name is encoded; the path and the other
  *     parameters come out unchanged; raw and drop modes are exact;
  *   - http1scan (http1_scan.h): the head scans of the HTTP/1 parser return
- *     exactly what memmem() and strchr() return, on head-like and random
- *     bytes, whole and in sub-ranges.
+ *     exactly what memmem() and strchr() return, and the field value and
+ *     name checks exactly what byte-by-byte loops return (with the same
+ *     lowered name), on head-like, field-like and random bytes, whole and in
+ *     sub-ranges.
  * Prints "PASS <target> iterations=N ..." or "FAIL ..." and exits non-zero.
  */
 #define _GNU_SOURCE
@@ -731,7 +733,7 @@ static void fuzz_redact_one(unsigned long long i)
     free(target.data);
 }
 
-/* ---- http1scan: the head scans of http1.c against memmem()/strchr() ---- */
+/* ---- http1scan: the head scans of http1.c against memmem()/strchr() and byte loops ---- */
 
 static const char *const head_lines[] = {
     "GET /a?b=1 HTTP/1.1", "host: x", "Cookie: a=1; b=2", "user-agent: fuzz", "accept: */*",
@@ -744,10 +746,39 @@ static void fuzz_http1scan_one(unsigned long long i)
         for (int ch = 0; ch < 256; ch++) {
             bool reference = ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
             CHECK(http1_token_char((unsigned char) ch) == reference, "token_char(0x%02x)", ch);
+            bool byte_reference = !((ch < 0x20 && ch != '\t') || ch == 0x7f);
+            CHECK(http1_field_byte_ok((unsigned char) ch) == byte_reference, "field_byte_ok(0x%02x)", ch);
+        }
+        /* every byte value at every position of a value made of one valid
+         * background byte, with the boundary bytes of the word tests around it */
+        static const unsigned char backgrounds[] = {'a', 0x20, 0x21, 0x7e, 0x80, 0xff, '\t'};
+        for (size_t g = 0; g < sizeof backgrounds; g++) {
+            for (size_t length = 1; length <= 24; length++) {
+                for (size_t at = 0; at < length; at++) {
+                    for (int ch = 0; ch < 256; ch++) {
+                        char *value = malloc(length);
+                        memset(value, backgrounds[g], length);
+                        value[at] = (char) ch;
+                        bool reference = !((ch < 0x20 && ch != '\t') || ch == 0x7f);
+                        CHECK(http1_field_value_ok(value, length) == reference,
+                              "field_value_ok(0x%02x at %zu of %zu on 0x%02x)", ch, at, length, backgrounds[g]);
+                        free(value);
+                    }
+                }
+            }
         }
     }
     buf b = {0};
-    if (chance(50)) {
+    unsigned kind = (unsigned) below(3);
+    if (kind == 2) {
+        /* a field value or name: printable, sometimes a HTAB, rarely a CTL, DEL or high byte */
+        size_t length = below(chance(20) ? 300 : 40);
+        for (size_t k = 0; k < length; k++) {
+            unsigned roll = (unsigned) below(1000);
+            putc_(&b, roll < 30 ? '\t' : roll < 33 ? (char) below(0x20) : roll < 35 ? (char) 0x7f
+                     : roll < 40 ? (char) (0x80 + below(0x80)) : (char) (0x20 + below(0x5f)));
+        }
+    } else if (kind == 1) {
         /* a head-like input: lines with CRLF, bare LF, bare CR or nothing between them */
         size_t lines = below(40);
         for (size_t l = 0; l < lines; l++) {
@@ -785,6 +816,30 @@ static void fuzz_http1scan_one(unsigned long long i)
         } else {
             rejected++;
         }
+        /* the field value check and the name check against byte-by-byte loops */
+        bool value_reference = true;
+        for (size_t k = 0; k < n && value_reference; k++) {
+            unsigned char ch = (unsigned char) in[k];
+            value_reference = !((ch < 0x20 && ch != '\t') || ch == 0x7f);
+        }
+        CHECK(http1_field_value_ok(in, n) == value_reference, "field_value_ok != reference %d (length %zu)",
+              value_reference, n);
+        bool token_reference = true;
+        for (size_t k = 0; k < n && token_reference; k++) {
+            unsigned char ch = (unsigned char) in[k];
+            token_reference = ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
+        }
+        char *lowered = exact_copy(in, n);
+        CHECK(http1_token_lower(lowered, n) == token_reference, "token_lower != reference %d (length %zu)",
+              token_reference, n);
+        if (token_reference) {
+            for (size_t k = 0; k < n; k++) {
+                char expected = in[k] >= 'A' && in[k] <= 'Z' ? (char) (in[k] + 32) : in[k];
+                CHECK(lowered[k] == expected, "token_lower byte %zu: 0x%02x, expected 0x%02x", k,
+                      (unsigned char) lowered[k], (unsigned char) expected);
+            }
+        }
+        free(lowered);
         free(in);
     }
     free(b.data);
