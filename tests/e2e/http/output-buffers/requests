@@ -3,6 +3,16 @@ GET /level
 status 200
 body level=1
 
+# The capture buffer keeps the handler name integrations look for
+# (pushinbr/pam-leaf 0.1.0 compares against it), also after a wait.
+GET /capture-name
+status 200
+body capture=Pam\Internal\Runtime::captureOutput
+
+GET /capture-name?ms=20
+status 200
+body capture=Pam\Internal\Runtime::captureOutput;after=Pam\Internal\Runtime::captureOutput
+
 # Output flushed below the runtime's capture buffer reaches the client, as
 # under PHP-FPM: Symfony and Leaf Response::send() close buffers down to 0.
 GET /flush-all?mode=flush

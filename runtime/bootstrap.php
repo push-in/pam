@@ -592,29 +592,28 @@ namespace Pam\Internal {
         }
     }
 
-    /**
-     * @internal The output handler of a dispatch step's capture buffer: PHP's
-     * default handler, under a name the runtime can find in the output stack
-     * after the application closed buffers. One instance is reused, so
-     * ob_start() does not resolve a callable string on every dispatch step.
-     */
-    final class CaptureOutputHandler
-    {
-        public function __invoke(string $buffer): string
-        {
-            return $buffer;
-        }
-    }
-
     final class Runtime
     {
         /** How many waits of a cancelled request's cleanup are cancelled before it is dropped. */
         private const CANCEL_ATTEMPTS = 64;
 
-        /** The name ob_list_handlers() gives the capture buffer's handler. */
-        private const CAPTURE_HANDLER = 'Pam\\Internal\\CaptureOutputHandler::__invoke';
+        /**
+         * The output handler of the buffer that captures a dispatch step's
+         * output, and the name ob_list_handlers() gives it. Integrations that
+         * close buffers on their own compare against this name (pam-leaf's
+         * Worker::PAM_CAPTURE), so it must not change.
+         */
+        private const CAPTURE_HANDLER = 'Pam\\Internal\\Runtime::captureOutput';
 
-        private static ?CaptureOutputHandler $captureHandler = null;
+        /**
+         * The capture handler passed to ob_start(), resolved once. On PHP 8.5+
+         * a first-class callable keeps the method's name in ob_list_handlers();
+         * on 8.4 it would be listed as "Closure::__invoke", like any closure
+         * of the application, so the string is kept there.
+         *
+         * @var (\Closure(string): string)|string|null
+         */
+        private static \Closure|string|null $captureHandler = null;
 
         /** @var array<string, array<string, callable>> */
         private static array $routes = [];
@@ -1616,6 +1615,16 @@ namespace Pam\Internal {
             return $serialized;
         }
 
+        /**
+         * @internal The output handler of a dispatch step's capture buffer:
+         * PHP's default handler, under a name the runtime can find in the
+         * output stack after the application closed buffers.
+         */
+        public static function captureOutput(string $buffer): string
+        {
+            return $buffer;
+        }
+
         private static function advanceHttpDispatch(
             PendingHttpDispatch $dispatch,
             ?\Throwable $interruption = null,
@@ -1633,7 +1642,9 @@ namespace Pam\Internal {
             self::$nativeOutput ??= function_exists('pam_native_output_park');
             $outputLevel = $dispatch->outputBufferBaseLevel ?? ob_get_level();
             if ($dispatch->outputBufferBaseLevel === null) {
-                ob_start(self::$captureHandler ??= new CaptureOutputHandler());
+                ob_start(self::$captureHandler ??= PHP_VERSION_ID >= 80500
+                    ? self::captureOutput(...)
+                    : self::CAPTURE_HANDLER);
                 if ($dispatch->outputParked) {
                     pam_native_output_unpark($dispatch->requestId);
                     $dispatch->outputParked = false;

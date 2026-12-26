@@ -18,6 +18,15 @@ Server::createNative(static function (Response $response): Response {
         case '/level':
             echo 'level=' . ob_get_level();
             break;
+        case '/capture-name':
+            // The capture buffer's handler name is a contract: integrations
+            // that close buffers themselves (pushinbr/pam-leaf) look for it.
+            echo 'capture=' . (ob_list_handlers()[0] ?? '(none)');
+            if (isset($_GET['ms'])) {
+                $wait();
+                echo ';after=' . (ob_list_handlers()[0] ?? '(none)');
+            }
+            break;
         case '/flush-all':
             // Response::send() of Symfony and Leaf when PHP_SAPI is not 'cli'.
             echo ($_GET['mode'] ?? '') === 'flush' ? 'flushed-body' : 'kept-body';
