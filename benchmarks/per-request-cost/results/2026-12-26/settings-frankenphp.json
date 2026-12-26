@@ -1,1 +1,1 @@
-{"php":"8.6.1","sapi":"frankenphp","pid":9497,"opcache":true,"jit":"tracing","jit_on":true,"jit_buffer_size":134217712,"validate_timestamps":false,"memory_limit":"128M","extensions":79}
+{"php":"8.6.1","sapi":"frankenphp","pid":23658,"opcache":true,"jit":"tracing","jit_on":true,"jit_buffer_size":134217712,"validate_timestamps":false,"memory_limit":"128M","extensions":79}

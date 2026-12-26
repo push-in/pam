@@ -1,9 +1,9 @@
-date=20261226T123340Z
+date=20261226T141433Z
 host=Linux 7.0.0-42-generic x86_64
 cpu=12th Gen Intel(R) Core(TM) i7-1255U
 server_cpus=2 client_cpus=4-5 clk_tck=100
 requests=20000 strace_requests=4000 warmup=3000 rounds=3 concurrency=1 16
-pam=pam 2.2.43 (c/build/bin/pam)
+pam=pam 2.2.43 (/home/tars/pam-team/ws/dev3/pam-1252/c/build/bin/pam)
 frankenphp=FrankenPHP v1.14.2 PHP 8.6.1 Caddy v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE= sha256=241f2c595e7fb1b4
 wrk=wrk debian/4.1.0-4build3 [epoll] Copyright (C) 2012 Will Glozer
 strace=strace -- version 6.19

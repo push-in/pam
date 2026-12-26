@@ -3,69 +3,69 @@ syscall                calls    errors
 ------------------ --------- ---------
 wait4                      3         1
 sendmsg                 1511          
-epoll_wait              1527         1
-getdents64                19          
+epoll_wait              1526         1
 recvfrom                1534         8
-munmap                    99          
 mmap                     595         1
+getdents64                19          
+munmap                    99          
 mprotect                 264          
-close                    223          
 openat                   239        41
-read                     338         2
+close                    223          
+read                     341         2
 fstat                    246          
-newfstatat               139        36
-accept4                   20        10
-fcntl                    156          
 execve                     2          
-poll                      12          
-epoll_ctl                 26          
-clone                      1          
+newfstatat               139        36
 lseek                     10          
+fcntl                    156          
+clone                      1          
+poll                      11          
+accept4                   20        10
+epoll_ctl                 26          
+rt_sigaction              87          
+mkdir                      1          
 clone3                     1          
 setsockopt                16          
-sched_setaffinity          1          
 ioctl                     38        38
-mkdir                      1          
-rmdir                      1          
-socket                     5          
 brk                       37          
-getpid                    15          
-recvmsg                    9         3
 rt_sigprocmask            16          
+recvmsg                    9         3
+socket                     5          
+rmdir                      1          
+getpid                    15          
+write                      2          
+readlink                   7         1
 pread64                   16          
 futex                     26          
-readlink                   7         1
+readlinkat                 1          
 bind                       4          
+sched_setaffinity          1          
 geteuid                   18          
 madvise                    2          
-write                      2          
-prctl                      4          
-readlinkat                 1          
-getsockopt                 2          
 getcwd                     4          
-socketpair                 1          
-getrandom                  6          
-rseq                       3          
-rt_sigaction              87          
-getegid                    8          
-eventfd2                   1          
 listen                     2          
-set_robust_list            4          
-epoll_create1              1          
-prlimit64                  4          
-memfd_create               1          
-access                     3         3
+socketpair                 1          
+prctl                      4          
 sched_getaffinity          3          
-signalfd4                  1          
-rt_sigreturn               1         1
+getsockopt                 2          
+kill                       1          
+set_robust_list            4          
+rseq                       3          
+getegid                    8          
+getrandom                  6          
+access                     3         3
+epoll_create1              1          
 getsockname                1          
+signalfd4                  1          
+eventfd2                   1          
+prlimit64                  4          
 arch_prctl                 2          
 set_tid_address            2          
+rt_sigreturn               1         1
 dup                        3          
 dup2                       1          
-kill                       1          
 setpgid                    1          
 getppid                    1          
 gettid                     2          
+memfd_create               1          
 ------------------ --------- ---------
-total                   7330       146
+total                   7331       146
