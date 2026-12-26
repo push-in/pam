@@ -75,6 +75,21 @@ jobs:
           else
             python3 scripts/check-ubuntu-source-pins.py --warn-only
           fi
+      # Both Linux builds compile the timezonedb extension from its repository
+      # at a pinned tag commit (.github/scripts/install-c-build-deps.sh). A
+      # newer tag (new time zone data) fails the release and warns on a pull
+      # request; a pinned commit that is not its tag's always fails. It lists
+      # the tags with git ls-remote (no API token).
+      - name: Check the timezonedb pin
+        if: matrix.variant == 'pgo'
+        env:
+          PAM_RELEASE: ${{ inputs.release }}
+        run: |
+          if test "${PAM_RELEASE}" = true; then
+            python3 scripts/check-timezonedb-release.py
+          else
+            python3 scripts/check-timezonedb-release.py --warn-only
+          fi
       - name: Validate tag matches the runtime version
         if: inputs.release
         env:
