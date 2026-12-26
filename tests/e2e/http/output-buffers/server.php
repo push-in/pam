@@ -43,6 +43,26 @@ Server::createNative(static function (Response $response): Response {
             ob_start();
             echo 'three';
             break;
+        case '/replace-capture':
+            // The capture buffer ended and the application's own buffer in
+            // its place, under a closure handler; with ?ms= it is kept
+            // across a suspension (handler included), not taken for the
+            // runtime's capture buffer.
+            echo 'one;';
+            while (ob_get_level() > 0) {
+                ob_end_flush();
+            }
+            ob_start(static fn (string $buffer): string => strtoupper($buffer));
+            echo 'two;';
+            ob_start();
+            echo 'three;';
+            if (isset($_GET['ms'])) {
+                $wait();
+            }
+            ob_end_flush();
+            echo 'four';
+            ob_end_flush();
+            break;
         case '/flush-then-wait':
             echo 'before;';
             while (ob_get_level() > 0) {

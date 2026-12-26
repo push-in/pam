@@ -23,6 +23,21 @@ GET /flush-then-buffer
 status 200
 body one;two;three
 
+# The application's own buffers where the capture buffer was, the bottom one
+# under a closure handler, are not taken for the runtime's, with or without a
+# wait between them.
+GET /replace-capture
+status 200
+body one;TWO;THREE;FOUR
+
+GET /replace-capture?ms=20
+status 200
+body one;TWO;THREE;FOUR
+
+GET /level
+status 200
+body level=1
+
 GET /flush-then-wait
 status 200
 body before;after

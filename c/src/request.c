@@ -17,6 +17,7 @@
 #include "log_line.h"
 #include "request.h"
 #include "control.h"
+#include "decimal.h"
 #include "hooks.h"
 #include "traceparent.h"
 
@@ -80,6 +81,7 @@ static void budget_release(pamc_request *r);
 static uint64_t sequence;
 static uint64_t disconnect_cancellations; /* PHP cancelled because the client left */
 static char prefix[32];
+static size_t prefix_length;
 static void set_prefix(void);
 static bool engine_failed;
 static const char *engine_failed_message = PAMC_ENGINE_FAILED_MESSAGE;
@@ -101,8 +103,9 @@ void pamc_request_configure(const pamc_request_limits *configured)
 static void set_prefix(void)
 {
     const char *worker = getenv("PAM_WORKER_ID");
-    snprintf(prefix, sizeof prefix, "%.12s-%d", worker != NULL && *worker != '\0' ? worker : "standalone",
-             (int) process_id);
+    int length = snprintf(prefix, sizeof prefix, "%.12s-%d", worker != NULL && *worker != '\0' ? worker : "standalone",
+                          (int) process_id);
+    prefix_length = length < 0 ? 0 : (size_t) length < sizeof prefix ? (size_t) length : sizeof prefix - 1;
 }
 
 size_t pamc_request_new_id(char *out, size_t size)
@@ -112,7 +115,15 @@ size_t pamc_request_new_id(char *out, size_t size)
         set_prefix();
     }
     sequence++;
-    return (size_t) snprintf(out, size, "%s-%llu", prefix, (unsigned long long) sequence);
+    if (prefix_length + 1 + PAMC_DECIMAL_MAX >= size) {
+        /* a buffer that may truncate the id: snprintf's truncation and return value */
+        return (size_t) snprintf(out, size, "%s-%llu", prefix, (unsigned long long) sequence);
+    }
+    memcpy(out, prefix, prefix_length);
+    out[prefix_length] = '-';
+    size_t length = prefix_length + 1 + pamc_decimal_u64(out + prefix_length + 1, sequence);
+    out[length] = '\0';
+    return length;
 }
 
 size_t pamc_request_live(void)
