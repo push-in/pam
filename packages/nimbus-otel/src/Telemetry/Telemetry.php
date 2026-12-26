@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nimbus\Telemetry;
 
 use Nimbus\App;
+use Nimbus\Cache\Store;
 use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Http\Client\Factory;
 use Nimbus\Http\Client\Http;
@@ -25,8 +26,10 @@ use OpenTelemetry\API\Trace\TracerProviderInterface;
  * Traces and metrics of a Nimbus application, all optional.
  *
  * - Prometheus metrics (`NIMBUS_METRICS=1`): request latency histogram,
- *   worker memory and count, queue depth and job counters, served at
- *   `NIMBUS_METRICS_PATH` (default `/metrics/app`).
+ *   worker memory and count, database query durations by operation, queue
+ *   depth, job counters and cache hits and misses, served at
+ *   `NIMBUS_METRICS_PATH` (default `/metrics/app`). {@see MetricSeries} lists
+ *   them, and `resources/grafana/` has dashboards for them.
  * - OpenTelemetry traces and metrics when the OpenTelemetry SDK is installed
  *   and configured (`OTEL_PHP_AUTOLOAD_ENABLED=true` plus the standard
  *   `OTEL_*` variables): spans per request, database query, job and outgoing
@@ -41,6 +44,8 @@ final class Telemetry
     private ?Counter $jobs = null;
 
     private ?Histogram $jobDuration = null;
+
+    private ?Counter $cacheLookups = null;
 
     /** @var array<string, \Closure(): int> */
     private array $queues = [];
@@ -168,17 +173,26 @@ final class Telemetry
             ));
         }
         if ($this->metrics !== null || $this->meterProvider !== null) {
+            $meter = $this->meterProvider?->getMeter('nimbus');
             $app->observe(new RequestMetrics(
                 $this->metrics ?? new MetricsRegistry(),
                 $container,
-                $this->meterProvider === null ? null : new OtelHistogramRecorder(
-                    $this->meterProvider->getMeter('nimbus')->createHistogram(
-                        'http.server.request.duration',
-                        's',
-                        'Duration of HTTP server requests.',
-                        ['ExplicitBucketBoundaries' => MetricsRegistry::DEFAULT_BUCKETS],
-                    ),
-                ),
+                $meter === null ? null : new OtelHistogramRecorder($meter->createHistogram(
+                    'http.server.request.duration',
+                    's',
+                    'Duration of HTTP server requests.',
+                    ['ExplicitBucketBoundaries' => MetricsRegistry::DEFAULT_BUCKETS],
+                )),
+            ));
+            $app->observe(new QueryMetrics(
+                $this->metrics,
+                $container,
+                $meter === null ? null : new OtelHistogramRecorder($meter->createHistogram(
+                    'db.client.operation.duration',
+                    's',
+                    'Duration of database client operations.',
+                    ['ExplicitBucketBoundaries' => QueryMetrics::BUCKETS],
+                )),
             ));
         }
         if ($this->metrics !== null) {
@@ -222,6 +236,25 @@ final class Telemetry
     public function httpClient(HttpClient $client): HttpClient
     {
         return $this->tracer === null ? $client : new TracingHttpClient($client, $this->tracer);
+    }
+
+    /**
+     * The store itself when Prometheus metrics are off, else one that counts each read in
+     * `nimbus_cache_lookups_total{store, result="hit|miss"}`:
+     * `new Repository($telemetry->cacheStore($redisStore, 'redis'))`. `$name` becomes a label
+     * value: give each store a fixed name, never one built from request data.
+     */
+    public function cacheStore(Store $store, string $name = 'default'): Store
+    {
+        if ($this->metrics === null || $store instanceof CacheMetricsStore) {
+            return $store;
+        }
+        $this->cacheLookups ??= $this->metrics->counter(
+            'nimbus_cache_lookups_total',
+            'Cache reads, by store and result.',
+            ['store', 'result'],
+        );
+        return new CacheMetricsStore($store, $this->cacheLookups, $name);
     }
 
     /**

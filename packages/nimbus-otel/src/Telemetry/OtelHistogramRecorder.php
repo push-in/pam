@@ -7,7 +7,7 @@ namespace Nimbus\Telemetry;
 use Nimbus\Metrics\DurationRecorder;
 use OpenTelemetry\API\Metrics\HistogramInterface;
 
-/** Records the request durations of `RequestMetrics` in an OpenTelemetry histogram. */
+/** Records the durations `RequestMetrics` and `QueryMetrics` measure in an OpenTelemetry histogram. */
 final readonly class OtelHistogramRecorder implements DurationRecorder
 {
     public function __construct(private HistogramInterface $histogram)
