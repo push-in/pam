@@ -26,7 +26,8 @@
     },
     "require-dev": {
         "open-telemetry/sdk": "^1.0",
-        "phpunit/phpunit": "^11.5"
+        "phpunit/phpunit": "^11.5",
+        "pushinbr/arcano": "^0.2.9"
     },
     "autoload": {
         "psr-4": {

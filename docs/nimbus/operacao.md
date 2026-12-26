@@ -186,6 +186,8 @@ $telemetry->queueDepth('default', $queue->size(...));                           
 | `nimbus_workers` | gauge: workers que atenderam nos últimos 30 s |
 | `nimbus_queue_depth{queue}` | gauge lido na hora do scrape |
 | `nimbus_jobs_total{job, outcome}`, `nimbus_job_duration_seconds{job}` | contador e histograma |
+| `db_client_operation_duration_seconds{db_operation_name}` | histograma: duração que o driver mediu, por primeira palavra do SQL (`SELECT`, `INSERT`, ..., `OTHER`), nunca o texto da query |
+| `nimbus_cache_lookups_total{store, result}` | contador de leituras `hit`/`miss` dos stores passados por `$telemetry->cacheStore($store, 'redis')` |
 
 Dentro de um cluster PAM as séries ficam numa `Pam\Shared\Table` nomeada, de propriedade do master: um scrape de qualquer worker devolve o total da instância, e os contadores sobrevivem a reciclagens e reloads. Fora do PAM, cada processo tem o seu registro. Rotas entram pelo template (`/orders/{id}`), nunca pela URL concreta, e requisições sem rota contam como `unmatched`.
 
@@ -202,6 +204,8 @@ scrape_configs:
     authorization: { credentials_file: /etc/prometheus/pam-admin-token }
     static_configs: [{ targets: ['10.0.0.5:3010'] }]
 ```
+
+No Prometheus, o rótulo `job` das séries de jobs vira `exported_job` (colide com o `job` do scrape). Dashboards prontos para essas séries: [Dashboards no Grafana](./grafana.md).
 
 Alertas sugeridos:
 

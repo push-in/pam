@@ -89,6 +89,7 @@ export default defineConfig({
           { text: 'Deploy', link: '/deploy' },
           { text: 'Operação em produção', link: '/operacao' },
           { text: 'Modo de manutenção', link: '/manutencao' },
+          { text: 'Dashboards no Grafana', link: '/grafana' },
           { text: 'Desempenho', link: '/desempenho' },
           { text: 'Núcleo enxuto e pacotes', link: '/core-enxuto' },
           { text: 'Migração do Laravel', link: '/migracao-laravel' },

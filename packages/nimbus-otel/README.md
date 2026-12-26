@@ -47,6 +47,35 @@ stay with the server span.
 
 Documentation: [docs/nimbus/observabilidade.md](https://github.com/push-in/pam/blob/main/docs/nimbus/observabilidade.md).
 
+## Metrics and Grafana dashboards
+
+With `NIMBUS_METRICS=1`, `/metrics/app` serves request latency by route, worker memory and
+database query durations by operation (`db_client_operation_duration_seconds`, named after the
+OpenTelemetry semantic conventions; the SQL text is never a label). Jobs, queues and cache stores
+are counted when you pass them through the telemetry:
+
+```php
+use Nimbus\Cache\Repository;
+
+$worker = new JobWorker($queue, $telemetry->job(new SendInvoiceHandler()));  // nimbus_jobs_total
+$telemetry->queueDepth('default', $queue->size(...));                          // nimbus_queue_depth
+$cache = new Repository($telemetry->cacheStore($redisStore, 'redis'));         // nimbus_cache_lookups_total
+```
+
+`resources/grafana/` ships three dashboards for these series (Grafana 10.4 or newer, checked
+on 13.4.1), with the Prometheus datasource as the `${DS_PROMETHEUS}` input:
+
+| File | UID | Shows |
+| --- | --- | --- |
+| `nimbus-http.json` | `nimbus-http` | Rate, 5xx ratio and p50/p95/p99 by route, slowest routes, status codes, workers, RSS per worker, draining workers |
+| `nimbus-jobs.json` | `nimbus-jobs` | Runs by job and outcome, failure ratio, p95 duration by job, queue depth and pending/delayed/running/failed per queue |
+| `nimbus-cache-db.json` | `nimbus-cache-db` | Cache hit ratio and reads by store, queries and p95 by operation |
+
+Import them in *Dashboards > New > Import*, or mount the directory in a Grafana file provider.
+`Nimbus\Telemetry\MetricSeries` lists every series they query. Prometheus and Grafana setup
+(Compose, plain binaries, Kubernetes) and alert rules:
+[docs/nimbus/grafana.md](https://github.com/push-in/pam/blob/main/docs/nimbus/grafana.md).
+
 ## Development
 
 The package is developed in the [push-in/pam](https://github.com/push-in/pam)
