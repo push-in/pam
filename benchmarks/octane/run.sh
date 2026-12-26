@@ -209,7 +209,7 @@ benchmark_frankenphp() {
         -e COMPOSER_VENDOR_DIR=/workspace/.pam-octane/vendor \
         "$FRANKEN_IMAGE" php artisan octane:frankenphp --no-interaction \
             --host=127.0.0.1 --port="$PORT" \
-            --workers="$WORKERS" --max-requests=1000000 \
+            --workers="$WORKERS" --max-requests=1000000000 \
         >"$RESULTS/frankenphp.server.log" 2>&1 &
     SERVER_PID=$!
     wait_ready frankenphp
@@ -261,7 +261,7 @@ benchmark_openswoole() {
         -e COMPOSER_VENDOR_DIR=/workspace/.pam-octane/vendor \
         "$SWOOLE_IMAGE" php artisan octane:start --server=swoole \
             --host=127.0.0.1 --port="$PORT" \
-            --workers="$WORKERS" --max-requests=1000000 \
+            --workers="$WORKERS" --max-requests=1000000000 \
         >"$RESULTS/openswoole.server.log" 2>&1 &
     SERVER_PID=$!
     wait_ready openswoole

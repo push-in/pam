@@ -122,7 +122,17 @@ foreach ($expectedRuntimes as $runtime) {
         );
     }
 }
-$phpVersions = array_unique(array_column($runtimeIdentities, 'php_version'));
+// A runtime that did not report its PHP version fails the gate (array_column()
+// would skip it and compare the others only).
+$phpVersions = array_map(
+    static fn (array $identity): mixed => $identity['php_version'] ?? null,
+    $runtimeIdentities,
+);
+$samePhpVersion = count($runtimeIdentities) === count($expectedRuntimes)
+    && !in_array(null, $phpVersions, true)
+    && count(array_unique($phpVersions)) === 1
+    ? reset($phpVersions)
+    : false;
 // The settings a fair comparison keeps equal, as each worker reported them
 // (pam-octane's /api/runtime fixture route).
 $comparedSettings = [
@@ -142,7 +152,7 @@ $sameSettings = count($runtimeIdentities) === count($expectedRuntimes)
     && array_all($settings, static fn (array $values): bool =>
         !in_array(null, $values, true) && count(array_unique($values)) === 1);
 $runtimePreflightPassed = count($runtimeIdentities) === count($expectedRuntimes)
-    && count($phpVersions) === 1
+    && $samePhpVersion !== false
     && $sameSettings
     && array_all($runtimeIdentities, static fn (array $identity): bool =>
         ($identity['opcache'] ?? false) === true
@@ -178,7 +188,7 @@ $report = [
         'passed' => $unstableRuntimes === [] && $runtimePreflightPassed && $cleanSource,
         'unstable_or_incomplete_runtimes' => $unstableRuntimes,
         'runtime_preflight_passed' => $runtimePreflightPassed,
-        'same_php_version' => count($phpVersions) === 1 ? reset($phpVersions) : false,
+        'same_php_version' => $samePhpVersion,
         'same_settings' => $sameSettings,
         'settings' => $settings,
         'clean_source_required' => true,

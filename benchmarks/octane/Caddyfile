@@ -22,6 +22,9 @@
             worker {
                 file /workspace/.pam-octane/tests/Fixtures/laravel/public/frankenphp-worker.php
                 num {$PAM_BENCH_WORKERS:1}
+                # The same unreachable ceiling as the other runtimes' --max-requests
+                # (Octane's frankenphp-worker.php restarts after MAX_REQUESTS).
+                env MAX_REQUESTS 1000000000
                 match *
             }
         }

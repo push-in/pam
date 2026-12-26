@@ -324,9 +324,14 @@ each round. CPU governor `powersave` (intel_pstate, EPP
   Each FrankenPHP worker therefore restarted (and booted Laravel again) every
   500 requests, while `pam start` recycles a worker after 10,000,000 by
   default, so the C/Octane column is not a like-for-like ratio.
-  `benchmarks/octane` measures FrankenPHP with `--max-requests` out of reach
-  and the same OPcache and JIT settings read from every worker:
-  `benchmarks/octane/results/published/`.
+  `benchmarks/octane` gives every runtime the same worker restart ceiling,
+  1,000,000,000 requests (`--max-requests` of `pam start`, `octane:frankenphp`
+  and `octane:start --server=swoole`, and `MAX_REQUESTS` of the `match *`
+  worker), and the same OPcache and JIT settings read from every worker:
+  `benchmarks/octane/results/published/`. The published 2026-12-26 run still
+  had a ceiling of 1,000,000 for FrankenPHP and OpenSwoole: each of their
+  configurations served about 1.2 million requests with the warm-up, so it
+  restarted its worker once, where PAM did not.
 - Rust `pam` 2.2.27 (through its launcher) and C `pam` (`c/build-pgo`):
   `pam start pam.php --workers N`.
 - The FPM variant with upstream keep-alive of round 1 was not measured again.
