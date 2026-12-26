@@ -2850,6 +2850,8 @@ static bool pam_proc_restore(int state)
         pam_engine_bailed_out = true;
     } zend_end_try();
     if (calls) {
+        /* set by a destructor the restore ran (set_error_handler()); its call marked the state for pam_php_end_http() */
+        zval_ptr_dtor(&EG(user_error_handler));
         ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
     }
     return restored;

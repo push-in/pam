@@ -45,4 +45,19 @@ GET /show
 status 200
 body {"boot":true,"handler":true}
 
+# A request's exception handler whose destructor calls set_error_handler()
+# when the end of the request releases it: that error handler is released
+# too, not leaked.
+GET /exception-handler-destructor
+status 200
+body {"boot":true,"handler":true}
+
+GET /live
+status 200
+body {"live":0}
+
+GET /show
+status 200
+body {"boot":true,"handler":true}
+
 SCRIPT concurrent.py

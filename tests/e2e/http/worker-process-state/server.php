@@ -63,6 +63,40 @@ final class ChangingErrorHandler
     }
 }
 
+// An exception handler whose destructor installs an error handler: the end
+// of the request releases both, and none of their objects outlives it.
+final class LiveErrorHandler
+{
+    public static int $live = 0;
+
+    public function __construct()
+    {
+        self::$live++;
+    }
+
+    public function __destruct()
+    {
+        self::$live--;
+    }
+
+    public function __invoke(): bool
+    {
+        return true;
+    }
+}
+
+final class InstallingExceptionHandler
+{
+    public function __invoke(\Throwable $exception): void
+    {
+    }
+
+    public function __destruct()
+    {
+        set_error_handler(new LiveErrorHandler());
+    }
+}
+
 stream_wrapper_register('xmlagent', XmlAgentSource::class);
 
 // Process state a request changes ends with it, back to what the bootstrap
@@ -140,6 +174,12 @@ Server::create(static function (Request $request, Response $response) use ($show
         case '/destructor':
             set_error_handler(new ChangingErrorHandler());
             return $show($response);
+        case '/exception-handler-destructor':
+            set_exception_handler(new InstallingExceptionHandler());
+            return $show($response);
+        case '/live':
+            gc_collect_cycles();
+            return $response->json(['live' => LiveErrorHandler::$live]);
         case '/seed':
             mt_srand(42);
             return $response->json(['seeded' => true]);
