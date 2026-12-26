@@ -1,0 +1,71 @@
+# served=5507
+syscall                calls    errors
+------------------ --------- ---------
+wait4                      3         1
+sendmsg                 5512          
+epoll_wait              5526         1
+recvfrom                5538         9
+munmap                    99          
+getdents64                19          
+mmap                     595         1
+close                    224          
+read                     338         2
+openat                   239        41
+mprotect                 270          
+fstat                    246          
+newfstatat               139        36
+lseek                     10          
+poll                      14          
+accept4                   22        11
+clone                      1          
+epoll_ctl                 28          
+fcntl                    162          
+rt_sigaction              87          
+ioctl                     38        38
+brk                       37          
+mkdir                      1          
+rmdir                      1          
+futex                     26          
+recvmsg                    9         3
+getpid                    16          
+setsockopt                17          
+geteuid                   18          
+pread64                   16          
+bind                       4          
+socket                     5          
+readlink                   7         1
+prctl                      4          
+rt_sigprocmask            16          
+socketpair                 1          
+getegid                    8          
+getrandom                  7          
+getcwd                     4          
+kill                       1          
+memfd_create               1          
+madvise                    2          
+getsockopt                 2          
+sched_getaffinity          3          
+prlimit64                  4          
+write                      2          
+access                     3         3
+dup                        3          
+listen                     2          
+signalfd4                  1          
+rt_sigreturn               1         1
+arch_prctl                 2          
+gettid                     2          
+set_tid_address            2          
+set_robust_list            4          
+rseq                       3          
+dup2                       1          
+getsockname                1          
+execve                     2          
+setpgid                    1          
+getppid                    1          
+sched_setaffinity          1          
+readlinkat                 1          
+eventfd2                   1          
+epoll_create1              1          
+clone3                     1          
+------------------ --------- ---------
+total                  19356       148
