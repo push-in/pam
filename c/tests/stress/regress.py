@@ -292,15 +292,25 @@ def check_large_head_split(port):
 
 
 def check_ctl_in_header_value(port):
-    """Control bytes (bare CR, DEL) in a header value must be rejected."""
-    statuses = []
-    for value in (b"a\rb", b"a\x7fb", b"a\x01b"):
-        s = connect(port)
-        s.sendall(b"GET /text HTTP/1.1\r\nhost: x\r\nx-a: " + value + b"\r\n\r\n")
-        data, _ = read_until_close(s, 3)
-        s.close()
-        statuses.append(data.split(b" ", 2)[1].decode() if data.startswith(b"HTTP/1.1 ") else "none")
-    return all(st == "400" for st in statuses), f"statuses={statuses}"
+    """Control bytes (bare CR, DEL, ...) in a header value must be rejected,
+    wherever they sit in a value of any length and whatever header follows;
+    a HTAB inside a value is valid."""
+    long = b"v" * 40
+    cases = [(b"a\rb", b"400"), (b"a\x7fb", b"400"), (b"a\x01b", b"400"),
+             (long[:13] + b"\x1f" + long[14:], b"400"), (long[:39] + b"\x00", b"400"),
+             (long[:8] + b"\t" + long[9:], b"200"), (b"a\tb\x7f" + long, b"400")]
+    bad = []
+    for value, expected in cases:
+        for after in (b"", b"x-b: 2\r\n"):  # last header, or one more valid header after it
+            s = connect(port)
+            s.sendall(b"GET /text HTTP/1.1\r\nhost: x\r\nx-a: " + value + b"\r\n" + after +
+                      b"connection: close\r\n\r\n")
+            data, _ = read_until_close(s, 3)
+            s.close()
+            status = data.split(b" ", 2)[1] if data.startswith(b"HTTP/1.1 ") else b"none"
+            if status != expected:
+                bad.append(f"{value[:16]!r}+{after!r}:{status.decode()}")
+    return not bad, f"cases={len(cases) * 2} failed={bad}"
 
 
 def check_stream_reset(port):
