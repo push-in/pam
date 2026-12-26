@@ -40,12 +40,14 @@ Composer. Laravel stays Laravel. Your code stays PHP.
   timer, HTTP call or process suspends to the event loop and resumes the same Fiber with the result.
   One Zend NTS engine belongs to one worker thread, and nothing calls into PHP from a foreign thread.
 - **Clean between requests.** When a request ends, its Fiber, output buffers, superglobals, request
-  scope and the PHP settings it changed (`ini_set()`, `set_time_limit()`, `error_reporting()`,
-  `date_default_timezone_set()`, `setlocale()`, `mb_internal_encoding()` and mbstring's other
-  setters) are reset, and allocator caches are released on a schedule. Settings belong to the worker process: a change also applies to
-  the requests running at the same time, until the request that made it ends
-  (see [Async runtime](async-runtime.md#configurações-do-php-ini)). Static properties and other
-  globals your code keeps are yours to reset.
+  scope, the PHP settings it changed (`ini_set()`, `set_time_limit()`, `error_reporting()`,
+  `date_default_timezone_set()`, `setlocale()`, mbstring's setters) and the process state PHP-FPM
+  resets (error and exception handlers, `putenv()`, `chdir()`, `umask()`, the `mt_srand()` seed,
+  libxml's error mode and entity loader, the default stream context) go back to what the worker had
+  at its first request, and allocator caches are released on a schedule. This state belongs to the
+  worker process: a change also applies to the requests running at the same time, until the
+  request that made it ends. Static properties and other globals your code keeps are yours to
+  reset (see [What persists between requests](async-runtime.md#o-que-persiste-entre-requisições)).
 - **A small core.** The runtime owns execution, processes, transports and async I/O. Routing,
   Laravel, Native, Desktop and every product feature live in Composer packages that add their own `pam` commands.
 

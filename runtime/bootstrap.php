@@ -690,6 +690,14 @@ namespace Pam\Internal {
         /** @var array<string, PendingHttpDispatch> */
         private static array $httpDispatches = [];
 
+        /**
+         * $_ENV at the worker's first request: every request starts from it,
+         * as under PHP-FPM, where a request's changes end with it (#1241).
+         *
+         * @var array<array-key, mixed>|null
+         */
+        private static ?array $workerEnv = null;
+
         public static function registerRoute(string $method, string $path, callable $handler): void
         {
             $method = strtoupper($method);
@@ -1579,6 +1587,7 @@ namespace Pam\Internal {
                 // response code immediately before every logical request.
                 $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
                 $_SESSION = [];
+                $_ENV = self::$workerEnv ?? $_ENV;
                 \Pam\Observability\Telemetry::endRequestBeforeContextClear();
                 if (isset($profileRequestId)) {
                     \Pam\Diagnostics\Profiler::finish($profileRequestId);
@@ -1759,6 +1768,7 @@ namespace Pam\Internal {
                 '_REQUEST' => $_REQUEST,
                 '_SERVER' => $_SERVER,
                 '_SESSION' => is_array($GLOBALS['_SESSION'] ?? null) ? $GLOBALS['_SESSION'] : [],
+                '_ENV' => $_ENV,
             ];
             $dispatch->nativeHeaders = headers_list();
             $statusCode = http_response_code();
@@ -1775,6 +1785,7 @@ namespace Pam\Internal {
             $_REQUEST = is_array($dispatch->globals['_REQUEST'] ?? null) ? $dispatch->globals['_REQUEST'] : [];
             $_SERVER = is_array($dispatch->globals['_SERVER'] ?? null) ? $dispatch->globals['_SERVER'] : [];
             $_SESSION = is_array($dispatch->globals['_SESSION'] ?? null) ? $dispatch->globals['_SESSION'] : [];
+            $_ENV = is_array($dispatch->globals['_ENV'] ?? null) ? $dispatch->globals['_ENV'] : (self::$workerEnv ?? []);
 
             self::resetNativeResponse();
             foreach ($dispatch->nativeHeaders as $header) {
@@ -1844,6 +1855,7 @@ namespace Pam\Internal {
             self::replaceSid('');
             $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
             $_SESSION = [];
+            $_ENV = self::$workerEnv ?? $_ENV;
             self::resetNativeResponse();
         }
 
@@ -2411,6 +2423,8 @@ namespace Pam\Internal {
             #[\SensitiveParameter] ?array $server = null,
             #[\SensitiveParameter] ?string $queryString = null,
         ): void {
+            self::$workerEnv ??= $_ENV;
+            $_ENV = self::$workerEnv;
             $_GET = $query;
             $_POST = is_array($parsedBody) ? $parsedBody : [];
             $_COOKIE = $cookies;
