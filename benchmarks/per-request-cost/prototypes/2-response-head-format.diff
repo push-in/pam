@@ -1,0 +1,94 @@
+diff --git a/c/src/http1.c b/c/src/http1.c
+index e31ad7f9..e77591fc 100644
+--- a/c/src/http1.c
++++ b/c/src/http1.c
+@@ -403,6 +403,21 @@ static void set_input(connection *c, const char *method, size_t method_length, c
+     c->minor = minor;
+ }
+ 
++/* decimal digits of v at out, no terminator; returns the length */
++static size_t format_u64(char *out, uint64_t v)
++{
++    char tmp[20];
++    size_t n = 0;
++    do {
++        tmp[n++] = (char) ('0' + v % 10);
++        v /= 10;
++    } while (v != 0);
++    for (size_t i = 0; i < n; i++) {
++        out[i] = tmp[n - 1 - i];
++    }
++    return n;
++}
++
+ static void responder_respond(void *transport, const pamc_response_head *head, const struct iovec *parts, int part_count,
+                               size_t body_length, char *owned);
+ 
+@@ -514,9 +529,22 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
+     head = pamc_hook_response_head(&c->input, head, false, duration_us);
+     head_builder b = {.data = c->head, .capacity = sizeof c->head};
+     char line[64];
+-    int n = snprintf(line, sizeof line, "HTTP/1.%d %d %s\r\n", c->minor == 0 ? 0 : 1, head->status,
+-                     reason_phrase(head->status));
+-    head_append(&b, line, (size_t) n);
++    size_t n = 0;
++    memcpy(line, c->minor == 0 ? "HTTP/1.0 " : "HTTP/1.1 ", 9);
++    n = 9 + format_u64(line + 9, (uint64_t) head->status);
++    line[n++] = ' ';
++    {
++        const char *reason = reason_phrase(head->status);
++        size_t reason_length = strlen(reason);
++        if (reason_length > sizeof line - n - 2) {
++            reason_length = sizeof line - n - 2;
++        }
++        memcpy(line + n, reason, reason_length);
++        n += reason_length;
++    }
++    line[n++] = '\r';
++    line[n++] = '\n';
++    head_append(&b, line, n);
+     for (size_t i = 0; i < head->header_count; i++) {
+         const pamc_header_view *h = &head->headers[i];
+         if (header_is(h->name, h->name_length, "content-length") || header_is(h->name, h->name_length, "transfer-encoding")
+@@ -540,8 +568,11 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
+              * (Symfony's prepare()), as hyper kept it in the Rust server */
+             length = declared_content_length(head, body_length);
+         }
+-        n = snprintf(line, sizeof line, "content-length: %zu\r\n", length);
+-        head_append(&b, line, (size_t) n);
++        memcpy(line, "content-length: ", 16);
++        n = 16 + format_u64(line + 16, (uint64_t) length);
++        line[n++] = '\r';
++        line[n++] = '\n';
++        head_append(&b, line, n);
+     }
+     append_connection(&b, c, keep_alive);
+     head_append_str(&b, date_header());
+diff --git a/c/src/request.c b/c/src/request.c
+index 11937a8a..90422300 100644
+--- a/c/src/request.c
++++ b/c/src/request.c
+@@ -112,7 +112,22 @@ size_t pamc_request_new_id(char *out, size_t size)
+         set_prefix();
+     }
+     sequence++;
+-    return (size_t) snprintf(out, size, "%s-%llu", prefix, (unsigned long long) sequence);
++    size_t prefix_length = strlen(prefix);
++    char digits[20];
++    size_t n = 0;
++    for (unsigned long long v = sequence; n == 0 || v != 0; v /= 10) {
++        digits[n++] = (char) ('0' + v % 10);
++    }
++    if (prefix_length + 1 + n >= size) {
++        return (size_t) snprintf(out, size, "%s-%llu", prefix, (unsigned long long) sequence);
++    }
++    memcpy(out, prefix, prefix_length);
++    out[prefix_length] = '-';
++    for (size_t i = 0; i < n; i++) {
++        out[prefix_length + 1 + i] = digits[n - 1 - i];
++    }
++    out[prefix_length + 1 + n] = '\0';
++    return prefix_length + 1 + n;
+ }
+ 
+ size_t pamc_request_live(void)

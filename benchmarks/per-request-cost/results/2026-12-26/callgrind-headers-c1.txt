@@ -1,0 +1,56 @@
+route=/headers connections=1 requests=3012 pam=pam 2.2.43
+instructions per request: 134568
+
+## self (instructions per request, function)
+   16476  c/http1.c:connection_try_parse.part.0
+   12378  glibc/memmem.c:memmem
+    5503  glibc/strchr-avx2.S:__strchr_avx2
+    5483  c/native/pam_php.c:pam_php_dispatch_http_native
+    5465  ???:0x0000000014a06650
+    4012  php-src/Zend/zend_alloc.c:_efree
+    3816  php-src/Zend/zend_hash.c:zend_hash_update
+    3657  c/request.c:start_request
+    3420  php-src/Zend/zend_alloc.c:_emalloc
+    2318  glibc/memmove-vec-unaligned-erms.S:__memcpy_chk_avx_unaligned_erms
+    2206  php-src/Zend/zend_vm_execute.h:execute_ex'2
+    2157  glibc/memcmp-avx2-movbe.S:__memcmp_avx2_movbe
+    1434  glibc/memchr-avx2.S:__memchr_avx2
+    1368  php-src/ext/standard/url.c:php_raw_url_decode_ex
+    1305  glibc/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms
+    1292  php-src/Zend/zend_hash.c:zend_array_destroy
+    1147  php-src/Zend/zend_object_handlers.c:zend_std_write_property
+    1115  php-src/Zend/zend_alloc.c:_emalloc_56
+    1042  php-src/Zend/zend_hash.c:zend_array_dup
+    1025  php-src/Zend/zend_alloc.c:zend_mm_alloc_pages
+     961  php-src/Zend/zend_hash.c:zend_hash_find_known_hash
+     866  php-src/Zend/zend_variables.h:zend_array_destroy
+     858  php-src/Zend/zend_hash.c:zend_array_destroy'2
+     812  php-src/Zend/zend_vm_execute.h:zend_fetch_var_address_helper_SPEC_CONST_UNUSED
+     791  /usr/include/x86_64-linux-gnu/bits/string_fortified.h:start_request
+
+## inclusive (instructions per request, function)
+  180974  php-src/Zend/zend_vm_execute.h:execute_ex'2
+  134568  c/loop.c:pamc_loop_run
+  134141  c/http1.c:connection_readable_events
+  133946  c/http1.c:connection_try_parse.part.0
+  131957  c/http1.c:on_io
+   96901  c/request.c:pamc_request_dispatch
+   95635  c/request.c:start_request
+   81545  c/native/pam_php.c:pam_php_dispatch_http_native
+   63583  c/native/pam_php.c:pam_begin_http_dispatch
+   57819  ???:0x00000000040aa720
+   57815  php-src/Zend/zend_execute_API.c:zend_call_known_function
+   57745  ???:0x0000000005357a90
+   57741  php-src/Zend/zend_execute_API.c:zend_call_function
+   57062  php-src/Zend/zend_vm_execute.h:execute_ex
+   57038  ???:0x0000000014a08800
+   42206  php-src/Zend/zend_fibers.c:zim_Fiber_start
+   41722  ???:0x0000000005352120
+   41720  php-src/Zend/zend_fibers.c:zend_fiber_switch_context
+   41355  ???:0x0000000005354a90
+   41353  php-src/jump_x86_64_sysv_elf_gas.S:jump_fcontext
+   41328  php-src/Zend/asm/make_x86_64_sysv_elf_gas.S:jump_fcontext
+   41325  php-src/Zend/zend_fibers.c:zend_fiber_trampoline
+   41170  php-src/Zend/zend_fibers.c:zend_fiber_execute
+   39865  ???:0x0000000005357a90'2
+   39861  php-src/Zend/zend_execute_API.c:zend_call_function'2

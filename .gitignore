@@ -9,6 +9,7 @@ __pycache__/
 # The pinned pam-octane release (scripts/pam-octane-checkout.sh).
 /.pam-octane/
 /benchmarks/process-manager/results/
+/benchmarks/per-request-cost/results/*T*Z/
 /benchmarks/process-manager/pm2/node_modules/
 /fuzz/artifacts/
 /fuzz/coverage/

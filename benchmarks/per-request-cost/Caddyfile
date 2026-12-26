@@ -1,0 +1,33 @@
+# FrankenPHP with one worker thread running worker-frankenphp.php, the PHP
+# settings a `pam start` worker gets (c/src/start.c, pamc_enable_server_opcache),
+# no file server, no compression, no logs.
+{
+	admin off
+	auto_https off
+	frankenphp {
+		num_threads 1
+		php_ini {
+			memory_limit 128M
+			opcache.enable 1
+			opcache.enable_cli 0
+			opcache.jit tracing
+			opcache.jit_buffer_size 128M
+			opcache.validate_timestamps 0
+			display_errors 0
+			log_errors 1
+			expose_php 0
+		}
+		worker {
+			file @DIR@/worker-frankenphp.php
+			num 1
+		}
+	}
+}
+
+http://127.0.0.1:@PORT@ {
+	root * @DIR@
+	php_server {
+		file_server off
+		try_files worker-frankenphp.php
+	}
+}

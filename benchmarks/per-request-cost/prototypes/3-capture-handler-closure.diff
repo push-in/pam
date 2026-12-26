@@ -1,0 +1,30 @@
+diff --git a/runtime/bootstrap.php b/runtime/bootstrap.php
+index fd7c85fc..80934dd8 100644
+--- a/runtime/bootstrap.php
++++ b/runtime/bootstrap.php
+@@ -677,6 +677,7 @@ namespace Pam\Internal {
+         private static ?bool $nativeReset = null;
+         private static ?bool $nativeSid = null;
+         private static ?bool $nativeOutput = null;
++        private static ?\Closure $captureHandler = null;
+         private static ?bool $nativeParseStr = null;
+ 
+         /**
+@@ -1627,7 +1628,7 @@ namespace Pam\Internal {
+             self::$nativeOutput ??= function_exists('pam_native_output_park');
+             $outputLevel = $dispatch->outputBufferBaseLevel ?? ob_get_level();
+             if ($dispatch->outputBufferBaseLevel === null) {
+-                ob_start(self::CAPTURE_HANDLER);
++                ob_start(self::$captureHandler ??= self::captureOutput(...));
+                 if ($dispatch->outputParked) {
+                     pam_native_output_unpark($dispatch->requestId);
+                     $dispatch->outputParked = false;
+@@ -1668,7 +1669,7 @@ namespace Pam\Internal {
+                     }
+                 } else {
+                     // The capture buffer is gone if the application ended it.
+-                    $captureOpen = (ob_list_handlers()[$outputLevel] ?? null) === self::CAPTURE_HANDLER;
++                    $captureOpen = (ob_list_handlers()[$outputLevel] ?? null) === 'Closure::__invoke';
+                     $requestLevel = $captureOpen ? $outputLevel + 1 : $outputLevel;
+                     if (
+                         self::$nativeOutput
