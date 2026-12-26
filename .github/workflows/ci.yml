@@ -400,3 +400,62 @@ jobs:
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh
+
+  php-next:
+    # Board #54: the C core against the next PHP series (Embed SDK from
+    # packages.sury.org, 8.6.1 since 2026-12-17), with the build, lint, unit,
+    # e2e and contract steps of the test job. Informational: the shipped
+    # runtime stays on runtime/catalog.json's default (8.5) until a separate
+    # decision. A failure here does not fail the workflow.
+    name: C core on PHP 8.6 (preview)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    env:
+      PHP_SERIES: '8.6'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.6'
+          tools: composer:v2
+      - name: Install the C toolchain and the PHP 8.6 Embed SDK
+        timeout-minutes: 15
+        run: |
+          sudo sed -i \
+            's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
+            /etc/apt/apt-mirrors.txt
+          sudo apt-get update -o Acquire::Retries=3
+          .github/scripts/install-c-build-deps.sh
+      - name: Build the C core
+        run: |
+          printf 'PHP_DIST=%s\n' "${GITHUB_WORKSPACE}/.pam-sdk/php-bundle" >>"${GITHUB_ENV}"
+          printf 'PHP_INCLUDE=%s\n' "$(php-config --include-dir)" >>"${GITHUB_ENV}"
+          scripts/build-c.sh
+          echo '<?php echo PHP_VERSION, PHP_EOL;' >"${RUNNER_TEMP}/version.php"
+          c/build/bin/pam "${RUNNER_TEMP}/version.php" | grep -q '^8\.6\.'
+      - name: Lint
+        run: |
+          scripts/build-c.sh cli-lint
+          make -C c -j"$(nproc)" CFLAGS='-O2 -g -pipe -Werror' BUILD=build-werror
+      - name: C unit and PHP tooling tests
+        run: |
+          scripts/build-c.sh edge-test data-test cluster-test ws-test uring-test
+          for test_script in c/cli/tests/*-test.php; do
+            ./c/build/bin/pam "${test_script}"
+          done
+      - name: Install locked Composer dependencies
+        run: composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist
+      - name: HTTP/3 test client
+        run: echo "CURL_H3=$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" >> "${GITHUB_ENV}"
+      - name: End-to-end conformance suite
+        run: PAM_BIN="${GITHUB_WORKSPACE}/c/build/bin/pam" tests/e2e/run.sh
+      - name: Black-box contracts
+        env:
+          PAM_BIN: ${{ github.workspace }}/c/build/bin/pam
+          PAM_CONTRACTS_STRICT: '1'
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-h2
+          python3 tests/contracts/run.py
