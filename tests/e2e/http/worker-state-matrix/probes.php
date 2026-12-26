@@ -106,6 +106,43 @@ function matrix_probe_error_handler(int $errno, string $errstr): bool
     return false;
 }
 
+/*
+ * An error handler that does something when PHP releases it: at the end of
+ * its request, as php -S does, or later. What it does then (an outgoing HTTP
+ * call, an error) is state of no request.
+ */
+final class MatrixProbeReleaseAction
+{
+    public function __construct(private readonly Closure $action)
+    {
+    }
+
+    public function __invoke(): bool
+    {
+        return false;
+    }
+
+    public function __destruct()
+    {
+        ($this->action)();
+    }
+}
+
+/** $value, plus whether the current error handler is a MatrixProbeReleaseAction (not released yet). */
+function matrix_probe_with_release_handler(string $value): string
+{
+    $current = set_error_handler(null);
+    restore_error_handler();
+    return $current instanceof MatrixProbeReleaseAction ? "$value + handler" : $value;
+}
+
+/** The probe's header among the last outgoing HTTP response's headers, or `none`. */
+function matrix_probe_upstream_header(): string
+{
+    $headers = http_get_last_response_headers();
+    return $headers === null ? 'none' : implode('|', preg_grep('/^X-Upstream-Probe:/i', $headers));
+}
+
 function matrix_probe_exception_handler(Throwable $exception): void
 {
 }
@@ -321,12 +358,29 @@ function matrix_probes(): array
         'http_get_last_response_headers' => [
             'set' => static fn () => file_get_contents(matrix_probe_upstream()),
             'get' => static function (): string {
-                $headers = http_get_last_response_headers();
-                $value = $headers === null ? 'none' : implode('|', preg_grep('/^X-Upstream-Probe:/i', $headers));
+                $value = matrix_probe_upstream_header();
                 return array_key_exists('http_response_header', $GLOBALS) ? "$value + global \$http_response_header" : $value;
             },
             'expect' => 'clean',
             'requires_function' => 'http_get_last_response_headers',
+        ],
+        // The same states, changed by the destructor of an error handler the
+        // end of the request releases: no function call marks them.
+        'http_get_last_response_headers_at_release' => [
+            'set' => static function (): void {
+                $upstream = matrix_probe_upstream();
+                set_error_handler(new MatrixProbeReleaseAction(static fn () => file_get_contents($upstream)));
+            },
+            'get' => static fn () => matrix_probe_with_release_handler(matrix_probe_upstream_header()),
+            'expect' => 'clean',
+            'requires_function' => 'http_get_last_response_headers',
+        ],
+        'error_get_last_at_release' => [
+            'set' => static fn () => set_error_handler(new MatrixProbeReleaseAction(
+                static fn () => @trigger_error('matrix probe at release', E_USER_NOTICE),
+            )),
+            'get' => static fn () => matrix_probe_with_release_handler((string) (error_get_last()['message'] ?? '')),
+            'expect' => 'clean',
         ],
         'bcscale' => [
             'set' => static fn () => bcscale(bcscale() === 7 ? 3 : 7),
