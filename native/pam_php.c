@@ -2826,14 +2826,24 @@ static void pam_proc_capture_baseline(void)
     if (pam_proc_wrapped(ZEND_STRL("pcntl_signal")) == NULL) {
         pam_signal_get_handler = NULL;
     }
-    for (int signal_number = 1; pam_signal_get_handler != NULL && signal_number < NSIG; signal_number++) {
-        zval number;
-        ZVAL_LONG(&number, signal_number);
-        ZVAL_UNDEF(&pam_signal_handlers_baseline[signal_number]);
-        if (signal_number != SIGKILL && signal_number != SIGSTOP) {
-            pam_proc_call(pam_signal_get_handler, 1, &number, &pam_signal_handlers_baseline[signal_number]);
-            sigaction(signal_number, NULL, &pam_signal_actions_baseline[signal_number]);
-        }
+    if (pam_signal_get_handler != NULL) {
+        zval handler;
+        ZVAL_COPY_VALUE(&handler, &EG(user_error_handler));
+        ZVAL_UNDEF(&EG(user_error_handler));
+        zend_try {
+            for (int signal_number = 1; signal_number < NSIG; signal_number++) {
+                zval number;
+                ZVAL_LONG(&number, signal_number);
+                ZVAL_UNDEF(&pam_signal_handlers_baseline[signal_number]);
+                if (signal_number != SIGKILL && signal_number != SIGSTOP) {
+                    pam_proc_call(pam_signal_get_handler, 1, &number, &pam_signal_handlers_baseline[signal_number]);
+                    sigaction(signal_number, NULL, &pam_signal_actions_baseline[signal_number]);
+                }
+            }
+        } zend_catch {
+            pam_engine_bailed_out = true;
+        } zend_end_try();
+        ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
     }
 
     pam_shutdown_requests = pam_ini_table(ZVAL_PTR_DTOR);
