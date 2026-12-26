@@ -1,0 +1,3 @@
+main E_ALL
+fiber E_ALL
+ini E_ALL
