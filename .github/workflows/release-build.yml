@@ -87,20 +87,12 @@ jobs:
           ref: 766dfb0bcd53bc94f13580742485b9f617713201
           path: pam-native
           persist-credentials: false
-      # PHP comes from packages.sury.org only (install-c-build-deps.sh, the
-      # same packages the bundle copies), not from setup-php: its cached PHP
-      # build unpacks a libpcre2-8.so.0 into /usr/lib outside dpkg, which
-      # scripts/check-dpkg-provenance.sh refuses to bundle (#354).
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          tools: composer:v2
       - name: Install the C toolchain and the PHP Embed SDK
         run: .github/scripts/install-c-build-deps.sh
-      - name: Install Composer
-        run: |
-          curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 15 \
-            https://getcomposer.org/download/2.11.4/composer.phar --output /usr/local/bin/composer
-          printf '%s  %s\n' 564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de \
-            /usr/local/bin/composer | sha256sum --check --strict
-          chmod 0755 /usr/local/bin/composer
-          composer --version
       - name: Validate locked Composer dependencies
         run: |
           composer validate --strict --working-dir=compat/composer-smoke
