@@ -238,6 +238,59 @@ def check_bare_lf_in_header(port):
     return status == b"400", f"status={status.decode()}"
 
 
+def _large_head(bare_lf_at=None):
+    """A 100-header head over 8 KiB (the stress server's maxHeaders) for /headers."""
+    lines = [b"GET /headers HTTP/1.1", b"host: x"]
+    lines += [b"x-h-%02d: %s" % (i, (b"v%02d-" % i) * 20) for i in range(98)]
+    lines.append(b"connection: close")
+    head = b"\r\n".join(lines) + b"\r\n\r\n"
+    if bare_lf_at is not None:
+        # drop the CR of one line end: a bare LF the server must refuse
+        cr = head.index(b"\r\n", bare_lf_at)
+        head = head[:cr] + head[cr + 1:]
+    expected = b"".join(line + b"\n" for line in lines[1:])  # what /headers answers
+    return head, expected
+
+
+def _send_in_pieces(port, data, cuts):
+    """Sends data in separate writes (one recv each on the server) cut at `cuts`."""
+    s = connect(port)
+    at = 0
+    for cut in list(cuts) + [len(data)]:
+        if cut > at:
+            s.sendall(data[at:cut])
+            at = cut
+            time.sleep(0.02)
+    answer, _ = read_until_close(s, 3)
+    s.close()
+    return answer
+
+
+def check_large_head_split(port):
+    """A 100-header head is parsed the same whole and cut between reads at any
+    point of its "\r\n\r\n" (the head end scan resumes 3 bytes back), and a
+    bare LF is refused wherever the read that brings it starts."""
+    head, expected = _large_head()
+    if len(head) < 8192:
+        return False, f"head_bytes={len(head)}"
+    end = len(head) - 4
+    bad = []
+    for name, cuts in [("whole", [])] + [(f"cut@end+{k}", [end + k]) for k in range(5)] + [
+            ("cut@end+1,+2,+3", [end + 1, end + 2, end + 3]), ("cut@half,end+2", [len(head) // 2, end + 2])]:
+        answer = _send_in_pieces(port, head, cuts)
+        count, bodies = parse_responses(answer)
+        if not answer.startswith(b"HTTP/1.1 200 ") or count != 1 or bodies[0] != expected:
+            bad.append(name)
+    for line_end in (len(head) // 2, end - 2):
+        refused, _ = _large_head(bare_lf_at=line_end)
+        lf = refused.index(b"\n", line_end)
+        for cut in (lf - 2, lf - 1, lf, lf + 1):
+            answer = _send_in_pieces(port, refused, [cut])
+            if not answer.startswith(b"HTTP/1.1 400 "):
+                bad.append(f"bare-lf@{lf}/cut@{cut}:{answer[:12]!r}")
+    return not bad, f"head_bytes={len(head)} failed={bad}"
+
+
 def check_ctl_in_header_value(port):
     """Control bytes (bare CR, DEL) in a header value must be rejected."""
     statuses = []
@@ -379,6 +432,7 @@ CHECKS = [
     check_slow_body_deadline,
     check_many_parts,
     check_bare_lf_in_header,
+    check_large_head_split,
     check_ctl_in_header_value,
     check_stream_reset,
     check_half_close_answers,

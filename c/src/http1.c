@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "http1.h"
+#include "http1_scan.h"
 #include "loop.h"
 #include "request.h"
 #include "hooks.h"
@@ -996,11 +997,6 @@ static void lowercase(char *text, size_t length)
     }
 }
 
-static bool token_char(unsigned char ch)
-{
-    return ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
-}
-
 /* A bare LF in [from, to) of a head (a LF not preceded by CR). */
 static bool bare_lf(const char *head, size_t from, size_t to)
 {
@@ -1360,7 +1356,7 @@ static void connection_try_parse(connection *c)
         /* resume where the last pass stopped: a head trickled in byte by byte
          * is not rescanned from its start (it may grow to HYPER_MAX_HEAD) */
         size_t scan_from = c->head_scanned > 3 ? c->head_scanned - 3 : 0;
-        char *head_end = scan_from < available ? memmem(start + scan_from, available - scan_from, "\r\n\r\n", 4) : NULL;
+        char *head_end = scan_from < available ? http1_find_head_end(start + scan_from, available - scan_from) : NULL;
         size_t scan_end = head_end != NULL ? (size_t) (head_end - start) + 4 : available;
         c->head_scanned = head_end != NULL ? (size_t) (head_end - start) : available;
         if (bare_lf(start, scan_from, scan_end)) {
@@ -1393,7 +1389,7 @@ static void connection_try_parse(connection *c)
             break;
         }
         size_t head_length = (size_t) (head_end - start) + 4;
-        char *line_end = memmem(start, head_length, "\r\n", 2);
+        char *line_end = http1_find_crlf(start, head_length);
         char *space = memchr(start, ' ', (size_t) (line_end - start));
         if (space == NULL || space == start) {
             protocol_error(c, 400);
@@ -1402,7 +1398,7 @@ static void connection_try_parse(connection *c)
         size_t method_length = (size_t) (space - start);
         bool method_ok = true;
         for (size_t i = 0; i < method_length; i++) {
-            method_ok = method_ok && token_char((unsigned char) start[i]);
+            method_ok = method_ok && http1_token_char((unsigned char) start[i]);
         }
         char *target = space + 1;
         char *space2 = memchr(target, ' ', (size_t) (line_end - target));
@@ -1439,7 +1435,7 @@ static void connection_try_parse(connection *c)
         size_t hosts = 0;
         char *p = line_end + 2;
         while (p < head_end + 2) {
-            char *end = memmem(p, (size_t) (head_end + 2 - p), "\r\n", 2);
+            char *end = http1_find_crlf(p, (size_t) (head_end + 2 - p));
             if (end == NULL || end == p) {
                 break;
             }
@@ -1454,7 +1450,7 @@ static void connection_try_parse(connection *c)
             }
             size_t name_length = (size_t) (colon - p);
             for (size_t i = 0; i < name_length && !bad; i++) {
-                bad = !token_char((unsigned char) p[i]);
+                bad = !http1_token_char((unsigned char) p[i]);
             }
             if (bad) {
                 break;

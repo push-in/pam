@@ -59,7 +59,7 @@ probe:
 
 FUZZ_BIN := build-asan/fuzz/fuzz_core
 
-$(FUZZ_BIN): $(STRESS_DIR)/fuzz_core.c src/jsondom.c src/json.c src/edge_util.c src/jsondom.h src/pamc.h src/edge.h
+$(FUZZ_BIN): $(STRESS_DIR)/fuzz_core.c src/jsondom.c src/json.c src/edge_util.c src/jsondom.h src/pamc.h src/edge.h src/http1_scan.h
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -O1 -g $(STRESS_SAN) $(WARN) $(STRESS_DIR)/fuzz_core.c src/jsondom.c src/json.c src/edge_util.c \
 		-o $@ $(TEST_SSL)
@@ -67,7 +67,7 @@ $(FUZZ_BIN): $(STRESS_DIR)/fuzz_core.c src/jsondom.c src/json.c src/edge_util.c 
 fuzz-build: $(FUZZ_BIN)
 
 fuzz: $(FUZZ_BIN)
-	@set -e; for target in jsondom base64 json redact; do \
+	@set -e; for target in jsondom base64 json redact http1scan; do \
 	  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ASAN_OPTIONS=detect_leaks=1 \
 	    nice -n 10 ./$(FUZZ_BIN) $$target $(FUZZ_ITERATIONS) $(FUZZ_SEED); \
 	done

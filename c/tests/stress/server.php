@@ -14,6 +14,7 @@
  *   /parts?n=N       complete response built from N separately echoed parts
  *   /fiberparts?n=N complete response with N body parts (chunks)
  *   /mem             memory_get_usage() / peak of the PHP heap
+ *   /headers         the request headers as PHP got them, one "name: value" line each
  *
  * STRESS_TLS_DIR (cert.pem, key.pem) serves HTTPS instead (run-tls-abuse.sh).
  */
@@ -72,6 +73,14 @@ $server = Server::create(static function (Request $request, Response $response):
             });
             $fiber->start();
             return $response;
+        case '/headers':
+            $lines = '';
+            foreach ($request->headers() as $name => $values) {
+                foreach ($values as $value) {
+                    $lines .= "{$name}: {$value}\n";
+                }
+            }
+            return $response->header('content-type', 'application/octet-stream')->send($lines);
         case '/mem':
             return $response->json([
                 'memory' => memory_get_usage(false),
