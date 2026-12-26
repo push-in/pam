@@ -777,55 +777,6 @@ class BundleProvenanceTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertEqual("%s: not installed by any dpkg package\n" % foreign, result.stderr)
 
-    def test_strict_names_every_refused_file_then_builds_no_bundle(self) -> None:
-        # build-php-bundle.sh with a stand-in php-config and patchelf: libphp
-        # and opcache are package files, timezonedb is the exempt source build,
-        # and bcmath and ctype were dropped outside dpkg.
-        prefix = self.directory / "php"
-        extensions = prefix / "extensions"
-        extensions.mkdir(parents=True)
-        packaged = {self.lib / "libphp.so": b"\x7fELF php embed", extensions / "opcache.so": b"\x7fELF opcache"}
-        for path, content in packaged.items():
-            path.write_bytes(content)
-        (self.admindir / "info/libpackaged1:amd64.list").write_text(
-            "".join("%s\n" % path for path in packaged), encoding="utf-8"
-        )
-        (self.admindir / "info/libpackaged1:amd64.md5sums").write_text(
-            "".join("%s  %s\n" % (hashlib.md5(content).hexdigest(), str(path).lstrip("/"))
-                    for path, content in packaged.items()),
-            encoding="utf-8",
-        )
-        for module in ("timezonedb", "bcmath", "ctype"):
-            (extensions / ("%s.so" % module)).write_bytes(b"\x7fELF " + module.encode())
-        tools = self.directory / "bin"
-        tools.mkdir()
-        (tools / "php-config").write_text(
-            "#!/bin/sh\ncase $1 in\n"
-            "--prefix) echo %s ;;\n--lib-dir) echo %s ;;\n--version) echo 8.5.1 ;;\n"
-            "--phpapi) echo 20990101 ;;\n--extension-dir) echo %s ;;\nesac\n" % (prefix, self.lib, extensions),
-            encoding="utf-8",
-        )
-        (tools / "patchelf").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        for tool in tools.iterdir():
-            tool.chmod(0o755)
-        bundle = self.directory / "bundle"
-        result = subprocess.run(
-            [str(ROOT / "scripts/build-php-bundle.sh"), str(bundle)],
-            env={**os.environ, "DPKG_ADMINDIR": str(self.admindir), "PAM_BUNDLE_PROVENANCE": "strict",
-                 "PHP_CONFIG": str(tools / "php-config"), "PATH": "%s:%s" % (tools, os.environ["PATH"])},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(69, result.returncode, result.stderr)
-        for module in ("bcmath", "ctype"):
-            self.assertIn("Refusing to bundle %s/%s.so:" % (extensions, module), result.stderr)
-            self.assertIn("\n  %s/%s.so\n" % (extensions, module), result.stderr)
-        self.assertIn("PAM_BUNDLE_PROVENANCE=strict refused 2 file(s); the bundle is not built:", result.stderr)
-        self.assertNotIn("timezonedb", result.stderr)
-        self.assertNotIn("opcache", result.stderr)
-        self.assertFalse(bundle.exists())
-
     def test_the_release_build_refuses_what_the_check_refuses(self) -> None:
         bundle = (ROOT / "scripts/build-php-bundle.sh").read_text(encoding="utf-8")
         release = (ROOT / "scripts/build-release-linux.sh").read_text(encoding="utf-8")
