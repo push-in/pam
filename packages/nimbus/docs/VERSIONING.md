@@ -186,7 +186,7 @@ PHPUnit reports the runtime notices with `displayDetailsOnTestsThatTriggerDeprec
 
 Security fixes for 1.x land as patch releases of the last 1.x minor; upgrading
 within 1.x is expected to be a `composer update` with no code change. The PHP
-versions supported by each line follow the [PHP version policy](../../../docs/php-version-policy.md):
+versions supported by each line follow the [PHP version policy](https://github.com/push-in/pam/blob/main/docs/php-version-policy.md):
 a minor release never drops a PHP version that still receives upstream security
 support.
 
