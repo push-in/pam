@@ -24,7 +24,7 @@ final class DebugRecorder implements RequestLifecycleObserver
 
     private const array SENSITIVE = ['authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-csrf-token', 'x-xsrf-token', 'proxy-authorization'];
 
-    /** Masked by substring; `EntityFields::isSecret()` (the floor of the admin and the audit log) applies too. */
+    /** Masked by substring; the secret names of the admin and the audit log apply too (secretField()). */
     private const string SENSITIVE_FIELDS = '/pass(word)?|secret|token|api[_-]?key|credit|card|cvv|ssn|authorization|recovery[_-]?codes?/i';
 
     /** @var array<string, DebugEntry> */
@@ -341,7 +341,7 @@ final class DebugRecorder implements RequestLifecycleObserver
     private static function mask(array $data): array
     {
         foreach ($data as $key => $value) {
-            if (is_string($key) && (preg_match(self::SENSITIVE_FIELDS, $key) === 1 || EntityFields::isSecret($key))) {
+            if (is_string($key) && self::secretField($key)) {
                 $data[$key] = '********';
             } elseif (is_array($value)) {
                 $data[$key] = self::mask($value);
@@ -350,5 +350,20 @@ final class DebugRecorder implements RequestLifecycleObserver
             }
         }
         return $data;
+    }
+
+    /**
+     * Whether a field or key holds a credential: SENSITIVE_FIELDS, or the rule of the admin
+     * panel and of the audit log, EntityFields::isSecretName() (`privateKey`, `seedPhrase`,
+     * `otpCode`, `pin`, `backupCodes`). Without that method (pushinbr/nimbus before 0.8.9),
+     * the exact names of EntityFields::isSecret(), as before.
+     */
+    private static function secretField(string $key): bool
+    {
+        if (preg_match(self::SENSITIVE_FIELDS, $key) === 1) {
+            return true;
+        }
+        // @phpstan-ignore function.alreadyNarrowedType (true with the monorepo core, false before 0.8.9)
+        return method_exists(EntityFields::class, 'isSecretName') ? EntityFields::isSecretName($key) : EntityFields::isSecret($key);
     }
 }
