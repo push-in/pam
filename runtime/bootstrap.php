@@ -592,13 +592,29 @@ namespace Pam\Internal {
         }
     }
 
+    /**
+     * @internal The output handler of a dispatch step's capture buffer: PHP's
+     * default handler, under a name the runtime can find in the output stack
+     * after the application closed buffers. One instance is reused, so
+     * ob_start() does not resolve a callable string on every dispatch step.
+     */
+    final class CaptureOutputHandler
+    {
+        public function __invoke(string $buffer): string
+        {
+            return $buffer;
+        }
+    }
+
     final class Runtime
     {
         /** How many waits of a cancelled request's cleanup are cancelled before it is dropped. */
         private const CANCEL_ATTEMPTS = 64;
 
-        /** The output handler of the buffer that captures a dispatch step's output. */
-        private const CAPTURE_HANDLER = 'Pam\\Internal\\Runtime::captureOutput';
+        /** The name ob_list_handlers() gives the capture buffer's handler. */
+        private const CAPTURE_HANDLER = 'Pam\\Internal\\CaptureOutputHandler::__invoke';
+
+        private static ?CaptureOutputHandler $captureHandler = null;
 
         /** @var array<string, array<string, callable>> */
         private static array $routes = [];
@@ -1609,16 +1625,6 @@ namespace Pam\Internal {
             return $serialized;
         }
 
-        /**
-         * @internal The output handler of a dispatch step's capture buffer:
-         * PHP's default handler, under a name the runtime can find in the
-         * output stack after the application closed buffers.
-         */
-        public static function captureOutput(string $buffer): string
-        {
-            return $buffer;
-        }
-
         private static function advanceHttpDispatch(
             PendingHttpDispatch $dispatch,
             ?\Throwable $interruption = null,
@@ -1636,7 +1642,7 @@ namespace Pam\Internal {
             self::$nativeOutput ??= function_exists('pam_native_output_park');
             $outputLevel = $dispatch->outputBufferBaseLevel ?? ob_get_level();
             if ($dispatch->outputBufferBaseLevel === null) {
-                ob_start(self::CAPTURE_HANDLER);
+                ob_start(self::$captureHandler ??= new CaptureOutputHandler());
                 if ($dispatch->outputParked) {
                     pam_native_output_unpark($dispatch->requestId);
                     $dispatch->outputParked = false;

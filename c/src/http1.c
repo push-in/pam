@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "decimal.h"
 #include "http1.h"
 #include "http1_scan.h"
 #include "loop.h"
@@ -296,6 +297,22 @@ static void head_append_str(head_builder *b, const char *text)
     head_append(b, text, strlen(text));
 }
 
+/* "HTTP/1.x <status> <reason>\r\n", the bytes "%d %s" would give */
+static void append_status_line(head_builder *b, int minor, int status)
+{
+    const char *reason = reason_phrase(status);
+    size_t reason_length = strlen(reason);
+    /* "HTTP/1.x " + an int + ' ' + the longest reason phrase (31 bytes) + CRLF */
+    char line[64];
+    memcpy(line, minor == 0 ? "HTTP/1.0 " : "HTTP/1.1 ", 9);
+    size_t n = 9 + pamc_decimal_i64(line + 9, status);
+    line[n++] = ' ';
+    memcpy(line + n, reason, reason_length);
+    n += reason_length;
+    memcpy(line + n, "\r\n", 2);
+    head_append(b, line, n + 2);
+}
+
 static bool queue(connection *c, void *base, size_t length, char *owned)
 {
     if (c->out_count >= OUT_SLOTS || (owned != NULL && c->owned_count >= OUT_SLOTS)) {
@@ -514,10 +531,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     pamc_hook_after_response(&c->input, head, parts, part_count, body_length, duration_us);
     head = pamc_hook_response_head(&c->input, head, false, duration_us);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
-    char line[64];
-    int n = snprintf(line, sizeof line, "HTTP/1.%d %d %s\r\n", c->minor == 0 ? 0 : 1, head->status,
-                     reason_phrase(head->status));
-    head_append(&b, line, (size_t) n);
+    append_status_line(&b, c->minor, head->status);
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
         if (header_is(h->name, h->name_length, "content-length") || header_is(h->name, h->name_length, "transfer-encoding")
@@ -541,8 +555,11 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
              * (Symfony's prepare()), as hyper kept it in the Rust server */
             length = declared_content_length(head, body_length);
         }
-        n = snprintf(line, sizeof line, "content-length: %zu\r\n", length);
-        head_append(&b, line, (size_t) n);
+        char line[16 + PAMC_DECIMAL_MAX + 2];
+        memcpy(line, "content-length: ", 16);
+        size_t n = 16 + pamc_decimal_u64(line + 16, length);
+        memcpy(line + n, "\r\n", 2);
+        head_append(&b, line, n + 2);
     }
     append_connection(&b, c, keep_alive);
     head_append_str(&b, date_header());
@@ -603,10 +620,7 @@ static bool responder_stream_start(void *transport, const pamc_response_head *he
     bool keep_alive = c->keep_alive && !draining;
     head = pamc_hook_response_head(&c->input, head, true, monotonic_us() - c->started_us);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
-    char line[64];
-    int n = snprintf(line, sizeof line, "HTTP/1.%d %d %s\r\n", c->minor == 0 ? 0 : 1, head->status,
-                     reason_phrase(head->status));
-    head_append(&b, line, (size_t) n);
+    append_status_line(&b, c->minor, head->status);
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
         if (header_is(h->name, h->name_length, "transfer-encoding") || header_is(h->name, h->name_length, "connection")
