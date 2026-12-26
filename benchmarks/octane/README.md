@@ -1,15 +1,41 @@
 # PAM Octane benchmark lab
 
 This lab runs the same Laravel fixture with one application worker on PAM,
-FrankenPHP and OpenSwoole. Images are pinned by digest. `wrk` receives identical
-thread, connection, duration and route settings.
+FrankenPHP and OpenSwoole, all on PHP 8.5.14 (the release PAM embeds). Base
+images are pinned by digest. `wrk` receives identical thread, connection,
+duration and route settings.
+
+FrankenPHP runs twice:
+
+- `frankenphp`: `php artisan octane:frankenphp`, the command and Caddyfile
+  Laravel Octane gives its users (`try_files` in `php_server`, FrankenPHP's
+  default thread count), in `Dockerfile.frankenphp` (the image plus `pcntl`,
+  which Octane needs);
+- `frankenphp-match`: `Caddyfile`, the worker inside `php_server` with
+  `match *`, so every request goes straight to the worker without a file
+  lookup (FrankenPHP's performance guide).
+
+FrankenPHP and OpenSwoole read OPcache and JIT from `opcache.ini`; PAM's
+workers set the same values. The fixture's `/api/runtime` route reports what
+each worker actually runs with, and the measurement gate requires the same PHP
+version and the same `opcache.enable`, `opcache.validate_timestamps`,
+`opcache.jit` and `opcache.jit_buffer_size` in all four.
+
+A run that supports a published number is exported to
+`results/published/<stamp>.csv` (every round) and `<stamp>.env` (host, images,
+each worker's settings, gate outcome), which Git keeps:
+
+```bash
+PAM_BENCH_RUN_URL=<run url> php benchmarks/octane/export-results.php <results dir>
+```
 
 ```bash
 PAM_BENCH_ROUNDS=3 PAM_BENCH_DURATION=15s benchmarks/octane/run.sh
 ```
 
 The release matrix runs the same suite with several equal worker counts. It
-requires PAM to retain at least 80% of FrankenPHP's median dynamic throughput
+requires PAM to retain at least 80% of FrankenPHP's median dynamic throughput, in
+both configurations,
 at every point while keeping dynamic p99 below 100 ms:
 
 ```bash
