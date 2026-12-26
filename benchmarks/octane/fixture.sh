@@ -8,6 +8,10 @@ OCTANE_PACKAGE="$ROOT/.pam-octane"
 OCTANE_FIXTURE="$OCTANE_PACKAGE/tests/Fixtures/laravel"
 
 prepare_octane_fixture() {
+    # SCRATCH (evidence run only, never merged): the fixture of pam-octane#14,
+    # whose /api/runtime reports the workers' ini settings.
+    export PAM_OCTANE_REF=pam-team/1285-runtime-identity-ini
+    export PAM_OCTANE_COMMIT=37cd9093c8ca007a94ccb17cdf4f4e410cd40937
     "$ROOT/scripts/pam-octane-checkout.sh" "$OCTANE_PACKAGE" >/dev/null
     # The fixture boots from the package's vendor/ (COMPOSER_VENDOR_DIR).
     if [[ ! -f "$OCTANE_PACKAGE/vendor/autoload.php" ]]; then
