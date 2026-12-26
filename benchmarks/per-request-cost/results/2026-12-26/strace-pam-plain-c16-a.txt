@@ -1,71 +1,71 @@
-# served=1534
+# served=1533
 syscall                calls    errors
 ------------------ --------- ---------
 wait4                      3         1
-sendmsg                 1539          
-mmap                     595         1
+sendmsg                 1538          
 recvfrom                1624        38
-mprotect                 264          
-read                     339         2
-openat                   239        41
 munmap                    99          
+mmap                     595         1
+read                     338         2
+execve                     2          
+openat                   239        41
+mprotect                 264          
 close                    253          
 fstat                    246          
-getdents64                19          
-newfstatat               139        36
 lseek                     10          
+newfstatat               139        36
 epoll_wait               131         1
+poll                      11          
+getdents64                19          
 fcntl                    156          
+clone                      1          
 accept4                   50        10
 epoll_ctl                 86          
-setsockopt                46          
-ioctl                     38        38
 brk                       41          
 mkdir                      1          
-clone3                     1          
-poll                      11          
-rt_sigaction              87          
-rt_sigprocmask            16          
-readlink                   7         1
-geteuid                   18          
-pread64                   16          
-write                      2          
-recvmsg                    9         3
-rmdir                      1          
-getpid                    15          
-getegid                    8          
-socket                     5          
-memfd_create               1          
-madvise                    2          
-set_robust_list            4          
-getcwd                     4          
-getrandom                  6          
-bind                       4          
-prctl                      4          
+setsockopt                46          
 futex                     26          
-sched_getaffinity          3          
-eventfd2                   1          
-dup                        3          
-listen                     2          
-prlimit64                  4          
-rseq                       3          
-getsockname                1          
-signalfd4                  1          
+ioctl                     38        38
+rmdir                      1          
+readlinkat                 1          
+pread64                   16          
+recvmsg                    9         3
+geteuid                   18          
+sched_setaffinity          1          
+rt_sigaction              87          
+socket                     5          
+getpid                    15          
+getrandom                  6          
+rt_sigprocmask            16          
+bind                       4          
+getcwd                     4          
+memfd_create               1          
 access                     3         3
-epoll_create1              1          
+socketpair                 1          
+getegid                    8          
+readlink                   7         1
+prlimit64                  4          
 kill                       1          
+sched_getaffinity          3          
+getsockopt                 2          
+prctl                      4          
+write                      2          
+dup                        3          
+signalfd4                  1          
+listen                     2          
 arch_prctl                 2          
 set_tid_address            2          
+set_robust_list            4          
+rseq                       3          
 rt_sigreturn               1         1
+madvise                    2          
 dup2                       1          
-socketpair                 1          
-getsockopt                 2          
-clone                      1          
-execve                     2          
+getsockname                1          
 setpgid                    1          
 getppid                    1          
 gettid                     2          
-sched_setaffinity          1          
-readlinkat                 1          
+eventfd2                   1          
+epoll_create1              1          
+clone3                     1          
 ------------------ --------- ---------
-total                   6206       176
+total                   6204       176

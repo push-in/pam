@@ -5,67 +5,67 @@ wait4                      3         1
 sendmsg                 5540          
 recvfrom                5628        39
 munmap                    99          
-mmap                     595         1
-epoll_wait               452         1
-read                     339         2
 getdents64                19          
-close                    254          
+mmap                     595         1
+epoll_wait               416         1
+read                     338         2
 openat                   239        41
+close                    254          
 mprotect                 270          
-poll                      14          
 fstat                    246          
-lseek                     10          
 newfstatat               139        36
 accept4                   52        11
+poll                      15          
 epoll_ctl                 88          
-rmdir                      1          
-clone                      1          
-fcntl                    162          
+lseek                     10          
+execve                     2          
 brk                       41          
+fcntl                    162          
 setsockopt                47          
-mkdir                      1          
-ioctl                     38        38
-recvmsg                    9         3
-getpid                    16          
-socket                     5          
-rt_sigprocmask            16          
-geteuid                   18          
+clone                      1          
+rt_sigaction              87          
 futex                     26          
+ioctl                     38        38
+sched_setaffinity          1          
+mkdir                      1          
+getpid                    16          
+recvmsg                    9         3
+rmdir                      1          
 pread64                   16          
-bind                       4          
-socketpair                 1          
-memfd_create               1          
+geteuid                   18          
+readlink                   7         1
+rt_sigprocmask            16          
+socket                     5          
+clone3                     1          
+readlinkat                 1          
 getrandom                  6          
 getegid                    8          
-getcwd                     4          
-readlink                   7         1
-clone3                     1          
 write                      2          
-rt_sigaction              87          
-madvise                    2          
-getsockopt                 2          
-kill                       1          
-signalfd4                  1          
-prlimit64                  4          
-listen                     2          
-sched_getaffinity          3          
+socketpair                 1          
+access                     3         3
+bind                       4          
+getcwd                     4          
+gettid                     2          
+memfd_create               1          
 prctl                      4          
+sched_getaffinity          3          
+getsockopt                 2          
+prlimit64                  4          
+kill                       1          
 set_robust_list            4          
+rseq                       3          
+madvise                    2          
+dup                        3          
+listen                     2          
+set_tid_address            2          
+arch_prctl                 2          
+signalfd4                  1          
+rt_sigreturn               1         1
 eventfd2                   1          
 epoll_create1              1          
-rseq                       3          
-rt_sigreturn               1         1
-access                     3         3
-dup                        3          
-dup2                       1          
 getsockname                1          
-execve                     2          
+dup2                       1          
 setpgid                    1          
 getppid                    1          
-arch_prctl                 2          
-gettid                     2          
-sched_setaffinity          1          
-set_tid_address            2          
-readlinkat                 1          
 ------------------ --------- ---------
-total                  14554       178
+total                  14518       178

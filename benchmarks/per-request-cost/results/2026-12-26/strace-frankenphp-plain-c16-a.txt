@@ -1,73 +1,73 @@
-# served=1537
+# served=1532
 syscall                calls    errors
 ------------------ --------- ---------
-futex                   6287        26
-nanosleep                439          
-fcntl                  12374          
-epoll_pwait              202          
-write                   1561          
-openat                  3130        15
-read                    4502      2801
-fstat                   3105          
-timer_settime           3078          
-close                   3172          
-epoll_ctl               3192      3083
-sched_yield                9          
-rt_sigprocmask          1635          
-rt_sigaction            1721          
+futex                   6242        20
+nanosleep                437          
+epoll_pwait              160          
+write                   1556          
+read                    4569      2873
+timer_settime           3068          
+rt_sigprocmask          1624          
+rt_sigaction            1716          
+close                     96          
+mmap                     276         1
 munmap                   211          
-setsockopt               220          
-mmap                     278         1
+setsockopt               210          
+epoll_ctl                114         9
+sched_yield                7          
+openat                    56        15
+accept4                   53        12
 execve                     2          
-accept4                   57        14
-sigaltstack               25          
+clone                      9          
+sigaltstack               23          
+fcntl                     78          
+prctl                     43          
+mprotect                  27          
 newfstatat                52         2
-mprotect                  28          
-getsockname               44          
-clone                     10          
-prctl                     44          
-getpid                    28          
+fstat                     31          
 open                      33        25
-pread64                   13          
-fsync                      1          
-socket                     5          
-sched_setaffinity          1          
-tgkill                     2          
-gettid                    18          
-sched_getaffinity          6          
-stat                      11         8
+getsockname               42          
 lstat                     10          
-readlink                   1          
-brk                        3          
-getrandom                 10          
-bind                       3          
-readlinkat                 1          
-unlinkat                   1          
-ioctl                      2         2
-prlimit64                  3          
+fsync                      1          
 rt_sigreturn               3          
+getpid                    26          
+socket                     5          
+gettid                    17          
+pread64                   12          
+stat                      11         8
+bind                       3          
+tgkill                     2          
+getrandom                 10          
+sched_setaffinity          1          
+unlinkat                   1          
+sched_getaffinity          5          
 uname                      2          
-eventfd2                   1          
+readlinkat                 1          
 geteuid                   12          
-getuid                    12          
-timer_create               2          
-getcwd                     2          
 getgid                    12          
-getegid                   12          
-madvise                    3          
-access                     2         1
-sysinfo                    1          
-times                      1          
-arch_prctl                 2          
-lseek                      1          
-set_tid_address            2          
-epoll_create1              2          
 memfd_create               1          
+getegid                   12          
+lseek                      1          
+getuid                    12          
+mremap                     1          
+madvise                    3          
+eventfd2                   1          
+prlimit64                  3          
 listen                     1          
+epoll_create1              2          
+statfs                     2          
+timer_create               2          
+sysinfo                    1          
+getcwd                     2          
+arch_prctl                 2          
+ioctl                      2         2
+set_tid_address            2          
+brk                        3          
+access                     2         1
+readlink                   1          
+times                      1          
+timer_delete               1          
 set_robust_list            1          
 rseq                       1          
-statfs                     2          
-mremap                     1          
-timer_delete               1          
 ------------------ --------- ---------
-total                  45610      5978
+total                  20929      2968

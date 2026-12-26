@@ -1,6 +1,10 @@
 # FrankenPHP with one worker thread running worker-frankenphp.php, the PHP
 # settings a `pam start` worker gets (c/src/start.c, pamc_enable_server_opcache),
-# no file server, no compression, no logs.
+# no file server, no compression, no logs. The worker sits in php_server with
+# `match *` (FrankenPHP's documented setup for an app that is only a worker):
+# every request goes to it without a file lookup. A global `worker` block with
+# `try_files worker-frankenphp.php` instead costs 16 more syscalls and 23-33%
+# more CPU per request (push-in/pam-team#1252).
 {
 	admin off
 	auto_https off
@@ -17,10 +21,6 @@
 			log_errors 1
 			expose_php 0
 		}
-		worker {
-			file @DIR@/worker-frankenphp.php
-			num 1
-		}
 	}
 }
 
@@ -28,6 +28,10 @@ http://127.0.0.1:@PORT@ {
 	root * @DIR@
 	php_server {
 		file_server off
-		try_files worker-frankenphp.php
+		worker {
+			file @DIR@/worker-frankenphp.php
+			match *
+			num 1
+		}
 	}
 }
