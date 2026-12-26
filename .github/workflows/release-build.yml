@@ -57,7 +57,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
             ca-certificates curl git gnupg patchelf software-properties-common \
             sudo unzip zstd
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The static engine builds curl and libxslt from Ubuntu source packages
@@ -81,13 +81,13 @@ jobs:
           PAM_RELEASE_TAG: ${{ inputs.version }}
         run: scripts/package-release.sh validate-tag "${PAM_RELEASE_TAG}"
       - name: Check out the pinned PAM Native SDK
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: push-in/pam-native
           ref: 766dfb0bcd53bc94f13580742485b9f617713201
           path: pam-native
           persist-credentials: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.5'
           tools: composer:v2
@@ -170,7 +170,7 @@ jobs:
           # from the install on the shared aarch64 build.
           PAM_BIN="${packaged}" python3 tests/contracts/run.py --filter 'extension_isolation_warns_when_every_extension_is_built_in'
           rm -rf -- "${smoke}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pam-${{ matrix.target }}
           path: |
@@ -195,7 +195,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Validate tag matches the runtime version
@@ -204,7 +204,7 @@ jobs:
           PAM_RELEASE_TAG: ${{ inputs.version }}
         run: scripts/package-release.sh validate-tag "${PAM_RELEASE_TAG}"
       - name: Check out the pinned PAM Native SDK
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: push-in/pam-native
           ref: 766dfb0bcd53bc94f13580742485b9f617713201
@@ -215,7 +215,7 @@ jobs:
       - name: Restore the iOS and macOS PHP runtimes (pull requests)
         id: runtime-cache
         if: ${{ !inputs.release }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             runtime/macos
@@ -231,7 +231,7 @@ jobs:
           runtime-builder/ios/build.sh --php 8.5 "${PAM_RUNTIME_SLICE}"
       - name: Save the iOS and macOS PHP runtimes (pull requests)
         if: ${{ !inputs.release && steps.runtime-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             runtime/macos
@@ -298,7 +298,7 @@ jobs:
           PATH="${PAM_GNUBIN}:${PATH}" PAM_BIN="${packaged}" tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h2|tls-h3)$' || status=$?
           mv c/build.packaging c/build
           test "${status}" = 0
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pam-${{ matrix.target }}
           path: |
