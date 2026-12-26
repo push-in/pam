@@ -77,7 +77,7 @@ Brotli	MIT	src:brotli-*.tar.gz deb:libbrotli-dev_* deb:libbrotli1_* a:libbrotli*
 zlib	Zlib	deb:zlib1g-dev_* deb:zlib1g_* a:libz.a so:libz.so.*	doc:zlib1g-dev|doc:zlib1g	-
 keyutils	LGPL-2.1-or-later	deb:libkeyutils-dev_* deb:libkeyutils1_* a:libkeyutils.a so:libkeyutils.so.*	doc:libkeyutils-dev|doc:libkeyutils1	-
 com_err (e2fsprogs)	NOASSERTION	deb:comerr-dev_* deb:libcom-err2_* a:libcom_err.a so:libcom_err.so.*	doc:comerr-dev|doc:libcom-err2	-
-MIT Kerberos	NOASSERTION	deb:libkrb5-dev_* deb:krb5-multidev_* deb:libkrb5-3_* deb:libgssapi-krb5-2_* deb:libk5crypto3_* deb:libkrb5support0_* so:libkrb5.so.* so:libkrb5support.so.* so:libgssapi_krb5.so.* so:libk5crypto.so.*	doc:libkrb5-dev|doc:libkrb5-3	-
+MIT Kerberos	NOASSERTION	deb:libkrb5-dev_* deb:libkrb5-3_* deb:libgssapi-krb5-2_* deb:libk5crypto3_* deb:libkrb5support0_* so:libkrb5.so.* so:libkrb5support.so.* so:libgssapi_krb5.so.* so:libk5crypto.so.*	doc:libkrb5-dev|doc:libkrb5-3	-
 Cyrus SASL	NOASSERTION	deb:libsasl2-dev_* deb:libsasl2-2_* so:libsasl2.so.*	doc:libsasl2-dev|doc:libsasl2-2	-
 p11-kit	BSD-3-Clause	deb:libp11-kit-dev_* deb:libp11-kit0_* so:libp11-kit.so.*	doc:libp11-kit-dev|doc:libp11-kit0	-
 GCC runtime libraries	GPL-3.0-or-later WITH GCC-exception-3.1	a:libstdc++.a a:libgomp.a so:libstdc++.so.* so:libgcc_s.so.* so:libgomp.so.* deb:libstdc++-*-dev_* deb:libgcc-*-dev_* deb:libstdc++6_* deb:libgcc-s1_* deb:libgomp1_*	doc:libstdc++6|doc:libgcc-s1|doc:libstdc++-*-dev|doc:libgcc-*-dev	-

@@ -217,8 +217,7 @@ sed -i -E '/^(90_gnutls|99_nss)\.patch/d' "$series"
 # libssh2, libpsl and OpenLDAP come from this prefix; their .pc files give
 # the static link lines curl's configure tests with. curl takes Kerberos's
 # flags from mit-krb5-gssapi.pc (without it, it looks for Heimdal's
-# -lgssapi). krb5-multidev's own one points at its mit-krb5/ libdir, not at
-# the shared Kerberos `pam` loads, so this one is written here.
+# -lgssapi); jammy's comes with krb5-multidev, which the sysroot lacks.
 mkdir -p "$build/pkgconfig"
 cat > "$build/pkgconfig/mit-krb5-gssapi.pc" <<PC
 Name: mit-krb5-gssapi
