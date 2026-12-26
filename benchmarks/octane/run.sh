@@ -21,8 +21,8 @@ export PAM_BENCH_LOAD_CPUSET="$LOAD_CPUSET"
 FRANKEN_THREADS=$((WORKERS + 1))
 PAM_BINARY="${PAM_BENCH_BINARY:-$ROOT/c/build/bin/pam}"
 export PAM_BENCH_BINARY="$PAM_BINARY"
-# dunglas/frankenphp:1.14.2-php8.5.14-bookworm: the PHP release PAM embeds.
-FRANKEN_IMAGE="dunglas/frankenphp@sha256:9b08c89e0a9423cf93bae4e4390aa1dd13f7c1f3ba06707a05c23031fd637339"
+# FrankenPHP 1.14.2 on PHP 8.5.14 plus pcntl (Dockerfile.frankenphp).
+FRANKEN_IMAGE="pam-bench-frankenphp:1.14.2-php8.5.14"
 export PAM_BENCH_FRANKEN_IMAGE="$FRANKEN_IMAGE"
 SWOOLE_IMAGE="pam-bench-openswoole:26.11.1-php8.5.14"
 export PAM_BENCH_SWOOLE_IMAGE="$SWOOLE_IMAGE"
@@ -287,7 +287,10 @@ if ! docker image inspect "$SWOOLE_IMAGE" >/dev/null 2>&1; then
     docker build --file "$ROOT/benchmarks/octane/Dockerfile.openswoole" \
         --tag "$SWOOLE_IMAGE" "$ROOT/benchmarks/octane"
 fi
-docker image inspect "$FRANKEN_IMAGE" >/dev/null 2>&1 || docker pull --quiet "$FRANKEN_IMAGE" >/dev/null
+if ! docker image inspect "$FRANKEN_IMAGE" >/dev/null 2>&1; then
+    docker build --file "$ROOT/benchmarks/octane/Dockerfile.frankenphp" \
+        --tag "$FRANKEN_IMAGE" "$ROOT/benchmarks/octane"
+fi
 # After the images exist, so that metadata.json records their digests.
 php "$ROOT/benchmarks/octane/metadata.php" "$RESULTS"
 

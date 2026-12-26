@@ -52,9 +52,10 @@ $metadata = [
         'pam_sha256' => is_file($pamBinary) ? hash_file('sha256', $pamBinary) : null,
         'pam_version' => $command(escapeshellarg($pamBinary).' --version'),
         'frankenphp_image' => $frankenImage,
-        'frankenphp_repo_digest' => $frankenImage === '' ? '' : $command(
-            'docker image inspect --format '.escapeshellarg('{{join .RepoDigests ","}}').' '.escapeshellarg($frankenImage),
+        'frankenphp_image_id' => $frankenImage === '' ? '' : $command(
+            'docker image inspect --format '.escapeshellarg('{{.Id}}').' '.escapeshellarg($frankenImage),
         ),
+        'frankenphp_dockerfile_sha256' => hash_file('sha256', __DIR__.'/Dockerfile.frankenphp'),
         'openswoole_image' => $swooleImage,
         'openswoole_image_id' => $swooleImage === '' ? '' : $command(
             'docker image inspect --format '.escapeshellarg('{{.Id}}').' '.escapeshellarg($swooleImage),

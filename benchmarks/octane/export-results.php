@@ -123,7 +123,11 @@ $lines = [
     ),
     'wrk' => $tools['wrk'],
     'pam' => sprintf('%s, sha256 %s', $tools['pam_version'], $tools['pam_sha256']),
-    'frankenphp image' => $tools['frankenphp_repo_digest'] !== '' ? $tools['frankenphp_repo_digest'] : $tools['frankenphp_image'],
+    'frankenphp image' => sprintf(
+        '%s, Dockerfile sha256 %s',
+        $tools['frankenphp_image'],
+        $tools['frankenphp_dockerfile_sha256'] ?? ($tools['frankenphp_repo_digest'] ?? '?'),
+    ),
     'frankenphp' => 'php artisan octane:frankenphp (laravel/octane '.($tools['laravel_octane_version'] ?? '?').' Caddyfile)',
     'frankenphp-match' => 'benchmarks/octane/Caddyfile, sha256 '.($tools['frankenphp_match_caddyfile_sha256'] ?? '?'),
     'openswoole image' => sprintf('%s, Dockerfile sha256 %s', $tools['openswoole_image'], $tools['openswoole_dockerfile_sha256']),
