@@ -283,10 +283,6 @@ fi
 source "$ROOT/benchmarks/octane/fixture.sh"
 prepare_octane_fixture
 
-if ! docker image inspect "$SWOOLE_IMAGE" >/dev/null 2>&1; then
-    docker build --file "$ROOT/benchmarks/octane/Dockerfile.openswoole" \
-        --tag "$SWOOLE_IMAGE" "$ROOT/benchmarks/octane"
-fi
 if ! docker image inspect "$FRANKEN_IMAGE" >/dev/null 2>&1; then
     docker build --file "$ROOT/benchmarks/octane/Dockerfile.frankenphp" \
         --tag "$FRANKEN_IMAGE" "$ROOT/benchmarks/octane"
@@ -294,18 +290,66 @@ fi
 # After the images exist, so that metadata.json records their digests.
 php "$ROOT/benchmarks/octane/metadata.php" "$RESULTS"
 
-read -r -a runtimes <<<"$RUNTIME_ORDER"
-[[ " ${runtimes[*]} " == *" pam "* && " ${runtimes[*]} " == *" frankenphp "* \
-    && " ${runtimes[*]} " == *" frankenphp-match "* \
-    && " ${runtimes[*]} " == *" openswoole "* && "${#runtimes[@]}" == 4 ]] || {
-    echo "PAM_BENCH_RUNTIME_ORDER must contain pam, frankenphp, frankenphp-match and openswoole exactly once" >&2
-    exit 64
+# SCRATCH (push-in/pam-team#1296, never merged): PAM and FrankenPHP (match *)
+# on Blade and ping with the server on 1 CPU and on 2 CPUs, in the same job,
+# with the server's CPU time per scenario (user+sys of its process tree).
+ticks() {
+    local root=$1 total=0 pid child queue=("$1")
+    while ((${#queue[@]})); do
+        pid=${queue[0]}; queue=("${queue[@]:1}")
+        total=$((total + $(awk '{print $14 + $15}' "/proc/$pid/stat" 2>/dev/null || echo 0)))
+        for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null); do queue+=("$child"); done
+    done
+    echo "$total"
 }
-for runtime in "${runtimes[@]}"; do
-    "benchmark_$runtime"
+server_root() {
+    case "$1" in
+        pam) echo "$SERVER_PID" ;;
+        *) docker inspect --format '{{.State.Pid}}' pam-bench-franken ;;
+    esac
+}
+TSV="$RESULTS/cpuset.tsv"
+printf 'server_cpuset\tround\truntime\troute\trps\tp99\tserver_cores\tcpu_us_per_request\n' >"$TSV"
+CLK=$(getconf CLK_TCK)
+for cpus in 0 0-1; do
+    SERVER_CPUSET=$cpus
+    for round in $(seq 1 "$ROUNDS"); do
+        for runtime in pam frankenphp-match; do
+            case "$runtime" in
+                pam)
+                    ( cd "$OCTANE_FIXTURE"
+                      exec taskset -c "$SERVER_CPUSET" "$PAM_BINARY" start artisan --workers 1 --max-requests 1000000000 \
+                          -- pam:octane --host=127.0.0.1 --port="$PORT" ) >"$RESULTS/pam.$cpus.server.log" 2>&1 &
+                    SERVER_PID=$! ;;
+                *)
+                    docker run --rm --name pam-bench-franken --network host --cpuset-cpus "$SERVER_CPUSET" \
+                        -v "$ROOT:/workspace" -w /workspace \
+                        -v "$OPCACHE_INI:/usr/local/etc/php/conf.d/99-pam-benchmark.ini:ro" \
+                        -e APP_ENV=production -e APP_DEBUG=false \
+                        -e COMPOSER_VENDOR_DIR=/workspace/.pam-octane/vendor \
+                        -e PAM_BENCH_PORT="$PORT" -e PAM_BENCH_WORKERS=1 -e PAM_BENCH_FRANKEN_THREADS=2 \
+                        -v "$ROOT/benchmarks/octane/Caddyfile:/etc/caddy/Caddyfile:ro" \
+                        "$FRANKEN_IMAGE" frankenphp run --config /etc/caddy/Caddyfile \
+                        >"$RESULTS/frankenphp-match.$cpus.server.log" 2>&1 &
+                    SERVER_PID=$! ;;
+            esac
+            wait_ready "$runtime"
+            [[ $round == 1 ]] && capture_runtime_identity "$runtime"
+            root=$(server_root "$runtime")
+            for path in /api/blade /api/ping; do
+                taskset -c "$LOAD_CPUSET" wrk -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP_DURATION" "http://127.0.0.1:$PORT$path" >/dev/null
+                out="$RESULTS/$runtime.cpus-$cpus${path//\//_}.round-$round.txt"
+                t0=$(ticks "$root"); s0=$(date +%s%N)
+                taskset -c "$LOAD_CPUSET" wrk -t"$THREADS" -c"$CONNECTIONS" -d"$DURATION" --latency "http://127.0.0.1:$PORT$path" >"$out"
+                t1=$(ticks "$root"); s1=$(date +%s%N)
+                rps=$(awk '/Requests\/sec/ {print $2}' "$out"); p99=$(awk '$1 == "99%" {print $2}' "$out")
+                cores=$(php -r 'printf("%.3f", ($argv[1] - $argv[2]) / $argv[3] / (($argv[4] - $argv[5]) / 1e9));' "$t1" "$t0" "$CLK" "$s1" "$s0")
+                us=$(php -r 'printf("%.1f", $argv[1] / $argv[2] * 1e6);' "$cores" "$rps")
+                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cpus" "$round" "$runtime" "$path" "$rps" "$p99" "$cores" "$us" | tee -a "$TSV"
+                sleep "$COOLDOWN"
+            done
+            if [[ $runtime == pam ]]; then stop_local_server; else docker rm -f pam-bench-franken >/dev/null 2>&1 || true; wait "$SERVER_PID" || true; SERVER_PID=""; fi
+        done
+    done
 done
-
-php "$ROOT/benchmarks/octane/aggregate.php" "$RESULTS"
-php "$ROOT/benchmarks/octane/resource-report.php" "$RESULTS"
-php "$ROOT/benchmarks/octane/evidence-manifest.php" "$RESULTS" 1
-php "$ROOT/benchmarks/octane/evidence-manifest.php" "$RESULTS" 1 --verify
+lscpu >"$RESULTS/lscpu.txt"
