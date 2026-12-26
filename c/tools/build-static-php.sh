@@ -350,7 +350,11 @@ mark_done "$curl_step"
 # dependencies (-rpath-link), so the check needs -lcurl alone.
 sed -i -e "s#^libdir=.*#libdir=$DEV#" -e 's#^Libs:.*#Libs: -L${libdir} -lcurl#' \
     -e '/^\(Requires\|Libs\)\.private:/d' "$PREFIX/lib/pkgconfig/libcurl.pc"
-[ "$(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" pkg-config --libs libcurl)" = "-L$DEV -lcurl" ] ||
+# (word by word: pkgconf 1.x ends the line with a space, pkg-config 0.29 and
+# pkgconf 2.x do not)
+curl_libs=$(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" pkg-config --libs libcurl)
+# shellcheck disable=SC2086 # split on purpose
+[ "$(printf '%s ' $curl_libs)" = "-L$DEV -lcurl " ] ||
     { echo "libcurl.pc still names more than the shared libcurl" >&2; exit 1; }
 
 # --- 4. PHP -----------------------------------------------------------------
