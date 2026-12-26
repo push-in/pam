@@ -196,7 +196,14 @@ ticks=$(getconf CLK_TCK)
     echo "cpu=$(lscpu | sed -n 's/^Model name: *//p')"
     echo "server_cpus=$SERVER_CPUS client_cpus=$CLIENT_CPUS clk_tck=$ticks"
     echo "requests=$REQUESTS strace_requests=$STRACE_REQUESTS warmup=$WARMUP rounds=$ROUNDS concurrency=$CONCURRENCY"
-    echo "pam=$("$PAM_BIN" --version 2>&1 | head -1) ($(command -v "$PAM_BIN"))"
+    # Record where the binary came from without the absolute path of this machine.
+    pam_path=$(realpath "$(command -v "$PAM_BIN")")
+    repo=$(git -C "$bench" rev-parse --show-toplevel 2>/dev/null || true)
+    case "$pam_path" in
+        "$repo"/*) pam_from="local build of commit $(git -C "$repo" rev-parse --short=12 HEAD), ${pam_path#"$repo"/}" ;;
+        *) pam_from="binary $(basename "$pam_path")" ;;
+    esac
+    echo "pam=$("$PAM_BIN" --version 2>&1 | head -1) ($pam_from)"
     [ -z "$FRANKENPHP_BIN" ] || echo "frankenphp=$("$FRANKENPHP_BIN" version 2>&1 | head -1) sha256=$(sha256sum "$(command -v "$FRANKENPHP_BIN")" | cut -c1-16)"
     echo "wrk=$("$WRK_BIN" -v 2>&1 | head -1)"
     echo "strace=$("$STRACE_BIN" -V | head -1)"
