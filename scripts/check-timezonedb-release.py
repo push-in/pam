@@ -17,11 +17,15 @@ with `git ls-remote --tags` (no API token, no rate limit) and reports:
 Exit status: 0 when the pin is the latest tag, 1 when it is behind or its
 commit does not match, 2 when the check itself could not run (the repository
 unreachable, no release tag, or a script without the pin lines), so a failure
-never reads as an outdated pin. With --markdown the report is an issue body;
+never reads as an outdated pin. --warn-only reports a newer tag and exits 0 (a
+pull request only gets the warning); a commit that does not match its tag still
+fails. In GitHub Actions each finding is also an annotation on the pin line.
+With --markdown the report is an issue body;
 --tags-file reads `git ls-remote --tags` output from a file, for tests.
 """
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -115,21 +119,44 @@ def check(script: Path, tags_file: Path | None) -> dict:
     }
 
 
-def problems(result: dict) -> list[str]:
+def findings(result: dict) -> list[tuple[str, str]]:
+    """Returns (pin key, message) pairs; the key names the pin line at fault."""
     found = []
     if result["tag_commit"] is None:
-        found.append(f"timezonedb {result['pinned']} has no release tag in {REPOSITORY}")
+        found.append(("version", f"timezonedb {result['pinned']} has no release tag in {REPOSITORY}"))
     elif result["tag_commit"] != result["commit"]:
-        found.append(
+        found.append((
+            "commit",
             f"timezonedb_commit={result['commit']} is not the commit of tag {result['pinned']} "
-            f"({result['tag_commit']})"
-        )
+            f"({result['tag_commit']})",
+        ))
     if result["behind"]:
-        found.append(
+        found.append((
+            "behind",
             f"timezonedb {result['pinned']} is behind: {REPOSITORY} has {result['latest']} "
-            f"(commit {result['latest_commit']})"
-        )
+            f"(commit {result['latest_commit']})",
+        ))
     return found
+
+
+def problems(result: dict) -> list[str]:
+    return [message for _, message in findings(result)]
+
+
+def pin_line(script: Path, key: str) -> int:
+    for number, line in enumerate(script.read_text(encoding="utf-8").splitlines(), start=1):
+        if line.startswith(f"timezonedb_{key}="):
+            return number
+    return 1
+
+
+def annotate(level: str, script: Path, line: int, message: str) -> None:
+    try:
+        name = script.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        name = script.as_posix()
+    message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::{level} file={name},line={line},title=timezonedb pin::{message}")
 
 
 def report(result: dict, markdown: bool) -> str:
@@ -157,6 +184,7 @@ def main() -> int:
     parser.add_argument("--deps-script", type=Path, default=DEPS_SCRIPT)
     parser.add_argument("--tags-file", type=Path, help="read `git ls-remote --tags` output from this file")
     parser.add_argument("--markdown", action="store_true", help="print the report as an issue body")
+    parser.add_argument("--warn-only", action="store_true", help="report a newer tag, exit 0")
     arguments = parser.parse_args()
     try:
         result = check(arguments.deps_script, arguments.tags_file)
@@ -167,7 +195,13 @@ def main() -> int:
         print(f"timezonedb release check failed: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     sys.stdout.write(report(result, arguments.markdown))
-    return 1 if problems(result) else 0
+    found = findings(result)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for key, message in found:
+            level = "warning" if key == "behind" and arguments.warn_only else "error"
+            annotate(level, arguments.deps_script, pin_line(arguments.deps_script, "version" if key == "behind" else key), message)
+    failing = [key for key, _ in found if not (key == "behind" and arguments.warn_only)]
+    return 1 if failing else 0
 
 
 if __name__ == "__main__":
