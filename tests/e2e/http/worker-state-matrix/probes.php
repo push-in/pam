@@ -348,12 +348,14 @@ function matrix_probes(): array
             'set' => static fn () => mb_regex_encoding(mb_regex_encoding() === 'EUC-JP' ? 'UTF-8' : 'EUC-JP'),
             'get' => static fn () => (string) mb_regex_encoding(),
             'expect' => 'clean',
+            'requires_function' => 'mb_regex_encoding',
         ],
         // PHP does not reset the default mbregex options between requests.
         'mb_regex_set_options' => [
             'set' => static fn () => mb_regex_set_options('ix'),
             'get' => static fn () => mb_regex_set_options(),
             'expect' => 'process',
+            'requires_function' => 'mb_regex_set_options',
         ],
         'mb_substitute_character' => [
             'set' => static fn () => mb_substitute_character('none'),
@@ -468,11 +470,15 @@ function matrix_dispatch(string $path): array
 {
     $probes = matrix_probes();
     if ($path === '/probes') {
-        // A build without the probe's extension (a local C build has no pcntl) skips it.
+        // A build without the probe's extension (a local C build has no pcntl) or
+        // function skips it.
         return [200, json_encode(array_map(
-            static fn (array $probe): string => extension_loaded($probe['requires'] ?? 'standard')
-                ? $probe['expect']
-                : 'skip: no ' . $probe['requires'],
+            static fn (array $probe): string => match (true) {
+                !extension_loaded($probe['requires'] ?? 'standard') => 'skip: no ' . $probe['requires'],
+                // mbstring without Oniguruma (the macOS build) has no mb_regex_*()
+                !function_exists($probe['requires_function'] ?? 'strlen') => 'skip: no ' . $probe['requires_function'] . '()',
+                default => $probe['expect'],
+            },
             $probes,
         ))];
     }
