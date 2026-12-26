@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,13 +16,17 @@ PIN_2026_6 = (
 )
 
 
-def run(*arguments: str) -> subprocess.CompletedProcess:
+def run(*arguments: str, github: bool = False) -> subprocess.CompletedProcess:
+    environment = {key: value for key, value in os.environ.items() if key != "GITHUB_ACTIONS"}
+    if github:
+        environment["GITHUB_ACTIONS"] = "true"
     return subprocess.run(
         [sys.executable, str(SCRIPT), *arguments],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
+        env=environment,
     )
 
 
@@ -59,6 +64,48 @@ class TimezonedbReleaseTest(unittest.TestCase):
             "timezonedb 2026.6 is behind: https://github.com/php/pecl-datetime-timezonedb has 2026.10 "
             "(commit 3333333333333333333333333333333333333333)\n",
         )
+
+    def test_warn_only_reports_a_newer_tag_as_a_warning_and_passes(self) -> None:
+        script = self.deps_script("# pinned\n" + PIN_2026_6)
+
+        result = run("--deps-script", script, "--tags-file", str(FIXTURES / "tags-newer.txt"), "--warn-only", github=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("timezonedb 2026.6 is behind:", result.stdout)
+        self.assertRegex(
+            result.stdout,
+            r"(?m)^::warning file=\S*install-c-build-deps\.sh,line=2,title=timezonedb pin::timezonedb 2026\.6 is behind: ",
+        )
+        self.assertNotIn("::error", result.stdout)
+
+    def test_a_newer_tag_is_an_error_annotation_without_warn_only(self) -> None:
+        result = run(
+            "--deps-script", self.deps_script(PIN_2026_6),
+            "--tags-file", str(FIXTURES / "tags-newer.txt"),
+            github=True,
+        )
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertRegex(result.stdout, r"(?m)^::error file=\S*install-c-build-deps\.sh,line=1,title=timezonedb pin::")
+
+    def test_warn_only_still_fails_on_a_commit_that_is_not_the_tag_commit(self) -> None:
+        pin = PIN_2026_6.replace("708cb99391c9d16990f83c1d12af9a1b5f5b7002", "0648890a2e0965a7a48c1648547eca1a89e0edfe")
+
+        result = run(
+            "--deps-script", self.deps_script(pin),
+            "--tags-file", str(FIXTURES / "tags-current.txt"),
+            "--warn-only",
+            github=True,
+        )
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertRegex(result.stdout, r"(?m)^::error file=\S*install-c-build-deps\.sh,line=2,title=timezonedb pin::timezonedb_commit=")
+
+    def test_a_current_pin_has_no_annotation(self) -> None:
+        result = run("--tags-file", str(FIXTURES / "tags-current.txt"), github=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("::", result.stdout)
 
     def test_the_markdown_report_says_how_to_update(self) -> None:
         result = run(
