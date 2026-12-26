@@ -1050,6 +1050,12 @@ static bool name_native(const char *name) { return strstr(name, "pam-native") !=
 static bool name_desktop(const char *name) { return strcmp(name, "pushinbr/pam-desktop") == 0 || strstr(name, "pam/desktop") != NULL; }
 /* pushinbr/nimbus: a Nimbus application without pam.json (composer create-project pushinbr/nimbus-skeleton). */
 static bool name_api(const char *name) { return strncmp(name, "pam/", 4) == 0 || strcmp(name, "pushinbr/nimbus") == 0; }
+/* Project::RUNTIME_BRIDGES: another framework's application served from PAM workers. */
+static bool name_raw(const char *name)
+{
+    return strcmp(name, "pushinbr/pam-codeigniter") == 0 || strcmp(name, "pushinbr/pam-leaf") == 0
+        || strcmp(name, "pushinbr/pam-symfony-runtime") == 0;
+}
 
 /* Project::composerKind */
 static int composer_kind(const char *directory)
@@ -1076,6 +1082,9 @@ static int composer_kind(const char *directory)
     }
     if (any_name(require, name_api)) {
         return 1;
+    }
+    if (any_name(require, name_raw)) {
+        return 5;
     }
     return 0;
 }
