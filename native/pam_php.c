@@ -2482,32 +2482,25 @@ static zend_string *pam_mb_encoding(void)
 }
 
 /*
- * Calls an internal function between PHP calls, as a restore does: a warning
- * goes to the log, not to an error handler of the application, and the call
- * is no change of the PHP call it may run in.
+ * Calls an internal function between PHP calls, as a restore does: the call
+ * is no change of the PHP call it may run in. The caller holds the error
+ * handler of the application aside (a warning goes to the log) and catches a
+ * bailout: one zend_try per caller, not per call, which every restore after a
+ * bailout skips anyway (pam_ini_restore_or_retry).
  */
 static bool pam_proc_call(zend_function *function, uint32_t argument_count, zval *arguments, zval *result_out)
 {
-    zval result, handler;
-    bool called = true;
+    zval result;
     uint32_t set_calls = pam_proc_set_calls;
     ZVAL_UNDEF(&result);
-    ZVAL_COPY_VALUE(&handler, &EG(user_error_handler));
-    ZVAL_UNDEF(&EG(user_error_handler));
-    zend_try {
-        zend_call_known_function(function, NULL, NULL, &result, argument_count, arguments, NULL);
-    } zend_catch {
-        called = false;
-        pam_engine_bailed_out = true;
-    } zend_end_try();
-    ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
+    zend_call_known_function(function, NULL, NULL, &result, argument_count, arguments, NULL);
     pam_proc_set_calls = set_calls;
     if (result_out != NULL) {
         ZVAL_COPY_VALUE(result_out, &result);
     } else {
         zval_ptr_dtor(&result);
     }
-    return called && EG(exception) == NULL;
+    return EG(exception) == NULL;
 }
 
 static void pam_handlers_capture(pam_handlers_baseline *baseline, zval *handler, zend_stack *stack, zend_stack *reporting_stack, int reporting)
@@ -2630,11 +2623,19 @@ static void pam_proc_capture_baseline(void)
     if (pam_libxml_internal_errors == NULL || pam_libxml_set_loader == NULL || pam_libxml_clear_errors == NULL || get_loader == NULL) {
         pam_libxml_internal_errors = NULL;
     } else {
-        zval internal;
-        pam_proc_call(pam_libxml_internal_errors, 0, NULL, &internal);
-        pam_libxml_internal_baseline = Z_TYPE(internal) == IS_TRUE;
-        zval_ptr_dtor(&internal);
-        pam_proc_call(get_loader, 0, NULL, &pam_libxml_loader_baseline);
+        zval handler;
+        ZVAL_COPY_VALUE(&handler, &EG(user_error_handler));
+        ZVAL_UNDEF(&EG(user_error_handler));
+        zend_try {
+            zval internal;
+            pam_proc_call(pam_libxml_internal_errors, 0, NULL, &internal);
+            pam_libxml_internal_baseline = Z_TYPE(internal) == IS_TRUE;
+            zval_ptr_dtor(&internal);
+            pam_proc_call(get_loader, 0, NULL, &pam_libxml_loader_baseline);
+        } zend_catch {
+            pam_engine_bailed_out = true;
+        } zend_end_try();
+        ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
     }
     ZVAL_UNDEF(&pam_libxml_context_baseline);
     pam_libxml_globals_ptr = pam_libxml_internal_errors != NULL
@@ -2766,6 +2767,13 @@ static bool pam_libxml_restore(void)
 static bool pam_proc_restore(int state)
 {
     bool restored = true;
+    /* A restore that calls a PHP function (putenv(), the libxml setters) logs its warnings. */
+    bool calls = state != PAM_PROC_ERROR_HANDLER;
+    zval handler;
+    if (calls) {
+        ZVAL_COPY_VALUE(&handler, &EG(user_error_handler));
+        ZVAL_UNDEF(&EG(user_error_handler));
+    }
     zend_try {
         switch (state) {
             case PAM_PROC_ERROR_HANDLER:
@@ -2841,6 +2849,9 @@ static bool pam_proc_restore(int state)
         restored = false;
         pam_engine_bailed_out = true;
     } zend_end_try();
+    if (calls) {
+        ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
+    }
     return restored;
 }
 
