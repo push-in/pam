@@ -22,6 +22,11 @@ PAM discovers the nearest `pam.json` while walking toward the filesystem root.
 The integer `type` selects the implementation: `1` API, `2` Native, `3`
 Laravel, `4` Desktop, and `5` raw runtime. Legacy discovery from
 `pam-native.json`, `artisan`, or Composer remains available during migration.
+A project without `pam.json` whose `composer.json` requires a bridge that
+serves another framework from PAM workers (`pushinbr/pam-leaf`,
+`pushinbr/pam-codeigniter` or `pushinbr/pam-symfony-runtime`) is a raw runtime
+project: the bridge's commands run (`pam leaf:start`), and `pam doctor --fix`
+writes its `pam.json` with `type` 5.
 
 The walk stops at the first directory another user could have written: owned
 by someone other than you or root, writable by others (a sticky `/tmp`

@@ -17,6 +17,13 @@ final class Project
     public const RAW = 5;
     public const PRODUCT = 6;
 
+    /**
+     * Packages that serve another framework's application from PAM workers.
+     * A project that requires one is a PAM Runtime project without pam.json.
+     * Keep in sync with Ops\Project and cli_native.c.
+     */
+    public const RUNTIME_BRIDGES = ['pushinbr/pam-codeigniter', 'pushinbr/pam-leaf', 'pushinbr/pam-symfony-runtime'];
+
     /** The documented limit of a registered command's description (extending-cli). */
     private const DESCRIPTION_MAX_CHARACTERS = 240;
 
@@ -318,6 +325,7 @@ final class Project
             $any(static fn (string $name): bool => $name === 'pushinbr/pam-desktop' || str_contains($name, 'pam/desktop')) => self::DESKTOP,
             // A Nimbus application without pam.json (`composer create-project pushinbr/nimbus-skeleton`).
             $any(static fn (string $name): bool => str_starts_with($name, 'pam/') || $name === 'pushinbr/nimbus') => self::API,
+            $any(static fn (string $name): bool => in_array($name, self::RUNTIME_BRIDGES, true)) => self::RAW,
             default => null,
         };
     }
