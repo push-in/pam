@@ -21,11 +21,13 @@
         "pushinbr/nimbus": "^0.8.21"
     },
     "suggest": {
+        "pushinbr/nimbus-admin": "Shows the dashboard as the queues tool of the admin panel (QueueDashboard::admin()).",
         "pushinbr/nimbus-redis": "RedisJobQueue implements InspectableQueue and can be registered on the dashboard."
     },
     "require-dev": {
         "phpunit/phpunit": "^11.5",
         "pushinbr/arcano": "^0.2.9",
+        "pushinbr/nimbus-admin": "^0.8",
         "pushinbr/nimbus-redis": "^0.8"
     },
     "autoload": {

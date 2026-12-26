@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\QueueDashboard;
 
+use Nimbus\Admin\AdminPanel;
 use Nimbus\App;
 use Nimbus\Auth\Gate;
 use Nimbus\Cache\Store;
@@ -166,7 +167,17 @@ final class QueueDashboard
     }
 
     /**
-     * Mounts the API under `$prefix`. The given
+     * Adds the dashboard to the admin panel of `pushinbr/nimbus-admin` as its `queues` tool,
+     * opened by `viewQueues`: the routes of routes() under `{prefix}/api/tools/queues`, behind
+     * the panel's login, `viewAdmin` and CSRF check.
+     */
+    public function admin(AdminPanel $panel, string $label = 'Queues'): AdminPanel
+    {
+        return $panel->tool('queues', $label, $this->routes(...), self::VIEW);
+    }
+
+    /**
+     * Mounts the API under `$prefix` for applications without the admin panel. The given
      * middleware run first (session, CSRF for cookie sessions, throttling), then
      * authentication through the container's Authenticator.
      *
