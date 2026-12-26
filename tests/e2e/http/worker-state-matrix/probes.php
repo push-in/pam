@@ -293,17 +293,17 @@ function matrix_probes(): array
         'stream_wrapper_register' => [
             'set' => static fn () => stream_wrapper_register('matrixprobe', MatrixProbeWrapper::class),
             'get' => static fn () => in_array('matrixprobe', stream_get_wrappers(), true) ? 'registered' : 'none',
-            'expect' => 'defect #1242',
+            'expect' => 'clean',
         ],
         'stream_wrapper_unregister' => [
             'set' => static fn () => stream_wrapper_unregister('glob'),
             'get' => static fn () => in_array('glob', stream_get_wrappers(), true) ? 'glob' : 'no glob',
-            'expect' => 'defect #1242',
+            'expect' => 'clean',
         ],
         'stream_filter_register' => [
             'set' => static fn () => stream_filter_register('matrixprobe.*', MatrixProbeFilter::class),
             'get' => static fn () => in_array('matrixprobe.*', stream_get_filters(), true) ? 'registered' : 'none',
-            'expect' => 'defect #1242',
+            'expect' => 'clean',
         ],
         'bcscale' => [
             'set' => static fn () => bcscale(bcscale() === 7 ? 3 : 7),
@@ -315,7 +315,7 @@ function matrix_probes(): array
             'set' => static fn () => pcntl_signal(SIGWINCH, 'matrix_probe_signal'),
             'get' => static fn () => matrix_probe_describe(pcntl_signal_get_handler(SIGWINCH)),
             'requires' => 'pcntl',
-            'expect' => 'defect #1242',
+            'expect' => 'clean',
         ],
         // libc's text domain: PHP never restores it.
         'textdomain' => [
@@ -394,7 +394,7 @@ function matrix_probes(): array
                 touch("$dir/register_shutdown_function.registered");
             },
             'get' => static fn () => matrix_probe_held('register_shutdown_function'),
-            'expect' => 'defect #1242',
+            'expect' => 'clean',
         ],
 
         // HTTP state of the request itself.

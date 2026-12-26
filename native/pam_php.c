@@ -53,6 +53,7 @@ static zend_function *pam_routes_info_function = NULL;
 static zend_function *pam_begin_http_dispatch_function = NULL;
 static zend_function *pam_resume_http_dispatch_function = NULL;
 static zend_function *pam_cancel_http_dispatch_function = NULL;
+static zend_function *pam_run_shutdown_functions_function = NULL;
 static zend_function *pam_dispatch_ws_function = NULL;
 
 static void pam_set_php_binary(const char *executable)
@@ -945,6 +946,7 @@ static void pam_reset_runtime_cache(void)
     pam_begin_http_dispatch_function = NULL;
     pam_resume_http_dispatch_function = NULL;
     pam_cancel_http_dispatch_function = NULL;
+    pam_run_shutdown_functions_function = NULL;
     pam_dispatch_ws_function = NULL;
 }
 
@@ -1208,6 +1210,9 @@ static zend_function *pam_runtime_function(const char *method)
     } else if (strcmp(method, "cancelHttpDispatch") == 0) {
         cache = &pam_cancel_http_dispatch_function;
         normalized = "cancelhttpdispatch";
+    } else if (strcmp(method, "runShutdownFunctions") == 0) {
+        cache = &pam_run_shutdown_functions_function;
+        normalized = "runshutdownfunctions";
     } else if (strcmp(method, "dispatchWs") == 0) {
         cache = &pam_dispatch_ws_function;
         normalized = "dispatchws";
@@ -1387,6 +1392,10 @@ enum {
     PAM_PROC_LIBXML,
     PAM_PROC_STREAM_CONTEXT,
     PAM_PROC_HEADER_CALLBACK,
+    PAM_PROC_STREAM_WRAPPERS, /* #1242 */
+    PAM_PROC_STREAM_FILTERS,
+    PAM_PROC_SIGNALS,
+    PAM_PROC_SHUTDOWN_FUNCTIONS, /* not a state: the request's functions run when it ends (ADR 0050) */
     PAM_PROC_STATES
 };
 
@@ -1414,12 +1423,49 @@ static struct {
     {ZEND_STRL("stream_context_get_default"), PAM_PROC_STREAM_CONTEXT, false, NULL, NULL},
     {ZEND_STRL("stream_context_set_default"), PAM_PROC_STREAM_CONTEXT, false, NULL, NULL},
     {ZEND_STRL("header_register_callback"), PAM_PROC_HEADER_CALLBACK, false, NULL, NULL},
+    {ZEND_STRL("stream_wrapper_register"), PAM_PROC_STREAM_WRAPPERS, false, NULL, NULL},
+    {ZEND_STRL("stream_register_wrapper"), PAM_PROC_STREAM_WRAPPERS, false, NULL, NULL},
+    {ZEND_STRL("stream_wrapper_unregister"), PAM_PROC_STREAM_WRAPPERS, false, NULL, NULL},
+    {ZEND_STRL("stream_wrapper_restore"), PAM_PROC_STREAM_WRAPPERS, false, NULL, NULL},
+    {ZEND_STRL("stream_filter_register"), PAM_PROC_STREAM_FILTERS, false, NULL, NULL},
+    {ZEND_STRL("pcntl_signal"), PAM_PROC_SIGNALS, false, NULL, NULL},
+    {ZEND_STRL("register_shutdown_function"), PAM_PROC_SHUTDOWN_FUNCTIONS, false, NULL, NULL},
 };
 
 #define PAM_PROC_FUNCTIONS (sizeof pam_proc_functions / sizeof pam_proc_functions[0])
 
 /* States a wrapped function was called for in the current PHP call, one bit per PAM_PROC_* state. */
 static uint32_t pam_proc_set_calls = 0;
+
+/*
+ * register_shutdown_function() in the current PHP call: the keys of its
+ * entries in BG(user_shutdown_function_names), in order. Those of the
+ * bootstrap, before any request, are never attributed and run when the
+ * worker ends, as before; those of a request run when it ends (ADR 0050).
+ */
+static zend_ulong *pam_shutdown_call_keys = NULL; /* persistent */
+static uint32_t pam_shutdown_call_count = 0;
+static uint32_t pam_shutdown_call_capacity = 0;
+
+static zend_long pam_shutdown_next_key(void)
+{
+    HashTable *functions = BG(user_shutdown_function_names);
+    return functions != NULL ? functions->nNextFreeElement : ZEND_LONG_MIN;
+}
+
+static void pam_shutdown_registered(void)
+{
+    HashTable *functions = BG(user_shutdown_function_names);
+    if (functions == NULL || functions->nNextFreeElement <= 0) {
+        return;
+    }
+    if (pam_shutdown_call_count == pam_shutdown_call_capacity) {
+        pam_shutdown_call_capacity = pam_shutdown_call_capacity == 0 ? 4 : pam_shutdown_call_capacity * 2;
+        pam_shutdown_call_keys = safe_perealloc(pam_shutdown_call_keys, pam_shutdown_call_capacity, sizeof *pam_shutdown_call_keys, 0, 1);
+    }
+    /* append_user_shutdown_function() inserts at the next index */
+    pam_shutdown_call_keys[pam_shutdown_call_count++] = (zend_ulong) (functions->nNextFreeElement - 1);
+}
 
 static ZEND_NAMED_FUNCTION(pam_proc_function)
 {
@@ -1428,11 +1474,17 @@ static ZEND_NAMED_FUNCTION(pam_proc_function)
         if (pam_proc_functions[index].function != function) {
             continue;
         }
-        if (!pam_proc_functions[index].needs_argument
+        if (pam_proc_functions[index].state == PAM_PROC_SHUTDOWN_FUNCTIONS) {
+            /* kept per request instead, see pam_shutdown_registered() */
+        } else if (!pam_proc_functions[index].needs_argument
             || (ZEND_NUM_ARGS() > 0 && Z_TYPE_P(ZEND_CALL_ARG(execute_data, 1)) != IS_NULL)) {
             pam_proc_set_calls |= 1u << pam_proc_functions[index].state;
         }
+        zend_long next = pam_shutdown_next_key();
         pam_proc_functions[index].original(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+        if (pam_proc_functions[index].state == PAM_PROC_SHUTDOWN_FUNCTIONS && pam_shutdown_next_key() != next) {
+            pam_shutdown_registered();
+        }
         return;
     }
 }
@@ -2439,6 +2491,16 @@ static pam_libxml_globals *pam_libxml_globals_ptr = NULL;
 static zval pam_libxml_context_baseline; /* IS_UNDEF: none at boot */
 static zval pam_stream_context_baseline; /* the default context's options at boot; IS_UNDEF: none */
 static zval pam_header_callback_baseline;
+/* #1242: the per-request copies of the wrapper and filter tables at boot (NULL: the global ones), */
+static HashTable *pam_stream_wrappers_baseline = NULL;
+static HashTable *pam_stream_filters_baseline = NULL;
+static HashTable *pam_user_filters_baseline = NULL; /* the names stream_filter_register() had, as keys */
+/* and the PHP handler and the disposition of each signal (pcntl_signal_get_handler() is NULL without pcntl). */
+static zend_function *pam_signal_get_handler = NULL;
+static zval pam_signal_handlers_baseline[NSIG];
+static struct sigaction pam_signal_actions_baseline[NSIG];
+/* register_shutdown_function() keys of each running request: request ID -> array of keys */
+static HashTable *pam_shutdown_requests = NULL;
 
 static void pam_ini_request_dtor(zval *element)
 {
@@ -2501,6 +2563,108 @@ static bool pam_proc_call(zend_function *function, uint32_t argument_count, zval
         zval_ptr_dtor(&result);
     }
     return EG(exception) == NULL;
+}
+
+/*
+ * A copy of a table of pointers whose values it does not own: FG(stream_wrappers),
+ * FG(stream_filters) (ext/standard frees neither value) or the keys of
+ * BG(user_filter_map). NULL for NULL.
+ */
+static HashTable *pam_proc_table_copy(HashTable *source)
+{
+    if (source == NULL) {
+        return NULL;
+    }
+    HashTable *copy;
+    ALLOC_HASHTABLE(copy);
+    zend_hash_init(copy, zend_hash_num_elements(source), NULL, NULL, 0);
+    zend_string *key;
+    zval *value;
+    ZEND_HASH_FOREACH_STR_KEY_VAL(source, key, value) {
+        if (key != NULL) {
+            zend_hash_add_new_ptr(copy, key, Z_PTR_P(value));
+        }
+    } ZEND_HASH_FOREACH_END();
+    return copy;
+}
+
+static void pam_proc_table_free(HashTable *table)
+{
+    if (table != NULL) {
+        zend_hash_destroy(table);
+        FREE_HASHTABLE(table);
+    }
+}
+
+/*
+ * FG(stream_wrappers) or FG(stream_filters): the boot copy again, as the
+ * request shutdown of ext/standard drops the request's (streams.c). A stream
+ * already open keeps its wrapper: a user wrapper's resource lives until the
+ * worker ends.
+ */
+static void pam_stream_table_restore(HashTable **table, HashTable *baseline)
+{
+    HashTable *current = *table;
+    *table = pam_proc_table_copy(baseline);
+    pam_proc_table_free(current);
+}
+
+/* stream_filter_register(): the names the request added leave BG(user_filter_map), which frees their entries. */
+static void pam_user_filters_restore(void)
+{
+    HashTable *filters = BG(user_filter_map);
+    if (filters == NULL) {
+        return;
+    }
+    zend_string *key;
+    ZEND_HASH_FOREACH_STR_KEY(filters, key) {
+        if (key != NULL && (pam_user_filters_baseline == NULL || !zend_hash_exists(pam_user_filters_baseline, key))) {
+            zend_hash_del(filters, key);
+        }
+    } ZEND_HASH_FOREACH_END();
+}
+
+/*
+ * pcntl_signal(): each signal whose PHP handler changed gets the boot one
+ * back. A signal PHP had no handler for at boot also gets its boot
+ * disposition back: the worker's own, which pcntl_signal(SIG_DFL) alone
+ * would replace.
+ */
+static bool pam_signals_restore(void)
+{
+    zend_function *set = pam_proc_wrapped(ZEND_STRL("pcntl_signal"));
+    if (pam_signal_get_handler == NULL || set == NULL) {
+        return true;
+    }
+    bool restored = true;
+    for (int signal_number = 1; signal_number < NSIG; signal_number++) {
+        zval *baseline = &pam_signal_handlers_baseline[signal_number];
+        if (Z_ISUNDEF_P(baseline)) {
+            continue;
+        }
+        zval arguments[2], current;
+        ZVAL_LONG(&arguments[0], signal_number);
+        if (!pam_proc_call(pam_signal_get_handler, 1, arguments, &current)) {
+            zval_ptr_dtor(&current);
+            zend_clear_exception();
+            restored = false;
+            continue;
+        }
+        bool same = zend_is_identical(&current, baseline);
+        zval_ptr_dtor(&current);
+        if (same) {
+            continue;
+        }
+        ZVAL_COPY_VALUE(&arguments[1], baseline);
+        if (!pam_proc_call(set, 2, arguments, NULL)) {
+            zend_clear_exception();
+            restored = false;
+        }
+        if (Z_TYPE_P(baseline) == IS_LONG && Z_LVAL_P(baseline) == (zend_long) (uintptr_t) SIG_DFL) {
+            restored = sigaction(signal_number, &pam_signal_actions_baseline[signal_number], NULL) == 0 && restored;
+        }
+    }
+    return restored;
 }
 
 static void pam_handlers_capture(pam_handlers_baseline *baseline, zval *handler, zend_stack *stack, zend_stack *reporting_stack, int reporting)
@@ -2653,6 +2817,26 @@ static void pam_proc_capture_baseline(void)
     }
 
     ZVAL_COPY(&pam_header_callback_baseline, &SG(callback_func));
+
+    pam_stream_wrappers_baseline = pam_proc_table_copy(FG(stream_wrappers));
+    pam_stream_filters_baseline = pam_proc_table_copy(FG(stream_filters));
+    pam_user_filters_baseline = pam_proc_table_copy(BG(user_filter_map));
+
+    pam_signal_get_handler = zend_hash_str_find_ptr(CG(function_table), ZEND_STRL("pcntl_signal_get_handler"));
+    if (pam_proc_wrapped(ZEND_STRL("pcntl_signal")) == NULL) {
+        pam_signal_get_handler = NULL;
+    }
+    for (int signal_number = 1; pam_signal_get_handler != NULL && signal_number < NSIG; signal_number++) {
+        zval number;
+        ZVAL_LONG(&number, signal_number);
+        ZVAL_UNDEF(&pam_signal_handlers_baseline[signal_number]);
+        if (signal_number != SIGKILL && signal_number != SIGSTOP) {
+            pam_proc_call(pam_signal_get_handler, 1, &number, &pam_signal_handlers_baseline[signal_number]);
+            sigaction(signal_number, NULL, &pam_signal_actions_baseline[signal_number]);
+        }
+    }
+
+    pam_shutdown_requests = pam_ini_table(ZVAL_PTR_DTOR);
 }
 
 static void pam_proc_discard(void)
@@ -2677,6 +2861,27 @@ static void pam_proc_discard(void)
     }
     pam_last_error_forget();
     pam_proc_set_calls = 0;
+    HashTable **tables[] = {&pam_stream_wrappers_baseline, &pam_stream_filters_baseline, &pam_user_filters_baseline};
+    for (size_t index = 0; index < sizeof tables / sizeof tables[0]; index++) {
+        pam_proc_table_free(*tables[index]);
+        *tables[index] = NULL;
+    }
+    for (int signal_number = 1; pam_signal_get_handler != NULL && signal_number < NSIG; signal_number++) {
+        zval_ptr_dtor(&pam_signal_handlers_baseline[signal_number]);
+        ZVAL_UNDEF(&pam_signal_handlers_baseline[signal_number]);
+    }
+    pam_signal_get_handler = NULL;
+    if (pam_shutdown_requests != NULL) {
+        zend_hash_destroy(pam_shutdown_requests);
+        FREE_HASHTABLE(pam_shutdown_requests);
+        pam_shutdown_requests = NULL;
+    }
+    pam_shutdown_call_count = 0;
+    pam_shutdown_call_capacity = 0;
+    if (pam_shutdown_call_keys != NULL) {
+        pefree(pam_shutdown_call_keys, 1);
+        pam_shutdown_call_keys = NULL;
+    }
 }
 
 /* putenv(): ext/standard's request shutdown drops every entry, and each puts back the value it replaced. */
@@ -2836,6 +3041,16 @@ static bool pam_proc_restore(int state)
                 }
                 break;
             }
+            case PAM_PROC_STREAM_WRAPPERS:
+                pam_stream_table_restore(&FG(stream_wrappers), pam_stream_wrappers_baseline);
+                break;
+            case PAM_PROC_STREAM_FILTERS:
+                pam_user_filters_restore();
+                pam_stream_table_restore(&FG(stream_filters), pam_stream_filters_baseline);
+                break;
+            case PAM_PROC_SIGNALS:
+                restored = pam_signals_restore();
+                break;
             case PAM_PROC_HEADER_CALLBACK: {
                 zval previous;
                 ZVAL_COPY_VALUE(&previous, &SG(callback_func));
@@ -2855,6 +3070,20 @@ static bool pam_proc_restore(int state)
         ZVAL_COPY_VALUE(&EG(user_error_handler), &handler);
     }
     return restored;
+}
+
+/* The register_shutdown_function() keys of this PHP call become the request's. */
+static void pam_shutdown_attribute(const char *request_id, size_t request_id_length)
+{
+    zval *keys = zend_hash_str_find(pam_shutdown_requests, request_id, request_id_length);
+    if (keys == NULL) {
+        zval empty;
+        array_init(&empty);
+        keys = zend_hash_str_add_new(pam_shutdown_requests, request_id, request_id_length, &empty);
+    }
+    for (uint32_t index = 0; index < pam_shutdown_call_count; index++) {
+        add_next_index_long(keys, (zend_long) pam_shutdown_call_keys[index]);
+    }
 }
 
 static void pam_state_capture_baseline(void)
@@ -2907,6 +3136,7 @@ static void pam_state_call_begin(void)
     BG(locale_changed) = 0;
     pam_mb_set_calls = 0;
     pam_proc_set_calls = 0;
+    pam_shutdown_call_count = 0;
     pam_last_error_forget();
     pam_last_error_before = PG(last_error_message) != NULL ? zend_string_copy(PG(last_error_message)) : NULL;
     if (pam_mb_internal_encoding != NULL && !pam_engine_bailed_out) {
@@ -2957,6 +3187,10 @@ static void pam_state_call_end(bool track, HashTable **changed, const char *requ
     }
     pam_proc_set_calls = 0;
     pam_last_error_forget();
+    if (track && pam_shutdown_call_count != 0 && pam_shutdown_requests != NULL) {
+        pam_shutdown_attribute(request_id, request_id_length);
+    }
+    pam_shutdown_call_count = 0;
 
     if (pam_mb_internal_encoding != NULL && !pam_engine_bailed_out) {
         zend_string *now = pam_mb_encoding();
@@ -3218,6 +3452,66 @@ static void pam_ini_restore_or_retry(zend_ulong key)
     }
 }
 
+/*
+ * Runs, when the request ends, the functions it registered with
+ * register_shutdown_function(), and drops them from the worker's list, as the
+ * request shutdown of PHP-FPM does (ADR 0050). It is one more PHP call of the
+ * request: what it changes is put back with the rest, and what it registers
+ * runs next.
+ */
+static void pam_shutdown_run(const char *request_id, size_t request_id_length)
+{
+    zval *found;
+    while (!pam_engine_bailed_out && EG(current_execute_data) == NULL && pam_shutdown_requests != NULL
+           && (found = zend_hash_str_find(pam_shutdown_requests, request_id, request_id_length)) != NULL) {
+        HashTable *registered = BG(user_shutdown_function_names);
+        zval functions, result;
+        array_init(&functions);
+        zval *key;
+        ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(found), key) {
+            php_shutdown_function_entry *entry = registered != NULL
+                ? zend_hash_index_find_ptr(registered, (zend_ulong) Z_LVAL_P(key))
+                : NULL;
+            if (entry == NULL) {
+                continue;
+            }
+            zval item, callable, arguments;
+            zend_get_callable_zval_from_fcc(&entry->fci_cache, &callable);
+            array_init_size(&arguments, entry->param_count);
+            for (uint32_t index = 0; index < entry->param_count; index++) {
+                Z_TRY_ADDREF(entry->params[index]);
+                add_next_index_zval(&arguments, &entry->params[index]);
+            }
+            array_init_size(&item, 2);
+            add_next_index_zval(&item, &callable);
+            add_next_index_zval(&item, &arguments);
+            add_next_index_zval(&functions, &item);
+            /* the copies hold the callable and its arguments */
+            zend_hash_index_del(registered, (zend_ulong) Z_LVAL_P(key));
+        } ZEND_HASH_FOREACH_END();
+        zend_hash_str_del(pam_shutdown_requests, request_id, request_id_length);
+        if (zend_hash_num_elements(Z_ARRVAL(functions)) == 0) {
+            zval_ptr_dtor(&functions);
+            break;
+        }
+
+        zval parameters[2];
+        ZVAL_STRINGL(&parameters[0], request_id, request_id_length);
+        ZVAL_COPY_VALUE(&parameters[1], &functions);
+        ZVAL_UNDEF(&result);
+        pam_ini_call_begin();
+        zend_try {
+            pam_runtime_call("runShutdownFunctions", 2, parameters, &result);
+        } zend_catch {
+            pam_engine_bailed_out = true;
+        } zend_end_try();
+        pam_ini_call_end(request_id, request_id_length);
+        zval_ptr_dtor(&result);
+        zval_ptr_dtor(&parameters[0]);
+        zval_ptr_dtor(&parameters[1]);
+    }
+}
+
 static void pam_ini_end_request(const char *request_id, size_t request_id_length)
 {
     if (zend_hash_num_elements(pam_ini_pending) != 0 && !pam_engine_bailed_out) {
@@ -3264,6 +3558,7 @@ void pam_php_end_http(const char *request_id, size_t request_id_length)
     if (!pam_initialized || pam_ini_requests == NULL) {
         return;
     }
+    pam_shutdown_run(request_id, request_id_length);
     /* A request can end inside the PHP call of another, whose changes these are not. */
     uint32_t outer = pam_proc_set_calls;
     pam_proc_set_calls = 0;

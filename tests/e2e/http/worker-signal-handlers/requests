@@ -1,0 +1,2 @@
+# pcntl_signal() in a request ends with it (push-in/pam-team#1242).
+SCRIPT signals.py

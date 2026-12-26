@@ -200,6 +200,12 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
   `stream_context_get_default()`): um `verify_peer` desligado ou um proxy não
   valem para o `file_get_contents()` da requisição seguinte;
 - o callback de `header_register_callback()`;
+- os wrappers de stream que a requisição registrou com
+  `stream_wrapper_register()` ou removeu com `stream_wrapper_unregister()`
+  (um `phar://` ou `http://` trocado não vale para a próxima), e os filtros de
+  `stream_filter_register()`;
+- os handlers de `pcntl_signal()`: cada sinal volta ao handler do boot, e um
+  sinal que o PHP não tratava no boot volta à disposição do próprio worker;
 - os superglobais, a sessão, os cabeçalhos, o código de status e os buffers de
   saída.
 
@@ -220,9 +226,26 @@ variáveis globais, as propriedades estáticas, as constantes de `define()`, as
 classes e funções carregadas e os autoloaders. Persistem também o
 `textdomain()` do gettext e as opções de `mb_regex_set_options()`, que o próprio
 PHP não zera entre requisições (um processo do PHP-FPM também as mantém). Ainda
-persistem: um wrapper ou filtro de stream registrado numa requisição, um handler
-de `pcntl_signal()` e uma função de `register_shutdown_function()`, que só roda
-quando o worker sai.
+persistem os recursos de um wrapper de stream do usuário registrado numa
+requisição: um stream aberto com ele continua funcionando, e a memória do
+registro volta quando o worker sai.
+
+### `register_shutdown_function()`
+
+Uma função registrada **durante uma requisição** roda quando essa requisição
+termina, na ordem do registro, e sai da lista, como no PHP-FPM. Vale também com
+requisições simultâneas em Fibers: cada função pertence à requisição que a
+registrou. Ela roda antes de o PAM restaurar o estado da requisição (vê o
+diretório, o fuso e os handlers da requisição), e uma função que ela registra
+roda em seguida. A resposta já foi enviada: o que a função imprime é
+descartado. Uma exceção não pega vai para o log ("Unhandled shutdown function
+exception"), e as funções seguintes rodam do mesmo jeito.
+
+Uma função registrada **pelo bootstrap**, antes da primeira requisição (o
+`HandleExceptions` do Laravel, o `ErrorHandler` do Symfony), continua rodando
+só quando o worker sai. Antes desta regra, toda função rodava só quando o
+worker saía, e a lista crescia um item por requisição que registrava uma (ADR
+0050).
 
 Esses estados são do processo, como as configurações `ini`: enquanto a
 requisição que mudou um deles está em andamento, a mudança vale também para as

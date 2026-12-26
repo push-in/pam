@@ -1,0 +1,62 @@
+# register_shutdown_function() in a request runs when that request ends
+# (ADR 0050, push-in/pam-team#1242), not when the worker does. The bootstrap's
+# runs when the worker ends (check.sh).
+GET /state
+status 200
+contains "boot_cwd":true,"boot_ran":false
+
+# Not yet while the request runs...
+GET /register?id=first
+status 200
+body {"ran":false}
+
+# ...and before the next response: with its argument and what it captured.
+GET /content?id=first
+status 200
+body {"content":"65536"}
+
+# A function that throws is logged and does not stop the next one or the worker.
+GET /throw
+status 200
+body {"registered":true}
+
+GET /ran?id=after-throw
+status 200
+body {"ran":true}
+
+LOG
+contains Unhandled shutdown function exception
+
+# What a shutdown function registers runs too.
+GET /nested
+status 200
+body {"registered":true}
+
+GET /ran?id=nested
+status 200
+body {"ran":true}
+
+# Its output is dropped: the response is already sent.
+GET /echo
+status 200
+body {"registered":true}
+
+GET /echo-check
+status 200
+body {"echo":true}
+
+# It runs before the request's state is put back: it sees the request's working
+# directory, and the next request the bootstrap's.
+GET /cwd
+status 200
+body {"registered":true}
+
+GET /cwd-ran
+status 200
+body {"other":true}
+
+GET /state
+status 200
+contains "boot_cwd":true,"boot_ran":false
+
+SCRIPT concurrent.py
