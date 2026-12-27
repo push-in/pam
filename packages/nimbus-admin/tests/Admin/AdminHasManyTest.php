@@ -68,6 +68,22 @@ final class AdminHasManyTest extends ArcanoTestCase
         $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['grace'])->assertOk()->assertJsonPath('meta.total', 2);
     }
 
+    public function testAParentThatIsGoneHasNoChildrenRatherThanAllOfThem(): void
+    {
+        $ids = $this->seedAuthors(3, 2);
+        $this->actingAs(new AdminUser('root'));
+        $this->arcano()->database()->execute('DELETE FROM authors WHERE id = ?', [$ids['grace']]);
+
+        $this->client()->getJson('/admin/api/resources/posts')->assertOk()->assertJsonPath('meta.total', 5);
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()->assertJsonPath('meta.total', 3);
+        foreach ([(string) $ids['grace'], '999', $ids['ada'] . ' OR 1=1', str_repeat('9', 200), 'filter[author][]=' . $ids['ada']] as $value) {
+            $query = str_starts_with($value, 'filter[') ? $value : 'filter[author]=' . rawurlencode($value);
+            $list = $this->client()->getJson('/admin/api/resources/posts?' . $query)->assertOk();
+            self::assertSame(['data' => [], 'meta' => ['total' => 0, 'page' => 1, 'perPage' => 25, 'lastPage' => 1]], $list->json(), $value);
+        }
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=')->assertOk()->assertJsonPath('meta.total', 5);
+    }
+
     public function testTheRecordAndItsFormNeverCarryTheChildren(): void
     {
         $ids = $this->seedAuthors(3, 0);

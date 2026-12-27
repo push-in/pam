@@ -130,17 +130,29 @@ final class AdminController
         }
 
         $filters = is_array($query['filter'] ?? null) ? $query['filter'] : [];
+        $matchesNothing = false;
         foreach ($filters as $name => $value) {
             $field = $fields[(string) $name] ?? null;
-            if ($field === null || !$field->filterable || !is_string($value) || $value === '' || strlen($value) > self::MAX_ID) {
+            if ($field === null || !$field->filterable || $value === '' || $value === null) {
+                continue;
+            }
+            if ($field->type === 'belongsTo') {
+                // Only a row the field could offer: the filter is no way around the target's scope.
+                // Any other value (a deleted parent, an unknown id) matches no row, so the children
+                // of a parent that is gone are never the whole list.
+                if (is_string($value) && strlen($value) <= self::MAX_ID && $field->target !== null
+                    && ($this->relationSelect($request, $field)?->where($this->metadataOf($field->target)->primaryKey, $value)->count() ?? 0) > 0) {
+                    $select->where($metadata->innerKeys[$field->name] ?? $field->name . '_id', $value);
+                } else {
+                    $matchesNothing = true;
+                }
+                continue;
+            }
+            if (!is_string($value) || strlen($value) > self::MAX_ID) {
                 continue;
             }
             match ($field->type) {
                 'boolean' => $select->where($field->name, in_array($value, ['1', 'true'], true)),
-                // Only a row the field could offer: the filter is no way around the target's scope.
-                'belongsTo' => $field->target !== null && $this->relationSelect($request, $field)?->where($this->metadataOf($field->target)->primaryKey, $value)->count() > 0
-                    ? $select->where($metadata->innerKeys[$field->name] ?? $field->name . '_id', $value)
-                    : null,
                 default => array_key_exists($value, $field->options) ? $select->where($field->name, $value) : null,
             };
         }
@@ -155,9 +167,9 @@ final class AdminController
 
         $perPage = self::perPage(self::integer($query['perPage'] ?? null) ?? $resource->perPage());
         $page = max(1, self::integer($query['page'] ?? null) ?? 1);
-        $total = (clone $select)->count();
+        $total = $matchesNothing ? 0 : (clone $select)->count();
         $items = [];
-        foreach ((clone $select)->limit($perPage)->offset(($page - 1) * $perPage)->fetchAll() as $entity) {
+        foreach ($matchesNothing ? [] : (clone $select)->limit($perPage)->offset(($page - 1) * $perPage)->fetchAll() as $entity) {
             $items[] = $this->item($slug, $resource, $entity);
         }
         return $response->json([

@@ -41,6 +41,8 @@ final class AdminRelationScopeTest extends ArcanoTestCase
         $this->client()->getJson('/admin/api/resources/posts')->assertOk()
             ->assertJsonPath('data.0.display.author', 'Grace Secret');
         $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()->assertJsonPath('meta.total', 0);
+        // An author the scope hides is no filter at all: it matches no row, not every row.
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['grace'])->assertOk()->assertJsonPath('meta.total', 0);
     }
 
     public function testAnIdOutsideTheTargetScopeIsInvalid(): void
@@ -99,7 +101,8 @@ final class AdminRelationScopeTest extends ArcanoTestCase
         $this->actingAs(new AdminUser('intern'));
         $this->client()->getJson('/admin/api/resources/authors')->assertForbidden();
         $this->client()->getJson('/admin/api/resources/posts/options/author')->assertOk()->assertExactJson(['data' => []]);
-        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()->assertJsonPath('meta.total', 1);
+        $this->client()->getJson('/admin/api/resources/posts')->assertOk()->assertJsonPath('meta.total', 1);
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()->assertJsonPath('meta.total', 0);
 
         [$browser, $headers] = $this->browser();
         $browser->postJson('/admin/api/resources/posts', ['title' => 'Linked', 'author' => (string) $ids['ada']], $headers)

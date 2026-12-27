@@ -94,7 +94,7 @@ Visitante sem login recebe 401 JSON na API; nas telas vai para `loginUrl?redirec
 
 - `values` são os valores crus que o formulário edita: id do registro relacionado em `belongsTo`, `Y-m-d`, `Y-m-d\TH:i` ou `H:i` em datas (com `:s` quando há segundos), o `value` do enum em `select`. Campos `password` nunca saem, nem em `values`, nem em `display`.
 - `display` é o texto da célula na lista (o mesmo do `format()` do campo).
-- `perPage` vai até 100; `sort` só aceita campos ordenáveis da lista; `filter` só campos `filterable` (`1`/`0` em booleanos).
+- `perPage` vai até 100; `sort` só aceita campos ordenáveis da lista; `filter` só campos `filterable` (`1`/`0` em booleanos). Num `belongsTo`, um id que o campo não ofereceria (registro apagado, inexistente ou fora do `query()` do recurso alvo) não acha nenhuma linha.
 - `GET /admin/api/resources/products/12` devolve `{"data": {...}}` com o mesmo item.
 
 ### Gravar

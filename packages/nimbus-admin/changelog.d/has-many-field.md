@@ -11,3 +11,10 @@
   or whose child resource has no filterable `belongsTo` back to the parent fails `GET /meta`
   with a `LogicException` naming what is missing. The resource page opens its create form with
   `?new=1&with.<field>=<value>` and a record's edit form with `?edit=<id>`.
+
+### Changed
+
+- A `belongsTo` list filter with an id the field would not offer (a deleted record, an unknown
+  id, a row outside the target resource's `query()`) matches no row instead of being ignored,
+  so the children panel of a parent that is gone is empty rather than the whole child list
+  (push-in/pam-team#1388).
