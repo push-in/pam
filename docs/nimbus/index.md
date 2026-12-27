@@ -23,6 +23,7 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 - [Recursos JSON e paginação](./respostas.md)
 - [Erros: problem+json e `ProblemCode`](./erros.md)
 - [OpenAPI e clientes gerados](./openapi.md)
+- [Servidor MCP](./mcp.md) (`pushinbr/nimbus-mcp`): tools, resources e prompts do app para agentes de IA, por Streamable HTTP atrás do `auth()` ou por stdio, sobre o SDK oficial.
 - [Cliente HTTP](./http-client.md): `Http::withToken()->retry()->post()`, pool, fakes.
 
 **Dados**
