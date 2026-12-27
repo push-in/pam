@@ -172,6 +172,26 @@ final class TracingTest extends TestCase
         self::assertSame('exception', $span->getEvents()[0]->getName());
     }
 
+    public function testATaskWorkerTickIsRecognisedWhenItArrivesNotAtBoot(): void
+    {
+        // PAM boots the application once and forks the task worker afterwards: the boot that
+        // installs telemetry runs without PAM_TASK_WORKER.
+        $previous = getenv('PAM_TASK_WORKER');
+        putenv('PAM_TASK_WORKER');
+        $app = new App(discoverPackages: false);
+        $this->telemetry->install($app);
+        $app->get('/ok', static fn (Request $request, Response $response): Response => $response->send('ok'));
+        putenv('PAM_TASK_WORKER=1');
+        try {
+            $app->handle(new Request('POST', '/', [], ['x-pam-task' => ['tick']], ''), new Response());
+            $app->handle(new Request('GET', '/ok', [], [], ''), new Response());
+        } finally {
+            putenv($previous === false ? 'PAM_TASK_WORKER' : 'PAM_TASK_WORKER=' . $previous);
+        }
+
+        self::assertSame(['GET /ok'], array_keys($this->spans()));
+    }
+
     public function testQueriesOutsideATraceAreIgnored(): void
     {
         $tracer = $this->telemetry->tracer();
