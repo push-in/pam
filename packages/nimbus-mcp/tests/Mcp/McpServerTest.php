@@ -188,6 +188,31 @@ final class McpServerTest extends TestCase
         self::assertSame(200, $response['status']);
     }
 
+    public function testAHostWithUserinfoGets400AndAnHttpsOriginOfTheAllowedHostIsServed(): void
+    {
+        $app = new App(false);
+        $app->container()->instance(Repository::class, new Repository(new MemoryStore()));
+        (new McpServer('open', '1.0.0', allowedHosts: ['api.example.com']))->mount($app, '/mcp', authenticated: false);
+        $this->app = $app;
+        $initialize = json_encode(self::initialize(), JSON_THROW_ON_ERROR);
+
+        $smuggled = $this->request('POST', '', ['host' => 'api.example.com:1@evil.example', 'origin' => 'http://evil.example'], $initialize);
+        self::assertSame(400, $smuggled['status']);
+
+        $previous = $_SERVER['HTTPS'] ?? null;
+        $_SERVER['HTTPS'] = 'on';
+        try {
+            $sameOrigin = $this->request('POST', '', ['host' => 'api.example.com', 'origin' => 'https://api.example.com'], $initialize);
+        } finally {
+            if ($previous === null) {
+                unset($_SERVER['HTTPS']);
+            } else {
+                $_SERVER['HTTPS'] = $previous;
+            }
+        }
+        self::assertSame(200, $sameOrigin['status'], $sameOrigin['body']);
+    }
+
     public function testSessionsInAMemoryStoreWithSeveralWorkersAreLoggedOncePerWorker(): void
     {
         $log = tempnam(sys_get_temp_dir(), 'mcp-log');

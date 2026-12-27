@@ -27,12 +27,21 @@ final readonly class PsrBridge
         return $this->factory;
     }
 
-    public function request(Request $request): ServerRequestInterface
+    /**
+     * The PSR-7 request, or null when the Host header is not one host name or address with an
+     * optional port: the SDK compares the Origin with the URI built from it.
+     */
+    public function request(Request $request): ?ServerRequestInterface
     {
         $headers = $request->headers();
-        $host = $headers['host'][0] ?? 'localhost';
+        $hosts = $headers['host'] ?? ['localhost'];
+        $host = $hosts[0] ?? '';
+        if (\count($hosts) !== 1 || preg_match('/^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?$/D', $host) !== 1) {
+            return null;
+        }
+        $scheme = ($_SERVER['HTTPS'] ?? 'off') === 'on' ? 'https' : 'http';
         $query = $request->query();
-        $uri = 'http://' . $host . $request->path . ($query === [] ? '' : '?' . http_build_query($query));
+        $uri = $scheme . '://' . $host . $request->path . ($query === [] ? '' : '?' . http_build_query($query));
         $psr = $this->factory->createServerRequest($request->method, $uri)
             ->withQueryParams($query)
             ->withBody($this->factory->createStream($request->body()));

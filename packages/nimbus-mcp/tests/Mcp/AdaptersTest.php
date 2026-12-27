@@ -96,6 +96,7 @@ final class AdaptersTest extends TestCase
             'mcp-session-id' => ['abc'],
         ], '{"jsonrpc":"2.0"}'));
 
+        self::assertNotNull($psr);
         self::assertSame('POST', $psr->getMethod());
         self::assertSame('http://api.example.com/mcp?a=b', (string) $psr->getUri());
         self::assertSame(['a' => 'b'], $psr->getQueryParams());
@@ -116,6 +117,44 @@ final class AdaptersTest extends TestCase
         self::assertSame(['application/json'], $exported['headers']['content-type']);
         self::assertSame(['Origin', 'Accept'], $exported['headers']['vary']);
         self::assertSame('{"ok":true}', $exported['body'], 'the body is read from the start');
+    }
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function malformedHosts(): iterable
+    {
+        yield 'userinfo' => [['api.example.com:1@evil.example']];
+        yield 'path' => [['api.example.com/evil']];
+        yield 'query' => [['api.example.com?x']];
+        yield 'fragment' => [['api.example.com#x']];
+        yield 'two hosts' => [['api.example.com', 'evil.example']];
+        yield 'empty' => [['']];
+    }
+
+    /** @param list<string> $hosts */
+    #[DataProvider('malformedHosts')]
+    public function testAHostThatIsNotOneHostNameGivesNoRequest(array $hosts): void
+    {
+        self::assertNull((new PsrBridge())->request(new Request('POST', '/mcp', [], ['host' => $hosts], '')));
+    }
+
+    public function testTheUriTakesTheSchemeOfTheConnectionAndKeepsPortsAndAddresses(): void
+    {
+        $previous = $_SERVER['HTTPS'] ?? null;
+        try {
+            $_SERVER['HTTPS'] = 'on';
+            $secure = (new PsrBridge())->request(new Request('GET', '/mcp', [], ['host' => ['api.example.com:8443']], ''));
+            $_SERVER['HTTPS'] = 'off';
+            $plain = (new PsrBridge())->request(new Request('GET', '/mcp', [], ['host' => ['[::1]:8080']], ''));
+        } finally {
+            if ($previous === null) {
+                unset($_SERVER['HTTPS']);
+            } else {
+                $_SERVER['HTTPS'] = $previous;
+            }
+        }
+
+        self::assertSame('https://api.example.com:8443/mcp', (string) $secure?->getUri());
+        self::assertSame('http://[::1]:8080/mcp', (string) $plain?->getUri());
     }
 
     public function testDiscoveryFindsThePamFactories(): void

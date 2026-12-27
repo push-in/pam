@@ -14,4 +14,5 @@
   client) there, and discovery is loaded when the server is built.
 - With several workers and sessions in a `MemoryStore`, each worker logs a warning when it builds the server.
 - `allowedHosts` and `allowedOrigins` configure the SDK's DNS rebinding and CORS protection
-  (default: localhost only).
+  (default: localhost only). A `Host` header that is not one host name or address gets `400`,
+  and the SDK sees the request's own scheme.

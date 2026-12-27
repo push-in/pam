@@ -106,6 +106,9 @@ final class McpServer
         PamHttpFactories::register();
         $factory = $this->bridge->factory();
         $psr = $this->bridge->request($request);
+        if ($psr === null) {
+            return $response->status(400)->header('content-type', 'text/plain')->send('Invalid Host header.');
+        }
         $principal = $container->has(Principal::class) ? $container->get(Principal::class) : null;
         if ($principal instanceof Principal && $principal->identifier() !== '') {
             // The SDK binds a session to the principal that opened it and refuses it to others.

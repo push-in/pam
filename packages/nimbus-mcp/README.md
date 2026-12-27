@@ -48,7 +48,9 @@ session they did not open (see [How it works](#how-it-works)).
 one bound, `listen()` stops with a `LogicException`. A request without a
 valid token ends with `401` (`application/problem+json`) before it reaches the SDK. Pass
 middleware after the path to run them first (`$mcp->mount($app, '/mcp', true, 'throttle:60,1')`),
-or `authenticated: false` for a public endpoint. CORS preflight (`OPTIONS`) needs no token.
+or `authenticated: false` for a public endpoint. A public endpoint needs a `throttle` middleware:
+every `initialize` opens a session that the cache keeps for `sessionTtl` (1 hour by default).
+CORS preflight (`OPTIONS`) needs no token.
 
 Locally, `pam bin/nimbus mcp:stdio` serves the same tools over stdio (requires `symfony/console`).
 For Claude Desktop:
@@ -77,7 +79,10 @@ For Claude Desktop:
   or session is kept in the `McpServer` object.
 - **Host allow-list.** The SDK's DNS rebinding protection only answers the hosts in
   `allowedHosts` (default: `localhost`, `127.0.0.1`, `[::1]`); set your public host name in
-  production, or every request gets `403`. Browser origins go in `allowedOrigins`.
+  production, or every request gets `403`. Browser origins go in `allowedOrigins`. A request
+  whose `Host` header is not one host name or address (with an optional port) gets `400`.
+  Same-origin pages are compared with the request's own scheme; behind a proxy that terminates
+  TLS, the worker sees `http`, so list your `https://` origin in `allowedOrigins`.
 
 ### Permissions per tool
 
