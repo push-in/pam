@@ -1,0 +1,4 @@
+# The bootstrap's user wrapper; check.sh removes it and reads it again.
+GET /boot
+status 200
+contains "registered":true,"value":42

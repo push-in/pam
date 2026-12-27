@@ -37,6 +37,9 @@ TEST_COMPAT =
 -include mk/*.mk
 # 0 drops native/fiber_stack_pool.c (macOS, mk/darwin.inc)
 FIBER_STACK_POOL ?= 1
+# test builds only, in a BUILD of their own: PAMC_TEST_UNKNOWN_STREAM_FACTORY=1 runs the
+# worker as on a PHP without the "stream factory" resource type (native/pam_php.c, #1300;
+# tests/e2e/http/worker-stream-wrappers-unheld)
 ifeq ($(shell uname -s),Darwin)
 include mk/darwin.inc
 endif
@@ -62,7 +65,8 @@ $(OBJ)/help.o: $(OBJ)/help.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ)/pam_php.o: ../native/pam_php.c ../native/pam.h | $(OBJ)
-	$(CC) $(CFLAGS) $(PHP_CFLAGS) $(if $(filter 1,$(FIBER_STACK_POOL)),-DPAM_FIBER_STACK_POOL=1) -w -c $< -o $@
+	$(CC) $(CFLAGS) $(PHP_CFLAGS) $(if $(filter 1,$(FIBER_STACK_POOL)),-DPAM_FIBER_STACK_POOL=1) \
+		$(if $(filter 1,$(PAMC_TEST_UNKNOWN_STREAM_FACTORY)),-DPAM_TEST_UNKNOWN_STREAM_FACTORY=1) -w -c $< -o $@
 
 $(OBJ)/fiber_stack_pool.o: ../native/fiber_stack_pool.c | $(OBJ)
 	$(CC) $(CFLAGS) -w -c $< -o $@

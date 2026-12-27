@@ -2500,7 +2500,8 @@ static zval pam_stream_context_baseline; /* the default context's options at boo
 static zval pam_header_callback_baseline;
 /* #1242: the per-request copy of the wrapper table the worker keeps (NULL: the global one), */
 static HashTable *pam_stream_wrappers_baseline = NULL;
-/* the resources of the user wrappers it has, each with a reference of its own: wrapper pointer => resource */
+/* the resources of the user wrappers it has, each with a reference of its own: wrapper pointer => resource
+ * (&pam_stream_wrapper_unheld: a user wrapper without one) */
 static HashTable *pam_stream_wrapper_holds = NULL;
 static int pam_stream_factory_type = 0; /* stream_wrapper_register()'s resource type, 0: unknown */
 /* and the PHP handler and the disposition of each signal (pcntl_signal_get_handler() is NULL without pcntl). */
@@ -2603,6 +2604,19 @@ static void pam_proc_table_free(HashTable *table)
     }
 }
 
+/* the value of pam_stream_wrapper_holds for a user wrapper whose resource the worker could not hold */
+static char pam_stream_wrapper_unheld;
+
+/*
+ * Reads the wrapper: only for one still in FG(stream_wrappers), never for a
+ * kept pointer a request may have freed since (pam_stream_wrappers_settle()).
+ */
+static bool pam_stream_wrapper_is_user(const php_stream_wrapper *wrapper)
+{
+    return wrapper->abstract != NULL && wrapper->wops != NULL && wrapper->wops->label != NULL
+        && strcmp(wrapper->wops->label, "user-space") == 0;
+}
+
 /*
  * A wrapper of stream_wrapper_register() lives in a resource, which
  * stream_wrapper_unregister() deletes (userspace.c): a pointer the worker
@@ -2615,7 +2629,7 @@ static void pam_proc_table_free(HashTable *table)
  */
 static void pam_stream_wrappers_hold(HashTable *table)
 {
-    if (table == NULL || pam_stream_factory_type == 0) {
+    if (table == NULL) {
         return;
     }
     if (pam_stream_wrapper_holds == NULL) {
@@ -2626,20 +2640,20 @@ static void pam_stream_wrappers_hold(HashTable *table)
     ZEND_HASH_FOREACH_VAL(table, value) {
         php_stream_wrapper *wrapper = Z_PTR_P(value);
         zend_ulong key = (zend_ulong) (uintptr_t) wrapper;
-        if (wrapper->abstract == NULL || wrapper->wops == NULL || wrapper->wops->label == NULL
-            || strcmp(wrapper->wops->label, "user-space") != 0
-            || zend_hash_index_exists(pam_stream_wrapper_holds, key)) {
+        if (zend_hash_index_exists(pam_stream_wrapper_holds, key) || !pam_stream_wrapper_is_user(wrapper)) {
             continue;
         }
+        void *hold = &pam_stream_wrapper_unheld;
         zval *entry;
         ZEND_HASH_FOREACH_VAL(&EG(regular_list), entry) {
             zend_resource *resource = Z_RES_P(entry);
-            if (resource->type == pam_stream_factory_type && resource->ptr == wrapper->abstract) {
+            if (pam_stream_factory_type != 0 && resource->type == pam_stream_factory_type && resource->ptr == wrapper->abstract) {
                 GC_ADDREF(resource);
-                zend_hash_index_add_new_ptr(pam_stream_wrapper_holds, key, resource);
+                hold = resource;
                 break;
             }
         } ZEND_HASH_FOREACH_END();
+        zend_hash_index_add_new_ptr(pam_stream_wrapper_holds, key, hold);
     } ZEND_HASH_FOREACH_END();
 }
 
@@ -2652,7 +2666,13 @@ static void pam_stream_wrappers_hold(HashTable *table)
  * theirs once per process behind a static flag (laravel/serializable-closure's
  * ClosureStream), as a worker of any SAPI lets them, and would never register
  * it again. A stream already open keeps its wrapper: a user wrapper's resource
- * lives until the worker ends.
+ * lives until the worker ends. A user wrapper the worker holds no reference
+ * to (its resource was not found) is dropped instead, with whatever the
+ * request registered in its place, at the end of any request that changed
+ * the table: the request's unregister may have freed it, and by its address
+ * alone the worker cannot tell it from a new wrapper at the same place. Its
+ * scheme is gone for the later requests rather than a dangling pointer
+ * (push-in/pam-team#1300).
  *
  * stream_filter_register() needs nothing of this: it only adds names, never
  * replaces one (user_filters.c and filter.c add, and refuse a name taken).
@@ -2667,16 +2687,26 @@ static void pam_stream_wrappers_settle(void)
     zend_string *key;
     zval *value;
     ZEND_HASH_FOREACH_STR_KEY_VAL(kept, key, value) {
-        if (key == NULL || zend_hash_find_ptr(current, key) == Z_PTR_P(value)) {
+        if (key == NULL) {
             continue;
         }
-        zend_hash_update_ptr(current, key, Z_PTR_P(value));
-        /* the table's reference again, which the request's unregister deleted */
-        zend_resource *resource = pam_stream_wrapper_holds != NULL
-            ? zend_hash_index_find_ptr(pam_stream_wrapper_holds, (zend_ulong) (uintptr_t) Z_PTR_P(value))
-            : NULL;
-        if (resource != NULL) {
-            GC_ADDREF(resource);
+        /* found by address only: the request may have freed an unheld user wrapper */
+        php_stream_wrapper *wrapper = Z_PTR_P(value);
+        zend_ulong address = (zend_ulong) (uintptr_t) wrapper;
+        void *hold = pam_stream_wrapper_holds != NULL ? zend_hash_index_find_ptr(pam_stream_wrapper_holds, address) : NULL;
+        if (hold == &pam_stream_wrapper_unheld) {
+            /* Even at the same address: a wrapper the request registered after unregistering this one
+             * can take its freed memory. So it goes, with whatever is in its place. */
+            zend_hash_index_del(pam_stream_wrapper_holds, address);
+            zend_hash_del(current, key);
+            continue;
+        }
+        if (zend_hash_find_ptr(current, key) == wrapper) {
+            continue;
+        }
+        zend_hash_update_ptr(current, key, wrapper);
+        if (hold != NULL) {
+            GC_ADDREF((zend_resource *) hold); /* the table's reference again, which the request's unregister deleted */
         }
     } ZEND_HASH_FOREACH_END();
     pam_proc_table_free(pam_stream_wrappers_baseline);
@@ -2880,6 +2910,14 @@ static void pam_proc_capture_baseline(void)
 
     pam_stream_wrappers_baseline = pam_proc_table_copy(FG(stream_wrappers));
     pam_stream_factory_type = zend_fetch_list_dtor_id("stream factory");
+#ifdef PAM_TEST_UNKNOWN_STREAM_FACTORY
+    pam_stream_factory_type = 0; /* test builds only (c/Makefile): the fallback below */
+#endif
+    if (pam_stream_factory_type == 0) {
+        /* userspace.c registers the type at MINIT: a PHP that changed it keeps no user wrapper alive */
+        php_log_err_with_severity("pam: no \"stream factory\" resource type in this PHP: a stream wrapper"
+            " the bootstrap registered is dropped by the first request that registers or unregisters one", LOG_WARNING);
+    }
     pam_stream_wrappers_hold(pam_stream_wrappers_baseline != NULL ? pam_stream_wrappers_baseline : php_stream_get_url_stream_wrappers_hash_global());
 
     pam_signal_get_handler = zend_hash_str_find_ptr(CG(function_table), ZEND_STRL("pcntl_signal_get_handler"));
