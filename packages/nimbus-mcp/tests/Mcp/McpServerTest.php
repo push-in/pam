@@ -188,6 +188,30 @@ final class McpServerTest extends TestCase
         self::assertSame(200, $response['status']);
     }
 
+    public function testSessionsInAMemoryStoreWithSeveralWorkersAreLoggedOncePerWorker(): void
+    {
+        $log = tempnam(sys_get_temp_dir(), 'mcp-log');
+        $previousLog = ini_set('error_log', (string) $log);
+        $previousWorkers = getenv('PAM_WORKER_COUNT');
+        try {
+            foreach (['1' => 0, '4' => 1] as $workers => $expected) {
+                putenv("PAM_WORKER_COUNT={$workers}");
+                file_put_contents((string) $log, '');
+                $container = (new App(false))->container();
+                $container->instance(Repository::class, new Repository(new MemoryStore()));
+                $worker = new McpServer('shop', '1.2.3');
+                $worker->server($container);
+                $worker->server($container);
+                $lines = array_filter(explode("\n", (string) file_get_contents((string) $log)), static fn (string $line): bool => str_contains($line, 'nimbus-mcp: MCP sessions are in a MemoryStore'));
+                self::assertCount($expected, $lines, "{$workers} worker(s)");
+            }
+        } finally {
+            putenv($previousWorkers === false ? 'PAM_WORKER_COUNT' : "PAM_WORKER_COUNT={$previousWorkers}");
+            ini_set('error_log', $previousLog === false ? '' : $previousLog);
+            @unlink((string) $log);
+        }
+    }
+
     private function client(string $user): Client
     {
         $client = Client::builder()->setClientInfo('test', '1.0.0')->build();

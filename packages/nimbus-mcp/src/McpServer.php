@@ -15,6 +15,7 @@ use Mcp\Server\Transport\StreamableHttpTransport;
 use Nimbus\App;
 use Nimbus\Auth\Principal;
 use Nimbus\Cache\Cache;
+use Nimbus\Cache\MemoryStore;
 use Nimbus\Cache\Repository;
 use Nimbus\Container\Container;
 use Nimbus\Mcp\Http\PsrBridge;
@@ -165,6 +166,7 @@ final class McpServer
         $repository = $container->has(Repository::class) && ($bound = $container->get(Repository::class)) instanceof Repository
             ? $bound
             : Cache::repository();
+        self::warnAboutWorkerSessions($repository);
         $cache = new CacheAdapter($repository);
         // Handlers run in SDK fibers: carry the request scope in and let PAM's I/O wait there.
         $scheduler = new PamFiberScheduler();
@@ -184,5 +186,23 @@ final class McpServer
         }
 
         return $builder->build();
+    }
+
+    /**
+     * Sessions in a MemoryStore belong to the worker that opened them, and `pam start` runs one
+     * worker per core: most requests of a session would get 404. Logged once per worker, when it
+     * builds the server.
+     */
+    private static function warnAboutWorkerSessions(Repository $repository): void
+    {
+        $workers = max((int) getenv('PAM_WORKER_COUNT'), (int) getenv('PAM_WORKERS'));
+        if ($workers < 2 || !$repository->store() instanceof MemoryStore) {
+            return;
+        }
+        error_log(\sprintf(
+            'nimbus-mcp: MCP sessions are in a MemoryStore, so each of the %d workers knows only the sessions it opened '
+                . 'and the others answer 404. Bind a shared cache (RedisCacheStore from pushinbr/nimbus-redis) or run one worker.',
+            $workers,
+        ));
     }
 }
