@@ -43,7 +43,7 @@ final class AdminFieldDefaultsTest extends TestCase
             $required[$field['name']] = $field['required'];
         }
         self::assertSame(
-            ['id' => false, 'name' => true, 'price' => false, 'quantity' => false, 'capacity' => false, 'priority' => false, 'stock' => true],
+            ['id' => false, 'name' => true, 'price' => false, 'quantity' => false, 'capacity' => false, 'priority' => false, 'opensAt' => false, 'opensOn' => false, 'opensTime' => false, 'stock' => true],
             $required,
         );
     }
@@ -75,6 +75,41 @@ final class AdminFieldDefaultsTest extends TestCase
         // A PATCH writes only the fields it sends.
         $browser->patchJson("/admin/api/resources/tickets/{$id}", ['price' => 15], $headers)->assertOk();
         self::assertSame(['price' => 15, 'quantity' => 1, 'capacity' => 50, 'priority' => 'normal', 'stock' => 4], $this->stored('Blank'));
+    }
+
+    public function testBlankFieldsThatDefaultToTheTimeOfTheInsertTakeNow(): void
+    {
+        [$browser, $headers] = $this->browser();
+        $before = new \DateTimeImmutable('-1 second');
+
+        // Not sent, null and blank: a column `DEFAULT CURRENT_TIMESTAMP` (Arcano's DATETIME_NOW)
+        // stands for now, in each field's zone, not for the text "CURRENT_TIMESTAMP".
+        $browser->postJson('/admin/api/resources/tickets', ['name' => 'Missing', 'stock' => 1], $headers)->assertCreated();
+        $browser->postJson('/admin/api/resources/tickets', ['name' => 'Null', 'stock' => 1, 'opensAt' => null, 'opensOn' => null, 'opensTime' => null], $headers)
+            ->assertCreated();
+        $id = $browser->postJson('/admin/api/resources/tickets', ['name' => 'Blank', 'stock' => 1, 'opensAt' => '', 'opensOn' => ' ', 'opensTime' => ''], $headers)
+            ->assertCreated()
+            ->json('data.id');
+        self::assertIsString($id);
+        $after = new \DateTimeImmutable('+1 second');
+        foreach (['Missing', 'Null', 'Blank'] as $name) {
+            $ticket = $this->ticket($name);
+            self::assertGreaterThanOrEqual($before->getTimestamp(), $ticket->opensAt->getTimestamp(), $name);
+            self::assertLessThanOrEqual($after->getTimestamp(), $ticket->opensAt->getTimestamp(), $name);
+            self::assertContains($ticket->opensOn->format('Y-m-d'), [$before->format('Y-m-d'), $after->format('Y-m-d')], $name);
+            self::assertMatchesRegularExpression('/^\d{2}:\d{2}:\d{2}$/', $ticket->opensTime->format('H:i:s'), $name);
+        }
+
+        // A typed value is kept, and an invalid one still fails.
+        $browser->putJson("/admin/api/resources/tickets/{$id}", ['name' => 'Blank', 'stock' => 1, 'opensAt' => '2027-03-04T05:06', 'opensOn' => '2027-03-04', 'opensTime' => '07:08'], $headers)
+            ->assertOk();
+        $ticket = $this->ticket('Blank');
+        self::assertSame('2027-03-04 05:06', $ticket->opensAt->setTimezone(new \DateTimeZone(date_default_timezone_get()))->format('Y-m-d H:i'));
+        self::assertSame('2027-03-04', $ticket->opensOn->format('Y-m-d'));
+        self::assertSame('07:08', $ticket->opensTime->format('H:i'));
+        $browser->putJson("/admin/api/resources/tickets/{$id}", ['name' => 'Blank', 'stock' => 1, 'opensAt' => 'CURRENT_TIMESTAMP'], $headers)
+            ->assertUnprocessableEntity()
+            ->assertJsonValidationErrors(['opensAt' => 'The Opens at field is invalid.']);
     }
 
     public function testFieldsWithoutADefaultStayRequiredAndDefaultsDoNotSkipValidation(): void
@@ -113,6 +148,14 @@ final class AdminFieldDefaultsTest extends TestCase
         $app->gate()->define('viewAdmin', static fn (Principal $user): bool => $user instanceof TicketsAdmin);
         Admin::panel($app, '/admin', loginUrl: '/login')->resource(new TicketAdmin());
         return $app;
+    }
+
+    private function ticket(string $name): Ticket
+    {
+        $this->arcano()->orm()->getHeap()->clean();
+        $ticket = $this->arcano()->orm()->getRepository(Ticket::class)->findOne(['name' => $name]);
+        self::assertInstanceOf(Ticket::class, $ticket, "The ticket {$name} is stored.");
+        return $ticket;
     }
 
     /** @return array<string, int|string> The stored columns that may take a default. */

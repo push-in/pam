@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Migration;
 
+use Arcano\Database\Schema\AbstractColumn;
 use Arcano\Migrations\Migration;
 
 class NimbusAdminTestingCreateTickets extends Migration
@@ -19,6 +20,9 @@ class NimbusAdminTestingCreateTickets extends Migration
             ->addColumn('quantity', 'integer', ['nullable' => false, 'defaultValue' => 5])
             ->addColumn('capacity', 'integer', ['nullable' => false, 'defaultValue' => 50])
             ->addColumn('priority', 'enum', ['nullable' => false, 'defaultValue' => 'normal', 'values' => ['low', 'normal', 'high']])
+            ->addColumn('opens_at', 'datetime', ['nullable' => false, 'defaultValue' => AbstractColumn::DATETIME_NOW])
+            ->addColumn('opens_on', 'date', ['nullable' => false, 'defaultValue' => AbstractColumn::DATETIME_NOW])
+            ->addColumn('opens_time', 'time', ['nullable' => false, 'defaultValue' => AbstractColumn::DATETIME_NOW])
             ->addColumn('stock', 'integer', ['nullable' => false, 'defaultValue' => null])
             ->setPrimaryKeys(['id'])
             ->create();

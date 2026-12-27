@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nimbus\Admin;
 
 use Arcano\Database\Injection\Parameter;
+use Arcano\Database\Schema\AbstractColumn;
 use Arcano\ORM\Select;
 use Nimbus\Auth\Gate;
 use Nimbus\Container\Container;
@@ -404,6 +405,12 @@ final class AdminController
                 // Left blank, a field the form shows as optional takes its default (a price
                 // column `NOT NULL DEFAULT 0`), as a new record would, instead of failing.
                 [$value, $input] = $default;
+                if ($input !== null && strcasecmp($input, AbstractColumn::DATETIME_NOW) === 0 && in_array($field->type, ['date', 'datetime', 'time'], true)) {
+                    // A column that defaults to the time of the insert: now, in the field's zone,
+                    // written the way the field reads typed input.
+                    $input = (new \DateTimeImmutable('now', $this->zone($field, $metadata)))
+                        ->format(match ($field->type) { 'date' => 'Y-m-d', 'time' => 'H:i:s', default => 'Y-m-d H:i:s' });
+                }
                 return $input !== null ? $this->cast($request, $field, $input, $errors, $entity, $metadata) : $value;
             }
             if ($field->required || (!$field->nullable && !in_array($field->type, self::TEXTUAL, true))) {

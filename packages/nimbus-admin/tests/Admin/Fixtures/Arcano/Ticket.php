@@ -6,6 +6,7 @@ namespace Nimbus\Tests\Admin\Fixtures\Arcano;
 
 use Arcano\Annotated\Annotation\Column;
 use Arcano\Annotated\Annotation\Entity;
+use Arcano\Database\Schema\AbstractColumn;
 
 /** `NOT NULL` columns with and without a default, for the fields a form may leave blank. */
 #[Entity(role: 'ticket')]
@@ -31,6 +32,16 @@ class Ticket
 
     #[Column(type: 'enum(low,normal,high)', default: 'normal')]
     public string $priority = 'normal';
+
+    /** The time of the insert (Arcano's `DATETIME_NOW`), with no property default. */
+    #[Column(type: 'datetime', name: 'opens_at', default: AbstractColumn::DATETIME_NOW)]
+    public \DateTimeImmutable $opensAt;
+
+    #[Column(type: 'date', name: 'opens_on', default: AbstractColumn::DATETIME_NOW)]
+    public \DateTimeImmutable $opensOn;
+
+    #[Column(type: 'time', name: 'opens_time', default: AbstractColumn::DATETIME_NOW)]
+    public \DateTimeImmutable $opensTime;
 
     /** No default anywhere: required. */
     #[Column(type: 'integer')]
