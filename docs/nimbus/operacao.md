@@ -182,8 +182,8 @@ $telemetry->queueDepth('default', $queue->size(...));                           
 | Série | Tipo |
 | --- | --- |
 | `http_server_request_duration_seconds{http_request_method, http_route, http_response_status_code}` | histograma (limites recomendados pelo OpenTelemetry) |
-| `nimbus_worker_resident_memory_bytes{worker}` | gauge, amostrado a cada 5 s por worker |
-| `nimbus_workers` | gauge: workers que atenderam nos últimos 30 s |
+| `nimbus_worker_resident_memory_bytes{worker}` | gauge, amostrado a cada 5 s por worker (`worker` é o `PAM_WORKER_ID`, que a reposição de um worker reaproveita); o task worker de `--task-workers` amostra depois de cada tick |
+| `nimbus_workers` | gauge: workers (HTTP e de tarefas) que se reportaram nos últimos 30 s; com tráfego, bate com o `pam_cluster_workers` do control plane |
 | `nimbus_queue_depth{queue}` | gauge lido na hora do scrape |
 | `nimbus_jobs_total{job, outcome}`, `nimbus_job_duration_seconds{job}` | contador e histograma |
 | `db_client_operation_duration_seconds{db_operation_name}` | histograma: duração que o driver mediu, por primeira palavra do SQL (`SELECT`, `INSERT`, ..., `OTHER`), nunca o texto da query |

@@ -34,8 +34,6 @@ final class RequestTracer implements RequestLifecycleObserver
     /** @var \WeakMap<Request, array{SpanInterface, ScopeInterface}> */
     private \WeakMap $spans;
 
-    private readonly bool $taskWorker;
-
     /** @param (\Closure(): void)|null $firstRequest Runs once, before the first request. */
     public function __construct(
         private readonly TracerInterface $tracer,
@@ -44,12 +42,13 @@ final class RequestTracer implements RequestLifecycleObserver
         private ?\Closure $firstRequest = null,
     ) {
         $this->spans = new \WeakMap();
-        $this->taskWorker = getenv('PAM_TASK_WORKER') === '1';
     }
 
     public function starting(Request $request): void
     {
-        if ($this->taskWorker && $request->getHeader('x-pam-task') !== null) {
+        // Read per request, not at construction: PAM forks the task worker from a process
+        // that booted the application without PAM_TASK_WORKER.
+        if ($request->getHeader('x-pam-task') !== null && getenv('PAM_TASK_WORKER') === '1') {
             return; // A PAM task-worker tick: its jobs are observed on their own.
         }
         if ($this->firstRequest !== null) {

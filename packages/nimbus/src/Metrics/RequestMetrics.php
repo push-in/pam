@@ -15,7 +15,13 @@ use Pam\Http\Response;
  * Records `http_server_request_duration_seconds` (method, route template and
  * status) for every request, and the resident memory of each worker, sampled
  * at most every `$memoryIntervalSeconds`. `nimbus_workers` counts the workers
- * that reported in the last 30 seconds.
+ * that reported in the last 30 seconds. A PAM task worker reports its memory
+ * after each tick; its ticks are not HTTP requests and get no duration.
+ *
+ * The worker id and the task-worker flag are read while a request runs, never
+ * at construction: PAM forks the workers from a process that already booted
+ * the application, so the boot sees neither `PAM_WORKER_ID` nor the pid or
+ * `PAM_TASK_WORKER` of the worker.
  *
  * An optional `DurationRecorder` receives the same durations (pushinbr/nimbus-otel
  * records them in an OpenTelemetry histogram, so the OTLP exporter ships them too).
@@ -33,9 +39,7 @@ final class RequestMetrics implements RequestLifecycleObserver
 
     private int $memorySampledAt = 0;
 
-    private readonly string $worker;
-
-    private readonly bool $taskWorker;
+    private ?string $worker = null;
 
     public function __construct(
         MetricsRegistry $metrics,
@@ -60,14 +64,11 @@ final class RequestMetrics implements RequestLifecycleObserver
             'Workers that served a request in the last 30 seconds.',
             static fn (): int => $metrics->freshSeries('nimbus_worker_resident_memory_bytes'),
         );
-        $worker = getenv('PAM_WORKER_ID');
-        $this->worker = is_string($worker) && $worker !== '' ? $worker : (string) getmypid();
-        $this->taskWorker = getenv('PAM_TASK_WORKER') === '1';
     }
 
     public function starting(Request $request): void
     {
-        if ($this->taskWorker && $request->getHeader('x-pam-task') !== null) {
+        if (self::isTaskTick($request)) {
             return; // A PAM task-worker tick: its jobs are observed on their own.
         }
         $this->started[$request] = hrtime(true);
@@ -77,6 +78,9 @@ final class RequestMetrics implements RequestLifecycleObserver
     {
         $startedAt = $this->started[$request] ?? null;
         if ($startedAt === null) {
+            if (self::isTaskTick($request)) {
+                $this->sampleMemory();
+            }
             return;
         }
         unset($this->started[$request]);
@@ -94,11 +98,7 @@ final class RequestMetrics implements RequestLifecycleObserver
             'http.route' => $route,
             'http.response.status_code' => $status,
         ]);
-        $now = time();
-        if ($now - $this->memorySampledAt >= $this->memoryIntervalSeconds) {
-            $this->memorySampledAt = $now;
-            $this->memory->set((float) self::residentBytes(), ['worker' => $this->worker]);
-        }
+        $this->sampleMemory();
     }
 
     /** @internal Route template of the current request, `unmatched` when none matched. */
@@ -119,6 +119,27 @@ final class RequestMetrics implements RequestLifecycleObserver
             return $failure->status;
         }
         return $failure !== null && $status < 500 ? 500 : $status;
+    }
+
+    private function sampleMemory(): void
+    {
+        $now = time();
+        if ($now - $this->memorySampledAt >= $this->memoryIntervalSeconds) {
+            $this->memorySampledAt = $now;
+            $this->memory->set((float) self::residentBytes(), ['worker' => $this->worker ??= self::workerId()]);
+        }
+    }
+
+    private static function isTaskTick(Request $request): bool
+    {
+        return $request->getHeader('x-pam-task') !== null && getenv('PAM_TASK_WORKER') === '1';
+    }
+
+    /** The cluster slot of this worker (a replacement reuses it), else the pid outside a cluster. */
+    private static function workerId(): string
+    {
+        $worker = getenv('PAM_WORKER_ID');
+        return is_string($worker) && $worker !== '' ? $worker : (string) getmypid();
     }
 
     private static function residentBytes(): int
