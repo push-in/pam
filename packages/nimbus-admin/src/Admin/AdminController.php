@@ -299,8 +299,11 @@ final class AdminController
         $metadata = $this->metadata($resource);
         $values = [];
         $display = [];
+        $update = $this->allowed('update', $entity);
         foreach ($this->fields($slug, $resource) as $name => $field) {
-            if ($field->type !== 'password' && ($field->onForm || $field->onList)) {
+            // A field only the form shows is for who may open the form: the list and the
+            // record (viewAny) carry it only when the user may update the record.
+            if ($field->type !== 'password' && ($field->onList || ($field->onForm && $update))) {
                 $values[$name] = $this->value($field, $entity, $metadata);
             }
             if ($field->onList && $field->type !== 'password') {
@@ -312,7 +315,7 @@ final class AdminController
             'title' => $resource->title($entity),
             'values' => $values,
             'display' => $display,
-            'can' => ['update' => $this->allowed('update', $entity), 'delete' => $this->allowed('delete', $entity)],
+            'can' => ['update' => $update, 'delete' => $this->allowed('delete', $entity)],
         ];
     }
 
