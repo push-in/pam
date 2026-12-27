@@ -24,7 +24,7 @@
         "psr/container": "^2.0",
         "psr/simple-cache": "^3.0",
         "pushinbr/nimbus": "^0.8.21",
-        "pushinbr/pam-http-psr": "^1.0",
+        "pushinbr/pam-http-psr": "^1.0.2",
         "symfony/finder": "^7.4 || ^8.0",
         "symfony/uid": "^7.4 || ^8.0"
     },

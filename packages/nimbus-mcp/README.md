@@ -138,7 +138,7 @@ Checked on 2026-12-27 (Packagist, GitHub, `composer audit`: no advisories).
 | `php-http/discovery` ^1.20 | MIT | Already required by the SDK; this package registers PAM's PSR-17 factory with it, because the SDK builds its handshake middleware through discovery | It is also a Composer plugin, which this package does not need: leave it denied in `allow-plugins`. |
 | `opis/json-schema` ^2.6, `symfony/uid` ^7.4 \|\| ^8.0 | Apache-2.0, MIT | Already required by the SDK; listed only to raise the floors | The SDK allows opis/json-schema 2.4 and symfony/uid 5.4, which emit deprecations on PHP 8.4 and 8.5 (implicit nullable parameters, `SplObjectStorage::contains()`); the lowest-dependency CI run fails on them. |
 | `psr/container` ^2.0, `psr/simple-cache` ^3.0 | MIT | Interfaces of the container and cache adapters | PHP-FIG. |
-| `pushinbr/pam-http-psr` ^1.0 | Apache-2.0 | PAM's own PSR-7/PSR-17 implementation for the request and response conversion | Same monorepo. |
+| `pushinbr/pam-http-psr` ^1.0.2 | Apache-2.0 | PAM's own PSR-7/PSR-17 implementation for the request and response conversion | Same monorepo. 1.0.0 prints an empty-path URI with a trailing slash, so the SDK's same-origin check rejects every browser request; 1.0.2 also rejects CR/LF/NUL in the header values the bridge copies. |
 
 Transitive dependencies of the SDK, all maintained with 2026 releases (except the stable PSR
 interfaces) and MIT or Apache-2.0: `opis/json-schema`, `opis/string`, `opis/uri`,
