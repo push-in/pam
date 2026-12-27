@@ -18,7 +18,26 @@ pam composer require pushinbr/nimbus-audit
 ```
 
 The log is the `activity_log` table, which ships as a migration; without it the first entry
-fails with `no such table: activity_log`. With the `ArcanoServiceProvider` registered, publish
+fails with `no such table: activity_log`.
+
+Migrations need the application's database and migration directory, which come from the
+`ArcanoServiceProvider` and its `migrations:` argument. A new application
+(`pam init --template api`) registers neither: add it to `bootstrap/app.php`, before
+`return $app;`. The connection is read from `DB_CONNECTION`, `DB_DATABASE` and the other
+[database variables](https://github.com/push-in/pam/blob/main/docs/nimbus/banco.md):
+
+```php
+use Nimbus\Database\ArcanoServiceProvider;
+use Nimbus\Database\DatabaseConfig;
+
+$app->provider(new ArcanoServiceProvider(
+    DatabaseConfig::fromEnvironment(),
+    [], // the entity schema: none in a new application
+    migrations: dirname(__DIR__) . '/database/migrations',
+));
+```
+
+Then publish
 the migration into the application's migration directory and run it, once, from a booted
 application (a setup script, or `pam exec bin/nimbus tinker`, which starts with `$app`):
 

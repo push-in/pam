@@ -30,8 +30,26 @@ GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/play-integrity.json
 APP_ATTEST_APP_ID=ABCDE12345.com.example.app
 ```
 
-For App Attest, the keys live in the `app_attest_keys` table. With the `ArcanoServiceProvider`
-registered, publish its migration into the application's migration directory and run it, once,
+For App Attest, the keys live in the `app_attest_keys` table.
+
+Migrations need the application's database and migration directory, which come from the
+`ArcanoServiceProvider` and its `migrations:` argument. A new application
+(`pam init --template api`) registers neither: add it to `bootstrap/app.php`, before
+`return $app;`. The connection is read from `DB_CONNECTION`, `DB_DATABASE` and the other
+[database variables](https://github.com/push-in/pam/blob/main/docs/nimbus/banco.md):
+
+```php
+use Nimbus\Database\ArcanoServiceProvider;
+use Nimbus\Database\DatabaseConfig;
+
+$app->provider(new ArcanoServiceProvider(
+    DatabaseConfig::fromEnvironment(),
+    [], // the entity schema: none in a new application
+    migrations: dirname(__DIR__) . '/database/migrations',
+));
+```
+
+Then publish its migration into the application's migration directory and run it, once,
 from a booted application (a setup script, or `pam exec bin/nimbus tinker`, which starts with
 `$app`); commit the published file, and other environments only run `migrate()`:
 

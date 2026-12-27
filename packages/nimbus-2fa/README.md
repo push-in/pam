@@ -19,7 +19,26 @@ pam composer require pushinbr/nimbus-2fa
 
 The package stores its data in tables that ship as migrations (`two_factor_credentials`,
 `two_factor_challenges`, `webauthn_credentials`); without them the first login fails with
-`no such table: two_factor_credentials`. With the `ArcanoServiceProvider` registered, publish
+`no such table: two_factor_credentials`.
+
+Migrations need the application's database and migration directory, which come from the
+`ArcanoServiceProvider` and its `migrations:` argument. A new application
+(`pam init --template api`) registers neither: add it to `bootstrap/app.php`, before
+`return $app;`. The connection is read from `DB_CONNECTION`, `DB_DATABASE` and the other
+[database variables](https://github.com/push-in/pam/blob/main/docs/nimbus/banco.md):
+
+```php
+use Nimbus\Database\ArcanoServiceProvider;
+use Nimbus\Database\DatabaseConfig;
+
+$app->provider(new ArcanoServiceProvider(
+    DatabaseConfig::fromEnvironment(),
+    [], // the entity schema: none in a new application
+    migrations: dirname(__DIR__) . '/database/migrations',
+));
+```
+
+Then publish
 the migrations into the application's migration directory and run them, once, from a booted
 application (a setup script, or `pam exec bin/nimbus tinker`, which starts with `$app`):
 
