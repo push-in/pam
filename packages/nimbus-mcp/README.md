@@ -114,6 +114,7 @@ Checked on 2026-12-27 (Packagist, GitHub, `composer audit`: no advisories).
 | `mcp/sdk` ^0.10 | Apache-2.0 | The official MCP SDK (PHP Foundation with the Symfony team): protocol, discovery, transports, sessions | 0.10.0 on 2026-11-10, monthly releases since July 2026, ~2.8M downloads/month. `^0.10` excludes GHSA-7m52-jw36-44r3 (SSE client, fixed in 0.7.1) and GHSA-f4rf-6ghj-mhr6 (OAuth middleware, fixed in 0.9.0). |
 | `symfony/finder` ^7.4 \|\| ^8.0 | MIT | Required by the SDK's attribute discovery | Symfony component. |
 | `php-http/discovery` ^1.20 | MIT | Already required by the SDK; this package registers PAM's PSR-17 factory with it, because the SDK builds its handshake middleware through discovery | It is also a Composer plugin, which this package does not need: leave it denied in `allow-plugins`. |
+| `opis/json-schema` ^2.6, `symfony/uid` ^7.4 \|\| ^8.0 | Apache-2.0, MIT | Already required by the SDK; listed only to raise the floors | The SDK allows opis/json-schema 2.4 and symfony/uid 5.4, which emit deprecations on PHP 8.4 and 8.5 (implicit nullable parameters, `SplObjectStorage::contains()`); the lowest-dependency CI run fails on them. |
 | `psr/container` ^2.0, `psr/simple-cache` ^3.0 | MIT | Interfaces of the container and cache adapters | PHP-FIG. |
 | `pushinbr/pam-http-psr` ^1.0 | Apache-2.0 | PAM's own PSR-7/PSR-17 implementation for the request and response conversion | Same monorepo. |
 
