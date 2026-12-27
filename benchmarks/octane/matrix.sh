@@ -17,6 +17,8 @@ for workers in $WORKER_MATRIX; do
         2) runtime_order="frankenphp-match openswoole pam frankenphp" ;;
         3) runtime_order="openswoole pam frankenphp frankenphp-match" ;;
     esac
+    # The one-CPU pass belongs to the one-worker comparison only.
+    PAM_BENCH_ONE_CPU_PASS=0 \
     PAM_BENCH_WORKERS="$workers" \
     PAM_BENCH_RUNTIME_ORDER="$runtime_order" \
     PAM_BENCH_RESULTS="$MATRIX_RESULTS/workers-$workers" \

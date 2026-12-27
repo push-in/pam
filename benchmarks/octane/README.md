@@ -80,6 +80,23 @@ The runner also samples the complete process tree for RSS, CPU and process
 count. `resources.json` is evidence alongside throughput, not a replacement for
 it. Any socket error, timeout or non-2xx response fails the zero-error gate.
 
+Each measured round also records the server's CPU time: user plus system time
+of its whole process tree (or container), read before and after the round.
+The round JSON carries `server_cores` (CPU seconds over wall seconds) and
+`cpu_us_per_request`; `report.json` has their medians per scenario and a
+`*_cpu_per_request_ratio` (PAM over the other runtime, below 1 when PAM spends
+less CPU per request). With one PHP worker, FrankenPHP serves HTTP from Go
+threads that can run on a second CPU, while PAM serves HTTP and PHP on the
+worker's thread, so throughput alone hides how many cores each server used.
+
+For the same reason, `run.sh` runs the four dynamic scenarios a second time
+with every server on one CPU, the first CPU of the server cpuset by default.
+That pass writes to `results/one-cpu/`, appears as `one_cpu` in `report.json`
+and as rows with its `server_cpuset` in the exported CSV, and counts for the
+measurement gate like the main pass. Set `PAM_BENCH_ONE_CPU_CPUSET` to choose
+the CPU, or `PAM_BENCH_ONE_CPU_PASS=0` to skip it; the worker matrix skips it,
+and so does a server cpuset of one CPU.
+
 Every comparison, worker matrix, and soak run also creates an
 `evidence-manifest.json`. The manifest records the sequential integer suite ID,
 source metadata, parameters, gate outcome, byte size, and SHA-256 digest of every

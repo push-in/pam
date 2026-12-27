@@ -18,6 +18,18 @@ SERVER_CPUSET="${PAM_BENCH_SERVER_CPUSET:-0-$((CPU_SPLIT - 1))}"
 LOAD_CPUSET="${PAM_BENCH_LOAD_CPUSET:-$CPU_SPLIT-$((LOGICAL_CPUS - 1))}"
 export PAM_BENCH_SERVER_CPUSET="$SERVER_CPUSET"
 export PAM_BENCH_LOAD_CPUSET="$LOAD_CPUSET"
+# With one PHP worker, FrankenPHP serves HTTP from Go threads on a
+# second CPU while PAM serves HTTP and PHP on the worker's thread. After the
+# main pass, the dynamic scenarios run again with every server on one CPU
+# (results/one-cpu/), so both cases are published side by side. Off when the
+# server cpuset is already one CPU, or with PAM_BENCH_ONE_CPU_PASS=0.
+ONE_CPU_CPUSET=""
+if [[ "${PAM_BENCH_ONE_CPU_PASS:-1}" == "1" && "$SERVER_CPUSET" == *[-,]* ]]; then
+    ONE_CPU_CPUSET="${PAM_BENCH_ONE_CPU_CPUSET:-${SERVER_CPUSET%%[-,]*}}"
+fi
+export PAM_BENCH_ONE_CPU_CPUSET="$ONE_CPU_CPUSET"
+DYNAMIC_ONLY=0
+CLOCK_TICKS="$(getconf CLK_TCK)"
 FRANKEN_THREADS=$((WORKERS + 1))
 PAM_BINARY="${PAM_BENCH_BINARY:-$ROOT/c/build/bin/pam}"
 export PAM_BENCH_BINARY="$PAM_BINARY"
@@ -30,6 +42,8 @@ RUNTIME_ORDER="${PAM_BENCH_RUNTIME_ORDER:-pam frankenphp frankenphp-match opensw
 export PAM_BENCH_RUNTIME_ORDER="$RUNTIME_ORDER"
 SERVER_PID=""
 SAMPLER_PID=""
+# The PID, or container:<name>, whose process tree is the server under test.
+CPU_ROOT=""
 
 cleanup() {
     stop_sampler
@@ -124,6 +138,31 @@ capture_runtime_identity() {
     ' "$runtime" "$RESULTS/runtime.$runtime.json"
 }
 
+# CPU time (user + system, clock ticks) of the server's process tree, including
+# children it has reaped. Read before and after each measured round.
+server_cpu_ticks() {
+    local root="$CPU_ROOT"
+    if [[ "$root" == container:* ]]; then
+        root="$(docker inspect --format '{{.State.Pid}}' "${root#container:}")"
+    fi
+    local pending=("$root")
+    local total=0 pid stat child
+    local -a fields
+    while ((${#pending[@]})); do
+        pid="${pending[0]}"
+        pending=("${pending[@]:1}")
+        stat="$(cat "/proc/$pid/stat" 2>/dev/null)" || continue
+        # Fields after the command name, which may contain spaces: utime,
+        # stime, cutime and cstime are the 12th to 15th.
+        read -r -a fields <<<"${stat##*) }"
+        total=$((total + fields[11] + fields[12] + fields[13] + fields[14]))
+        for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+            pending+=("$child")
+        done
+    done
+    echo "$total"
+}
+
 stop_local_server() {
     kill -TERM "$SERVER_PID" 2>/dev/null || true
     for _ in $(seq 1 100); do
@@ -146,9 +185,15 @@ measure_round() {
     taskset -c "$LOAD_CPUSET" wrk -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP_DURATION" \
         "http://127.0.0.1:$PORT$path" >/dev/null
     local output="$RESULTS/$runtime.round-$round.txt"
+    local ticks_before started ticks_after finished
+    ticks_before="$(server_cpu_ticks)"
+    started="$(date +%s%N)"
     taskset -c "$LOAD_CPUSET" wrk -t"$THREADS" -c"$CONNECTIONS" -d"$DURATION" --latency \
         "http://127.0.0.1:$PORT$path" | tee "$output"
-    php "$ROOT/benchmarks/octane/parse-wrk.php" "$runtime" "$round" "$output"
+    ticks_after="$(server_cpu_ticks)"
+    finished="$(date +%s%N)"
+    php "$ROOT/benchmarks/octane/parse-wrk.php" "$runtime" "$round" "$output" \
+        "$((ticks_after - ticks_before))" "$CLOCK_TICKS" "$((finished - started))"
     sleep "$COOLDOWN"
 }
 
@@ -157,6 +202,10 @@ measure_suite() {
     local edge_name="$2"
     local scenarios=(uncached blade database large-json edge)
     local paths=(/api/ping /api/blade /api/database /api/large-json /api/cached)
+    if [[ "$DYNAMIC_ONLY" == "1" ]]; then
+        scenarios=(uncached blade database large-json)
+        paths=(/api/ping /api/blade /api/database /api/large-json)
+    fi
     for round in $(seq 1 "$ROUNDS"); do
         local offset=$(( (round - 1 + WORKERS) % ${#scenarios[@]} ))
         for position in $(seq 0 $((${#scenarios[@]} - 1))); do
@@ -182,6 +231,7 @@ benchmark_pam() {
                 -- pam:octane --host=127.0.0.1 --port="$PORT"
     ) >"$RESULTS/pam.server.log" 2>&1 &
     SERVER_PID=$!
+    CPU_ROOT="$SERVER_PID"
     wait_ready pam
     capture_runtime_identity pam
     start_sampler pam "$SERVER_PID"
@@ -212,6 +262,7 @@ benchmark_frankenphp() {
             --workers="$WORKERS" --max-requests=1000000000 \
         >"$RESULTS/frankenphp.server.log" 2>&1 &
     SERVER_PID=$!
+    CPU_ROOT="container:pam-bench-franken"
     wait_ready frankenphp
     [[ ! -e "$OCTANE_FIXTURE/frankenphp" ]] || {
         echo "Octane downloaded its own frankenphp binary" >&2
@@ -242,6 +293,7 @@ benchmark_frankenphp-match() {
         "$FRANKEN_IMAGE" frankenphp run --config /etc/caddy/Caddyfile \
         >"$RESULTS/frankenphp-match.server.log" 2>&1 &
     SERVER_PID=$!
+    CPU_ROOT="container:pam-bench-franken"
     wait_ready frankenphp-match
     capture_runtime_identity frankenphp-match
     start_sampler frankenphp-match "container:pam-bench-franken"
@@ -264,6 +316,7 @@ benchmark_openswoole() {
             --workers="$WORKERS" --max-requests=1000000000 \
         >"$RESULTS/openswoole.server.log" 2>&1 &
     SERVER_PID=$!
+    CPU_ROOT="container:pam-bench-swoole"
     wait_ready openswoole
     capture_runtime_identity openswoole
     start_sampler openswoole "container:pam-bench-swoole"
@@ -276,6 +329,7 @@ benchmark_openswoole() {
 
 mkdir -p "$RESULTS"
 find "$RESULTS" -maxdepth 1 -type f -delete
+rm -rf "$RESULTS/one-cpu"
 
 if [[ ! -x "$PAM_BINARY" ]]; then
     "$ROOT/scripts/build-c.sh"
@@ -304,6 +358,23 @@ read -r -a runtimes <<<"$RUNTIME_ORDER"
 for runtime in "${runtimes[@]}"; do
     "benchmark_$runtime"
 done
+
+if [[ -n "$ONE_CPU_CPUSET" ]]; then
+    echo "One-CPU pass: every server on CPU $ONE_CPU_CPUSET"
+    MAIN_RESULTS="$RESULTS"
+    MAIN_SERVER_CPUSET="$SERVER_CPUSET"
+    RESULTS="$MAIN_RESULTS/one-cpu"
+    SERVER_CPUSET="$ONE_CPU_CPUSET"
+    DYNAMIC_ONLY=1
+    mkdir -p "$RESULTS"
+    for runtime in "${runtimes[@]}"; do
+        "benchmark_$runtime"
+    done
+    php "$ROOT/benchmarks/octane/resource-report.php" "$RESULTS"
+    RESULTS="$MAIN_RESULTS"
+    SERVER_CPUSET="$MAIN_SERVER_CPUSET"
+    DYNAMIC_ONLY=0
+fi
 
 php "$ROOT/benchmarks/octane/aggregate.php" "$RESULTS"
 php "$ROOT/benchmarks/octane/resource-report.php" "$RESULTS"
