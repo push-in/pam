@@ -203,6 +203,25 @@ final class ArcanoSchemaTest extends TestCase
         $migrations->generate();
     }
 
+    /** Board #1303: without `migrations:`, the error says which argument is missing. */
+    public function testWithoutAMigrationDirectoryTheErrorNamesTheMissingArgument(): void
+    {
+        $app = new App(discoverPackages: false);
+        $app->provider(new ArcanoServiceProvider(ArcanoTestDatabase::config($this->directory . '/app.sqlite'), []));
+        $app->boot();
+
+        self::assertFalse($app->container()->has(ArcanoMigrationManager::class), 'Nothing is bound: RefreshDatabase and migrate skip or explain it.');
+        try {
+            $app->container()->get(ArcanoMigrationManager::class);
+            self::fail('The manager needs a migration directory.');
+        } catch (\RuntimeException $error) {
+            self::assertSame(
+                'Unable to resolve parameter $directory for ' . ArcanoMigrationManager::class . "::__construct(): it needs the application's migration directory: pass migrations: to ArcanoServiceProvider in bootstrap/app.php, as in new ArcanoServiceProvider(DatabaseConfig::fromEnvironment(), [], migrations: dirname(__DIR__) . '/database/migrations').",
+                $error->getMessage(),
+            );
+        }
+    }
+
     public function testTheServiceProviderServesEntitiesAndMigrations(): void
     {
         $app = new App(discoverPackages: false);

@@ -18,8 +18,26 @@ pam composer require pushinbr/nimbus-permission
 
 Roles, permissions and assignments live in five tables (`permissions`, `roles`,
 `role_has_permissions`, `model_has_roles`, `model_has_permissions`) that ship as a migration;
-without them the first call fails with `no such table: roles`. With the
-`ArcanoServiceProvider` registered, publish the migration into the application's migration
+without them the first call fails with `no such table: roles`.
+
+Migrations need the application's database and migration directory, which come from the
+`ArcanoServiceProvider` and its `migrations:` argument. A new application
+(`pam init --template api`) registers neither: add it to `bootstrap/app.php`, before
+`return $app;`. The connection is read from `DB_CONNECTION`, `DB_DATABASE` and the other
+[database variables](https://github.com/push-in/pam/blob/main/docs/nimbus/banco.md):
+
+```php
+use Nimbus\Database\ArcanoServiceProvider;
+use Nimbus\Database\DatabaseConfig;
+
+$app->provider(new ArcanoServiceProvider(
+    DatabaseConfig::fromEnvironment(),
+    [], // the entity schema: none in a new application
+    migrations: dirname(__DIR__) . '/database/migrations',
+));
+```
+
+Then publish the migration into the application's migration
 directory and run it, once, from a booted application (a setup script, or
 `pam exec bin/nimbus tinker`, which starts with `$app`):
 

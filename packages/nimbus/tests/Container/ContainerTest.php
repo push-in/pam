@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nimbus\Tests\Container;
 
 use Nimbus\Container\Container;
+use Nimbus\Container\Unresolved;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
@@ -83,6 +84,13 @@ final class ContainerTest extends TestCase
         }
     }
 
+    /** Board #1303: a class can say how the application gets one, in place of the generic hint. */
+    public function testAnUnresolvedAttributeReplacesTheGenericHint(): void
+    {
+        $this->expectExceptionMessage('Unable to resolve parameter $directory for ' . NeedsADirectory::class . '::__construct(): pass directory: to the provider.');
+        (new Container())->get(NeedsADirectory::class);
+    }
+
     public function testAnUnresolvableClosureParameterKeepsTheShortMessage(): void
     {
         $this->expectExceptionMessage('Unable to resolve parameter $name for {closure');
@@ -108,6 +116,14 @@ final class ScopedValue
 final class NeedsAName
 {
     public function __construct(public readonly string $name)
+    {
+    }
+}
+
+#[Unresolved('pass directory: to the provider')]
+final class NeedsADirectory
+{
+    public function __construct(public readonly string $directory)
     {
     }
 }

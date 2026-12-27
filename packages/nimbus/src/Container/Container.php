@@ -311,8 +311,11 @@ final class Container
         $message = "Unable to resolve parameter \${$parameter->name} for {$parameter->function}()";
         if (str_ends_with($parameter->function, '::__construct')) {
             $class = substr($parameter->function, 0, -strlen('::__construct'));
+            $hint = class_exists($class) ? ((new \ReflectionClass($class))->getAttributes(Unresolved::class)[0] ?? null) : null;
             // Usually a package class whose service provider is not registered (or not booted yet).
-            $message .= ": bind {$class} in the container, or register and boot the service provider that binds it";
+            $message .= $hint !== null
+                ? ': ' . $hint->newInstance()->hint
+                : ": bind {$class} in the container, or register and boot the service provider that binds it";
         }
         return $message . '.';
     }
