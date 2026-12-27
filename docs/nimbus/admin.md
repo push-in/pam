@@ -4,7 +4,7 @@
 
 `Nimbus\Admin` cria um painel de listagem, criação, edição e exclusão para entidades do Arcano. É opcional: só existe no app que chama `Admin::panel()`.
 
-Desde a 0.8.2 o painel é uma aplicação Vue 3 que vem compilada dentro do pacote (`resources/dist`) e conversa com uma API JSON em `{prefixo}/api`. O próprio pacote serve os arquivos no prefixo configurado; o app não precisa de Node, npm nem build. Até a 0.8.0 as telas eram templates `.nim.php` renderizados no servidor.
+Desde a 0.8.8 o painel é uma aplicação Vue 3 que vem compilada dentro do pacote (`resources/dist`) e conversa com uma API JSON em `{prefixo}/api`. O próprio pacote serve os arquivos no prefixo configurado; o app não precisa de Node, npm nem build. Até a 0.8.7 as telas eram templates `.nim.php` renderizados no servidor.
 
 ## Requisitos
 

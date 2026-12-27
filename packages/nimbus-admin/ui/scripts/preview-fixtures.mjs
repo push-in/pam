@@ -58,7 +58,11 @@ const meta = {
         },
         {
             slug: 'categories', label: 'Categories', singular: 'Category', primaryKey: 'id', perPage: 25, searchable: true,
-            defaultSort: { field: 'name', dir: 'asc' }, fields: [field('id', 'Id', 'id', { readonly: true, form: false }), field('name', 'Name', 'text', { required: true })],
+            defaultSort: { field: 'id', dir: 'desc' }, fields: [
+                field('id', 'Id', 'id', { readonly: true, form: false }),
+                field('name', 'Name', 'text', { required: true, maxLength: 80 }),
+                field('archived', 'Archived', 'boolean', { filterable: true }),
+            ],
             actions: [], can: { create: true, update: true, delete: true },
         },
     ],
@@ -109,7 +113,7 @@ async function api(request, response, path, query) {
         return json(response, 200, { data, meta: { total: data.length, page: 1, perPage: 25, lastPage: 1 } });
     }
     if (path === '/resources/categories' && request.method === 'GET') {
-        const data = categories.map(([id, name]) => ({ id, title: name, values: { id: Number(id), name }, display: { id, name }, can: { update: true, delete: true } }));
+        const data = categories.map(([id, name]) => ({ id, title: name, values: { id: Number(id), name, archived: false }, display: { id, name, archived: 'No' }, can: { update: true, delete: true } }));
         return json(response, 200, { data, meta: { total: data.length, page: 1, perPage: 25, lastPage: 1 } });
     }
     if (path === '/resources/products/options/category') {
@@ -128,6 +132,12 @@ async function api(request, response, path, query) {
         const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
         if (typeof body.name === 'string' && body.name.trim() === '') {
             return json(response, 422, { status: 422, detail: 'The submitted data is invalid.', errors: { name: ['The Name field is required.'] } });
+        }
+        // A created category shows up first (newest first), so every row of the table moves down one.
+        if (path === '/resources/categories' && request.method === 'POST') {
+            const id = String(Math.max(...[...categories, archived].map(([key]) => Number(key))) + 1);
+            categories.unshift([id, String(body.name ?? '')]);
+            return json(response, 201, { data: { id, title: body.name, values: { id: Number(id), name: body.name }, display: { id, name: body.name }, can: { update: true, delete: true } } });
         }
         return request.method === 'DELETE' ? json(response, 204) : json(response, 200, { data: productItems[0], message: 'Done.', count: 1 });
     }

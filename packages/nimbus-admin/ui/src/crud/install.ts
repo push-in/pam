@@ -34,6 +34,7 @@ import {
 } from 'naive-ui';
 import { FastCrud } from '@fast-crud/fast-crud';
 import UiNaive from '@fast-crud/ui-naive';
+import { uiContext } from '@fast-crud/ui-interface';
 import '@fast-crud/fast-crud/dist/style.css';
 import '@fast-crud/ui-naive/dist/style.css';
 import { fastCrudI18n } from '../i18n';
@@ -56,5 +57,12 @@ export function installCrud(app: App): void {
         }),
     );
     app.use(UiNaive);
+    // The adapter's validateWrap hands NForm.validate() a callback and drops the promise it also
+    // returns, which Naive rejects as well: each invalid save left an unhandled rejection. Same
+    // contract (resolve true, reject with the field errors) through that promise alone.
+    uiContext.get().form.validateWrap = async (form: { validate: () => Promise<unknown> }) => {
+        await form.validate();
+        return true;
+    };
     app.use(FastCrud, { i18n: fastCrudI18n });
 }

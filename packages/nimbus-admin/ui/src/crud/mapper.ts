@@ -127,9 +127,16 @@ function column(resource: ResourceMeta, field: FieldMeta, state: CrudState) {
         column: {
             show: field.list,
             sorter: field.sortable && field.list ? 'custom' : false,
-            ellipsis: { tooltip: true },
+            // A CSS ellipsis with the full text in `title`. Naive's ellipsis tooltip wraps the cell in
+            // a VBinder target whose directive piles up on the shared trigger vnode when rows move
+            // (a created row on top, a new sort): Vue then throws in the `updated` hook and no
+            // form opens again until the page is reloaded.
+            ellipsis: true,
             minWidth: field.type === 'id' ? 80 : 140,
-            cellRender: ({ row }: { row: Row }) => row.__display[field.name] ?? '',
+            cellRender: ({ row }: { row: Row }) => {
+                const text = row.__display[field.name] ?? '';
+                return h('span', { title: text === '' ? undefined : text }, text);
+            },
         },
         form: {
             show: field.form,
@@ -171,6 +178,9 @@ function payload(resource: ResourceMeta, form: Record<string, unknown>): Record<
     return values;
 }
 
+/** Save failures already shown to the user (a message, and the 422 messages under the fields). */
+class ReportedFailure extends Error {}
+
 async function save(state: CrudState, write: () => Promise<unknown>): Promise<unknown> {
     for (const key of Object.keys(state.errors)) {
         delete state.errors[key];
@@ -184,7 +194,23 @@ async function save(state: CrudState, write: () => Promise<unknown>): Promise<un
         } else {
             state.report(failure instanceof Error ? failure.message : String(failure));
         }
-        throw failure;
+        // Rejecting keeps the form open with what the user typed.
+        throw new ReportedFailure('save failed', { cause: failure });
+    }
+}
+
+/**
+ * fast-crud's own OK button awaits `submit()` without a catch, so a form that fails validation
+ * (Naive rejects with the array of field errors) or a rejected save ends as an unhandled
+ * rejection in the console. Both are already on screen; anything else still surfaces.
+ */
+async function submitForm({ submit }: { submit: () => Promise<unknown> }): Promise<void> {
+    try {
+        await submit();
+    } catch (failure) {
+        if (!Array.isArray(failure) && !(failure instanceof ReportedFailure)) {
+            throw failure;
+        }
     }
 }
 
@@ -266,7 +292,11 @@ export function crudOptions(resource: ResourceMeta, state: CrudState): CreateCru
                 remote: true,
             },
             columns,
-            search: { show: resource.searchable || resource.fields.some((field) => field.filterable), initialForm: {} },
+            search: {
+                show: resource.searchable || resource.fields.some((field) => field.filterable),
+                initialForm: {},
+                options: { onsubmit: null },
+            },
             actionbar: { buttons: { add: { show: resource.can.create, text: t('new', { resource: resource.singular }) } } },
             toolbar: { buttons: { export: { show: false }, columns: { show: false }, compact: { show: false } } },
             rowHandle: {
@@ -284,9 +314,10 @@ export function crudOptions(resource: ResourceMeta, state: CrudState): CreateCru
                 wrapper: {
                     width: '640px',
                     dragenabled: false,
-                    buttons: { copy: { show: false }, paste: { show: false }, reset: { show: false } },
+                    buttons: { copy: { show: false }, paste: { show: false }, reset: { show: false }, ok: { click: submitForm } },
                 },
                 col: { span: 24 },
+                onsubmit: null,
                 labelPlacement: 'top',
                 labelAlign: 'left',
             },
