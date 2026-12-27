@@ -13,8 +13,10 @@ The probes run in a fixed order on one worker (`--workers 1`), each against
 the state the probes before it left.
 """
 
+import http.server
 import json
 import sys
+import threading
 import urllib.error
 import urllib.request
 
@@ -24,10 +26,30 @@ if mode not in ("--expect", "--oracle", "--report"):
     sys.exit(f"unknown option {mode}")
 
 
+class Upstream(http.server.BaseHTTPRequestHandler):
+    """The HTTP server a probe calls out to (an outgoing request's response headers)."""
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("X-Upstream-Probe", "request-a")
+        self.send_header("Content-Length", "8")
+        self.end_headers()
+        self.wfile.write(b"upstream")
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+# Its own port: with one worker, a probe that called the server under test would wait for itself.
+upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+threading.Thread(target=upstream.serve_forever, daemon=True).start()
+upstream_port = upstream.server_address[1]
+
+
 def call(path: str) -> str:
     """Value a probe endpoint returned; a response that carries a probe's header leaks it."""
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}{path}", timeout=10) as response:
+        with urllib.request.urlopen(f"http://{host}:{port}{path}?upstream={upstream_port}", timeout=10) as response:
             body = response.read().decode()
             stray = [f"{name}: {value}" for name, value in response.getheaders() if name.lower().startswith("x-matrix")]
     except urllib.error.HTTPError as error:

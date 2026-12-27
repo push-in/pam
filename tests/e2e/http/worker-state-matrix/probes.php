@@ -171,6 +171,16 @@ function matrix_probe_seeded(int $draw, int $seed): bool
     return false;
 }
 
+/** URL of matrix.py's upstream server, whose port each call passes as `?upstream=`. */
+function matrix_probe_upstream(): string
+{
+    $port = filter_var($_GET['upstream'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
+    if ($port === false) {
+        throw new RuntimeException('no ?upstream= port');
+    }
+    return "http://127.0.0.1:$port/";
+}
+
 /** A locale other than the current one for $category, or null when none is installed. */
 function matrix_probe_other_locale(int $category): ?string
 {
@@ -301,6 +311,19 @@ function matrix_probes(): array
             'set' => static fn () => stream_wrapper_unregister('glob'),
             'get' => static fn () => in_array('glob', stream_get_wrappers(), true) ? 'glob' : 'no glob',
             'expect' => 'clean',
+        ],
+        // The response headers of the last outgoing HTTP request (ext/standard's
+        // http wrapper), which its request shutdown drops; $http_response_header
+        // is a variable of the calling scope only.
+        'http_get_last_response_headers' => [
+            'set' => static fn () => file_get_contents(matrix_probe_upstream()),
+            'get' => static function (): string {
+                $headers = http_get_last_response_headers();
+                $value = $headers === null ? 'none' : implode('|', preg_grep('/^X-Upstream-Probe:/i', $headers));
+                return array_key_exists('http_response_header', $GLOBALS) ? "$value + global \$http_response_header" : $value;
+            },
+            'expect' => 'clean',
+            'requires_function' => 'http_get_last_response_headers',
         ],
         'bcscale' => [
             'set' => static fn () => bcscale(bcscale() === 7 ? 3 : 7),

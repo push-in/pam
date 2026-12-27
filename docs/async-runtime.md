@@ -206,6 +206,8 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
   wrapper do worker volta, e a troca não vale para a próxima;
 - os handlers de `pcntl_signal()`: cada sinal volta ao handler do boot, e um
   sinal que o PHP não tratava no boot volta à disposição do próprio worker;
+- os cabeçalhos da última resposta HTTP de saída
+  (`http_get_last_response_headers()`), que voltam a `null`;
 - os superglobais, a sessão, os cabeçalhos, o código de status e os buffers de
   saída.
 
