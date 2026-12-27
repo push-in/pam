@@ -404,6 +404,33 @@ def creates_and_verifies_benchmark_evidence_manifests(context):
 
 
 @test
+def octane_measurement_gate_needs_every_runtime_php_version(context):
+    results = temporary_path("octane-gate")
+    context.defer(lambda: remove(results))
+    os.makedirs(results)
+    _write(os.path.join(results, "metadata.json"), '{"source":{"dirty":false}}')
+    ini = {"opcache.enable": "1", "opcache.validate_timestamps": "0", "opcache.jit": "tracing",
+           "opcache.jit_buffer_size": "128M"}
+    runtimes = ["pam", "frankenphp", "frankenphp-match", "openswoole"]
+
+    def gate(without_version=None):
+        for runtime in runtimes:
+            identity = {"php_version": "8.5.14", "opcache": True, "jit_enabled": True, "debug": False, "ini": ini}
+            if runtime == without_version:
+                del identity["php_version"]
+            _write(os.path.join(results, "runtime.%s.json" % runtime), json.dumps(identity))
+        _, stdout, stderr = _ok(run_pam([_benchmark("octane", "aggregate.php"), results]), "aggregate.php")
+        return _json(stdout, stderr)["measurement_gate"]
+
+    complete = gate()
+    eq(complete["same_php_version"], "8.5.14", "same_php_version with every version")
+    eq(complete["runtime_preflight_passed"], True, "runtime_preflight_passed with every version")
+    missing = gate(without_version="openswoole")
+    eq(missing["same_php_version"], False, "same_php_version with a runtime that reported none")
+    eq(missing["runtime_preflight_passed"], False, "runtime_preflight_passed with a runtime that reported none")
+
+
+@test
 def creates_and_verifies_manager_recovery_evidence(context):
     results = temporary_path("manager-recovery-evidence")
     context.defer(lambda: remove(results))

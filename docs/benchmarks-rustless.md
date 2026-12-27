@@ -15,6 +15,10 @@ tooling commands, `pam start` operations), less memory everywhere, and a
 0.95 MB `bin/pam`. Laravel on the same 4 CPUs: C `pam` is 1.30x to 1.50x
 Octane/FrankenPHP and 3.42x to 3.71x PHP-FPM + nginx, with lower p50 and p99
 than both; PHP-FPM still uses less memory. Details in "Round 4" below.
+FrankenPHP ran with Octane's default `--max-requests` (500), so each of its
+workers restarted every 500 requests while `pam`'s did not; the comparison
+with the same settings on both sides is in
+`benchmarks/octane/results/published/`.
 
 Round 3 (2026-12-03, `a7539fff`), C against the Rust 2.2.27 binary:
 
@@ -74,7 +78,10 @@ Round 1 (2026-12-02):
 - Laravel (same app, PHP 8.5.13 everywhere): C `pam` is fastest on every route
   and worker count:
   - 1.06x to 1.15x over Rust `pam`
-  - 1.4x to 1.6x over Octane on FrankenPHP
+  - 1.4x to 1.6x over Octane on FrankenPHP, whose workers restarted every
+    500 requests (Octane's default `--max-requests`); see
+    `benchmarks/octane/results/published/` for the comparison with the same
+    settings
   - about 4x over PHP-FPM with nginx
 
 ## The release engine: PIE and full RELRO (2026-12-11)
@@ -147,7 +154,8 @@ lower than round 3 on both sides; the ratios are what compares.
   whose own HTTP/1.1 limit is 87k req/s. Against Rust's best served ingress
   traffic (HTTP/1.1, 57,016 req/s) C's h2c is 1.48x; at 4 workers C's
   served h2c beats Rust's 503s too (1.05x).
-- Laravel stacks, measured again (see "Laravel stacks (round 4)"): C `pam`
+- Laravel stacks, measured again (see "Laravel stacks (round 4)"; FrankenPHP
+  restarted each worker every 500 requests): C `pam`
   1.30x to 1.50x Octane/FrankenPHP and 3.42x to 3.71x PHP-FPM + nginx, with
   lower p50 and p99 on every row; idle memory 88–106 MB against Octane's
   132–140 MB and PHP-FPM's 55–66 MB (FPM is the one stack that uses less).
@@ -313,6 +321,17 @@ each round. CPU governor `powersave` (intel_pstate, EPP
 - Octane + FrankenPHP: `dunglas/frankenphp:1.14.0-php8.5.13` plus `pcntl`
   (`laravel/stacks/frankenphp.Dockerfile`), `php artisan octane:frankenphp
   --workers N` with Octane's default `--max-requests` (500), as in round 1.
+  Each FrankenPHP worker therefore restarted (and booted Laravel again) every
+  500 requests, while `pam start` recycles a worker after 10,000,000 by
+  default, so the C/Octane column is not a like-for-like ratio.
+  `benchmarks/octane` gives every runtime the same worker restart ceiling,
+  1,000,000,000 requests (`--max-requests` of `pam start`, `octane:frankenphp`
+  and `octane:start --server=swoole`, and `MAX_REQUESTS` of the `match *`
+  worker), and the same OPcache and JIT settings read from every worker:
+  `benchmarks/octane/results/published/`. The published 2026-12-26 run still
+  had a ceiling of 1,000,000 for FrankenPHP and OpenSwoole: each of their
+  configurations served about 1.2 million requests with the warm-up, so it
+  restarted its worker once, where PAM did not.
 - Rust `pam` 2.2.27 (through its launcher) and C `pam` (`c/build-pgo`):
   `pam start pam.php --workers N`.
 - The FPM variant with upstream keep-alive of round 1 was not measured again.
@@ -1025,7 +1044,9 @@ with OPcache on and the tracing JIT:
   8.5.13 ZTS, Caddy 2.11.9), in `dunglas/frankenphp:php8.5`.
   - `pcntl` was added through `install-php-extensions`, because Octane
     requires it.
-  - Started with `--workers N`.
+  - Started with `--workers N`, so with Octane's default `--max-requests`
+    (500): each FrankenPHP worker restarted every 500 requests (see the note
+    in "Laravel stacks (round 4)").
 - **Rust `pam`** and **C `pam`**: `pam start pam.php --workers N`, using the
   `pam.php` front controller from PAM's Laravel template
   (`Pam\Laravel\Application::boot(__DIR__)->listen(...)`).

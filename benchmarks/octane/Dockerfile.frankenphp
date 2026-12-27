@@ -1,0 +1,8 @@
+# dunglas/frankenphp:1.14.2-php8.5.14-bookworm: the PHP release PAM embeds.
+FROM dunglas/frankenphp@sha256:9b08c89e0a9423cf93bae4e4390aa1dd13f7c1f3ba06707a05c23031fd637339
+
+# php artisan octane:frankenphp needs pcntl (Laravel Octane's FrankenPHP
+# documentation installs it the same way). Both FrankenPHP configurations run
+# this image.
+RUN docker-php-ext-install -j"$(nproc)" pcntl \
+    && php -m | grep -qx pcntl
