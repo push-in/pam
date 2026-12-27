@@ -419,7 +419,7 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/runtime-distribution.yml", workflow)
         self.assertIn("release-preflight:", workflow)
         self.assertIn("Validate release authority before expensive builds", workflow)
-        self.assertEqual(workflow.count("needs: release-preflight"), 3)
+        self.assertEqual(workflow.count("needs: release-preflight"), 4)
         # Every target is built by the reusable release-build.yml and attested
         # here, so the attestations name release.yml as their signer workflow.
         self.assertIn("uses: ./.github/workflows/release-build.yml", workflow)
@@ -460,6 +460,111 @@ class RuntimeDistributionWorkflowTest(unittest.TestCase):
         self.assertEqual(
             workflow.count("certification-runtime-distribution-macos-"), 2
         )
+
+    def test_only_the_attest_jobs_get_oidc_and_they_attest_only_checked_files(self) -> None:
+        # #217, #1361: with id-token: write, every step of a job can request a
+        # provenance attestation of this repository for any file. The NDK,
+        # the SDK tools and the PHP sources run in android-runtime, so only
+        # attest and attest-assets get OIDC: they check nothing out, download
+        # by artifact ID, check each file against the digest its producing job
+        # reported, and attest the paths of that check, never a glob or a
+        # literal path another job's artifact could have put in dist/.
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        build = (ROOT / ".github/workflows/release-build.yml").read_text(encoding="utf-8")
+        validation = (ROOT / ".github/workflows/platform-validation.yml").read_text(encoding="utf-8")
+
+        def jobs(workflow: str) -> dict[str, str]:
+            section = workflow[workflow.index("\njobs:\n") + 6:]
+            names = list(re.finditer(r"^  ([a-z0-9-]+):\n", section, re.MULTILINE))
+            return {
+                match.group(1): section[match.end():names[i + 1].start() if i + 1 < len(names) else len(section)]
+                for i, match in enumerate(names)
+            }
+
+        release_jobs = jobs(release)
+        self.assertIn("\npermissions:\n  contents: read\n\n", release)
+        for name, body in release_jobs.items():
+            signs = "id-token:" in body or "attestations: write" in body or "actions/attest@" in body
+            self.assertEqual(signs, name in ("attest", "attest-assets"), name)
+        self.assertNotIn("actions/attest", build)
+        self.assertNotIn("id-token", build)
+
+        for name in ("attest", "attest-assets"):
+            body = release_jobs[name]
+            self.assertIn(
+                "    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n", body
+            )
+            uses = re.findall(r"^\s+(?:- )?uses: (\S+)", body, re.MULTILINE)
+            pinned = re.findall(r"^\s+(?:- )?uses: ([^@\s]+)@[0-9a-f]{40} # v", body, re.MULTILINE)
+            self.assertEqual(len(uses), len(pinned), name)
+            self.assertLessEqual(set(pinned), {"actions/download-artifact", "actions/attest"}, name)
+            for forbidden in ("checkout", "scripts/", "python", "php ", "git ", "gh ", "curl", "./", "pattern:", "name: pam-"):
+                self.assertNotIn(forbidden, body, f"{name} must not run or fetch {forbidden!r}")
+            self.assertIn("artifact-ids: ", body)
+            self.assertIn("''|*[!0-9]*) echo \"::error::", body)
+            self.assertIn("[[ \"$1\" =~ ^[0-9a-f]{64}\\ \\ (.+)$ ]] || [ \"${BASH_REMATCH[1]}\" != \"$2\" ]", body)
+            self.assertIn("sha256sum --check --strict -- ", body)
+            paths = re.findall(r"^\s+subject-path: (.*)$", body, re.MULTILINE)
+            self.assertTrue(paths, name)
+            for path in paths:
+                self.assertRegex(path, r"^\$\{\{ steps\.subjects\.outputs\.[a-z]+ \}\}$", name)
+
+        attest = release_jobs["attest"]
+        assets = release_jobs["attest-assets"]
+        targets = ("linux-x86_64", "linux-aarch64", "macos-arm64", "macos-x86_64")
+        for target in targets:
+            key = target.replace("-", "_")
+            self.assertIn(f'check "${{{key.upper()}_SUBJECT}}" "pam-${{PAM_RELEASE_TAG}}-{target}.tar.gz"', attest)
+            self.assertIn(f"${{{{ needs.build.outputs.{key}_artifact_id }}}}", attest)
+            self.assertIn(f"value: ${{{{ jobs.build{'' if target.startswith('linux') else '-macos'}.outputs.{key}_subject }}}}", build)
+            self.assertIn(f"      {key}_subject: ${{{{ steps.report.outputs.{key}_subject }}}}\n", build)
+        self.assertEqual(build.count("      - name: Report the archive to attest\n        id: report\n"), 2)
+        self.assertIn('printf \'%s_subject=%s\\n\' "${key}" "$(sha256sum -- "pam-${PAM_VERSION}-${PAM_TARGET}.tar.gz")"', build)
+        self.assertIn('printf \'%s_subject=%s\\n\' "${key}" "$(shasum -a 256 -- "pam-${PAM_VERSION}-${PAM_TARGET}.tar.gz")"', build)
+        self.assertIn('(cd dist && sha256sum --check --strict -- "${RUNNER_TEMP}/archives.sha256")\n', attest)
+        self.assertIn(
+            '(cd dist && sha256sum --check --strict -- "${RUNNER_TEMP}/runtime.sha256" "${RUNNER_TEMP}/installer.sha256")\n',
+            assets,
+        )
+        self.assertIn('check "${ANDROID_RUNTIME_SUBJECT}" pam-android-runtime.tar.gz\n', assets)
+        self.assertIn('check "${INSTALLER_SUBJECT}" install.sh\n', assets)
+        self.assertIn("    needs: [android-runtime, installer]\n", assets)
+        self.assertIn(
+            'run: echo "sha256=$(sha256sum -- pam-android-runtime.tar.gz)" >>"${GITHUB_OUTPUT}"', release_jobs["android-runtime"]
+        )
+        self.assertIn('run: echo "sha256=$(sha256sum -- install.sh)" >>"${GITHUB_OUTPUT}"', release_jobs["installer"])
+        publish = release_jobs["publish"]
+        for need in ("attest", "attest-assets", "installer"):
+            self.assertRegex(publish, rf"needs: \[[^\]]*\b{need}\b[^\]]*\]")
+        # The installer published is the one attest-assets attested.
+        self.assertIn('printf \'%s\\n\' "${INSTALLER_SUBJECT}" | sha256sum --check --strict -\n', publish)
+        # publish downloads the archives by artifact ID, never by a name
+        # pattern another job's artifact could match, publishes only the files
+        # whose digests the jobs reported, and writes each .sha256 asset from
+        # that digest.
+        self.assertNotIn("pattern:", publish)
+        self.assertRegex(publish, r"needs: \[[^\]]*\bandroid-runtime\b[^\]]*\]")
+        ids = re.search(r"^\s+artifact-ids: (.*)$", publish, re.MULTILINE)
+        self.assertIsNotNone(ids)
+        self.assertEqual(
+            ids.group(1).split(","),
+            [f"${{{{ needs.build.outputs.{target.replace('-', '_')}_artifact_id }}}}" for target in targets]
+            + ["${{ needs.android-runtime.outputs.artifact-id }}"],
+        )
+        for target in targets:
+            key = target.replace("-", "_")
+            self.assertIn(f"{key.upper()}_SUBJECT: ${{{{ needs.build.outputs.{key}_subject }}}}\n", publish)
+        self.assertIn("ANDROID_RUNTIME_SUBJECT: ${{ needs.android-runtime.outputs.subject }}\n", publish)
+        self.assertIn('(cd dist && sha256sum --check --strict -- "${RUNNER_TEMP}/assets.sha256")\n', publish)
+        self.assertIn('if [ "${found}" != "${expected}" ]; then\n', publish)
+        self.assertIn('printf \'%s\\n\' "${line}" >"dist/${line:66}.sha256"\n', publish)
+        # Pull requests rehearse the attest job without attesting, so a broken
+        # matrix output fails there and not on a release tag.
+        rehearsal = jobs(validation)["release-digests"]
+        self.assertNotIn("id-token", rehearsal)
+        for target in targets:
+            self.assertIn(f'"pam-${{PAM_RELEASE_TAG}}-{target}.tar.gz"', rehearsal)
+        self.assertIn("sha256sum --check --strict -- ", rehearsal)
 
     def test_packaged_native_sdk_carries_no_vcs_metadata_or_build_output(self) -> None:
         # Card #736: the macOS archive shipped share/pam/native/.git (25 MB of

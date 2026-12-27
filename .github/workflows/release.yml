@@ -64,10 +64,11 @@ jobs:
     needs: release-preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
+    # No OIDC here: the NDK, the SDK tools and the PHP sources run in this job.
+    # It reports the archive's digest, and attest-assets attests it (#1361).
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      subject: ${{ steps.subject.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,13 +92,14 @@ jobs:
         run: |
           runtime-builder/android/build.sh --php 8.4 all
           runtime-builder/android/build.sh --php 8.5 all
-      - name: Package and attest the verified runtime bundle
+      - name: Package the verified runtime bundle
         run: scripts/package-android-runtime.sh pam-native dist
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        if: github.event.repository.visibility == 'public'
-        with:
-          subject-path: dist/pam-android-runtime.tar.gz
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Record the digest of the runtime bundle to attest
+        id: subject
+        working-directory: dist
+        run: echo "sha256=$(sha256sum -- pam-android-runtime.tar.gz)" >>"${GITHUB_OUTPUT}"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pam-android-runtime
           path: |
@@ -109,6 +111,30 @@ jobs:
         if: always()
         run: scripts/cleanup-build-artifacts.sh
 
+  installer:
+    name: Record the installer to attest
+    needs: release-preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      subject: ${{ steps.subject.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          persist-credentials: false
+      - name: Record the digest of the installer to attest
+        id: subject
+        run: echo "sha256=$(sha256sum -- install.sh)" >>"${GITHUB_OUTPUT}"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-installer
+          path: install.sh
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: Build and test every release target
     needs: release-preflight
@@ -117,6 +143,11 @@ jobs:
       version: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
       release: true
 
+  # attest and attest-assets are the only jobs with OIDC and attestations.
+  # They check nothing out and run no code of this repository or of a build
+  # dependency: they download the artifacts by ID, check each file against the
+  # digest its producing job reported, and attest only the files they checked
+  # (#217, #1361).
   attest:
     name: Attest the release archives
     needs: build
@@ -125,25 +156,112 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    env:
+      PAM_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+      LINUX_X86_64_SUBJECT: ${{ needs.build.outputs.linux_x86_64_subject }}
+      LINUX_AARCH64_SUBJECT: ${{ needs.build.outputs.linux_aarch64_subject }}
+      MACOS_ARM64_SUBJECT: ${{ needs.build.outputs.macos_arm64_subject }}
+      MACOS_X86_64_SUBJECT: ${{ needs.build.outputs.macos_x86_64_subject }}
     steps:
+      - name: The build jobs reported their artifacts and digests
+        env:
+          LINUX_X86_64_ARTIFACT_ID: ${{ needs.build.outputs.linux_x86_64_artifact_id }}
+          LINUX_AARCH64_ARTIFACT_ID: ${{ needs.build.outputs.linux_aarch64_artifact_id }}
+          MACOS_ARM64_ARTIFACT_ID: ${{ needs.build.outputs.macos_arm64_artifact_id }}
+          MACOS_X86_64_ARTIFACT_ID: ${{ needs.build.outputs.macos_x86_64_artifact_id }}
+        run: |
+          for id in "${LINUX_X86_64_ARTIFACT_ID}" "${LINUX_AARCH64_ARTIFACT_ID}" "${MACOS_ARM64_ARTIFACT_ID}" "${MACOS_X86_64_ARTIFACT_ID}"; do
+            case "${id}" in
+              ''|*[!0-9]*) echo "::error::a build job did not report the ID of its artifact"; exit 1 ;;
+            esac
+          done
+          # One "<sha256>  <archive>" line per target, the exact release name.
+          check() {
+            if ! [[ "$1" =~ ^[0-9a-f]{64}\ \ (.+)$ ]] || [ "${BASH_REMATCH[1]}" != "$2" ]; then
+              echo "::error::the build job did not report the digest of $2"
+              exit 1
+            fi
+          }
+          check "${LINUX_X86_64_SUBJECT}" "pam-${PAM_RELEASE_TAG}-linux-x86_64.tar.gz"
+          check "${LINUX_AARCH64_SUBJECT}" "pam-${PAM_RELEASE_TAG}-linux-aarch64.tar.gz"
+          check "${MACOS_ARM64_SUBJECT}" "pam-${PAM_RELEASE_TAG}-macos-arm64.tar.gz"
+          check "${MACOS_X86_64_SUBJECT}" "pam-${PAM_RELEASE_TAG}-macos-x86_64.tar.gz"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: pam-*
+          artifact-ids: ${{ needs.build.outputs.linux_x86_64_artifact_id }},${{ needs.build.outputs.linux_aarch64_artifact_id }},${{ needs.build.outputs.macos_arm64_artifact_id }},${{ needs.build.outputs.macos_x86_64_artifact_id }}
           path: dist
           merge-multiple: true
-      - name: Check every target archive and its checksum
-        env:
-          PAM_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+      - name: The downloaded archives are the ones the build jobs hashed
+        id: subjects
         run: |
-          for target in linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64; do
-            archive="pam-${PAM_RELEASE_TAG}-${target}.tar.gz"
-            (cd dist && sha256sum --check --strict "${archive}.sha256")
-          done
+          printf '%s\n' "${LINUX_X86_64_SUBJECT}" "${LINUX_AARCH64_SUBJECT}" "${MACOS_ARM64_SUBJECT}" "${MACOS_X86_64_SUBJECT}" >"${RUNNER_TEMP}/archives.sha256"
+          (cd dist && sha256sum --check --strict -- "${RUNNER_TEMP}/archives.sha256")
+          {
+            echo 'paths<<EOF_PATHS'
+            cut -c67- "${RUNNER_TEMP}/archives.sha256" | sed 's,^,dist/,'
+            echo 'EOF_PATHS'
+          } >>"${GITHUB_OUTPUT}"
       - name: Attest release archives
         if: github.event.repository.visibility == 'public'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: ${{ steps.subjects.outputs.paths }}
+
+  attest-assets:
+    name: Attest the Android runtime and the installer
+    needs: [android-runtime, installer]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      ANDROID_RUNTIME_SUBJECT: ${{ needs.android-runtime.outputs.subject }}
+      INSTALLER_SUBJECT: ${{ needs.installer.outputs.subject }}
+    steps:
+      - name: The packaging jobs reported their artifacts and digests
+        env:
+          ANDROID_RUNTIME_ARTIFACT_ID: ${{ needs.android-runtime.outputs.artifact-id }}
+          INSTALLER_ARTIFACT_ID: ${{ needs.installer.outputs.artifact-id }}
+        run: |
+          for id in "${ANDROID_RUNTIME_ARTIFACT_ID}" "${INSTALLER_ARTIFACT_ID}"; do
+            case "${id}" in
+              ''|*[!0-9]*) echo "::error::a packaging job did not report the ID of its artifact"; exit 1 ;;
+            esac
+          done
+          check() {
+            if ! [[ "$1" =~ ^[0-9a-f]{64}\ \ (.+)$ ]] || [ "${BASH_REMATCH[1]}" != "$2" ]; then
+              echo "::error::the packaging job did not report the digest of $2"
+              exit 1
+            fi
+          }
+          check "${ANDROID_RUNTIME_SUBJECT}" pam-android-runtime.tar.gz
+          check "${INSTALLER_SUBJECT}" install.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.android-runtime.outputs.artifact-id }},${{ needs.installer.outputs.artifact-id }}
+          path: dist
+          merge-multiple: true
+      - name: The downloaded files are the ones the packaging jobs hashed
+        id: subjects
+        run: |
+          printf '%s\n' "${ANDROID_RUNTIME_SUBJECT}" >"${RUNNER_TEMP}/runtime.sha256"
+          printf '%s\n' "${INSTALLER_SUBJECT}" >"${RUNNER_TEMP}/installer.sha256"
+          (cd dist && sha256sum --check --strict -- "${RUNNER_TEMP}/runtime.sha256" "${RUNNER_TEMP}/installer.sha256")
+          {
+            echo "runtime=dist/$(cut -c67- "${RUNNER_TEMP}/runtime.sha256")"
+            echo "installer=dist/$(cut -c67- "${RUNNER_TEMP}/installer.sha256")"
+          } >>"${GITHUB_OUTPUT}"
+      - name: Attest the Android runtime bundle
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.subjects.outputs.runtime }}
+      - name: Attest the installer
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.subjects.outputs.installer }}
 
   certify-runtime-distribution:
     name: Certify Linux and macOS runtime distributions
@@ -231,22 +349,46 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_tag, 'v'))
-    needs: [ecosystem-compatibility, android-runtime, build, attest, certify-runtime-distribution, community-first-run]
+    needs: [ecosystem-compatibility, android-runtime, installer, build, attest, attest-assets, certify-runtime-distribution, community-first-run]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
           persist-credentials: false
+      # By artifact ID, never by a name pattern (an artifact another job of the
+      # run uploads as pam-* would otherwise add or replace release assets,
+      # and install.sh checks an archive only against the .sha256 of the same
+      # release; #1361).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: pam-*
+          artifact-ids: ${{ needs.build.outputs.linux_x86_64_artifact_id }},${{ needs.build.outputs.linux_aarch64_artifact_id }},${{ needs.build.outputs.macos_arm64_artifact_id }},${{ needs.build.outputs.macos_x86_64_artifact_id }},${{ needs.android-runtime.outputs.artifact-id }}
           path: dist
           merge-multiple: true
+      - name: Publish only the archives the jobs hashed, with their digests
+        env:
+          LINUX_X86_64_SUBJECT: ${{ needs.build.outputs.linux_x86_64_subject }}
+          LINUX_AARCH64_SUBJECT: ${{ needs.build.outputs.linux_aarch64_subject }}
+          MACOS_ARM64_SUBJECT: ${{ needs.build.outputs.macos_arm64_subject }}
+          MACOS_X86_64_SUBJECT: ${{ needs.build.outputs.macos_x86_64_subject }}
+          ANDROID_RUNTIME_SUBJECT: ${{ needs.android-runtime.outputs.subject }}
+        run: |
+          printf '%s\n' "${LINUX_X86_64_SUBJECT}" "${LINUX_AARCH64_SUBJECT}" "${MACOS_ARM64_SUBJECT}" "${MACOS_X86_64_SUBJECT}" "${ANDROID_RUNTIME_SUBJECT}" >"${RUNNER_TEMP}/assets.sha256"
+          (cd dist && sha256sum --check --strict -- "${RUNNER_TEMP}/assets.sha256")
+          # Each .sha256 asset is written from the digest its job reported,
+          # and nothing else that came with the artifacts is published.
+          expected=$(cut -c67- "${RUNNER_TEMP}/assets.sha256" | sed 'p;s/$/.sha256/' | LC_ALL=C sort)
+          found=$(cd dist && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+          if [ "${found}" != "${expected}" ]; then
+            echo "::error::the artifacts hold other files than the hashed archives and their digests"
+            diff <(printf '%s\n' "${expected}") <(printf '%s\n' "${found}") || true
+            exit 1
+          fi
+          while IFS= read -r line; do
+            printf '%s\n' "${line}" >"dist/${line:66}.sha256"
+          done <"${RUNNER_TEMP}/assets.sha256"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: certification-runtime-distribution-linux-x86_64-${{ github.sha }}
@@ -277,17 +419,16 @@ jobs:
             sha256sum "${archive}" >"${archive}.sha256"
           done
       - name: Package the user-mode installer
+        env:
+          INSTALLER_SUBJECT: ${{ needs.installer.outputs.subject }}
         run: |
           cp install.sh dist/install.sh
           (
             cd dist
+            # The installer published is the one attest-assets attested.
+            printf '%s\n' "${INSTALLER_SUBJECT}" | sha256sum --check --strict -
             sha256sum install.sh > install.sh.sha256
           )
-      - name: Attest the installer
-        if: github.event.repository.visibility == 'public'
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/install.sh
       - name: Publish immutable GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
