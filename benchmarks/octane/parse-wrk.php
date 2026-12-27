@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
-if ($argc !== 4) {
-    fwrite(STDERR, "Usage: parse-wrk.php <runtime> <round> <output>\n");
+// The last three arguments, when given, are the server's CPU time over the
+// measured round (clock ticks of its process tree), the clock ticks per second
+// and the round's wall time in nanoseconds (run.sh).
+if ($argc !== 4 && $argc !== 7) {
+    fwrite(STDERR, "Usage: parse-wrk.php <runtime> <round> <output> [<server-cpu-ticks> <ticks-per-second> <elapsed-ns>]\n");
     exit(64);
 }
 
@@ -47,6 +50,7 @@ $result = [
     'schema_version' => 1,
     'runtime' => $runtime,
     'round' => (int) $round,
+    'requests' => (int) $number('/^\s*(\d+) requests in /m'),
     'rps' => $number('/Requests\/sec:\s+([0-9.]+)/'),
     'latency' => [
         'p50_us' => $latencyMicros('50%'),
@@ -56,6 +60,20 @@ $result = [
     ],
     'errors' => $errors,
 ];
+
+if ($argc === 7) {
+    $ticks = filter_var($argv[4], FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    $ticksPerSecond = filter_var($argv[5], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    $elapsedNs = filter_var($argv[6], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    if ($ticks === false || $ticksPerSecond === false || $elapsedNs === false || $result['requests'] < 1) {
+        throw new RuntimeException("Invalid server CPU sample for {$path}");
+    }
+    $cpuSeconds = $ticks / $ticksPerSecond;
+    // Cores the server kept busy during the round, and its CPU time per request.
+    $result['server_cpu_seconds'] = round($cpuSeconds, 3);
+    $result['server_cores'] = round($cpuSeconds / ($elapsedNs / 1e9), 3);
+    $result['cpu_us_per_request'] = round($cpuSeconds * 1e6 / $result['requests'], 1);
+}
 
 file_put_contents(
     preg_replace('/\.txt$/', '.json', $path) ?: $path.'.json',

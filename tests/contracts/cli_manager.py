@@ -7,6 +7,7 @@ that environment and then kills only processes whose environment carries the
 test's own state directory (exact PIDs, never a group)."""
 
 import base64
+import csv
 import hashlib
 import json
 import os
@@ -428,6 +429,98 @@ def octane_measurement_gate_needs_every_runtime_php_version(context):
     missing = gate(without_version="openswoole")
     eq(missing["same_php_version"], False, "same_php_version with a runtime that reported none")
     eq(missing["runtime_preflight_passed"], False, "runtime_preflight_passed with a runtime that reported none")
+
+
+_WRK_OUTPUT = """Running 15s test @ http://127.0.0.1:38080/api/blade
+  4 threads and 128 connections
+  Latency Distribution
+     50%%   50.00ms
+     75%%   55.00ms
+     90%%   60.00ms
+     99%%   %s
+  %d requests in 15.00s, 12.34MB read
+Requests/sec:   %s
+Transfer/sec:      1.23MB
+"""
+
+
+@test
+def octane_round_records_server_cores_and_cpu_per_request(context):
+    results = temporary_path("octane-wrk-cpu")
+    context.defer(lambda: remove(results))
+    os.makedirs(results)
+    script = _benchmark("octane", "parse-wrk.php")
+    output = os.path.join(results, "pam-blade.round-1.txt")
+    _write(output, _WRK_OUTPUT % ("70.00ms", 30000, "2000.00"))
+    # 1,800 ticks at 100 per second = 18 s of CPU over a 15 s round.
+    _ok(run_pam([script, "pam-blade", "1", output, "1800", "100", "15000000000"]), "parse-wrk.php with CPU")
+    round_ = _load(os.path.join(results, "pam-blade.round-1.json"))
+    eq(round_["requests"], 30000, "requests")
+    eq(round_["server_cpu_seconds"], 18.0, "server_cpu_seconds")
+    eq(round_["server_cores"], 1.2, "server_cores")
+    eq(round_["cpu_us_per_request"], 600.0, "cpu_us_per_request")
+    _ok(run_pam([script, "pam-blade", "1", output]), "parse-wrk.php without CPU")
+    round_ = _load(os.path.join(results, "pam-blade.round-1.json"))
+    ensure("server_cores" not in round_, "no CPU fields without a sample: %r" % round_)
+    code, _, _ = run_pam([script, "pam-blade", "1", output, "1800"])
+    eq(code, 64, "a partial CPU sample is a usage error")
+
+
+def _octane_round(directory, name, round_, rps, cores, cpu_us):
+    _write(os.path.join(directory, "%s.round-%d.json" % (name, round_)), json.dumps({
+        "schema_version": 1, "runtime": name, "round": round_, "requests": int(rps * 15), "rps": rps,
+        "latency": {"p50_us": 50000, "p75_us": 55000, "p90_us": 60000, "p99_us": 70000}, "errors": 0,
+        "server_cpu_seconds": round(cpu_us * rps * 15 / 1e6, 3), "server_cores": cores, "cpu_us_per_request": cpu_us,
+    }))
+
+
+@test
+def octane_one_cpu_pass_is_summarized_gated_and_exported(context):
+    results = temporary_path("octane-one-cpu")
+    context.defer(lambda: remove(results))
+    one_cpu = os.path.join(results, "one-cpu")
+    os.makedirs(one_cpu)
+    _write(os.path.join(results, "metadata.json"), json.dumps({
+        "generated_at": "2026-12-27T01:00:00+00:00",
+        "source": {"commit": "abc", "dirty": False},
+        "host": {"cpu": "Test CPU", "logical_cpus": 4, "kernel": "6.0", "load_average": "0.1"},
+        "parameters": {"workers": 1, "threads": 4, "connections": 128, "duration": "15s", "warmup_duration": "5s",
+                       "rounds": 5, "server_cpuset": "0-1", "load_cpuset": "2-3", "one_cpu_cpuset": "0",
+                       "runtime_order": ["pam", "frankenphp-match"]},
+        "tools": {"wrk": "wrk 4.2.0", "pam_version": "pam 2.2.43", "pam_sha256": "00", "frankenphp_image": "f",
+                  "openswoole_image": "o", "openswoole_dockerfile_sha256": "00"},
+    }))
+    for round_ in range(1, 6):
+        _octane_round(results, "pam-blade", round_, 2400.0, 1.0, 416.0)
+        _octane_round(results, "frankenphp-match-blade", round_, 2220.0, 1.116, 502.0)
+        _octane_round(one_cpu, "pam-blade", round_, 2380.0, 1.0, 420.0)
+        _octane_round(one_cpu, "frankenphp-match-blade", round_, 1890.0, 1.0, 528.0)
+    _, stdout, stderr = _ok(run_pam([_benchmark("octane", "aggregate.php"), results]), "aggregate.php")
+    report = _json(stdout, stderr)
+    eq(report["summary"]["frankenphp-match-blade"]["median_server_cores"], 1.116, "main pass cores")
+    eq(report["comparison"]["blade_frankenphp_match_rps_ratio"], 1.081, "main pass rps ratio")
+    eq(report["comparison"]["blade_frankenphp_match_cpu_per_request_ratio"], 0.829, "main pass CPU ratio")
+    eq(report["one_cpu"]["server_cpuset"], "0", "one-CPU cpuset")
+    eq(report["one_cpu"]["comparison"]["blade_frankenphp_match_rps_ratio"], 1.259, "one-CPU rps ratio")
+    eq(report["one_cpu"]["comparison"]["blade_frankenphp_match_cpu_per_request_ratio"], 0.795, "one-CPU CPU ratio")
+    incomplete = report["measurement_gate"]["unstable_or_incomplete_runtimes"]
+    ensure("one-cpu/openswoole-database" in incomplete, "a missing one-CPU scenario fails the gate: %r" % incomplete)
+    ensure("one-cpu/pam-blade" not in incomplete, "a measured one-CPU scenario passes: %r" % incomplete)
+    eq(report["measurement_gate"]["passed"], False, "measurement gate with missing one-CPU scenarios")
+
+    published = os.path.join(results, "published")
+    _ok(run_pam([_benchmark("octane", "export-results.php"), results, published]), "export-results.php")
+    with open(os.path.join(published, "20261227T010000Z.csv")) as handle:
+        rows = list(csv.DictReader(handle))
+    eq(len(rows), 20, "rows of both passes")
+    eq(rows[0]["server_cpuset"], "0-1", "main pass first")
+    eq((rows[0]["runtime"], rows[0]["server_cores"], rows[0]["cpu_us_per_request"]), ("pam", "1.000", "416.0"),
+       "main pass CPU columns")
+    eq((rows[-1]["server_cpuset"], rows[-1]["runtime"], rows[-1]["cpu_us_per_request"]),
+       ("0", "frankenphp-match", "528.0"), "one-CPU rows last")
+    with open(os.path.join(published, "20261227T010000Z.env")) as handle:
+        env = handle.read()
+    ensure("server cpus: 0-1, wrk cpus: 2-3, one-CPU pass on cpu 0\n" in env, env)
 
 
 @test

@@ -80,6 +80,7 @@ $metadata = [
         'scenario_order' => 'round-rotated with per-scenario warmup',
         'server_cpuset' => getenv('PAM_BENCH_SERVER_CPUSET') ?: null,
         'load_cpuset' => getenv('PAM_BENCH_LOAD_CPUSET') ?: null,
+        'one_cpu_cpuset' => getenv('PAM_BENCH_ONE_CPU_CPUSET') ?: null,
         'runtime_order' => preg_split('/\s+/', trim(getenv('PAM_BENCH_RUNTIME_ORDER') ?: '')) ?: [],
         'overload_concurrency' => getenv('PAM_OVERLOAD_CONCURRENCY') === false
             ? null

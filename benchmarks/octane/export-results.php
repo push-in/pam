@@ -5,6 +5,9 @@ declare(strict_types=1);
 // Turns one run of benchmarks/octane/run.sh into the two files a published
 // number cites: <stamp>.csv (every measured round) and <stamp>.env (where and
 // how it ran, with each runtime's settings as its worker reported them).
+// Rounds of the one-CPU pass (results/one-cpu/) are rows with that
+// server_cpuset; server_cores and cpu_us_per_request are empty for rounds
+// that did not record them.
 //
 //   PAM_BENCH_RUN_URL=<run url> php benchmarks/octane/export-results.php <results dir> [<output dir>]
 //
@@ -40,8 +43,20 @@ $routes = [
     'edge-comparison' => '/api/cached',
 ];
 
+$parameters = $metadata['parameters'];
+$passes = [[$directory, (string) ($parameters['server_cpuset'] ?? '')]];
+if (is_dir("{$directory}/one-cpu")) {
+    $passes[] = ["{$directory}/one-cpu", (string) ($parameters['one_cpu_cpuset'] ?? '')];
+}
+$files = [];
+foreach ($passes as $pass => [$passDirectory, $cpuset]) {
+    foreach (glob("{$passDirectory}/*.round-*.json") ?: [] as $file) {
+        $files[] = [$pass, $cpuset, $file];
+    }
+}
+
 $rows = [];
-foreach (glob("{$directory}/*.round-*.json") ?: [] as $file) {
+foreach ($files as [$pass, $cpuset, $file]) {
     $round = $readJson($file);
     $name = (string) $round['runtime'];
     $runtime = null;
@@ -55,7 +70,7 @@ foreach (glob("{$directory}/*.round-*.json") ?: [] as $file) {
     if ($runtime === null || !isset($routes[$scenario])) {
         throw new RuntimeException("unknown runtime and scenario in {$file}: {$name}");
     }
-    $rows[] = [
+    $rows[] = [$pass, [
         (int) $round['round'],
         $runtime,
         $scenario,
@@ -64,13 +79,17 @@ foreach (glob("{$directory}/*.round-*.json") ?: [] as $file) {
         sprintf('%.2f', $round['latency']['p50_us'] / 1000),
         sprintf('%.2f', $round['latency']['p99_us'] / 1000),
         (int) $round['errors'],
-    ];
+        $cpuset,
+        isset($round['server_cores']) ? sprintf('%.3f', (float) $round['server_cores']) : '',
+        isset($round['cpu_us_per_request']) ? sprintf('%.1f', (float) $round['cpu_us_per_request']) : '',
+    ]];
 }
 if ($rows === []) {
     throw new RuntimeException("no rounds in {$directory}");
 }
-usort($rows, static fn (array $a, array $b): int => [$a[0], array_search($a[1], $runtimes, true), $a[2]]
-    <=> [$b[0], array_search($b[1], $runtimes, true), $b[2]]);
+usort($rows, static fn (array $a, array $b): int => [$a[0], $a[1][0], array_search($a[1][1], $runtimes, true), $a[1][2]]
+    <=> [$b[0], $b[1][0], array_search($b[1][1], $runtimes, true), $b[1][2]]);
+$rows = array_column($rows, 1);
 
 $stamp = gmdate('Ymd\THis\Z', strtotime((string) $metadata['generated_at']) ?: time());
 if (!is_dir($output) && !mkdir($output, 0o777, true) && !is_dir($output)) {
@@ -81,13 +100,15 @@ $csv = fopen("{$output}/{$stamp}.csv", 'wb');
 if ($csv === false) {
     throw new RuntimeException("cannot write {$output}/{$stamp}.csv");
 }
-fputcsv($csv, ['round', 'runtime', 'scenario', 'route', 'rps', 'p50_ms', 'p99_ms', 'errors'], escape: '');
+fputcsv($csv, [
+    'round', 'runtime', 'scenario', 'route', 'rps', 'p50_ms', 'p99_ms', 'errors',
+    'server_cpuset', 'server_cores', 'cpu_us_per_request',
+], escape: '');
 foreach ($rows as $row) {
     fputcsv($csv, $row, escape: '');
 }
 fclose($csv);
 
-$parameters = $metadata['parameters'];
 $tools = $metadata['tools'];
 $host = $metadata['host'];
 $gate = $report['measurement_gate'] ?? [];
@@ -110,7 +131,12 @@ $lines = [
     'cpu' => sprintf('%s, %d logical CPUs', $host['cpu'], $host['logical_cpus']),
     'kernel' => $host['kernel'],
     'load before' => $host['load_average'],
-    'server cpus' => sprintf('%s, wrk cpus: %s', $parameters['server_cpuset'], $parameters['load_cpuset']),
+    'server cpus' => sprintf(
+        '%s, wrk cpus: %s%s',
+        $parameters['server_cpuset'],
+        $parameters['load_cpuset'],
+        count($passes) > 1 ? ", one-CPU pass on cpu {$passes[1][1]}" : '',
+    ),
     'workers' => sprintf(
         '%d, wrk: -t%d -c%d -d%s, warmup %s, rounds %d, runtime order %s',
         $parameters['workers'],
