@@ -57,6 +57,23 @@ final class Mail
         self::faked()->assertNothingSent();
     }
 
+    /** @param (\Closure(Email, int): bool)|null $callback */
+    public static function assertQueued(?\Closure $callback = null, ?int $times = null): void
+    {
+        self::faked()->assertQueued($callback, $times);
+    }
+
+    /** @param (\Closure(Email, int): bool)|null $callback */
+    public static function assertNotQueued(?\Closure $callback = null): void
+    {
+        self::faked()->assertNotQueued($callback);
+    }
+
+    public static function assertNothingQueued(): void
+    {
+        self::faked()->assertNothingQueued();
+    }
+
     private static function faked(): MailFake
     {
         return Fakes::get(MailFake::class, 'Mail');

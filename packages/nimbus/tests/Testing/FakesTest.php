@@ -26,6 +26,7 @@ use Nimbus\Testing\TestCase;
 use Nimbus\Tests\Events\Fixtures\OrderShipped;
 use Nimbus\Tests\Events\Fixtures\SendShipmentEmail;
 use Pam\Http\Response;
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\CoversClass;
 use Symfony\Component\Mime\Email;
 
@@ -62,7 +63,36 @@ final class FakesTest extends TestCase
             $remote = Http::post('https://erp.example.test/orders', ['id' => (int) $id]);
             return $response->json(['erp' => $remote->json('status')]);
         });
+        $app->post('/orders/{id}/receipt', static function (string $id, Container $container, Response $response): Response {
+            $mailer = $container->get(Mailer::class);
+            if (!$mailer instanceof Mailer) {
+                throw new \LogicException('Mailer is not bound.');
+            }
+            $mailer->to('ana@example.test')->queue(MailMessage::make()->subject("Receipt {$id}")->line('Paid.'));
+            $mailer->to('ana@example.test')->later(600, MailMessage::make()->subject("Review {$id}")->line('How was it?'));
+            return $response->json(['queued' => 2], 202);
+        });
         return $app;
+    }
+
+    public function testQueuedMailIsRecordedByTheMailFake(): void
+    {
+        Mail::fake();
+        Mail::assertNothingQueued();
+
+        $this->postJson('/orders/12/receipt')->assertStatus(202);
+
+        Mail::assertNothingSent();
+        Mail::assertQueued(static fn (Email $email, int $delay): bool => $email->getSubject() === 'Receipt 12' && $delay === 0, 1);
+        Mail::assertQueued(static fn (Email $email, int $delay): bool => $email->getSubject() === 'Review 12' && $delay === 600);
+        Mail::assertQueued(null, 2);
+        Mail::assertNotQueued(static fn (Email $email): bool => $email->getSubject() === 'Receipt 13');
+        try {
+            Mail::assertNothingQueued();
+        } catch (AssertionFailedError) {
+            return;
+        }
+        self::fail('assertNothingQueued() passed with two queued mails.');
     }
 
     public function testFacadesFakeTheApplicationServices(): void

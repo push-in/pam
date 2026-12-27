@@ -171,6 +171,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Mail\MailFake`](#nimbusmailmailfake)
 - [`Nimbus\Mail\Mailer`](#nimbusmailmailer)
 - [`Nimbus\Mail\PendingMail`](#nimbusmailpendingmail)
+- [`Nimbus\Mail\SendQueuedMail`](#nimbusmailsendqueuedmail)
 - [`Nimbus\Maintenance\MaintenanceMiddleware`](#nimbusmaintenancemaintenancemiddleware)
 - [`Nimbus\Maintenance\MaintenanceMode`](#nimbusmaintenancemaintenancemode)
 - [`Nimbus\Maintenance\MaintenanceState`](#nimbusmaintenancemaintenancestate)
@@ -2941,11 +2942,16 @@ final class Nimbus\Mail\MailFake implements Stringable, Symfony\Component\Mailer
 
 - `public __toString(): string`
 - `public static addresses(Symfony\Component\Mime\Email $email): array`
+- `public assertNotQueued(?Closure $callback = null): void`
 - `public assertNotSent(?Closure $callback = null): void`
+- `public assertNothingQueued(): void`
 - `public assertNothingSent(): void`
+- `public assertQueued(?Closure $callback = null, ?int $times = null): void`
 - `public assertSent(?Closure $callback = null, ?int $times = null): void`
 - `public assertSentCount(int $count): void`
 - `public assertSentTo(string $address, ?string $subject = null): void`
+- `public queued(?Closure $callback = null): array`
+- `public recordQueued(Symfony\Component\Mime\Email $email, int $delaySeconds): void`
 - `public send(Symfony\Component\Mime\RawMessage $message, ?Symfony\Component\Mailer\Envelope $envelope = null): Symfony\Component\Mailer\SentMessage`
 - `public sent(?Closure $callback = null): array`
 
@@ -2957,12 +2963,15 @@ final readonly class Nimbus\Mail\Mailer
 
 ### Methods
 
-- `public __construct(Symfony\Component\Mailer\Transport\TransportInterface $transport, string $fromAddress, string $fromName = ""): mixed`
+- `public __construct(Symfony\Component\Mailer\Transport\TransportInterface $transport, string $fromAddress, string $fromName = "", ?Nimbus\Jobs\JobDispatcher $jobs = null): mixed`
 - `public channel(): Nimbus\Notifications\Mail\MailChannel`
-- `public static fromEnvironment(?array $environment = null): self`
+- `public static fromEnvironment(?array $environment = null, ?Nimbus\Jobs\JobDispatcher $jobs = null): self`
+- `public later(DateInterval|DateTimeInterface|int $delay, Nimbus\Notifications\Mail\MailMessage|Symfony\Component\Mime\Email $message, array $to = []): void`
+- `public queue(Nimbus\Notifications\Mail\MailMessage|Symfony\Component\Mime\Email $message, array $to = []): void`
 - `public send(Nimbus\Notifications\Mail\MailMessage|Symfony\Component\Mime\Email $message, array $to = []): void`
 - `public to(array|string $addresses): Nimbus\Mail\PendingMail`
 - `public transport(): Symfony\Component\Mailer\Transport\TransportInterface`
+- `public withJobs(Nimbus\Jobs\JobDispatcher $jobs): self`
 - `public withTransport(Symfony\Component\Mailer\Transport\TransportInterface $transport): self`
 
 ## `Nimbus\Mail\PendingMail`
@@ -2974,7 +2983,24 @@ final readonly class Nimbus\Mail\PendingMail
 ### Methods
 
 - `public __construct(Nimbus\Mail\Mailer $mailer, array $to): mixed`
+- `public later(DateInterval|DateTimeInterface|int $delay, Nimbus\Notifications\Mail\MailMessage|Symfony\Component\Mime\Email $message): void`
+- `public queue(Nimbus\Notifications\Mail\MailMessage|Symfony\Component\Mime\Email $message): void`
 - `public send(Nimbus\Notifications\Mail\MailMessage|Symfony\Component\Mime\Email $message): void`
+
+## `Nimbus\Mail\SendQueuedMail`
+
+```php
+final readonly class Nimbus\Mail\SendQueuedMail implements Nimbus\Jobs\SerializableJob
+```
+
+### Methods
+
+- `public email(): Symfony\Component\Mime\Email`
+- `public static fromJobPayload(array $payload): self`
+- `public handle(Nimbus\Mail\Mailer $mailer): void`
+- `public static jobName(): string`
+- `public static of(Symfony\Component\Mime\Email $email): self`
+- `public toJobPayload(): array`
 
 ## `Nimbus\Maintenance\MaintenanceMiddleware`
 
@@ -4731,8 +4757,11 @@ final class Nimbus\Testing\Mail
 
 ### Methods
 
+- `public static assertNotQueued(?Closure $callback = null): void`
 - `public static assertNotSent(?Closure $callback = null): void`
+- `public static assertNothingQueued(): void`
 - `public static assertNothingSent(): void`
+- `public static assertQueued(?Closure $callback = null, ?int $times = null): void`
 - `public static assertSent(?Closure $callback = null, ?int $times = null): void`
 - `public static assertSentCount(int $count): void`
 - `public static assertSentTo(string $address, ?string $subject = null): void`

@@ -1115,7 +1115,7 @@ $mailer->to([$user->email => $user->name])->send(
 
 :::
 
-`MailMessage` tem `from()`, `replyTo()`, `cc()`, `bcc()`, `html()` e `text()`. Não há `Mail::queue()`: para enviar fora da requisição, mande um job que chama o `Mailer` ou use uma notificação com `sendLater()`.
+`MailMessage` tem `from()`, `replyTo()`, `cc()`, `bcc()`, `html()` e `text()`. `Mail::to()->queue()` e `->later()` viram `$mailer->to()->queue()` e `->later()`, com a fila passada ao `Mailer` e o job `SendQueuedMail` no `JobCodec` ([Enviar pela fila](./email.md#enviar-pela-fila)). `Mail::assertQueued()` recebe uma closure sobre o `Email`, como o `assertSent()`.
 
 ## Notificações
 
@@ -1498,7 +1498,7 @@ No Laravel com PHP-FPM, cada requisição começa do zero. No Nimbus, o worker d
 - **Eloquent**: soft deletes, eventos e observers de model, `$fillable`/mass assignment (`firstOrCreate`, `updateOrCreate` e `createOrFirst` existem no `ArcanoManager`), `firstOrFail`, relações polimórficas no estilo `morphTo` com a mesma API, `chunk()`/`lazy()` com a mesma API, `withCount()`, casts customizados de model.
 - **Filas**: método `failed()` no job, `Bus::chain()`, `Bus::batch()`, `ShouldBeUnique`, middleware de job (`RateLimited`, `WithoutOverlapping`), `dispatch()->afterResponse()`, `dispatchSync()`, filas por conexão no mesmo dispatcher (crie uma fila por `queue:`), Horizon.
 - **Eventos**: descoberta automática de listeners, `Event::subscribe()`, `$event->until()`.
-- **E-mail**: `Mailable`, templates Markdown de e-mail, `Mail::queue()`, anexos pela API do Nimbus (use um `Symfony\Component\Mime\Email` direto).
+- **E-mail**: `Mailable`, templates Markdown de e-mail, anexos pela API do Nimbus (use um `Symfony\Component\Mime\Email` direto), mensagem na fila acima de 64 KiB.
 - **Cache**: vários stores nomeados (`Cache::store()`), `flexible()`.
 - **Configuração**: `config()` global, `config:cache`, alterar configuração em tempo de execução.
 - **Agendador**: `->onOneServer()` como método (o lock compartilhado já cobre), `->runInBackground()`, saída para arquivo.
