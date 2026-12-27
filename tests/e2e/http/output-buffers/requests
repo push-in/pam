@@ -3,6 +3,15 @@ GET /level
 status 200
 body level=1
 
+# The capture buffer's handler keeps the name integrations look for.
+GET /handlers
+status 200
+body Pam\\Internal\\Runtime::captureOutput
+
+GET /handlers?ms=20
+status 200
+body Pam\\Internal\\Runtime::captureOutput;Pam\\Internal\\Runtime::captureOutput
+
 # Output flushed below the runtime's capture buffer reaches the client, as
 # under PHP-FPM: Symfony and Leaf Response::send() close buffers down to 0.
 GET /flush-all?mode=flush
@@ -22,6 +31,21 @@ body after-clean
 GET /flush-then-buffer
 status 200
 body one;two;three
+
+# The application's own buffers where the capture buffer was, the bottom one
+# under a closure handler, are not taken for the runtime's, with or without a
+# wait between them.
+GET /replace-capture
+status 200
+body one;TWO;THREE;FOUR
+
+GET /replace-capture?ms=20
+status 200
+body one;TWO;THREE;FOUR
+
+GET /level
+status 200
+body level=1
 
 GET /flush-then-wait
 status 200

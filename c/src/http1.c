@@ -20,7 +20,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "decimal.h"
 #include "http1.h"
+#include "http1_scan.h"
 #include "loop.h"
 #include "request.h"
 #include "hooks.h"
@@ -295,6 +297,22 @@ static void head_append_str(head_builder *b, const char *text)
     head_append(b, text, strlen(text));
 }
 
+/* "HTTP/1.x <status> <reason>\r\n", the bytes "%d %s" would give */
+static void append_status_line(head_builder *b, int minor, int status)
+{
+    const char *reason = reason_phrase(status);
+    size_t reason_length = strlen(reason);
+    /* "HTTP/1.x " + an int + ' ' + the longest reason phrase (31 bytes) + CRLF */
+    char line[64];
+    memcpy(line, minor == 0 ? "HTTP/1.0 " : "HTTP/1.1 ", 9);
+    size_t n = 9 + pamc_decimal_i64(line + 9, status);
+    line[n++] = ' ';
+    memcpy(line + n, reason, reason_length);
+    n += reason_length;
+    memcpy(line + n, "\r\n", 2);
+    head_append(b, line, n + 2);
+}
+
 static bool queue(connection *c, void *base, size_t length, char *owned)
 {
     if (c->out_count >= OUT_SLOTS || (owned != NULL && c->owned_count >= OUT_SLOTS)) {
@@ -513,10 +531,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     pamc_hook_after_response(&c->input, head, parts, part_count, body_length, duration_us);
     head = pamc_hook_response_head(&c->input, head, false, duration_us);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
-    char line[64];
-    int n = snprintf(line, sizeof line, "HTTP/1.%d %d %s\r\n", c->minor == 0 ? 0 : 1, head->status,
-                     reason_phrase(head->status));
-    head_append(&b, line, (size_t) n);
+    append_status_line(&b, c->minor, head->status);
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
         if (header_is(h->name, h->name_length, "content-length") || header_is(h->name, h->name_length, "transfer-encoding")
@@ -540,8 +555,11 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
              * (Symfony's prepare()), as hyper kept it in the Rust server */
             length = declared_content_length(head, body_length);
         }
-        n = snprintf(line, sizeof line, "content-length: %zu\r\n", length);
-        head_append(&b, line, (size_t) n);
+        char line[16 + PAMC_DECIMAL_MAX + 2];
+        memcpy(line, "content-length: ", 16);
+        size_t n = 16 + pamc_decimal_u64(line + 16, length);
+        memcpy(line + n, "\r\n", 2);
+        head_append(&b, line, n + 2);
     }
     append_connection(&b, c, keep_alive);
     head_append_str(&b, date_header());
@@ -602,10 +620,7 @@ static bool responder_stream_start(void *transport, const pamc_response_head *he
     bool keep_alive = c->keep_alive && !draining;
     head = pamc_hook_response_head(&c->input, head, true, monotonic_us() - c->started_us);
     head_builder b = {.data = c->head, .capacity = sizeof c->head};
-    char line[64];
-    int n = snprintf(line, sizeof line, "HTTP/1.%d %d %s\r\n", c->minor == 0 ? 0 : 1, head->status,
-                     reason_phrase(head->status));
-    head_append(&b, line, (size_t) n);
+    append_status_line(&b, c->minor, head->status);
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
         if (header_is(h->name, h->name_length, "transfer-encoding") || header_is(h->name, h->name_length, "connection")
@@ -987,20 +1002,6 @@ static void connection_readable_events(connection *c, uint32_t events_hint)
 
 /* ---- parsing ---- */
 
-static void lowercase(char *text, size_t length)
-{
-    for (size_t i = 0; i < length; i++) {
-        if (text[i] >= 'A' && text[i] <= 'Z') {
-            text[i] = (char) (text[i] + 32);
-        }
-    }
-}
-
-static bool token_char(unsigned char ch)
-{
-    return ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
-}
-
 /* A bare LF in [from, to) of a head (a LF not preceded by CR). */
 static bool bare_lf(const char *head, size_t from, size_t to)
 {
@@ -1360,7 +1361,7 @@ static void connection_try_parse(connection *c)
         /* resume where the last pass stopped: a head trickled in byte by byte
          * is not rescanned from its start (it may grow to HYPER_MAX_HEAD) */
         size_t scan_from = c->head_scanned > 3 ? c->head_scanned - 3 : 0;
-        char *head_end = scan_from < available ? memmem(start + scan_from, available - scan_from, "\r\n\r\n", 4) : NULL;
+        char *head_end = scan_from < available ? http1_find_head_end(start + scan_from, available - scan_from) : NULL;
         size_t scan_end = head_end != NULL ? (size_t) (head_end - start) + 4 : available;
         c->head_scanned = head_end != NULL ? (size_t) (head_end - start) : available;
         if (bare_lf(start, scan_from, scan_end)) {
@@ -1393,7 +1394,7 @@ static void connection_try_parse(connection *c)
             break;
         }
         size_t head_length = (size_t) (head_end - start) + 4;
-        char *line_end = memmem(start, head_length, "\r\n", 2);
+        char *line_end = http1_find_crlf(start, head_length);
         char *space = memchr(start, ' ', (size_t) (line_end - start));
         if (space == NULL || space == start) {
             protocol_error(c, 400);
@@ -1402,7 +1403,7 @@ static void connection_try_parse(connection *c)
         size_t method_length = (size_t) (space - start);
         bool method_ok = true;
         for (size_t i = 0; i < method_length; i++) {
-            method_ok = method_ok && token_char((unsigned char) start[i]);
+            method_ok = method_ok && http1_token_char((unsigned char) start[i]);
         }
         char *target = space + 1;
         char *space2 = memchr(target, ' ', (size_t) (line_end - target));
@@ -1439,7 +1440,7 @@ static void connection_try_parse(connection *c)
         size_t hosts = 0;
         char *p = line_end + 2;
         while (p < head_end + 2) {
-            char *end = memmem(p, (size_t) (head_end + 2 - p), "\r\n", 2);
+            char *end = http1_find_crlf(p, (size_t) (head_end + 2 - p));
             if (end == NULL || end == p) {
                 break;
             }
@@ -1453,10 +1454,9 @@ static void connection_try_parse(connection *c)
                 break;
             }
             size_t name_length = (size_t) (colon - p);
-            for (size_t i = 0; i < name_length && !bad; i++) {
-                bad = !token_char((unsigned char) p[i]);
-            }
-            if (bad) {
+            /* a bad value on the previous line ends the scan here, with 400 */
+            if (bad || !http1_token_lower(p, name_length)) {
+                bad = true;
                 break;
             }
             if (header_count >= HYPER_MAX_HEADERS) {
@@ -1472,12 +1472,10 @@ static void connection_try_parse(connection *c)
             while (value_end > value && (value_end[-1] == ' ' || value_end[-1] == '\t')) {
                 value_end--;
             }
-            for (char *v = value; v < value_end && !bad; v++) {
-                /* CTLs (NUL, bare CR, ...) and DEL are invalid in a field value */
-                unsigned char ch = (unsigned char) *v;
-                bad = (ch < 0x20 && ch != '\t') || ch == 0x7f;
+            /* CTLs (NUL, bare CR, ...) and DEL are invalid in a field value */
+            if (!http1_field_value_ok(value, (size_t) (value_end - value))) {
+                bad = true;
             }
-            lowercase(p, name_length);
             pamc_header_view *h = &c->headers[header_count++];
             *h = (pamc_header_view) {p, name_length, value, (size_t) (value_end - value)};
             if (name_length == 14 && memcmp(p, "content-length", 14) == 0 && !has_te) {

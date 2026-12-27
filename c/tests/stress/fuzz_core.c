@@ -1,7 +1,7 @@
 /*
  * Deterministic unit fuzzers for the C core parsers (run under ASan+UBSan).
  *
- *   fuzz_core jsondom|base64|json|redact ITERATIONS [SEED]
+ *   fuzz_core jsondom|base64|json|redact|http1scan ITERATIONS [SEED]
  *
  * Every input lives in a heap block of exactly its length (no terminating
  * NUL), so any over-read is an ASan report. Besides "no crash", each target
@@ -13,7 +13,12 @@
  *   - json.c: string lookups always terminate within out_size;
  *   - redact (access log targets, edge_util.c): no value of a sensitive
  *     parameter survives, however its name is encoded; the path and the other
- *     parameters come out unchanged; raw and drop modes are exact.
+ *     parameters come out unchanged; raw and drop modes are exact;
+ *   - http1scan (http1_scan.h): the head scans of the HTTP/1 parser return
+ *     exactly what memmem() and strchr() return, and the field value and
+ *     name checks exactly what byte-by-byte loops return (with the same
+ *     lowered name), on head-like, field-like and random bytes, whole and in
+ *     sub-ranges.
  * Prints "PASS <target> iterations=N ..." or "FAIL ..." and exits non-zero.
  */
 #define _GNU_SOURCE
@@ -24,6 +29,7 @@
 #include <time.h>
 
 #include "../../src/edge.h"
+#include "../../src/http1_scan.h"
 #include "../../src/jsondom.h"
 #include "../../src/pamc.h"
 
@@ -727,10 +733,122 @@ static void fuzz_redact_one(unsigned long long i)
     free(target.data);
 }
 
+/* ---- http1scan: the head scans of http1.c against memmem()/strchr() and byte loops ---- */
+
+static const char *const head_lines[] = {
+    "GET /a?b=1 HTTP/1.1", "host: x", "Cookie: a=1; b=2", "user-agent: fuzz", "accept: */*",
+    "content-length: 5", "transfer-encoding: chunked", "x: \r", " folded", "\tfolded", "", "bad header",
+};
+
+static void fuzz_http1scan_one(unsigned long long i)
+{
+    if (i == 0) {
+        for (int ch = 0; ch < 256; ch++) {
+            bool reference = ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
+            CHECK(http1_token_char((unsigned char) ch) == reference, "token_char(0x%02x)", ch);
+            bool byte_reference = !((ch < 0x20 && ch != '\t') || ch == 0x7f);
+            CHECK(http1_field_byte_ok((unsigned char) ch) == byte_reference, "field_byte_ok(0x%02x)", ch);
+        }
+        /* every byte value at every position of a value made of one valid
+         * background byte, with the boundary bytes of the word tests around it */
+        static const unsigned char backgrounds[] = {'a', 0x20, 0x21, 0x7e, 0x80, 0xff, '\t'};
+        for (size_t g = 0; g < sizeof backgrounds; g++) {
+            for (size_t length = 1; length <= 24; length++) {
+                for (size_t at = 0; at < length; at++) {
+                    for (int ch = 0; ch < 256; ch++) {
+                        char *value = malloc(length);
+                        memset(value, backgrounds[g], length);
+                        value[at] = (char) ch;
+                        bool reference = !((ch < 0x20 && ch != '\t') || ch == 0x7f);
+                        CHECK(http1_field_value_ok(value, length) == reference,
+                              "field_value_ok(0x%02x at %zu of %zu on 0x%02x)", ch, at, length, backgrounds[g]);
+                        free(value);
+                    }
+                }
+            }
+        }
+    }
+    buf b = {0};
+    unsigned kind = (unsigned) below(3);
+    if (kind == 2) {
+        /* a field value or name: printable, sometimes a HTAB, rarely a CTL, DEL or high byte */
+        size_t length = below(chance(20) ? 300 : 40);
+        for (size_t k = 0; k < length; k++) {
+            unsigned roll = (unsigned) below(1000);
+            putc_(&b, roll < 30 ? '\t' : roll < 33 ? (char) below(0x20) : roll < 35 ? (char) 0x7f
+                     : roll < 40 ? (char) (0x80 + below(0x80)) : (char) (0x20 + below(0x5f)));
+        }
+    } else if (kind == 1) {
+        /* a head-like input: lines with CRLF, bare LF, bare CR or nothing between them */
+        size_t lines = below(40);
+        for (size_t l = 0; l < lines; l++) {
+            puts_(&b, head_lines[below(sizeof head_lines / sizeof *head_lines)]);
+            static const char *const ends[] = {"\r\n", "\r\n", "\r\n", "\n", "\r", "\r\r\n", ""};
+            puts_(&b, ends[below(sizeof ends / sizeof *ends)]);
+        }
+        if (chance(60)) {
+            puts_(&b, "\r\n");
+        }
+    } else {
+        /* short random runs over an alphabet heavy in CR and LF */
+        static const char alphabet[] = "\r\n\r\n\r\na: \t\0";
+        size_t length = below(300);
+        for (size_t k = 0; k < length; k++) {
+            putc_(&b, chance(10) ? (char) below(256) : alphabet[below(sizeof alphabet - 1)]);
+        }
+    }
+    /* the whole input and a few sub-ranges, each in an exact-size block */
+    for (int round = 0; round < 4; round++) {
+        size_t from = round == 0 || b.length == 0 ? 0 : below(b.length);
+        size_t to = round == 0 ? b.length : from + below(b.length - from + 1);
+        size_t n = to - from;
+        char *in = exact_copy(b.data != NULL ? b.data + from : "", n);
+        char *crlf = http1_find_crlf(in, n);
+        char *crlf_reference = memmem(in, n, "\r\n", 2);
+        CHECK(crlf == crlf_reference, "find_crlf at %td, memmem at %td (length %zu)", crlf ? crlf - in : -1,
+              crlf_reference ? crlf_reference - in : -1, n);
+        char *head_end = http1_find_head_end(in, n);
+        char *head_end_reference = memmem(in, n, "\r\n\r\n", 4);
+        CHECK(head_end == head_end_reference, "find_head_end at %td, memmem at %td (length %zu)",
+              head_end ? head_end - in : -1, head_end_reference ? head_end_reference - in : -1, n);
+        if (head_end != NULL) {
+            accepted++;
+        } else {
+            rejected++;
+        }
+        /* the field value check and the name check against byte-by-byte loops */
+        bool value_reference = true;
+        for (size_t k = 0; k < n && value_reference; k++) {
+            unsigned char ch = (unsigned char) in[k];
+            value_reference = !((ch < 0x20 && ch != '\t') || ch == 0x7f);
+        }
+        CHECK(http1_field_value_ok(in, n) == value_reference, "field_value_ok != reference %d (length %zu)",
+              value_reference, n);
+        bool token_reference = true;
+        for (size_t k = 0; k < n && token_reference; k++) {
+            unsigned char ch = (unsigned char) in[k];
+            token_reference = ch > 32 && ch < 127 && strchr("()<>@,;:\\\"/[]?={}", ch) == NULL;
+        }
+        char *lowered = exact_copy(in, n);
+        CHECK(http1_token_lower(lowered, n) == token_reference, "token_lower != reference %d (length %zu)",
+              token_reference, n);
+        if (token_reference) {
+            for (size_t k = 0; k < n; k++) {
+                char expected = in[k] >= 'A' && in[k] <= 'Z' ? (char) (in[k] + 32) : in[k];
+                CHECK(lowered[k] == expected, "token_lower byte %zu: 0x%02x, expected 0x%02x", k,
+                      (unsigned char) lowered[k], (unsigned char) expected);
+            }
+        }
+        free(lowered);
+        free(in);
+    }
+    free(b.data);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s jsondom|base64|json|redact ITERATIONS [SEED]\n", argv[0]);
+        fprintf(stderr, "usage: %s jsondom|base64|json|redact|http1scan ITERATIONS [SEED]\n", argv[0]);
         return 2;
     }
     const char *target = argv[1];
@@ -746,6 +864,8 @@ int main(int argc, char **argv)
         one = fuzz_json_one;
     } else if (strcmp(target, "redact") == 0) {
         one = fuzz_redact_one;
+    } else if (strcmp(target, "http1scan") == 0) {
+        one = fuzz_http1scan_one;
     } else {
         fprintf(stderr, "unknown target %s\n", target);
         return 2;

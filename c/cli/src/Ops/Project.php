@@ -158,6 +158,12 @@ final class Project
                 return self::API;
             }
         }
+        foreach ($names as $name) {
+            // Another framework's application served from PAM workers (pam-leaf and the like).
+            if (in_array($name, \Pam\Cli\Project::RUNTIME_BRIDGES, true)) {
+                return self::RAW;
+            }
+        }
         return null;
     }
 }

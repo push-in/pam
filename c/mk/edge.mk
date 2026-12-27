@@ -16,9 +16,10 @@ EDGE_TEST_SOURCES := tests/edge_test.c src/edge_util.c src/edge_cache_policy.c s
                      src/edge_net.c src/edge_otlp.c src/jsondom.c src/traceparent.c
 # Every local header they include, so an incremental build recompiles the test.
 EDGE_TEST_HEADERS := src/edge.h src/request.h src/loop.h src/jsondom.h src/pamc.h ../native/pam.h src/traceparent.h
-edge-test: $(BUILD)/edge_test $(BUILD)/log_line_test
+edge-test: $(BUILD)/edge_test $(BUILD)/log_line_test $(BUILD)/decimal_test
 	$(BUILD)/edge_test
 	$(BUILD)/log_line_test
+	$(BUILD)/decimal_test
 
 $(BUILD)/edge_test: $(EDGE_TEST_SOURCES) $(EDGE_TEST_HEADERS)
 	mkdir -p $(BUILD)
@@ -30,5 +31,10 @@ $(BUILD)/edge_test: $(EDGE_TEST_SOURCES) $(EDGE_TEST_HEADERS)
 $(BUILD)/log_line_test: tests/log_line_test.c src/log_line.c src/log_line.h src/jsondom.c src/jsondom.h
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc tests/log_line_test.c src/log_line.c src/jsondom.c $(TEST_COMPAT) -o $@ $(LDFLAGS) -lm
+
+# The snprintf-free decimals of the response head and request ids (src/decimal.h).
+$(BUILD)/decimal_test: tests/decimal_test.c src/decimal.h
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc tests/decimal_test.c $(TEST_COMPAT) -o $@ $(LDFLAGS)
 
 .PHONY: edge-test

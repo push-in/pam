@@ -1,0 +1,80 @@
+$ pam leaf:start --workers 2 --port 8000
+[exit 0]
+pam-leaf: start --workers 2 --port 8000
+
+$ pam leaf:start
+[exit 0]
+pam-leaf: start
+
+$ pam doctor --fix
+Created <CASE>/leaf-app/pam.json
+{
+  "$schema": "https://pamphp.com/schemas/pam.schema.json",
+  "name": "leaf-app",
+  "schema": 1,
+  "type": 5,
+  "version": "0.1.0"
+}
+
+$ pam leaf:start --workers 2
+[exit 0]
+pam-leaf: start --workers 2
+
+$ pam clean --dry-run
+[exit 0]
+PAM / CLEAN
+────────────────────────────────────────────────────────────
+
+  Project  <CASE>/codeigniter-app
+  Reclaimable  0 B across 0 files
+
+  Preview only. Run `pam clean` to remove these artifacts.
+
+$ pam doctor --fix
+Created <CASE>/codeigniter-app/pam.json
+{
+  "$schema": "https://pamphp.com/schemas/pam.schema.json",
+  "name": "codeigniter-app",
+  "schema": 1,
+  "type": 5,
+  "version": "0.1.0"
+}
+
+$ pam clean --dry-run
+[exit 0]
+PAM / CLEAN
+────────────────────────────────────────────────────────────
+
+  Project  <CASE>/symfony-app
+  Reclaimable  0 B across 0 files
+
+  Preview only. Run `pam clean` to remove these artifacts.
+
+$ pam doctor --fix
+Created <CASE>/symfony-app/pam.json
+{
+  "$schema": "https://pamphp.com/schemas/pam.schema.json",
+  "name": "symfony-app",
+  "schema": 1,
+  "type": 5,
+  "version": "0.1.0"
+}
+
+$ pam leaf:start
+[exit 66]
+[stderr]
+× ERROR [PAM-E001] cannot open leaf:start: No such file or directory (os error 2)
+  Fix: check that the path exists and points to the intended file
+  Verify: pam doctor
+
+$ pam clean --dry-run
+[exit 70]
+[stderr]
+× ERROR [PAM-E005] `pam clean` must target a PAM project or Rust workspace
+  Fix: run `pam --help` or `pam help <command>` for valid usage
+  Verify: pam --help
+
+$ pam doctor --fix
+× ERROR [PAM-E005] `pam doctor --fix` requires a recognizable PAM project
+[no pam.json]
+

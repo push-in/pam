@@ -1,0 +1,76 @@
+# Stream wrappers and filters a request registers (push-in/pam-team#1242).
+# A library registers its scheme on first use behind a static flag: the
+# worker's later requests still find it (laravel/serializable-closure).
+GET /lazy
+status 200
+body {"value":42,"registered":true}
+
+GET /lazy
+status 200
+body {"value":42,"registered":true}
+
+GET /lazy
+status 200
+body {"value":42,"registered":true}
+
+# The same for a stream filter.
+GET /lazy-filter
+status 200
+body {"text":"ABC"}
+
+GET /lazy-filter
+status 200
+body {"text":"ABC"}
+
+# A request that takes a scheme the worker has over does so for itself only:
+# data:// from PHP...
+GET /replace-data
+status 200
+body {"data":"hijacked"}
+
+GET /data
+status 200
+body {"data":"boot"}
+
+# ...and one an earlier request added, replaced or removed.
+GET /replace-lazy
+status 200
+body {"read":"hijacked"}
+
+GET /lazy
+status 200
+body {"value":42,"registered":true}
+
+GET /remove-lazy
+status 200
+body {"registered":false}
+
+GET /lazy
+status 200
+body {"value":42,"registered":true}
+
+# Removed again, and a user wrapper of the bootstrap twice: each request
+# drops only its own reference, the worker's wrapper stays alive.
+GET /remove-lazy
+status 200
+body {"registered":false}
+
+GET /lazy
+status 200
+body {"value":42,"registered":true}
+
+GET /remove-boot
+status 200
+body {"registered":false}
+
+GET /boot
+status 200
+body {"value":42}
+
+GET /remove-boot
+status 200
+body {"registered":false}
+
+GET /boot
+status 200
+body {"value":42}

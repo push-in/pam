@@ -597,8 +597,22 @@ namespace Pam\Internal {
         /** How many waits of a cancelled request's cleanup are cancelled before it is dropped. */
         private const CANCEL_ATTEMPTS = 64;
 
-        /** The output handler of the buffer that captures a dispatch step's output. */
+        /**
+         * The name ob_list_handlers() gives the capture buffer's handler.
+         * Integrations look for it too (pushinbr/pam-leaf finds the capture
+         * buffer by it), so it does not change.
+         */
         private const CAPTURE_HANDLER = 'Pam\\Internal\\Runtime::captureOutput';
+
+        /**
+         * The capture buffer's handler, made once so ob_start() does not
+         * resolve a callable string on every dispatch step. PHP 8.5 names a
+         * first-class callable after its method in ob_list_handlers(); 8.4
+         * names it Closure::__invoke, so there the string stays.
+         *
+         * @var (\Closure(string): string)|callable-string|null
+         */
+        private static \Closure|string|null $captureHandler = null;
 
         /** @var array<string, array<string, callable>> */
         private static array $routes = [];
@@ -1352,6 +1366,39 @@ namespace Pam\Internal {
             return self::advanceHttpDispatch($dispatch, resumeValue: $result);
         }
 
+        /**
+         * The functions a request registered with register_shutdown_function(),
+         * run when it ends, in order (ADR 0050). Its response is sent: what they
+         * print is dropped, and a function that throws is logged, as an
+         * unhandled request exception, and does not stop the next one.
+         *
+         * @param list<array{callable, list<mixed>}> $functions
+         */
+        public static function runShutdownFunctions(string $requestId, array $functions): void
+        {
+            $level = ob_get_level();
+            ob_start();
+            try {
+                foreach ($functions as [$function, $arguments]) {
+                    try {
+                        $function(...$arguments);
+                    } catch (\Throwable $error) {
+                        \Pam\Observability\Telemetry::log('error', 'Unhandled shutdown function exception', [
+                            'requestId' => $requestId,
+                            'exception' => $error::class,
+                            'message' => $error->getMessage(),
+                            'file' => $error->getFile(),
+                            'line' => $error->getLine(),
+                        ]);
+                    }
+                }
+            } finally {
+                while (ob_get_level() > $level) {
+                    ob_end_clean();
+                }
+            }
+        }
+
         public static function cancelHttpDispatch(string $requestId): void
         {
             $dispatch = self::$httpDispatches[$requestId] ?? null;
@@ -1636,7 +1683,9 @@ namespace Pam\Internal {
             self::$nativeOutput ??= function_exists('pam_native_output_park');
             $outputLevel = $dispatch->outputBufferBaseLevel ?? ob_get_level();
             if ($dispatch->outputBufferBaseLevel === null) {
-                ob_start(self::CAPTURE_HANDLER);
+                ob_start(self::$captureHandler ??= PHP_VERSION_ID >= 80500
+                    ? self::captureOutput(...)
+                    : self::CAPTURE_HANDLER);
                 if ($dispatch->outputParked) {
                     pam_native_output_unpark($dispatch->requestId);
                     $dispatch->outputParked = false;
