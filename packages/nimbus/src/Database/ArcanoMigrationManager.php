@@ -10,10 +10,13 @@ use Arcano\Migrations\MigrationInterface;
 use Arcano\Migrations\Migrator;
 use Arcano\Migrations\State;
 use Arcano\Schema\Generator\Migrations\GenerateMigrations;
+use Nimbus\Container\Unresolved;
 
 /**
- * Arcano migrations of one application directory.
+ * Arcano migrations of one application directory. The application gets one from the container
+ * when it registers ArcanoServiceProvider with `migrations:`.
  */
+#[Unresolved("it needs the application's migration directory: pass migrations: to ArcanoServiceProvider in bootstrap/app.php, as in new ArcanoServiceProvider(DatabaseConfig::fromEnvironment(), [], migrations: dirname(__DIR__) . '/database/migrations')")]
 final class ArcanoMigrationManager
 {
     private readonly MigrationConfig $config;
