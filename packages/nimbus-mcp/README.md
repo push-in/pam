@@ -126,13 +126,25 @@ interfaces) and MIT or Apache-2.0: `opis/json-schema`, `opis/string`, `opis/uri`
 clock, event-dispatcher, http-client, http-factory, http-message, http-server-handler,
 http-server-middleware and log interfaces.
 
-## Tests
+## Development
 
-`composer test` runs the PHPUnit suite, including the SDK's own client against the endpoint in
-process. `PAM_BINARY=/path/to/pam tests/e2e/run.sh` serves the same test app with the PAM runtime
-and drives it over real HTTP.
+The package is developed in the [push-in/pam](https://github.com/push-in/pam) monorepo
+(`packages/nimbus-mcp`); `push-in/nimbus-mcp` is a read-only split. Its tests share the runtime
+stubs and fixtures of `packages/nimbus/tests`:
+
+```bash
+scripts/nimbus-package-test.sh nimbus-mcp
+```
+
+The suite drives the endpoint in process with the SDK's own client. To check it on the PAM
+runtime over real HTTP, run `PAM_BINARY=/path/to/pam tests/e2e/run.sh` from
+`packages/nimbus-mcp`.
 
 ## Documentation
 
 - [MCP server guide](https://github.com/push-in/pam/blob/main/docs/nimbus/mcp.md) (Portuguese)
 - [PHP SDK documentation](https://php.sdk.modelcontextprotocol.io/)
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
