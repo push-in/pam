@@ -23,11 +23,13 @@ export interface CrudState {
     selected: Ref<string[]>;
     /** Shows an error message (set by the view). */
     report: (text: string) => void;
+    /** Opens the detail of a row with its hasMany children (set by the view). */
+    details: (row: Row) => void;
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
-function toRow(item: Item): Row {
+export function toRow(item: Item): Row {
     return { ...item.values, __id: item.id, __title: item.title, __display: item.display, __can: item.can };
 }
 
@@ -215,7 +217,7 @@ async function submitForm({ submit }: { submit: () => Promise<unknown> }): Promi
 }
 
 export function crudState(): CrudState {
-    return { errors: reactive<Record<string, string[]>>({}), selected: ref<string[]>([]), report: () => undefined };
+    return { errors: reactive<Record<string, string[]>>({}), selected: ref<string[]>([]), report: () => undefined, details: () => undefined };
 }
 
 export function crudOptions(resource: ResourceMeta, state: CrudState): CreateCrudOptionsRet {
@@ -238,8 +240,12 @@ export function crudOptions(resource: ResourceMeta, state: CrudState): CreateCru
         };
     }
     for (const field of resource.fields) {
-        columns[field.name] = column(resource, field, state);
+        // hasMany children are listed on the row's detail, not as a column or a form field.
+        if (field.type !== 'hasMany') {
+            columns[field.name] = column(resource, field, state);
+        }
     }
+    const hasDetails = resource.fields.some((field) => field.type === 'hasMany');
 
     return {
         crudOptions: {
@@ -300,10 +306,11 @@ export function crudOptions(resource: ResourceMeta, state: CrudState): CreateCru
             actionbar: { buttons: { add: { show: resource.can.create, text: t('new', { resource: resource.singular }) } } },
             toolbar: { buttons: { export: { show: false }, columns: { show: false }, compact: { show: false } } },
             rowHandle: {
-                width: 180,
+                width: hasDetails ? 250 : 180,
                 fixed: 'right',
                 buttons: {
                     view: { show: false },
+                    details: { text: t('view'), size: 'small', secondary: true, order: 0, show: hasDetails, click: ({ row }: { row: Row }) => state.details(row) },
                     copy: { show: false },
                     edit: { size: 'small', type: 'primary', secondary: true, show: compute(({ row }: { row: Row }) => row.__can.update) },
                     remove: { size: 'small', type: 'error', secondary: true, show: compute(({ row }: { row: Row }) => row.__can.delete) },

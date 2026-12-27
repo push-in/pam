@@ -12,13 +12,13 @@ use Nimbus\Validation\ValidationRule;
  * fluently (`$fields['price']->label('Price')->rules(new Min(0))`) or add their own.
  *
  * Types: `id`, `text`, `email`, `url`, `password`, `textarea`, `number`, `decimal`,
- * `boolean`, `date`, `datetime`, `time`, `select`, `json` and `belongsTo`.
+ * `boolean`, `date`, `datetime`, `time`, `select`, `json`, `belongsTo` and `hasMany`.
  */
 final class AdminField
 {
     public const array TYPES = [
         'id', 'text', 'email', 'url', 'password', 'textarea', 'number', 'decimal', 'boolean',
-        'date', 'datetime', 'time', 'select', 'json', 'belongsTo',
+        'date', 'datetime', 'time', 'select', 'json', 'belongsTo', 'hasMany',
     ];
 
     public string $label;
@@ -38,7 +38,7 @@ final class AdminField
     /** @var class-string<\BackedEnum>|null Backed enum the select maps to. */
     public ?string $enum = null;
 
-    /** @var class-string|null Entity of a `belongsTo` field. */
+    /** @var class-string|null Entity of a `belongsTo` or `hasMany` field. */
     public ?string $target = null;
 
     public string $help = '';
@@ -70,6 +70,13 @@ final class AdminField
         $this->searchable = in_array($type, ['text', 'email', 'url'], true);
         $this->filterable = in_array($type, ['boolean', 'select', 'belongsTo'], true);
         if ($type === 'id') {
+            $this->readonly = true;
+        }
+        if ($type === 'hasMany') {
+            // The children are listed on the record's detail, never in the list, the form or the JSON of a row.
+            $this->onList = false;
+            $this->onForm = false;
+            $this->sortable = false;
             $this->readonly = true;
         }
     }
@@ -124,6 +131,21 @@ final class AdminField
     public static function belongsTo(string $name, string $target): self
     {
         $field = new self($name, 'belongsTo');
+        $field->target = $target;
+        return $field;
+    }
+
+    /**
+     * The records of a has-many relation, shown on the parent's detail: a paginated table with
+     * the list columns of the child entity's admin resource, a link to edit each child and a
+     * button that opens the child's form with the parent already chosen. The child resource
+     * needs a `belongsTo` field back to this entity (the defaults have one) that stays filterable.
+     *
+     * @param class-string $target The child entity, registered in the panel.
+     */
+    public static function hasMany(string $name, string $target): self
+    {
+        $field = new self($name, 'hasMany');
         $field->target = $target;
         return $field;
     }

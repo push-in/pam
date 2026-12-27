@@ -59,8 +59,9 @@ final class AdminController
         $metadata = $this->metadata($resource);
         $fields = [];
         foreach ($this->fields($slug, $resource) as $field) {
-            if (!$field->onList && !$field->onForm && !$field->filterable) {
-                continue; // a hidden field is no business of the client
+            $children = $field->type === 'hasMany' ? $this->children($resource, $field) : null;
+            if ($field->type === 'hasMany' ? $children === null : !$field->onList && !$field->onForm && !$field->filterable) {
+                continue; // a hidden field, or children the user may not list, are no business of the client
             }
             $fields[] = [
                 'name' => $field->name,
@@ -74,9 +75,11 @@ final class AdminController
                 'options' => $field->type === 'select'
                     ? array_map(static fn (int|string $value, string $label): array => ['value' => $value, 'label' => $label], array_keys($field->options), $field->options)
                     : null,
-                'relation' => $field->type === 'belongsTo'
-                    ? ['resource' => $field->target === null ? null : $this->panel->slugFor($field->target)]
-                    : null,
+                'relation' => match ($field->type) {
+                    'belongsTo' => ['resource' => $field->target === null ? null : $this->panel->slugFor($field->target)],
+                    'hasMany' => $children,
+                    default => null,
+                },
                 'list' => $field->onList,
                 'form' => $field->onForm,
                 'sortable' => $field->sortable && $field->onList,
@@ -292,6 +295,38 @@ final class AdminController
             return true;
         }
         return $gate->check($gate->principal(), $ability, [$subject]);
+    }
+
+    /**
+     * Where the children of a `hasMany` field are listed: the child resource and its
+     * `belongsTo` field back to the parent, which filters its list (`filter[field]=id`) and
+     * which a new child's form starts with. Null when the user may not list the children.
+     *
+     * @return array{resource: string, field: string}|null
+     * @throws \LogicException When the panel or the schema cannot list the children.
+     */
+    private function children(AdminResource $resource, AdminField $field): ?array
+    {
+        $parent = $resource->entity();
+        $target = $field->target ?? '';
+        $slug = $this->panel->slugFor($target);
+        $child = $slug === null ? null : $this->panel->resourceBySlug($slug);
+        if ($slug === null || $child === null) {
+            throw new \LogicException("The hasMany field {$field->name} of {$parent} needs an admin resource for {$target}.");
+        }
+        $relation = $this->metadataOf($parent)->hasMany[$field->name] ?? null;
+        if ($relation === null || $relation['target'] !== $target) {
+            throw new \LogicException("{$parent} has no has-many relation {$field->name} to {$target}.");
+        }
+        $childMetadata = $this->metadataOf($target);
+        foreach ($this->fields($slug, $child) as $name => $candidate) {
+            if ($candidate->type === 'belongsTo' && $candidate->target === $parent && $candidate->filterable
+                && ($childMetadata->innerKeys[$name] ?? null) === $relation['outerKey']) {
+                // Checked after the configuration, so a wrong field fails for every user.
+                return $this->allowed('viewAny', $target) ? ['resource' => $slug, 'field' => $name] : null;
+            }
+        }
+        throw new \LogicException("The admin resource of {$target} needs a filterable belongsTo field to {$parent} for the hasMany field {$field->name}.");
     }
 
     /** @return array{id: string, title: string, values: array<string, mixed>, display: array<string, string>, can: array{update: bool, delete: bool}} */

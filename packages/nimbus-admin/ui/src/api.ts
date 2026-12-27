@@ -10,7 +10,8 @@ export interface FieldMeta {
     maxLength: number | null;
     help: string;
     options: { value: string | number; label: string }[] | null;
-    relation: { resource: string | null } | null;
+    /** belongsTo: the target resource; hasMany: the child resource and its belongsTo field back to the parent. */
+    relation: { resource: string | null; field?: string } | null;
     list: boolean;
     form: boolean;
     sortable: boolean;
@@ -115,6 +116,7 @@ export async function request<T>(method: string, url: string, body?: unknown): P
 export const api = {
     meta: () => request<Meta>('GET', `${API}/meta`),
     list: (slug: string, query: URLSearchParams) => request<Page>('GET', `${API}/resources/${slug}?${query.toString()}`),
+    show: (slug: string, id: string) => request<{ data: Item }>('GET', `${API}/resources/${slug}/${encodeURIComponent(id)}`),
     create: (slug: string, values: Record<string, unknown>) => request<{ data: Item }>('POST', `${API}/resources/${slug}`, values),
     update: (slug: string, id: string, values: Record<string, unknown>) =>
         request<{ data: Item }>('PUT', `${API}/resources/${slug}/${encodeURIComponent(id)}`, values),
