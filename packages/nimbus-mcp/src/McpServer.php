@@ -20,12 +20,15 @@ use Nimbus\Container\Container;
 use Nimbus\Mcp\Http\PsrBridge;
 use Nimbus\Mcp\Support\CacheAdapter;
 use Nimbus\Mcp\Support\ContainerAdapter;
+use Nimbus\Mcp\Support\PamFiberScheduler;
 use Nimbus\Mcp\Support\PamHttpFactories;
 use Nimbus\Mcp\Support\RequestScopeContext;
 use Nimbus\RouteRegistrar;
 use Pam\Contracts\Http\MiddlewareInterface;
 use Pam\Http\Request;
 use Pam\Http\Response;
+
+use function Pam\Async\delay;
 
 /**
  * One MCP server for a Nimbus application, on the official `mcp/sdk`.
@@ -40,6 +43,8 @@ final class McpServer
     private ?Server $server = null;
 
     private int $builds = 0;
+
+    private bool $building = false;
 
     /**
      * @param string|null $basePath root of the attribute discovery; null disables discovery
@@ -132,7 +137,20 @@ final class McpServer
     /** The SDK server of this worker, built on first use. */
     public function server(Container $container): Server
     {
-        return $this->server ??= $this->build($container);
+        // The build reads the discovery cache, which may wait on I/O: requests that arrive
+        // meanwhile on this worker wait for that build instead of starting their own.
+        while ($this->building) {
+            delay(0.001);
+        }
+        if ($this->server !== null) {
+            return $this->server;
+        }
+        $this->building = true;
+        try {
+            return $this->server = $this->build($container);
+        } finally {
+            $this->building = false;
+        }
     }
 
     /** How many times this worker built the SDK server (1 after the first request). */
@@ -144,18 +162,22 @@ final class McpServer
     private function build(Container $container): Server
     {
         ++$this->builds;
-        $cache = new CacheAdapter(
-            $container->has(Repository::class) && ($repository = $container->get(Repository::class)) instanceof Repository
-                ? $repository
-                : Cache::repository(),
-        );
+        $repository = $container->has(Repository::class) && ($bound = $container->get(Repository::class)) instanceof Repository
+            ? $bound
+            : Cache::repository();
+        $cache = new CacheAdapter($repository);
+        // Handlers run in SDK fibers: carry the request scope in and let PAM's I/O wait there.
+        $scheduler = new PamFiberScheduler();
         $builder = Server::builder()
             ->setServerInfo($this->name, $this->version)
             ->setContainer(new ContainerAdapter($container))
-            ->setFiberContext(new RequestScopeContext($container))
+            ->setFiberContext(new RequestScopeContext($container, $scheduler))
+            ->setFiberScheduler($scheduler)
             ->setSession(new Psr16SessionStore($cache, 'session-', $this->sessionTtl));
         if ($this->basePath !== null && $this->discover !== []) {
-            $builder->setDiscovery($this->basePath, $this->discover, cache: $cache);
+            // Loaded now, in the request fiber: the SDK's lazy load is not safe for two
+            // request fibers of one worker when the cache read suspends.
+            $builder->setDiscovery($this->basePath, $this->discover, cache: $cache)->setLazyLoading(false);
         }
         if ($this->configure !== null) {
             ($this->configure)($builder);

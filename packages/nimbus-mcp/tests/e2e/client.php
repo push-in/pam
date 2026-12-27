@@ -73,15 +73,61 @@ $alice = $connect('alice');
 $bob = $connect('bob');
 $names = array_map(static fn ($tool): string => $tool->name, $alice->listTools()->tools);
 sort($names);
-$check($names === ['count_calls', 'product_price', 'whoami'], 'tools/list: ' . implode(', ', $names));
+$check($names === ['confirm_between_waits', 'count_calls', 'product_price', 'request_id', 'wait_then_whoami', 'whoami'], 'tools/list: ' . implode(', ', $names));
 $check($text($alice->callTool('product_price', ['sku' => 'sku-1'])) === '1990', 'tools/call product_price = 1990');
 $resource = $bob->readResource('catalog://currency')->contents[0] ?? null;
 $check(isset($resource->text) && json_decode($resource->text, true) === ['currency' => 'BRL'], 'resources/read catalog://currency');
 for ($round = 0; $round < 5; ++$round) {
     $check($text($alice->callTool('whoami')) === 'alice' && $text($bob->callTool('whoami')) === 'bob', "interleaved whoami round {$round}");
 }
+$started = microtime(true);
+$waited = $text($alice->callTool('wait_then_whoami', ['ms' => 200]));
+$elapsed = microtime(true) - $started;
+$check($waited === 'alice' && $elapsed >= 0.2, sprintf('tools/call wait_then_whoami (delay() in the tool) = %s after %.0f ms', $waited, $elapsed * 1000));
 $alice->disconnect();
 $bob->disconnect();
+
+// Two tools that wait 300 ms each, sent together: on one PAM process they overlap.
+$open = static function (string $user) use ($base, $http): string {
+    $factory = new Factory();
+    $post = static fn (array $message, array $headers = []): ResponseInterface => $http->sendRequest(array_reduce(
+        array_keys($headers),
+        static fn (RequestInterface $request, string $name): RequestInterface => $request->withHeader($name, $headers[$name]),
+        $factory->createRequest('POST', $base . '/mcp')
+            ->withHeader('Content-Type', 'application/json')
+            ->withHeader('Accept', 'application/json, text/event-stream')
+            ->withHeader('Authorization', "Bearer token-{$user}")
+            ->withBody($factory->createStream(json_encode($message, JSON_THROW_ON_ERROR))),
+    ));
+    $session = $post(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => [
+        'protocolVersion' => '2025-06-18', 'capabilities' => new stdClass(), 'clientInfo' => ['name' => 'e2e', 'version' => '1.0.0'],
+    ]])->getHeaderLine('mcp-session-id');
+    $post(['jsonrpc' => '2.0', 'method' => 'notifications/initialized'], ['Mcp-Session-Id' => $session]);
+    return $session;
+};
+$multi = curl_multi_init();
+$handles = [];
+foreach (['alice', 'bob'] as $user) {
+    $handles[$user] = curl_init($base . '/mcp');
+    curl_setopt_array($handles[$user], [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 10,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json, text/event-stream', "Authorization: Bearer token-{$user}", 'Mcp-Session-Id: ' . $open($user)],
+        CURLOPT_POSTFIELDS => json_encode(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/call', 'params' => ['name' => 'wait_then_whoami', 'arguments' => ['ms' => 300]]], JSON_THROW_ON_ERROR),
+    ]);
+    curl_multi_add_handle($multi, $handles[$user]);
+}
+$started = microtime(true);
+do {
+    curl_multi_exec($multi, $running);
+    curl_multi_select($multi, 0.05);
+} while ($running > 0);
+$elapsed = microtime(true) - $started;
+foreach ($handles as $user => $handle) {
+    $check(str_contains((string) curl_multi_getcontent($handle), '"text":"' . $user . '"'), "concurrent wait_then_whoami answers {$user}");
+}
+$check($elapsed < 0.55, sprintf('two 300 ms waits overlap: %.0f ms', $elapsed * 1000));
 
 $builds = [];
 for ($i = 0; $i < 8; ++$i) {

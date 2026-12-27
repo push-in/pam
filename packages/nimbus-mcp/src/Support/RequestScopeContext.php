@@ -18,7 +18,8 @@ use Pam\Http\Response;
  * Nimbus container scopes belong to one fiber, and the SDK calls every tool, resource and
  * prompt handler inside a fiber of its own, where the request, the response and the
  * authenticated principal would be missing. The handler fiber starts a scope with the
- * caller's entries and ends it when the handler returns.
+ * caller's entries and ends it when the handler returns. The handler runs through the
+ * {@see PamFiberScheduler}, so it can wait on PAM's asynchronous I/O.
  *
  * @internal
  */
@@ -26,8 +27,10 @@ final readonly class RequestScopeContext implements FiberContextInterface
 {
     private const array ENTRIES = [Request::class, Response::class, Principal::class, AuthContext::class];
 
-    public function __construct(private Container $container)
-    {
+    public function __construct(
+        private Container $container,
+        private PamFiberScheduler $scheduler = new PamFiberScheduler(),
+    ) {
     }
 
     public function wrap(Closure $handler): Closure
@@ -41,7 +44,7 @@ final readonly class RequestScopeContext implements FiberContextInterface
         }
         $container = $this->container;
 
-        return static function () use ($handler, $entries, $container): mixed {
+        return $this->scheduler->wrap(static function () use ($handler, $entries, $container): mixed {
             if ($entries === [] || $container->diagnostics()['scopedEntries'] > 0) {
                 return $handler();
             }
@@ -51,6 +54,6 @@ final readonly class RequestScopeContext implements FiberContextInterface
             } finally {
                 $container->endScope();
             }
-        };
+        });
     }
 }
