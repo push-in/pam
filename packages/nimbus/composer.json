@@ -27,6 +27,7 @@
     },
     "suggest": {
         "dragonmantank/cron-expression": "Required by the scheduler (Nimbus\\Scheduling).",
+        "ext-fileinfo": "Media type of uploaded files read from their content (Nimbus\\Http\\UploadedFile::mediaType() and store()).",
         "fakerphp/faker": "Fake data in Nimbus\\Database\\Factory definitions.",
         "firebase/php-jwt": "JWT access tokens (Nimbus\\Auth\\JwtCodec: HS256/RS256/ES256, JWKS).",
         "league/flysystem": "Required by Nimbus\\Storage (StorageManager, Disk, local disks).",

@@ -243,6 +243,7 @@ final readonly class OrderController
 | `$request->all()`, `has()`, `filled()`, `only()` | `RequestData::all($request)`, `has()`, `filled()`, `only()` |
 | `$request->header('X-Y')` | `$request->getHeader('x-y', $default)`; `$request->headers()` |
 | `$request->bearerToken()` | `RequestData::bearerToken($request)` ou um `Authenticator` |
+| `$request->file('avatar')`, `hasFile()`, `$file->store('avatars')` | `RequestData::file($request, 'avatar')` (ou `FormData::file()`), `RequestData::hasFile()`, `$file->store($disk, 'avatars')` |
 | `$request->user()` | parâmetro `Principal $user` (só o identificador e as abilities; carregue a entidade pelo repositório) |
 | `$request->route('id')` | `$request->route('id')` ou parâmetro `string $id` |
 | `$request->method()`, `path()` | propriedades `$request->method` e `$request->path` |
@@ -1492,7 +1493,7 @@ No Laravel com PHP-FPM, cada requisição começa do zero. No Nimbus, o worker d
 
 - **Fachadas em geral** (`DB::`, `Auth::`, `Route::`, `Event::`, `Log::`): use injeção. Só `Http`, `Cache` e `Hash` têm classes estáticas.
 - **Validação**: mensagens traduzidas por regra, `exclude_*`, `prohibited*`, regras de arquivo, `after()` e `prepareForValidation()` do FormRequest.
-- **Request**: `merge()`, `user()`, `file()` e `UploadedFile` (`input()`, `all()`, `only()` e `bearerToken()` existem como `Nimbus\Http\RequestData`). O `multipart/form-data` só entrega os campos de texto; para arquivos, use upload direto com `$disk->temporaryUploadUrl()` ([Storage](./storage.md)).
+- **Request**: `merge()` e `user()` (`input()`, `all()`, `only()`, `bearerToken()`, `file()` e `hasFile()` existem como `Nimbus\Http\RequestData`). O `UploadedFile` do Nimbus não tem `getClientOriginalExtension()`, `move()` nem as regras de validação `file`/`image`/`mimes`: confira `mediaType()` e `size` e grave com `store()` ([Upload por formulário](./storage.md#upload-por-formulario)).
 - **Rotas**: helper `route('nome')` para gerar URL, prefixo de nome em grupo, aliases e grupos de middleware por nome, `Route::fallback()`, rotas `create`/`edit` no `resource()`, binding implícito sem `bindRoute()`.
 - **Middleware**: `terminate()` e trabalho depois do envio da resposta.
 - **Eloquent**: soft deletes, eventos e observers de model, `$fillable`/mass assignment (`firstOrCreate`, `updateOrCreate` e `createOrFirst` existem no `ArcanoManager`), `firstOrFail`, relações polimórficas no estilo `morphTo` com a mesma API, `chunk()`/`lazy()` com a mesma API, `withCount()`, casts customizados de model.
