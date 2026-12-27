@@ -3691,6 +3691,12 @@ void pam_php_end_http(const char *request_id, size_t request_id_length)
     /* A request can end inside the PHP call of another, whose changes these are not. */
     uint32_t outer = pam_proc_set_calls;
     pam_proc_set_calls = 0;
+    /* Held, so that a new value cannot take the address of the one compared with. */
+    zend_string *last_error = PG(last_error_message) != NULL ? zend_string_copy(PG(last_error_message)) : NULL;
+#if PHP_VERSION_ID >= 80400
+    zval last_http_headers;
+    ZVAL_COPY(&last_http_headers, &BG(last_http_headers));
+#endif
     pam_ini_end_request(request_id, request_id_length);
     /*
      * Releasing the request's handlers runs their destructors, which can
@@ -3705,6 +3711,29 @@ void pam_php_end_http(const char *request_id, size_t request_id_length)
             if ((again & (1u << state)) != 0 && zend_hash_index_find(pam_ini_owners, key) == NULL) {
                 pam_ini_restore_or_retry(key);
             }
+        }
+    }
+    /*
+     * The states no function marks: an error a released handler's destructor
+     * raised, or an http:// call it made (#1295), would stay for the next
+     * request. Restored unless a running request changed it too.
+     */
+    bool restore_last_error = PG(last_error_message) != last_error;
+#if PHP_VERSION_ID >= 80400
+    bool restore_http_headers = Z_TYPE(BG(last_http_headers)) != Z_TYPE(last_http_headers)
+        || (Z_TYPE(last_http_headers) == IS_ARRAY && Z_ARR(BG(last_http_headers)) != Z_ARR(last_http_headers));
+    zval_ptr_dtor(&last_http_headers);
+#else
+    bool restore_http_headers = false;
+#endif
+    if (last_error != NULL) {
+        zend_string_release(last_error);
+    }
+    zend_ulong unmarked[] = {PAM_STATE_PROC + PAM_PROC_LAST_ERROR, PAM_STATE_PROC + PAM_PROC_LAST_HTTP_HEADERS};
+    bool changed[] = {restore_last_error, restore_http_headers};
+    for (size_t index = 0; index < sizeof unmarked / sizeof unmarked[0]; index++) {
+        if (changed[index] && zend_hash_index_find(pam_ini_owners, unmarked[index]) == NULL) {
+            pam_ini_restore_or_retry(unmarked[index]);
         }
     }
     pam_proc_set_calls = outer;
