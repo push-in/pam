@@ -1,0 +1,8 @@
+{
+    "name": "xlsx",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Empty stand-in for SheetJS: @fast-crud/fast-crud depends on it only for its spreadsheet export, which vite.config.js leaves out of the build.",
+    "license": "Apache-2.0",
+    "main": "index.js"
+}

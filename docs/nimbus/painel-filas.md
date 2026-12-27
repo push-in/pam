@@ -47,6 +47,19 @@ No `mount()`, os middlewares passados rodam primeiro e depois vem a autenticaç�
 
 Como segunda barreira, os endpoints de escrita recusam um pedido que o navegador enviou de outra origem, mesmo sem o middleware de CSRF: o `Sec-Fetch-Site` tem de ser `same-origin` (ou `none`) e, sem ele, o `Origin` tem de bater com o `Host` do pedido. Pedidos sem nenhum dos dois (scripts, `curl`) e pedidos com token `Bearer` passam. Outros esquemas de `Authorization` (Basic, Digest, Negotiate) não passam, porque o navegador manda essas credenciais sozinho. Sirva o painel na mesma origem da página que o chama.
 
+## No painel de administração
+
+Com o `pushinbr/nimbus-admin`, o painel vira a ferramenta `queues` do admin, com tela pronta (contagens, barras por minuto, jobs por estado e, com `manageQueues`, repetir ou descartar falhos), sem `mount()`:
+
+```php
+use Nimbus\Admin\Admin;
+
+$panel = Admin::panel($app, '/admin', loginUrl: '/login');
+$dashboard->admin($panel);   // GET /admin/api/tools/queues, tela em /admin/tools/queues
+```
+
+As rotas ficam atrás do login, da ability `viewAdmin` e do CSRF do painel, e a ferramenta só aparece para quem tem `viewQueues`. A tela consulta a API a cada 5 s só enquanto a aba está visível e a tela aberta. Veja [Painel de administração](./admin.md#ferramentas-tool).
+
 ## Permissões
 
 | Habilidade | Libera |

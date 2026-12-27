@@ -18,7 +18,7 @@ pam composer require pushinbr/nimbus-full
 | Package | Contents |
 | --- | --- |
 | `pushinbr/nimbus` | The core: HTTP, routing, container, validation, auth, database, cache, jobs, events, mail and database notifications, sessions, storage, testing. |
-| `pushinbr/nimbus-admin` | Server-rendered admin panel over Arcano entities for Nimbus. |
+| `pushinbr/nimbus-admin` | Admin panel over Arcano entities for Nimbus: a JSON API and a pre-built Vue 3 app (no Node needed in the application). |
 | `pushinbr/nimbus-broadcasting` | Event broadcasting for Nimbus: PAM sockets, Pusher protocol (Pusher, Soketi, Reverb) and Redis drivers. |
 | `pushinbr/nimbus-notifications-push` | APNs and FCM push notification channel for Nimbus notifications. |
 | `pushinbr/nimbus-notifications-webhook` | Signed webhook notification channel for Nimbus notifications. |

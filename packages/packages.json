@@ -69,7 +69,7 @@
             "path": "packages/nimbus-admin",
             "repository": "nimbus-admin",
             "deploySecret": "NIMBUS_ADMIN_DEPLOY_KEY",
-            "description": "Server-rendered admin panel over Arcano entities for Nimbus."
+            "description": "Admin panel over Arcano entities for Nimbus: a JSON API and a pre-built Vue 3 app (no Node needed in the application)."
         },
         {
             "name": "pushinbr/nimbus-broadcasting",

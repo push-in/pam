@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nimbus\Admin;
 
 use Arcano\Database\Injection\Parameter;
+use Arcano\Database\Schema\AbstractColumn;
 use Arcano\ORM\Select;
 use Nimbus\Auth\Gate;
 use Nimbus\Container\Container;
@@ -13,26 +14,24 @@ use Nimbus\Http\FormData;
 use Nimbus\Http\HttpException;
 use Nimbus\Http\ProblemCode;
 use Nimbus\Pagination\Paginator;
-use Nimbus\Session\Session;
-use Nimbus\Validation\Input;
 use Nimbus\Validation\ValidationException;
 use Pam\Http\Request;
 use Pam\Http\Response;
 
 /**
- * @internal The admin routes. Field definitions and entity metadata are built once per
- * resource and worker.
+ * @internal The JSON API of the admin resources. Field definitions and entity metadata are
+ * built once per resource and worker.
  */
 final class AdminController
 {
-    private const string FLASH = '_admin.status';
-
     private const int MAX_BULK = 1000;
 
     private const int MAX_OPTIONS = 500;
 
-    /** @var array<string, string> */
-    private static array $assets = [];
+    private const int MAX_ID = 64;
+
+    /** Text fields that may be stored empty instead of null. */
+    private const array TEXTUAL = ['text', 'textarea', 'email', 'url', 'password'];
 
     /** @var array<class-string, EntityMetadata> */
     private array $metadata = [];
@@ -47,31 +46,64 @@ final class AdminController
     ) {
     }
 
-    public static function asset(string $file): string
+    /**
+     * The resource as `GET /api/meta` describes it, or null when the user may not list it.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function describe(string $slug, AdminResource $resource): ?array
     {
-        return self::$assets[$file] ??= (string) file_get_contents(dirname(__DIR__, 2) . '/resources/admin/' . basename($file));
-    }
-
-    /** Cache-busting version of the assets. */
-    public static function assetVersion(): string
-    {
-        return substr(hash('xxh3', self::asset('admin.css') . self::asset('admin.js')), 0, 10);
-    }
-
-    public function dashboard(Request $request, Response $response): Response
-    {
-        $cards = [];
-        foreach ($this->panel->resources() as $slug => $resource) {
-            if (!$this->allowed('viewAny', $resource->entity())) {
-                continue;
+        if (!$this->allowed('viewAny', $resource->entity())) {
+            return null;
+        }
+        $metadata = $this->metadata($resource);
+        $fields = [];
+        foreach ($this->fields($slug, $resource) as $field) {
+            if (!$field->onList && !$field->onForm && !$field->filterable) {
+                continue; // a hidden field is no business of the client
             }
-            $cards[] = [
-                'label' => $resource->label(),
-                'url' => $this->panel->url($slug),
-                'count' => $resource->query($this->arcano->select($resource->entity()), $request)->count(),
+            $fields[] = [
+                'name' => $field->name,
+                'label' => $field->label,
+                'type' => $field->type,
+                'required' => $field->required,
+                'nullable' => $field->nullable,
+                'readonly' => $field->readonly,
+                'maxLength' => $field->maxLength,
+                'help' => $field->help,
+                'options' => $field->type === 'select'
+                    ? array_map(static fn (int|string $value, string $label): array => ['value' => $value, 'label' => $label], array_keys($field->options), $field->options)
+                    : null,
+                'relation' => $field->type === 'belongsTo'
+                    ? ['resource' => $field->target === null ? null : $this->panel->slugFor($field->target)]
+                    : null,
+                'list' => $field->onList,
+                'form' => $field->onForm,
+                'sortable' => $field->sortable && $field->onList,
+                'filterable' => $field->filterable,
             ];
         }
-        return $this->page($response, 'dashboard', ['cards' => $cards, 'current' => null]);
+        [$sort, $direction] = $resource->defaultSort() ?? [$metadata->primaryKey, 'desc'];
+        $actions = [];
+        foreach ($resource->actions() as $name => $action) {
+            $actions[] = ['name' => $name, 'label' => $action->label, 'confirm' => $action->destructive];
+        }
+        return [
+            'slug' => $slug,
+            'label' => $resource->label(),
+            'singular' => $resource->singularLabel(),
+            'primaryKey' => $metadata->primaryKey,
+            'perPage' => self::perPage($resource->perPage()),
+            'searchable' => array_filter($this->fields($slug, $resource), static fn (AdminField $field): bool => $field->searchable) !== [],
+            'defaultSort' => ['field' => $sort !== '' ? $sort : $metadata->primaryKey, 'dir' => $direction],
+            'fields' => $fields,
+            'actions' => $actions,
+            'can' => [
+                'create' => $this->allowed('create', $resource->entity()),
+                'update' => $this->mayEver('update', $resource->entity()),
+                'delete' => $this->mayEver('delete', $resource->entity()),
+            ],
+        ];
     }
 
     public function index(Request $request, Response $response): Response
@@ -80,110 +112,63 @@ final class AdminController
         $this->authorize('viewAny', $resource->entity());
         $metadata = $this->metadata($resource);
         $fields = $this->fields($slug, $resource);
-        $listed = array_filter($fields, static fn (AdminField $field): bool => $field->onList);
         $query = $request->query();
 
         $select = $resource->query($this->arcano->select($resource->entity()), $request);
-        foreach ($listed as $field) {
-            if ($field->type === 'belongsTo') {
+        foreach ($fields as $field) {
+            if ($field->type === 'belongsTo' && $field->onList) {
                 $select->load($field->name);
             }
         }
         $search = is_string($query['q'] ?? null) ? trim(mb_substr($query['q'], 0, 200)) : '';
         $searchable = array_keys(array_filter($fields, static fn (AdminField $field): bool => $field->searchable));
         if ($search !== '' && $searchable !== []) {
-            $operator = $this->arcano->database()->getType() === 'Postgres' ? 'ILIKE' : 'LIKE';
-            $pattern = '%' . addcslashes($search, '%_') . '%';
-            $select->where(['@or' => array_map(static fn (string $name): array => [$name => [$operator => $pattern]], $searchable)]);
+            $this->search($select, $searchable, $search);
         }
 
-        $filters = [];
-        $active = is_array($query['f'] ?? null) ? $query['f'] : [];
-        foreach ($fields as $name => $field) {
-            if (!$field->filterable) {
+        $filters = is_array($query['filter'] ?? null) ? $query['filter'] : [];
+        foreach ($filters as $name => $value) {
+            $field = $fields[(string) $name] ?? null;
+            if ($field === null || !$field->filterable || !is_string($value) || $value === '' || strlen($value) > self::MAX_ID) {
                 continue;
             }
-            $options = match ($field->type) {
-                'boolean' => ['1' => $this->panel->text('yes'), '0' => $this->panel->text('no')],
-                'belongsTo' => $this->relationOptions($field, $request),
-                default => $field->options,
+            match ($field->type) {
+                'boolean' => $select->where($field->name, in_array($value, ['1', 'true'], true)),
+                // Only a row the field could offer: the filter is no way around the target's scope.
+                'belongsTo' => $field->target !== null && $this->relationSelect($request, $field)?->where($this->metadataOf($field->target)->primaryKey, $value)->count() > 0
+                    ? $select->where($metadata->innerKeys[$field->name] ?? $field->name . '_id', $value)
+                    : null,
+                default => array_key_exists($value, $field->options) ? $select->where($field->name, $value) : null,
             };
-            $value = $active[$name] ?? null;
-            $value = is_string($value) && array_key_exists($value, $options) ? $value : '';
-            if ($value !== '') {
-                match ($field->type) {
-                    'boolean' => $select->where($name, $value === '1'),
-                    'belongsTo' => $select->where($metadata->innerKeys[$name] ?? $name . '_id', $value),
-                    default => $select->where($name, $value),
-                };
-            }
-            $filters[] = ['name' => $name, 'label' => $field->label, 'options' => $options, 'value' => $value];
         }
 
         [$sort, $direction] = $resource->defaultSort() ?? [$metadata->primaryKey, 'desc'];
         $requested = is_string($query['sort'] ?? null) ? $query['sort'] : null;
-        if ($requested !== null && isset($listed[$requested]) && $listed[$requested]->sortable) {
+        if ($requested !== null && isset($fields[$requested]) && $fields[$requested]->sortable && $fields[$requested]->onList) {
             $sort = $requested;
             $direction = ($query['dir'] ?? 'asc') === 'desc' ? 'desc' : 'asc';
         }
         $select->orderBy($sort !== '' ? $sort : $metadata->primaryKey, strtoupper($direction));
 
-        $page = Paginator::paginate($select, $request, max(1, min(Paginator::MAX_PER_PAGE, $resource->perPage())));
-        $rows = [];
-        $canDelete = false;
-        foreach ($page->items as $entity) {
-            $id = $this->identifier($entity, $metadata);
-            $deletable = $this->allowed('delete', $entity);
-            $canDelete = $canDelete || $deletable;
-            $rows[] = [
-                'id' => $id,
-                'title' => $resource->title($entity),
-                'cells' => array_map(fn (AdminField $field): string => $this->display($field, $entity, $metadata), $listed),
-                'edit' => $this->allowed('update', $entity) ? $this->panel->url("{$slug}/" . rawurlencode($id) . '/edit') : null,
-                'delete' => $deletable ? $this->panel->url("{$slug}/" . rawurlencode($id)) : null,
-            ];
+        $perPage = self::perPage(self::integer($query['perPage'] ?? null) ?? $resource->perPage());
+        $page = max(1, self::integer($query['page'] ?? null) ?? 1);
+        $total = (clone $select)->count();
+        $items = [];
+        foreach ((clone $select)->limit($perPage)->offset(($page - 1) * $perPage)->fetchAll() as $entity) {
+            $items[] = $this->item($slug, $resource, $entity);
         }
-        $columns = [];
-        foreach ($listed as $name => $field) {
-            $sorted = $sort === $name ? $direction : null;
-            $columns[] = [
-                'label' => $field->label,
-                'type' => $field->type,
-                'sorted' => $sorted,
-                'url' => $field->sortable ? $this->link($request, ['sort' => $name, 'dir' => $sorted === 'asc' ? 'desc' : 'asc', 'page' => null]) : null,
-            ];
-        }
-        $actions = [];
-        foreach ($resource->actions() as $name => $action) {
-            $actions[$name] = $action->label;
-        }
-        if ($canDelete) {
-            $actions['delete'] = $this->panel->text('delete');
-        }
-
-        return $this->page($response, 'index', [
-            'current' => $slug,
-            'resource' => $resource,
-            'columns' => $columns,
-            'rows' => $rows,
-            'meta' => $page->meta,
-            'links' => $page->links,
-            'search' => $search,
-            'back' => ($back = http_build_query($query)) !== '' ? '?' . $back : '',
-            'searchable' => $searchable !== [],
-            'filters' => $filters,
-            'actions' => $actions,
-            'indexUrl' => $this->panel->url($slug),
-            'bulkUrl' => $this->panel->url("{$slug}/bulk"),
-            'createUrl' => $this->allowed('create', $resource->entity()) ? $this->panel->url("{$slug}/create") : null,
+        return $response->json([
+            'data' => $items,
+            'meta' => ['total' => $total, 'page' => $page, 'perPage' => $perPage, 'lastPage' => max(1, (int) ceil($total / $perPage))],
         ]);
     }
 
-    public function create(Request $request, Response $response): Response
+    public function show(Request $request, Response $response): Response
     {
         [$slug, $resource] = $this->resource($request);
-        $this->authorize('create', $resource->entity());
-        return $this->form($request, $response, $slug, $resource, null);
+        $entity = $this->find($request, $resource);
+        $this->authorize('viewAny', $resource->entity());
+        return $response->json(['data' => $this->item($slug, $resource, $entity)]);
     }
 
     public function store(Request $request, Response $response): Response
@@ -191,20 +176,8 @@ final class AdminController
         [$slug, $resource] = $this->resource($request);
         $this->authorize('create', $resource->entity());
         $entity = $this->newEntity($resource->entity());
-        $invalid = $this->save($request, $response, $slug, $resource, $entity, true);
-        if ($invalid !== null) {
-            return $invalid;
-        }
-        $this->flash($this->panel->text('created', ['title' => $resource->title($entity)]));
-        return $this->redirect($response, $this->panel->url($slug));
-    }
-
-    public function edit(Request $request, Response $response): Response
-    {
-        [$slug, $resource] = $this->resource($request);
-        $entity = $this->find($request, $resource);
-        $this->authorize('update', $entity);
-        return $this->form($request, $response, $slug, $resource, $entity);
+        $this->save($request, $slug, $resource, $entity, true, false);
+        return $response->json(['data' => $this->item($slug, $resource, $entity)], 201);
     }
 
     public function update(Request $request, Response $response): Response
@@ -212,42 +185,37 @@ final class AdminController
         [$slug, $resource] = $this->resource($request);
         $entity = $this->find($request, $resource);
         $this->authorize('update', $entity);
-        $invalid = $this->save($request, $response, $slug, $resource, $entity, false);
-        if ($invalid !== null) {
-            return $invalid;
-        }
-        $this->flash($this->panel->text('updated', ['title' => $resource->title($entity)]));
-        return $this->redirect($response, $this->panel->url($slug));
+        $this->save($request, $slug, $resource, $entity, false, $request->method === 'PATCH');
+        return $response->json(['data' => $this->item($slug, $resource, $entity)]);
     }
 
     public function destroy(Request $request, Response $response): Response
     {
-        [$slug, $resource] = $this->resource($request);
+        [, $resource] = $this->resource($request);
         $entity = $this->find($request, $resource);
         $this->authorize('delete', $entity);
-        $title = $resource->title($entity);
         $this->arcano->entityManager()->delete($entity)->run();
-        $this->flash($this->panel->text('deleted', ['title' => $title]));
-        return $this->redirect($response, $this->panel->url($slug));
+        return $response->status(204)->send(null);
     }
 
     public function bulk(Request $request, Response $response): Response
     {
-        [$slug, $resource] = $this->resource($request);
-        $form = FormData::parse($request);
-        $name = is_string($form['action'] ?? null) ? $form['action'] : '';
+        [, $resource] = $this->resource($request);
+        $input = FormData::parse($request);
+        $name = is_string($input['action'] ?? null) ? $input['action'] : '';
         $actions = $resource->actions();
         if ($name !== 'delete' && !isset($actions[$name])) {
             throw new HttpException(404, ProblemCode::NotFound, 'Unknown admin action.');
         }
-        $ids = array_values(array_unique(array_filter(
-            is_array($form['ids'] ?? null) ? $form['ids'] : [],
-            static fn (mixed $id): bool => is_string($id) && $id !== '' && strlen($id) <= 64,
+        $ids = array_values(array_unique(array_map(
+            static fn (int|string $id): string => (string) $id,
+            array_filter(
+                is_array($input['ids'] ?? null) ? $input['ids'] : [],
+                static fn (mixed $id): bool => (is_string($id) && $id !== '' && strlen($id) <= self::MAX_ID) || is_int($id),
+            ),
         )));
-        $back = $this->panel->url($slug) . (is_string($form['_back'] ?? null) && str_starts_with($form['_back'], '?') ? $form['_back'] : '');
         if ($ids === []) {
-            $this->flash($this->panel->text('nothing_selected'));
-            return $this->redirect($response, $back);
+            throw new ValidationException(['ids' => [$this->panel->text('nothing_selected')]]);
         }
         if (count($ids) > self::MAX_BULK) {
             throw new ValidationException(['ids' => ['Too many records selected.']]);
@@ -271,77 +239,113 @@ final class AdminController
             $message = ($actions[$name]->handler)($entities, $this->arcano)
                 ?? $this->panel->text('bulk_done', ['count' => count($entities)]);
         }
-        $this->flash($message);
-        return $this->redirect($response, $back);
+        return $response->json(['message' => $message, 'count' => count($entities)]);
     }
 
-    private function form(Request $request, Response $response, string $slug, AdminResource $resource, ?object $entity): Response
+    /**
+     * Choices of a `belongsTo` (or `select`) field, filtered by `q` over the target's searchable
+     * fields. With `record`, the id of a record of this resource the user may update, the
+     * choices keep the row that record points to, even outside the target's scope.
+     */
+    public function options(Request $request, Response $response): Response
+    {
+        [$slug, $resource] = $this->resource($request);
+        $this->authorize('viewAny', $resource->entity());
+        $field = $this->fields($slug, $resource)[(string) $request->route('field')] ?? null;
+        if ($field === null || !in_array($field->type, ['belongsTo', 'select'], true) || (!$field->onForm && !$field->filterable)) {
+            throw new HttpException(404, ProblemCode::NotFound, 'Unknown admin field.');
+        }
+        $q = $request->query()['q'] ?? null;
+        $search = is_string($q) ? trim(mb_substr($q, 0, 200)) : '';
+        $options = [];
+        if ($field->type === 'select') {
+            foreach ($field->options as $value => $label) {
+                if ($search === '' || mb_stripos($label, $search) !== false) {
+                    $options[] = ['value' => $value, 'label' => $label];
+                }
+            }
+            return $response->json(['data' => $options]);
+        }
+        $record = $request->query()['record'] ?? null;
+        $entity = is_string($record) && $record !== '' ? $this->findById($request, $resource, $record) : null;
+        if ($entity !== null && !$this->allowed('update', $entity)) {
+            $entity = null;
+        }
+        foreach ($this->relationOptions($request, $field, $search, $entity) as $value => $label) {
+            $options[] = ['value' => (string) $value, 'label' => $label];
+        }
+        return $response->json(['data' => $options]);
+    }
+
+    /**
+     * Whether the ability is granted; resources without a policy or Gate rule only need `viewAdmin`.
+     *
+     * @param object|class-string $subject
+     */
+    public function allowed(string $ability, object|string $subject): bool
+    {
+        $gate = $this->container->get(Gate::class);
+        if (!$gate instanceof Gate) {
+            return false;
+        }
+        if ($gate->policyFor($subject) === null && !$gate->has($ability)) {
+            return true;
+        }
+        return $gate->check($gate->principal(), $ability, [$subject]);
+    }
+
+    /** @return array{id: string, title: string, values: array<string, mixed>, display: array<string, string>, can: array{update: bool, delete: bool}} */
+    private function item(string $slug, AdminResource $resource, object $entity): array
     {
         $metadata = $this->metadata($resource);
-        $session = $this->session();
-        $errors = $session->errors();
-        $old = $session->old();
-        $old = is_array($old) && $old !== [] ? $old : null;
-        $inputs = [];
+        $values = [];
+        $display = [];
+        $update = $this->allowed('update', $entity);
         foreach ($this->fields($slug, $resource) as $name => $field) {
-            if (!$field->onForm || ($entity === null && $field->readonly)) {
-                continue;
+            // A field only the form shows is for who may open the form: the list and the
+            // record (viewAny) carry it only when the user may update the record.
+            if ($field->type !== 'password' && ($field->onList || ($field->onForm && $update))) {
+                $values[$name] = $this->value($field, $entity, $metadata);
             }
-            $value = $old !== null && !$field->readonly
-                ? self::scalar($old[$name] ?? null)
-                : ($entity === null ? '' : $this->formValue($field, $entity, $metadata));
-            $inputs[] = [
-                'field' => $field,
-                'id' => 'field-' . $name,
-                'value' => $value,
-                'options' => $field->type === 'belongsTo' ? $this->relationOptions($field, $request, $entity) : $field->options,
-                'error' => $errors->first($name),
-            ];
+            if ($field->onList && $field->type !== 'password') {
+                $display[$name] = $this->display($field, $entity, $metadata);
+            }
         }
-        $id = $entity === null ? null : $this->identifier($entity, $metadata);
-        return $this->page($response, 'form', [
-            'current' => $slug,
-            'resource' => $resource,
-            'heading' => $entity === null
-                ? $this->panel->text('new', ['resource' => $resource->singularLabel()])
-                : $this->panel->text('edit', ['title' => $resource->title($entity)]),
-            'inputs' => $inputs,
-            'hasErrors' => $errors->any(),
-            'action' => $id === null ? $this->panel->url($slug) : $this->panel->url("{$slug}/" . rawurlencode($id)),
-            'method' => $id === null ? null : 'PUT',
-            'indexUrl' => $this->panel->url($slug),
-            'deleteUrl' => $entity !== null && $this->allowed('delete', $entity) ? $this->panel->url("{$slug}/" . rawurlencode((string) $id)) : null,
-            'title' => $entity === null ? '' : $resource->title($entity),
-        ]);
+        return [
+            'id' => $this->identifier($entity, $metadata),
+            'title' => $resource->title($entity),
+            'values' => $values,
+            'display' => $display,
+            'can' => ['update' => $update, 'delete' => $this->allowed('delete', $entity)],
+        ];
     }
 
-    /** Writes and persists the form; on invalid input, returns the redirect back to the form. */
-    private function save(Request $request, Response $response, string $slug, AdminResource $resource, object $entity, bool $creating): ?Response
+    /** Validates and writes the input, then persists; throws ValidationException (422) on invalid input. */
+    private function save(Request $request, string $slug, AdminResource $resource, object $entity, bool $creating, bool $partial): void
     {
-        $form = FormData::parse($request);
+        $input = FormData::parse($request);
         $metadata = $this->metadata($resource);
         // fields() leaves credentials out already; the write checks again, so no later change
         // to the field list can make one writable.
         $fields = array_filter(
             $this->fields($slug, $resource),
-            static fn (AdminField $field): bool => $field->onForm && !$field->readonly && !$metadata->secret($field->name),
+            static fn (AdminField $field): bool => $field->onForm && !$field->readonly && $field->type !== 'id' && !$metadata->secret($field->name),
         );
+        if ($partial) {
+            $fields = array_intersect_key($fields, $input);
+        }
         $errors = [];
         $values = [];
-        $input = $resource->input();
-        if ($input !== null) {
-            try {
-                $validated = $input::from(array_intersect_key($form, $fields));
-            } catch (ValidationException $invalid) {
-                return $this->invalid($response, $slug, $entity, $metadata, $invalid->errors, $form);
-            }
+        $class = $resource->input();
+        if ($class !== null) {
+            $validated = $class::from(array_intersect_key($input, $fields));
             foreach ($fields as $name => $field) {
                 if (property_exists($validated, $name)) {
                     $value = (new \ReflectionProperty($validated, $name))->getValue($validated);
                     $values[$name] = match (true) {
                         $field->type === 'belongsTo' => $this->cast($request, $field, $value, $errors, $entity, $metadata),
                         // An Input reads a day at midnight of the application zone and keeps a
-                        // time of day as text: store them as the form does.
+                        // time of day as text: store them as the API does.
                         $field->type === 'date' && $value instanceof \DateTimeInterface => $this->dayOrTime($field, $value->format('Y-m-d'), $entity, $metadata),
                         $field->type === 'time' && is_string($value) && self::holdsDates($entity, $name) => $this->dayOrTime($field, $value, $entity, $metadata)
                             ?? $this->reject($errors, $field),
@@ -351,34 +355,21 @@ final class AdminController
             }
         } else {
             foreach ($fields as $name => $field) {
-                $raw = $form[$name] ?? null;
+                $raw = $input[$name] ?? null;
                 if ($field->type === 'password' && !$creating && (!is_string($raw) || trim($raw) === '')) {
-                    continue; // a password input is rendered empty: left blank, it keeps the value
+                    continue; // a password is never sent to the client: left blank, it keeps the value
                 }
                 $values[$name] = $this->cast($request, $field, $raw, $errors, $entity, $metadata);
             }
         }
         if ($errors !== []) {
-            return $this->invalid($response, $slug, $entity, $metadata, $errors, $form);
+            throw new ValidationException($errors);
         }
         foreach ($values as $name => $value) {
             self::write($entity, $name, $value);
         }
         $resource->saving($entity, $creating);
         $this->arcano->entityManager()->persist($entity)->run();
-        return null;
-    }
-
-    /**
-     * @param array<string, list<string>> $errors
-     * @param array<array-key, mixed> $form
-     */
-    private function invalid(Response $response, string $slug, object $entity, EntityMetadata $metadata, array $errors, array $form): Response
-    {
-        $this->session()->flashErrors($errors)->flashInput($form);
-        $id = $this->identifier($entity, $metadata);
-        $url = $id === '' ? $this->panel->url("{$slug}/create") : $this->panel->url("{$slug}/" . rawurlencode($id) . '/edit');
-        return $this->redirect($response, $url);
     }
 
     /** @param array<string, list<string>> $errors */
@@ -393,16 +384,41 @@ final class AdminController
         if ($field->type === 'boolean') {
             return in_array($raw, ['1', 'on', 'true', true, 1], true);
         }
+        if ($field->type === 'json' && (is_array($raw) || is_bool($raw))) {
+            // Decoded JSON from the client: kept when the property can hold it, sent back as text
+            // to a property that only takes a string (a json column read as text).
+            return match (true) {
+                self::holds($entity, $name, $raw) => $raw,
+                self::holds($entity, $name, '') => json_encode($raw, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+                default => $fail('invalid'),
+            };
+        }
         if (is_int($raw) || is_float($raw)) {
             $raw = (string) $raw;
         }
-        if (!is_string($raw) || trim($raw) === '') {
-            if ($field->required || (!$field->nullable && !in_array($field->type, ['text', 'textarea', 'email', 'url', 'password'], true))) {
+        if ($raw !== null && !is_string($raw)) {
+            return $fail('invalid'); // a list or an object where the field takes one value
+        }
+        if ($raw === null || trim($raw) === '') {
+            $default = !$field->required && !$field->nullable ? $metadata->defaultOf($name) : null;
+            if ($default !== null && !in_array($field->type, self::TEXTUAL, true)) {
+                // Left blank, a field the form shows as optional takes its default (a price
+                // column `NOT NULL DEFAULT 0`), as a new record would, instead of failing.
+                [$value, $input] = $default;
+                if ($input !== null && strcasecmp($input, AbstractColumn::DATETIME_NOW) === 0 && in_array($field->type, ['date', 'datetime', 'time'], true)) {
+                    // A column that defaults to the time of the insert: now, in the field's zone,
+                    // written the way the field reads typed input.
+                    $input = (new \DateTimeImmutable('now', $this->zone($field, $metadata)))
+                        ->format(match ($field->type) { 'date' => 'Y-m-d', 'time' => 'H:i:s', default => 'Y-m-d H:i:s' });
+                }
+                return $input !== null ? $this->cast($request, $field, $input, $errors, $entity, $metadata) : $value;
+            }
+            if ($field->required || (!$field->nullable && !in_array($field->type, self::TEXTUAL, true))) {
                 return $fail('required');
             }
             return $field->nullable ? null : '';
         }
-        if (in_array($field->type, ['text', 'email', 'url', 'textarea', 'password'], true)) {
+        if (in_array($field->type, self::TEXTUAL, true)) {
             $raw = str_replace("\r\n", "\n", $field->type === 'textarea' ? $raw : trim($raw));
         } else {
             $raw = trim($raw);
@@ -414,8 +430,10 @@ final class AdminController
             'email' => filter_var($raw, FILTER_VALIDATE_EMAIL) !== false ? $raw : $fail('invalid'),
             'url' => filter_var($raw, FILTER_VALIDATE_URL) !== false && preg_match('#^https?://#i', $raw) === 1 ? $raw : $fail('invalid'),
             'date', 'time' => $this->dayOrTime($field, $raw, $entity, $metadata) ?? $fail('invalid'),
-            'datetime' => self::date(strlen($raw) === 19 ? 'Y-m-d\TH:i:s' : 'Y-m-d\TH:i', $raw, $this->zone($field, $metadata))
-                ?? $fail('invalid'),
+            'datetime' => self::date(match (strlen($raw)) {
+                19 => str_contains($raw, 'T') ? 'Y-m-d\TH:i:s' : 'Y-m-d H:i:s',
+                default => 'Y-m-d\TH:i',
+            }, $raw, $this->zone($field, $metadata)) ?? $fail('invalid'),
             // Valid JSON either way. A property typed to take a string and not an array (a json
             // column read as text) gets the text as typed, so `"dark"` and `null` stay JSON;
             // otherwise decoded when the property can hold it; anything else is a validation
@@ -454,24 +472,25 @@ final class AdminController
      */
     private function related(Request $request, AdminField $field, string $id, object $entity): ?object
     {
-        $current = $this->currentRelated($field, $entity);
-        if ($current !== null && $field->target !== null && $this->identifier($current, $this->metadataOf($field->target)) === $id) {
-            return $current;
-        }
-        $select = $this->relationSelect($request, $field);
-        if ($select === null || $field->target === null) {
+        if ($field->target === null || strlen($id) > self::MAX_ID) {
             return null;
         }
-        return $select->where($this->metadataOf($field->target)->primaryKey, $id)->fetchOne();
+        $metadata = $this->metadataOf($field->target);
+        $current = $this->currentRelated($field, $entity);
+        if ($current !== null && $this->identifier($current, $metadata) === $id) {
+            return $current;
+        }
+        return $this->relationSelect($request, $field)?->where($metadata->primaryKey, $id)->fetchOne();
     }
 
     /**
-     * The options of a belongsTo field: the target rows the user may list, through the target
-     * resource's query() and its viewAny ability, plus the record the edited one points to.
+     * The choices of a belongsTo field: the target rows the user may list, through the target
+     * resource's query() and its viewAny ability, filtered by the target's searchable fields,
+     * plus the record the edited one points to.
      *
      * @return array<string, string>
      */
-    private function relationOptions(AdminField $field, Request $request, ?object $entity = null): array
+    private function relationOptions(Request $request, AdminField $field, string $search, ?object $entity): array
     {
         if ($field->target === null) {
             return [];
@@ -480,13 +499,26 @@ final class AdminController
         $metadata = $this->metadataOf($field->target);
         $options = [];
         $select = $this->relationSelect($request, $field);
+        if ($select !== null && $search !== '') {
+            $searchable = [];
+            foreach ($this->fields($this->panel->slugFor($field->target) ?? "\0" . $field->target, $target) as $candidate) {
+                if ($candidate->searchable) {
+                    $searchable[] = $candidate->name;
+                }
+            }
+            if ($searchable === []) {
+                $select = null;
+            } else {
+                $this->search($select, $searchable, $search);
+            }
+        }
         if ($select !== null) {
             foreach ($select->orderBy($metadata->primaryKey)->limit(self::MAX_OPTIONS)->fetchAll() as $option) {
                 $options[$this->identifier($option, $metadata)] = $target->title($option);
             }
         }
         $current = $entity === null ? null : $this->currentRelated($field, $entity);
-        if ($current !== null) {
+        if ($current !== null && ($search === '' || mb_stripos($target->title($current), $search) !== false)) {
             $options[$this->identifier($current, $metadata)] ??= $target->title($current);
         }
         return $options;
@@ -513,6 +545,34 @@ final class AdminController
         return is_object($value) && $field->target !== null && $value instanceof $field->target ? $value : null;
     }
 
+    /**
+     * @template T of object
+     * @param Select<T> $select
+     * @param list<string> $columns
+     */
+    private function search(Select $select, array $columns, string $search): void
+    {
+        $operator = $this->arcano->database()->getType() === 'Postgres' ? 'ILIKE' : 'LIKE';
+        $pattern = '%' . addcslashes($search, '%_\\') . '%';
+        $select->where(['@or' => array_map(static fn (string $name): array => [$name => [$operator => $pattern]], $columns)]);
+    }
+
+    /** The JSON value a form edits: ids for relations, `Y-m-d`/`Y-m-d\TH:i:s`/`H:i` for dates, enum values. */
+    private function value(AdminField $field, object $entity, EntityMetadata $metadata): mixed
+    {
+        $value = self::read($entity, $field->name);
+        return match (true) {
+            $value === null => null,
+            $field->type === 'belongsTo' && is_object($value) => $this->identifier($value, $this->metadataOf($field->target ?? $value::class)),
+            $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, true),
+            $value instanceof \BackedEnum => $value->value,
+            is_scalar($value), is_array($value) => $value,
+            $value instanceof \JsonSerializable => $value->jsonSerialize(),
+            $value instanceof \Stringable => (string) $value,
+            default => null,
+        };
+    }
+
     private function display(AdminField $field, object $entity, EntityMetadata $metadata): string
     {
         $value = self::read($entity, $field->name);
@@ -534,27 +594,12 @@ final class AdminController
         };
     }
 
-    private function formValue(AdminField $field, object $entity, EntityMetadata $metadata): string
-    {
-        $value = self::read($entity, $field->name);
-        return match (true) {
-            $value === null => '',
-            $field->type === 'belongsTo' && is_object($value) => $this->identifier($value, $this->metadataOf($field->target ?? $value::class)),
-            is_bool($value) => $value ? '1' : '0',
-            $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, true),
-            $value instanceof \BackedEnum => (string) $value->value,
-            is_scalar($value) => (string) $value,
-            $value instanceof \Stringable => (string) $value,
-            default => (string) json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-        };
-    }
-
     /**
      * The zone a date or time field is shown and read in, the same both ways. A datetime is an
-     * instant: the list and the form show it in the zone of the application
-     * (`date_default_timezone_get()`), and the form value is read back in that zone. A date and
-     * a time of day are calendar values: they stay in the zone of the database connection, the
-     * one Arcano reads and writes them in, so the stored day never moves.
+     * instant: the API shows it in the zone of the application (`date_default_timezone_get()`)
+     * and reads a value without an offset in that zone. A date and a time of day are calendar
+     * values: they stay in the zone of the database connection, the one Arcano reads and writes
+     * them in, so the stored day never moves.
      */
     private function zone(AdminField $field, EntityMetadata $metadata): \DateTimeZone
     {
@@ -563,7 +608,7 @@ final class AdminController
             : new \DateTimeZone(date_default_timezone_get());
     }
 
-    /** A date or time as the list shows it, or as the value of its form input. */
+    /** A date or time as the list shows it, or as the value the form edits. */
     private function dateText(AdminField $field, \DateTimeInterface $value, EntityMetadata $metadata, bool $input): string
     {
         $value = \DateTimeImmutable::createFromInterface($value)->setTimezone($this->zone($field, $metadata));
@@ -572,7 +617,7 @@ final class AdminController
             'time' => 'H:i',
             default => $input ? 'Y-m-d\TH:i' : 'Y-m-d H:i',
         };
-        // The input keeps the seconds when there are any, so saving the form does not drop them.
+        // The edited value keeps the seconds when there are any, so saving does not drop them.
         if ($input && $field->type !== 'date' && $value->format('s') !== '00') {
             $format .= ':s';
         }
@@ -580,11 +625,11 @@ final class AdminController
     }
 
     /**
-     * A day or a time of day typed in the form, as the entity stores it; null when the text is
+     * A day or a time of day sent by the client, as the entity stores it; null when the text is
      * not one. A day is midnight of the connection zone. A time of day stays text, unless the
      * property holds dates (Arcano reads `time` columns as DateTimeImmutable): then it is that
      * time in the connection zone, on the day the property already has (1970-01-01 for a new
-     * value), so an untouched form writes back the same value.
+     * value), so an untouched record writes back the same value.
      */
     private function dayOrTime(AdminField $field, string $text, object $entity, EntityMetadata $metadata): \DateTimeImmutable|string|null
     {
@@ -624,20 +669,24 @@ final class AdminController
 
     private function find(Request $request, AdminResource $resource): object
     {
-        $id = (string) $request->route('id');
-        $metadata = $this->metadata($resource);
-        if ($id === '' || strlen($id) > 64) {
-            throw new HttpException(404, ProblemCode::NotFound, 'Record not found.');
+        return $this->findById($request, $resource, (string) $request->route('id'))
+            ?? throw new HttpException(404, ProblemCode::NotFound, 'Record not found.');
+    }
+
+    /** A record within the resource's query(), with the record each belongsTo field points to. */
+    private function findById(Request $request, AdminResource $resource, string $id): ?object
+    {
+        if ($id === '' || strlen($id) > self::MAX_ID) {
+            return null;
         }
+        $metadata = $this->metadata($resource);
         $select = $resource->query($this->arcano->select($resource->entity()), $request)->where($metadata->primaryKey, $id);
-        // The form shows and keeps the record each belongsTo field points to.
         foreach ($metadata->fields as $name => $field) {
             if ($field->type === 'belongsTo') {
                 $select->load($name);
             }
         }
-        $entity = $select->fetchOne();
-        return $entity ?? throw new HttpException(404, ProblemCode::NotFound, 'Record not found.');
+        return $select->fetchOne();
     }
 
     /** @return array<string, AdminField> */
@@ -651,8 +700,8 @@ final class AdminController
             $defaults = array_map(static fn (AdminField $field): AdminField => clone $field, $metadata->fields);
             $fields = [];
             foreach ($resource->fields($defaults) as $field) {
-                // Credentials stay out of the list, search, filters, sorting and form, and are
-                // never written, whatever the resource changed, now or later: they are not
+                // Credentials stay out of the list, search, filters, sorting, form and JSON, and
+                // are never written, whatever the resource changed, now or later: they are not
                 // panel fields at all.
                 if ($metadata->secret($field->name)) {
                     continue;
@@ -681,20 +730,28 @@ final class AdminController
     }
 
     /**
-     * Whether the ability is granted; resources without a policy or Gate rule only need `viewAdmin`.
+     * Whether some record may get the ability: rules that need the record itself (a policy
+     * method or a Gate closure with a second required parameter) are decided per record.
      *
-     * @param object|class-string $subject
+     * @param class-string $class
      */
-    private function allowed(string $ability, object|string $subject): bool
+    private function mayEver(string $ability, string $class): bool
     {
         $gate = $this->container->get(Gate::class);
         if (!$gate instanceof Gate) {
             return false;
         }
-        if ($gate->policyFor($subject) === null && !$gate->has($ability)) {
+        $policy = $gate->policyFor($class);
+        $method = lcfirst(str_replace(['-', '_', ' '], '', ucwords($ability, '-_ ')));
+        if ($policy !== null && method_exists($policy, $method)) {
+            if ((new \ReflectionMethod($policy, $method))->getNumberOfRequiredParameters() > 1) {
+                return true;
+            }
+        } elseif ($policy === null && $gate->has($ability)) {
+            // A Gate closure may type its subject as the entity; the record decides.
             return true;
         }
-        return $gate->check($gate->principal(), $ability, [$subject]);
+        return $this->allowed($ability, $class);
     }
 
     /** @param object|class-string $subject */
@@ -705,48 +762,6 @@ final class AdminController
         }
     }
 
-    /** @param array<string, mixed> $data */
-    private function page(Response $response, string $view, array $data): Response
-    {
-        $navigation = [];
-        foreach ($this->panel->resources() as $slug => $resource) {
-            if ($this->allowed('viewAny', $resource->entity())) {
-                $navigation[] = ['slug' => $slug, 'label' => $resource->label(), 'url' => $this->panel->url($slug)];
-            }
-        }
-        $flash = $this->session()->get(self::FLASH);
-        $html = $this->panel->views()->render($view, $data + [
-            'admin' => $this->panel,
-            't' => $this->panel->text(...),
-            'navigation' => $navigation,
-            'flash' => is_string($flash) ? $flash : null,
-        ]);
-        return $response->header('content-type', 'text/html; charset=utf-8')->send($html);
-    }
-
-    private function redirect(Response $response, string $location): Response
-    {
-        return $response->status(303)->header('location', $location)->send(null);
-    }
-
-    private function flash(string $message): void
-    {
-        $this->session()->flash(self::FLASH, $message);
-    }
-
-    private function session(): Session
-    {
-        $session = $this->container->scopedValue(Session::class);
-        return $session instanceof Session ? $session : throw new \LogicException('The admin panel requires a session.');
-    }
-
-    /** @param array<string, string|null> $replace */
-    private function link(Request $request, array $replace): string
-    {
-        $query = array_filter(array_replace($request->query(), $replace), static fn (mixed $value): bool => $value !== null && $value !== '');
-        return $request->path . ($query === [] ? '' : '?' . http_build_query($query));
-    }
-
     /** @param class-string $class */
     private function newEntity(string $class): object
     {
@@ -755,6 +770,16 @@ final class AdminController
         return $constructor === null || $constructor->getNumberOfRequiredParameters() === 0
             ? $reflection->newInstance()
             : $reflection->newInstanceWithoutConstructor();
+    }
+
+    private static function perPage(int $perPage): int
+    {
+        return max(1, min(Paginator::MAX_PER_PAGE, $perPage));
+    }
+
+    private static function integer(mixed $value): ?int
+    {
+        return is_string($value) && preg_match('/^\d{1,9}$/', $value) === 1 ? (int) $value : (is_int($value) ? $value : null);
     }
 
     private static function read(object $entity, string $property): mixed
