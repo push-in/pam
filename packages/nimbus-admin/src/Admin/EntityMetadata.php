@@ -48,6 +48,31 @@ final readonly class EntityMetadata
         return EntityFields::isSecretField($field, $this->columns);
     }
 
+    /**
+     * What a blank value of a property that is neither nullable nor required stands for: the
+     * property's own default (what a new entity holds), else the scalar default of its
+     * `#[Column]`, as written in the attribute. Null when it has neither.
+     *
+     * @return array{value: mixed}|array{input: string}|null The property's default as a value, or
+     *         the column's as text, to be read like typed input.
+     */
+    public function defaultOf(string $property): ?array
+    {
+        if (!property_exists($this->class, $property)) {
+            return null;
+        }
+        $reflection = new \ReflectionProperty($this->class, $property);
+        if ($reflection->hasType() && $reflection->hasDefaultValue() && $reflection->getDefaultValue() !== null) {
+            return ['value' => $reflection->getDefaultValue()];
+        }
+        $column = ($reflection->getAttributes(Column::class)[0] ?? null)?->newInstance();
+        $default = $column?->hasDefault() === true ? $column->getDefault() : null;
+        if ($default === true || $default === false) {
+            $default = (int) $default;
+        }
+        return is_scalar($default) && trim((string) $default) !== '' ? ['input' => (string) $default] : null;
+    }
+
     /** @param class-string $class */
     public static function of(SchemaInterface $schema, string $class): self
     {

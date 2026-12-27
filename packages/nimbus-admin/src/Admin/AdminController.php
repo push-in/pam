@@ -396,6 +396,12 @@ final class AdminController
             return $fail('invalid'); // a list or an object where the field takes one value
         }
         if ($raw === null || trim($raw) === '') {
+            $default = !$field->required && !$field->nullable ? $metadata->defaultOf($name) : null;
+            if ($default !== null && !in_array($field->type, self::TEXTUAL, true)) {
+                // Left blank, a field the form shows as optional takes its default (a price
+                // column `NOT NULL DEFAULT 0`), as a new record would, instead of failing.
+                return isset($default['input']) ? $this->cast($request, $field, $default['input'], $errors, $entity, $metadata) : $default['value'];
+            }
             if ($field->required || (!$field->nullable && !in_array($field->type, self::TEXTUAL, true))) {
                 return $fail('required');
             }

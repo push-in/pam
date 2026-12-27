@@ -44,6 +44,13 @@
   token is in `GET {prefix}/api/meta`, `csrf.token`). The PHP configuration API
   (`AdminPanel::resource()`, `AdminResource`, `AdminField`, `AdminAction`) is unchanged.
 
+### Fixed
+
+- A `NOT NULL` column with a `default` (`#[Column(type: 'integer', default: 0)]`) left blank
+  takes its default, on create and on update: the property's default, or the column's when the
+  property has none. The meta and the form already showed it as optional, but the save failed
+  with "The Price field is required." for a number, date or select column.
+
 ### Deprecated
 
 - The `$views` argument of `Admin::panel()` (and of the `AdminPanel` constructor) is ignored
