@@ -22,6 +22,12 @@ $environment = static function (string $name, string $default): string {
 
     return $value === false || $value === '' ? $default : $value;
 };
+// Unset or empty is null; "0" (CPU 0) is a cpuset like any other.
+$optional = static function (string $name): ?string {
+    $value = getenv($name);
+
+    return $value === false || $value === '' ? null : $value;
+};
 $sourceCommit = $environment(
     'PAM_BENCH_SOURCE_COMMIT',
     $environment('GITHUB_SHA', $command('git -C '.escapeshellarg($root).' rev-parse HEAD')),
@@ -78,9 +84,9 @@ $metadata = [
         'rounds' => (int) $environment('PAM_BENCH_ROUNDS', '3'),
         'cooldown_seconds' => (float) $environment('PAM_BENCH_COOLDOWN', '2'),
         'scenario_order' => 'round-rotated with per-scenario warmup',
-        'server_cpuset' => getenv('PAM_BENCH_SERVER_CPUSET') ?: null,
-        'load_cpuset' => getenv('PAM_BENCH_LOAD_CPUSET') ?: null,
-        'one_cpu_cpuset' => getenv('PAM_BENCH_ONE_CPU_CPUSET') ?: null,
+        'server_cpuset' => $optional('PAM_BENCH_SERVER_CPUSET'),
+        'load_cpuset' => $optional('PAM_BENCH_LOAD_CPUSET'),
+        'one_cpu_cpuset' => $optional('PAM_BENCH_ONE_CPU_CPUSET'),
         'runtime_order' => preg_split('/\s+/', trim(getenv('PAM_BENCH_RUNTIME_ORDER') ?: '')) ?: [],
         'overload_concurrency' => getenv('PAM_OVERLOAD_CONCURRENCY') === false
             ? null

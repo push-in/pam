@@ -720,6 +720,11 @@ def records_reproducible_soak_metadata(context):
         "PAM_BENCH_RUNTIME_ORDER": "pam",
         "PAM_BENCH_SOURCE_COMMIT": "test-source-commit",
         "PAM_SOAK_MAX_RSS_GROWTH_BYTES": "33554432",
+        # CPU 0 is the default one-CPU cpuset on every CI runner: "0" must
+        # not read as unset.
+        "PAM_BENCH_SERVER_CPUSET": "0",
+        "PAM_BENCH_LOAD_CPUSET": "1",
+        "PAM_BENCH_ONE_CPU_CPUSET": "0",
     }
     _ok(run_pam([_benchmark("octane", "metadata.php"), results], env=env), "metadata.php")
     metadata = _load(os.path.join(results, "metadata.json"))
@@ -733,6 +738,9 @@ def records_reproducible_soak_metadata(context):
     eq(parameters["duration"], "10m", "duration")
     eq(parameters["runtime_order"][0], "pam", "runtime_order[0]")
     eq(parameters["soak_rss_growth_limit_bytes"], 33554432, "soak_rss_growth_limit_bytes")
+    eq(parameters["server_cpuset"], "0", "server_cpuset")
+    eq(parameters["load_cpuset"], "1", "load_cpuset")
+    eq(parameters["one_cpu_cpuset"], "0", "one_cpu_cpuset")
 
 
 @test
