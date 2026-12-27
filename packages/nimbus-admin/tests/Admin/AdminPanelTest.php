@@ -133,6 +133,34 @@ final class AdminPanelTest extends ArcanoTestCase
         $this->client()->getJson('/admin/api/resources/posts/9999')->assertNotFound();
     }
 
+    public function testSearchTreatsLikeWildcardsAsText(): void
+    {
+        $this->seedPosts();
+        $manager = $this->arcano()->entityManager();
+        $author = new Author();
+        $author->name = 'Ada_Lovelace';
+        foreach (['100% cotton', '100 cotton', 'a_b', 'axb', 'Bang! [x]', 'Bang [x]', 'back\\slash'] as $title) {
+            $post = new Post();
+            $post->title = $title;
+            $post->published = false;
+            $post->author = $author;
+            $manager->persist($post);
+        }
+        $manager->run();
+        $this->actingAs(new AdminUser('root'));
+
+        self::assertSame(['100% cotton'], $this->titles('/admin/api/resources/posts?q=' . rawurlencode('100%')));
+        self::assertSame(['a_b'], $this->titles('/admin/api/resources/posts?q=_'));
+        self::assertSame(['Bang! [x]'], $this->titles('/admin/api/resources/posts?q=!'));
+        self::assertSame(['Bang [x]', 'Bang! [x]'], $this->titles('/admin/api/resources/posts?q=' . rawurlencode('[x]') . '&sort=title&dir=asc'));
+        self::assertSame(['back\\slash'], $this->titles('/admin/api/resources/posts?q=' . rawurlencode('\\')));
+        self::assertSame(['100% cotton'], $this->titles('/admin/api/resources/posts?q=%25'));
+        $this->client()->getJson('/admin/api/resources/posts?q=_')->assertJsonPath('meta.total', 1);
+        $this->client()->getJson('/admin/api/resources/posts/options/author?q=_')->assertExactJson(['data' => [
+            ['value' => (string) $author->id, 'label' => 'Ada_Lovelace'],
+        ]]);
+    }
+
     public function testCreateValidatesAndStores(): void
     {
         $posts = $this->seedPosts();
