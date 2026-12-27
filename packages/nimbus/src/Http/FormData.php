@@ -76,11 +76,18 @@ final class FormData
         }
         $files = [];
         foreach (self::parts($body, $request->getHeader('content-type') ?? '') as [$headers, $value]) {
-            if (preg_match('/content-disposition:\s*form-data;[^\r\n]*\bname="([^"]*)"[^\r\n]*\bfilename="([^"]*)"/i', $headers, $match) !== 1) {
+            [$name, $filename] = self::disposition($headers);
+            if ($name === null || $filename === null) {
+                continue;
+            }
+            if ($filename === '') {
+                // A file input left empty: browsers send the part with an empty file name, and PHP
+                // (or PAM's server) reports it as "no file", whatever the part holds.
+                self::assign($files, $name, UploadedFile::fromUpload(['name' => '', 'error' => \UPLOAD_ERR_NO_FILE]));
                 continue;
             }
             $mediaType = preg_match('/^content-type:\s*([^\r\n;]+)/im', $headers, $typeMatch) === 1 ? trim($typeMatch[1]) : 'application/octet-stream';
-            self::assign($files, $match[1], UploadedFile::fromContents($value, $match[2], $mediaType));
+            self::assign($files, $name, UploadedFile::fromContents($value, $filename, $mediaType));
         }
         return array_filter($files, static fn (mixed $file): bool => $file instanceof UploadedFile || is_array($file));
     }
@@ -115,29 +122,63 @@ final class FormData
     {
         $fields = [];
         foreach (self::parts($body, $type) as [$headers, $value]) {
-            if (stripos($headers, 'filename=') !== false
-                || preg_match('/content-disposition:\s*form-data;[^\r\n]*\bname="([^"]*)"/i', $headers, $name) !== 1) {
-                continue;
+            [$name, $filename] = self::disposition($headers);
+            if ($name !== null && $filename === null) {
+                $fields[$name] = $value;
             }
-            $fields[$name[1]] = $value;
         }
         return $fields;
     }
 
-    /** @return list<array{string, string}> The headers and the content of each part. */
+    /**
+     * The `name` and `filename` of a part's `Content-Disposition: form-data` header, in any
+     * order, quoted (a backslash escapes a quote) or bare; null when absent.
+     *
+     * @return array{?string, ?string}
+     */
+    private static function disposition(string $headers): array
+    {
+        if (preg_match('/^content-disposition:\s*form-data\s*(;[^\r\n]*)/im', $headers, $header) !== 1) {
+            return [null, null];
+        }
+        preg_match_all('/;\s*([a-z0-9_*-]+)\s*=\s*(?:"((?:[^"\\\\]|\\\\.)*)"|([^;\s"]*))/i', $header[1], $parameters, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL);
+        $found = ['name' => null, 'filename' => null];
+        foreach ($parameters as $parameter) {
+            $key = strtolower($parameter[1]);
+            if (array_key_exists($key, $found) && $found[$key] === null) {
+                $found[$key] = $parameter[3] ?? str_replace(['\\"', '\\\\'], ['"', '\\'], $parameter[2] ?? '');
+            }
+        }
+        return [$found['name'], $found['filename']];
+    }
+
+    /**
+     * The headers and the content of each part, each cut once from the body (no copy of the
+     * whole body per part).
+     *
+     * @return list<array{string, string}>
+     */
     private static function parts(string $body, string $type): array
     {
         if (preg_match('/boundary="?([^";]+)"?/i', $type, $match) !== 1) {
             return [];
         }
+        $delimiter = '--' . $match[1];
         $parts = [];
-        foreach (explode('--' . $match[1], $body) as $part) {
-            $split = strpos($part, "\r\n\r\n");
-            if ($split === false) {
-                continue;
+        $offset = strpos($body, $delimiter);
+        while ($offset !== false) {
+            $start = $offset + strlen($delimiter);
+            $next = strpos($body, $delimiter, $start);
+            $end = $next === false ? strlen($body) : $next;
+            $split = strpos($body, "\r\n\r\n", $start);
+            if ($split !== false && $split < $end) {
+                $valueStart = $split + 4;
+                if ($end - $valueStart >= 2 && substr_compare($body, "\r\n", $end - 2, 2) === 0) {
+                    $end -= 2;
+                }
+                $parts[] = [substr($body, $start, $split - $start), substr($body, $valueStart, $end - $valueStart)];
             }
-            $value = substr($part, $split + 4);
-            $parts[] = [substr($part, 0, $split), str_ends_with($value, "\r\n") ? substr($value, 0, -2) : $value];
+            $offset = $next;
         }
         return $parts;
     }

@@ -138,6 +138,33 @@ final class UploadedFileTest extends TestCase
         self::assertSame('plain', RequestData::file($request, 'note')?->contents());
     }
 
+    public function testAnEmptyFileInputInARawBodyIsNoFileAsOnPamsServer(): void
+    {
+        $body = "--XQA\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n"
+            . "--XQA\r\nContent-Disposition: form-data; name=\"photos[]\"; filename=\"\"\r\n\r\nignored\r\n--XQA--\r\n";
+        $request = new Request('POST', '/', [], ['content-type' => ['multipart/form-data; boundary=XQA']], $body);
+
+        $doc = FormData::file($request, 'doc');
+        self::assertNotNull($doc, 'the field is there, like $_FILES[doc] with error 4');
+        self::assertSame(['', \UPLOAD_ERR_NO_FILE, 0, false], [$doc->clientName, $doc->error, $doc->size, $doc->isValid()]);
+        self::assertFalse(RequestData::hasFile($request, 'doc'));
+        self::assertFalse(RequestData::hasFile($request, 'photos.0'));
+        self::assertSame([], FormData::parse($request), 'an empty file input is not a text field');
+    }
+
+    public function testTheDispositionParametersAreReadInAnyOrderAndUnescaped(): void
+    {
+        $body = "--XQA\r\ncontent-disposition: form-data; filename=\"a.txt\"; name=\"doc\"\r\n\r\nA\r\n"
+            . "--XQA\r\nContent-Disposition: form-data; name=\"quoted\"; filename=\"a\\\"b;name=x.txt\"\r\n\r\nB\r\n"
+            . "--XQA\r\nContent-Disposition: form-data; name=bare\r\n\r\nC\r\n--XQA--\r\n";
+        $request = new Request('POST', '/', [], ['content-type' => ['multipart/form-data; boundary=XQA']], $body);
+
+        self::assertSame(['a.txt', 'A'], [FormData::file($request, 'doc')?->clientName, FormData::file($request, 'doc')?->contents()]);
+        self::assertSame('a"b;name=x.txt', FormData::file($request, 'quoted')?->clientName);
+        self::assertNull(FormData::file($request, 'x.txt'));
+        self::assertSame(['bare' => 'C'], FormData::parse($request));
+    }
+
     public function testAFailedUploadIsReportedAndCannotBeRead(): void
     {
         $_FILES = [
