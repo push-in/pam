@@ -53,8 +53,8 @@ final readonly class EntityMetadata
      * property's own default (what a new entity holds), else the scalar default of its
      * `#[Column]`, as written in the attribute. Null when it has neither.
      *
-     * @return array{value: mixed}|array{input: string}|null The property's default as a value, or
-     *         the column's as text, to be read like typed input.
+     * @return array{mixed, ?string}|null The property's default as a value, or the column's as text
+     *         (second item), to be read like typed input.
      */
     public function defaultOf(string $property): ?array
     {
@@ -63,14 +63,14 @@ final readonly class EntityMetadata
         }
         $reflection = new \ReflectionProperty($this->class, $property);
         if ($reflection->hasType() && $reflection->hasDefaultValue() && $reflection->getDefaultValue() !== null) {
-            return ['value' => $reflection->getDefaultValue()];
+            return [$reflection->getDefaultValue(), null];
         }
         $column = ($reflection->getAttributes(Column::class)[0] ?? null)?->newInstance();
         $default = $column?->hasDefault() === true ? $column->getDefault() : null;
         if ($default === true || $default === false) {
             $default = (int) $default;
         }
-        return is_scalar($default) && trim((string) $default) !== '' ? ['input' => (string) $default] : null;
+        return is_scalar($default) && trim((string) $default) !== '' ? [null, (string) $default] : null;
     }
 
     /** @param class-string $class */
