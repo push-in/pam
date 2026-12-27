@@ -21,7 +21,12 @@
         "pushinbr/arcano": "^0.2.9",
         "pushinbr/nimbus": "^0.8.9"
     },
+    "suggest": {
+        "league/flysystem": "File fields (AdminField::file()) through Nimbus\\Storage."
+    },
     "require-dev": {
+        "league/flysystem": "^3.29",
+        "league/flysystem-local": "^3.29",
         "phpunit/phpunit": "^11.5"
     },
     "autoload": {

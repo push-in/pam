@@ -180,6 +180,14 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.na-crud :deep(.na-file-cell) {
+    width: 32px;
+    height: 32px;
+    object-fit: cover;
+    border-radius: 4px;
+    vertical-align: middle;
+}
+
 .na-crud :deep(.na-field-error) {
     color: #d03050;
 }

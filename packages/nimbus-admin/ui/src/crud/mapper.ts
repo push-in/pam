@@ -3,10 +3,11 @@
  * generic REST data provider behind `request.*`. The list shows the server's display strings;
  * forms edit the raw values and the server validates (422 errors appear under each field).
  */
-import { h, reactive, ref, type Ref } from 'vue';
+import { h, reactive, ref, shallowRef, type Ref } from 'vue';
 import { compute, dict, type CreateCrudOptionsRet } from '@fast-crud/fast-crud';
 import { api, ApiError, type FieldMeta, type Item, type ResourceMeta } from '../api';
 import { t } from '../i18n';
+import FileInput from './FileInput.vue';
 
 /** A list row: the raw values flattened, plus the item's id, title, display texts and rights. */
 export type Row = Record<string, unknown> & {
@@ -77,6 +78,7 @@ const TYPES: Record<string, string> = {
     time: 'time',
     select: 'dict-select',
     belongsTo: 'dict-select',
+    file: 'text',
 };
 
 function fieldDict(resource: ResourceMeta, field: FieldMeta) {
@@ -137,12 +139,26 @@ function column(resource: ResourceMeta, field: FieldMeta, state: CrudState) {
             minWidth: field.type === 'id' ? 80 : 140,
             cellRender: ({ row }: { row: Row }) => {
                 const text = row.__display[field.name] ?? '';
+                const url = row[field.name];
+                if (field.type === 'file' && typeof url === 'string' && url !== '') {
+                    const content = field.file?.image ? h('img', { src: url, alt: text, class: 'na-file-cell', loading: 'lazy' }) : text;
+                    return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: text }, [content]);
+                }
                 return h('span', { title: text === '' ? undefined : text }, text);
             },
         },
         form: {
             show: field.form,
-            component,
+            component: field.type === 'file'
+                ? {
+                    name: shallowRef(FileInput),
+                    vModel: 'modelValue',
+                    accept: field.file?.accept ?? [],
+                    image: field.file?.image ?? false,
+                    removable: field.nullable && !field.required,
+                    disabled: field.readonly,
+                }
+                : component,
             helper: compute(() => {
                 const errors = state.errors[field.name];
                 if (errors !== undefined && errors.length > 0) {
@@ -169,15 +185,42 @@ function column(resource: ResourceMeta, field: FieldMeta, state: CrudState) {
     };
 }
 
-/** The writable values of a submitted form. */
-function payload(resource: ResourceMeta, form: Record<string, unknown>): Record<string, unknown> {
+/**
+ * The writable values of a submitted form: JSON, or multipart/form-data when a file field has
+ * a new file or the user removed its file (`<field>__remove`). A file field left as it was
+ * (its URL) is not sent, so the record keeps its file.
+ */
+function payload(resource: ResourceMeta, form: Record<string, unknown>): Record<string, unknown> | FormData {
     const values: Record<string, unknown> = {};
+    const files: Record<string, File | null> = {};
     for (const field of resource.fields) {
-        if (field.form && !field.readonly && field.name in form) {
-            values[field.name] = form[field.name] ?? null;
+        if (!field.form || field.readonly || !(field.name in form)) {
+            continue;
+        }
+        const value = form[field.name];
+        if (field.type === 'file') {
+            if (value instanceof File || value === null) {
+                files[field.name] = value;
+            }
+            continue;
+        }
+        values[field.name] = value ?? null;
+    }
+    if (Object.keys(files).length === 0) {
+        return values;
+    }
+    const data = new FormData();
+    for (const [name, value] of Object.entries(values)) {
+        data.append(name, value === null ? '' : typeof value === 'boolean' ? (value ? '1' : '0') : typeof value === 'object' ? JSON.stringify(value) : String(value));
+    }
+    for (const [name, file] of Object.entries(files)) {
+        if (file === null) {
+            data.append(`${name}__remove`, '1');
+        } else {
+            data.append(name, file, file.name);
         }
     }
-    return values;
+    return data;
 }
 
 /** Save failures already shown to the user (a message, and the 422 messages under the fields). */
@@ -277,9 +320,14 @@ export function crudOptions(resource: ResourceMeta, state: CrudState): CreateCru
                         records: page.data.map(toRow),
                     };
                 },
-                addRequest: ({ form }: { form: Record<string, unknown> }) => save(state, () => api.create(resource.slug, payload(resource, form))),
-                editRequest: ({ form, row }: { form: Record<string, unknown>; row: Row }) =>
-                    save(state, () => api.update(resource.slug, row.__id, payload(resource, form))),
+                addRequest: ({ form }: { form: Record<string, unknown> }) => save(state, () => {
+                    const body = payload(resource, form);
+                    return body instanceof FormData ? api.createForm(resource.slug, body) : api.create(resource.slug, body);
+                }),
+                editRequest: ({ form, row }: { form: Record<string, unknown>; row: Row }) => save(state, () => {
+                    const body = payload(resource, form);
+                    return body instanceof FormData ? api.updateForm(resource.slug, row.__id, body) : api.update(resource.slug, row.__id, body);
+                }),
                 delRequest: async ({ row }: { row: Row }) => {
                     try {
                         await api.remove(resource.slug, row.__id);

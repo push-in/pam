@@ -15,6 +15,8 @@ class NimbusAdminTestingCreateTeams extends Migration
         $this->table('teams')
             ->addColumn('id', 'primary', ['nullable' => false, 'defaultValue' => null])
             ->addColumn('name', 'string', ['nullable' => false, 'defaultValue' => null, 'size' => 255])
+            ->addColumn('logo', 'string', ['nullable' => true, 'defaultValue' => null, 'size' => 255])
+            ->addColumn('brochure', 'string', ['nullable' => true, 'defaultValue' => null, 'size' => 255])
             ->setPrimaryKeys(['id'])
             ->create();
         $this->table('members')

@@ -13,7 +13,10 @@ use Nimbus\Database\ArcanoManager;
 use Nimbus\Http\FormData;
 use Nimbus\Http\HttpException;
 use Nimbus\Http\ProblemCode;
+use Nimbus\Http\UploadedFile;
 use Nimbus\Pagination\Paginator;
+use Nimbus\Storage\Disk;
+use Nimbus\Storage\StorageManager;
 use Nimbus\Validation\ValidationException;
 use Pam\Http\Request;
 use Pam\Http\Response;
@@ -80,6 +83,7 @@ final class AdminController
                     'hasMany' => $children,
                     default => null,
                 },
+                'file' => $field->type === 'file' ? ['image' => $field->image, 'accept' => $field->accept, 'maxSize' => $field->maxSize] : null,
                 'list' => $field->onList,
                 'form' => $field->onForm,
                 'sortable' => $field->sortable && $field->onList,
@@ -206,16 +210,17 @@ final class AdminController
 
     public function destroy(Request $request, Response $response): Response
     {
-        [, $resource] = $this->resource($request);
+        [$slug, $resource] = $this->resource($request);
         $entity = $this->find($request, $resource);
         $this->authorize('delete', $entity);
         $this->arcano->entityManager()->delete($entity)->run();
+        $this->deleteFilesOf($slug, $resource, $entity);
         return $response->status(204)->send(null);
     }
 
     public function bulk(Request $request, Response $response): Response
     {
-        [, $resource] = $this->resource($request);
+        [$slug, $resource] = $this->resource($request);
         $input = FormData::parse($request);
         $name = is_string($input['action'] ?? null) ? $input['action'] : '';
         $actions = $resource->actions();
@@ -249,6 +254,9 @@ final class AdminController
                 $manager->delete($entity);
             }
             $manager->run();
+            foreach ($entities as $entity) {
+                $this->deleteFilesOf($slug, $resource, $entity);
+            }
             $message = $this->panel->text('bulk_deleted', ['count' => count($entities)]);
         } else {
             $message = ($actions[$name]->handler)($entities, $this->arcano)
@@ -378,6 +386,8 @@ final class AdminController
             $this->fields($slug, $resource),
             static fn (AdminField $field): bool => $field->onForm && !$field->readonly && $field->type !== 'id' && !$metadata->secret($field->name),
         );
+        $uploads = array_filter($fields, static fn (AdminField $field): bool => $field->type === 'file');
+        $fields = array_diff_key($fields, $uploads);
         if ($partial) {
             $fields = array_intersect_key($fields, $input);
         }
@@ -409,14 +419,127 @@ final class AdminController
                 $values[$name] = $this->cast($request, $field, $raw, $errors, $entity, $metadata);
             }
         }
+        $files = [];
+        foreach ($uploads as $name => $field) {
+            $file = FormData::file($request, $name);
+            $remove = in_array($input["{$name}__remove"] ?? null, ['1', 'true', 'on'], true);
+            $current = self::read($entity, $name);
+            $current = is_string($current) && $current !== '' ? $current : null;
+            if ($file === null && !$remove) {
+                if ($creating && $field->required) {
+                    $errors[$name][] = $this->panel->text('required', ['field' => $field->label]);
+                }
+                continue; // nothing sent: the record keeps its file
+            }
+            if ($file === null) {
+                if ($field->required) {
+                    $errors[$name][] = $this->panel->text('required', ['field' => $field->label]);
+                    continue;
+                }
+                $files[$name] = [$field->nullable ? null : '', null, $current];
+                continue;
+            }
+            $message = $this->rejectFile($field, $file);
+            if ($message !== null) {
+                $errors[$name][] = $message;
+                continue;
+            }
+            $files[$name] = [null, $file, $current];
+        }
         if ($errors !== []) {
             throw new ValidationException($errors);
         }
         foreach ($values as $name => $value) {
             self::write($entity, $name, $value);
         }
-        $resource->saving($entity, $creating);
-        $this->arcano->entityManager()->persist($entity)->run();
+        // New files are stored before the record is saved and deleted again if the save fails;
+        // the files they replace are deleted only once the record points to the new ones.
+        $stored = [];
+        try {
+            foreach ($files as $name => [$value, $file, ]) {
+                if ($file !== null) {
+                    $value = $file->store($this->disk($uploads[$name]), $slug . '/' . $name);
+                    $stored[] = [$uploads[$name], $value];
+                }
+                self::write($entity, $name, $value);
+            }
+            $resource->saving($entity, $creating);
+            $this->arcano->entityManager()->persist($entity)->run();
+        } catch (\Throwable $failure) {
+            foreach ($stored as [$field, $path]) {
+                $this->deleteFile($field, $path);
+            }
+            throw $failure;
+        }
+        foreach ($files as $name => [, , $replaced]) {
+            if ($replaced !== null && $replaced !== self::read($entity, $name)) {
+                $this->deleteFile($uploads[$name], $replaced);
+            }
+        }
+    }
+
+    /** The validation message for an upload the field refuses, or null. */
+    private function rejectFile(AdminField $field, UploadedFile $file): ?string
+    {
+        if (!$file->isValid() || $file->size > $field->maxSize) {
+            // PHP's own size limits (upload_max_filesize) end as a failed upload too.
+            return in_array($file->error, [\UPLOAD_ERR_OK, \UPLOAD_ERR_INI_SIZE, \UPLOAD_ERR_FORM_SIZE], true)
+                ? $this->panel->text('file_too_large', ['field' => $field->label, 'max' => self::megabytes($field->maxSize)])
+                : $this->panel->text('invalid', ['field' => $field->label]);
+        }
+        if ($field->accept !== [] && !in_array($file->mediaType(), $field->accept, true)) {
+            return $this->panel->text('file_type', ['field' => $field->label]);
+        }
+        return null;
+    }
+
+    /** The files of the record's `file` fields, deleted with it unless a field keeps them. */
+    private function deleteFilesOf(string $slug, AdminResource $resource, object $entity): void
+    {
+        foreach ($this->fields($slug, $resource) as $name => $field) {
+            $path = self::read($entity, $name);
+            if ($field->type === 'file' && !$field->keepOnDelete && is_string($path) && $path !== '') {
+                $this->deleteFile($field, $path);
+            }
+        }
+    }
+
+    private function deleteFile(AdminField $field, string $path): void
+    {
+        try {
+            $this->disk($field)->delete($path);
+        } catch (\Throwable) {
+            // A file already gone, or a disk that refuses, never undoes the record's change.
+        }
+    }
+
+    /** The disk's public URL, or a signed one valid for 10 minutes on a disk without public URLs. */
+    private function fileUrl(AdminField $field, string $path): ?string
+    {
+        $disk = $this->disk($field);
+        try {
+            return $disk->url($path);
+        } catch (\Throwable) {
+            try {
+                return $disk->temporaryUrl($path, 600);
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+    }
+
+    private function disk(AdminField $field): Disk
+    {
+        $storage = $this->container->get(StorageManager::class);
+        if (!$storage instanceof StorageManager) {
+            throw new \LogicException("The file field {$field->name} needs Nimbus storage (StorageServiceProvider).");
+        }
+        return $storage->disk($field->disk);
+    }
+
+    private static function megabytes(int $bytes): string
+    {
+        return rtrim(rtrim(number_format($bytes / 1048576, 1, '.', ''), '0'), '.') . ' MB';
     }
 
     /** @param array<string, list<string>> $errors */
@@ -610,6 +733,7 @@ final class AdminController
         $value = self::read($entity, $field->name);
         return match (true) {
             $value === null => null,
+            $field->type === 'file' => is_string($value) && $value !== '' ? $this->fileUrl($field, $value) : null,
             $field->type === 'belongsTo' && is_object($value) => $this->identifier($value, $this->metadataOf($field->target ?? $value::class)),
             $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, true),
             $value instanceof \BackedEnum => $value->value,
@@ -630,6 +754,7 @@ final class AdminController
             return '';
         }
         return match (true) {
+            $field->type === 'file' => is_string($value) ? basename($value) : '',
             $field->type === 'belongsTo' && is_object($value) => $this->panel->resourceFor($field->target ?? $value::class)->title($value),
             is_bool($value) => $this->panel->text($value ? 'yes' : 'no'),
             $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, false),

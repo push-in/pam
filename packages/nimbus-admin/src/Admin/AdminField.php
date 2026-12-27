@@ -12,14 +12,17 @@ use Nimbus\Validation\ValidationRule;
  * fluently (`$fields['price']->label('Price')->rules(new Min(0))`) or add their own.
  *
  * Types: `id`, `text`, `email`, `url`, `password`, `textarea`, `number`, `decimal`,
- * `boolean`, `date`, `datetime`, `time`, `select`, `json`, `belongsTo` and `hasMany`.
+ * `boolean`, `date`, `datetime`, `time`, `select`, `json`, `belongsTo`, `hasMany` and `file`.
  */
 final class AdminField
 {
     public const array TYPES = [
         'id', 'text', 'email', 'url', 'password', 'textarea', 'number', 'decimal', 'boolean',
-        'date', 'datetime', 'time', 'select', 'json', 'belongsTo', 'hasMany',
+        'date', 'datetime', 'time', 'select', 'json', 'belongsTo', 'hasMany', 'file',
     ];
+
+    /** What `image()` accepts: raster formats a browser shows; never SVG, which can carry script. */
+    public const array IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'];
 
     public string $label;
 
@@ -42,6 +45,21 @@ final class AdminField
     public ?string $target = null;
 
     public string $help = '';
+
+    /** Disk of a `file` field; null is the application's default disk. */
+    public ?string $disk = null;
+
+    /** A `file` field that holds an image: a thumbnail in the list. */
+    public bool $image = false;
+
+    /** @var list<string> Media types a `file` field accepts, read from the content; empty accepts any. */
+    public array $accept = [];
+
+    /** Largest upload of a `file` field, in bytes. */
+    public int $maxSize = 10 * 1024 * 1024;
+
+    /** Whether deleting the record leaves its file on the disk. */
+    public bool $keepOnDelete = false;
 
     public bool $readonly = false;
 
@@ -66,7 +84,7 @@ final class AdminField
         $this->label = self::headline($name);
         $this->onList = !in_array($type, ['textarea', 'json', 'password'], true);
         $this->onForm = $type !== 'id';
-        $this->sortable = !in_array($type, ['textarea', 'json', 'password', 'belongsTo'], true);
+        $this->sortable = !in_array($type, ['textarea', 'json', 'password', 'belongsTo', 'file'], true);
         $this->searchable = in_array($type, ['text', 'email', 'url'], true);
         $this->filterable = in_array($type, ['boolean', 'select', 'belongsTo'], true);
         if ($type === 'id') {
@@ -148,6 +166,53 @@ final class AdminField
         $field = new self($name, 'hasMany');
         $field->target = $target;
         return $field;
+    }
+
+    /**
+     * A file stored on a disk, with its path in the column. The form sends it as
+     * multipart/form-data; the panel checks its type by the content and its size, stores it
+     * under a generated name in `{resource}/{field}/` and deletes the file it replaces, and the
+     * record's file when the record is deleted (`keepOnDelete()` keeps it). The list and the
+     * record link to it by the disk's public URL, or by a temporary signed URL on a disk
+     * without one.
+     *
+     * @param string|null $disk A disk of the application's StorageManager; null is the default disk.
+     */
+    public static function file(string $name, ?string $disk = null): self
+    {
+        $field = new self($name, 'file');
+        $field->disk = $disk;
+        return $field;
+    }
+
+    /** Only images (PNG, JPEG, GIF, WebP, AVIF), shown as thumbnails in the list. */
+    public function image(bool $image = true): self
+    {
+        $this->image = $image;
+        $this->accept = $image ? self::IMAGE_TYPES : [];
+        return $this;
+    }
+
+    /** Media types the file may have, read from its content (`application/pdf`, `image/png`). */
+    public function accept(string ...$types): self
+    {
+        $this->accept = array_values(array_unique(array_map(strtolower(...), $types)));
+        return $this;
+    }
+
+    public function maxSize(int $bytes): self
+    {
+        if ($bytes < 1) {
+            throw new \InvalidArgumentException('The largest file size must be positive.');
+        }
+        $this->maxSize = $bytes;
+        return $this;
+    }
+
+    public function keepOnDelete(bool $keep = true): self
+    {
+        $this->keepOnDelete = $keep;
+        return $this;
     }
 
     public function label(string $label): self

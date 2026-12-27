@@ -12,6 +12,8 @@ export interface FieldMeta {
     options: { value: string | number; label: string }[] | null;
     /** belongsTo: the target resource; hasMany: the child resource and its belongsTo field back to the parent. */
     relation: { resource: string | null; field?: string } | null;
+    /** A `file` field: images only (thumbnail), accepted media types (empty: any) and the largest size in bytes. */
+    file?: { image: boolean; accept: string[]; maxSize: number } | null;
     list: boolean;
     form: boolean;
     sortable: boolean;
@@ -85,7 +87,8 @@ export function useCsrf(token: Meta['csrf']): void {
 
 export async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = { accept: 'application/json' };
-    if (body !== undefined) {
+    const multipart = body instanceof FormData;
+    if (body !== undefined && !multipart) {
         headers['content-type'] = 'application/json';
     }
     if (method !== 'GET' && csrf !== null) {
@@ -95,7 +98,8 @@ export async function request<T>(method: string, url: string, body?: unknown): P
         method,
         headers,
         credentials: 'same-origin',
-        body: body === undefined ? undefined : JSON.stringify(body),
+        // A FormData body sets its own multipart content type and boundary.
+        body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
     });
     if (response.status === 401) {
         // The session ended: the shell sends the browser to the login page.
@@ -120,6 +124,10 @@ export const api = {
     create: (slug: string, values: Record<string, unknown>) => request<{ data: Item }>('POST', `${API}/resources/${slug}`, values),
     update: (slug: string, id: string, values: Record<string, unknown>) =>
         request<{ data: Item }>('PUT', `${API}/resources/${slug}/${encodeURIComponent(id)}`, values),
+    /** Create and update with files: multipart/form-data, which PHP and PAM parse for POST only. */
+    createForm: (slug: string, form: FormData) => request<{ data: Item }>('POST', `${API}/resources/${slug}`, form),
+    updateForm: (slug: string, id: string, form: FormData) =>
+        request<{ data: Item }>('POST', `${API}/resources/${slug}/${encodeURIComponent(id)}`, form),
     remove: (slug: string, id: string) => request<void>('DELETE', `${API}/resources/${slug}/${encodeURIComponent(id)}`),
     bulk: (slug: string, action: string, ids: string[]) =>
         request<{ message: string; count: number }>('POST', `${API}/resources/${slug}/bulk`, { action, ids }),

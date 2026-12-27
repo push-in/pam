@@ -91,7 +91,7 @@ final class AdminPanelTest extends ArcanoTestCase
         self::assertSame([
             'name' => 'title', 'label' => 'Title', 'type' => 'text', 'required' => true, 'nullable' => false,
             'readonly' => false, 'maxLength' => 255, 'help' => '', 'options' => null, 'relation' => null,
-            'list' => true, 'form' => true, 'sortable' => true, 'filterable' => false,
+            'file' => null, 'list' => true, 'form' => true, 'sortable' => true, 'filterable' => false,
         ], $fields[1]);
         self::assertSame(['resource' => 'authors'], $fields[3]['relation']);
         self::assertTrue($fields[3]['filterable']);

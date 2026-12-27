@@ -57,6 +57,9 @@ final class AdminPanel
             'required' => 'The :field field is required.',
             'invalid' => 'The :field field is invalid.',
             'too_long' => 'The :field field must have at most :max characters.',
+            'file_too_large' => 'The :field file must be at most :max.',
+            'file_type' => 'The :field file type is not accepted.',
+            'remove_file' => 'Remove the file',
             'page' => 'Page :current of :last',
             'previous' => 'Previous',
             'next' => 'Next',
@@ -149,6 +152,9 @@ final class AdminPanel
             'required' => 'O campo :field é obrigatório.',
             'invalid' => 'O campo :field é inválido.',
             'too_long' => 'O campo :field aceita no máximo :max caracteres.',
+            'file_too_large' => 'O arquivo do campo :field pode ter no máximo :max.',
+            'file_type' => 'O tipo do arquivo do campo :field não é aceito.',
+            'remove_file' => 'Remover o arquivo',
             'page' => 'Página :current de :last',
             'previous' => 'Anterior',
             'next' => 'Próxima',
@@ -431,6 +437,8 @@ final class AdminPanel
         $api->post('{resource}/bulk', static fn (Request $request, Response $response): Response => $controller()->bulk($request, $response));
         $api->get('{resource}/options/{field}', static fn (Request $request, Response $response): Response => $controller()->options($request, $response));
         $api->get('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->show($request, $response));
+        // Forms with a file field send multipart/form-data, which PHP and PAM parse for POST only.
+        $api->post('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
         $api->put('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
         $api->patch('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
         $api->delete('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->destroy($request, $response));

@@ -18,6 +18,14 @@ class Team
     #[Column(type: 'string')]
     public string $name = '';
 
+    /** Path of the logo on the private disk. */
+    #[Column(type: 'string', nullable: true)]
+    public ?string $logo = null;
+
+    /** Path of the brochure on the public disk. */
+    #[Column(type: 'string', nullable: true)]
+    public ?string $brochure = null;
+
     /** @var list<Member> */
     #[HasMany(target: Member::class, outerKey: 'team_id', collection: 'array')]
     public array $members = [];

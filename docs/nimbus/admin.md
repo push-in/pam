@@ -39,6 +39,7 @@ Rotas criadas sob o prefixo:
 | GET, PUT, PATCH, DELETE | `/admin/api/resources/{recurso}/{id}` | um registro, edição (PATCH grava só os campos enviados) e exclusão |
 | POST | `/admin/api/resources/{recurso}/bulk` | ação em massa |
 | GET | `/admin/api/resources/{recurso}/options/{campo}` | opções de um campo `belongsTo` ou `select` |
+| POST | `/admin/api/resources/{recurso}/{id}` | edita, como o `PUT`, aceitando `multipart/form-data` (campo `file`) |
 | qualquer | `/admin/api/tools/{nome}/...` | rotas de cada ferramenta registrada com `tool()` |
 
 Visitante sem login recebe 401 JSON na API; nas telas vai para `loginUrl?redirect=/admin/...` (sem `loginUrl`, 401). O slug do recurso vem do nome da classe no plural (`BlogPost` vira `blog-posts`).
@@ -60,7 +61,7 @@ Visitante sem login recebe 401 JSON na API; nas telas vai para `loginUrl?redirec
     "fields": [{
       "name": "category", "label": "Category", "type": "belongsTo", "required": true,
       "nullable": false, "readonly": false, "maxLength": null, "help": "",
-      "options": null, "relation": {"resource": "categories"},
+      "options": null, "relation": {"resource": "categories"}, "file": null,
       "list": true, "form": true, "sortable": false, "filterable": true
     }],
     "actions": [{"name": "archive", "label": "Arquivar", "confirm": false}],
@@ -71,7 +72,7 @@ Visitante sem login recebe 401 JSON na API; nas telas vai para `loginUrl?redirec
 ```
 
 - `messages`: o conjunto `en` ou `pt_BR` mais o que o app passou em `messages()`. O app Vue não traz textos próprios; tudo vem daqui.
-- `resources`: só os que o usuário pode listar (`viewAny`). `options` vem preenchido em campos `select` (`[{value, label}]`); `relation.resource` é o slug do recurso registrado para a entidade alvo, ou `null`.
+- `resources`: só os que o usuário pode listar (`viewAny`). `options` vem preenchido em campos `select` (`[{value, label}]`); `relation.resource` é o slug do recurso registrado para a entidade alvo, ou `null`; num campo `hasMany`, `relation.field` é o campo `belongsTo` do filho que aponta de volta. `file` vem preenchido em campos `file` (`{image, accept, maxSize}`).
 - `can.update` e `can.delete` dizem se algum registro pode ter a ability; quando a policy decide por registro, a decisão final vem em cada item da lista.
 - `tools`: só as ferramentas cuja ability o usuário tem.
 
@@ -242,6 +243,28 @@ Outros pontos de extensão:
 - `help()`: texto abaixo do campo no formulário.
 - `onList()`, `onForm()`, `hidden()`, `sortable()`, `searchable()`, `filterable()`, `nullable()`, `required()`, `maxLength()`.
 - `new AdminAction('Arquivar', $handler, ability: 'update', destructive: true)`: `destructive` pede confirmação na tela.
+
+### Campo de arquivo (`file`)
+
+Um campo `file` guarda o arquivo num disco do [Storage](./storage.md) e o caminho na coluna (`string`, de preferência `nullable`):
+
+```php
+public function fields(array $fields): array
+{
+    $fields['photo'] = AdminField::file('photo')->image()->maxSize(2_000_000)->nullable();
+    $fields['manual'] = AdminField::file('manual', 'public')->accept('application/pdf')->keepOnDelete();
+    return $fields;
+}
+```
+
+- `file($campo, $disco)`: o disco é um do `StorageManager` do app (`StorageServiceProvider`); sem ele, vale o disco padrão.
+- `image()` aceita só PNG, JPEG, GIF, WebP e AVIF (nunca SVG, que pode levar script) e mostra uma miniatura na lista. `accept(...)` define outros tipos. **O tipo vem do conteúdo** (`UploadedFile::mediaType()`), não do nome nem do tipo que o navegador mandou: um `.png` que é HTML por dentro dá 422.
+- `maxSize($bytes)` (padrão 10 MB): acima disso, 422. O `upload_max_filesize` e o `post_max_size` do PHP também valem e terminam no mesmo 422.
+- O arquivo vai para `{recurso}/{campo}/` com um nome aleatório e a extensão do tipo detectado. O nome que o cliente mandou nunca entra no caminho.
+- Trocar o arquivo apaga o anterior, só depois de o registro ser salvo. Se a gravação falhar, o arquivo novo é apagado e o antigo fica. Excluir o registro (inclusive em massa) apaga o arquivo; `keepOnDelete()` mantém. Num campo `nullable`, o formulário tem "Remover o arquivo" (`{campo}__remove=1` na API).
+- Na lista e no registro, o valor do campo é um link: a URL pública do disco quando ele tem uma (`url`), ou uma URL assinada que vale 10 minutos (as rotas de download do `StorageServiceProvider`, com `routes:`). Uma assinatura adulterada ou vencida dá 403.
+- O formulário manda `multipart/form-data` quando há arquivo novo ou remoção: `POST /admin/api/resources/{recurso}` para criar e `POST /admin/api/resources/{recurso}/{id}` para editar (o PHP só lê arquivos de um POST). O CSRF e as abilities valem como em qualquer gravação.
+- Precisa do `league/flysystem` instalado (o Storage do Nimbus).
 
 ### Filhos de uma relação (`hasMany`)
 
