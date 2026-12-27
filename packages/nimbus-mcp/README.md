@@ -31,14 +31,21 @@ final class Catalog
     public function price(string $sku): int { return Product::findOrFail($sku)->price; }
 }
 
-// bootstrap/app.php
+// bootstrap/app.php: mount() needs the Nimbus Authenticator your API already binds.
+$app->container()->instance(\Nimbus\Auth\Authenticator::class, new \Nimbus\Auth\BearerTokenAuthenticator($tokens));
 $mcp = new \Nimbus\Mcp\McpServer('shop', '1.0.0', basePath: dirname(__DIR__), discover: ['app/Mcp'],
     allowedHosts: ['api.example.com']);
 $app->container()->instance(\Nimbus\Mcp\McpServer::class, $mcp); // for `mcp:stdio`
 $mcp->mount($app, '/mcp');                                       // POST/GET/DELETE /mcp, behind auth()
 ```
 
-`mount()` puts the endpoint behind the container's `Authenticator` (`auth()`): a request without a
+Serve it with one worker (`pam start --workers 1`) or bind a shared cache first: MCP sessions live
+in the Nimbus cache, and with the default `MemoryStore` the other workers answer `404` to a
+session they did not open (see [How it works](#how-it-works)).
+
+`mount()` puts the endpoint behind the container's `Authenticator` (`auth()`, see
+[authentication](https://github.com/push-in/pam/blob/main/docs/nimbus/autenticacao.md)); without
+one bound, `listen()` stops with a `LogicException`. A request without a
 valid token ends with `401` (`application/problem+json`) before it reaches the SDK. Pass
 middleware after the path to run them first (`$mcp->mount($app, '/mcp', true, 'throttle:60,1')`),
 or `authenticated: false` for a public endpoint. CORS preflight (`OPTIONS`) needs no token.
@@ -58,7 +65,12 @@ For Claude Desktop:
 - **Sessions in the Nimbus cache.** MCP sessions are stored through the `Nimbus\Cache\Repository`
   bound in the container (else `Cache::repository()`), under the `nimbus-mcp:` prefix. With
   `RedisCacheStore` (`pushinbr/nimbus-redis`) every worker and server shares them; with the default
-  `MemoryStore` they belong to one worker, so run one worker or use Redis.
+  `MemoryStore` they belong to one worker, so run one worker or use Redis; with several workers
+  and a `MemoryStore`, each worker logs a warning when it builds the server.
+- **Asynchronous I/O in handlers.** The SDK runs every handler in a fiber of its own; this package
+  sets the SDK's fiber scheduler so PAM's asynchronous I/O (Redis, database, HTTP client,
+  `Pam\Async\delay()`) waits there without failing the request or blocking the worker's other
+  requests. Discovery is loaded when the server is built, in the request fiber.
 - **Sessions belong to their user.** The authenticated `Principal` is passed to the SDK, which
   refuses a session to any principal other than the one that opened it.
 - **Per-request isolation.** Each HTTP request gets its own SDK transport; nothing about a request
@@ -88,11 +100,16 @@ final class Orders
 }
 ```
 
+Over stdio there is no HTTP request and no `Principal` (`$container->has(Principal::class)` is
+false): a handler that needs a user should check and refuse, since `get()` throws and the client
+gets `Error while executing tool`.
+
 ### Extra SDK configuration
 
 `configure` receives the SDK `Builder` before it builds, for tools registered by hand, prompts,
-instructions or a logger. Keep the request-scope fiber context this package installs: replacing
-it with `setFiberContext()` hides the request and the user from handlers.
+instructions or a logger. Keep the request-scope fiber context and the fiber scheduler this
+package installs: replacing them with `setFiberContext()` or `setFiberScheduler()` hides the
+request and the user from handlers, or fails every handler that waits on I/O.
 
 ```php
 new McpServer('shop', '1.0.0', configure: static function (\Mcp\Server\Builder $builder): void {

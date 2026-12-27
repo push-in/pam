@@ -42,7 +42,12 @@ final class Catalog
 
 ```php
 // bootstrap/app.php
+use Nimbus\Auth\Authenticator;
+use Nimbus\Auth\BearerTokenAuthenticator;
 use Nimbus\Mcp\McpServer;
+
+// O mount() usa o Authenticator da API (veja Autenticação).
+$app->container()->instance(Authenticator::class, new BearerTokenAuthenticator($tokens));
 
 $mcp = new McpServer(
     'loja',
@@ -55,9 +60,10 @@ $app->container()->instance(McpServer::class, $mcp); // para o mcp:stdio
 $mcp->mount($app, '/mcp');
 ```
 
-- `mount()` registra `GET`, `POST` e `DELETE` em `/mcp` atrás do `auth()`: sem token válido, a resposta é `401` (`application/problem+json`) antes de chegar ao SDK. Middlewares passados depois do caminho rodam antes (`$mcp->mount($app, '/mcp', true, 'throttle:60,1')`). Com `authenticated: false`, a rota é pública. O preflight de CORS (`OPTIONS`) não pede token.
+- Suba com um worker só (`pam start --workers 1`) ou com um cache compartilhado (veja [No worker do PAM](#no-worker-do-pam)): com o `MemoryStore` padrão, os outros workers respondem `404` a uma sessão que não abriram.
+- `mount()` registra `GET`, `POST` e `DELETE` em `/mcp` atrás do `auth()` ([Autenticação](autenticacao.md)); sem `Authenticator` no container, o `listen()` para com `LogicException`. sem token válido, a resposta é `401` (`application/problem+json`) antes de chegar ao SDK. Middlewares passados depois do caminho rodam antes (`$mcp->mount($app, '/mcp', true, 'throttle:60,1')`). Com `authenticated: false`, a rota é pública. O preflight de CORS (`OPTIONS`) não pede token.
 - `allowedHosts` é obrigatório em produção: a proteção contra DNS rebinding do SDK só responde aos hosts da lista (o padrão é `localhost`, `127.0.0.1` e `[::1]`) e devolve `403` aos outros. Origens de navegador vão em `allowedOrigins`.
-- `configure` recebe o `Builder` do SDK antes do build, para tools registradas à mão, prompts, instruções ou logger.
+- `configure` recebe o `Builder` do SDK antes do build, para tools registradas à mão, prompts, instruções ou logger. Não troque o `setFiberContext()` nem o `setFiberScheduler()` que o pacote instala: sem eles, o handler perde o usuário da requisição ou falha ao esperar I/O.
 
 ## Stdio
 
@@ -89,13 +95,16 @@ public function refund(string $order): string
 }
 ```
 
+No stdio não há requisição HTTP nem `Principal` (`$container->has(Principal::class)` é `false`): um handler que precisa de usuário confere e recusa, porque o `get()` lança exceção e o cliente recebe `Error while executing tool`.
+
 Uma sessão MCP só atende o usuário que a abriu: outro token com o mesmo `Mcp-Session-Id` é recusado pelo SDK.
 
 ## No worker do PAM
 
 - O servidor do SDK (registro, descoberta, handlers) é montado uma vez por worker, na primeira requisição, e reaproveitado. `$mcp->builds()` conta as montagens.
 - Cada requisição HTTP tem um transporte próprio. Nada da requisição ou da sessão fica no objeto `McpServer`.
-- As sessões e o resultado da descoberta ficam no `Nimbus\Cache\Repository` do container (ou em `Cache::repository()`), com o prefixo `nimbus-mcp:`. Com o `RedisCacheStore` (`pushinbr/nimbus-redis`), todos os workers e servidores compartilham as sessões. Com o `MemoryStore` padrão, cada worker tem as suas: use um worker só ou o Redis.
+- As sessões e o resultado da descoberta ficam no `Nimbus\Cache\Repository` do container (ou em `Cache::repository()`), com o prefixo `nimbus-mcp:`. Com o `RedisCacheStore` (`pushinbr/nimbus-redis`), todos os workers e servidores compartilham as sessões. Com o `MemoryStore` padrão, cada worker tem as suas: use um worker só ou o Redis. Com vários workers e o `MemoryStore`, cada worker registra um aviso no log ao montar o servidor.
+- O SDK roda cada handler num Fiber próprio. O pacote instala o agendador de Fibers do SDK, então o I/O assíncrono do PAM (Redis, banco, cliente HTTP, `Pam\Async\delay()`) espera ali sem derrubar a requisição nem travar as outras requisições do worker. A descoberta é carregada na montagem do servidor, no Fiber da requisição.
 
 ## Fora do pacote
 

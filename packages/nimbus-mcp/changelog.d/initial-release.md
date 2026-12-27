@@ -9,6 +9,9 @@
   sessions live in the Nimbus cache (`nimbus-mcp:` prefix), shared by every worker with
   `RedisCacheStore`.
 - A session only serves the principal that opened it, and the request scope (`Request`,
-  `Principal`, `AuthContext`) reaches the fiber the SDK runs each handler in.
+  `Principal`, `AuthContext`) reaches the fiber the SDK runs each handler in. The SDK's fiber
+  scheduler is set, so a handler can wait on PAM's asynchronous I/O (Redis, database, HTTP
+  client) there, and discovery is loaded when the server is built.
+- With several workers and sessions in a `MemoryStore`, each worker logs a warning when it builds the server.
 - `allowedHosts` and `allowedOrigins` configure the SDK's DNS rebinding and CORS protection
   (default: localhost only).
