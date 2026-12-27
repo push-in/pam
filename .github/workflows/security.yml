@@ -76,15 +76,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # core-*: one target of c/tests/stress/fuzz_core.c per job: the JSON
+        # DOM, base64 and JSON decoders, log redaction and the HTTP/1 head
+        # scanner. jsondom runs as two halves with their own seeds: 20M
+        # iterations took 31 to more than 46 minutes on a runner, and in
+        # series the nightly job went past its timeout.
+        # network: HTTP/1, multipart, WebSocket and header cases against the
+        # ASan server (c/tests/stress/netfuzz.py)
         target:
-          - core
+          - core-jsondom-1
+          - core-jsondom-2
+          - core-base64
+          - core-json
+          - core-redact
+          - core-http1scan
           - network
     env:
-      # core: the JSON, JSON DOM and base64 decoders (c/tests/stress/fuzz_core.c)
-      # network: HTTP/1, multipart, WebSocket and header cases against the
-      # ASan server (c/tests/stress/netfuzz.py)
       FUZZ_ITERATIONS: ${{ github.event_name == 'schedule' && 20000000 || 2000000 }}
       NETFUZZ_ITERATIONS: ${{ github.event_name == 'schedule' && 200000 || 20000 }}
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,8 +120,23 @@ jobs:
           make -C c -j"$(nproc)" probe
       - name: Fuzz ${{ matrix.target }}
         run: |
-          case "${{ matrix.target }}" in
-            core) make -C c fuzz FUZZ_ITERATIONS="${FUZZ_ITERATIONS}" FUZZ_SEED="${GITHUB_RUN_ID}" ;;
+          case "${MATRIX_TARGET}" in
+            core-*)
+              target="${MATRIX_TARGET#core-}"
+              iterations="${FUZZ_ITERATIONS}"
+              seed="${GITHUB_RUN_ID}"
+              case "${target}" in
+                jsondom-[12])
+                  iterations=$((FUZZ_ITERATIONS / 2))
+                  seed=$((GITHUB_RUN_ID * 2 + ${target#jsondom-} - 1))
+                  target=jsondom
+                  ;;
+              esac
+              # The options of make -C c fuzz (c/mk/stress.mk), for one target.
+              make -C c fuzz-build
+              UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ASAN_OPTIONS=detect_leaks=1 \
+                c/build-asan/fuzz/fuzz_core "${target}" "${iterations}" "${seed}"
+              ;;
             network)
               STRESS_OUT="${RUNNER_TEMP}/netfuzz" \
                 c/tests/stress/run-netfuzz.sh "${NETFUZZ_ITERATIONS}" "${GITHUB_RUN_ID}" | tee "${RUNNER_TEMP}/netfuzz.txt"
