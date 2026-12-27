@@ -90,6 +90,19 @@ final class RequestData
         return $matches[1];
     }
 
+    /** The uploaded file of a field (dot notation: `photos.0`), or null; `$request->file()` in Laravel. */
+    public static function file(Request $request, string $key): ?UploadedFile
+    {
+        $file = self::lookup(FormData::files($request), $key);
+        return $file instanceof UploadedFile ? $file : null;
+    }
+
+    /** Whether the field holds a file that arrived whole; `$request->hasFile()` in Laravel. */
+    public static function hasFile(Request $request, string $key): bool
+    {
+        return self::file($request, $key)?->isValid() === true;
+    }
+
     /**
      * @param array<array-key, mixed> $input
      * @param-out bool $found
