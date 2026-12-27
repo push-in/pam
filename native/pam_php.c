@@ -1402,7 +1402,6 @@ enum {
     PAM_PROC_STREAM_CONTEXT,
     PAM_PROC_HEADER_CALLBACK,
     PAM_PROC_STREAM_WRAPPERS, /* #1242 */
-    PAM_PROC_STREAM_FILTERS,
     PAM_PROC_SIGNALS,
     PAM_PROC_SHUTDOWN_FUNCTIONS, /* not a state: the request's functions run when it ends (ADR 0050) */
     PAM_PROC_STATES
@@ -1436,7 +1435,6 @@ static struct {
     {ZEND_STRL("stream_register_wrapper"), PAM_PROC_STREAM_WRAPPERS, false, NULL, NULL},
     {ZEND_STRL("stream_wrapper_unregister"), PAM_PROC_STREAM_WRAPPERS, false, NULL, NULL},
     {ZEND_STRL("stream_wrapper_restore"), PAM_PROC_STREAM_WRAPPERS, false, NULL, NULL},
-    {ZEND_STRL("stream_filter_register"), PAM_PROC_STREAM_FILTERS, false, NULL, NULL},
     {ZEND_STRL("pcntl_signal"), PAM_PROC_SIGNALS, false, NULL, NULL},
     {ZEND_STRL("register_shutdown_function"), PAM_PROC_SHUTDOWN_FUNCTIONS, false, NULL, NULL},
 };
@@ -2500,10 +2498,11 @@ static pam_libxml_globals *pam_libxml_globals_ptr = NULL;
 static zval pam_libxml_context_baseline; /* IS_UNDEF: none at boot */
 static zval pam_stream_context_baseline; /* the default context's options at boot; IS_UNDEF: none */
 static zval pam_header_callback_baseline;
-/* #1242: the per-request copies of the wrapper and filter tables at boot (NULL: the global ones), */
+/* #1242: the per-request copy of the wrapper table the worker keeps (NULL: the global one), */
 static HashTable *pam_stream_wrappers_baseline = NULL;
-static HashTable *pam_stream_filters_baseline = NULL;
-static HashTable *pam_user_filters_baseline = NULL; /* the names stream_filter_register() had, as keys */
+/* the resources of the user wrappers it has, each with a reference of its own: wrapper pointer => resource */
+static HashTable *pam_stream_wrapper_holds = NULL;
+static int pam_stream_factory_type = 0; /* stream_wrapper_register()'s resource type, 0: unknown */
 /* and the PHP handler and the disposition of each signal (pcntl_signal_get_handler() is NULL without pcntl). */
 static zend_function *pam_signal_get_handler = NULL;
 static zval pam_signal_handlers_baseline[NSIG];
@@ -2575,9 +2574,8 @@ static bool pam_proc_call(zend_function *function, uint32_t argument_count, zval
 }
 
 /*
- * A copy of a table of pointers whose values it does not own: FG(stream_wrappers),
- * FG(stream_filters) (ext/standard frees neither value) or the keys of
- * BG(user_filter_map). NULL for NULL.
+ * A copy of a table of pointers whose values it does not own:
+ * FG(stream_wrappers) (ext/standard frees none of them). NULL for NULL.
  */
 static HashTable *pam_proc_table_copy(HashTable *source)
 {
@@ -2606,31 +2604,84 @@ static void pam_proc_table_free(HashTable *table)
 }
 
 /*
- * FG(stream_wrappers) or FG(stream_filters): the boot copy again, as the
- * request shutdown of ext/standard drops the request's (streams.c). A stream
- * already open keeps its wrapper: a user wrapper's resource lives until the
- * worker ends.
+ * A wrapper of stream_wrapper_register() lives in a resource, which
+ * stream_wrapper_unregister() deletes (userspace.c): a pointer the worker
+ * keeps would dangle once a request unregisters the scheme. The worker holds
+ * a reference to the resource of every user wrapper it keeps, so the
+ * request's delete only drops its own. The resource is found by the wrapper's
+ * `abstract`, the struct around it being private to userspace.c (and not the
+ * same in PHP 8.6). The references go with the request list when the worker
+ * ends: a shutdown function of the bootstrap may still open the scheme.
  */
-static void pam_stream_table_restore(HashTable **table, HashTable *baseline)
+static void pam_stream_wrappers_hold(HashTable *table)
 {
-    HashTable *current = *table;
-    *table = pam_proc_table_copy(baseline);
-    pam_proc_table_free(current);
-}
-
-/* stream_filter_register(): the names the request added leave BG(user_filter_map), which frees their entries. */
-static void pam_user_filters_restore(void)
-{
-    HashTable *filters = BG(user_filter_map);
-    if (filters == NULL) {
+    if (table == NULL || pam_stream_factory_type == 0) {
         return;
     }
+    if (pam_stream_wrapper_holds == NULL) {
+        ALLOC_HASHTABLE(pam_stream_wrapper_holds);
+        zend_hash_init(pam_stream_wrapper_holds, 8, NULL, NULL, 0);
+    }
+    zval *value;
+    ZEND_HASH_FOREACH_VAL(table, value) {
+        php_stream_wrapper *wrapper = Z_PTR_P(value);
+        zend_ulong key = (zend_ulong) (uintptr_t) wrapper;
+        if (wrapper->abstract == NULL || wrapper->wops == NULL || wrapper->wops->label == NULL
+            || strcmp(wrapper->wops->label, "user-space") != 0
+            || zend_hash_index_exists(pam_stream_wrapper_holds, key)) {
+            continue;
+        }
+        zval *entry;
+        ZEND_HASH_FOREACH_VAL(&EG(regular_list), entry) {
+            zend_resource *resource = Z_RES_P(entry);
+            if (resource->type == pam_stream_factory_type && resource->ptr == wrapper->abstract) {
+                GC_ADDREF(resource);
+                zend_hash_index_add_new_ptr(pam_stream_wrapper_holds, key, resource);
+                break;
+            }
+        } ZEND_HASH_FOREACH_END();
+    } ZEND_HASH_FOREACH_END();
+}
+
+/*
+ * FG(stream_wrappers) at the end of a request that changed it. A scheme the
+ * worker had (at boot, or since an earlier request added it) gets its wrapper
+ * back where the request removed or replaced it: otherwise one request could
+ * take phar:// or http:// over for every later one. A scheme the request
+ * added stays, and from then on is kept like the others: libraries register
+ * theirs once per process behind a static flag (laravel/serializable-closure's
+ * ClosureStream), as a worker of any SAPI lets them, and would never register
+ * it again. A stream already open keeps its wrapper: a user wrapper's resource
+ * lives until the worker ends.
+ *
+ * stream_filter_register() needs nothing of this: it only adds names, never
+ * replaces one (user_filters.c and filter.c add, and refuse a name taken).
+ */
+static void pam_stream_wrappers_settle(void)
+{
+    HashTable *kept = pam_stream_wrappers_baseline != NULL ? pam_stream_wrappers_baseline : php_stream_get_url_stream_wrappers_hash_global();
+    HashTable *current = FG(stream_wrappers);
+    if (current == NULL) {
+        return; /* still the global table: PHP keeps a request's copy until its shutdown */
+    }
     zend_string *key;
-    ZEND_HASH_FOREACH_STR_KEY(filters, key) {
-        if (key != NULL && (pam_user_filters_baseline == NULL || !zend_hash_exists(pam_user_filters_baseline, key))) {
-            zend_hash_del(filters, key);
+    zval *value;
+    ZEND_HASH_FOREACH_STR_KEY_VAL(kept, key, value) {
+        if (key == NULL || zend_hash_find_ptr(current, key) == Z_PTR_P(value)) {
+            continue;
+        }
+        zend_hash_update_ptr(current, key, Z_PTR_P(value));
+        /* the table's reference again, which the request's unregister deleted */
+        zend_resource *resource = pam_stream_wrapper_holds != NULL
+            ? zend_hash_index_find_ptr(pam_stream_wrapper_holds, (zend_ulong) (uintptr_t) Z_PTR_P(value))
+            : NULL;
+        if (resource != NULL) {
+            GC_ADDREF(resource);
         }
     } ZEND_HASH_FOREACH_END();
+    pam_proc_table_free(pam_stream_wrappers_baseline);
+    pam_stream_wrappers_baseline = pam_proc_table_copy(current);
+    pam_stream_wrappers_hold(pam_stream_wrappers_baseline);
 }
 
 /*
@@ -2828,8 +2879,8 @@ static void pam_proc_capture_baseline(void)
     ZVAL_COPY(&pam_header_callback_baseline, &SG(callback_func));
 
     pam_stream_wrappers_baseline = pam_proc_table_copy(FG(stream_wrappers));
-    pam_stream_filters_baseline = pam_proc_table_copy(FG(stream_filters));
-    pam_user_filters_baseline = pam_proc_table_copy(BG(user_filter_map));
+    pam_stream_factory_type = zend_fetch_list_dtor_id("stream factory");
+    pam_stream_wrappers_hold(pam_stream_wrappers_baseline != NULL ? pam_stream_wrappers_baseline : php_stream_get_url_stream_wrappers_hash_global());
 
     pam_signal_get_handler = zend_hash_str_find_ptr(CG(function_table), ZEND_STRL("pcntl_signal_get_handler"));
     if (pam_proc_wrapped(ZEND_STRL("pcntl_signal")) == NULL) {
@@ -2880,11 +2931,10 @@ static void pam_proc_discard(void)
     }
     pam_last_error_forget();
     pam_proc_set_calls = 0;
-    HashTable **tables[] = {&pam_stream_wrappers_baseline, &pam_stream_filters_baseline, &pam_user_filters_baseline};
-    for (size_t index = 0; index < sizeof tables / sizeof tables[0]; index++) {
-        pam_proc_table_free(*tables[index]);
-        *tables[index] = NULL;
-    }
+    pam_proc_table_free(pam_stream_wrappers_baseline);
+    pam_stream_wrappers_baseline = NULL;
+    pam_proc_table_free(pam_stream_wrapper_holds); /* the references themselves go with the request list */
+    pam_stream_wrapper_holds = NULL;
     for (int signal_number = 1; pam_signal_get_handler != NULL && signal_number < NSIG; signal_number++) {
         zval_ptr_dtor(&pam_signal_handlers_baseline[signal_number]);
         ZVAL_UNDEF(&pam_signal_handlers_baseline[signal_number]);
@@ -3061,11 +3111,7 @@ static bool pam_proc_restore(int state)
                 break;
             }
             case PAM_PROC_STREAM_WRAPPERS:
-                pam_stream_table_restore(&FG(stream_wrappers), pam_stream_wrappers_baseline);
-                break;
-            case PAM_PROC_STREAM_FILTERS:
-                pam_user_filters_restore();
-                pam_stream_table_restore(&FG(stream_filters), pam_stream_filters_baseline);
+                pam_stream_wrappers_settle();
                 break;
             case PAM_PROC_SIGNALS:
                 restored = pam_signals_restore();

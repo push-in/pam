@@ -5,9 +5,10 @@
   function the bootstrap script registered still runs when the worker exits.
   Its output is dropped, since the response is already sent, and an uncaught
   exception is logged without stopping the next function.
-- **Security:** stream wrappers a request registers or unregisters
-  (`stream_wrapper_register()`, `stream_wrapper_unregister()`,
-  `stream_wrapper_restore()`), stream filters it registers and its
-  `pcntl_signal()` handlers go back to the worker's first-request state when the
-  request ends: a request could replace `phar://` or `http://` for every later
-  request of the worker.
+- **Security:** a stream wrapper scheme the worker has, built in (`phar://`,
+  `http://`) or registered earlier, gets its wrapper back when a request that
+  unregistered or replaced it ends: a request could take one over for every
+  later request of the worker. A scheme a request registers stays, as under
+  other worker runtimes, since libraries register theirs once per process
+  (`laravel/serializable-closure`). `pcntl_signal()` handlers a request sets go
+  back to the worker's first-request ones when it ends.

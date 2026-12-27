@@ -200,10 +200,10 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
   `stream_context_get_default()`): um `verify_peer` desligado ou um proxy não
   valem para o `file_get_contents()` da requisição seguinte;
 - o callback de `header_register_callback()`;
-- os wrappers de stream que a requisição registrou com
-  `stream_wrapper_register()` ou removeu com `stream_wrapper_unregister()`
-  (um `phar://` ou `http://` trocado não vale para a próxima), e os filtros de
-  `stream_filter_register()`;
+- os esquemas de stream que o worker já tinha (os do PHP, como `phar://` e
+  `http://`, e os que o bootstrap ou uma requisição anterior registrou): se a
+  requisição os removeu com `stream_wrapper_unregister()` ou os trocou, o
+  wrapper do worker volta, e a troca não vale para a próxima;
 - os handlers de `pcntl_signal()`: cada sinal volta ao handler do boot, e um
   sinal que o PHP não tratava no boot volta à disposição do próprio worker;
 - os superglobais, a sessão, os cabeçalhos, o código de status e os buffers de
@@ -225,10 +225,15 @@ Persiste, por desenho, como no modo worker do FrankenPHP e no Laravel Octane: as
 variáveis globais, as propriedades estáticas, as constantes de `define()`, as
 classes e funções carregadas e os autoloaders. Persistem também o
 `textdomain()` do gettext e as opções de `mb_regex_set_options()`, que o próprio
-PHP não zera entre requisições (um processo do PHP-FPM também as mantém). Ainda
-persistem os recursos de um wrapper de stream do usuário registrado numa
-requisição: um stream aberto com ele continua funcionando, e a memória do
-registro volta quando o worker sai.
+PHP não zera entre requisições (um processo do PHP-FPM também as mantém). Persiste
+também um esquema de stream novo que uma requisição registra com
+`stream_wrapper_register()`, e um filtro de `stream_filter_register()`: as
+bibliotecas registram os seus uma vez por processo, na primeira vez que
+precisam, atrás de uma flag estática (o `ClosureStream` do
+`laravel/serializable-closure`, usado em todo `unserialize` de closure), e não
+registrariam de novo. Daí em diante esse esquema é do worker, como os outros.
+Os recursos de um wrapper que uma requisição trocou ou removeu ficam até o
+worker sair: um stream aberto com ele continua funcionando.
 
 ### `register_shutdown_function()`
 
