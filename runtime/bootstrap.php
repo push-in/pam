@@ -54,7 +54,7 @@ namespace Pam\Http {
                 return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_decode(), whose frame
-                // would carry the body in the trace arguments (#848).
+                // would carry the body in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
         }
@@ -175,7 +175,7 @@ namespace Pam\Http {
                 $this->body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_encode(), whose frame
-                // would carry $data in the trace arguments (#848).
+                // would carry $data in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
             return $this;
@@ -706,7 +706,7 @@ namespace Pam\Internal {
 
         /**
          * $_ENV at the worker's first request: every request starts from it,
-         * as under PHP-FPM, where a request's changes end with it (#1241).
+         * as under PHP-FPM, where a request's changes end with it.
          *
          * @var array<array-key, mixed>|null
          */

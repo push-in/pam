@@ -900,7 +900,7 @@ static void pam_discard_parked_output(void)
  * call sites cache the function. A request Fiber that is still suspended
  * there (one the runtime gave up cancelling) unwinds through the runtime's
  * cleanup, which calls pam_native_set_sid(); unregistered before
- * php_embed_shutdown(), that call ran a freed function (SIGSEGV, #977).
+ * php_embed_shutdown(), that call ran a freed function (SIGSEGV).
  * They are the SAPI's additional functions, registered by module startup
  * and released by zend_shutdown() with the rest of the function table.
  * Registered after the request had started, the executor's shutdown
@@ -1036,7 +1036,7 @@ void pam_php_set_default_extension_dir(const char *directory)
  * fprintf(stderr, "%s\n") goes out in pieces on an unbuffered stderr (128
  * bytes with glibc), and the workers of `pam start` share that stderr: lines
  * written at the same time interleaved, and a log collector lost the JSON
- * records (push-in/pam-team#233). A line up to PIPE_BUF (4096 bytes with its
+ * records. A line up to PIPE_BUF (4096 bytes with its
  * newline) is atomic on a pipe (systemd, Docker); on a file, every write is. */
 static void pam_write_stderr(const char *data, size_t length)
 {
@@ -1077,7 +1077,7 @@ static void pam_log_message(const char *message, int syslog_type)
  * php_cli.c's sapi_cli_ub_write: a write to stdout that fails (a closed pipe,
  * `| head -c1`, fclose(STDOUT)) sets the exit status to 255 before aborting
  * the script. The embed SAPI aborted with status 0 (a script exited 0, `-r`
- * 70) and, with ignore_user_abort, retried the failed write forever (#842).
+ * 70) and, with ignore_user_abort, retried the failed write forever.
  */
 static size_t pam_cli_ub_write(const char *str, size_t str_length)
 {
@@ -1257,7 +1257,7 @@ static zend_function *pam_runtime_function(const char *method)
 /* STDIN, STDOUT and STDERR as registered at startup. Outside the CLI SAPI,
  * php://stdout is a dup() of fd 1 (ext/standard/php_fopen_wrapper.c), so
  * fclose(STDOUT) closed only the copy: fd 1 stayed open and a reader of the
- * pipe saw EOF when the process exited (push-in/pam-team#418). */
+ * pipe saw EOF when the process exited. */
 static php_stream *pam_stdio_streams[3];
 static bool pam_stdio_closes_descriptors;
 static zif_handler pam_original_fclose;
@@ -1310,8 +1310,7 @@ static void pam_wrap_fclose(void)
 }
 
 /*
- * mbstring state that is neither a directive nor reset by a later call
- * (push-in/pam-team#1223): PHP-FPM gets it back from ext/mbstring's request
+ * mbstring state that is neither a directive nor reset by a later call: PHP-FPM gets it back from ext/mbstring's request
  * shutdown. The setters are wrapped, so that only a PHP call that changes one
  * pays for its restore; the wrappers are in place before any script is
  * compiled, so the JIT never calls the originals directly.
@@ -1381,7 +1380,7 @@ static void pam_wrap_mb_setters(void)
 
 /*
  * Process state PHP-FPM gets back when a request ends, and that no directive
- * holds (push-in/pam-team#1241): the engine's error and exception handlers,
+ * holds: the engine's error and exception handlers,
  * the last error, the umask and environment ext/standard's request shutdown
  * puts back, the response headers of the last outgoing HTTP request it drops,
  * the working directory, the mt_srand()/srand() seed ext/random forgets at
@@ -1395,7 +1394,7 @@ enum {
     PAM_PROC_ERROR_HANDLER,
     PAM_PROC_EXCEPTION_HANDLER,
     PAM_PROC_LAST_ERROR, /* no wrapper: every error sets it */
-    PAM_PROC_LAST_HTTP_HEADERS, /* no wrapper: every http:// open sets it (#1295) */
+    PAM_PROC_LAST_HTTP_HEADERS, /* no wrapper: every http:// open sets it */
     PAM_PROC_UMASK,
     PAM_PROC_CWD,
     PAM_PROC_PUTENV,
@@ -1403,7 +1402,7 @@ enum {
     PAM_PROC_LIBXML,
     PAM_PROC_STREAM_CONTEXT,
     PAM_PROC_HEADER_CALLBACK,
-    PAM_PROC_STREAM_WRAPPERS, /* #1242 */
+    PAM_PROC_STREAM_WRAPPERS,
     PAM_PROC_SIGNALS,
     PAM_PROC_SHUTDOWN_FUNCTIONS, /* not a state: the request's functions run when it ends (ADR 0050) */
     PAM_PROC_STATES
@@ -2376,7 +2375,7 @@ int pam_php_engine_bailed_out(void)
 }
 
 /*
- * INI settings a request changes end with it (push-in/pam-team#1210).
+ * INI settings a request changes end with it.
  *
  * Under FPM, php_request_shutdown() restores every directive the script
  * changed with ini_set(), set_time_limit(), error_reporting(),
@@ -2420,7 +2419,7 @@ static uint32_t pam_ini_before_capacity = 0;
 #define PAM_INI_KEY(entry) ((zend_ulong) (uintptr_t) (entry))
 
 /*
- * Request state that is not a directive (push-in/pam-team#1219). At the end
+ * Request state that is not a directive. At the end
  * of an FPM request, ext/date forgets the zone date_default_timezone_set()
  * chose, ext/standard puts back the locale setlocale() changed, and
  * ext/mbstring the encoding mb_internal_encoding() chose. Here they are
@@ -2432,8 +2431,8 @@ enum {
     PAM_STATE_TIMEZONE = 1,
     PAM_STATE_LOCALE,
     PAM_STATE_MB_ENCODING,
-    PAM_STATE_MB_SETTERS, /* PAM_STATE_MB_SETTERS + PAM_MB_DETECT_ORDER and the 3 after it (#1223) */
-    PAM_STATE_PROC = PAM_STATE_MB_SETTERS + PAM_MB_SETTERS, /* PAM_STATE_PROC + PAM_PROC_* (#1241) */
+    PAM_STATE_MB_SETTERS, /* PAM_STATE_MB_SETTERS + PAM_MB_DETECT_ORDER and the 3 after it */
+    PAM_STATE_PROC = PAM_STATE_MB_SETTERS + PAM_MB_SETTERS, /* PAM_STATE_PROC + PAM_PROC_* */
     PAM_STATE_END = PAM_STATE_PROC + PAM_PROC_STATES /* keys below are states, keys from here on are entries */
 };
 
@@ -2456,7 +2455,7 @@ static zend_string *pam_mb_before = NULL;
 static zend_string *pam_mb_known = NULL;
 static uint64_t pam_mb_known_entries = 0;
 
-/* The process state of #1241 at the worker's first request (see pam_proc_functions). */
+/* The process state at the worker's first request (see pam_proc_functions). */
 typedef struct pam_handlers_baseline {
     zval handler;
     zval *stack;         /* the handlers set_*_handler() pushed, bottom first */
@@ -2507,7 +2506,7 @@ static pam_libxml_globals *pam_libxml_globals_ptr = NULL;
 static zval pam_libxml_context_baseline; /* IS_UNDEF: none at boot */
 static zval pam_stream_context_baseline; /* the default context's options at boot; IS_UNDEF: none */
 static zval pam_header_callback_baseline;
-/* #1242: the per-request copy of the wrapper table the worker keeps (NULL: the global one), */
+/* The per-request copy of the wrapper table the worker keeps (NULL: the global one), */
 static HashTable *pam_stream_wrappers_baseline = NULL;
 /* the resources of the user wrappers it has, each with a reference of its own: wrapper pointer => resource
  * (&pam_stream_wrapper_unheld: a user wrapper without one) */
@@ -2680,8 +2679,7 @@ static void pam_stream_wrappers_hold(HashTable *table)
  * request registered in its place, at the end of any request that changed
  * the table: the request's unregister may have freed it, and by its address
  * alone the worker cannot tell it from a new wrapper at the same place. Its
- * scheme is gone for the later requests rather than a dangling pointer
- * (push-in/pam-team#1300).
+ * scheme is gone for the later requests rather than a dangling pointer.
  *
  * stream_filter_register() needs nothing of this: it only adds names, never
  * replaces one (user_filters.c and filter.c add, and refuse a name taken).
@@ -3715,7 +3713,7 @@ void pam_php_end_http(const char *request_id, size_t request_id_length)
     }
     /*
      * The states no function marks: an error a released handler's destructor
-     * raised, or an http:// call it made (#1295), would stay for the next
+     * raised, or an http:// call it made, would stay for the next
      * request. Restored unless a running request changed it too.
      */
     bool restore_last_error = PG(last_error_message) != last_error;
@@ -4349,7 +4347,7 @@ int pam_php_cancel_http(const char *request_id, size_t request_id_length)
         status = FAILURE;
         /* the cancelled request's cleanup (a finally, a catch, a destructor)
          * bailed out: the engine is as unusable as after an HTTP dispatch's
-         * bailout (push-in/pam-team#361) */
+         * bailout */
         pam_engine_bailed_out = true;
     } zend_end_try();
     pam_ini_call_end(request_id, request_id_length);
@@ -4387,7 +4385,7 @@ int pam_php_dispatch_ws(
     } zend_catch {
         status = FAILURE;
         /* a WebSocket handler that bailed out leaves the engine as an HTTP
-         * one does: the worker drains and runs no more PHP (push-in/pam-team#361) */
+         * one does: the worker drains and runs no more PHP */
         pam_engine_bailed_out = true;
     } zend_end_try();
 

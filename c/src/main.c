@@ -100,6 +100,10 @@ bool pamc_print_command_help(const char *command)
 
 static bool print_named_help(const char *command)
 {
+    /* `pam new` is an alias of `pam init` (c/cli/src/Registry.php): one page */
+    if (strcmp(command, "new") == 0) {
+        command = "init";
+    }
     for (const pamc_help_entry *entry = pamc_help_entries; entry->name != NULL; entry++) {
         if (strcmp(entry->name, command) == 0) {
             write_help_page(entry->text, entry->length);
@@ -507,7 +511,7 @@ static void sanitize_package_command_environment(void)
 }
 
 /* Runs a script file and, when it registered an HTTP server, serves it. */
-/* A script's fclose(STDOUT) closes fd 1 like php-cli (card #418). The server
+/* A script's fclose(STDOUT) closes fd 1 like php-cli. The server
  * that script starts must not hand fd 0, 1 or 2 to a connection: a closed one
  * gets /dev/null before the listeners open (a handler's fclose(STDOUT) closes
  * only its copy, pam_php_set_stdio_closes_descriptors is off by then). */
@@ -532,7 +536,7 @@ static int run_script(const char *script, char **arguments, int argument_count)
         .arguments = arguments,
         .argument_count = argument_count,
         /* a symfony/runtime front controller loads the autoloader itself and
-         * runs nothing when it is already loaded (#1117); a tool script (in
+         * runs nothing when it is already loaded; a tool script (in
          * the vendor-dir, or a phar) bootstraps itself like under php */
         .preload_composer = !skip_composer_preload && !pamc_script_uses_autoload_runtime(script)
             && !pamc_runtime_script_is_tool(script),
@@ -795,7 +799,7 @@ static int run_tooling(char **arguments, int argument_count)
 #endif /* !PAMC_FRONT */
 
 /* pam --version; --verbose adds where the install keeps the licenses of the
- * software it bundles (share/pam/THIRD-PARTY-NOTICES, card #533). */
+ * software it bundles (share/pam/THIRD-PARTY-NOTICES). */
 static int print_version(bool verbose)
 {
     printf("pam %s\n", PAMC_VERSION);
@@ -865,7 +869,7 @@ static bool engine_flag(const char *argument, const char *short_form, const char
 /* php-cli engine flags (-n/--no-php-ini, -c/--php-ini, -d/--define): before
  * the script, and after -l as php-cli also takes them there (`php -l -n -d
  * display_errors=On -f x.php`, the VS Code PHP validator, #528). Symfony Flex
- * runs its auto-scripts with `--php-ini=<loaded ini>` (#1135). Returns
+ * runs its auto-scripts with `--php-ini=<loaded ini>`. Returns
  * non-zero on a bad flag. */
 static int parse_engine_flags(int argc, char **argv, int *cursor)
 {

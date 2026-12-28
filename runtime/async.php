@@ -887,7 +887,7 @@ namespace Pam\Internal {
     /**
      * Whole time units for a duration in seconds, for the C core and for
      * sleeps. A float outside the int range is never cast: PHP 8.5 warns and
-     * the result means nothing (pam-team#1184).
+     * the result means nothing.
      *
      * @internal
      */
