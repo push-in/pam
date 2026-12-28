@@ -88,6 +88,11 @@ $ws->adapter(new \Pam\WS\RedisStreamsAdapter('127.0.0.1', 6379, 'app')); // host
 session drains the adapter every `websocketAdapterPollMs` (100 ms by default), so an event reaches the
 other workers and nodes within that interval.
 
+An event's public `socket` property (or `send(..., exceptSocketId:)`) leaves that socket out of the room
+on every worker and node, through `Pam\WS\RoomEmitter::except()`, which needs `pam` 2.2.45 or later. With
+an older `pam`, the socket gets the event too, and `PamSocketBroadcaster` logs one `E_USER_WARNING` per
+process about it.
+
 The package registers `BroadcastingServiceProvider` through Nimbus package discovery (`extra.pam.providers`); with
 `new App(discoverPackages: false)` register it with `$app->provider(...)`.
 

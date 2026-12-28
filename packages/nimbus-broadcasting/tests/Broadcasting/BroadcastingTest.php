@@ -192,6 +192,60 @@ final class BroadcastingTest extends TestCase
         ], $log->entries);
     }
 
+    public function testPamSocketBroadcasterHandsTheExceptedSocketToTheEmitter(): void
+    {
+        [$broadcaster, $log] = self::pamSocket();
+        (new BroadcastManager($broadcaster))->send(['private-orders.7'], 'order.status', ['s' => 'packed'], exceptSocketId: 'socket-1');
+        $broadcaster->broadcast(['news'], 'posted', [], null);
+
+        self::assertSame([
+            ['emit', 'private-orders.7', 'order.status', ['s' => 'packed'], 'socket-1'],
+            ['emit', 'news', 'posted', []],
+        ], $log->entries);
+    }
+
+    public function testPamSocketBroadcasterLeavesTheSocketOutOfTheRuntimeRoom(): void
+    {
+        \Pam\WS\RoomEmitter::$emitted = [];
+        $broadcaster = new PamSocketBroadcaster(join: static function (): void {
+        }, key: str_repeat('k', 32));
+
+        $broadcaster->broadcast(['private-orders.7', 'dashboard'], 'order.status', ['s' => 'packed'], 'socket-1');
+        $broadcaster->broadcast(['news'], 'posted', ['id' => 1]);
+
+        self::assertSame([
+            ['private-orders.7', ['socket-1'], 'order.status', ['s' => 'packed']],
+            ['dashboard', ['socket-1'], 'order.status', ['s' => 'packed']],
+            ['news', [], 'posted', ['id' => 1]],
+        ], \Pam\WS\RoomEmitter::$emitted);
+    }
+
+    public function testARuntimeWithoutExceptWarnsOnceAndStillEmits(): void
+    {
+        $room = new class () {
+            public function emit(string $event, mixed $data = null): self
+            {
+                return $this;
+            }
+        };
+        $except = new \ReflectionMethod(PamSocketBroadcaster::class, 'except');
+        $warnings = [];
+        set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+            $warnings[] = [$level, $message];
+            return true;
+        });
+        try {
+            self::assertSame($room, $except->invoke(null, $room, 'socket-1'));
+            self::assertSame($room, $except->invoke(null, $room, 'socket-2'));
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertCount(1, $warnings);
+        self::assertSame(E_USER_WARNING, $warnings[0][0]);
+        self::assertStringContainsString('needs PAM 2.2.45 or later', $warnings[0][1]);
+    }
+
     public function testAuthorizingASocketSignsAndJoinsNothing(): void
     {
         [$broadcaster, $log] = self::pamSocket();
@@ -389,8 +443,8 @@ final class BroadcastingTest extends TestCase
         $log = new \stdClass();
         $log->entries = [];
         $broadcaster = new PamSocketBroadcaster(
-            static function (string $room, string $event, array $payload) use ($log): void {
-                $log->entries[] = ['emit', $room, $event, $payload];
+            static function (string $room, string $event, array $payload, ?string $except) use ($log): void {
+                $log->entries[] = $except === null ? ['emit', $room, $event, $payload] : ['emit', $room, $event, $payload, $except];
             },
             static function (string $socket, string $room) use ($log): void {
                 $log->entries[] = ['join', $socket, $room];

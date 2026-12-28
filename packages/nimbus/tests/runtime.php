@@ -295,13 +295,23 @@ namespace Pam\Internal {
 namespace Pam\WS {
     final class RoomEmitter
     {
-        public function __construct(private readonly string $room)
+        /** @var list<array{string, list<string>, string, mixed}> room, excepted sockets, event, data */
+        public static array $emitted = [];
+
+        /** @param list<string> $except */
+        public function __construct(private readonly string $room, private readonly array $except = [])
         {
+        }
+
+        public function except(string ...$socketIds): self
+        {
+            return new self($this->room, array_values(array_unique([...$this->except, ...$socketIds])));
         }
 
         public function emit(string $event, mixed $data = null): self
         {
-            throw new \LogicException("Room {$this->room} needs the PAM WebSocket server.");
+            self::$emitted[] = [$this->room, $this->except, $event, $data];
+            return $this;
         }
     }
 

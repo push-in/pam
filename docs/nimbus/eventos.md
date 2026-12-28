@@ -173,7 +173,7 @@ final readonly class OrderStatusChanged implements ShouldBroadcast
 | `broadcastWith()` | não | as propriedades públicas |
 | `broadcastWhen()` | não | `true`; `false` cancela o envio |
 
-A propriedade pública `socket`, quando existe, é o socket de quem originou a mudança: esse cliente não recebe o evento, e a propriedade sai do payload.
+A propriedade pública `socket`, quando existe, é o socket de quem originou a mudança: esse cliente não recebe o evento, e a propriedade sai do payload. No `PamSocketBroadcaster`, isso precisa do `pam` 2.2.45 ou mais novo (`Pam\WS\RoomEmitter::except()`). Com um `pam` anterior, o socket de origem recebe o evento também, e o driver avisa uma vez por processo (`E_USER_WARNING`).
 
 Com um `JobDispatcher` no container, o envio vira um job `Nimbus\Broadcasting\BroadcastEvent` (registre-o no `JobCodec`), e a requisição não espera o servidor de WebSocket. Implemente `ShouldBroadcastNow` no lugar de `ShouldBroadcast` para enviar dentro do `dispatch()`.
 

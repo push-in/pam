@@ -34,8 +34,9 @@ final readonly class PamSocketBroadcaster implements Broadcaster
     private const string CHANNEL = '/^(?:private|presence)-[A-Za-z0-9_\-=@,.;]{1,191}$/D';
 
     /**
-     * @param ?\Closure(string, string, array<array-key, mixed>): void $emit Emits to a room;
-     *        defaults to `Pam\WS\Server::to($room)->emit()`.
+     * @param ?\Closure(string, string, array<array-key, mixed>, ?string): void $emit Emits to a
+     *        room, without the socket id of the fourth argument when it is not null; defaults
+     *        to `Pam\WS\Server::to($room)->except($socketId)->emit()`.
      * @param ?\Closure(string, string): void $join Joins a socket to a room; defaults to
      *        `Pam\WS\Socket::join()`.
      * @param ?string $key Signing key material (32 bytes or more); defaults to APP_KEY.
@@ -59,11 +60,42 @@ final readonly class PamSocketBroadcaster implements Broadcaster
     {
         foreach ($channels as $channel) {
             if ($this->emit !== null) {
-                ($this->emit)($channel, $event, $payload);
+                ($this->emit)($channel, $event, $payload, $exceptSocketId);
                 continue;
             }
-            (new \Pam\WS\Server())->to($channel)->emit($event, $payload);
+            $room = (new \Pam\WS\Server())->to($channel);
+            if ($exceptSocketId !== null) {
+                $room = self::except($room, $exceptSocketId);
+            }
+            $room->emit($event, $payload);
         }
+    }
+
+    /**
+     * The room without the socket, through `RoomEmitter::except()` (PAM 2.2.45 and later). An
+     * older runtime has no way to leave a socket out: the socket gets the event too, and one
+     * warning per process says so instead of dropping the exclusion silently.
+     *
+     * @template T of object
+     * @param T $room
+     * @return T
+     */
+    private static function except(object $room, string $socketId): object
+    {
+        if (method_exists($room, 'except')) {
+            /** @var T */
+            return $room->except($socketId);
+        }
+        static $warned = false;
+        if (!$warned) {
+            $warned = true;
+            trigger_error(
+                'PamSocketBroadcaster cannot leave the socket out of the broadcast (exceptSocketId, the event\'s $socket): '
+                . 'it needs PAM 2.2.45 or later; the sender gets its own event.',
+                E_USER_WARNING,
+            );
+        }
+        return $room;
     }
 
     /**
