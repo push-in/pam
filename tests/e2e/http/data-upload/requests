@@ -64,6 +64,9 @@ body {"files":[]}
 # A client that aborts mid-upload leaves no temporary file.
 SCRIPT abort.sh
 
+# After an upload, the next request on the same keep-alive connection is answered at once.
+SCRIPT keepalive.sh
+
 GET /temporary
 status 200
 body {"files":[]}

@@ -1563,6 +1563,9 @@ static void connection_try_parse(connection *c)
                 c->keep_alive = keep_alive;
                 c->head_only = false;
                 c->in_offset += head_length;
+                /* like a buffered request: the next head on this connection is
+                 * scanned from its start, not from where this one ended */
+                reset_read_state(c);
                 if (expect && available == head_length) {
                     send_continue(c);
                 }
