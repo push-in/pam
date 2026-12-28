@@ -20,6 +20,31 @@ pam composer require pushinbr/nimbus-tenancy pushinbr/arcano
 `pushinbr/arcano` is only suggested: tenant resolution works without it, but
 `ArcanoTenancy::protect()` below needs the Arcano ORM.
 
+Resolve the tenant of each request with a ready resolver over your own
+`TenantRepository` (`findByIdentifier(string): ?Tenant`):
+
+```php
+use Nimbus\Middleware\ResolveTenantMiddleware;
+use Nimbus\Tenancy\SubdomainTenantResolver;
+
+$resolver = new SubdomainTenantResolver($companies, ['app.example.com']); // acme.app.example.com → "acme"
+$app->middleware(new ResolveTenantMiddleware($resolver, $app->container()));
+```
+
+`HeaderTenantResolver` (a header such as `X-Tenant`, only with a required membership
+check), `PrincipalTenantResolver` (the authenticated principal) and
+`ChainTenantResolver` (the first tenant found wins) cover the other cases.
+
+A subdomain identifies a tenant but does not authorize the caller: a client sends any
+`Host`. On authenticated routes where users can belong to more than one tenant, wrap the
+subdomain resolver, or a chain that contains it, in `MemberTenantResolver`:
+
+```php
+use Nimbus\Tenancy\MemberTenantResolver;
+
+$resolver = new MemberTenantResolver($resolver, $isMember); // Closure(Tenant, Request): bool
+```
+
 ```php
 use Nimbus\Tenancy\ArcanoTenancy;
 use Nimbus\Tenancy\Tenant;
