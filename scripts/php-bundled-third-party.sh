@@ -10,7 +10,10 @@
 #   --tarball     the PHP source tarball's file name (the items name it)
 #   --objects     a PHP build tree: a directory counts when it holds an
 #                 object file (*.o or *.lo); prints src items. A "core"
-#                 directory without one is an error.
+#                 directory without one is an error. Also prints a redist
+#                 item for each path of --redist with an object file (a
+#                 directory holding one, or PATH.o / PATH.lo), so the notices
+#                 keep only those blocks of PHP's README.REDIST.BINS.
 #   --extensions  the extensions a distribution's PHP ships (shared modules
 #                 or built in): a directory counts when its extension is
 #                 "core" or one of these; prints so items
@@ -20,10 +23,13 @@
 #                 directories this PHP version does not have (8.4 bundles
 #                 Lexbor in ext/dom/lexbor, 8.5 in ext/lexbor)
 #   --map         the directory list (default: c/tools/php-bundled.tsv)
+#   --redist      the README.REDIST.BINS blocks (default:
+#                 c/tools/php-redist-blocks.tsv)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 map=$here/../c/tools/php-bundled.tsv
+redist=$here/../c/tools/php-redist-blocks.tsv
 tarball=
 objects=
 extensions=
@@ -36,6 +42,7 @@ while [ "$#" -gt 0 ]; do
         --extensions) extensions=$2 have_extensions=1 ;;
         --source) source=$2 ;;
         --map) map=$2 ;;
+        --redist) redist=$2 ;;
         *)
             echo "php-bundled-third-party: unknown argument $1" >&2
             exit 64
@@ -92,3 +99,20 @@ for index in "${!directories[@]}"; do
         case " core $extensions " in *" $owner "*) echo "so $tarball:$directory" ;; esac
     fi
 done
+
+# Only a build tree tells what was compiled; a distribution's PHP keeps the
+# whole README.REDIST.BINS.
+[ -n "$objects" ] || exit 0
+[ -f "$redist" ] || fail "no README.REDIST.BINS block list at $redist"
+while IFS=$'\t' read -r title paths extra || [ -n "$title" ]; do
+    case $title in '' | '#'*) continue ;; esac
+    [ -n "${paths:-}" ] && [ -z "${extra:-}" ] || fail "$redist: '$title' needs exactly 2 tab-separated fields"
+    for path in $paths; do
+        if [ -d "$objects/$path" ]; then
+            [ -n "$(find "$objects/$path" -type f \( -name '*.o' -o -name '*.lo' \) -print -quit)" ] || continue
+        elif [ ! -f "$objects/$path.o" ] && [ ! -f "$objects/$path.lo" ]; then
+            continue
+        fi
+        echo "redist $tarball:$path"
+    done
+done < "$redist"
