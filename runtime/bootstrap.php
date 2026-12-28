@@ -102,6 +102,8 @@ namespace Pam\Http {
 
         private bool $streamStarted = false;
 
+        private static ?bool $nativeHeaderCallback = null;
+
         public function status(int $statusCode): self
         {
             if ($statusCode < 100 || $statusCode > 599) {
@@ -292,6 +294,12 @@ namespace Pam\Http {
 
             $payload = ['chunk' => base64_encode($chunk)];
             if (!$this->streamStarted) {
+                // Under PHP-FPM, the header_register_callback() callback runs
+                // when the headers leave, here with the first chunk.
+                self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
+                if (self::$nativeHeaderCallback) {
+                    pam_native_send_header_callback();
+                }
                 $payload['response'] = $this->export();
                 $this->streamStarted = true;
             }
@@ -583,6 +591,8 @@ namespace Pam\Internal {
         public ?int $outputBufferBaseLevel = null;
         /** The request's own output buffers are parked while it is suspended. */
         public bool $outputParked = false;
+        /** So is its header_register_callback() callback. */
+        public bool $headerCallbackParked = false;
 
         /** @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
         public function __construct(
@@ -691,6 +701,7 @@ namespace Pam\Internal {
         private static ?bool $nativeReset = null;
         private static ?bool $nativeSid = null;
         private static ?bool $nativeOutput = null;
+        private static ?bool $nativeHeaderCallback = null;
         private static ?bool $nativeParseStr = null;
 
         /**
@@ -1429,6 +1440,10 @@ namespace Pam\Internal {
             if ($dispatch->outputParked) {
                 pam_native_output_drop($requestId);
             }
+            if ($dispatch->headerCallbackParked) {
+                // Freed by the reset of clearHttpEnvironment() below.
+                pam_native_header_callback_unpark($requestId);
+            }
             \Pam\Async\Scheduler::reset($requestId);
             self::clearHttpEnvironment();
             self::collectRequestMemory();
@@ -1822,6 +1837,11 @@ namespace Pam\Internal {
             $dispatch->nativeHeaders = headers_list();
             $statusCode = http_response_code();
             $dispatch->statusCode = is_int($statusCode) ? $statusCode : 200;
+            // Its header callback too, or a request that runs meanwhile would call it.
+            self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
+            if (self::$nativeHeaderCallback) {
+                $dispatch->headerCallbackParked = pam_native_header_callback_park($dispatch->requestId);
+            }
             self::clearHttpEnvironment();
         }
 
@@ -1841,6 +1861,12 @@ namespace Pam\Internal {
                 header($header, false);
             }
             http_response_code($dispatch->statusCode);
+            // Its own callback back; none if it had none when it suspended, since the
+            // worker's one, which the reset put back, already ran for it.
+            if (self::$nativeHeaderCallback === true) {
+                pam_native_header_callback_unpark($dispatch->requestId);
+                $dispatch->headerCallbackParked = false;
+            }
 
             if ($dispatch->sessionId !== '') {
                 session_id($dispatch->sessionId);
@@ -2700,6 +2726,7 @@ namespace Pam\Internal {
 
         private static function mergeNativeHeaders(Response $response): void
         {
+            self::sendHeaderCallback();
             $status = http_response_code();
             if (is_int($status) && $status !== 200) {
                 $response->status($status);
@@ -2710,6 +2737,20 @@ namespace Pam\Internal {
                 }
                 [$name, $value] = explode(':', $header, 2);
                 $response->addHeader(trim($name), trim($value));
+            }
+        }
+
+        /**
+         * The worker never sends headers through the SAPI, which is where
+         * PHP-FPM calls the header_register_callback() callback: it runs here,
+         * once, before the response's headers are read, and a header() inside
+         * it is one of them.
+         */
+        private static function sendHeaderCallback(): void
+        {
+            self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
+            if (self::$nativeHeaderCallback) {
+                pam_native_send_header_callback();
             }
         }
 
@@ -2747,6 +2788,7 @@ namespace Pam\Internal {
          */
         private static function mergeNativePsrHeaders(array $response): array
         {
+            self::sendHeaderCallback();
             $status = http_response_code();
             if (is_int($status) && $status !== 200) {
                 $response['status'] = $status;

@@ -267,6 +267,8 @@ static PHP_FUNCTION(pam_native_stream_fd)
  * header('HTTP/1.1 200 OK'), as Symfony's Response::send() does), and PHP 8.5
  * warns when http_response_code() runs after one.
  */
+static void pam_header_callback_reset(void);
+
 static void pam_reset_sapi_response(int status_code)
 {
     sapi_header_op(SAPI_HEADER_DELETE_ALL, NULL);
@@ -288,6 +290,7 @@ static void pam_reset_sapi_response(int status_code)
         OG(output_start_filename) = NULL;
     }
     OG(output_start_lineno) = 0;
+    pam_header_callback_reset();
 }
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(
@@ -890,6 +893,22 @@ static void pam_discard_parked_output(void)
     pam_parked_output = NULL;
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_send_header_callback, 0, 0, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_header_callback_park, 0, 1, _IS_BOOL, 0)
+    ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_header_callback_unpark, 0, 1, IS_VOID, 0)
+    ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/* With the header callback's state, further down. */
+static PHP_FUNCTION(pam_native_send_header_callback);
+static PHP_FUNCTION(pam_native_header_callback_park);
+static PHP_FUNCTION(pam_native_header_callback_unpark);
+
 #include "pam_shared_php.inc"
 #include "pam_pg_php.inc"
 
@@ -923,6 +942,9 @@ static const zend_function_entry pam_sapi_functions[] = {
     PHP_FE(pam_native_output_park, arginfo_pam_native_output_park)
     PHP_FE(pam_native_output_unpark, arginfo_pam_native_output_unpark)
     PHP_FE(pam_native_output_drop, arginfo_pam_native_output_drop)
+    PHP_FE(pam_native_send_header_callback, arginfo_pam_native_send_header_callback)
+    PHP_FE(pam_native_header_callback_park, arginfo_pam_native_header_callback_park)
+    PHP_FE(pam_native_header_callback_unpark, arginfo_pam_native_header_callback_unpark)
     /* Shared tables and task workers (an Octane WorkerStopping listener or a
      * table's destructor calls them during shutdown), and pgsql's. */
     PAM_SHARED_FUNCTION_ENTRIES
@@ -2509,6 +2531,9 @@ static zval pam_stream_context_baseline; /* the default context's options at boo
  * counted zend_fcall_info_cache (SG(send_header_fcc)); one that goes through __call() owns its trampoline,
  * so the worker holds the callable and resolves a cache of its own on each restore instead of sharing it. */
 static zval pam_header_callback_baseline;
+static bool pam_header_callback_captured = false; /* the baseline above was taken (the worker's first request) */
+/* Header callbacks of suspended HTTP requests: see pam_native_header_callback_park(). */
+static HashTable *pam_parked_header_callbacks = NULL;
 /* The per-request copy of the wrapper table the worker keeps (NULL: the global one), */
 static HashTable *pam_stream_wrappers_baseline = NULL;
 /* the resources of the user wrappers it has, each with a reference of its own: wrapper pointer => resource
@@ -2925,6 +2950,7 @@ static void pam_proc_capture_baseline(void)
 #else
     ZVAL_COPY(&pam_header_callback_baseline, &SG(callback_func));
 #endif
+    pam_header_callback_captured = true;
 
     pam_stream_wrappers_baseline = pam_proc_table_copy(FG(stream_wrappers));
     pam_stream_factory_type = zend_fetch_list_dtor_id("stream factory");
@@ -2984,6 +3010,12 @@ static void pam_proc_discard(void)
     for (size_t index = 0; index < sizeof values / sizeof values[0]; index++) {
         zval_ptr_dtor(values[index]);
         ZVAL_UNDEF(values[index]);
+    }
+    pam_header_callback_captured = false;
+    if (pam_parked_header_callbacks != NULL) {
+        zend_hash_destroy(pam_parked_header_callbacks);
+        FREE_HASHTABLE(pam_parked_header_callbacks);
+        pam_parked_header_callbacks = NULL;
     }
     pam_last_error_forget();
     pam_proc_set_calls = 0;
@@ -3093,6 +3125,199 @@ static bool pam_libxml_restore(void)
     return restored;
 }
 
+/*
+ * The SAPI's header callback, the one header_register_callback() keeps until
+ * sapi_send_headers() calls it. PHP 8.6 keeps it as a counted
+ * zend_fcall_info_cache, earlier versions as the callable itself.
+ */
+static bool pam_header_callback_present(void)
+{
+#if PHP_VERSION_ID >= 80600
+    return ZEND_FCC_INITIALIZED(SG(send_header_fcc));
+#else
+    return !Z_ISUNDEF(SG(callback_func));
+#endif
+}
+
+/* Replaces the header callback with `callable` (IS_UNDEF: none), as header_register_callback() does. */
+static void pam_header_callback_set(zval *callable)
+{
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache previous = SG(send_header_fcc);
+    SG(send_header_fcc) = empty_fcall_info_cache;
+    zend_fcall_info fci;
+    zend_fcall_info_cache fcc;
+    /* what header_register_callback() does with its argument; the trampoline stays EG()'s until the dup */
+    if (!Z_ISUNDEF_P(callable) && zend_fcall_info_init(callable, 0, &fci, &fcc, NULL, NULL) == SUCCESS) {
+        zend_fcc_dup(&SG(send_header_fcc), &fcc);
+    }
+    if (ZEND_FCC_INITIALIZED(previous)) {
+        zend_fcc_dtor(&previous);
+    }
+#else
+    zval previous;
+    ZVAL_COPY_VALUE(&previous, &SG(callback_func));
+    ZVAL_COPY(&SG(callback_func), callable);
+    SG(fci_cache) = empty_fcall_info_cache;
+    zval_ptr_dtor(&previous);
+#endif
+}
+
+/*
+ * Each logical HTTP request starts, and every step of it resumes, with the
+ * worker's callback, the one registered before its first request: under
+ * PHP-FPM, each request registers its own and loses it at the end. A request
+ * that is suspended keeps its own parked meanwhile. Before the baseline is
+ * taken, the callback registered at boot is left as it is.
+ */
+static void pam_header_callback_reset(void)
+{
+    if (!pam_header_callback_captured || (!pam_header_callback_present() && Z_ISUNDEF(pam_header_callback_baseline))) {
+        return;
+    }
+    pam_header_callback_set(&pam_header_callback_baseline);
+}
+
+/*
+ * pam_native_send_header_callback(): bool
+ * What sapi_send_headers() does with the callback before the headers leave:
+ * takes it out, so that it runs once, and calls it. The worker never sends
+ * headers through the SAPI (no_headers), so the runtime calls this before it
+ * reads the response's headers and before the first chunk of a streamed
+ * response. A header() inside the callback reaches the response, and what it
+ * throws goes to the caller. False when there was none.
+ */
+static PHP_FUNCTION(pam_native_send_header_callback)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    if (!pam_header_callback_present()) {
+        RETURN_FALSE;
+    }
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache fcc = SG(send_header_fcc);
+    SG(send_header_fcc) = empty_fcall_info_cache;
+    zend_call_known_fcc(&fcc, NULL, 0, NULL, NULL);
+    zend_fcc_dtor(&fcc);
+#else
+    zval callback;
+    ZVAL_COPY_VALUE(&callback, &SG(callback_func));
+    ZVAL_UNDEF(&SG(callback_func));
+    /* sapi_run_header_callback(), which is static */
+    zend_fcall_info fci;
+    char *callback_error = NULL;
+    zval retval;
+    if (zend_fcall_info_init(&callback, 0, &fci, &SG(fci_cache), NULL, &callback_error) == SUCCESS) {
+        fci.retval = &retval;
+        if (zend_call_function(&fci, &SG(fci_cache)) == SUCCESS) {
+            zval_ptr_dtor(&retval);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Could not call the sapi_header_callback");
+        }
+    } else {
+        php_error_docref(NULL, E_WARNING, "Could not call the sapi_header_callback");
+    }
+    if (callback_error != NULL) {
+        efree(callback_error);
+    }
+    SG(fci_cache) = empty_fcall_info_cache;
+    zval_ptr_dtor(&callback);
+#endif
+    RETURN_TRUE;
+}
+
+static void pam_parked_header_callback_dtor(zval *entry)
+{
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache *fcc = Z_PTR_P(entry);
+    if (ZEND_FCC_INITIALIZED(*fcc)) {
+        zend_fcc_dtor(fcc);
+    }
+    efree(fcc);
+#else
+    zval_ptr_dtor(entry);
+#endif
+}
+
+/*
+ * pam_native_header_callback_park(string $key): bool
+ * Takes the header callback of a request that suspends out of the SAPI and
+ * keeps it under $key, as the runtime keeps its headers, so that the requests
+ * that run meanwhile neither call nor replace it. Kept as it is, not as a
+ * callable: on 8.6 it was resolved in the scope that registered it. False
+ * when it had none.
+ */
+static PHP_FUNCTION(pam_native_header_callback_park)
+{
+    zend_string *key;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(key)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (!pam_header_callback_present()) {
+        RETURN_FALSE;
+    }
+    if (pam_parked_header_callbacks == NULL) {
+        ALLOC_HASHTABLE(pam_parked_header_callbacks);
+        zend_hash_init(pam_parked_header_callbacks, 8, NULL, pam_parked_header_callback_dtor, 0);
+    }
+    zval parked;
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache *fcc = emalloc(sizeof *fcc);
+    *fcc = SG(send_header_fcc);
+    SG(send_header_fcc) = empty_fcall_info_cache;
+    ZVAL_PTR(&parked, fcc);
+#else
+    ZVAL_COPY_VALUE(&parked, &SG(callback_func));
+    ZVAL_UNDEF(&SG(callback_func));
+    SG(fci_cache) = empty_fcall_info_cache;
+#endif
+    zend_hash_update(pam_parked_header_callbacks, key, &parked);
+    RETURN_TRUE;
+}
+
+/*
+ * pam_native_header_callback_unpark(string $key): void
+ * The callback parked under $key becomes the SAPI's again, replacing the
+ * current one; none when nothing is parked there.
+ */
+static PHP_FUNCTION(pam_native_header_callback_unpark)
+{
+    zend_string *key;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(key)
+    ZEND_PARSE_PARAMETERS_END();
+
+    zval *parked = pam_parked_header_callbacks != NULL ? zend_hash_find(pam_parked_header_callbacks, key) : NULL;
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache previous = SG(send_header_fcc);
+    SG(send_header_fcc) = empty_fcall_info_cache;
+    if (parked != NULL) {
+        zend_fcall_info_cache *fcc = Z_PTR_P(parked);
+        SG(send_header_fcc) = *fcc;
+        *fcc = empty_fcall_info_cache;
+    }
+    if (ZEND_FCC_INITIALIZED(previous)) {
+        zend_fcc_dtor(&previous);
+    }
+#else
+    zval previous;
+    ZVAL_COPY_VALUE(&previous, &SG(callback_func));
+    ZVAL_UNDEF(&SG(callback_func));
+    SG(fci_cache) = empty_fcall_info_cache;
+    if (parked != NULL) {
+        ZVAL_COPY_VALUE(&SG(callback_func), parked);
+        ZVAL_UNDEF(parked);
+    }
+    zval_ptr_dtor(&previous);
+#endif
+    if (parked != NULL) {
+        zend_hash_del(pam_parked_header_callbacks, key);
+    }
+}
+
 /* What the request shutdown of PHP-FPM would undo, back to the value at the worker's first request. */
 static bool pam_proc_restore(int state)
 {
@@ -3179,29 +3404,9 @@ static bool pam_proc_restore(int state)
             case PAM_PROC_SIGNALS:
                 restored = pam_signals_restore();
                 break;
-            case PAM_PROC_HEADER_CALLBACK: {
-#if PHP_VERSION_ID >= 80600
-                zend_fcall_info_cache previous = SG(send_header_fcc);
-                SG(send_header_fcc) = empty_fcall_info_cache;
-                zend_fcall_info fci;
-                zend_fcall_info_cache fcc;
-                /* what header_register_callback() does with its argument; the trampoline stays EG()'s until the dup */
-                if (!Z_ISUNDEF(pam_header_callback_baseline)
-                    && zend_fcall_info_init(&pam_header_callback_baseline, 0, &fci, &fcc, NULL, NULL) == SUCCESS) {
-                    zend_fcc_dup(&SG(send_header_fcc), &fcc);
-                }
-                if (ZEND_FCC_INITIALIZED(previous)) {
-                    zend_fcc_dtor(&previous);
-                }
-#else
-                zval previous;
-                ZVAL_COPY_VALUE(&previous, &SG(callback_func));
-                ZVAL_COPY(&SG(callback_func), &pam_header_callback_baseline);
-                SG(fci_cache) = empty_fcall_info_cache;
-                zval_ptr_dtor(&previous);
-#endif
+            case PAM_PROC_HEADER_CALLBACK:
+                pam_header_callback_set(&pam_header_callback_baseline);
                 break;
-            }
         }
     } zend_catch {
         restored = false;
