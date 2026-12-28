@@ -53,6 +53,10 @@ final class FormData
      * to disk ($_FILES), or the file parts of a raw body (the test client, another server), up to
      * the same 8 MiB as the fields. A field named `photos[]` gives a list, `doc[front]` a map.
      *
+     * A raw body is read with PHP's own limits: at most `max_file_uploads` files (later ones are
+     * skipped; an empty file input does not count), at most `max_multipart_body_parts` parts, and
+     * a field nested deeper than `max_input_nesting_level` is dropped.
+     *
      * @return array<array-key, UploadedFile|array<array-key, mixed>>
      */
     public static function files(Request $request): array
@@ -75,15 +79,19 @@ final class FormData
             return [];
         }
         $files = [];
+        $uploads = self::iniLimit('max_file_uploads', 20);
         foreach (self::parts($body, $request->getHeader('content-type') ?? '') as [$headers, $value]) {
             [$name, $filename] = self::disposition($headers);
-            if ($name === null || $filename === null) {
+            if ($name === null || $filename === null || self::tooDeep($name)) {
                 continue;
             }
             if ($filename === '') {
                 // A file input left empty: browsers send the part with an empty file name, and PHP
                 // (or PAM's server) reports it as "no file", whatever the part holds.
                 self::assign($files, $name, UploadedFile::fromUpload(['name' => '', 'error' => \UPLOAD_ERR_NO_FILE]));
+                continue;
+            }
+            if ($uploads-- <= 0) {
                 continue;
             }
             $mediaType = preg_match('/^content-type:\s*([^\r\n;]+)/im', $headers, $typeMatch) === 1 ? trim($typeMatch[1]) : 'application/octet-stream';
@@ -141,7 +149,7 @@ final class FormData
         if (preg_match('/^content-disposition:\s*form-data\s*(;[^\r\n]*)/im', $headers, $header) !== 1) {
             return [null, null];
         }
-        preg_match_all('/;\s*([a-z0-9_*-]+)\s*=\s*(?:"((?:[^"\\\\]|\\\\.)*)"|([^;\s"]*))/i', $header[1], $parameters, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL);
+        preg_match_all('/;\s*([a-z0-9_*-]+)\s*=\s*(?:"([^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+)"|([^;\s"]*+))/i', $header[1], $parameters, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL);
         $found = ['name' => null, 'filename' => null];
         foreach ($parameters as $parameter) {
             $key = strtolower($parameter[1]);
@@ -154,7 +162,8 @@ final class FormData
 
     /**
      * The headers and the content of each part, each cut once from the body (no copy of the
-     * whole body per part).
+     * whole body per part), up to PHP's `max_multipart_body_parts` (by default `max_input_vars`
+     * plus `max_file_uploads`).
      *
      * @return list<array{string, string}>
      */
@@ -164,9 +173,13 @@ final class FormData
             return [];
         }
         $delimiter = '--' . $match[1];
+        $limit = (int) ini_get('max_multipart_body_parts');
+        if ($limit < 0) {
+            $limit = self::iniLimit('max_input_vars', 1000) + self::iniLimit('max_file_uploads', 20);
+        }
         $parts = [];
         $offset = strpos($body, $delimiter);
-        while ($offset !== false) {
+        while ($offset !== false && count($parts) < $limit) {
             $start = $offset + strlen($delimiter);
             $next = strpos($body, $delimiter, $start);
             $end = $next === false ? strlen($body) : $next;
@@ -207,6 +220,22 @@ final class FormData
             $tree[$key] = self::upload($entry);
         }
         return $tree;
+    }
+
+    /**
+     * Whether a bracketed name nests deeper than `max_input_nesting_level`: PHP drops such a field
+     * (a tree that deep would overflow the stack when it is freed).
+     */
+    private static function tooDeep(string $name): bool
+    {
+        $level = (int) ini_get('max_input_nesting_level');
+        return substr_count($name, '[') > ($level > 0 ? $level : 64);
+    }
+
+    private static function iniLimit(string $option, int $default): int
+    {
+        $value = ini_get($option);
+        return $value === false || $value === '' ? $default : max(0, (int) $value);
     }
 
     /** @param array<array-key, mixed> $files */

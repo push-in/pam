@@ -165,6 +165,57 @@ final class UploadedFileTest extends TestCase
         self::assertSame(['bare' => 'C'], FormData::parse($request));
     }
 
+    public function testARawBodyKeepsPhpsNestingLimitAndADeepFieldCannotCrashTheWorker(): void
+    {
+        $level = (int) ini_get('max_input_nesting_level');
+        $body = "--XQA\r\nContent-Disposition: form-data; name=\"ok" . str_repeat('[]', $level) . "\"; filename=\"a.txt\"\r\n\r\nA\r\n"
+            . "--XQA\r\nContent-Disposition: form-data; name=\"deep" . str_repeat('[]', $level + 1) . "\"; filename=\"b.txt\"\r\n\r\nB\r\n--XQA--\r\n";
+        $files = FormData::files(new Request('PUT', '/', [], ['content-type' => ['multipart/form-data; boundary=XQA']], $body));
+        self::assertSame(['ok'], array_keys($files), 'PHP drops a field nested deeper than max_input_nesting_level');
+
+        // A tree 100,000 levels deep overflows the stack when it is freed (SIGSEGV, a worker that
+        // dies with every request on it), so the check runs in its own process.
+        $script = <<<'PHP'
+            require $argv[1];
+            $body = "--XQA\r\nContent-Disposition: form-data; name=a" . str_repeat('[]', 100000) . "; filename=\"x.txt\"\r\n\r\nhi\r\n--XQA--\r\n";
+            $request = new Pam\Http\Request('PUT', '/', [], ['content-type' => ['multipart/form-data; boundary=XQA']], $body);
+            $fiber = new Fiber(static fn (): int => count(Nimbus\Http\FormData::files($request)));
+            $fiber->start();
+            echo 'files=', $fiber->getReturn();
+            PHP;
+        $process = proc_open([\PHP_BINARY, '-d', 'memory_limit=128M', '-r', $script, \dirname(__DIR__, 2) . '/vendor/autoload.php'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($process);
+        $output = stream_get_contents($pipes[1]);
+        $errors = stream_get_contents($pipes[2]);
+        $status = proc_close($process);
+        self::assertSame([0, 'files=0'], [$status, $output], (string) $errors);
+    }
+
+    public function testARawBodyKeepsPhpsFileCountLimit(): void
+    {
+        $limit = (int) ini_get('max_file_uploads');
+        $body = "--XQA\r\nContent-Disposition: form-data; name=\"empty\"; filename=\"\"\r\n\r\n\r\n";
+        for ($i = 0; $i <= $limit; $i++) {
+            $body .= "--XQA\r\nContent-Disposition: form-data; name=\"photos[]\"; filename=\"{$i}.txt\"\r\n\r\n{$i}\r\n";
+        }
+        $files = FormData::files(new Request('PUT', '/', [], ['content-type' => ['multipart/form-data; boundary=XQA']], $body . "--XQA--\r\n"));
+
+        self::assertIsArray($files['photos']);
+        self::assertCount($limit, $files['photos'], 'PHP skips the files after max_file_uploads');
+        $last = end($files['photos']);
+        self::assertInstanceOf(UploadedFile::class, $last);
+        self::assertSame((string) ($limit - 1), $last->contents());
+        self::assertInstanceOf(UploadedFile::class, $files['empty'], 'an empty file input does not count');
+    }
+
+    public function testALongQuotedNameIsReadWithoutExhaustingThePcreStack(): void
+    {
+        $name = str_repeat('x', 300_000);
+        $body = "--XQA\r\nContent-Disposition: form-data; name=\"{$name}\"; filename=\"a\\\"b.txt\"\r\n\r\nA\r\n--XQA--\r\n";
+
+        self::assertSame('a"b.txt', FormData::file(new Request('PUT', '/', [], ['content-type' => ['multipart/form-data; boundary=XQA']], $body), $name)?->clientName);
+    }
+
     public function testAFailedUploadIsReportedAndCannotBeRead(): void
     {
         $_FILES = [

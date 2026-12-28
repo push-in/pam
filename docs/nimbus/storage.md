@@ -71,7 +71,7 @@ $router->post('avatars', static function (Request $request, Disk $disk, Response
 - `isValid()` é falso quando o upload não chegou inteiro (`error` traz o `UPLOAD_ERR_*`, por exemplo acima de `upload_max_filesize`); nesse caso `contents()`, `stream()`, `mediaType()` e `store()` lançam `LogicException`.
 - O arquivo temporário vale só durante a requisição: chame `store()` antes de responder.
 - `FormData::files($request)` devolve todos os arquivos por campo: `fotos[]` vira uma lista, `doc[frente]` um mapa. `RequestData::file($request, 'fotos.0')` e `RequestData::hasFile()` leem com notação de ponto.
-- No `TestClient` e em outro servidor, que mandam o corpo cru, os arquivos saem do próprio corpo, até 8 MiB. Nos testes, `UploadedFile::fromContents($bytes, 'nome.png')` monta um arquivo.
+- No `TestClient` e em outro servidor, que mandam o corpo cru, os arquivos saem do próprio corpo, até 8 MiB e com os limites do PHP: no máximo `max_file_uploads` arquivos (os seguintes são ignorados; campo de arquivo vazio não conta), `max_multipart_body_parts` partes, e um campo aninhado além de `max_input_nesting_level` (`a[][]…`) é descartado. Nos testes, `UploadedFile::fromContents($bytes, 'nome.png')` monta um arquivo.
 
 Para arquivos grandes, ou para mandar direto ao S3 sem passar pelo worker, use o upload direto abaixo.
 
