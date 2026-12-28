@@ -27,6 +27,9 @@ $probe = new class {
         $sent = pam_native_send_header_callback();
         echo 'destructor: header callback parked ', var_export($callbackParked, true),
             ', sent ', var_export($sent, true), ', ran ', var_export($ran, true), PHP_EOL;
+        // And the stream header one.
+        pam_native_mark_headers_sent();
+        echo 'destructor: headers sent ', var_export(headers_sent(), true), PHP_EOL;
     }
 };
 register_shutdown_function(static function (): void {

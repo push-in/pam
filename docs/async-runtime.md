@@ -94,6 +94,11 @@ $app->get('/events', static function ($request, $response) {
 Desconexão do cliente cancela a Fiber e executa cleanup. HTTP/1.1 e HTTP/2
 recebem os chunks incrementalmente.
 
+Os cabeçalhos saem com o primeiro chunk, como no PHP-FPM no primeiro flush. O
+que o handler pôs com `header()`, `setcookie()` e `http_response_code()` até
+ali entra na resposta, pela mesma regra da resposta comum; depois do primeiro
+chunk, `headers_sent()` dá `true`, e um `header()` não chega mais ao cliente.
+
 ## Cancelamento por desconexão
 
 Quando o cliente desconecta, o runtime lança `Pam\Http\RequestCancelled` no ponto

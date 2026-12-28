@@ -102,8 +102,6 @@ namespace Pam\Http {
 
         private bool $streamStarted = false;
 
-        private static ?bool $nativeHeaderCallback = null;
-
         public function status(int $statusCode): self
         {
             if ($statusCode < 100 || $statusCode > 599) {
@@ -294,12 +292,8 @@ namespace Pam\Http {
 
             $payload = ['chunk' => base64_encode($chunk)];
             if (!$this->streamStarted) {
-                // Under PHP-FPM, the header_register_callback() callback runs
-                // when the headers leave, here with the first chunk.
-                self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
-                if (self::$nativeHeaderCallback) {
-                    pam_native_send_header_callback();
-                }
+                // The headers leave with the first chunk, as under PHP-FPM.
+                \Pam\Internal\Runtime::sendStreamHeaders($this);
                 $payload['response'] = $this->export();
                 $this->streamStarted = true;
             }
@@ -593,6 +587,8 @@ namespace Pam\Internal {
         public bool $outputParked = false;
         /** So is its header_register_callback() callback. */
         public bool $headerCallbackParked = false;
+        /** Its streamed response is under way: the headers are out. */
+        public bool $headersSent = false;
 
         /** @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
         public function __construct(
@@ -699,6 +695,7 @@ namespace Pam\Internal {
         private static ?bool $nativeEncoder = null;
 
         private static ?bool $nativeReset = null;
+        private static ?bool $nativeHeadersSent = null;
         private static ?bool $nativeSid = null;
         private static ?bool $nativeOutput = null;
         private static ?bool $nativeHeaderCallback = null;
@@ -1837,6 +1834,7 @@ namespace Pam\Internal {
             $dispatch->nativeHeaders = headers_list();
             $statusCode = http_response_code();
             $dispatch->statusCode = is_int($statusCode) ? $statusCode : 200;
+            $dispatch->headersSent = headers_sent();
             // Its header callback too, or a request that runs meanwhile would call it.
             self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
             if (self::$nativeHeaderCallback) {
@@ -1874,6 +1872,10 @@ namespace Pam\Internal {
             self::replaceSid($dispatch->sid);
             if ($dispatch->resumeSession && session_status() === PHP_SESSION_NONE) {
                 session_start();
+            }
+            // Last: session_start() refuses to run once the headers are sent.
+            if ($dispatch->headersSent) {
+                self::markNativeHeadersSent();
             }
         }
 
@@ -2722,6 +2724,27 @@ namespace Pam\Internal {
                 'body' => (string) $response->getBody(),
                 'chunks' => [],
             ];
+        }
+
+        /**
+         * @internal The first chunk of a streamed response is going out: its
+         * headers leave with it, as under PHP-FPM at the first flush. What the
+         * handler set with header(), setcookie() and http_response_code()
+         * joins the response by the rule of a buffered one, and from then on
+         * headers_sent() is true.
+         */
+        public static function sendStreamHeaders(Response $response): void
+        {
+            self::mergeNativeHeaders($response);
+            self::markNativeHeadersSent();
+        }
+
+        private static function markNativeHeadersSent(): void
+        {
+            self::$nativeHeadersSent ??= function_exists('pam_native_mark_headers_sent');
+            if (self::$nativeHeadersSent) {
+                pam_native_mark_headers_sent();
+            }
         }
 
         private static function mergeNativeHeaders(Response $response): void
