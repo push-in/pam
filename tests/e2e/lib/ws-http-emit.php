@@ -33,6 +33,8 @@ $ws->on('connection', static function (Socket $socket) use ($ws): void {
     $socket->on('echo', static fn (mixed $data) => $socket->emit('echo', $data));
     // A room emit from a WebSocket handler: it reaches the sender too.
     $socket->on('say', static fn (string $text) => $ws->to('r')->emit('said', $text));
+    // The same emit without the sender ("to others").
+    $socket->on('say-others', static fn (string $text) => $ws->to('r')->except($socket->id)->emit('said', $text));
     // Data JSON cannot encode: the emit throws inside this handler, and the
     // client still gets what was emitted before it plus the event's `error`.
     $socket->on('bad', static function () use ($socket): void {
@@ -48,6 +50,14 @@ Server::create(static function (Request $request, Response $response) use ($ws):
     switch ($request->path) {
         case '/emit':
             $ws->to($room)->emit('from-http', ['text' => $text, 'pid' => $pid]);
+            return $response->json(['pid' => $pid]);
+        case '/emit-except':
+            // `except` names the sockets left out (comma-separated). The emitter
+            // that except() was called on keeps every socket: `all` reaches them.
+            $to = $ws->to($room);
+            $except = array_values(array_filter(explode(',', (string) $request->getQuery('except', ''))));
+            $to->except(...$except)->emit('from-http', ['text' => $text, 'pid' => $pid]);
+            $to->emit('all', ['text' => $text, 'pid' => $pid]);
             return $response->json(['pid' => $pid]);
         case '/emit-after-await':
             // emitted from a resumed request (the fiber suspended on a timer)
