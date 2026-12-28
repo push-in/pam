@@ -3177,8 +3177,7 @@ namespace Pam\Internal {
          * publishing works again counts them. A LogicException (a channel or
          * payload the adapter refuses) is the caller's error: it fails that
          * emit() before any socket gets the event, and pauses nothing.
-         */
-        /**
+         *
          * @param list<string> $except socket IDs the receiving workers leave out of a room
          */
         private static function publishDistributed(string $channel, string $event, mixed $data, array $except = []): void
