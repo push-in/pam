@@ -11,6 +11,7 @@ use Nimbus\Container\Container;
 use Nimbus\Database\ArcanoDatabaseProvider;
 use Nimbus\Database\ArcanoManager;
 use Nimbus\Jobs\DatabaseJobQueue;
+use Nimbus\Jobs\InvokableJobHandler;
 use Nimbus\Jobs\JobCodec;
 use Nimbus\Jobs\JobOutcome;
 use Nimbus\Jobs\JobRunResult;
@@ -114,6 +115,26 @@ final class TenantJobsTest extends TestCase
         usort($runs, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
         self::assertSame([[7, 'tenant-b', ['B1']], [8, 'tenant-a', ['A1', 'A2']]], $runs);
         self::assertSame(0, $queue->size());
+    }
+
+    /**
+     * The wiring of the docs: InvokableJobHandler under TenantJobHandler, so the job's
+     * handle() gets the Tenant and the ArcanoManager injected inside its tenant.
+     */
+    public function testAnInvokableJobGetsItsTenantInjected(): void
+    {
+        [$manager, $container] = $this->environment();
+        $container->instance(ArcanoManager::class, $manager);
+        $queue = new MemoryJobDispatcher();
+        $jobs = new TenantJobDispatcher($queue, $container);
+        self::inTenant($container, 'tenant-b', static fn () => $jobs->dispatch(new CountNotesJob()));
+        self::inTenant($container, 'tenant-a', static fn () => $jobs->dispatch(new CountNotesJob()));
+        CountNotesJob::$counted = [];
+
+        $worker = new JobWorker($queue, new TenantJobHandler(new InvokableJobHandler($container), self::tenants(), $manager));
+
+        self::assertSame(2, $worker->work());
+        self::assertSame([['tenant-b', 1], ['tenant-a', 2]], CountNotesJob::$counted);
     }
 
     public function testAJobWhoseTenantIsGoneFailsWithoutRunning(): void
@@ -391,6 +412,17 @@ final readonly class NoteTitlesJob implements SerializableJob
             throw new \UnexpectedValueException('Note titles job payload is invalid.');
         }
         return new self($id);
+    }
+}
+
+final class CountNotesJob
+{
+    /** @var list<array{string, int}> */
+    public static array $counted = [];
+
+    public function handle(Tenant $tenant, ArcanoManager $arcano): void
+    {
+        self::$counted[] = [$tenant->identifier(), count($arcano->repository(TenantNote::class)->findAll())];
     }
 }
 
