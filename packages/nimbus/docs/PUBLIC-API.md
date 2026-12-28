@@ -58,6 +58,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Cache\MemoryStore`](#nimbuscachememorystore)
 - [`Nimbus\Cache\Repository`](#nimbuscacherepository)
 - [`Nimbus\Cache\ResponseCacheStore`](#nimbuscacheresponsecachestore)
+- [`Nimbus\Cache\SharedTableCacheStore`](#nimbuscachesharedtablecachestore)
 - [`Nimbus\Cache\Store`](#nimbuscachestore)
 - [`Nimbus\Cache\TagSet`](#nimbuscachetagset)
 - [`Nimbus\Cache\TaggedCache`](#nimbuscachetaggedcache)
@@ -1100,6 +1101,28 @@ abstract interface Nimbus\Cache\ResponseCacheStore
 - `public forget(string $key): void`
 - `public get(string $key, int $now): ?Nimbus\Cache\CacheRecord`
 - `public put(string $key, Nimbus\Cache\CacheRecord $record): void`
+
+## `Nimbus\Cache\SharedTableCacheStore`
+
+```php
+final class Nimbus\Cache\SharedTableCacheStore implements Nimbus\Cache\Store
+```
+
+### Constants
+
+- `DEFAULT_TABLE = "nimbus_cache"`
+
+### Methods
+
+- `public __construct(?Pam\Shared\Table $table = null, int $rows = 8192, int $valueBytes = 8192, array|bool $allowedClasses = false, string $name = "nimbus_cache", ?Pam\Shared\Table $claims = null, ?Closure $clock = null): mixed`
+- `public add(string $key, mixed $value, ?int $seconds = null): bool`
+- `public static available(): bool`
+- `public flush(): void`
+- `public forget(string $key): void`
+- `public get(string $key): mixed`
+- `public increment(string $key, int $by = 1): int`
+- `public static orMemoryStore(int $rows = 8192, int $valueBytes = 8192, array|bool $allowedClasses = false): Nimbus\Cache\Store`
+- `public put(string $key, mixed $value, ?int $seconds = null): void`
 
 ## `Nimbus\Cache\Store`
 

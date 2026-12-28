@@ -538,9 +538,11 @@ Drivers:
 ## Cache and tags
 
 `Nimbus\Cache\Repository` is the application cache over a `Store`: `MemoryStore` (per worker,
-bounded) or `Redis\RedisCacheStore` (integers as Redis integers, other values serialized; objects
-restored only for the classes you allow). `Cache` is a static facade over the worker's default
-repository (`Cache::useRepository()`).
+bounded), `SharedTableCacheStore` (one PAM shared table for every worker of a `pam start` server,
+with atomic `add()` and locks; `CACHE_STORE=shared` makes it the facade's default) or
+`Redis\RedisCacheStore` (across servers; integers as Redis integers, other values serialized;
+objects restored only for the classes you allow). `Cache` is a static facade over the worker's
+default repository (`Cache::useRepository()`).
 
 ```php
 $cache = new Repository(new RedisCacheStore($redis));
