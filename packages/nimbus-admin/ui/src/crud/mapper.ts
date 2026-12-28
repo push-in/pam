@@ -252,8 +252,11 @@ async function save(state: CrudState, write: () => Promise<unknown>): Promise<un
         return await write();
     } catch (failure) {
         if (failure instanceof ApiError && failure.status === 422) {
-            Object.assign(state.errors, failure.errors);
-            state.report(t('fix_errors'));
+            // `_` holds the messages about the whole record (the database refused it); the
+            // others go under their fields.
+            const { _: record, ...fields } = failure.errors;
+            Object.assign(state.errors, fields);
+            state.report(record !== undefined && record.length > 0 ? record.join(' ') : t('fix_errors'));
         } else {
             state.report(failure instanceof Error ? failure.message : String(failure));
         }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Admin;
 
+use Arcano\Database\Exception\StatementException\ConstrainException;
 use Arcano\Database\Injection\Fragment;
 use Arcano\Database\Injection\Parameter;
 use Arcano\Database\Schema\AbstractColumn;
@@ -483,10 +484,33 @@ final class AdminController
         } catch (\Throwable $failure) {
             // The record was not saved: the files written for it would belong to nothing.
             self::deleteFiles($stored);
-            throw $failure;
+            $constraint = self::constraint($failure);
+            if ($constraint === null) {
+                throw $failure;
+            }
+            // The database refused the record (unique, foreign key, NOT NULL, check). The driver
+            // only says so in its own words, so the user gets a message for the record, and the
+            // statement, the constraint and the values stay in the log.
+            \Pam\Observability\Telemetry::log('warning', 'Admin save refused by a database constraint', [
+                'resource' => $slug,
+                'exception' => $constraint::class,
+                'message' => $constraint->getMessage(),
+            ]);
+            throw new ValidationException(['_' => [$this->panel->text('conflict')]]);
         }
         // Only now that the record points to the new file (or to none) is the old one garbage.
         self::deleteFiles($replaced);
+    }
+
+    private static function constraint(\Throwable $failure): ?ConstrainException
+    {
+        // The unit of work may wrap the driver's exception.
+        for ($cause = $failure; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof ConstrainException) {
+                return $cause;
+            }
+        }
+        return null;
     }
 
     /**

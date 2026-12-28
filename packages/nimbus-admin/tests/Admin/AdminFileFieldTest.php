@@ -263,15 +263,16 @@ final class AdminFileFieldTest extends TestCase
         // The database refuses the record (a second product named Mug), after the files were written.
         $log = TelemetryLog::during(function () use ($browser, $headers, $id): void {
             $this->multipart($browser, 'POST', '/admin/api/resources/products', $headers, ['name' => 'Mug'], ['photo' => ['b.png', 'image/png', self::PNG]])
-                ->assertStatus(500);
+                ->assertUnprocessableEntity()
+                ->assertJsonValidationErrors(['_']);
             // The resource's saving() hook refuses an update: the record keeps its file, the new one goes.
             $this->multipart($browser, 'PUT', "/admin/api/resources/products/{$id}", $headers, ['name' => 'Refused'], ['photo' => ['c.png', 'image/png', self::PNG]])
                 ->assertStatus(500);
         });
 
         self::assertSame(
-            [\Arcano\Database\Exception\StatementException\ConstrainException::class, \RuntimeException::class],
-            array_map(static fn (array $record): mixed => $record['context']['exception'] ?? null, $log),
+            [['warning', \Arcano\Database\Exception\StatementException\ConstrainException::class], ['error', \RuntimeException::class]],
+            array_map(static fn (array $record): array => [$record['level'], $record['context']['exception'] ?? null], $log),
         );
 
         $this->assertDatabaseCount('products', 1);
