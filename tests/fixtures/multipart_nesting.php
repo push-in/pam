@@ -10,7 +10,7 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\UploadedFileInterface;
 
 /**
- * Multipart field nesting (board #1406): what $_FILES, the PSR uploaded
+ * Multipart field nesting: what $_FILES, the PSR uploaded
  * files and $_POST hold for a request, with the worker's PID and the peak
  * memory the request reached.
  */
