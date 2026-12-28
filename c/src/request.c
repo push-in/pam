@@ -286,7 +286,7 @@ static void end_request(pamc_request *r, bool counted)
     }
     unpark(r);
     budget_release(r);
-    /* the INI directives it changed go back to their boot values (#1210) */
+    /* the INI directives it changed go back to their boot values */
     pam_php_end_http(r->id, r->id_length);
     live_requests--;
     pamc_control_execution_end(r->execution);
@@ -342,7 +342,7 @@ static void check_engine(void)
  * engine (an open transaction, a template's sections, a login, globals). No
  * other request runs PHP on it, nor does the cleanup of one that ends: the
  * worker drains, and a client gets 503 with Retry-After and retries on the
- * replacement (push-in/pam-team#361). The flag comes from every PHP entry:
+ * replacement. The flag comes from every PHP entry:
  * an HTTP dispatch or resume, a cancellation, a WebSocket event (ws.c), and
  * from a call whose code the watchdog's interrupt reached (call_exit()). */
 static bool engine_unusable(void)
@@ -607,8 +607,7 @@ static bool call_exit(void)
      * cut short. Nothing tells what that skipped (a rollback, a logout, a
      * framework's reset), even when the application caught the exception
      * and answered: the engine runs no more PHP, as after a bailout, and the
-     * requests the worker holds get 503 with Retry-After (ADR 0019,
-     * push-in/pam-team#338). A deadline that passed while PHP sat in a
+     * requests the worker holds get 503 with Retry-After (ADR 0019). A deadline that passed while PHP sat in a
      * native call it then left without an interrupt check skipped nothing. */
     if (taken && !engine_failed) {
         engine_failed = true;

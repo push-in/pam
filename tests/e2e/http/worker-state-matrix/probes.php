@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /*
  * Process state a request can change, and whether the next request of the
- * same worker still sees it (push-in/pam-team#1233).
+ * same worker still sees it.
  *
  * Each probe has a `set`, run by request A, and a `get`, run before A (boot)
  * and by request B. Under a SAPI that runs one PHP request per HTTP request
@@ -235,7 +235,7 @@ function matrix_probe_other_locale(int $category): ?string
 function matrix_probes(): array
 {
     return [
-        // INI directives, restored when a request ends since #1210.
+        // INI directives, restored when a request ends since.
         'error_reporting' => [
             'set' => static fn () => error_reporting(E_ERROR),
             'get' => static fn () => (string) error_reporting(),
@@ -537,7 +537,7 @@ function matrix_probes(): array
             'expect' => 'design',
         ],
         // A new scheme or filter name stays, as libraries register theirs
-        // once per process behind a static flag (#1242).
+        // once per process behind a static flag.
         'stream_wrapper_register' => [
             'set' => static fn () => stream_wrapper_register('matrixprobe', MatrixProbeWrapper::class),
             'get' => static fn () => in_array('matrixprobe', stream_get_wrappers(), true) ? 'registered' : 'none',

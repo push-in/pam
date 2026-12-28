@@ -16,11 +16,11 @@ $settings = static fn (): array => [
     ini_get('memory_limit'),
     ini_get('include_path'),
     error_reporting(),
-    // not directives, but PHP-FPM also resets them when a request ends (#1219)
+    // not directives, but PHP-FPM also resets them when a request ends
     date_default_timezone_get(),
     setlocale(LC_ALL, '0'),
     mb_internal_encoding(),
-    // mbstring state without a directive (#1223)
+    // mbstring state without a directive
     mb_detect_order(),
     function_exists('mb_regex_encoding') ? mb_regex_encoding() : null,
     mb_substitute_character(),
