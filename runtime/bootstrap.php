@@ -1637,6 +1637,7 @@ namespace Pam\Internal {
                         break;
                     }
                 }
+                self::unmarkNativeHeadersSent();
                 if (session_status() === PHP_SESSION_ACTIVE) {
                     session_write_close();
                 }
@@ -1921,6 +1922,7 @@ namespace Pam\Internal {
 
         private static function clearHttpEnvironment(): void
         {
+            self::unmarkNativeHeadersSent();
             $sessionStatus = session_status();
             if ($sessionStatus === PHP_SESSION_ACTIVE) {
                 session_write_close();
@@ -2744,6 +2746,21 @@ namespace Pam\Internal {
             self::$nativeHeadersSent ??= function_exists('pam_native_mark_headers_sent');
             if (self::$nativeHeadersSent) {
                 pam_native_mark_headers_sent();
+            }
+        }
+
+        /**
+         * Before the session of a request is closed: ext/session refuses
+         * session_id('') once the headers are sent (a warning, and the id
+         * stays), so the next request, or one that runs while this one is
+         * suspended, would start the session of this one's client. Resetting
+         * the SAPI response clears the mark; the response is already encoded,
+         * or parked with the dispatch, by then.
+         */
+        private static function unmarkNativeHeadersSent(): void
+        {
+            if (headers_sent()) {
+                self::resetNativeResponse();
             }
         }
 
