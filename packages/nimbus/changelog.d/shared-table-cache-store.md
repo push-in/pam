@@ -5,7 +5,8 @@
   Redis: `remember()` computes once, `forget()` in one worker is seen by the others, and
   `add()` and `lock()` hold across workers (push-in/pam-team#1450). `add()` is atomic through
   the table's `incr()` (one increment returns 1), never read-then-write. Integers are table
-  integers (atomic `increment()`); other values are serialized into a fixed `valueBytes`
+  integers: every `increment()` adds through `incr()`, so concurrent increments, including
+  the ones that create a counter, are never lost; other values are serialized into a fixed `valueBytes`
   column (8 KiB by default, 8,192 rows); a larger value is not stored and logs a warning.
   Objects come back only for `allowedClasses`, as in `RedisCacheStore`. A full table drops
   expired entries, then the least recently written ones.

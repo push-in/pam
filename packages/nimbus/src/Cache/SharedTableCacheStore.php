@@ -171,30 +171,41 @@ final class SharedTableCacheStore implements Store
         return $this->write($entryKey, $values);
     }
 
+    /**
+     * Atomic between workers: every increment lands in the row's `number` column through the
+     * table's `incr()`, and nothing overwrites a counter. A missing key starts from zero without
+     * a ttl; so do an expired entry and a value that is not a counter (as in MemoryStore), which
+     * one worker removes first, by winning the claim of the entry's generation, while the others
+     * read the key again.
+     */
     public function increment(string $key, int $by = 1): int
     {
         $entryKey = self::entryKey($key);
-        for ($attempt = 0; $attempt < 3; ++$attempt) {
+        $deadline = null;
+        for ($attempt = 0; ; ++$attempt) {
             $row = $this->row($entryKey);
-            if ($row !== null && $this->live($row)) {
-                if ($row['kind'] === self::INTEGER) {
-                    $value = $this->table->incr($entryKey, 'number', $by);
-                    if (is_int($value)) {
-                        return $value;
-                    }
-                    continue;
+            if ($row === null || $row['kind'] === self::EMPTY || ($row['kind'] === self::INTEGER && $this->live($row))) {
+                $value = $this->addToCounter($entryKey, $row === null || $row['kind'] === self::EMPTY, $by);
+                if ($value !== null) {
+                    return $value;
                 }
-                // A value that is not a counter counts from zero, as in MemoryStore.
-                $this->write($entryKey, $this->integer($by, null));
-                return $by;
+            } elseif ($this->takeClaim(self::claimKey($entryKey, $row['generation']))) {
+                // The entry may have been rewritten since it was read: only that entry goes.
+                if (($this->row($entryKey)['generation'] ?? null) === $row['generation']) {
+                    $this->table->del($entryKey);
+                }
+                continue;
             }
-            if ($this->add($key, $by)) {
-                return $by;
+            // Another worker is restarting the counter, or the table had no room: read it again.
+            if ($attempt >= 16) {
+                $now = $this->now();
+                $deadline ??= $now + 1.0;
+                if ($now > $deadline) {
+                    throw new \RuntimeException(sprintf('Nimbus SharedTableCacheStore: could not increment [%s].', $key));
+                }
+                usleep(50);
             }
-            // Another worker created the counter (or holds the claim) in the meantime: read it again.
         }
-        $this->write($entryKey, $this->integer($by, null));
-        return $by;
     }
 
     public function forget(string $key): void
@@ -301,6 +312,38 @@ final class SharedTableCacheStore implements Store
     }
 
     /**
+     * Adds to the counter in the row, or null when the table had no room. A new counter (a
+     * missing row, or one in the middle of a claim) is marked as one before it counts: a partial
+     * write keeps the `number` other workers may be adding to at the same moment, and an add()
+     * that has not written yet then finds a live key.
+     */
+    private function addToCounter(string $entryKey, bool $new, int $by): ?int
+    {
+        if ($new && !$this->markCounter($entryKey)) {
+            return null;
+        }
+        $value = $this->table->incr($entryKey, 'number', $by);
+        if (!is_int($value)) {
+            return null;
+        }
+        // A forget() between the mark and the increment lets the increment create the row anew.
+        if ($value === $by && ($this->row($entryKey)['kind'] ?? null) === self::EMPTY) {
+            $this->markCounter($entryKey);
+        }
+        return $value;
+    }
+
+    private function markCounter(string $entryKey): bool
+    {
+        return $this->write($entryKey, [
+            'kind' => self::INTEGER,
+            'generation' => random_int(1, PHP_INT_MAX),
+            'expires_at' => 0.0,
+            'written_at' => $this->now(),
+        ]);
+    }
+
+    /**
      * Serialized or integer columns for the value, or null (and a warning) when it does not fit.
      *
      * @return ?array<string, int|float|string>
@@ -337,14 +380,14 @@ final class SharedTableCacheStore implements Store
     }
 
     /** @return array<string, int|float|string> */
-    private function integer(int $value, ?float $expiresAt): array
+    private function integer(int $value, float $expiresAt): array
     {
         return [
             'value' => '',
             'number' => $value,
             'kind' => self::INTEGER,
             'generation' => random_int(1, PHP_INT_MAX),
-            'expires_at' => $expiresAt ?? 0.0,
+            'expires_at' => $expiresAt,
             'written_at' => $this->now(),
         ];
     }

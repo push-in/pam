@@ -198,6 +198,78 @@ final class SharedTableCacheStoreTest extends TestCase
         self::assertSame(1, $store->get('window'));
     }
 
+    public function testConcurrentIncrementsOfANewKeyKeepEveryCount(): void
+    {
+        [$table, $claims] = self::tables(16);
+        $other = $this->store($table, $claims);
+        $counted = [];
+        // The second worker increments five times between the first worker's read and its increment.
+        $racing = new RacingTable($table, static function () use ($other, &$counted): void {
+            for ($i = 0; $i < 5; ++$i) {
+                $counted[] = $other->increment('hits');
+            }
+        });
+        $first = new SharedTableCacheStore($racing, 16, claims: $claims, clock: fn (): float => $this->now);
+
+        self::assertSame(6, $first->increment('hits'));
+        self::assertSame([1, 2, 3, 4, 5], $counted);
+        self::assertSame(6, $other->get('hits'));
+    }
+
+    public function testIncrementsOfAKeyInTheMiddleOfAClaimKeepEveryCount(): void
+    {
+        [$table, $claims] = self::tables(16);
+        // The row another worker's claim created, before it wrote anything.
+        $table->set('hits', ['creating' => 1]);
+        $other = $this->store($table, $claims);
+        $counted = [];
+        // The second worker counts three times right before the first one writes.
+        $racing = new RacingTable($table, static function () use ($other, &$counted): void {
+            $counted = [$other->increment('hits'), $other->increment('hits'), $other->increment('hits')];
+        }, 'set');
+        $first = new SharedTableCacheStore($racing, 16, claims: $claims, clock: fn (): float => $this->now);
+
+        self::assertSame(4, $first->increment('hits'), 'No write replaces what the other worker counted.');
+        self::assertSame([1, 2, 3], $counted);
+        self::assertSame(4, $other->get('hits'));
+        self::assertFalse($other->add('hits', 'x'), 'The counter is a live key.');
+    }
+
+    public function testConcurrentRestartsOfAValueThatIsNotACounterKeepEveryCount(): void
+    {
+        [$table, $claims] = self::tables(16);
+        $this->store($table, $claims)->put('k', 'text');
+        $other = $this->store($table, $claims);
+        $counted = [];
+        // The second worker restarts the counter and counts twice while the first one claims it.
+        $racing = new RacingTable($claims, static function () use ($other, &$counted): void {
+            $counted = [$other->increment('k'), $other->increment('k')];
+        });
+        $first = new SharedTableCacheStore($table, 16, claims: $racing, clock: fn (): float => $this->now);
+
+        self::assertSame(3, $first->increment('k'), 'The claim lost, so the first worker counts on the restarted counter.');
+        self::assertSame([1, 2], $counted);
+        self::assertSame(3, $other->get('k'));
+    }
+
+    public function testConcurrentRestartsOfAnExpiredCounterKeepEveryCount(): void
+    {
+        [$table, $claims] = self::tables(16);
+        $this->store($table, $claims)->put('window', 5, 10);
+        $this->now += 10.0;
+        $other = $this->store($table, $claims);
+        $counted = [];
+        $racing = new RacingTable($claims, static function () use ($other, &$counted): void {
+            $counted = [$other->increment('window'), $other->increment('window')];
+        });
+        $first = new SharedTableCacheStore($table, 16, claims: $racing, clock: fn (): float => $this->now);
+
+        self::assertSame(3, $first->increment('window'));
+        self::assertSame([1, 2], $counted);
+        $this->now += 3_600.0;
+        self::assertSame(3, $other->get('window'), 'The restarted counter has no ttl.');
+    }
+
     public function testRepositoryWindowsCountAcrossWorkers(): void
     {
         [$table, $claims] = self::tables(16);
@@ -319,21 +391,28 @@ final class SharedTableCacheStoreTest extends TestCase
 }
 
 /**
- * A table that runs another worker's step right before its first increment: the moment
- * between a worker's read and its claim.
+ * A table that runs another worker's step right before its first increment (the moment
+ * between a worker's read and its claim), or before its first write.
  */
 final class RacingTable extends Table
 {
     private bool $raced = false;
 
-    /** @param \Closure(): void $race */
-    public function __construct(private readonly Table $inner, private readonly \Closure $race)
-    {
+    /**
+     * @param \Closure(): void $race
+     * @param 'incr'|'set' $before
+     */
+    public function __construct(
+        private readonly Table $inner,
+        private readonly \Closure $race,
+        private readonly string $before = 'incr',
+    ) {
         parent::__construct(1);
     }
 
     public function set(string $key, array $values): bool
     {
+        $this->race('set');
         return $this->inner->set($key, $values);
     }
 
@@ -349,11 +428,16 @@ final class RacingTable extends Table
 
     public function incr(string $key, string $column, int|float $incrby = 1): int|float|false
     {
-        if (!$this->raced) {
+        $this->race('incr');
+        return $this->inner->incr($key, $column, $incrby);
+    }
+
+    private function race(string $operation): void
+    {
+        if (!$this->raced && $operation === $this->before) {
             $this->raced = true;
             ($this->race)();
         }
-        return $this->inner->incr($key, $column, $incrby);
     }
 
     public function count(): int
