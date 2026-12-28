@@ -158,6 +158,56 @@ final class TenantJobsTest extends TestCase
         $handler->handle(TenantJob::wrap('tenant-gone', new NoteTitlesJob(2)));
     }
 
+    /**
+     * The model of the docs: identifier() is the primary key and the resolvers' repository
+     * looks up the subdomain. Tenant 42 registered the subdomain "7", the id of tenant 7: the
+     * repository hands a job of tenant 7 to tenant 42, and the handler must refuse it.
+     */
+    public function testATenantFoundUnderAnotherKeyNeverRunsTheJob(): void
+    {
+        $container = new Container();
+        $companies = self::companies();
+        $queue = new MemoryJobDispatcher();
+        $jobs = new TenantJobDispatcher($queue, $container);
+        self::inTenantOf($container, $companies->findByIdentifier('victim'), static fn () => $jobs->dispatch(new NoteTitlesJob(1), maximumAttempts: 1));
+        $ran = [];
+        $handler = new TenantJobHandler(static function () use ($container, &$ran): JobOutcome {
+            $ran[] = $container->get(Tenant::class);
+            return JobOutcome::Complete;
+        }, $companies, $container);
+
+        self::assertSame(JobRunResult::DeadLettered, (new JobWorker($queue, $handler))->runOne());
+        self::assertSame([], $ran);
+        self::assertNull($container->scopedValue(TenantContext::class));
+
+        $this->expectException(TenantNotFoundException::class);
+        $this->expectExceptionMessage('another identifier()');
+        $handler->handle(TenantJob::wrap('7', new NoteTitlesJob(2)));
+    }
+
+    /** With a finder by identifier(), the same job runs in tenant 7, its own. */
+    public function testAFinderByIdentifierRunsTheJobInItsTenant(): void
+    {
+        $container = new Container();
+        $companies = self::companies();
+        $queue = new MemoryJobDispatcher();
+        $jobs = new TenantJobDispatcher($queue, $container);
+        self::inTenantOf($container, $companies->findByIdentifier('victim'), static fn () => $jobs->dispatch(new NoteTitlesJob(1)));
+        self::inTenantOf($container, $companies->findByIdentifier('7'), static fn () => $jobs->dispatch(new NoteTitlesJob(2)));
+        $ran = [];
+        $handler = new TenantJobHandler(static function (object $job) use ($container, &$ran): JobOutcome {
+            self::assertInstanceOf(NoteTitlesJob::class, $job);
+            $tenant = $container->get(Tenant::class);
+            self::assertInstanceOf(JobCompany::class, $tenant);
+            $ran[] = [$job->id, $tenant->id, $tenant->subdomain];
+            return JobOutcome::Complete;
+        }, $companies->findById(...), $container);
+
+        self::assertSame(2, (new JobWorker($queue, $handler))->work());
+        self::assertSame([[1, 7, 'victim'], [2, 42, '7']], $ran);
+        self::assertSame([], $queue->deadLetters());
+    }
+
     public function testAJobDispatchedOutsideATenantRunsAsBefore(): void
     {
         [$manager, $container] = $this->environment();
@@ -324,6 +374,32 @@ final class TenantJobsTest extends TestCase
     }
 
     /**
+     * The repository of the docs: findByIdentifier() looks up the subdomain, while
+     * identifier() is the primary key. Tenant 42 chose the subdomain "7".
+     */
+    private static function companies(): JobCompanies
+    {
+        return new JobCompanies([new JobCompany(7, 'victim'), new JobCompany(42, '7')]);
+    }
+
+    /**
+     * @template T
+     * @param \Closure(): T $operation
+     * @return T
+     */
+    private static function inTenantOf(Container $container, ?Tenant $tenant, \Closure $operation): mixed
+    {
+        self::assertNotNull($tenant);
+        $container->beginScope();
+        $container->scopedInstance(TenantContext::class, new TenantContext($tenant));
+        try {
+            return $operation();
+        } finally {
+            $container->endScope();
+        }
+    }
+
+    /**
      * @template T
      * @param \Closure(): T $operation
      * @return T
@@ -435,5 +511,45 @@ final readonly class JobTenant implements Tenant
     public function identifier(): string
     {
         return $this->id;
+    }
+}
+
+final readonly class JobCompany implements Tenant
+{
+    public function __construct(public int $id, public string $subdomain)
+    {
+    }
+
+    public function identifier(): string
+    {
+        return (string) $this->id;
+    }
+}
+
+final readonly class JobCompanies implements TenantRepository
+{
+    /** @param list<JobCompany> $rows */
+    public function __construct(private array $rows)
+    {
+    }
+
+    public function findByIdentifier(string $identifier): ?Tenant
+    {
+        foreach ($this->rows as $company) {
+            if ($company->subdomain === $identifier) {
+                return $company;
+            }
+        }
+        return null;
+    }
+
+    public function findById(string $id): ?Tenant
+    {
+        foreach ($this->rows as $company) {
+            if ((string) $company->id === $id) {
+                return $company;
+            }
+        }
+        return null;
     }
 }

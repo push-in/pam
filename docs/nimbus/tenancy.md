@@ -285,10 +285,11 @@ $queue = new DatabaseJobQueue($container->get(ArcanoDatabaseProvider::class), $c
 // O que o app despacha passa pelo decorator.
 $container->instance(JobDispatcher::class, new TenantJobDispatcher($queue, $container, $codec));
 
-// O worker lê a fila direto e roda cada job no tenant dele.
+// O worker lê a fila direto e roda cada job no tenant dele. O 2º argumento busca o
+// tenant pelo identifier() (aqui, o id), não pela chave dos resolvers (o subdomínio).
 $app->background()->queue(new JobWorker($queue, new TenantJobHandler(
     new InvokableJobHandler($container),
-    $companies,   // o TenantRepository dos resolvers
+    static fn (string $id): ?Company => $arcano->repository(Company::class)->findByPK((int) $id),
     $arcano,
     $codec,
 )));
@@ -304,16 +305,18 @@ public function store(Request $request, Response $response, JobDispatcher $jobs)
 
 Dentro do `handle()` do job, os papéis protegidos já consultam e gravam no tenant certo, e `Tenant` e `TenantContext` vêm do container.
 
-- O tenant é buscado de novo pelo `TenantRepository` na hora de rodar. Se ele foi apagado entre o despacho e a execução, o job falha com `TenantNotFoundException` antes de rodar qualquer coisa, tenta de novo pela `RetryPolicy` e termina nos jobs falhos. Um job do tenant nunca roda sem ele.
+- O dispatcher grava o `identifier()` do tenant, e o handler busca o tenant de novo por ele na hora de rodar. Por isso o 2º argumento do `TenantJobHandler` busca pelo `identifier()`: um `TenantRepository` só serve quando a chave que os resolvers leem é o próprio `identifier()`. Quando os resolvers buscam outra chave (o subdomínio, o valor de um cabeçalho), passe uma função que carrega o tenant pelo `identifier()`, como no exemplo.
+- Se o tenant foi apagado entre o despacho e a execução, ou se a busca devolveu um tenant com outro `identifier()` (o repositório dos resolvers no lugar da busca pelo `identifier()`), o job falha com `TenantNotFoundException` antes de rodar qualquer coisa, tenta de novo pela `RetryPolicy` e termina nos jobs falhos. Um job do tenant nunca roda sem ele nem em outro tenant.
+- O `identifier()` precisa ser estável e nunca reaproveitado, como uma chave primária: os jobs pendentes e o cache do tenant ficam presos a ele. Um tenant novo que recebesse o identificador de um apagado herdaria os jobs pendentes e o cache do antigo enquanto o TTL não vencesse.
 - Um job despachado fora de tenant (comando, agendador, outro job fora de `run()`) segue como antes, sem embrulho. O `Schedule` despacha direto na fila e não passa pelo decorator.
-- Para despachar para um tenant escolhido, embrulhe você mesmo: `$jobs->dispatch(TenantJob::wrap('acme', new SendReport(1), $codec))`. O decorator não embrulha um `TenantJob` de novo.
-- Numa fila persistente (banco, Redis), registre no `JobCodec` o `TenantJob` e cada job que ele leva, e passe o mesmo codec ao decorator e ao handler. O job vai como envelope do codec dentro do payload do `TenantJob`, então o limite de 64 KiB vale para o conjunto, e o payload do job perde dois níveis do limite de profundidade. O [painel de filas](painel-filas.md) mostra esses jobs como `nimbus.tenant-job`.
+- Para despachar para um tenant escolhido, embrulhe você mesmo: `$jobs->dispatch(TenantJob::wrap($company->identifier(), new SendReport(1), $codec))`. O decorator não embrulha um `TenantJob` de novo.
+- Numa fila persistente (banco, Redis), registre no `JobCodec` o `TenantJob` e cada job que ele leva (o `SendInvoice` do exemplo implementa `Nimbus\Jobs\SerializableJob`; o codec recusa outra classe), e passe o mesmo codec ao decorator e ao handler. O job vai como envelope do codec dentro do payload do `TenantJob`, então o limite de 64 KiB vale para o conjunto, e o payload do job perde dois níveis do limite de profundidade. O [painel de filas](painel-filas.md) mostra esses jobs como `nimbus.tenant-job`.
 - Sem Arcano, passe o container no lugar do `ArcanoManager`: o handler abre um escopo com `Tenant` e `TenantContext` e o fecha no fim, inclusive com exceção.
 - Nos task workers, vale a mesma versão mínima do `run()` (`pushinbr/nimbus` 0.8.22).
 
 ## Cache do tenant
 
-O `TenantCache` é um `Repository` cujas chaves ficam no namespace do tenant atual (`tenant:<identificador>:<versão>:`). Com ele, `put('settings')` no tenant A e `get('settings')` no tenant B não se cruzam. O isolamento vale também para tags, locks, contadores e `incrementWindow()`:
+O `TenantCache` é um `Repository` cujas chaves ficam no namespace do tenant atual (`tenant:<identifier()>:<versão>:`). Com ele, `put('settings')` no tenant A e `get('settings')` no tenant B não se cruzam. O isolamento vale também para tags, locks, contadores e `incrementWindow()`:
 
 ```php
 use Nimbus\Cache\Cache;

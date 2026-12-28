@@ -2,9 +2,10 @@
 
 - Tenant-aware jobs: `TenantJobDispatcher` wraps a job dispatched inside a tenant in a
   `TenantJob` (the tenant identifier and the job, as its own `JobCodec` envelope in
-  persistent queues), and `TenantJobHandler` finds the tenant again through the
-  `TenantRepository` and runs the job inside `ArcanoTenancy::run()` (or a container scope
-  of the tenant without Arcano). A tenant deleted before the job runs fails the job with
+  persistent queues), and `TenantJobHandler` finds the tenant again by that identifier
+  (a `TenantRepository` or a callable) and runs the job inside `ArcanoTenancy::run()` (or a
+  container scope of the tenant without Arcano). A tenant deleted before the job runs, or
+  a lookup that returns a tenant with another identifier, fails the job with
   `TenantNotFoundException`, retried and dead-lettered as any failure; jobs dispatched
   outside a tenant are not wrapped. The core `JobEnvelope` is unchanged.
 - Tenant cache: `TenantCacheStore` namespaces every key, tag version, lock and counter of
