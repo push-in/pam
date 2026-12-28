@@ -68,7 +68,7 @@ For Claude Desktop:
   bound in the container (else `Cache::repository()`), under the `nimbus-mcp:` prefix. With
   `RedisCacheStore` (`pushinbr/nimbus-redis`) every worker and server shares them; with the default
   `MemoryStore` they belong to one worker, so run one worker or use Redis; with several workers
-  and a `MemoryStore`, each worker logs a warning when it builds the server (PAM 2.2.44 or newer).
+  and a `MemoryStore`, each worker logs a warning when it builds the server (PAM 2.2.45 or newer).
 - **Asynchronous I/O in handlers.** The SDK runs every handler in a fiber of its own; this package
   sets the SDK's fiber scheduler so PAM's asynchronous I/O (Redis, database, HTTP client,
   `Pam\Async\delay()`) waits there without failing the request or blocking the worker's other

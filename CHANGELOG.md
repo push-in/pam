@@ -1,7 +1,20 @@
 # Changelog
 
-## 2.2.44 - 2026-12-28
+## 2.2.45 - 2026-12-28
 
+2.2.44 was tagged but never released: its build stopped on the libcurl pin
+below. 2.2.45 is the first release with everything in this section; install it
+from 2.2.43 as usual (`pam self-update`).
+
+- **Security:** the x86_64 engine's libcurl is built from Ubuntu's
+  `7.81.0-1ubuntu1.33` source package (was `1ubuntu1.32`), published to
+  jammy-security on 2026-12-25. It completes the fix for CVE-2026-8932:
+  libcurl now compares the client certificate type, private key, key type,
+  key password and key blob before it reuses a connection or resumes a TLS
+  session, so a transfer with a different client key no longer reuses a
+  connection an earlier transfer opened with another one. The
+  `.debian.tar.xz` is pinned by the SHA-256 of jammy-security's signed
+  Sources index.
 - **Security:** release attestations are requested only by jobs that build
   nothing. The Android runtime job, which runs the NDK, the SDK tools and the
   PHP build, and the publish job no longer get an OIDC token. Every build job
