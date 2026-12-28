@@ -908,6 +908,23 @@ namespace Pam\Internal {
             }
         }
 
+        /**
+         * The MAX_FILE_SIZE field read like PHP's strtoll(): its leading
+         * digits count ("2x" is 2). 0 sets no limit; a negative value is
+         * returned as -1 and refuses any file with data.
+         */
+        private static function multipartFormMaxBytes(string $value): int
+        {
+            if (preg_match('/^[ \t\n\v\f\r]*([+-]?)0*([0-9]*)/', $value, $matches) !== 1 || $matches[2] === '') {
+                return 0;
+            }
+            if ($matches[1] === '-') {
+                return -1;
+            }
+            // Saturated at PHP_INT_MAX: no file is that large.
+            return strlen($matches[2]) > 18 ? PHP_INT_MAX : (int) $matches[2];
+        }
+
         /** PHP's max_multipart_body_parts; -1 (the default) means max_input_vars + max_file_uploads. */
         private static function multipartPartLimit(): int
         {
@@ -2229,6 +2246,10 @@ namespace Pam\Internal {
             // max_file_uploads (a buffered body is a PUT, a PATCH or HTTP/2).
             $maxParts = self::multipartPartLimit();
             $maxFiles = max(0, (int) ini_get('max_file_uploads'));
+            // upload_max_filesize and the MAX_FILE_SIZE field sent before
+            // the file (UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE).
+            $maxFileBytes = self::uploadLimits()['maxFileBytes'];
+            $formMaxBytes = 0;
             $nesting = self::inputNestingLimit();
             $parts = 0;
             $stored = 0;
@@ -2272,7 +2293,9 @@ namespace Pam\Internal {
                         continue;
                     }
                     [$name, $value] = explode(':', $line, 2);
-                    $partHeaders[strtolower(trim($name))] = trim($value);
+                    // Like PHP's multipart_buffer_headers(), only the
+                    // leading spaces of a value are dropped.
+                    $partHeaders[strtolower(trim($name))] = ltrim($value, " \t\n\r\v\f");
                 }
                 $contentStart = $headerEnd + 4;
                 $contentLength = $partEnd - $contentStart;
@@ -2284,9 +2307,11 @@ namespace Pam\Internal {
                 }
                 $name = $nameMatch[1];
                 if (preg_match('/(?:^|;)\s*filename="([^"]*)"/', $disposition, $filenameMatch) !== 1) {
-                    $fieldPairs[] = rawurlencode($name) . '=' . rawurlencode(
-                        substr($body, $contentStart, $contentLength),
-                    );
+                    $value = substr($body, $contentStart, $contentLength);
+                    if (strcasecmp($name, 'MAX_FILE_SIZE') === 0) {
+                        $formMaxBytes = self::multipartFormMaxBytes($value);
+                    }
+                    $fieldPairs[] = rawurlencode($name) . '=' . rawurlencode($value);
                     continue;
                 }
 
@@ -2321,11 +2346,25 @@ namespace Pam\Internal {
                     continue;
                 }
                 $filename = basename(str_replace('\\', '/', $filenameMatch[1]));
-                // PHP gives the part's Content-Type, or "" without one; an
-                // empty input has none.
-                $mediaType = $empty ? '' : ($partHeaders['content-type'] ?? '');
+                // As in the transport: upload_max_filesize unless
+                // MAX_FILE_SIZE is smaller (PHP checks both as the file
+                // grows). A refused file is not written and, like an empty
+                // input, has no type, no tmp_name and size 0.
+                $error = $empty ? UPLOAD_ERR_NO_FILE : UPLOAD_ERR_OK;
+                if ($error === UPLOAD_ERR_OK && $contentLength > 0) {
+                    if ($maxFileBytes > 0 && ($formMaxBytes === 0 || $maxFileBytes <= $formMaxBytes)) {
+                        $error = $contentLength > $maxFileBytes ? UPLOAD_ERR_INI_SIZE : UPLOAD_ERR_OK;
+                    } elseif ($formMaxBytes !== 0) {
+                        $error = $contentLength > max(0, $formMaxBytes) ? UPLOAD_ERR_FORM_SIZE : UPLOAD_ERR_OK;
+                    }
+                }
+                // PHP gives the part's Content-Type up to the first ";"
+                // (text/plain for "text/plain; charset=utf-8"), or "" without one.
+                $mediaType = $error === UPLOAD_ERR_OK
+                    ? explode(';', $partHeaders['content-type'] ?? '', 2)[0]
+                    : '';
                 $temporary = '';
-                if (!$empty) {
+                if ($error === UPLOAD_ERR_OK) {
                     $temporary = tempnam(sys_get_temp_dir(), self::temporaryUploadPrefix());
                     $handle = $temporary === false ? false : fopen($temporary, 'wb');
                     if ($temporary === false || $handle === false) {
@@ -2343,8 +2382,7 @@ namespace Pam\Internal {
                         fclose($handle);
                     }
                 }
-                $error = $empty ? UPLOAD_ERR_NO_FILE : UPLOAD_ERR_OK;
-                $size = $empty ? 0 : $contentLength;
+                $size = $error === UPLOAD_ERR_OK ? $contentLength : 0;
                 $file = [
                     'name' => $filename,
                     'full_path' => $filename,
