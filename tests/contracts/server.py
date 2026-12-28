@@ -2269,13 +2269,20 @@ class MultipartFixture:
                 time.sleep(0.02)
 
     def body_of(self, parts):
+        """Parts are (kind, name), ("text", name, value) or ("file", name,
+        filename, content_type) with None for no Content-Type header."""
         body = ""
-        for kind, name in parts:
+        for kind, name, *extra in parts:
             if kind == "file":
-                body += ("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s.txt\"\r\n"
-                         "Content-Type: text/plain\r\n\r\nhello\r\n" % (self.boundary, name, name.split("[")[0]))
+                filename, media_type = extra or (name.split("[")[0] + ".txt", "text/plain")
+                body += "--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n" % (
+                    self.boundary, name, filename)
+                if media_type is not None:
+                    body += "Content-Type: %s\r\n" % media_type
+                body += "\r\nhello\r\n"
             else:
-                body += "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\nvalue\r\n" % (self.boundary, name)
+                body += "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (
+                    self.boundary, name, extra[0] if extra else "value")
         return body + "--%s--\r\n" % self.boundary
 
     def send(self, method, parts):
@@ -2404,6 +2411,56 @@ def multipart_malformed_file_names_are_skipped_like_php(context):
             room = send(method, [("file", name % index) for index in range(19)] + [("file", "last")])
             eq(room["uploads"], {"last": "last.txt"}, "%s: 19 %s files leave room for one" % (method, label))
 
+
+
+@test
+def multipart_file_base_names_are_registered_like_php(context):
+    # Board #1424: $_POST got the base name php_register_variable_ex()
+    # registers (leading spaces dropped, "." and " " turned into "_"), and
+    # $_FILES the raw one, so $_FILES["user_avatar"] was missing for
+    # name="user.avatar". A file input left empty (filename="") also kept
+    # the part's Content-Type, and in a buffered body (PUT, PATCH, HTTP/2)
+    # it was stored as an upload with UPLOAD_ERR_OK. Expected values come
+    # from php -S (PHP 8.5.4) with the same bodies sent by POST.
+    multipart = MultipartFixture(context, "multipart-base-names")
+    send = multipart.send
+    for method in ("POST", "PUT", "PATCH"):
+        for name, registered in (("a.b", "a_b"), ("a b", "a_b"), (" lead", "lead"), (".a", "_a"), ("1.5", "1_5"),
+                                 ("a+b", "a+b"), ("a\tb", "a\tb"), ("plain", "plain")):
+            for kind, key in (("file", "files"), ("text", "post")):
+                result = send(method, [(kind, name)])
+                eq(list(result[key]), [registered], "%s %s field %r" % (method, kind, name))
+            eq(list(send(method, [("file", name)])["uploads"]), [registered], "%s PSR upload %r" % (method, name))
+        nested = send(method, [("file", "a.b[c]"), ("file", "a b[c d]", "two.txt", "text/plain")])
+        eq(nested["uploads"], {"a_b[c]": "a.b.txt", "a_b[c d]": "two.txt"}, "%s: nested keys keep dots and spaces" % method)
+        for name in ("  ", " [a]"):
+            dropped = send(method, [("file", name), ("file", "ok")])
+            eq((dropped["files"], dropped["uploads"]), ({"ok": "ok.txt"}, {"ok": "ok.txt"}),
+               "%s %r: an empty base name is not registered" % (method, name))
+        # The names meet under a_b, and the last one wins, as in $_POST.
+        last_nested = send(method, [("file", "a.b", "one.txt", "text/plain"), ("file", "a b[c]", "two.txt", "text/plain")])
+        eq((last_nested["files"], last_nested["uploads"]), ({"a_b": "depth 1"}, {"a_b[c]": "two.txt"}),
+           "%s: a.b then a b[c]" % method)
+        last_plain = send(method, [("file", "a b[c]", "two.txt", "text/plain"), ("file", "a.b", "one.txt", "text/plain")])
+        eq((last_plain["files"], last_plain["uploads"]), ({"a_b": "one.txt"}, {"a_b": "one.txt"}),
+           "%s: a b[c] then a.b" % method)
+
+        empty = send(method, [("file", "e", "", "text/plain")] + [("file", "n%d" % index, "", None) for index in range(20)]
+                     + [("file", "last")])
+        eq(empty["meta"]["e"], {"name": "", "type": "", "error": 4, "size": 0, "tmp_name": ""},
+           "%s: a file input left empty" % method)
+        eq(empty["meta"]["n0"], {"name": "", "type": "", "error": 4, "size": 0, "tmp_name": ""},
+           "%s: an empty input without Content-Type" % method)
+        eq(empty["meta"].get("last", {}).get("error"), 0, "%s: empty inputs do not count against max_file_uploads" % method)
+        untyped = send(method, [("file", "u", "u.bin", None)])
+        eq(untyped["meta"]["u"], {"name": "u.bin", "type": "", "error": 0, "size": 5, "tmp_name": "set"},
+           "%s: a file part without Content-Type" % method)
+        typed = send(method, [("file", "t", "t.png", "image/png")])
+        eq(typed["meta"]["t"]["type"], "image/png", "%s: the part's Content-Type" % method)
+    # Only the transport applies MAX_FILE_SIZE; the failed upload has no type.
+    limited = send("POST", [("text", "MAX_FILE_SIZE", "2"), ("file", "big")])
+    eq(limited["meta"]["big"], {"name": "big.txt", "type": "", "error": 2, "size": 0, "tmp_name": ""},
+       "POST: a file over MAX_FILE_SIZE")
 
 
 @test

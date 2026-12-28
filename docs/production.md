@@ -531,7 +531,11 @@ PHP, um arquivo cujo nome tem colchetes que não fecham, ou algo além de `[`
 depois de um `]` (`a[b`, `a[b]c[d]`, `a[[b]]`), é ignorado sem ser gravado, e
 com ele todos os arquivos seguintes do corpo; os campos de texto não mudam. Um
 nome que começa com `[` (`[a]`) não entra em `$_FILES`, mas, como o descartado
-por aninhamento, conta em `max_file_uploads`. Os mesmos limites
+por aninhamento, conta em `max_file_uploads`. Como em `$_POST`, o nome base do
+campo de arquivo perde os espaços do começo e troca `.` e espaço por `_`
+(`user.avatar` fica em `$_FILES['user_avatar']`). Um campo de arquivo deixado
+vazio (`filename=""`) entra com `UPLOAD_ERR_NO_FILE` e `type` vazio, sem contar
+em `max_file_uploads`. Os mesmos limites
 valem para multipart num `PUT`, num `PATCH` ou em HTTP/2. `php://input` fica
 vazio para multipart. Os arquivos são registrados para `is_uploaded_file()` e
 `move_uploaded_file()` e apagados ao fim da requisição se a aplicação não os
