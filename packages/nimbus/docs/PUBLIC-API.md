@@ -140,6 +140,7 @@ Every symbol below is protected by the Nimbus Semantic Versioning gate.
 - [`Nimbus\Http\ResourceCollection`](#nimbushttpresourcecollection)
 - [`Nimbus\Http\Responsable`](#nimbushttpresponsable)
 - [`Nimbus\Http\ResponseSnapshot`](#nimbushttpresponsesnapshot)
+- [`Nimbus\Http\UploadedFile`](#nimbushttpuploadedfile)
 - [`Nimbus\Idempotency\IdempotencyLock`](#nimbusidempotencyidempotencylock)
 - [`Nimbus\Idempotency\IdempotencyRecord`](#nimbusidempotencyidempotencyrecord)
 - [`Nimbus\Idempotency\IdempotencyStore`](#nimbusidempotencyidempotencystore)
@@ -2247,6 +2248,8 @@ final class Nimbus\Http\FormData
 ### Methods
 
 - `public static field(Pam\Http\Request $request, string $name): ?string`
+- `public static file(Pam\Http\Request $request, string $name): ?Nimbus\Http\UploadedFile`
+- `public static files(Pam\Http\Request $request): array`
 - `public static parse(Pam\Http\Request $request): array`
 
 ## `Nimbus\Http\HttpException`
@@ -2430,8 +2433,10 @@ final class Nimbus\Http\RequestData
 
 - `public static all(Pam\Http\Request $request): array`
 - `public static bearerToken(Pam\Http\Request $request): ?string`
+- `public static file(Pam\Http\Request $request, string $key): ?Nimbus\Http\UploadedFile`
 - `public static filled(Pam\Http\Request $request, string $key): bool`
 - `public static has(Pam\Http\Request $request, array|string $keys): bool`
+- `public static hasFile(Pam\Http\Request $request, string $key): bool`
 - `public static input(Pam\Http\Request $request, ?string $key = null, mixed $default = null): mixed`
 - `public static only(Pam\Http\Request $request, array|string ...$keys): array`
 
@@ -2474,6 +2479,29 @@ final readonly class Nimbus\Http\ResponseSnapshot
 - `public __construct(int $status, array $headers, string $body): mixed`
 - `public static capture(Pam\Http\Response $response): self`
 - `public restore(Pam\Http\Response $response): Pam\Http\Response`
+
+## `Nimbus\Http\UploadedFile`
+
+```php
+final class Nimbus\Http\UploadedFile
+```
+
+### Properties
+
+- `public readonly string $clientMediaType`
+- `public readonly string $clientName`
+- `public readonly int $error`
+- `public readonly int $size`
+
+### Methods
+
+- `public contents(): string`
+- `public static fromContents(string $contents, string $clientName, string $clientMediaType = "application/octet-stream"): self`
+- `public static fromUpload(array $file): self`
+- `public isValid(): bool`
+- `public mediaType(): string`
+- `public store(Nimbus\Storage\Disk $disk, string $directory = ""): string`
+- `public stream(): mixed`
 
 ## `Nimbus\Idempotency\IdempotencyLock`
 

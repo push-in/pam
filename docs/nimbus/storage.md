@@ -44,6 +44,37 @@ $disk->temporaryUrl('invoices/7.pdf', 300);    // link de download válido por 5
 
 `Nimbus\Storage\Disk` é injetável e resolve para o disco padrão. `Disk::filesystem()` expõe o operador flysystem para listar, mover e mudar visibilidade.
 
+## Upload por formulário
+
+Num formulário `multipart/form-data`, o servidor do PAM grava cada arquivo num arquivo temporário enquanto o corpo chega. `Nimbus\Http\FormData::file()` entrega o arquivo de um campo como `Nimbus\Http\UploadedFile`:
+
+```php
+use Nimbus\Http\FormData;
+use Nimbus\Storage\Disk;
+use Pam\Http\Request;
+use Pam\Http\Response;
+
+$router->post('avatars', static function (Request $request, Disk $disk, Response $response): Response {
+    $file = FormData::file($request, 'avatar');
+    if ($file === null || !$file->isValid()) {
+        return $response->json(['message' => 'Envie uma imagem.'], 422);
+    }
+    if (!in_array($file->mediaType(), ['image/png', 'image/jpeg'], true) || $file->size > 2_000_000) {
+        return $response->json(['message' => 'PNG ou JPEG de até 2 MB.'], 422);
+    }
+    return $response->json(['path' => $file->store($disk, 'avatars')], 201);   // avatars/<40 hex>.png
+});
+```
+
+- `mediaType()` lê o tipo do conteúdo (`finfo`): um `.png` que é HTML por dentro dá `text/html`. `clientName` e `clientMediaType` são o que o cliente mandou: sirvem para mostrar, nunca para decidir.
+- `store($disk, $pasta)` grava com um nome aleatório e a extensão do tipo detectado (`png`, `jpg`, `gif`, `webp`, `avif`, `pdf`, `txt`, `csv`, `json`, `zip`; o resto fica `.bin`) e devolve o caminho. O nome do cliente nunca entra no caminho.
+- `isValid()` é falso quando o upload não chegou inteiro (`error` traz o `UPLOAD_ERR_*`, por exemplo acima de `upload_max_filesize`); nesse caso `contents()`, `stream()`, `mediaType()` e `store()` lançam `LogicException`.
+- O arquivo temporário vale só durante a requisição: chame `store()` antes de responder.
+- `FormData::files($request)` devolve todos os arquivos por campo: `fotos[]` vira uma lista, `doc[frente]` um mapa. `RequestData::file($request, 'fotos.0')` e `RequestData::hasFile()` leem com notação de ponto.
+- No `TestClient` e em outro servidor, que mandam o corpo cru, os arquivos saem do próprio corpo, até 8 MiB e com os limites do PHP: no máximo `max_file_uploads` arquivos (os seguintes são ignorados; campo de arquivo vazio não conta), `max_multipart_body_parts` partes, e um campo aninhado além de `max_input_nesting_level` (`a[][]…`) é descartado. Nos testes, `UploadedFile::fromContents($bytes, 'nome.png')` monta um arquivo.
+
+Para arquivos grandes, ou para mandar direto ao S3 sem passar pelo worker, use o upload direto abaixo.
+
 ## Upload direto
 
 `temporaryUploadUrl()` devolve uma URL para o cliente enviar o arquivo com `PUT`, sem passar pelo handler:
