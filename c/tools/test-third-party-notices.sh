@@ -507,7 +507,7 @@ printf '%s\n' "PHP${tab}PHP-3.01${tab}src:php-*.tar.xz${tab}src:php-*.tar.xz:LIC
     > "$work/components-redist.tsv"
 redist_gate() {
     bash "$script" --components "$work/components-redist.tsv" --used "$work/used.txt" --repo "$work/repo" \
-        --sources "$work/src-redist" --php-redist "$work/php-redist.tsv" --out "$work/NOTICES" "$@"
+        --sources "$work/src-redist" --php-redist "$work/php-redist.tsv" --out "$work/NOTICES"
 }
 printf '%s\n' 'src php-8.5.13.tar.xz' 'redist php-8.5.13.tar.xz:ext/standard/scanf' > "$work/used.txt"
 redist_gate || fail "the PHP notices with redist items were refused"
