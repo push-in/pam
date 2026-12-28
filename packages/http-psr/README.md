@@ -31,7 +31,7 @@ Checked on Packagist on 2026-12-09 (downloads: total / last month). Nothing is a
 
 | Package | Downloads | License | Latest | Decision |
 | --- | --- | --- | --- | --- |
-| `php-http/psr7-integration-tests` | 151k / 10.4k | MIT | 1.5.2 (2026-10-21) | Used (dev): the PSR-7 conformance suite that `nyholm/psr7`, `slim/psr7` and `laminas-diactoros` run, from the PHP-HTTP group. Its 183 tests run in `composer test`. |
+| `php-http/psr7-integration-tests` | 151k / 10.4k | MIT | 1.5.2 (2026-10-21) | Used (dev): the PSR-7 conformance suite that `nyholm/psr7`, `slim/psr7` and `laminas-diactoros` run, from the PHP-HTTP group. Its tests run in `composer test`, except the 4 that open a URL on raw.githubusercontent.com (a network hiccup on CI failed them); `tests/Psr7/StreamTest.php` checks the same read-only, non-seekable stream offline. |
 | `phpunit/phpunit` | 1.08B / 37.9M | BSD-3-Clause | 13.5.2 (2026-12-08) | Used (dev) to run that suite, as in the other packages of this repository. |
 | `nyholm/psr7` | 326M / 19.9M | MIT | 1.8.3 (2026-11-26) | Not used: an adapter over it would change the concrete classes the PAM runtime builds and applications may type against, which is a change for a minor release, not for a security fix. Revisit if conformance keeps needing work. |
 
