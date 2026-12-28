@@ -683,7 +683,7 @@ static char fatal_error[512];
 /* The application failed while booting: PAM-E004 points to its own error. */
 static bool application_boot_failed;
 /* A worker exited with status 0 before readiness and the script is a
- * symfony/runtime front controller, which returns without serving (#1117). */
+ * symfony/runtime front controller, which returns without serving. */
 static bool autoload_runtime_returned;
 #define AUTOLOAD_RUNTIME_REMEDIATION                                                                                   \
     "serve the application with pushinbr/pam-symfony-runtime (docs/compatibility.md, Symfony); a symfony/runtime "     \
@@ -2043,8 +2043,7 @@ static bool warming_for(pid_t pid)
  * only once its control plane record says Ready (the worker publishes it about
  * 10 ms after it reports ready on its channel). Promoting it earlier retired the
  * old worker before the new one was counted, and a snapshot taken in between
- * listed neither: /ready answered 503 until the next 100 ms publish
- * (pam-team#299). A replacement whose record never comes takes over after
+ * listed neither: /ready answered 503 until the next 100 ms publish. A replacement whose record never comes takes over after
  * REPLACEMENT_RECORD_WAIT_MS, as before. */
 #define REPLACEMENT_RECORD_WAIT_MS 1000u
 
@@ -2706,7 +2705,7 @@ int pamc_start_main(int argc, char **argv)
      * scripts run with PHP_BINARY (`@php x.php` is this binary as PHP).
      * A server started from a Composer script serves HTTP: drop the marker
      * before any worker boots, so the workers report the embed SAPI and the
-     * processes they start do not inherit it (#974). */
+     * processes they start do not inherit it. */
     unsetenv("PAM_COMPOSER_MODE");
     const char *script_argument;
     if (!parse_options(argc, argv, &opts, &script_argument)) {
