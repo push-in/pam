@@ -22,6 +22,10 @@ adapter Redis Streams ou NATS; rooms e callbacks continuam locais ao worker.
 Um emit feito numa requisição HTTP (`Server::to($sala)->emit()` num controller) é
 aplicado aos sockets do worker que atendeu a requisição quando a chamada ao PHP
 termina; os sockets dos outros workers e nós recebem pelo adapter.
+`Server::to($sala)->except($socket->id)->emit()` deixa de fora os sockets
+indicados, neste worker e, pelo adapter, nos outros workers e nós. É o "para os
+outros" de quem já aplicou a própria mudança. Um worker com runtime anterior
+ignora a exclusão.
 
 ## Boot
 
