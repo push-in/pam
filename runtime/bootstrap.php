@@ -2296,12 +2296,18 @@ namespace Pam\Internal {
                     $skipping = true;
                     continue;
                 }
-                if ($stored >= $maxFiles) {
-                    continue;
+                // A file input left empty uploads nothing: like PHP (and the
+                // transport), it is registered with UPLOAD_ERR_NO_FILE and
+                // does not count against max_file_uploads.
+                $empty = $filenameMatch[1] === '';
+                if (!$empty) {
+                    if ($stored >= $maxFiles) {
+                        continue;
+                    }
+                    // PHP stores and counts the upload before it registers
+                    // the name, so a name it then drops still counts.
+                    ++$stored;
                 }
-                // PHP stores and counts the upload before it registers the
-                // name, so a name it then drops still counts.
-                ++$stored;
                 // One level more than the name: its $_FILES property.
                 [$base, $path] = self::multipartFieldPath($name, $nesting - 1);
                 if ($base === '') {
@@ -2315,44 +2321,51 @@ namespace Pam\Internal {
                     continue;
                 }
                 $filename = basename(str_replace('\\', '/', $filenameMatch[1]));
-                $mediaType = $partHeaders['content-type'] ?? 'application/octet-stream';
-                $temporary = tempnam(sys_get_temp_dir(), self::temporaryUploadPrefix());
-                $handle = $temporary === false ? false : fopen($temporary, 'wb');
-                if ($temporary === false || $handle === false) {
-                    throw new \RuntimeException('Unable to persist a temporary upload.');
-                }
-                $temporaryUploads[] = $temporary;
-                try {
-                    for ($offset = 0; $offset < $contentLength; $offset += 1_048_576) {
-                        $slice = substr($body, $contentStart + $offset, min(1_048_576, $contentLength - $offset));
-                        if (fwrite($handle, $slice) !== strlen($slice)) {
-                            throw new \RuntimeException('Unable to persist a temporary upload.');
-                        }
+                // PHP gives the part's Content-Type, or "" without one; an
+                // empty input has none.
+                $mediaType = $empty ? '' : ($partHeaders['content-type'] ?? '');
+                $temporary = '';
+                if (!$empty) {
+                    $temporary = tempnam(sys_get_temp_dir(), self::temporaryUploadPrefix());
+                    $handle = $temporary === false ? false : fopen($temporary, 'wb');
+                    if ($temporary === false || $handle === false) {
+                        throw new \RuntimeException('Unable to persist a temporary upload.');
                     }
-                } finally {
-                    fclose($handle);
+                    $temporaryUploads[] = $temporary;
+                    try {
+                        for ($offset = 0; $offset < $contentLength; $offset += 1_048_576) {
+                            $slice = substr($body, $contentStart + $offset, min(1_048_576, $contentLength - $offset));
+                            if (fwrite($handle, $slice) !== strlen($slice)) {
+                                throw new \RuntimeException('Unable to persist a temporary upload.');
+                            }
+                        }
+                    } finally {
+                        fclose($handle);
+                    }
                 }
+                $error = $empty ? UPLOAD_ERR_NO_FILE : UPLOAD_ERR_OK;
+                $size = $empty ? 0 : $contentLength;
                 $file = [
                     'name' => $filename,
                     'full_path' => $filename,
                     'type' => $mediaType,
                     'tmp_name' => $temporary,
-                    'error' => UPLOAD_ERR_OK,
-                    'size' => $contentLength,
+                    'error' => $error,
+                    'size' => $size,
                 ];
                 foreach ($file as $property => $value) {
                     // PHP's $_FILES layout for `name[a][]`: [name => [property => [a => [...]]]].
                     self::assignPath($files, [$base, $property, ...$path], $value);
                 }
                 if (class_exists(PsrUploadedFile::class)) {
-                    $resource = fopen($temporary, 'rb');
+                    $resource = $temporary !== '' ? fopen($temporary, 'rb') : fopen('php://temp', 'rb');
                     if ($resource === false) {
                         throw new \RuntimeException('Unable to open a temporary upload.');
                     }
                     self::assignPath($uploads, [$base, ...$path], new PsrUploadedFile(
                         new PsrStream($resource),
-                        $contentLength,
-                        UPLOAD_ERR_OK,
+                        $size,
+                        $error,
                         $filename,
                         $mediaType,
                     ));
@@ -2408,7 +2421,11 @@ namespace Pam\Internal {
                 $error = is_int($upload['error'] ?? null) ? $upload['error'] : UPLOAD_ERR_NO_FILE;
                 $size = is_int($upload['size'] ?? null) ? $upload['size'] : 0;
                 $filename = is_string($upload['name'] ?? null) ? $upload['name'] : '';
-                $mediaType = is_string($upload['type'] ?? null) ? $upload['type'] : '';
+                // Like PHP, an upload that failed (other than a partial one)
+                // or an empty input has no type.
+                $mediaType = is_string($upload['type'] ?? null) && ($error === UPLOAD_ERR_OK || $error === UPLOAD_ERR_PARTIAL)
+                    ? $upload['type']
+                    : '';
                 $file = [
                     'name' => $filename,
                     'full_path' => is_string($upload['fullPath'] ?? null) ? $upload['fullPath'] : $filename,
@@ -2474,8 +2491,10 @@ namespace Pam\Internal {
          * The base name and nested keys (null appends) of a well-formed field
          * name. The keys are null when the name nests more than $limit
          * levels: the scan stops there, so a deep name costs no more than a
-         * shallow one. The base name is empty for a name that starts with a
-         * bracket, which PHP's php_register_variable_ex() does not register.
+         * shallow one. The base name is the one PHP registers
+         * (registeredBaseName()): empty for a name that starts with a bracket
+         * or has only spaces before it, which php_register_variable_ex() does
+         * not register.
          *
          * @return array{string, list<string|null>|null}
          */
@@ -2483,19 +2502,35 @@ namespace Pam\Internal {
         {
             $bracket = strpos($name, '[');
             if ($bracket === false) {
-                return [$name, $limit < 0 ? null : []];
+                return [self::registeredBaseName($name), $limit < 0 ? null : []];
             }
+            $base = self::registeredBaseName(substr($name, 0, $bracket));
             $keys = [];
             $offset = $bracket;
             while (preg_match('/\[([^\[\]]*)\]/', $name, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
                 if (count($keys) >= $limit) {
-                    return [substr($name, 0, $bracket), null];
+                    return [$base, null];
                 }
                 $keys[] = $match[1][0] === '' ? null : $match[1][0];
                 $offset = $match[0][1] + strlen($match[0][0]);
             }
 
-            return [substr($name, 0, $bracket), $keys];
+            return [$base, $keys];
+        }
+
+        /**
+         * The name php_register_variable_ex() registers for the base of a
+         * field name (no brackets): without its leading spaces, with "." and
+         * " " turned into "_". It comes from the parser that builds $_POST,
+         * so a file field and a text field with the same name agree.
+         */
+        private static function registeredBaseName(string $base): string
+        {
+            if (strcspn($base, ' .') === strlen($base)) {
+                return $base;
+            }
+            $key = array_key_first(self::parseUrlEncoded(rawurlencode($base) . '='));
+            return $key === null ? '' : (string) $key;
         }
 
         /** PHP's max_input_nesting_level: the brackets a variable name may nest. */

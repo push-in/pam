@@ -10,8 +10,9 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\UploadedFileInterface;
 
 /**
- * Multipart field nesting and malformed file field names: what $_FILES, the PSR uploaded files and $_POST hold for a
- * request, with the worker's PID and the peak memory the request reached.
+ * Multipart field nesting, malformed file field names, and base names and empty inputs: what
+ * $_FILES, the PSR uploaded files and $_POST hold for a request, with the
+ * worker's PID and the peak memory the request reached.
  */
 function depth(mixed $value): int
 {
@@ -52,13 +53,24 @@ function upload_names(mixed $value, string $prefix = ''): array
         return new Response(200, [], (string) getmypid());
     }
     $files = [];
+    $meta = [];
     foreach ($_FILES as $field => $file) {
         $files[$field] = is_array($file['name']) ? 'depth ' . depth($file['name']) : $file['name'];
+        if (!is_array($file['name'])) {
+            $meta[$field] = [
+                'name' => $file['name'],
+                'type' => $file['type'],
+                'error' => $file['error'],
+                'size' => $file['size'],
+                'tmp_name' => $file['tmp_name'] === '' ? '' : 'set',
+            ];
+        }
     }
     $body = json_encode([
         'pid' => getmypid(),
         'peak' => memory_get_peak_usage(),
         'files' => (object) $files,
+        'meta' => (object) $meta,
         'uploads' => (object) upload_names($request->getUploadedFiles()),
         'post' => (object) array_map(static fn (mixed $value): string => is_array($value) ? 'depth ' . depth($value) : (string) $value, $_POST),
     ], JSON_THROW_ON_ERROR);
