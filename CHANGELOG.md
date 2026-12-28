@@ -12,7 +12,7 @@
   files they checked. Before, `attest` attested every `dist/*.tar.gz` of the
   `pam-*` artifacts against the `.sha256` shipped inside them. The publish job
   refuses an `install.sh` other than the attested one, and pull requests
-  rehearse the archive check in `platform-validation.yml` (board #1361).
+  rehearse the archive check in `platform-validation.yml`.
 - **Security:** a multipart file field whose name nests deeper than
   `max_input_nesting_level` is dropped from `$_FILES` and the PSR-7 uploaded
   files, together with what its base name held, as PHP does; building them no
@@ -291,7 +291,7 @@
   application when the autoloader is already loaded, so the command printed nothing and exited
   with 0. `pam start` with such a front controller still preloads, and the worker that exits
   with 0 before it is ready is now reported as PAM-E004 with the cause and the
-  `pushinbr/pam-symfony-runtime` fix (push-in/pam-team#1117).
+  `pushinbr/pam-symfony-runtime` fix.
 - Build: the Linux builds take the timezonedb extension (still 2026.6, the same sources) from
   its repository, `php/pecl-datetime-timezonedb`, at the commit of its release tag, pinned by
   SHA-256, instead of from pecl.php.net, which the "Sunset PECL" RFC would make read-only in
@@ -739,7 +739,7 @@
   its stdin. The exception now names the cause: `Unable to write to stream:
   Connection refused`.
 - **Fixed:** `pam init --template web` turns Composer package discovery on (`new App()`), as the `api`
-  template and the Nimbus skeleton do (push-in/pam-team#814). With it off, the providers that
+  template and the Nimbus skeleton do. With it off, the providers that
   nimbus-permission, nimbus-2fa, nimbus-audit and nimbus-broadcasting declare in
   `extra.pam.providers` never registered, and their README "Start here" failed with
   `Unable to resolve parameter $database`.
