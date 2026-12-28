@@ -307,7 +307,16 @@ printf 'FPM TEXT\n' > "$work/php/php-8.5.13/sapi/fpm/LICENSE"
 printf 'IR TEXT\n' > "$work/php/php-8.5.13/ext/opcache/jit/ir/LICENSE"
 : > "$work/php/php-8.5.13/ext/mbstring/libmbfl/mbfl/mbfilter.lo"
 : > "$work/php/php-8.5.13/ext/lexbor/lexbor/core/array.o"
+# README.REDIST.BINS blocks (c/tools/php-redist-blocks.tsv): a directory with
+# an object, a source file with its object, a library not compiled and a
+# source file without an object.
+mkdir -p "$work/php/php-8.5.13/ext/standard" "$work/php/php-8.5.13/main"
+: > "$work/php/php-8.5.13/ext/standard/scanf.c"
+: > "$work/php/php-8.5.13/ext/standard/scanf.o"
+: > "$work/php/php-8.5.13/main/strlcat.c"
 tar -C "$work/php" -cJf "$work/src/php-8.5.13.tar.xz" php-8.5.13
+printf '%s\n' '# The test blocks' "libmbfl (ext/mbstring)${tab}ext/mbstring/libmbfl" "ext/standard/scanf${tab}ext/standard/scanf" \
+    "libgd (ext/gd)${tab}ext/gd/libgd" "main/strlcat${tab}main/strlcat" > "$work/php-redist.tsv"
 cat > "$work/php-bundled.tsv" <<EOF
 ext/lexbor${tab}core
 ext/mbstring/libmbfl${tab}mbstring
@@ -315,11 +324,13 @@ ext/opcache/jit/ir${tab}opcache
 sapi/fpm${tab}-
 EOF
 php_bundled() {
-    bash "$bundled" --map "$work/php-bundled.tsv" --tarball php-8.5.13.tar.xz "$@"
+    bash "$bundled" --map "$work/php-bundled.tsv" --redist "$work/php-redist.tsv" --tarball php-8.5.13.tar.xz "$@"
 }
-# Only what was compiled (no JIT objects: no IR).
+# Only what was compiled (no JIT objects: no IR), then the README.REDIST.BINS
+# paths with an object file (no libgd, and strlcat.c was never compiled).
 [ "$(php_bundled --objects "$work/php/php-8.5.13" --source "$work/php/php-8.5.13")" = \
-    "$(printf '%s\n' 'src php-8.5.13.tar.xz:ext/lexbor' 'src php-8.5.13.tar.xz:ext/mbstring/libmbfl')" ] ||
+    "$(printf '%s\n' 'src php-8.5.13.tar.xz:ext/lexbor' 'src php-8.5.13.tar.xz:ext/mbstring/libmbfl' \
+        'redist php-8.5.13.tar.xz:ext/mbstring/libmbfl' 'redist php-8.5.13.tar.xz:ext/standard/scanf')" ] ||
     fail "php-bundled-third-party.sh listed the wrong libraries for the objects"
 [ "$(php_bundled --extensions 'opcache gd')" = \
     "$(printf '%s\n' 'so php-8.5.13.tar.xz:ext/lexbor' 'so php-8.5.13.tar.xz:ext/opcache/jit/ir')" ] ||
@@ -358,17 +369,19 @@ ext/dom/lexbor${tab}dom
 ext/mbstring/libmbfl${tab}mbstring
 EOF
 php_bundled_84() {
-    bash "$bundled" --map "$work/php-bundled-84.tsv" --tarball php-8.4.28.tar.xz "$@"
+    bash "$bundled" --map "$work/php-bundled-84.tsv" --redist "$work/php-redist.tsv" --tarball php-8.4.28.tar.xz "$@"
 }
 [ "$(php_bundled_84 --objects "$php84" --source "$php84")" = \
-    "$(printf '%s\n' 'src php-8.4.28.tar.xz:ext/dom/lexbor' 'src php-8.4.28.tar.xz:ext/mbstring/libmbfl')" ] ||
+    "$(printf '%s\n' 'src php-8.4.28.tar.xz:ext/dom/lexbor' 'src php-8.4.28.tar.xz:ext/mbstring/libmbfl' \
+        'redist php-8.4.28.tar.xz:ext/mbstring/libmbfl')" ] ||
     fail "php-bundled-third-party.sh listed the wrong libraries for a PHP 8.4 build"
 output=$(php_bundled_84 --objects "$php84" 2>&1) &&
     fail "php-bundled-third-party.sh accepted a missing core directory without the source"
 grep -qF "no object file under $php84/ext/lexbor" <<< "$output" || fail "unexpected bundled message: $output"
 # ext/dom left out of the build: its Lexbor is not listed.
 rm "$php84/ext/dom/lexbor/lexbor/core/array.o"
-[ "$(php_bundled_84 --objects "$php84" --source "$php84")" = 'src php-8.4.28.tar.xz:ext/mbstring/libmbfl' ] ||
+[ "$(php_bundled_84 --objects "$php84" --source "$php84")" = \
+    "$(printf '%s\n' 'src php-8.4.28.tar.xz:ext/mbstring/libmbfl' 'redist php-8.4.28.tar.xz:ext/mbstring/libmbfl')" ] ||
     fail "php-bundled-third-party.sh listed Lexbor for a PHP 8.4 build without ext/dom"
 
 # The vendored code (scripts/vendored-third-party.sh) comes from git, which
@@ -458,6 +471,74 @@ gate --sources "$work/src84" --static-lgpl "$work/static-lgpl.tsv" ||
 for expected in 'libmbfl (PHP ext/mbstring) 8.4.28' 'MBFL 8.4 TEXT' 'REDIST 8.4 TEXT'; do
     grep -qxF "$expected" "$work/NOTICES" || fail "PHP 8.4 notices miss: $expected"
 done
+# README.REDIST.BINS keeps only the blocks of the code the build compiled
+# (redist items): the index line and the text of a block whose paths have no
+# object go, a numbered list inside a kept block stays, and a block the list
+# does not name stays. Without redist items (a distribution's PHP) the text
+# stays whole.
+redist_php=$work/php-redist/php-8.5.13
+mkdir -p "$redist_php" "$work/src-redist"
+printf 'PHP LICENSE TEXT\n' > "$redist_php/LICENSE"
+cat > "$redist_php/README.REDIST.BINS" <<'EOF'
+ 1. libgd (ext/gd)
+ 2. ext/standard/scanf
+ 3. A block no list names
+ 4. libmbfl (ext/mbstring)
+
+1. libgd (ext/gd)
+
+GD COPYRIGHT
+1. Redistributions of GD
+
+
+2. ext/standard/scanf
+
+SCANF COPYRIGHT
+1. Redistributions of source code must retain the above copyright
+4. Neither the name of the author
+
+
+3. A block
+
+UNKNOWN BLOCK TEXT
+EOF
+tar -C "$work/php-redist" -cJf "$work/src-redist/php-8.5.13.tar.xz" php-8.5.13
+printf '%s\n' "PHP${tab}PHP-3.01${tab}src:php-*.tar.xz${tab}src:php-*.tar.xz:LICENSE src:php-*.tar.xz:README.REDIST.BINS${tab}-" \
+    > "$work/components-redist.tsv"
+redist_gate() {
+    bash "$script" --components "$work/components-redist.tsv" --used "$work/used.txt" --repo "$work/repo" \
+        --sources "$work/src-redist" --php-redist "$work/php-redist.tsv" --out "$work/NOTICES"
+}
+printf '%s\n' 'src php-8.5.13.tar.xz' 'redist php-8.5.13.tar.xz:ext/standard/scanf' > "$work/used.txt"
+redist_gate || fail "the PHP notices with redist items were refused"
+sed -n '/^ 2\. ext\/standard\/scanf$/,/^UNKNOWN BLOCK TEXT$/p' "$work/NOTICES" > "$work/redist-kept.txt"
+[ "$(cat "$work/redist-kept.txt")" = "$(printf '%s\n' ' 2. ext/standard/scanf' ' 3. A block no list names' '' \
+    '2. ext/standard/scanf' '' 'SCANF COPYRIGHT' '1. Redistributions of source code must retain the above copyright' \
+    '4. Neither the name of the author' '' '' '3. A block' '' 'UNKNOWN BLOCK TEXT')" ] ||
+    fail "README.REDIST.BINS kept the wrong blocks: $(cat "$work/redist-kept.txt")"
+for gone in ' 1. libgd (ext/gd)' 'GD COPYRIGHT' ' 4. libmbfl (ext/mbstring)'; do
+    ! grep -qxF "$gone" "$work/NOTICES" || fail "README.REDIST.BINS kept a block the build did not compile: $gone"
+done
+grep -qxF 'PHP LICENSE TEXT' "$work/NOTICES" || fail "the PHP notices lost the PHP license"
+printf '%s\n' 'src php-8.5.13.tar.xz' 'redist php-8.5.13.tar.xz:ext/standard/scanf' 'redist php-8.5.13.tar.xz:ext/gd/libgd' > "$work/used.txt"
+redist_gate || fail "the PHP notices with gd were refused"
+for kept in ' 1. libgd (ext/gd)' 'GD COPYRIGHT' '1. Redistributions of GD' 'SCANF COPYRIGHT'; do
+    grep -qxF "$kept" "$work/NOTICES" || fail "README.REDIST.BINS lost the block of a compiled library: $kept"
+done
+printf '%s\n' 'src php-8.5.13.tar.xz' > "$work/used.txt"
+redist_gate || fail "the PHP notices without redist items were refused"
+sed -n '/^ 1\. libgd (ext\/gd)$/,/^UNKNOWN BLOCK TEXT$/p' "$work/NOTICES" | cmp -s - "$redist_php/README.REDIST.BINS" ||
+    fail "README.REDIST.BINS without redist items is not the whole text"
+printf '%s\n' 'src php-8.5.13.tar.xz' 'redist ext/gd/libgd' > "$work/used.txt"
+output=$(redist_gate 2>&1) && fail "a redist item without its tarball was accepted"
+grep -qF 'malformed redist item ext/gd/libgd' <<< "$output" || fail "unexpected redist message: $output"
+# The real list names each block of the real README.REDIST.BINS copy, as
+# its index titles them: a PHP update that adds or renames a block needs a
+# decision there (an unnamed block would stay in every notices file).
+real_titles=$(sed -n '/^$/q;s/^ \{0,1\}[0-9]\{1,\}\. //p' "$here/third-party-texts/php/README.REDIST.BINS")
+[ "$(grep -v '^#' "$here/php-redist-blocks.tsv" | cut -f1)" = "$real_titles" ] ||
+    fail "c/tools/php-redist-blocks.tsv does not list the blocks of c/tools/third-party-texts/php/README.REDIST.BINS"
+
 # The real PHP copies are the static build's PHP version's texts: a PHP
 # update without refreshed copies stops the static build.
 static_php_version=$(sed -n 's/^PHP_VERSION=//p' "$here/build-static-php.sh")
