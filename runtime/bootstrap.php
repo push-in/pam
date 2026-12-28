@@ -54,7 +54,7 @@ namespace Pam\Http {
                 return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_decode(), whose frame
-                // would carry the body in the trace arguments (#848).
+                // would carry the body in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
         }
@@ -175,7 +175,7 @@ namespace Pam\Http {
                 $this->body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_encode(), whose frame
-                // would carry $data in the trace arguments (#848).
+                // would carry $data in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
             return $this;
@@ -465,13 +465,29 @@ namespace Pam\WS {
 
     final class RoomEmitter
     {
-        public function __construct(private readonly string $room)
+        /**
+         * @param list<string> $except socket IDs that do not get this emitter's events
+         */
+        public function __construct(
+            private readonly string $room,
+            private readonly array $except = [],
+        ) {
+        }
+
+        /**
+         * The same room without the given sockets, on this worker and, through
+         * the adapter, on the other workers and nodes: the "to others" emit of
+         * a socket that already applied its own change. Returns a new emitter;
+         * this one keeps its sockets.
+         */
+        public function except(string ...$socketIds): self
         {
+            return new self($this->room, array_values(array_unique([...$this->except, ...$socketIds])));
         }
 
         public function emit(string $event, mixed $data = null): self
         {
-            \Pam\Internal\Runtime::emitToRoom($this->room, $event, $data);
+            \Pam\Internal\Runtime::emitToRoom($this->room, $event, $data, $this->except);
             return $this;
         }
     }
@@ -706,7 +722,7 @@ namespace Pam\Internal {
 
         /**
          * $_ENV at the worker's first request: every request starts from it,
-         * as under PHP-FPM, where a request's changes end with it (#1241).
+         * as under PHP-FPM, where a request's changes end with it.
          *
          * @var array<array-key, mixed>|null
          */
@@ -2878,17 +2894,35 @@ namespace Pam\Internal {
             );
         }
 
-        public static function emitToRoom(string $room, string $event, mixed $data): void
+        /**
+         * @param list<string> $except socket IDs left out, here and on the other workers and nodes
+         */
+        public static function emitToRoom(string $room, string $event, mixed $data, array $except = []): void
         {
             // Published first: an event the adapter refuses reaches no socket.
-            self::publishDistributed('room:' . $room, $event, $data);
+            self::publishDistributed('room:' . $room, $event, $data, $except);
             self::queue(
                 OutboundTarget::Room,
                 OutboundMessageKind::Event,
-                array_keys(self::$rooms[$room] ?? []),
+                self::roomSocketIds($room, $except),
                 $event,
                 $data,
             );
+        }
+
+        /**
+         * @param array<array-key, mixed> $except
+         * @return list<string>
+         */
+        private static function roomSocketIds(string $room, array $except): array
+        {
+            $members = self::$rooms[$room] ?? [];
+            foreach ($except as $socketId) {
+                if (is_string($socketId)) {
+                    unset($members[$socketId]);
+                }
+            }
+            return array_map('strval', array_keys($members));
         }
 
         public static function dispatchWs(int $eventKind, string $socketId, #[\SensitiveParameter] string $payload): string
@@ -3144,7 +3178,10 @@ namespace Pam\Internal {
          * payload the adapter refuses) is the caller's error: it fails that
          * emit() before any socket gets the event, and pauses nothing.
          */
-        private static function publishDistributed(string $channel, string $event, mixed $data): void
+        /**
+         * @param list<string> $except socket IDs the receiving workers leave out of a room
+         */
+        private static function publishDistributed(string $channel, string $event, mixed $data, array $except = []): void
         {
             if ($event === '') {
                 throw new \InvalidArgumentException('Event cannot be empty.');
@@ -3156,11 +3193,18 @@ namespace Pam\Internal {
                 self::$adapterLocalOnly++;
                 return;
             }
-            $payload = json_encode([
+            $message = [
                 'node' => self::$nodeId,
                 'event' => $event,
                 'data' => $data,
-            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            ];
+            // Only when there is one: a payload without exclusions stays what
+            // older runtimes publish, and an older runtime that reads this
+            // field ignores it (its sockets in the room get the event).
+            if ($except !== []) {
+                $message['except'] = $except;
+            }
+            $payload = json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             try {
                 self::$socketAdapter->publish($channel, $payload);
             } catch (\LogicException $error) {
@@ -3242,7 +3286,7 @@ namespace Pam\Internal {
                 self::queue(
                     OutboundTarget::Room,
                     OutboundMessageKind::Event,
-                    array_keys(self::$rooms[substr($channel, 5)] ?? []),
+                    self::roomSocketIds(substr($channel, 5), is_array($payload['except'] ?? null) ? $payload['except'] : []),
                     $event,
                     $payload['data'] ?? null,
                 );

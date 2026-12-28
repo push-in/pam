@@ -4,4 +4,4 @@
   application when the autoloader is already loaded, so the command printed nothing and exited
   with 0. `pam start` with such a front controller still preloads, and the worker that exits
   with 0 before it is ready is now reported as PAM-E004 with the cause and the
-  `pushinbr/pam-symfony-runtime` fix (push-in/pam-team#1117).
+  `pushinbr/pam-symfony-runtime` fix.
