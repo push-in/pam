@@ -112,6 +112,26 @@ Server::create(static function (Request $request, Response $response) use ($nati
         case '/session-read':
             session_start();
             return $text->send('visits ' . ($_SESSION['visits'] ?? 0) . ', resumed ' . var_export($_SESSION['resumed'] ?? false, true));
+        case '/login-stream':
+            // A session started by a streamed response is this client's
+            // only: the next request without a cookie starts with no id.
+            session_start();
+            $_SESSION['user'] = 'alice';
+            return $response->stream(['streamed'], 'text/plain');
+        case '/login-stream-wait':
+            // The same while it is suspended between chunks.
+            session_start();
+            $_SESSION['user'] = 'bob';
+            return $text->streamOutput(static function () use ($request): void {
+                echo "first\n";
+                ob_flush();
+                \Pam\Async\delay((int) $request->getQuery('ms', '500') / 1000);
+                echo 'user ', $_SESSION['user'] ?? 'none', "\n";
+            });
+        case '/whoami':
+            $before = session_id();
+            session_start();
+            return $text->send("before '{$before}', user " . ($_SESSION['user'] ?? 'none'));
         case '/headers-sent':
             return $text->send('headers sent: ' . var_export(headers_sent(), true));
     }

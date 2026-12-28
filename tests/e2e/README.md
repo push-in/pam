@@ -80,7 +80,7 @@ first line of a block selects the request:
 | `SCRIPT file.sh` | Runs `bash file.sh` from the case dir with `BASE`, `PORT` and `CASE_DIR`; passes on exit 0. |
 | `SCRIPT file.py [args]` | Runs `python3 -I -B file.py 127.0.0.1 PORT [args]` from the case dir (never through bash); passes on exit 0. |
 | `SLEEP MS` | Waits MS milliseconds (cache freshness, rate limit refill). |
-| `LOG` | Checks the server log: `contains TEXT` / `matches REGEX` lines (waits up to 2 s). |
+| `LOG` | Checks the server log: `contains TEXT` / `matches REGEX` lines (waits up to 2 s), `lacks TEXT` (no line has it, checked at once). |
 
 Directives (values understand `\n` escapes):
 

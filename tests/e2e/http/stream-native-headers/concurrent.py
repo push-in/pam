@@ -38,3 +38,22 @@ for index in range(20):
 stream.join()
 expect("the stream", results["stream"], ("first\nresumed: true\n", None))
 expect("after the stream", get("/headers-sent"), ("headers sent: false", None))
+
+# Nor does its session reach them: a request without a cookie that runs while
+# a streamed one with a session is suspended starts with no session id.
+login: dict[str, str] = {}
+
+
+def run_login() -> None:
+    with urllib.request.urlopen(f"http://{host}:{port}/login-stream-wait?ms=800", timeout=10) as response:
+        login["body"] = response.read().decode()
+
+
+stream = threading.Thread(target=run_login)
+stream.start()
+time.sleep(0.3)
+for index in range(20):
+    expect(f"whoami during the stream {index}", get("/whoami"), ("before '', user none", None))
+stream.join()
+expect("the login stream", login.get("body"), "first\nuser bob\n")
+expect("whoami after the stream", get("/whoami"), ("before '', user none", None))
