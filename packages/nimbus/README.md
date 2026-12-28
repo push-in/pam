@@ -9,7 +9,7 @@ structure, one routes file, the Arcano ORM, and persistent PAM workers.
 [Architecture](docs/ARCHITECTURE.md) ·
 [Report an issue](https://github.com/push-in/pam/issues)**
 
-**Contents:** [Quick start](#quick-start) ·
+**Contents:** [Start here](#start-here) ·
 [Adding Nimbus to an existing app](#adding-nimbus-to-an-existing-app) ·
 [Core and packages](#core-and-packages) ·
 [Arcano ORM (optional)](#arcano-orm-optional) · [Route groups](#route-groups) ·
@@ -29,7 +29,7 @@ structure, one routes file, the Arcano ORM, and persistent PAM workers.
 [API guide](#api-guide) · [Production checklist](#production-checklist) ·
 [Troubleshooting](#troubleshooting) · [Documentation and support](#documentation-and-support)
 
-## Quick start
+## Start here
 
 Nimbus runs on the PAM runtime; it is not a standalone server.
 [Install PAM](https://pamphp.com/getting-started/installation/) first, then
@@ -683,7 +683,7 @@ for private vulnerability reporting.
 
 ## Recommended PAM workflow
 
-Start new applications with `pam init my-api` ([Quick start](#quick-start)). In an existing PAM project, install the higher-level router with `pam composer require pushinbr/nimbus`; PAM runs Composer inside its private Embed SAPI.
+Start new applications with `pam init my-api` ([Start here](#start-here)). In an existing PAM project, install the higher-level router with `pam composer require pushinbr/nimbus`; PAM runs Composer inside its private Embed SAPI.
 
 Run `pam doctor` after dependency changes and before creating a release. The project remains a normal Composer project with a standard manifest, lockfile, PSR-4 autoloading, and `vendor/autoload.php`.
 
