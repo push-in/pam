@@ -1127,7 +1127,7 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
                 .script = boot_plan->script,
                 .arguments = boot_plan->arguments,
                 .argument_count = boot_plan->argument_count,
-                .preload_composer = true,
+                .preload_composer = !pamc_script_uses_autoload_runtime(boot_plan->script),
                 .shared_opcache = true,
             };
             int status = pamc_runtime_start_engine(&options);
@@ -1345,7 +1345,10 @@ void pamc_zygote_main(const pamc_boot_plan *plan, int channel, uint64_t generati
         .script = plan->script,
         .arguments = plan->arguments,
         .argument_count = plan->argument_count,
-        .preload_composer = true,
+        /* as for `pam <script>` (#1117): a symfony/runtime front controller
+         * loads the autoloader itself and serves nothing when it is already
+         * loaded */
+        .preload_composer = !pamc_script_uses_autoload_runtime(plan->script),
         .shared_opcache = true,
     };
     int status = pamc_runtime_start_engine(&options);

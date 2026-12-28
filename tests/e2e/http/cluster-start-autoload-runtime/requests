@@ -1,0 +1,9 @@
+# Both workers serve the front controller: vendor/autoload_runtime.php found
+# the autoloader not loaded yet and ran the application (board #1464).
+GET /
+status 200
+body served by the runtime
+
+PARALLEL 8 /
+status 200
+body served by the runtime
