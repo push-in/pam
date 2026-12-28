@@ -319,6 +319,25 @@ static PHP_FUNCTION(pam_native_reset_response)
     pam_reset_sapi_response((int) status_code);
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_mark_headers_sent, 0, 0, IS_VOID, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_mark_headers_sent(): void
+ * What sapi_send_headers() leaves behind: headers_sent() is true, and
+ * header_register_callback(), session_start() and the session ini settings
+ * act as under PHP-FPM after the headers left. The runtime calls it once the
+ * first chunk of a streamed response is out. The worker keeps no_headers, so
+ * header() still returns quietly; what it sets no longer reaches the client.
+ * pam_reset_sapi_response() clears it.
+ */
+static PHP_FUNCTION(pam_native_mark_headers_sent)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    SG(headers_sent) = 1;
+}
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_set_sid, 0, 1, IS_STRING, 0)
     ZEND_ARG_TYPE_INFO(0, value, IS_STRING, 0)
 ZEND_END_ARG_INFO()
@@ -933,6 +952,7 @@ static const zend_function_entry pam_sapi_functions[] = {
     PHP_FE(pam_native_fiber_stack_reuses, arginfo_pam_native_fiber_stack_reuses)
     PHP_FE(pam_native_stream_fd, arginfo_pam_native_stream_fd)
     PHP_FE(pam_native_reset_response, arginfo_pam_native_reset_response)
+    PHP_FE(pam_native_mark_headers_sent, arginfo_pam_native_mark_headers_sent)
     PHP_FE(pam_native_set_sid, arginfo_pam_native_set_sid)
     PHP_FE(pam_native_parse_str, arginfo_pam_native_parse_str)
     PHP_FE(pam_native_encode_http_response, arginfo_pam_native_encode_http_response)
