@@ -6,14 +6,18 @@ namespace Nimbus\Database;
 
 use Arcano\ORM\Heap\State;
 use Arcano\ORM\Select\QueryBuilder;
-use Arcano\ORM\Select\ScopeInterface;
+use Arcano\ORM\Select\RequiredScopeInterface;
 use Nimbus\Container\Container;
 use Nimbus\Tenancy\TenantContext;
 
 /**
  * Arcano scope of a tenant-protected role, see {@see \Nimbus\Tenancy\ArcanoTenancy::protect()}.
+ *
+ * A required scope: a scope given to a query (`select()->scope(...)`, the `scope` option of
+ * `load()`) adds to it instead of replacing it, and only `Select::withoutRequiredScope()`
+ * lifts it.
  */
-final readonly class ArcanoTenantScope implements ScopeInterface
+final readonly class ArcanoTenantScope implements RequiredScopeInterface
 {
     public function __construct(
         private Container $container,

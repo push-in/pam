@@ -8,6 +8,7 @@ use Arcano\ORM\Mapper\Mapper;
 use Arcano\ORM\ORM;
 use Arcano\ORM\Relation;
 use Arcano\ORM\Schema;
+use Arcano\ORM\Select\QueryScope;
 use Nimbus\App;
 use Nimbus\Container\Container;
 use Nimbus\Database\ArcanoDatabaseProvider;
@@ -589,6 +590,43 @@ final class ArcanoTenancyTest extends TestCase
         self::assertGreaterThan(0, $orderId);
         self::assertGreaterThan(0, $invoiceId);
         return [$orderId, $invoiceId];
+    }
+
+    public function testQueryScopesAddToTheTenantScope(): void
+    {
+        [$manager, , $container] = self::environment();
+        [, $invoiceId] = self::crossTenantInvoice($manager);
+        $out = self::inTenant($container, 'tenant-b', static function () use ($manager, $invoiceId): array {
+            $records = $manager->repository(TenantRecord::class);
+            $invoices = $manager->repository(TenantInvoice::class);
+            return [
+                'own scope' => self::titles($records->select()->scope(new QueryScope(['title' => 'A-SECRET']))->fetchAll()),
+                'scope removed' => self::titles($records->select()->scope()->fetchAll()),
+                'load scope false' => $invoices->select()->load('order', ['scope' => false])->wherePK($invoiceId)->fetchOne()?->order,
+                'load own scope' => $invoices->select()->load('order', ['scope' => new QueryScope([])])->wherePK($invoiceId)->fetchOne()?->order,
+            ];
+        });
+
+        self::assertSame(['own scope' => [], 'scope removed' => [], 'load scope false' => null, 'load own scope' => null], $out);
+    }
+
+    public function testSoftDeleteScopeAndTenantScopeBothApply(): void
+    {
+        [$manager, , $container] = self::environment();
+        ArcanoTenancy::protect($manager, TenantRecord::class);
+        $database = $manager->database();
+        foreach ([['tenant-a', 'A-LIVE'], ['tenant-b', 'B-LIVE'], ['tenant-b', 'B-DELETED']] as [$tenant, $title]) {
+            $database->insert('arcano_tenant_records')->values(['tenant_id' => $tenant, 'title' => $title])->run();
+        }
+        $manager->releaseCurrentRequest();
+
+        $titles = self::inTenant($container, 'tenant-b', static fn (): array => self::titles(
+            $manager->repository(TenantRecord::class)->select()
+                ->scope(new QueryScope(['title' => ['!=' => 'B-DELETED']]))
+                ->fetchAll(),
+        ));
+
+        self::assertSame(['B-LIVE'], $titles);
     }
 
     /** @return list<array{mixed, mixed}> tenant column and title of every row of `$table`, by id */
