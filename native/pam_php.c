@@ -2506,6 +2506,9 @@ typedef struct {
 static pam_libxml_globals *pam_libxml_globals_ptr = NULL;
 static zval pam_libxml_context_baseline; /* IS_UNDEF: none at boot */
 static zval pam_stream_context_baseline; /* the default context's options at boot; IS_UNDEF: none */
+/* header_register_callback() at boot, as a callable (IS_UNDEF: none). PHP 8.6 keeps the callback as a
+ * counted zend_fcall_info_cache (SG(send_header_fcc)); one that goes through __call() owns its trampoline,
+ * so the worker holds the callable and resolves a cache of its own on each restore instead of sharing it. */
 static zval pam_header_callback_baseline;
 /* #1242: the per-request copy of the wrapper table the worker keeps (NULL: the global one), */
 static HashTable *pam_stream_wrappers_baseline = NULL;
@@ -2915,7 +2918,15 @@ static void pam_proc_capture_baseline(void)
         ZVAL_UNDEF(&pam_stream_context_baseline);
     }
 
+#if PHP_VERSION_ID >= 80600
+    if (ZEND_FCC_INITIALIZED(SG(send_header_fcc))) {
+        zend_get_callable_zval_from_fcc(&SG(send_header_fcc), &pam_header_callback_baseline);
+    } else {
+        ZVAL_UNDEF(&pam_header_callback_baseline);
+    }
+#else
     ZVAL_COPY(&pam_header_callback_baseline, &SG(callback_func));
+#endif
 
     pam_stream_wrappers_baseline = pam_proc_table_copy(FG(stream_wrappers));
     pam_stream_factory_type = zend_fetch_list_dtor_id("stream factory");
@@ -3171,11 +3182,26 @@ static bool pam_proc_restore(int state)
                 restored = pam_signals_restore();
                 break;
             case PAM_PROC_HEADER_CALLBACK: {
+#if PHP_VERSION_ID >= 80600
+                zend_fcall_info_cache previous = SG(send_header_fcc);
+                SG(send_header_fcc) = empty_fcall_info_cache;
+                zend_fcall_info fci;
+                zend_fcall_info_cache fcc;
+                /* what header_register_callback() does with its argument; the trampoline stays EG()'s until the dup */
+                if (!Z_ISUNDEF(pam_header_callback_baseline)
+                    && zend_fcall_info_init(&pam_header_callback_baseline, 0, &fci, &fcc, NULL, NULL) == SUCCESS) {
+                    zend_fcc_dup(&SG(send_header_fcc), &fcc);
+                }
+                if (ZEND_FCC_INITIALIZED(previous)) {
+                    zend_fcc_dtor(&previous);
+                }
+#else
                 zval previous;
                 ZVAL_COPY_VALUE(&previous, &SG(callback_func));
                 ZVAL_COPY(&SG(callback_func), &pam_header_callback_baseline);
                 SG(fci_cache) = empty_fcall_info_cache;
                 zval_ptr_dtor(&previous);
+#endif
                 break;
             }
         }
