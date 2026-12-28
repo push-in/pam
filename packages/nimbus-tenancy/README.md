@@ -49,6 +49,9 @@ The tenant scope is an Arcano required scope (`RequiredScopeInterface`, Arcano 0
 scope given to a query (`select()->scope(new SoftDeleteScope())`, the `scope` option of
 `load()`) adds to it, and `select()->scope()` or `'scope' => false` keep it. Only
 `Select::withoutRequiredScope()` reads every tenant's rows; keep it to administration jobs.
+The entities it reads stay in the ORM heap (identity map), where a later promise resolves to
+them without a query. `ArcanoTenancy::run()` cleans the heap when it enters and leaves a
+tenant; outside it, call `$arcano->orm()->getHeap()->clean()` after the administration job.
 Before nimbus-tenancy 0.8.3 the query's scope replaced the tenant scope. SQL written by hand
 (`$arcano->database()`) is not protected: add `WHERE tenant_id = ?` yourself.
 

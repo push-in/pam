@@ -159,7 +159,7 @@ $arcano->repository(Order::class)->select()->scope()->fetchAll();               
 $arcano->repository(Invoice::class)->select()->load('order', ['scope' => false])->fetchAll(); // order do tenant ou null
 ```
 
-Vale para o select do repositório, para o `$arcano->select()` e para as relações carregadas por `load()` ou por promise. Só `Select::withoutRequiredScope()` lê as linhas de todos os tenants; use-o apenas em job de administração.
+Vale para o select do repositório, para o `$arcano->select()` e para as relações carregadas por `load()` ou por promise. Só `Select::withoutRequiredScope()` lê as linhas de todos os tenants; use-o apenas em job de administração. As entidades que ele lê ficam no heap do ORM (o identity map), e uma promise lida depois resolve para elas sem consulta, mesmo sendo de outro tenant. O `ArcanoTenancy::run()` limpa o heap ao entrar e ao sair do tenant; fora dele, chame `$arcano->orm()->getHeap()->clean()` depois do job de administração.
 
 Use `pushinbr/nimbus-tenancy` 0.8.3 ou mais novo, que exige o `pushinbr/arcano` 0.2.16. Antes deles, o escopo da consulta **substituía** o do tenant: `scope(...)`, `scope()` e a opção `scope` do `load()` liam as linhas de todos os tenants. Numa versão antiga, não use essas chamadas num papel protegido; filtre com `where()`.
 
