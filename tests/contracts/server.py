@@ -101,7 +101,7 @@ def io_threads_warning_comes_before_a_busy_port_error(context):
 @test
 def json_keeps_a_status_set_before_it_unless_given_one(context):
     # Response::json() used to reset the status to 200, so status(201)->json()
-    # answered 200 while status(201)->send() kept 201 (pam-team#221).
+    # answered 200 while status(201)->send() kept 201.
     server = ServerProcess(context)
     for path, status, body in (
         ("/json-status/after-status", 201, {"created": True}),
@@ -197,8 +197,7 @@ declare(strict_types=1);
 def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(context):
     # One worker serves many requests inside one PHP request, so state that
     # PHP only clears in php_request_shutdown() outlives the request that made
-    # it (FrankenPHP 1.14.2, GHSA-6ch7-hcgm-ch56 and GHSA-m453-c8jm-qhv7,
-    # pam-team#869): ext/session's SID constant showed the previous client's
+    # it (FrankenPHP 1.14.2, GHSA-6ch7-hcgm-ch56 and GHSA-m453-c8jm-qhv7): ext/session's SID constant showed the previous client's
     # session ID, and without OPcache every unique query or form key stayed
     # in the request's interned strings (8 MiB per 100,000 keys).
     port = free_port()
@@ -254,7 +253,7 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
                        "\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(keys), keys))
         else:
             # The transport streams multipart bodies and hands PHP the fields
-            # urlencoded (pam-team#891: 14 MiB kept after these rounds).
+            # urlencoded (14 MiB kept after these rounds).
             body = "".join('--b\r\nContent-Disposition: form-data; name="%s"\r\n\r\n1\r\n' % name
                            for name in names) + "--b--\r\n"
             request = ("POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=b"
@@ -342,7 +341,7 @@ declare(strict_types=1);
 def waits_past_the_int_range_raise_no_warning_and_end_at_the_request_timeout(context):
     # A wait in seconds becomes whole microseconds for the C core. PHP 8.5
     # warns when a float outside the int range goes through (int), and the
-    # cast result means nothing (pam-team#1184): delay(1e15) logged "float
+    # cast result means nothing: delay(1e15) logged "float
     # 1.0E+21 is not representable as an int". Huge waits now saturate, end
     # at requestTimeoutMs, and leave the worker serving.
     port = free_port()
@@ -375,7 +374,7 @@ def waits_past_the_int_range_raise_no_warning_and_end_at_the_request_timeout(con
 @test
 def native_parse_str_gives_the_engine_its_interning_back_after_a_bailout(context):
     # pam_native_parse_str() swaps the engine's zend_string_init_interned for
-    # the call (pam-team#869). A fatal error raised while it runs (a timeout
+    # the call. A fatal error raised while it runs (a timeout
     # in the max_input_vars warning's error handler) must not leave the swap
     # in place for the rest of the process: compiled code expects interned
     # names. Without OPcache, parse_str() keeps its keys interned (memory
@@ -430,8 +429,8 @@ pam_native_output_park('exit', 0);
 def native_output_park_moves_whole_handlers_off_and_back_on_the_stack(context):
     # pam_native_output_park()/unpark() keep a suspended request's output
     # buffers (contents and callbacks) away from the requests that run while
-    # it waits (pam-team#963); pam_native_sapi_capture() takes what reaches
-    # the SAPI writer during a dispatch step (pam-team#958).
+    # it waits; pam_native_sapi_capture() takes what reaches
+    # the SAPI writer during a dispatch step.
     script = temporary_path("output-park.php")
     with open(script, "w") as handle:
         handle.write(OUTPUT_PARK_PROBE)
@@ -515,7 +514,7 @@ FAIL_FCHOWN = r"""
 #include <errno.h>
 #include <sys/types.h>
 
-/* fchown() fails as it does for a writer outside the file's group (board #652). */
+/* fchown() fails as it does for a writer outside the file's group. */
 int fchown(int fd, uid_t owner, gid_t group)
 {
     (void) fd;
@@ -563,7 +562,7 @@ def atomic_file_write_keeps_the_group_or_drops_its_bits(context):
     """An atomic File::write renames a new inode over the file, and the new
     inode gets the writer's group. The replaced file keeps its group when the
     writer belongs to it; otherwise it loses its group bits, so a 0640 file of
-    another group does not turn readable by the writer's own group (#652)."""
+    another group does not turn readable by the writer's own group."""
     group = _group_to_give()
     if group is None:
         raise Skip("no supplementary group this user can give a file to")
@@ -750,7 +749,7 @@ declare(strict_types=1);
 @test
 def timers_never_fire_early_after_synchronous_php_work(context):
     # The loop clock is read once per iteration, so a timer armed after PHP
-    # ran for 20 ms used to start counting 20 ms in the past (pam-team#1172).
+    # ran for 20 ms used to start counting 20 ms in the past.
     port = free_port()
     script = temporary_path("timer-after-work.php")
     with open(script, "w") as handle:
@@ -1154,7 +1153,7 @@ def _telemetry_of(response):
 
 @test
 def generates_random_trace_ids_in_every_worker(context):
-    # #623: a new trace-id and every server span id come from getrandom(), not
+    # A new trace-id and every server span id come from getrandom(), not
     # from the clock, the worker pid and a counter (ratio samplers read the
     # trace-id's low 56 bits; same-pid replicas collided). Flags 03 = sampled
     # + random (W3C Trace Context level 2).
@@ -1254,7 +1253,7 @@ def _sampled_traceparents(server, count, extra=""):
 
 @test
 def samples_traces_with_the_opentelemetry_sampler_variables(context):
-    # #666: OTEL_TRACES_SAMPLER / OTEL_TRACES_SAMPLER_ARG decide the sampled
+    # OTEL_TRACES_SAMPLER / OTEL_TRACES_SAMPLER_ARG decide the sampled
     # flag of the traceparent PHP gets and whether the server span is
     # exported; before, every span was exported with flags 03.
     collector = _Collector(context)
@@ -1832,8 +1831,7 @@ def _exit_status(proc, timeout):
 def a_websocket_event_that_exits_leaves_no_engine_for_later_work(context):
     # A WebSocket handler that leaves through exit() leaves the engine as an
     # HTTP one does, and the worker did not even drain: the next events and
-    # every later request, from any client, ran on that engine
-    # (push-in/pam-team#361). No more PHP runs: the event after it is not
+    # every later request, from any client, ran on that engine. No more PHP runs: the event after it is not
     # dispatched, a request the worker holds gets 503 with Retry-After, and
     # the worker drains and exits for its replacement.
     server = ServerProcess(context, HOLD_IDLE)
@@ -1860,7 +1858,7 @@ def a_cancelled_request_that_exits_leaves_no_engine_for_the_requests_the_worker_
     # The client of a waiting request leaves, and the request's cleanup (a
     # finally, a catch of the cancellation, a destructor) leaves through
     # exit(): the engine is as unusable as after any other bailout, and a
-    # request the worker holds must not run PHP on it (push-in/pam-team#361).
+    # request the worker holds must not run PHP on it.
     marker = temporary_path("cancel-exit")
     context.defer(lambda: [remove(marker + suffix) for suffix in (".parked", ".cancelled")])
     server = ServerProcess(context, dict(HOLD_IDLE, PAM_TEST_CANCEL_MARKER=marker))
@@ -2246,9 +2244,57 @@ def answers_http2_limit_and_timeout_errors_like_http1(context):
        "HTTP/2 431")
 
 
+class MultipartFixture:
+    """The multipart_nesting.php fixture: what $_FILES, the PSR uploaded
+    files and $_POST hold for a multipart body sent by POST, PUT or PATCH."""
+
+    boundary = "NestingBoundary"
+
+    def __init__(self, context, log_name):
+        require_vendor()
+        self.port = free_port()
+        self.proc = Proc([lib.BIN, fixture("multipart_nesting.php")], env={"PAM_TEST_PORT": str(self.port)},
+                         log_name=log_name)
+        context.defer(self.proc.cleanup)
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                break
+            except OSError:
+                if self.proc.exited() or time.monotonic() > deadline:
+                    raise AssertionError("nesting fixture did not accept connections: %s" % self.proc.log_tail())
+                time.sleep(0.02)
+
+    def body_of(self, parts):
+        body = ""
+        for kind, name in parts:
+            if kind == "file":
+                body += ("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s.txt\"\r\n"
+                         "Content-Type: text/plain\r\n\r\nhello\r\n" % (self.boundary, name, name.split("[")[0]))
+            else:
+                body += "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\nvalue\r\n" % (self.boundary, name)
+        return body + "--%s--\r\n" % self.boundary
+
+    def send(self, method, parts):
+        body = self.body_of(parts)
+        response = raw_request(self.port, (
+            "%s /describe HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=%s\r\n"
+            "Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (method, self.boundary, len(body), body)
+        ))
+        head, _, payload = response.partition(b"\r\n\r\n")
+        ensure(head.startswith(b"HTTP/1.1 200"), "%s %s: %s | %s" % (method, short(body, 80), short(head),
+                                                                     self.proc.log_tail(2000)))
+        return json.loads(payload)
+
+    def reset(self):
+        response = raw_request(self.port, "GET /reset HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        return int(response.partition(b"\r\n\r\n")[2])
+
+
 @test
 def multipart_field_nesting_follows_max_input_nesting_level(context):
-    # Board #1406: the runtime built $_FILES and the PSR uploaded files of a
+    # The runtime built $_FILES and the PSR uploaded files of a
     # multipart body in PHP with no limit on the nesting of the field name,
     # in time and memory quadratic in its depth. One 6 KB part named
     # "a" + "[]" * 3000 exhausted memory_limit and restarted the worker,
@@ -2256,47 +2302,8 @@ def multipart_field_nesting_follows_max_input_nesting_level(context):
     # than max_input_nesting_level (64 by default, counting the level of the
     # $_FILES property) is dropped with what its base name held; text fields
     # already followed PHP (treat_data).
-    require_vendor()
-    port = free_port()
-    proc = Proc([lib.BIN, fixture("multipart_nesting.php")], env={"PAM_TEST_PORT": str(port)},
-                log_name="multipart-nesting")
-    context.defer(proc.cleanup)
-    deadline = time.monotonic() + 15
-    while True:
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            break
-        except OSError:
-            if proc.exited() or time.monotonic() > deadline:
-                raise AssertionError("nesting fixture did not accept connections: %s" % proc.log_tail())
-            time.sleep(0.02)
-
-    boundary = "NestingBoundary"
-
-    def body_of(parts):
-        body = ""
-        for kind, name in parts:
-            if kind == "file":
-                body += ("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s.txt\"\r\n"
-                         "Content-Type: text/plain\r\n\r\nhello\r\n" % (boundary, name, name.split("[")[0]))
-            else:
-                body += "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\nvalue\r\n" % (boundary, name)
-        return body + "--%s--\r\n" % boundary
-
-    def send(method, parts):
-        body = body_of(parts)
-        response = raw_request(port, (
-            "%s /describe HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=%s\r\n"
-            "Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (method, boundary, len(body), body)
-        ))
-        head, _, payload = response.partition(b"\r\n\r\n")
-        ensure(head.startswith(b"HTTP/1.1 200"), "%s %s: %s | %s" % (method, short(body, 80), short(head),
-                                                                     proc.log_tail(2000)))
-        return json.loads(payload)
-
-    def reset():
-        response = raw_request(port, "GET /reset HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-        return int(response.partition(b"\r\n\r\n")[2])
+    multipart = MultipartFixture(context, "multipart-nesting")
+    proc, port, send, reset = multipart.proc, multipart.port, multipart.send, multipart.reset
 
     def nested(depth, base="a"):
         return base + "[]" * depth
@@ -2358,12 +2365,48 @@ def multipart_field_nesting_follows_max_input_nesting_level(context):
     thread.join(10)
     ensure(slow.get("response", b"").startswith(b"HTTP/1.1 200"), "the request in flight: %s" % short(slow.get("response")))
     eq(reset(), pid, "the worker survived")
+
     ensure("exhausted" not in proc.log_tail(20000), "no fatal error: %s" % proc.log_tail(2000))
 
 
 @test
+def multipart_malformed_file_names_are_skipped_like_php(context):
+    # The runtime kept a file field whose name PHP's rfc1867
+    # handler refuses to repair ("never repair potential malicious user
+    # input"): brackets that do not balance, or anything but "[" after a
+    # "]". PHP skips that upload and, since its skip_upload flag stays set,
+    # every later file part of the body; text parts still follow treat_data.
+    # A name starting with "[" passes that check and is stored and counted
+    # against max_file_uploads, and php_register_variable_ex() then drops it,
+    # like a name nested deeper than max_input_nesting_level. Expected values
+    # come from php -S (PHP 8.5.4) with the same bodies sent by POST.
+    multipart = MultipartFixture(context, "multipart-malformed")
+    send = multipart.send
+    for method in ("POST", "PUT", "PATCH"):
+        for name in ("a[b]c[d]", "a[b", "[a]", "a[[b]]", "a[b][", "a]", "x[y]z"):
+            alone = send(method, [("file", name)])
+            eq((alone["files"], alone["uploads"]), ({}, {}), "%s %s: not in $_FILES nor the PSR uploads" % (method, name))
+        for name in ("a[b]c[d]", "a[b", "a[[b]]", "a[b][", "a]", "x[y]z"):
+            after = send(method, [("file", "ok"), ("file", name), ("text", "t[x]"), ("file", "later")])
+            eq(after["files"], {"ok": "ok.txt"}, "%s %s: the file before stays, the files after are skipped" % (method, name))
+            eq(after["uploads"], {"ok": "ok.txt"}, "%s %s: the same PSR uploads" % (method, name))
+            eq(after["post"], {"t": "depth 1"}, "%s %s: the text field after it stays" % (method, name))
+        empty = send(method, [("file", "[a]"), ("file", "ok")])
+        eq(empty["uploads"], {"ok": "ok.txt"}, "%s: a file after [a] stays" % method)
+        kept = send(method, [("file", "k[b][c]"), ("file", "k[]"), ("file", "k2")])
+        eq(kept["uploads"], {"k[b][c]": "k.txt", "k[0]": "k.txt", "k2": "k2.txt"}, "%s: well-formed names are unchanged" % method)
+        # Dropped at registration, still counted against max_file_uploads (20).
+        for label, name in (("[a]", "[e%d]"), ("too deep", "d%d" + "[]" * 64)):
+            full = send(method, [("file", name % index) for index in range(20)] + [("file", "last")])
+            eq(full["uploads"], {}, "%s: 20 %s files fill max_file_uploads" % (method, label))
+            room = send(method, [("file", name % index) for index in range(19)] + [("file", "last")])
+            eq(room["uploads"], {"last": "last.txt"}, "%s: 19 %s files leave room for one" % (method, label))
+
+
+
+@test
 def psr_responses_never_split_the_response_head(context):
-    # Board #637: a PSR-7 implementation that validates nothing (the fixture's
+    # A PSR-7 implementation that validates nothing (the fixture's
     # LenientResponse) used to get its header names and values written as
     # given, so "X-A\r\nSet-Cookie: ..." as a name injected a cookie. The
     # runtime now answers 500 to a status outside 100-599, a header name
@@ -2420,7 +2463,7 @@ def psr_responses_never_split_the_response_head(context):
 
 @test
 def psr_headers_with_numeric_names_reach_the_wire(context):
-    # Board #674: "123" is a valid header name, but PHP turns the array key
+    # "123" is a valid header name, but PHP turns the array key
     # into an int, and the runtime (strict types) answered 500 with a
     # TypeError from strtolower(). Response and request side, HTTP/1.1 and h2c.
     require_vendor()

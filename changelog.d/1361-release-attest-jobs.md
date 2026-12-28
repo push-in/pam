@@ -8,4 +8,4 @@
   files they checked. Before, `attest` attested every `dist/*.tar.gz` of the
   `pam-*` artifacts against the `.sha256` shipped inside them. The publish job
   refuses an `install.sh` other than the attested one, and pull requests
-  rehearse the archive check in `platform-validation.yml` (board #1361).
+  rehearse the archive check in `platform-validation.yml`.

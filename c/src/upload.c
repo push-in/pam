@@ -221,6 +221,7 @@ struct pamc_upload {
     ubuf fields;
     bool has_form_max;
     uint64_t form_max;
+    bool skip_files; /* a file part was skipped for its name: PHP skips the rest */
     size_t parts;
     file_entry *files;
     size_t file_count, file_capacity;
@@ -625,6 +626,30 @@ static const char *parameter_value(const parameter *list, size_t count, const ch
     return NULL;
 }
 
+/* PHP's rfc1867 handler skips a file part whose name it will not repair
+ * ("never repair potential malicious user input"): brackets that do not
+ * balance, or anything but "[" after a "]". It skips it before the upload
+ * is stored or counted against max_file_uploads, and its skip_upload flag
+ * stays set, so every later file part of the body is skipped too. */
+static bool file_field_name_is_well_formed(const char *name)
+{
+    long depth = 0;
+    for (const char *p = name; *p; p++) {
+        if (*p == '[') {
+            depth++;
+        } else if (*p == ']') {
+            depth--;
+            if (p[1] != '\0' && p[1] != '[') {
+                return false;
+            }
+        }
+        if (depth < 0) {
+            return false;
+        }
+    }
+    return depth == 0;
+}
+
 static void start_part(pamc_upload *u, const char *raw, size_t length)
 {
     u->sink = SINK_DISCARD;
@@ -679,6 +704,10 @@ static void start_part(pamc_upload *u, const char *raw, size_t length)
         goto done;
     }
     if (!limits.enabled) {
+        goto done;
+    }
+    if (u->skip_files || !file_field_name_is_well_formed(field)) {
+        u->skip_files = true;
         goto done;
     }
     const char *base = filename;

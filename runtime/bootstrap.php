@@ -54,7 +54,7 @@ namespace Pam\Http {
                 return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_decode(), whose frame
-                // would carry the body in the trace arguments (#848).
+                // would carry the body in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
         }
@@ -175,7 +175,7 @@ namespace Pam\Http {
                 $this->body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_encode(), whose frame
-                // would carry $data in the trace arguments (#848).
+                // would carry $data in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
             return $this;
@@ -706,7 +706,7 @@ namespace Pam\Internal {
 
         /**
          * $_ENV at the worker's first request: every request starts from it,
-         * as under PHP-FPM, where a request's changes end with it (#1241).
+         * as under PHP-FPM, where a request's changes end with it.
          *
          * @var array<array-key, mixed>|null
          */
@@ -2231,6 +2231,8 @@ namespace Pam\Internal {
             $maxFiles = max(0, (int) ini_get('max_file_uploads'));
             $nesting = self::inputNestingLimit();
             $parts = 0;
+            $stored = 0;
+            $skipping = false;
 
             // Offsets instead of explode(): a large upload is copied once,
             // in bounded slices, straight into its temporary file.
@@ -2288,16 +2290,28 @@ namespace Pam\Internal {
                     continue;
                 }
 
+                if ($skipping || !self::multipartFileNameIsWellFormed($name)) {
+                    // PHP's skip_upload flag stays set: every later file
+                    // part of the body is skipped too.
+                    $skipping = true;
+                    continue;
+                }
+                if ($stored >= $maxFiles) {
+                    continue;
+                }
+                // PHP stores and counts the upload before it registers the
+                // name, so a name it then drops still counts.
+                ++$stored;
                 // One level more than the name: its $_FILES property.
                 [$base, $path] = self::multipartFieldPath($name, $nesting - 1);
+                if ($base === '') {
+                    continue;
+                }
                 if ($path === null) {
                     // Like PHP's php_register_variable_ex(), a field nested
                     // deeper than max_input_nesting_level is dropped with
                     // what the request registered under its base name.
                     unset($files[$base], $uploads[$base]);
-                    continue;
-                }
-                if (count($temporaryUploads) >= $maxFiles) {
                     continue;
                 }
                 $filename = basename(str_replace('\\', '/', $filenameMatch[1]));
@@ -2384,6 +2398,7 @@ namespace Pam\Internal {
             $uploads = [];
             $temporaryUploads = [];
             $nesting = self::inputNestingLimit();
+            $skipping = false;
             $manifest = $multipart['files'] ?? null;
             foreach (is_array($manifest) ? $manifest : [] as $upload) {
                 if (!is_array($upload) || !is_string($upload['field'] ?? null)) {
@@ -2405,8 +2420,15 @@ namespace Pam\Internal {
                 if ($temporary !== '') {
                     $temporaryUploads[] = $temporary;
                 }
+                if ($skipping || !self::multipartFileNameIsWellFormed($upload['field'])) {
+                    $skipping = true;
+                    continue;
+                }
                 // One level more than the name: its $_FILES property.
                 [$base, $path] = self::multipartFieldPath($upload['field'], $nesting - 1);
+                if ($base === '') {
+                    continue;
+                }
                 if ($path === null) {
                     // Like PHP's php_register_variable_ex(), a field nested
                     // deeper than max_input_nesting_level is dropped with
@@ -2438,16 +2460,29 @@ namespace Pam\Internal {
         }
 
         /**
-         * The base name and nested keys (null appends) of a field name. The
-         * keys are null when the name nests more than $limit levels: the
-         * scan stops there, so a deep name costs no more than a shallow one.
+         * Whether PHP's rfc1867 handler keeps a file field with this name:
+         * its brackets balance and only "[" follows a "]". PHP skips any
+         * other name ("never repair potential malicious user input") before
+         * it stores or counts the upload. The transport skips the same names.
+         */
+        private static function multipartFileNameIsWellFormed(string $name): bool
+        {
+            return preg_match('/^[^\[\]]*+(?:\[[^\[\]]*+\])*+$/D', $name) === 1;
+        }
+
+        /**
+         * The base name and nested keys (null appends) of a well-formed field
+         * name. The keys are null when the name nests more than $limit
+         * levels: the scan stops there, so a deep name costs no more than a
+         * shallow one. The base name is empty for a name that starts with a
+         * bracket, which PHP's php_register_variable_ex() does not register.
          *
          * @return array{string, list<string|null>|null}
          */
         private static function multipartFieldPath(string $name, int $limit): array
         {
             $bracket = strpos($name, '[');
-            if ($bracket === false || $bracket === 0 || !str_ends_with($name, ']')) {
+            if ($bracket === false) {
                 return [$name, $limit < 0 ? null : []];
             }
             $keys = [];

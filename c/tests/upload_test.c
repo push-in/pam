@@ -320,6 +320,46 @@ static void test_sweep(void)
     CHECK(temporary_files() == 0);
 }
 
+/* PHP's rfc1867 handler skips a file part whose name has brackets that do
+ * not balance, or anything but "[" after a "]", and then every later file
+ * part; text parts still go to treat_data. A name that only PHP's
+ * php_register_variable_ex() drops ("[a]") is still stored and counted. */
+static void test_malformed_file_names(size_t step)
+{
+    static const char *const malformed[] = {"a[b]c[d]", "a[b", "a[[b]]", "a[b][", "a]", "x[y]z"};
+    for (size_t i = 0; i < sizeof malformed / sizeof *malformed; i++) {
+        char body[1024];
+        snprintf(body, sizeof body,
+                 "--B\r\nContent-Disposition: form-data; name=\"ok[x]\"; filename=\"ok\"\r\n\r\nkept\r\n"
+                 "--B\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"bad\"\r\n\r\nskipped\r\n"
+                 "--B\r\nContent-Disposition: form-data; name=\"t[x]\"\r\n\r\nvalue\r\n"
+                 "--B\r\nContent-Disposition: form-data; name=\"later\"; filename=\"later\"\r\n\r\nskipped\r\n"
+                 "--B\r\nContent-Disposition: form-data; name=\"none\"; filename=\"\"\r\n\r\n\r\n--B--\r\n",
+                 malformed[i]);
+        pamc_upload *u = begin("multipart/form-data; boundary=B", true, strlen(body), false);
+        CHECK(feed(u, body, strlen(body), step) == PAMC_UPLOAD_DONE);
+        const char *text = json(u);
+        CHECK(strstr(text, "\"field\":\"ok[x]\"") != NULL);
+        CHECK(strstr(text, "\"name\":\"bad\"") == NULL);
+        CHECK(strstr(text, "\"field\":\"later\"") == NULL);
+        CHECK(strstr(text, "\"field\":\"none\"") == NULL);
+        CHECK(strstr(text, "=value\"") != NULL);
+        CHECK(temporary_files() == 1);
+        pamc_upload_end(u);
+        CHECK(temporary_files() == 0);
+    }
+
+    const char *body = "--B\r\nContent-Disposition: form-data; name=\"[a]\"; filename=\"a\"\r\n\r\nstored\r\n"
+                       "--B\r\nContent-Disposition: form-data; name=\"b[c][]\"; filename=\"b\"\r\n\r\nstored\r\n--B--\r\n";
+    pamc_upload *u = begin("multipart/form-data; boundary=B", true, strlen(body), false);
+    CHECK(feed(u, body, strlen(body), step) == PAMC_UPLOAD_DONE);
+    CHECK(strstr(json(u), "\"field\":\"[a]\"") != NULL);
+    CHECK(strstr(json(u), "\"field\":\"b[c][]\"") != NULL);
+    CHECK(temporary_files() == 2);
+    pamc_upload_end(u);
+    CHECK(temporary_files() == 0);
+}
+
 int main(void)
 {
     snprintf(directory, sizeof directory, "%s/pamc-upload-test-XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
@@ -333,6 +373,8 @@ int main(void)
     test_fields_and_files(13);
     test_fields_and_files(4096);
     test_limits();
+    test_malformed_file_names(1);
+    test_malformed_file_names(4096);
     test_chunked_and_eof();
     test_moved_file_is_kept();
     test_sweep();

@@ -186,7 +186,7 @@ bash "$script" --components "$work/components.tsv" --used "$work/used.txt" --rep
     --out "$work/NOTICES" || fail "a .tgz source was refused"
 grep -qxF 'OpenLDAP 2.6.16' "$work/NOTICES" || fail "the .tgz version kept its extension: $(grep '^OpenLDAP' "$work/NOTICES")"
 
-# License gate (card #566): PAM is Apache-2.0.
+# License gate: PAM is Apache-2.0.
 cat > "$work/components.tsv" <<EOF
 nghttp3${tab}MIT${tab}dir:c/third_party/nghttp3${tab}repo:c/third_party/nghttp3/COPYING${tab}1.19.0
 GCC runtime${tab}GPL-3.0-or-later WITH GCC-exception-3.1${tab}a:libstdc++.a${tab}repo:c/third_party/nghttp3/COPYING${tab}12

@@ -36,7 +36,7 @@
 #                 NOASSERTION (no single SPDX id fits the package's mix of
 #                 licenses) and whose copyright file was reviewed: no copyleft
 #
-# License gate (card #566): PAM is Apache-2.0, so a component the archive
+# License gate: PAM is Apache-2.0, so a component the archive
 # ships (an a, so, src or dir item; a deb alone is only a build input) must
 # have an SPDX alternative without GPL or AGPL, unless a known exception
 # (GCC's runtime library exception) lifts it. Every SPDX term must be on the
