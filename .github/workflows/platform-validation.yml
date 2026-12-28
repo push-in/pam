@@ -59,6 +59,53 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       release: false
 
+  release-digests:
+    # The attest job of release.yml without the attestation: every matrix leg
+    # reports its artifact ID and archive digest under its own output keys,
+    # and the archives downloaded by ID match them (#1361).
+    name: Every target reports the artifact and digest the release attests
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PAM_RELEASE_TAG: ${{ needs.version.outputs.version }}
+      LINUX_X86_64_SUBJECT: ${{ needs.build.outputs.linux_x86_64_subject }}
+      LINUX_AARCH64_SUBJECT: ${{ needs.build.outputs.linux_aarch64_subject }}
+      MACOS_ARM64_SUBJECT: ${{ needs.build.outputs.macos_arm64_subject }}
+      MACOS_X86_64_SUBJECT: ${{ needs.build.outputs.macos_x86_64_subject }}
+    steps:
+      - name: The build jobs reported their artifacts and digests
+        env:
+          LINUX_X86_64_ARTIFACT_ID: ${{ needs.build.outputs.linux_x86_64_artifact_id }}
+          LINUX_AARCH64_ARTIFACT_ID: ${{ needs.build.outputs.linux_aarch64_artifact_id }}
+          MACOS_ARM64_ARTIFACT_ID: ${{ needs.build.outputs.macos_arm64_artifact_id }}
+          MACOS_X86_64_ARTIFACT_ID: ${{ needs.build.outputs.macos_x86_64_artifact_id }}
+        run: |
+          for id in "${LINUX_X86_64_ARTIFACT_ID}" "${LINUX_AARCH64_ARTIFACT_ID}" "${MACOS_ARM64_ARTIFACT_ID}" "${MACOS_X86_64_ARTIFACT_ID}"; do
+            case "${id}" in
+              ''|*[!0-9]*) echo "::error::a build job did not report the ID of its artifact"; exit 1 ;;
+            esac
+          done
+          check() {
+            if ! [[ "$1" =~ ^[0-9a-f]{64}\ \ (.+)$ ]] || [ "${BASH_REMATCH[1]}" != "$2" ]; then
+              echo "::error::the build job did not report the digest of $2"
+              exit 1
+            fi
+          }
+          check "${LINUX_X86_64_SUBJECT}" "pam-${PAM_RELEASE_TAG}-linux-x86_64.tar.gz"
+          check "${LINUX_AARCH64_SUBJECT}" "pam-${PAM_RELEASE_TAG}-linux-aarch64.tar.gz"
+          check "${MACOS_ARM64_SUBJECT}" "pam-${PAM_RELEASE_TAG}-macos-arm64.tar.gz"
+          check "${MACOS_X86_64_SUBJECT}" "pam-${PAM_RELEASE_TAG}-macos-x86_64.tar.gz"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.linux_x86_64_artifact_id }},${{ needs.build.outputs.linux_aarch64_artifact_id }},${{ needs.build.outputs.macos_arm64_artifact_id }},${{ needs.build.outputs.macos_x86_64_artifact_id }}
+          path: dist
+          merge-multiple: true
+      - name: The downloaded archives are the ones the build jobs hashed
+        run: |
+          printf '%s\n' "${LINUX_X86_64_SUBJECT}" "${LINUX_AARCH64_SUBJECT}" "${MACOS_ARM64_SUBJECT}" "${MACOS_X86_64_SUBJECT}" >"${RUNNER_TEMP}/archives.sha256"
+          (cd dist && sha256sum --check --strict -- "${RUNNER_TEMP}/archives.sha256")
+
   clean-host:
     name: Clean host ${{ matrix.target }}
     needs: [version, build]

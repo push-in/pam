@@ -6,7 +6,8 @@ name: Release build
 # calls it on pull requests with `release: false`, so every target of the next
 # release is built and tested before the merge without publishing anything.
 # Both check out the ref of the calling event (the tag, or the pull request's
-# merge commit) and upload the archives as workflow artifacts `pam-<target>` only; the
+# merge commit) and upload the archives as workflow artifacts `pam-<target>` only,
+# reporting each artifact's ID and the archive's SHA-256 as outputs. The
 # release attests them in release.yml, so the attestations keep release.yml
 # as their signer workflow.
 
@@ -21,6 +22,31 @@ on:
         description: Validate that the tag matches the runtime version
         required: true
         type: boolean
+    outputs:
+      linux_x86_64_artifact_id:
+        description: ID of the pam-linux-x86_64 artifact (release.yml downloads it by ID).
+        value: ${{ jobs.build.outputs.linux_x86_64_artifact_id }}
+      linux_x86_64_subject:
+        description: SHA-256 line of the linux-x86_64 archive (release.yml attests only that file).
+        value: ${{ jobs.build.outputs.linux_x86_64_subject }}
+      linux_aarch64_artifact_id:
+        description: ID of the pam-linux-aarch64 artifact (release.yml downloads it by ID).
+        value: ${{ jobs.build.outputs.linux_aarch64_artifact_id }}
+      linux_aarch64_subject:
+        description: SHA-256 line of the linux-aarch64 archive (release.yml attests only that file).
+        value: ${{ jobs.build.outputs.linux_aarch64_subject }}
+      macos_arm64_artifact_id:
+        description: ID of the pam-macos-arm64 artifact (release.yml downloads it by ID).
+        value: ${{ jobs.build-macos.outputs.macos_arm64_artifact_id }}
+      macos_arm64_subject:
+        description: SHA-256 line of the macos-arm64 archive (release.yml attests only that file).
+        value: ${{ jobs.build-macos.outputs.macos_arm64_subject }}
+      macos_x86_64_artifact_id:
+        description: ID of the pam-macos-x86_64 artifact (release.yml downloads it by ID).
+        value: ${{ jobs.build-macos.outputs.macos_x86_64_artifact_id }}
+      macos_x86_64_subject:
+        description: SHA-256 line of the macos-x86_64 archive (release.yml attests only that file).
+        value: ${{ jobs.build-macos.outputs.macos_x86_64_subject }}
 
 permissions:
   contents: read
@@ -48,6 +74,13 @@ jobs:
             variant: shared
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
+    # Each leg reports its own keys: a matrix job's outputs are shared, and
+    # a key only one leg sets keeps that leg's value.
+    outputs:
+      linux_x86_64_artifact_id: ${{ steps.report.outputs.linux_x86_64_artifact_id }}
+      linux_x86_64_subject: ${{ steps.report.outputs.linux_x86_64_subject }}
+      linux_aarch64_artifact_id: ${{ steps.report.outputs.linux_aarch64_artifact_id }}
+      linux_aarch64_subject: ${{ steps.report.outputs.linux_aarch64_subject }}
     container:
       image: ubuntu:22.04
     steps:
@@ -193,7 +226,8 @@ jobs:
           # from the install on the shared aarch64 build.
           PAM_BIN="${packaged}" python3 tests/contracts/run.py --filter 'extension_isolation_warns_when_every_extension_is_built_in'
           rm -rf -- "${smoke}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pam-${{ matrix.target }}
           path: |
@@ -201,6 +235,18 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           retention-days: 7
+      - name: Report the archive to attest
+        id: report
+        working-directory: dist
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          PAM_TARGET: ${{ matrix.target }}
+          PAM_VERSION: ${{ inputs.version }}
+        run: |
+          key=${PAM_TARGET//-/_}
+          printf '%s_artifact_id=%s\n' "${key}" "${ARTIFACT_ID}" >>"${GITHUB_OUTPUT}"
+          printf '%s_subject=%s\n' "${key}" "$(sha256sum -- "pam-${PAM_VERSION}-${PAM_TARGET}.tar.gz")" >>"${GITHUB_OUTPUT}"
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh
@@ -217,6 +263,13 @@ jobs:
             target: macos-x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
+    # Each leg reports its own keys: a matrix job's outputs are shared, and
+    # a key only one leg sets keeps that leg's value.
+    outputs:
+      macos_arm64_artifact_id: ${{ steps.report.outputs.macos_arm64_artifact_id }}
+      macos_arm64_subject: ${{ steps.report.outputs.macos_arm64_subject }}
+      macos_x86_64_artifact_id: ${{ steps.report.outputs.macos_x86_64_artifact_id }}
+      macos_x86_64_subject: ${{ steps.report.outputs.macos_x86_64_subject }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -321,7 +374,8 @@ jobs:
           PATH="${PAM_GNUBIN}:${PATH}" PAM_BIN="${packaged}" tests/e2e/run.sh --filter '^http:(basic|cluster-workers|tls-h2|tls-h3)$' || status=$?
           mv c/build.packaging c/build
           test "${status}" = 0
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pam-${{ matrix.target }}
           path: |
@@ -329,6 +383,18 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           retention-days: 7
+      - name: Report the archive to attest
+        id: report
+        working-directory: dist
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          PAM_TARGET: ${{ matrix.target }}
+          PAM_VERSION: ${{ inputs.version }}
+        run: |
+          key=${PAM_TARGET//-/_}
+          printf '%s_artifact_id=%s\n' "${key}" "${ARTIFACT_ID}" >>"${GITHUB_OUTPUT}"
+          printf '%s_subject=%s\n' "${key}" "$(shasum -a 256 -- "pam-${PAM_VERSION}-${PAM_TARGET}.tar.gz")" >>"${GITHUB_OUTPUT}"
       - name: Remove regenerable build artifacts
         if: always()
         run: scripts/cleanup-build-artifacts.sh
