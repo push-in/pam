@@ -59,6 +59,15 @@ function pam_native_output_unpark(string $key): int {}
 /** Frees the handlers parked under $key without flushing them. */
 function pam_native_output_drop(string $key): void {}
 
+/** Runs the header_register_callback() callback once, as the SAPI does before the headers leave; false when there is none. */
+function pam_native_send_header_callback(): bool {}
+
+/** Takes the header callback out of the SAPI and keeps it under $key; false when there is none. */
+function pam_native_header_callback_park(string $key): bool {}
+
+/** Makes the callback parked under $key the SAPI's again (none when nothing is parked there). */
+function pam_native_header_callback_unpark(string $key): void {}
+
 /**
  * parse_str() without interning the variable names.
  * @return array<array-key, mixed>

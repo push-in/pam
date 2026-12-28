@@ -1,0 +1,25 @@
+# The callback registered at boot runs for every request (push-in/pam-team#1439).
+GET /plain
+status 200
+body registered at boot
+header x-boot-callback
+
+GET /plain
+status 200
+header x-boot-callback
+
+# A request's own callback replaces it for that request only.
+GET /own
+status 200
+header x-own-callback: yes
+no-header x-boot-callback
+
+GET /plain
+status 200
+header x-boot-callback
+no-header x-own-callback
+
+# Once per request (counted against the server's own number of runs, since
+# the runner's readiness probe is a request too), with a streamed response
+# and with requests that run while another one waits.
+SCRIPT concurrent.py

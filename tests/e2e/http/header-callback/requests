@@ -1,0 +1,61 @@
+# header_register_callback() in a worker (push-in/pam-team#1439): the callback
+# runs before the headers leave, and a header() inside it reaches the response.
+GET /register
+status 200
+body register
+header x-registered: true
+header x-callback-from: register
+
+# It belongs to the request that registered it: the next one has none.
+GET /plain
+status 200
+body plain
+no-header x-callback-from
+
+GET /runs
+status 200
+body 1
+
+# It runs after the handler, so it sees the headers the handler set.
+GET /sees-handler-headers
+status 200
+header x-handler: 1
+header x-seen: handler
+
+# A second registration replaces the first.
+GET /replaced
+status 200
+header x-callback-from: second
+
+GET /runs
+status 200
+body 2
+
+# header_remove() inside it applies to the response.
+GET /removes
+status 200
+body removes
+no-header x-doomed
+
+# What it throws fails the request, not the worker.
+GET /throws
+status 500
+contains Internal Server Error
+no-header x-callback-from
+
+GET /plain
+status 200
+body plain
+
+# A streamed response: it runs once, before the first chunk.
+GET /stream
+status 200
+body runs before the first chunk: 2\nruns after it: 3\n
+
+GET /runs
+status 200
+body 3
+
+# Requests that run while another one is suspended neither call nor replace
+# its callback; 1000 requests run it 1000 times.
+SCRIPT concurrent.py
