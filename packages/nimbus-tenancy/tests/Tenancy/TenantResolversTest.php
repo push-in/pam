@@ -154,6 +154,22 @@ final class TenantResolversTest extends TestCase
         self::assertSame(['acme', 'globex'], $tenants->lookups);
     }
 
+    public function testThePrincipalResolverDoesNotLookUpAnEmptyKey(): void
+    {
+        $container = new Container();
+        $tenants = new FixedTenants(['']);
+        $resolver = new PrincipalTenantResolver($tenants, $container, static fn (Principal $principal): ?string => '');
+
+        $container->beginScope();
+        try {
+            $container->scopedInstance(AuthContext::class, new AuthContext(new TokenPrincipal('user-1', ['*'], 'token-1')));
+            self::assertNull($resolver->resolve(self::request()));
+        } finally {
+            $container->endScope();
+        }
+        self::assertSame([], $tenants->lookups);
+    }
+
     public function testTheChainReturnsTheFirstTenantFound(): void
     {
         $calls = [];
