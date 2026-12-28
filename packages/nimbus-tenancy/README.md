@@ -45,6 +45,13 @@ worker. It needs `pushinbr/nimbus` 0.8.22 or newer: before it, the task-worker t
 inside the request scope and every `run()` threw `LogicException: A Nimbus container
 scope is already active.`
 
+A scope given to a query replaces the tenant scope in Arcano 0.2.15 and older:
+`select()->scope(new SoftDeleteScope())`, `select()->scope()` and
+`load('order', ['scope' => false])` (or any `scope` load option) read every tenant's
+rows of a protected role. Do not use them on a protected role; add filters with
+`where()`, which keeps the tenant scope. SQL written by hand (`$arcano->database()`)
+is not protected either: add `WHERE tenant_id = ?` yourself.
+
 The `exists` and `unique` validation rules query the table without the tenant
 scope: add the tenant column with `Rule::exists('orders', 'id')->where('tenant_id', ...)`.
 
