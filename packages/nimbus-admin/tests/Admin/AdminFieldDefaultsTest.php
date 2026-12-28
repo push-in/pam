@@ -92,11 +92,15 @@ final class AdminFieldDefaultsTest extends TestCase
             ->json('data.id');
         self::assertIsString($id);
         $after = new \DateTimeImmutable('+1 second');
+        // A date field's day is the connection's (UTC here), not the process's: the two
+        // differ for part of every day wherever the process zone is not UTC.
+        $connection = $this->arcano()->database()->getDriver()->getTimezone();
+        $days = [$before->setTimezone($connection)->format('Y-m-d'), $after->setTimezone($connection)->format('Y-m-d')];
         foreach (['Missing', 'Null', 'Blank'] as $name) {
             $ticket = $this->ticket($name);
             self::assertGreaterThanOrEqual($before->getTimestamp(), $ticket->opensAt->getTimestamp(), $name);
             self::assertLessThanOrEqual($after->getTimestamp(), $ticket->opensAt->getTimestamp(), $name);
-            self::assertContains($ticket->opensOn->format('Y-m-d'), [$before->format('Y-m-d'), $after->format('Y-m-d')], $name);
+            self::assertContains($ticket->opensOn->format('Y-m-d'), $days, $name);
             self::assertMatchesRegularExpression('/^\d{2}:\d{2}:\d{2}$/', $ticket->opensTime->format('H:i:s'), $name);
         }
 
