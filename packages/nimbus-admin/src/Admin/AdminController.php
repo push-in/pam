@@ -8,13 +8,17 @@ use Arcano\Database\Injection\Fragment;
 use Arcano\Database\Injection\Parameter;
 use Arcano\Database\Schema\AbstractColumn;
 use Arcano\ORM\Select;
+use League\Flysystem\FilesystemException;
 use Nimbus\Auth\Gate;
 use Nimbus\Container\Container;
 use Nimbus\Database\ArcanoManager;
 use Nimbus\Http\FormData;
 use Nimbus\Http\HttpException;
 use Nimbus\Http\ProblemCode;
+use Nimbus\Http\UploadedFile;
 use Nimbus\Pagination\Paginator;
+use Nimbus\Storage\Disk;
+use Nimbus\Storage\StorageManager;
 use Nimbus\Validation\ValidationException;
 use Pam\Http\Request;
 use Pam\Http\Response;
@@ -33,6 +37,12 @@ final class AdminController
 
     /** Text fields that may be stored empty instead of null. */
     private const array TEXTUAL = ['text', 'textarea', 'email', 'url', 'password'];
+
+    /** Fields whose value is a file on a disk. */
+    private const array FILES = ['file', 'image'];
+
+    /** Lifetime of the temporary URL a list or a record links a file with, in seconds. */
+    private const int FILE_URL_TTL = 900;
 
     /** @var array<class-string, EntityMetadata> */
     private array $metadata = [];
@@ -64,6 +74,10 @@ final class AdminController
             if ($field->type === 'hasMany' ? $children === null : !$field->onList && !$field->onForm && !$field->filterable) {
                 continue; // a hidden field, or children the user may not list, are no business of the client
             }
+            $file = in_array($field->type, self::FILES, true);
+            if ($file) {
+                $this->disk($resource, $field); // a disk that is not there fails for every user, not on the first upload
+            }
             $fields[] = [
                 'name' => $field->name,
                 'label' => $field->label,
@@ -85,6 +99,7 @@ final class AdminController
                 'form' => $field->onForm,
                 'sortable' => $field->sortable && $field->onList,
                 'filterable' => $field->filterable,
+                'file' => $file ? ['accept' => $field->accept, 'maxBytes' => $field->maxBytes] : null,
             ];
         }
         [$sort, $direction] = $resource->defaultSort() ?? [$metadata->primaryKey, 'desc'];
@@ -342,30 +357,44 @@ final class AdminController
         throw new \LogicException("The admin resource of {$target} needs a filterable belongsTo field to {$parent} for the hasMany field {$field->name}.");
     }
 
-    /** @return array{id: string, title: string, values: array<string, mixed>, display: array<string, string>, can: array{update: bool, delete: bool}} */
+    /** @return array{id: string, title: string, values: array<string, mixed>, display: array<string, string>, can: array{update: bool, delete: bool}, files?: object} */
     private function item(string $slug, AdminResource $resource, object $entity): array
     {
         $metadata = $this->metadata($resource);
         $values = [];
         $display = [];
+        $files = null;
         $update = $this->allowed('update', $entity);
         foreach ($this->fields($slug, $resource) as $name => $field) {
             // A field only the form shows is for who may open the form: the list and the
             // record (viewAny) carry it only when the user may update the record.
-            if ($field->type !== 'password' && ($field->onList || ($field->onForm && $update))) {
+            $shown = $field->type !== 'password' && ($field->onList || ($field->onForm && $update));
+            if ($shown) {
                 $values[$name] = $this->value($field, $entity, $metadata);
             }
             if ($field->onList && $field->type !== 'password') {
                 $display[$name] = $this->display($field, $entity, $metadata);
             }
+            if (in_array($field->type, self::FILES, true)) {
+                $files ??= [];
+                $path = self::read($entity, $name);
+                if ($shown && is_string($path) && $path !== '') {
+                    $files[$name] = ['url' => $this->fileUrl($this->disk($resource, $field), $path), 'name' => basename($path)];
+                }
+            }
         }
-        return [
+        $item = [
             'id' => $this->identifier($entity, $metadata),
             'title' => $resource->title($entity),
             'values' => $values,
             'display' => $display,
             'can' => ['update' => $update, 'delete' => $this->allowed('delete', $entity)],
         ];
+        if ($files !== null) {
+            // Only a resource with file fields has the key: the link of each file the row shows.
+            $item['files'] = (object) $files;
+        }
+        return $item;
     }
 
     /** Validates and writes the input, then persists; throws ValidationException (422) on invalid input. */
@@ -379,8 +408,17 @@ final class AdminController
             $this->fields($slug, $resource),
             static fn (AdminField $field): bool => $field->onForm && !$field->readonly && $field->type !== 'id' && !$metadata->secret($field->name),
         );
+        // File fields never go through the Input class or cast(): the value is an upload, and
+        // the client may never name a path on the disk.
+        $fileFields = array_filter($fields, static fn (AdminField $field): bool => in_array($field->type, self::FILES, true));
+        $fields = array_diff_key($fields, $fileFields);
+        $uploads = $fileFields === [] ? [] : FormData::files($request);
         if ($partial) {
             $fields = array_intersect_key($fields, $input);
+            $fileFields = array_filter(
+                $fileFields,
+                static fn (AdminField $field): bool => array_key_exists($field->name, $input) || array_key_exists($field->name, $uploads),
+            );
         }
         $errors = [];
         $values = [];
@@ -410,14 +448,143 @@ final class AdminController
                 $values[$name] = $this->cast($request, $field, $raw, $errors, $entity, $metadata);
             }
         }
+        $changes = [];
+        foreach ($fileFields as $name => $field) {
+            $change = $this->fileChange($field, $uploads[$name] ?? null, $input, $entity, $errors);
+            if ($change !== false) {
+                $changes[$name] = $change;
+            }
+        }
         if ($errors !== []) {
             throw new ValidationException($errors);
         }
-        foreach ($values as $name => $value) {
-            self::write($entity, $name, $value);
+        $stored = [];
+        $replaced = [];
+        try {
+            foreach ($changes as $name => $upload) {
+                $disk = $this->disk($resource, $fileFields[$name]);
+                $current = self::read($entity, $name);
+                if (is_string($current) && $current !== '') {
+                    $replaced[] = [$disk, $current];
+                }
+                if ($upload === null) {
+                    $values[$name] = self::holds($entity, $name, null) ? null : '';
+                    continue;
+                }
+                $path = $upload->store($disk, $fileFields[$name]->directory);
+                $stored[] = [$disk, $path];
+                $values[$name] = $path;
+            }
+            foreach ($values as $name => $value) {
+                self::write($entity, $name, $value);
+            }
+            $resource->saving($entity, $creating);
+            $this->arcano->entityManager()->persist($entity)->run();
+        } catch (\Throwable $failure) {
+            // The record was not saved: the files written for it would belong to nothing.
+            self::deleteFiles($stored);
+            throw $failure;
         }
-        $resource->saving($entity, $creating);
-        $this->arcano->entityManager()->persist($entity)->run();
+        // Only now that the record points to the new file (or to none) is the old one garbage.
+        self::deleteFiles($replaced);
+    }
+
+    /**
+     * What saving does to a file field: an upload to store, null to clear it, or false to keep
+     * it (no file chosen, or the client sent the path the record already has back). Adds the
+     * field's messages to `$errors` when the upload or the request is not acceptable.
+     *
+     * @param UploadedFile|array<array-key, mixed>|null $upload
+     * @param array<array-key, mixed> $input
+     * @param array<string, list<string>> $errors
+     */
+    private function fileChange(AdminField $field, UploadedFile|array|null $upload, array $input, object $entity, array &$errors): UploadedFile|false|null
+    {
+        $name = $field->name;
+        $fail = function (string $key, array $replace = []) use (&$errors, $name, $field): false {
+            /** @var array<string, int|string> $replace */
+            $errors[$name][] = $this->panel->text($key, ['field' => $field->label] + $replace);
+            return false;
+        };
+        if (is_array($upload)) {
+            return $fail('invalid'); // several files where the field takes one
+        }
+        if ($upload !== null && $upload->error !== \UPLOAD_ERR_NO_FILE) {
+            if (in_array($upload->error, [\UPLOAD_ERR_INI_SIZE, \UPLOAD_ERR_FORM_SIZE], true) || ($upload->isValid() && $upload->size > $field->maxBytes)) {
+                // Cut short by the server's upload_max_filesize, the message names the lower limit.
+                $server = $upload->error === \UPLOAD_ERR_INI_SIZE ? ini_parse_quantity((string) ini_get('upload_max_filesize')) : 0;
+                return $fail('file_too_large', ['max' => self::bytes($server > 0 ? min($server, $field->maxBytes) : $field->maxBytes)]);
+            }
+            if (!$upload->isValid()) {
+                return $fail('upload_failed');
+            }
+            if ($field->accept !== [] && !in_array($upload->mediaType(), $field->accept, true)) {
+                return $fail('file_type', ['types' => implode(', ', $field->accept)]);
+            }
+            return $upload;
+        }
+        $current = self::read($entity, $name);
+        $has = is_string($current) && $current !== '';
+        // An explicit null or empty value clears the file; anything else (nothing, or a path
+        // sent back) keeps what the record has.
+        $clear = array_key_exists($name, $input) && ($input[$name] === null || $input[$name] === '');
+        if ($field->required && (!$has || $clear)) {
+            return $fail('required');
+        }
+        return $clear && $has ? null : false;
+    }
+
+    /** @param list<array{Disk, string}> $files */
+    private static function deleteFiles(array $files): void
+    {
+        foreach ($files as [$disk, $path]) {
+            try {
+                $disk->delete($path);
+            } catch (FilesystemException) {
+                // A file the disk cannot delete now stays behind; the save itself is decided.
+            }
+        }
+    }
+
+    /** The disk of a file field, from the application's `Nimbus\Storage`. */
+    private function disk(AdminResource $resource, AdminField $field): Disk
+    {
+        if (!class_exists(UploadedFile::class)) {
+            throw new \LogicException("The {$field->type} field {$field->name} of {$resource->entity()} needs pushinbr/nimbus 0.8.22 or later (Nimbus\\Http\\UploadedFile).");
+        }
+        $storage = $this->container->has(StorageManager::class) ? $this->container->get(StorageManager::class) : null;
+        if (!$storage instanceof StorageManager) {
+            throw new \LogicException("The {$field->type} field {$field->name} of {$resource->entity()} needs Nimbus\\Storage: register the StorageServiceProvider.");
+        }
+        return $storage->disk($field->disk);
+    }
+
+    /**
+     * The link of a stored file: a temporary URL, so a private disk stays private, or the
+     * disk's public URL when it has no temporary URLs; null when it has neither.
+     */
+    private function fileUrl(Disk $disk, string $path): ?string
+    {
+        try {
+            return $disk->temporaryUrl($path, self::FILE_URL_TTL);
+        } catch (FilesystemException | \LogicException) {
+            try {
+                return $disk->url($path);
+            } catch (FilesystemException | \LogicException) {
+                return null;
+            }
+        }
+    }
+
+    /** `10485760` => `10 MB`, `1536` => `1.5 KB`. */
+    private static function bytes(int $bytes): string
+    {
+        foreach (['GB' => 1 << 30, 'MB' => 1 << 20, 'KB' => 1 << 10] as $unit => $size) {
+            if ($bytes >= $size) {
+                return rtrim(rtrim(number_format($bytes / $size, 1, '.', ''), '0'), '.') . ' ' . $unit;
+            }
+        }
+        return $bytes . ' B';
     }
 
     /** @param array<string, list<string>> $errors */
@@ -638,6 +805,7 @@ final class AdminController
         }
         return match (true) {
             $field->type === 'belongsTo' && is_object($value) => $this->panel->resourceFor($field->target ?? $value::class)->title($value),
+            in_array($field->type, self::FILES, true) && is_string($value) => basename($value),
             is_bool($value) => $this->panel->text($value ? 'yes' : 'no'),
             $value instanceof \DateTimeInterface => $this->dateText($field, $value, $metadata, false),
             $value instanceof \BackedEnum => $field->options[$value->value] ?? (string) $value->value,

@@ -57,6 +57,12 @@ final class AdminPanel
             'required' => 'The :field field is required.',
             'invalid' => 'The :field field is invalid.',
             'too_long' => 'The :field field must have at most :max characters.',
+            'file_too_large' => 'The :field file must be at most :max.',
+            'file_type' => 'The :field file must be one of: :types.',
+            'upload_failed' => 'The :field file did not arrive whole; send it again.',
+            'file_choose' => 'Choose a file',
+            'file_remove' => 'Remove the file',
+            'file_open' => 'Open',
             'page' => 'Page :current of :last',
             'previous' => 'Previous',
             'next' => 'Next',
@@ -149,6 +155,12 @@ final class AdminPanel
             'required' => 'O campo :field é obrigatório.',
             'invalid' => 'O campo :field é inválido.',
             'too_long' => 'O campo :field aceita no máximo :max caracteres.',
+            'file_too_large' => 'O arquivo de :field pode ter no máximo :max.',
+            'file_type' => 'O arquivo de :field precisa ser de um destes tipos: :types.',
+            'upload_failed' => 'O arquivo de :field não chegou inteiro; envie de novo.',
+            'file_choose' => 'Escolher arquivo',
+            'file_remove' => 'Remover o arquivo',
+            'file_open' => 'Abrir',
             'page' => 'Página :current de :last',
             'previous' => 'Anterior',
             'next' => 'Próxima',
@@ -220,6 +232,9 @@ final class AdminPanel
 
     /** @var array<string, string> */
     private array $messages;
+
+    /** @var list<string> Origins the panel's pages may load images from, besides its own. */
+    private array $imageOrigins = [];
 
     private ?AdminController $controller = null;
 
@@ -316,6 +331,31 @@ final class AdminPanel
     {
         $this->title = $title;
         return $this;
+    }
+
+    /**
+     * Lets the panel's pages show images from these origins (`https://media.example.com`),
+     * besides its own: the thumbnails of `image` fields on a disk whose URLs point elsewhere,
+     * such as an S3 bucket. Without it the CSP blocks them and the list shows a link instead.
+     */
+    public function allowImagesFrom(string ...$origins): self
+    {
+        foreach ($origins as $origin) {
+            if (preg_match('#^https?://[a-z0-9.-]+(:\d{1,5})?$#i', $origin) !== 1) {
+                throw new \InvalidArgumentException("{$origin} is not an origin such as https://media.example.com.");
+            }
+            $this->imageOrigins[] = strtolower($origin);
+        }
+        $this->imageOrigins = array_values(array_unique($this->imageOrigins));
+        return $this;
+    }
+
+    /** @internal The Content-Security-Policy of the panel's responses. */
+    public function contentSecurityPolicy(): string
+    {
+        return $this->imageOrigins === []
+            ? AdminMiddleware::CSP
+            : str_replace("img-src 'self' data: blob:;", "img-src 'self' data: blob: " . implode(' ', $this->imageOrigins) . ';', AdminMiddleware::CSP);
     }
 
     public function loginUrl(?string $url): self

@@ -61,7 +61,7 @@ Visitante sem login recebe 401 JSON na API; nas telas vai para `loginUrl?redirec
       "name": "category", "label": "Category", "type": "belongsTo", "required": true,
       "nullable": false, "readonly": false, "maxLength": null, "help": "",
       "options": null, "relation": {"resource": "categories"},
-      "list": true, "form": true, "sortable": false, "filterable": true
+      "list": true, "form": true, "sortable": false, "filterable": true, "file": null
     }],
     "actions": [{"name": "archive", "label": "Arquivar", "confirm": false}],
     "can": {"create": true, "update": true, "delete": true}
@@ -74,6 +74,7 @@ Visitante sem login recebe 401 JSON na API; nas telas vai para `loginUrl?redirec
 - `resources`: só os que o usuário pode listar (`viewAny`). `options` vem preenchido em campos `select` (`[{value, label}]`); `relation.resource` é o slug do recurso registrado para a entidade alvo, ou `null`.
 - `can.update` e `can.delete` dizem se algum registro pode ter a ability; quando a policy decide por registro, a decisão final vem em cada item da lista.
 - `tools`: só as ferramentas cuja ability o usuário tem.
+- `file`: em campos `file` e `image`, `{"accept": ["image/png", ...], "maxBytes": 10485760}` (`accept` vazio aceita qualquer tipo); `null` nos outros.
 
 ### Lista e registro
 
@@ -95,6 +96,7 @@ Visitante sem login recebe 401 JSON na API; nas telas vai para `loginUrl?redirec
 - `values` são os valores crus que o formulário edita: id do registro relacionado em `belongsTo`, `Y-m-d`, `Y-m-d\TH:i` ou `H:i` em datas (com `:s` quando há segundos), o `value` do enum em `select`. Campos `password` nunca saem, nem em `values`, nem em `display`.
 - `display` é o texto da célula na lista (o mesmo do `format()` do campo).
 - `perPage` vai até 100; `sort` só aceita campos ordenáveis da lista; `filter` só campos `filterable` (`1`/`0` em booleanos). Num `belongsTo`, um id que o campo não ofereceria (registro apagado, inexistente ou fora do `query()` do recurso alvo) não acha nenhuma linha.
+- Num recurso com campo `file` ou `image`, cada item traz também `files`: `{"photo": {"url": "/files/download?...&signature=...", "name": "3f9c….png"}}`, o link de cada arquivo que a linha mostra (veja [Arquivos e imagens](#arquivos-e-imagens-file-e-image)). Em `values` o campo traz o caminho no disco.
 - `GET /admin/api/resources/products/12` devolve `{"data": {...}}` com o mesmo item.
 
 ### Gravar
@@ -110,6 +112,8 @@ Content-Type: application/problem+json; charset=utf-8
 ```
 
 (Os demais campos do problem+json, como `type`, `title` e `code`, seguem o renderizador de erros do app.)
+
+Com um arquivo, o corpo é `multipart/form-data` (o app Vue manda assim quando o usuário escolhe um arquivo): os campos de texto como partes de texto (`1`/`0` em booleanos, vazio para nulo) e o arquivo na parte com o nome do campo.
 
 `DELETE` responde 204. `POST .../bulk` recebe `{"action": "delete", "ids": ["3", "7"]}` (até 1.000 ids) e responde `{"message": "2 registros excluídos.", "count": 2}`; sem ids, 422.
 
@@ -241,7 +245,29 @@ Outros pontos de extensão:
 - `AdminField::format(fn ($value, $entity) => ...)`: texto da célula na lista (`display`).
 - `help()`: texto abaixo do campo no formulário.
 - `onList()`, `onForm()`, `hidden()`, `sortable()`, `searchable()`, `filterable()`, `nullable()`, `required()`, `maxLength()`.
+- `accept()`, `maxBytes()` e `directory()`: campos `file` e `image` ([Arquivos e imagens](#arquivos-e-imagens-file-e-image)).
 - `new AdminAction('Arquivar', $handler, ability: 'update', destructive: true)`: `destructive` pede confirmação na tela.
+
+### Arquivos e imagens (`file` e `image`)
+
+```php
+$fields['photo'] = AdminField::image('photo')->directory('products');
+$fields['manual'] = AdminField::file('manual', disk: 's3')
+    ->accept(['application/pdf'])
+    ->maxBytes(5 * 1024 * 1024);
+```
+
+- Precisa do `Nimbus\Storage` (`StorageServiceProvider`, com `league/flysystem`) e do `pushinbr/nimbus` 0.8.22 ou mais novo. O segundo argumento é o nome do disco; sem ele, o disco padrão. Sem storage, `GET /admin/api/meta` falha com `LogicException` para qualquer usuário.
+- A coluna guarda o caminho do arquivo no disco (uma `string`, `nullable` ou com padrão `''`).
+- O nome é do servidor: 40 caracteres hexadecimais aleatórios e a extensão do tipo lido do conteúdo (`.bin` para tipos fora da lista de `UploadedFile`), dentro de `directory()`. O nome e o `Content-Type` enviados pelo cliente nunca entram no caminho nem decidem o tipo.
+- `accept()` compara com o tipo lido do conteúdo (`finfo`): um `.php` renomeado para `.png` é `text/x-php` e é recusado. `image` aceita por padrão só `image/png`, `image/jpeg`, `image/webp` e `image/gif` (`AdminField::IMAGE_TYPES`): SVG fica de fora, porque pode levar script. `file` sem `accept()` aceita qualquer tipo.
+- `maxBytes()` vale 10 MiB por padrão. Arquivo maior, tipo recusado ou upload cortado pelo servidor (`upload_max_filesize` do PHP ou do PAM) dão 422 no campo, nunca 500. A mensagem cita o menor dos dois limites.
+- Gravar sem mandar arquivo mantém o que o registro tem; mandar o caminho que o registro já tem (o app Vue faz isso) também. Nenhum outro caminho enviado pelo cliente muda a coluna: não há como apontar para outro arquivo do disco.
+- `null` (ou vazio, no multipart) limpa o campo; num campo `required()`, é erro de validação, e criar sem arquivo também.
+- Ao trocar ou limpar, o arquivo antigo é apagado **depois** de o registro ser gravado. Se a gravação falhar (erro do banco, exceção em `saving()`), o arquivo novo é apagado e o antigo fica. Excluir o registro não apaga o arquivo.
+- Lista e formulário mostram o arquivo por um link temporário do disco (15 minutos): rota assinada nos discos locais (registre o `StorageServiceProvider` com `routes:`), URL pré-assinada no S3. Um disco sem link temporário usa a URL pública; sem nenhuma das duas, só o nome aparece. O painel nunca serve o arquivo pelo próprio controller.
+- Em `image`, a lista mostra uma miniatura. A CSP do painel só carrega imagens do próprio domínio; para um disco em outro domínio (um bucket S3), libere a origem com `->allowImagesFrom('https://bucket.s3.amazonaws.com')` no painel. Sem isso, a célula mostra um link **Abrir**.
+- Um campo recebe um arquivo só: `photo[]` com vários é inválido.
 
 ### Filhos de uma relação (`hasMany`)
 
@@ -306,7 +332,7 @@ O `pushinbr/nimbus-permission` (papéis e permissões) funciona pelo mesmo `Gate
 ## Segurança
 
 - Escritas exigem `X-CSRF-TOKEN` (419 sem ele); o token vem em `meta.csrf`.
-- As respostas do painel saem com `Cache-Control: no-store`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` e a CSP `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; ...`. Não há script inline (a página recebe o prefixo e o endereço da API em atributos de um `<meta>`). `style-src` aceita `'unsafe-inline'` porque o Naive UI injeta o CSS dos componentes em tempo de execução.
+- As respostas do painel saem com `Cache-Control: no-store`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` e a CSP `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; ...` (`blob:` é a prévia local da imagem escolhida; `allowImagesFrom()` acrescenta origens a `img-src`). Não há script inline (a página recebe o prefixo e o endereço da API em atributos de um `<meta>`). `style-src` aceita `'unsafe-inline'` porque o Naive UI injeta o CSS dos componentes em tempo de execução.
 - O app não busca nada fora do próprio domínio: nada de CDN, fontes externas ou ícones baixados.
 - Os arquivos de `/admin/assets` são públicos (como qualquer estático), têm hash no nome e `Cache-Control: public, max-age=31536000, immutable`. Só nomes que existem em `resources/dist/assets` são servidos; `..`, barras e arquivos ocultos dão 404. Cada arquivo é lido uma vez por worker e comprimido com gzip uma vez quando o cliente aceita.
 - Erros 403 e 404 nas telas viram uma página HTML curta; na API, problem+json.
