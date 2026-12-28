@@ -18626,6 +18626,24 @@
                         }
                     ]
                 },
+                "assertNotQueued": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "callback",
+                            "type": "?Closure",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
+                },
                 "assertNotSent": {
                     "static": false,
                     "final": false,
@@ -18644,6 +18662,14 @@
                         }
                     ]
                 },
+                "assertNothingQueued": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": []
+                },
                 "assertNothingSent": {
                     "static": false,
                     "final": false,
@@ -18651,6 +18677,33 @@
                     "returnsReference": false,
                     "return": "void",
                     "parameters": []
+                },
+                "assertQueued": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "callback",
+                            "type": "?Closure",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "times",
+                            "type": "?int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
                 },
                 "assertSent": {
                     "static": false,
@@ -18721,6 +18774,51 @@
                             "optional": true,
                             "default": null,
                             "hasDefault": true
+                        }
+                    ]
+                },
+                "queued": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "array",
+                    "parameters": [
+                        {
+                            "name": "callback",
+                            "type": "?Closure",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "recordQueued": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "email",
+                            "type": "Symfony\\Component\\Mime\\Email",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "delaySeconds",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
                         }
                     ]
                 },
@@ -18814,6 +18912,15 @@
                             "optional": true,
                             "default": "",
                             "hasDefault": true
+                        },
+                        {
+                            "name": "jobs",
+                            "type": "?Nimbus\\Jobs\\JobDispatcher",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
                         }
                     ]
                 },
@@ -18839,6 +18946,78 @@
                             "variadic": false,
                             "optional": true,
                             "default": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "jobs",
+                            "type": "?Nimbus\\Jobs\\JobDispatcher",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "later": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "delay",
+                            "type": "DateInterval|DateTimeInterface|int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "message",
+                            "type": "Nimbus\\Notifications\\Mail\\MailMessage|Symfony\\Component\\Mime\\Email",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "to",
+                            "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": [],
+                            "hasDefault": true
+                        }
+                    ]
+                },
+                "queue": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "message",
+                            "type": "Nimbus\\Notifications\\Mail\\MailMessage|Symfony\\Component\\Mime\\Email",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "to",
+                            "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": [],
                             "hasDefault": true
                         }
                     ]
@@ -18895,6 +19074,24 @@
                     "returnsReference": false,
                     "return": "Symfony\\Component\\Mailer\\Transport\\TransportInterface",
                     "parameters": []
+                },
+                "withJobs": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "self",
+                    "parameters": [
+                        {
+                            "name": "jobs",
+                            "type": "Nimbus\\Jobs\\JobDispatcher",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
                 },
                 "withTransport": {
                     "static": false,
@@ -18953,6 +19150,51 @@
                         }
                     ]
                 },
+                "later": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "delay",
+                            "type": "DateInterval|DateTimeInterface|int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "message",
+                            "type": "Nimbus\\Notifications\\Mail\\MailMessage|Symfony\\Component\\Mime\\Email",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "queue": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "message",
+                            "type": "Nimbus\\Notifications\\Mail\\MailMessage|Symfony\\Component\\Mime\\Email",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
                 "send": {
                     "static": false,
                     "final": false,
@@ -18970,6 +19212,98 @@
                             "hasDefault": false
                         }
                     ]
+                }
+            }
+        },
+        "Nimbus\\Mail\\SendQueuedMail": {
+            "kind": "class",
+            "final": true,
+            "readonly": true,
+            "abstract": false,
+            "parent": null,
+            "interfaces": [
+                "Nimbus\\Jobs\\SerializableJob"
+            ],
+            "constants": [],
+            "properties": [],
+            "methods": {
+                "email": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "Symfony\\Component\\Mime\\Email",
+                    "parameters": []
+                },
+                "fromJobPayload": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "self",
+                    "parameters": [
+                        {
+                            "name": "payload",
+                            "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "handle": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "mailer",
+                            "type": "Nimbus\\Mail\\Mailer",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "jobName": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "string",
+                    "parameters": []
+                },
+                "of": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "self",
+                    "parameters": [
+                        {
+                            "name": "email",
+                            "type": "Symfony\\Component\\Mime\\Email",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "toJobPayload": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "array",
+                    "parameters": []
                 }
             }
         },
@@ -32643,6 +32977,24 @@
             "constants": [],
             "properties": [],
             "methods": {
+                "assertNotQueued": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "callback",
+                            "type": "?Closure",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
+                },
                 "assertNotSent": {
                     "static": true,
                     "final": false,
@@ -32661,6 +33013,14 @@
                         }
                     ]
                 },
+                "assertNothingQueued": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": []
+                },
                 "assertNothingSent": {
                     "static": true,
                     "final": false,
@@ -32668,6 +33028,33 @@
                     "returnsReference": false,
                     "return": "void",
                     "parameters": []
+                },
+                "assertQueued": {
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "void",
+                    "parameters": [
+                        {
+                            "name": "callback",
+                            "type": "?Closure",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "times",
+                            "type": "?int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "hasDefault": true
+                        }
+                    ]
                 },
                 "assertSent": {
                     "static": true,
