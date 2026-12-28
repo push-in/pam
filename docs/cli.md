@@ -372,6 +372,9 @@ pam init my-api --template api   # JSON API (the default)
 pam init my-app --template web   # server-rendered pages with login
 ```
 
+`pam new` is an alias of `pam init`, with the same arguments and options, for
+anyone used to `laravel new` or `symfony new`.
+
 The web starter is a Nimbus application with sessions (files in
 `storage/sessions`), CSRF on every form, `resources/views/**/*.nim.php` views
 with the layout as the `<x-layout>` component, login, registration, logout,
