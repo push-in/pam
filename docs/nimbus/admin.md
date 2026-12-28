@@ -94,7 +94,7 @@ Visitante sem login recebe 401 JSON na API; nas telas vai para `loginUrl?redirec
 
 - `values` são os valores crus que o formulário edita: id do registro relacionado em `belongsTo`, `Y-m-d`, `Y-m-d\TH:i` ou `H:i` em datas (com `:s` quando há segundos), o `value` do enum em `select`. Campos `password` nunca saem, nem em `values`, nem em `display`.
 - `display` é o texto da célula na lista (o mesmo do `format()` do campo).
-- `perPage` vai até 100; `sort` só aceita campos ordenáveis da lista; `filter` só campos `filterable` (`1`/`0` em booleanos).
+- `perPage` vai até 100; `sort` só aceita campos ordenáveis da lista; `filter` só campos `filterable` (`1`/`0` em booleanos). Num `belongsTo`, um id que o campo não ofereceria (registro apagado, inexistente ou fora do `query()` do recurso alvo) não acha nenhuma linha.
 - `GET /admin/api/resources/products/12` devolve `{"data": {...}}` com o mesmo item.
 
 ### Gravar
@@ -133,6 +133,7 @@ O painel lê o schema compilado e os atributos `#[Column]` da entidade:
 | `enum(a,b)` ou propriedade `BackedEnum` | `select` |
 | `json` | `json` (texto validado; a API também aceita objeto ou lista) |
 | `#[BelongsTo]` | `belongsTo` (select com os registros do alvo, via `options/{campo}`) |
+| `#[HasMany]` | nenhum por padrão; mostre os filhos no detalhe com `AdminField::hasMany()` ([Filhos de uma relação](#filhos-de-uma-relacao-hasmany)) |
 
 Coluna `nullable` aceita vazio; coluna sem `default` e não nula é obrigatória. Uma coluna não nula com `default` (`#[Column(type: 'integer', default: 0)]`) é opcional: deixada em branco, grava o valor padrão da propriedade ou, se a propriedade não tiver um, o `default` da coluna, ao criar e ao editar. Num campo `datetime`, `date` ou `time`, o `default` com a hora da inserção (`default: AbstractColumn::DATETIME_NOW`, o `CURRENT_TIMESTAMP` do Arcano) grava a hora atual, no fuso do campo. O valor padrão da propriedade não passa pelas regras do campo: com `#[Min(1)] public int $priority = 0`, o campo em branco grava 0. Um `boolean` segue a regra de checkbox: enviado sem a chave, grava `false`, mesmo com `default: true` na coluna (a tela sempre manda o valor). Os atributos de validação do Nimbus na entidade (`#[Max]`, `#[Min]`, `#[Email]`, `#[In]`...) viram regras do campo.
 
@@ -241,6 +242,35 @@ Outros pontos de extensão:
 - `help()`: texto abaixo do campo no formulário.
 - `onList()`, `onForm()`, `hidden()`, `sortable()`, `searchable()`, `filterable()`, `nullable()`, `required()`, `maxLength()`.
 - `new AdminAction('Arquivar', $handler, ability: 'update', destructive: true)`: `destructive` pede confirmação na tela.
+
+### Filhos de uma relação (`hasMany`)
+
+Um campo `hasMany` mostra os registros filhos no detalhe do pai: na lista, o botão **View** de cada linha abre um painel com uma tabela por campo `hasMany`.
+
+```php
+use App\Models\Order;
+use App\Models\OrderItem;
+
+final class OrderAdmin extends AdminResource
+{
+    protected string $entity = Order::class;
+
+    public function fields(array $fields): array
+    {
+        $fields['items'] = AdminField::hasMany('items', OrderItem::class)->label('Itens');
+        return $fields;
+    }
+}
+
+Admin::panel($app, '/admin')->resource(OrderAdmin::class)->resource(OrderItem::class);
+```
+
+- O nome do campo é o da relação `#[HasMany]` da entidade (`Order::$items`), e o segundo argumento é a entidade filha, que precisa de um recurso no painel.
+- A tabela é a lista do recurso filho filtrada pelo pai (`GET /admin/api/resources/order-items?filter[order]={id}`), paginada com o `perPage` dele e com as colunas `onList` dele, menos a que aponta de volta para o pai. O `query()` e o `viewAny` do recurso filho valem como na página dele.
+- **Edit** abre o formulário do filho na página dele (`?edit={id}`). **Criar** abre o formulário de criação do filho já com o pai escolhido (`?new=1&with.order={id}`).
+- O recurso filho precisa de um campo `belongsTo` para a entidade pai, com a chave da relação (os campos padrão já têm), e esse campo precisa continuar `filterable`. Sem isso, ou sem recurso para a entidade filha, `GET /admin/api/meta` falha com `LogicException` dizendo o que falta, para qualquer usuário.
+- Quem não tem `viewAny` na entidade filha não vê a tabela: o campo nem sai no `meta`.
+- O campo nunca entra na lista do pai, no formulário nem no JSON de um registro, e a gravação do pai ignora uma chave com o nome dele.
 
 A busca usa `LIKE` (no Postgres, `ILIKE`) nos campos `searchable`; para tabelas grandes, crie índices nessas colunas ou restrinja a busca a uma coluna indexada.
 

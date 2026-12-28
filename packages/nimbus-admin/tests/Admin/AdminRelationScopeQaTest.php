@@ -37,13 +37,15 @@ final class AdminRelationScopeQaTest extends ArcanoTestCase
         $this->assertDatabaseHas('posts', ['id' => $ids['post'], 'title' => 'Renamed', 'author_id' => $ids['grace']]);
     }
 
-    public function testAFilterOnAnOutOfScopeIdIsIgnored(): void
+    public function testAFilterOnAnOutOfScopeIdMatchesNoRow(): void
     {
         $ids = $this->seedRows();
         $this->actingAs(new AdminUser('root'));
-        $list = $this->client()->getJson('/admin/api/resources/posts?sort=title&dir=asc&filter[author]=' . $ids['grace'])->assertOk()
-            ->assertJsonPath('meta.total', 2);
-        self::assertSame(['Mine', 'Old'], array_column((array) $list->json('data'), 'title'));
+        // Same answer as an id that does not exist: the filter says nothing about the hidden row.
+        $this->client()->getJson('/admin/api/resources/posts?sort=title&dir=asc&filter[author]=' . $ids['grace'])->assertOk()
+            ->assertExactJson(['data' => [], 'meta' => ['total' => 0, 'page' => 1, 'perPage' => 25, 'lastPage' => 1]]);
+        $this->client()->getJson('/admin/api/resources/posts?filter[author]=999999')->assertOk()
+            ->assertExactJson(['data' => [], 'meta' => ['total' => 0, 'page' => 1, 'perPage' => 25, 'lastPage' => 1]]);
         $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $ids['ada'])->assertOk()
             ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.title', 'Mine');
     }

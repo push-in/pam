@@ -31,6 +31,8 @@ final readonly class EntityMetadata
      * @param array<string, AdminField> $fields
      * @param array<string, string> $innerKeys Relation name => inner key field of belongs-to relations.
      * @param array<string, string> $columns Property => column name, from the schema.
+     * @param array<string, array{target: class-string, outerKey: string}> $hasMany Relation name =>
+     *        child entity and the child's field that holds this entity's key, of has-many relations.
      */
     public function __construct(
         public string $role,
@@ -39,6 +41,7 @@ final readonly class EntityMetadata
         public array $fields,
         public array $innerKeys,
         public array $columns = [],
+        public array $hasMany = [],
     ) {
     }
 
@@ -90,17 +93,27 @@ final readonly class EntityMetadata
 
         $innerKeys = [];
         $relations = [];
+        $hasMany = [];
         foreach ($schema->getRelations($role) as $name) {
             if (!is_string($name)) {
                 continue;
             }
             $relation = $schema->defineRelation($role, $name);
-            if (($relation[Relation::TYPE] ?? null) !== Relation::BELONGS_TO) {
+            $type = $relation[Relation::TYPE] ?? null;
+            if ($type !== Relation::BELONGS_TO && $type !== Relation::HAS_MANY) {
                 continue;
             }
             $targetRole = $relation[Relation::TARGET] ?? null;
             $target = is_string($targetRole) ? $schema->define($targetRole, SchemaInterface::ENTITY) : null;
             $options = is_array($relation[Relation::SCHEMA] ?? null) ? $relation[Relation::SCHEMA] : [];
+            if ($type === Relation::HAS_MANY) {
+                $outer = $options[Relation::OUTER_KEY] ?? null;
+                $outer = is_array($outer) ? reset($outer) : $outer;
+                if (is_string($target) && class_exists($target) && is_string($outer)) {
+                    $hasMany[$name] = ['target' => $target, 'outerKey' => $outer];
+                }
+                continue;
+            }
             $inner = $options[Relation::INNER_KEY] ?? null;
             $inner = is_array($inner) ? reset($inner) : $inner;
             if (!is_string($target) || !class_exists($target) || !is_string($inner)) {
@@ -126,7 +139,7 @@ final readonly class EntityMetadata
             );
         }
         // Relations follow the scalar columns, in declaration order.
-        return new self($role, $class, $primary, $fields + $relations, $innerKeys, $columns);
+        return new self($role, $class, $primary, $fields + $relations, $innerKeys, $columns, $hasMany);
     }
 
     private static function field(\ReflectionProperty $property, string $column, bool $primary, ?string $typecast): AdminField

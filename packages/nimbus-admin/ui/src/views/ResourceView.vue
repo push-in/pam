@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue';
-import { NButton, NSelect, useDialog, useMessage } from 'naive-ui';
+import { NButton, NDrawer, NDrawerContent, NSelect, useDialog, useMessage } from 'naive-ui';
 import { useFs } from '@fast-crud/fast-crud';
-import { api, ApiError, type ResourceMeta } from '../api';
+import { useRoute, useRouter } from 'vue-router';
+import { api, ApiError, type FieldMeta, type ResourceMeta } from '../api';
 import { installCrud } from '../crud/install';
-import { crudOptions, crudState } from '../crud/mapper';
+import { crudOptions, crudState, toRow, type Row } from '../crud/mapper';
 import { t } from '../i18n';
 import { meta, pageTitle } from '../state';
 import MissingView from './MissingView.vue';
+import HasManyTable from './HasManyTable.vue';
 
 const props = defineProps<{ slug: string }>();
 
@@ -20,6 +22,24 @@ const dialog = useDialog();
 state.report = (text) => message.error(text);
 const action = ref<string | null>(null);
 const running = ref(false);
+const route = useRoute();
+const router = useRouter();
+const detail = ref<Row | null>(null);
+state.details = (row) => {
+    detail.value = row;
+};
+
+/** hasMany fields whose child resource the user may list (the server leaves the others out). */
+const children = computed(() => {
+    const list: { field: FieldMeta; child: ResourceMeta }[] = [];
+    for (const field of resource.value?.fields ?? []) {
+        const child = meta.value?.resources.find((candidate) => candidate.slug === field.relation?.resource);
+        if (field.type === 'hasMany' && child !== undefined && field.relation?.field !== undefined) {
+            list.push({ field, child });
+        }
+    }
+    return list;
+});
 
 pageTitle.value = resource.value?.label ?? t('not_found');
 
@@ -85,9 +105,43 @@ async function runBulk(): Promise<void> {
     });
 }
 
+/**
+ * `?new=1&with.<field>=<value>` opens the create form with those form fields set (the "New"
+ * button of a parent's children); `?edit=<id>` opens the record's edit form. The query is then
+ * dropped, so going back does not open the form again.
+ */
+async function openFromQuery(): Promise<void> {
+    const current = resource.value;
+    const query = route.query;
+    if (current === null || (query.new === undefined && query.edit === undefined)) {
+        return;
+    }
+    void router.replace({ query: {} });
+    if (query.new === '1' && current.can.create) {
+        const row: Record<string, unknown> = {};
+        for (const field of current.fields) {
+            const value = query[`with.${field.name}`];
+            if (field.form && !field.readonly && typeof value === 'string') {
+                row[field.name] = value;
+            }
+        }
+        await crudExpose.openAdd({ row });
+    } else if (typeof query.edit === 'string' && query.edit !== '') {
+        try {
+            const item = (await api.show(current.slug, query.edit)).data;
+            if (item.can.update) {
+                await crudExpose.openEdit({ row: toRow(item) });
+            }
+        } catch (failure) {
+            message.error(failure instanceof ApiError ? failure.message : String(failure));
+        }
+    }
+}
+
 onMounted(() => {
     if (resource.value !== null) {
         void crudExpose.doRefresh();
+        void openFromQuery();
     }
 });
 </script>
@@ -117,6 +171,11 @@ onMounted(() => {
                 </fs-crud>
             </div>
         </FsUiContext>
+        <NDrawer :show="detail !== null" :width="720" placement="right" @update:show="(open: boolean) => { if (!open) detail = null; }">
+            <NDrawerContent v-if="detail !== null" :title="detail.__title" closable>
+                <HasManyTable v-for="entry in children" :key="entry.field.name" :field="entry.field" :child="entry.child" :parent-id="detail.__id" />
+            </NDrawerContent>
+        </NDrawer>
     </section>
 </template>
 
