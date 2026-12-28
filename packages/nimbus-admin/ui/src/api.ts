@@ -124,8 +124,12 @@ export const api = {
     list: (slug: string, query: URLSearchParams) => request<Page>('GET', `${API}/resources/${slug}?${query.toString()}`),
     show: (slug: string, id: string) => request<{ data: Item }>('GET', `${API}/resources/${slug}/${encodeURIComponent(id)}`),
     create: (slug: string, values: Record<string, unknown> | FormData) => request<{ data: Item }>('POST', `${API}/resources/${slug}`, values),
+    // A form with a file goes as POST: the server streams a POST upload and answers a too-large file
+    // with a field error, while a PUT body is buffered and capped by the server before the panel sees it.
     update: (slug: string, id: string, values: Record<string, unknown> | FormData) =>
-        request<{ data: Item }>('PUT', `${API}/resources/${slug}/${encodeURIComponent(id)}`, values),
+        values instanceof FormData
+            ? request<{ data: Item }>('POST', `${API}/resources/${slug}/${encodeURIComponent(id)}/update`, values)
+            : request<{ data: Item }>('PUT', `${API}/resources/${slug}/${encodeURIComponent(id)}`, values),
     remove: (slug: string, id: string) => request<void>('DELETE', `${API}/resources/${slug}/${encodeURIComponent(id)}`),
     bulk: (slug: string, action: string, ids: string[]) =>
         request<{ message: string; count: number }>('POST', `${API}/resources/${slug}/bulk`, { action, ids }),

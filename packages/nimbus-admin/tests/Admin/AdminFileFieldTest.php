@@ -112,6 +112,51 @@ final class AdminFileFieldTest extends TestCase
         self::assertSame([$new], $this->stored());
     }
 
+    /**
+     * The Vue app saves an edit with a file through `POST {id}/update`: PAM streams a POST upload
+     * and leaves the limits to the panel, while a PUT body over the listener limit is a runtime 413.
+     */
+    public function testAnEditWithAFileGoesThroughPostAndSavesLikePut(): void
+    {
+        [$browser, $headers] = $this->browser();
+        $id = $this->create($browser, $headers, 'Mug', manual: true);
+        $photo = (string) $this->product('Mug')->photo;
+        $manual = (string) $this->product('Mug')->manual;
+
+        $gif = "GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+        $this->multipart($browser, 'POST', "/admin/api/resources/products/{$id}/update", $headers, ['name' => 'Big mug', 'manual' => ''], ['photo' => ['new.gif', 'image/gif', $gif]])
+            ->assertOk()
+            ->assertJsonPath('data.values.name', 'Big mug');
+        $saved = $this->product('Big mug');
+        $new = (string) $saved->photo;
+        self::assertMatchesRegularExpression('#^products/[0-9a-f]{40}\.gif$#', $new);
+        // The empty manual part clears the field, as in a PUT.
+        self::assertSame('', $saved->manual);
+        $this->disk()->assertMissing($photo)->assertMissing($manual)->assertExists($new, $gif);
+
+        $pdf = self::PDF . str_repeat('%', 2049 - strlen(self::PDF));
+        $this->multipart($browser, 'POST', "/admin/api/resources/products/{$id}/update", $headers, ['name' => 'Over'], ['manual' => ['m.pdf', 'application/pdf', $pdf]])
+            ->assertUnprocessableEntity()
+            ->assertJsonValidationErrors(['manual' => 'The Manual file must be at most 2 KB.']);
+        $headers['content-type'] = 'multipart/form-data; boundary=x';
+        try {
+            // A photo PAM's server cut short while streaming the POST body.
+            $_POST = ['name' => 'Cut'];
+            $_FILES = ['photo' => ['name' => 'big.png', 'type' => 'image/png', 'tmp_name' => '', 'error' => \UPLOAD_ERR_FORM_SIZE, 'size' => 0]];
+            $browser->request('POST', "/admin/api/resources/products/{$id}/update", headers: $headers + ['accept' => 'application/json'])
+                ->assertUnprocessableEntity()
+                ->assertJsonValidationErrors(['photo' => 'The Photo file must be at most 10 MB.']);
+        } finally {
+            $_POST = [];
+            $_FILES = [];
+        }
+        self::assertSame($new, $this->product('Big mug')->photo);
+        self::assertSame([$new], $this->stored());
+
+        unset($headers['content-type']);
+        $browser->postJson('/admin/api/resources/products/999/update', ['name' => 'Nobody'], $headers)->assertNotFound();
+    }
+
     public function testSavingWithoutAFileKeepsIt(): void
     {
         [$browser, $headers] = $this->browser();

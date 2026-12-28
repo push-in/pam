@@ -15,7 +15,10 @@
   of a resource with file fields carry `files: {field: {url, name}}` with a temporary URL of
   the disk (15 minutes; the public URL on a disk without temporary URLs), and the Vue app
   shows a file input with a preview, a thumbnail or link in the list, and sends the form as
-  `multipart/form-data` when a file is chosen. A file field on a panel without
+  `multipart/form-data` when a file is chosen. An edit with a file goes to the new
+  `POST /api/resources/{resource}/{id}/update` (saved like `PUT`), so PAM streams the upload
+  and a file over the limit is a 422 on the field when editing too, not the runtime 413 a
+  buffered `PUT` body over the listener limit gets. A file field on a panel without
   `StorageServiceProvider`, or on `pushinbr/nimbus` before 0.8.22, fails `GET /meta` with a
   `LogicException`.
 - `AdminPanel::allowImagesFrom(...$origins)`: origins the panel's CSP lets images load from,

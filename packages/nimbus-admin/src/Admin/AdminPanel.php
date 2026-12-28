@@ -18,6 +18,7 @@ use Pam\Http\Response;
  * prefix: `GET /` and every other non-API path answer the application shell,
  * `GET /assets/{file}` its hashed files, and `/api` the JSON API (`GET /api/meta`,
  * `GET|POST /api/resources/{resource}`, `GET|PUT|PATCH|DELETE /api/resources/{resource}/{id}`,
+ * `POST /api/resources/{resource}/{id}/update` (a `PUT` the browser can send as a streamed upload),
  * `POST /api/resources/{resource}/bulk`, `GET /api/resources/{resource}/options/{field}` and
  * the routes of each tool under `/api/tools/{name}`).
  */
@@ -472,6 +473,10 @@ final class AdminPanel
         $api->get('{resource}/options/{field}', static fn (Request $request, Response $response): Response => $controller()->options($request, $response));
         $api->get('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->show($request, $response));
         $api->put('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
+        // A form with a file saves through POST: the runtime streams a POST multipart body and applies
+        // the upload limits per file, while a PUT or PATCH body is buffered whole and capped by the
+        // listener body limit before the application can answer a field error.
+        $api->post('{resource}/{id}/update', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
         $api->patch('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
         $api->delete('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->destroy($request, $response));
 

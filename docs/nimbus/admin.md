@@ -37,6 +37,7 @@ Rotas criadas sob o prefixo:
 | GET | `/admin/api/meta` | descrição do painel para o usuário logado |
 | GET, POST | `/admin/api/resources/{recurso}` | lista e criação |
 | GET, PUT, PATCH, DELETE | `/admin/api/resources/{recurso}/{id}` | um registro, edição (PATCH grava só os campos enviados) e exclusão |
+| POST | `/admin/api/resources/{recurso}/{id}/update` | edição com arquivo (o mesmo que o PUT, em multipart) |
 | POST | `/admin/api/resources/{recurso}/bulk` | ação em massa |
 | GET | `/admin/api/resources/{recurso}/options/{campo}` | opções de um campo `belongsTo` ou `select` |
 | qualquer | `/admin/api/tools/{nome}/...` | rotas de cada ferramenta registrada com `tool()` |
@@ -113,7 +114,7 @@ Content-Type: application/problem+json; charset=utf-8
 
 (Os demais campos do problem+json, como `type`, `title` e `code`, seguem o renderizador de erros do app.)
 
-Com um arquivo, o corpo é `multipart/form-data` (o app Vue manda assim quando o usuário escolhe um arquivo): os campos de texto como partes de texto (`1`/`0` em booleanos, vazio para nulo) e o arquivo na parte com o nome do campo.
+Com um arquivo, o corpo é `multipart/form-data` (o app Vue manda assim quando o usuário escolhe um arquivo): os campos de texto como partes de texto (`1`/`0` em booleanos, vazio para nulo) e o arquivo na parte com o nome do campo. Na edição, o app Vue manda esse corpo em `POST .../{id}/update`, que grava como o `PUT`: o PAM lê um multipart em POST em stream e aplica os limites de upload por arquivo, enquanto um corpo de `PUT` ou `PATCH` fica inteiro na memória e, acima do limite de corpo do listener (2 MiB por padrão), recebe 413 do servidor antes de chegar ao app.
 
 `DELETE` responde 204. `POST .../bulk` recebe `{"action": "delete", "ids": ["3", "7"]}` (até 1.000 ids) e responde `{"message": "2 registros excluídos.", "count": 2}`; sem ids, 422.
 
@@ -261,7 +262,7 @@ $fields['manual'] = AdminField::file('manual', disk: 's3')
 - A coluna guarda o caminho do arquivo no disco (uma `string`, `nullable` ou com padrão `''`).
 - O nome é do servidor: 40 caracteres hexadecimais aleatórios e a extensão do tipo lido do conteúdo (`.bin` para tipos fora da lista de `UploadedFile`), dentro de `directory()`. O nome e o `Content-Type` enviados pelo cliente nunca entram no caminho nem decidem o tipo.
 - `accept()` compara com o tipo lido do conteúdo (`finfo`): um `.php` renomeado para `.png` é `text/x-php` e é recusado. `image` aceita por padrão só `image/png`, `image/jpeg`, `image/webp` e `image/gif` (`AdminField::IMAGE_TYPES`): SVG fica de fora, porque pode levar script. `file` sem `accept()` aceita qualquer tipo.
-- `maxBytes()` vale 10 MiB por padrão. Arquivo maior, tipo recusado ou upload cortado pelo servidor (`upload_max_filesize` do PHP ou do PAM) dão 422 no campo, nunca 500. A mensagem cita o menor dos dois limites.
+- `maxBytes()` vale 10 MiB por padrão. Arquivo maior, tipo recusado ou upload cortado pelo servidor (`upload_max_filesize` do PHP ou do PAM) dão 422 no campo, nunca 500, ao criar (`POST`) e ao editar pelo `POST .../{id}/update`. A mensagem cita o menor dos dois limites. Um multipart mandado em `PUT` ou `PATCH` acima do limite de corpo do listener recebe 413 do servidor. No PAM 2.2.43 ou mais antigo, o request seguinte na mesma conexão keep-alive depois de um upload fica parado até o timeout; use o PAM 2.2.44 ou mais novo.
 - Gravar sem mandar arquivo mantém o que o registro tem; mandar o caminho que o registro já tem (o app Vue faz isso) também. Nenhum outro caminho enviado pelo cliente muda a coluna: não há como apontar para outro arquivo do disco.
 - `null` (ou vazio, no multipart) limpa o campo; num campo `required()`, é erro de validação, e criar sem arquivo também.
 - Ao trocar ou limpar, o arquivo antigo é apagado **depois** de o registro ser gravado. Se a gravação falhar (erro do banco, exceção em `saving()`), o arquivo novo é apagado e o antigo fica. Excluir o registro não apaga o arquivo.
