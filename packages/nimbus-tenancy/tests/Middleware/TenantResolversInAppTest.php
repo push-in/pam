@@ -8,6 +8,7 @@ use Nimbus\App;
 use Nimbus\Middleware\ResolveTenantMiddleware;
 use Nimbus\Tenancy\ChainTenantResolver;
 use Nimbus\Tenancy\HeaderTenantResolver;
+use Nimbus\Tenancy\MemberTenantResolver;
 use Nimbus\Tenancy\SubdomainTenantResolver;
 use Nimbus\Tenancy\Tenant;
 use Nimbus\Tests\Tenancy\FixedTenants;
@@ -24,9 +25,9 @@ final class TenantResolversInAppTest extends TestCase
     {
         $app = $this->app();
 
-        $first = new \Fiber(fn (): Response => $app->handle(self::request(['host' => 'acme.app.example']), new Response()));
+        $first = new \Fiber(fn (): Response => $app->handle(self::request(['host' => 'acme.app.example', 'x-member-of' => 'acme']), new Response()));
         $first->start();
-        $second = new \Fiber(fn (): Response => $app->handle(self::request(['host' => 'globex.app.example']), new Response()));
+        $second = new \Fiber(fn (): Response => $app->handle(self::request(['host' => 'globex.app.example', 'x-member-of' => 'globex']), new Response()));
         $second->start();
         // Both handlers are suspended (waiting on I/O); resume them in the other order.
         $second->resume();
@@ -57,17 +58,33 @@ final class TenantResolversInAppTest extends TestCase
         self::assertSame(['before' => 'acme', 'after' => 'acme'], self::json($response));
     }
 
+    public function testAMemberOfOneTenantCannotPickAnotherByTheHost(): void
+    {
+        $app = $this->app();
+
+        // A member of acme, no tenant header: the host names globex.
+        $response = $app->handle(self::request(['host' => 'globex.app.example', 'x-member-of' => 'acme']), new Response())->export();
+        self::assertSame(404, $response['status']);
+        // The header check fails and the chain falls to the host of globex.
+        $response = $app->handle(
+            self::request(['host' => 'globex.app.example', 'x-tenant' => 'globex', 'x-member-of' => 'acme']),
+            new Response(),
+        )->export();
+        self::assertSame(404, $response['status']);
+
+        $response = $app->handle(self::request(['host' => 'globex.app.example', 'x-member-of' => 'globex']), new Response());
+        self::assertSame(['before' => 'globex', 'after' => 'globex'], self::json($response));
+    }
+
     private function app(): App
     {
         $app = new App(discoverPackages: false);
         $tenants = new FixedTenants(['acme', 'globex']);
-        $app->middleware(new ResolveTenantMiddleware(new ChainTenantResolver(
-            new HeaderTenantResolver(
-                $tenants,
-                static fn (Tenant $tenant, Request $request): bool => $tenant->identifier() === $request->getHeader('x-member-of'),
-            ),
+        $member = static fn (Tenant $tenant, Request $request): bool => $tenant->identifier() === $request->getHeader('x-member-of');
+        $app->middleware(new ResolveTenantMiddleware(new MemberTenantResolver(new ChainTenantResolver(
+            new HeaderTenantResolver($tenants, $member),
             new SubdomainTenantResolver($tenants, ['app.example']),
-        ), $app->container()));
+        ), $member), $app->container()));
         $app->get('/projects', static function (Request $request, Response $response, Tenant $tenant) use ($app): Response {
             $before = $tenant->identifier();
             if (\Fiber::getCurrent() !== null) {

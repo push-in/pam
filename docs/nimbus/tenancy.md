@@ -31,7 +31,7 @@ class Company implements Tenant
 }
 ```
 
-O resolver implementa `Nimbus\Tenancy\TenantResolver` e encontra o tenant na requisição; devolve `null` quando não encontra. O pacote traz quatro prontos, que procuram o tenant num `Nimbus\Tenancy\TenantRepository` do app, pela chave que leram da requisição (o subdomínio, o valor do cabeçalho):
+O resolver implementa `Nimbus\Tenancy\TenantResolver` e encontra o tenant na requisição; devolve `null` quando não encontra. O pacote traz resolvers prontos. Os que leem uma chave (o subdomínio, o valor do cabeçalho, a do principal) procuram o tenant num `Nimbus\Tenancy\TenantRepository` do app:
 
 ```php
 namespace App\Tenancy;
@@ -68,6 +68,8 @@ $resolver = new SubdomainTenantResolver($container->get(Companies::class), ['app
 - o rótulo segue as regras de DNS (letras, dígitos e hífen, até 63 caracteres).
 
 Atrás de proxy, o host é o cabeçalho `Host` que o PAM entrega à requisição: configure o proxy para repassar o host do cliente e liste só os domínios do app.
+
+**O subdomínio identifica o tenant, mas não autoriza o usuário.** O cliente manda o `Host` que quiser: com um token ou um cookie de sessão, um usuário de `acme` pode pedir `globex.app.example.com`. Quando os usuários podem pertencer a mais de um tenant (o caso do `ArcanoTenancy::protect()`, que filtra as linhas pelo tenant do escopo), use nas rotas autenticadas o `MemberTenantResolver` (abaixo) ou o `PrincipalTenantResolver`. O subdomínio sem checagem de pertença serve para rotas públicas (cadastro, login, a página da loja) e para apps em que cada usuário só existe num tenant.
 
 ### Cabeçalho, com pertença
 
@@ -108,15 +110,40 @@ $resolver = new PrincipalTenantResolver(
 
 Sem principal, ou com `null`, a requisição fica sem tenant. O token do Nimbus (`TokenPrincipal`) carrega o `sub`, as abilities e o `jti`, e não outras claims do JWT; a chave do tenant vem do que o app guarda para o usuário.
 
+### Pertença sobre outro resolver
+
+`MemberTenantResolver` aplica a mesma checagem de pertença ao tenant que outro resolver encontrou: sem `true`, a requisição fica sem tenant, e o `ResolveTenantMiddleware` responde `404`. Numa rota autenticada, embrulhe o subdomínio nele:
+
+```php
+use Nimbus\Auth\Gate;
+use Nimbus\Tenancy\MemberTenantResolver;
+use Nimbus\Tenancy\Tenant;
+use Pam\Http\Request;
+
+$isMember = static function (Tenant $tenant, Request $request) use ($container, $memberships): bool {
+    $user = $container->get(Gate::class)->principal();
+    return $user !== null && $memberships->isMember($user->identifier(), $tenant->identifier());
+};
+
+$resolver = new MemberTenantResolver($subdomain, $isMember);
+```
+
+Como no cabeçalho, registre o middleware de autenticação antes do de tenant.
+
 ### Vários resolvers
 
-`ChainTenantResolver` pergunta a cada um, na ordem, e o primeiro tenant encontrado vence:
+`ChainTenantResolver` pergunta a cada um, na ordem, e o primeiro tenant encontrado vence. Numa rota autenticada, embrulhe a cadeia inteira no `MemberTenantResolver`: quando a pertença do cabeçalho falha, a cadeia passa ao subdomínio, e sem o decorador bastaria mandar o `Host` do tenant alvo:
 
 ```php
 use Nimbus\Tenancy\ChainTenantResolver;
+use Nimbus\Tenancy\HeaderTenantResolver;
+use Nimbus\Tenancy\MemberTenantResolver;
 
-$resolver = new ChainTenantResolver($header, $subdomain);
+$header = new HeaderTenantResolver($companies, $isMember);
+$resolver = new MemberTenantResolver(new ChainTenantResolver($header, $subdomain), $isMember);
 ```
+
+Não monte `new ChainTenantResolver($header, $subdomain)` sem o decorador numa rota autenticada.
 
 Um resolver próprio continua possível: implemente `TenantResolver::resolve(Request $request): ?Tenant`.
 
@@ -134,7 +161,7 @@ $resolver = new SubdomainTenantResolver($container->get(Companies::class), ['app
 $app->middleware(new ResolveTenantMiddleware($resolver, $container));
 ```
 
-Sem tenant, responde `404` em problem+json (`Tenant was not found.`). Com `required: false`, a requisição segue sem tenant, o que serve para rotas públicas como cadastro e login:
+Sem tenant, responde `404` em problem+json (`Tenant was not found.`). O exemplo usa só o subdomínio: numa rota autenticada com usuários em mais de um tenant, passe o `MemberTenantResolver` no lugar. Com `required: false`, a requisição segue sem tenant, o que serve para rotas públicas como cadastro e login:
 
 ```php
 $public = $app->prefix('api/public')

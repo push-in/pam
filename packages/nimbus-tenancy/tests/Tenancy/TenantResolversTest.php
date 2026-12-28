@@ -10,6 +10,7 @@ use Nimbus\Auth\TokenPrincipal;
 use Nimbus\Container\Container;
 use Nimbus\Tenancy\ChainTenantResolver;
 use Nimbus\Tenancy\HeaderTenantResolver;
+use Nimbus\Tenancy\MemberTenantResolver;
 use Nimbus\Tenancy\PrincipalTenantResolver;
 use Nimbus\Tenancy\SubdomainTenantResolver;
 use Nimbus\Tenancy\Tenant;
@@ -24,6 +25,7 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(HeaderTenantResolver::class)]
 #[CoversClass(PrincipalTenantResolver::class)]
 #[CoversClass(ChainTenantResolver::class)]
+#[CoversClass(MemberTenantResolver::class)]
 final class TenantResolversTest extends TestCase
 {
     /** @return iterable<string, array{string, ?string}> */
@@ -201,6 +203,57 @@ final class TenantResolversTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
         new ChainTenantResolver();
+    }
+
+    public function testTheMemberResolverKeepsTheTenantOnlyForAMember(): void
+    {
+        $member = static fn (Tenant $tenant, Request $request): bool => $tenant->identifier() === $request->getHeader('x-member-of');
+        $resolver = new MemberTenantResolver(new SubdomainTenantResolver(new FixedTenants(['acme', 'globex']), ['app.example']), $member);
+
+        self::assertSame('acme', $resolver->resolve(self::request(['host' => 'acme.app.example', 'x-member-of' => 'acme']))?->identifier());
+        // A member of acme picks another tenant by changing the host.
+        self::assertNull($resolver->resolve(self::request(['host' => 'globex.app.example', 'x-member-of' => 'acme'])));
+        self::assertNull($resolver->resolve(self::request(['host' => 'globex.app.example'])));
+    }
+
+    public function testTheMemberResolverDoesNotAskWithoutATenant(): void
+    {
+        $asked = 0;
+        $resolver = new MemberTenantResolver(
+            new SubdomainTenantResolver(new FixedTenants(['acme']), ['app.example']),
+            static function () use (&$asked): bool {
+                ++$asked;
+                return true;
+            },
+        );
+
+        self::assertNull($resolver->resolve(self::request(['host' => 'evil.com'])));
+        self::assertNull($resolver->resolve(self::request(['host' => 'globex.app.example'])));
+        self::assertSame(0, $asked);
+    }
+
+    public function testTheMemberResolverTreatsAnythingButTrueAsNotAMember(): void
+    {
+        $resolver = new MemberTenantResolver(
+            new SubdomainTenantResolver(new FixedTenants(['acme']), ['app.example']),
+            static fn (): mixed => 1,
+        );
+        self::assertNull($resolver->resolve(self::request(['host' => 'acme.app.example'])));
+    }
+
+    public function testTheMemberResolverChecksWhicheverResolverOfAChainFoundTheTenant(): void
+    {
+        $tenants = new FixedTenants(['acme', 'globex']);
+        $member = static fn (Tenant $tenant, Request $request): bool => $tenant->identifier() === $request->getHeader('x-member-of');
+        $resolver = new MemberTenantResolver(new ChainTenantResolver(
+            new HeaderTenantResolver($tenants, $member),
+            new SubdomainTenantResolver($tenants, ['app.example']),
+        ), $member);
+
+        // The header check fails and the chain falls to the host: still not a member.
+        self::assertNull($resolver->resolve(self::request(['host' => 'globex.app.example', 'x-tenant' => 'globex', 'x-member-of' => 'acme'])));
+        self::assertSame('globex', $resolver->resolve(self::request(['host' => 'globex.app.example', 'x-member-of' => 'globex']))?->identifier());
+        self::assertSame('globex', $resolver->resolve(self::request(['host' => 'acme.app.example', 'x-tenant' => 'globex', 'x-member-of' => 'globex']))?->identifier());
     }
 
     /** @param array<string, string|list<string>> $headers */

@@ -35,6 +35,16 @@ $app->middleware(new ResolveTenantMiddleware($resolver, $app->container()));
 check), `PrincipalTenantResolver` (the authenticated principal) and
 `ChainTenantResolver` (the first tenant found wins) cover the other cases.
 
+A subdomain identifies a tenant but does not authorize the caller: a client sends any
+`Host`. On authenticated routes where users can belong to more than one tenant, wrap the
+subdomain resolver, or a chain that contains it, in `MemberTenantResolver`:
+
+```php
+use Nimbus\Tenancy\MemberTenantResolver;
+
+$resolver = new MemberTenantResolver($resolver, $isMember); // Closure(Tenant, Request): bool
+```
+
 ```php
 use Nimbus\Tenancy\ArcanoTenancy;
 use Nimbus\Tenancy\Tenant;
