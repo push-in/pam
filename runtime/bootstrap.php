@@ -2224,6 +2224,13 @@ namespace Pam\Internal {
             $files = [];
             $uploads = [];
             $temporaryUploads = [];
+            // The limits the transport applies to a streamed body: PHP stops
+            // at max_multipart_body_parts and skips files beyond
+            // max_file_uploads (a buffered body is a PUT, a PATCH or HTTP/2).
+            $maxParts = self::multipartPartLimit();
+            $maxFiles = max(0, (int) ini_get('max_file_uploads'));
+            $nesting = self::inputNestingLimit();
+            $parts = 0;
 
             // Offsets instead of explode(): a large upload is copied once,
             // in bounded slices, straight into its temporary file.
@@ -2248,6 +2255,9 @@ namespace Pam\Internal {
                         break;
                     }
                     $partEnd = $nextDelimiter;
+                }
+                if ($maxParts > 0 && ++$parts > $maxParts) {
+                    break;
                 }
                 $headerEnd = strpos($body, "\r\n\r\n", $position);
                 if ($headerEnd === false || $headerEnd > $partEnd) {
@@ -2278,6 +2288,18 @@ namespace Pam\Internal {
                     continue;
                 }
 
+                // One level more than the name: its $_FILES property.
+                [$base, $path] = self::multipartFieldPath($name, $nesting - 1);
+                if ($path === null) {
+                    // Like PHP's php_register_variable_ex(), a field nested
+                    // deeper than max_input_nesting_level is dropped with
+                    // what the request registered under its base name.
+                    unset($files[$base], $uploads[$base]);
+                    continue;
+                }
+                if (count($temporaryUploads) >= $maxFiles) {
+                    continue;
+                }
                 $filename = basename(str_replace('\\', '/', $filenameMatch[1]));
                 $mediaType = $partHeaders['content-type'] ?? 'application/octet-stream';
                 $temporary = tempnam(sys_get_temp_dir(), self::temporaryUploadPrefix());
@@ -2304,7 +2326,6 @@ namespace Pam\Internal {
                     'error' => UPLOAD_ERR_OK,
                     'size' => $contentLength,
                 ];
-                [$base, $path] = self::multipartFieldPath($name);
                 foreach ($file as $property => $value) {
                     // PHP's $_FILES layout for `name[a][]`: [name => [property => [a => [...]]]].
                     self::assignPath($files, [$base, $property, ...$path], $value);
@@ -2362,6 +2383,7 @@ namespace Pam\Internal {
             /** @var array<array-key, mixed> $uploads */
             $uploads = [];
             $temporaryUploads = [];
+            $nesting = self::inputNestingLimit();
             $manifest = $multipart['files'] ?? null;
             foreach (is_array($manifest) ? $manifest : [] as $upload) {
                 if (!is_array($upload) || !is_string($upload['field'] ?? null)) {
@@ -2383,7 +2405,15 @@ namespace Pam\Internal {
                 if ($temporary !== '') {
                     $temporaryUploads[] = $temporary;
                 }
-                [$base, $path] = self::multipartFieldPath($upload['field']);
+                // One level more than the name: its $_FILES property.
+                [$base, $path] = self::multipartFieldPath($upload['field'], $nesting - 1);
+                if ($path === null) {
+                    // Like PHP's php_register_variable_ex(), a field nested
+                    // deeper than max_input_nesting_level is dropped with
+                    // what the request registered under its base name.
+                    unset($files[$base], $uploads[$base]);
+                    continue;
+                }
                 foreach ($file as $property => $value) {
                     self::assignPath($files, [$base, $property, ...$path], $value);
                 }
@@ -2407,48 +2437,68 @@ namespace Pam\Internal {
             return [$fields, $files, $uploads, $temporaryUploads];
         }
 
-        /** @return array{string, list<string|null>} base name and nested keys (null appends) */
-        private static function multipartFieldPath(string $name): array
+        /**
+         * The base name and nested keys (null appends) of a field name. The
+         * keys are null when the name nests more than $limit levels: the
+         * scan stops there, so a deep name costs no more than a shallow one.
+         *
+         * @return array{string, list<string|null>|null}
+         */
+        private static function multipartFieldPath(string $name, int $limit): array
         {
             $bracket = strpos($name, '[');
             if ($bracket === false || $bracket === 0 || !str_ends_with($name, ']')) {
-                return [$name, []];
+                return [$name, $limit < 0 ? null : []];
             }
-            preg_match_all('/\[([^\[\]]*)\]/', substr($name, $bracket), $keys);
+            $keys = [];
+            $offset = $bracket;
+            while (preg_match('/\[([^\[\]]*)\]/', $name, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
+                if (count($keys) >= $limit) {
+                    return [substr($name, 0, $bracket), null];
+                }
+                $keys[] = $match[1][0] === '' ? null : $match[1][0];
+                $offset = $match[0][1] + strlen($match[0][0]);
+            }
 
-            return [
-                substr($name, 0, $bracket),
-                array_map(static fn (string $key): ?string => $key === '' ? null : $key, $keys[1]),
-            ];
+            return [substr($name, 0, $bracket), $keys];
+        }
+
+        /** PHP's max_input_nesting_level: the brackets a variable name may nest. */
+        private static function inputNestingLimit(): int
+        {
+            return (int) ini_get('max_input_nesting_level');
         }
 
         /**
+         * Sets $value at $path in $target (a null key appends), in time
+         * linear in the depth of the path.
+         *
          * @param array<array-key, mixed> $target
          * @param list<string|null> $path
          */
         private static function assignPath(array &$target, array $path, mixed $value): void
         {
-            $key = array_shift($path);
-            if ($path === []) {
-                if ($key === null) {
-                    $target[] = $value;
-                } else {
-                    $target[$key] = $value;
+            $node = &$target;
+            $last = array_key_last($path);
+            foreach ($path as $index => $key) {
+                if ($index === $last) {
+                    if ($key === null) {
+                        $node[] = $value;
+                    } else {
+                        $node[$key] = $value;
+                    }
+                    return;
                 }
-                return;
+                if ($key === null) {
+                    $node[] = [];
+                    $key = array_key_last($node);
+                } elseif (!isset($node[$key]) || !is_array($node[$key])) {
+                    $node[$key] = [];
+                }
+                // The branch above made it an array.
+                /** @var array<array-key, mixed> $node */
+                $node = &$node[$key];
             }
-            if ($key === null) {
-                $target[] = [];
-                $key = array_key_last($target);
-            } elseif (!isset($target[$key]) || !is_array($target[$key])) {
-                $target[$key] = [];
-            }
-            $child = $target[$key];
-            if (!is_array($child)) {
-                $child = [];
-            }
-            self::assignPath($child, $path, $value);
-            $target[$key] = $child;
         }
 
         /**

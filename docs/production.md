@@ -522,7 +522,12 @@ modo 0600) enquanto lê o corpo; nada é mantido em memória além de um buffer 
 1 MiB por arquivo em escrita. Valem os limites do PHP: `upload_max_filesize`
 (`UPLOAD_ERR_INI_SIZE`), o campo `MAX_FILE_SIZE` (`UPLOAD_ERR_FORM_SIZE`),
 `max_file_uploads` e `post_max_size` (corpo acima dele chega com `$_POST` e
-`$_FILES` vazios, como no PHP-FPM; o Laravel responde `413`). `php://input` fica
+`$_FILES` vazios, como no PHP-FPM; o Laravel responde `413`). Também valem
+`max_multipart_body_parts` e `max_input_nesting_level`: como no PHP, um campo de
+arquivo cujo nome aninha mais níveis que o limite (contando o nível da
+propriedade em `$_FILES`, então `a` seguido de 63 `[]` é o máximo com o padrão
+64) é descartado, junto com o que o mesmo nome base já tinha. Os mesmos limites
+valem para multipart num `PUT`, num `PATCH` ou em HTTP/2. `php://input` fica
 vazio para multipart. Os arquivos são registrados para `is_uploaded_file()` e
 `move_uploaded_file()` e apagados ao fim da requisição se a aplicação não os
 moveu. Um upload de 1 GB funciona com o `memory_limit` padrão de 128M, desde que

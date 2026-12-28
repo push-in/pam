@@ -2247,6 +2247,121 @@ def answers_http2_limit_and_timeout_errors_like_http1(context):
 
 
 @test
+def multipart_field_nesting_follows_max_input_nesting_level(context):
+    # Board #1406: the runtime built $_FILES and the PSR uploaded files of a
+    # multipart body in PHP with no limit on the nesting of the field name,
+    # in time and memory quadratic in its depth. One 6 KB part named
+    # "a" + "[]" * 3000 exhausted memory_limit and restarted the worker,
+    # failing every request in flight on it. Like PHP, a file field deeper
+    # than max_input_nesting_level (64 by default, counting the level of the
+    # $_FILES property) is dropped with what its base name held; text fields
+    # already followed PHP (treat_data).
+    require_vendor()
+    port = free_port()
+    proc = Proc([lib.BIN, fixture("multipart_nesting.php")], env={"PAM_TEST_PORT": str(port)},
+                log_name="multipart-nesting")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        except OSError:
+            if proc.exited() or time.monotonic() > deadline:
+                raise AssertionError("nesting fixture did not accept connections: %s" % proc.log_tail())
+            time.sleep(0.02)
+
+    boundary = "NestingBoundary"
+
+    def body_of(parts):
+        body = ""
+        for kind, name in parts:
+            if kind == "file":
+                body += ("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s.txt\"\r\n"
+                         "Content-Type: text/plain\r\n\r\nhello\r\n" % (boundary, name, name.split("[")[0]))
+            else:
+                body += "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\nvalue\r\n" % (boundary, name)
+        return body + "--%s--\r\n" % boundary
+
+    def send(method, parts):
+        body = body_of(parts)
+        response = raw_request(port, (
+            "%s /describe HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=%s\r\n"
+            "Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (method, boundary, len(body), body)
+        ))
+        head, _, payload = response.partition(b"\r\n\r\n")
+        ensure(head.startswith(b"HTTP/1.1 200"), "%s %s: %s | %s" % (method, short(body, 80), short(head),
+                                                                     proc.log_tail(2000)))
+        return json.loads(payload)
+
+    def reset():
+        response = raw_request(port, "GET /reset HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        return int(response.partition(b"\r\n\r\n")[2])
+
+    def nested(depth, base="a"):
+        return base + "[]" * depth
+
+    pid = reset()
+    shallow = send("PUT", [("file", "doc")])
+    eq(shallow["files"], {"doc": "doc.txt"}, "a plain file field")
+    baseline = shallow["peak"]
+
+    # The deepest file field PHP keeps: 63 brackets plus the property level.
+    for method in ("POST", "PUT", "PATCH"):
+        kept = send(method, [("file", nested(63))])
+        eq(kept["files"], {"a": "depth 63"}, "%s: 63 levels stay in $_FILES" % method)
+        eq(kept["uploads"], {"a": "depth 63"}, "%s: 63 levels stay in the PSR uploaded files" % method)
+        dropped = send(method, [("file", nested(64)), ("file", "b")])
+        eq(dropped["files"], {"b": "b.txt"}, "%s: 64 levels are dropped from $_FILES" % method)
+        eq(dropped["uploads"], {"b": "b.txt"}, "%s: 64 levels are dropped from the PSR uploaded files" % method)
+
+    # As in PHP, the dropped field takes what its base name held so far.
+    merged = send("PUT", [("file", "a[x]"), ("file", nested(64)), ("file", "a[y]")])
+    eq(merged["files"], {"a": "depth 1"}, "a[y] after the dropped field")
+    eq(merged["uploads"], {"a[y]": "a.txt"}, "only a[y] stays in the PSR uploaded files")
+    common = send("POST", [("file", "a[x][y]"), ("file", "a[x][]"), ("text", "t[x][y]")])
+    eq(common["uploads"], {"a[x][y]": "a.txt", "a[x][0]": "a.txt"}, "common nested names are unchanged")
+    eq(common["post"], {"t": "depth 2"}, "common nested text fields are unchanged")
+
+    # The attack: one small part, deep enough to have exhausted memory_limit.
+    for method in ("POST", "PUT", "PATCH"):
+        for depth in (3000, 10000):
+            reset()
+            result = send(method, [("file", nested(depth)), ("text", nested(depth, "t")), ("file", "doc")])
+            eq(result["files"], {"doc": "doc.txt"}, "%s with %d levels: the deep field is dropped" % (method, depth))
+            eq(result["post"], {}, "%s with %d levels: the deep text field is dropped" % (method, depth))
+            eq(result["pid"], pid, "%s with %d levels: the same worker answers" % (method, depth))
+            ensure(result["peak"] < baseline + 1024 * 1024, "%s with %d levels: peak memory %d bytes, a plain upload %d"
+                   % (method, depth, result["peak"], baseline))
+
+    # A buffered body (PUT, PATCH, HTTP/2) gets the limits the transport
+    # applies to a streamed POST: files beyond max_file_uploads (20) are
+    # skipped, and parsing stops after max_multipart_body_parts (-1: 1000
+    # max_input_vars + 20 max_file_uploads).
+    many = send("PUT", [("file", "f%d" % index) for index in range(25)])
+    eq(sorted(many["files"]), sorted("f%d" % index for index in range(20)), "max_file_uploads")
+    late = send("PUT", [("text", "t%d" % index) for index in range(1020)] + [("file", "late")])
+    eq(late["files"], {}, "a file after max_multipart_body_parts parts")
+    within = send("PUT", [("text", "t%d" % index) for index in range(1019)] + [("file", "last")])
+    eq(within["files"], {"last": "last.txt"}, "a file within max_multipart_body_parts parts")
+
+    # A request in flight on the worker is not failed by the attack.
+    slow = {}
+
+    def run_slow():
+        slow["response"] = raw_request(port, "GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+
+    thread = threading.Thread(target=run_slow)
+    thread.start()
+    time.sleep(0.2)
+    send("PUT", [("file", nested(3000))])
+    thread.join(10)
+    ensure(slow.get("response", b"").startswith(b"HTTP/1.1 200"), "the request in flight: %s" % short(slow.get("response")))
+    eq(reset(), pid, "the worker survived")
+    ensure("exhausted" not in proc.log_tail(20000), "no fatal error: %s" % proc.log_tail(2000))
+
+
+@test
 def psr_responses_never_split_the_response_head(context):
     # Board #637: a PSR-7 implementation that validates nothing (the fixture's
     # LenientResponse) used to get its header names and values written as
