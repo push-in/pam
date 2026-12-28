@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nimbus\Admin;
 
+use Arcano\Database\Injection\Fragment;
 use Arcano\Database\Injection\Parameter;
 use Arcano\Database\Schema\AbstractColumn;
 use Arcano\ORM\Select;
@@ -552,8 +553,14 @@ final class AdminController
      */
     private function search(Select $select, array $columns, string $search): void
     {
-        $operator = $this->arcano->database()->getType() === 'Postgres' ? 'ILIKE' : 'LIKE';
-        $pattern = '%' . addcslashes($search, '%_\\') . '%';
+        $type = $this->arcano->database()->getType();
+        $operator = $type === 'Postgres' ? 'ILIKE' : 'LIKE';
+        // An explicit ESCAPE keeps `%` and `_` literal on every driver: only MySQL and PostgreSQL
+        // default to a backslash, and SQL Server also reads `[` as a wildcard.
+        $pattern = new Fragment(
+            "? ESCAPE '!'",
+            '%' . strtr($search, ['!' => '!!', '%' => '!%', '_' => '!_'] + ($type === 'SQLServer' ? ['[' => '!['] : [])) . '%',
+        );
         $select->where(['@or' => array_map(static fn (string $name): array => [$name => [$operator => $pattern]], $columns)]);
     }
 
