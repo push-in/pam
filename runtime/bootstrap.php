@@ -741,6 +741,8 @@ namespace Pam\Internal {
         private static int $completedDispatches = 0;
 
         private static ?bool $nativeEncoder = null;
+        /** Whether the server sends fastcgi_finish_request()'s response during the call. */
+        private static ?bool $nativeResponseEnd = null;
 
         private static ?bool $nativeReset = null;
         private static ?bool $nativeHeadersSent = null;
@@ -1919,6 +1921,12 @@ namespace Pam\Internal {
             }
             $dispatch->output = '';
             $dispatch->responseState = NativeResponseState::Finished;
+            self::$nativeResponseEnd ??= function_exists('pam_native_response_end');
+            if (self::$nativeResponseEnd && pam_native_response_end($encoded)) {
+                // Sent during this call: the handler goes on in the same step,
+                // without a suspension and a second dispatch step.
+                return true;
+            }
             \Pam\Async\NativeOperation::execute(
                 \Pam\Async\OperationKind::ResponseEnd,
                 ['encoded' => $encoded],

@@ -24,6 +24,8 @@ printf '%s\n' "$out" | grep -qi '^x-finish: yes' || { echo "headers: $out"; exit
 [ "$(printf '%s' "$out" | tail -c 2)" = ok ] || { echo "body: $out"; exit 1; }
 [ "$ms" -lt 500 ] || { echo "HTTP/2 answered after ${ms} ms"; exit 1; }
 wait_log "basic h2 first=true second=false"
+n=$(curl -sS --http2-prior-knowledge "$BASE/suspends")
+[ "$n" = 0 ] || { echo "HTTP/2 /basic suspended the Fiber $n time(s)"; exit 1; }
 body=$(curl -sS --http2-prior-knowledge "$BASE/stream?ms=1&tag=h2s")
 [ "$body" = "chunk;tail" ] || { echo "stream: $body"; exit 1; }
 body=$(curl -sS --http2-prior-knowledge "$BASE/after-wait?ms=1&tag=h2w")

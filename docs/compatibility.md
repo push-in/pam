@@ -91,9 +91,11 @@ não entre no tempo de resposta.
   handler terminar, com o mesmo `requestTimeoutMs`. O corpo (`php://input`), a
   sessão e os arquivos de upload ainda não movidos continuam disponíveis até o
   fim do handler.
-- A entrega da resposta é uma espera, como as do `Pam\Async`: uma requisição
-  que já está pronta no mesmo worker pode rodar antes de o handler continuar.
-  Depois disso, vale a regra de sempre: código bloqueante (`usleep()`, I/O
+- Uma resposta comum sai durante a própria chamada, e o handler continua em
+  seguida, sem suspender. Só o fim de um stream já começado (`flush()`,
+  `writeChunk()`) é uma espera, como as do `Pam\Async`: aí uma requisição que
+  já está pronta no mesmo worker pode rodar antes de o handler continuar.
+  Depois da chamada, vale a regra de sempre: código bloqueante (`usleep()`, I/O
   síncrono) segura o worker, e uma espera do `Pam\Async` o libera. No PHP-FPM, a
   próxima requisição vai para outro processo; no PAM, ela pode rodar no mesmo
   worker, antes, durante as esperas ou depois do trabalho que vem após a

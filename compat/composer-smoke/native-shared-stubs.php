@@ -53,6 +53,9 @@ function pam_native_set_sid(string $value): string {}
 /** Returns what reached the SAPI writer since the last call; $capture sends the next writes to a buffer instead of stdout. */
 function pam_native_sapi_capture(bool $capture): string {}
 
+/** fastcgi_finish_request() of a native handler: sends the encoded response of the request running now; false when nothing was sent. */
+function pam_native_response_end(string $encoded): bool {}
+
 /** While the SAPI output is captured, flush() calls $handler with it and the capture buffer at $capture_level; null clears it. */
 function pam_native_flush_handler(?\Closure $handler, int $capture_level): void {}
 

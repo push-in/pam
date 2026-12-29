@@ -17,6 +17,23 @@ final class FinishLog
     public static array $entries = [];
 }
 
+// fastcgi_finish_request() suspends the request's Fiber (a ResponseEnd
+// operation) only when the server cannot send the response during the call:
+// a started stream. A plain response goes out at once and the handler goes on
+// in the same dispatch step. /suspends reads and resets the count.
+final class ResponseEndSuspensions
+{
+    public static int $count = 0;
+}
+\Pam\Diagnostics\Channel::subscribe(static function (\Pam\Diagnostics\Event $event): void {
+    if (
+        $event->kind === \Pam\Diagnostics\EventKind::FiberSuspend
+        && ($event->context['operationKind'] ?? null) === \Pam\Async\OperationKind::ResponseEnd->value
+    ) {
+        ResponseEndSuspensions::$count++;
+    }
+});
+
 // Outside a request there is nothing to finish.
 FinishLog::$entries[] = 'boot=' . var_export(fastcgi_finish_request(), true);
 
@@ -26,6 +43,10 @@ Server::createNative(static function (Response $response): ?Response {
     $tag = (string) ($_GET['tag'] ?? '');
 
     switch ($path) {
+        case '/suspends':
+            echo ResponseEndSuspensions::$count;
+            ResponseEndSuspensions::$count = 0;
+            return null;
         case '/log':
             echo implode("\n", FinishLog::$entries);
             FinishLog::$entries = [];

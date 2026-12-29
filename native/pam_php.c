@@ -528,6 +528,36 @@ void pam_php_set_cache_purge_handler(pam_cache_purge_handler handler)
     pam_cache_purge_callback = handler;
 }
 
+static pam_response_end_handler pam_response_end_callback = NULL;
+
+void pam_php_set_response_end_handler(pam_response_end_handler handler)
+{
+    pam_response_end_callback = handler;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_response_end, 0, 1, _IS_BOOL, 0)
+    ZEND_ARG_TYPE_INFO(0, encoded, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_response_end(string $encoded): bool
+ * fastcgi_finish_request() of a native HTTP handler: sends the encoded
+ * response of the request whose PHP call runs now, and the request goes on
+ * without its transport. False when the server has no such request or did
+ * not send it (see pam_response_end_handler).
+ */
+static PHP_FUNCTION(pam_native_response_end)
+{
+    zend_string *encoded;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(encoded)
+    ZEND_PARSE_PARAMETERS_END();
+
+    RETURN_BOOL(pam_response_end_callback != NULL
+                && pam_response_end_callback(ZSTR_VAL(encoded), ZSTR_LEN(encoded)) != 0);
+}
+
 static volatile int pam_worker_draining = 0;
 
 void pam_php_set_draining(int draining)
@@ -1064,6 +1094,7 @@ static const zend_function_entry pam_sapi_functions[] = {
     PHP_FE(pam_native_utc_datetime, arginfo_pam_native_utc_datetime)
     PHP_FE(pam_native_ws_outbound, arginfo_pam_native_ws_outbound)
     PHP_FE(pam_native_sapi_capture, arginfo_pam_native_sapi_capture)
+    PHP_FE(pam_native_response_end, arginfo_pam_native_response_end)
     PHP_FE(pam_native_flush_handler, arginfo_pam_native_flush_handler)
     PHP_FE(pam_native_output_park, arginfo_pam_native_output_park)
     PHP_FE(pam_native_output_unpark, arginfo_pam_native_output_unpark)

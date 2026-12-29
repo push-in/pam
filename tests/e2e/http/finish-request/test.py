@@ -71,6 +71,15 @@ def log():
         return body.decode()
 
 
+def suspends():
+    """ResponseEnd suspensions since the last call (see server.php)."""
+    with connect() as sock:
+        sock.sendall(request(sock, "GET", "/suspends"))
+        status, _, body, _ = read_response(sock)
+        expect(status == 200, f"/suspends status {status}")
+        return int(body)
+
+
 def wait_log(expected, seen=(), timeout=10.0):
     """Reads /log until it has held exactly `expected` (a list of entries, in
     any order). A finished handler goes on in the same worker, and other
@@ -118,6 +127,8 @@ with connect() as sock:
     expect(status == 202 and body == b'{"answer":42}' and headers.get("x-object") == "1",
            f"/response-object {status} {headers} {body!r}")
 wait_log(["buffers level-after=1"])
+# A plain response goes out during the call: no suspension, no second dispatch step.
+expect(suspends() == 0, "fastcgi_finish_request() of a plain response must not suspend the Fiber")
 
 # 2. A handler that waits (Fiber) after finishing frees the worker for others.
 with connect() as sock:
@@ -130,6 +141,7 @@ with connect() as sock:
     expect(log() == "", "the other request must run while the finished one waits")
     expect(time.monotonic() - started < 2.0, "the check above ran after the wait ended")
     wait_log(["after-wait t2 resumed"])
+expect(suspends() == 0, "/after-wait: the response must go out during the resumed step")
 
 # 3. A started stream ends at fastcgi_finish_request().
 with connect() as sock:
@@ -140,6 +152,8 @@ with connect() as sock:
     expect(headers.get("transfer-encoding") == "chunked" and body == b"chunk;tail", f"/stream {headers} {body!r}")
     expect(answered < 0.3, f"/stream answered after {answered:.3f}s")
 wait_log(["stream t3 done"])
+# A started stream still ends through the suspension.
+expect(suspends() == 1, "/stream: the end of a started stream goes through one suspension")
 
 # 3b. flush() streamed a first chunk: fastcgi_finish_request() sends the rest
 #     and the final chunk before the handler's work; a flush() afterwards is a no-op.
@@ -159,6 +173,7 @@ with connect() as sock:
     expect(status == 200 and body == b"ok" and headers.get("content-length") == "2"
            and "transfer-encoding" not in headers, f"/finish-then-flush {status} {headers} {body!r}")
 wait_log(["finish-then-flush t3c error=NULL"])
+expect(suspends() == 1, "only /flush-then-finish (a started stream) suspends")
 
 # 4. Pipelined POSTs: the second request reuses the connection's buffer while
 #    the first handler still reads its own body.
@@ -173,6 +188,7 @@ with connect() as sock:
     status, _, body, _ = read_response(sock, rest)
     expect(body == b"got 60000", f"/body 2 {body!r}")
 wait_log([f"body p1 {hashlib.sha1(first).hexdigest()}", f"body p2 {hashlib.sha1(second).hexdigest()}"])
+expect(suspends() == 0, "pipelined /body: no suspension")
 
 # 5. A streamed multipart upload: the file stays until the handler ends.
 content = os.urandom(70000)
