@@ -1562,8 +1562,35 @@ static int send_response_now(const char *id, size_t id_length, const char *encod
     return 1;
 }
 
+/* "\x89PAM\x04": the handler failed after the response started. Its status
+ * and part of its body are out, so the only honest end is an abort: the
+ * transport closes the HTTP/1 connection without the last chunk, or resets
+ * the HTTP/2 or HTTP/3 stream (INTERNAL_ERROR), as for a stream that cannot
+ * go on. PHP logged the error; the worker serves on. */
+static void abort_response(pamc_request *r, char *payload)
+{
+    free(payload);
+    if (r->detached || !r->streaming) {
+        if (r->detached) {
+            finish(r); /* fastcgi_finish_request() already completed it */
+        } else {
+            fail(r, 500, "the request failed"); /* before its first byte went out */
+        }
+        return;
+    }
+    void *transport = r->transport;
+    finish(r);
+    if (transport != NULL) {
+        r->responder->fail(transport, 0, "the response failed after it started");
+    }
+}
+
 static void handle_output(pamc_request *r, char *payload, size_t length)
 {
+    if (length == 5 && memcmp(payload, "\x89PAM\x04", 5) == 0) {
+        abort_response(r, payload);
+        return;
+    }
     if (length >= 5 && memcmp(payload, "\x89PAM\x01", 5) == 0) {
         deliver(r, payload, length, false);
         return;

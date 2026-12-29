@@ -1101,6 +1101,78 @@ def streams_chunks_while_php_blocks_between_them(context):
     )
 
 
+def _read_until_closed(port, path, timeout=10.0):
+    """Sends GET `path` on a fresh connection and reads until the server closes it."""
+    stream = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    stream.settimeout(timeout)
+    received = b""
+    try:
+        stream.sendall(("GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" % path).encode())
+        while True:
+            data = stream.recv(65536)
+            if not data:
+                return received
+            received += data
+    finally:
+        stream.close()
+
+
+@test
+def aborts_a_native_response_that_fails_after_it_started(context):
+    """Once the status and part of the body are out, a failure
+    writes no error body and no final chunk. HTTP/1.1 closes the connection,
+    HTTP/2 resets the stream with INTERNAL_ERROR; the worker serves on."""
+    port = free_port()
+    proc = Proc([lib.BIN, fixture("native_stream_failure.php")], env={"PAM_TEST_PORT": str(port)},
+                log_name="native-stream-failure")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        except OSError:
+            if proc.exited() or time.monotonic() > deadline:
+                raise AssertionError("fixture did not accept connections: %s" % proc.log_tail())
+            time.sleep(0.02)
+
+    for path in ("/chunked-throw", "/flush-error"):
+        # without "Connection: close": only the abort closes this connection
+        received = _read_until_closed(port, path)
+        ensure(received.startswith(b"HTTP/1.1 200"), "%s: %s" % (path, short(received)))
+        ensure(b"transfer-encoding: chunked" in received.lower(), "%s: %s" % (path, short(received)))
+        ensure(b"data: 1" in received, "%s: %s" % (path, short(received)))
+        ensure(b"Internal Server Error" not in received, "%s carries an error body: %s" % (path, short(received)))
+        ensure(not received.endswith(b"0\r\n\r\n"), "%s ended with the final chunk: %s" % (path, short(received)))
+
+    received = _read_until_closed(port, "/length-throw")
+    head, _, body = received.partition(b"\r\n\r\n")
+    ensure(b"content-length: 100" in head.lower(), short(received))
+    eq(body, b"partial", "the body of the aborted content-length response")
+
+    curl = shutil.which("curl")
+    if curl is not None:
+        done = subprocess.run([curl, "--silent", "--show-error", "--http2-prior-knowledge",
+                               "http://127.0.0.1:%d/chunked-throw" % port],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        ensure(done.returncode != 0, "HTTP/2: curl accepted the aborted stream: %r" % done.stdout)
+        ensure(b"INTERNAL_ERROR" in done.stderr, "HTTP/2: %s" % text(done.stderr))
+        ensure(b"Internal Server Error" not in done.stdout, "HTTP/2 carries an error body: %r" % done.stdout)
+        done = subprocess.run([curl, "--silent", "--show-error", "--http2-prior-knowledge",
+                               "--write-out", " %{http_version} %{response_code}", "http://127.0.0.1:%d/ok" % port],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        eq(text(done.stdout), "ok 2 200", "HTTP/2 after the reset")
+
+    # Before the first byte nothing changes: a 500 with the error body.
+    failed = lib.Response(raw_request(port, b"GET /before-throw HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"))
+    eq(failed.status, 500, "a failure before the body")
+    ensure("Internal Server Error" in text(failed.body) and "dropped" not in text(failed.body), text(failed.body))
+
+    ok = lib.Response(raw_request(port, b"GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"))
+    eq((ok.status, text(ok.body)), (200, "ok"), "the worker after the aborts")
+    ensure(proc.log_tail(20000).count("Unhandled request exception") >= 4, proc.log_tail())
+
+
 @test
 def caches_only_explicit_public_anonymous_responses(context):
     server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1"})
