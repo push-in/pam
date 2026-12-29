@@ -876,9 +876,15 @@ namespace Pam\Internal {
                     . 'call it once, from the entrypoint script, before the server starts.',
                 );
             }
-            \Pam\Http\Server::createNative($handler)->listen(
-                options: $maxRequests > 0 ? ['maxRequests' => $maxRequests] : [],
-            );
+            // One request at a time per worker, as under PHP-FPM and FrankenPHP:
+            // a framework's kernel, container and request stack are not safe
+            // for a second request that starts while the first one waits on PAM
+            // (flush(), a Pam\Async call).
+            $listenOptions = ['maxConcurrentRequests' => 1];
+            if ($maxRequests > 0) {
+                $listenOptions['maxRequests'] = $maxRequests;
+            }
+            \Pam\Http\Server::createNative($handler)->listen(options: $listenOptions);
         }
 
         /** @param array<string, mixed> $options */
