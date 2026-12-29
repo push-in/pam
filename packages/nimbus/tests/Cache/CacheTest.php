@@ -7,13 +7,16 @@ namespace Nimbus\Tests\Cache;
 use Nimbus\Cache\Cache;
 use Nimbus\Cache\MemoryStore;
 use Nimbus\Cache\Repository;
+use Nimbus\Cache\SharedTableCacheStore;
 use Nimbus\Cache\Store;
 use Nimbus\Cache\TaggedCache;
 use Nimbus\Cache\TagSet;
+use Nimbus\Runtime\SharedTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
+#[CoversClass(SharedTableCacheStore::class)]
 #[CoversClass(Repository::class)]
 #[CoversClass(TaggedCache::class)]
 #[CoversClass(TagSet::class)]
@@ -30,6 +33,7 @@ final class CacheTest extends TestCase
     public static function stores(): iterable
     {
         yield 'memory' => [static fn (): Store => new MemoryStore()];
+        yield 'shared table' => [static fn (): Store => new SharedTableCacheStore(rows: 64, name: 'cache_' . bin2hex(random_bytes(6)))];
     }
 
     /** @param \Closure(): Store $store */
@@ -117,5 +121,24 @@ final class CacheTest extends TestCase
         self::assertSame(2, Cache::increment('plain'));
         Cache::forget('plain');
         self::assertFalse(Cache::has('plain'));
+    }
+
+    public function testCacheStoreSharedPicksTheSharedTableStore(): void
+    {
+        $previous = getenv('CACHE_STORE');
+        SharedTables::assume(true);
+        try {
+            putenv('CACHE_STORE=shared');
+            Cache::useRepository(null);
+            self::assertInstanceOf(SharedTableCacheStore::class, Cache::repository()->store());
+
+            putenv('CACHE_STORE=redis');
+            Cache::useRepository(null);
+            self::assertInstanceOf(MemoryStore::class, Cache::repository()->store(), 'Other values keep the memory store.');
+        } finally {
+            putenv($previous === false ? 'CACHE_STORE' : 'CACHE_STORE=' . $previous);
+            SharedTables::assume(null);
+            Cache::useRepository(null);
+        }
     }
 }
