@@ -471,10 +471,16 @@ run_request_block() {
             sleep "$(LC_ALL=C awk -v ms="${first[1]}" 'BEGIN { printf "%.3f", ms / 1000 }')"
             ;;
         LOG)
-            # server.log checks: `contains TEXT` (substring) and `matches REGEX` (grep -E, one line)
+            # server.log checks: `contains TEXT` (substring), `matches REGEX` (grep -E, one line)
+            # and `lacks TEXT` (no line has the substring, checked once, without waiting)
             local log="$rdir/../server.log" line i
             for line in "${BLOCK[@]:1}"; do
                 local key=${line%% *} value=${line#* }
+                if [ "$key" = lacks ]; then
+                    ! grep -Fq -- "$value" "$log" \
+                        || http_fail "server.log has '$(grep -Fm1 -- "$value" "$log" | cut -c1-200)'"
+                    continue
+                fi
                 for i in $(seq 1 20); do
                     case $key in
                         contains) grep -Fq -- "$value" "$log" && break ;;

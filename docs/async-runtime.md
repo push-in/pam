@@ -94,6 +94,11 @@ $app->get('/events', static function ($request, $response) {
 Desconexão do cliente cancela a Fiber e executa cleanup. HTTP/1.1 e HTTP/2
 recebem os chunks incrementalmente.
 
+Os cabeçalhos saem com o primeiro chunk, como no PHP-FPM no primeiro flush. O
+que o handler pôs com `header()`, `setcookie()` e `http_response_code()` até
+ali entra na resposta, pela mesma regra da resposta comum; depois do primeiro
+chunk, `headers_sent()` dá `true`, e um `header()` não chega mais ao cliente.
+
 ## Cancelamento por desconexão
 
 Quando o cliente desconecta, o runtime lança `Pam\Http\RequestCancelled` no ponto
@@ -199,7 +204,12 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
 - o contexto padrão de `stream_context_set_default()` (ou alterado pelo
   `stream_context_get_default()`): um `verify_peer` desligado ou um proxy não
   valem para o `file_get_contents()` da requisição seguinte;
-- o callback de `header_register_callback()`;
+- o callback de `header_register_callback()`. Como no FPM, ele roda uma vez por
+  requisição, quando os cabeçalhos da resposta saem, e um `header()` dentro dele
+  entra na resposta. No PAM, eles saem depois do handler (numa resposta em
+  stream, antes do primeiro chunk); um `flush()` no meio não os envia, porque a
+  resposta fica no buffer. O que a requisição registrou vale só para ela, mesmo enquanto ela
+  espera e outras rodam; o que o bootstrap registrou roda em toda requisição;
 - os esquemas de stream que o worker já tinha (os do PHP, como `phar://` e
   `http://`, e os que o bootstrap ou uma requisição anterior registrou): se a
   requisição os removeu com `stream_wrapper_unregister()` ou os trocou, o
