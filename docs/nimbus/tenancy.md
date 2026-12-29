@@ -31,7 +31,7 @@ class Company implements Tenant
 }
 ```
 
-O resolver implementa `Nimbus\Tenancy\TenantResolver` e encontra o tenant na requisição: subdomínio, cabeçalho, claim do token. Devolve `null` quando não encontra:
+O resolver implementa `Nimbus\Tenancy\TenantResolver` e encontra o tenant na requisição; devolve `null` quando não encontra. O pacote traz resolvers prontos. Os que leem uma chave (o subdomínio, o valor do cabeçalho, a do principal) procuram o tenant num `Nimbus\Tenancy\TenantRepository` do app:
 
 ```php
 namespace App\Tenancy;
@@ -39,40 +39,129 @@ namespace App\Tenancy;
 use App\Models\Company;
 use Nimbus\Database\ArcanoManager;
 use Nimbus\Tenancy\Tenant;
-use Nimbus\Tenancy\TenantResolver;
-use Pam\Http\Request;
+use Nimbus\Tenancy\TenantRepository;
 
-final readonly class SubdomainResolver implements TenantResolver
+final readonly class Companies implements TenantRepository
 {
     public function __construct(private ArcanoManager $arcano) {}
 
-    public function resolve(Request $request): ?Tenant
+    public function findByIdentifier(string $identifier): ?Tenant
     {
-        $host = strtolower($request->getHeader('host') ?? '');
-        $subdomain = strstr($host, '.', true);
-        if ($subdomain === false || $subdomain === '') {
-            return null;
-        }
-        return $this->arcano->select(Company::class)->where('subdomain', $subdomain)->fetchOne();
+        return $this->arcano->select(Company::class)->where('subdomain', $identifier)->fetchOne();
     }
 }
 ```
 
-Compare com uma lista fixa de domínios quando o app fica atrás de proxy, e não confie num cabeçalho `x-tenant` vindo do cliente sem checar se o usuário pertence ao tenant.
+### Subdomínio
+
+`SubdomainTenantResolver` pega o rótulo à esquerda de um dos domínios-base configurados:
+
+```php
+use Nimbus\Tenancy\SubdomainTenantResolver;
+
+$resolver = new SubdomainTenantResolver($container->get(Companies::class), ['app.example.com']);
+```
+
+- `acme.app.example.com` (com ou sem porta) procura `acme`;
+- um host fora da lista (`evil.com`, `acme.app.example.com.evil.com`) e o próprio domínio-base não têm tenant: o resolver nunca tira o tenant de um host qualquer;
+- só um rótulo: `a.b.app.example.com` não tem tenant. Para um segundo nível, configure-o como domínio-base (`['app.example.com', 'eu.app.example.com']`); o mais longo vence, então `acme.eu.app.example.com` é `acme`;
+- o rótulo segue as regras de DNS (letras, dígitos e hífen, até 63 caracteres).
+
+Atrás de proxy, o host é o cabeçalho `Host` que o PAM entrega à requisição: configure o proxy para repassar o host do cliente e liste só os domínios do app.
+
+**O subdomínio identifica o tenant, mas não autoriza o usuário.** O cliente manda o `Host` que quiser: com um token ou um cookie de sessão, um usuário de `acme` pode pedir `globex.app.example.com`. Quando os usuários podem pertencer a mais de um tenant (o caso do `ArcanoTenancy::protect()`, que filtra as linhas pelo tenant do escopo), use nas rotas autenticadas o `MemberTenantResolver` (abaixo) ou o `PrincipalTenantResolver`. O subdomínio sem checagem de pertença serve para rotas públicas (cadastro, login, a página da loja) e para apps em que cada usuário só existe num tenant.
+
+### Cabeçalho, com pertença
+
+Um cliente manda o cabeçalho que quiser, então `HeaderTenantResolver` exige a checagem de pertença: sem ela, o resolver não é construído. O tenant do cabeçalho só vale quando `$membership($tenant, $request)` devolve `true`; senão a requisição fica sem tenant, e o `ResolveTenantMiddleware` responde `404`:
+
+```php
+use Nimbus\Auth\Gate;
+use Nimbus\Tenancy\HeaderTenantResolver;
+use Nimbus\Tenancy\Tenant;
+use Pam\Http\Request;
+
+$resolver = new HeaderTenantResolver(
+    $container->get(Companies::class),
+    static function (Tenant $tenant, Request $request) use ($container, $memberships): bool {
+        $user = $container->get(Gate::class)->principal();
+        return $user !== null && $memberships->isMember($user->identifier(), $tenant->identifier());
+    },
+    header: 'X-Tenant', // o padrão
+);
+```
+
+Registre o middleware de autenticação antes do de tenant, para a checagem enxergar o usuário. Valores vazios, maiores que 255 caracteres ou repetidos (dois cabeçalhos `X-Tenant`) não chegam ao repositório.
+
+### Usuário autenticado
+
+`PrincipalTenantResolver` usa o principal que a autenticação pôs no escopo da requisição. A função recebe o `Principal` e devolve a chave do tenant dele, por exemplo uma coluna do usuário:
+
+```php
+use Nimbus\Auth\Principal;
+use Nimbus\Tenancy\PrincipalTenantResolver;
+
+$resolver = new PrincipalTenantResolver(
+    $container->get(Companies::class),
+    $container,
+    static fn (Principal $principal): ?string => $users->companyOf($principal->identifier()),
+);
+```
+
+Sem principal, ou com `null`, a requisição fica sem tenant. O token do Nimbus (`TokenPrincipal`) carrega o `sub`, as abilities e o `jti`, e não outras claims do JWT; a chave do tenant vem do que o app guarda para o usuário.
+
+### Pertença sobre outro resolver
+
+`MemberTenantResolver` aplica a mesma checagem de pertença ao tenant que outro resolver encontrou: sem `true`, a requisição fica sem tenant, e o `ResolveTenantMiddleware` responde `404`. Numa rota autenticada, embrulhe o subdomínio nele:
+
+```php
+use Nimbus\Auth\Gate;
+use Nimbus\Tenancy\MemberTenantResolver;
+use Nimbus\Tenancy\Tenant;
+use Pam\Http\Request;
+
+$isMember = static function (Tenant $tenant, Request $request) use ($container, $memberships): bool {
+    $user = $container->get(Gate::class)->principal();
+    return $user !== null && $memberships->isMember($user->identifier(), $tenant->identifier());
+};
+
+$resolver = new MemberTenantResolver($subdomain, $isMember);
+```
+
+Como no cabeçalho, registre o middleware de autenticação antes do de tenant.
+
+### Vários resolvers
+
+`ChainTenantResolver` pergunta a cada um, na ordem, e o primeiro tenant encontrado vence. Numa rota autenticada, embrulhe a cadeia inteira no `MemberTenantResolver`: quando a pertença do cabeçalho falha, a cadeia passa ao subdomínio, e sem o decorador bastaria mandar o `Host` do tenant alvo:
+
+```php
+use Nimbus\Tenancy\ChainTenantResolver;
+use Nimbus\Tenancy\HeaderTenantResolver;
+use Nimbus\Tenancy\MemberTenantResolver;
+
+$header = new HeaderTenantResolver($companies, $isMember);
+$resolver = new MemberTenantResolver(new ChainTenantResolver($header, $subdomain), $isMember);
+```
+
+Não monte `new ChainTenantResolver($header, $subdomain)` sem o decorador numa rota autenticada.
+
+Um resolver próprio continua possível: implemente `TenantResolver::resolve(Request $request): ?Tenant`.
 
 ## Resolver por requisição
 
 `Nimbus\Middleware\ResolveTenantMiddleware` chama o resolver e registra o tenant no escopo da requisição, como `Tenant` e como `TenantContext`:
 
 ```php
-use App\Tenancy\SubdomainResolver;
+use App\Tenancy\Companies;
 use Nimbus\Middleware\ResolveTenantMiddleware;
+use Nimbus\Tenancy\SubdomainTenantResolver;
 
 $container = $app->container();
-$app->middleware(new ResolveTenantMiddleware($container->get(SubdomainResolver::class), $container));
+$resolver = new SubdomainTenantResolver($container->get(Companies::class), ['app.example.com']);
+$app->middleware(new ResolveTenantMiddleware($resolver, $container));
 ```
 
-Sem tenant, responde `404` em problem+json (`Tenant was not found.`). Com `required: false`, a requisição segue sem tenant, o que serve para rotas públicas como cadastro e login:
+Sem tenant, responde `404` em problem+json (`Tenant was not found.`). O exemplo usa só o subdomínio: numa rota autenticada com usuários em mais de um tenant, passe o `MemberTenantResolver` no lugar. Com `required: false`, a requisição segue sem tenant, o que serve para rotas públicas como cadastro e login:
 
 ```php
 $public = $app->prefix('api/public')
@@ -196,7 +285,7 @@ O papel do próprio tenant (`Company` acima) não deve ser protegido: o resolver
 Num teste de feature, mande o que o resolver lê, por exemplo o cabeçalho `host`:
 
 ```php
-$this->withHeader('host', 'acme.example.com')
+$this->withHeader('host', 'acme.app.example.com')
     ->getJson('/api/orders')
     ->assertOk();
 ```
