@@ -55,6 +55,22 @@ static const pamc_boot_plan *boot_plan;
 static char *boot_config_json; /* post-boot: the server configuration */
 static size_t boot_config_length;
 
+uint64_t pamc_cluster_stagger_requests(uint64_t limit, uint64_t id, uint64_t workers)
+{
+    if (workers <= 1) {
+        return limit;
+    }
+    uint64_t spread = limit / 4;
+    uint64_t position = (id - 1) % workers;
+    uint64_t product;
+    if (__builtin_mul_overflow(spread, position, &product)) {
+        product = UINT64_MAX;
+    }
+    uint64_t offset = product / (workers - 1);
+    uint64_t lowered = limit > offset ? limit - offset : 0;
+    return lowered > 0 ? lowered : 1;
+}
+
 uint64_t pamc_cluster_monotonic_ms(void)
 {
     struct timespec now;
@@ -1160,6 +1176,14 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
     config.workers = 0;
     if (spec->task) {
         apply_task_role(&config);
+    }
+    /* maxRequests of the application (pam_handle_requests()): the lower of it
+     * and --max-requests recycles this worker, staggered the same way. */
+    if (config.max_requests > 0) {
+        uint64_t own = pamc_cluster_stagger_requests(config.max_requests, spec->id, pamc_worker_count);
+        if (max_requests == 0 || own < max_requests) {
+            max_requests = own;
+        }
     }
     pamc_control_worker_listen(spec, &config);
     pamc_hook_configure(json, length, &config);

@@ -531,6 +531,9 @@ static void serve_with_standard_descriptors(void)
 
 static int run_script(const char *script, char **arguments, int argument_count)
 {
+    /* PAM_WORKER=1 names a pam start worker; a script a worker runs (`pam
+     * bin/console` from a request) is not one. */
+    unsetenv("PAM_WORKER");
     pamc_runtime_options options = {
         .script = script,
         .arguments = arguments,
