@@ -3,6 +3,7 @@ PAM / INIT  Scaffold a production-ready Pam project.
 
 USAGE
   pam init [directory] [options]
+  pam new [directory] [options]   (alias of init)
 
 OPTIONS
   --template PRESET               raw, api, web, laravel, desktop, native, native-ui, or product
