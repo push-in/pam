@@ -531,9 +531,6 @@ static void serve_with_standard_descriptors(void)
 
 static int run_script(const char *script, char **arguments, int argument_count)
 {
-    /* PAM_WORKER=1 names a pam start worker; a script a worker runs (`pam
-     * bin/console` from a request) is not one. */
-    unsetenv("PAM_WORKER");
     pamc_runtime_options options = {
         .script = script,
         .arguments = arguments,
@@ -1006,6 +1003,10 @@ int main(int argc, char **argv)
 #ifdef __APPLE__
     pamc_compat_startup(argv);
 #endif
+    /* PAM_WORKER=1 names a pam start worker, and pam start sets it again: a
+     * command a worker runs (`pam bin/console`, `pam -r`, `pam composer`) is
+     * not one, and keeps the embed or cli SAPI. */
+    unsetenv("PAM_WORKER");
     int index = 1;
     const char *format = getenv("PAM_ERROR_FORMAT");
     pamc_json_errors = format != NULL && strcmp(format, "json") == 0;

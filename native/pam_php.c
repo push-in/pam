@@ -2061,13 +2061,20 @@ int pam_php_init(int argc, char **argv)
      * Embed does not normally expose PHP_BINARY and identifies as a web SAPI.
      * Composer deliberately rejects PHAR execution in that mode, while Laravel
      * package providers use CLI identity to register Artisan commands. Pam opts
-     * into CLI identity only for explicit CLI processes; HTTP applications
-     * continue to report the truthful `embed` SAPI.
+     * into CLI identity only for explicit CLI processes. A pam start worker
+     * (PAM_WORKER=1) is a web server SAPI of its own, `pam`, as FrankenPHP is
+     * `frankenphp`: frameworks treat `embed` like `cli` and never flush() a
+     * streamed response there (Symfony's EventStreamResponse). Scripts
+     * keep the `embed` SAPI.
      */
     php_embed_module.executable_location = argc > 0 ? argv[0] : NULL;
+    const char *worker = getenv("PAM_WORKER");
     if (getenv("PAM_COMPOSER_MODE") != NULL || getenv("PAM_CLI_MODE") != NULL) {
         php_embed_module.name = "cli";
         php_embed_module.pretty_name = "Pam CLI";
+    } else if (worker != NULL && strcmp(worker, "1") == 0) {
+        php_embed_module.name = "pam";
+        php_embed_module.pretty_name = "PAM";
     } else {
         php_embed_module.name = "embed";
         php_embed_module.pretty_name = "PHP Embedded Library";

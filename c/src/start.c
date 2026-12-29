@@ -2734,8 +2734,8 @@ int pamc_start_main(int argc, char **argv)
     /* PAM_COMPOSER_MODE gives CLI identity to Composer and to what its
      * scripts run with PHP_BINARY (`@php x.php` is this binary as PHP).
      * A server started from a Composer script serves HTTP: drop the marker
-     * before any worker boots, so the workers report the embed SAPI and the
-     * processes they start do not inherit it. */
+     * before any worker boots, so the workers report the pam SAPI
+     * and the processes they start do not inherit it. */
     unsetenv("PAM_COMPOSER_MODE");
     const char *script_argument;
     if (!parse_options(argc, argv, &opts, &script_argument)) {
