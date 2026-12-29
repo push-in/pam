@@ -10,11 +10,13 @@ use Nimbus\Cache\Lock;
 use Nimbus\Cache\LockTimeoutException;
 use Nimbus\Cache\MemoryStore;
 use Nimbus\Cache\Repository;
+use Nimbus\Cache\SharedTableCacheStore;
 use Nimbus\Scheduling\CacheSchedulerLock;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
+#[CoversClass(SharedTableCacheStore::class)]
 #[CoversClass(Lock::class)]
 #[CoversClass(CacheLock::class)]
 #[CoversClass(CacheSchedulerLock::class)]
@@ -29,6 +31,7 @@ final class CacheLockTest extends TestCase
     public static function repositories(): iterable
     {
         yield 'memory' => [new Repository(new MemoryStore())];
+        yield 'shared table' => [new Repository(new SharedTableCacheStore(rows: 64, name: 'locks_' . bin2hex(random_bytes(6))))];
     }
 
     #[DataProvider('repositories')]
