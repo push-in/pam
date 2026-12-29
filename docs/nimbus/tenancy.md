@@ -280,6 +280,95 @@ Outra saída é carregar a entidade pelo repositório (`$arcano->repository(Orde
 
 O papel do próprio tenant (`Company` acima) não deve ser protegido: o resolver precisa consultá-lo antes de existir um tenant.
 
+## Jobs do tenant
+
+Um job despachado durante uma requisição de tenant pode rodar no tenant dela sem levar o identificador no payload. O `TenantJobDispatcher` embrulha o job num `TenantJob` com o tenant do `TenantContext`, e o `TenantJobHandler` roda o job dentro do `ArcanoTenancy::run()` desse tenant:
+
+```php
+use Nimbus\Database\ArcanoDatabaseProvider;
+use Nimbus\Database\ArcanoManager;
+use Nimbus\Jobs\DatabaseJobQueue;
+use Nimbus\Jobs\InvokableJobHandler;
+use Nimbus\Jobs\JobCodec;
+use Nimbus\Jobs\JobDispatcher;
+use Nimbus\Jobs\JobWorker;
+use Nimbus\Tenancy\TenantJob;
+use Nimbus\Tenancy\TenantJobDispatcher;
+use Nimbus\Tenancy\TenantJobHandler;
+
+$container = $app->container();
+$arcano = $container->get(ArcanoManager::class);
+$codec = new JobCodec([SendInvoice::class, TenantJob::class]);
+$queue = new DatabaseJobQueue($container->get(ArcanoDatabaseProvider::class), $codec);
+
+// O que o app despacha passa pelo decorator.
+$container->instance(JobDispatcher::class, new TenantJobDispatcher($queue, $container, $codec));
+
+// O worker lê a fila direto e roda cada job no tenant dele. O 2º argumento busca o
+// tenant pelo identifier() (aqui, o id), não pela chave dos resolvers (o subdomínio).
+$app->background()->queue(new JobWorker($queue, new TenantJobHandler(
+    new InvokableJobHandler($container),
+    static fn (string $id): ?Company => $arcano->repository(Company::class)->findByPK((int) $id),
+    $arcano,
+    $codec,
+)));
+```
+
+```php
+public function store(Request $request, Response $response, JobDispatcher $jobs): Response
+{
+    // ...
+    $jobs->dispatch(new SendInvoice($invoice->id));   // roda no tenant desta requisição
+}
+```
+
+Dentro do `handle()` do job, os papéis protegidos já consultam e gravam no tenant certo, e `Tenant` e `TenantContext` vêm do container.
+
+- O dispatcher grava o `identifier()` do tenant, e o handler busca o tenant de novo por ele na hora de rodar. Por isso o 2º argumento do `TenantJobHandler` busca pelo `identifier()`: um `TenantRepository` só serve quando a chave que os resolvers leem é o próprio `identifier()`. Quando os resolvers buscam outra chave (o subdomínio, o valor de um cabeçalho), passe uma função que carrega o tenant pelo `identifier()`, como no exemplo.
+- Se o tenant foi apagado entre o despacho e a execução, ou se a busca devolveu um tenant com outro `identifier()` (o repositório dos resolvers no lugar da busca pelo `identifier()`), o job falha com `TenantNotFoundException` antes de rodar qualquer coisa, tenta de novo pela `RetryPolicy` e termina nos jobs falhos. Um job do tenant nunca roda sem ele nem em outro tenant.
+- O `identifier()` precisa ser estável e nunca reaproveitado, como uma chave primária: os jobs pendentes e o cache do tenant ficam presos a ele. Um tenant novo que recebesse o identificador de um apagado herdaria os jobs pendentes e o cache do antigo enquanto o TTL não vencesse.
+- Um job despachado fora de tenant (comando, agendador, outro job fora de `run()`) segue como antes, sem embrulho. O `Schedule` despacha direto na fila e não passa pelo decorator.
+- Para despachar para um tenant escolhido, embrulhe você mesmo: `$jobs->dispatch(TenantJob::wrap($company->identifier(), new SendReport(1), $codec))`. O decorator não embrulha um `TenantJob` de novo.
+- Numa fila persistente (banco, Redis), registre no `JobCodec` o `TenantJob` e cada job que ele leva (o `SendInvoice` do exemplo implementa `Nimbus\Jobs\SerializableJob`; o codec recusa outra classe), e passe o mesmo codec ao decorator e ao handler. O job vai como envelope do codec dentro do payload do `TenantJob`, então o limite de 64 KiB vale para o conjunto, e o payload do job perde dois níveis do limite de profundidade. O [painel de filas](painel-filas.md) mostra esses jobs como `nimbus.tenant-job`.
+- Sem Arcano, passe o container no lugar do `ArcanoManager`: o handler abre um escopo com `Tenant` e `TenantContext` e o fecha no fim, inclusive com exceção.
+- Nos task workers, vale a mesma versão mínima do `run()` (`pushinbr/nimbus` 0.8.22).
+
+## Cache do tenant
+
+O `TenantCache` é um `Repository` cujas chaves ficam no namespace do tenant atual (`tenant:<identifier()>:<versão>:`). Com ele, `put('settings')` no tenant A e `get('settings')` no tenant B não se cruzam. O isolamento vale também para tags, locks, contadores e `incrementWindow()`:
+
+```php
+use Nimbus\Cache\Cache;
+use Nimbus\Cache\Repository;
+use Nimbus\Redis\RedisCacheStore;
+use Nimbus\Redis\RedisPool;
+use Nimbus\Tenancy\TenantCache;
+
+$store = new RedisCacheStore(RedisPool::fromEnvironment());
+$central = new Repository($store);
+
+$app->container()->instance(Repository::class, $central);                                  // rate limit, código fora de tenant
+$app->container()->instance(TenantCache::class, new TenantCache($store, $app->container())); // serviços do tenant
+Cache::useRepository($central);
+```
+
+```php
+final readonly class CompanySettings
+{
+    public function __construct(private TenantCache $cache, private SettingsRepository $settings) {}
+
+    public function all(): array
+    {
+        return $this->cache->remember('settings', 600, fn (): array => $this->settings->load());
+    }
+}
+```
+
+- Sem `TenantContext`, toda operação do `TenantCache` lança `LogicException`. Por isso ele fica **ao lado** do `Repository` central, e não no lugar dele: o `RateLimiter` usa o `Repository` do container, e o throttle do login roda antes de existir tenant. Para usar o store por tenant em outra composição, o `TenantCacheStore` é o decorator de `Store` por baixo do `TenantCache`.
+- `flush()` no `TenantCache` apaga só o tenant atual. Ele troca a versão do tenant, como o flush de uma tag: as chaves antigas nunca mais são lidas e vencem pelo TTL. No Redis, uma chave sem TTL de antes do flush fica ocupando memória até ser removida, então prefira TTL. Os locks ficam fora da versão: um flush não solta um lock que alguém está segurando.
+- A versão é lida uma vez por `TenantContext`, ou seja, uma vez por requisição ou por `run()`. Um flush feito por outro worker vale a partir da próxima requisição.
+- O identificador entra codificado (`rawurlencode`) no prefixo. Não grave no `Repository` central chaves que comecem com `tenant:`.
+
 ## Testes
 
 Num teste de feature, mande o que o resolver lê, por exemplo o cabeçalho `host`:

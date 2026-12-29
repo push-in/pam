@@ -80,6 +80,53 @@ is not protected either: add `WHERE tenant_id = ?` yourself.
 The `exists` and `unique` validation rules query the table without the tenant
 scope: add the tenant column with `Rule::exists('orders', 'id')->where('tenant_id', ...)`.
 
+Jobs dispatched inside a tenant can run in it: dispatch through `TenantJobDispatcher`,
+which wraps the job in a `TenantJob` of the current tenant, and run the queue with
+`TenantJobHandler`, which finds the tenant again by the `identifier()` the dispatcher
+recorded and runs the job inside `ArcanoTenancy::run()`. Its second argument finds a
+tenant by `identifier()`: pass the resolvers' `TenantRepository` only when the key they
+look up is that identifier, and a callable otherwise (below, the resolvers look up the
+subdomain and `identifier()` is the id). A tenant deleted before the job runs, or a lookup
+that returns a tenant with another identifier, fails the job with
+`TenantNotFoundException`; jobs dispatched outside a tenant are not wrapped. Keep
+`identifier()` stable and never reuse it: pending jobs and the tenant cache are bound to
+it. With a persistent queue, register `TenantJob` and the jobs it carries in the
+`JobCodec`:
+
+```php
+use App\Jobs\SendInvoice;
+use App\Models\Company;
+use Nimbus\Jobs\InvokableJobHandler;
+use Nimbus\Jobs\JobCodec;
+use Nimbus\Jobs\JobDispatcher;
+use Nimbus\Jobs\JobWorker;
+use Nimbus\Tenancy\TenantJob;
+use Nimbus\Tenancy\TenantJobDispatcher;
+use Nimbus\Tenancy\TenantJobHandler;
+
+$codec = new JobCodec([SendInvoice::class, TenantJob::class]);
+$app->container()->instance(JobDispatcher::class, new TenantJobDispatcher($queue, $app->container(), $codec));
+$worker = new JobWorker($queue, new TenantJobHandler(
+    new InvokableJobHandler($app->container()),
+    static fn (string $id): ?Company => $arcano->repository(Company::class)->findByPK((int) $id),
+    $arcano,
+    $codec,
+));
+```
+
+`TenantCache` is a cache `Repository` whose keys, tags, locks and counters belong to the
+current tenant; its `flush()` clears only that tenant. Bind it next to the central
+`Repository`, not instead of it: the rate limiter uses the `Repository` binding before any
+tenant is resolved, and `TenantCache` throws without a `TenantContext`:
+
+```php
+use Nimbus\Cache\Repository;
+use Nimbus\Tenancy\TenantCache;
+
+$app->container()->instance(Repository::class, new Repository($store));
+$app->container()->instance(TenantCache::class, new TenantCache($store, $app->container()));
+```
+
 Documentation: [docs/nimbus/tenancy.md](https://github.com/push-in/pam/blob/main/docs/nimbus/tenancy.md).
 
 ## Development
