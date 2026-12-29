@@ -2250,10 +2250,13 @@ class MultipartFixture:
 
     boundary = "NestingBoundary"
 
-    def __init__(self, context, log_name):
+    def __init__(self, context, log_name, ini=(), env=None):
         require_vendor()
         self.port = free_port()
-        self.proc = Proc([lib.BIN, fixture("multipart_nesting.php")], env={"PAM_TEST_PORT": str(self.port)},
+        argv = [lib.BIN]
+        for setting in ini:
+            argv += ["-d", setting]
+        self.proc = Proc(argv + [fixture("multipart_nesting.php")], env=dict(env or {}, PAM_TEST_PORT=str(self.port)),
                          log_name=log_name)
         context.defer(self.proc.cleanup)
         deadline = time.monotonic() + 15
@@ -2455,10 +2458,61 @@ def multipart_file_base_names_are_registered_like_php(context):
            "%s: a file part without Content-Type" % method)
         typed = send(method, [("file", "t", "t.png", "image/png")])
         eq(typed["meta"]["t"]["type"], "image/png", "%s: the part's Content-Type" % method)
-    # Only the transport applies MAX_FILE_SIZE; the failed upload has no type.
-    limited = send("POST", [("text", "MAX_FILE_SIZE", "2"), ("file", "big")])
-    eq(limited["meta"]["big"], {"name": "big.txt", "type": "", "error": 2, "size": 0, "tmp_name": ""},
-       "POST: a file over MAX_FILE_SIZE")
+
+
+@test
+def multipart_file_limits_and_types_apply_to_buffered_bodies(context):
+    # Only the transport, which streams a POST, applied
+    # upload_max_filesize (UPLOAD_ERR_INI_SIZE) and the MAX_FILE_SIZE field
+    # (UPLOAD_ERR_FORM_SIZE); a buffered body (PUT, PATCH, HTTP/2) stored
+    # the file. PHP registers the part's Content-Type up to the
+    # first ";" with only its leading spaces dropped ("text/plain" for
+    # "text/plain; charset=utf-8", "image/png  " for "   image/png  "), and
+    # both paths kept the parameters or trimmed the end. Expected values come
+    # from php -S (PHP 8.5.4) with the same bodies sent by POST; every file
+    # part holds "hello" (5 bytes). PHP checks both limits as the file grows,
+    # in 5 KiB reads, so with MAX_FILE_SIZE below upload_max_filesize the
+    # error of a file over both depends on where a read ends; PAM, like the
+    # transport always did, reports the smaller limit's error, so that case
+    # is not compared here.
+    uploads = temporary_path("multipart-limits-tmp")
+    os.mkdir(uploads)
+    context.defer(lambda: remove(uploads))
+    multipart = MultipartFixture(context, "multipart-limits", ini=["upload_max_filesize=4"], env={"TMPDIR": uploads})
+    send = multipart.send
+    refused = {"name": "big.txt", "type": "", "size": 0, "tmp_name": ""}
+    for method in ("POST", "PUT", "PATCH"):
+        over_ini = send(method, [("file", "big")])
+        eq(over_ini["meta"]["big"], dict(refused, error=1), "%s: a file over upload_max_filesize" % method)
+        eq(send(method, [("text", "MAX_FILE_SIZE", "10"), ("file", "big")])["meta"]["big"], dict(refused, error=1),
+           "%s: upload_max_filesize below MAX_FILE_SIZE" % method)
+        after = send(method, [("file", "big"), ("text", "MAX_FILE_SIZE", "2")])
+        eq(after["meta"]["big"]["error"], 1, "%s: MAX_FILE_SIZE only limits the files after it" % method)
+        eq(os.listdir(uploads), [], "%s: no temporary file is left for a refused upload" % method)
+
+    within = MultipartFixture(context, "multipart-limits-within", env={"TMPDIR": uploads})
+    for method in ("POST", "PUT", "PATCH"):
+        over_form = within.send(method, [("text", "MAX_FILE_SIZE", "2"), ("file", "big")])
+        eq(over_form["meta"]["big"], dict(refused, error=2), "%s: a file over MAX_FILE_SIZE" % method)
+        eq(over_form["post"], {"MAX_FILE_SIZE": "2"}, "%s: MAX_FILE_SIZE stays in $_POST" % method)
+        eq(os.listdir(uploads), [], "%s: no temporary file is left for a file over MAX_FILE_SIZE" % method)
+    for method in ("POST", "PUT", "PATCH"):
+        kept = within.send(method, [("text", "MAX_FILE_SIZE", " 5 "), ("file", "fits")])
+        eq(kept["meta"]["fits"], {"name": "fits.txt", "type": "text/plain", "error": 0, "size": 5, "tmp_name": "set"},
+           "%s: a file within both limits" % method)
+        # PHP reads the field with strcasecmp() and strtoll().
+        for name, value, error in (("MAX_FILE_SIZE", "0", 0), ("MAX_FILE_SIZE", "2x", 2), ("MAX_FILE_SIZE", "\t 4", 2),
+                                   ("MAX_FILE_SIZE", "-1", 2), ("MAX_FILE_SIZE", "x2", 0), ("max_file_size", "2", 2),
+                                   ("MAX_FILE_SIZE", "99999999999999999999", 0)):
+            result = within.send(method, [("text", name, value), ("file", "f")])
+            eq(result["meta"]["f"]["error"], error, "%s: %s=%r" % (method, name, value))
+        reset = within.send(method, [("text", "MAX_FILE_SIZE", "2"), ("text", "MAX_FILE_SIZE", "0"), ("file", "f")])
+        eq(reset["meta"]["f"]["error"], 0, "%s: the last MAX_FILE_SIZE before the file counts" % method)
+        for media_type, registered in (("text/plain; charset=utf-8", "text/plain"), ("   image/png  ", "image/png  "),
+                                       ("", ""), ("image/png;", "image/png"), (";q=1", "")):
+            typed = within.send(method, [("file", "t", "t.bin", media_type)])
+            eq((typed["meta"]["t"]["type"], typed["types"]["t"]), (registered, registered),
+               "%s: Content-Type %r in $_FILES and getClientMediaType()" % (method, media_type))
 
 
 @test

@@ -535,8 +535,11 @@ por aninhamento, conta em `max_file_uploads`. Como em `$_POST`, o nome base do
 campo de arquivo perde os espaços do começo e troca `.` e espaço por `_`
 (`user.avatar` fica em `$_FILES['user_avatar']`). Um campo de arquivo deixado
 vazio (`filename=""`) entra com `UPLOAD_ERR_NO_FILE` e `type` vazio, sem contar
-em `max_file_uploads`. Os mesmos limites
-valem para multipart num `PUT`, num `PATCH` ou em HTTP/2. `php://input` fica
+em `max_file_uploads`. O `type` de cada arquivo é o `Content-Type` da parte
+até o primeiro `;` (`text/plain; charset=utf-8` fica `text/plain`), como no
+PHP. O campo `MAX_FILE_SIZE` vale para os arquivos enviados depois dele e é lido
+como no PHP: o nome em qualquer caixa e só os dígitos do começo (`2x` é 2). Os
+mesmos limites valem para multipart num `PUT`, num `PATCH` ou em HTTP/2. `php://input` fica
 vazio para multipart. Os arquivos são registrados para `is_uploaded_file()` e
 `move_uploaded_file()` e apagados ao fim da requisição se a aplicação não os
 moveu. Um upload de 1 GB funciona com o `memory_limit` padrão de 128M, desde que
