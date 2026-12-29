@@ -29,7 +29,7 @@ use Pam\Shared\Table;
  * after the entry's generation (a random number written with every value), and the winner
  * checks that generation again before writing. `CacheLock` takes locks through it.
  */
-final class SharedTableCacheStore implements Store
+final class SharedTableCacheStore implements Store, WindowCounter
 {
     public const string DEFAULT_TABLE = 'nimbus_cache';
 
@@ -180,12 +180,25 @@ final class SharedTableCacheStore implements Store
      */
     public function increment(string $key, int $by = 1): int
     {
+        return $this->count($key, $by, 0.0);
+    }
+
+    public function incrementWindow(string $key, int $by, int $seconds): int
+    {
+        if ($seconds < 1) {
+            throw new \InvalidArgumentException('A counter window must last at least one second.');
+        }
+        return $this->count($key, $by, $this->now() + $seconds);
+    }
+
+    private function count(string $key, int $by, float $expiresAt): int
+    {
         $entryKey = self::entryKey($key);
         $deadline = null;
         for ($attempt = 0; ; ++$attempt) {
             $row = $this->row($entryKey);
             if ($row === null || $row['kind'] === self::EMPTY || ($row['kind'] === self::INTEGER && $this->live($row))) {
-                $value = $this->addToCounter($entryKey, $row === null || $row['kind'] === self::EMPTY, $by);
+                $value = $this->addToCounter($entryKey, $row === null || $row['kind'] === self::EMPTY, $by, $expiresAt);
                 if ($value !== null) {
                     return $value;
                 }
@@ -317,9 +330,9 @@ final class SharedTableCacheStore implements Store
      * write keeps the `number` other workers may be adding to at the same moment, and an add()
      * that has not written yet then finds a live key.
      */
-    private function addToCounter(string $entryKey, bool $new, int $by): ?int
+    private function addToCounter(string $entryKey, bool $new, int $by, float $expiresAt): ?int
     {
-        if ($new && !$this->markCounter($entryKey)) {
+        if ($new && !$this->markCounter($entryKey, $expiresAt)) {
             return null;
         }
         $value = $this->table->incr($entryKey, 'number', $by);
@@ -328,17 +341,17 @@ final class SharedTableCacheStore implements Store
         }
         // A forget() between the mark and the increment lets the increment create the row anew.
         if ($value === $by && ($this->row($entryKey)['kind'] ?? null) === self::EMPTY) {
-            $this->markCounter($entryKey);
+            $this->markCounter($entryKey, $expiresAt);
         }
         return $value;
     }
 
-    private function markCounter(string $entryKey): bool
+    private function markCounter(string $entryKey, float $expiresAt): bool
     {
         return $this->write($entryKey, [
             'kind' => self::INTEGER,
             'generation' => random_int(1, PHP_INT_MAX),
-            'expires_at' => 0.0,
+            'expires_at' => $expiresAt,
             'written_at' => $this->now(),
         ]);
     }

@@ -6558,7 +6558,8 @@
             "abstract": false,
             "parent": null,
             "interfaces": [
-                "Nimbus\\Cache\\Store"
+                "Nimbus\\Cache\\Store",
+                "Nimbus\\Cache\\WindowCounter"
             ],
             "constants": {
                 "DEFAULT_TABLE": "nimbus_cache"
@@ -6749,6 +6750,42 @@
                             "optional": true,
                             "default": 1,
                             "hasDefault": true
+                        }
+                    ]
+                },
+                "incrementWindow": {
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "returnsReference": false,
+                    "return": "int",
+                    "parameters": [
+                        {
+                            "name": "key",
+                            "type": "string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "by",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
+                        },
+                        {
+                            "name": "seconds",
+                            "type": "int",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "hasDefault": false
                         }
                     ]
                 },

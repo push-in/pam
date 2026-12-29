@@ -282,6 +282,26 @@ final class SharedTableCacheStoreTest extends TestCase
         self::assertSame(1, $second->incrementWindow('login:ip', 1, 60));
     }
 
+    public function testConcurrentWindowsOfANewKeyKeepEveryCount(): void
+    {
+        [$table, $claims] = self::tables(16);
+        $other = new Repository($this->store($table, $claims));
+        $counted = [];
+        // The second worker opens the window and counts twice right before the first one writes.
+        $racing = new RacingTable($table, static function () use ($other, &$counted): void {
+            $counted = [$other->incrementWindow('login:ip', 1, 60), $other->incrementWindow('login:ip', 1, 60)];
+        }, 'set');
+        $first = new Repository(new SharedTableCacheStore($racing, 16, claims: $claims, clock: fn (): float => $this->now));
+
+        self::assertSame(3, $first->incrementWindow('login:ip', 1, 60), 'No write replaces what the other worker counted.');
+        self::assertSame([1, 2], $counted);
+        self::assertSame(3, $other->get('login:ip'));
+        $this->now += 59.0;
+        self::assertSame(4, $other->incrementWindow('login:ip', 1, 60), 'Later increments never extend the window.');
+        $this->now += 1.0;
+        self::assertSame(1, $other->incrementWindow('login:ip', 1, 60));
+    }
+
     public function testAValueLargerThanTheColumnIsNotStoredNorTruncated(): void
     {
         $store = new SharedTableCacheStore(...[...self::named(16), 'valueBytes' => 32, 'clock' => fn (): float => $this->now]);

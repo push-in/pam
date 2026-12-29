@@ -1105,7 +1105,7 @@ abstract interface Nimbus\Cache\ResponseCacheStore
 ## `Nimbus\Cache\SharedTableCacheStore`
 
 ```php
-final class Nimbus\Cache\SharedTableCacheStore implements Nimbus\Cache\Store
+final class Nimbus\Cache\SharedTableCacheStore implements Nimbus\Cache\Store, Nimbus\Cache\WindowCounter
 ```
 
 ### Constants
@@ -1121,6 +1121,7 @@ final class Nimbus\Cache\SharedTableCacheStore implements Nimbus\Cache\Store
 - `public forget(string $key): void`
 - `public get(string $key): mixed`
 - `public increment(string $key, int $by = 1): int`
+- `public incrementWindow(string $key, int $by, int $seconds): int`
 - `public static orMemoryStore(int $rows = 8192, int $valueBytes = 8192, array|bool $allowedClasses = false): Nimbus\Cache\Store`
 - `public put(string $key, mixed $value, ?int $seconds = null): void`
 
