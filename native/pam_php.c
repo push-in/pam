@@ -1008,26 +1008,26 @@ static void pam_sapi_flush(void *server_context)
  * under PHP-FPM with output_buffering on. When the file holds at least
  * pam_flush_threshold bytes and nothing but the step's capture buffer is on
  * the stack, the capture buffer hands what it holds to the SAPI capture and
- * lets the file through; pam_cli_ub_write() then sends it in chunks.
+ * the file is read in chunks that pam_cli_ub_write() sends as they come.
  * Smaller files, other streams and output under an application's own buffer
  * take PHP's path unchanged.
  */
 static zif_handler pam_original_readfile = NULL;
 static zif_handler pam_original_fpassthru = NULL;
 
-static void pam_stream_large_write(zend_off_t size)
+static bool pam_stream_large_write(zend_off_t size)
 {
     if (!pam_sapi_capturing || !pam_output_streams() || size < 0 || (size_t) size < pam_flush_threshold) {
-        return;
+        return false;
     }
     int count = zend_stack_count(&OG(handlers));
     if (pam_flush_capture_level < 0 || pam_flush_capture_level != count - 1) {
-        return;
+        return false;
     }
     php_output_handler *capture = ((php_output_handler **) zend_stack_base(&OG(handlers)))[pam_flush_capture_level];
     if (!zend_string_equals_literal(capture->name, PAM_CAPTURE_HANDLER_NAME)
         || (capture->flags & PHP_OUTPUT_HANDLER_DISABLED)) {
-        return;
+        return false;
     }
     /* What the step printed before the file comes first. */
     if (capture->buffer.used > 0) {
@@ -1035,6 +1035,34 @@ static void pam_stream_large_write(zend_off_t size)
         capture->buffer.used = 0;
     }
     pam_disable_capture(capture);
+    return true;
+}
+
+/*
+ * PHP's passthru maps the whole file and writes the mapping in one piece,
+ * which pam_cli_ub_write() then reads while the request waits for a slow
+ * client: a file truncated meanwhile (rewritten in place, as an upload that
+ * replaces it does) raises SIGBUS and takes down every request of the
+ * worker. Streamed bodies read the file in chunks instead.
+ */
+static size_t pam_passthru_by_read(php_stream *stream)
+{
+    size_t total = 0;
+    size_t chunk = MIN(MAX(pam_flush_threshold, (size_t) 8192), (size_t) 1 << 20);
+    char *buffer = emalloc(chunk);
+    ssize_t read;
+    while ((read = php_stream_read(stream, buffer, chunk)) > 0) {
+        if (ZEND_HAS_OOM()) {
+            break;
+        }
+        PHPWRITE(buffer, (size_t) read);
+        total += (size_t) read;
+        if (EG(exception) != NULL) {
+            break;
+        }
+    }
+    efree(buffer);
+    return total;
 }
 
 static PHP_FUNCTION(pam_readfile)
@@ -1045,12 +1073,32 @@ static PHP_FUNCTION(pam_readfile)
     if (pam_flush_threshold > 0 && filename != NULL && Z_TYPE_P(filename) == IS_STRING
         && (include_path == NULL || !zend_is_true(include_path))
         && !CHECK_NULL_PATH(Z_STRVAL_P(filename), Z_STRLEN_P(filename))) {
-        /* Only a size hint: readfile() opens the file itself, with its checks. */
+        /* Only a size hint: the file is opened again with readfile()'s own checks. */
         const char *path = NULL;
         zend_stat_t status = {0};
         if (php_stream_locate_url_wrapper(Z_STRVAL_P(filename), &path, 0) == &php_plain_files_wrapper
             && php_check_open_basedir_ex(path, 0) == 0 && VCWD_STAT(path, &status) == 0 && S_ISREG(status.st_mode)) {
-            pam_stream_large_write((zend_off_t) status.st_size);
+            if (pam_stream_large_write((zend_off_t) status.st_size)) {
+                /* readfile() itself, without its mapping */
+                char *name;
+                size_t name_length;
+                bool use_include_path = false;
+                zval *zcontext = NULL;
+                ZEND_PARSE_PARAMETERS_START(1, 3)
+                    Z_PARAM_PATH(name, name_length)
+                    Z_PARAM_OPTIONAL
+                    Z_PARAM_BOOL(use_include_path)
+                    Z_PARAM_RESOURCE_OR_NULL(zcontext)
+                ZEND_PARSE_PARAMETERS_END();
+                php_stream_context *context = php_stream_context_from_zval(zcontext, 0);
+                php_stream *stream = php_stream_open_wrapper_ex(name, "rb", (use_include_path ? USE_PATH : 0) | REPORT_ERRORS, NULL, context);
+                if (stream == NULL) {
+                    RETURN_FALSE;
+                }
+                size_t size = pam_passthru_by_read(stream);
+                php_stream_close(stream);
+                RETURN_LONG((zend_long) size);
+            }
         }
     }
     pam_original_readfile(INTERNAL_FUNCTION_PARAM_PASSTHRU);
@@ -1068,7 +1116,10 @@ static PHP_FUNCTION(pam_fpassthru)
             && S_ISREG(status.sb.st_mode)) {
             zend_off_t position = php_stream_tell(stream);
             if (position >= 0 && position <= status.sb.st_size) {
-                pam_stream_large_write(status.sb.st_size - position);
+                if (pam_stream_large_write(status.sb.st_size - position)) {
+                    /* fpassthru() itself, without its mapping */
+                    RETURN_LONG((zend_long) pam_passthru_by_read(stream));
+                }
             }
         }
     }

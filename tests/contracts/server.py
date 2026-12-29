@@ -1268,10 +1268,13 @@ def streams_a_large_native_body_printed_without_flush(context):
     with open(small, "wb") as handle:
         handle.write(payload[: 200 * 1024])
     digest = hashlib.sha256(payload).hexdigest()
+    replaceable = temporary_path("replaceable-output.bin")
+    context.defer(lambda: remove(replaceable))
 
     def start(extra_env=None, memory_limit="16M"):
         port = free_port()
-        env = {"PAM_TEST_PORT": str(port), "PAM_TEST_FILE": large, "PAM_TEST_SMALL_FILE": small}
+        env = {"PAM_TEST_PORT": str(port), "PAM_TEST_FILE": large, "PAM_TEST_SMALL_FILE": small,
+               "PAM_TEST_REPLACEABLE_FILE": replaceable}
         env.update(extra_env or {})
         proc = Proc([lib.BIN, "-d", "memory_limit=" + memory_limit, fixture("native_large_output.php")], env=env,
                     log_name="native-large-output")
@@ -1349,7 +1352,7 @@ def streams_a_large_native_body_printed_without_flush(context):
     # Concurrent large bodies in the same worker: each waits for its client in
     # turn, and none may end up whole in a buffer while another one waits. The
     # heap and memory_limit are the process's: each streaming request holds a
-    # few chunks of 1 MiB, so four of them get 48M, which one 24 MiB body held
+    # few chunks of 1 MiB, so six of them get 48M, which one 24 MiB body held
     # whole (plus its copy for the output handler) would still exceed.
     proc, port = start(memory_limit="48M")
 
@@ -1359,7 +1362,15 @@ def streams_a_large_native_body_printed_without_flush(context):
         except Exception as error:  # reported below with the path
             results[index] = error
 
-    paths = ["/readfile", "/fpassthru", "/fwrite-loop", "/echo-loop"]  # 4 x 24 MiB under memory_limit=16M
+    # The replaceable file holds other bytes, so a chunk of one body sent in
+    # another response shows up as a wrong body.
+    other_payload = payload[::-1]
+    with open(replaceable, "wb") as handle:
+        handle.write(other_payload)
+    paths = ["/readfile", "/fpassthru", "/fwrite-loop", "/echo-loop", "/readfile-replaceable",
+             "/fpassthru-replaceable"]  # 6 x 24 MiB under memory_limit=48M
+    expected_bodies = {"/fpassthru": payload[1:], "/readfile-replaceable": other_payload,
+                       "/fpassthru-replaceable": other_payload}
     results = [None] * len(paths)
     threads = [threading.Thread(target=fetch, args=(path, results, index)) for index, path in enumerate(paths)]
     for thread in threads:
@@ -1367,11 +1378,43 @@ def streams_a_large_native_body_printed_without_flush(context):
     for thread in threads:
         thread.join(120)
     for path, body in zip(paths, results):
-        expected = payload[1:] if path == "/fpassthru" else payload
+        expected = expected_bodies.get(path, payload)
         ensure(isinstance(body, bytes) and body == expected,
                "concurrent %s: %s; %s" % (path, body if not isinstance(body, bytes) else "%d bytes" % len(body),
                                           proc.log_tail()))
     ensure(not proc.exited(), "the worker died under concurrent large bodies: %s" % proc.log_tail())
+
+    # A file rewritten in place while a slow client downloads it (an upload
+    # that replaces it): the streamed body must not read a mapping of the old
+    # file, whose truncation raises SIGBUS and takes down every request of the
+    # worker, as another visitor's /slow here.
+    for route in ("/readfile-replaceable", "/fpassthru-replaceable"):
+        with open(replaceable, "wb") as handle:
+            handle.write(payload)
+        victim = {}
+
+        def slow():
+            try:
+                victim["body"] = _get_body(port, "/slow")[1]
+            except Exception as error:  # reported below
+                victim["body"] = error
+
+        other = threading.Thread(target=slow)
+        other.start()
+        time.sleep(0.1)
+        reader = socket.create_connection(("127.0.0.1", port), timeout=30)
+        reader.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32 * 1024)
+        context.defer(reader.close)
+        reader.sendall(("GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % route).encode())
+        reader.recv(16384)
+        time.sleep(0.2)
+        _get_body(port, "/replace")
+        while reader.recv(1 << 20):
+            pass
+        reader.close()
+        other.join(30)
+        eq(victim.get("body"), b"slow done", "%s: another request while the file was replaced: %s" % (route, proc.log_tail()))
+        ensure(not proc.exited(), "%s: the worker died when the file was replaced: %s" % (route, proc.log_tail()))
 
     # PAM_OUTPUT_STREAM_BYTES=0: printed output stays buffered, as before.
     proc, port = start({"PAM_OUTPUT_STREAM_BYTES": "0"})
