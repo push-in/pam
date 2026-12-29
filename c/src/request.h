@@ -92,6 +92,15 @@ typedef struct pamc_responder {
      * past the deadline (-1: none). *http_minor is 0 or 1 when a plain
      * HTTP/1 `504` can still be written to it, -1 otherwise. */
     int (*watchdog_socket)(void *transport, int *http_minor);
+    /* Optional: hands the request the streamed upload of its body (its
+     * files and their bookkeeping), which the transport then forgets.
+     * fastcgi_finish_request() answers while PHP still runs: the files PHP
+     * did not move are deleted when the request ends, as under FPM. */
+    struct pamc_upload *(*take_upload)(void *transport);
+    /* Optional: called right after a fastcgi_finish_request() response was
+     * handed over, before PHP takes the loop thread again: write what the
+     * transport would otherwise leave to the next loop turn. */
+    void (*flush)(void *transport);
 } pamc_responder;
 
 typedef struct pamc_request_input {
