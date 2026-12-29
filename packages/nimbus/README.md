@@ -303,8 +303,6 @@ $app->middleware(new RateLimitMiddleware(
     requestsPerSecond: 20,
     burst: 40,
     store: $redisRateLimitStore,
-    keyResolver: static fn (Request $request): string =>
-        'token:' . $request->getHeader('authorization', 'anonymous'),
 ));
 ```
 
@@ -314,6 +312,12 @@ response. Without a `keyResolver`, the key is the client of `REMOTE_ADDR` throug
 IPv6 address, since one IPv6 host usually holds a whole /64. Outside PAM, behind
 proxies, key by a resolver that trusts only your proxy boundary:
 `keyResolver: (new ClientIpResolver(['10.0.0.0/8']))->rateLimitKey(...)`.
+
+Key by an identity you have verified: a global middleware runs before
+authentication, so a raw header such as `Authorization` lets a client pick a
+fresh bucket per request (and would put the token in the store's key names).
+For a limit per user, put `->auth()->throttle(...)` on a route group: after
+`auth()`, `throttle()` keys by the authenticated principal.
 
 The default in-memory store keeps at most `maxBuckets` buckets (65,536). When it
 is full, a new key drops the idle buckets and then the least recently used ones,
