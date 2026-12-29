@@ -100,6 +100,10 @@ bool pamc_print_command_help(const char *command)
 
 static bool print_named_help(const char *command)
 {
+    /* `pam new` is an alias of `pam init` (c/cli/src/Registry.php): one page */
+    if (strcmp(command, "new") == 0) {
+        command = "init";
+    }
     for (const pamc_help_entry *entry = pamc_help_entries; entry->name != NULL; entry++) {
         if (strcmp(entry->name, command) == 0) {
             write_help_page(entry->text, entry->length);
