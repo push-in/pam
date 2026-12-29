@@ -95,13 +95,17 @@ O `vendor/autoload_runtime.php` do `symfony/runtime` começa com
 autoloader do Composer já foi carregado, ele entende que outro front controller o
 incluiu e não roda a aplicação.
 
-- `pam <script>` não pré-carrega o `vendor/autoload.php` quando o projeto tem
-  `vendor/autoload_runtime.php` e os primeiros 8 KiB do script citam
-  `autoload_runtime.php`. Assim `pam bin/console <comando>` roda o comando e sai
-  com o status dele. Os outros scripts continuam com o autoload pré-carregado.
-- `pam start public/index.php` mantém o pré-carregamento, e o worker que sai com
-  status 0 antes de ficar pronto vira `PAM-E004` com a causa. Para servir HTTP,
-  use o `pushinbr/pam-symfony-runtime`, que roda o kernel no worker do PAM.
+- `pam <script>` e os workers de `pam start <script>` não pré-carregam o
+  `vendor/autoload.php` quando o projeto tem `vendor/autoload_runtime.php` e os
+  primeiros 8 KiB do script citam `autoload_runtime.php`. Assim
+  `pam bin/console <comando>` roda o comando e sai com o status dele, e o
+  `public/index.php` roda o runtime configurado (`APP_RUNTIME` ou
+  `extra.runtime.class`) no worker. Os outros scripts continuam com o autoload
+  pré-carregado.
+- O `SymfonyRuntime` padrão escolhe o `HttpKernelRunner`, que atende a requisição
+  da linha de comando e sai: o worker sai com status 0 antes de ficar pronto, e
+  isso vira `PAM-E004` com a causa. Para servir HTTP, use um runtime que escute no
+  worker do PAM, como o `pushinbr/pam-symfony-runtime`.
 
 O projeto `compat/composer-smoke` é o contrato executável e possui lockfile. Antes
 de ampliar a matriz, faça preflight da versão e compatibilidade e só depois altere
