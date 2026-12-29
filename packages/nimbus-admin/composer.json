@@ -21,7 +21,11 @@
         "pushinbr/arcano": "^0.2.9",
         "pushinbr/nimbus": "^0.8.9"
     },
+    "suggest": {
+        "league/flysystem": "Required by AdminField::file() and AdminField::image(): the files go to a Nimbus\\Storage disk."
+    },
     "require-dev": {
+        "league/flysystem": "^3.29",
         "phpunit/phpunit": "^11.5"
     },
     "autoload": {
