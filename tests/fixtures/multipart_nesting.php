@@ -11,7 +11,8 @@ use Psr\Http\Message\UploadedFileInterface;
 
 /**
  * Multipart field nesting (board #1406), malformed file field names
- * (board #1417), and base names and empty inputs (board #1424): what
+ * (board #1417), base names and empty inputs (board #1424), and file
+ * limits and types (boards #1432, #1434): what
  * $_FILES, the PSR uploaded files and $_POST hold for a request, with the
  * worker's PID and the peak memory the request reached.
  */
@@ -73,6 +74,10 @@ function upload_names(mixed $value, string $prefix = ''): array
         'files' => (object) $files,
         'meta' => (object) $meta,
         'uploads' => (object) upload_names($request->getUploadedFiles()),
+        'types' => (object) array_map(
+            static fn (UploadedFileInterface $file): ?string => $file->getClientMediaType(),
+            array_filter($request->getUploadedFiles(), static fn (mixed $file): bool => $file instanceof UploadedFileInterface),
+        ),
         'post' => (object) array_map(static fn (mixed $value): string => is_array($value) ? 'depth ' . depth($value) : (string) $value, $_POST),
     ], JSON_THROW_ON_ERROR);
     return new Response(200, ['Content-Type' => 'application/json'], $body);
