@@ -774,6 +774,20 @@ static PHP_FUNCTION(pam_native_sapi_capture)
 static zval pam_flush_handler;
 static zend_long pam_flush_capture_level = -1;
 static bool pam_flush_implicit = false;
+/* Bytes of captured output that start a response chunk without flush() (0: off, #1482). */
+static size_t pam_flush_threshold = 0;
+/* Fibers (by EG(active_fiber), NULL for the main context) that are inside
+ * the flush handler: output they write there must not flush again. Per
+ * Fiber, because the handler waits for a slow client, and the other
+ * requests of the worker run their own steps meanwhile (#1482). */
+static HashTable pam_flush_running_fibers;
+static bool pam_flush_running_ready = false;
+
+static bool pam_flush_handler_running(void)
+{
+    return pam_flush_running_ready
+        && zend_hash_index_exists(&pam_flush_running_fibers, (zend_ulong) (uintptr_t) EG(active_fiber));
+}
 static void (*pam_embed_flush)(void *server_context) = NULL;
 
 /* The name ob_list_handlers() gives the runtime's capture buffer (Runtime::CAPTURE_HANDLER). */
@@ -782,6 +796,7 @@ static void (*pam_embed_flush)(void *server_context) = NULL;
 static void pam_clear_flush_handler(void)
 {
     pam_flush_capture_level = -1;
+    pam_flush_threshold = 0;
     if (Z_TYPE(pam_flush_handler) == IS_UNDEF) {
         return;
     }
@@ -797,6 +812,7 @@ static void pam_clear_flush_handler(void)
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_flush_handler, 0, 2, IS_VOID, 0)
     ZEND_ARG_OBJ_INFO(0, handler, Closure, 1)
     ZEND_ARG_TYPE_INFO(0, capture_level, IS_LONG, 0)
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, threshold, IS_LONG, 0, "0")
 ZEND_END_ARG_INFO()
 
 /*
@@ -811,15 +827,27 @@ ZEND_END_ARG_INFO()
  * implicit_flush=1) is off until the handler is cleared, so only an explicit
  * flush(), or ob_implicit_flush() in the request, sends a chunk. Null clears
  * the handler and puts implicit flushing back.
+ *
+ * A $threshold above 0 also calls $handler once that many bytes reached the
+ * SAPI, as if the request had called flush(): a large body (readfile(), a
+ * file response) leaves in chunks instead of growing in memory (#1482). The
+ * capture buffer passes its content down at that size (its chunk_size), as
+ * PHP-FPM's output_buffering does, and once such a chunk went out it is
+ * disabled for the rest of the step: later output passes through it without
+ * a copy (a single write of a mapped file, as readfile() does, would
+ * otherwise be copied whole into the buffer first).
  */
 static PHP_FUNCTION(pam_native_flush_handler)
 {
     zval *handler = NULL;
     zend_long capture_level;
+    zend_long threshold = 0;
 
-    ZEND_PARSE_PARAMETERS_START(2, 2)
+    ZEND_PARSE_PARAMETERS_START(2, 3)
         Z_PARAM_OBJECT_OF_CLASS_OR_NULL(handler, zend_ce_closure)
         Z_PARAM_LONG(capture_level)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG(threshold)
     ZEND_PARSE_PARAMETERS_END();
 
     pam_clear_flush_handler();
@@ -828,20 +856,15 @@ static PHP_FUNCTION(pam_native_flush_handler)
     }
     ZVAL_COPY(&pam_flush_handler, handler);
     pam_flush_capture_level = capture_level;
+    pam_flush_threshold = threshold > 0 ? (size_t) threshold : 0;
     pam_flush_implicit = (OG(flags) & PHP_OUTPUT_IMPLICITFLUSH) != 0;
     php_output_set_implicit_flush(0);
 }
 
-static void pam_sapi_flush(void *server_context)
+/* Hands what reached the SAPI and what the capture buffer holds to the
+ * flush handler, which sends them as a response chunk. */
+static void pam_flush_to_handler(void)
 {
-    /* Not from inside an output handler, where PHP refuses output calls. */
-    if (!pam_sapi_capturing || Z_TYPE(pam_flush_handler) != IS_OBJECT || OG(running) != NULL) {
-        if (pam_embed_flush != NULL) {
-            pam_embed_flush(server_context);
-        }
-        return;
-    }
-
     smart_str output = pam_sapi_captured;
     pam_sapi_captured.s = NULL;
     pam_sapi_captured.a = 0;
@@ -861,10 +884,153 @@ static void pam_sapi_flush(void *server_context)
     ZVAL_COPY(&handler, &pam_flush_handler);
     ZVAL_STR(&argument, output.s != NULL ? smart_str_extract(&output) : ZSTR_EMPTY_ALLOC());
     ZVAL_UNDEF(&result);
+    if (!pam_flush_running_ready) {
+        zend_hash_init(&pam_flush_running_fibers, 8, NULL, NULL, 1);
+        pam_flush_running_ready = true;
+    }
+    /* The Fiber is the same before and after the call, even when it waited
+     * for the client in between; its entry goes when the call returns, which
+     * it also does when the Fiber is destroyed while waiting. */
+    zend_ulong fiber = (zend_ulong) (uintptr_t) EG(active_fiber);
+    zend_hash_index_add_empty_element(&pam_flush_running_fibers, fiber);
     call_user_function(NULL, NULL, &handler, &result, 1, &argument);
+    zend_hash_index_del(&pam_flush_running_fibers, fiber);
     zval_ptr_dtor(&result);
     zval_ptr_dtor(&argument);
     zval_ptr_dtor(&handler);
+}
+
+/* Output that reaches the SAPI now starts a response chunk at pam_flush_threshold bytes. */
+static bool pam_output_streams(void)
+{
+    return pam_flush_threshold > 0 && Z_TYPE(pam_flush_handler) == IS_OBJECT && OG(running) == NULL
+        && !pam_flush_handler_running();
+}
+
+/* The capture buffer lets output through, and gives back the memory it grew
+ * to (up to pam_flush_threshold) while it held the start of the body. */
+static void pam_disable_capture(php_output_handler *capture)
+{
+    capture->flags |= PHP_OUTPUT_HANDLER_DISABLED;
+    if (capture->buffer.size > PHP_OUTPUT_HANDLER_ALIGNTO_SIZE) {
+        capture->buffer.data = erealloc(capture->buffer.data, PHP_OUTPUT_HANDLER_ALIGNTO_SIZE);
+        capture->buffer.size = PHP_OUTPUT_HANDLER_ALIGNTO_SIZE;
+    }
+}
+
+/* A chunk of a large body went out: the capture buffer of the step stops
+ * holding output, which then reaches the SAPI capture without a copy. */
+static void pam_pass_through_capture(void)
+{
+    int count = zend_stack_count(&OG(handlers));
+    if (pam_flush_capture_level < 0 || pam_flush_capture_level >= count) {
+        return;
+    }
+    php_output_handler *capture = ((php_output_handler **) zend_stack_base(&OG(handlers)))[pam_flush_capture_level];
+    if (zend_string_equals_literal(capture->name, PAM_CAPTURE_HANDLER_NAME) && capture->buffer.used == 0) {
+        pam_disable_capture(capture);
+    }
+}
+
+static void pam_sapi_flush(void *server_context)
+{
+    /* Not from inside an output handler, where PHP refuses output calls. */
+    if (!pam_sapi_capturing || Z_TYPE(pam_flush_handler) != IS_OBJECT || OG(running) != NULL || pam_flush_handler_running()) {
+        if (pam_embed_flush != NULL) {
+            pam_embed_flush(server_context);
+        }
+        return;
+    }
+    pam_flush_to_handler();
+}
+
+/*
+ * readfile() and fpassthru() map a plain file and write it in one piece, and
+ * an enabled output buffer copies that piece whole before its handler runs:
+ * a file larger than memory_limit fails in the capture buffer, as it does
+ * under PHP-FPM with output_buffering on. When the file holds at least
+ * pam_flush_threshold bytes and nothing but the step's capture buffer is on
+ * the stack, the capture buffer hands what it holds to the SAPI capture and
+ * lets the file through; pam_cli_ub_write() then sends it in chunks (#1482).
+ * Smaller files, other streams and output under an application's own buffer
+ * take PHP's path unchanged.
+ */
+static zif_handler pam_original_readfile = NULL;
+static zif_handler pam_original_fpassthru = NULL;
+
+static void pam_stream_large_write(zend_off_t size)
+{
+    if (!pam_sapi_capturing || !pam_output_streams() || size < 0 || (size_t) size < pam_flush_threshold) {
+        return;
+    }
+    int count = zend_stack_count(&OG(handlers));
+    if (pam_flush_capture_level < 0 || pam_flush_capture_level != count - 1) {
+        return;
+    }
+    php_output_handler *capture = ((php_output_handler **) zend_stack_base(&OG(handlers)))[pam_flush_capture_level];
+    if (!zend_string_equals_literal(capture->name, PAM_CAPTURE_HANDLER_NAME)
+        || (capture->flags & PHP_OUTPUT_HANDLER_DISABLED)) {
+        return;
+    }
+    /* What the step printed before the file comes first. */
+    if (capture->buffer.used > 0) {
+        smart_str_appendl(&pam_sapi_captured, capture->buffer.data, capture->buffer.used);
+        capture->buffer.used = 0;
+    }
+    pam_disable_capture(capture);
+}
+
+static PHP_FUNCTION(pam_readfile)
+{
+    /* readfile(string $filename, bool $use_include_path = false, $context = null) */
+    zval *filename = ZEND_NUM_ARGS() >= 1 ? ZEND_CALL_ARG(execute_data, 1) : NULL;
+    zval *include_path = ZEND_NUM_ARGS() >= 2 ? ZEND_CALL_ARG(execute_data, 2) : NULL;
+    if (pam_flush_threshold > 0 && filename != NULL && Z_TYPE_P(filename) == IS_STRING
+        && (include_path == NULL || !zend_is_true(include_path))
+        && !CHECK_NULL_PATH(Z_STRVAL_P(filename), Z_STRLEN_P(filename))) {
+        /* Only a size hint: readfile() opens the file itself, with its checks. */
+        const char *path = NULL;
+        zend_stat_t status = {0};
+        if (php_stream_locate_url_wrapper(Z_STRVAL_P(filename), &path, 0) == &php_plain_files_wrapper
+            && php_check_open_basedir_ex(path, 0) == 0 && VCWD_STAT(path, &status) == 0 && S_ISREG(status.st_mode)) {
+            pam_stream_large_write((zend_off_t) status.st_size);
+        }
+    }
+    pam_original_readfile(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static PHP_FUNCTION(pam_fpassthru)
+{
+    /* fpassthru($stream) */
+    zval *argument = ZEND_NUM_ARGS() >= 1 ? ZEND_CALL_ARG(execute_data, 1) : NULL;
+    if (pam_flush_threshold > 0 && argument != NULL && Z_TYPE_P(argument) == IS_RESOURCE) {
+        php_stream *stream = (php_stream *) zend_fetch_resource2(
+            Z_RES_P(argument), NULL, php_file_le_stream(), php_file_le_pstream());
+        php_stream_statbuf status;
+        if (stream != NULL && php_stream_mmap_possible(stream) && php_stream_stat(stream, &status) == 0
+            && S_ISREG(status.sb.st_mode)) {
+            zend_off_t position = php_stream_tell(stream);
+            if (position >= 0 && position <= status.sb.st_size) {
+                pam_stream_large_write(status.sb.st_size - position);
+            }
+        }
+    }
+    pam_original_fpassthru(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+}
+
+static void pam_wrap_passthru_function(const char *name, size_t name_length, zif_handler *original, zif_handler wrapper)
+{
+    zend_function *function = zend_hash_str_find_ptr(CG(function_table), name, name_length);
+    if (function != NULL && function->type == ZEND_INTERNAL_FUNCTION && function->internal_function.handler != wrapper) {
+        *original = function->internal_function.handler;
+        function->internal_function.handler = wrapper;
+    }
+}
+
+static void pam_wrap_passthru(void)
+{
+    pam_wrap_passthru_function(ZEND_STRL("readfile"), &pam_original_readfile, ZEND_FN(pam_readfile));
+    pam_wrap_passthru_function(ZEND_STRL("fpassthru"), &pam_original_fpassthru, ZEND_FN(pam_fpassthru));
 }
 
 static void pam_discard_sapi_capture(void)
@@ -1230,7 +1396,32 @@ static void pam_log_message(const char *message, int syslog_type)
 static size_t pam_cli_ub_write(const char *str, size_t str_length)
 {
     if (pam_sapi_capturing) {
-        smart_str_appendl(&pam_sapi_captured, str, str_length);
+        /* PHP calls ub_write after the output handlers, with OG(running)
+         * cleared: the request Fiber may wait for the client here, as in
+         * flush(). A large write (readfile() of a mapped file) is held at
+         * most pam_flush_threshold bytes at a time; `str` stays valid while
+         * the Fiber waits, since it belongs to a frame of that Fiber. */
+        size_t at = 0;
+        while (at < str_length && pam_output_streams()) {
+            size_t held = pam_sapi_captured.s != NULL ? ZSTR_LEN(pam_sapi_captured.s) : 0;
+            if (held < pam_flush_threshold) {
+                size_t take = MIN(str_length - at, pam_flush_threshold - held);
+                smart_str_appendl(&pam_sapi_captured, str + at, take);
+                at += take;
+                held += take;
+            }
+            if (held >= pam_flush_threshold) {
+                pam_flush_to_handler();
+                if (EG(exception) != NULL) {
+                    /* The client is gone: the rest of the write has nowhere to go. */
+                    return str_length;
+                }
+                pam_pass_through_capture();
+            }
+        }
+        if (at < str_length) {
+            smart_str_appendl(&pam_sapi_captured, str + at, str_length - at);
+        }
         return str_length;
     }
 
@@ -2060,6 +2251,7 @@ int pam_php_init(int argc, char **argv)
         return PAM_INITIALIZATION_FAILURE;
     }
     pam_wrap_fclose();
+    pam_wrap_passthru();
     pam_wrap_mb_setters();
     pam_wrap_proc_functions();
     pam_install_interrupt();

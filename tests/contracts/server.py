@@ -1174,6 +1174,157 @@ def aborts_a_native_response_that_fails_after_it_started(context):
     ensure(proc.log_tail(20000).count("Unhandled request exception") >= 4, proc.log_tail())
 
 
+def _rss_anon_bytes(pid):
+    with open("/proc/%d/status" % pid) as handle:
+        for line in handle:
+            if line.startswith("RssAnon:"):
+                return int(line.split()[1]) * 1024
+    raise AssertionError("RssAnon must be available on Linux")
+
+
+def _get_body(port, path):
+    """GET `path` over HTTP/1.1 and returns (headers lowercased, body)."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        body = response.read()
+        headers = {name.lower(): value for name, value in response.getheaders()}
+        ensure(response.status == 200, "%s: %d %s" % (path, response.status, short(body)))
+        return headers, body
+    finally:
+        connection.close()
+
+
+@test
+def streams_a_large_native_body_printed_without_flush(context):
+    """Board #1482: a native handler's readfile(), fpassthru() or fwrite() loop
+    on php://output (Symfony's BinaryFileResponse) of a file larger than
+    memory_limit leaves in chunks: 200, the same bytes, a heap that stays
+    near PAM_OUTPUT_STREAM_BYTES (1 MiB), over HTTP/1.1 and HTTP/2, and a
+    slow client holds the worker without growing it. Bodies under the limit
+    keep content-length, and header() after them still counts."""
+    large = temporary_path("large-output.bin")
+    small = temporary_path("small-output.bin")
+    context.defer(lambda: remove(large))
+    context.defer(lambda: remove(small))
+    payload = os.urandom(24 * 1024 * 1024 + 7)
+    with open(large, "wb") as handle:
+        handle.write(payload)
+    with open(small, "wb") as handle:
+        handle.write(payload[: 200 * 1024])
+    digest = hashlib.sha256(payload).hexdigest()
+
+    def start(extra_env=None, memory_limit="16M"):
+        port = free_port()
+        env = {"PAM_TEST_PORT": str(port), "PAM_TEST_FILE": large, "PAM_TEST_SMALL_FILE": small}
+        env.update(extra_env or {})
+        proc = Proc([lib.BIN, "-d", "memory_limit=" + memory_limit, fixture("native_large_output.php")], env=env,
+                    log_name="native-large-output")
+        context.defer(proc.cleanup)
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return proc, port
+            except OSError:
+                if proc.exited() or time.monotonic() > deadline:
+                    raise AssertionError("fixture did not accept connections: %s" % proc.log_tail())
+                time.sleep(0.02)
+
+    proc, port = start()
+    for path, expected in (("/readfile", payload), ("/fpassthru", payload[1:]), ("/fwrite-loop", payload),
+                           ("/prefix-readfile", b"prefix\n" + payload)):
+        headers, body = _get_body(port, path)
+        ensure(len(body) == len(expected) and body == expected,
+               "%s: %d bytes, expected %d: %s" % (path, len(body), len(expected), proc.log_tail()))
+        eq(headers.get("transfer-encoding"), "chunked", "%s streams" % path)
+        ensure("content-length" not in headers, "%s: %r" % (path, headers))
+        peak = int(text(raw_request(port, b"GET /peak HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")).split("\r\n\r\n", 1)[1])
+        ensure(peak < 8 * 1024 * 1024, "%s: PHP heap peak %d bytes" % (path, peak))
+    headers, _ = _get_body(port, "/prefix-readfile")
+    eq(headers.get("x-before"), "1", "a header() before the file")
+
+    for path, size in (("/small-echo", 100 * 1024), ("/small-readfile", 200 * 1024)):
+        headers, body = _get_body(port, path)
+        eq((len(body), headers.get("content-length"), headers.get("x-late")), (size, str(size), "1"),
+           "%s stays buffered" % path)
+        ensure("transfer-encoding" not in headers, "%s: %r" % (path, headers))
+
+    curl = shutil.which("curl")
+    if curl is not None:
+        done = subprocess.run([curl, "--silent", "--show-error", "--http2-prior-knowledge",
+                               "--write-out", "%{http_version}", "--output", "-",
+                               "http://127.0.0.1:%d/readfile" % port],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        eq(done.returncode, 0, "HTTP/2: %s" % text(done.stderr))
+        body, version = done.stdout[:-1], done.stdout[-1:]
+        eq((version, hashlib.sha256(body).hexdigest()), (b"2", digest), "HTTP/2 body")
+
+    # A client that stops reading: the handler waits, nothing piles up.
+    before = _rss_anon_bytes(proc.pid)
+    stream = socket.create_connection(("127.0.0.1", port), timeout=60)
+    stream.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+    context.defer(stream.close)
+    stream.sendall(b"GET /readfile HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    received = stream.recv(65536)
+    stalled = []
+    for _ in range(20):
+        time.sleep(0.05)
+        stalled.append(_rss_anon_bytes(proc.pid))
+    growth = max(stalled) - before
+    ensure(growth < 12 * 1024 * 1024, "a stalled client grew the server by %d bytes" % growth)
+    while True:
+        data = stream.recv(1 << 20)
+        if not data:
+            break
+        received += data
+    head, _, chunked = received.partition(b"\r\n\r\n")
+    ensure(head.startswith(b"HTTP/1.1 200"), short(head))
+    body, offset = hashlib.sha256(), 0
+    while True:
+        end = chunked.index(b"\r\n", offset)
+        size = int(chunked[offset:end], 16)
+        if size == 0:
+            break
+        body.update(chunked[end + 2:end + 2 + size])
+        offset = end + 2 + size + 2
+    eq(body.hexdigest(), digest, "the slow client's body")
+    ensure(not proc.exited(), proc.log_tail())
+
+    # Concurrent large bodies in the same worker: each waits for its client in
+    # turn, and none may end up whole in a buffer while another one waits. The
+    # heap and memory_limit are the process's: each streaming request holds a
+    # few chunks of 1 MiB, so four of them get 48M, which one 24 MiB body held
+    # whole (plus its copy for the output handler) would still exceed.
+    proc, port = start(memory_limit="48M")
+
+    def fetch(path, results, index):
+        try:
+            results[index] = _get_body(port, path)[1]
+        except Exception as error:  # reported below with the path
+            results[index] = error
+
+    paths = ["/readfile", "/fpassthru", "/fwrite-loop", "/echo-loop"]  # 4 x 24 MiB under memory_limit=16M
+    results = [None] * len(paths)
+    threads = [threading.Thread(target=fetch, args=(path, results, index)) for index, path in enumerate(paths)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(120)
+    for path, body in zip(paths, results):
+        expected = payload[1:] if path == "/fpassthru" else payload
+        ensure(isinstance(body, bytes) and body == expected,
+               "concurrent %s: %s; %s" % (path, body if not isinstance(body, bytes) else "%d bytes" % len(body),
+                                          proc.log_tail()))
+    ensure(not proc.exited(), "the worker died under concurrent large bodies: %s" % proc.log_tail())
+
+    # PAM_OUTPUT_STREAM_BYTES=0: printed output stays buffered, as before.
+    proc, port = start({"PAM_OUTPUT_STREAM_BYTES": "0"})
+    headers, body = _get_body(port, "/medium-echo")
+    eq((len(body), headers.get("content-length")), (2 * 1024 * 1024, str(2 * 1024 * 1024)), "streaming off")
+
+
 @test
 def caches_only_explicit_public_anonymous_responses(context):
     server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1"})

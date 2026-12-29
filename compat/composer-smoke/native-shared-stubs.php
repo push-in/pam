@@ -54,7 +54,7 @@ function pam_native_set_sid(string $value): string {}
 function pam_native_sapi_capture(bool $capture): string {}
 
 /** While the SAPI output is captured, flush() calls $handler with it and the capture buffer at $capture_level; null clears it. */
-function pam_native_flush_handler(?\Closure $handler, int $capture_level): void {}
+function pam_native_flush_handler(?\Closure $handler, int $capture_level, int $threshold = 0): void {}
 
 /** Takes the output handlers above $level off the stack and keeps them under $key; returns how many, or -1. */
 function pam_native_output_park(string $key, int $level): int {}

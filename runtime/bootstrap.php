@@ -749,6 +749,7 @@ namespace Pam\Internal {
         private static ?bool $nativeSid = null;
         private static ?bool $nativeOutput = null;
         private static ?bool $nativeFlush = null;
+        private static ?int $outputStreamBytes = null;
         private static ?bool $nativeHeaderCallback = null;
         private static ?bool $nativeParseStr = null;
 
@@ -1854,6 +1855,19 @@ namespace Pam\Internal {
             $response->writeChunk($output);
         }
 
+        /**
+         * PAM_OUTPUT_STREAM_BYTES: how much output a native handler step holds
+         * before it starts a chunked response by itself (1 MiB; 0 turns it off).
+         */
+        private static function outputStreamBytes(): int
+        {
+            $value = getenv('PAM_OUTPUT_STREAM_BYTES');
+            if ($value === false || $value === '') {
+                return 1_048_576;
+            }
+            return ctype_digit($value) ? (int) $value : 1_048_576;
+        }
+
         private static function nativeContentTypeSet(): bool
         {
             foreach (headers_list() as $header) {
@@ -1965,26 +1979,32 @@ namespace Pam\Internal {
             self::$nativeOutput ??= function_exists('pam_native_output_park');
             $outputLevel = $dispatch->outputBufferBaseLevel ?? ob_get_level();
             $dispatch->captureLevel = $outputLevel;
+            // A native handler's flush() sends what it printed as a response chunk.
+            $flushing = self::$nativeOutput
+                && $dispatch->native
+                && self::$nativeHttpHandler !== null
+                && (self::$nativeFlush ??= function_exists('pam_native_flush_handler'));
+            // So does a large body without flush() (readfile(), a file response),
+            // once this many bytes wait: it leaves in chunks instead of growing in
+            // the worker's memory (#1482). Up to that size the capture buffer
+            // holds the output, as PHP-FPM's output_buffering does.
+            $streamBytes = $flushing ? (self::$outputStreamBytes ??= self::outputStreamBytes()) : 0;
             if ($dispatch->outputBufferBaseLevel === null) {
                 ob_start(self::$captureHandler ??= PHP_VERSION_ID >= 80500
                     ? self::captureOutput(...)
-                    : self::CAPTURE_HANDLER);
+                    : self::CAPTURE_HANDLER, $streamBytes);
                 if ($dispatch->outputParked) {
                     pam_native_output_unpark($dispatch->requestId);
                     $dispatch->outputParked = false;
                 }
             }
-            $flushing = false;
             if (self::$nativeOutput) {
                 pam_native_sapi_capture(true);
-                // A native handler's flush() sends what it printed as a response chunk.
-                $flushing = $dispatch->native
-                    && self::$nativeHttpHandler !== null
-                    && (self::$nativeFlush ??= function_exists('pam_native_flush_handler'));
                 if ($flushing) {
                     pam_native_flush_handler(
                         $dispatch->flushHandler ??= self::flushHandler($dispatch->requestId),
                         $outputLevel,
+                        $streamBytes,
                     );
                 }
             }
