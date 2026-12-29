@@ -1,0 +1,116 @@
+<?php
+
+declare(strict_types=1);
+
+use Pam\Http\Response;
+use Pam\Http\Server;
+
+$port = (int) (getenv('PAM_PORT') ?: 3000);
+
+// fastcgi_finish_request() in the native handler: the client gets what the
+// request wrote, its header() and its status right away, and the handler runs
+// on (Symfony's Response::send() before kernel.terminate). What the handler
+// does afterwards is recorded here and read back through /log.
+final class FinishLog
+{
+    /** @var list<string> */
+    public static array $entries = [];
+}
+
+// Outside a request there is nothing to finish.
+FinishLog::$entries[] = 'boot=' . var_export(fastcgi_finish_request(), true);
+
+Server::createNative(static function (Response $response): ?Response {
+    $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+    $ms = (int) ($_GET['ms'] ?? 0);
+    $tag = (string) ($_GET['tag'] ?? '');
+
+    switch ($path) {
+        case '/log':
+            echo implode("\n", FinishLog::$entries);
+            FinishLog::$entries = [];
+            return null;
+        case '/basic':
+            // header(), http_response_code() and echo, then work the client does not wait for.
+            header('x-finish: yes');
+            http_response_code(201);
+            echo 'ok';
+            $first = fastcgi_finish_request();
+            $second = fastcgi_finish_request();
+            echo 'dropped after finish';
+            header('x-late: dropped');
+            usleep($ms * 1000);
+            FinishLog::$entries[] = "basic {$tag} first=" . var_export($first, true)
+                . ' second=' . var_export($second, true);
+            return null;
+        case '/buffers':
+            // Every buffer goes through its handler into the response, as FPM's php_output_end_all().
+            ob_start();
+            echo 'a';
+            ob_start(static fn (string $buffer): string => strtoupper($buffer));
+            echo 'b';
+            fastcgi_finish_request();
+            FinishLog::$entries[] = 'buffers level-after=' . ob_get_level();
+            echo 'dropped';
+            return null;
+        case '/below-capture':
+            // An application that ends every buffer first (Symfony's closeOutputBuffers()).
+            echo 'one;';
+            while (ob_get_level() > 0) {
+                ob_end_flush();
+            }
+            echo 'two';
+            fastcgi_finish_request();
+            echo 'dropped';
+            return null;
+        case '/response-object':
+            // The transport's Response, like a handler that returns it.
+            $response->json(['answer' => 42], 202)->header('x-object', '1');
+            fastcgi_finish_request();
+            $response->send('dropped');
+            return $response;
+        case '/after-wait':
+            // Output from earlier dispatch steps (before a suspension) is part of the response.
+            echo 'before;';
+            \Pam\Async\delay(0.02);
+            echo 'after';
+            fastcgi_finish_request();
+            \Pam\Async\delay($ms / 1000);
+            FinishLog::$entries[] = "after-wait {$tag} resumed";
+            return null;
+        case '/stream':
+            // A started stream ends with what is still buffered.
+            $response->writeChunk('chunk;');
+            echo 'tail';
+            fastcgi_finish_request();
+            $response->writeChunk('dropped');
+            usleep($ms * 1000);
+            FinishLog::$entries[] = "stream {$tag} done";
+            return null;
+        case '/body':
+            // The body stays readable after the transport moved on to the next request.
+            echo 'got ' . strlen((string) file_get_contents('php://input'));
+            fastcgi_finish_request();
+            usleep($ms * 1000);
+            FinishLog::$entries[] = "body {$tag} " . sha1((string) file_get_contents('php://input'));
+            return null;
+        case '/upload':
+            // Uploaded files live until the handler ends, as under FPM.
+            $file = $_FILES['doc']['tmp_name'] ?? '';
+            echo 'upload ' . (is_string($file) && is_file($file) ? filesize($file) : -1);
+            fastcgi_finish_request();
+            usleep($ms * 1000);
+            FinishLog::$entries[] = "upload {$tag} "
+                . (is_string($file) && is_file($file) ? sha1((string) file_get_contents($file)) : 'missing')
+                . ' ' . (is_string($file) ? $file : '');
+            return null;
+        case '/throw-after':
+            echo 'answered';
+            fastcgi_finish_request();
+            throw new \RuntimeException('failed after the response');
+        default:
+            http_response_code(404);
+            echo 'not found';
+            return null;
+    }
+})->listen($port);

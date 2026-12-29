@@ -7,7 +7,11 @@ namespace PamSymfonySmoke;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
+use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\HttpKernel\Kernel as BaseKernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
@@ -17,10 +21,27 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
  * APP_RUNTIME_MODE), and /boom fails. With APP_RUNTIME_MODE unset, the
  * embed SAPI counts as the CLI; FrameworkBundle before 7.4.24/8.1.12 then
  * put the whole exception in a production error response (CVE-2026-133762).
+ * /terminate-work has a kernel.terminate listener that works for 300 ms, and
+ * /terminated counts the listener's runs (native.php, fastcgi_finish_request()).
  */
-final class Kernel extends BaseKernel
+final class Kernel extends BaseKernel implements EventSubscriberInterface
 {
     use MicroKernelTrait;
+
+    private int $terminated = 0;
+
+    public static function getSubscribedEvents(): array
+    {
+        return [KernelEvents::TERMINATE => 'onTerminate'];
+    }
+
+    public function onTerminate(TerminateEvent $event): void
+    {
+        if ($event->getRequest()->getPathInfo() === '/terminate-work') {
+            usleep(300_000);
+            $this->terminated++;
+        }
+    }
 
     public function registerBundles(): iterable
     {
@@ -50,6 +71,18 @@ final class Kernel extends BaseKernel
     {
         $routes->add('boom', '/boom')->controller('kernel::boom');
         $routes->add('mode', '/mode')->controller('kernel::mode');
+        $routes->add('terminate_work', '/terminate-work')->controller('kernel::terminateWork');
+        $routes->add('terminated', '/terminated')->controller('kernel::terminated');
+    }
+
+    public function terminateWork(): Response
+    {
+        return new Response('sent', 201, ['x-smoke' => 'terminate']);
+    }
+
+    public function terminated(): JsonResponse
+    {
+        return new JsonResponse(['terminated' => $this->terminated]);
     }
 
     public function boom(): never

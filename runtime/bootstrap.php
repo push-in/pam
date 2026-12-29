@@ -285,6 +285,9 @@ namespace Pam\Http {
 
         private function emitChunk(string $chunk): void
         {
+            if (\Pam\Internal\Runtime::responseSent()) {
+                return;
+            }
             if (!\Pam\Async\NativeOperation::available()) {
                 $this->chunks[] = $chunk;
                 return;
@@ -616,6 +619,12 @@ namespace Pam\Internal {
         public bool $headerCallbackParked = false;
         /** Its streamed response is under way: the headers are out. */
         public bool $headersSent = false;
+        /** Where the dispatch step in progress opened its capture buffer. */
+        public int $captureLevel = 0;
+        /** The native handler's response transport (fastcgi_finish_request() sends it). */
+        public ?\Pam\Http\Response $response = null;
+        /** fastcgi_finish_request() sent the response: later output is dropped. */
+        public bool $responseSent = false;
 
         /** @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
         public function __construct(
@@ -1653,6 +1662,10 @@ namespace Pam\Internal {
                         self::validatePsrResponse(self::mergeNativePsrHeaders(self::exportPsrResponse($psrResponse))),
                     );
                 } elseif (self::$nativeHttpHandler !== null) {
+                    $dispatch = self::currentHttpDispatch();
+                    if ($dispatch !== null) {
+                        $dispatch->response = $response;
+                    }
                     $result = (self::$nativeHttpHandler)($response);
                     if ($result instanceof Response) {
                         $response = $result;
@@ -1779,6 +1792,80 @@ namespace Pam\Internal {
             return $buffer;
         }
 
+        /**
+         * @internal fastcgi_finish_request() for the native handler: what the
+         * request wrote (every output buffer flushed through its handler, as
+         * FPM does), its header() and http_response_code() go to the client
+         * now, and the handler runs on with the worker's slot. Output after
+         * this is dropped. False outside a native handler's request, after a
+         * first call, inside Response::streamOutput(), and when the response
+         * cannot be encoded (it then goes out when the handler returns).
+         */
+        public static function finishResponse(): bool
+        {
+            $dispatch = self::currentHttpDispatch();
+            if (
+                $dispatch === null
+                || !$dispatch->native
+                || $dispatch->response === null
+                || $dispatch->responseSent
+                || Response::isStreamingOutput()
+                || !\Pam\Async\NativeOperation::available()
+            ) {
+                return false;
+            }
+            $level = $dispatch->captureLevel;
+            $captureOpen = (ob_list_handlers()[$level] ?? null) === self::CAPTURE_HANDLER;
+            $requestLevel = $captureOpen ? $level + 1 : $level;
+            while (ob_get_level() > $requestLevel) {
+                if (!ob_end_flush()) {
+                    break;
+                }
+            }
+            $output = $dispatch->output;
+            if (self::$nativeOutput) {
+                // What reached the SAPI was written before what is still buffered.
+                $output .= pam_native_sapi_capture(false);
+                pam_native_sapi_capture(true);
+            }
+            if ($captureOpen && ob_get_level() > $level) {
+                $output .= (string) ob_get_contents();
+                ob_clean();
+            }
+            $response = clone $dispatch->response;
+            try {
+                self::mergeNativeHeaders($response);
+                $encoded = self::mergeCapturedOutput(self::encodeHttpResponse($response->export()), $output);
+            } catch (\UnexpectedValueException | \InvalidArgumentException) {
+                // The handler's return answers with the same error.
+                $dispatch->output = $output;
+                return false;
+            }
+            $dispatch->output = '';
+            $dispatch->responseSent = true;
+            \Pam\Async\NativeOperation::execute(
+                \Pam\Async\OperationKind::ResponseEnd,
+                ['encoded' => $encoded],
+                86_400.0,
+            );
+            return true;
+        }
+
+        /** @internal Whether fastcgi_finish_request() already sent this request's response. */
+        public static function responseSent(): bool
+        {
+            return self::currentHttpDispatch()?->responseSent === true;
+        }
+
+        private static function currentHttpDispatch(): ?PendingHttpDispatch
+        {
+            if (self::$httpDispatches === []) {
+                return null;
+            }
+            $requestId = \Pam\Async\FiberContext::get('pam.request_id');
+            return is_string($requestId) ? self::$httpDispatches[$requestId] ?? null : null;
+        }
+
         private static function advanceHttpDispatch(
             PendingHttpDispatch $dispatch,
             ?\Throwable $interruption = null,
@@ -1795,6 +1882,7 @@ namespace Pam\Internal {
             // suspended, go back on top.
             self::$nativeOutput ??= function_exists('pam_native_output_park');
             $outputLevel = $dispatch->outputBufferBaseLevel ?? ob_get_level();
+            $dispatch->captureLevel = $outputLevel;
             if ($dispatch->outputBufferBaseLevel === null) {
                 ob_start(self::$captureHandler ??= PHP_VERSION_ID >= 80500
                     ? self::captureOutput(...)
@@ -1864,6 +1952,10 @@ namespace Pam\Internal {
                     }
                     $dispatch->outputBufferBaseLevel = null;
                 }
+                if ($dispatch->responseSent) {
+                    // Like FPM after fastcgi_finish_request(): nobody reads it.
+                    $dispatch->output = '';
+                }
             }
 
             if ($dispatch->fiber->isSuspended()) {
@@ -1884,6 +1976,11 @@ namespace Pam\Internal {
                     ],
                 );
 
+                if ($dispatch->native && $suspension->kind === \Pam\Async\OperationKind::ResponseEnd) {
+                    // fastcgi_finish_request(): the response, encoded as a completed one.
+                    $encoded = $suspension->payload['encoded'] ?? '';
+                    return "\x89PAM\x03" . (is_string($encoded) ? $encoded : '');
+                }
                 if ($dispatch->native && $suspension->socket >= 0) {
                     // One socket wait: kind byte (1 read, 2 write), descriptor, timeout.
                     return "\x89PAM\x02" . pack(
@@ -3646,6 +3743,19 @@ namespace Pam {
 }
 
 namespace {
+    if (!function_exists('fastcgi_finish_request')) {
+        /**
+         * Sends the response of the request in progress and lets the native
+         * handler (`Pam\Http\Server::createNative()`) run on, as under PHP-FPM:
+         * Symfony's `Response::send()` calls it before `kernel.terminate`.
+         * Returns false outside such a request and on a second call.
+         */
+        function fastcgi_finish_request(): bool
+        {
+            return \Pam\Internal\Runtime::finishResponse();
+        }
+    }
+
     if (!function_exists('pam_on_fork')) {
         /** Runs `$callback` in every worker forked from a booted zygote. */
         function pam_on_fork(callable $callback): void
