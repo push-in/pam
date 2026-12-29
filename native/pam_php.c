@@ -5,6 +5,7 @@
 #include <ext/random/php_random.h>
 #endif
 #include <Zend/zend_smart_str.h>
+#include <Zend/zend_closures.h>
 #include <ext/standard/url.h>
 #include <ext/standard/file.h>
 #include <ext/date/php_date.h>
@@ -271,12 +272,16 @@ static void pam_header_callback_reset(void);
 
 static void pam_reset_sapi_response(int status_code)
 {
+    /* First: sapi_header_op() refuses, with a warning, once the headers are
+     * sent, and pam_native_mark_headers_sent() cleared no_headers. The worker
+     * never sends headers through the SAPI. */
+    SG(headers_sent) = 0;
+    SG(request_info).no_headers = 1;
     sapi_header_op(SAPI_HEADER_DELETE_ALL, NULL);
     if (SG(sapi_headers).http_status_line != NULL) {
         efree(SG(sapi_headers).http_status_line);
         SG(sapi_headers).http_status_line = NULL;
     }
-    SG(headers_sent) = 0;
     SG(sapi_headers).http_response_code = status_code;
     SG(sapi_headers).send_default_content_type = 0;
     /* Output that reached the SAPI in an earlier request (an application
@@ -327,15 +332,17 @@ ZEND_END_ARG_INFO()
  * What sapi_send_headers() leaves behind: headers_sent() is true, and
  * header_register_callback(), session_start() and the session ini settings
  * act as under PHP-FPM after the headers left. The runtime calls it once the
- * first chunk of a streamed response is out. The worker keeps no_headers, so
- * header() still returns quietly; what it sets no longer reaches the client.
- * pam_reset_sapi_response() clears it.
+ * first chunk of a streamed response is out. It also clears no_headers, so a
+ * later header(), setcookie() or http_response_code() warns "headers already
+ * sent" and changes nothing, as under PHP-FPM.
+ * pam_reset_sapi_response() puts both back.
  */
 static PHP_FUNCTION(pam_native_mark_headers_sent)
 {
     ZEND_PARSE_PARAMETERS_NONE();
 
     SG(headers_sent) = 1;
+    SG(request_info).no_headers = 0;
 }
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_set_sid, 0, 1, IS_STRING, 0)
@@ -763,10 +770,108 @@ static PHP_FUNCTION(pam_native_sapi_capture)
     RETURN_STR(smart_str_extract(&pam_sapi_captured));
 }
 
+/* flush() during a step of a native HTTP handler: see pam_native_flush_handler(). */
+static zval pam_flush_handler;
+static zend_long pam_flush_capture_level = -1;
+static bool pam_flush_implicit = false;
+static void (*pam_embed_flush)(void *server_context) = NULL;
+
+/* The name ob_list_handlers() gives the runtime's capture buffer (Runtime::CAPTURE_HANDLER). */
+#define PAM_CAPTURE_HANDLER_NAME "Pam\\Internal\\Runtime::captureOutput"
+
+static void pam_clear_flush_handler(void)
+{
+    pam_flush_capture_level = -1;
+    if (Z_TYPE(pam_flush_handler) == IS_UNDEF) {
+        return;
+    }
+    zval handler;
+    ZVAL_COPY_VALUE(&handler, &pam_flush_handler);
+    ZVAL_UNDEF(&pam_flush_handler);
+    if (SG(sapi_started)) {
+        php_output_set_implicit_flush(pam_flush_implicit);
+    }
+    zval_ptr_dtor(&handler);
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_flush_handler, 0, 2, IS_VOID, 0)
+    ZEND_ARG_OBJ_INFO(0, handler, Closure, 1)
+    ZEND_ARG_TYPE_INFO(0, capture_level, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_flush_handler(?Closure $handler, int $captureLevel): void
+ * What flush() does during the HTTP dispatch step in progress: while the
+ * SAPI output is captured (pam_native_sapi_capture()), flush() calls
+ * $handler with what reached the SAPI and what the capture buffer at
+ * $captureLevel holds, in that order, and empties both. That is the output
+ * PHP-FPM would have handed to the web server; the application's own
+ * buffers above stay, as flush() leaves them there too. The runtime turns it
+ * into a response chunk. Implicit flushing (the CLI's
+ * implicit_flush=1) is off until the handler is cleared, so only an explicit
+ * flush(), or ob_implicit_flush() in the request, sends a chunk. Null clears
+ * the handler and puts implicit flushing back.
+ */
+static PHP_FUNCTION(pam_native_flush_handler)
+{
+    zval *handler = NULL;
+    zend_long capture_level;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_OBJECT_OF_CLASS_OR_NULL(handler, zend_ce_closure)
+        Z_PARAM_LONG(capture_level)
+    ZEND_PARSE_PARAMETERS_END();
+
+    pam_clear_flush_handler();
+    if (handler == NULL) {
+        return;
+    }
+    ZVAL_COPY(&pam_flush_handler, handler);
+    pam_flush_capture_level = capture_level;
+    pam_flush_implicit = (OG(flags) & PHP_OUTPUT_IMPLICITFLUSH) != 0;
+    php_output_set_implicit_flush(0);
+}
+
+static void pam_sapi_flush(void *server_context)
+{
+    /* Not from inside an output handler, where PHP refuses output calls. */
+    if (!pam_sapi_capturing || Z_TYPE(pam_flush_handler) != IS_OBJECT || OG(running) != NULL) {
+        if (pam_embed_flush != NULL) {
+            pam_embed_flush(server_context);
+        }
+        return;
+    }
+
+    smart_str output = pam_sapi_captured;
+    pam_sapi_captured.s = NULL;
+    pam_sapi_captured.a = 0;
+    int count = zend_stack_count(&OG(handlers));
+    if (pam_flush_capture_level >= 0 && pam_flush_capture_level < count) {
+        php_output_handler *capture =
+            ((php_output_handler **) zend_stack_base(&OG(handlers)))[pam_flush_capture_level];
+        if (zend_string_equals_literal(capture->name, PAM_CAPTURE_HANDLER_NAME) && capture->buffer.used > 0) {
+            smart_str_appendl(&output, capture->buffer.data, capture->buffer.used);
+            capture->buffer.used = 0;
+        }
+    }
+
+    zval handler, argument, result;
+    /* The handler may suspend the request Fiber (client backpressure), and the
+     * dispatch clears pam_flush_handler before the Fiber resumes. */
+    ZVAL_COPY(&handler, &pam_flush_handler);
+    ZVAL_STR(&argument, output.s != NULL ? smart_str_extract(&output) : ZSTR_EMPTY_ALLOC());
+    ZVAL_UNDEF(&result);
+    call_user_function(NULL, NULL, &handler, &result, 1, &argument);
+    zval_ptr_dtor(&result);
+    zval_ptr_dtor(&argument);
+    zval_ptr_dtor(&handler);
+}
+
 static void pam_discard_sapi_capture(void)
 {
     pam_sapi_capturing = false;
     smart_str_free(&pam_sapi_captured);
+    pam_clear_flush_handler();
 }
 
 typedef struct {
@@ -959,6 +1064,7 @@ static const zend_function_entry pam_sapi_functions[] = {
     PHP_FE(pam_native_utc_datetime, arginfo_pam_native_utc_datetime)
     PHP_FE(pam_native_ws_outbound, arginfo_pam_native_ws_outbound)
     PHP_FE(pam_native_sapi_capture, arginfo_pam_native_sapi_capture)
+    PHP_FE(pam_native_flush_handler, arginfo_pam_native_flush_handler)
     PHP_FE(pam_native_output_park, arginfo_pam_native_output_park)
     PHP_FE(pam_native_output_unpark, arginfo_pam_native_output_unpark)
     PHP_FE(pam_native_output_drop, arginfo_pam_native_output_drop)
@@ -1194,6 +1300,8 @@ static int pam_embed_init(int argc, char **argv)
     php_embed_module.ini_entries = pam_ini_entries;
     php_embed_module.ini_defaults = pam_ini_defaults;
     php_embed_module.ub_write = pam_cli_ub_write;
+    pam_embed_flush = php_embed_module.flush;
+    php_embed_module.flush = pam_sapi_flush;
 #ifndef PHP_WIN32
     php_embed_module.log_message = pam_log_message;
 #endif

@@ -97,7 +97,40 @@ recebem os chunks incrementalmente.
 Os cabeçalhos saem com o primeiro chunk, como no PHP-FPM no primeiro flush. O
 que o handler pôs com `header()`, `setcookie()` e `http_response_code()` até
 ali entra na resposta, pela mesma regra da resposta comum; depois do primeiro
-chunk, `headers_sent()` dá `true`, e um `header()` não chega mais ao cliente.
+chunk, `headers_sent()` dá `true`, e um `header()`, `setcookie()` ou
+`http_response_code()` avisa "headers already sent" e não muda nada.
+
+### `flush()` no handler nativo
+
+Com `Pam\Http\Server::createNative()` (o caminho dos frameworks que leem os
+superglobais e respondem com `echo` e `header()`, como o Symfony, o Leaf e o
+CodeIgniter), `flush()` funciona como no PHP-FPM: o que a requisição imprimiu
+até ali sai num chunk, com os cabeçalhos no primeiro, e a resposta vira chunked
+no HTTP/1.1 (no HTTP/2, frames de dados) em vez de sair inteira com
+`content-length`. Cada `flush()` seguinte manda outro chunk e espera o cliente
+se ele estiver lento. É o que faz o `StreamedResponse` e o `EventStreamResponse`
+do Symfony chegarem em partes:
+
+```php
+Pam\Http\Server::createNative(static function (): void {
+    header('Content-Type: text/event-stream');
+    foreach (['first', 'second'] as $event) {
+        echo "data: {$event}\n\n";
+        flush();
+        Pam\Async\delay(0.5);
+    }
+})->listen(8080);
+```
+
+Como no PHP-FPM, `flush()` não esvazia os buffers do próprio app
+(`ob_start()`): o que está neles sai no `ob_flush()` seguido de `flush()`, ou no
+fim da requisição. Sem `flush()`, nada muda: a resposta sai inteira, com
+`content-length`. Um `flush()` sem nada impresso não manda nada, e os
+cabeçalhos continuam valendo. O `flush()` chamado fora da Fiber da requisição
+(numa Fiber filha) não espera o cliente: o que foi impresso sai no próximo
+`flush()` da requisição ou no fim dela. No `Server::create()`, que responde pelo
+objeto `Response`, `flush()` continua sem efeito: use `stream()`, `sse()` ou
+`streamOutput()`.
 
 ## Cancelamento por desconexão
 
@@ -206,9 +239,9 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
   valem para o `file_get_contents()` da requisição seguinte;
 - o callback de `header_register_callback()`. Como no FPM, ele roda uma vez por
   requisição, quando os cabeçalhos da resposta saem, e um `header()` dentro dele
-  entra na resposta. No PAM, eles saem depois do handler (numa resposta em
-  stream, antes do primeiro chunk); um `flush()` no meio não os envia, porque a
-  resposta fica no buffer. O que a requisição registrou vale só para ela, mesmo enquanto ela
+  entra na resposta. No PAM, eles saem depois do handler, ou antes do primeiro
+  chunk de uma resposta em stream (o primeiro `flush()` do handler nativo, por
+  exemplo). O que a requisição registrou vale só para ela, mesmo enquanto ela
   espera e outras rodam; o que o bootstrap registrou roda em toda requisição;
 - os esquemas de stream que o worker já tinha (os do PHP, como `phar://` e
   `http://`, e os que o bootstrap ou uma requisição anterior registrou): se a
