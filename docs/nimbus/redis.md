@@ -71,14 +71,11 @@ $router->middleware('throttle:buck')->group(function ($router) { ... });
 ```php
 use Nimbus\Middleware\RateLimitMiddleware;
 use Nimbus\Redis\RedisRateLimitStore;
-use Pam\Http\Request;
 
 $app->middleware(new RateLimitMiddleware(
     requestsPerSecond: 20,
     burst: 40,
     store: new RedisRateLimitStore($redis),
-    keyResolver: static fn (Request $request): string =>
-        'token:' . $request->getHeader('authorization', 'anonymous'),
 ));
 ```
 
@@ -93,6 +90,8 @@ $throttle = new RateLimitMiddleware(
     keyResolver: (new ClientIpResolver(['10.0.0.0/8']))->rateLimitKey(...),
 );
 ```
+
+Use como chave só uma identidade que você verificou. O middleware global roda antes da autenticação: com um cabeçalho cru, como `Authorization`, o cliente escolhe um bucket novo a cada request (e o token vira nome de chave no Redis). Para limitar por usuário, use `->auth()->throttle(...)` num grupo de rotas: depois do `auth()`, o `throttle()` usa como chave o principal autenticado.
 
 O store em memória, padrão do middleware, guarda até `maxBuckets` (65.536). Cheio, descarta os buckets ociosos e depois os usados há mais tempo, e avisa no log, no máximo uma vez por minuto, quando descarta buckets ainda em uso.
 
