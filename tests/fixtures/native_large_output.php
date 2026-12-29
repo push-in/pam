@@ -13,9 +13,10 @@ use Pam\Http\Server;
  */
 $file = (string) getenv('PAM_TEST_FILE');
 $small = (string) getenv('PAM_TEST_SMALL_FILE');
+$replaceable = (string) getenv('PAM_TEST_REPLACEABLE_FILE');
 $peak = 0;
 
-Server::createNative(static function () use ($file, $small, &$peak): void {
+Server::createNative(static function () use ($file, $small, $replaceable, &$peak): void {
     $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
     if ($path === '/peak') {
         echo $peak;
@@ -59,6 +60,23 @@ Server::createNative(static function () use ($file, $small, &$peak): void {
             echo "prefix\n";
             header('X-Before: 1');
             readfile($file);
+            break;
+        case '/readfile-replaceable':
+            readfile($replaceable);
+            break;
+        case '/fpassthru-replaceable':
+            $handle = fopen($replaceable, 'rb');
+            fpassthru($handle);
+            fclose($handle);
+            break;
+        case '/replace':
+            // an upload that replaces the file being downloaded: rewritten in place
+            file_put_contents($replaceable, 'tiny');
+            echo 'replaced';
+            break;
+        case '/slow':
+            \Pam\Async\delay(1.0);
+            echo 'slow done';
             break;
         case '/small-echo':
             echo str_repeat('a', 100 * 1024);
