@@ -87,6 +87,27 @@ Server::createNative(static function (Response $response): ?Response {
             usleep($ms * 1000);
             FinishLog::$entries[] = "stream {$tag} done";
             return null;
+        case '/flush-then-finish':
+            // flush() started the stream; fastcgi_finish_request() sends the rest and its end.
+            echo 'one;';
+            flush();
+            echo 'two';
+            $finished = fastcgi_finish_request();
+            echo 'dropped';
+            flush();
+            usleep($ms * 1000);
+            FinishLog::$entries[] = "flush-then-finish {$tag} finished=" . var_export($finished, true);
+            return null;
+        case '/finish-then-flush':
+            // flush() after the response ended does nothing and raises nothing.
+            echo 'ok';
+            fastcgi_finish_request();
+            error_clear_last();
+            flush();
+            echo 'dropped';
+            flush();
+            FinishLog::$entries[] = "finish-then-flush {$tag} error=" . var_export(error_get_last(), true);
+            return null;
         case '/body':
             // The body stays readable after the transport moved on to the next request.
             echo 'got ' . strlen((string) file_get_contents('php://input'));
