@@ -1,51 +1,75 @@
-# INI settings a request changes end with it.
+# The time limit a request sets ends with it; the
+# other directives stay in the worker, as in FrankenPHP's (ADR 0055).
 GET /show
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"12"}
 
 # set_time_limit(2), ini_set(), set_include_path() and error_reporting()
 # apply to the rest of the request...
 GET /set
 status 200
-body {"boot":false,"precision":"3"}
+body {"boot":false,"limit":"2","precision":"3"}
 
-# ...and the requests after it find the boot values: the bootstrap's
-# precision 12, not php.ini's.
+# ...then the time limit goes back to the boot value, and the rest stays.
 GET /show
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"3"}
 
-GET /show
+GET /worker
 status 200
-body {"boot":true,"precision":"12"}
+body {"same":false,"precision":"3"}
 
 # The CPU timer set_time_limit(2) armed stopped with its request: 2.8 s of
 # CPU over four requests never reach "Maximum execution time of 2 seconds".
 GET /burn
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"3"}
 
 GET /burn
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"3"}
 
 GET /burn
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"3"}
 
 GET /burn
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"3"}
+
+# An application that changed a worker setting sets it back itself.
+GET /restore-worker
+status 200
+body {"same":true,"precision":"12"}
 
 # ini_restore() of a directive the bootstrap changed goes back to php.ini's
-# value for the rest of the request; the next one finds the bootstrap's again.
+# value, and that stays in the worker too.
 GET /ini-restore
 status 200
-body {"boot":false,"precision":"14"}
+body {"boot":true,"limit":"0","precision":"14"}
 
 GET /show
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"14"}
+
+GET /restore-worker
+status 200
+body {"same":true,"precision":"12"}
+
+# A service built by the first request that needs it sets a directive once
+# (Symfony's NativeFileSessionHandler, session.save_path): the requests after
+# it still find it.
+GET /lazy
+status 200
+body {"save_path":"pam-e2e-1495"}
+
+GET /lazy
+status 200
+body {"save_path":"pam-e2e-1495"}
+
+GET /lazy
+status 200
+body {"save_path":"pam-e2e-1495"}
 
 # State PHP-FPM also resets when a request ends, though it is not a
 # directive: the zone of date_default_timezone_set()...
@@ -55,16 +79,21 @@ body {"boot":false,"timezone":"Asia\/Tokyo"}
 
 GET /show
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"12"}
 
-# ...is forgotten, not set back by name: date.timezone applies again.
+# ...is forgotten, not set back by name: date.timezone applies again. That
+# ini_set() is a directive, so it stays in the worker until set back.
 GET /ini-timezone
 status 200
 body {"boot":false,"timezone":"Europe\/Lisbon"}
 
+GET /restore-worker
+status 200
+body {"same":true,"precision":"12"}
+
 GET /show
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"12"}
 
 # The locale of setlocale(), every category back to the boot one.
 GET /set-locale
@@ -73,7 +102,7 @@ body {"boot":false}
 
 GET /show
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"12"}
 
 # The encoding of mb_internal_encoding(), also when the request before set
 # the same one.
@@ -87,7 +116,7 @@ body {"boot":false,"encoding":"ISO-8859-1"}
 
 GET /show
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"12"}
 
 # The detect order, regex encoding, substitute character and HTTP output
 # encoding of mbstring, which no directive resets,
@@ -102,7 +131,7 @@ body {"boot":false,"mb":["ASCII","none","ISO-8859-1"]}
 
 GET /show
 status 200
-body {"boot":true,"precision":"12"}
+body {"boot":true,"limit":"0","precision":"12"}
 
 # Requests running at the same time (one worker, suspended Fibers).
 SCRIPT concurrent.py

@@ -15,7 +15,8 @@ declare(strict_types=1);
  * - `defect #N`: A's value; a known leak with its board card. The matrix fails
  *   when the leak is gone, so the fix removes the marker;
  * - `design`: A's value, on purpose, as in the FrankenPHP worker mode and
- *   Laravel Octane (classes, statics, globals, autoloaders live with the worker);
+ *   Laravel Octane (classes, statics, globals, autoloaders and INI directives
+ *   other than the time limit live with the worker, ADR 0055);
  * - `process`: A's value, under php -S too: state of the process that PHP
  *   itself does not reset between requests, so a PHP-FPM child keeps it as well.
  *
@@ -235,31 +236,35 @@ function matrix_probe_other_locale(int $category): ?string
 function matrix_probes(): array
 {
     return [
-        // INI directives, restored when a request ends since.
+        // INI directives live with the worker, as in FrankenPHP's (ADR
+        // 0055): a service built in the first request sets them once.
         'error_reporting' => [
             'set' => static fn () => error_reporting(E_ERROR),
             'get' => static fn () => (string) error_reporting(),
-            'expect' => 'clean',
+            'expect' => 'design',
         ],
         'display_errors' => [
             'set' => static fn () => ini_set('display_errors', ini_get('display_errors') === '1' ? '0' : '1'),
             'get' => static fn () => (string) ini_get('display_errors'),
-            'expect' => 'clean',
+            'expect' => 'design',
         ],
+        // Only the time limit ends with its request, so the CPU time
+        // of one request never stops another.
         'set_time_limit' => [
             'set' => static fn () => set_time_limit(77),
             'get' => static fn () => (string) ini_get('max_execution_time'),
             'expect' => 'clean',
         ],
+        // ignore_user_abort and zend.enable_gc (gc_disable()) are directives too.
         'ignore_user_abort' => [
             'set' => static fn () => ignore_user_abort(!ignore_user_abort()),
             'get' => static fn () => (string) ignore_user_abort(),
-            'expect' => 'clean',
+            'expect' => 'design',
         ],
         'gc_disable' => [
             'set' => static fn () => gc_disable(),
             'get' => static fn () => gc_enabled() ? 'enabled' : 'disabled',
-            'expect' => 'clean',
+            'expect' => 'design',
         ],
 
         // Engine and extension state PHP resets when a request ends.
@@ -380,10 +385,11 @@ function matrix_probes(): array
             'expect' => 'clean',
         ],
         'bcscale' => [
+            // bcmath.scale, a directive: lives with the worker (ADR 0055)
             'set' => static fn () => bcscale(bcscale() === 7 ? 3 : 7),
             'get' => static fn () => (string) bcscale(),
             'requires' => 'bcmath',
-            'expect' => 'clean',
+            'expect' => 'design',
         ],
         'pcntl_signal' => [
             'set' => static fn () => pcntl_signal(SIGWINCH, 'matrix_probe_signal'),

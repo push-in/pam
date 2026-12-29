@@ -10,13 +10,12 @@ use Pam\Http\Server;
 ini_set('precision', '12');
 
 $port = (int) (getenv('PAM_PORT') ?: 3000);
+// What ends with the request that changed it (ADR 0055): the time limit of
+// set_time_limit()...
 $settings = static fn (): array => [
     ini_get('max_execution_time'),
-    ini_get('precision'),
-    ini_get('memory_limit'),
-    ini_get('include_path'),
-    error_reporting(),
-    // not directives, but PHP-FPM also resets them when a request ends
+    // ...and, though they are not directives, what PHP-FPM also resets when a
+    // request ends, but PHP-FPM also resets them when a request ends
     date_default_timezone_get(),
     setlocale(LC_ALL, '0'),
     mb_internal_encoding(),
@@ -27,10 +26,32 @@ $settings = static fn (): array => [
     mb_http_output(),
 ];
 $boot = $settings();
+// The other directives stay in the worker, as in FrankenPHP's.
+$worker = static fn (): array => [
+    ini_get('precision'),
+    ini_get('memory_limit'),
+    ini_get('include_path'),
+    error_reporting(),
+    ini_get('date.timezone'),
+];
+$workerBoot = $worker();
 $show = static fn (Response $response): Response => $response->json([
     'boot' => $settings() === $boot,
+    'limit' => ini_get('max_execution_time'),
     'precision' => ini_get('precision'),
 ]);
+
+// A long-lived service built by the first request that needs it, which sets a
+// directive once, as Symfony's NativeFileSessionHandler does with
+// session.save_path: the later requests find it still set.
+final class LazySessionPath
+{
+    public function __construct()
+    {
+        ini_set('session.save_path', sys_get_temp_dir() . '/pam-e2e-1495');
+    }
+}
+$lazy = null;
 $state = static fn (Response $response): Response => $response->json([
     'boot' => $settings() === $boot,
     'timezone' => date_default_timezone_get(),
@@ -47,7 +68,7 @@ $otherCtype = (static function (): string {
     throw new RuntimeException('no LC_CTYPE other than ' . $boot);
 })();
 
-Server::create(static function (Request $request, Response $response) use ($show, $state, $settings, $boot, $otherCtype): Response {
+Server::create(static function (Request $request, Response $response) use ($show, $state, $settings, $boot, $otherCtype, $worker, $workerBoot, &$lazy): Response {
     switch ($request->path) {
         case '/show':
             return $show($response);
@@ -73,6 +94,21 @@ Server::create(static function (Request $request, Response $response) use ($show
                 $spins++;
             }
             return $show($response);
+        case '/worker':
+            // the directives that stay in the worker, compared with its boot
+            return $response->json(['same' => $worker() === $workerBoot, 'precision' => ini_get('precision')]);
+        case '/restore-worker':
+            // an application that changed a worker setting sets it back itself
+            [$precision, $memory, $includePath, $level, $zone] = $workerBoot;
+            ini_set('date.timezone', (string) $zone);
+            ini_set('precision', (string) $precision);
+            ini_set('memory_limit', (string) $memory);
+            set_include_path((string) $includePath);
+            error_reporting($level);
+            return $response->json(['same' => $worker() === $workerBoot, 'precision' => ini_get('precision')]);
+        case '/lazy':
+            $lazy ??= new LazySessionPath();
+            return $response->json(['save_path' => basename((string) ini_get('session.save_path'))]);
         case '/ini-restore':
             ini_restore('precision');
             return $show($response);
@@ -113,9 +149,9 @@ Server::create(static function (Request $request, Response $response) use ($show
             date_default_timezone_set('Asia/Tokyo');
             \Pam\Async\delay((int) $request->getQuery('ms', '500') / 1000);
             return $state($response);
-        case '/set-wait':
-            // change a directive, then stay suspended while other requests run
-            ini_set('precision', (string) $request->getQuery('precision', '4'));
+        case '/limit-wait':
+            // set a time limit, then stay suspended while other requests run
+            set_time_limit((int) $request->getQuery('seconds', '40'));
             \Pam\Async\delay((int) $request->getQuery('ms', '500') / 1000);
             return $show($response);
     }

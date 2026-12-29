@@ -169,13 +169,25 @@ Request/Response em singletons: mantenha estado request-local no scope ou no
 
 ## Configurações do PHP (ini)
 
-Uma configuração que a requisição muda vale até o fim dela, como no PHP-FPM:
-`ini_set()`, `set_time_limit()`, `error_reporting()`, `set_include_path()` e
-`ini_restore()`. Quando a requisição termina (respondida, com erro ou cancelada
-pela desconexão do cliente), a configuração volta ao valor que tinha no boot do
-worker: o do `php.ini`, do `-d` ou do script de bootstrap, cujo `ini_set()`
-continua valendo. O temporizador de `set_time_limit()` para junto, então o tempo
-de CPU de uma requisição não conta para as seguintes.
+O limite de tempo que a requisição põe com `set_time_limit()` (ou com
+`ini_set('max_execution_time', ...)`) vale até o fim dela, como no PHP-FPM. Quando
+a requisição termina (respondida, com erro ou cancelada pela desconexão do
+cliente), ele volta ao valor que tinha no boot do worker, e o temporizador para
+junto. Assim, o tempo de CPU de uma requisição não conta para as seguintes.
+
+As outras configurações que uma requisição muda, com `ini_set()`,
+`error_reporting()`, `set_include_path()` ou `ini_restore()`, ficam no worker
+e valem para as requisições seguintes. É assim nos workers do FrankenPHP, do
+RoadRunner e do Octane (ADR 0055). Os frameworks contam com isso: o Symfony e o
+CodeIgniter montam o handler de sessão no primeiro request que usa a sessão, e
+ele faz `ini_set('session.save_path', ...)` uma vez só. Se o PAM voltasse esse
+valor ao do boot, cada worker passaria a gravar as sessões em outro diretório. Para um valor que só uma requisição deve ver, passe-o como argumento
+(por exemplo, `number_format()` em vez de `ini_set('precision', ...)`).
+Para mudar uma configuração de vez, faça isso no script de bootstrap. Isso inclui
+`display_errors`, `error_reporting`, `ignore_user_abort()`, `gc_disable()` e
+`bcscale()`: uma requisição que liga `display_errors` deixa o worker mostrando
+erros para as seguintes. Não mude por requisição o que não deve valer para as
+outras.
 
 O mesmo vale para três estados que não são `ini`, mas que o PHP-FPM também zera
 no fim de cada requisição:
@@ -198,10 +210,10 @@ valendo, como o `ini_set()` do bootstrap.
 As configurações são do processo, e as requisições de um worker rodam
 intercaladas em Fibers. Por isso:
 
-- enquanto a requisição que mudou uma configuração está em andamento, a mudança
+- enquanto a requisição que chamou `set_time_limit()` está em andamento, o limite
   vale também para as outras requisições do worker que rodam ao mesmo tempo, e
-  o temporizador de `set_time_limit()` conta o tempo de CPU delas;
-- uma requisição que termina não desfaz a configuração que outra requisição em
+  o temporizador conta o tempo de CPU delas;
+- uma requisição que termina não desfaz o limite que outra requisição em
   andamento também mudou: quem restaura é a última das duas a terminar.
 
 Isso inclui o fuso, o locale e os estados do mbstring acima: uma requisição que chama
@@ -210,11 +222,10 @@ para as outras requisições que rodam no worker durante a espera. Para formatar
 para um usuário, prefira passar o fuso ou o locale explicitamente
 (`new DateTimeZone(...)`, `IntlDateFormatter`, `NumberFormatter`).
 
-Para um valor que só uma requisição deve ver, passe-o como argumento (por
-exemplo, `number_format()` em vez de `ini_set('precision', ...)`); para um
-limite de tempo por requisição, use `requestTimeoutMs`. Isso vale para as
-requisições HTTP; mudanças feitas por handlers de WebSocket e por timers fora de
-uma requisição continuam valendo para o worker.
+Para um limite de tempo por requisição que não dependa do tempo de CPU das
+outras, use `requestTimeoutMs`. A restauração vale para as requisições HTTP;
+mudanças feitas por handlers de WebSocket e por timers fora de uma requisição
+continuam valendo para o worker.
 
 ## O que persiste entre requisições
 
