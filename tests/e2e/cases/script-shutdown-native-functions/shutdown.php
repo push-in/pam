@@ -17,6 +17,19 @@ $probe = new class {
         $body = ob_get_clean();
         pam_native_output_drop('destructor');
         echo 'destructor: park ', $parked, ', unpark ', $unparked, ', body ', $body, PHP_EOL;
+        // The header callback ones of #1439.
+        $ran = false;
+        header_register_callback(static function () use (&$ran): void {
+            $ran = true;
+        });
+        $callbackParked = pam_native_header_callback_park('destructor');
+        pam_native_header_callback_unpark('destructor');
+        $sent = pam_native_send_header_callback();
+        echo 'destructor: header callback parked ', var_export($callbackParked, true),
+            ', sent ', var_export($sent, true), ', ran ', var_export($ran, true), PHP_EOL;
+        // And the one of #1447.
+        pam_native_mark_headers_sent();
+        echo 'destructor: headers sent ', var_export(headers_sent(), true), PHP_EOL;
     }
 };
 register_shutdown_function(static function (): void {

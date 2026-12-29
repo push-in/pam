@@ -2,3 +2,5 @@ script done: reflected pam_native_abi_version
 shutdown function: ABI set
 destructor: SID ''
 destructor: park 1, unpark 1, body parked
+destructor: header callback parked true, sent true, ran true
+destructor: headers sent true

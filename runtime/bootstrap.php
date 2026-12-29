@@ -292,6 +292,8 @@ namespace Pam\Http {
 
             $payload = ['chunk' => base64_encode($chunk)];
             if (!$this->streamStarted) {
+                // The headers leave with the first chunk, as under PHP-FPM.
+                \Pam\Internal\Runtime::sendStreamHeaders($this);
                 $payload['response'] = $this->export();
                 $this->streamStarted = true;
             }
@@ -599,6 +601,10 @@ namespace Pam\Internal {
         public ?int $outputBufferBaseLevel = null;
         /** The request's own output buffers are parked while it is suspended. */
         public bool $outputParked = false;
+        /** So is its header_register_callback() callback. */
+        public bool $headerCallbackParked = false;
+        /** Its streamed response is under way: the headers are out. */
+        public bool $headersSent = false;
 
         /** @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
         public function __construct(
@@ -705,8 +711,10 @@ namespace Pam\Internal {
         private static ?bool $nativeEncoder = null;
 
         private static ?bool $nativeReset = null;
+        private static ?bool $nativeHeadersSent = null;
         private static ?bool $nativeSid = null;
         private static ?bool $nativeOutput = null;
+        private static ?bool $nativeHeaderCallback = null;
         private static ?bool $nativeParseStr = null;
 
         /**
@@ -1462,6 +1470,10 @@ namespace Pam\Internal {
             if ($dispatch->outputParked) {
                 pam_native_output_drop($requestId);
             }
+            if ($dispatch->headerCallbackParked) {
+                // Freed by the reset of clearHttpEnvironment() below.
+                pam_native_header_callback_unpark($requestId);
+            }
             \Pam\Async\Scheduler::reset($requestId);
             self::clearHttpEnvironment();
             self::collectRequestMemory();
@@ -1658,6 +1670,7 @@ namespace Pam\Internal {
                         break;
                     }
                 }
+                self::unmarkNativeHeadersSent();
                 if (session_status() === PHP_SESSION_ACTIVE) {
                     session_write_close();
                 }
@@ -1855,6 +1868,12 @@ namespace Pam\Internal {
             $dispatch->nativeHeaders = headers_list();
             $statusCode = http_response_code();
             $dispatch->statusCode = is_int($statusCode) ? $statusCode : 200;
+            $dispatch->headersSent = headers_sent();
+            // Its header callback too, or a request that runs meanwhile would call it.
+            self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
+            if (self::$nativeHeaderCallback) {
+                $dispatch->headerCallbackParked = pam_native_header_callback_park($dispatch->requestId);
+            }
             self::clearHttpEnvironment();
         }
 
@@ -1874,6 +1893,12 @@ namespace Pam\Internal {
                 header($header, false);
             }
             http_response_code($dispatch->statusCode);
+            // Its own callback back; none if it had none when it suspended, since the
+            // worker's one, which the reset put back, already ran for it.
+            if (self::$nativeHeaderCallback === true) {
+                pam_native_header_callback_unpark($dispatch->requestId);
+                $dispatch->headerCallbackParked = false;
+            }
 
             if ($dispatch->sessionId !== '') {
                 session_id($dispatch->sessionId);
@@ -1881,6 +1906,10 @@ namespace Pam\Internal {
             self::replaceSid($dispatch->sid);
             if ($dispatch->resumeSession && session_status() === PHP_SESSION_NONE) {
                 session_start();
+            }
+            // Last: session_start() refuses to run once the headers are sent.
+            if ($dispatch->headersSent) {
+                self::markNativeHeadersSent();
             }
         }
 
@@ -1926,6 +1955,7 @@ namespace Pam\Internal {
 
         private static function clearHttpEnvironment(): void
         {
+            self::unmarkNativeHeadersSent();
             $sessionStatus = session_status();
             if ($sessionStatus === PHP_SESSION_ACTIVE) {
                 session_write_close();
@@ -2822,8 +2852,45 @@ namespace Pam\Internal {
             ];
         }
 
+        /**
+         * @internal The first chunk of a streamed response is going out: its
+         * headers leave with it, as under PHP-FPM at the first flush. What the
+         * handler set with header(), setcookie() and http_response_code()
+         * joins the response by the rule of a buffered one, and from then on
+         * headers_sent() is true (#1447).
+         */
+        public static function sendStreamHeaders(Response $response): void
+        {
+            self::mergeNativeHeaders($response);
+            self::markNativeHeadersSent();
+        }
+
+        private static function markNativeHeadersSent(): void
+        {
+            self::$nativeHeadersSent ??= function_exists('pam_native_mark_headers_sent');
+            if (self::$nativeHeadersSent) {
+                pam_native_mark_headers_sent();
+            }
+        }
+
+        /**
+         * Before the session of a request is closed: ext/session refuses
+         * session_id('') once the headers are sent (a warning, and the id
+         * stays), so the next request, or one that runs while this one is
+         * suspended, would start the session of this one's client. Resetting
+         * the SAPI response clears the mark; the response is already encoded,
+         * or parked with the dispatch, by then.
+         */
+        private static function unmarkNativeHeadersSent(): void
+        {
+            if (headers_sent()) {
+                self::resetNativeResponse();
+            }
+        }
+
         private static function mergeNativeHeaders(Response $response): void
         {
+            self::sendHeaderCallback();
             $status = http_response_code();
             if (is_int($status) && $status !== 200) {
                 $response->status($status);
@@ -2834,6 +2901,20 @@ namespace Pam\Internal {
                 }
                 [$name, $value] = explode(':', $header, 2);
                 $response->addHeader(trim($name), trim($value));
+            }
+        }
+
+        /**
+         * The worker never sends headers through the SAPI, which is where
+         * PHP-FPM calls the header_register_callback() callback: it runs here,
+         * once, before the response's headers are read, and a header() inside
+         * it is one of them (#1439).
+         */
+        private static function sendHeaderCallback(): void
+        {
+            self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
+            if (self::$nativeHeaderCallback) {
+                pam_native_send_header_callback();
             }
         }
 
@@ -2871,6 +2952,7 @@ namespace Pam\Internal {
          */
         private static function mergeNativePsrHeaders(array $response): array
         {
+            self::sendHeaderCallback();
             $status = http_response_code();
             if (is_int($status) && $status !== 200) {
                 $response['status'] = $status;
