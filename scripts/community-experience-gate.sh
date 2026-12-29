@@ -495,6 +495,7 @@ pam_only_journey() {
   pam_only_step "${gate_root}" pam init "${api}" --template api --no-interaction
   pam_only_step "${api}" ./bin/nimbus list
   pam_only_step "${api}" pam vendor/bin/phpunit --version
+  api_generators_journey "${api}"
   pam_only_step "${gate_root}" pam init "${web}" --template web --no-interaction
   pam_only_step "${web}" ./bin/migrate
   pam_only_step "${web}" ./bin/nimbus list
@@ -512,6 +513,68 @@ pam_only_journey() {
     pam composer migrate
   pam_only_step "${skeleton}" ./bin/nimbus list
   printf 'Community gate: generated scripts, the skeleton and vendor/bin run with PAM alone\n'
+}
+
+# api_generators_journey <api app>: make:model, make:migration and make:factory
+# work together as generated. With Arcano registered (as the factories guide
+# does), a seeder that creates factory entities fills a new SQLite file; the
+# migration's NOT NULL created_at/updated_at need the entity to set them
+# (#1479).
+api_generators_journey() {
+  local api=$1
+  pam_only_step "${api}" pam make:model Product
+  pam_only_step "${api}" pam make:migration create_products_table
+  pam_only_step "${api}" pam make:factory ProductFactory
+  pam_only_step "${api}" pam make:seeder DatabaseSeeder
+  cat >"${api}/database/seeders/DatabaseSeeder.php" <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Database\Seeders;
+
+use Database\Factories\ProductFactory;
+use Nimbus\Database\Seeder;
+
+final class DatabaseSeeder extends Seeder
+{
+    public function run(): void
+    {
+        ProductFactory::new()->count(3)->create();
+    }
+}
+PHP
+  cat >"${api}/bootstrap/app.php" <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Nimbus\App;
+use Nimbus\Database\ArcanoSchemaCompiler;
+use Nimbus\Database\ArcanoServiceProvider;
+use Nimbus\Database\DatabaseConfig;
+
+$root = dirname(__DIR__);
+
+$app = new App();
+$app->provider(new ArcanoServiceProvider(
+    DatabaseConfig::fromEnvironment(),
+    new ArcanoSchemaCompiler($root . '/app/Models', $root . '/storage/cache/arcano-schema.php', refresh: true),
+    migrations: $root . '/database/migrations',
+));
+$app->routes($root . '/routes.php');
+
+return $app;
+PHP
+  local database=${api}/storage/database.sqlite
+  mkdir -p "${api}/storage"
+  pam_only_step "${api}" env DB_CONNECTION=sqlite "DB_DATABASE=${database}" pam exec bin/nimbus migrate:run
+  pam_only_step "${api}" env DB_CONNECTION=sqlite "DB_DATABASE=${database}" pam exec bin/nimbus db:seed
+  # shellcheck disable=SC2016 # PHP code, expanded by PHP
+  pam_only_step "${api}" pam -r '$rows = (new PDO("sqlite:" . $argv[1]))
+    ->query("SELECT COUNT(*) FROM products WHERE created_at IS NOT NULL AND updated_at IS NOT NULL")->fetchColumn();
+    exit((int) $rows === 3 ? 0 : 1);' "${database}"
+  printf 'Community gate: make:model, make:migration and make:factory seed a database as generated\n'
 }
 
 # pam_only_step <directory> <command...>: runs it there with the PAM-only

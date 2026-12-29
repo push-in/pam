@@ -62,7 +62,7 @@ final class Make implements Command
         $prelude = static fn (string $namespace): string => "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\{$namespace};\n\n";
         $snake = self::snakeCase($name);
         [$directory, $file, $source] = match ($command) {
-            'make:model' => ['app/Models', "{$name}.php", $prelude('Models') . "use Arcano\\Annotated\\Annotation\\Column;\nuse Arcano\\Annotated\\Annotation\\Entity;\n\n#[Entity(role: '{$snake}', table: '{$snake}s')]\nclass {$name}\n{\n    #[Column(type: 'primary')]\n    public ?int \$id = null;\n}\n"],
+            'make:model' => ['app/Models', "{$name}.php", self::model($name, $snake, $prelude('Models'))],
             'make:controller' => ['app/Controllers', "{$name}.php", $prelude('Controllers') . "use Pam\\Http\\Request;\nuse Pam\\Http\\Response;\n\nfinal readonly class {$name}\n{\n    public function index(Request \$request, Response \$response): Response\n    {\n        return \$response->json(['data' => []]);\n    }\n}\n"],
             'make:request' => ['app/Requests', "{$name}.php", $prelude('Requests') . "use Nimbus\\Validation\\Attributes\\Max;\nuse Nimbus\\Validation\\Input;\n\nfinal class {$name} extends Input\n{\n    #[Max(255)]\n    public string \$name;\n}\n"],
             'make:resource' => ['app/Resources', "{$name}.php", $prelude('Resources') . "use Nimbus\\Http\\JsonResource;\nuse Pam\\Http\\Request;\n\nfinal readonly class {$name} extends JsonResource\n{\n    public function toArray(Request \$request): array\n    {\n        return [];\n    }\n}\n"],
@@ -148,6 +148,16 @@ final class Make implements Command
             return "<x-layout title=\"{$title}\">\n    <section class=\"card wide\">\n        <h1>{$title}</h1>\n    </section>\n</x-layout>\n";
         }
         return "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"utf-8\">\n    <title>{$title}</title>\n</head>\n<body>\n    <h1>{$title}</h1>\n</body>\n</html>\n";
+    }
+
+    /**
+     * The entity maps the created_at and updated_at columns that make:migration
+     * writes, and the constructor fills them, so make:model, make:migration and
+     * make:factory work together without editing (Arcano does not set them).
+     */
+    private static function model(string $name, string $snake, string $prelude): string
+    {
+        return $prelude . "use Arcano\\Annotated\\Annotation\\Column;\nuse Arcano\\Annotated\\Annotation\\Entity;\n\n#[Entity(role: '{$snake}', table: '{$snake}s')]\nclass {$name}\n{\n    #[Column(type: 'primary')]\n    public ?int \$id = null;\n\n    #[Column(type: 'datetime', name: 'created_at')]\n    public \\DateTimeImmutable \$createdAt;\n\n    /** Arcano does not change it on update: set it when you change the entity. */\n    #[Column(type: 'datetime', name: 'updated_at')]\n    public \\DateTimeImmutable \$updatedAt;\n\n    public function __construct()\n    {\n        \$this->createdAt = \$this->updatedAt = new \\DateTimeImmutable();\n    }\n}\n";
     }
 
     private static function factory(string $name): string
