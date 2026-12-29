@@ -16,6 +16,7 @@
 #include "jsondom.h"
 #include "log_line.h"
 #include "request.h"
+#include "upload.h"
 #include "control.h"
 #include "decimal.h"
 #include "hooks.h"
@@ -45,6 +46,11 @@ struct pamc_request {
     int parked_count;
     bool streaming;
     bool finished;
+    /* fastcgi_finish_request(): the response is out and the transport
+     * forgotten; PHP runs on, holding its slot, until the dispatch ends */
+    bool detached;
+    char *owned_body;         /* detached: the body, copied off the transport */
+    pamc_upload *upload;      /* detached: the streamed upload's files */
     size_t streamed_bytes;
     void *ops;                /* ops.c state */
     int refs;                 /* deferred calls that still point here */
@@ -218,6 +224,7 @@ static void unpark(pamc_request *r)
 static void release_request(void *data)
 {
     pamc_request *r = data;
+    free(r->owned_body);
     free(r->queued_strings);
     free(r);
 }
@@ -286,6 +293,9 @@ static void end_request(pamc_request *r, bool counted)
     }
     unpark(r);
     budget_release(r);
+    /* a detached request's upload: the files PHP did not move go now */
+    pamc_upload_end(r->upload);
+    r->upload = NULL;
     /* the INI directives it changed go back to their boot values */
     pam_php_end_http(r->id, r->id_length);
     live_requests--;
@@ -738,6 +748,7 @@ void pamc_request_start_watchdog(void)
 /* ---- parking ---- */
 
 static void handle_output(pamc_request *r, char *payload, size_t length);
+static void resume_detached(pamc_request *r);
 
 void pamc_request_resume_json(pamc_request *r, const char *result)
 {
@@ -1160,6 +1171,11 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
         return;
     }
     int64_t state = jnode_int(jobj_get(doc.root, "state"), 0);
+    if (state == 1 && r->detached) {
+        jdoc_free(&doc);
+        finish(r);
+        return;
+    }
     if (state == 1) {
         const jnode *response = jobj_get(doc.root, "response");
         grow_buffer body = {0};
@@ -1227,6 +1243,11 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
         break;
     }
     case 8:
+        if (r->detached) {
+            /* the runtime drops chunks after fastcgi_finish_request() */
+            resume_detached(r);
+            break;
+        }
         handle_chunk(r, operation);
         break;
     case 3: case 4: case 5: case 6: case 7: {
@@ -1250,61 +1271,150 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
     jdoc_free(&doc);
 }
 
-static void handle_output(pamc_request *r, char *payload, size_t length)
+/*
+ * fastcgi_finish_request(): the request keeps PHP running (and its slot, its
+ * body budget, its deadline) but no longer has a transport, which reuses
+ * the connection's buffers for what comes next on it. What PHP may still
+ * read is copied off it first: the body (php://input, on every resume) and
+ * the streamed upload (the files in $_FILES, deleted at end_request()).
+ */
+static bool detach(pamc_request *r)
 {
-    if (length >= 5 && memcmp(payload, "\x89PAM\x01", 5) == 0) {
-        if (r->streaming) {
-            size_t joined_length = 0;
-            char *joined = join_binary_body(payload, length, &joined_length);
-            free(payload);
-            if (joined == NULL) {
-                fail(r, 500, "invalid response from PHP");
-                return;
-            }
-            grow_buffer data = {.data = joined, .length = joined_length, .capacity = joined_length};
-            send_stream_data(r, &data);
-            if (!r->finished) {
-                end_stream(r);
-            }
-            return;
+    if (r->body_length > 0 && r->owned_body == NULL) {
+        char *copy = malloc(r->body_length);
+        if (copy == NULL) {
+            return false;
         }
-        decoded_response *decoded = malloc(sizeof *decoded);
-        if (decoded == NULL || !decode_binary(payload, length, decoded)) {
-            free(decoded);
-            free(payload);
+        memcpy(copy, r->body, r->body_length);
+        r->owned_body = copy;
+        r->body = copy;
+    }
+    if (r->transport != NULL && r->responder->take_upload != NULL) {
+        r->upload = r->responder->take_upload(r->transport);
+    }
+    r->detached = true;
+    r->transport = NULL;
+    return true;
+}
+
+/* The response of a detached request is out: PHP continues outside the
+ * transport's write path, as after a drained chunk. */
+static void resume_detached(pamc_request *r)
+{
+    r->park = PARK_DRAIN;
+    arm_timer(r, UINT64_MAX); /* the deadline still bounds the request */
+    pamc_request_drained(r);
+}
+
+/* A complete response from PHP ("\x89PAM\x01", or "\x89PAM\x03" for
+ * fastcgi_finish_request(), `detaching`): sent, then the request ends or,
+ * detaching, goes on without its transport. */
+static void deliver(pamc_request *r, char *payload, size_t length, bool detaching)
+{
+    if (r->detached) {
+        /* the client has its response: what PHP produced later is dropped */
+        free(payload);
+        if (detaching) {
+            resume_detached(r);
+        } else {
+            finish(r);
+        }
+        return;
+    }
+    if (r->streaming) {
+        size_t joined_length = 0;
+        char *joined = join_binary_body(payload, length, &joined_length);
+        free(payload);
+        if (joined == NULL) {
             fail(r, 500, "invalid response from PHP");
             return;
         }
-        if (decoded->body_length > limits.max_response_bytes) {
-            free(decoded);
-            free(payload);
-            fail(r, 500, "response exceeds the configured size limit");
+        grow_buffer data = {.data = joined, .length = joined_length, .capacity = joined_length};
+        send_stream_data(r, &data);
+        if (r->finished) {
+            return;
+        }
+        if (!detaching) {
+            end_stream(r);
             return;
         }
         void *transport = r->transport;
-        finish(r);
-        if (transport == NULL) {
-            free(decoded);
-            free(payload);
+        if (!detach(r)) {
+            fail(r, 500, "server is out of memory");
             return;
         }
-        if (decoded->parts_overflow) {
-            size_t joined_length = 0;
-            char *joined = join_binary_body(payload, length, &joined_length);
-            if (joined == NULL) {
-                free(decoded);
-                free(payload);
-                r->responder->fail(transport, 500, "server is out of memory");
-                return;
-            }
-            /* header views still point into payload: keep it until respond() returns */
-            struct iovec part = {joined, joined_length};
-            r->responder->respond(transport, &decoded->head, &part, joined_length > 0 ? 1 : 0, joined_length, joined);
-            free(payload);
-        } else {
-            r->responder->respond(transport, &decoded->head, decoded->parts, decoded->part_count, decoded->body_length, payload);
+        r->responder->stream_end(transport);
+        if (r->responder->flush != NULL) {
+            r->responder->flush(transport);
         }
+        resume_detached(r);
+        return;
+    }
+    decoded_response *decoded = malloc(sizeof *decoded);
+    if (decoded == NULL || !decode_binary(payload, length, decoded)) {
         free(decoded);
+        free(payload);
+        fail(r, 500, "invalid response from PHP");
+        return;
+    }
+    if (decoded->body_length > limits.max_response_bytes) {
+        free(decoded);
+        free(payload);
+        fail(r, 500, "response exceeds the configured size limit");
+        return;
+    }
+    void *transport = r->transport;
+    if (detaching) {
+        if (!detach(r)) {
+            free(decoded);
+            free(payload);
+            fail(r, 500, "server is out of memory");
+            return;
+        }
+    } else {
+        finish(r);
+    }
+    if (transport == NULL) {
+        free(decoded);
+        free(payload);
+        return;
+    }
+    if (decoded->parts_overflow) {
+        size_t joined_length = 0;
+        char *joined = join_binary_body(payload, length, &joined_length);
+        if (joined == NULL) {
+            free(decoded);
+            free(payload);
+            r->responder->fail(transport, 500, "server is out of memory");
+            if (detaching) {
+                resume_detached(r);
+            }
+            return;
+        }
+        /* header views still point into payload: keep it until respond() returns */
+        struct iovec part = {joined, joined_length};
+        r->responder->respond(transport, &decoded->head, &part, joined_length > 0 ? 1 : 0, joined_length, joined);
+        free(payload);
+    } else {
+        r->responder->respond(transport, &decoded->head, decoded->parts, decoded->part_count, decoded->body_length, payload);
+    }
+    free(decoded);
+    if (detaching) {
+        if (r->responder->flush != NULL) {
+            r->responder->flush(transport);
+        }
+        resume_detached(r);
+    }
+}
+
+static void handle_output(pamc_request *r, char *payload, size_t length)
+{
+    if (length >= 5 && memcmp(payload, "\x89PAM\x01", 5) == 0) {
+        deliver(r, payload, length, false);
+        return;
+    }
+    if (length >= 5 && memcmp(payload, "\x89PAM\x03", 5) == 0) {
+        deliver(r, payload, length, true);
         return;
     }
     if (length == 18 && memcmp(payload, "\x89PAM\x02", 5) == 0) {

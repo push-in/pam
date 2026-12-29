@@ -15,6 +15,8 @@ namespace Pam\Async {
         case Process = 6;
         case Signal = 7;
         case ResponseChunk = 8;
+        /** fastcgi_finish_request(): the response goes out, the request runs on. */
+        case ResponseEnd = 9;
     }
 
     enum FutureState: int
