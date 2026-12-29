@@ -1,0 +1,6 @@
+PAM_WORKER: false
+unknown option: ValueError: pam_handle_requests(): unknown option "maxRequest"; the only option is "maxRequests".
+list option: ValueError: pam_handle_requests(): unknown option "0"; the only option is "maxRequests".
+negative maxRequests: ValueError: pam_handle_requests(): option "maxRequests" must be an integer of 0 or more.
+string maxRequests: ValueError: pam_handle_requests(): option "maxRequests" must be an integer of 0 or more.
+invalid PAM_PORT: PAM_PORT must be a port number between 1 and 65535, got "70000".
