@@ -573,6 +573,17 @@ namespace Pam\Internal {
         case Suspended = 2;
     }
 
+    /** How far a native handler's response got while the handler still runs. */
+    enum NativeResponseState
+    {
+        /** Nothing went out: the response leaves when the handler returns. */
+        case Pending;
+        /** flush() sent its headers and a first chunk (#1466). */
+        case Streaming;
+        /** fastcgi_finish_request() ended it: later output is dropped (#1465). */
+        case Finished;
+    }
+
     enum RouteKind: int
     {
         case Legacy = 1;
@@ -621,16 +632,11 @@ namespace Pam\Internal {
         public bool $headersSent = false;
         /** Where the dispatch step in progress opened its capture buffer. */
         public int $captureLevel = 0;
-        /** The native handler's response transport (fastcgi_finish_request() sends it). */
+        /** A native handler's response: flush() streams it, fastcgi_finish_request() ends it. */
         public ?\Pam\Http\Response $response = null;
-        /** fastcgi_finish_request() sent the response: later output is dropped. */
-        public bool $responseSent = false;
-        /** The response of a native handler, which flush() streams (#1466). */
-        public ?\Pam\Http\Response $flushResponse = null;
+        public NativeResponseState $responseState = NativeResponseState::Pending;
         /** What flush() calls during its steps: see pam_native_flush_handler(). */
         public ?\Closure $flushHandler = null;
-        /** A flush() sent its first chunk. */
-        public bool $flushStreamed = false;
 
         /** @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
         public function __construct(
@@ -1670,12 +1676,8 @@ namespace Pam\Internal {
                         self::validatePsrResponse(self::mergeNativePsrHeaders(self::exportPsrResponse($psrResponse))),
                     );
                 } elseif (self::$nativeHttpHandler !== null) {
-                    $dispatch = self::currentHttpDispatch();
-                    if ($dispatch !== null) {
-                        $dispatch->response = $response;
-                    }
                     if ($server !== null && isset(self::$httpDispatches[$requestId])) {
-                        self::$httpDispatches[$requestId]->flushResponse = $response;
+                        self::$httpDispatches[$requestId]->response = $response;
                     }
                     $result = (self::$nativeHttpHandler)($response);
                     if ($result instanceof Response) {
@@ -1821,7 +1823,7 @@ namespace Pam\Internal {
             if ($output === '') {
                 return;
             }
-            $response = $dispatch->flushResponse;
+            $response = $dispatch->response;
             if ($response === null || !\Pam\Async\NativeOperation::available()) {
                 // A flush() outside the request's own Fiber (a child Fiber, an
                 // event loop callback) cannot wait for the client: the output
@@ -1829,12 +1831,13 @@ namespace Pam\Internal {
                 $dispatch->output = $output;
                 return;
             }
-            if (!$dispatch->flushStreamed) {
-                $dispatch->flushStreamed = true;
+            if (
+                $dispatch->responseState === NativeResponseState::Pending
+                && !isset($response->export()['headers']['content-type'])
+                && !self::nativeContentTypeSet()
+            ) {
                 // The default of a buffered response's printed body (mergeCapturedOutput()).
-                if (!isset($response->export()['headers']['content-type']) && !self::nativeContentTypeSet()) {
-                    $response->header('content-type', 'text/plain; charset=utf-8');
-                }
+                $response->header('content-type', 'text/plain; charset=utf-8');
             }
             $response->writeChunk($output);
         }
@@ -1875,7 +1878,7 @@ namespace Pam\Internal {
                 $dispatch === null
                 || !$dispatch->native
                 || $dispatch->response === null
-                || $dispatch->responseSent
+                || $dispatch->responseState === NativeResponseState::Finished
                 || Response::isStreamingOutput()
                 || !\Pam\Async\NativeOperation::available()
             ) {
@@ -1909,7 +1912,7 @@ namespace Pam\Internal {
                 return false;
             }
             $dispatch->output = '';
-            $dispatch->responseSent = true;
+            $dispatch->responseState = NativeResponseState::Finished;
             \Pam\Async\NativeOperation::execute(
                 \Pam\Async\OperationKind::ResponseEnd,
                 ['encoded' => $encoded],
@@ -1921,7 +1924,7 @@ namespace Pam\Internal {
         /** @internal Whether fastcgi_finish_request() already sent this request's response. */
         public static function responseSent(): bool
         {
-            return self::currentHttpDispatch()?->responseSent === true;
+            return self::currentHttpDispatch()?->responseState === NativeResponseState::Finished;
         }
 
         private static function currentHttpDispatch(): ?PendingHttpDispatch
@@ -2033,7 +2036,7 @@ namespace Pam\Internal {
                     }
                     $dispatch->outputBufferBaseLevel = null;
                 }
-                if ($dispatch->responseSent) {
+                if ($dispatch->responseState === NativeResponseState::Finished) {
                     // Like FPM after fastcgi_finish_request(): nobody reads it.
                     $dispatch->output = '';
                 }
@@ -3106,6 +3109,10 @@ namespace Pam\Internal {
          */
         public static function sendStreamHeaders(Response $response): void
         {
+            $dispatch = self::currentHttpDispatch();
+            if ($dispatch !== null && $dispatch->responseState === NativeResponseState::Pending) {
+                $dispatch->responseState = NativeResponseState::Streaming;
+            }
             self::mergeNativeHeaders($response);
             self::markNativeHeadersSent();
         }

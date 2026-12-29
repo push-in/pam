@@ -125,6 +125,31 @@ with connect() as sock:
     expect(answered < 0.3, f"/stream answered after {answered:.3f}s")
 expect(log() == "stream t3 done", "stream log")
 
+# 3b. flush() streamed a first chunk: fastcgi_finish_request() sends the rest
+#     and the final chunk before the handler's work; a flush() afterwards is a no-op.
+with connect() as sock:
+    started = time.monotonic()
+    sock.sendall(request(sock, "GET", "/flush-then-finish?ms=1000&tag=t3b"))
+    status, headers, body, rest = read_response(sock)
+    answered = time.monotonic() - started
+    expect(status == 200 and headers.get("transfer-encoding") == "chunked" and body == b"one;two",
+           f"/flush-then-finish {status} {headers} {body!r}")
+    expect(answered < 0.3, f"/flush-then-finish answered (final chunk) after {answered:.3f}s")
+    sock.sendall(request(sock, "GET", "/log"))
+    status, _, body, _ = read_response(sock, rest)
+    waited = time.monotonic() - started
+    expect(body == b"flush-then-finish t3b finished=true", f"/log after /flush-then-finish: {body!r}")
+    expect(waited >= 0.95, f"the next request ran {waited:.3f}s after /flush-then-finish, before its handler ended")
+    print(f"flush-then-finish: answered in {answered * 1000:.1f} ms, next request at {waited * 1000:.0f} ms")
+
+    sock.sendall(request(sock, "GET", "/finish-then-flush?tag=t3c"))
+    status, headers, body, rest = read_response(sock)
+    expect(status == 200 and body == b"ok" and headers.get("content-length") == "2"
+           and "transfer-encoding" not in headers, f"/finish-then-flush {status} {headers} {body!r}")
+    sock.sendall(request(sock, "GET", "/log"))
+    status, _, body, _ = read_response(sock, rest)
+    expect(body == b"finish-then-flush t3c error=NULL", f"/log after /finish-then-flush: {body!r}")
+
 # 4. Pipelined POSTs: the second request reuses the connection's buffer while
 #    the first handler still reads its own body.
 first, second = os.urandom(60000), os.urandom(60000)

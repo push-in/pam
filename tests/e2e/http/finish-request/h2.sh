@@ -17,4 +17,12 @@ body=$(curl -sS --http2-prior-knowledge "$BASE/after-wait?ms=1&tag=h2w")
 sleep 0.2
 log=$(curl -sS --http2-prior-knowledge "$BASE/log")
 [ "$log" = "$(printf 'stream h2s done\nafter-wait h2w resumed')" ] || { echo "log: $log"; exit 1; }
+started=$(date +%s%N)
+body=$(curl -sS --http2-prior-knowledge "$BASE/flush-then-finish?ms=1000&tag=h2f")
+fms=$(( ($(date +%s%N) - started) / 1000000 ))
+[ "$body" = "one;two" ] || { echo "flush-then-finish: $body"; exit 1; }
+[ "$fms" -lt 300 ] || { echo "HTTP/2 flush-then-finish ended after ${fms} ms"; exit 1; }
+sleep 1.1
+log=$(curl -sS --http2-prior-knowledge "$BASE/log")
+[ "$log" = "flush-then-finish h2f finished=true" ] || { echo "log: $log"; exit 1; }
 echo "h2: answered in ${ms} ms"
