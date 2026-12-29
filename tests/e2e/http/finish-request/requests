@@ -1,0 +1,7 @@
+# fastcgi_finish_request() in the native handler (push-in/pam-team#1465).
+SCRIPT test.py
+
+SCRIPT h2.sh
+
+LOG
+contains failed after the response

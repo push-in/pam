@@ -71,6 +71,31 @@ Para uma biblioteca bloqueante, há três estratégias:
 2. executar em `Pam\Task\ProcessPool`;
 3. dimensionar múltiplos workers, aceitando que uma chamada ocupe um worker.
 
+## `fastcgi_finish_request()`
+
+No handler nativo (`Pam\Http\Server::createNative()`, o modo em que a aplicação
+lê os superglobais e responde com `header()`, `http_response_code()` e `echo`),
+`fastcgi_finish_request()` funciona como no PHP-FPM. O `Response::send()` do
+Symfony e o `App` do Leaf chamam a função para que o trabalho do
+`kernel.terminate` (Monolog com buffer, Mailer e Messenger em memória, profiler)
+não entre no tempo de resposta.
+
+- Todos os buffers de saída abertos pela aplicação passam pelos seus handlers e
+  vão para a resposta, junto com os cabeçalhos e o status. O cliente recebe a
+  resposta completa (com `content-length`, ou o fim do chunked de um stream já
+  começado), em HTTP/1.1, HTTP/2 e HTTP/3. A conexão já pode servir a próxima
+  requisição.
+- O handler continua rodando. A saída, os cabeçalhos e os chunks depois da
+  chamada são descartados, e uma exceção depois dela só vai para o log.
+- A requisição continua ocupando o worker e a vaga de `maxConcurrentRequests`
+  até o handler terminar, com o mesmo `requestTimeoutMs`. O corpo
+  (`php://input`), a sessão e os arquivos de upload ainda não movidos continuam
+  disponíveis até o fim do handler.
+- Devolve `false` fora de uma requisição do handler nativo (no boot, em
+  `Server::create()`, no PSR-15, no Laravel), numa segunda chamada e dentro de
+  `Response::streamOutput()`. Nesses casos a resposta sai quando o handler
+  retorna, como antes.
+
 ## Symfony
 
 Toda requisição HTTP recebe `APP_RUNTIME_MODE=web=1&worker=1` no `$_SERVER`, como

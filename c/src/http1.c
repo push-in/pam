@@ -706,6 +706,14 @@ static void responder_fail(void *transport, int status, const char *message)
     answer_error(c, status, message, 0);
 }
 
+static pamc_upload *responder_take_upload(void *transport)
+{
+    connection *c = transport;
+    pamc_upload *upload = c->upload;
+    c->upload = NULL;
+    return upload;
+}
+
 static int responder_watchdog_socket(void *transport, int *http_minor)
 {
     connection *c = transport;
@@ -722,6 +730,7 @@ static const pamc_responder responder = {
     .stream_end = responder_stream_end,
     .fail = responder_fail,
     .watchdog_socket = responder_watchdog_socket,
+    .take_upload = responder_take_upload,
 };
 
 /* ---- writing ---- */
