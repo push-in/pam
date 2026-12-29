@@ -238,6 +238,25 @@ O `run()` serve nos dois modos de [filas](filas.md): nos task workers (`pam star
 
 `run()` (como `beginScope()`) lança `LogicException` se já houver um escopo ativo na Fiber, como dentro de uma requisição. Use `pushinbr/nimbus-tenancy` 0.8.3 ou mais novo para ter `run()`.
 
+### Escopo próprio numa consulta tira o filtro do tenant
+
+No Arcano atual (0.2.15 e anteriores), uma consulta tem um escopo só, e o escopo que a consulta passa **substitui** o do tenant em vez de somar com ele. Num papel protegido, estas chamadas leem as linhas de todos os tenants:
+
+```php
+$arcano->repository(Order::class)->select()->scope(new SoftDeleteScope())->fetchAll(); // escopo próprio
+$arcano->repository(Order::class)->select()->scope()->fetchAll();                      // escopo removido
+$arcano->repository(Invoice::class)->select()->load('order', ['scope' => false])->fetchAll();
+$arcano->repository(Invoice::class)->select()->load('order', ['scope' => new QueryScope([])])->fetchAll();
+```
+
+Até o `nimbus-tenancy` passar a usar o escopo obrigatório do Arcano (`RequiredScopeInterface`, em revisão), não chame `scope()` nem passe a opção `scope` no `load()` de um papel protegido. Para um filtro a mais, use `where()`, que soma com o escopo do tenant:
+
+```php
+$arcano->repository(Order::class)->select()->where('deleted_at', null)->fetchAll();
+```
+
+O SQL escrito à mão (`$arcano->database()`, `query()`, `insert()`, o query builder do banco) também fica fora da proteção: ponha o `WHERE tenant_id = ?` você mesmo.
+
 ### `exists` e `unique` não aplicam o escopo
 
 As regras `exists` e `unique` contam linhas direto na tabela, sem o escopo do tenant. `exists:orders,id` aceita o id de um pedido de outro tenant, e uma fatura do tenant B fica apontando para o pedido do tenant A. Numa chave estrangeira para um papel protegido, ponha a coluna do tenant na regra:
