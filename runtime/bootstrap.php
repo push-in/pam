@@ -625,6 +625,12 @@ namespace Pam\Internal {
         public ?\Pam\Http\Response $response = null;
         /** fastcgi_finish_request() sent the response: later output is dropped. */
         public bool $responseSent = false;
+        /** The response of a native handler, which flush() streams. */
+        public ?\Pam\Http\Response $flushResponse = null;
+        /** What flush() calls during its steps: see pam_native_flush_handler(). */
+        public ?\Closure $flushHandler = null;
+        /** A flush() sent its first chunk. */
+        public bool $flushStreamed = false;
 
         /** @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
         public function __construct(
@@ -734,6 +740,7 @@ namespace Pam\Internal {
         private static ?bool $nativeHeadersSent = null;
         private static ?bool $nativeSid = null;
         private static ?bool $nativeOutput = null;
+        private static ?bool $nativeFlush = null;
         private static ?bool $nativeHeaderCallback = null;
         private static ?bool $nativeParseStr = null;
 
@@ -1440,7 +1447,7 @@ namespace Pam\Internal {
                     'pam.request_id' => $requestId,
                     'pam.native_root_fiber_id' => spl_object_id($currentFiber),
                 ]);
-                return self::executeHttp($method, $target, $headers, $body, $context, $server);
+                return self::executeHttp($method, $target, $headers, $body, $context, $server, $requestId);
             });
             $dispatch = new PendingHttpDispatch($requestId, $fiber);
             // The native server reads binary suspensions; embedders get JSON.
@@ -1567,6 +1574,7 @@ namespace Pam\Internal {
             #[\SensitiveParameter] string $body,
             #[\SensitiveParameter] string|array $context,
             #[\SensitiveParameter] ?array $server = null,
+            string $requestId = '',
         ): string {
             $request = null;
             $method = strtoupper($method);
@@ -1665,6 +1673,9 @@ namespace Pam\Internal {
                     $dispatch = self::currentHttpDispatch();
                     if ($dispatch !== null) {
                         $dispatch->response = $response;
+                    }
+                    if ($server !== null && isset(self::$httpDispatches[$requestId])) {
+                        self::$httpDispatches[$requestId]->flushResponse = $response;
                     }
                     $result = (self::$nativeHttpHandler)($response);
                     if ($result instanceof Response) {
@@ -1782,6 +1793,62 @@ namespace Pam\Internal {
             return $serialized;
         }
 
+        private static function flushHandler(string $requestId): \Closure
+        {
+            return static function (string $output) use ($requestId): void {
+                self::flushNativeOutput($requestId, $output);
+            };
+        }
+
+        /**
+         * flush() in a native handler, with what reached the SAPI and the
+         * capture buffer since the previous one: as under PHP-FPM, the
+         * response starts there, its headers (header(), setcookie(),
+         * http_response_code()) leave with this first chunk, and each later
+         * flush() sends another, waiting for the client when it is slow. The
+         * application's own output buffers keep their content, as flush()
+         * leaves them under PHP-FPM too.
+         */
+        private static function flushNativeOutput(string $requestId, string $output): void
+        {
+            $dispatch = self::$httpDispatches[$requestId] ?? null;
+            if ($dispatch === null) {
+                return;
+            }
+            // Output of earlier steps (before a wait) comes first.
+            $output = $dispatch->output . $output;
+            $dispatch->output = '';
+            if ($output === '') {
+                return;
+            }
+            $response = $dispatch->flushResponse;
+            if ($response === null || !\Pam\Async\NativeOperation::available()) {
+                // A flush() outside the request's own Fiber (a child Fiber, an
+                // event loop callback) cannot wait for the client: the output
+                // waits for the next flush() or the end of the request.
+                $dispatch->output = $output;
+                return;
+            }
+            if (!$dispatch->flushStreamed) {
+                $dispatch->flushStreamed = true;
+                // The default of a buffered response's printed body (mergeCapturedOutput()).
+                if (!isset($response->export()['headers']['content-type']) && !self::nativeContentTypeSet()) {
+                    $response->header('content-type', 'text/plain; charset=utf-8');
+                }
+            }
+            $response->writeChunk($output);
+        }
+
+        private static function nativeContentTypeSet(): bool
+        {
+            foreach (headers_list() as $header) {
+                if (strncasecmp($header, 'content-type:', 13) === 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /**
          * @internal The output handler of a dispatch step's capture buffer:
          * PHP's default handler, under a name the runtime can find in the
@@ -1892,8 +1959,19 @@ namespace Pam\Internal {
                     $dispatch->outputParked = false;
                 }
             }
+            $flushing = false;
             if (self::$nativeOutput) {
                 pam_native_sapi_capture(true);
+                // A native handler's flush() sends what it printed as a response chunk.
+                $flushing = $dispatch->native
+                    && self::$nativeHttpHandler !== null
+                    && (self::$nativeFlush ??= function_exists('pam_native_flush_handler'));
+                if ($flushing) {
+                    pam_native_flush_handler(
+                        $dispatch->flushHandler ??= self::flushHandler($dispatch->requestId),
+                        $outputLevel,
+                    );
+                }
             }
             $suspension = null;
             try {
@@ -1912,6 +1990,9 @@ namespace Pam\Internal {
             } catch (\Throwable $error) {
                 $serialized = self::internalDispatchError($error);
             } finally {
+                if ($flushing) {
+                    pam_native_flush_handler(null, 0);
+                }
                 $preserveOutputBuffers = $dispatch->fiber->isSuspended()
                     && (
                         \Pam\Http\Response::isStreamingOutput()
