@@ -132,6 +132,29 @@ cabeçalhos continuam valendo. O `flush()` chamado fora da Fiber da requisição
 objeto `Response`, `flush()` continua sem efeito: use `stream()`, `sse()` ou
 `streamOutput()`.
 
+### Corpo grande sem `flush()` no handler nativo
+
+No handler nativo, a resposta começa sozinha, como depois de um `flush()`, quando
+o que a requisição imprimiu passa de 1 MiB. Isso vale para o `BinaryFileResponse`
+do Symfony (um laço de `fwrite()` em `php://output`), para `readfile()`,
+`fpassthru()` e para um `echo` longo. O corpo sai em chunks, e o worker guarda
+no máximo cerca de 1 MiB dele por vez, mesmo com um arquivo maior que o
+`memory_limit`. Cada chunk espera o cliente, se ele estiver lento. Os cabeçalhos
+saem com o primeiro chunk, pela mesma regra do `flush()`.
+
+Abaixo de 1 MiB, nada muda: a resposta sai inteira, com `content-length`, e um
+`header()` depois do `echo` ainda vale. Acima disso, vale o que vale no PHP-FPM
+depois do primeiro `flush()`: um `ob_end_clean()` ou `ob_clean()` no nível base
+só descarta o que ainda não saiu, e um `header()` depois do primeiro chunk avisa
+"headers already sent" e não muda nada. `PAM_OUTPUT_STREAM_BYTES` muda esse
+tamanho, e `0` desliga o envio automático. O `readfile()` e o `fpassthru()`
+mapeiam o arquivo e o escrevem de uma vez. Por isso, o worker só deixa um
+arquivo local desse tamanho passar direto quando não há buffer do próprio app
+(`ob_start()`) aberto. Dentro de um buffer do app, o arquivo é copiado para o
+buffer, como no PHP-FPM com `output_buffering` ligado. O total continua limitado
+por `maxResponseBytes` (256 MiB por padrão): um download maior precisa desse
+limite mais alto.
+
 ## Cancelamento por desconexão
 
 Quando o cliente desconecta, o runtime lança `Pam\Http\RequestCancelled` no ponto
