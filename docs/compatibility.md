@@ -38,7 +38,7 @@ Por isso o `vendor/bin/phpunit` sob o `pam` monta o app com o mesmo logger do
 | Slim 4 | App, routing e PSR-7 exercitados com request real |
 | Extensões PHP | Compatíveis quando carregadas pela Embed SAPI |
 | Bibliotecas síncronas | Funcionam, mas bloqueiam aquele worker durante a chamada |
-| Código dependente de SAPI específica | Deve ser validado; `PHP_SAPI` é `embed` |
+| Código dependente de SAPI específica | Deve ser validado; `PHP_SAPI` é `pam` nos workers do `pam start` e `embed` em scripts (`pam script.php`, `pam -r`) |
 
 “Compatível com Composer” não significa que toda biblioteca existente possa ter
 seu comportamento garantido. Pacotes podem exigir uma extensão ausente, assumir
@@ -99,8 +99,12 @@ não entre no tempo de resposta.
 ## Symfony
 
 Toda requisição HTTP recebe `APP_RUNTIME_MODE=web=1&worker=1` no `$_SERVER`, como
-no modo worker do FrankenPHP: sem a variável, o Symfony toma a SAPI `embed` por
-CLI, e o FrameworkBundle renderiza os erros para terminal. Antes da 7.4.24 e da
+no modo worker do FrankenPHP. Num servidor iniciado como script (`pam server.php`),
+a SAPI é `embed`, que o Symfony toma por CLI: sem a variável, o FrameworkBundle
+renderizaria os erros para terminal. Os workers do `pam start` têm SAPI própria,
+`pam`, e por isso o `EventStreamResponse` sai evento a evento, como no FPM e no
+FrankenPHP; na SAPI `embed`, o Symfony não chama `flush()` e os eventos chegam
+juntos no fim. Antes da 7.4.24 e da
 8.1.12, essa resposta trazia a exceção inteira mesmo com debug desligado
 (CVE-2026-133762). Use FrameworkBundle 7.4.24 / 8.1.12 ou mais novo.
 

@@ -294,7 +294,7 @@ from, and `pam doctor --json` reports it as `composer` (`source`, `path`,
 Composer runs with the PHP CLI identity (`PHP_SAPI` is `cli`), and so does
 what its scripts start with `PHP_BINARY`: `@php` commands and `pam <script>`,
 as under the PHP CLI. A server that a script starts with `pam start` (for
-example `"dev": "pam start"`) serves HTTP: its workers report the `embed`
+example `"dev": "pam start"`) serves HTTP: its workers report the `pam`
 SAPI, as when you run `pam start` yourself.
 
 Composer bin proxies run
