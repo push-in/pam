@@ -23,9 +23,10 @@ final readonly class TestResponse
         return $this->response['status'];
     }
 
+    /** The body the client receives: a streamed response's chunks, joined. */
     public function body(): string
     {
-        return $this->response['body'];
+        return $this->response['body'] . implode('', $this->response['chunks']);
     }
 
     /** The decoded body, or the value at a dotted path of it (null when missing). */

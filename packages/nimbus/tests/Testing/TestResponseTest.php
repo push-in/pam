@@ -54,6 +54,14 @@ final class TestResponseTest extends TestCase
         (new TestResponse(['status' => 204, 'headers' => [], 'body' => '', 'chunks' => []]))->assertNoContent();
     }
 
+    public function testStreamedBodyIsWhatTheClientReceives(): void
+    {
+        $streamed = new TestResponse(['status' => 200, 'headers' => [], 'body' => '', 'chunks' => ['{"a":', '1}']]);
+
+        self::assertSame('{"a":1}', $streamed->body());
+        $streamed->assertSee(':1}')->assertJsonPath('a', 1);
+    }
+
     public function testValidationErrorsFollowTheProblemFormat(): void
     {
         $problem = self::response(422, [

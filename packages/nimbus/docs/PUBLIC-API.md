@@ -4690,6 +4690,7 @@ final class Nimbus\Storage\StorageManager
 - `public disk(?string $name = null): Nimbus\Storage\Disk`
 - `public filesystem(string $name, League\Flysystem\FilesystemOperator $filesystem): Nimbus\Storage\Disk`
 - `public register(Nimbus\Storage\Disk $disk): self`
+- `public registerLocal(string $name, string $root): Nimbus\Storage\Disk`
 
 ## `Nimbus\Storage\StorageRoutes`
 
