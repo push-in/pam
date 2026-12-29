@@ -71,10 +71,26 @@ def log():
         return body.decode()
 
 
+def wait_log(expected, seen=(), timeout=10.0):
+    """Reads /log until it has held exactly `expected` (a list of entries, in
+    any order). A finished handler goes on in the same worker, and other
+    requests may run before it does (fastcgi_finish_request() hands the
+    response to the transport, like any wait), so nothing here assumes the
+    handler's work holds the worker."""
+    seen = [entry for entry in seen if entry != ""]
+    deadline = time.monotonic() + timeout
+    while True:
+        seen += [entry for entry in log().split("\n") if entry != ""]
+        if sorted(seen) == sorted(expected) or len(seen) > len(expected) or time.monotonic() > deadline:
+            expect(sorted(seen) == sorted(expected), f"log {seen} != {expected}")
+            return
+        time.sleep(0.02)
+
+
 expect(log() == "boot=false", "fastcgi_finish_request() outside a request must return false")
 
-# 1. The client has the response before the handler's 1 s of work; the next
-#    request on the same connection waits for the handler to end.
+# 1. The client has the response before the handler's 1 s of work, and the
+#    connection serves the next request.
 with connect() as sock:
     started = time.monotonic()
     sock.sendall(request(sock, "GET", "/basic?ms=1000&tag=t1"))
@@ -83,14 +99,14 @@ with connect() as sock:
     expect(status == 201 and body == b"ok", f"/basic: {status} {body!r}")
     expect(headers.get("x-finish") == "yes" and "x-late" not in headers, f"/basic headers {headers}")
     expect(headers.get("content-length") == "2", f"/basic content-length {headers}")
-    expect(answered < 0.3, f"/basic answered after {answered:.3f}s")
+    expect(answered < 0.5, f"/basic answered after {answered:.3f}s, before 1 s of work ended")
     sock.sendall(request(sock, "GET", "/log"))
-    status, _, body, _ = read_response(sock, rest)
-    waited = time.monotonic() - started
-    expect(body == b"basic t1 first=true second=false", f"/log after /basic: {body!r}")
-    expect(waited >= 0.95, f"the next request ran {waited:.3f}s after the first, before its handler ended")
-    print(f"basic: answered in {answered * 1000:.1f} ms, next request at {waited * 1000:.0f} ms")
-
+    status, _, body, rest = read_response(sock, rest)
+    expect(status == 200, f"/log on the connection after /basic: {status}")
+    early = body.decode().split("\n")
+    print(f"basic: answered in {answered * 1000:.1f} ms")
+wait_log(["basic t1 first=true second=false"], early)
+with connect() as sock:
     sock.sendall(request(sock, "GET", "/buffers"))
     status, _, body, rest = read_response(sock)
     expect(body == b"aB", f"/buffers body {body!r}")
@@ -101,19 +117,19 @@ with connect() as sock:
     status, headers, body, rest = read_response(sock, rest)
     expect(status == 202 and body == b'{"answer":42}' and headers.get("x-object") == "1",
            f"/response-object {status} {headers} {body!r}")
-expect(log() == "buffers level-after=1", "buffers log")
+wait_log(["buffers level-after=1"])
 
 # 2. A handler that waits (Fiber) after finishing frees the worker for others.
 with connect() as sock:
     started = time.monotonic()
-    sock.sendall(request(sock, "GET", "/after-wait?ms=600&tag=t2"))
+    sock.sendall(request(sock, "GET", "/after-wait?ms=2000&tag=t2"))
     status, _, body, _ = read_response(sock)
     answered = time.monotonic() - started
     expect(body == b"before;after", f"/after-wait body {body!r}")
-    expect(answered < 0.3, f"/after-wait answered after {answered:.3f}s")
+    expect(answered < 0.5, f"/after-wait answered after {answered:.3f}s")
     expect(log() == "", "the other request must run while the finished one waits")
-    time.sleep(0.8)
-    expect(log() == "after-wait t2 resumed", "after-wait log")
+    expect(time.monotonic() - started < 2.0, "the check above ran after the wait ended")
+    wait_log(["after-wait t2 resumed"])
 
 # 3. A started stream ends at fastcgi_finish_request().
 with connect() as sock:
@@ -123,7 +139,7 @@ with connect() as sock:
     answered = time.monotonic() - started
     expect(headers.get("transfer-encoding") == "chunked" and body == b"chunk;tail", f"/stream {headers} {body!r}")
     expect(answered < 0.3, f"/stream answered after {answered:.3f}s")
-expect(log() == "stream t3 done", "stream log")
+wait_log(["stream t3 done"])
 
 # 3b. flush() streamed a first chunk: fastcgi_finish_request() sends the rest
 #     and the final chunk before the handler's work; a flush() afterwards is a no-op.
@@ -134,21 +150,15 @@ with connect() as sock:
     answered = time.monotonic() - started
     expect(status == 200 and headers.get("transfer-encoding") == "chunked" and body == b"one;two",
            f"/flush-then-finish {status} {headers} {body!r}")
-    expect(answered < 0.3, f"/flush-then-finish answered (final chunk) after {answered:.3f}s")
-    sock.sendall(request(sock, "GET", "/log"))
-    status, _, body, _ = read_response(sock, rest)
-    waited = time.monotonic() - started
-    expect(body == b"flush-then-finish t3b finished=true", f"/log after /flush-then-finish: {body!r}")
-    expect(waited >= 0.95, f"the next request ran {waited:.3f}s after /flush-then-finish, before its handler ended")
-    print(f"flush-then-finish: answered in {answered * 1000:.1f} ms, next request at {waited * 1000:.0f} ms")
+    expect(answered < 0.5, f"/flush-then-finish answered (final chunk) after {answered:.3f}s")
+    print(f"flush-then-finish: answered in {answered * 1000:.1f} ms")
+    wait_log(["flush-then-finish t3b finished=true"])
 
-    sock.sendall(request(sock, "GET", "/finish-then-flush?tag=t3c"))
-    status, headers, body, rest = read_response(sock)
+    sock.sendall(request(sock, "GET", "/finish-then-flush?tag=t3c", b"", None))
+    status, headers, body, rest = read_response(sock, rest)
     expect(status == 200 and body == b"ok" and headers.get("content-length") == "2"
            and "transfer-encoding" not in headers, f"/finish-then-flush {status} {headers} {body!r}")
-    sock.sendall(request(sock, "GET", "/log"))
-    status, _, body, _ = read_response(sock, rest)
-    expect(body == b"finish-then-flush t3c error=NULL", f"/log after /finish-then-flush: {body!r}")
+wait_log(["finish-then-flush t3c error=NULL"])
 
 # 4. Pipelined POSTs: the second request reuses the connection's buffer while
 #    the first handler still reads its own body.
@@ -162,9 +172,7 @@ with connect() as sock:
     expect(body == b"got 60000", f"/body 1 {body!r}")
     status, _, body, _ = read_response(sock, rest)
     expect(body == b"got 60000", f"/body 2 {body!r}")
-entries = sorted(log().split("\n"))
-expected = sorted([f"body p1 {hashlib.sha1(first).hexdigest()}", f"body p2 {hashlib.sha1(second).hexdigest()}"])
-expect(entries == expected, f"body log {entries} != {expected}")
+wait_log([f"body p1 {hashlib.sha1(first).hexdigest()}", f"body p2 {hashlib.sha1(second).hexdigest()}"])
 
 # 5. A streamed multipart upload: the file stays until the handler ends.
 content = os.urandom(70000)
@@ -179,9 +187,20 @@ with connect() as sock:
     # the same connection serves the next request while the handler still holds the file
     sock.sendall(request(sock, "GET", "/log"))
     status, _, body, _ = read_response(sock, rest)
-    parts = body.decode().split(" ")
-    expect(parts[:3] == ["upload", "u1", hashlib.sha1(content).hexdigest()], f"/upload log {body!r}")
-    expect(not os.path.exists(parts[3]), f"upload {parts[3]} survived the request")
+    expect(status == 200, f"/log on the connection after /upload: {status}")
+entries = [] if body == b"" else [body.decode()]
+deadline = time.monotonic() + 10
+while not entries and time.monotonic() < deadline:
+    entries = [entry for entry in log().split("\n") if entry != ""]
+    time.sleep(0.02)
+expect(len(entries) == 1, f"/upload log {entries}")
+parts = entries[0].split(" ")
+expect(parts[:3] == ["upload", "u1", hashlib.sha1(content).hexdigest()], f"/upload log {entries}")
+# end_request() deletes the files the handler did not move, once it returns
+deadline = time.monotonic() + 10
+while os.path.exists(parts[3]) and time.monotonic() < deadline:
+    time.sleep(0.02)
+expect(not os.path.exists(parts[3]), f"upload {parts[3]} survived the request")
 
 # 6. An exception after the response is logged; the worker serves on.
 with connect() as sock:

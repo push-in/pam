@@ -87,10 +87,17 @@ não entre no tempo de resposta.
   requisição.
 - O handler continua rodando. A saída, os cabeçalhos e os chunks depois da
   chamada são descartados, e uma exceção depois dela só vai para o log.
-- A requisição continua ocupando o worker e a vaga de `maxConcurrentRequests`
-  até o handler terminar, com o mesmo `requestTimeoutMs`. O corpo
-  (`php://input`), a sessão e os arquivos de upload ainda não movidos continuam
-  disponíveis até o fim do handler.
+- A requisição continua ocupando a vaga de `maxConcurrentRequests` até o
+  handler terminar, com o mesmo `requestTimeoutMs`. O corpo (`php://input`), a
+  sessão e os arquivos de upload ainda não movidos continuam disponíveis até o
+  fim do handler.
+- A entrega da resposta é uma espera, como as do `Pam\Async`: uma requisição
+  que já está pronta no mesmo worker pode rodar antes de o handler continuar.
+  Depois disso, vale a regra de sempre: código bloqueante (`usleep()`, I/O
+  síncrono) segura o worker, e uma espera do `Pam\Async` o libera. No PHP-FPM, a
+  próxima requisição vai para outro processo; no PAM, ela pode rodar no mesmo
+  worker, antes, durante as esperas ou depois do trabalho que vem após a
+  chamada.
 - Devolve `false` fora de uma requisição do handler nativo (no boot, em
   `Server::create()`, no PSR-15, no Laravel), numa segunda chamada e dentro de
   `Response::streamOutput()`. Nesses casos a resposta sai quando o handler
