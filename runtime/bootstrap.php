@@ -657,6 +657,8 @@ namespace Pam\Internal {
          * buffer by it), so it does not change.
          */
         private const CAPTURE_HANDLER = 'Pam\\Internal\\Runtime::captureOutput';
+        /** A native handler failed after its response started: the server aborts it. */
+        private const RESPONSE_ABORTED = "\x89PAM\x04";
 
         /**
          * The capture buffer's handler, made once so ob_start() does not
@@ -1874,6 +1876,16 @@ namespace Pam\Internal {
                 unset($request, $response, $handler, $result, $psrResponse, $requestScope);
             }
 
+            if (
+                !$responseCompleted
+                && $server !== null
+                && (self::$httpDispatches[$requestId] ?? null)?->responseState === NativeResponseState::Streaming
+            ) {
+                // The status and part of the body are out: an error body would
+                // join them and end as a success. Like PHP-FPM and FrankenPHP,
+                // the response is cut instead, and the error stays in the log.
+                return self::RESPONSE_ABORTED;
+            }
             return $serialized;
         }
 
@@ -2172,14 +2184,16 @@ namespace Pam\Internal {
 
             if (!isset($serialized)) {
                 $return = $dispatch->fiber->getReturn();
-                $serialized = self::mergeCapturedOutput($return, $dispatch->output);
+                $serialized = $return === self::RESPONSE_ABORTED
+                    ? null
+                    : self::mergeCapturedOutput($return, $dispatch->output);
             }
 
             unset(self::$httpDispatches[$dispatch->requestId]);
             self::clearHttpEnvironment();
             self::collectRequestMemory();
 
-            return "\x89PAM\x01".$serialized;
+            return $serialized === null ? self::RESPONSE_ABORTED : "\x89PAM\x01".$serialized;
         }
 
         private static function captureHttpEnvironment(PendingHttpDispatch $dispatch): void
