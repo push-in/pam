@@ -112,6 +112,8 @@ Content-Type: application/problem+json; charset=utf-8
  "errors": {"name": ["O campo Name é obrigatório."], "category": ["O campo Category é inválido."]}}
 ```
 
+Um save que o banco recusa (índice único, chave estrangeira, `NOT NULL`, `CHECK`) também é 422, com a mensagem `conflict` em `errors._`, que vale para o registro e não para um campo. O app Vue mostra essa mensagem no aviso do formulário. O corpo não traz SQL, nome de tabela, de constraint nem valor. O log grava um `warning` com a mensagem do driver.
+
 (Os demais campos do problem+json, como `type`, `title` e `code`, seguem o renderizador de erros do app.)
 
 Com um arquivo, o corpo é `multipart/form-data` (o app Vue manda assim quando o usuário escolhe um arquivo): os campos de texto como partes de texto (`1`/`0` em booleanos, vazio para nulo) e o arquivo na parte com o nome do campo. Na edição, o app Vue manda esse corpo em `POST .../{id}/update`, que grava como o `PUT`: o PAM lê um multipart em POST em stream e aplica os limites de upload por arquivo, enquanto um corpo de `PUT` ou `PATCH` fica inteiro na memória e, acima do limite de corpo do listener (2 MiB por padrão), recebe 413 do servidor antes de chegar ao app.
