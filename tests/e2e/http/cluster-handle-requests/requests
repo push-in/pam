@@ -1,0 +1,20 @@
+# pam_handle_requests() serves through the native handler: superglobals in,
+# header()/echo out.
+GET /?name=pam
+status 200
+header content-type: text/plain
+body hello pam
+
+# PAM_WORKER=1 in the worker, at boot and per request.
+GET /env
+status 200
+body boot='1' request='1'
+
+# A second registration, from a request, fails clearly instead of hanging.
+GET /again
+status 409
+contains call it once, from the entrypoint script
+
+PARALLEL 8 /?name=x
+status 200
+body hello x

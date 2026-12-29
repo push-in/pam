@@ -9,6 +9,7 @@ USAGE
 
 OPTIONS
   --workers N                     Worker process count
+  --listen IP:PORT                Address for pam_handle_requests() (sets PAM_HOST/PAM_PORT)
   --max-requests N                Recycle a worker after N requests
   --task-workers N|auto           Background workers for tasks and ticks (default 0)
   --php-extension NAME            Repeatable isolated PHP extension allowlist
@@ -25,4 +26,5 @@ EXAMPLES
   $ pam start index.php --workers 4
   $ pam start index.php --workers 16 --php-extension iconv --php-extension mbstring
   $ pam start index.php --workers 8 --admin-address 127.0.0.1:3010
+  $ pam start public/index.php --workers 4 --listen 0.0.0.0:8080
   $ pam start --workers 2 worker.php -- --queue emails

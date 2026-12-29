@@ -345,12 +345,23 @@ namespace Pam\Http {
             return new self($handler, true);
         }
 
-        /** @param array<string, mixed> $options */
+        /**
+         * Without a port, the server listens on the address `pam start --listen`
+         * gave the cluster, read from `PAM_HOST` and `PAM_PORT` (127.0.0.1:3000
+         * when neither is set). A port given here always wins.
+         *
+         * @param array<string, mixed> $options
+         */
         public function listen(
-            int $port,
-            string $host = '127.0.0.1',
+            ?int $port = null,
+            ?string $host = null,
             array $options = [],
         ): void {
+            if ($port === null) {
+                [$defaultHost, $port] = \Pam\Internal\Runtime::listenAddress();
+                $host ??= $defaultHost;
+            }
+            $host ??= '127.0.0.1';
             if ($this->native) {
                 \Pam\Internal\Runtime::registerNativeHttpHandler($this->handler);
             } else {
@@ -777,6 +788,59 @@ namespace Pam\Internal {
                 : \Closure::fromCallable($middleware);
         }
 
+        /**
+         * The address a server without an explicit port listens on: `PAM_HOST`
+         * and `PAM_PORT`, which `pam start --listen` sets for its workers.
+         *
+         * @return array{string, int}
+         */
+        public static function listenAddress(): array
+        {
+            $host = getenv('PAM_HOST');
+            $host = is_string($host) && $host !== '' ? $host : '127.0.0.1';
+            $port = getenv('PAM_PORT');
+            if (!is_string($port) || $port === '') {
+                return [$host, 3000];
+            }
+            if (preg_match('/^[0-9]{1,5}$/D', $port) !== 1 || (int) $port < 1 || (int) $port > 65535) {
+                throw new \InvalidArgumentException(
+                    sprintf('PAM_PORT must be a port number between 1 and 65535, got "%s".', $port),
+                );
+            }
+            return [$host, (int) $port];
+        }
+
+        /**
+         * pam_handle_requests(): the native handler on the address of the
+         * server, registered by the entrypoint before the server starts.
+         *
+         * @param array<array-key, mixed> $options
+         */
+        public static function handleRequests(callable $handler, array $options): void
+        {
+            foreach (array_keys($options) as $name) {
+                if ($name !== 'maxRequests') {
+                    throw new \ValueError(sprintf(
+                        'pam_handle_requests(): unknown option "%s"; the only option is "maxRequests".',
+                        $name,
+                    ));
+                }
+            }
+            $maxRequests = $options['maxRequests'] ?? 0;
+            if (!is_int($maxRequests) || $maxRequests < 0) {
+                throw new \ValueError('pam_handle_requests(): option "maxRequests" must be an integer of 0 or more.');
+            }
+            if (self::$workerEnv !== null) {
+                throw new \LogicException(
+                    'pam_handle_requests() was called while the server serves a request; '
+                    . 'call it once, from the entrypoint script, before the server starts.',
+                );
+            }
+            \Pam\Http\Server::createNative($handler)->listen(
+                options: $maxRequests > 0 ? ['maxRequests' => $maxRequests] : [],
+            );
+        }
+
         /** @param array<string, mixed> $options */
         public static function listen(int $port, string $host, array $options = []): void
         {
@@ -879,6 +943,9 @@ namespace Pam\Internal {
                 'responseCacheCompress' => self::booleanOption($options, 'responseCacheCompress', true),
                 'responseCacheStatusHeader' => self::booleanOption($options, 'responseCacheStatusHeader', true),
                 'responseCacheInvalidationLog' => self::nullableStringOption($options, 'responseCacheInvalidationLog'),
+                // pam start workers: recycled after this many requests, like
+                // --max-requests (the lower of the two wins); 0: no own limit.
+                'maxRequests' => self::integerOption($options, 'maxRequests', 0, true),
                 'gcCollectCyclesEvery' => self::integerOption($options, 'gcCollectCyclesEvery', 256, true),
                 'gcMemCachesEvery' => self::integerOption($options, 'gcMemCachesEvery', 1024, true),
                 'leakDetectionSampleRate' => self::integerOption(
@@ -3350,6 +3417,28 @@ namespace {
         function pam_on_fork(callable $callback): void
         {
             \Pam\Fork::afterFork($callback);
+        }
+    }
+
+    if (!function_exists('pam_handle_requests')) {
+        /**
+         * Serves HTTP with `$handler`, a native handler: PHP's superglobals hold
+         * each request, and `header()`, `http_response_code()`, `setcookie()`
+         * and the output become the response. The entrypoint calls it once and
+         * may then return or `exit()`: the worker keeps serving. Under
+         * `pam start` it listens on the `--listen` address (`PAM_HOST` and
+         * `PAM_PORT`, 127.0.0.1:3000 by default), and `PAM_WORKER=1` tells the
+         * application it runs in such a worker.
+         *
+         * Options: `maxRequests` (int, 0 = no own limit) recycles a `pam start`
+         * worker after that many requests, gracefully, as `--max-requests`.
+         *
+         * @param callable(\Pam\Http\Response):mixed $handler
+         * @param array{maxRequests?: int} $options
+         */
+        function pam_handle_requests(callable $handler, array $options = []): void
+        {
+            \Pam\Internal\Runtime::handleRequests($handler, $options);
         }
     }
 
