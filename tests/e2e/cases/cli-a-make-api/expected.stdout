@@ -71,7 +71,7 @@ app/app/Controllers/UserProfile.php - 65c902f9382c0489ebb177c6057f4d00
 app/app/Jobs/
 app/app/Jobs/SendMail.php - 388af061a4403979efdf2c09c4a67c69
 app/app/Models/
-app/app/Models/UserProfile.php - 596761fb9c7104cacd753d9965a37361
+app/app/Models/UserProfile.php - bbf07a9814ad5952f93a5db67ffd77e5
 app/bin/
 app/bin/nimbus x 0f0095194f4ba699044dd4d100883595
 app/bootstrap/
