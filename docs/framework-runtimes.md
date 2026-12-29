@@ -34,6 +34,12 @@ function pam_handle_requests(callable $handler, array $options = []): void
   `http_response_code()`, `header()`, `setcookie()` and the output become the
   response, as under PHP-FPM. The handler receives the
   `Pam\Http\Response` transport as its only argument and may ignore it.
+- **One request at a time.** A worker serves the next request only after the
+  handler has returned, as a PHP-FPM child or a FrankenPHP worker thread does,
+  even while the handler waits on PAM (a `Pam\Async` call, for example). A
+  framework's kernel, container and request stack hold the state of the
+  request being served, and a second one must not start in the middle of it.
+  Requests wait in PAM's queue meanwhile; scale with `--workers`.
 - **Call it once, from the entrypoint.** After it the entrypoint may return
   or `exit()` (`vendor/autoload_runtime.php` does `exit($runner->run())`): the
   worker keeps serving. A second call, or a call made while a request is being
