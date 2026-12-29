@@ -24,7 +24,9 @@ def read_response(sock, buffer=b""):
     headers = {}
     for line in lines[1:]:
         name, value = line.split(":", 1)
-        headers[name.strip().lower()] = value.strip()
+        name = name.strip().lower()
+        # a repeated field reads as one list, so a duplicate shows
+        headers[name] = f"{headers[name]}, {value.strip()}" if name in headers else value.strip()
     if headers.get("transfer-encoding") == "chunked":
         body = b""
         while True:
@@ -108,6 +110,7 @@ with connect() as sock:
     expect(status == 201 and body == b"ok", f"/basic: {status} {body!r}")
     expect(headers.get("x-finish") == "yes" and "x-late" not in headers, f"/basic headers {headers}")
     expect(headers.get("content-length") == "2", f"/basic content-length {headers}")
+    expect(headers.get("content-type") == "text/plain; charset=utf-8", f"/basic content-type {headers}")
     expect(answered < 0.5, f"/basic answered after {answered:.3f}s, before 1 s of work ended")
     sock.sendall(request(sock, "GET", "/log"))
     status, _, body, rest = read_response(sock, rest)
@@ -122,6 +125,10 @@ with connect() as sock:
     sock.sendall(request(sock, "GET", "/below-capture"))
     status, _, body, rest = read_response(sock, rest)
     expect(body == b"one;two", f"/below-capture body {body!r}")
+    sock.sendall(request(sock, "GET", "/typed"))
+    status, headers, body, rest = read_response(sock, rest)
+    expect(status == 200 and body == b"{}" and headers.get("content-type") == "application/json",
+           f"/typed: header() keeps its content type, once: {status} {headers} {body!r}")
     sock.sendall(request(sock, "GET", "/response-object"))
     status, headers, body, rest = read_response(sock, rest)
     expect(status == 202 and body == b'{"answer":42}' and headers.get("x-object") == "1",

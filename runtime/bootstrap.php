@@ -1712,8 +1712,14 @@ namespace Pam\Internal {
                 }
 
                 if (!isset($serialized)) {
-                    self::mergeNativeHeaders($response);
-                    $serialized = self::encodeHttpResponse($response->export());
+                    if (self::responseSent()) {
+                        // fastcgi_finish_request() sent the response, and the
+                        // server drops what the handler returns.
+                        $serialized = self::encodeHttpResponse(['status' => 200, 'headers' => [], 'body' => '']);
+                    } else {
+                        self::mergeNativeHeaders($response);
+                        $serialized = self::encodeHttpResponse($response->export());
+                    }
                 }
                 $responseCompleted = true;
             } catch (\Pam\Http\RequestTimedOut $error) {
@@ -1913,7 +1919,7 @@ namespace Pam\Internal {
             $response = clone $dispatch->response;
             try {
                 self::mergeNativeHeaders($response);
-                $encoded = self::mergeCapturedOutput(self::encodeHttpResponse($response->export()), $output);
+                $encoded = self::encodeHttpResponse(self::withCapturedOutput($response->export(), $output));
             } catch (\UnexpectedValueException | \InvalidArgumentException) {
                 // The handler's return answers with the same error.
                 $dispatch->output = $output;
@@ -2277,11 +2283,24 @@ namespace Pam\Internal {
             if ($response['body'] !== '' || $response['chunks'] !== []) {
                 return $serialized;
             }
+            return self::encodeHttpResponse(self::withCapturedOutput($response, $output));
+        }
+
+        /**
+         * What the handler printed is the body of a response that has none,
+         * as plain text unless a content type was set.
+         *
+         * @param array{status:int,headers:array<string,list<string>>,body:string,chunks?:list<string>} $response
+         * @return array{status:int,headers:array<string,list<string>>,body:string,chunks?:list<string>}
+         */
+        private static function withCapturedOutput(array $response, string $output): array
+        {
+            if ($output === '' || $response['body'] !== '' || ($response['chunks'] ?? []) !== []) {
+                return $response;
+            }
             $response['body'] = $output;
-            $headers = $response['headers'];
-            $headers['content-type'] ??= ['text/plain; charset=utf-8'];
-            $response['headers'] = $headers;
-            return self::encodeHttpResponse($response);
+            $response['headers']['content-type'] ??= ['text/plain; charset=utf-8'];
+            return $response;
         }
 
         /** @param array{status:int,headers:array<string,list<string>>,body:string,chunks?:list<string>} $response */

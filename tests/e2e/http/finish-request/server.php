@@ -84,6 +84,12 @@ Server::createNative(static function (Response $response): ?Response {
             fastcgi_finish_request();
             echo 'dropped';
             return null;
+        case '/typed':
+            // A printed body with the content type header() set.
+            header('Content-Type: application/json');
+            echo '{}';
+            fastcgi_finish_request();
+            return null;
         case '/response-object':
             // The transport's Response, like a handler that returns it.
             $response->json(['answer' => 42], 202)->header('x-object', '1');
