@@ -682,12 +682,14 @@ static bool reload_requested;
 static char fatal_error[512];
 /* The application failed while booting: PAM-E004 points to its own error. */
 static bool application_boot_failed;
-/* A worker exited with status 0 before readiness and the script is a
- * symfony/runtime front controller, which returns without serving (#1117). */
+/* A worker exited with status 0 before readiness and the project uses
+ * symfony/runtime: its runtime ran a runner that does not listen, such as
+ * SymfonyRuntime's HttpKernelRunner, which handles the CLI request and exits
+ * (#1117, #1464). */
 static bool autoload_runtime_returned;
 #define AUTOLOAD_RUNTIME_REMEDIATION                                                                                   \
-    "serve the application with pushinbr/pam-symfony-runtime (docs/compatibility.md, Symfony); a symfony/runtime "     \
-    "front controller returns without serving under pam start"
+    "serve the application with pushinbr/pam-symfony-runtime (docs/compatibility.md, Symfony): the runtime of the "   \
+    "front controller has to listen in the PAM worker"
 
 static struct {
     bool enabled;
@@ -1940,9 +1942,8 @@ static bool wait_generation_ready(char *error, size_t size)
                 snprintf(error, size, "worker %u generation %llu exited before readiness with %s%s", w->id,
                          (unsigned long long) w->generation, status,
                          php_failed         ? "; the application failed while booting, see the error above"
-                         : runtime_returned ? "; the project has vendor/autoload_runtime.php: a symfony/runtime front "
-                                              "controller returns without serving when the Composer autoloader is "
-                                              "already loaded"
+                         : runtime_returned ? "; the project has vendor/autoload_runtime.php: the symfony/runtime "
+                                              "runner of the front controller returned without listening"
                                             : "");
                 application_boot_failed = application_boot_failed || php_failed;
                 autoload_runtime_returned = autoload_runtime_returned || runtime_returned;
