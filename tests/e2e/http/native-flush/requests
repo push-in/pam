@@ -1,0 +1,72 @@
+# flush() in a native handler starts a chunked response, as under PHP-FPM
+# (push-in/pam-team#1466). Timing, HTTP/1.1 and HTTP/2: timing.sh.
+SCRIPT timing.sh
+
+# Without flush(), the response is buffered whole, with its length.
+GET /no-flush
+status 200
+body ab
+header content-length: 2
+no-header transfer-encoding
+
+GET /flush?ms=10
+status 200
+body ab
+header x-early: 1
+header content-type: text/plain
+header transfer-encoding: chunked
+no-header content-length
+
+# What header(), setcookie() and http_response_code() set before the first
+# chunk leaves with it.
+GET /status
+status 201
+body data: first\n\ndata: second\n\n
+header content-type: text/event-stream
+header set-cookie: flavour=plain
+
+# After it, the headers are sent: header() warns and changes nothing.
+GET /late-header
+status 200
+body before: false\nafter: true\n
+no-header x-late
+no-header set-cookie
+
+GET /empty-flush
+status 200
+body body
+header x-after: 1
+header content-length: 4
+
+GET /wait-then-flush?ms=10
+status 200
+body abc
+header transfer-encoding: chunked
+
+GET /flush-then-wait?ms=50
+status 200
+body first\nresumed: true\n
+no-header x-late
+
+# The state of a request that flushed does not reach the next one.
+GET /headers-sent
+status 200
+body headers sent: false
+
+GET /login-flush
+status 200
+body streamed\n
+header set-cookie: PHPSESSID=
+
+GET /whoami
+status 200
+body before '', user none
+
+# Nor that of one suspended after a flush().
+SCRIPT concurrent.py
+
+LOG
+contains Cannot modify header information - headers already sent
+lacks runtime/bootstrap.php
+lacks Session ID cannot be changed
+lacks Session cannot be started
