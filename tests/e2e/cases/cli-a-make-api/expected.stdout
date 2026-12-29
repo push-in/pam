@@ -69,9 +69,9 @@ app/app/Controllers/
 app/app/Controllers/PingController.php - 04e6e96bbdc967b8aa76d8d282564ed0
 app/app/Controllers/UserProfile.php - 65c902f9382c0489ebb177c6057f4d00
 app/app/Jobs/
-app/app/Jobs/SendMail.php - 388af061a4403979efdf2c09c4a67c69
+app/app/Jobs/SendMail.php - 14ad384594eab5bfae272ea37b5d2402
 app/app/Models/
-app/app/Models/UserProfile.php - bbf07a9814ad5952f93a5db67ffd77e5
+app/app/Models/UserProfile.php - 523a64a4c63d9addfb435349dffcc886
 app/bin/
 app/bin/nimbus x 0f0095194f4ba699044dd4d100883595
 app/bootstrap/

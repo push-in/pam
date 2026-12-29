@@ -516,7 +516,7 @@ pam_only_journey() {
 }
 
 # api_generators_journey <api app>: make:model, make:migration and make:factory
-# work together as generated. With Arcano registered (as the factories guide
+# work together as generated, and what every make:* generates passes `pam lint`. With Arcano registered (as the factories guide
 # does), a seeder that creates factory entities fills a new SQLite file; the
 # migration's NOT NULL created_at/updated_at need the entity to set them.
 api_generators_journey() {
@@ -525,6 +525,16 @@ api_generators_journey() {
   pam_only_step "${api}" pam make:migration create_products_table
   pam_only_step "${api}" pam make:factory ProductFactory
   pam_only_step "${api}" pam make:seeder DatabaseSeeder
+  # Every generator's output passes the app's own quality contracts (Pint,
+  # PHPStan when installed), the four above included.
+  local generator
+  for generator in 'make:controller ProductController' 'make:job SyncProducts' \
+    'make:repository ProductRepository' 'make:request StoreProduct' 'make:resource ProductResource' \
+    'make:service PricingService' 'make:test ProductTest' 'make:view products.index' 'make:admin ProductAdmin'; do
+    # shellcheck disable=SC2086 # the command and its argument
+    pam_only_step "${api}" pam ${generator}
+  done
+  pam_only_step "${api}" pam lint
   cat >"${api}/database/seeders/DatabaseSeeder.php" <<'PHP'
 <?php
 
