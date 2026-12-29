@@ -50,6 +50,7 @@ dependencies managed through `pam add`, `pam remove`, and `pam doctor`.
 - [CLI workflow and automation](cli.md)
 - [Application and package commands](extending-cli.md)
 - [Laravel lifecycle and production behavior](laravel.md)
+- [Serving a framework front controller (`pam_handle_requests()`)](framework-runtimes.md)
 - [PAM Octane security boundaries](octane-security.md)
 - [Async runtime](async-runtime.md)
 - [Production operations](production.md)
