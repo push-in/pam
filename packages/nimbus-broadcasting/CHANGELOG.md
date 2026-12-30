@@ -4,6 +4,14 @@ All notable changes to `pushinbr/nimbus-broadcasting` are documented here. The p
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.5 - 2026-12-30
+
+### Fixed
+
+- README: `pam start` runs one worker per core by default, so a socket misses most events without a
+  WebSocket adapter; "Start here" now shows the whole line that registers `Pam\WS\RedisStreamsAdapter`,
+  which works with the official `pam` builds from 2.2.45.
+
 ## 0.8.4 - 2026-12-23
 
 ### Security

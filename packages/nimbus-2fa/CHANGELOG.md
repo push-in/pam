@@ -4,6 +4,31 @@ All notable changes to `pushinbr/nimbus-2fa` are documented here. The package fo
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.9 - 2026-12-30
+
+### Security
+
+- `composer.json` conflicts with `spomky-labs/pki-framework` `<1.6.5`. PKSA-5fcg-ymjr-sx1z
+  (X.509 name constraints not bound) affects `>=1.6.2,<1.6.5`, and every older release has
+  open advisories too (name constraints never enforced before 1.6.2, twelve more fixed in
+  1.6.4); 1.6.5 and 1.7.0 are fixed. The library reaches an app through
+  `web-auth/webauthn-lib`, which `Passkeys` uses. `Passkeys` asks for no attestation and
+  registers no attestation statement support, so it does not run the vulnerable code; an app
+  that also uses `webauthn-lib` directly with `packed` or `tpm` attestation would. Composer
+  now refuses the vulnerable versions, as it already does for `cbor-php`, `otphp` and
+  `webauthn-lib`.
+- The login routes of `TwoFactorRoutes` (`/two-factor/challenge`, `/two-factor/passkey/options`
+  and `/two-factor/passkey`) answer `Cache-Control: no-store` and `Pragma: no-cache`, like the
+  management routes that return secrets, as RFC 6749 section 5.1 requires of token responses
+  (CWE-525).
+
+### Fixed
+
+- "Start here" shows how to register `ArcanoServiceProvider` with `migrations:` in
+  `bootstrap/app.php` before publishing the migrations. A new `pam init --template api`
+  application registers neither, and the README only said "With the `ArcanoServiceProvider`
+  registered".
+
 ## 0.8.8 - 2026-12-23
 
 ### Security

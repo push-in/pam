@@ -17,7 +17,7 @@
     },
     "require": {
         "php": "^8.4",
-        "pushinbr/nimbus": "^0.8.6"
+        "pushinbr/nimbus": "^0.8.22"
     },
     "suggest": {
         "pushinbr/arcano": "Tenant-protected Arcano roles (ArcanoTenancy::protect())."

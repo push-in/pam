@@ -3,11 +3,165 @@
 All notable changes to Nimbus are documented here. Nimbus follows Semantic
 Versioning; the 0.x line may still adjust public API between minor versions.
 
+## 0.8.22 - 2026-12-30
+
+### Security
+
+- `ArcanoManager::firstOrCreate()`, `createOrFirst()` and `updateOrCreate()` accept only field
+  names of the entity (and of its inheritance parents) as `$attributes` keys, plus relation
+  names in `$values`, and throw `InvalidArgumentException` before any query for any other key. The keys reached `Select::where()` as identifiers, and the query
+  builder kept a key with an expression (`id*0+(substr(secret,1,1)='S')`) as raw SQL: an app
+  that passed request data whole as `$attributes` let the client read any column of the table
+  one bit per request, and `updateOrCreate()` wrote `$values` into the row the client picked.
+  A column name that differs from its field name (`owner_id` for `ownerId`) or a relation path
+  (`owner.name`) is now refused too; use the field name.
+  The values of `$attributes` must be a scalar, null, a date, an enum or a `Stringable` too,
+  else the same exception is thrown before any query, without echoing the value: an array
+  value was read as operator => operand, so a JSON body `{"email":{"like":"%"},"secret":{"like":"S%"}}`
+  or a form field `secret[like]=S%` (which `RequestData::only()` lets through) picked the row
+  and leaked a column one character per request, and a raw `Fragment` reached the SQL as is.
+- `EntityFields::isSecretName()` recognizes the common names of PINs, one-time codes and
+  wallet keys: `SECRET_NAME_PARTS` gains `passcode`, `pincode`,
+  `pinhash`, `verificationcode`, `resetcode`, `onetimecode`, `twofactorcode`, `smscode`,
+  `privkey`, `mnemonic`, `seedphrase`, `mfacode`, `authcode` (OAuth authorization codes),
+  `backupcode` and `securitycode`; the new `SECRET_NAME_WORDS` matches `otp`, `totp`, `cvv` and
+  `cvc` as whole words (`otpHash`, `sms_otp`, `totpCode`, `cardCvv`, but not `footprint`); and a name whose last word is `pin`
+  (`walletPin`, not `pinColor`) matches too. `Session::flashInput()` leaves these fields out of
+  the old input, which the session store keeps in clear text, and nimbus-audit and
+  nimbus-admin, which share the rule, mask and hide them.
+- New `EntityFields::isSecretCodeName()` and `CODE_NAMES`: whether the last words of a name
+  spell a code that a number can hold (`otp`, `otpCode`, `smsCode`, `walletPin`,
+  `email_verification_code`, `totpCode`, `backupCode`, `cardCvv`, `pinNumber`), so callers mask an integer there too. `otpAttempts` and
+  `otpExpiresAt` are not code names.
+- `AuthRoutes` answers `POST {path}/token/refresh` with `Cache-Control: no-store` and
+  `Pragma: no-cache`, as RFC 6749 section 5.1 requires of token responses (CWE-525): a browser,
+  proxy or CDN no longer keeps the new token pair.
+
+### Added
+
+- `Background::afterEachJob(Closure $reset)` runs `$reset` after every job of a `queue()`
+  task and after every task, and `JobWorker::work()` takes it as `afterEach:`. A reset that
+  throws is reported like a failing task and does not stop the others.
+- Queued mail: `Mailer::queue()` and `Mailer::later($delay)`, also on
+  `to()` (`PendingMail`), push a `Nimbus\Mail\SendQueuedMail` job instead of talking to the
+  transport in the request; the job worker sends it with the container's `Mailer`. The whole
+  message travels as JSON (headers of every type, Bcc included, text and HTML bodies with their
+  charsets, attachments with name, type, disposition, Content-ID and transfer encoding), never
+  `serialize()`, and is rebuilt into the same `Email`. A message that cannot be queued (no
+  recipient, no body, a `setBody()` part, an `Email` subclass, over the 64 KiB job limit) fails
+  in the caller. `later()` takes seconds, a `DateInterval` or a `DateTimeInterface`. The
+  `Mailer` gets the dispatcher as a new optional constructor argument, through
+  `fromEnvironment(jobs:)` or `withJobs()`. Register `SendQueuedMail` in the `JobCodec`.
+- `MailFake` records queued mail with its delay instead of sending it: `queued()`,
+  `assertQueued()`, `assertNotQueued()` and `assertNothingQueued()`, also on the `Mail` facade.
+- `Nimbus\Cache\SharedTableCacheStore`: a cache store in a named PAM shared table
+  (`Pam\Shared\Table`), so the workers of one `pam start` server share the cache without
+  Redis: `remember()` computes once, `forget()` in one worker is seen by the others, and
+  `add()` and `lock()` hold across workers. `add()` is atomic through
+  the table's `incr()` (one increment returns 1), never read-then-write. Integers are table
+  integers: every `increment()` adds through `incr()`, so concurrent increments, including
+  the ones that create a counter, are never lost. It is also a `WindowCounter`, so the
+  `RateLimiter`'s windows count through the same atomic path (a burst at the start of a
+  window counts every hit); other values are serialized into a fixed `valueBytes`
+  column (8 KiB by default, 8,192 rows); a larger value is not stored and logs a warning.
+  Objects come back only for `allowedClasses`, as in `RedisCacheStore`. A full table drops
+  expired entries, then the least recently written ones.
+- `CACHE_STORE=shared` makes the `Cache` facade's default repository use it
+  (`SharedTableCacheStore::orMemoryStore()`: a `MemoryStore` with a warning where the runtime
+  has no shared tables). Other values keep the per-worker `MemoryStore`, as before.
+- `StorageManager::registerLocal(string $name, string $root)` registers a local disk at run
+  time, replacing a disk of that name, with the signed URLs of the storage routes like a
+  configured local disk.
+- Uploaded files: `FormData::file($request, 'avatar')` and
+  `FormData::files($request)` return `Nimbus\Http\UploadedFile`s, read from the temporary files
+  PAM's server streams a multipart body to (`$_FILES`) or from the file parts of a raw body (the
+  test client, another server; up to 8 MiB, like the fields, and with PHP's
+  `max_file_uploads`, `max_multipart_body_parts` and `max_input_nesting_level` limits). `photos[]` gives a list and
+  `doc[front]` a map. `UploadedFile` has the client's name, media type and size, `isValid()` and
+  `error`, `mediaType()` read from the content with `finfo` (a `.png` holding HTML is
+  `text/html`), `contents()`, `stream()` and `store($disk, $directory)`, which writes under a
+  random name with the extension of the detected type and returns the path; the client's name
+  never reaches the path. `RequestData::file()` (dot notation) and `hasFile()` cover Laravel's
+  `$request->file()`/`hasFile()`. `UploadedFile::fromContents()` builds one for tests.
+
+### Changed
+
+- Asking the container for `ArcanoMigrationManager` when `ArcanoServiceProvider` was registered
+  without `migrations:` now says what is missing: "it needs the application's migration
+  directory: pass migrations: to ArcanoServiceProvider in bootstrap/app.php, as in …". The
+  message used to suggest binding the class or registering a provider, without naming the
+  argument. Nothing is bound in that case, as before, so
+  `RefreshDatabase` and `bin/nimbus migrate` behave the same.
+- The README is down from 1,392 to 700 lines: the six longest sections (Arcano ORM, API
+  authentication, queues and the scheduler, web, notifications, in-memory testing) moved
+  unchanged to `docs/ARCANO.md`, `docs/AUTHENTICATION.md`, `docs/QUEUES.md`, `docs/WEB.md`,
+  `docs/NOTIFICATIONS.md` and `docs/TESTING.md`, and the README keeps a short summary and a link
+  for each.
+- The README opens with a quick start that creates the project with `pam init` (API and `web`
+  templates), and `pam composer require pushinbr/nimbus` moves to "Adding Nimbus to an existing
+  app".
+
+### Fixed
+
+- The container gives an optional class or interface parameter its default when it has nothing
+  to resolve it with: `?Tenant $tenant = null` in a handler on a route with
+  `ResolveTenantMiddleware(required: false)` answered 500 (`Container entry Nimbus\Tenancy\Tenant
+  is not bound and is not a class.`) on every request without a tenant, and a service with
+  `?LoggerInterface $logger = null` could not be built without a logger bound. The default applies only when the type is not bound, not in the
+  request scope and not a class the container can build; a nullable parameter without a default
+  gets `null`. A concrete class with a `null` default is still built, and an error while building
+  it still propagates.
+- The distributed rate limiting example no longer keys `RateLimitMiddleware` by the raw
+  `Authorization` header, which let a client pick a fresh bucket per request; it uses the default
+  client-address key and points per-user limits to `auth()->throttle()`.
+- `RequestMetrics` reads the worker id and `PAM_TASK_WORKER` while a request runs, not when it
+  is constructed. Since PAM 2.2.43 forks the workers from a process that
+  already booted the application, every worker wrote `nimbus_worker_resident_memory_bytes` under
+  the pid of that process, so `nimbus_workers` stayed at 1 and the RSS panels showed whichever
+  worker wrote last, and the ticks of a `--task-workers` worker were counted as HTTP requests in
+  `http_server_request_duration_seconds`. Each worker now reports under its `PAM_WORKER_ID`, and
+  a task worker reports its memory after each tick (without a request duration), so
+  `nimbus_workers` matches `pam_cluster_workers`.
+- `CacheSchedulerLock` and `DatabaseSchedulerLock` keep the lock or owner token of a key only
+  until it expires. The Scheduler never releases its minute claims, so both kept every claim a
+  process ever made: a task worker (`pam start --task-workers`) grew about 16 MiB a day with 20
+  tasks due every minute. A long-lived worker now holds about an hour of
+  claims per task, as `MemorySchedulerLock` already did. `release()` still frees only a lock the
+  instance owns. New API: an optional trailing `$clock` parameter on
+  `CacheSchedulerLock::__construct()` (seconds since the epoch, `time()` by default), as the other
+  scheduler locks have.
+- `MemorySchedulerLock` sweeps its expired claims at most once a minute instead of on every
+  `acquire()`, as `DatabaseSchedulerLock` does and `CacheSchedulerLock` now does too.
+  `Scheduler::runDue()` claims every due task in the same second, so each sweep walked all held
+  claims once per task: with 500 tasks due every minute a tick spent about 0.2 s sweeping, and the
+  last tasks of the minute started that late.
+- A disk faked with `Nimbus\Testing\Storage::fake()` in an application that serves the storage
+  routes signs download and upload URLs as the real local disk does, and those URLs reach the
+  fake. `temporaryUrl()` on it threw
+  `League\Flysystem\UnableToGenerateTemporaryUrl` ("No generator was configured"), so a handler
+  that answers with a download link worked under `pam start` and answered 500 in its test.
+  Without the storage routes, both methods still throw as before.
+- `Nimbus\Testing\TestResponse::body()` returns what the client receives for a streamed
+  response too, its chunks joined; it was an empty string, so `assertSee()` and `json()` never
+  matched a streamed body (a storage download, `Response::stream()`).
+- The tick of a PAM task worker (`pam start --task-workers`) no longer runs inside the request
+  scope that `App::handle()` opens for every other request, so a job can open a container
+  scope of its own: `ArcanoTenancy::run()` of nimbus-tenancy threw `LogicException: A Nimbus
+  container scope is already active.` for every job there. A job now
+  resolves `Request`, `Response` and other request-scoped entries under task workers as it
+  already did in a standalone `Background::run()` worker: it cannot.
+- Jobs end like requests: Arcano's identity map was never emptied between jobs, so a job got
+  the entities the job before it loaded (in a standalone `Background::run()` worker, for its
+  whole life). `ArcanoServiceProvider` now runs `ArcanoManager::releaseCurrentRequest()`, as
+  `ArcanoLifecycleMiddleware` does after a request, after every job and every scheduler task:
+  the identity map is emptied, a transaction the job left open is rolled back and the
+  connection goes back to the pool.
+
 ## 0.8.21 - 2026-12-23
 
 ### Added
 
-- `Nimbus\Jobs\InspectableQueue` (push-in/pam-team#1039, from push-in/pam#247): read access to a
+- `Nimbus\Jobs\InspectableQueue` (from push-in/pam#247): read access to a
   durable queue for dashboards and metrics. `counts($now)` returns a `QueueCounts` (pending,
   delayed, running, failed) and `jobs($state, $now, $limit)` lists up to 1,000 `QueuedJob`s of
   one `QueuedJobState` (`Pending`, `Delayed`, `Running`), oldest first, without reserving or
@@ -22,11 +176,11 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 - The `unique` and `exists` validation rules, and `ArcanoPresenceVerifier`, refuse a table,
   column, id column or `where()` column with three dot-separated parts (`app.users.email`)
-  instead of querying the wrong column (push-in/pam-team#1043). The query builder quotes only
+  instead of querying the wrong column. The query builder quotes only
   `table.column` and dropped the rest without an error. `users.email` and `connection.users`
   keep working.
 - `PamHttpClient` documents `connectTo` as available from PAM 2.2.43; the 0.8.20 notes said
-  2.2.42, which does not have it (push-in/pam-team#1059). On 2.2.42 `pinsAddresses()` is
+  2.2.42, which does not have it. On 2.2.42 `pinsAddresses()` is
   `false` and the fallback client is used, as before.
 
 ## 0.8.20 - 2026-12-22
@@ -47,7 +201,7 @@ Versioning; the 0.x line may still adjust public API between minor versions.
   one only if something encrypted or signed with it must still be read.
 - The `unique` and `exists` validation rules refuse a table, column, id column or `where()`
   column that is not a plain identifier (letters, digits and `_`, up to three dot-separated
-  parts), with an `InvalidArgumentException` before any query runs (CWE-89, push-in/pam-team#1034).
+  parts), with an `InvalidArgumentException` before any query runs (CWE-89).
   The query builder quotes names but passes expressions through, so an application that built a
   string rule from request input, the Laravel habit `'unique:users,email,' . $id`, let a comma
   in `$id` put an SQL expression in the id column slot, and the outcome of the validation could
@@ -60,14 +214,13 @@ Versioning; the 0.x line may still adjust public API between minor versions.
   not an identifier now throws where it used to build SQL; build it with
   `Rule::unique($table, $column)->ignore($id)` and keep request values out of rule strings.
 - `PamHttpClient` connects to a request's `resolve` addresses (the PAM client's `connectTo`, PAM
-  2.2.42 and later), as `CurlHttpClient` does, instead of resolving the host again
-  (push-in/pam-team#447). On an older runtime it hands such a request to its fallback client, or
+  2.2.42 and later), as `CurlHttpClient` does, instead of resolving the host again. On an older runtime it hands such a request to its fallback client, or
   without one resolves the host as before. `PamHttpClient::pinsAddresses()` tells whether the
   runtime can pin.
 
 ### Added
 
-- Maintenance mode (push-in/pam-team#6, from push-in/pam#247): `bin/nimbus down` writes a state
+- Maintenance mode (from push-in/pam#247): `bin/nimbus down` writes a state
   file (`storage/framework/down`, or `NIMBUS_MAINTENANCE_FILE`) and `bin/nimbus up` removes it.
   `MaintenanceMiddleware`, registered first, then answers every request with 503
   (`ProblemCode::ServiceUnavailable`; `--status` picks another 4xx or 5xx), `Retry-After` from
@@ -90,7 +243,7 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 ### Fixed
 
 - An application that registers a service provider package discovery already registered gets one
-  provider, configured as it asked (push-in/pam-team#814): the explicit provider's `register()`
+  provider, configured as it asked: the explicit provider's `register()`
   runs after the discovered one, so its bindings win, and only it boots, in its position (the
   effect of Laravel's `dont-discover`). Before, both booted, and an observer or gate hook
   installed in `boot()` ran twice. `App::commands()` lists a command class once.
@@ -98,7 +251,7 @@ Versioning; the 0.x line may still adjust public API between minor versions.
   (`Unable to resolve parameter $database for Nimbus\Permission\Permissions::__construct(): bind …
   or register and boot the service provider that binds it.`), not only `__construct()`.
 - `IdempotencyMiddleware` treats the query string and the `Content-Type` as part of the request
-  a key stands for (push-in/pam-team#1018). The fingerprint covered the method, the path and the
+  a key stands for. The fingerprint covered the method, the path and the
   body only, and `Request::$path` carries no query, so `POST /transfers?to=carol&amount=900`
   with the key of an earlier `POST /transfers?to=bob&amount=10` got the stored `201` of the
   first transfer, with `idempotency-replayed: true`, and the second transfer never ran. It now
@@ -117,22 +270,21 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 ### Fixed
 
 - `JwtCodecTest` passes with firebase/php-jwt 7.3, which refuses an ES256/ES384 signature
-  that is not the fixed-width `R || S` (RFC 7518, section 3.4) before Nimbus sees it
-  (push-in/pam-team#811). A re-encoded signature must now be refused or keep the original's
+  that is not the fixed-width `R || S` (RFC 7518, section 3.4) before Nimbus sees it. A re-encoded signature must now be refused or keep the original's
   `tokenIdentifier`, never get a new one. `JwtCodec` itself is unchanged.
 - The package's own test suite passes on the PHP of PAM (`pam vendor/bin/phpunit`), as it does
-  on a plain PHP (push-in/pam-team#784). Under PAM the stand-ins of `tests/runtime.php` do not
+  on a plain PHP. Under PAM the stand-ins of `tests/runtime.php` do not
   load, and 68 tests failed: they read members that only the stand-ins have
   (`Telemetry::$entries`, `Table::$available`), and the account routes shared one auth throttle
   in a process-wide PAM shared table. The tests now read the Telemetry records from the error
   log, and choose shared tables through an internal Nimbus seam.
-- `bin/nimbus tinker` opens its prompt under PAM (push-in/pam-team#813). PsySH forks its input
+- `bin/nimbus tinker` opens its prompt under PAM. PsySH forks its input
   loop when pcntl and posix exist, and the child calls `cli_set_process_title()`, which PAM's
   `embed` SAPI does not define, so the shell died before the first prompt with "Call to undefined
   function cli_set_process_title()". Without that function the shell now runs in-process
   (`usePcntl: false`); the new `Tinker::configuration()` returns the PsySH configuration.
 - `bin/nimbus tinker --execute=<code>` and the `tinker --execute` console command print what the
-  code prints (push-in/pam-team#827). The output of `echo` or `print_r()` went to a buffer that
+  code prints. The output of `echo` or `print_r()` went to a buffer that
   nobody read, and a statement without a value printed `Psy\CodeCleaner\NoReturnValue`. Now the
   code's output comes first, then the value of the last expression, if there is one. The new
   `Tinker::execute($app, $code, $output)` does this for both entry points.
@@ -143,7 +295,7 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 
 - `SplitsDeliveries`: a notification channel whose payload holds independent deliveries splits
   it, and `Notifier::sendLater()` queues one `SendNotificationJob` per part, so a retry or a dead
-  letter repeats only the part that failed (push-in/pam-team#777). `send()` still delivers the
+  letter repeats only the part that failed. `send()` still delivers the
   whole payload.
 
 ## 0.8.17 - 2026-12-15
@@ -151,7 +303,7 @@ Versioning; the 0.x line may still adjust public API between minor versions.
 ### Security
 
 - `JwtCodec` identifies a JWT without `jti` by the hash of its signed `header.payload`
-  instead of the whole token (push-in/pam-team#767). The same signature has several encodings
+  instead of the whole token. The same signature has several encodings
   (non-zero padding bits in the last base64url character, characters outside the alphabet that
   firebase/php-jwt skipped, `s` and `n - s` in ES256/ES384), and each gave another
   `tokenIdentifier`: a revoked identity provider token was accepted again with its signature

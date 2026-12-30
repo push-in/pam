@@ -4,6 +4,26 @@ All notable changes to `pushinbr/nimbus-audit` are documented here. The package 
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.8 - 2026-12-30
+
+### Security
+
+- Fields named as PINs, one-time codes and wallet keys (`passcode`, `pinHash`, `otpCode`,
+  `verificationCode`, `resetCode`, `seedPhrase`, `privKey`…) are recorded as `***`, by the
+  wider `EntityFields::isSecretName()` of nimbus. A field or JSON key
+  named as a code (`otp`, `otpCode`, `smsCode`, `walletPin`, `verification_code`;
+  `EntityFields::isSecretCodeName()`) masks a number as well: `otpCode = 481516` was recorded
+  in clear, since a number under a secret name was kept. Counters such as `otpAttempts` are
+  still recorded. Run `pam bin/nimbus audit:scrub` after upgrading to mask the entries already
+  in the log. Requires `pushinbr/nimbus` 0.8.22.
+
+### Fixed
+
+- "Start here" shows how to register `ArcanoServiceProvider` with `migrations:` in
+  `bootstrap/app.php` before publishing the migration. A new `pam init --template api`
+  application registers neither, and the README only said "With the `ArcanoServiceProvider`
+  registered".
+
 ## 0.8.7 - 2026-12-23
 
 ### Security
