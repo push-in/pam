@@ -12,12 +12,16 @@ php_ini_lines() {
     cat "$MATRIX/conf/php.ini"
 }
 
-# the KEY=VALUE lines of the app's server.env, if it has one: environment every
-# server of that app starts with (Leaf's LEAF_WORKER, for one, must be set
-# before Composer's autoloader runs)
+# the KEY=VALUE lines of the app's server.env, the environment every server of
+# that app starts with (Leaf's LEAF_WORKER, for one, must be set before
+# Composer's autoloader runs), then those of its server.<server>.env, for one
+# server only (what that server's own launcher sets, like Octane's commands)
 app_env() {
-    [ -f "$1/server.env" ] || return 0
-    grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$1/server.env"
+    local file
+    for file in "$1/server.env" "$1/server.$2.env"; do
+        [ -f "$file" ] && grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$file"
+    done
+    return 0
 }
 
 server_binary() {
@@ -43,7 +47,7 @@ start_server() {
     mkdir -p "$run"
     port_free "$port" || die "port $port is taken (another run?): set PORT"
     local app_vars=()
-    mapfile -t app_vars < <(app_env "$app")
+    mapfile -t app_vars < <(app_env "$app" "$server")
     case $server in
         pam)
             [ -f "$app/pam.php" ] || return 2

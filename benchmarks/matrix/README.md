@@ -8,22 +8,30 @@ benchmarks/matrix/run.sh <framework|all> <server|all>
 ```
 
 Servers: `pam` (`pam start`), `frankenphp` (worker mode) and `fpm` (nginx +
-PHP-FPM). Apps: `slim` (Slim 4 through PSR-7/PSR-15, on every server) and
-`nimbus` (the `pam init --template api` app; Nimbus runs on the PAM runtime
-only, so it has no entry for the other servers and they are skipped).
+PHP-FPM). Apps:
+
+- `slim`: Slim 4 through PSR-7/PSR-15, on every server;
+- `nimbus`: the `pam init --template api` app. Nimbus runs on the PAM runtime
+  only, so it has no entry for the other servers and they are skipped;
+- `symfony`, `laravel`, `leaf` and `codeigniter`: each framework's own app in
+  production mode, on PAM through the published adapter and on FrankenPHP
+  through the framework's own worker mode. Each app's README says how it runs
+  on every server.
 
 ## Quick start
 
 ```bash
 export PAM_BIN=pam                                # or the bin/pam of a local build
 export FRANKENPHP_BIN=/path/to/frankenphp
-export PHP_FPM_BIN=/path/to/sbin/php-fpm PHP_FPM_EXTENSIONS="pdo.so pdo_pgsql.so"
+export PHP_FPM_BIN=/path/to/sbin/php-fpm PHP_FPM_EXTENSIONS="pdo.so pdo_pgsql.so intl.so openssl.so"
 export NGINX_BIN=/path/to/sbin/nginx
 export PG_BIN=/usr/lib/postgresql/18/bin WRK_BIN=wrk
 benchmarks/matrix/run.sh slim all
 ```
 
-A server whose binary is not set is skipped. The run ends with a table (also
+A server whose binary is not set is skipped. Slim and Nimbus need only `pdo` and
+`pdo_pgsql` in PHP-FPM; CodeIgniter needs `intl`, and Laravel `openssl` (it
+encrypts its cookies). The run ends with a table (also
 `php report.php results/<stamp>.csv`) and leaves `results/<stamp>.csv` (one line
 per measurement) and `results/<stamp>.env` (binaries and their versions, the
 `/_runtime` answer of a live worker of each server, the commit, the settings).
@@ -76,7 +84,8 @@ PostgreSQL the run started.
 The first five are the [TechEmpower tests](https://github.com/TechEmpower/FrameworkBenchmarks/wiki/Project-Information-Framework-Tests-Overview).
 For `/session`, the run opens `SESSIONS` sessions on each server first. `wrk`
 then sends their cookies (`conf/sessions.lua`), so every request reads and
-writes an existing session. `ROUTES` picks a subset.
+writes an existing session. A session is every cookie its first visit set, sent
+back as a browser does (Laravel sets its CSRF cookie before the session one). `ROUTES` picks a subset.
 
 ## Settings
 
@@ -108,6 +117,11 @@ benchmark or build runs at the same time.
   shared code is `../shared/` (`PamBench\` by PSR-4).
 - `setup.sh` (optional): installs the app when `composer install` is not enough.
   It runs in the app directory with `PHP_BIN` set.
+- `server.env` (optional): `KEY=VALUE` lines every server of the app starts
+  with, for what a framework reads before the entry script runs (Leaf's
+  `LEAF_WORKER`, the production mode). `server.<server>.env` adds lines for one
+  server only: what that server's own launcher sets, like the variables
+  Octane's start commands give `pam start` and FrankenPHP.
 - One entry per server. A server with no entry is skipped for that app:
   - `pam.php`: `pam start pam.php --workers N` (the port comes in `PAM_PORT`);
   - `worker.php`: the FrankenPHP worker script (`conf/Caddyfile` sends every
@@ -133,7 +147,10 @@ LIVE=1 benchmarks/matrix/tests/gate_test.sh   # run.sh with the JIT off in conf/
 
 ## Evaluated packages
 
-Used only by `apps/slim`, never by PAM itself:
+Used only by the apps, never by PAM itself. `composer audit --locked` finds no
+advisory in any app's lock (2026-12-30).
+
+`apps/slim`:
 
 | Package | Version | License | Notes |
 | --- | --- | --- | --- |
@@ -143,3 +160,13 @@ Used only by `apps/slim`, never by PAM itself:
 
 On PAM, the Slim app gets its PSR-7 objects from `pushinbr/pam-http-psr`, as
 the PSR frameworks recipe on pamphp.com shows.
+
+The framework apps, each the framework's own skeleton and the adapter PAM
+publishes for it:
+
+| App | Packages | License | Notes |
+| --- | --- | --- | --- |
+| `symfony` | `symfony/framework-bundle` 8.2.3, `symfony/twig-bundle` 8.2.3, `twig/twig` 3.32.1, `symfony/runtime` 8.2.1 | MIT, BSD-3-Clause | Symfony's minimal web app with Twig; PAM through `pushinbr/pam-symfony-runtime` 0.1.0 (Apache-2.0) |
+| `laravel` | `laravel/framework` 13.50.0, `laravel/octane` 2.28.0 | MIT | the `laravel/laravel` skeleton; PAM through `pushinbr/pam-octane` 1.4.2 (Apache-2.0) |
+| `leaf` | `leafs/leaf` 5.2.0, `leafs/session` 5.2.0, `leafs/bareui` 5.0 | MIT | worker mode from the open leafsphp/leaf#344 (`patches/`); PAM through `pushinbr/pam-leaf` 0.1.0 (Apache-2.0) |
+| `codeigniter` | `codeigniter4/framework` 4.7.7 | MIT | `codeigniter4/appstarter` with `spark worker:install`; PAM through `pushinbr/pam-codeigniter` 0.1.0 (Apache-2.0) |

@@ -104,13 +104,15 @@ upload_body="$WORK/upload.json"
 export BODY_FILE=$upload_body
 
 # opens $SESSIONS sessions on a server for /session and keeps their cookies in
-# $WORK/cookies.<server> (conf/sessions.lua sends them): each must be a new one
+# $WORK/cookies.<server> (conf/sessions.lua sends them): each must be a new one.
+# A line holds every cookie the first visit set, as a browser sends them back
+# (a framework may set its CSRF cookie before the session one).
 open_sessions() {
     local server=$1 port=$2 file="$WORK/cookies.$1" _ cookie
     : >"$file"
     for _ in $(seq 1 "$SESSIONS"); do
         cookie=$(curl -s -D - -o /dev/null "http://127.0.0.1:$port/session" | tr -d '\r' \
-            | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | head -1)
+            | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | paste -sd ';' - | sed 's/;/; /g')
         [ -n "$cookie" ] || die "$server answered /session without a session cookie"
         echo "$cookie" >>"$file"
     done
