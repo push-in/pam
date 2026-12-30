@@ -38,9 +38,29 @@ request-header Content-Type: application/json
 status 200
 body {"parsed":[],"raw":""}
 
-# A JSON object with a charset parameter is parsed.
+# A JSON object is not parsed into $_POST (PHP parses only form bodies there):
+# the application decodes it, here with Request::json().
+POST /parsed
+request-header Content-Type: application/json
+data {"a":1,"b":[true,null]}
+status 200
+body {"parsed":[],"raw":"{\\"a\\":1,\\"b\\":[true,null]}"}
+
 POST /parsed
 request-header Content-Type: application/json; charset=utf-8
 data {"a":1,"b":[true,null]}
 status 200
-body {"parsed":{"a":1,"b":[true,null]},"raw":"{\\"a\\":1,\\"b\\":[true,null]}"}
+body {"parsed":[],"raw":"{\\"a\\":1,\\"b\\":[true,null]}"}
+
+POST /json
+request-header Content-Type: application/json; charset=utf-8
+data {"a":1,"b":[true,null]}
+status 200
+body {"json":{"a":1,"b":[true,null]}}
+
+# A form body still is.
+POST /parsed
+request-header Content-Type: application/x-www-form-urlencoded
+data a=1&b%5B%5D=x
+status 200
+body {"parsed":{"a":"1","b":["x"]},"raw":"a=1&b%5B%5D=x"}

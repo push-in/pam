@@ -2,9 +2,10 @@
 
 declare(strict_types=1);
 
-// A body sent as JSON that does not decode reaches the application: the parsed
-// body ($_POST) is empty, the raw body is intact and Request::json() throws, so
-// the application chooses the 4xx.
+// A body sent as JSON reaches the application as it came: $_POST stays empty (PHP
+// parses only form bodies into it), the raw body is intact and Request::json()
+// decodes it, or throws for a body that is not JSON, so the application chooses
+// the 4xx.
 use Pam\Http\Request;
 use Pam\Http\Response;
 use Pam\Http\Server;
