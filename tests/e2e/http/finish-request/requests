@@ -3,5 +3,7 @@ SCRIPT test.py
 
 SCRIPT h2.sh
 
+SCRIPT h2_reset.py
+
 LOG
 contains failed after the response

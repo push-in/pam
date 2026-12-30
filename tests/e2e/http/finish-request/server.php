@@ -40,6 +40,13 @@ final class HeldRequest
     public static string $id = '';
 }
 
+// Set while /cpu-then-finish runs after its fastcgi_finish_request(): the
+// cleanup of a request the client reset must never run inside that call.
+final class AfterFinish
+{
+    public static bool $running = false;
+}
+
 // Outside a request there is nothing to finish.
 FinishLog::$entries[] = 'boot=' . var_export(fastcgi_finish_request(), true);
 
@@ -171,6 +178,31 @@ Server::createNative(static function (Response $response): ?Response {
             $encode = (new \ReflectionMethod(\Pam\Internal\Runtime::class, 'encodeHttpResponse'))->getClosure();
             $sent = pam_native_response_end($id, $encode(['status' => 200, 'headers' => [], 'body' => 'injected']));
             echo 'sent=' . var_export($sent, true);
+            return null;
+        case '/parked':
+            // Waits until the client resets the connection, which cancels it.
+            try {
+                \Pam\Async\delay(10);
+                FinishLog::$entries[] = "parked {$tag} resumed";
+            } catch (\Throwable $e) {
+                FinishLog::$entries[] = "parked {$tag} cancelled inside-finish="
+                    . var_export(AfterFinish::$running, true);
+                throw $e;
+            }
+            return null;
+        case '/cpu-then-finish':
+            // Busy before the response, so the reset arrives before PHP writes it.
+            ini_set('precision', '7');
+            $until = microtime(true) + $ms / 1000;
+            while (microtime(true) < $until) {
+            }
+            echo 'late';
+            AfterFinish::$running = true;
+            fastcgi_finish_request();
+            usleep(100000);
+            FinishLog::$entries[] = "cpu-then-finish {$tag} uri=" . ($_SERVER['REQUEST_URI'] ?? 'none')
+                . ' tag=' . ($_GET['tag'] ?? 'none') . ' precision=' . ini_get('precision');
+            AfterFinish::$running = false;
             return null;
         case '/throw-after':
             echo 'answered';

@@ -171,6 +171,9 @@ void pamc_request_dispatch(const pamc_request_input *input, const pamc_responder
 void pamc_request_drained(pamc_request *request);
 /* The client is gone: cancel the PHP Fiber, never call the responder again. */
 void pamc_request_abandon(pamc_request *request);
+/* A PHP call of an HTTP request is on the stack (fastcgi_finish_request()
+ * writes from it): code reached from the transport must not call PHP. */
+bool pamc_request_php_running(void);
 
 /*
  * Request slots (maxConcurrentRequests), shared by HTTP requests and

@@ -56,6 +56,9 @@ struct pamc_request {
     void *ops;                /* ops.c state */
     int refs;                 /* deferred calls that still point here */
     bool drain_scheduled;
+    /* abandoned or failed inside a PHP call: cancelled after it (end_after_call()) */
+    bool end_scheduled;
+    bool end_disconnect;      /* ... because the client left */
     uint64_t execution;       /* control plane: this PHP execution's token */
     bool running;             /* holds one of the worker's request slots */
     /* waiting for a slot (PARK_QUEUED): a private copy of the input */
@@ -331,12 +334,22 @@ static void finish(pamc_request *r)
     end_request(r, true);
 }
 
+static bool defer_end(pamc_request *r, bool disconnect);
+
 static void fail(pamc_request *r, int status, const char *message)
 {
     bool cancel = !r->finished && r->park != PARK_QUEUED && r->park != PARK_BUDGET && r->park != PARK_HELD
                   && !engine_unusable();
     void *transport = r->transport;
     bool streaming = r->streaming;
+    if (cancel && php_request != NULL) {
+        /* inside a PHP call: the cancellation runs after it (defer_end()) */
+        defer_end(r, false);
+        if (transport != NULL) {
+            r->responder->fail(transport, streaming ? 0 : status, message);
+        }
+        return;
+    }
     if (cancel) {
         pam_php_cancel_http(r->id, r->id_length);
         pamc_hook_after_php();
@@ -939,6 +952,69 @@ void pamc_request_drained(pamc_request *r)
     }
 }
 
+/* Cancels a request PHP runs (its finally blocks, destructors, the reset of
+ * the superglobals) and ends it. Never inside a PHP call: see defer_end(). */
+static void cancel_and_finish(pamc_request *r, bool disconnect)
+{
+    if (r->park != PARK_QUEUED && r->park != PARK_BUDGET && !engine_unusable()) {
+        pam_php_cancel_http(r->id, r->id_length);
+        pamc_hook_after_php();
+        if (disconnect) {
+            disconnect_cancellations++;
+        }
+        check_engine();
+    }
+    finish(r);
+}
+
+static void end_after_call(void *data)
+{
+    pamc_request *r = data;
+    r->refs--;
+    r->end_scheduled = false;
+    if (r->finished) {
+        if (r->refs == 0) {
+            pamc_release_later(release_request, r);
+        }
+        return;
+    }
+    cancel_and_finish(r, r->end_disconnect);
+}
+
+/*
+ * A request that loses its transport while a PHP call runs: the call wrote
+ * a response from PHP's stack (fastcgi_finish_request(), send_response_now())
+ * and the write closed a connection, which abandons the other requests on
+ * it (an HTTP/2 or HTTP/3 stream). Cancelling one now would run its PHP
+ * nested in the call: its cleanup under the call's INI and output capture,
+ * the reset of the superglobals the call still uses, and a nested
+ * zend_first_try that drops the call's bailout address (a later fatal error
+ * kills the worker). It loses its transport now and is cancelled from the
+ * loop, after the call. Should the loop not take the task (no memory), it
+ * runs on without a transport until it ends or its deadline fails it.
+ */
+static bool defer_end(pamc_request *r, bool disconnect)
+{
+    r->transport = NULL;
+    r->end_disconnect = r->end_disconnect || disconnect;
+    if (r->end_scheduled) {
+        return true;
+    }
+    r->refs++;
+    r->end_scheduled = true;
+    if (!pamc_defer(end_after_call, r)) {
+        r->refs--;
+        r->end_scheduled = false;
+        return false;
+    }
+    return true;
+}
+
+bool pamc_request_php_running(void)
+{
+    return php_request != NULL;
+}
+
 void pamc_request_abandon(pamc_request *r)
 {
     if (r == NULL || r->finished) {
@@ -949,13 +1025,11 @@ void pamc_request_abandon(pamc_request *r)
         end_request(r, false); /* PHP never saw it */
         return;
     }
-    if (r->park != PARK_QUEUED && r->park != PARK_BUDGET && !engine_unusable()) {
-        pam_php_cancel_http(r->id, r->id_length);
-        pamc_hook_after_php();
-        disconnect_cancellations++;
-        check_engine();
+    if (php_request != NULL && r->park != PARK_QUEUED && r->park != PARK_BUDGET) {
+        defer_end(r, true);
+        return;
     }
-    finish(r);
+    cancel_and_finish(r, true);
 }
 
 uint64_t pamc_request_disconnect_cancellations(void)
