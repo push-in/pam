@@ -6,7 +6,10 @@ a catch or a destructor), nothing resumed it: the request stayed in the dispatch
 table for the worker's life, with its Fiber and the socket its cleanup held.
 Now every such wait is cancelled too, so the Fiber ends, its socket closes and
 the table is back to the one request asking. Code that catches every
-cancellation and waits again is dropped after a bounded number of them.
+cancellation and waits again is dropped after a bounded number of them, and
+its Fiber is freed right away: its own stack refers to it (a reference cycle),
+so it used to stay allocated, about 336 KiB of address space each, until the
+next cycle collection, up to 256 requests later. A warning names the wait.
 """
 import json
 import os
@@ -95,6 +98,23 @@ def test(host, port):
                    lambda s: s["httpDispatches"] == 1 and s["swallowed"] >= 2 * CANCEL_ATTEMPTS,
                    "requests that swallow every cancellation are dropped after %d" % CANCEL_ATTEMPTS)
     check(state["swallowed"] == 2 * CANCEL_ATTEMPTS, "each one saw exactly %d cancellations: %r" % (CANCEL_ATTEMPTS, state))
+    check(state["droppedAlive"] == 0, "the Fibers of the dropped requests are freed: %r" % state)
+
+    # A finally that only runs while the dropped Fiber is force-closed: it prints, waits and
+    # throws. That is logged, the output goes nowhere and the worker keeps serving.
+    abort(host, port, "/stubborn-finally", 2)
+    state = settle(host, port,
+                   lambda s: s["httpDispatches"] == 1 and s["closed"] >= 2,
+                   "dropped requests ran their finally")
+    check(state["closed"] == 2 and state["droppedAlive"] == 0,
+          "both dropped Fibers were closed once and freed: %r" % state)
+    with open("server.log", encoding="utf-8", errors="replace") as handle:
+        log = handle.read()
+    dropped = [line for line in log.splitlines() if "HTTP request dropped" in line]
+    check(len(dropped) == 4, "one warning per dropped request: %r" % dropped)
+    check(all('server.php' in line for line in dropped), "the warning names the wait in the application: %r" % dropped)
+    check(log.count("thrown while closing") == 2, "the exception of each finally is logged: %r" % log[-2000:])
+    check("printed while closing" not in log, "what the finally printed is discarded")
 
 
 main(test)
