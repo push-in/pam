@@ -1559,9 +1559,15 @@ namespace Pam\Internal {
                     }
                 }
                 // Code that keeps catching the cancellation and waiting: forget the request.
-                // PHP force-closes the Fiber with its last reference, and a suspension there
-                // throws instead of waiting.
+                [$file, $line] = self::applicationWaitSite($dispatch->fiber);
+                \Pam\Observability\Telemetry::log('warning', 'HTTP request dropped: it caught every cancellation and waited again', [
+                    'requestId' => $requestId,
+                    'cancellations' => self::CANCEL_ATTEMPTS,
+                    'file' => $file,
+                    'line' => $line,
+                ]);
             }
+            $suspended = $dispatch->fiber->isSuspended();
 
             unset(self::$httpDispatches[$requestId]);
             if ($dispatch->outputParked) {
@@ -1573,7 +1579,62 @@ namespace Pam\Internal {
             }
             \Pam\Async\Scheduler::reset($requestId);
             self::clearHttpEnvironment();
+            unset($dispatch);
+            if ($suspended) {
+                self::releaseDroppedFibers();
+            }
             self::collectRequestMemory();
+        }
+
+        /**
+         * Where a suspended request waits, in the application's code: the first
+         * frame outside PAM's runtime (the call to delay(), read(), ...).
+         *
+         * @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber
+         * @return array{string, int}
+         */
+        private static function applicationWaitSite(\Fiber $fiber): array
+        {
+            $fiber = new \ReflectionFiber($fiber);
+            $runtime = __DIR__ . DIRECTORY_SEPARATOR;
+            foreach ($fiber->getTrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+                $file = $frame['file'] ?? '';
+                if ($file !== '' && !str_starts_with($file, $runtime)) {
+                    return [$file, $frame['line'] ?? 0];
+                }
+            }
+            return [$fiber->getExecutingFile() ?? '', $fiber->getExecutingLine() ?? 0];
+        }
+
+        /**
+         * Frees the Fiber of a request dropped while suspended. A suspended Fiber
+         * whose own stack refers to it (Fiber::getCurrent() in a local variable,
+         * as delay() and the dispatcher keep) is a reference cycle: nothing frees
+         * it, its stack included, until the next cycle collection, up to
+         * gcCollectCyclesEvery requests later, and that collection may run in the
+         * middle of another request. Collecting here force-closes it now, between
+         * requests: its finally blocks run, and a suspension there throws instead
+         * of waiting. What they print is discarded and what they throw is logged.
+         */
+        private static function releaseDroppedFibers(): void
+        {
+            $level = ob_get_level();
+            ob_start();
+            try {
+                // The Fiber's unwinding, or a destructor the collection runs, can throw.
+                gc_collect_cycles();
+            } catch (\Throwable $error) { // @phpstan-ignore catch.neverThrown
+                \Pam\Observability\Telemetry::log('error', 'Unhandled exception while closing a dropped HTTP request', [
+                    'exception' => $error::class,
+                    'message' => $error->getMessage(),
+                    'file' => $error->getFile(),
+                    'line' => $error->getLine(),
+                ]);
+            } finally {
+                while (ob_get_level() > $level) {
+                    ob_end_clean();
+                }
+            }
         }
 
         /**

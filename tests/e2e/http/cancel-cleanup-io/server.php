@@ -7,11 +7,14 @@ use Pam\Http\Response;
 use Pam\Http\Server;
 
 $port = (int) (getenv('PAM_PORT') ?: 3000);
-$started = ['/slow' => 0, '/plain' => 0, '/stubborn' => 0];
+$started = ['/slow' => 0, '/plain' => 0, '/stubborn' => 0, '/stubborn-finally' => 0];
 $cleanups = 0;
 $swallowed = 0;
+$closed = 0;
+/** @var list<WeakReference<Fiber>> $dropped the Fibers of the requests that swallow every cancellation */
+$dropped = [];
 
-Server::create(static function (Request $request, Response $response) use (&$started, &$cleanups, &$swallowed): Response {
+Server::create(static function (Request $request, Response $response) use (&$started, &$cleanups, &$swallowed, &$closed, &$dropped): Response {
     if (isset($started[$request->path])) {
         $started[$request->path]++;
     }
@@ -37,12 +40,35 @@ Server::create(static function (Request $request, Response $response) use (&$sta
     if ($request->path === '/stubborn') {
         // Code that catches the cancellation and waits again, every time: the runtime
         // gives up after a bounded number of cancellations and drops the request.
+        $dropped[] = WeakReference::create(\Fiber::getCurrent());
         while (true) {
             try {
                 \Pam\Async\delay(5.0);
             } catch (\Pam\Http\RequestCancelled) {
                 $swallowed++;
             }
+        }
+    }
+    if ($request->path === '/stubborn-finally') {
+        // The same, with a finally that only runs when PHP force-closes the dropped Fiber:
+        // it prints, waits (which throws in a closing Fiber) and throws.
+        $dropped[] = WeakReference::create(\Fiber::getCurrent());
+        try {
+            while (true) {
+                try {
+                    \Pam\Async\delay(5.0);
+                } catch (\Pam\Http\RequestCancelled) {
+                    $swallowed++;
+                }
+            }
+        } finally {
+            $closed++;
+            echo 'printed while closing';
+            try {
+                \Pam\Async\delay(5.0);
+            } catch (\FiberError) {
+            }
+            throw new \RuntimeException('thrown while closing');
         }
     }
     if ($request->path === '/pending') {
@@ -54,6 +80,9 @@ Server::create(static function (Request $request, Response $response) use (&$sta
             'started' => $started,
             'cleanups' => $cleanups,
             'swallowed' => $swallowed,
+            'closed' => $closed,
+            // Dropped requests whose Fiber (and its stack) is still allocated.
+            'droppedAlive' => count(array_filter($dropped, static fn (WeakReference $fiber): bool => $fiber->get() !== null)),
         ]);
     }
     return $response->status(404)->send('not found');
