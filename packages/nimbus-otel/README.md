@@ -25,7 +25,7 @@ Telemetry::fromEnvironment()->install($app);
 
 Everything is off by default. `NIMBUS_METRICS=1` turns on the Prometheus route
 (`/metrics/app`), which only answers peers on loopback or a private network
-unless you set `NIMBUS_METRICS_TOKEN` (16+ characters, sent as
+unless you set `NIMBUS_METRICS_TOKEN` (16+ characters, no whitespace, sent as
 `Authorization: Bearer <token>`); other clients get 404. Spans need the OpenTelemetry SDK, which the package only
 suggests, its OTLP exporter and a PSR-18 HTTP client with PSR-17 factories (Guzzle provides both),
 configured from the environment:

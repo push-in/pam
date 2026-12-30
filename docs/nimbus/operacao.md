@@ -191,7 +191,7 @@ $telemetry->queueDepth('default', $queue->size(...));                           
 
 Dentro de um cluster PAM as séries ficam numa `Pam\Shared\Table` nomeada, de propriedade do master: um scrape de qualquer worker devolve o total da instância, e os contadores sobrevivem a reciclagens e reloads. Fora do PAM, cada processo tem o seu registro. Rotas entram pelo template (`/orders/{id}`), nunca pela URL concreta, e requisições sem rota contam como `unmatched`.
 
-A rota responde a peers de loopback ou rede privada sem cabeçalhos de proxy (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`). Com `NIMBUS_METRICS_TOKEN` (16 caracteres ou mais), exige `Authorization: Bearer <token>` de qualquer origem. Os demais recebem 404. Bloqueie também a rota no proxy público.
+A rota responde a peers de loopback ou rede privada sem cabeçalhos de proxy (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`). Com `NIMBUS_METRICS_TOKEN` (16 caracteres ou mais, sem espaços), exige `Authorization: Bearer <token>` de qualquer origem. Os demais recebem 404. Bloqueie também a rota no proxy público.
 
 O `/metrics` do próprio PAM (no control plane `--admin-address`, ou no listener da aplicação para peers locais) traz as métricas do runtime: requisições, erros, lag do event loop, RSS, estado de cada worker e cache. Faça scrape das duas fontes:
 

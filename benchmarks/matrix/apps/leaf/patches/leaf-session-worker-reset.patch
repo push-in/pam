@@ -1,0 +1,45 @@
+diff --git a/src/Http/Session.php b/src/Http/Session.php
+index 797552d..95fdb47 100755
+--- a/src/Http/Session.php
++++ b/src/Http/Session.php
+@@ -47,11 +47,40 @@ class Session
+     {
+         if (session_status() === PHP_SESSION_ACTIVE) {
+             static::$closed = session_id();
++            static::resetInEveryWorkerRequest();
+ 
+             session_write_close();
+         }
+     }
+ 
++    /**
++     * Forget what the last request did with the session. A worker (Leaf's
++     * worker mode) calls this before each request it serves.
++     */
++    public static function resetRequestState(): void
++    {
++        static::$closed = null;
++    }
++
++    /**
++     * In a worker, the visitor's next request comes back with the same session
++     * id: without a reset, it would find the session closed and never open it.
++     */
++    protected static function resetInEveryWorkerRequest(): void
++    {
++        static $registered = false;
++
++        if ($registered || !\defined('LEAF_WORKER') || !\LEAF_WORKER || !\method_exists('Leaf\App', 'onWorkerRequest')) {
++            return;
++        }
++
++        $registered = true;
++
++        \Leaf\App::onWorkerRequest(static function () {
++            static::resetRequestState();
++        });
++    }
++
+     /**
+      * Has this request closed the session it was using?
+      */
