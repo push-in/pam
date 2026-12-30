@@ -208,6 +208,14 @@ Server::createNative(static function (Response $response): ?Response {
             echo 'answered';
             fastcgi_finish_request();
             throw new \RuntimeException('failed after the response');
+        case '/flush-finish-throw':
+            // A stream that fastcgi_finish_request() completed is not cut by a
+            // later exception: only a stream still open is aborted.
+            echo 'one;';
+            flush();
+            echo 'two';
+            fastcgi_finish_request();
+            throw new \RuntimeException('failed after the streamed response');
         default:
             http_response_code(404);
             echo 'not found';

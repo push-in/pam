@@ -247,4 +247,17 @@ with connect() as sock:
     status, _, body, _ = read_response(sock)
     expect(status == 200 and body == b"answered", f"/throw-after {status} {body!r}")
 expect(log() == "", "worker after /throw-after")
+with connect() as sock:
+    sock.sendall(request(sock, "GET", "/flush-finish-throw"))
+    status, headers, body, rest = read_response(sock)
+    expect(status == 200 and headers.get("transfer-encoding") == "chunked" and body == b"one;two",
+           f"/flush-finish-throw {status} {headers} {body!r}")
+    # The connection stays open: the completed stream was not aborted.
+    sock.sendall(request(sock, "GET", "/throw-after"))
+    status, _, body, _ = read_response(sock, rest)
+    expect(status == 200 and body == b"answered", f"/throw-after after /flush-finish-throw {status} {body!r}")
+# Its fastcgi_finish_request() ended a started stream: one ResponseEnd
+# suspension, read here so the next checks start from zero.
+n = suspends()
+expect(n == 1, f"/flush-finish-throw suspended the Fiber {n} time(s)")
 print("ok")
