@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Nimbus\Cache;
 
 /**
- * Static access to the worker's default cache repository (`Cache::useRepository()`, or
- * an in-memory store when none was set). Prefer injecting `Repository` in services.
+ * Static access to the worker's default cache repository (`Cache::useRepository()`, or,
+ * when none was set, a SharedTableCacheStore with `CACHE_STORE=shared` and a MemoryStore
+ * otherwise). Prefer injecting `Repository` in services.
  *
  * ```php
  * Cache::tags(['users', 'user:' . $id])->put('profile:' . $id, $profile, 600);
@@ -28,7 +29,17 @@ final class Cache
 
     public static function repository(): Repository
     {
-        return self::$repository ??= new Repository(new MemoryStore());
+        return self::$repository ??= new Repository(self::defaultStore());
+    }
+
+    /**
+     * `CACHE_STORE=shared`: the workers of the server share one SharedTableCacheStore (a
+     * MemoryStore, with a warning, where the runtime has no shared tables). Any other value
+     * keeps the per-worker MemoryStore; a Redis store is bound with `useRepository()`.
+     */
+    private static function defaultStore(): Store
+    {
+        return getenv('CACHE_STORE') === 'shared' ? SharedTableCacheStore::orMemoryStore() : new MemoryStore();
     }
 
     public static function get(string $key, mixed $default = null): mixed

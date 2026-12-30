@@ -24,7 +24,7 @@ use Pam\Http\Response;
  */
 final readonly class AdminMiddleware implements MiddlewareInterface
 {
-    public const string CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    public const string CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
         . "font-src 'self' data:; connect-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
     public function __construct(
@@ -81,7 +81,7 @@ final readonly class AdminMiddleware implements MiddlewareInterface
             ->header('x-frame-options', 'DENY')
             ->header('x-content-type-options', 'nosniff')
             ->header('referrer-policy', 'same-origin')
-            ->header('content-security-policy', self::CSP);
+            ->header('content-security-policy', $this->panel->contentSecurityPolicy());
     }
 
     private function errorPage(string $message): string

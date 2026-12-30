@@ -102,7 +102,9 @@ Broadcast::fake(); // then Broadcast::assertBroadcast('order.status', 'private-o
 `Queue::fake()` replaces the `JobDispatcher`, `Event::fake()` the `EventDispatcher`,
 `Mail::fake()` the symfony/mailer `TransportInterface` and `Mail\Mailer` (send mail with
 `$mailer->to($address)->send(MailMessage::make()->...)` or a Symfony `Email`), `Storage::fake()`
-the disk (an empty temporary local disk) and `Http::fake()` the transport of the `Http` facade
+the disk (an empty temporary local disk that signs `temporaryUrl()` and `temporaryUploadUrl()`
+like the real one when the storage routes are served, so the test can follow the link with the
+client) and `Http::fake()` the transport of the `Http` facade
 (`preventStrayRequests()` rejects unmatched URLs). Faked disks and the facades are reset after
 each test.
 

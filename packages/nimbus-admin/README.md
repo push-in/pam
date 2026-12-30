@@ -43,6 +43,13 @@ Fields whose property or column is a credential (`Nimbus\Database\EntityFields::
 spelling such as `apiToken`) never reach the panel or its JSON, whatever the column type or
 the resource.
 
+`AdminField::image('photo')` and `AdminField::file('manual', disk: 's3')` store uploads on a
+`Nimbus\Storage` disk (needs `league/flysystem` and `pushinbr/nimbus` 0.8.22): the server
+names the file, `accept()` checks the type read from the content (images take PNG, JPEG,
+WebP and GIF; no SVG), `maxBytes()` caps the size (10 MiB), and a replaced or cleared file
+is deleted once the record is saved. Lists link to the file through a temporary URL of the
+disk and show a thumbnail for images.
+
 Other packages add screens with `tool()`. `pushinbr/nimbus-queue-dashboard` adds the
 `queues` tool with `QueueDashboard::admin($panel)`; your own routes go the same way:
 
@@ -124,6 +131,7 @@ The PHP side gzips each asset once per worker when the client accepts it.
 | [soybeanjs/soybean-admin](https://github.com/soybeanjs/soybean-admin) | 15.4k | MIT | v2.3.1, 2026-12-02 | Yes, vendored in part: its `AdminLayout` and theme tokens. The template as a whole is a pnpm monorepo (`@sa/*`) with UnoCSS, ECharts, Iconify, Pinia, vue-i18n, mocks and demo pages; pulling it in would multiply the bundle, so only the layout and tokens were copied (MIT notice in [NOTICE](NOTICE)). |
 | [fast-crud/fast-crud](https://github.com/fast-crud/fast-crud) (`@fast-crud/fast-crud`) | 1.1k, 1,080 npm downloads/week | MIT | v1.29.2, 2026-11-03 | Yes: lists, search, forms and dialogs from a column description, with a Naive UI adapter. Its export (SheetJS) and icon dependencies are stubbed at build time. Its `xlsx` dependency (SheetJS 0.18.5 on npm, with advisories GHSA-4r6h-8v6p-xvw6 and GHSA-5pgg-2g8v-p4x9 and no fixed release on npm) is replaced through `overrides` by the empty `ui/stubs/xlsx`, so it is not even installed. |
 | [tusen-ai/naive-ui](https://github.com/tusen-ai/naive-ui) | 18.6k, 203k npm downloads/week | MIT | 2.45.3 | Yes: soybean-admin's and fast-crud's component library; tree-shaken, dark theme limited to the components used. |
+| [thephpleague/flysystem](https://github.com/thephpleague/flysystem) (`league/flysystem`) | 13.6k | MIT | 3.36.0, 2026-09-02 | Yes, suggested (dev dependency for the tests): the disks of `file` and `image` fields come from `Nimbus\Storage`, which is built on it and already lists it. The type of an upload is read with `finfo` through `Nimbus\Http\UploadedFile`, the same detection that picks the stored extension, so `league/mime-type-detection` is not used directly. |
 | [marmelab/react-admin](https://github.com/marmelab/react-admin) | 27.0k, 214k npm downloads/week | MIT | v5.15.7, 2026-11-13 | No: React; the panel is built on Vue. |
 | [PanJiaChen/vue-element-admin](https://github.com/PanJiaChen/vue-element-admin) | 90.1k | MIT | 4.4.0, 2020-06-21 | No: Vue 2 and Element UI, no release in six years. |
 | [vbenjs/vue-vben-admin](https://github.com/vbenjs/vue-vben-admin) | 33.9k | MIT | v5.7.0, 2026-05-21 | No: a large monorepo (several UI kits, its own form/table layers, many workspace packages); heavier to vendor and to keep small. |

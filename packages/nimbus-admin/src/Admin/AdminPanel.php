@@ -18,6 +18,7 @@ use Pam\Http\Response;
  * prefix: `GET /` and every other non-API path answer the application shell,
  * `GET /assets/{file}` its hashed files, and `/api` the JSON API (`GET /api/meta`,
  * `GET|POST /api/resources/{resource}`, `GET|PUT|PATCH|DELETE /api/resources/{resource}/{id}`,
+ * `POST /api/resources/{resource}/{id}/update` (a `PUT` the browser can send as a streamed upload),
  * `POST /api/resources/{resource}/bulk`, `GET /api/resources/{resource}/options/{field}` and
  * the routes of each tool under `/api/tools/{name}`).
  */
@@ -57,6 +58,12 @@ final class AdminPanel
             'required' => 'The :field field is required.',
             'invalid' => 'The :field field is invalid.',
             'too_long' => 'The :field field must have at most :max characters.',
+            'file_too_large' => 'The :field file must be at most :max.',
+            'file_type' => 'The :field file must be one of: :types.',
+            'upload_failed' => 'The :field file did not arrive whole; send it again.',
+            'file_choose' => 'Choose a file',
+            'file_remove' => 'Remove the file',
+            'file_open' => 'Open',
             'page' => 'Page :current of :last',
             'previous' => 'Previous',
             'next' => 'Next',
@@ -67,6 +74,7 @@ final class AdminPanel
             'not_found' => 'This page does not exist.',
             'back' => 'Back to the dashboard',
             'fix_errors' => 'Some fields need attention.',
+            'conflict' => 'The record could not be saved: it conflicts with another record, points to a record that does not exist, or leaves out a required value.',
             'navigation' => 'Resources',
             'none' => 'None',
             'choose' => 'Choose...',
@@ -149,6 +157,12 @@ final class AdminPanel
             'required' => 'O campo :field é obrigatório.',
             'invalid' => 'O campo :field é inválido.',
             'too_long' => 'O campo :field aceita no máximo :max caracteres.',
+            'file_too_large' => 'O arquivo de :field pode ter no máximo :max.',
+            'file_type' => 'O arquivo de :field precisa ser de um destes tipos: :types.',
+            'upload_failed' => 'O arquivo de :field não chegou inteiro; envie de novo.',
+            'file_choose' => 'Escolher arquivo',
+            'file_remove' => 'Remover o arquivo',
+            'file_open' => 'Abrir',
             'page' => 'Página :current de :last',
             'previous' => 'Anterior',
             'next' => 'Próxima',
@@ -159,6 +173,7 @@ final class AdminPanel
             'not_found' => 'Esta página não existe.',
             'back' => 'Voltar ao painel',
             'fix_errors' => 'Alguns campos precisam de correção.',
+            'conflict' => 'O registro não foi salvo: ele conflita com outro registro, aponta para um registro que não existe ou deixa de fora um valor obrigatório.',
             'navigation' => 'Recursos',
             'none' => 'Nenhum',
             'choose' => 'Selecione...',
@@ -220,6 +235,9 @@ final class AdminPanel
 
     /** @var array<string, string> */
     private array $messages;
+
+    /** @var list<string> Origins the panel's pages may load images from, besides its own. */
+    private array $imageOrigins = [];
 
     private ?AdminController $controller = null;
 
@@ -316,6 +334,31 @@ final class AdminPanel
     {
         $this->title = $title;
         return $this;
+    }
+
+    /**
+     * Lets the panel's pages show images from these origins (`https://media.example.com`),
+     * besides its own: the thumbnails of `image` fields on a disk whose URLs point elsewhere,
+     * such as an S3 bucket. Without it the CSP blocks them and the list shows a link instead.
+     */
+    public function allowImagesFrom(string ...$origins): self
+    {
+        foreach ($origins as $origin) {
+            if (preg_match('#^https?://[a-z0-9.-]+(:\d{1,5})?$#i', $origin) !== 1) {
+                throw new \InvalidArgumentException("{$origin} is not an origin such as https://media.example.com.");
+            }
+            $this->imageOrigins[] = strtolower($origin);
+        }
+        $this->imageOrigins = array_values(array_unique($this->imageOrigins));
+        return $this;
+    }
+
+    /** @internal The Content-Security-Policy of the panel's responses. */
+    public function contentSecurityPolicy(): string
+    {
+        return $this->imageOrigins === []
+            ? AdminMiddleware::CSP
+            : str_replace("img-src 'self' data: blob:;", "img-src 'self' data: blob: " . implode(' ', $this->imageOrigins) . ';', AdminMiddleware::CSP);
     }
 
     public function loginUrl(?string $url): self
@@ -432,6 +475,10 @@ final class AdminPanel
         $api->get('{resource}/options/{field}', static fn (Request $request, Response $response): Response => $controller()->options($request, $response));
         $api->get('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->show($request, $response));
         $api->put('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
+        // A form with a file saves through POST: the runtime streams a POST multipart body and applies
+        // the upload limits per file, while a PUT or PATCH body is buffered whole and capped by the
+        // listener body limit before the application can answer a field error.
+        $api->post('{resource}/{id}/update', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
         $api->patch('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->update($request, $response));
         $api->delete('{resource}/{id}', static fn (Request $request, Response $response): Response => $controller()->destroy($request, $response));
 

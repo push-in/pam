@@ -38,6 +38,7 @@ import { uiContext } from '@fast-crud/ui-interface';
 import '@fast-crud/fast-crud/dist/style.css';
 import '@fast-crud/ui-naive/dist/style.css';
 import { fastCrudI18n } from '../i18n';
+import FileInput from './FileInput.vue';
 
 const installed = new WeakSet<App>();
 
@@ -65,4 +66,6 @@ export function installCrud(app: App): void {
         return true;
     };
     app.use(FastCrud, { i18n: fastCrudI18n });
+    // The form control of `file` and `image` fields, resolved by name like the Naive ones.
+    app.component('NaFileInput', FileInput);
 }
