@@ -30,6 +30,10 @@ final readonly class MetricsEndpoint
         if ($token !== null && strlen($token) < 16) {
             throw new \InvalidArgumentException('The metrics token needs at least 16 characters.');
         }
+        // A bearer token has no whitespace (RFC 6750 section 2.1), so such a token could never match.
+        if ($token !== null && preg_match('/\s/', $token) === 1) {
+            throw new \InvalidArgumentException('The metrics token cannot contain whitespace.');
+        }
     }
 
     public static function fromEnvironment(MetricsRegistry $metrics): self

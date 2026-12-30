@@ -130,6 +130,23 @@ final class MetricsTest extends TestCase
         self::assertSame(200, $right->export()['status']);
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function tokensWithWhitespace(): iterable
+    {
+        yield 'inner space' => ['my metrics token 2026'];
+        yield 'trailing newline' => ["a-long-metrics-token\n"];
+        yield 'leading tab' => ["\ta-long-metrics-token"];
+    }
+
+    #[DataProvider('tokensWithWhitespace')]
+    public function testRefusesTokensWithWhitespace(string $token): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('The metrics token cannot contain whitespace.');
+
+        new MetricsEndpoint(new MetricsRegistry(), $token);
+    }
+
     /** @return iterable<string, array{string, int}> */
     public static function authorizationHeaders(): iterable
     {
