@@ -4,6 +4,11 @@
  * Memory rules:
  *  - connections and 16 KiB read buffers are pooled; a connection goes back
  *    to the pool only after the current event batch (pamc_release_later);
+ *  - a keep-alive connection holds a read buffer only while it has a request
+ *    to read or answer: once it waits for the next one with nothing unread,
+ *    the buffer goes back to the pool (or to malloc past READ_BUFFER_POOL),
+ *    and the next read takes one again. 10k idle keep-alives then cost their
+ *    connection structs, not 10k buffers;
  *  - while PHP holds a request, its method/target/headers/body point into the
  *    read buffer, so the buffer is never moved, compacted or grown until the
  *    request ends; reading pauses when it is full (TCP backpressure);
@@ -29,6 +34,9 @@
 #include "upload.h"
 
 #define READ_BUFFER_SIZE (16 * 1024)
+/* free read buffers kept for reuse: enough for the requests in flight of a
+ * busy worker; an idle buffer past it is freed (pamc_http1_take_freed_bytes) */
+#define READ_BUFFER_POOL 128
 #define MAX_REQUEST_HEADERS 256
 #define OUT_SLOTS 24
 #define KEEP_ALIVE_IDLE_MS 75000 /* a connection that never sent a request */
@@ -95,6 +103,7 @@ static connection *free_connections;
 static size_t free_connection_count;
 static char **free_buffers;
 static size_t free_buffer_count, free_buffer_capacity;
+static size_t freed_buffer_bytes; /* buffers freed past the pool since the last take */
 static size_t open_connections;
 static bool draining;
 static char date_line[64];
@@ -139,8 +148,9 @@ static void buffer_give(char *buffer, size_t capacity)
     if (buffer == NULL) {
         return;
     }
-    if (capacity != READ_BUFFER_SIZE || free_buffer_count >= 1024) {
+    if (capacity != READ_BUFFER_SIZE || free_buffer_count >= READ_BUFFER_POOL) {
         free(buffer);
+        freed_buffer_bytes += capacity;
         return;
     }
     if (free_buffer_count == free_buffer_capacity) {
@@ -187,6 +197,13 @@ void pamc_http1_release_pools(void)
 size_t pamc_http1_connections(void)
 {
     return open_connections;
+}
+
+size_t pamc_http1_take_freed_bytes(void)
+{
+    size_t freed = freed_buffer_bytes;
+    freed_buffer_bytes = 0;
+    return freed;
 }
 
 void pamc_http1_configure(const pamc_server_config *config)
@@ -471,6 +488,22 @@ static void request_ended(connection *c)
     c->upload = NULL;
 }
 
+/* A connection waiting for its next request with nothing unread gives its
+ * read buffer back (memory rules above); the next read takes one. */
+static void release_idle_input(connection *c)
+{
+    if (c->in == NULL || c->closed || c->parsing || c->active != NULL || c->upload != NULL || c->out_count > 0
+        || c->read_paused || c->in_length != c->in_offset) {
+        return;
+    }
+    buffer_give(c->in, c->in_capacity);
+    c->in = NULL;
+    c->in_capacity = 0;
+    c->in_length = 0;
+    c->in_offset = 0;
+    c->head_scanned = 0;
+}
+
 /* After a response finished asynchronously, continue with the next request. */
 static void continue_connection(connection *c)
 {
@@ -483,6 +516,7 @@ static void continue_connection(connection *c)
             connection_readable(c);
         } else {
             connection_try_parse(c);
+            release_idle_input(c);
         }
     }
 }
@@ -910,6 +944,14 @@ static void connection_readable_events(connection *c, uint32_t events_hint)
             if (c->closed) {
                 return;
             }
+            if (c->in == NULL) {
+                c->in = buffer_take();
+                if (c->in == NULL) {
+                    connection_close(c);
+                    return;
+                }
+                c->in_capacity = READ_BUFFER_SIZE;
+            }
             if (c->active == NULL && c->in_offset > 0) {
                 /* compact (safe: nothing points into the buffer) */
                 size_t remaining = c->in_length - c->in_offset;
@@ -997,6 +1039,7 @@ static void connection_readable_events(connection *c, uint32_t events_hint)
             break; /* no room was made (the parser answered): do not spin */
         }
     }
+    release_idle_input(c);
     update_interest(c);
 }
 
@@ -1342,8 +1385,8 @@ static void connection_try_parse(connection *c)
         while (c->in_length - c->in_offset >= 2 && c->in[c->in_offset] == '\r' && c->in[c->in_offset + 1] == '\n') {
             c->in_offset += 2;
         }
-        char *start = c->in + c->in_offset;
         size_t available = c->in_length - c->in_offset;
+        char *start = available > 0 ? c->in + c->in_offset : NULL;
         if (available == 0) {
             c->header_deadline = 0;
             c->body_deadline = 0;
@@ -1757,12 +1800,7 @@ bool pamc_http1_accept(int fd, const struct sockaddr *address, socklen_t address
     c->io = io != NULL ? io : &plain_io;
     c->io_ctx = io_ctx;
     c->scheme = scheme != NULL ? scheme : "http";
-    c->in = buffer_take();
-    c->in_capacity = READ_BUFFER_SIZE;
-    if (c->in == NULL) {
-        release_connection(c);
-        return false;
-    }
+    /* c->in stays NULL: the first read takes a buffer (connection_readable_events) */
     if (address->sa_family == AF_INET) {
         const struct sockaddr_in *in = (const struct sockaddr_in *) address;
         inet_ntop(AF_INET, &in->sin_addr, c->remote, sizeof c->remote);
