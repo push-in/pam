@@ -30,8 +30,8 @@ void pamc_http1_configure(const pamc_server_config *config);
 bool pamc_http1_accept(int fd, const struct sockaddr *address, socklen_t address_length, const pamc_io *io, void *io_ctx,
                        const char *scheme);
 size_t pamc_http1_connections(void);
-/* Bytes of idle read buffers freed to malloc since the last call (the
- * server trims the heap once enough piled up). */
+/* Bytes of idle read buffers and request scratches freed to malloc since
+ * the last call (the server trims the heap once enough piled up). */
 size_t pamc_http1_take_freed_bytes(void);
 /* Graceful drain: idle keep-alive connections close, busy ones close after their response. */
 void pamc_http1_drain(void);
