@@ -188,7 +188,11 @@ declare(strict_types=1);
         \\Pam\\Async\\delay($wait / 1000);
     }
     // SID is deprecated since PHP 8.4: reading it raises E_DEPRECATED.
-    return $response->json(['id' => session_id(), 'sid' => defined('SID') ? @constant('SID') : null]);
+    return $response->json([
+        'id' => session_id(),
+        'sid' => defined('SID') ? @constant('SID') : null,
+        'session' => isset($_SESSION),
+    ]);
 })->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
 """
 
@@ -200,7 +204,9 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
     # it (FrankenPHP 1.14.2, GHSA-6ch7-hcgm-ch56 and GHSA-m453-c8jm-qhv7,
     # pam-team#869): ext/session's SID constant showed the previous client's
     # session ID, and without OPcache every unique query or form key stayed
-    # in the request's interned strings (8 MiB per 100,000 keys).
+    # in the request's interned strings (8 MiB per 100,000 keys). $_SESSION
+    # is undefined until session_start(), as in php -S and FPM: CodeIgniter 4
+    # writes a session in every HTML response when isset($_SESSION).
     port = free_port()
     script = temporary_path("worker-state.php")
     sessions = temporary_path("worker-state-sessions")
@@ -223,10 +229,14 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
         ensure(response.startswith(b"HTTP/1.1 200"), "%s: %s" % (path, short(response)))
         return response_json(response)
 
+    eq(get("/sid")["session"], False, "isset($_SESSION) in the first request, which started no session")
     opened = get("/sid?start=1")
     ensure(opened["id"] != "", "session_start() gave no ID: %r" % opened)
     eq(opened["sid"], "PHPSESSID=" + opened["id"], "SID of the request that started the session")
-    eq(get("/sid")["sid"] or "", "", "SID of the next request, which started no session")
+    eq(opened["session"], True, "isset($_SESSION) after session_start()")
+    following = get("/sid")
+    eq(following["sid"] or "", "", "SID of the next request, which started no session")
+    eq(following["session"], False, "isset($_SESSION) in the next request, which started no session")
 
     # A request that suspends keeps its own SID, whatever ran meanwhile.
     result = {}
@@ -234,15 +244,30 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
     def suspended():
         result["value"] = get("/sid?start=1&close=1&wait=400")
 
+    def sessionless():
+        result["sessionless"] = get("/sid?wait=400")
+
     waiter = threading.Thread(target=suspended)
     waiter.start()
     time.sleep(0.15)
     other = get("/sid?start=1")
+    eq(get("/sid")["session"], False, "isset($_SESSION) while another request with a session is suspended")
     waiter.join(10)
     ensure("value" in result, "the suspended request did not answer: %s" % proc.log_tail())
     ensure(other["id"] not in ("", result["value"]["id"]), "two clients, two IDs: %r %r" % (other, result))
     eq(result["value"]["sid"], "PHPSESSID=" + result["value"]["id"], "SID after the request resumed")
+    eq(result["value"]["session"], True, "isset($_SESSION) after the request with a closed session resumed")
     eq(get("/sid")["sid"] or "", "", "SID after both requests")
+
+    # A request without a session that suspends while another one starts a
+    # session resumes without $_SESSION.
+    waiter = threading.Thread(target=sessionless)
+    waiter.start()
+    time.sleep(0.15)
+    eq(get("/sid?start=1")["session"], True, "isset($_SESSION) in the request that started a session")
+    waiter.join(10)
+    ensure("sessionless" in result, "the suspended request did not answer: %s" % proc.log_tail())
+    eq(result["sessionless"]["session"], False, "isset($_SESSION) after a request without a session resumed")
 
     def memory(round_, kind):
         names = ["k%d_%d" % (round_, index) for index in range(500)]
