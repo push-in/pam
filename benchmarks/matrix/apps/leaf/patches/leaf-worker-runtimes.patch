@@ -1,0 +1,135 @@
+diff --git a/src/App.php b/src/App.php
+index d8e6f14..61f003d 100755
+--- a/src/App.php
++++ b/src/App.php
+@@ -653,6 +653,10 @@ public static function runDeferred(): void
+      * Serve requests from memory until the runtime asks this worker to stop.
+      * Routes, middleware, config and loaded classes survive between requests;
+      * anything tied to a single request is rebuilt in beginRequest().
++     *
++     * On FrankenPHP this is the request loop. A runtime that hands requests to
++     * PHP itself boots the app the same way, gets control back here, and then
++     * calls handleWorkerRequest() and finishWorkerRequest() for each request.
+      */
+     protected static function serve(?callable $callback = null)
+     {
+@@ -675,27 +679,12 @@ protected static function serve(?callable $callback = null)
+             static::$sessionCleanup = \time() + static::SESSION_CLEANUP_EVERY;
+         }
+ 
+-        $handler = static function () {
+-            try {
+-                // inside the try: a reset may end the request itself, like CORS on a preflight
+-                static::beginRequest();
+-
+-                parent::run();
+-            } catch (Http\Halt $halt) {
+-                // exit() or redirect(): the response is complete, move on
+-            } catch (\Throwable $throwable) {
+-                // an uncaught throwable would kill the worker and force a full reboot
+-                if (!(static::$errorHandler instanceof \Leaf\Crash\Handler)) {
+-                    throw $throwable;
+-                }
+-
+-                static::$errorHandler->handle($throwable);
+-            }
++        if (!\function_exists('frankenphp_handle_request')) {
++            return true;
++        }
+ 
+-            // PHP can only do this while the request's session is still open
+-            if (static::$sessionCleanup && \time() >= static::$sessionCleanup && \session_status() === \PHP_SESSION_ACTIVE) {
+-                static::cleanUpSessions();
+-            }
++        $handler = static function () {
++            static::handleWorkerRequest();
+         };
+ 
+         $maxRequests = (int) ($_SERVER['MAX_REQUESTS'] ?? 0);
+@@ -703,7 +692,7 @@ protected static function serve(?callable $callback = null)
+         for ($handled = 0; !$maxRequests || $handled < $maxRequests; $handled++) {
+             $keepRunning = \frankenphp_handle_request($handler);
+ 
+-            static::endRequest();
++            static::finishWorkerRequest();
+ 
+             if (!$keepRunning) {
+                 break;
+@@ -713,6 +702,46 @@ protected static function serve(?callable $callback = null)
+         return true;
+     }
+ 
++    /**
++     * Serve the request in the superglobals from a booted worker.
++     *
++     * For runtimes that hand each request to PHP themselves: boot the app
++     * once with LEAF_WORKER set (its app()->run() returns at boot), then call
++     * this for every request and finishWorkerRequest() once it is answered.
++     */
++    public static function handleWorkerRequest(): void
++    {
++        try {
++            // inside the try: a reset may end the request itself, like CORS on a preflight
++            static::beginRequest();
++
++            parent::run();
++        } catch (Http\Halt $halt) {
++            // exit() or redirect(): the response is complete, move on
++        } catch (\Throwable $throwable) {
++            // an uncaught throwable would kill the worker and force a full reboot
++            if (!(static::$errorHandler instanceof \Leaf\Crash\Handler)) {
++                throw $throwable;
++            }
++
++            static::$errorHandler->handle($throwable);
++        }
++
++        // PHP can only do this while the request's session is still open
++        if (static::$sessionCleanup && \time() >= static::$sessionCleanup && \session_status() === \PHP_SESSION_ACTIVE) {
++            static::cleanUpSessions();
++        }
++    }
++
++    /**
++     * Release what the request held and run its deferred work. Call it once
++     * the response is out, after handleWorkerRequest().
++     */
++    public static function finishWorkerRequest(): void
++    {
++        static::endRequest();
++    }
++
+     /**
+      * Give the incoming request its own request, response and headers objects
+      */
+diff --git a/src/functions.php b/src/functions.php
+index fc1052f..a208a24 100755
+--- a/src/functions.php
++++ b/src/functions.php
+@@ -4,15 +4,24 @@
+ 
+ if (!defined('LEAF_WORKER')) {
+     /**
+-     * True when this script was started as a worker (Eien, FrankenPHP worker mode).
++     * True when this script was started as a worker (Eien, FrankenPHP worker mode,
++     * or another runtime that sets LEAF_WORKER=1 and calls App::handleWorkerRequest()).
+      *
+      * The runtime announces itself through the environment, and apps are free to
+      * rewrite the environment while they boot (Leaf MVC reloads it from .env), so
+      * this is read once, here, before any app code runs.
++     *
++     * LEAF_WORKER is ignored on SAPIs that start PHP for every request: a
++     * variable left in the environment of php-fpm, Apache or `php -S` would
++     * otherwise make app()->run() return at once and send an empty response.
+      */
+     define(
+         'LEAF_WORKER',
+-        isset($_SERVER['FRANKENPHP_WORKER']) && function_exists('frankenphp_handle_request')
++        (isset($_SERVER['FRANKENPHP_WORKER']) && function_exists('frankenphp_handle_request'))
++            || (
++                !in_array(PHP_SAPI, ['fpm-fcgi', 'cgi-fcgi', 'cli-server', 'apache2handler', 'litespeed'], true)
++                && filter_var($_SERVER['LEAF_WORKER'] ?? getenv('LEAF_WORKER'), FILTER_VALIDATE_BOOLEAN)
++            )
+     );
+ }
+ 

@@ -1,0 +1,2 @@
+/writable/*/*
+!/writable/*/index.html

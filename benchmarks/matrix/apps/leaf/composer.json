@@ -1,0 +1,18 @@
+{
+    "name": "pushinbr/pam-bench-leaf",
+    "description": "Leaf app of PAM's benchmark matrix: the same routes on every server.",
+    "type": "project",
+    "license": "Apache-2.0",
+    "require": {
+        "php": "^8.4",
+        "leafs/bareui": "^5.0",
+        "leafs/http": "^5.1",
+        "leafs/leaf": "5.2.0",
+        "leafs/session": "^5.2",
+        "pushinbr/pam-leaf": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {"PamBench\\": "../shared/"}
+    },
+    "config": {"optimize-autoloader": true, "classmap-authoritative": true, "sort-packages": true}
+}
