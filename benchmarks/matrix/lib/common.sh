@@ -55,14 +55,19 @@ tree() {
     done
 }
 
-# PSS (MiB) of a process tree: pages that processes share count once
-pss_mib() {
-    local total=0 pid kb
+# memory of a process tree, in MiB: "<pss> <anon>". PSS counts the pages that
+# processes share once. <anon> is the part of it the kernel cannot drop
+# (Pss_Anon + Pss_Shmem: heaps, OPcache). The rest is file pages (the binary and
+# its libraries), which go in and out of the page cache with the machine's other
+# work, so <anon> is the one to compare.
+memory_mib() {
+    local pid
     for pid in $(tree "$1"); do
-        kb=$(awk '/^Pss:/ {print $2}' /proc/"$pid"/smaps_rollup 2>/dev/null || true)
-        total=$((total + ${kb:-0}))
-    done
-    awk -v kb="$total" 'BEGIN { printf "%.1f", kb / 1024 }'
+        cat /proc/"$pid"/smaps_rollup 2>/dev/null || true
+    done | awk '
+        $1 == "Pss:" { pss += $2 }
+        $1 == "Pss_Anon:" || $1 == "Pss_Shmem:" { anon += $2 }
+        END { printf "%.1f %.1f\n", pss / 1024, anon / 1024 }'
 }
 
 # waits until something answers on 127.0.0.1:$1, or the process $2 exits

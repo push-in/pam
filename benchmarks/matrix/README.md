@@ -52,10 +52,16 @@ per measurement) and `results/<stamp>.env` (binaries and their versions, the
    route server by server, in an order that rotates every round. A busy moment
    of the machine then lands on every server alike instead of on one block of
    numbers. Every measurement has a warm-up (`WARMUP`), then `wrk` for
-   `DURATION` on `CLIENT_CPUS`. The PSS of the server's process tree and the
-   1-minute load before and after are recorded with it.
+   `DURATION` on `CLIENT_CPUS`. The memory of the server's process tree and the
+   1-minute load before and after are recorded with it. Memory is the PSS
+   (`pss_mib`) and the part of it the kernel cannot drop (`anon_mib`:
+   `Pss_Anon` + `Pss_Shmem`, that is heaps and OPcache). The rest of the PSS is
+   file pages of the binary and its libraries, which come and go with the page
+   cache: on an idle PAM server it moved from 3.8 to 6.1 MiB in 40 s while
+   `anon_mib` stayed at 26.6. Compare `anon_mib`.
 6. **Report:** the median of the rounds (req/s and p99) per server, and PAM's
-   req/s over each other server's. A measurement that started or ended with the
+   req/s over each other server's; then the median memory of each server over
+   all its measurements, and PAM's `anon_mib` over each other server's. A measurement that started or ended with the
    load above `MAX_LOAD` is left out and counted under the table.
 
 On exit, Ctrl-C or a timeout, the `EXIT` trap stops every server, `wrk` and

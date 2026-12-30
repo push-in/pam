@@ -6,8 +6,11 @@ declare(strict_types=1);
  * The table of a matrix run: for every framework and route, the median of the
  * rounds (req/s and p99) on each server, and PAM's req/s over each other
  * server's. A round that started or ended with the machine's 1-minute load above
- * MAX_LOAD (12 by default) is left out and counted under the table. The PHP
- * version of each server comes from the run's .env.
+ * MAX_LOAD (12 by default) is left out and counted under the table. Under it,
+ * the memory of each server's process tree over the same rounds: the median
+ * PSS, and the median of the part the kernel cannot drop (anon: heaps and
+ * OPcache), which is the one compared. The PHP version of each server comes
+ * from the run's .env.
  *
  *   php report.php <results/<stamp>.csv>
  */
@@ -90,6 +93,43 @@ foreach ($cells as $framework => $routes) {
             }
         }
         echo '| ', implode(' | ', $line), " |\n";
+    }
+
+    // memory: every round of every route of a server (anon_mib is missing in CSVs of older runs)
+    $memory = [];
+    foreach ($routes as $byServer) {
+        foreach ($byServer as $server => $rounds) {
+            foreach ($rounds as $r) {
+                $memory[$server]['pss'][] = (float) $r['pss_mib'];
+                if (isset($r['anon_mib'])) {
+                    $memory[$server]['anon'][] = (float) $r['anon_mib'];
+                }
+            }
+        }
+    }
+    $anon = [];
+    echo "\n| Memory (MiB, median) |";
+    foreach ($servers as $server) {
+        echo " {$server} |";
+    }
+    echo "\n|", str_repeat(' --- |', count($servers) + 1), "\n| PSS |";
+    foreach ($servers as $server) {
+        echo ' ', isset($memory[$server]) ? number_format(median($memory[$server]['pss']), 1) : '-', ' |';
+    }
+    echo "\n| anon |";
+    foreach ($servers as $server) {
+        $anon[$server] = median($memory[$server]['anon'] ?? []);
+        echo ' ', $anon[$server] > 0 ? number_format($anon[$server], 1) : '-', ' |';
+    }
+    echo "\n";
+    $ratios = [];
+    foreach ($others as $other) {
+        if (($anon['pam'] ?? 0) > 0 && $anon[$other] > 0) {
+            $ratios[] = sprintf('pam ÷ %s %.2f×', $other, $anon['pam'] / $anon[$other]);
+        }
+    }
+    if ($ratios !== []) {
+        echo "\nanon: ", implode(', ', $ratios), "\n";
     }
 }
 echo "\n", $skipped === 0 ? 'Every round is in the table.' : "{$skipped} measurements left out: the 1-minute load was above {$maxLoad}.", "\n";
