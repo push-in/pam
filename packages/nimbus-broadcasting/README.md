@@ -76,7 +76,7 @@ the new member's own connection included, receives `presence:joined` (`{"user_id
 Events sent from HTTP requests, jobs or controllers reach the sockets of the same worker from `pam` 2.2.30.
 `pam start` runs one worker per CPU core by default: with more than one worker or node, register a Redis
 Streams or NATS adapter on the WebSocket server, or most events never reach the socket (the server logs a
-warning about it from `pam` 2.2.44):
+warning about it from `pam` 2.2.45):
 
 ```php
 $ws = new \Pam\WS\Server();
@@ -84,7 +84,7 @@ $ws->adapter(new \Pam\WS\RedisStreamsAdapter('127.0.0.1', 6379, 'app')); // host
 ```
 
 `RedisStreamsAdapter` works with the official `pam` builds, which have no phpredis extension, from `pam`
-2.2.44; it also takes `password:`, `username:`, `database:` and `tls: true`. Every worker that holds a
+2.2.45; it also takes `password:`, `username:`, `database:` and `tls: true`. Every worker that holds a
 session drains the adapter every `websocketAdapterPollMs` (100 ms by default), so an event reaches the
 other workers and nodes within that interval.
 

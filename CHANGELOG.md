@@ -1,7 +1,19 @@
 # Changelog
 
-## 2.2.44 - 2026-12-28
+## 2.2.45 - 2026-12-30
 
+2.2.44 was tagged but never released: its build stopped on the libcurl pin
+below. 2.2.45 is the first release with everything in this section; install it
+from 2.2.43 as usual (`pam self-update`).
+
+- **Security:** the x86_64 engine's libcurl is built from Ubuntu's
+  `7.81.0-1ubuntu1.33` source package (was `1ubuntu1.32`), published to
+  jammy-security on 2026-12-28. It completes the fix for CVE-2026-8932: with
+  `1ubuntu1.32`, a transfer whose client certificate type, private key, key
+  type, key password or key blob differed from an earlier one could still
+  reuse that transfer's TLS connection, because the connection match did not
+  compare those fields. The `.debian.tar.xz` hash is the one in
+  jammy-security's `Sources` index, checked through its signed `InRelease`.
 - **Security:** release attestations are requested only by jobs that build
   nothing. The Android runtime job, which runs the NDK, the SDK tools and the
   PHP build, and the publish job no longer get an OIDC token. Every build job
@@ -170,15 +182,17 @@
   warning, and `delay(PHP_FLOAT_MAX)` no longer returns at once: the wait now
   lasts until `requestTimeoutMs`. Outside a request, `delay()` sleeps with
   `time_nanosleep()`, so long sleeps are not truncated to 32 bits.
-- **Fixed:** PHP settings a request changes with `ini_set()`, `set_time_limit()`,
-  `error_reporting()`, `set_include_path()` or `ini_restore()` go back to the
-  worker's boot values when the request ends, as under PHP-FPM. Before, they
-  leaked into every later request of the worker, and the CPU timer of
-  `set_time_limit(2)` kept counting until an unrelated request failed with
-  "Maximum execution time of 2 seconds exceeded" (500) and the worker
-  restarted. Settings still belong to the worker process: a change applies to
-  the requests running at the same time until the last request that changed it
-  ends (docs/async-runtime.md).
+- **Fixed:** the time limit a request sets with `set_time_limit()`
+  (`max_execution_time`) ends with that request. Before, it stayed in the
+  worker, and the CPU timer of `set_time_limit(2)` kept counting until an
+  unrelated request failed with "Maximum execution time of 2 seconds exceeded"
+  (500) and the worker restarted. Other settings a request changes with
+  `ini_set()`, `error_reporting()`, `set_include_path()` or `ini_restore()`
+  stay in the worker, as in the workers of FrankenPHP, RoadRunner and Octane:
+  long-lived services set them once, in the first request that uses them
+  (Symfony's `NativeFileSessionHandler` and CodeIgniter's session set
+  `session.save_path` and `session.name`), and every later request of the
+  worker needs them (board #1210, #1495, ADR 0055; docs/async-runtime.md).
 - **Fixed:** on a busy macOS machine, `pam start --workers N` no longer fails now
   and then with PAM-E004 ("the PHP zygote has 2 threads"): the zygote's thread
   check takes the number of libdispatch workers from the kernel instead of

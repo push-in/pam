@@ -38,7 +38,7 @@ final class Runtime
         return Paths::installRoot();
     }
 
-    /** The running PAM version without the `v` prefix, e.g. `2.2.44`. */
+    /** The running PAM version without the `v` prefix, e.g. `2.2.45`. */
     public static function version(): string
     {
         return Version::current();
