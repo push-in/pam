@@ -38,7 +38,10 @@ FUZZ_SEED ?= 1
 VALGRIND_REQUESTS ?= 2000
 
 ifeq ($(PAMC_SANITIZE),1)
-CFLAGS += -O1 $(STRESS_SAN)
+# override: mk/tls.mk and mk/h3.mk append to CFLAGS with `override`, and GNU
+# make then ignores every plain assignment to it, so without it only the link
+# saw -fsanitize (scripts/check-sanitizer-objects.sh refuses that build)
+override CFLAGS += -O1 $(STRESS_SAN)
 LDFLAGS += $(STRESS_SAN)
 endif
 

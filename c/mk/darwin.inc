@@ -27,6 +27,10 @@ WARN += -Wno-unknown-warning-option -Wno-deprecated-declarations
 # SDK's libphp.dylib (its static copy, so the process holds one), else from
 # the SDK's archives; nghttp2 and brotli are static.
 LDFLAGS := -Wl,-rpath,@loader_path/../lib -Wl,-headerpad_max_install_names
+# `make asan` (mk/stress.mk) compiles with the sanitizers: link their runtimes
+ifeq ($(PAMC_SANITIZE),1)
+LDFLAGS += $(STRESS_SAN)
+endif
 ENGINE_HARDENING :=
 EXTRA_LIBS := $(filter-out -l:% %.a,$(EXTRA_LIBS)) \
               $(wildcard $(OPENSSL_PREFIX)/lib/libssl.a $(OPENSSL_PREFIX)/lib/libcrypto.a) \
