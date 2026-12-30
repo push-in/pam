@@ -1341,12 +1341,16 @@ static int pam_embed_init(int argc, char **argv)
 #ifndef PHP_WIN32
     php_embed_module.log_message = pam_log_message;
 #endif
+    /* Like the PHP CLI, never look for php.ini in the current directory.
+     * The embed SAPI does by default: with PHPRC set to a directory (or
+     * empty), `pam` run inside an untrusted checkout would load its
+     * php-embed.ini / php-cli.ini / php.ini and run its auto_prepend_file. */
+    php_embed_module.php_ini_ignore_cwd = 1;
     /* `pam -n`: like the PHP CLI, skip php.ini discovery (the compiled-in
      * prefix path, PHPRC and the scan directory) while keeping -d entries. */
     const char *ignore_ini = getenv("PAM_INI_IGNORE");
     if (ignore_ini != NULL && ignore_ini[0] == '1' && ignore_ini[1] == '\0') {
         php_embed_module.php_ini_ignore = 1;
-        php_embed_module.php_ini_ignore_cwd = 1;
     }
     if (argv != NULL && argc > 0) {
         php_embed_module.executable_location = argv[0];
