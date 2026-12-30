@@ -79,7 +79,7 @@ mkdir -p "$RESULTS"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 csv="$RESULTS/$stamp.csv"
 env_file="$RESULTS/$stamp.env"
-echo "round,framework,server,route,rps,p50_ms,p99_ms,errors,non2xx,pss_mib,load_start,load_end" >"$csv"
+echo "round,framework,server,route,rps,p50_ms,p99_ms,errors,non2xx,pss_mib,anon_mib,load_start,load_end" >"$csv"
 
 {
     echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -213,8 +213,8 @@ for framework in "${frameworks[@]}"; do
                 start_load=$(load1)
                 read -r rps p50 p99 errors non2xx < <(measure "$server" "$port" "$route" "$DURATION")
                 end_load=$(load1)
-                pss=$(pss_mib "${PIDS[$server]}")
-                echo "$round,$framework,$server,\"$route\",$rps,$p50,$p99,$errors,$non2xx,$pss,$start_load,$end_load" >>"$csv"
+                read -r pss anon < <(memory_mib "${PIDS[$server]}")
+                echo "$round,$framework,$server,\"$route\",$rps,$p50,$p99,$errors,$non2xx,$pss,$anon,$start_load,$end_load" >>"$csv"
                 note "round $round $framework $server $route: $rps req/s, p99 $p99 ms, load $start_load-$end_load"
             done
         done
