@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.45 - 2026-12-28
+## 2.2.45 - 2026-12-30
 
 2.2.44 was tagged but never released: its build stopped on the libcurl pin
 below. 2.2.45 is the first release with everything in this section; install it
