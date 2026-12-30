@@ -1,8 +1,8 @@
 """INI changes of requests that run at the same time on one worker.
 
-The engine's settings belong to the process: a change applies to every
-request while the request that made it runs, and is undone when the last
-running request that changed the directive ends (docs/async-runtime.md).
+The engine's settings belong to the process: the time limit a request sets
+applies to every request while it runs, and is undone when the last running
+request that set it ends (docs/async-runtime.md).
 """
 
 import json
@@ -29,43 +29,43 @@ def start(path: str, results: dict, key: str) -> threading.Thread:
     return thread
 
 
-def expect(label: str, actual: dict, precision: str, boot: bool) -> None:
-    wanted = {"boot": boot, "precision": precision}
+def expect(label: str, actual: dict, limit: str, boot: bool) -> None:
+    wanted = {"boot": boot, "limit": limit, "precision": "12"}
     if actual != wanted:
         sys.exit(f"{label}: {actual!r} != {wanted!r}")
 
 
 results: dict[str, dict] = {}
 
-# 1. A request suspended after ini_set(): another request sees the change
-#    while it runs, and nobody does after it ends.
-a = start("/set-wait?precision=4&ms=800", results, "a")
+# 1. A request suspended after set_time_limit(): another request sees the
+#    limit while it runs, and nobody does after it ends.
+a = start("/limit-wait?seconds=40&ms=800", results, "a")
 time.sleep(0.3)
-expect("during A", get("/show"), "4", False)
+expect("during A", get("/show"), "40", False)
 a.join()
-expect("A itself", results["a"], "4", False)
-expect("after A", get("/show"), "12", True)
+expect("A itself", results["a"], "40", False)
+expect("after A", get("/show"), "0", True)
 
-# 2. Two running requests change the same directive: the first one to end
-#    does not undo the other's change; the last one restores it.
-b = start("/set-wait?precision=5&ms=600", results, "b")
+# 2. Two running requests set a limit: the first one to end does not undo
+#    the other's; the last one restores it.
+b = start("/limit-wait?seconds=50&ms=600", results, "b")
 time.sleep(0.15)
-c = start("/set-wait?precision=6&ms=1200", results, "c")
+c = start("/limit-wait?seconds=60&ms=1200", results, "c")
 b.join()
-expect("B (its value was replaced by C's)", results["b"], "6", False)
-expect("after B, while C runs", get("/show"), "6", False)
+expect("B (its limit was replaced by C's)", results["b"], "60", False)
+expect("after B, while C runs", get("/show"), "60", False)
 c.join()
-expect("C itself", results["c"], "6", False)
-expect("after B and C", get("/show"), "12", True)
+expect("C itself", results["c"], "60", False)
+expect("after B and C", get("/show"), "0", True)
 
-# 3. A request cancelled by its client's disconnect restores what it changed,
-#    long before its wait would have ended.
+# 3. A request cancelled by its client's disconnect restores the limit it
+#    set, long before its wait would have ended.
 sent = time.monotonic()
 with socket.create_connection((host, int(port)), timeout=5) as client:
-    client.sendall(b"GET /set-wait?precision=7&ms=4000 HTTP/1.1\r\nHost: e2e\r\n\r\n")
+    client.sendall(b"GET /limit-wait?seconds=70&ms=4000 HTTP/1.1\r\nHost: e2e\r\n\r\n")
     time.sleep(0.3)
-    expect("during the abandoned request", get("/show"), "7", False)
-while (shown := get("/show")) != {"boot": True, "precision": "12"}:
+    expect("during the abandoned request", get("/show"), "70", False)
+while (shown := get("/show")) != {"boot": True, "limit": "0", "precision": "12"}:
     if time.monotonic() - sent > 3:
         sys.exit(f"after the disconnect: {shown!r}")
     time.sleep(0.05)

@@ -2376,18 +2376,25 @@ int pam_php_engine_bailed_out(void)
 }
 
 /*
- * INI settings a request changes end with it (push-in/pam-team#1210).
+ * The time limit a request sets ends with it (push-in/pam-team#1210, #1495).
  *
  * Under FPM, php_request_shutdown() restores every directive the script
- * changed with ini_set(), set_time_limit(), error_reporting(),
- * set_include_path() or ini_restore(). Here every logical request runs inside
- * the one PHP request the embed SAPI started at boot, so nothing restored
- * them: set_time_limit(2) armed a CPU timer that went on counting through the
- * requests after it, and ini_set('precision', '3') changed the next ones.
+ * changed. Here every logical request runs inside the one PHP request the
+ * embed SAPI started at boot, so nothing restored them, and set_time_limit(2)
+ * armed a CPU timer that went on counting through the requests after it,
+ * until an unrelated one failed with "Maximum execution time".
+ *
+ * Only max_execution_time (set_time_limit()) is scoped to the request (ADR
+ * 0055). Every other directive a request changes stays in the worker, as in
+ * the workers of FrankenPHP, RoadRunner and Octane: frameworks build
+ * long-lived services in the first request that set a directive once
+ * (Symfony's NativeFileSessionHandler and CodeIgniter's session set
+ * session.save_path and session.name), and restoring it after that request
+ * lost their sessions between workers.
  *
  * The engine's settings belong to the process, and requests suspended in
- * Fibers run interleaved, so a change cannot be confined to the request that
- * made it. What PAM guarantees instead:
+ * Fibers run interleaved, so the time limit cannot be confined to the request
+ * that set it. What PAM guarantees instead:
  *  - a directive a request changes is attributed to it: whatever PHP call of
  *    that request (dispatch, resume, cancellation) left the directive with a
  *    different value, or restored it;
@@ -2400,10 +2407,16 @@ int pam_php_engine_bailed_out(void)
  * A request never undoes a directive another running request also changed:
  * the last of them restores it.
  *
- * Cost: per PHP call, one pointer compare per modified directive (the
- * runtime itself keeps display_errors and log_errors modified); per request,
- * nothing unless it changed a directive.
+ * Cost: per PHP call, one name compare per modified directive (the runtime
+ * itself keeps display_errors and log_errors modified); per request, nothing
+ * unless it changed the time limit.
  */
+/* The directives whose change ends with the request that made it. */
+static bool pam_ini_request_scoped(const zend_ini_entry *entry)
+{
+    return zend_string_equals_literal(entry->name, "max_execution_time");
+}
+
 typedef struct pam_ini_seen {
     zend_ini_entry *entry;
     zend_string *value; /* a reference: it cannot be freed and reused during the call */
@@ -3458,6 +3471,9 @@ static void pam_ini_call_begin(void)
     }
     zend_ini_entry *entry;
     ZEND_HASH_FOREACH_PTR(modified, entry) {
+        if (!pam_ini_request_scoped(entry)) {
+            continue;
+        }
         pam_ini_before[pam_ini_before_count].entry = entry;
         pam_ini_before[pam_ini_before_count].value = entry->value != NULL ? zend_string_copy(entry->value) : NULL;
         pam_ini_before_count++;
@@ -3522,7 +3538,7 @@ static void pam_ini_call_end(const char *request_id, size_t request_id_length)
     if (track && modified != NULL) {
         zend_ini_entry *entry;
         ZEND_HASH_FOREACH_PTR(modified, entry) {
-            if (!pam_ini_seen_before(entry)) {
+            if (pam_ini_request_scoped(entry) && !pam_ini_seen_before(entry)) {
                 pam_ini_attribute(&changed, request_id, request_id_length, PAM_INI_KEY(entry));
             }
         } ZEND_HASH_FOREACH_END();
