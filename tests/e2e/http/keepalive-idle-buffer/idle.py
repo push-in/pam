@@ -7,8 +7,13 @@ host, port = sys.argv[1], int(sys.argv[2])
 IDLE = 0.3  # longer than one loop turn, shorter than the header read timeout
 
 
+# bytes read past a response, per connection: pipelined responses may arrive
+# in one segment
+pending = {}
+
+
 def read_response(s):
-    data = b""
+    data = pending.pop(s, b"")
     while b"\r\n\r\n" not in data:
         chunk = s.recv(65536)
         if not chunk:
@@ -22,9 +27,9 @@ def read_response(s):
         if not chunk:
             raise AssertionError("connection closed in a body")
         rest += chunk
-    if len(rest) != length:
-        raise AssertionError("bytes after the body: %r" % rest[length:][:80])
-    return status, json.loads(rest)
+    if len(rest) > length:
+        pending[s] = rest[length:]
+    return status, json.loads(rest[:length])
 
 
 def request(path, body=b"", big=0):
@@ -37,6 +42,12 @@ def expect(s, path, body=b"", big=0):
     want = {"path": path, "header": big, "bytes": len(body), "md5": hashlib.md5(body).hexdigest()}
     if status != b"HTTP/1.1 200 OK" or answer != want:
         raise AssertionError("%s: %r %r, expected %r" % (path, status, answer, want))
+
+
+def done(s):
+    if pending.pop(s, b""):
+        raise AssertionError("bytes after the last response")
+    s.close()
 
 
 def connect():
@@ -80,14 +91,14 @@ expect(s, "/p4", b"4444")
 time.sleep(IDLE)
 s.sendall(request("/last"))
 expect(s, "/last")
-s.close()
+done(s)
 
 # a connection that waits before its first request
 s = connect()
 time.sleep(IDLE)
 s.sendall(request("/late"))
 expect(s, "/late")
-s.close()
+done(s)
 
 # more idle connections than the pool of free buffers keeps
 many = [connect() for _ in range(300)]
@@ -100,5 +111,5 @@ for i, c in enumerate(many):
     c.sendall(request("/again/%d" % i))
 for i, c in enumerate(many):
     expect(c, "/again/%d" % i)
-    c.close()
+    done(c)
 print("ok")
