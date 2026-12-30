@@ -5,7 +5,7 @@
 #
 #   benchmarks/matrix/run.sh <framework|all> <server|all>
 #
-# Servers: pam, frankenphp, fpm (nginx + PHP-FPM). See README.md for the
+# Servers: pam, frankenphp, fpm (nginx + PHP-FPM), swoole. See README.md for the
 # environment (binaries, CPUs, rounds) and the contract of an app.
 #
 # All the servers of a framework run at once, each on its own port, idle while
