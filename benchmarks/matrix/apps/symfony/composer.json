@@ -1,0 +1,26 @@
+{
+    "name": "pushinbr/pam-bench-symfony",
+    "description": "Symfony app of PAM's benchmark matrix: the same routes on every server.",
+    "type": "project",
+    "license": "Apache-2.0",
+    "require": {
+        "php": "^8.4",
+        "pushinbr/pam-symfony-runtime": "^0.1",
+        "symfony/console": "^8.2",
+        "symfony/framework-bundle": "^8.2",
+        "symfony/runtime": "^8.2",
+        "symfony/twig-bundle": "^8.2"
+    },
+    "autoload": {
+        "psr-4": {"App\\": "src/", "PamBench\\": "../shared/"}
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "classmap-authoritative": true,
+        "sort-packages": true,
+        "allow-plugins": {"symfony/runtime": true}
+    },
+    "extra": {
+        "runtime": {"env": "prod", "disable_dotenv": true}
+    }
+}

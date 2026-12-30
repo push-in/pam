@@ -1,0 +1,20 @@
+{
+    "name": "pushinbr/pam-bench-laravel",
+    "description": "Laravel app of PAM's benchmark matrix (laravel/laravel with Octane): the same routes on every server.",
+    "type": "project",
+    "license": "Apache-2.0",
+    "require": {
+        "php": "^8.4",
+        "laravel/framework": "^13.0",
+        "laravel/octane": "^2.28",
+        "pushinbr/pam-octane": "^1.4"
+    },
+    "autoload": {
+        "psr-4": {"App\\": "app/", "PamBench\\": "../shared/"}
+    },
+    "scripts": {
+        "post-autoload-dump": ["@php artisan package:discover --ansi"]
+    },
+    "config": {"optimize-autoloader": true, "classmap-authoritative": true, "sort-packages": true},
+    "extra": {"laravel": {"dont-discover": []}}
+}
