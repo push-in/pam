@@ -21,7 +21,7 @@ $cache = new Repository($telemetry->cacheStore($redisStore, 'redis'));          
 
 ```bash
 NIMBUS_METRICS=1                                           # métricas Prometheus em /metrics/app
-NIMBUS_METRICS_TOKEN=um-token-com-16-ou-mais-caracteres    # opcional; sem ele, só rede privada ou loopback
+NIMBUS_METRICS_TOKEN=um-token-com-16-ou-mais-caracteres    # sem espaços; opcional; sem ele, só rede privada ou loopback
 ```
 
 Com tudo desligado, `install()` não registra nada. A segurança da rota `/metrics/app` e o `/metrics` do runtime PAM estão em [Operação em produção](./operacao.md#metricas-e-traces).
