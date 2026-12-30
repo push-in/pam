@@ -1,0 +1,35 @@
+# FrankenPHP in worker mode: the app's worker.php, @WORKERS@ workers, inside
+# php_server with `match *` and the file server off, so every request goes
+# straight to the worker ("send all requests directly to the worker",
+# FrankenPHP's docs/performance.md). php_ini: the values of conf/php.ini.
+{
+	admin off
+	auto_https off
+	frankenphp {
+		num_threads @WORKERS@
+		php_ini {
+			memory_limit 128M
+			realpath_cache_size 4096K
+			opcache.enable 1
+			opcache.enable_cli 0
+			opcache.jit tracing
+			opcache.jit_buffer_size 128M
+			opcache.validate_timestamps 0
+			display_errors 0
+			log_errors 1
+			expose_php 0
+		}
+	}
+}
+
+http://127.0.0.1:@PORT@ {
+	root * @APP@/public
+	php_server {
+		file_server off
+		worker {
+			file @APP@/worker.php
+			num @WORKERS@
+			match *
+		}
+	}
+}
