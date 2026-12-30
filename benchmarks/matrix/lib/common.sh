@@ -45,6 +45,9 @@ composer_run() {
 die() { echo "matrix: $*" >&2; exit 1; }
 note() { echo "matrix: $*" >&2; }
 load1() { cut -d' ' -f1 /proc/loadavg; }
+# clock ticks per second of /proc/<pid>/stat (run.sh turns them into µs)
+# shellcheck disable=SC2034
+CLK_TCK=$(getconf CLK_TCK)
 
 # every PID under a PID, the PID included
 tree() {
@@ -63,6 +66,26 @@ pss_mib() {
         total=$((total + ${kb:-0}))
     done
     awk -v kb="$total" 'BEGIN { printf "%.1f", kb / 1024 }'
+}
+
+# CPU time (user + system, in clock ticks) of a process tree, every thread
+# included; the comm field of /proc/<pid>/stat may hold spaces, so the fields
+# are counted from the ")" that closes it
+cpu_ticks() {
+    local total=0 pid stat rest
+    for pid in $(tree "$1"); do
+        stat=$(cat /proc/"$pid"/stat 2>/dev/null) || continue
+        rest=${stat##*) }
+        # shellcheck disable=SC2086
+        set -- $rest
+        total=$((total + ${12} + ${13}))
+    done
+    echo "$total"
+}
+
+# µs of CPU per request: <clock ticks> <requests> (0 when nothing was answered)
+cpu_us_per_request() {
+    awk -v t="$1" -v hz="$CLK_TCK" -v n="${2:-0}" 'BEGIN { printf "%.1f", (n > 0 ? t * 1e6 / hz / n : 0) }'
 }
 
 # waits until something answers on 127.0.0.1:$1, or the process $2 exits

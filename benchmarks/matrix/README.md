@@ -60,11 +60,23 @@ per measurement) and `results/<stamp>.env` (binaries and their versions, the
    route server by server, in an order that rotates every round. A busy moment
    of the machine then lands on every server alike instead of on one block of
    numbers. Every measurement has a warm-up (`WARMUP`), then `wrk` for
-   `DURATION` on `CLIENT_CPUS`. The PSS of the server's process tree and the
-   1-minute load before and after are recorded with it.
+   `DURATION` on `CLIENT_CPUS`. The PSS of the server's process tree, the CPU
+   time that tree spent per request (user + system, every thread, from
+   `/proc/<pid>/stat` before and after `wrk`) and the 1-minute load before and
+   after are recorded with it.
 6. **Report:** the median of the rounds (req/s and p99) per server, and PAM's
    req/s over each other server's. A measurement that started or ended with the
-   load above `MAX_LOAD` is left out and counted under the table.
+   load above `MAX_LOAD` is left out and counted under the table. A second
+   table gives each server's CPU per request (median of every round, none left
+   out) and the other servers' CPU over PAM's. On a busy machine, req/s follows
+   how much CPU a server got; the CPU a request costs moves much less (with the
+   1-minute load at 20 to 40 on 12 CPUs, PAM's `/json` req/s varied 7× between
+   rounds and its CPU per request 1.5×), so that table still compares servers
+   when the load empties the first one. Contention still raises the CPU of a
+   request, so compare servers within one run, never across runs. It is not a
+   replacement for req/s on a quiet machine: it leaves out the CPU of the
+   database and of `wrk`, and it cannot show a server that waits on locks or
+   queues without spending CPU.
 
 On exit, Ctrl-C or a timeout, the `EXIT` trap stops every server, `wrk` and
 PostgreSQL the run started.
@@ -143,6 +155,7 @@ answer.
 ```bash
 benchmarks/matrix/tests/gate_test.sh          # gate.php on fixed /_runtime answers
 LIVE=1 benchmarks/matrix/tests/gate_test.sh   # run.sh with the JIT off in conf/php.ini: refused
+benchmarks/matrix/tests/cpu_test.sh           # CPU per request: the arithmetic and a busy process tree
 ```
 
 ## Evaluated packages

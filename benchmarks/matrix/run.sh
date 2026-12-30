@@ -79,7 +79,7 @@ mkdir -p "$RESULTS"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 csv="$RESULTS/$stamp.csv"
 env_file="$RESULTS/$stamp.env"
-echo "round,framework,server,route,rps,p50_ms,p99_ms,errors,non2xx,pss_mib,load_start,load_end" >"$csv"
+echo "round,framework,server,route,rps,p50_ms,p99_ms,errors,non2xx,pss_mib,load_start,load_end,requests,cpu_us" >"$csv"
 
 {
     echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -130,7 +130,7 @@ fetch() {
     curl -s -o "$out" -w '%{http_code} %{content_type}' "${args[@]}" "http://127.0.0.1:$port$route"
 }
 
-# one wrk run on a server, its numbers as "rps p50_ms p99_ms errors non2xx"
+# one wrk run on a server, its numbers as "rps p50_ms p99_ms errors non2xx requests"
 measure() {
     local server=$1 port=$2 route=$3 duration=$4 out script=()
     case $route in
@@ -143,11 +143,12 @@ measure() {
     awk '
         function ms(v) { if (v ~ /us$/) return v / 1000; if (v ~ /ms$/) return v + 0; if (v ~ /s$/) return v * 1000; return v }
         /^Requests\/sec:/ { rps = $2 }
+        / requests in / { requests = $1 }
         /^ +50%/ { p50 = ms($2) }
         /^ +99%/ { p99 = ms($2) }
         /Socket errors:/ { gsub(/,/, ""); errors = $4 + $6 + $8 + $10 }
         /Non-2xx or 3xx responses:/ { non2xx = $5 }
-        END { printf "%s %.2f %.2f %d %d\n", rps, p50, p99, errors, non2xx }
+        END { printf "%s %.2f %.2f %d %d %d\n", rps, p50, p99, errors, non2xx, requests }
     ' <<<"$out"
 }
 
@@ -211,11 +212,14 @@ for framework in "${frameworks[@]}"; do
                 port=${PORTS[$server]}
                 measure "$server" "$port" "$route" "$WARMUP" >/dev/null
                 start_load=$(load1)
-                read -r rps p50 p99 errors non2xx < <(measure "$server" "$port" "$route" "$DURATION")
+                start_cpu=$(cpu_ticks "${PIDS[$server]}")
+                read -r rps p50 p99 errors non2xx requests < <(measure "$server" "$port" "$route" "$DURATION")
+                end_cpu=$(cpu_ticks "${PIDS[$server]}")
                 end_load=$(load1)
+                cpu=$(cpu_us_per_request $((end_cpu - start_cpu)) "$requests")
                 pss=$(pss_mib "${PIDS[$server]}")
-                echo "$round,$framework,$server,\"$route\",$rps,$p50,$p99,$errors,$non2xx,$pss,$start_load,$end_load" >>"$csv"
-                note "round $round $framework $server $route: $rps req/s, p99 $p99 ms, load $start_load-$end_load"
+                echo "$round,$framework,$server,\"$route\",$rps,$p50,$p99,$errors,$non2xx,$pss,$start_load,$end_load,$requests,$cpu" >>"$csv"
+                note "round $round $framework $server $route: $rps req/s, p99 $p99 ms, $cpu µs CPU/request, load $start_load-$end_load"
             done
         done
         # the next round starts with the next server
