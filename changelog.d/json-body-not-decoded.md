@@ -6,7 +6,9 @@
   4 workers). **Changes for users:** `$_POST` and PSR-7's `getParsedBody()`
   are now empty for a JSON body, as they are under PHP-FPM, FrankenPHP,
   RoadRunner and Swoole, and as the docs already said; before, they held the
-  decoded object. Read JSON with `Request::json()`, Nimbus' `FormData`/`Input`
-  (unchanged), or the framework's own body parsing (Laravel's `$request->input()`,
-  Slim's `addBodyParsingMiddleware()`, Mezzio's `BodyParamsMiddleware`).
+  decoded object. Read JSON with
+  `json_decode(file_get_contents('php://input'), true)`, `Request::json()`,
+  Nimbus' `FormData`/`Input` (unchanged), or the framework's own body parsing
+  (Laravel's `$request->input()`, Slim's `addBodyParsingMiddleware()`,
+  Mezzio's `BodyParamsMiddleware`).
   URL-encoded and multipart bodies are parsed into `$_POST` as before.
