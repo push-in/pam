@@ -225,6 +225,22 @@ while os.path.exists(parts[3]) and time.monotonic() < deadline:
     time.sleep(0.02)
 expect(not os.path.exists(parts[3]), f"upload {parts[3]} survived the request")
 
+# 5b. The server sends a response only for the request whose PHP call is
+#     running: another in-flight request's id gets nothing on either
+#     connection.
+with connect() as held, connect() as other:
+    held.sendall(request(held, "GET", "/hold?ms=300"))
+    time.sleep(0.1)
+    other.sendall(request(other, "GET", "/other-request"))
+    status, _, body, _ = read_response(other)
+    expect((status, body) == (200, b"sent=false"), f"/other-request {status} {body!r}")
+    status, _, body, _ = read_response(held)
+    expect((status, body) == (200, b"held"), f"/hold after /other-request {status} {body!r}")
+with connect() as sock:
+    sock.sendall(request(sock, "GET", "/other-request?own=1"))
+    status, _, body, _ = read_response(sock)
+    expect((status, body) == (200, b"injected"), f"/other-request?own=1 {status} {body!r}")
+
 # 6. An exception after the response is logged; the worker serves on.
 with connect() as sock:
     sock.sendall(request(sock, "GET", "/throw-after"))

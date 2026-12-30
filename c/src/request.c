@@ -95,7 +95,7 @@ static void set_prefix(void);
 static bool engine_failed;
 static const char *engine_failed_message = PAMC_ENGINE_FAILED_MESSAGE;
 static pid_t process_id; /* cached: getpid() was a syscall per request */
-static int send_response_now(const char *encoded, size_t length);
+static int send_response_now(const char *id, size_t id_length, const char *encoded, size_t length);
 
 void pamc_request_configure(const pamc_request_limits *configured)
 {
@@ -1445,16 +1445,22 @@ static void deliver(pamc_request *r, char *payload, size_t length, bool detachin
  * pam_native_response_end()): the response goes out now and PHP keeps
  * running in the same call, as under PHP-FPM, instead of suspending its
  * Fiber for deliver() and resuming one loop turn later. What PHP returns
- * afterwards is dropped, as for a detached request. `encoded`: the
- * response, as after "\x89PAM\x01". Returns 0, with nothing sent, when the
- * request already streams, has no transport, or the response does not
- * decode or exceeds the size limit: the runtime then suspends as before,
- * and deliver() answers with the error.
+ * afterwards is dropped, as for a detached request. `id`: the request's
+ * dispatch id, which must be the request of the running call, so PHP code
+ * of another request (a callback an event loop runs in this call) never
+ * answers on this transport. `encoded`: the response, as after
+ * "\x89PAM\x01". Returns 0, with nothing sent, when the id is another
+ * request's, or the request already streams, has no transport, or the
+ * response does not decode or exceeds the size limit: the runtime then
+ * suspends as before, and deliver() answers with the error.
  */
-static int send_response_now(const char *encoded, size_t length)
+static int send_response_now(const char *id, size_t id_length, const char *encoded, size_t length)
 {
     pamc_request *r = php_request;
-    if (r == NULL || r->finished || r->detached || r->streaming || r->transport == NULL || length > SIZE_MAX - 5) {
+    if (r == NULL || id_length != r->id_length || memcmp(id, r->id, id_length) != 0) {
+        return 0;
+    }
+    if (r->finished || r->detached || r->streaming || r->transport == NULL || length > SIZE_MAX - 5) {
         return 0;
     }
     char *payload = malloc(length + 5);

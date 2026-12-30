@@ -535,27 +535,32 @@ void pam_php_set_response_end_handler(pam_response_end_handler handler)
     pam_response_end_callback = handler;
 }
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_response_end, 0, 1, _IS_BOOL, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_response_end, 0, 2, _IS_BOOL, 0)
+    ZEND_ARG_TYPE_INFO(0, request_id, IS_STRING, 0)
     ZEND_ARG_TYPE_INFO(0, encoded, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
 /*
- * pam_native_response_end(string $encoded): bool
+ * pam_native_response_end(string $requestId, string $encoded): bool
  * fastcgi_finish_request() of a native HTTP handler: sends the encoded
- * response of the request whose PHP call runs now, and the request goes on
- * without its transport. False when the server has no such request or did
- * not send it (see pam_response_end_handler).
+ * response of request $requestId, when its PHP call is the one running now,
+ * and the request goes on without its transport. False when it is not, or
+ * when the server did not send it (see pam_response_end_handler).
  */
 static PHP_FUNCTION(pam_native_response_end)
 {
+    zend_string *request_id;
     zend_string *encoded;
 
-    ZEND_PARSE_PARAMETERS_START(1, 1)
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_STR(request_id)
         Z_PARAM_STR(encoded)
     ZEND_PARSE_PARAMETERS_END();
 
     RETURN_BOOL(pam_response_end_callback != NULL
-                && pam_response_end_callback(ZSTR_VAL(encoded), ZSTR_LEN(encoded)) != 0);
+                && pam_response_end_callback(ZSTR_VAL(request_id), ZSTR_LEN(request_id), ZSTR_VAL(encoded),
+                                             ZSTR_LEN(encoded))
+                       != 0);
 }
 
 static volatile int pam_worker_draining = 0;

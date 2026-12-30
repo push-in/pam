@@ -158,13 +158,15 @@ int pam_php_dispatch_ws(
 int pam_php_take_ws_outbound(char **commands, size_t *length);
 /*
  * fastcgi_finish_request() in a native HTTP handler: the runtime hands the
- * encoded response (the bytes after "\x89PAM\x01") to the server during the
- * PHP call, through pam_native_response_end(). The handler returns 1 when the
- * response went out (PHP goes on, and what the dispatch returns later is
- * dropped) or 0 when it did not (the runtime then suspends the request's
- * Fiber with the response, as without a handler).
+ * request's dispatch id and its encoded response (the bytes after
+ * "\x89PAM\x01") to the server during the PHP call, through
+ * pam_native_response_end(). The handler returns 1 when the response went out
+ * (PHP goes on, and what the dispatch returns later is dropped) or 0 when it
+ * did not, also when the id is not the request the running call belongs to
+ * (the runtime then suspends the request's Fiber with the response, as
+ * without a handler).
  */
-typedef int (*pam_response_end_handler)(const char *encoded, size_t length);
+typedef int (*pam_response_end_handler)(const char *id, size_t id_length, const char *encoded, size_t length);
 void pam_php_set_response_end_handler(pam_response_end_handler handler);
 typedef int64_t (*pam_cache_purge_handler)(const char *lines, size_t length);
 void pam_php_set_cache_purge_handler(pam_cache_purge_handler handler);

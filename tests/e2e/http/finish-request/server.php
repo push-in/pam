@@ -34,6 +34,12 @@ final class ResponseEndSuspensions
     }
 });
 
+// The dispatch id of the request /hold keeps in flight.
+final class HeldRequest
+{
+    public static string $id = '';
+}
+
 // Outside a request there is nothing to finish.
 FinishLog::$entries[] = 'boot=' . var_export(fastcgi_finish_request(), true);
 
@@ -151,6 +157,20 @@ Server::createNative(static function (Response $response): ?Response {
             FinishLog::$entries[] = "upload {$tag} "
                 . (is_string($file) && is_file($file) ? sha1((string) file_get_contents($file)) : 'missing')
                 . ' ' . (is_string($file) ? $file : '');
+            return null;
+        case '/hold':
+            HeldRequest::$id = (string) \Pam\Async\FiberContext::get('pam.request_id');
+            \Pam\Async\delay($ms / 1000);
+            echo 'held';
+            return null;
+        case '/other-request':
+            // PHP code that hands the server a response for a request other
+            // than the one whose call runs (a callback an event loop resumes
+            // in this call) sends nothing; ?own=1 is the control.
+            $id = isset($_GET['own']) ? (string) \Pam\Async\FiberContext::get('pam.request_id') : HeldRequest::$id;
+            $encode = (new \ReflectionMethod(\Pam\Internal\Runtime::class, 'encodeHttpResponse'))->getClosure();
+            $sent = pam_native_response_end($id, $encode(['status' => 200, 'headers' => [], 'body' => 'injected']));
+            echo 'sent=' . var_export($sent, true);
             return null;
         case '/throw-after':
             echo 'answered';

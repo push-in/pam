@@ -1928,7 +1928,7 @@ namespace Pam\Internal {
             $dispatch->output = '';
             $dispatch->responseState = NativeResponseState::Finished;
             self::$nativeResponseEnd ??= function_exists('pam_native_response_end');
-            if (self::$nativeResponseEnd && pam_native_response_end($encoded)) {
+            if (self::$nativeResponseEnd && pam_native_response_end($dispatch->requestId, $encoded)) {
                 // Sent during this call: the handler goes on in the same step,
                 // without a suspension and a second dispatch step.
                 return true;
