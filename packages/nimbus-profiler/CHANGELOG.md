@@ -4,6 +4,18 @@ All notable changes to `pushinbr/nimbus-profiler` are documented here. The packa
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.6 - 2026-12-30
+
+### Security
+
+- The debug panel masks every field that the admin panel and the audit log treat as a secret
+  (`EntityFields::isSecretName()` of nimbus), in request bodies, form fields and the query,
+  nested keys included. `privateKey`, `seedPhrase`, `mnemonic`, `pin`, `otpCode`,
+  `verificationCode`, `backupCodes` and `cvc` were recorded in clear in the worker's memory and
+  shown in `/_debug`. With a nimbus core older than 0.8.9 the panel
+  masks the exact secret names, as before. The full list needs
+  `pushinbr/nimbus` 0.8.22, which this release requires.
+
 ## 0.8.5 - 2026-12-23
 
 ### Security
