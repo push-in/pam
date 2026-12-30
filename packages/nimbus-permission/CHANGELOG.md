@@ -4,6 +4,15 @@ All notable changes to `pushinbr/nimbus-permission` are documented here. The pac
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.4 - 2026-12-30
+
+### Fixed
+
+- "Start here" shows how to register `ArcanoServiceProvider` with `migrations:` in
+  `bootstrap/app.php` before publishing the migration. A new `pam init --template api`
+  application registers neither, and the README only said "With the `ArcanoServiceProvider`
+  registered".
+
 ## 0.8.3 - 2026-12-16
 
 ### Fixed

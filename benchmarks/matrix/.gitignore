@@ -1,0 +1,3 @@
+apps/*/vendor/
+apps/*/.pam/
+results/*.tmp

@@ -14,6 +14,8 @@ export type Row = Record<string, unknown> & {
     __title: string;
     __display: Record<string, string>;
     __can: Item['can'];
+    /** Links of the stored files of `file` and `image` fields. */
+    __files: NonNullable<Item['files']>;
 };
 
 export interface CrudState {
@@ -30,7 +32,7 @@ export interface CrudState {
 const pad = (value: number) => String(value).padStart(2, '0');
 
 export function toRow(item: Item): Row {
-    return { ...item.values, __id: item.id, __title: item.title, __display: item.display, __can: item.can };
+    return { ...item.values, __id: item.id, __title: item.title, __display: item.display, __can: item.can, __files: item.files ?? {} };
 }
 
 /** `2026-12-02`, `2026-12-02T10:30[:00]` or `10:30[:15]` to a timestamp in local time (Naive pickers). */
@@ -100,8 +102,36 @@ function fieldDict(resource: ResourceMeta, field: FieldMeta) {
     return undefined;
 }
 
+const FILES = ['file', 'image'];
+
+/** List cell of a file field: a thumbnail of an image (a link when the CSP blocks it), a link to any other file. */
+function fileCell(field: FieldMeta, row: Row) {
+    const file = row.__files[field.name];
+    if (file === undefined) {
+        return h('span', '');
+    }
+    if (file.url === null) {
+        return h('span', { title: file.name }, file.name);
+    }
+    const content = field.type === 'image'
+        ? h('img', {
+            src: file.url,
+            alt: file.name,
+            class: 'na-cell-thumb',
+            onError: (event: Event) => {
+                const link = (event.target as HTMLElement).parentElement;
+                if (link !== null) {
+                    link.textContent = t('file_open');
+                }
+            },
+        })
+        : t('file_open');
+    return h('a', { href: file.url, target: '_blank', rel: 'noopener noreferrer', title: file.name }, [content]);
+}
+
 function column(resource: ResourceMeta, field: FieldMeta, state: CrudState) {
     const temporal = ['date', 'datetime', 'time'].includes(field.type);
+    const file = FILES.includes(field.type);
     const editable = field.form && !field.readonly;
     const component: Record<string, unknown> = {};
     if (field.maxLength !== null) {
@@ -121,6 +151,14 @@ function column(resource: ResourceMeta, field: FieldMeta, state: CrudState) {
         component.disabled = true;
     }
     component.placeholder = ['belongsTo', 'select'].includes(field.type) ? t('choose') : '';
+    if (file) {
+        component.name = 'NaFileInput';
+        component.vModel = 'modelValue';
+        component.accept = field.file?.accept ?? [];
+        component.image = field.type === 'image';
+        component.current = compute(({ form }: { form: Record<string, unknown> }) => (form.__files as Row['__files'] | undefined)?.[field.name]);
+        delete component.placeholder;
+    }
     return {
         title: field.label,
         type: TYPES[field.type] ?? 'text',
@@ -136,6 +174,9 @@ function column(resource: ResourceMeta, field: FieldMeta, state: CrudState) {
             ellipsis: true,
             minWidth: field.type === 'id' ? 80 : 140,
             cellRender: ({ row }: { row: Row }) => {
+                if (file) {
+                    return fileCell(field, row);
+                }
                 const text = row.__display[field.name] ?? '';
                 return h('span', { title: text === '' ? undefined : text }, text);
             },
@@ -169,15 +210,35 @@ function column(resource: ResourceMeta, field: FieldMeta, state: CrudState) {
     };
 }
 
-/** The writable values of a submitted form. */
-function payload(resource: ResourceMeta, form: Record<string, unknown>): Record<string, unknown> {
+/**
+ * The writable values of a submitted form: JSON, or multipart/form-data when the user picked a
+ * file. A file field sends its stored path back as it is (the server keeps the file) and null
+ * when the user removed it.
+ */
+function payload(resource: ResourceMeta, form: Record<string, unknown>): Record<string, unknown> | FormData {
     const values: Record<string, unknown> = {};
     for (const field of resource.fields) {
         if (field.form && !field.readonly && field.name in form) {
             values[field.name] = form[field.name] ?? null;
         }
     }
-    return values;
+    if (!Object.values(values).some((value) => value instanceof File)) {
+        return values;
+    }
+    // A form field is text: the server reads '' as empty, 1/0 as booleans and JSON fields as text.
+    const body = new FormData();
+    for (const [name, value] of Object.entries(values)) {
+        if (value instanceof File) {
+            body.append(name, value, value.name);
+        } else if (typeof value === 'boolean') {
+            body.append(name, value ? '1' : '0');
+        } else if (value !== null && typeof value === 'object') {
+            body.append(name, JSON.stringify(value));
+        } else {
+            body.append(name, value === null ? '' : String(value));
+        }
+    }
+    return body;
 }
 
 /** Save failures already shown to the user (a message, and the 422 messages under the fields). */
@@ -191,8 +252,11 @@ async function save(state: CrudState, write: () => Promise<unknown>): Promise<un
         return await write();
     } catch (failure) {
         if (failure instanceof ApiError && failure.status === 422) {
-            Object.assign(state.errors, failure.errors);
-            state.report(t('fix_errors'));
+            // `_` holds the messages about the whole record (the database refused it); the
+            // others go under their fields.
+            const { _: record, ...fields } = failure.errors;
+            Object.assign(state.errors, fields);
+            state.report(record !== undefined && record.length > 0 ? record.join(' ') : t('fix_errors'));
         } else {
             state.report(failure instanceof Error ? failure.message : String(failure));
         }

@@ -1,0 +1,14 @@
+{
+    "name": "pushinbr/pam-bench-nimbus",
+    "description": "Nimbus app of PAM's benchmark matrix (from the api template of pam init): the same routes as the other apps.",
+    "type": "project",
+    "license": "Apache-2.0",
+    "require": {
+        "php": "^8.5",
+        "pushinbr/nimbus": "^0.8"
+    },
+    "autoload": {
+        "psr-4": {"App\\": "app/", "PamBench\\": "../shared/"}
+    },
+    "config": {"optimize-autoloader": true, "classmap-authoritative": true, "sort-packages": true}
+}

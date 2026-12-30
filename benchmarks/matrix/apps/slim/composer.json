@@ -1,0 +1,18 @@
+{
+    "name": "pushinbr/pam-bench-slim",
+    "description": "Slim 4 app of PAM's benchmark matrix: the same routes on every server.",
+    "type": "project",
+    "license": "Apache-2.0",
+    "require": {
+        "php": "^8.4",
+        "pushinbr/nimbus": "*",
+        "pushinbr/pam-http-psr": "*",
+        "slim/psr7": "^1.7",
+        "slim/slim": "^4.15"
+    },
+    "autoload": {
+        "psr-4": {"PamBench\\": "../shared/"},
+        "files": ["routes.php"]
+    },
+    "config": {"optimize-autoloader": true, "classmap-authoritative": true, "sort-packages": true}
+}

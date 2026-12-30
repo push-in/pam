@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build libcurl and the OpenLDAP client libraries from pinned sources, on
-# OpenSSL, for the static x86_64 engine of `pam` (ADR 0027; card #571).
+# OpenSSL, for the static x86_64 engine of `pam` (ADR 0027).
 #
 #   c/tools/build-curl-ldap.sh fetch            download and check the sources only
 #   c/tools/build-curl-ldap.sh static <prefix>  libcurl.a, libssh2.a, libpsl.a,
@@ -72,9 +72,9 @@ esac
 # than CURL_UBUNTU, or resolute a newer libssh2 revision than LIBSSH2_UBUNTU
 # (scripts/check-ubuntu-source-pins.py).
 CURL_VERSION=7.81.0
-CURL_UBUNTU=1ubuntu1.32
+CURL_UBUNTU=1ubuntu1.33
 CURL_SHA256=ac8e1087711084548d788ef18b9b732c8de887457b81f616fc681d1044b32f98
-CURL_DEBIAN_SHA256=b24139066b67a5a6d8fe29a52b8d8cf198821d997689fc406ec7ff802a9bea48
+CURL_DEBIAN_SHA256=d0c370b054adb1e0f2d4d519608a662fb5ffc334321cc7230ef8d4246c612080
 LIBSSH2_VERSION=1.11.1
 LIBSSH2_UBUNTU=1ubuntu0.26.04.4
 LIBSSH2_SHA256=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7
@@ -115,7 +115,7 @@ fetch "$libssh2_pool/libssh2_$LIBSSH2_VERSION.orig.tar.gz" "$LIBSSH2_SHA256" \
 fetch "$libssh2_pool/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz" "$LIBSSH2_DEBIAN_SHA256" \
     "$libssh2_launchpad/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz"
 fetch "https://github.com/rockdaboot/libpsl/releases/download/$LIBPSL_VERSION/libpsl-$LIBPSL_VERSION.tar.gz" "$LIBPSL_SHA256"
-# OpenLDAP's site went down during a build (push-in/pam-team#1063): the
+# OpenLDAP's site went down during a build: the
 # fallback is a mirror from openldap.org's own list, same file and hash.
 fetch "https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-$OPENLDAP_VERSION.tgz" "$OPENLDAP_SHA256" \
     "https://mirror.eu.oneandone.net/software/openldap/openldap-release/openldap-$OPENLDAP_VERSION.tgz"

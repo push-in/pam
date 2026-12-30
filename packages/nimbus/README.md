@@ -9,7 +9,9 @@ structure, one routes file, the Arcano ORM, and persistent PAM workers.
 [Architecture](docs/ARCHITECTURE.md) ·
 [Report an issue](https://github.com/push-in/pam/issues)**
 
-**Contents:** [Start here](#start-here) · [Core and packages](#core-and-packages) ·
+**Contents:** [Start here](#start-here) ·
+[Adding Nimbus to an existing app](#adding-nimbus-to-an-existing-app) ·
+[Core and packages](#core-and-packages) ·
 [Arcano ORM (optional)](#arcano-orm-optional) · [Route groups](#route-groups) ·
 [Container lifetimes](#container-lifetimes) · [Typed configuration](#typed-configuration) ·
 [Validation and resources](#validation-and-resources) · [Quality gate](#quality-gate) ·
@@ -29,9 +31,33 @@ structure, one routes file, the Arcano ORM, and persistent PAM workers.
 
 ## Start here
 
-Nimbus is a Composer package for the PAM runtime; it is not a standalone
-server. [Install PAM](https://pamphp.com/getting-started/installation/)
-first, open your application directory, and let PAM run Composer for you:
+Nimbus runs on the PAM runtime; it is not a standalone server.
+[Install PAM](https://pamphp.com/getting-started/installation/) first, then
+create a project:
+
+```bash
+pam init my-api            # JSON API
+pam init my-app --template web   # pages, login, sign-up
+cd my-api && pam dev index.php
+```
+
+`pam init` has already run Composer install; the `web` template also writes
+`.env` with a random `APP_KEY` and migrates SQLite in
+`storage/database.sqlite`, so the first sign-up works right away. The API
+answers on port 3000 (`PAM_PORT` changes it):
+
+```bash
+curl http://127.0.0.1:3000/api/ping
+# {"message":"pong"}
+```
+
+`pam new` is the same command as `pam init`. `pam test` runs the tests that
+come with the project, and the `Next` line that `pam init` prints lists the
+steps left when you pass `--no-install`.
+
+## Adding Nimbus to an existing app
+
+In a PAM project that already exists, let PAM run Composer for you:
 
 ```bash
 pam composer require pushinbr/nimbus
@@ -64,12 +90,10 @@ $app->routes(__DIR__ . '/routes.php');
 $app->listen(3000);
 ```
 
-For a complete application to start from, with these two files,
-controllers, migrations and tests, create one from the skeleton:
-`pam composer create-project pushinbr/nimbus-skeleton my-api`
-(`pam init my-api --template api` creates a smaller starter). Its
-[README](https://github.com/push-in/pam/blob/main/packages/skeleton/README.md)
-lists the commands to install, migrate and run it.
+`pam composer create-project pushinbr/nimbus-skeleton my-api` creates the
+larger [skeleton](https://github.com/push-in/pam/blob/main/packages/skeleton/README.md)
+instead, with Arcano, a products slice, health checks and a production
+Dockerfile.
 
 ## Core and packages
 
@@ -279,8 +303,6 @@ $app->middleware(new RateLimitMiddleware(
     requestsPerSecond: 20,
     burst: 40,
     store: $redisRateLimitStore,
-    keyResolver: static fn (Request $request): string =>
-        'token:' . $request->getHeader('authorization', 'anonymous'),
 ));
 ```
 
@@ -290,6 +312,12 @@ response. Without a `keyResolver`, the key is the client of `REMOTE_ADDR` throug
 IPv6 address, since one IPv6 host usually holds a whole /64. Outside PAM, behind
 proxies, key by a resolver that trusts only your proxy boundary:
 `keyResolver: (new ClientIpResolver(['10.0.0.0/8']))->rateLimitKey(...)`.
+
+Key by an identity you have verified: a global middleware runs before
+authentication, so a raw header such as `Authorization` lets a client pick a
+fresh bucket per request (and would put the token in the store's key names).
+For a limit per user, put `->auth()->throttle(...)` on a route group: after
+`auth()`, `throttle()` keys by the authenticated principal.
 
 The default in-memory store keeps at most `maxBuckets` buckets (65,536). When it
 is full, a new key drops the idle buckets and then the least recently used ones,
@@ -538,9 +566,11 @@ Drivers:
 ## Cache and tags
 
 `Nimbus\Cache\Repository` is the application cache over a `Store`: `MemoryStore` (per worker,
-bounded) or `Redis\RedisCacheStore` (integers as Redis integers, other values serialized; objects
-restored only for the classes you allow). `Cache` is a static facade over the worker's default
-repository (`Cache::useRepository()`).
+bounded), `SharedTableCacheStore` (one PAM shared table for every worker of a `pam start` server,
+with atomic `add()` and locks; `CACHE_STORE=shared` makes it the facade's default) or
+`Redis\RedisCacheStore` (across servers; integers as Redis integers, other values serialized;
+objects restored only for the classes you allow). `Cache` is a static facade over the worker's
+default repository (`Cache::useRepository()`).
 
 ```php
 $cache = new Repository(new RedisCacheStore($redis));
@@ -659,7 +689,7 @@ for private vulnerability reporting.
 
 ## Recommended PAM workflow
 
-Start new applications with `pam init my-api --template api`. In an existing PAM project, install the higher-level router with `pam composer require pushinbr/nimbus`; PAM runs Composer inside its private Embed SAPI.
+Start new applications with `pam init my-api` ([Start here](#start-here)). In an existing PAM project, install the higher-level router with `pam composer require pushinbr/nimbus`; PAM runs Composer inside its private Embed SAPI.
 
 Run `pam doctor` after dependency changes and before creating a release. The project remains a normal Composer project with a standard manifest, lockfile, PSR-4 autoloading, and `vendor/autoload.php`.
 

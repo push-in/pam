@@ -236,7 +236,7 @@ Num canal de presença, o `presence:joined` (com `{"user_id", "user_info"}` do m
 > $ws->adapter(new \Pam\WS\RedisStreamsAdapter('127.0.0.1', 6379, 'app'));
 > ```
 >
-> O `RedisStreamsAdapter` funciona com o binário oficial do PAM, sem a extensão phpredis (a partir do `pam` 2.2.44). Ele também aceita `password:`, `username:`, `database:` e `tls: true`.
+> O `RedisStreamsAdapter` funciona com o binário oficial do PAM, sem a extensão phpredis (a partir do `pam` 2.2.45). Ele também aceita `password:`, `username:`, `database:` e `tls: true`.
 
 ### Enviar sem classe de evento
 

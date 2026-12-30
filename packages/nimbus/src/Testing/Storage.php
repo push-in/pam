@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Nimbus\Testing;
 
-use League\Flysystem\Filesystem;
 use League\Flysystem\Local\LocalFilesystemAdapter;
 use Nimbus\Storage\Disk;
 use Nimbus\Storage\StorageConfig;
@@ -41,7 +40,8 @@ final class Storage
             $container->instance(StorageConfig::class, $config)->instance(StorageManager::class, $manager);
             $default = $name;
         }
-        $faked = $manager->filesystem($name, new Filesystem(new LocalFilesystemAdapter($directory)));
+        // the disk the application has, signed URLs included, on an empty directory
+        $faked = $manager->registerLocal($name, $directory);
         if ($name === $default) {
             $container->instance(Disk::class, $faked);
         }

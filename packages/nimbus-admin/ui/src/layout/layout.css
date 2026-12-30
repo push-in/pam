@@ -237,3 +237,12 @@ body {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
+
+/* Thumbnail of an `image` field in a list cell. */
+.na-cell-thumb {
+    width: 32px;
+    height: 32px;
+    object-fit: cover;
+    border-radius: 3px;
+    vertical-align: middle;
+}

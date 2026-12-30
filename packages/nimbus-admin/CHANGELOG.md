@@ -4,6 +4,127 @@ All notable changes to `pushinbr/nimbus-admin` are documented here. The package 
 minor version of `pushinbr/nimbus` it is built for (see
 [VERSIONING.md](https://github.com/push-in/pam/blob/main/packages/nimbus/docs/VERSIONING.md)).
 
+## 0.8.8 - 2026-12-30
+
+### Security
+
+- Fields named as PINs, one-time codes and wallet keys (`passcode`, `pin_hash`, `otp_code`,
+  `verification_code`, `seed_phrase`…) are hidden by default, by the wider
+  `EntityFields::isSecretName()` of nimbus, and a number column named
+  as a code (`otp_code`, `pin`, `verification_code`; `EntityFields::isSecretCodeName()`) is
+  hidden too, keeping its number widget. Counters such as `otp_attempts` stay shown. Requires `pushinbr/nimbus` 0.8.22.
+
+### Added
+
+- `AdminField::file($name, $disk)` and `AdminField::image($name, $disk)`:
+  uploads kept on a `Nimbus\Storage` disk (the default disk when `$disk` is null), with
+  `accept(list<string>)`, `maxBytes(int)` (10 MiB by default) and `directory(string)`. The
+  column holds the path on the disk. The server names the file (random, with the extension of
+  the type read from the content by `UploadedFile`); the client's name and `Content-Type`
+  never decide the path or the type. `image` takes PNG, JPEG, WebP and GIF unless `accept()`
+  says otherwise (no SVG). A file over the limit, of a type the field does not take, or cut
+  short by `upload_max_filesize` is a 422 on the field. Saving without a file, or with the
+  path the record already has, keeps it; `null` clears it (a validation error when the field
+  is `required()`); any other path from the client is ignored. A replaced or cleared file is
+  deleted after the record is saved, and the new file is deleted when the save fails. `GET
+  /meta` describes the fields with `file: {accept, maxBytes}` (`null` on other fields), items
+  of a resource with file fields carry `files: {field: {url, name}}` with a temporary URL of
+  the disk (15 minutes; the public URL on a disk without temporary URLs), and the Vue app
+  shows a file input with a preview, a thumbnail or link in the list, and sends the form as
+  `multipart/form-data` when a file is chosen. An edit with a file goes to the new
+  `POST /api/resources/{resource}/{id}/update` (saved like `PUT`), so PAM streams the upload
+  and a file over the limit is a 422 on the field when editing too, not the runtime 413 a
+  buffered `PUT` body over the listener limit gets. A file field on a panel without
+  `StorageServiceProvider`, or on `pushinbr/nimbus` before 0.8.22, fails `GET /meta` with a
+  `LogicException`.
+- `AdminPanel::allowImagesFrom(...$origins)`: origins the panel's CSP lets images load from,
+  for thumbnails on a disk in another domain (an S3 bucket).
+- `AdminField::hasMany($relation, ChildEntity::class)`: the children of
+  a has-many relation on the parent's detail. Each row of the list gets a **View** button that
+  opens a panel with one table per `hasMany` field: the child resource's own list filtered by
+  its `belongsTo` field back to the parent (`filter[field]={id}`), paginated with its `perPage`,
+  with its list columns, an **Edit** button per child and a **New** button that opens the
+  child's form with the parent already chosen. `EntityMetadata` now reads `HAS_MANY` relations.
+  `GET /meta` describes the field with `relation: {resource, field}` and leaves it out for a
+  user without `viewAny` on the child. A field without a child resource, without the relation
+  or whose child resource has no filterable `belongsTo` back to the parent fails `GET /meta`
+  with a `LogicException` naming what is missing. The resource page opens its create form with
+  `?new=1&with.<field>=<value>` and a record's edit form with `?edit=<id>`.
+- The panel is now a Vue 3 application shipped pre-built in `resources/dist` and served by
+  the package itself, over a JSON API (from push-in/pam#247).
+  Applications still need no Node. API under `{prefix}/api`: `GET /meta` (texts, CSRF token,
+  user, the resources the user may list with their fields, actions and rights, and the tools),
+  `GET|POST /resources/{resource}` (list with `page`, `perPage`, `q`, `sort`, `dir`,
+  `filter[field]`; create), `GET|PUT|PATCH|DELETE /resources/{resource}/{id}`,
+  `POST /resources/{resource}/bulk` (`{action, ids}`) and
+  `GET /resources/{resource}/options/{field}` (choices, `q`, at most 500; `record` keeps the
+  row an editable record points to). Invalid input answers 422 problem+json with `errors`,
+  like any `ValidationException`.
+- `AdminPanel::tool(string $name, string $label, \Closure $routes, string $ability = 'viewAdmin')`:
+  other packages add screens with their own routes under `{prefix}/api/tools/{name}`, behind
+  the panel's middleware and the tool's ability. `GET /api/meta` lists the tools the user may
+  open. The app has a built-in view for the `queues` tool of `pushinbr/nimbus-queue-dashboard`
+  (`QueueDashboard::admin($panel)`), which polls every 5 s only while the page is visible.
+- Vue app (`ui/`, built with Vite from a lockfile, deterministic output): soybean-admin layout
+  and theme tokens (vendored, MIT, see NOTICE), fast-crud over Naive UI for lists and forms,
+  light and dark themes, en and pt_BR texts from the server. 352 KB gzip in total (JS + CSS),
+  125 KB on the first screen.
+- The shell sends a Content-Security-Policy without inline scripts (`script-src 'self'`);
+  styles allow `'unsafe-inline'` because Naive UI injects its CSS at runtime.
+
+### Changed
+
+- The panel's CSP allows `blob:` images (`img-src 'self' data: blob:`), for the preview of a
+  picked image before it is uploaded.
+- A `belongsTo` list filter with an id the field would not offer (a deleted record, an unknown
+  id, a row outside the target resource's `query()`) matches no row instead of being ignored,
+  so the children panel of a parent that is gone is empty rather than the whole child list.
+- The API keeps every rule of the server-rendered panel: credentials never reach it, a
+  password field is never sent (neither in `values` nor in `display`) and left blank keeps its
+  value, each resource has its own copy of the fields, dates are read and shown in one zone
+  with their seconds, JSON is checked against the property's type, and a `belongsTo` field
+  offers, filters and accepts only the target rows its resource's `query()` and `viewAny`
+  allow, plus the row the edited record points to. A list or an object sent for a field that
+  takes one value is a validation error.
+- `pushinbr/nimbus-view` is no longer required.
+- Guests get 401 JSON on `{prefix}/api` and the redirect to `loginUrl` on the screens.
+- Assets are served from `{prefix}/assets/{file}` (hashed names, immutable cache, gzip once
+  per worker when the client accepts it).
+- The Composer archive no longer carries `ui/` (the sources); `resources/dist` stays.
+- **Upgrade:** HTML routes such as `/admin/{resource}/create` or `/admin/{resource}/{id}/edit`
+  are gone; every path under the prefix opens the Vue app, which routes on the client
+  (`/admin/resources/{resource}`, `/admin/tools/{name}`). Template overrides passed in
+  `views:` no longer apply: change texts with `messages()` and add screens with `tool()`.
+  Tests that posted forms with `_token` now send JSON with the `X-CSRF-TOKEN` header (the
+  token is in `GET {prefix}/api/meta`, `csrf.token`). The PHP configuration API
+  (`AdminPanel::resource()`, `AdminResource`, `AdminField`, `AdminAction`) is unchanged.
+
+### Deprecated
+
+- The `$views` argument of `Admin::panel()` (and of the `AdminPanel` constructor) is ignored
+  and emits a deprecation notice.
+
+### Removed
+
+- The server-rendered pages, the `.nim.php` templates, `admin.css` and `admin.js`.
+
+### Fixed
+
+- A save the database refuses (a duplicate on a unique index, a foreign key to a missing row,
+  null in a `NOT NULL` column, a `CHECK`) answered 500 and the Vue app showed "Internal Server
+  Error". It is now a 422 with the panel's `conflict` message under
+  `errors._`, about the record rather than a field, and the Vue app shows it on the form. The
+  body carries no SQL, table, constraint or value; the driver's message is logged as a
+  `warning`. Files uploaded for that save are still deleted.
+- Searching the list or a relation's options for text holding `%` or `_` (`100%`, `a_b`) found
+  nothing on SQLite and SQL Server: the pattern was escaped with a backslash, which only MySQL
+  and PostgreSQL read by default. The search now writes `LIKE ... ESCAPE '!'` on every driver, so
+  `%`, `_`, a backslash and, on SQL Server, `[` match themselves.
+- A `NOT NULL` column with a `default` (`#[Column(type: 'integer', default: 0)]`) left blank
+  takes its default, on create and on update: the property's default, or the column's when the
+  property has none. The meta and the form already showed it as optional, but the save failed
+  with "The Price field is required." for a number, date or select column.
+
 ## 0.8.7 - 2026-12-16
 
 ### Fixed

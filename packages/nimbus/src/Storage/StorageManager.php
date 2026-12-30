@@ -51,6 +51,18 @@ final class StorageManager
         return $disk;
     }
 
+    /**
+     * Registers a local disk in `$root` as `$name`, replacing a disk of that name. Like a
+     * configured local disk, it signs download and upload URLs when the storage routes are
+     * served. `Storage::fake()` uses it for its empty disk.
+     */
+    public function registerLocal(string $name, string $root): Disk
+    {
+        $disk = $this->local($name, ['root' => $root]);
+        $this->register($disk);
+        return $disk;
+    }
+
     /** @param array<string, mixed> $options */
     private function build(string $name, array $options): Disk
     {
