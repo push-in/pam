@@ -1,0 +1,1 @@
+<!DOCTYPE html><html><head><title>Fortunes</title></head><body><table><tr><th>id</th><th>message</th></tr><?php foreach ($rows as $row): ?><tr><td><?= $row['id'] ?></td><td><?= htmlspecialchars($row['message'], ENT_QUOTES, 'UTF-8') ?></td></tr><?php endforeach ?></table></body></html>
