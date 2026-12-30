@@ -88,7 +88,7 @@ echo "round,framework,server,route,rps,p50_ms,p99_ms,errors,non2xx,pss_mib,load_
     echo "pam commit: $(git -C "$MATRIX" rev-parse HEAD 2>/dev/null || echo unknown)"
     echo "workers: $WORKERS; connections: $CONNECTIONS; wrk threads: $THREADS; duration: $DURATION; warm-up: $WARMUP; rounds: $ROUNDS"
     echo "cpus: servers $SERVER_CPUS, wrk and postgres $CLIENT_CPUS; max load for the report: $MAX_LOAD"
-    echo "routes: $ROUTES"
+    echo "routes: $ROUTES; sessions for /session: $SESSIONS"
     echo "wrk: $("$WRK_BIN" -v 2>&1 | head -1)"
     for server in "${active[@]}"; do echo "$server: $(server_version "$server")"; done
 } >"$env_file"
@@ -96,29 +96,47 @@ echo "round,framework,server,route,rps,p50_ms,p99_ms,errors,non2xx,pss_mib,load_
 start_postgres
 BENCH_DSN="pgsql:host=127.0.0.1;port=$PG_PORT;dbname=bench"
 export BENCH_DSN
-echo "postgres: $("$PG_BIN/postgres" -V)" >>"$env_file"
+echo "postgres: $(pg_env "$PG_BIN/postgres" -V)" >>"$env_file"
 
 # a 16 KiB JSON document for /upload
 upload_body="$WORK/upload.json"
 "$PHP_BIN" -r '$rows = []; for ($i = 0; strlen(json_encode($rows)) < 16384 - 64; $i++) { $rows[] = ["id" => $i, "name" => "item $i", "tags" => ["a", "b"]]; } echo json_encode(["items" => $rows]);' >"$upload_body"
 export BODY_FILE=$upload_body
 
-# GET (or POST, for /upload) of a route: writes the body to $3 and prints "status content-type"
-fetch() {
-    local port=$1 route=$2 out=$3
-    if [ "$route" = /upload ]; then
-        curl -s -o "$out" -w '%{http_code} %{content_type}' -H 'Content-Type: application/json' \
-            --data-binary "@$upload_body" "http://127.0.0.1:$port$route"
-    else
-        curl -s -o "$out" -w '%{http_code} %{content_type}' "http://127.0.0.1:$port$route"
-    fi
+# opens $SESSIONS sessions on a server for /session and keeps their cookies in
+# $WORK/cookies.<server> (conf/sessions.lua sends them): each must be a new one
+open_sessions() {
+    local server=$1 port=$2 file="$WORK/cookies.$1" _ cookie
+    : >"$file"
+    for _ in $(seq 1 "$SESSIONS"); do
+        cookie=$(curl -s -D - -o /dev/null "http://127.0.0.1:$port/session" | tr -d '\r' \
+            | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | head -1)
+        [ -n "$cookie" ] || die "$server answered /session without a session cookie"
+        echo "$cookie" >>"$file"
+    done
+    [ "$(sort -u "$file" | wc -l)" -eq "$SESSIONS" ] || die "$server handed out the same session cookie twice"
 }
 
-# one wrk run, its numbers as "rps p50_ms p99_ms errors non2xx"
+# GET (or POST, for /upload) of a route on a server: writes the body to $4 and
+# prints "status content-type"; /session goes with the first cookie of the server
+fetch() {
+    local server=$1 port=$2 route=$3 out=$4 args=()
+    case $route in
+        /upload) args=(-H 'Content-Type: application/json' --data-binary "@$upload_body") ;;
+        /session) args=(-H "Cookie: $(head -1 "$WORK/cookies.$server")") ;;
+    esac
+    curl -s -o "$out" -w '%{http_code} %{content_type}' "${args[@]}" "http://127.0.0.1:$port$route"
+}
+
+# one wrk run on a server, its numbers as "rps p50_ms p99_ms errors non2xx"
 measure() {
-    local port=$1 route=$2 duration=$3 out script=()
-    [ "$route" = /upload ] && script=(-s "$MATRIX/conf/post.lua")
-    out=$(taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$duration" --latency "${script[@]}" \
+    local server=$1 port=$2 route=$3 duration=$4 out script=()
+    case $route in
+        /upload) script=(-s "$MATRIX/conf/post.lua") ;;
+        /session) script=(-s "$MATRIX/conf/sessions.lua") ;;
+    esac
+    out=$(BENCH_COOKIES="$WORK/cookies.$server" BENCH_THREADS=$THREADS \
+        taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$duration" --latency "${script[@]}" \
         "http://127.0.0.1:$port$route" 2>&1) || { echo "wrk failed: $out" >&2; return 1; }
     awk '
         function ms(v) { if (v ~ /us$/) return v / 1000; if (v ~ /ms$/) return v + 0; if (v ~ /s$/) return v * 1000; return v }
@@ -163,11 +181,15 @@ for framework in "${frameworks[@]}"; do
         die "$framework: the gate refused the run (OPcache/JIT settings differ)"
     }
 
+    if [[ " $ROUTES " == *" /session "* ]]; then
+        for server in "${!PIDS[@]}"; do open_sessions "$server" "${PORTS[$server]}"; done
+    fi
+
     # every route answers right on every server before anything is timed
     declare -A fingerprint=()
     for route in $ROUTES; do
         for server in "${!PIDS[@]}"; do
-            answer=$(fetch "${PORTS[$server]}" "$route" "$WORK/body")
+            answer=$(fetch "$server" "${PORTS[$server]}" "$route" "$WORK/body")
             if ! print=$("$PHP_BIN" "$MATRIX/check.php" "$route" "${answer%% *}" "${answer#* }" "$WORK/body" "$upload_body"); then
                 echo "excluded $framework $server: wrong answer on $route" >>"$env_file"
                 die "$framework on $server answers $route wrong (see above): fix it before timing"
@@ -185,9 +207,9 @@ for framework in "${frameworks[@]}"; do
         for route in $ROUTES; do
             for server in "${order[@]}"; do
                 port=${PORTS[$server]}
-                measure "$port" "$route" "$WARMUP" >/dev/null
+                measure "$server" "$port" "$route" "$WARMUP" >/dev/null
                 start_load=$(load1)
-                read -r rps p50 p99 errors non2xx < <(measure "$port" "$route" "$DURATION")
+                read -r rps p50 p99 errors non2xx < <(measure "$server" "$port" "$route" "$DURATION")
                 end_load=$(load1)
                 pss=$(pss_mib "${PIDS[$server]}")
                 echo "$round,$framework,$server,\"$route\",$rps,$p50,$p99,$errors,$non2xx,$pss,$start_load,$end_load" >>"$csv"

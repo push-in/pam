@@ -75,6 +75,45 @@ final class Bench
         return (string) ob_get_clean();
     }
 
+    /** The session cookie of the apps that have no session layer of their own. */
+    public const string SESSION_COOKIE = 'BENCHSESSID';
+
+    /** A cookie's value from a Cookie header, for apps whose request object does not parse them. */
+    public static function cookie(string $header, string $name): ?string
+    {
+        foreach (explode(';', $header) as $pair) {
+            [$key, $value] = array_pad(explode('=', trim($pair), 2), 2, '');
+            if ($key === $name) {
+                return $value;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * `/session` without a framework session: PHP's own session (files),
+     * the id from the request's cookie, the cookie set by the caller (a PSR-7
+     * response carries it; PHP's header() would not reach it on every server).
+     * Reads and writes one key, like a login check.
+     *
+     * @return array{visits: int, id: string, new: bool}
+     */
+    public static function visit(?string $id): array
+    {
+        $new = $id === null || preg_match('/^[a-zA-Z0-9,-]{22,128}$/', $id) !== 1;
+        $directory = sys_get_temp_dir() . '/pam-matrix-sessions';
+        if (!is_dir($directory)) {
+            @mkdir($directory, 0700, true);
+        }
+        session_id($new ? session_create_id() : $id);
+        session_start(['use_cookies' => false, 'cache_limiter' => '', 'save_path' => $directory]);
+        $visits = (int) ($_SESSION['visits'] ?? 0) + 1;
+        $_SESSION['visits'] = $visits;
+        $sid = (string) session_id();
+        session_write_close();
+        return ['visits' => $visits, 'id' => $sid, 'new' => $new];
+    }
+
     /** What `/_runtime` reports: the settings the gate compares, read in this worker. @return array<string, mixed> */
     public static function runtime(): array
     {

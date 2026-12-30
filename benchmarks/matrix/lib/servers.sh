@@ -33,6 +33,7 @@ start_server() {
     local server=$1 app=$2 port=$3 run="$WORK/run/$1"
     rm -rf "$run"
     mkdir -p "$run"
+    port_free "$port" || die "port $port is taken (another run?): set PORT"
     case $server in
         pam)
             [ -f "$app/pam.php" ] || return 2
@@ -71,8 +72,8 @@ start_server() {
         return 1
     fi
     # FPM: the port is nginx's; wait for a PHP answer too
-    local i
-    for i in $(seq 1 50); do
+    local _
+    for _ in $(seq 1 50); do
         curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/_runtime" | grep -q 200 && return 0
         sleep 0.1
     done

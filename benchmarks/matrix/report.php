@@ -6,7 +6,8 @@ declare(strict_types=1);
  * The table of a matrix run: for every framework and route, the median of the
  * rounds (req/s and p99) on each server, and PAM's req/s over each other
  * server's. A round that started or ended with the machine's 1-minute load above
- * MAX_LOAD (12 by default) is left out and counted under the table.
+ * MAX_LOAD (12 by default) is left out and counted under the table. The PHP
+ * version of each server comes from the run's .env.
  *
  *   php report.php <results/<stamp>.csv>
  */
@@ -18,6 +19,14 @@ if ($handle === false) {
     exit(2);
 }
 $maxLoad = (float) (getenv('MAX_LOAD') ?: 12);
+// the PHP each server ran, from the run's .env (the gate lets a different version through)
+$php = [];
+$envFile = preg_replace('/\.csv$/', '.env', $file);
+foreach (is_file($envFile) ? (array) file($envFile, FILE_IGNORE_NEW_LINES) : [] as $line) {
+    if (preg_match('/^runtime (\S+) (\S+): (\{.*\})$/', $line, $m) === 1) {
+        $php[$m[1]][$m[2]] = (string) (json_decode($m[3], true)['php'] ?? '?');
+    }
+}
 $header = fgetcsv($handle, escape: '');
 $cells = [];
 $skipped = 0;
@@ -51,6 +60,10 @@ foreach ($cells as $framework => $routes) {
     $others = array_values(array_filter($servers, static fn (string $s): bool => $s !== 'pam'));
 
     echo "\n### {$framework}\n\n";
+    if (isset($php[$framework])) {
+        $versions = array_map(static fn (string $s): string => "{$s} PHP " . ($php[$framework][$s] ?? '?'), $servers);
+        echo implode(', ', $versions), count(array_unique($php[$framework])) > 1 ? ' (different PHP versions)' : '', "\n\n";
+    }
     $head = ['Route'];
     foreach ($servers as $server) {
         $head[] = "{$server} req/s";

@@ -5,7 +5,8 @@ declare(strict_types=1);
 /*
  * Checks one answer of a route before it is timed: a server that answers fast
  * with the wrong thing is out of the run. The rules are those of the
- * TechEmpower tests for each route, plus /upload (the sha256 of the body sent).
+ * TechEmpower tests for each route, plus /upload (the sha256 of the body sent)
+ * and /session (a returning visit of a session opened before).
  *
  *   php check.php <route> <status> <content-type> <body file> [<request body file>]
  *
@@ -75,6 +76,12 @@ switch ($path) {
             || fail('/fortunes: the fortune added at request time is missing');
         str_contains($body, 'フレームワークのベンチマーク') || fail('/fortunes: the UTF-8 fortune is not intact');
         echo hash('sha256', $body), "\n";
+        break;
+    case '/session':
+        // checked with a session opened before (run.sh): a returning visit
+        $visits = json_decode($body, true)['visits'] ?? null;
+        (is_int($visits) && $visits >= 2) || fail('/session: expected a returning visit, got ' . substr($body, 0, 80));
+        echo "session\n";
         break;
     case '/upload':
         json_decode($body, true) === ['sha256' => hash('sha256', $requestBody)]

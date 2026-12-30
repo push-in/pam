@@ -35,6 +35,13 @@ function routes(App $app): App
         $response,
         ['sha256' => hash('sha256', (string) $request->getBody())],
     ));
+    $app->get('/session', static function (Request $request, Response $response) use ($json): Response {
+        $visit = Bench::visit($request->getCookieParams()[Bench::SESSION_COOKIE] ?? null);
+        $response = $json($response, ['visits' => $visit['visits']]);
+        return $visit['new']
+            ? $response->withHeader('Set-Cookie', Bench::SESSION_COOKIE . '=' . $visit['id'] . '; Path=/; HttpOnly')
+            : $response;
+    });
     $app->get('/_runtime', static fn (Request $request, Response $response): Response => $json($response, Bench::runtime()));
     $app->addRoutingMiddleware();
     $app->addErrorMiddleware(false, true, false);
