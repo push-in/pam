@@ -75,6 +75,15 @@ $app->get('/cached', static function (Request $request, Response $response): Res
         ->header('X-Pam-Cache-Tags', 'catalog public')
         ->json(['calls' => $GLOBALS['pam_cache_fixture_calls']]);
 });
+$app->get('/cached-large', static function (Request $request, Response $response): Response {
+    // 8 MiB of bytes that depend on ?v=: a reader that stalls holds a cache hit's body for long
+    $block = hash('sha256', 'pam large ' . (string) $request->getQuery('v'), true);
+    return $response
+        ->header('Cache-Control', 'public, max-age=30')
+        ->header('X-Pam-Cache-Tags', 'large')
+        ->header('Content-Type', 'application/octet-stream')
+        ->send(str_repeat($block, 262144));
+});
 $app->get('/cached-slow', static function (Request $request, Response $response): Response {
     $GLOBALS['pam_slow_cache_fixture_calls'] = (int) ($GLOBALS['pam_slow_cache_fixture_calls'] ?? 0) + 1;
     if ($GLOBALS['pam_slow_cache_fixture_calls'] > 1) {
@@ -613,12 +622,12 @@ if (getenv('PAM_TEST_MAX_BODY_BYTES') !== false) {
     $options['maxBodyBytes'] = (int) getenv('PAM_TEST_MAX_BODY_BYTES');
 }
 if (getenv('PAM_TEST_RESPONSE_CACHE') === '1') {
-    $options['responseCachePaths'] = ['/cached', '/cached-slow'];
+    $options['responseCachePaths'] = ['/cached', '/cached-slow', '/cached-large'];
     $options['responseCacheVaryHeaders'] = ['accept-language'];
     $options['responseCacheTtlMs'] = (int) (getenv('PAM_TEST_CACHE_TTL') ?: 100);
     $options['responseCacheStaleWhileRevalidateMs'] = 2_000;
     $options['responseCacheMaxEntries'] = 16;
-    $options['responseCacheMaxBytes'] = 1048576;
+    $options['responseCacheMaxBytes'] = (int) (getenv('PAM_TEST_CACHE_MAX_BYTES') ?: 1048576);
     $options['responseCachePurgePath'] = '/__pam/cache/purge';
     $options['responseCachePurgeSecret'] = 'pam-test-cache-purge-secret-32-bytes';
 }

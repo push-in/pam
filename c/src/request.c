@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -63,6 +64,58 @@ struct pamc_request {
     void (*on_end)(void *data);
     void *on_end_data;
 };
+
+/* ---- borrowed response bodies (pamc_body_borrow) ---- */
+
+/* Bodies in flight per worker: past them a hit copies its body, as before. */
+#define BORROWED_BODIES 4096
+
+typedef struct borrowed_body {
+    void (*release)(void *data);
+    void *data;
+    struct borrowed_body *next_free;
+} borrowed_body;
+
+static borrowed_body borrowed[BORROWED_BODIES];
+static borrowed_body *borrowed_free;
+static size_t borrowed_used; /* slots handed out once (the free list holds the returned ones) */
+
+char *pamc_body_borrow(void (*release)(void *data), void *data)
+{
+    borrowed_body *b = borrowed_free;
+    if (b != NULL) {
+        borrowed_free = b->next_free;
+    } else if (borrowed_used < BORROWED_BODIES) {
+        b = &borrowed[borrowed_used++];
+    } else {
+        return NULL;
+    }
+    b->release = release;
+    b->data = data;
+    b->next_free = NULL;
+    return (char *) b;
+}
+
+void pamc_body_free(char *owned)
+{
+    /* a token is an address inside the table (compared as integers: a
+     * malloc'd pointer is not part of the array) */
+    uintptr_t at = (uintptr_t) owned, first = (uintptr_t) borrowed;
+    if (at - first < sizeof borrowed) {
+        borrowed_body *b = (borrowed_body *) owned;
+        void (*release)(void *) = b->release;
+        void *data = b->data;
+        if (release == NULL) {
+            abort(); /* released twice, as free() aborts on a double free */
+        }
+        b->release = NULL;
+        b->next_free = borrowed_free;
+        borrowed_free = b;
+        release(data);
+        return;
+    }
+    free(owned);
+}
 
 static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20,
                                      .max_concurrent_requests = 4096};

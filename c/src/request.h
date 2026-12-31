@@ -73,10 +73,22 @@ typedef struct pamc_response_head {
     bool has_content_length; /* PHP declared one (streams keep it) */
 } pamc_response_head;
 
+/*
+ * A response body the transport releases instead of freeing: the edge cache
+ * answers a hit with the bytes of the cached entry, kept alive by a
+ * reference, instead of a copy. pamc_body_borrow() returns a token that
+ * stands for `owned`; pamc_body_free() calls release(data) for a token and
+ * free() for any other pointer (NULL included). NULL when every token is in
+ * use: copy the body then. Loop thread only.
+ */
+char *pamc_body_borrow(void (*release)(void *data), void *data);
+void pamc_body_free(char *owned);
+
 typedef struct pamc_responder {
     /*
      * Complete response. `parts` point into `owned`, which the transport
-     * must free() once the bytes were written.
+     * must pamc_body_free() once the bytes were written (a plain malloc'd
+     * buffer, or a token of pamc_body_borrow()).
      */
     void (*respond)(void *transport, const pamc_response_head *head, const struct iovec *parts, int part_count,
                     size_t body_length, char *owned);

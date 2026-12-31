@@ -1369,6 +1369,72 @@ def purges_tagged_cache_entries_only_with_valid_credentials(context):
     eq(response_json(server.http_request(_get("/cached"))).get("calls"), 2, "calls after the purge")
 
 
+def _large_cached_body(version):
+    return hashlib.sha256(b"pam large " + version.encode()).digest() * 262144
+
+
+def _read_response(stream, limit=None):
+    """Head and body of one response with a Content-Length (or the first `limit` body bytes)."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = stream.recv(65536)
+        ensure(chunk, "closed before the head: %r" % data[:200])
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = int(re.search(rb"(?im)^content-length: *(\d+)", head).group(1))
+    want = length if limit is None else min(limit, length)
+    while len(body) < want:
+        chunk = stream.recv(65536)
+        ensure(chunk, "closed after %d of %d body bytes" % (len(body), length))
+        body += chunk
+    return head.decode("latin-1"), body
+
+
+@test
+def a_cache_hit_body_outlives_its_purged_entry(context):
+    """A hit is written from the cached entry's own bytes (no copy): a purge
+    and new stores while a slow reader still owes most of them must not touch
+    what it receives."""
+    server = ServerProcess(context, {"PAM_TEST_RESPONSE_CACHE": "1", "PAM_TEST_CACHE_TTL": "30000",
+                                     "PAM_TEST_CACHE_MAX_BYTES": str(64 << 20),
+                                     "PAM_TEST_HEADER_READ_TIMEOUT": "10000"})  # keep-alive past an 8 MiB read
+    request = "GET /cached-large?v=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+    expected = _large_cached_body("1")
+
+    def fetch(stream, raw, limit=None):
+        stream.sendall(raw.encode())
+        return _read_response(stream, limit)
+
+    warm = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+    slow = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)  # before connect: a small window
+    try:
+        head, body = fetch(warm, request)
+        ensure("x-pam-cache: MISS" in head and body == expected, "warm: %s" % head)
+        slow.settimeout(10)
+        slow.connect(("127.0.0.1", server.port))
+        head, body = fetch(slow, request, limit=65536)
+        ensure("x-pam-cache: HIT" in head, "slow reader: %s" % head)
+        purge = ('{"tag":"large"}')
+        purged = server.http_request(
+            "POST /__pam/cache/purge HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            "Authorization: Bearer pam-test-cache-purge-secret-32-bytes\r\nContent-Type: application/json\r\n"
+            "Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(purge), purge))
+        eq(response_json(purged).get("purged"), 1, "purged while the slow reader holds the hit")
+        # new entries of the same size: the freed entry's memory is reused, or unmapped
+        for version in ("2", "3", "4"):
+            head, other = fetch(warm, request.replace("v=1", "v=" + version))
+            ensure("x-pam-cache: MISS" in head and other == _large_cached_body(version), "store v=%s: %s" % (version, head))
+        while len(body) < len(expected):
+            chunk = slow.recv(1 << 20)
+            ensure(chunk, "the hit ended after %d of %d bytes" % (len(body), len(expected)))
+            body += chunk
+        eq(hashlib.sha256(body).hexdigest(), hashlib.sha256(expected).hexdigest(), "the slow reader's bytes")
+    finally:
+        warm.close()
+        slow.close()
+
+
 @test
 def interleaves_suspended_php_requests_without_context_leaks(context):
     server = ServerProcess(context)

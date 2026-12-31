@@ -486,7 +486,7 @@ static void stream_free_request(h3_stream *s)
 
 static void stream_free_response(h3_stream *s)
 {
-    free(s->owned);
+    pamc_body_free(s->owned);
     s->owned = NULL;
     if (s->parts != NULL && s->parts != s->inline_parts) {
         free(s->parts);
@@ -956,7 +956,7 @@ static void release_acked(h3_stream *s, uint64_t length)
     if (s->has_parts) {
         s->full_acked += length;
         if (s->full_acked >= s->full_length) {
-            free(s->owned);
+            pamc_body_free(s->owned);
             s->owned = NULL;
         }
         return;
@@ -1168,7 +1168,7 @@ static void full_response(h3_stream *s, int status, const pamc_header_view *head
         stream_abort(s);
     }
     if (!with_data) {
-        free(s->owned);
+        pamc_body_free(s->owned);
         s->owned = NULL;
     }
     if (!s->remote_done) {
@@ -1245,7 +1245,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     head = pamc_hook_response_head(&s->input, head, false, duration_us);
     if (s->closed || c->dead || c->closing || c->draining_period) {
         request_ended(s);
-        free(owned);
+        pamc_body_free(owned);
         return;
     }
     bool no_body = no_body_status(head->status);
@@ -1276,7 +1276,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
         stream_abort(s);
     }
     if (!with_data) {
-        free(s->owned);
+        pamc_body_free(s->owned);
         s->owned = NULL;
     }
     schedule_flush(c);
@@ -1304,17 +1304,17 @@ static bool responder_stream_data(void *transport, char *owned, size_t length)
     h3_stream *s = transport;
     h3_conn *c = s->conn;
     if (s->closed || c->dead || c->closing || c->draining_period) {
-        free(owned);
+        pamc_body_free(owned);
         return false;
     }
     if (s->discard || length == 0) {
-        free(owned);
+        pamc_body_free(owned);
         pamc_request_drained(s->active);
         return true;
     }
     h3_buffer *b = malloc(sizeof *b);
     if (b == NULL) {
-        free(owned);
+        pamc_body_free(owned);
         return false;
     }
     *b = (h3_buffer) {NULL, owned, length, 0, 0};

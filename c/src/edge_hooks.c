@@ -610,6 +610,11 @@ static bool compute_key(const pamc_request_input *in, edge_key *key)
         == EDGE_KEY_OK;
 }
 
+static void release_entry(void *entry)
+{
+    edge_entry_release(entry);
+}
+
 static void answer_entry(pamc_request_input *in, const pamc_responder *responder, void *transport, edge_entry *entry,
                          const char *label)
 {
@@ -624,7 +629,17 @@ static void answer_entry(pamc_request_input *in, const pamc_responder *responder
     }
     char *owned = NULL;
     if (rendered.body_length > 0) {
-        owned = malloc(rendered.body_length);
+        /* the transport writes the entry's own bytes: a reference keeps them
+         * alive (an eviction meanwhile only unlinks the entry), and the
+         * transport's pamc_body_free() drops it once they are written */
+        owned = pamc_body_borrow(release_entry, entry);
+        if (owned != NULL) {
+            edge_entry_retain(entry);
+            answer(in, responder, transport, rendered.status, rendered.headers, rendered.header_count, owned,
+                   rendered.body, rendered.body_length, 0);
+            return;
+        }
+        owned = malloc(rendered.body_length); /* every token in use: a copy, as before */
         if (owned == NULL) {
             in->hook_words[0] |= F_ANSWERED;
             edge_identity(in);
