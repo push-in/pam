@@ -2189,6 +2189,80 @@ def websocket_handshake_rejections_carry_no_telemetry(context):
        "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\ndate: <DATE>\r\n\r\n<EOF>", "400 version")
 
 
+def _pipelined_pong(query, connection=""):
+    body = '{"message":"pong","query":"%s"}' % query
+    return ("HTTP/1.1 200 OK\r\ncontent-type: application/json; charset=utf-8\r\n" + _TELEMETRY
+            + "content-length: %d\r\n%sdate: <DATE>\r\n\r\n%s" % (len(body), connection, body))
+
+
+def _pipelined_ping(query, close=False):
+    return "GET /ping?query=%s HTTP/1.1\r\n" % query + _H + ("Connection: close\r\n" if close else "") + "\r\n"
+
+
+def _read_until(stream, marker, deadline_s=5.0):
+    data = b""
+    end = time.monotonic() + deadline_s
+    while marker not in data and time.monotonic() < end:
+        chunk = stream.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+@test
+def answers_pipelined_requests_in_order(context):
+    """Small answers to pipelined requests leave in one write when the parse
+    loop stops (cork_response in c/src/http1.c). Every other answer, the
+    100 Continue and a 101 must still come after the answers before them."""
+    server = ServerProcess(context, {"PAM_TEST_RATE_LIMIT": "100000"})  # 100/s would answer 429 past 100
+    port = server.port
+    pong, ping = _pipelined_pong, _pipelined_ping
+    closing = "connection: close\r\n"
+    # under the 64 KiB batch, and past it and past the 16 KiB read buffer
+    for count in (16, 400):
+        eq(_wire(port, ("".join(ping(i) for i in range(count)) + ping("last", close=True)).encode(), wait=5.0),
+           "".join(pong(i) for i in range(count)) + pong("last", closing) + "<EOF>", "%d pipelined" % count)
+    # a head that cannot be parsed after two answered ones
+    eq(_wire(port, (ping(0) + ping(1) + "GARBAGE\r\n\r\n").encode()),
+       pong(0) + pong(1) + _protocol_error("400 Bad Request"), "400 after pipelined answers")
+    # a request PHP answers later (the batch leaves first), and a stream
+    for path, marker in (("/async-stream", "stream-ready"), ("/stream-blocking", "first-chunk")):
+        response = _wire(port, (ping(0) + ping(1) + "GET %s HTTP/1.1\r\n" % path + _H + "\r\n"
+                                + ping("after", close=True)).encode(), wait=10.0)
+        ensure(response.startswith(pong(0) + pong(1) + "HTTP/1.1 200 OK\r\n"), "%s: %s" % (path, response[:900]))
+        ensure(response.endswith(pong("after", closing) + "<EOF>") and response.count("HTTP/1.1 ") == 4
+               and marker in response, "%s: %s" % (path, response[-900:]))
+    # 100 Continue for a body that is not here yet, behind the answers before it
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        stream.sendall((ping(0) + ping(1) + "POST /echo HTTP/1.1\r\n" + _H
+                        + "Content-Type: application/json\r\nContent-Length: 7\r\nExpect: 100-continue\r\n\r\n").encode())
+        eq(_normalize_wire(_read_until(stream, b"100 Continue\r\n\r\n")),
+           pong(0) + pong(1) + "HTTP/1.1 100 Continue\r\n\r\n", "100 Continue after pipelined answers")
+        stream.sendall(b'{"a":1}' + ping("after", close=True).encode())
+        rest = _normalize_wire(_read_until(stream, b"\"after\"}"))
+        ensure(rest.startswith("HTTP/1.1 200 OK\r\n") and '"body":{"a":1}' in rest and rest.endswith(pong("after", closing)),
+               "echo after 100 Continue: %s" % rest)
+    finally:
+        stream.close()
+    # a WebSocket upgrade behind an answered request
+    stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        stream.sendall((ping(0) + "GET /ws HTTP/1.1\r\n" + _H + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").encode())
+        data = b""
+        while not re.search(rb"HTTP/1\.1 101 [^\r]*\r\n(?:[^\r]+\r\n)*\r\n", data):
+            chunk = stream.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        upgraded = _normalize_wire(data)
+        ensure(upgraded.startswith(pong(0) + "HTTP/1.1 101 Switching Protocols\r\n"), "upgrade: %s" % upgraded[:900])
+    finally:
+        stream.close()
+
+
 @test
 def frames_responses_and_idle_connections_like_hyper(context):
     server = ServerProcess(context)
