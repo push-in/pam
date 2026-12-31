@@ -570,6 +570,28 @@ void pam_php_set_draining(int draining)
     pam_worker_draining = draining != 0;
 }
 
+static volatile int pam_worker_retiring = 0;
+
+int pam_php_worker_retiring(void)
+{
+    return pam_worker_retiring;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_retire_worker, 0, 0, IS_VOID, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_retire_worker(): void
+ * The runtime calls it when an exception reached it unhandled and the worker
+ * recycles on exceptions: the requests this worker holds finish, it takes no
+ * new one, drains and is replaced (pam_php_worker_retiring()).
+ */
+static PHP_FUNCTION(pam_native_retire_worker)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    pam_worker_retiring = 1;
+}
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_draining, 0, 0, _IS_BOOL, 0)
 ZEND_END_ARG_INFO()
 
@@ -1327,6 +1349,7 @@ static PHP_FUNCTION(pam_native_header_callback_unpark);
 static const zend_function_entry pam_sapi_functions[] = {
     PHP_FE(pam_cache_purge, arginfo_pam_cache_purge)
     PHP_FE(pam_draining, arginfo_pam_draining)
+    PHP_FE(pam_native_retire_worker, arginfo_pam_native_retire_worker)
     PHP_FE(pam_native_abi_version, arginfo_pam_native_abi_version)
     PHP_FE(pam_native_fiber_stack_reuses, arginfo_pam_native_fiber_stack_reuses)
     PHP_FE(pam_native_stream_fd, arginfo_pam_native_stream_fd)
@@ -5116,6 +5139,7 @@ void pam_php_after_fork(void)
     if (EG(timeout_seconds) > 0) {
         zend_set_timeout(EG(timeout_seconds), 0);
     }
+    pam_worker_retiring = 0;
 }
 
 void pam_php_shutdown(void)

@@ -448,7 +448,8 @@ static void on_tick(pamc_timer *timer)
         stop_loop = 1;
         return;
     }
-    if ((signals_received == 1 || atomic_load(&drain_requested) || pamc_request_engine_failed()) && drain_deadline == 0) {
+    if ((signals_received == 1 || atomic_load(&drain_requested) || pamc_request_engine_failed() || pamc_request_retiring())
+        && drain_deadline == 0) {
         begin_drain();
     }
     if (drain_deadline != 0

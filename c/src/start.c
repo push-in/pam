@@ -442,6 +442,9 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
             options->extensions[options->extension_count++] = value;
         } else if (strcmp(text, "--isolate-php-extensions") == 0) {
             options->isolate_extensions = true;
+        } else if (strcmp(text, "--recycle-worker-on-exception") == 0) {
+            /* read by the runtime of every worker (Pam\Internal\Runtime) */
+            setenv("PAM_RECYCLE_WORKER_ON_EXCEPTION", "1", 1);
         } else if (strcmp(text, "--task-workers") == 0) {
             index++;
             if (value == NULL) {

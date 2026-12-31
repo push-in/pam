@@ -11,6 +11,7 @@ OPTIONS
   --workers N                     Worker process count
   --listen IP:PORT                Address for pam_handle_requests() (sets PAM_HOST/PAM_PORT)
   --max-requests N                Recycle a worker after N requests
+  --recycle-worker-on-exception   Replace a worker after an unhandled exception
   --task-workers N|auto           Background workers for tasks and ticks (default 0)
   --php-extension NAME            Repeatable isolated PHP extension allowlist
   --isolate-php-extensions        Isolate even when the explicit allowlist is empty

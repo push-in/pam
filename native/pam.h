@@ -172,6 +172,9 @@ typedef int64_t (*pam_cache_purge_handler)(const char *lines, size_t length);
 void pam_php_set_cache_purge_handler(pam_cache_purge_handler handler);
 /* Marks this worker as draining: PHP pam_draining() returns true from then on. */
 void pam_php_set_draining(int draining);
+/* Non-zero once PHP retired this worker (pam_native_retire_worker()): it
+ * finishes the requests it holds, starts no new one and drains. */
+int pam_php_worker_retiring(void);
 void pam_php_string_free(char *value);
 void pam_php_shutdown(void);
 /* Resets process-bound engine state in a worker forked from a booted zygote. */
