@@ -94,6 +94,16 @@ each other server.
 With pipelining, wrk measures the latency of a batch of 16 requests, not of
 each one; the p99 of the `-p16` tables is not comparable with the others.
 
+## Results
+
+`results/` keeps the CSV and the `.env` of every published run.
+`20261231T022553Z` (3 rounds of 10 s, pam 2.2.45) is the first full run. The
+machine's 1-minute load was 19.9 to 40.2 throughout, so every measurement is
+above `MAX_LOAD` and the run does not count as a result: it checks the harness
+end to end (`MAX_LOAD=999 php ../matrix/report.php <csv>` prints it anyway).
+The instruction and system call counts of "Cost of a request" do not depend
+on the load.
+
 ## Cost of a request
 
 Throughput moves with the load of the machine; the work a request costs does

@@ -199,7 +199,7 @@ echo "round,framework,server,route,rps,p50_ms,p99_ms,errors,non2xx,pss_mib,anon_
     echo "wrk: $("$WRK_BIN" -v 2>&1 | head -1)"
     [ -n "$needs_rust" ] && echo "rustc: $(rustc --version 2>/dev/null || echo unknown); Cargo.lock sha256 $(sha256sum <"$CORE/servers/Cargo.lock" | cut -d' ' -f1)"
     for server in "${servers[@]}"; do
-        echo "$server: $(version_of "$server"); binary $(binary_of "$server") sha256 $(sha256sum <"$(binary_of "$server")" | cut -d' ' -f1)"
+        echo "$server: $(version_of "$server"); binary $(basename "$(binary_of "$server")") sha256 $(sha256sum <"$(binary_of "$server")" | cut -d' ' -f1)"
     done
 } >"$env_file"
 
