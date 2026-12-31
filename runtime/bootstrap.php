@@ -1319,10 +1319,19 @@ namespace Pam\Internal {
                 if ($currentFiber === null) {
                     throw new \LogicException('The HTTP dispatcher must execute inside a Fiber.');
                 }
-                \Pam\Async\FiberContext::setMany([
+                $values = [
                     'pam.request_id' => $requestId,
                     'pam.native_root_fiber_id' => spl_object_id($currentFiber),
-                ]);
+                ];
+                \Pam\Async\FiberContext::setMany($server === null
+                    ? $values
+                    // Telemetry::beginRequest() in the same context write;
+                    // populateSuperglobals() activates the trace.
+                    : \Pam\Observability\Telemetry::requestContext(
+                        (string) ($server['PAM_REQUEST_ID'] ?? ''),
+                        (string) ($server['PAM_TRACEPARENT'] ?? ''),
+                        $values,
+                    ));
                 return self::executeHttp($method, $target, $headers, $body, $context, $server);
             });
             $dispatch = new PendingHttpDispatch($requestId, $fiber);
@@ -1625,16 +1634,9 @@ namespace Pam\Internal {
                         break;
                     }
                 }
-                if (session_status() === PHP_SESSION_ACTIVE) {
-                    session_write_close();
-                }
-                session_id('');
-                self::replaceSid('');
-                // The native dispatch boundary resets the SAPI header bag and
-                // response code immediately before every logical request.
-                $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
-                $_SESSION = [];
-                $_ENV = self::$workerEnv ?? $_ENV;
+                // The session, SID and superglobals are cleared once, by
+                // advanceHttpDispatch() when the dispatch ends: after the
+                // request's objects below are destroyed.
                 \Pam\Observability\Telemetry::endRequestBeforeContextClear();
                 if (isset($profileRequestId)) {
                     \Pam\Diagnostics\Profiler::finish($profileRequestId);
@@ -2527,10 +2529,8 @@ namespace Pam\Internal {
                 // Built by the extension with the same keys and order as below.
                 $_SERVER = $server;
                 $_SERVER['APP_RUNTIME_MODE'] = self::runtimeMode();
-                \Pam\Observability\Telemetry::beginRequest(
-                    (string) $server['PAM_REQUEST_ID'],
-                    (string) $server['PAM_TRACEPARENT'],
-                );
+                // The Fiber context already has the request ID and traceparent.
+                \Pam\Observability\Telemetry::activateRequestTrace((string) ($server['PAM_TRACEPARENT'] ?? ''));
                 return;
             }
             $_SERVER = [
