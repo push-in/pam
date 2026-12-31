@@ -32,7 +32,7 @@ final class PamHttpClientTest extends TestCase
         $port = $this->server->port;
         $script = <<<'PHP'
             // Under the pam binary the runtime is already loaded.
-            if (!class_exists('Pam\\Http\\Client', false)) {
+            if (!class_exists('Pam\\Http\\Client')) {
                 require $argv[1] . '/async.php';
                 require $argv[1] . '/http_client.php';
             }
