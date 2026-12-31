@@ -1786,7 +1786,14 @@ namespace Pam\Internal {
                 // The native dispatch boundary resets the SAPI header bag and
                 // response code immediately before every logical request.
                 $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
+                // Undefined, as PHP leaves it until session_start(): code
+                // that tests isset($_SESSION) (CodeIgniter 4 stores the
+                // previous URL in the session then) must not see a session
+                // in every request after the first one. Emptied first, so
+                // a reference to it kept across requests (&$_SESSION) does
+                // not keep this client's session data.
                 $_SESSION = [];
+                unset($GLOBALS['_SESSION']);
                 $_ENV = self::$workerEnv ?? $_ENV;
                 \Pam\Observability\Telemetry::endRequestBeforeContextClear();
                 if (isset($profileRequestId)) {
@@ -2130,9 +2137,11 @@ namespace Pam\Internal {
                 '_FILES' => $_FILES,
                 '_REQUEST' => $_REQUEST,
                 '_SERVER' => $_SERVER,
-                '_SESSION' => is_array($GLOBALS['_SESSION'] ?? null) ? $GLOBALS['_SESSION'] : [],
                 '_ENV' => $_ENV,
             ];
+            if (array_key_exists('_SESSION', $GLOBALS)) {
+                $dispatch->globals['_SESSION'] = $GLOBALS['_SESSION'];
+            }
             $dispatch->nativeHeaders = headers_list();
             $statusCode = http_response_code();
             $dispatch->statusCode = is_int($statusCode) ? $statusCode : 200;
@@ -2153,7 +2162,11 @@ namespace Pam\Internal {
             $_FILES = is_array($dispatch->globals['_FILES'] ?? null) ? $dispatch->globals['_FILES'] : [];
             $_REQUEST = is_array($dispatch->globals['_REQUEST'] ?? null) ? $dispatch->globals['_REQUEST'] : [];
             $_SERVER = is_array($dispatch->globals['_SERVER'] ?? null) ? $dispatch->globals['_SERVER'] : [];
-            $_SESSION = is_array($dispatch->globals['_SESSION'] ?? null) ? $dispatch->globals['_SESSION'] : [];
+            if (array_key_exists('_SESSION', $dispatch->globals)) {
+                $_SESSION = $dispatch->globals['_SESSION'];
+            } else {
+                unset($GLOBALS['_SESSION']);
+            }
             $_ENV = is_array($dispatch->globals['_ENV'] ?? null) ? $dispatch->globals['_ENV'] : (self::$workerEnv ?? []);
 
             self::resetNativeResponse();
@@ -2233,8 +2246,8 @@ namespace Pam\Internal {
                 session_id('');
             }
             self::replaceSid('');
-            $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
-            $_SESSION = [];
+            $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = $_SESSION = [];
+            unset($GLOBALS['_SESSION']);
             $_ENV = self::$workerEnv ?? $_ENV;
             self::resetNativeResponse();
         }
