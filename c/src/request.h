@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/uio.h>
 
@@ -73,10 +74,39 @@ typedef struct pamc_response_head {
     bool has_content_length; /* PHP declared one (streams keep it) */
 } pamc_response_head;
 
+/*
+ * The `owned` buffer of a complete response is either a malloc()ed block or
+ * a shared body: bytes owned by someone else (a response cache entry) that
+ * many responses send at once without a copy. A shared body is passed as a
+ * tagged pointer (malloc() never returns an odd address) and released, not
+ * freed, once the transport wrote the bytes. Transports release every
+ * `owned` with pamc_owned_free(), on the loop thread.
+ */
+typedef struct pamc_shared_body {
+    void (*release)(struct pamc_shared_body *body);
+} pamc_shared_body;
+
+static inline char *pamc_owned_shared(pamc_shared_body *body)
+{
+    return (char *) ((uintptr_t) body | 1u);
+}
+
+static inline void pamc_owned_free(char *owned)
+{
+    if (((uintptr_t) owned & 1u) != 0) {
+        pamc_shared_body *body = (pamc_shared_body *) ((uintptr_t) owned & ~(uintptr_t) 1u);
+        body->release(body);
+    } else {
+        free(owned);
+    }
+}
+
 typedef struct pamc_responder {
     /*
-     * Complete response. `parts` point into `owned`, which the transport
-     * must free() once the bytes were written.
+     * Complete response. `parts` point into `owned` (a malloc()ed block or a
+     * shared body, see above), which the transport must release with
+     * pamc_owned_free() once the bytes were written. The parts must not be
+     * written to.
      */
     void (*respond)(void *transport, const pamc_response_head *head, const struct iovec *parts, int part_count,
                     size_t body_length, char *owned);

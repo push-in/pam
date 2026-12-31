@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "decimal.h"
 #include "edge.h"
 
 #define ENTRY_OVERHEAD_BYTES 512
@@ -76,6 +77,7 @@ struct edge_entry {
     size_t size;
     int refs;
     bool linked;
+    pamc_shared_body shared; /* responses that send the body hold a reference */
 };
 
 struct edge_cache {
@@ -174,6 +176,18 @@ void edge_entry_release(edge_entry *entry)
         free(entry->brotli);
         free(entry);
     }
+}
+
+static void release_shared_body(pamc_shared_body *body)
+{
+    edge_entry_release((edge_entry *) ((char *) body - offsetof(edge_entry, shared)));
+}
+
+char *edge_entry_share(edge_entry *entry)
+{
+    entry->refs++;
+    entry->shared.release = release_shared_body;
+    return pamc_owned_shared(&entry->shared);
 }
 
 static size_t encoded_bytes(const edge_entry *entry)
@@ -820,8 +834,7 @@ bool edge_cache_render(edge_cache *cache, const edge_entry *entry, const char *l
         views[count++] = (pamc_header_view) {"vary", 4, "Accept-Encoding", 15};
     }
     uint64_t age = now > entry->stored_at ? (now - entry->stored_at) / 1000u : 0;
-    int age_length = snprintf(cache->age, sizeof cache->age, "%llu", (unsigned long long) age);
-    views[count++] = (pamc_header_view) {"age", 3, cache->age, (size_t) age_length};
+    views[count++] = (pamc_header_view) {"age", 3, cache->age, pamc_decimal_u64(cache->age, age)};
     if (cache->config->status_header) {
         views[count++] = (pamc_header_view) {"x-pam-cache", 11, label, strlen(label)};
     }

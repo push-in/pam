@@ -648,6 +648,47 @@ static void test_store_basics(void)
     free_config(&config);
 }
 
+static void test_shared_bodies(void)
+{
+    edge_cache_config config;
+    base_config(&config);
+    edge_key key = {0};
+    test_headers h;
+    edge_rendered rendered;
+    uint64_t now = 1000;
+
+    current = "a_shared_body_outlives_its_entry";
+    edge_cache *cache = edge_cache_new(&config);
+    key_for(cache, "GET", "http", "example.com", "/page", NULL, &empty_headers, &key);
+    edge_entry *entry = store(cache, &key, &empty_headers, headers_of(&h, "cache-control", "s-maxage=60", NULL),
+                              "shared bytes", now);
+    CHECK(entry != NULL && edge_cache_render(cache, entry, "HIT", &empty_headers, now, &rendered));
+    char *first = edge_entry_share(entry);
+    char *second = edge_entry_share(entry);
+    CHECK(((uintptr_t) first & 1u) != 0 && first == second);
+    /* the transports send the entry's own bytes, not a copy */
+    size_t stored_length = 0;
+    CHECK(rendered.body == edge_entry_body(entry, &stored_length) && rendered.body_length == 12 && stored_length == 12);
+    const char *body = rendered.body;
+    /* purged and the cache gone while two responses still send the body */
+    edge_purge all = {.kind = EDGE_PURGE_ALL};
+    CHECK(edge_cache_purge(cache, &all, 1) == 1);
+    CHECK(hit_body(cache, &key, &empty_headers, now) == NULL);
+    edge_cache_free(cache);
+    CHECK(memcmp(body, "shared bytes", 12) == 0);
+    pamc_owned_free(first);
+    CHECK(memcmp(body, "shared bytes", 12) == 0);
+    pamc_owned_free(second); /* the last reference frees the entry (ASan / LSan check both ways) */
+    edge_buf_free(&key.storage);
+
+    current = "owned_free_frees_a_plain_block";
+    char *plain = malloc(8);
+    CHECK(plain != NULL && ((uintptr_t) plain & 1u) == 0);
+    pamc_owned_free(plain); /* LSan: freed */
+    pamc_owned_free(NULL);
+    free_config(&config);
+}
+
 static void test_purges_and_lru(void)
 {
     edge_cache_config config;
@@ -2019,6 +2060,7 @@ int main(void)
     test_purges_and_tags();
     test_store_basics();
     test_purges_and_lru();
+    test_shared_bodies();
     test_encoded_responses();
     test_invalidation_log();
     test_model();
