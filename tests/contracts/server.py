@@ -117,6 +117,41 @@ def json_keeps_a_status_set_before_it_unless_given_one(context):
 
 
 @test
+def runtime_log_lines_carry_the_request_id_and_traceparent(context):
+    # Telemetry::log() inside a request writes the request's PAM_REQUEST_ID and
+    # PAM_TRACEPARENT, for each request of the worker, with or without a
+    # client X-Request-Id and traceparent.
+    server = ServerProcess(context)
+    parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    for probe, extra in (("first", ""), ("client-id", "X-Request-Id: client-label-7\r\n"),
+                         ("traced", "traceparent: %s\r\n" % parent), ("last", "")):
+        response = server.http_request(
+            "GET /telemetry-log?probe=%s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n" % (probe, extra)
+        )
+        ensure(response.startswith(b"HTTP/1.1 200 OK"), "%s: %s" % (probe, short(response)))
+        body = response_json(response)
+        ensure(isinstance(body.get("requestId"), str) and body["requestId"] != "", "%s: requestId %r" % (probe, body))
+        ensure(isinstance(body.get("traceparent"), str) and body["traceparent"].startswith("00-"),
+               "%s: traceparent %r" % (probe, body))
+        if probe == "client-id":
+            eq(body["requestId"], "client-label-7", "client X-Request-Id")
+        if probe == "traced":
+            ensure(body["traceparent"].split("-")[1] == parent.split("-")[1], "trace id kept: %r" % body)
+        record = None
+        for _ in range(50):
+            for line in server.proc.log_tail(1 << 20).splitlines():
+                start = line.find("{")
+                if start >= 0 and ("pam-test: telemetry %s" % probe) in line:
+                    record = json.loads(line[start:])
+            if record is not None:
+                break
+            time.sleep(0.05)
+        ensure(record is not None, "%s: no log line in %s" % (probe, server.proc.log_tail()))
+        eq(record.get("requestId"), body["requestId"], "%s: requestId of the log line" % probe)
+        eq(record.get("traceparent"), body["traceparent"], "%s: traceparent of the log line" % probe)
+
+
+@test
 def underscore_header_names_never_reach_server_variables(context):
     # x-forwarded_for would become HTTP_X_FORWARDED_FOR too and overwrite the
     # value the proxy set (audit M13). Names outside the fixed cache list
