@@ -197,6 +197,22 @@ with connect() as sock:
 wait_log([f"body p1 {hashlib.sha1(first).hexdigest()}", f"body p2 {hashlib.sha1(second).hexdigest()}"])
 expect(suspends() == 0, "pipelined /body: no suspension")
 
+# 4b. A pipelined request after the one that finishes early: the server
+#     batches the answers to pipelined requests into one write, but the
+#     answer fastcgi_finish_request() hands over leaves during the call,
+#     before the handler's 2 s of work and before the next request is served.
+with connect() as sock:
+    started = time.monotonic()
+    sock.sendall(request(sock, "GET", "/basic?ms=2000&tag=pp1") + request(sock, "GET", "/response-object"))
+    status, _, body, rest = read_response(sock)
+    answered = time.monotonic() - started
+    expect(status == 201 and body == b"ok", f"pipelined /basic: {status} {body!r}")
+    expect(answered < 0.5, f"pipelined /basic answered after {answered:.3f}s, before 2 s of work ended")
+    status, _, body, _ = read_response(sock, rest)
+    expect(status == 202 and body == b'{"answer":42}', f"pipelined /response-object: {status} {body!r}")
+    print(f"pipelined basic: answered in {answered * 1000:.1f} ms")
+wait_log(["basic pp1 first=true second=false"])
+
 # 5. A streamed multipart upload: the file stays until the handler ends.
 content = os.urandom(70000)
 boundary = "pamfinish1465"

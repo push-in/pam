@@ -791,6 +791,17 @@ static pamc_upload *responder_take_upload(void *transport)
     return upload;
 }
 
+/* fastcgi_finish_request(): the handler goes on with PHP on the parse loop's
+ * stack, so an answer cork_response() kept back would wait for the handler's
+ * work. Write it now, with the corked answers before it. */
+static void responder_flush(void *transport)
+{
+    connection *c = transport;
+    if (c->cork_length > 0) {
+        connection_flush(c);
+    }
+}
+
 static int responder_watchdog_socket(void *transport, int *http_minor)
 {
     connection *c = transport;
@@ -809,6 +820,7 @@ static const pamc_responder responder = {
     .fail = responder_fail,
     .watchdog_socket = responder_watchdog_socket,
     .take_upload = responder_take_upload,
+    .flush = responder_flush,
 };
 
 /* ---- writing ---- */
