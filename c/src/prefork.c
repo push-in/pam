@@ -355,6 +355,19 @@ static void cluster_request_finished(void)
     if (++served_requests < max_requests) {
         return;
     }
+    pamc_cluster_request_replacement();
+}
+
+/*
+ * Asks the master for a replacement, once: this worker serves on (or hands
+ * its connections to siblings) until the replacement is ready, and the
+ * master's SIGTERM then drains it. Without a master it drains itself.
+ */
+void pamc_cluster_request_replacement(void)
+{
+    if (recycle_requested) {
+        return;
+    }
     recycle_requested = true;
     if (master_channel >= 0) {
         pamc_worker_message message = {.type = PAMC_W_RECYCLE};
