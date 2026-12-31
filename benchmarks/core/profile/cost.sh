@@ -4,13 +4,15 @@
 #   benchmarks/core/profile/cost.sh ir <server> <route> [pipeline]
 #   benchmarks/core/profile/cost.sh syscalls <server> <route> [pipeline]
 #
-# `ir` runs the server under callgrind, `syscalls` under strace -f -c. Each loads
+# `ir` runs the server under callgrind, `syscalls` under strace -f -c, on one CPU
+# (COST_CPU). Each loads
 # it twice (wrk -t1 -c8, SHORT and LONG seconds) and prints the difference over
 # the difference in requests: the cost of a request without the boot. Neither
 # count depends on the load of the machine. `ir` is user-space instructions only
 # (the kernel's share is in `syscalls`), grouped into PHP, PAM's core, libc and
 # the rest by cgself.py. Run benchmarks/core/run.sh once first: it builds the Rust
-# servers and the 16 KiB file.
+# servers and the 16 KiB file (and, with SCHEME=https, the certificate: then the
+# requests go over TLS 1.3 keep-alive connections).
 # shellcheck source-path=SCRIPTDIR
 set -uo pipefail
 PROFILE=$(cd "$(dirname "$0")" && pwd)
@@ -24,11 +26,20 @@ SHORT=${SHORT:-3}
 LONG=${LONG:-12}
 PORT=${PORT:-18697}
 PYTHON=${PYTHON:-python3}
+# the one CPU of the server: one worker on one CPU, so no server adds threads
+# for CPUs it would not have in run.sh (PAM's TLS offload threads, Go's Ps)
+COST_CPU=${COST_CPU:-0}
+# shellcheck source=../lib/servers.sh
+. "$CORE/lib/servers.sh"
 # shellcheck source=start.sh
 . "$PROFILE/start.sh"
 
 [ $# -ge 3 ] || { echo "usage: $0 <ir|syscalls> <server> <route> [pipeline]" >&2; exit 2; }
 mode=$1 server=$2 ROUTE=$3 pipeline=${4:-1}
+if [ "$SCHEME" = https ]; then
+    tls_server "$server" || { echo "$server has no https listener" >&2; exit 2; }
+    [ -s "$TLS_DIR/cert.pem" ] || { echo "no certificate in $TLS_DIR: run SCHEME=https benchmarks/core/run.sh first" >&2; exit 2; }
+fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -37,8 +48,8 @@ one() {
     local seconds=$1 run="$WORK/$1" report n
     mkdir -p "$run/logs"
     case $mode in
-        ir) WRAP=("$VALGRIND_BIN" --tool=callgrind --trace-children=yes --callgrind-out-file="$run/cg.%p") ;;
-        syscalls) WRAP=(strace -f -c -o "$run/strace.txt") ;;
+        ir) WRAP=(taskset -c "$COST_CPU" "$VALGRIND_BIN" --tool=callgrind --trace-children=yes --callgrind-out-file="$run/cg.%p") ;;
+        syscalls) WRAP=(taskset -c "$COST_CPU" strace -f -c -o "$run/strace.txt") ;;
         *) echo "unknown mode $mode" >&2; exit 2 ;;
     esac
     local mark=""

@@ -8,7 +8,11 @@
 # - report.php takes the median p99 of the rounds that have one, and prints "-"
 #   when none has (empty fields, and the 0.000 of CSVs recorded before);
 # - the per-request scripts of cost.sh refuse a long run that did not serve more
-#   requests than the short one.
+#   requests than the short one;
+# - lib/cpu.sh counts the CPUs of a taskset list, the seconds of a duration,
+#   the CPU time of a process tree, and the server CPU per request;
+# - report.php reads a CSV with the server CPU columns of run.sh.
+# shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 
 CORE=$(cd "$(dirname "$0")/.." && pwd)
@@ -74,6 +78,52 @@ fi
 if "$PYTHON" -I "$CORE/profile/cgself.py" --per 0 /dev/null /dev/null >/dev/null 2>&1; then
     fail "cgself.py accepted 0 more requests"
 fi
+
+# shellcheck source=../lib/cpu.sh
+. "$CORE/lib/cpu.sh"
+tree() { echo "$1"; } # one process, no children
+for case in "0-3 4" "0 1" "0-3,8 5" "0,2,4-5 4"; do
+    read -r list want <<<"$case"
+    [ "$(cpu_count "$list")" = "$want" ] || fail "cpu_count $list: $(cpu_count "$list"), not $want"
+done
+[ "$(seconds_of 15s)" = 15 ] && [ "$(seconds_of 2m)" = 120 ] && [ "$(seconds_of 7)" = 7 ] \
+    || fail "seconds_of: $(seconds_of 15s) $(seconds_of 2m) $(seconds_of 7)"
+# 300 ticks (3 s at 100 Hz) for 1,000 req/s over 10 s on 4 CPUs: 300 µs a request, 7.5% busy
+out=$(CLK_TCK=100 server_cpu 300 1000 10 4)
+[ "$out" = "300.0 0.07" ] || [ "$out" = "300.0 0.08" ] || fail "server_cpu: '$out'"
+[ "$(server_cpu 300 0 10 4 | cut -d' ' -f1)" = "0.0" ] || fail "server_cpu without requests: $(server_cpu 300 0 10 4)"
+# a process whose name has ")" and spaces, busy for 1.5 s of wall time (in user
+# space and, with the redirection's open and close, in the kernel), then asleep
+cp "$(command -v bash)" "$work/x) 1 2 (y"
+# (the ":" keeps bash, and its name, from exec-ing sleep)
+# shellcheck disable=SC2016 # the child's variables
+"$work/x) 1 2 (y" -c 'end=$((${EPOCHREALTIME/./} + 1500000)); while [ ${EPOCHREALTIME/./} -lt $end ]; do : </dev/null; done; sleep 5; :' &
+busy=$!
+sleep 2
+ticks=$(cpu_ticks "$busy")
+# the same count read by Python, which splits the name off at the last ")",
+# and the stime part of it
+read -r want stime < <("$PYTHON" -I -c 'import glob, sys
+f = [open(t).read().rpartition(")")[2].split() for t in glob.glob("/proc/%s/task/*/stat" % sys.argv[1])]
+print(sum(int(x[11]) + int(x[12]) for x in f), sum(int(x[12]) for x in f))' "$busy")
+kill "$busy"
+wait "$busy" 2>/dev/null || true
+[ "$ticks" = "$want" ] || fail "cpu_ticks of a process with ')' in its name: $ticks ticks, /proc says $want"
+# (so that a count without stime cannot pass)
+[ "$stime" -gt 0 ] || fail "the busy process spent no system time ($want ticks): the stime half of cpu_ticks is untested"
+# (at least half of it on a busy machine, never more than the 2 s waited)
+[ "$ticks" -ge $((CLK_TCK * 3 / 4)) ] && [ "$ticks" -le $((CLK_TCK * 2)) ] || fail "cpu_ticks of a process busy 1.5 s: $ticks ticks at $CLK_TCK Hz"
+
+{
+    echo "$header,server_cpu_us,server_busy"
+    echo '1,hs-new,pam,"handshake",4000.00,,,0,0,30.0,25.0,1,1,250.0,0.98'
+    echo '1,hs-new,nginx,"handshake",3000.00,,,0,0,15.0,12.0,1,1,333.3,0.99'
+} >"$work/cpu.csv"
+report=$(MAX_LOAD=999 "$PHP_BIN" "$CORE/../matrix/report.php" "$work/cpu.csv")
+# shellcheck disable=SC2016
+row=$(grep -F '`handshake`' <<<"$report" || true)
+# shellcheck disable=SC2016
+[ "$row" = '| `handshake` | 4,000 | - | 3,000 | - | 1.33× |' ] || fail "report.php with the CPU columns: '$row'"
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures failure(s)" >&2
