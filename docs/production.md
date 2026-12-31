@@ -162,8 +162,11 @@ menor número de conexões: quando um worker aceita uma conexão com 2 ou mais
 conexões acima do irmão menos carregado, ele repassa o socket para esse irmão
 (`SCM_RIGHTS`, uma vez por conexão, nunca por requisição). Isso corrige o
 desequilíbrio do hash do `SO_REUSEPORT` com clientes keep-alive, que é o que
-define o p99. O canal de repasse fica no diretório de runtime privado (0700) do
-master.
+define o p99. As conexões que viraram WebSocket contam nesse número (um worker
+com milhares de clientes WebSocket não está ocioso), mas não contam no
+`maxConnections` nem seguram o dreno: o WebSocket tem o limite próprio
+(`websocketMaxConnections`). O canal de repasse fica no diretório de runtime
+privado (0700) do master.
 
 - `PAM_PREFORK=0` volta a iniciar cada worker com `exec`, cada um com o próprio
   OPcache.

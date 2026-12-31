@@ -23,7 +23,11 @@ from wsclient import *  # noqa: E402,F403
 
 WORKERS = 2
 SOCKETS_PER_WORKER = 2
-ATTEMPTS = 16
+# On Linux each new connection reaches the free worker with a chance of one in
+# two (the SO_REUSEPORT hash; `pam server.php` does not balance its workers).
+# Two hits in 16 attempts missed about once in 2,000 runs; in 64 the miss is
+# below one in 10^16. Attempts stop as soon as a worker has its sockets.
+ATTEMPTS = 64
 HOLD_MS = 400
 
 

@@ -1,0 +1,5 @@
+GET /
+status 200
+body ok
+
+SCRIPT test.py
