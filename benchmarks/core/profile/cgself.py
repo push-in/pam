@@ -67,6 +67,8 @@ if sys.argv[1] == '--pick':
 # diff mode: cgself.py --per <requests> <short.out> <long.out>: marginal Ir per request
 if sys.argv[1] == '--per':
     n = int(sys.argv[2])
+    if n <= 0:
+        sys.exit(f'cgself.py: {n} more requests in the long run than in the short one: no marginal cost')
     (ga, fa), (gb, fb) = profile(sys.argv[3]), profile(sys.argv[4])
     groups = {k: (gb[k] - ga[k]) / n for k in set(ga) | set(gb)}
     fns = {k: (fb[k] - fa[k]) / n for k in set(fa) | set(fb)}

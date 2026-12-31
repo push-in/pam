@@ -54,9 +54,18 @@ one() {
     echo "$n $report"
 }
 
+[ "$LONG" -gt "$SHORT" ] || { echo "LONG ($LONG) must be more seconds than SHORT ($SHORT)" >&2; exit 2; }
 read -r n1 r1 < <(one "$SHORT")
 read -r n2 r2 < <(one "$LONG")
 echo "$server $ROUTE pipeline $pipeline: $n1 and $n2 requests"
+# The difference is the cost of a request only if the long run served about
+# LONG/SHORT times the requests of the short one. When it served less than
+# half that (a loaded machine slowed one of them), the marginal is noise, or
+# negative: refuse it rather than print it.
+if [ "${n1:-0}" -le 0 ] || [ "${n2:-0}" -le 0 ] || [ $((n2 * SHORT * 2)) -lt $((n1 * LONG)) ]; then
+    echo "not a result: the ${LONG} s run served $n2 requests and the ${SHORT} s run $n1; expected about $((LONG / SHORT))× as many. Run again on a quieter machine." >&2
+    exit 1
+fi
 if [ "$mode" = ir ]; then
     "$PYTHON" -I "$PROFILE/cgself.py" --per $((n2 - n1)) "$r1" "$r2" 25
 else

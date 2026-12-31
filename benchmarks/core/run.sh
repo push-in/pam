@@ -172,15 +172,7 @@ measure() {
     [ "$connections" -lt "$threads" ] && threads=$connections
     out=$(PIPELINE=$pipeline taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$threads" -c"$connections" -d"$duration" --latency \
         -s "$CORE/conf/pipeline.lua" "http://127.0.0.1:$port$route" 2>&1) || { echo "wrk failed: $out" >&2; return 1; }
-    awk '
-        function ms(v) { if (v ~ /us$/) return v / 1000; if (v ~ /ms$/) return v + 0; if (v ~ /s$/) return v * 1000; return v }
-        /^Requests\/sec:/ { rps = $2 }
-        /^ +50%/ { p50 = ms($2) }
-        /^ +99%/ { p99 = ms($2) }
-        /Socket errors:/ { gsub(/,/, ""); errors = $4 + $6 + $8 + $10 }
-        /Non-2xx or 3xx responses:/ { non2xx = $5 }
-        END { printf "%s %.3f %.3f %d %d\n", rps, p50, p99, errors, non2xx }
-    ' <<<"$out"
+    awk -f "$CORE/conf/wrk.awk" <<<"$out"
 }
 
 mkdir -p "$RESULTS"
@@ -252,9 +244,12 @@ for round in $(seq 1 "$ROUNDS"); do
                     start_load=$(load1)
                     read -r rps p50 p99 errors non2xx < <(measure "$port" "$route" "$connections" "$pipeline" "$DURATION")
                     end_load=$(load1)
+                    # an empty CSV field when wrk gave no percentile (measure)
+                    [ "$p50" = - ] && p50=""
+                    [ "$p99" = - ] && p99=""
                     read -r pss anon < <(memory_mib "${PIDS[$server]}")
                     echo "$round,$set_name,$server,\"$route\",$rps,$p50,$p99,$errors,$non2xx,$pss,$anon,$start_load,$end_load" >>"$csv"
-                    note "round $round $set_name $server $route: $rps req/s, p99 $p99 ms, load $start_load-$end_load"
+                    note "round $round $set_name $server $route: $rps req/s, p99 ${p99:-none} ms, load $start_load-$end_load"
                 done
             done
         done

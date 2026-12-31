@@ -88,7 +88,12 @@ foreach ($cells as $framework => $routes) {
             $rounds = $byServer[$server] ?? [];
             $rps[$server] = median(array_map(static fn (array $r): float => (float) $r['rps'], $rounds));
             $line[] = $rounds === [] ? '-' : number_format($rps[$server], 0, '.', ',');
-            $line[] = $rounds === [] ? '-' : number_format(median(array_map(static fn (array $r): float => (float) $r['p99_ms'], $rounds)), 2);
+            // a round without a percentile (empty, or the 0 of an older CSV) is left out of the median
+            $p99 = array_values(array_filter(
+                array_map(static fn (array $r): float => (float) $r['p99_ms'], $rounds),
+                static fn (float $ms): bool => $ms > 0,
+            ));
+            $line[] = $p99 === [] ? '-' : number_format(median($p99), 2);
         }
         foreach ($pams as $pam) {
             foreach ($others as $other) {

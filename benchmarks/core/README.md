@@ -93,6 +93,12 @@ each other server.
 
 With pipelining, wrk measures the latency of a batch of 16 requests, not of
 each one; the p99 of the `-p16` tables is not comparable with the others.
+wrk 4.1 is also not a reliable source of percentiles there: it sometimes
+prints `99%  0.00us` (in one run, next to a p50 of 344 ms). `run.sh` records
+no percentile then (an empty `p50_ms`/`p99_ms`), and `report.php` takes the
+median of the rounds that have one, or prints `-`. Read the `-p16` p99 as an
+indication only; a latency verdict needs a generator that measures every
+request.
 
 ## Results
 
@@ -101,8 +107,14 @@ each one; the p99 of the `-p16` tables is not comparable with the others.
 machine's 1-minute load was 19.9 to 40.2 throughout, so every measurement is
 above `MAX_LOAD` and the run does not count as a result: it checks the harness
 end to end (`MAX_LOAD=999 php ../matrix/report.php <csv>` prints it anyway).
+Its 22 percentiles of `0.000` (all in `-p16` sets) are wrk's missing ones, not
+measurements, and are empty in the CSV.
 The instruction and system call counts of "Cost of a request" do not depend
 on the load.
+
+`tests/results_test.sh` checks what the harness records and reports (no
+server needed): the missing percentiles, the medians, and the refusals of
+`cost.sh`.
 
 ## Cost of a request
 
@@ -116,7 +128,10 @@ benchmarks/core/profile/cost.sh syscalls nginx /plaintext 16   # system calls (s
 
 Each mode loads the server twice (`wrk -t1 -c8`, `SHORT` and `LONG` seconds,
 3 and 12 by default) and divides the difference by the difference in requests,
-so the boot does not count. `ir` groups the instructions into PHP, PAM's core,
+so the boot does not count. When the long run did not serve at least half
+of `LONG/SHORT` times the requests of the short one (a loaded machine slowed
+one of them), the difference is not the cost of a request: `cost.sh` says so
+and exits with 1 instead of printing it. `ir` groups the instructions into PHP, PAM's core,
 libc and the rest (`profile/cgself.py`) and lists the functions that cost the
 most. It needs valgrind (`VALGRIND_BIN`) and strace, and a `run.sh` run before
 it, which builds the Rust servers and the 16 KiB file.
