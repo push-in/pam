@@ -119,12 +119,19 @@ stop_tree() {
     # shellcheck disable=SC2086
     kill -KILL $pids 2>/dev/null || true
     # spawn() made $pid a session: a process forked while the signals went out
-    # (PHP-FPM's master replacing a worker) is still in it, even reparented to init
-    for _ in $(seq 1 50); do
+    # (PHP-FPM's master replacing a worker, slower under valgrind) is still in it,
+    # even reparented to init. Done when the session stays empty for 1 s.
+    local empty=0
+    for _ in $(seq 1 100); do
         pids=$(session "$pid")
-        [ -n "$pids" ] || break
-        # shellcheck disable=SC2086
-        kill -KILL $pids 2>/dev/null || true
+        if [ -z "$pids" ]; then
+            empty=$((empty + 1))
+            [ "$empty" -ge 10 ] && break
+        else
+            empty=0
+            # shellcheck disable=SC2086
+            kill -KILL $pids 2>/dev/null || true
+        fi
         sleep 0.1
     done
     wait "$pid" 2>/dev/null || true

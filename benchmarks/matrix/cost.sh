@@ -149,7 +149,12 @@ boot() {
             || { [ "$1" = rss ] && cp "$WORK/session.err" "$WORK/na./session"; }
     fi
 }
-halt() { stop_tree "$SERVER"; SERVER=""; }
+halt() {
+    stop_tree "$SERVER"
+    # a process left over would keep running (under valgrind, for hours)
+    [ -z "$(session "$SERVER")" ] || die "a process of $server outlived its stop: $(session "$SERVER" | tr '\n' ' ')"
+    SERVER=""
+}
 # user + system CPU time of the server's process tree so far, in clock ticks
 cpu_ticks() {
     local pid
