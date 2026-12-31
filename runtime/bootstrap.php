@@ -1457,10 +1457,19 @@ namespace Pam\Internal {
                 if ($currentFiber === null) {
                     throw new \LogicException('The HTTP dispatcher must execute inside a Fiber.');
                 }
-                \Pam\Async\FiberContext::setMany([
+                $values = [
                     'pam.request_id' => $requestId,
                     'pam.native_root_fiber_id' => spl_object_id($currentFiber),
-                ]);
+                ];
+                \Pam\Async\FiberContext::setMany($server === null
+                    ? $values
+                    // Telemetry::beginRequest() in the same context write;
+                    // populateSuperglobals() activates the trace.
+                    : \Pam\Observability\Telemetry::requestContext(
+                        (string) ($server['PAM_REQUEST_ID'] ?? ''),
+                        (string) ($server['PAM_TRACEPARENT'] ?? ''),
+                        $values,
+                    ));
                 return self::executeHttp($method, $target, $headers, $body, $context, $server, $requestId);
             });
             $dispatch = new PendingHttpDispatch($requestId, $fiber);
@@ -1777,40 +1786,37 @@ namespace Pam\Internal {
                         break;
                     }
                 }
-                self::unmarkNativeHeadersSent();
-                if (session_status() === PHP_SESSION_ACTIVE) {
-                    session_write_close();
+                try {
+                    // As under FPM, the objects the request leaves behind are
+                    // destroyed while its superglobals and session are still
+                    // there, and before the session is written.
+                    unset($request, $response, $handler, $result, $psrResponse, $requestScope);
+                    // In the request's Fiber, with its logging context: a
+                    // save handler that waits on async I/O suspends this
+                    // request instead of blocking the worker. The rest of the
+                    // environment is cleared once, by advanceHttpDispatch()
+                    // when the dispatch ends, which also writes a session
+                    // still open here (a destructor threw).
+                    if (session_status() === PHP_SESSION_ACTIVE) {
+                        session_write_close();
+                    }
+                } finally {
+                    \Pam\Observability\Telemetry::endRequestBeforeContextClear();
+                    if (isset($profileRequestId)) {
+                        \Pam\Diagnostics\Profiler::finish($profileRequestId);
+                    }
+                    if (\Pam\Diagnostics\Channel::enabled()) {
+                        \Pam\Diagnostics\Channel::publish(
+                            \Pam\Diagnostics\EventKind::RequestEnd,
+                            ['requestId' => $profileRequestId ?? null],
+                        );
+                    }
+                    \Pam\Async\Scheduler::reset();
+                    \Pam\Async\FiberContext::clear();
+                    foreach ($temporaryUploads as $temporaryUpload) {
+                        @unlink($temporaryUpload);
+                    }
                 }
-                session_id('');
-                self::replaceSid('');
-                // The native dispatch boundary resets the SAPI header bag and
-                // response code immediately before every logical request.
-                $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
-                // Undefined, as PHP leaves it until session_start(): code
-                // that tests isset($_SESSION) (CodeIgniter 4 stores the
-                // previous URL in the session then) must not see a session
-                // in every request after the first one. Emptied first, so
-                // a reference to it kept across requests (&$_SESSION) does
-                // not keep this client's session data.
-                $_SESSION = [];
-                unset($GLOBALS['_SESSION']);
-                $_ENV = self::$workerEnv ?? $_ENV;
-                \Pam\Observability\Telemetry::endRequestBeforeContextClear();
-                if (isset($profileRequestId)) {
-                    \Pam\Diagnostics\Profiler::finish($profileRequestId);
-                }
-                if (\Pam\Diagnostics\Channel::enabled()) {
-                    \Pam\Diagnostics\Channel::publish(
-                        \Pam\Diagnostics\EventKind::RequestEnd,
-                        ['requestId' => $profileRequestId ?? null],
-                    );
-                }
-                \Pam\Async\Scheduler::reset();
-                \Pam\Async\FiberContext::clear();
-                foreach ($temporaryUploads as $temporaryUpload) {
-                    @unlink($temporaryUpload);
-                }
-                unset($request, $response, $handler, $result, $psrResponse, $requestScope);
             }
 
             return $serialized;
@@ -2975,10 +2981,8 @@ namespace Pam\Internal {
                 // Built by the extension with the same keys and order as below.
                 $_SERVER = $server;
                 $_SERVER['APP_RUNTIME_MODE'] = self::runtimeMode();
-                \Pam\Observability\Telemetry::beginRequest(
-                    (string) $server['PAM_REQUEST_ID'],
-                    (string) $server['PAM_TRACEPARENT'],
-                );
+                // The Fiber context already has the request ID and traceparent.
+                \Pam\Observability\Telemetry::activateRequestTrace((string) ($server['PAM_TRACEPARENT'] ?? ''));
                 return;
             }
             $_SERVER = [

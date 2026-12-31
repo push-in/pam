@@ -20,10 +20,35 @@ namespace Pam\Observability {
 
         public static function beginRequest(string $requestId, string $traceparent): void
         {
-            \Pam\Async\FiberContext::setMany([
-                self::REQUEST_ID => $requestId,
-                self::TRACEPARENT => $traceparent,
-            ]);
+            \Pam\Async\FiberContext::setMany(self::requestContext($requestId, $traceparent));
+            self::activateRequestTrace($traceparent);
+        }
+
+        /**
+         * $values with the Fiber context values beginRequest() sets, for a
+         * dispatcher that sets them together with its own: one context write
+         * per request.
+         *
+         * @internal
+         * @param array<string, mixed> $values
+         * @return array<string, mixed>
+         */
+        public static function requestContext(string $requestId, string $traceparent, array $values = []): array
+        {
+            $values[self::REQUEST_ID] = $requestId;
+            $values[self::TRACEPARENT] = $traceparent;
+            return $values;
+        }
+
+        /**
+         * The rest of beginRequest(), after requestContext() is in the Fiber
+         * context: activates the request's trace when OpenTelemetry is
+         * installed.
+         *
+         * @internal
+         */
+        public static function activateRequestTrace(string $traceparent): void
+        {
             self::$openTelemetryAvailable ??= class_exists(
                 \OpenTelemetry\API\Trace\Propagation\TraceContextPropagator::class,
             );
