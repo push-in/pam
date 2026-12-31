@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "decimal.h"
 #include "edge.h"
 
 #define ENTRY_OVERHEAD_BYTES 512
@@ -820,8 +821,8 @@ bool edge_cache_render(edge_cache *cache, const edge_entry *entry, const char *l
         views[count++] = (pamc_header_view) {"vary", 4, "Accept-Encoding", 15};
     }
     uint64_t age = now > entry->stored_at ? (now - entry->stored_at) / 1000u : 0;
-    int age_length = snprintf(cache->age, sizeof cache->age, "%llu", (unsigned long long) age);
-    views[count++] = (pamc_header_view) {"age", 3, cache->age, (size_t) age_length};
+    size_t age_length = pamc_decimal_u64(cache->age, age);
+    views[count++] = (pamc_header_view) {"age", 3, cache->age, age_length};
     if (cache->config->status_header) {
         views[count++] = (pamc_header_view) {"x-pam-cache", 11, label, strlen(label)};
     }

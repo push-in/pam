@@ -40,6 +40,20 @@ static void check_i64(int64_t v)
     CHECK(length == sizeof out || out[length] == '#');
 }
 
+static void check_milli(uint64_t micros)
+{
+    char expected[48];
+    char out[PAMC_DECIMAL_MAX + 5];
+    int expected_length = snprintf(expected, sizeof expected, "%.3f", (double) micros / 1000.0);
+    memset(out, '#', sizeof out);
+    size_t length = pamc_decimal_milli(out, micros);
+    if (length != (size_t) expected_length || memcmp(out, expected, length) != 0) {
+        fprintf(stderr, "milli %" PRIu64 ": %.*s, printf %s\n", micros, (int) length, out, expected);
+        exit(1);
+    }
+    CHECK(length == sizeof out || out[length] == '#');
+}
+
 /* xorshift64*: reproducible values spread over every digit count */
 static uint64_t next_random(uint64_t *state)
 {
@@ -80,6 +94,15 @@ int main(void)
         check_u64(v);
         check_i64((int64_t) v);
     }
+    /* Server-Timing durations: every value up to 2 s, then spread up to 2^40 */
+    for (uint64_t micros = 0; micros <= 2000000; micros++) {
+        check_milli(micros);
+    }
+    for (int i = 0; i < 1000000; i++) {
+        check_milli(next_random(&state) >> (24 + next_random(&state) % 40));
+    }
+    check_milli((1ULL << 40) - 1);
+    CHECK(pamc_decimal_milli((char[PAMC_DECIMAL_MAX + 4]) {0}, UINT64_MAX) == 21); /* 18446744073709551.615 */
     puts("decimal_test: ok");
     return 0;
 }

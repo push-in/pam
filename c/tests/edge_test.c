@@ -227,6 +227,21 @@ static void test_policy_requests(void)
     CHECK(key_for(cache, "GET", "http", "Example.com", "/page", NULL, &empty_headers, &key) == EDGE_BYPASS_DISABLED);
     config.requests.header_driven = true;
 
+    current = "key_bytes_are_length_prefixed_fields";
+    /* the exact bytes: persisted keys and invalidation hashes depend on them */
+    {
+        static const char expected[] = "5:https11:example.com12:/a/long/path3:a=117:x-forwarded-proto5:https";
+        CHECK(key_for(cache, "GET", "https", "Example.COM", "/a/long/path", "a=1",
+                      headers_of(&h, "x-forwarded-proto", "https", NULL), &key)
+              == EDGE_KEY_OK);
+        if (key.primary_length != sizeof expected - 1 || memcmp(edge_key_primary(&key), expected, sizeof expected - 1) != 0) {
+            fprintf(stderr, "key: %.*s\n", (int) key.primary_length, edge_key_primary(&key));
+        }
+        CHECK(key.primary_length == sizeof expected - 1);
+        CHECK(memcmp(edge_key_primary(&key), expected, sizeof expected - 1) == 0);
+        CHECK(key.hash == edge_hash(expected, sizeof expected - 1));
+    }
+
     current = "keys_separate_hosts_schemes_queries_and_forwarded_headers";
     edge_key base = {0}, other = {0};
     CHECK(key_for(cache, "GET", "http", "Example.com", "/page", "a=1&b=2", &empty_headers, &base) == EDGE_KEY_OK);

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "decimal.h"
 #include "edge.h"
 
 /* Request headers that change what a framework renders without being part of
@@ -26,9 +27,19 @@ static inline char lower(char c)
     return c >= 'A' && c <= 'Z' ? (char) (c + 32) : c;
 }
 
+/* "<length>:" before a key field, without printf (the key is built on every
+ * cacheable request; four printf calls were half its cost) */
+static void push_length(edge_buf *key, size_t length)
+{
+    char text[PAMC_DECIMAL_MAX + 1];
+    size_t n = pamc_decimal_u64(text, length);
+    text[n++] = ':';
+    edge_buf_put(key, text, n);
+}
+
 static void push_field(edge_buf *key, const char *field, size_t length)
 {
-    edge_buf_printf(key, "%zu:", length);
+    push_length(key, length);
     edge_buf_put(key, field, length);
 }
 
@@ -237,7 +248,7 @@ edge_bypass edge_request_key(const edge_request_rules *rules, const char *method
     for (int field = 0; field < 3 && !b->failed; field++) {
         size_t offset = field == 0 ? key->host_offset : field == 1 ? key->path_offset : key->query_offset;
         size_t length = field == 0 ? key->host_length : field == 1 ? key->path_length : key->query_length;
-        edge_buf_printf(b, "%zu:", length);
+        push_length(b, length);
         if (edge_buf_reserve(b, length)) {
             memcpy(b->data + b->length, b->data + offset, length);
             b->length += length;

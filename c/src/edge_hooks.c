@@ -19,6 +19,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "decimal.h"
 #include "edge.h"
 #include "hooks.h"
 #include "jsondom.h"
@@ -1134,13 +1135,18 @@ static const pamc_response_head *edge_response_head(const pamc_request_input *in
             out_views[count++] = (pamc_header_view) {"x-pam-cache", 11, label, strlen(label)};
         }
         if (telemetry) {
-            snprintf(out_request_id, sizeof out_request_id, "%s", in->request_id);
-            out_views[count++] = (pamc_header_view) {"x-request-id", 12, out_request_id, strlen(out_request_id)};
+            /* no printf on the per-request path (it was a tenth of an edge cache hit) */
+            size_t id_length = strnlen(in->request_id, sizeof out_request_id - 1);
+            memcpy(out_request_id, in->request_id, id_length);
+            out_request_id[id_length] = '\0';
+            out_views[count++] = (pamc_header_view) {"x-request-id", 12, out_request_id, id_length};
             if (in->traceparent[0] != '\0') {
                 out_views[count++] = (pamc_header_view) {"traceparent", 11, in->traceparent, strlen(in->traceparent)};
             }
-            int n = snprintf(out_server_timing, sizeof out_server_timing, "pam;dur=%.3f", (double) duration_us / 1000.0);
-            out_views[count++] = (pamc_header_view) {"server-timing", 13, out_server_timing, (size_t) n};
+            /* "pam;dur=%.3f" of the milliseconds */
+            memcpy(out_server_timing, "pam;dur=", 8);
+            size_t timing_length = 8 + pamc_decimal_milli(out_server_timing + 8, duration_us);
+            out_views[count++] = (pamc_header_view) {"server-timing", 13, out_server_timing, timing_length};
         }
         if (origin != NULL) {
             out_views[count++] = (pamc_header_view) {"access-control-allow-origin", 27, origin, origin_length};

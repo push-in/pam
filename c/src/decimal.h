@@ -38,4 +38,19 @@ static inline size_t pamc_decimal_i64(char *out, int64_t v)
     return 1 + pamc_decimal_u64(out + 1, 0 - (uint64_t) v);
 }
 
+/* micros / 1000 with three decimals ("12.345"), the exact value printf's
+ * "%.3f" prints for (double) micros / 1000.0 while the double keeps it
+ * within half a thousandth (any micros under 2^40, about 12 days); returns
+ * the length (5 to 21, so PAMC_DECIMAL_MAX + 4 bytes are room). */
+static inline size_t pamc_decimal_milli(char *out, uint64_t micros)
+{
+    size_t length = pamc_decimal_u64(out, micros / 1000);
+    uint64_t fraction = micros % 1000;
+    out[length] = '.';
+    out[length + 1] = (char) ('0' + fraction / 100);
+    out[length + 2] = (char) ('0' + fraction / 10 % 10);
+    out[length + 3] = (char) ('0' + fraction % 10);
+    return length + 4;
+}
+
 #endif
