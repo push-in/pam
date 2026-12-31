@@ -294,6 +294,10 @@ void edge_cache_attach_encoded(edge_cache *cache, edge_entry *entry, char *gzip,
                                size_t brotli_length);
 void edge_entry_retain(edge_entry *entry);
 void edge_entry_release(edge_entry *entry);
+/* A reference to the entry as the `owned` of a response that sends its body
+ * (or one of its encodings) without a copy: the transport releases it with
+ * pamc_owned_free() once the bytes were written. */
+char *edge_entry_share(edge_entry *entry);
 /* This worker's store (edge_hooks.c). */
 extern edge_cache *edge_worker_cache;
 /* Test support: recomputes the bookkeeping and checks the bounds. */

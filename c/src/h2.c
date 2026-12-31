@@ -306,7 +306,7 @@ static void stream_free_request(h2_stream *s)
 
 static void stream_free_response(h2_stream *s)
 {
-    free(s->owned);
+    pamc_owned_free(s->owned);
     s->owned = NULL;
     if (s->parts != s->inline_parts) {
         free(s->parts);
@@ -843,7 +843,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     head = pamc_hook_response_head(&s->input, head, false, duration_us);
     if (s->closed || c->closed) {
         request_ended(s);
-        free(owned);
+        pamc_owned_free(owned);
         return;
     }
     bool no_body = no_body_status(head->status);
@@ -873,7 +873,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     }
     request_ended(s);
     if (!with_data) {
-        free(s->owned);
+        pamc_owned_free(s->owned);
         s->owned = NULL;
     }
     conn_flush(c); /* may free nothing of `s` (closes are reaped later), but `s` is not touched after */

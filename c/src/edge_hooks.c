@@ -19,6 +19,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "decimal.h"
 #include "edge.h"
 #include "hooks.h"
 #include "jsondom.h"
@@ -45,6 +46,21 @@ static pamc_response_head out_head;
 static char out_request_id[132];
 static char out_server_timing[48];
 static char out_age[24];
+
+/* "pam;dur=<ms>.<µs>", the bytes printf's "pam;dur=%.3f" gives for
+ * duration_us / 1000.0 (exact below 2^53 µs), without printf on every
+ * response; returns the length (at most 32, no terminating NUL). */
+static size_t server_timing(char *out, uint64_t duration_us)
+{
+    memcpy(out, "pam;dur=", 8);
+    size_t n = 8 + pamc_decimal_u64(out + 8, duration_us / 1000);
+    unsigned fraction = (unsigned) (duration_us % 1000);
+    out[n++] = '.';
+    out[n++] = (char) ('0' + fraction / 100);
+    out[n++] = (char) ('0' + fraction / 10 % 10);
+    out[n++] = (char) ('0' + fraction % 10);
+    return n;
+}
 /* after_response -> response_head hand-over for the same request */
 static const pamc_request_input *after_input;
 static size_t after_body_length;
@@ -156,7 +172,8 @@ static void edge_identity(pamc_request_input *in)
                           incoming != NULL ? incoming->value_length : 0);
 }
 
-/* Answers with a complete response built here. `owned` (malloc) is handed over. */
+/* Answers with a complete response built here. `owned` (malloc, or a shared
+ * entry body) is handed over. */
 static void answer(pamc_request_input *in, const pamc_responder *responder, void *transport, int status,
                    const pamc_header_view *headers, size_t header_count, char *owned, const char *body, size_t body_length,
                    unsigned flags)
@@ -464,7 +481,7 @@ static void revalidation_respond(void *transport, const pamc_response_head *head
             free(tags);
         }
     }
-    free(owned);
+    pamc_owned_free(owned);
     revalidation_free(rv);
 }
 
@@ -621,19 +638,11 @@ static void answer_entry(pamc_request_input *in, const pamc_responder *responder
         responder->fail(transport, 503, "server is out of memory");
         return;
     }
-    char *owned = NULL;
-    if (rendered.body_length > 0) {
-        owned = malloc(rendered.body_length);
-        if (owned == NULL) {
-            in->hook_words[0] |= F_ANSWERED;
-            edge_identity(in);
-            edge_stats.edge_active++;
-            responder->fail(transport, 503, "server is out of memory");
-            return;
-        }
-        memcpy(owned, rendered.body, rendered.body_length);
-    }
-    answer(in, responder, transport, rendered.status, rendered.headers, rendered.header_count, owned, owned,
+    /* the body stays in the entry: the response holds a reference to it
+     * until the transport wrote the bytes, even when the entry is evicted,
+     * purged or replaced meanwhile */
+    char *owned = rendered.body_length > 0 ? edge_entry_share(entry) : NULL;
+    answer(in, responder, transport, rendered.status, rendered.headers, rendered.header_count, owned, rendered.body,
            rendered.body_length, 0);
 }
 
@@ -1134,13 +1143,15 @@ static const pamc_response_head *edge_response_head(const pamc_request_input *in
             out_views[count++] = (pamc_header_view) {"x-pam-cache", 11, label, strlen(label)};
         }
         if (telemetry) {
-            snprintf(out_request_id, sizeof out_request_id, "%s", in->request_id);
-            out_views[count++] = (pamc_header_view) {"x-request-id", 12, out_request_id, strlen(out_request_id)};
+            size_t id_length = strnlen(in->request_id, sizeof out_request_id - 1);
+            memcpy(out_request_id, in->request_id, id_length);
+            out_request_id[id_length] = '\0';
+            out_views[count++] = (pamc_header_view) {"x-request-id", 12, out_request_id, id_length};
             if (in->traceparent[0] != '\0') {
                 out_views[count++] = (pamc_header_view) {"traceparent", 11, in->traceparent, strlen(in->traceparent)};
             }
-            int n = snprintf(out_server_timing, sizeof out_server_timing, "pam;dur=%.3f", (double) duration_us / 1000.0);
-            out_views[count++] = (pamc_header_view) {"server-timing", 13, out_server_timing, (size_t) n};
+            out_views[count++] = (pamc_header_view) {"server-timing", 13, out_server_timing,
+                                                     server_timing(out_server_timing, duration_us)};
         }
         if (origin != NULL) {
             out_views[count++] = (pamc_header_view) {"access-control-allow-origin", 27, origin, origin_length};

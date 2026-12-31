@@ -400,7 +400,7 @@ static bool queue(connection *c, void *base, size_t length, char *owned)
 {
     int limit = c->cork_length > 0 ? OUT_SLOTS - 1 : OUT_SLOTS; /* connection_flush() puts the cork first */
     if (c->out_count >= limit || (owned != NULL && c->owned_count >= limit)) {
-        free(owned);
+        pamc_owned_free(owned);
         return false;
     }
     if (length > 0) {
@@ -426,7 +426,7 @@ static bool queue_head(connection *c, head_builder *b)
 static void release_output(connection *c)
 {
     for (int i = 0; i < c->owned_count; i++) {
-        free(c->s->owned[i]);
+        pamc_owned_free(c->s->owned[i]);
     }
     c->owned_count = 0;
     c->out_count = 0;
@@ -742,7 +742,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
      * an upload's copies) are no longer needed */
     request_ended(c);
     if (!queue_head(c, &b)) {
-        free(owned);
+        pamc_owned_free(owned);
         simple_response(c, 500, "response headers too large", true);
         return;
     }
@@ -752,7 +752,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
          * so nothing points into `owned` any more) */
         char *joined = malloc(body_length > 0 ? body_length : 1);
         if (joined == NULL) {
-            free(owned);
+            pamc_owned_free(owned);
             connection_close(c);
             return;
         }
@@ -761,7 +761,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
             memcpy(joined + at, parts[i].iov_base, parts[i].iov_len);
             at += parts[i].iov_len;
         }
-        free(owned);
+        pamc_owned_free(owned);
         owned = joined;
         joined_part = (struct iovec) {joined, at};
         parts = &joined_part;
@@ -774,7 +774,7 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
         }
     }
     if (!queued) {
-        free(owned);
+        pamc_owned_free(owned);
         connection_close(c);
         return;
     }
