@@ -724,6 +724,9 @@ namespace Pam\Internal {
 
         private static bool $warnedSocketsWithoutAdapter = false;
 
+        /** Whether an unhandled exception retires this worker; false once it did. */
+        private static ?bool $retireOnException = null;
+
         private static string $nodeId = '';
 
         private static mixed $psrHandler = null;
@@ -1528,6 +1531,7 @@ namespace Pam\Internal {
                             'file' => $error->getFile(),
                             'line' => $error->getLine(),
                         ]);
+                        self::retireWorkerAfter($error);
                     }
                 }
             } finally {
@@ -1741,6 +1745,7 @@ namespace Pam\Internal {
                     'file' => $error->getFile(),
                     'line' => $error->getLine(),
                 ]);
+                self::retireWorkerAfter($error);
                 $exposeErrors = (bool) (self::$server['exposeErrors'] ?? false);
                 $serialized = self::encodeHttpResponse([
                     'status' => 500,
@@ -2019,6 +2024,7 @@ namespace Pam\Internal {
                 }
             } catch (\Throwable $error) {
                 $serialized = self::internalDispatchError($error);
+                self::retireWorkerAfter($error);
             } finally {
                 if ($flushing) {
                     pam_native_flush_handler(null, 0);
@@ -2439,6 +2445,31 @@ namespace Pam\Internal {
             $frames[] = '#' . count($frames) . ' {main}';
 
             return implode("\n", $frames);
+        }
+
+        /**
+         * An exception that reached the runtime unhandled left the application
+         * where it stopped: a protocol client it keeps across requests (a Redis
+         * connection, a socket in a static property) may still hold the rest
+         * of a reply, which the next request, of another user, would read as
+         * its own. Under `pam start --recycle-worker-on-exception`
+         * (PAM_RECYCLE_WORKER_ON_EXCEPTION=1) the worker then finishes the
+         * requests it holds, takes no new one and is replaced. An exception the
+         * application turned into a response (its error page) never gets here.
+         */
+        private static function retireWorkerAfter(\Throwable $error): void
+        {
+            self::$retireOnException ??= getenv('PAM_WORKER') === '1'
+                && getenv('PAM_RECYCLE_WORKER_ON_EXCEPTION') === '1'
+                && function_exists('pam_native_retire_worker');
+            if (!self::$retireOnException) {
+                return;
+            }
+            self::$retireOnException = false;
+            pam_native_retire_worker();
+            \Pam\Observability\Telemetry::log('warning', 'Worker is replaced after an unhandled {exception}', [
+                'exception' => $error::class,
+            ]);
         }
 
         private static function internalDispatchError(\Throwable $error): string

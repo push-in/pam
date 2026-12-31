@@ -28,6 +28,8 @@
 /* What a request gets from a worker whose engine bailed out (refuse_after_bailout). */
 #define PAMC_ENGINE_FAILED_MESSAGE "worker is restarting after a fatal error"
 #define PAMC_ENGINE_TIMED_OUT_MESSAGE "worker is restarting after a request timeout"
+/* What a new request gets from a worker PHP retired (pamc_request_retiring()). */
+#define PAMC_RETIRED_MESSAGE "worker is restarting after an unhandled exception"
 
 typedef enum park_kind {
     PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED, PARK_BUDGET, PARK_HELD
@@ -209,6 +211,20 @@ bool pamc_request_engine_failed(void)
     return engine_unusable();
 }
 
+/*
+ * An exception reached the PHP runtime unhandled and the worker recycles on
+ * exceptions (pam start --recycle-worker-on-exception): what the application
+ * keeps across requests (a protocol client read halfway) may be left in the
+ * middle of an exchange. Unlike after a bailout the request's finally blocks
+ * ran, so the requests already running go on and finish; a new one gets 503
+ * with Retry-After, the connections close after their responses and the
+ * worker drains and is replaced.
+ */
+bool pamc_request_retiring(void)
+{
+    return pam_php_worker_retiring() != 0;
+}
+
 void **pamc_request_ops_slot(pamc_request *request)
 {
     return &request->ops;
@@ -381,19 +397,27 @@ static bool engine_unusable(void)
     return engine_failed;
 }
 
-static bool refuse_after_bailout(pamc_request *r)
+static bool refuse_request(pamc_request *r, const char *message)
 {
-    if (!engine_unusable()) {
-        return false;
-    }
     const pamc_responder *responder = r->responder;
     void *transport = r->transport;
     bool streaming = r->streaming;
     finish(r);
     if (transport != NULL) {
-        responder->fail(transport, streaming ? 0 : 503, engine_failed_message);
+        responder->fail(transport, streaming ? 0 : 503, message);
     }
     return true;
+}
+
+static bool refuse_after_bailout(pamc_request *r)
+{
+    return engine_unusable() && refuse_request(r, engine_failed_message);
+}
+
+/* A request that has not run PHP yet: refused by a failed or retired engine. */
+static bool refuse_new_request(pamc_request *r)
+{
+    return refuse_after_bailout(r) || (pamc_request_retiring() && refuse_request(r, PAMC_RETIRED_MESSAGE));
 }
 
 /*
@@ -1750,7 +1774,8 @@ void pamc_error_reply_build(int status, const char *message, pamc_error_reply *o
         if (status == 503
             && (strcmp(message, "worker request body budget exhausted") == 0
                 || strcmp(message, PAMC_ENGINE_TIMED_OUT_MESSAGE) == 0
-                || strcmp(message, PAMC_ENGINE_FAILED_MESSAGE) == 0)) {
+                || strcmp(message, PAMC_ENGINE_FAILED_MESSAGE) == 0
+                || strcmp(message, PAMC_RETIRED_MESSAGE) == 0)) {
             out->retry_after = "1";
         }
     }
@@ -1965,7 +1990,7 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
 {
     const pamc_responder *responder = r->responder;
     r->running = true; /* the caller took the slot */
-    if (refuse_after_bailout(r)) {
+    if (refuse_new_request(r)) {
         return;
     }
     if (budget_total > 0 && r->body_length > 0 && !r->budget_held && !budget_take(r, in)) {

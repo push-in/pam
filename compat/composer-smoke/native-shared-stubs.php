@@ -68,6 +68,9 @@ function pam_native_output_unpark(string $key): int {}
 /** Frees the handlers parked under $key without flushing them. */
 function pam_native_output_drop(string $key): void {}
 
+/** Retires this worker after an unhandled exception: it finishes the requests it holds, starts no new one and drains. */
+function pam_native_retire_worker(): void {}
+
 /** Runs the header_register_callback() callback once, as the SAPI does before the headers leave; false when there is none. */
 function pam_native_send_header_callback(): bool {}
 

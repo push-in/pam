@@ -244,6 +244,8 @@ size_t pamc_request_live(void);
 
 /* Set when a fatal PHP error made the engine unusable: the worker must exit. */
 bool pamc_request_engine_failed(void);
+/* PHP retired this worker after an unhandled exception: no new request runs. */
+bool pamc_request_retiring(void);
 
 /* ---- async native operations (ops.c) ---- */
 

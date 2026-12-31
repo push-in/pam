@@ -1531,7 +1531,7 @@ static void dispatch_ready(h3_conn *c)
             continue;
         }
         pamc_request_dispatch(&s->input, &responder, s, &s->active);
-        if (pamc_request_engine_failed() && c->http != NULL && !c->goaway) {
+        if ((pamc_request_engine_failed() || pamc_request_retiring()) && c->http != NULL && !c->goaway) {
             c->goaway = true;
             nghttp3_conn_shutdown(c->http);
         }

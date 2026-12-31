@@ -1128,7 +1128,7 @@ static void dispatch_ready(h2_conn *c)
         }
         /* s->active is set before PHP runs; a callback that ends the request clears it */
         pamc_request_dispatch(&s->input, &responder, s, &s->active);
-        if (pamc_request_engine_failed()) {
+        if (pamc_request_engine_failed() || pamc_request_retiring()) {
             start_goaway(c);
         }
     }

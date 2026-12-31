@@ -1325,7 +1325,7 @@ static bool connection_upload_step(connection *c)
     if (c->active == NULL && c->upload != NULL) {
         request_ended(c); /* allocation failure before any callback */
     }
-    if (pamc_request_engine_failed()) {
+    if (pamc_request_engine_failed() || pamc_request_retiring()) {
         c->close_after_write = true;
     }
     return true;
@@ -1735,7 +1735,7 @@ static void connection_try_parse(connection *c)
         if (c->active == NULL && c->active_consumed > 0) {
             request_ended(c); /* allocation failure before any callback */
         }
-        if (pamc_request_engine_failed()) {
+        if (pamc_request_engine_failed() || pamc_request_retiring()) {
             c->close_after_write = true;
         }
     }
