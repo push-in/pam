@@ -1542,6 +1542,56 @@ def serves_https_and_negotiates_http2_and_http3(context):
     ensure('"query":"quic"' in body, body)
 
 
+def _negotiated_group(openssl, port, groups):
+    """The key exchange group of a TLS 1.3 handshake whose client offers only `groups`."""
+    done = subprocess.run(
+        [openssl, "s_client", "-connect", "127.0.0.1:%d" % port, "-servername", "localhost", "-tls1_3",
+         "-groups", groups, "-brief"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+    )
+    output = text(done.stdout)
+    # "Negotiated TLS1.3 group: X25519MLKEM768", "Peer Temp Key: X25519, 253 bits"
+    # or "Peer Temp Key: ECDH, prime256v1, 256 bits", depending on the group
+    found = re.search(r"(?m)^(?:Negotiated TLS1\.3 group|Peer Temp Key|Server Temp Key): *(?:ECDH, *)?([A-Za-z0-9-]+)",
+                      output)
+    ensure(done.returncode == 0 and found, "s_client -groups %s exited %d: %s" % (groups, done.returncode, output[-800:]))
+    return found.group(1)
+
+
+@test
+def offers_the_post_quantum_hybrid_key_exchange_first(context):
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        raise Skip("openssl should be installed for the TLS key exchange test")
+    version = subprocess.run([openssl, "version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=60)
+    if not text(version.stdout).startswith("OpenSSL 3."):
+        # LibreSSL (macOS) has other s_client options and output
+        raise Skip("the TLS key exchange test reads OpenSSL 3's s_client: %s" % text(version.stdout).strip())
+    directory = temporary_path("tls-groups")
+    os.mkdir(directory)
+    context.defer(lambda: remove(directory))
+    certificate = os.path.join(directory, "certificate.pem")
+    key = os.path.join(directory, "key.pem")
+    generated = subprocess.run(
+        [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", key,
+         "-out", certificate, "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-days", "1"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+    )
+    ensure(generated.returncode == 0, "openssl certificate generation failed")
+    server = ServerProcess(context, {"PAM_TLS_CERT": certificate, "PAM_TLS_KEY": key})
+    # Clients without ML-KEM still get a classic group.
+    eq(_negotiated_group(openssl, server.port, "X25519"), "X25519", "a client offering X25519 only")
+    p256 = _negotiated_group(openssl, server.port, "P-256")
+    ensure(p256 in ("P-256", "prime256v1"), "a client offering P-256 only got %s" % p256)
+    kems = subprocess.run([openssl, "list", "-kem-algorithms"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, timeout=60)
+    if "ML-KEM-768" not in text(kems.stdout):
+        raise Skip("classic groups passed; the hybrid leg needs an openssl with ML-KEM (3.5 or later)")
+    eq(_negotiated_group(openssl, server.port, "X25519MLKEM768:X25519"), "X25519MLKEM768",
+       "a client offering the hybrid and X25519")
+
+
 @test
 def serves_rest_and_websocket_events_on_the_same_port(context):
     server = ServerProcess(context)

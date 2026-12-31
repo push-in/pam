@@ -8,8 +8,12 @@
  *   its session on any worker, as with nginx's inherited keys. The SSL_CTX
  *   itself may be built in each worker (pamc_hook_configure).
  * - Defaults follow rustls: TLS 1.2 and 1.3 only, AEAD ciphers with forward
- *   secrecy (AES-128-GCM preferred, as Mozilla recommends), X25519/P-256/P-384,
- *   no compression, no renegotiation.
+ *   secrecy (AES-128-GCM preferred, as Mozilla recommends), no compression, no
+ *   renegotiation. Key exchange offers the post-quantum hybrid X25519MLKEM768
+ *   first (OpenSSL >= 3.5, as rustls and Go's crypto/tls do), then X25519,
+ *   P-256 and P-384, so a client without ML-KEM negotiates a classic group.
+ *   HTTP/3 (h3.c) and the traffic proxy keep OpenSSL's default groups, which
+ *   in 3.5 already put X25519MLKEM768 first.
  * - Where a worker has CPUs to spare, helper threads (tls_offload.c,
  *   PAM_TLS_THREADS) run the handshakes and the record crypto, and the
  *   worker reads plaintext from a socketpair.
@@ -585,6 +589,18 @@ static const char *ssl_error_text(char *buffer, size_t size)
     return buffer;
 }
 
+/* The hybrid group first, the classic ones behind it. An OpenSSL without
+ * ML-KEM (a build linked to an older libssl) refuses the whole list, and the
+ * server then offers the classic groups alone. */
+static bool set_groups(SSL_CTX *ctx)
+{
+    if (SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768:X25519:P-256:P-384") == 1) {
+        return true;
+    }
+    ERR_clear_error();
+    return SSL_CTX_set1_groups_list(ctx, "X25519:P-256:P-384") == 1;
+}
+
 static SSL_CTX *build_context(const char *certificate, const char *key, char *error, size_t error_size)
 {
     char reason[256];
@@ -608,7 +624,7 @@ static SSL_CTX *build_context(const char *certificate, const char *key, char *er
             != 1
         || SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256")
                != 1
-        || SSL_CTX_set1_groups_list(ctx, "X25519:P-256:P-384") != 1) {
+        || !set_groups(ctx)) {
         snprintf(error, error_size, "%s", ssl_error_text(reason, sizeof reason));
         SSL_CTX_free(ctx);
         return NULL;
