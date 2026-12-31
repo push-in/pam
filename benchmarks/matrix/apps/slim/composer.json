@@ -5,6 +5,7 @@
     "license": "Apache-2.0",
     "require": {
         "php": "^8.4",
+        "chubbyphp/chubbyphp-swoole-request-handler": "^1.6",
         "pushinbr/nimbus": "*",
         "pushinbr/pam-http-psr": "*",
         "slim/psr7": "^1.7",
@@ -14,5 +15,10 @@
         "psr-4": {"PamBench\\": "../shared/"},
         "files": ["routes.php"]
     },
-    "config": {"optimize-autoloader": true, "classmap-authoritative": true, "sort-packages": true}
+    "config": {
+        "optimize-autoloader": true,
+        "classmap-authoritative": true,
+        "sort-packages": true,
+        "platform": {"ext-swoole": "6.3.3"}
+    }
 }

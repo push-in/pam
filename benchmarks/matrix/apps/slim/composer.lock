@@ -4,8 +4,142 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "40be0051eb18fe512ab16f1070c356f6",
+    "content-hash": "cd5e4fde8c678017e1ddd2454f0df20c",
     "packages": [
+        {
+            "name": "chubbyphp/chubbyphp-swoole-request-handler",
+            "version": "1.6.8",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/chubbyphp/chubbyphp-swoole-request-handler.git",
+                "reference": "38a7fe87722f12226e8a5ba85a8a78c1a0acbf7f"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/chubbyphp/chubbyphp-swoole-request-handler/zipball/38a7fe87722f12226e8a5ba85a8a78c1a0acbf7f",
+                "reference": "38a7fe87722f12226e8a5ba85a8a78c1a0acbf7f",
+                "shasum": ""
+            },
+            "require": {
+                "dflydev/fig-cookies": "^3.2",
+                "ext-swoole": "^5.1.8|^6.1.9",
+                "php": "^8.3",
+                "psr/http-factory": "^1.1",
+                "psr/http-message": "^1.1|^2.0",
+                "psr/http-server-handler": "^1.0.2",
+                "psr/log": "^2.0|^3.0.2"
+            },
+            "require-dev": {
+                "blackfire/php-sdk": "^3.0.2",
+                "chubbyphp/chubbyphp-dev-helper": "dev-master",
+                "chubbyphp/chubbyphp-mock": "^2.2.4",
+                "infection/infection": "^0.35.8",
+                "php-coveralls/php-coveralls": "^2.9.1",
+                "phpstan/extension-installer": "^1.4.3",
+                "phpstan/phpstan": "^2.3.1",
+                "phpunit/phpunit": "^12.5.40",
+                "swoole/ide-helper": "^5.1.8|^6.2.3"
+            },
+            "type": "library",
+            "extra": {
+                "branch-alias": {
+                    "dev-master": "1.6-dev"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Chubbyphp\\SwooleRequestHandler\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Dominik Zogg",
+                    "email": "dominik.zogg@gmail.com"
+                }
+            ],
+            "description": "A request handler adapter for swoole, using PSR-7, PSR-15 and PSR-17.",
+            "keywords": [
+                "chubbyphp",
+                "psr-15",
+                "psr-17",
+                "psr-7",
+                "requesthandler",
+                "swoole"
+            ],
+            "support": {
+                "issues": "https://github.com/chubbyphp/chubbyphp-swoole-request-handler/issues",
+                "source": "https://github.com/chubbyphp/chubbyphp-swoole-request-handler/tree/1.6.8"
+            },
+            "time": "2026-10-23T19:47:39+00:00",
+            "published-time": "2026-10-23T19:54:57+00:00"
+        },
+        {
+            "name": "dflydev/fig-cookies",
+            "version": "v3.2.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/dflydev/dflydev-fig-cookies.git",
+                "reference": "f9c63878e75483800477db4f897237b36556617b"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/dflydev/dflydev-fig-cookies/zipball/f9c63878e75483800477db4f897237b36556617b",
+                "reference": "f9c63878e75483800477db4f897237b36556617b",
+                "shasum": ""
+            },
+            "require": {
+                "ext-pcre": "*",
+                "php": "^7.2 || ^8.0",
+                "psr/http-message": "^1.0.1 || ^2"
+            },
+            "require-dev": {
+                "doctrine/coding-standard": "^8",
+                "phpstan/extension-installer": "^1.0",
+                "phpstan/phpstan": "^0.12",
+                "phpstan/phpstan-phpunit": "^0.12.16",
+                "phpunit/phpunit": "^7.2.6 || ^9",
+                "scrutinizer/ocular": "^1.8",
+                "squizlabs/php_codesniffer": "^3.3",
+                "vimeo/psalm": "^4.4"
+            },
+            "type": "library",
+            "extra": {
+                "branch-alias": {
+                    "dev-main": "3.0.x-dev"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Dflydev\\FigCookies\\": "src/Dflydev/FigCookies"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Beau Simensen",
+                    "email": "beau@dflydev.com"
+                }
+            ],
+            "description": "Cookies for PSR-7 HTTP Message Interface.",
+            "keywords": [
+                "cookies",
+                "psr-7",
+                "psr7"
+            ],
+            "support": {
+                "issues": "https://github.com/dflydev/dflydev-fig-cookies/issues",
+                "source": "https://github.com/dflydev/dflydev-fig-cookies/tree/v3.2.0"
+            },
+            "time": "2025-09-03T20:01:04+00:00",
+            "published-time": "2025-09-03T20:14:10+00:00"
+        },
         {
             "name": "fig/http-message-util",
             "version": "1.1.5",
@@ -912,5 +1046,8 @@
         "php": "^8.4"
     },
     "platform-dev": {},
+    "platform-overrides": {
+        "ext-swoole": "6.3.3"
+    },
     "plugin-api-version": "2.11.0"
 }

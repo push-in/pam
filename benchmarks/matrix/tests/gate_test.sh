@@ -43,6 +43,36 @@ out=$("$PHP_BIN" "$MATRIX/gate.php" pam="$work/pam.json" fpm="$work/fpm-off.json
 [[ $out == *"gate: fpm has opcache.jit=off, pam has opcache.jit=tracing"* ]] || fail "JIT off: no opcache.jit line: $out"
 [[ $out == *"gate: fpm has jit_on=off, pam has jit_on=on"* ]] || fail "JIT off: no jit_on line: $out"
 
+# one server without pam is compared with conf/php.ini, the settings of a pam worker
+INI="--ini=$MATRIX/conf/php.ini"
+runtime "$work/swoole.json" tracing true 8.5.14
+runtime "$work/swoole-off.json" disable false 8.5.14
+if ! out=$("$PHP_BIN" "$MATRIX/gate.php" "$INI" swoole="$work/swoole.json" 2>&1); then
+    fail "one server with pam's settings refused: $out"
+fi
+status=0
+out=$("$PHP_BIN" "$MATRIX/gate.php" "$INI" swoole="$work/swoole-off.json" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "one server, JIT off: exit $status, expected 1"
+[[ $out == *"gate: swoole has opcache.jit=disable, conf/php.ini has opcache.jit=tracing"* ]] \
+    || fail "one server, JIT off: no opcache.jit line: $out"
+
+# two servers that agree with each other but not with pam are refused as well
+status=0
+out=$("$PHP_BIN" "$MATRIX/gate.php" "$INI" fpm="$work/fpm-off.json" swoole="$work/swoole-off.json" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "two servers with the JIT off: exit $status, expected 1"
+[[ $out == *"gate: fpm has jit_on=off, conf/php.ini has jit_on=on"* ]] || fail "two servers with the JIT off: $out"
+
+# with pam running, pam is the reference and conf/php.ini must still agree with it
+status=0
+out=$("$PHP_BIN" "$MATRIX/gate.php" "$INI" pam="$work/fpm-off.json" fpm="$work/fpm-off.json" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "conf/php.ini out of step with pam: exit $status, expected 1"
+[[ $out == *"gate: conf/php.ini has opcache.jit=tracing, pam has opcache.jit=off"* ]] || fail "conf/php.ini out of step with pam: $out"
+
+# one server and nothing to compare it with
+status=0
+"$PHP_BIN" "$MATRIX/gate.php" swoole="$work/swoole.json" >/dev/null 2>&1 || status=$?
+[ "$status" -eq 2 ] || fail "one server without --ini: exit $status, expected 2"
+
 # a file that is not a /_runtime answer
 status=0
 "$PHP_BIN" "$MATRIX/gate.php" pam="$work/pam.json" fpm="$work/bad.json" >/dev/null 2>&1 || status=$?
