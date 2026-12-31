@@ -41,6 +41,9 @@
 #define READ_BUFFER_POOL 128
 #define MAX_REQUEST_HEADERS 256
 #define OUT_SLOTS 24
+/* pipelined responses gathered into one write (see cork_response()) */
+#define CORK_RESPONSE_MAX 4096
+#define CORK_MAX (64 * 1024)
 #define KEEP_ALIVE_IDLE_MS 75000 /* a connection that never sent a request */
 /* hyper's HTTP/1 limits (proto/h1/role.rs, io.rs): past them the head is
  * refused before src/server.rs sees it */
@@ -74,6 +77,11 @@ typedef struct connection {
     /* output queue (in s) */
     int out_count;
     int owned_count;
+    /* small responses answered inside the parse loop while more requests
+     * wait in `in`: they leave in one write when the loop stops. Only ever
+     * non-empty inside connection_try_parse(); always older than `out`. */
+    char *cork;
+    size_t cork_length, cork_capacity;
     /* current request */
     pamc_request *active;
     size_t active_consumed;   /* bytes of `in` the active request occupies */
@@ -390,7 +398,8 @@ static void append_status_line(head_builder *b, int minor, int status)
 
 static bool queue(connection *c, void *base, size_t length, char *owned)
 {
-    if (c->out_count >= OUT_SLOTS || (owned != NULL && c->owned_count >= OUT_SLOTS)) {
+    int limit = c->cork_length > 0 ? OUT_SLOTS - 1 : OUT_SLOTS; /* connection_flush() puts the cork first */
+    if (c->out_count >= limit || (owned != NULL && c->owned_count >= limit)) {
         free(owned);
         return false;
     }
@@ -421,6 +430,71 @@ static void release_output(connection *c)
     }
     c->owned_count = 0;
     c->out_count = 0;
+}
+
+static bool cork_append(connection *c, const void *data, size_t length)
+{
+    if (c->cork_length + length > c->cork_capacity) {
+        size_t next = c->cork_capacity > 0 ? c->cork_capacity : 8192;
+        while (next < c->cork_length + length) {
+            next *= 2;
+        }
+        char *grown = realloc(c->cork, next);
+        if (grown == NULL) {
+            return false;
+        }
+        c->cork = grown;
+        c->cork_capacity = next;
+    }
+    memcpy(c->cork + c->cork_length, data, length);
+    c->cork_length += length;
+    return true;
+}
+
+/* Pipelining: the response just queued is small and the client already sent
+ * more. Copy it behind the earlier ones instead of writing it now: the parse
+ * loop goes on with the next request, and connection_flush() writes the whole
+ * batch at once when the loop stops (one write per response made 16 requests
+ * in flight 5-11x slower than actix and may-minihttp, which write one per
+ * batch). Without input waiting the response leaves at once, as before.
+ * Returns false when the response stays queued, to be written now. */
+static bool cork_response(connection *c)
+{
+    if (!c->parsing || c->closed || c->close_after_write || c->in_offset >= c->in_length) {
+        return false;
+    }
+    size_t total = 0;
+    for (int i = 0; i < c->out_count; i++) {
+        total += c->s->out[i].iov_len;
+    }
+    if (total > CORK_RESPONSE_MAX || c->cork_length + total > CORK_MAX) {
+        return false;
+    }
+    size_t before = c->cork_length;
+    for (int i = 0; i < c->out_count; i++) {
+        if (!cork_append(c, c->s->out[i].iov_base, c->s->out[i].iov_len)) {
+            c->cork_length = before; /* the response is still whole in `out` */
+            return false;
+        }
+    }
+    release_output(c);
+    return true;
+}
+
+/* The corked responses go first: they are older than anything in `out`
+ * (queue() keeps a slot free for them). */
+static void uncork(connection *c)
+{
+    if (c->cork_length == 0) {
+        return;
+    }
+    memmove(c->s->out + 1, c->s->out, (size_t) c->out_count * sizeof *c->s->out);
+    c->s->out[0] = (struct iovec) {c->cork, c->cork_length};
+    c->out_count++;
+    c->s->owned[c->owned_count++] = c->cork; /* freed once written */
+    c->cork = NULL;
+    c->cork_length = 0;
+    c->cork_capacity = 0;
 }
 
 static void simple_response(connection *c, int status, const char *message, bool close_connection)
@@ -552,9 +626,14 @@ static void request_ended(connection *c)
 static void release_idle_input(connection *c)
 {
     if (c->in == NULL || c->closed || c->parsing || c->active != NULL || c->upload != NULL || c->out_count > 0
-        || c->read_paused || c->in_length != c->in_offset) {
+        || c->cork_length > 0 || c->read_paused || c->in_length != c->in_offset) {
         return;
     }
+    /* an empty cork left by a failed cork_response() must not stay on an
+     * idle connection either */
+    free(c->cork);
+    c->cork = NULL;
+    c->cork_capacity = 0;
     scratch_detach(c);
     buffer_give(c->in, c->in_capacity);
     c->in = NULL;
@@ -703,6 +782,9 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
         connection_close(c);
         return;
     }
+    if (cork_response(c)) {
+        return; /* the parse loop on the stack answers the next request */
+    }
     if (connection_flush(c)) {
         continue_connection(c);
     }
@@ -811,8 +893,9 @@ static pamc_upload *responder_take_upload(void *transport)
 static int responder_watchdog_socket(void *transport, int *http_minor)
 {
     connection *c = transport;
-    /* a 504 only fits a plain connection with nothing of a response out */
-    bool clean = c->io == &plain_io && !c->streaming && c->out_count == 0;
+    /* a 504 only fits a plain connection with nothing of a response out,
+     * nor earlier answers still corked (the watchdog writes on the socket) */
+    bool clean = c->io == &plain_io && !c->streaming && c->out_count == 0 && c->cork_length == 0;
     *http_minor = clean ? (c->s->input.protocol_version != NULL && strcmp(c->s->input.protocol_version, "1.0") == 0 ? 0 : 1) : -1;
     return c->fd;
 }
@@ -847,6 +930,7 @@ static bool connection_flush(connection *c)
     if (c->closed) {
         return false;
     }
+    uncork(c);
     while (c->out_count > 0) {
         ssize_t written = c->io->writev(c->io_ctx, c->fd, c->s->out, c->out_count > 64 ? 64 : c->out_count);
         if (written < 0) {
@@ -964,6 +1048,10 @@ static void connection_close(connection *c)
     }
     close(c->fd);
     release_output(c);
+    free(c->cork);
+    c->cork = NULL;
+    c->cork_length = 0;
+    c->cork_capacity = 0;
     free(c->body_copy);
     c->body_copy = NULL;
     buffer_give(c->in, c->in_capacity);
@@ -1339,6 +1427,12 @@ static void send_continue(connection *c)
 {
     c->continue_sent = true;
     static const char line[] = "HTTP/1.1 100 Continue\r\n\r\n";
+    if (c->cork_length > 0) {
+        /* behind the answers still corked; without memory the client sends
+         * the body after its own wait (RFC 9110 10.1.1) */
+        cork_append(c, line, sizeof line - 1);
+        return;
+    }
     struct iovec iov = {(void *) line, sizeof line - 1};
     ssize_t ignored = c->io->writev(c->io_ctx, c->fd, &iov, 1);
     (void) ignored;
@@ -1820,6 +1914,14 @@ static void connection_try_parse(connection *c)
             .remote_port = c->remote_port,
         };
         c->s->input = input;
+        if (upgrade && minor == 1 && !chunked && content_length == 0 && c->cork_length > 0) {
+            /* the hook may write its 101 on the socket itself: the answers
+             * before it go out first, and this head is parsed again once
+             * they are written */
+            if (!connection_flush(c) || c->out_count > 0) {
+                break;
+            }
+        }
         if (upgrade && minor == 1 && !chunked && content_length == 0) {
             pamc_upgrade up = {
                 .fd = c->fd,
@@ -1847,6 +1949,9 @@ static void connection_try_parse(connection *c)
         }
     }
     c->parsing = false;
+    if (c->cork_length > 0 && !c->closed) {
+        connection_flush(c); /* the batch the loop answered */
+    }
     if (c->peer_eof && !c->closed && c->active == NULL && c->out_count == 0) {
         /* every complete request was answered; the rest (half a head or a
          * body before the FIN) can never complete */
