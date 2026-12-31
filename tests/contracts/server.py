@@ -117,6 +117,41 @@ def json_keeps_a_status_set_before_it_unless_given_one(context):
 
 
 @test
+def runtime_log_lines_carry_the_request_id_and_traceparent(context):
+    # Telemetry::log() inside a request writes the request's PAM_REQUEST_ID and
+    # PAM_TRACEPARENT, for each request of the worker, with or without a
+    # client X-Request-Id and traceparent.
+    server = ServerProcess(context)
+    parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    for probe, extra in (("first", ""), ("client-id", "X-Request-Id: client-label-7\r\n"),
+                         ("traced", "traceparent: %s\r\n" % parent), ("last", "")):
+        response = server.http_request(
+            "GET /telemetry-log?probe=%s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n" % (probe, extra)
+        )
+        ensure(response.startswith(b"HTTP/1.1 200 OK"), "%s: %s" % (probe, short(response)))
+        body = response_json(response)
+        ensure(isinstance(body.get("requestId"), str) and body["requestId"] != "", "%s: requestId %r" % (probe, body))
+        ensure(isinstance(body.get("traceparent"), str) and body["traceparent"].startswith("00-"),
+               "%s: traceparent %r" % (probe, body))
+        if probe == "client-id":
+            eq(body["requestId"], "client-label-7", "client X-Request-Id")
+        if probe == "traced":
+            ensure(body["traceparent"].split("-")[1] == parent.split("-")[1], "trace id kept: %r" % body)
+        record = None
+        for _ in range(50):
+            for line in server.proc.log_tail(1 << 20).splitlines():
+                start = line.find("{")
+                if start >= 0 and ("pam-test: telemetry %s" % probe) in line:
+                    record = json.loads(line[start:])
+            if record is not None:
+                break
+            time.sleep(0.05)
+        ensure(record is not None, "%s: no log line in %s" % (probe, server.proc.log_tail()))
+        eq(record.get("requestId"), body["requestId"], "%s: requestId of the log line" % probe)
+        eq(record.get("traceparent"), body["traceparent"], "%s: traceparent of the log line" % probe)
+
+
+@test
 def underscore_header_names_never_reach_server_variables(context):
     # x-forwarded_for would become HTTP_X_FORWARDED_FOR too and overwrite the
     # value the proxy set (audit M13). Names outside the fixed cache list
@@ -343,6 +378,124 @@ def worker_requests_share_neither_the_sid_constant_nor_interned_input_keys(conte
             after = memory(offset + round_, kind)
         growth = after - before
         ensure(growth < 256 * 1024, "%s: %d bytes more after 95,000 unique keys" % (kind, growth))
+    proc.stop()
+
+
+SESSION_END_PROBE = '''<?php
+declare(strict_types=1);
+final class ProbeSessionHandler extends \\SessionHandler
+{
+    public static bool $slow = false;
+
+    public function write(string $id, string $data): bool
+    {
+        \\Pam\\Observability\\Telemetry::log('info', 'pam-test: session write {uri}', [
+            'uri' => $_SERVER['REQUEST_URI'] ?? null,
+        ]);
+        if (self::$slow) {
+            self::$slow = false;
+            // A save handler on an async client (Redis, a socket) waits here.
+            \\Pam\\Async\\delay(0.6);
+        }
+        return parent::write($id, $data);
+    }
+}
+final class DestructorProbe
+{
+    public function __destruct()
+    {
+        $_SESSION['destructor'] = $_SERVER['REQUEST_URI'] ?? null;
+    }
+}
+session_set_save_handler(new ProbeSessionHandler(), true);
+\\Pam\\Http\\Server::create(static function (\\Pam\\Http\\Request $request, \\Pam\\Http\\Response $response) {
+    if ($request->path === '/ping') {
+        return $response->json(['pong' => true]);
+    }
+    session_id((string) $request->getQuery('id'));
+    session_start();
+    if ($request->path === '/read') {
+        return $response->json($_SESSION);
+    }
+    $_SESSION['value'] = $request->getQuery('v');
+    ProbeSessionHandler::$slow = $request->getQuery('slow') !== null;
+    if ($request->path === '/destructor') {
+        // What the handler returns stays with the request until its end.
+        $response->json(['saved' => $_SESSION['value']]);
+        return new DestructorProbe();
+    }
+    return $response->json(['saved' => $_SESSION['value']]);
+})->listen((int) getenv('PAM_TEST_PORT'), '127.0.0.1');
+'''
+
+
+@test
+def the_session_is_written_inside_the_request_after_its_objects_are_destroyed(context):
+    # At the end of a request, its objects are destroyed first, while the
+    # request's superglobals and session are there (as under FPM), and then the
+    # session is written in the request's Fiber: a save handler logs with the
+    # request's ID and traceparent, and one that waits on async I/O suspends
+    # its request instead of blocking the worker.
+    port = free_port()
+    script = temporary_path("session-end.php")
+    sessions = temporary_path("session-end-sessions")
+    os.mkdir(sessions)
+    with open(script, "w") as handle:
+        handle.write(SESSION_END_PROBE)
+    context.defer(lambda: remove(script))
+    context.defer(lambda: shutil.rmtree(sessions, ignore_errors=True))
+    proc = Proc([lib.BIN, "-d", "session.save_path=" + sessions, script],
+                env={"PAM_TEST_PORT": str(port), "PAM_WORKERS": "1"}, log_name="session-end")
+    context.defer(proc.cleanup)
+    deadline = time.monotonic() + 15
+    while not _accepts(port):
+        ensure(not proc.exited() and time.monotonic() < deadline, "the probe did not start: %s" % proc.log_tail())
+        time.sleep(0.02)
+
+    def get(path, extra=""):
+        response = lib.raw_request(
+            port, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n" % (path, extra))
+        ensure(response.startswith(b"HTTP/1.1 200"), "%s: %s" % (path, short(response)))
+        return response
+
+    parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    get("/save?id=pamsessionlog1&v=log", "X-Request-Id: session-log-7\r\ntraceparent: %s\r\n" % parent)
+    record = None
+    for _ in range(50):
+        for line in proc.log_tail(1 << 20).splitlines():
+            start = line.find("{")
+            if start >= 0 and "pam-test: session write /save?id=pamsessionlog1" in line:
+                record = json.loads(line[start:])
+        if record is not None:
+            break
+        time.sleep(0.05)
+    ensure(record is not None, "no log line from the save handler in %s" % proc.log_tail())
+    eq(record.get("requestId"), "session-log-7", "requestId of the save handler's log line")
+    ensure(isinstance(record.get("traceparent"), str) and record["traceparent"].split("-")[1] == parent.split("-")[1],
+           "traceparent of the save handler's log line: %r" % record)
+
+    slow = {}
+
+    def save_slowly():
+        started = time.monotonic()
+        get("/save?id=pamsessionslow1&v=slow&slow=1")
+        slow["seconds"] = time.monotonic() - started
+
+    writer = threading.Thread(target=save_slowly)
+    writer.start()
+    time.sleep(0.15)
+    started = time.monotonic()
+    get("/ping")
+    waited = time.monotonic() - started
+    writer.join(10)
+    ensure("seconds" in slow, "the request with the slow save handler did not answer: %s" % proc.log_tail())
+    ensure(waited < 0.3, "a request waited %.0f ms for another request's session write" % (waited * 1000))
+    eq(response_json(get("/read?id=pamsessionslow1")).get("value"), "slow", "session written by the slow handler")
+
+    get("/destructor?id=pamsessiondtor1&v=dtor")
+    eq(response_json(get("/read?id=pamsessiondtor1")),
+       {"value": "dtor", "destructor": "/destructor?id=pamsessiondtor1&v=dtor"},
+       "session written by a destructor of what the handler returned")
     proc.stop()
 
 
