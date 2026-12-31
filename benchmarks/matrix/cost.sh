@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# What one request costs a server of the matrix, with one worker:
+#
+#   benchmarks/matrix/cost.sh <framework> <server>
+#
+# The same app, routes, database and gate as run.sh, but instead of req/s it
+# counts the work a request takes, which does not depend on the load of the
+# machine:
+#
+#   ir        user-space instructions per request of the whole server (every
+#             process: nginx and PHP-FPM alike), under callgrind. The server
+#             boots once; for each route the counters are zeroed, wrk sends
+#             requests for COST_DURATION seconds and the counters are dumped.
+#             What the server does with no request (its timers) is measured the
+#             same way first and taken out.
+#   syscalls  system calls per request (the kernel's share of the cost), under
+#             strace -f, counted between the start and the end of each window.
+#   rss       with no tool around the server: the memory of its process tree
+#             (pss/anon, as run.sh) after RSS_REQUESTS requests of each route,
+#             and the CPU time (user + system) those requests took, a check on
+#             the other two that does depend on the machine; the /_runtime
+#             answer of that worker goes to the .env and through the gate.
+#
+# Writes results/cost/<stamp>.<framework>.<server>.{csv,env,functions.txt}:
+# one line per number, the binaries and settings, and the functions with the
+# most instructions per request of every window. cost-report.php makes the
+# table out of any number of those CSVs.
+# shellcheck source-path=SCRIPTDIR
+set -euo pipefail
+
+# shellcheck source=lib/common.sh
+. "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/servers.sh
+. "$MATRIX/lib/servers.sh"
+# shellcheck source=lib/routes.sh
+. "$MATRIX/lib/routes.sh"
+
+VALGRIND_BIN=${VALGRIND_BIN:-valgrind}
+CALLGRIND_CONTROL=${CALLGRIND_CONTROL:-$(dirname "$(command -v "$VALGRIND_BIN" || echo valgrind)")/callgrind_control}
+STRACE_BIN=${STRACE_BIN:-strace}
+PYTHON=${PYTHON:-python3}
+COST_MODES=${COST_MODES:-rss ir syscalls}
+COST_DURATION=${COST_DURATION:-10}
+COST_WARMUP=${COST_WARMUP:-5}
+REPEATS=${REPEATS:-2}
+# ir: at most MAX_WINDOWS windows a route to get REPEATS in a row within STEADY (1%) of their mean
+MAX_WINDOWS=${MAX_WINDOWS:-8}
+STEADY=${STEADY:-0.01}
+RSS_REQUESTS=${RSS_REQUESTS:-10000}
+COST_CONNECTIONS=${COST_CONNECTIONS:-8}
+SESSIONS=${SESSIONS:-64}
+# a server under valgrind boots tens of times slower
+START_TIMEOUT=${START_TIMEOUT:-300}
+# shellcheck disable=SC2034 # read by start_server
+WORKERS=1
+COST=$MATRIX/lib/cost.py
+
+usage() { echo "usage: $0 <framework> <server>" >&2; exit 2; }
+[ $# -eq 2 ] || usage
+framework=$1 server=$2
+app="$MATRIX/apps/$framework"
+[ -d "$app" ] && [ "$framework" != shared ] || die "no app '$framework' in $MATRIX/apps"
+case " $ALL_SERVERS " in *" $server "*) ;; *) die "unknown server '$server' (one of: $ALL_SERVERS)" ;; esac
+bin=$(server_binary "$server")
+[ -n "$bin" ] || die "$server: its binary is not set (see README.md)"
+command -v "$bin" >/dev/null || die "$server: cannot run '$bin'"
+if [ "$server" = fpm ]; then
+    command -v "$NGINX_BIN" >/dev/null || die "fpm: cannot run nginx ('$NGINX_BIN')"
+fi
+for mode in $COST_MODES; do
+    case $mode in
+        rss) ;;
+        ir) command -v "$VALGRIND_BIN" >/dev/null && [ -x "$CALLGRIND_CONTROL" ] \
+            || die "ir needs valgrind ('$VALGRIND_BIN') and callgrind_control ('$CALLGRIND_CONTROL')" ;;
+        syscalls) command -v "$STRACE_BIN" >/dev/null || die "syscalls needs strace ('$STRACE_BIN')" ;;
+        *) die "unknown mode '$mode' (rss, ir, syscalls)" ;;
+    esac
+done
+for tool in "$WRK_BIN" "$PHP_BIN" "$PYTHON" taskset; do
+    command -v "$tool" >/dev/null || die "cannot run '$tool'"
+done
+
+WORK=$(mktemp -d)
+SERVER=""
+cleanup() {
+    local pid
+    stop_tree "$SERVER"
+    stop_postgres
+    for pid in $(tree $$); do
+        [ "$pid" = $$ ] || kill -TERM "$pid" 2>/dev/null || true
+    done
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+mkdir -p "$RESULTS/cost"
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+base="$RESULTS/cost/$stamp.$framework.$server"
+csv=$base.csv env_file=$base.env functions=$base.functions.txt
+echo "framework,server,route,metric,repeat,requests,value,note" >"$csv"
+: >"$functions"
+row() { echo "$framework,$server,\"$1\",$2,$3,$4,$5,\"${6:-}\"" >>"$csv"; }
+
+{
+    echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "command: $0 $*"
+    echo "machine: $(uname -srm); $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'); $(nproc) CPUs"
+    echo "pam commit: $(git -C "$MATRIX" rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "workers: 1; connections: $COST_CONNECTIONS; wrk threads: 1; window: ${COST_DURATION}s; warm-up: ${COST_WARMUP}s; repeats: $REPEATS; rss after: $RSS_REQUESTS requests a route"
+    echo "modes: $COST_MODES; routes: $ROUTES; sessions for /session: $SESSIONS"
+    echo "$server: $(server_version "$server")"
+    echo "wrk: $("$WRK_BIN" -v 2>&1 | head -1)"
+    [[ " $COST_MODES " == *" ir "* ]] && echo "valgrind: $("$VALGRIND_BIN" --version 2>&1)"
+    [[ " $COST_MODES " == *" syscalls "* ]] && echo "strace: $("$STRACE_BIN" -V 2>&1 | head -1)"
+} >"$env_file"
+
+start_postgres
+BENCH_DSN="pgsql:host=127.0.0.1;port=$PG_PORT;dbname=bench"
+export BENCH_DSN
+make_upload_body "$WORK/upload.json"
+export BODY_FILE=$UPLOAD_BODY
+install_app "$app"
+port=$((PORT + 1))
+
+# wrk -t1 for $1 seconds on $route: prints "<requests> <socket errors + non-2xx>"
+load() {
+    local lua script=() out
+    lua=$(route_script "$route")
+    [ -n "$lua" ] && script=(-s "$lua")
+    out=$(BENCH_COOKIES="$WORK/cookies.$server" BENCH_THREADS=1 taskset -c "$CLIENT_CPUS" \
+        "$WRK_BIN" -t1 -c"$COST_CONNECTIONS" -d"$1s" --timeout 60s "${script[@]}" "http://127.0.0.1:$port$route" 2>&1) \
+        || { echo "wrk failed: $out" >&2; return 1; }
+    awk '
+        /requests in/ { n = $1 }
+        /Socket errors:/ { gsub(/,/, ""); bad += $4 + $6 + $8 + $10 }
+        /Non-2xx or 3xx responses:/ { bad += $5 }
+        END { printf "%d %d\n", n, bad }
+    ' <<<"$out"
+}
+
+# boots the server under $SERVER_WRAP; the routes it answers wrong are left in
+# $WORK/na.<route> with the reason (the rss boot decides, the others skip them)
+boot() {
+    start_server "$server" "$app" "$port" || die "$server did not start (mode $1)"
+    SERVER=$SERVER_PID
+    if [[ " $ROUTES " == *" /session "* ]] && [ ! -f "$WORK/na./session" ]; then
+        open_sessions "$server" "$port" 2>"$WORK/session.err" \
+            || { [ "$1" = rss ] && cp "$WORK/session.err" "$WORK/na./session"; }
+    fi
+}
+halt() { stop_tree "$SERVER"; SERVER=""; }
+# user + system CPU time of the server's process tree so far, in clock ticks
+cpu_ticks() {
+    local pid
+    for pid in $(tree "$1"); do
+        # fields 14 and 15 of /proc/<pid>/stat, counted after the command name in parentheses
+        sed 's/^.*) //' /proc/"$pid"/stat 2>/dev/null || true
+    done | awk '{ t += $12 + $13 } END { print t + 0 }'
+}
+na() { [ -f "$WORK/na.$1" ]; }
+mkdir -p "$WORK/na."
+
+for mode in $COST_MODES; do
+    note "$framework $server: $mode"
+    run="$WORK/run/$server"
+    case $mode in
+        rss)
+            SERVER_WRAP=()
+            boot rss
+            curl -s "http://127.0.0.1:$port/_runtime" >"$WORK/runtime.json"
+            echo "runtime $framework $server: $(cat "$WORK/runtime.json")" >>"$env_file"
+            "$PHP_BIN" "$MATRIX/gate.php" --ini="$MATRIX/conf/php.ini" "$server=$WORK/runtime.json" 2>>"$env_file" \
+                || die "the gate refused $server (OPcache/JIT settings differ from conf/php.ini, see $env_file)"
+            for route in $ROUTES; do
+                if ! na "$route" && ! check_route "$server" "$port" "$route" >/dev/null 2>"$WORK/na.$route.tmp"; then
+                    mv "$WORK/na.$route.tmp" "$WORK/na.$route"
+                fi
+                rm -f "$WORK/na.$route.tmp"
+                if na "$route"; then
+                    reason=$(tr '\n"' ' \047' <"$WORK/na.$route" | sed 's/ *$//')
+                    row "$route" na 0 0 "" "$reason"
+                    echo "n/a $framework $server $route: $reason" >>"$env_file"
+                    continue
+                fi
+                total=0 bad=0 ticks=$(cpu_ticks "$SERVER")
+                while [ "$total" -lt "$RSS_REQUESTS" ]; do
+                    read -r n b < <(load 2)
+                    total=$((total + n)) bad=$((bad + b))
+                done
+                ticks=$(($(cpu_ticks "$SERVER") - ticks))
+                read -r pss anon < <(memory_mib "$SERVER")
+                note=$([ "$bad" -eq 0 ] || echo "$bad errors")
+                row "$route" cpu_us_per_req 1 "$total" "$(awk -v t="$ticks" -v hz="$(getconf CLK_TCK)" -v n="$total" 'BEGIN { printf "%.1f", t * 1e6 / hz / n }')" "$note"
+                row "$route" pss_mib 1 "$total" "$pss" "$note"
+                row "$route" anon_mib 1 "$total" "$anon"
+            done
+            halt
+            ;;
+        ir)
+            rm -rf "$run.cg" && mkdir -p "$run.cg"
+            # Go under callgrind: valgrind aborts on the signals of Go's asynchronous
+            # preemption, and runs one thread at a time, so with more than one P the
+            # scheduler's spinning threads fill the window. Both settings only take
+            # instructions away from FrankenPHP's count.
+            go=()
+            [ "$server" = frankenphp ] && go=(env GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1)
+            # shellcheck disable=SC2034 # read by start_server
+            SERVER_WRAP=("${go[@]}" "$VALGRIND_BIN" --tool=callgrind --trace-children=yes --smc-check=all-non-file
+                --vgdb-prefix="$run.cg/vgdb" --callgrind-out-file="$run.cg/cg.%p" --log-file="$run.cg/valgrind.%p.log")
+            boot ir
+            [ ${#go[@]} -eq 0 ] || echo "ir: frankenphp under callgrind with ${go[*]:1}" >>"$env_file"
+            # every process of the server (the forked ones too) is reached through
+            # this run's own vgdb prefix, never another valgrind of the machine; a
+            # dump writes cg.<pid>.<k> for each, and the files a dump added are the
+            # window's. A process that lost its environment (PHP-FPM's workers: the
+            # master rewrites environ for their titles) names its vgdb FIFOs after
+            # user "???", which vgdb looks for only with no USER and LOGNAME: so
+            # twice, each process answering in one of the two.
+            control() {
+                "$CALLGRIND_CONTROL" --vgdb-prefix="$run.cg/vgdb" "$1" >/dev/null 2>&1 || true
+                env -u USER -u LOGNAME "$CALLGRIND_CONTROL" --vgdb-prefix="$run.cg/vgdb" "$1" >/dev/null 2>&1 || true
+            }
+            profiles() { find "$run.cg" -maxdepth 1 -name 'cg.*.*' -printf '%f\n' | sort; }
+            dump() {
+                local before
+                before=$(profiles)
+                control --dump
+                comm -13 <(echo "$before") <(profiles) | sed "s#^#$run.cg/#" >"$WORK/dumps"
+                [ -s "$WORK/dumps" ] || die "callgrind_control dumped no profile (see $run.cg/valgrind.*.log)"
+            }
+            control --zero
+            t0=$(date +%s.%N)
+            sleep "$COST_DURATION"
+            dump
+            mapfile -t files <"$WORK/dumps"
+            idle=$("$PYTHON" -I "$COST" rate "$t0" "$(date +%s.%N)" "${files[@]}")
+            rm -f "${files[@]}"
+            row "" idle_ir_per_s 1 0 "$idle"
+            for route in $ROUTES; do
+                na "$route" && { row "$route" na 0 0 "" "see the rss mode"; continue; }
+                load "$COST_WARMUP" >/dev/null
+                # the JIT keeps compiling for a while (slower under valgrind): windows
+                # follow one another until the last REPEATS are within STEADY of their mean
+                i=0 steady=""
+                while [ "$i" -lt "$MAX_WINDOWS" ]; do
+                    i=$((i + 1))
+                    control --zero
+                    t0=$(date +%s.%N)
+                    read -r n bad < <(load "$COST_DURATION")
+                    dump
+                    t1=$(date +%s.%N)
+                    mapfile -t files <"$WORK/dumps"
+                    "$PYTHON" -I "$COST" ir "$n" "$idle" "$t0" "$t1" "${files[@]}" 3>"$WORK/fn.$i" >"$WORK/ir.$i"
+                    # a profile takes megabytes: what is kept of it is in fn.<i>
+                    rm -f "${files[@]}"
+                    echo "$n $bad" >"$WORK/n.$i"
+                    mapfile -t last < <(for w in $(seq $((i - REPEATS + 1)) "$i"); do
+                        [ "$w" -ge 1 ] && awk '$1 == "ir_per_req" { print $2 }' "$WORK/ir.$w"; done)
+                    if [ "$i" -ge "$REPEATS" ] && "$PYTHON" -I "$COST" steady "$STEADY" "${last[@]}"; then
+                        steady=1
+                        break
+                    fi
+                done
+                first=$((i - REPEATS + 1))
+                [ "$first" -ge 1 ] || first=1
+                repeat=0
+                for w in $(seq "$first" "$i"); do
+                    repeat=$((repeat + 1))
+                    read -r n bad <"$WORK/n.$w"
+                    note=""
+                    [ "$bad" -eq 0 ] || note="$bad errors"
+                    [ -n "$steady" ] || note="${note:+$note; }not steady after $i windows"
+                    echo "== $framework $server $route repeat $repeat (window $w of $i): $n requests" >>"$functions"
+                    cat "$WORK/fn.$w" >>"$functions"
+                    while read -r metric value; do
+                        row "$route" "$metric" "$repeat" "$n" "$value" "$note"
+                    done <"$WORK/ir.$w"
+                done
+            done
+            halt
+            ;;
+        syscalls)
+            rm -f "$WORK/buckets" "$WORK/windows" "$WORK/strace.fifo"
+            # strace's log goes through a FIFO straight into a count of calls a
+            # millisecond, read here: outside the server's session, which halt kills
+            mkfifo "$WORK/strace.fifo"
+            "$PYTHON" -I "$COST" buckets "$WORK/buckets" <"$WORK/strace.fifo" &
+            counter=$!
+            # shellcheck disable=SC2034 # read by start_server
+            SERVER_WRAP=("$STRACE_BIN" -f -qq -ttt -o "$WORK/strace.fifo")
+            boot syscalls
+            for route in $ROUTES; do
+                na "$route" && { row "$route" na 0 0 "" "see the rss mode"; continue; }
+                load "$COST_WARMUP" >/dev/null
+                for repeat in $(seq 1 "$REPEATS"); do
+                    t0=$(date +%s.%N)
+                    read -r n bad < <(load "$COST_DURATION")
+                    echo "$route $repeat $n $bad $t0 $(date +%s.%N)" >>"$WORK/windows"
+                done
+            done
+            # strace writes its last lines when the server is gone, the counter its count when the log ends
+            halt
+            wait "$counter" || die "the count of strace's log failed"
+            while read -r route repeat n bad t0 t1; do
+                row "$route" syscalls_per_req "$repeat" "$n" \
+                    "$("$PYTHON" -I "$COST" syscalls "$n" "$t0" "$t1" "$WORK/buckets")" \
+                    "$([ "$bad" -eq 0 ] || echo "$bad errors")"
+            done <"$WORK/windows"
+            ;;
+    esac
+done
+
+note "results: $csv"
+"$PHP_BIN" "$MATRIX/cost-report.php" "$csv"

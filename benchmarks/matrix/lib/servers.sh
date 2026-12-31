@@ -5,6 +5,10 @@
 # shellcheck shell=bash
 
 SERVER_PID=""
+# a command prefix the server's processes run under (cost.sh: valgrind, strace);
+# it goes after `env`, so it sees the app's environment, and wraps every process
+# of the server (nginx and PHP-FPM alike)
+SERVER_WRAP=()
 
 # the PHP settings the other servers get: those of a `pam start` worker
 # (pamc_enable_server_opcache in PAM's c/src/start.c)
@@ -74,14 +78,14 @@ start_server() {
         pam)
             [ -f "$app/pam.php" ] || return 2
             spawn env -C "$app" "${app_vars[@]}" PAM_PORT="$port" PAM_HOST=127.0.0.1 BENCH_DSN="$BENCH_DSN" \
-                taskset -c "$SERVER_CPUS" "$PAM_BIN" start pam.php --workers "$WORKERS" >"$run/server.log" 2>&1
+                "${SERVER_WRAP[@]}" taskset -c "$SERVER_CPUS" "$PAM_BIN" start pam.php --workers "$WORKERS" >"$run/server.log" 2>&1
             ;;
         frankenphp)
             [ -f "$app/worker.php" ] || return 2
             sed -e "s#@WORKERS@#$WORKERS#g" -e "s#@PORT@#$port#g" -e "s#@APP@#$app#g" \
                 "$MATRIX/conf/Caddyfile" >"$run/Caddyfile"
             spawn env -C "$app" "${app_vars[@]}" BENCH_DSN="$BENCH_DSN" \
-                taskset -c "$SERVER_CPUS" "$FRANKENPHP_BIN" run --config "$run/Caddyfile" --adapter caddyfile >"$run/server.log" 2>&1
+                "${SERVER_WRAP[@]}" taskset -c "$SERVER_CPUS" "$FRANKENPHP_BIN" run --config "$run/Caddyfile" --adapter caddyfile >"$run/server.log" 2>&1
             ;;
         fpm)
             [ -f "$app/public/index.php" ] || return 2
@@ -91,7 +95,7 @@ start_server() {
             sed -e "s#@WORKERS@#$WORKERS#g" -e "s#@RUN@#$run#g" -e "s#@PORT@#$port#g" -e "s#@APP@#$app#g" \
                 "$MATRIX/conf/nginx.conf" >"$run/nginx.conf"
             # one session for both: stop_tree stops nginx and PHP-FPM through its process group
-            spawn env "${app_vars[@]}" bash -c '
+            spawn env "${app_vars[@]}" "${SERVER_WRAP[@]}" bash -c '
                 BENCH_DSN=$1 taskset -c "$2" "$3" --nodaemonize --fpm-config "$4/php-fpm.conf" -c "$5/conf/php.ini" "${@:8}" &
                 taskset -c "$2" "$6" -c "$4/nginx.conf" -p "$4" &
                 wait' _ "$BENCH_DSN" "$SERVER_CPUS" "$PHP_FPM_BIN" "$run" "$MATRIX" "$NGINX_BIN" _ "${extensions[@]}" >"$run/server.log" 2>&1
@@ -101,7 +105,7 @@ start_server() {
             php_cli_ini "$run"
             spawn env -C "$app" "${app_vars[@]}" PHPRC="$run" PHP_INI_SCAN_DIR= \
                 BENCH_DSN="$BENCH_DSN" BENCH_PORT="$port" BENCH_WORKERS="$WORKERS" \
-                taskset -c "$SERVER_CPUS" "$SWOOLE_PHP_BIN" swoole.php >"$run/server.log" 2>&1
+                "${SERVER_WRAP[@]}" taskset -c "$SERVER_CPUS" "$SWOOLE_PHP_BIN" swoole.php >"$run/server.log" 2>&1
             ;;
         *)
             return 1
@@ -116,7 +120,7 @@ start_server() {
     fi
     # FPM: the port is nginx's; wait for a PHP answer too
     local _
-    for _ in $(seq 1 50); do
+    for _ in $(seq 1 $((START_TIMEOUT * 10))); do
         curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/_runtime" | grep -q 200 && return 0
         sleep 0.1
     done

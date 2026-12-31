@@ -18,6 +18,8 @@ set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
 # shellcheck source=lib/servers.sh
 . "$MATRIX/lib/servers.sh"
+# shellcheck source=lib/routes.sh
+. "$MATRIX/lib/routes.sh"
 
 usage() { echo "usage: $0 <framework|all> <server|all>" >&2; exit 2; }
 [ $# -eq 2 ] || usage
@@ -98,45 +100,14 @@ BENCH_DSN="pgsql:host=127.0.0.1;port=$PG_PORT;dbname=bench"
 export BENCH_DSN
 echo "postgres: $(pg_env "$PG_BIN/postgres" -V)" >>"$env_file"
 
-# a 16 KiB JSON document for /upload
-upload_body="$WORK/upload.json"
-"$PHP_BIN" -r '$rows = []; for ($i = 0; strlen(json_encode($rows)) < 16384 - 64; $i++) { $rows[] = ["id" => $i, "name" => "item $i", "tags" => ["a", "b"]]; } echo json_encode(["items" => $rows]);' >"$upload_body"
-export BODY_FILE=$upload_body
-
-# opens $SESSIONS sessions on a server for /session and keeps their cookies in
-# $WORK/cookies.<server> (conf/sessions.lua sends them): each must be a new one.
-# A line holds every cookie the first visit set, as a browser sends them back
-# (a framework may set its CSRF cookie before the session one).
-open_sessions() {
-    local server=$1 port=$2 file="$WORK/cookies.$1" _ cookie
-    : >"$file"
-    for _ in $(seq 1 "$SESSIONS"); do
-        cookie=$(curl -s -D - -o /dev/null "http://127.0.0.1:$port/session" | tr -d '\r' \
-            | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | paste -sd ';' - | sed 's/;/; /g')
-        [ -n "$cookie" ] || die "$server answered /session without a session cookie"
-        echo "$cookie" >>"$file"
-    done
-    [ "$(sort -u "$file" | wc -l)" -eq "$SESSIONS" ] || die "$server handed out the same session cookie twice"
-}
-
-# GET (or POST, for /upload) of a route on a server: writes the body to $4 and
-# prints "status content-type"; /session goes with the first cookie of the server
-fetch() {
-    local server=$1 port=$2 route=$3 out=$4 args=()
-    case $route in
-        /upload) args=(-H 'Content-Type: application/json' --data-binary "@$upload_body") ;;
-        /session) args=(-H "Cookie: $(head -1 "$WORK/cookies.$server")") ;;
-    esac
-    curl -s -o "$out" -w '%{http_code} %{content_type}' "${args[@]}" "http://127.0.0.1:$port$route"
-}
+make_upload_body "$WORK/upload.json"
+export BODY_FILE=$UPLOAD_BODY
 
 # one wrk run on a server, its numbers as "rps p50_ms p99_ms errors non2xx"
 measure() {
-    local server=$1 port=$2 route=$3 duration=$4 out script=()
-    case $route in
-        /upload) script=(-s "$MATRIX/conf/post.lua") ;;
-        /session) script=(-s "$MATRIX/conf/sessions.lua") ;;
-    esac
+    local server=$1 port=$2 route=$3 duration=$4 out lua script=()
+    lua=$(route_script "$route")
+    [ -n "$lua" ] && script=(-s "$lua")
     out=$(BENCH_COOKIES="$WORK/cookies.$server" BENCH_THREADS=$THREADS \
         taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$duration" --latency "${script[@]}" \
         "http://127.0.0.1:$port$route" 2>&1) || { echo "wrk failed: $out" >&2; return 1; }
@@ -154,12 +125,7 @@ measure() {
 not_timed=()
 for framework in "${frameworks[@]}"; do
     app="$MATRIX/apps/$framework"
-    note "$framework: installing (composer.lock)"
-    if [ -x "$app/setup.sh" ]; then
-        (cd "$app" && PHP_BIN=$PHP_BIN "$app/setup.sh") >&2
-    else
-        (cd "$app" && composer_run install --no-dev --no-interaction --no-progress --classmap-authoritative -q) >&2
-    fi
+    install_app "$app"
 
     PIDS=() PORTS=()
     port=$PORT
@@ -189,15 +155,16 @@ for framework in "${frameworks[@]}"; do
     }
 
     if [[ " $ROUTES " == *" /session "* ]]; then
-        for server in "${!PIDS[@]}"; do open_sessions "$server" "${PORTS[$server]}"; done
+        for server in "${!PIDS[@]}"; do
+            open_sessions "$server" "${PORTS[$server]}" || die "$framework: $server cannot open the sessions of /session"
+        done
     fi
 
     # every route answers right on every server before anything is timed
     declare -A fingerprint=()
     for route in $ROUTES; do
         for server in "${!PIDS[@]}"; do
-            answer=$(fetch "$server" "${PORTS[$server]}" "$route" "$WORK/body")
-            if ! print=$("$PHP_BIN" "$MATRIX/check.php" "$route" "${answer%% *}" "${answer#* }" "$WORK/body" "$upload_body"); then
+            if ! print=$(check_route "$server" "${PORTS[$server]}" "$route"); then
                 echo "excluded $framework $server: wrong answer on $route" >>"$env_file"
                 die "$framework on $server answers $route wrong (see above): fix it before timing"
             fi

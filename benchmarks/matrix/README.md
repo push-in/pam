@@ -190,6 +190,66 @@ benchmarks/matrix/run.sh laravel swoole
   `openssl` for Laravel), since the server's own child processes start from
   `PHP_BINARY` with only that php.ini.
 
+## Cost per request
+
+req/s needs a quiet machine. What a request costs does not:
+
+```bash
+export VALGRIND_BIN=/path/to/valgrind               # and strace on PATH
+benchmarks/matrix/cost.sh <framework> <server>      # one server, one worker
+php benchmarks/matrix/cost-report.php results/cost/*.csv
+```
+
+`cost.sh` uses the same apps, routes, PostgreSQL rows, `/session` cookies and
+gate as `run.sh`, with `WORKERS=1` and `wrk -t1 -c8` (`COST_CONNECTIONS`). It
+boots the server once per mode (`COST_MODES`, all three by default):
+
+- `rss`: no tool around the server. Reads `/_runtime` (it goes to the `.env`
+  and through the gate), checks every route with `check.php`, then sends
+  `RSS_REQUESTS` (10,000) requests of each route in order and records the
+  memory of the process tree after each (`pss_mib`, `anon_mib`, as `run.sh`)
+  and the CPU time those requests took (`cpu_us_per_req`, user + system of
+  the tree). The CPU time is a check on the two counts below with no tool in
+  the way, and the one number here that moves with the load of the machine.
+  A route the server answers wrong is `n/d` in every mode, with the reason.
+- `ir`: the server under callgrind (`--trace-children=yes`, so every process:
+  nginx and PHP-FPM alike, and `--smc-check=all-non-file` for the JIT's code).
+  For each route, after `COST_WARMUP` seconds of requests, `callgrind_control`
+  zeroes the counters of every process, `wrk` runs for `COST_DURATION`
+  seconds and the counters are dumped: the instructions of the window over its
+  requests. The instructions the idle server spends (timers, its event loop)
+  are measured the same way with no request first and taken out. The split
+  goes in the CSV too: `php` (the Zend engine and extensions), `jit` (code
+  without an object file: what the JIT compiled), `libc` and `server` (the
+  rest: the HTTP server and its runtime).
+- `syscalls`: the server under `strace -f -ttt`; the system calls whose entry
+  falls between the start and the end of a `wrk` window, over its requests.
+  The log goes through a pipe into a count of calls a millisecond
+  (`lib/cost.py buckets`), never to the disk.
+
+FrankenPHP runs under callgrind with `GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1`
+(the `.env` says so). Without them callgrind aborts on the signals of Go's
+asynchronous preemption, and because valgrind runs one thread at a time, the
+Go scheduler's spinning threads fill the window (hundreds of millions of
+instructions a request). Both settings only take instructions away from
+FrankenPHP's count. The `rss` and `syscalls` modes run it as `run.sh` does.
+Its binary has no symbols, so the Go side shows as addresses in
+`.functions.txt`.
+
+The JIT keeps compiling for a while after the warm-up (longer under valgrind),
+so `ir` windows follow one another, up to `MAX_WINDOWS` (8), until the last
+`REPEATS` (2) are within `STEADY` (1%) of their mean; those are the ones
+recorded, and a route that does not settle is noted "not steady". `syscalls`
+runs `REPEATS` windows after the warm-up. The report prints the spread when
+the repeats are more than 1% apart. A tool slows the server, so the count of
+`epoll_wait` and similar calls can differ from an unprofiled run: compare
+servers measured the same way, not with run.sh's numbers.
+
+`results/cost/<stamp>.<framework>.<server>.csv` has one line per number,
+`.env` the binaries, versions and the `/_runtime` answer, and
+`.functions.txt` the 30 functions with the most instructions per request of
+every window.
+
 ## Tests
 
 ```bash

@@ -36,6 +36,8 @@ ROUTES=${ROUTES:-/plaintext /json /db /queries?n=20 /fortunes /session /upload}
 SESSIONS=${SESSIONS:-256}
 # a round that starts or ends with a higher 1-minute load is marked and left out of the report
 MAX_LOAD=${MAX_LOAD:-12}
+# seconds a server gets to listen, and then to answer /_runtime
+START_TIMEOUT=${START_TIMEOUT:-30}
 RESULTS=${RESULTS:-$MATRIX/results}
 
 # shellcheck disable=SC2034 # read by run.sh
@@ -74,10 +76,11 @@ memory_mib() {
         END { printf "%.1f %.1f\n", pss / 1024, anon / 1024 }'
 }
 
-# waits until something answers on 127.0.0.1:$1, or the process $2 exits
+# waits until something answers on 127.0.0.1:$1, or the process $2 exits, for
+# up to START_TIMEOUT seconds
 wait_port() {
     local port=$1 pid=$2 _
-    for _ in $(seq 1 300); do
+    for _ in $(seq 1 $((START_TIMEOUT * 10))); do
         if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
             return 0
         fi
@@ -115,7 +118,25 @@ stop_tree() {
     kill -KILL -- "-$pid" 2>/dev/null || true
     # shellcheck disable=SC2086
     kill -KILL $pids 2>/dev/null || true
+    # spawn() made $pid a session: a process forked while the signals went out
+    # (PHP-FPM's master replacing a worker) is still in it, even reparented to init
+    for _ in $(seq 1 50); do
+        pids=$(session "$pid")
+        [ -n "$pids" ] || break
+        # shellcheck disable=SC2086
+        kill -KILL $pids 2>/dev/null || true
+        sleep 0.1
+    done
     wait "$pid" 2>/dev/null || true
+}
+
+# the PIDs whose session is $1 (field 6 of /proc/<pid>/stat, counted after the
+# command name in parentheses)
+session() {
+    local stat
+    for stat in /proc/[0-9]*/stat; do
+        sed 's/^\([0-9]*\) .*) [A-Za-z] [0-9]* [0-9]* \([0-9]*\) .*/\1 \2/' "$stat" 2>/dev/null
+    done | awk -v sid="$1" '$2 == sid { print $1 }'
 }
 
 PG_PID=""
