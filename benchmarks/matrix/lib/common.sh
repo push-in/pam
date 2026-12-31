@@ -9,6 +9,10 @@ PHP_FPM_BIN=${PHP_FPM_BIN:-}
 NGINX_BIN=${NGINX_BIN:-}
 # shared extensions PHP-FPM loads with -d extension= (a minimal build has PDO as a shared module)
 PHP_FPM_EXTENSIONS=${PHP_FPM_EXTENSIONS:-}
+# Swoole: the PHP CLI that runs it (swoole.so goes in PHP_CLI_EXTENSIONS)
+SWOOLE_PHP_BIN=${SWOOLE_PHP_BIN:-}
+# shared extensions the PHP CLI servers (Swoole) load (extension= lines of their php.ini)
+PHP_CLI_EXTENSIONS=${PHP_CLI_EXTENSIONS:-$PHP_FPM_EXTENSIONS}
 WRK_BIN=${WRK_BIN:-wrk}
 # the PHP that runs composer, the seed and the reports: PAM's by default
 PHP_BIN=${PHP_BIN:-$PAM_BIN}
@@ -35,7 +39,7 @@ MAX_LOAD=${MAX_LOAD:-12}
 RESULTS=${RESULTS:-$MATRIX/results}
 
 # shellcheck disable=SC2034 # read by run.sh
-ALL_SERVERS="pam frankenphp fpm"
+ALL_SERVERS="pam frankenphp fpm swoole"
 
 # Composer: COMPOSER_BIN when set, else PAM's own (`pam composer`)
 composer_run() {
