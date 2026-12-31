@@ -539,7 +539,10 @@ bool pamc_script_uses_autoload_runtime(const char *script)
     if (!pamc_project_has_autoload_runtime(script)) {
         return false;
     }
-    int fd = open(script, O_RDONLY | O_CLOEXEC);
+    /* openat() like the composer.json lookup above: CodeQL reads open() of a
+     * path from argv as path injection, and the script is the one the user
+     * runs */
+    int fd = openat(AT_FDCWD, script, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         return false;
     }

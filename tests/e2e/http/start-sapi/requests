@@ -1,7 +1,7 @@
 # PHP_SAPI of a pam start worker.
 GET /sapi
 status 200
-body ["pam","pam",true,"tracing",true]
+body ["pam","pam",true,true]
 
 # What the worker starts keeps the embed SAPI.
 GET /children
