@@ -94,6 +94,23 @@ each other server.
 With pipelining, wrk measures the latency of a batch of 16 requests, not of
 each one; the p99 of the `-p16` tables is not comparable with the others.
 
+## Cost of a request
+
+Throughput moves with the load of the machine; the work a request costs does
+not. `profile/cost.sh` measures it on one worker of any server:
+
+```bash
+benchmarks/core/profile/cost.sh ir pam /plaintext              # user-space instructions (callgrind)
+benchmarks/core/profile/cost.sh syscalls nginx /plaintext 16   # system calls (strace), pipelining 16
+```
+
+Each mode loads the server twice (`wrk -t1 -c8`, `SHORT` and `LONG` seconds,
+3 and 12 by default) and divides the difference by the difference in requests,
+so the boot does not count. `ir` groups the instructions into PHP, PAM's core,
+libc and the rest (`profile/cgself.py`) and lists the functions that cost the
+most. It needs valgrind (`VALGRIND_BIN`) and strace, and a `run.sh` run before
+it, which builds the Rust servers and the 16 KiB file.
+
 ## Evaluated packages
 
 These crates are only built for this benchmark. Nothing from `servers/` goes
