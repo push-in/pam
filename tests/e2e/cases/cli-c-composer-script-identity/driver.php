@@ -8,7 +8,7 @@ declare(strict_types=1);
 // -d memory_limit=… <args>` (Composer's EventDispatcher::getPhpExecCommand),
 // so those processes keep the CLI identity, as under the PHP CLI. A server
 // that a script starts with `pam start` serves HTTP: its workers report the
-// embed SAPI and do not pass the marker on (push-in/pam-team#974). The fake
+// pam SAPI and do not pass the marker on. The fake
 // Composer below does what Composer does for each kind of script.
 $bin = is_link('/proc/self/exe') ? readlink('/proc/self/exe') : PHP_BINARY; // PHP_BINARY: macOS has no /proc
 $case = getcwd();

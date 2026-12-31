@@ -16,7 +16,7 @@
 
 #include "../../native/pam.h"
 
-#define PAMC_VERSION "2.2.45"
+#define PAMC_VERSION "2.2.46"
 
 #define PAMC_EX_USAGE 64
 #define PAMC_EX_NOINPUT 66
@@ -43,8 +43,7 @@ typedef struct pamc_runtime_options {
  * vendor/autoload_runtime.php next to the autoload.php pam would preload, and
  * the first 8 KiB of the script name it. That file returns without running the
  * application when the Composer autoloader is already loaded (it takes it for
- * another front controller's include), so `pam <script>` must not preload it
- * (board #1117).
+ * another front controller's include), so `pam <script>` must not preload it.
  */
 bool pamc_script_uses_autoload_runtime(const char *script);
 /* Only the first half: vendor/autoload_runtime.php sits next to the script's
@@ -58,7 +57,7 @@ int pamc_runtime_start(const pamc_runtime_options *options);
 int pamc_runtime_start_engine(const pamc_runtime_options *options);
 int pamc_runtime_load(void);
 /* A script that bootstraps itself like under php-cli, so the project's
- * Composer autoload must not be preloaded before it (card #1019): its real
+ * Composer autoload must not be preloaded before it: its real
  * path is inside the vendor-dir whose autoload.php would be preloaded
  * (vendor/bin proxies and the package files they include), or it is a phar.
  * A tool's bundled copy of a package with autoload "files" shares the file
@@ -72,7 +71,7 @@ extern uint64_t pamc_runtime_composer_ready_ms;
 int pamc_runtime_execute(const char *script);
 /* Runs inline code (`pam -r`); returns its exit status. */
 int pamc_runtime_eval(const char *code, size_t length);
-/* `pam -r`: php-cli's -r, uncaught exceptions and parse errors print and exit 255 (#842). */
+/* `pam -r`: php-cli's -r, uncaught exceptions and parse errors print and exit 255. */
 int pamc_runtime_eval_main(const char *code, size_t length);
 /* JSON server configuration registered by the script, or NULL (caller frees). */
 char *pamc_runtime_server_config(size_t *length);
@@ -99,6 +98,7 @@ typedef struct pamc_server_config {
     size_t max_response_chunk_bytes;
     size_t max_concurrent_requests;
     size_t max_inflight_body_bytes; /* request bodies PHP holds at once (0 = no limit) */
+    uint64_t max_requests; /* maxRequests: pam start recycles the worker after it (0 = no own limit) */
     unsigned workers; /* 0 = run in this process only */
 } pamc_server_config;
 

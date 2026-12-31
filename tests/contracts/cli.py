@@ -1400,6 +1400,46 @@ def accepts_php_cli_no_ini_option_for_isolated_workers(context):
 
 
 @test
+def ignores_php_ini_files_in_the_current_directory(context):
+    # The PHP CLI never searches the current directory for php.ini; the embed
+    # SAPI does unless it opts out. With PHPRC set to a directory (or empty),
+    # a checkout could ship php-embed.ini / php-cli.ini / php.ini with an
+    # auto_prepend_file and run code on `pam -r` or `pam composer`.
+    checkout = _temp_dir(context, "ini-cwd-checkout")
+    empty = _temp_dir(context, "ini-cwd-phprc")
+    os.makedirs(empty, exist_ok=True)
+    prepend = os.path.join(checkout, "prepend.php")
+    _write(prepend, "<?php echo 'PREPENDED|';\n")
+    for name in ("php.ini", "php-embed.ini", "php-cli.ini", "php-pam.ini"):
+        _write(os.path.join(checkout, name), "auto_prepend_file=%s\nprecision=3\n" % prepend)
+    _write(os.path.join(checkout, "probe.php"), "<?php echo json_encode([php_ini_loaded_file(), ini_get('precision')]);\n")
+    probe = "echo json_encode([php_ini_loaded_file(), ini_get('precision')]);"
+    for phprc in (empty, ""):
+        for arguments, env, label in (
+            (["-r", probe], {}, "pam -r"),
+            (["probe.php"], {}, "pam probe.php"),
+            (["-r", probe], {"PAM_CLI_MODE": "1"}, "cli SAPI"),
+        ):
+            env = dict(env, PHPRC=phprc, PHP_INI_SCAN_DIR="")
+            code, stdout, stderr = run_pam(arguments, env=env, cwd=checkout)
+            label = "%s with PHPRC=%r" % (label, phprc)
+            _ok(code, stdout, stderr, label)
+            ensure("PREPENDED" not in text(stdout), "%s ran the checkout's auto_prepend_file: %r" % (label, text(stdout)))
+            loaded, precision = _json(text(stdout).strip().splitlines()[-1], label)
+            ensure(not (isinstance(loaded, str) and os.path.dirname(os.path.realpath(loaded)) == os.path.realpath(checkout)),
+                   "%s loaded %s" % (label, loaded))
+            ensure(precision != "3", "%s: precision=%s" % (label, precision))
+
+    # The directory PHPRC names is still searched, like php-cli.
+    _write(os.path.join(empty, "php.ini"), "precision=5\n")
+    code, stdout, stderr = run_pam(["-r", probe], env={"PHPRC": empty, "PHP_INI_SCAN_DIR": ""}, cwd=checkout)
+    _ok(code, stdout, stderr, "PHPRC directory")
+    loaded, precision = _json(text(stdout).strip().splitlines()[-1], "PHPRC directory")
+    eq([os.path.realpath(loaded) if loaded else loaded, precision],
+       [os.path.realpath(os.path.join(empty, "php.ini")), "5"], "PHPRC directory php.ini")
+
+
+@test
 def initializes_and_discovers_a_contextual_native_project(context):
     parent = _temp_dir(context, "contextual-native")
     project = os.path.join(parent, "shop")

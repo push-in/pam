@@ -1,0 +1,31 @@
+# The blocks of PHP's README.REDIST.BINS, for scripts/php-bundled-third-party.sh
+# and scripts/third-party-notices.sh: the block's title as the file's index
+# lists it (without its number), a tab, and the paths of the php-src code
+# it covers (space-separated, relative to the tarball's top directory: a
+# directory, or a source file without its .c). A build given --objects lists
+# each path that has an object file (redist items), and the PHP notices keep
+# only the blocks of those paths. A block this file does not list, or a
+# build that lists no redist item (a distribution's PHP), keeps the text
+# whole: nothing is ever left out by mistake.
+libmagic (ext/fileinfo) see ext/fileinfo/libmagic/LICENSE	ext/fileinfo/libmagic
+libmbfl (ext/mbstring) see ext/mbstring/libmbfl/LICENSE	ext/mbstring/libmbfl
+pcre2lib (ext/pcre)	ext/pcre/pcre2lib
+ext/standard crypt	ext/standard/crypt_freesec
+ext/standard crypt's blowfish implementation	ext/standard/crypt_blowfish
+ext/standard/rand	ext/random/engine_mt19937 ext/standard/rand
+ext/standard/scanf	ext/standard/scanf
+ext/standard/strnatcmp.c	ext/standard/strnatcmp
+ext/standard/uuencode	ext/standard/uuencode
+main/snprintf.c	main/snprintf
+main/strlcat	main/strlcat
+main/strlcpy	main/strlcpy
+libgd (ext/gd)	ext/gd/libgd
+ext/phar portions of tar implementations	ext/phar/tar
+ext/phar/zip.c portion extracted from libzip	ext/phar/zip
+libbcmath (ext/bcmath) see ext/bcmath/libbcmath/LICENSE	ext/bcmath/libbcmath
+ext/mbstring/ucgendat portions based on the ucgendat.c from the OpenLDAP	ext/mbstring/php_unicode
+avifinfo (ext/standard/libavifinfo) see ext/standard/libavifinfo/LICENSE	ext/standard/libavifinfo
+xxHash (ext/hash/xxhash)	ext/hash/hash_xxhash
+Lexbor (ext/lexbor/lexbor) see ext/lexbor/LICENSE	ext/lexbor ext/dom/lexbor
+Portions of libcperciva (ext/hash/hash_sha_{ni,sse2}.c) see the header in the source file	ext/hash/hash_sha_ni ext/hash/hash_sha_sse2
+uriparser (ext/uri/uriparser) see ext/uri/uriparser/COPYING	ext/uri/uriparser

@@ -1,0 +1,10 @@
+[package]
+name = "core-actix"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+actix-web = { version = "4.25.2", default-features = false, features = ["macros"] }
+actix-files = "0.7.11"

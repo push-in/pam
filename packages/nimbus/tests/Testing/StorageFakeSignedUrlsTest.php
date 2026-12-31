@@ -19,7 +19,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 
 /**
  * A disk faked in an application that serves its storage routes signs download and upload
- * URLs as the real disk does, and those URLs reach the fake (board #1478).
+ * URLs as the real disk does, and those URLs reach the fake.
  */
 #[CoversClass(Storage::class)]
 #[CoversClass(StorageManager::class)]

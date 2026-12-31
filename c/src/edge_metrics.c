@@ -13,6 +13,7 @@
 #include "hooks.h"
 #include "jsondom.h"
 #include "loop.h"
+#include "request.h"
 
 edge_metrics edge_stats;
 
@@ -177,8 +178,20 @@ static uint64_t resident_memory_bytes(void)
     return fields == 2 ? (uint64_t) resident * 4096u : 0;
 }
 
+/* The last values PHP reported, for a scrape answered inside a PHP call (0
+ * until a scrape outside one asked PHP). */
+static uint64_t last_memory, last_peak, last_fibers;
+
 static void php_runtime_metrics(uint64_t *memory, uint64_t *peak, uint64_t *fibers)
 {
+    if (pamc_request_php_running()) {
+        /* a pipelined scrape the transport parsed while PHP wrote its response
+         * (fastcgi_finish_request()): PHP is never entered from its own call */
+        *memory = last_memory;
+        *peak = last_peak;
+        *fibers = last_fibers;
+        return;
+    }
     *memory = *peak = *fibers = 0;
     char *json = NULL;
     size_t length = 0;
@@ -194,6 +207,9 @@ static void php_runtime_metrics(uint64_t *memory, uint64_t *peak, uint64_t *fibe
         *memory = (uint64_t) jnode_int(jobj_get(doc.root, "memoryBytes"), 0);
         *peak = (uint64_t) jnode_int(jobj_get(doc.root, "peakMemoryBytes"), 0);
         jdoc_free(&doc);
+        last_memory = *memory;
+        last_peak = *peak;
+        last_fibers = *fibers;
     }
     pam_php_string_free(json);
 }

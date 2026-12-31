@@ -1367,12 +1367,47 @@ static void responder_fail(void *transport, int status, const char *message)
     }
 }
 
+/*
+ * fastcgi_finish_request(): PHP keeps the loop thread once this returns, so
+ * the packets that pacing holds back for less than 1 ms (conn_arm_timer()
+ * leaves those to the next loop turn) are written now, for at most 2 ms.
+ * Longer waits (congestion window, acknowledgements) stay with the loop.
+ */
+static bool conn_write(h3_conn *c);
+static bool conn_expire(h3_conn *c);
+
+static void responder_flush(void *transport)
+{
+    h3_stream *s = transport;
+    h3_conn *c = s->conn;
+    uint64_t until = now_ns() + 2000000u;
+    while (!c->dead && !c->closing && !c->draining_period) {
+        conn_write(c);
+        if (c->dead || c->closing || c->draining_period) {
+            break;
+        }
+        ngtcp2_tstamp expiry = ngtcp2_conn_get_expiry2(c->quic);
+        uint64_t now = now_ns();
+        if (expiry == UINT64_MAX || expiry >= now + 1000000u || expiry >= until) {
+            break;
+        }
+        if (expiry > now) {
+            struct timespec pause = {0, (long) (expiry - now)};
+            nanosleep(&pause, NULL);
+        }
+        if (!conn_expire(c)) {
+            break;
+        }
+    }
+}
+
 static const pamc_responder responder = {
     .respond = responder_respond,
     .stream_start = responder_stream_start,
     .stream_data = responder_stream_data,
     .stream_end = responder_stream_end,
     .fail = responder_fail,
+    .flush = responder_flush,
 };
 
 /* ---- dispatch ---- */

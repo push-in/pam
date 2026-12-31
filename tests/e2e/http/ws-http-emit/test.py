@@ -1,8 +1,8 @@
 """HTTP handlers reach the WebSocket sockets of their worker (one worker).
 
-An emit made while PHP serves an HTTP request (a room, one socket, every
-socket, a close) is applied once that PHP call returns, also after the request
-awaited. Data JSON cannot encode fails that emit alone, over HTTP and in a
+An emit made while PHP serves an HTTP request (a room, a room except some
+sockets, one socket, every socket, a close) is applied once that PHP call
+returns, also after the request awaited. Data JSON cannot encode fails that emit alone, over HTTP and in a
 WebSocket handler, and socket ids cannot be guessed.
 """
 import json
@@ -51,6 +51,23 @@ def test(host, port):
     for client in (a, b):
         check(client.expect_event("from-http", timeout=1) == {"text": "one", "pid": answer["pid"]}, "room emit")
     sync(c)  # not in r
+
+    # except(): the named sockets are left out, the rest of the room gets it,
+    # and the emitter it was called on still reaches everyone.
+    post(host, port, "/emit-except?room=r&text=others&except=%s" % a_welcome["id"])
+    check(b.expect_event("from-http", timeout=1)["text"] == "others", "a socket that is not excepted")
+    for client in (a, b):
+        message = client.recv_event(timeout=1)
+        check(message["event"] == "all" and message["data"]["text"] == "others", "next event is `all`: %r" % message)
+        sync(client)
+    post(host, port, "/emit-except?room=r&text=nobody&except=%s,%s" % (a_welcome["id"], b_welcome["id"]))
+    for client in (a, b):
+        message = client.recv_event(timeout=1)
+        check(message["event"] == "all" and message["data"]["text"] == "nobody", "both excepted: %r" % message)
+    a.send_event("say-others", "hi")
+    check(b.expect_event("said", timeout=1) == "hi", "a WebSocket handler emits to the others")
+    sync(a)  # the sender did not get its own event
+    sync(c)
 
     post(host, port, "/emit-after-await?room=r&text=two")
     for client in (a, b):

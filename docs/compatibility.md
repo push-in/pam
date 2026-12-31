@@ -38,7 +38,7 @@ Por isso o `vendor/bin/phpunit` sob o `pam` monta o app com o mesmo logger do
 | Slim 4 | App, routing e PSR-7 exercitados com request real |
 | Extensões PHP | Compatíveis quando carregadas pela Embed SAPI |
 | Bibliotecas síncronas | Funcionam, mas bloqueiam aquele worker durante a chamada |
-| Código dependente de SAPI específica | Deve ser validado; `PHP_SAPI` é `embed` |
+| Código dependente de SAPI específica | Deve ser validado; `PHP_SAPI` é `pam` nos workers do `pam start` e `embed` em scripts (`pam script.php`, `pam -r`) |
 
 “Compatível com Composer” não significa que toda biblioteca existente possa ter
 seu comportamento garantido. Pacotes podem exigir uma extensão ausente, assumir
@@ -71,11 +71,49 @@ Para uma biblioteca bloqueante, há três estratégias:
 2. executar em `Pam\Task\ProcessPool`;
 3. dimensionar múltiplos workers, aceitando que uma chamada ocupe um worker.
 
+## `fastcgi_finish_request()`
+
+No handler nativo (`Pam\Http\Server::createNative()`, o modo em que a aplicação
+lê os superglobais e responde com `header()`, `http_response_code()` e `echo`),
+`fastcgi_finish_request()` funciona como no PHP-FPM. O `Response::send()` do
+Symfony e o `App` do Leaf chamam a função para que o trabalho do
+`kernel.terminate` (Monolog com buffer, Mailer e Messenger em memória, profiler)
+não entre no tempo de resposta.
+
+- Todos os buffers de saída abertos pela aplicação passam pelos seus handlers e
+  vão para a resposta, junto com os cabeçalhos e o status. O cliente recebe a
+  resposta completa (com `content-length`, ou o fim do chunked de um stream já
+  começado), em HTTP/1.1, HTTP/2 e HTTP/3. A conexão já pode servir a próxima
+  requisição.
+- O handler continua rodando. A saída, os cabeçalhos e os chunks depois da
+  chamada são descartados, e uma exceção depois dela só vai para o log.
+- A requisição continua ocupando a vaga de `maxConcurrentRequests` até o
+  handler terminar, com o mesmo `requestTimeoutMs`. O corpo (`php://input`), a
+  sessão e os arquivos de upload ainda não movidos continuam disponíveis até o
+  fim do handler.
+- Uma resposta comum sai durante a própria chamada, e o handler continua em
+  seguida, sem suspender. Só o fim de um stream já começado (`flush()`,
+  `writeChunk()`) é uma espera, como as do `Pam\Async`: aí uma requisição que
+  já está pronta no mesmo worker pode rodar antes de o handler continuar.
+  Depois da chamada, vale a regra de sempre: código bloqueante (`usleep()`, I/O
+  síncrono) segura o worker, e uma espera do `Pam\Async` o libera. No PHP-FPM, a
+  próxima requisição vai para outro processo; no PAM, ela pode rodar no mesmo
+  worker, antes, durante as esperas ou depois do trabalho que vem após a
+  chamada.
+- Devolve `false` fora de uma requisição do handler nativo (no boot, em
+  `Server::create()`, no PSR-15, no Laravel), numa segunda chamada e dentro de
+  `Response::streamOutput()`. Nesses casos a resposta sai quando o handler
+  retorna, como antes.
+
 ## Symfony
 
 Toda requisição HTTP recebe `APP_RUNTIME_MODE=web=1&worker=1` no `$_SERVER`, como
-no modo worker do FrankenPHP: sem a variável, o Symfony toma a SAPI `embed` por
-CLI, e o FrameworkBundle renderiza os erros para terminal. Antes da 7.4.24 e da
+no modo worker do FrankenPHP. Num servidor iniciado como script (`pam server.php`),
+a SAPI é `embed`, que o Symfony toma por CLI: sem a variável, o FrameworkBundle
+renderizaria os erros para terminal. Os workers do `pam start` têm SAPI própria,
+`pam`, e por isso o `EventStreamResponse` sai evento a evento, como no FPM e no
+FrankenPHP; na SAPI `embed`, o Symfony não chama `flush()` e os eventos chegam
+juntos no fim. Antes da 7.4.24 e da
 8.1.12, essa resposta trazia a exceção inteira mesmo com debug desligado
 (CVE-2026-133762). Use FrameworkBundle 7.4.24 / 8.1.12 ou mais novo.
 
@@ -95,13 +133,17 @@ O `vendor/autoload_runtime.php` do `symfony/runtime` começa com
 autoloader do Composer já foi carregado, ele entende que outro front controller o
 incluiu e não roda a aplicação.
 
-- `pam <script>` não pré-carrega o `vendor/autoload.php` quando o projeto tem
-  `vendor/autoload_runtime.php` e os primeiros 8 KiB do script citam
-  `autoload_runtime.php`. Assim `pam bin/console <comando>` roda o comando e sai
-  com o status dele. Os outros scripts continuam com o autoload pré-carregado.
-- `pam start public/index.php` mantém o pré-carregamento, e o worker que sai com
-  status 0 antes de ficar pronto vira `PAM-E004` com a causa. Para servir HTTP,
-  use o `pushinbr/pam-symfony-runtime`, que roda o kernel no worker do PAM.
+- `pam <script>` e os workers de `pam start <script>` não pré-carregam o
+  `vendor/autoload.php` quando o projeto tem `vendor/autoload_runtime.php` e os
+  primeiros 8 KiB do script citam `autoload_runtime.php`. Assim
+  `pam bin/console <comando>` roda o comando e sai com o status dele, e o
+  `public/index.php` roda o runtime configurado (`APP_RUNTIME` ou
+  `extra.runtime.class`) no worker. Os outros scripts continuam com o autoload
+  pré-carregado.
+- O `SymfonyRuntime` padrão escolhe o `HttpKernelRunner`, que atende a requisição
+  da linha de comando e sai: o worker sai com status 0 antes de ficar pronto, e
+  isso vira `PAM-E004` com a causa. Para servir HTTP, use um runtime que escute no
+  worker do PAM, como o `pushinbr/pam-symfony-runtime`.
 
 O projeto `compat/composer-smoke` é o contrato executável e possui lockfile. Antes
 de ampliar a matriz, faça preflight da versão e compatibilidade e só depois altere

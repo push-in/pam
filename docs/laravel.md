@@ -64,8 +64,8 @@ official SHA-384 installer signature before executing it.
 
 ## Artisan and console processes
 
-Pam gives Artisan an explicit CLI lifecycle even though HTTP workers use the
-truthful `embed` SAPI. Arguments, standard streams, exit codes, `PHP_BINARY`,
+Pam gives Artisan an explicit CLI lifecycle even though `pam start` workers
+report the `pam` web server SAPI. Arguments, standard streams, exit codes, `PHP_BINARY`,
 `APP_RUNNING_IN_CONSOLE`, and console package discovery remain available:
 
 ```bash

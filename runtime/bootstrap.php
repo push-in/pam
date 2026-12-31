@@ -54,7 +54,7 @@ namespace Pam\Http {
                 return json_decode($this->body, true, 512, JSON_THROW_ON_ERROR);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_decode(), whose frame
-                // would carry the body in the trace arguments (#848).
+                // would carry the body in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
         }
@@ -175,7 +175,7 @@ namespace Pam\Http {
                 $this->body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             } catch (\JsonException $error) {
                 // Thrown from here, not from json_encode(), whose frame
-                // would carry $data in the trace arguments (#848).
+                // would carry $data in the trace arguments.
                 throw new \JsonException($error->getMessage(), $error->getCode());
             }
             return $this;
@@ -285,6 +285,9 @@ namespace Pam\Http {
 
         private function emitChunk(string $chunk): void
         {
+            if (\Pam\Internal\Runtime::responseSent()) {
+                return;
+            }
             if (!\Pam\Async\NativeOperation::available()) {
                 $this->chunks[] = $chunk;
                 return;
@@ -292,6 +295,8 @@ namespace Pam\Http {
 
             $payload = ['chunk' => base64_encode($chunk)];
             if (!$this->streamStarted) {
+                // The headers leave with the first chunk, as under PHP-FPM.
+                \Pam\Internal\Runtime::sendStreamHeaders($this);
                 $payload['response'] = $this->export();
                 $this->streamStarted = true;
             }
@@ -345,12 +350,23 @@ namespace Pam\Http {
             return new self($handler, true);
         }
 
-        /** @param array<string, mixed> $options */
+        /**
+         * Without a port, the server listens on the address `pam start --listen`
+         * gave the cluster, read from `PAM_HOST` and `PAM_PORT` (127.0.0.1:3000
+         * when neither is set). A port given here always wins.
+         *
+         * @param array<string, mixed> $options
+         */
         public function listen(
-            int $port,
-            string $host = '127.0.0.1',
+            ?int $port = null,
+            ?string $host = null,
             array $options = [],
         ): void {
+            if ($port === null) {
+                [$defaultHost, $port] = \Pam\Internal\Runtime::listenAddress();
+                $host ??= $defaultHost;
+            }
+            $host ??= '127.0.0.1';
             if ($this->native) {
                 \Pam\Internal\Runtime::registerNativeHttpHandler($this->handler);
             } else {
@@ -465,13 +481,29 @@ namespace Pam\WS {
 
     final class RoomEmitter
     {
-        public function __construct(private readonly string $room)
+        /**
+         * @param list<string> $except socket IDs that do not get this emitter's events
+         */
+        public function __construct(
+            private readonly string $room,
+            private readonly array $except = [],
+        ) {
+        }
+
+        /**
+         * The same room without the given sockets, on this worker and, through
+         * the adapter, on the other workers and nodes: the "to others" emit of
+         * a socket that already applied its own change. Returns a new emitter;
+         * this one keeps its sockets.
+         */
+        public function except(string ...$socketIds): self
         {
+            return new self($this->room, array_values(array_unique([...$this->except, ...$socketIds])));
         }
 
         public function emit(string $event, mixed $data = null): self
         {
-            \Pam\Internal\Runtime::emitToRoom($this->room, $event, $data);
+            \Pam\Internal\Runtime::emitToRoom($this->room, $event, $data, $this->except);
             return $this;
         }
     }
@@ -541,6 +573,17 @@ namespace Pam\Internal {
         case Suspended = 2;
     }
 
+    /** How far a native handler's response got while the handler still runs. */
+    enum NativeResponseState
+    {
+        /** Nothing went out: the response leaves when the handler returns. */
+        case Pending;
+        /** flush() sent its headers and a first chunk. */
+        case Streaming;
+        /** fastcgi_finish_request() ended it: later output is dropped. */
+        case Finished;
+    }
+
     enum RouteKind: int
     {
         case Legacy = 1;
@@ -583,6 +626,17 @@ namespace Pam\Internal {
         public ?int $outputBufferBaseLevel = null;
         /** The request's own output buffers are parked while it is suspended. */
         public bool $outputParked = false;
+        /** So is its header_register_callback() callback. */
+        public bool $headerCallbackParked = false;
+        /** Its streamed response is under way: the headers are out. */
+        public bool $headersSent = false;
+        /** Where the dispatch step in progress opened its capture buffer. */
+        public int $captureLevel = 0;
+        /** A native handler's response: flush() streams it, fastcgi_finish_request() ends it. */
+        public ?\Pam\Http\Response $response = null;
+        public NativeResponseState $responseState = NativeResponseState::Pending;
+        /** What flush() calls during its steps: see pam_native_flush_handler(). */
+        public ?\Closure $flushHandler = null;
 
         /** @param \Fiber<\Throwable, mixed, string, \Pam\Async\Suspension|null> $fiber */
         public function __construct(
@@ -687,10 +741,15 @@ namespace Pam\Internal {
         private static int $completedDispatches = 0;
 
         private static ?bool $nativeEncoder = null;
+        /** Whether the server sends fastcgi_finish_request()'s response during the call. */
+        private static ?bool $nativeResponseEnd = null;
 
         private static ?bool $nativeReset = null;
+        private static ?bool $nativeHeadersSent = null;
         private static ?bool $nativeSid = null;
         private static ?bool $nativeOutput = null;
+        private static ?bool $nativeFlush = null;
+        private static ?bool $nativeHeaderCallback = null;
         private static ?bool $nativeParseStr = null;
 
         /**
@@ -706,7 +765,7 @@ namespace Pam\Internal {
 
         /**
          * $_ENV at the worker's first request: every request starts from it,
-         * as under PHP-FPM, where a request's changes end with it (#1241).
+         * as under PHP-FPM, where a request's changes end with it.
          *
          * @var array<array-key, mixed>|null
          */
@@ -775,6 +834,65 @@ namespace Pam\Internal {
             self::$middleware[] = $middleware instanceof MiddlewareInterface
                 ? $middleware
                 : \Closure::fromCallable($middleware);
+        }
+
+        /**
+         * The address a server without an explicit port listens on: `PAM_HOST`
+         * and `PAM_PORT`, which `pam start --listen` sets for its workers.
+         *
+         * @return array{string, int}
+         */
+        public static function listenAddress(): array
+        {
+            $host = getenv('PAM_HOST');
+            $host = is_string($host) && $host !== '' ? $host : '127.0.0.1';
+            $port = getenv('PAM_PORT');
+            if (!is_string($port) || $port === '') {
+                return [$host, 3000];
+            }
+            if (preg_match('/^[0-9]{1,5}$/D', $port) !== 1 || (int) $port < 1 || (int) $port > 65535) {
+                throw new \InvalidArgumentException(
+                    sprintf('PAM_PORT must be a port number between 1 and 65535, got "%s".', $port),
+                );
+            }
+            return [$host, (int) $port];
+        }
+
+        /**
+         * pam_handle_requests(): the native handler on the address of the
+         * server, registered by the entrypoint before the server starts.
+         *
+         * @param array<array-key, mixed> $options
+         */
+        public static function handleRequests(callable $handler, array $options): void
+        {
+            foreach (array_keys($options) as $name) {
+                if ($name !== 'maxRequests') {
+                    throw new \ValueError(sprintf(
+                        'pam_handle_requests(): unknown option "%s"; the only option is "maxRequests".',
+                        $name,
+                    ));
+                }
+            }
+            $maxRequests = $options['maxRequests'] ?? 0;
+            if (!is_int($maxRequests) || $maxRequests < 0) {
+                throw new \ValueError('pam_handle_requests(): option "maxRequests" must be an integer of 0 or more.');
+            }
+            if (self::$workerEnv !== null) {
+                throw new \LogicException(
+                    'pam_handle_requests() was called while the server serves a request; '
+                    . 'call it once, from the entrypoint script, before the server starts.',
+                );
+            }
+            // One request at a time per worker, as under PHP-FPM and FrankenPHP:
+            // a framework's kernel, container and request stack are not safe
+            // for a second request that starts while the first one waits on PAM
+            // (flush(), a Pam\Async call).
+            $listenOptions = ['maxConcurrentRequests' => 1];
+            if ($maxRequests > 0) {
+                $listenOptions['maxRequests'] = $maxRequests;
+            }
+            \Pam\Http\Server::createNative($handler)->listen(options: $listenOptions);
         }
 
         /** @param array<string, mixed> $options */
@@ -879,6 +997,9 @@ namespace Pam\Internal {
                 'responseCacheCompress' => self::booleanOption($options, 'responseCacheCompress', true),
                 'responseCacheStatusHeader' => self::booleanOption($options, 'responseCacheStatusHeader', true),
                 'responseCacheInvalidationLog' => self::nullableStringOption($options, 'responseCacheInvalidationLog'),
+                // pam start workers: recycled after this many requests, like
+                // --max-requests (the lower of the two wins); 0: no own limit.
+                'maxRequests' => self::integerOption($options, 'maxRequests', 0, true),
                 'gcCollectCyclesEvery' => self::integerOption($options, 'gcCollectCyclesEvery', 256, true),
                 'gcMemCachesEvery' => self::integerOption($options, 'gcMemCachesEvery', 1024, true),
                 'leakDetectionSampleRate' => self::integerOption(
@@ -906,6 +1027,23 @@ namespace Pam\Internal {
                 ini_set('display_errors', '0');
                 ini_set('log_errors', '1');
             }
+        }
+
+        /**
+         * The MAX_FILE_SIZE field read like PHP's strtoll(): its leading
+         * digits count ("2x" is 2). 0 sets no limit; a negative value is
+         * returned as -1 and refuses any file with data.
+         */
+        private static function multipartFormMaxBytes(string $value): int
+        {
+            if (preg_match('/^[ \t\n\v\f\r]*([+-]?)0*([0-9]*)/', $value, $matches) !== 1 || $matches[2] === '') {
+                return 0;
+            }
+            if ($matches[1] === '-') {
+                return -1;
+            }
+            // Saturated at PHP_INT_MAX: no file is that large.
+            return strlen($matches[2]) > 18 ? PHP_INT_MAX : (int) $matches[2];
         }
 
         /** PHP's max_multipart_body_parts; -1 (the default) means max_input_vars + max_file_uploads. */
@@ -1323,7 +1461,7 @@ namespace Pam\Internal {
                     'pam.request_id' => $requestId,
                     'pam.native_root_fiber_id' => spl_object_id($currentFiber),
                 ]);
-                return self::executeHttp($method, $target, $headers, $body, $context, $server);
+                return self::executeHttp($method, $target, $headers, $body, $context, $server, $requestId);
             });
             $dispatch = new PendingHttpDispatch($requestId, $fiber);
             // The native server reads binary suspensions; embedders get JSON.
@@ -1429,6 +1567,10 @@ namespace Pam\Internal {
             if ($dispatch->outputParked) {
                 pam_native_output_drop($requestId);
             }
+            if ($dispatch->headerCallbackParked) {
+                // Freed by the reset of clearHttpEnvironment() below.
+                pam_native_header_callback_unpark($requestId);
+            }
             \Pam\Async\Scheduler::reset($requestId);
             self::clearHttpEnvironment();
             self::collectRequestMemory();
@@ -1446,6 +1588,7 @@ namespace Pam\Internal {
             #[\SensitiveParameter] string $body,
             #[\SensitiveParameter] string|array $context,
             #[\SensitiveParameter] ?array $server = null,
+            string $requestId = '',
         ): string {
             $request = null;
             $method = strtoupper($method);
@@ -1541,6 +1684,9 @@ namespace Pam\Internal {
                         self::validatePsrResponse(self::mergeNativePsrHeaders(self::exportPsrResponse($psrResponse))),
                     );
                 } elseif (self::$nativeHttpHandler !== null) {
+                    if ($server !== null && isset(self::$httpDispatches[$requestId])) {
+                        self::$httpDispatches[$requestId]->response = $response;
+                    }
                     $result = (self::$nativeHttpHandler)($response);
                     if ($result instanceof Response) {
                         $response = $result;
@@ -1566,8 +1712,14 @@ namespace Pam\Internal {
                 }
 
                 if (!isset($serialized)) {
-                    self::mergeNativeHeaders($response);
-                    $serialized = self::encodeHttpResponse($response->export());
+                    if (self::responseSent()) {
+                        // fastcgi_finish_request() sent the response, and the
+                        // server drops what the handler returns.
+                        $serialized = self::encodeHttpResponse(['status' => 200, 'headers' => [], 'body' => '']);
+                    } else {
+                        self::mergeNativeHeaders($response);
+                        $serialized = self::encodeHttpResponse($response->export());
+                    }
                 }
                 $responseCompleted = true;
             } catch (\Pam\Http\RequestTimedOut $error) {
@@ -1625,6 +1777,7 @@ namespace Pam\Internal {
                         break;
                     }
                 }
+                self::unmarkNativeHeadersSent();
                 if (session_status() === PHP_SESSION_ACTIVE) {
                     session_write_close();
                 }
@@ -1633,7 +1786,14 @@ namespace Pam\Internal {
                 // The native dispatch boundary resets the SAPI header bag and
                 // response code immediately before every logical request.
                 $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
+                // Undefined, as PHP leaves it until session_start(): code
+                // that tests isset($_SESSION) (CodeIgniter 4 stores the
+                // previous URL in the session then) must not see a session
+                // in every request after the first one. Emptied first, so
+                // a reference to it kept across requests (&$_SESSION) does
+                // not keep this client's session data.
                 $_SESSION = [];
+                unset($GLOBALS['_SESSION']);
                 $_ENV = self::$workerEnv ?? $_ENV;
                 \Pam\Observability\Telemetry::endRequestBeforeContextClear();
                 if (isset($profileRequestId)) {
@@ -1656,6 +1816,63 @@ namespace Pam\Internal {
             return $serialized;
         }
 
+        private static function flushHandler(string $requestId): \Closure
+        {
+            return static function (string $output) use ($requestId): void {
+                self::flushNativeOutput($requestId, $output);
+            };
+        }
+
+        /**
+         * flush() in a native handler, with what reached the SAPI and the
+         * capture buffer since the previous one: as under PHP-FPM, the
+         * response starts there, its headers (header(), setcookie(),
+         * http_response_code()) leave with this first chunk, and each later
+         * flush() sends another, waiting for the client when it is slow. The
+         * application's own output buffers keep their content, as flush()
+         * leaves them under PHP-FPM too.
+         */
+        private static function flushNativeOutput(string $requestId, string $output): void
+        {
+            $dispatch = self::$httpDispatches[$requestId] ?? null;
+            if ($dispatch === null) {
+                return;
+            }
+            // Output of earlier steps (before a wait) comes first.
+            $output = $dispatch->output . $output;
+            $dispatch->output = '';
+            if ($output === '') {
+                return;
+            }
+            $response = $dispatch->response;
+            if ($response === null || !\Pam\Async\NativeOperation::available()) {
+                // A flush() outside the request's own Fiber (a child Fiber, an
+                // event loop callback) cannot wait for the client: the output
+                // waits for the next flush() or the end of the request.
+                $dispatch->output = $output;
+                return;
+            }
+            if (
+                $dispatch->responseState === NativeResponseState::Pending
+                && !isset($response->export()['headers']['content-type'])
+                && !self::nativeContentTypeSet()
+            ) {
+                // The default of a buffered response's printed body (mergeCapturedOutput()).
+                $response->header('content-type', 'text/plain; charset=utf-8');
+            }
+            $response->writeChunk($output);
+        }
+
+        private static function nativeContentTypeSet(): bool
+        {
+            foreach (headers_list() as $header) {
+                if (strncasecmp($header, 'content-type:', 13) === 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /**
          * @internal The output handler of a dispatch step's capture buffer:
          * PHP's default handler, under a name the runtime can find in the
@@ -1664,6 +1881,86 @@ namespace Pam\Internal {
         public static function captureOutput(string $buffer): string
         {
             return $buffer;
+        }
+
+        /**
+         * @internal fastcgi_finish_request() for the native handler: what the
+         * request wrote (every output buffer flushed through its handler, as
+         * FPM does), its header() and http_response_code() go to the client
+         * now, and the handler runs on with the worker's slot. Output after
+         * this is dropped. False outside a native handler's request, after a
+         * first call, inside Response::streamOutput(), and when the response
+         * cannot be encoded (it then goes out when the handler returns).
+         */
+        public static function finishResponse(): bool
+        {
+            $dispatch = self::currentHttpDispatch();
+            if (
+                $dispatch === null
+                || !$dispatch->native
+                || $dispatch->response === null
+                || $dispatch->responseState === NativeResponseState::Finished
+                || Response::isStreamingOutput()
+                || !\Pam\Async\NativeOperation::available()
+            ) {
+                return false;
+            }
+            $level = $dispatch->captureLevel;
+            $captureOpen = (ob_list_handlers()[$level] ?? null) === self::CAPTURE_HANDLER;
+            $requestLevel = $captureOpen ? $level + 1 : $level;
+            while (ob_get_level() > $requestLevel) {
+                if (!ob_end_flush()) {
+                    break;
+                }
+            }
+            $output = $dispatch->output;
+            if (self::$nativeOutput) {
+                // What reached the SAPI was written before what is still buffered.
+                $output .= pam_native_sapi_capture(false);
+                pam_native_sapi_capture(true);
+            }
+            if ($captureOpen && ob_get_level() > $level) {
+                $output .= (string) ob_get_contents();
+                ob_clean();
+            }
+            $response = clone $dispatch->response;
+            try {
+                self::mergeNativeHeaders($response);
+                $encoded = self::encodeHttpResponse(self::withCapturedOutput($response->export(), $output));
+            } catch (\UnexpectedValueException | \InvalidArgumentException) {
+                // The handler's return answers with the same error.
+                $dispatch->output = $output;
+                return false;
+            }
+            $dispatch->output = '';
+            $dispatch->responseState = NativeResponseState::Finished;
+            self::$nativeResponseEnd ??= function_exists('pam_native_response_end');
+            if (self::$nativeResponseEnd && pam_native_response_end($dispatch->requestId, $encoded)) {
+                // Sent during this call: the handler goes on in the same step,
+                // without a suspension and a second dispatch step.
+                return true;
+            }
+            \Pam\Async\NativeOperation::execute(
+                \Pam\Async\OperationKind::ResponseEnd,
+                ['encoded' => $encoded],
+                86_400.0,
+            );
+            return true;
+        }
+
+        /** @internal Whether fastcgi_finish_request() already sent this request's response. */
+        public static function responseSent(): bool
+        {
+            return self::currentHttpDispatch()?->responseState === NativeResponseState::Finished;
+        }
+
+        private static function currentHttpDispatch(): ?PendingHttpDispatch
+        {
+            if (self::$httpDispatches === []) {
+                return null;
+            }
+            $requestId = \Pam\Async\FiberContext::get('pam.request_id');
+            return is_string($requestId) ? self::$httpDispatches[$requestId] ?? null : null;
         }
 
         private static function advanceHttpDispatch(
@@ -1682,6 +1979,7 @@ namespace Pam\Internal {
             // suspended, go back on top.
             self::$nativeOutput ??= function_exists('pam_native_output_park');
             $outputLevel = $dispatch->outputBufferBaseLevel ?? ob_get_level();
+            $dispatch->captureLevel = $outputLevel;
             if ($dispatch->outputBufferBaseLevel === null) {
                 ob_start(self::$captureHandler ??= PHP_VERSION_ID >= 80500
                     ? self::captureOutput(...)
@@ -1691,8 +1989,19 @@ namespace Pam\Internal {
                     $dispatch->outputParked = false;
                 }
             }
+            $flushing = false;
             if (self::$nativeOutput) {
                 pam_native_sapi_capture(true);
+                // A native handler's flush() sends what it printed as a response chunk.
+                $flushing = $dispatch->native
+                    && self::$nativeHttpHandler !== null
+                    && (self::$nativeFlush ??= function_exists('pam_native_flush_handler'));
+                if ($flushing) {
+                    pam_native_flush_handler(
+                        $dispatch->flushHandler ??= self::flushHandler($dispatch->requestId),
+                        $outputLevel,
+                    );
+                }
             }
             $suspension = null;
             try {
@@ -1711,6 +2020,9 @@ namespace Pam\Internal {
             } catch (\Throwable $error) {
                 $serialized = self::internalDispatchError($error);
             } finally {
+                if ($flushing) {
+                    pam_native_flush_handler(null, 0);
+                }
                 $preserveOutputBuffers = $dispatch->fiber->isSuspended()
                     && (
                         \Pam\Http\Response::isStreamingOutput()
@@ -1751,6 +2063,10 @@ namespace Pam\Internal {
                     }
                     $dispatch->outputBufferBaseLevel = null;
                 }
+                if ($dispatch->responseState === NativeResponseState::Finished) {
+                    // Like FPM after fastcgi_finish_request(): nobody reads it.
+                    $dispatch->output = '';
+                }
             }
 
             if ($dispatch->fiber->isSuspended()) {
@@ -1771,6 +2087,11 @@ namespace Pam\Internal {
                     ],
                 );
 
+                if ($dispatch->native && $suspension->kind === \Pam\Async\OperationKind::ResponseEnd) {
+                    // fastcgi_finish_request(): the response, encoded as a completed one.
+                    $encoded = $suspension->payload['encoded'] ?? '';
+                    return "\x89PAM\x03" . (is_string($encoded) ? $encoded : '');
+                }
                 if ($dispatch->native && $suspension->socket >= 0) {
                     // One socket wait: kind byte (1 read, 2 write), descriptor, timeout.
                     return "\x89PAM\x02" . pack(
@@ -1816,12 +2137,20 @@ namespace Pam\Internal {
                 '_FILES' => $_FILES,
                 '_REQUEST' => $_REQUEST,
                 '_SERVER' => $_SERVER,
-                '_SESSION' => is_array($GLOBALS['_SESSION'] ?? null) ? $GLOBALS['_SESSION'] : [],
                 '_ENV' => $_ENV,
             ];
+            if (array_key_exists('_SESSION', $GLOBALS)) {
+                $dispatch->globals['_SESSION'] = $GLOBALS['_SESSION'];
+            }
             $dispatch->nativeHeaders = headers_list();
             $statusCode = http_response_code();
             $dispatch->statusCode = is_int($statusCode) ? $statusCode : 200;
+            $dispatch->headersSent = headers_sent();
+            // Its header callback too, or a request that runs meanwhile would call it.
+            self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
+            if (self::$nativeHeaderCallback) {
+                $dispatch->headerCallbackParked = pam_native_header_callback_park($dispatch->requestId);
+            }
             self::clearHttpEnvironment();
         }
 
@@ -1833,7 +2162,11 @@ namespace Pam\Internal {
             $_FILES = is_array($dispatch->globals['_FILES'] ?? null) ? $dispatch->globals['_FILES'] : [];
             $_REQUEST = is_array($dispatch->globals['_REQUEST'] ?? null) ? $dispatch->globals['_REQUEST'] : [];
             $_SERVER = is_array($dispatch->globals['_SERVER'] ?? null) ? $dispatch->globals['_SERVER'] : [];
-            $_SESSION = is_array($dispatch->globals['_SESSION'] ?? null) ? $dispatch->globals['_SESSION'] : [];
+            if (array_key_exists('_SESSION', $dispatch->globals)) {
+                $_SESSION = $dispatch->globals['_SESSION'];
+            } else {
+                unset($GLOBALS['_SESSION']);
+            }
             $_ENV = is_array($dispatch->globals['_ENV'] ?? null) ? $dispatch->globals['_ENV'] : (self::$workerEnv ?? []);
 
             self::resetNativeResponse();
@@ -1841,6 +2174,12 @@ namespace Pam\Internal {
                 header($header, false);
             }
             http_response_code($dispatch->statusCode);
+            // Its own callback back; none if it had none when it suspended, since the
+            // worker's one, which the reset put back, already ran for it.
+            if (self::$nativeHeaderCallback === true) {
+                pam_native_header_callback_unpark($dispatch->requestId);
+                $dispatch->headerCallbackParked = false;
+            }
 
             if ($dispatch->sessionId !== '') {
                 session_id($dispatch->sessionId);
@@ -1848,6 +2187,10 @@ namespace Pam\Internal {
             self::replaceSid($dispatch->sid);
             if ($dispatch->resumeSession && session_status() === PHP_SESSION_NONE) {
                 session_start();
+            }
+            // Last: session_start() refuses to run once the headers are sent.
+            if ($dispatch->headersSent) {
+                self::markNativeHeadersSent();
             }
         }
 
@@ -1893,6 +2236,7 @@ namespace Pam\Internal {
 
         private static function clearHttpEnvironment(): void
         {
+            self::unmarkNativeHeadersSent();
             $sessionStatus = session_status();
             if ($sessionStatus === PHP_SESSION_ACTIVE) {
                 session_write_close();
@@ -1902,8 +2246,8 @@ namespace Pam\Internal {
                 session_id('');
             }
             self::replaceSid('');
-            $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
-            $_SESSION = [];
+            $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = $_SESSION = [];
+            unset($GLOBALS['_SESSION']);
             $_ENV = self::$workerEnv ?? $_ENV;
             self::resetNativeResponse();
         }
@@ -1952,11 +2296,24 @@ namespace Pam\Internal {
             if ($response['body'] !== '' || $response['chunks'] !== []) {
                 return $serialized;
             }
+            return self::encodeHttpResponse(self::withCapturedOutput($response, $output));
+        }
+
+        /**
+         * What the handler printed is the body of a response that has none,
+         * as plain text unless a content type was set.
+         *
+         * @param array{status:int,headers:array<string,list<string>>,body:string,chunks?:list<string>} $response
+         * @return array{status:int,headers:array<string,list<string>>,body:string,chunks?:list<string>}
+         */
+        private static function withCapturedOutput(array $response, string $output): array
+        {
+            if ($output === '' || $response['body'] !== '' || ($response['chunks'] ?? []) !== []) {
+                return $response;
+            }
             $response['body'] = $output;
-            $headers = $response['headers'];
-            $headers['content-type'] ??= ['text/plain; charset=utf-8'];
-            $response['headers'] = $headers;
-            return self::encodeHttpResponse($response);
+            $response['headers']['content-type'] ??= ['text/plain; charset=utf-8'];
+            return $response;
         }
 
         /** @param array{status:int,headers:array<string,list<string>>,body:string,chunks?:list<string>} $response */
@@ -2223,8 +2580,14 @@ namespace Pam\Internal {
             // max_file_uploads (a buffered body is a PUT, a PATCH or HTTP/2).
             $maxParts = self::multipartPartLimit();
             $maxFiles = max(0, (int) ini_get('max_file_uploads'));
+            // upload_max_filesize and the MAX_FILE_SIZE field sent before
+            // the file (UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE).
+            $maxFileBytes = self::uploadLimits()['maxFileBytes'];
+            $formMaxBytes = 0;
             $nesting = self::inputNestingLimit();
             $parts = 0;
+            $stored = 0;
+            $skipping = false;
 
             // Offsets instead of explode(): a large upload is copied once,
             // in bounded slices, straight into its temporary file.
@@ -2264,7 +2627,9 @@ namespace Pam\Internal {
                         continue;
                     }
                     [$name, $value] = explode(':', $line, 2);
-                    $partHeaders[strtolower(trim($name))] = trim($value);
+                    // Like PHP's multipart_buffer_headers(), only the
+                    // leading spaces of a value are dropped.
+                    $partHeaders[strtolower(trim($name))] = ltrim($value, " \t\n\r\v\f");
                 }
                 $contentStart = $headerEnd + 4;
                 $contentLength = $partEnd - $contentStart;
@@ -2276,14 +2641,37 @@ namespace Pam\Internal {
                 }
                 $name = $nameMatch[1];
                 if (preg_match('/(?:^|;)\s*filename="([^"]*)"/', $disposition, $filenameMatch) !== 1) {
-                    $fieldPairs[] = rawurlencode($name) . '=' . rawurlencode(
-                        substr($body, $contentStart, $contentLength),
-                    );
+                    $value = substr($body, $contentStart, $contentLength);
+                    if (strcasecmp($name, 'MAX_FILE_SIZE') === 0) {
+                        $formMaxBytes = self::multipartFormMaxBytes($value);
+                    }
+                    $fieldPairs[] = rawurlencode($name) . '=' . rawurlencode($value);
                     continue;
                 }
 
+                if ($skipping || !self::multipartFileNameIsWellFormed($name)) {
+                    // PHP's skip_upload flag stays set: every later file
+                    // part of the body is skipped too.
+                    $skipping = true;
+                    continue;
+                }
+                // A file input left empty uploads nothing: like PHP (and the
+                // transport), it is registered with UPLOAD_ERR_NO_FILE and
+                // does not count against max_file_uploads.
+                $empty = $filenameMatch[1] === '';
+                if (!$empty) {
+                    if ($stored >= $maxFiles) {
+                        continue;
+                    }
+                    // PHP stores and counts the upload before it registers
+                    // the name, so a name it then drops still counts.
+                    ++$stored;
+                }
                 // One level more than the name: its $_FILES property.
                 [$base, $path] = self::multipartFieldPath($name, $nesting - 1);
+                if ($base === '') {
+                    continue;
+                }
                 if ($path === null) {
                     // Like PHP's php_register_variable_ex(), a field nested
                     // deeper than max_input_nesting_level is dropped with
@@ -2291,48 +2679,65 @@ namespace Pam\Internal {
                     unset($files[$base], $uploads[$base]);
                     continue;
                 }
-                if (count($temporaryUploads) >= $maxFiles) {
-                    continue;
-                }
                 $filename = basename(str_replace('\\', '/', $filenameMatch[1]));
-                $mediaType = $partHeaders['content-type'] ?? 'application/octet-stream';
-                $temporary = tempnam(sys_get_temp_dir(), self::temporaryUploadPrefix());
-                $handle = $temporary === false ? false : fopen($temporary, 'wb');
-                if ($temporary === false || $handle === false) {
-                    throw new \RuntimeException('Unable to persist a temporary upload.');
-                }
-                $temporaryUploads[] = $temporary;
-                try {
-                    for ($offset = 0; $offset < $contentLength; $offset += 1_048_576) {
-                        $slice = substr($body, $contentStart + $offset, min(1_048_576, $contentLength - $offset));
-                        if (fwrite($handle, $slice) !== strlen($slice)) {
-                            throw new \RuntimeException('Unable to persist a temporary upload.');
-                        }
+                // As in the transport: upload_max_filesize unless
+                // MAX_FILE_SIZE is smaller (PHP checks both as the file
+                // grows). A refused file is not written and, like an empty
+                // input, has no type, no tmp_name and size 0.
+                $error = $empty ? UPLOAD_ERR_NO_FILE : UPLOAD_ERR_OK;
+                if ($error === UPLOAD_ERR_OK && $contentLength > 0) {
+                    if ($maxFileBytes > 0 && ($formMaxBytes === 0 || $maxFileBytes <= $formMaxBytes)) {
+                        $error = $contentLength > $maxFileBytes ? UPLOAD_ERR_INI_SIZE : UPLOAD_ERR_OK;
+                    } elseif ($formMaxBytes !== 0) {
+                        $error = $contentLength > max(0, $formMaxBytes) ? UPLOAD_ERR_FORM_SIZE : UPLOAD_ERR_OK;
                     }
-                } finally {
-                    fclose($handle);
                 }
+                // PHP gives the part's Content-Type up to the first ";"
+                // (text/plain for "text/plain; charset=utf-8"), or "" without one.
+                $mediaType = $error === UPLOAD_ERR_OK
+                    ? explode(';', $partHeaders['content-type'] ?? '', 2)[0]
+                    : '';
+                $temporary = '';
+                if ($error === UPLOAD_ERR_OK) {
+                    $temporary = tempnam(sys_get_temp_dir(), self::temporaryUploadPrefix());
+                    $handle = $temporary === false ? false : fopen($temporary, 'wb');
+                    if ($temporary === false || $handle === false) {
+                        throw new \RuntimeException('Unable to persist a temporary upload.');
+                    }
+                    $temporaryUploads[] = $temporary;
+                    try {
+                        for ($offset = 0; $offset < $contentLength; $offset += 1_048_576) {
+                            $slice = substr($body, $contentStart + $offset, min(1_048_576, $contentLength - $offset));
+                            if (fwrite($handle, $slice) !== strlen($slice)) {
+                                throw new \RuntimeException('Unable to persist a temporary upload.');
+                            }
+                        }
+                    } finally {
+                        fclose($handle);
+                    }
+                }
+                $size = $error === UPLOAD_ERR_OK ? $contentLength : 0;
                 $file = [
                     'name' => $filename,
                     'full_path' => $filename,
                     'type' => $mediaType,
                     'tmp_name' => $temporary,
-                    'error' => UPLOAD_ERR_OK,
-                    'size' => $contentLength,
+                    'error' => $error,
+                    'size' => $size,
                 ];
                 foreach ($file as $property => $value) {
                     // PHP's $_FILES layout for `name[a][]`: [name => [property => [a => [...]]]].
                     self::assignPath($files, [$base, $property, ...$path], $value);
                 }
                 if (class_exists(PsrUploadedFile::class)) {
-                    $resource = fopen($temporary, 'rb');
+                    $resource = $temporary !== '' ? fopen($temporary, 'rb') : fopen('php://temp', 'rb');
                     if ($resource === false) {
                         throw new \RuntimeException('Unable to open a temporary upload.');
                     }
                     self::assignPath($uploads, [$base, ...$path], new PsrUploadedFile(
                         new PsrStream($resource),
-                        $contentLength,
-                        UPLOAD_ERR_OK,
+                        $size,
+                        $error,
                         $filename,
                         $mediaType,
                     ));
@@ -2378,6 +2783,7 @@ namespace Pam\Internal {
             $uploads = [];
             $temporaryUploads = [];
             $nesting = self::inputNestingLimit();
+            $skipping = false;
             $manifest = $multipart['files'] ?? null;
             foreach (is_array($manifest) ? $manifest : [] as $upload) {
                 if (!is_array($upload) || !is_string($upload['field'] ?? null)) {
@@ -2387,7 +2793,11 @@ namespace Pam\Internal {
                 $error = is_int($upload['error'] ?? null) ? $upload['error'] : UPLOAD_ERR_NO_FILE;
                 $size = is_int($upload['size'] ?? null) ? $upload['size'] : 0;
                 $filename = is_string($upload['name'] ?? null) ? $upload['name'] : '';
-                $mediaType = is_string($upload['type'] ?? null) ? $upload['type'] : '';
+                // Like PHP, an upload that failed (other than a partial one)
+                // or an empty input has no type.
+                $mediaType = is_string($upload['type'] ?? null) && ($error === UPLOAD_ERR_OK || $error === UPLOAD_ERR_PARTIAL)
+                    ? $upload['type']
+                    : '';
                 $file = [
                     'name' => $filename,
                     'full_path' => is_string($upload['fullPath'] ?? null) ? $upload['fullPath'] : $filename,
@@ -2399,8 +2809,15 @@ namespace Pam\Internal {
                 if ($temporary !== '') {
                     $temporaryUploads[] = $temporary;
                 }
+                if ($skipping || !self::multipartFileNameIsWellFormed($upload['field'])) {
+                    $skipping = true;
+                    continue;
+                }
                 // One level more than the name: its $_FILES property.
                 [$base, $path] = self::multipartFieldPath($upload['field'], $nesting - 1);
+                if ($base === '') {
+                    continue;
+                }
                 if ($path === null) {
                     // Like PHP's php_register_variable_ex(), a field nested
                     // deeper than max_input_nesting_level is dropped with
@@ -2432,29 +2849,60 @@ namespace Pam\Internal {
         }
 
         /**
-         * The base name and nested keys (null appends) of a field name. The
-         * keys are null when the name nests more than $limit levels: the
-         * scan stops there, so a deep name costs no more than a shallow one.
+         * Whether PHP's rfc1867 handler keeps a file field with this name:
+         * its brackets balance and only "[" follows a "]". PHP skips any
+         * other name ("never repair potential malicious user input") before
+         * it stores or counts the upload. The transport skips the same names.
+         */
+        private static function multipartFileNameIsWellFormed(string $name): bool
+        {
+            return preg_match('/^[^\[\]]*+(?:\[[^\[\]]*+\])*+$/D', $name) === 1;
+        }
+
+        /**
+         * The base name and nested keys (null appends) of a well-formed field
+         * name. The keys are null when the name nests more than $limit
+         * levels: the scan stops there, so a deep name costs no more than a
+         * shallow one. The base name is the one PHP registers
+         * (registeredBaseName()): empty for a name that starts with a bracket
+         * or has only spaces before it, which php_register_variable_ex() does
+         * not register.
          *
          * @return array{string, list<string|null>|null}
          */
         private static function multipartFieldPath(string $name, int $limit): array
         {
             $bracket = strpos($name, '[');
-            if ($bracket === false || $bracket === 0 || !str_ends_with($name, ']')) {
-                return [$name, $limit < 0 ? null : []];
+            if ($bracket === false) {
+                return [self::registeredBaseName($name), $limit < 0 ? null : []];
             }
+            $base = self::registeredBaseName(substr($name, 0, $bracket));
             $keys = [];
             $offset = $bracket;
             while (preg_match('/\[([^\[\]]*)\]/', $name, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
                 if (count($keys) >= $limit) {
-                    return [substr($name, 0, $bracket), null];
+                    return [$base, null];
                 }
                 $keys[] = $match[1][0] === '' ? null : $match[1][0];
                 $offset = $match[0][1] + strlen($match[0][0]);
             }
 
-            return [substr($name, 0, $bracket), $keys];
+            return [$base, $keys];
+        }
+
+        /**
+         * The name php_register_variable_ex() registers for the base of a
+         * field name (no brackets): without its leading spaces, with "." and
+         * " " turned into "_". It comes from the parser that builds $_POST,
+         * so a file field and a text field with the same name agree.
+         */
+        private static function registeredBaseName(string $base): string
+        {
+            if (strcspn($base, ' .') === strlen($base)) {
+                return $base;
+            }
+            $key = array_key_first(self::parseUrlEncoded(rawurlencode($base) . '='));
+            return $key === null ? '' : (string) $key;
         }
 
         /** PHP's max_input_nesting_level: the brackets a variable name may nest. */
@@ -2692,8 +3140,49 @@ namespace Pam\Internal {
             ];
         }
 
+        /**
+         * @internal The first chunk of a streamed response is going out: its
+         * headers leave with it, as under PHP-FPM at the first flush. What the
+         * handler set with header(), setcookie() and http_response_code()
+         * joins the response by the rule of a buffered one, and from then on
+         * headers_sent() is true.
+         */
+        public static function sendStreamHeaders(Response $response): void
+        {
+            $dispatch = self::currentHttpDispatch();
+            if ($dispatch !== null && $dispatch->responseState === NativeResponseState::Pending) {
+                $dispatch->responseState = NativeResponseState::Streaming;
+            }
+            self::mergeNativeHeaders($response);
+            self::markNativeHeadersSent();
+        }
+
+        private static function markNativeHeadersSent(): void
+        {
+            self::$nativeHeadersSent ??= function_exists('pam_native_mark_headers_sent');
+            if (self::$nativeHeadersSent) {
+                pam_native_mark_headers_sent();
+            }
+        }
+
+        /**
+         * Before the session of a request is closed: ext/session refuses
+         * session_id('') once the headers are sent (a warning, and the id
+         * stays), so the next request, or one that runs while this one is
+         * suspended, would start the session of this one's client. Resetting
+         * the SAPI response clears the mark; the response is already encoded,
+         * or parked with the dispatch, by then.
+         */
+        private static function unmarkNativeHeadersSent(): void
+        {
+            if (headers_sent()) {
+                self::resetNativeResponse();
+            }
+        }
+
         private static function mergeNativeHeaders(Response $response): void
         {
+            self::sendHeaderCallback();
             $status = http_response_code();
             if (is_int($status) && $status !== 200) {
                 $response->status($status);
@@ -2704,6 +3193,20 @@ namespace Pam\Internal {
                 }
                 [$name, $value] = explode(':', $header, 2);
                 $response->addHeader(trim($name), trim($value));
+            }
+        }
+
+        /**
+         * The worker never sends headers through the SAPI, which is where
+         * PHP-FPM calls the header_register_callback() callback: it runs here,
+         * once, before the response's headers are read, and a header() inside
+         * it is one of them.
+         */
+        private static function sendHeaderCallback(): void
+        {
+            self::$nativeHeaderCallback ??= function_exists('pam_native_send_header_callback');
+            if (self::$nativeHeaderCallback) {
+                pam_native_send_header_callback();
             }
         }
 
@@ -2741,6 +3244,7 @@ namespace Pam\Internal {
          */
         private static function mergeNativePsrHeaders(array $response): array
         {
+            self::sendHeaderCallback();
             $status = http_response_code();
             if (is_int($status) && $status !== 200) {
                 $response['status'] = $status;
@@ -2872,17 +3376,35 @@ namespace Pam\Internal {
             );
         }
 
-        public static function emitToRoom(string $room, string $event, mixed $data): void
+        /**
+         * @param list<string> $except socket IDs left out, here and on the other workers and nodes
+         */
+        public static function emitToRoom(string $room, string $event, mixed $data, array $except = []): void
         {
             // Published first: an event the adapter refuses reaches no socket.
-            self::publishDistributed('room:' . $room, $event, $data);
+            self::publishDistributed('room:' . $room, $event, $data, $except);
             self::queue(
                 OutboundTarget::Room,
                 OutboundMessageKind::Event,
-                array_keys(self::$rooms[$room] ?? []),
+                self::roomSocketIds($room, $except),
                 $event,
                 $data,
             );
+        }
+
+        /**
+         * @param array<array-key, mixed> $except
+         * @return list<string>
+         */
+        private static function roomSocketIds(string $room, array $except): array
+        {
+            $members = self::$rooms[$room] ?? [];
+            foreach ($except as $socketId) {
+                if (is_string($socketId)) {
+                    unset($members[$socketId]);
+                }
+            }
+            return array_map('strval', array_keys($members));
         }
 
         public static function dispatchWs(int $eventKind, string $socketId, #[\SensitiveParameter] string $payload): string
@@ -3138,7 +3660,10 @@ namespace Pam\Internal {
          * payload the adapter refuses) is the caller's error: it fails that
          * emit() before any socket gets the event, and pauses nothing.
          */
-        private static function publishDistributed(string $channel, string $event, mixed $data): void
+        /**
+         * @param list<string> $except socket IDs the receiving workers leave out of a room
+         */
+        private static function publishDistributed(string $channel, string $event, mixed $data, array $except = []): void
         {
             if ($event === '') {
                 throw new \InvalidArgumentException('Event cannot be empty.');
@@ -3150,11 +3675,18 @@ namespace Pam\Internal {
                 self::$adapterLocalOnly++;
                 return;
             }
-            $payload = json_encode([
+            $message = [
                 'node' => self::$nodeId,
                 'event' => $event,
                 'data' => $data,
-            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            ];
+            // Only when there is one: a payload without exclusions stays what
+            // older runtimes publish, and an older runtime that reads this
+            // field ignores it (its sockets in the room get the event).
+            if ($except !== []) {
+                $message['except'] = $except;
+            }
+            $payload = json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             try {
                 self::$socketAdapter->publish($channel, $payload);
             } catch (\LogicException $error) {
@@ -3236,7 +3768,7 @@ namespace Pam\Internal {
                 self::queue(
                     OutboundTarget::Room,
                     OutboundMessageKind::Event,
-                    array_keys(self::$rooms[substr($channel, 5)] ?? []),
+                    self::roomSocketIds(substr($channel, 5), is_array($payload['except'] ?? null) ? $payload['except'] : []),
                     $event,
                     $payload['data'] ?? null,
                 );
@@ -3339,11 +3871,46 @@ namespace Pam {
 }
 
 namespace {
+    if (!function_exists('fastcgi_finish_request')) {
+        /**
+         * Sends the response of the request in progress and lets the native
+         * handler (`Pam\Http\Server::createNative()`) run on, as under PHP-FPM:
+         * Symfony's `Response::send()` calls it before `kernel.terminate`.
+         * Returns false outside such a request and on a second call.
+         */
+        function fastcgi_finish_request(): bool
+        {
+            return \Pam\Internal\Runtime::finishResponse();
+        }
+    }
+
     if (!function_exists('pam_on_fork')) {
         /** Runs `$callback` in every worker forked from a booted zygote. */
         function pam_on_fork(callable $callback): void
         {
             \Pam\Fork::afterFork($callback);
+        }
+    }
+
+    if (!function_exists('pam_handle_requests')) {
+        /**
+         * Serves HTTP with `$handler`, a native handler: PHP's superglobals hold
+         * each request, and `header()`, `http_response_code()`, `setcookie()`
+         * and the output become the response. The entrypoint calls it once and
+         * may then return or `exit()`: the worker keeps serving. Under
+         * `pam start` it listens on the `--listen` address (`PAM_HOST` and
+         * `PAM_PORT`, 127.0.0.1:3000 by default), and `PAM_WORKER=1` tells the
+         * application it runs in such a worker.
+         *
+         * Options: `maxRequests` (int, 0 = no own limit) recycles a `pam start`
+         * worker after that many requests, gracefully, as `--max-requests`.
+         *
+         * @param callable(\Pam\Http\Response):mixed $handler
+         * @param array{maxRequests?: int} $options
+         */
+        function pam_handle_requests(callable $handler, array $options = []): void
+        {
+            \Pam\Internal\Runtime::handleRequests($handler, $options);
         }
     }
 

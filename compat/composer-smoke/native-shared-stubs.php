@@ -44,6 +44,9 @@ function pam_native_task_flush(int $timeout_ms = 5000): int {}
 
 function pam_native_reset_response(int $status_code = 200): void {}
 
+/** Marks the response headers as sent, as sapi_send_headers() does (headers_sent() is true). */
+function pam_native_mark_headers_sent(): void {}
+
 /** Replaces the value of ext/session's SID constant, if it is defined, and returns the previous one ('' if undefined). */
 function pam_native_set_sid(string $value): string {}
 
@@ -53,6 +56,12 @@ function pam_native_sapi_capture(bool $capture): string {}
 /** Drops a runtime module the runtime's autoloader required from get_included_files(). */
 function pam_native_forget_included_file(string $path): void {}
 
+/** fastcgi_finish_request() of a native handler: sends the encoded response of the request running now; false when nothing was sent. */
+function pam_native_response_end(string $requestId, string $encoded): bool {}
+
+/** While the SAPI output is captured, flush() calls $handler with it and the capture buffer at $capture_level; null clears it. */
+function pam_native_flush_handler(?\Closure $handler, int $capture_level): void {}
+
 /** Takes the output handlers above $level off the stack and keeps them under $key; returns how many, or -1. */
 function pam_native_output_park(string $key, int $level): int {}
 
@@ -61,6 +70,15 @@ function pam_native_output_unpark(string $key): int {}
 
 /** Frees the handlers parked under $key without flushing them. */
 function pam_native_output_drop(string $key): void {}
+
+/** Runs the header_register_callback() callback once, as the SAPI does before the headers leave; false when there is none. */
+function pam_native_send_header_callback(): bool {}
+
+/** Takes the header callback out of the SAPI and keeps it under $key; false when there is none. */
+function pam_native_header_callback_park(string $key): bool {}
+
+/** Makes the callback parked under $key the SAPI's again (none when nothing is parked there). */
+function pam_native_header_callback_unpark(string $key): void {}
 
 /**
  * parse_str() without interning the variable names.

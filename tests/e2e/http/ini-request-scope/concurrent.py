@@ -70,8 +70,7 @@ while (shown := get("/show")) != {"boot": True, "limit": "0", "precision": "12"}
         sys.exit(f"after the disconnect: {shown!r}")
     time.sleep(0.05)
 
-# 4. The zone of date_default_timezone_set() follows the same rule
-#    (push-in/pam-team#1219).
+# 4. The zone of date_default_timezone_set() follows the same rule.
 boot_zone = get("/state")["timezone"]
 d = start("/timezone-wait?ms=800", results, "d")
 time.sleep(0.3)
@@ -85,8 +84,7 @@ after = get("/state")
 if after != {"boot": True, "timezone": boot_zone}:
     sys.exit(f"after D: {after!r}")
 
-# 5. So do mbstring's detect order and the other setters without a directive
-#    (push-in/pam-team#1223).
+# 5. So do mbstring's detect order and the other setters without a directive.
 boot_order = get("/mb")["order"]
 e = start("/mb-wait?ms=800", results, "e")
 time.sleep(0.3)

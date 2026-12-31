@@ -36,6 +36,17 @@ Server::createNative(static function (Response $response): Response {
                 }
             }
             break;
+        case '/typed':
+            // A printed body, with the content type header() set when ?type= is given.
+            if (isset($_GET['type'])) {
+                header('Content-Type: ' . $_GET['type']);
+            }
+            echo 'one;';
+            if (isset($_GET['ms'])) {
+                $wait();
+            }
+            echo 'two';
+            break;
         case '/clean-all':
             echo 'discarded;';
             while (ob_get_level() > 0) {
