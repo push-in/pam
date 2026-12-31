@@ -15,7 +15,7 @@ EXTRA_LIBS += -l:libssl.so.3 -l:libcrypto.so.3 -l:libz.so.1 $(BROTLI_STATIC)
 EDGE_TEST_SOURCES := tests/edge_test.c src/edge_util.c src/edge_cache_policy.c src/edge_cache.c src/edge_compress.c \
                      src/edge_net.c src/edge_otlp.c src/jsondom.c src/traceparent.c
 # Every local header they include, so an incremental build recompiles the test.
-EDGE_TEST_HEADERS := src/edge.h src/request.h src/loop.h src/jsondom.h src/pamc.h ../native/pam.h src/traceparent.h
+EDGE_TEST_HEADERS := src/decimal.h src/edge.h src/request.h src/loop.h src/jsondom.h src/pamc.h ../native/pam.h src/traceparent.h
 edge-test: $(BUILD)/edge_test $(BUILD)/log_line_test $(BUILD)/decimal_test
 	$(BUILD)/edge_test
 	$(BUILD)/log_line_test
