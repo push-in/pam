@@ -221,6 +221,7 @@ struct pamc_upload {
     ubuf fields;
     bool has_form_max;
     uint64_t form_max;
+    bool skip_files; /* a file part was skipped for its name: PHP skips the rest */
     size_t parts;
     file_entry *files;
     size_t file_count, file_capacity;
@@ -625,6 +626,30 @@ static const char *parameter_value(const parameter *list, size_t count, const ch
     return NULL;
 }
 
+/* PHP's rfc1867 handler skips a file part whose name it will not repair
+ * ("never repair potential malicious user input"): brackets that do not
+ * balance, or anything but "[" after a "]". It skips it before the upload
+ * is stored or counted against max_file_uploads, and its skip_upload flag
+ * stays set, so every later file part of the body is skipped too. */
+static bool file_field_name_is_well_formed(const char *name)
+{
+    long depth = 0;
+    for (const char *p = name; *p; p++) {
+        if (*p == '[') {
+            depth++;
+        } else if (*p == ']') {
+            depth--;
+            if (p[1] != '\0' && p[1] != '[') {
+                return false;
+            }
+        }
+        if (depth < 0) {
+            return false;
+        }
+    }
+    return depth == 0;
+}
+
 static void start_part(pamc_upload *u, const char *raw, size_t length)
 {
     u->sink = SINK_DISCARD;
@@ -652,8 +677,14 @@ static void start_part(pamc_upload *u, const char *raw, size_t length)
             free(disposition);
             disposition = strndup(value, (size_t) (value_end - value));
         } else if ((size_t) (name_end - name) == 12 && strncasecmp(name, "content-type", 12) == 0) {
+            /* PHP keeps the value up to the first ';', with only its leading spaces dropped */
+            const char *type_start = colon + 1;
+            while (*type_start != '\0' && strchr(" \t\n\r\v\f", *type_start) != NULL) {
+                type_start++;
+            }
+            const char *type_end = strchr(type_start, ';');
             free(media_type);
-            media_type = strndup(value, (size_t) (value_end - value));
+            media_type = type_end != NULL ? strndup(type_start, (size_t) (type_end - type_start)) : strdup(type_start);
         }
     }
     free(headers);
@@ -679,6 +710,10 @@ static void start_part(pamc_upload *u, const char *raw, size_t length)
         goto done;
     }
     if (!limits.enabled) {
+        goto done;
+    }
+    if (u->skip_files || !file_field_name_is_well_formed(field)) {
+        u->skip_files = true;
         goto done;
     }
     const char *base = filename;
@@ -832,23 +867,24 @@ static void finish_part(pamc_upload *u, bool truncated)
         char *name = u->sink_name;
         u->sink_name = NULL;
         if (!truncated && name != NULL) {
-            if (strcmp(name, "MAX_FILE_SIZE") == 0) {
-                char text[32];
-                const char *start = u->sink_value.data != NULL ? u->sink_value.data : "";
-                const char *end = start + u->sink_value.length;
-                trim(&start, &end);
-                u->has_form_max = false;
-                if (end > start && (size_t) (end - start) < sizeof text && *start >= '0' && *start <= '9') {
-                    memcpy(text, start, (size_t) (end - start));
-                    text[end - start] = '\0';
-                    char *stop = NULL;
-                    errno = 0;
-                    unsigned long long value = strtoull(text, &stop, 10);
-                    if (stop != NULL && *stop == '\0' && errno == 0 && value > 0) {
-                        u->has_form_max = true;
-                        u->form_max = value;
-                    }
+            if (strcasecmp(name, "MAX_FILE_SIZE") == 0) {
+                /* PHP reads it with strtoll(): leading digits count ("2x" is 2), 0 sets no limit, and a
+                 * negative value refuses any file with data */
+                const char *p = u->sink_value.data != NULL ? u->sink_value.data : "";
+                const char *end = p + u->sink_value.length;
+                while (p < end && *p != '\0' && strchr(" \t\n\v\f\r", *p) != NULL) {
+                    p++;
                 }
+                bool negative = p < end && *p == '-';
+                if (p < end && (*p == '-' || *p == '+')) {
+                    p++;
+                }
+                uint64_t value = 0;
+                for (; p < end && *p >= '0' && *p <= '9'; p++) {
+                    value = value > (UINT64_MAX - 9) / 10 ? UINT64_MAX : value * 10 + (uint64_t) (*p - '0');
+                }
+                u->has_form_max = value != 0;
+                u->form_max = negative ? 0 : value;
             }
             bool ok = (u->fields.length == 0 || ubuf_put(&u->fields, "&", 1)) && percent_encode(&u->fields, name, strlen(name))
                    && ubuf_put(&u->fields, "=", 1)

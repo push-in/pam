@@ -34,14 +34,14 @@ form before=1
 form-file big 2200000 big.bin
 form after=2
 status 200
-body {"post":{"before":"1","after":"2"},"files":{"big":{"name":"big.bin","type":"application/octet-stream","size":0,"error":1,"uploaded":false,"sha1":null}},"body":""}
+body {"post":{"before":"1","after":"2"},"files":{"big":{"name":"big.bin","type":"","size":0,"error":1,"uploaded":false,"sha1":null}},"body":""}
 
 # MAX_FILE_SIZE (form field) is applied too: UPLOAD_ERR_FORM_SIZE.
 POST /upload
 form MAX_FILE_SIZE=100
 form-file small 101 small.bin
 status 200
-body {"post":{"MAX_FILE_SIZE":"100"},"files":{"small":{"name":"small.bin","type":"application/octet-stream","size":0,"error":2,"uploaded":false,"sha1":null}},"body":""}
+body {"post":{"MAX_FILE_SIZE":"100"},"files":{"small":{"name":"small.bin","type":"","size":0,"error":2,"uploaded":false,"sha1":null}},"body":""}
 
 # A body over post_max_size (8M) is not parsed: $_POST and $_FILES stay empty.
 POST /upload

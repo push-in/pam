@@ -1,5 +1,5 @@
-# The time limit a request sets ends with it (push-in/pam-team#1210); the
-# other directives stay in the worker, as in FrankenPHP's (#1495, ADR 0055).
+# The time limit a request sets ends with it; the
+# other directives stay in the worker, as in FrankenPHP's (ADR 0055).
 GET /show
 status 200
 body {"boot":true,"limit":"0","precision":"12"}
@@ -58,7 +58,7 @@ body {"same":true,"precision":"12"}
 
 # A service built by the first request that needs it sets a directive once
 # (Symfony's NativeFileSessionHandler, session.save_path): the requests after
-# it still find it (#1495).
+# it still find it.
 GET /lazy
 status 200
 body {"save_path":"pam-e2e-1495"}
@@ -72,7 +72,7 @@ status 200
 body {"save_path":"pam-e2e-1495"}
 
 # State PHP-FPM also resets when a request ends, though it is not a
-# directive (push-in/pam-team#1219): the zone of date_default_timezone_set()...
+# directive: the zone of date_default_timezone_set()...
 GET /set-timezone
 status 200
 body {"boot":false,"timezone":"Asia\/Tokyo"}
@@ -119,7 +119,7 @@ status 200
 body {"boot":true,"limit":"0","precision":"12"}
 
 # The detect order, regex encoding, substitute character and HTTP output
-# encoding of mbstring, which no directive resets (push-in/pam-team#1223),
+# encoding of mbstring, which no directive resets,
 # also when the request before set the same ones.
 GET /set-mb
 status 200

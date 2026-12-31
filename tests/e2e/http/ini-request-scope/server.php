@@ -15,18 +15,18 @@ $port = (int) (getenv('PAM_PORT') ?: 3000);
 $settings = static fn (): array => [
     ini_get('max_execution_time'),
     // ...and, though they are not directives, what PHP-FPM also resets when a
-    // request ends (#1219), but PHP-FPM also resets them when a request ends (#1219)
+    // request ends, but PHP-FPM also resets them when a request ends
     date_default_timezone_get(),
     setlocale(LC_ALL, '0'),
     mb_internal_encoding(),
-    // mbstring state without a directive (#1223)
+    // mbstring state without a directive
     mb_detect_order(),
     function_exists('mb_regex_encoding') ? mb_regex_encoding() : null,
     mb_substitute_character(),
     mb_http_output(),
 ];
 $boot = $settings();
-// The other directives stay in the worker, as in FrankenPHP's (#1495).
+// The other directives stay in the worker, as in FrankenPHP's.
 $worker = static fn (): array => [
     ini_get('precision'),
     ini_get('memory_limit'),

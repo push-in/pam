@@ -1,0 +1,9 @@
+# fastcgi_finish_request() in the native handler.
+SCRIPT test.py
+
+SCRIPT h2.sh
+
+SCRIPT h2_reset.py
+
+LOG
+contains failed after the response

@@ -1,0 +1,115 @@
+# A streamed response sends what header(), setcookie() and
+# http_response_code() set, with its first chunk.
+
+# The buffered response, for comparison.
+GET /send
+status 200
+body sent
+header x-direct: 1
+header set-cookie: flavour=plain
+
+GET /output
+status 200
+body output\n
+header x-direct: 1
+header set-cookie: flavour=plain
+
+GET /stream
+status 200
+body ab
+header x-direct: 1
+header set-cookie: flavour=plain
+
+GET /sse
+status 200
+body data: first\n\n
+header content-type: text/event-stream
+header x-direct: 1
+header set-cookie: flavour=plain
+
+GET /stream-created
+status 201
+body created
+
+# The status and same-name rules are those of a buffered response.
+GET /send-status-wins
+status 202
+body partial
+
+GET /stream-status-wins
+status 202
+body partial
+
+GET /send-response-header
+status 200
+body both
+header x-both: response
+header x-both: native
+
+GET /stream-response-header
+status 200
+body both\n
+header x-both: response
+header x-both: native
+
+# header() in the producer counts until the first chunk, then not, and
+# headers_sent() turns true: header() and setcookie() warn "headers already
+# sent", as under PHP-FPM.
+GET /in-producer
+status 200
+body before: false\nafter: true\n
+header x-early: 1
+no-header x-late
+no-header set-cookie
+
+# The header_register_callback() callback runs before the first chunk.
+GET /callback
+status 200
+body callback
+header x-callback: stream
+
+# One registered after the first chunk is not kept, as under PHP-FPM.
+GET /late-callback
+status 200
+body first\nregistered: true\n
+no-header x-callback
+
+# A native session started before the stream: the cookie goes out with the
+# first chunk, and the session stays active across a suspension.
+GET /session
+request-header Cookie: PHPSESSID=e2estream1447
+status 200
+body first\nvisits 1, active true\n
+header set-cookie: PHPSESSID=e2estream1447
+
+GET /session-read
+request-header Cookie: PHPSESSID=e2estream1447
+status 200
+body visits 1, resumed true
+
+GET /headers-sent
+status 200
+body headers sent: false
+
+# The session of a streamed response does not reach the next client: a
+# request without a cookie starts with no session id.
+GET /login-stream
+status 200
+body streamed
+header set-cookie: PHPSESSID=
+
+GET /whoami
+status 200
+body before '', user none
+
+# A suspended stream keeps its headers sent; the requests meanwhile do not.
+SCRIPT concurrent.py
+
+# Closing the session of a streamed request warns about nothing; only the
+# header() calls after a first chunk do.
+LOG
+contains Cannot modify header information - headers already sent
+lacks runtime/bootstrap.php
+lacks Session ID cannot be changed
+lacks Session cannot be started
+lacks Session cookie parameters cannot be changed

@@ -94,6 +94,44 @@ $app->get('/events', static function ($request, $response) {
 Desconexão do cliente cancela a Fiber e executa cleanup. HTTP/1.1 e HTTP/2
 recebem os chunks incrementalmente.
 
+Os cabeçalhos saem com o primeiro chunk, como no PHP-FPM no primeiro flush. O
+que o handler pôs com `header()`, `setcookie()` e `http_response_code()` até
+ali entra na resposta, pela mesma regra da resposta comum; depois do primeiro
+chunk, `headers_sent()` dá `true`, e um `header()`, `setcookie()` ou
+`http_response_code()` avisa "headers already sent" e não muda nada.
+
+### `flush()` no handler nativo
+
+Com `Pam\Http\Server::createNative()` (o caminho dos frameworks que leem os
+superglobais e respondem com `echo` e `header()`, como o Symfony, o Leaf e o
+CodeIgniter), `flush()` funciona como no PHP-FPM: o que a requisição imprimiu
+até ali sai num chunk, com os cabeçalhos no primeiro, e a resposta vira chunked
+no HTTP/1.1 (no HTTP/2, frames de dados) em vez de sair inteira com
+`content-length`. Cada `flush()` seguinte manda outro chunk e espera o cliente
+se ele estiver lento. É o que faz o `StreamedResponse` e o `EventStreamResponse`
+do Symfony chegarem em partes:
+
+```php
+Pam\Http\Server::createNative(static function (): void {
+    header('Content-Type: text/event-stream');
+    foreach (['first', 'second'] as $event) {
+        echo "data: {$event}\n\n";
+        flush();
+        Pam\Async\delay(0.5);
+    }
+})->listen(8080);
+```
+
+Como no PHP-FPM, `flush()` não esvazia os buffers do próprio app
+(`ob_start()`): o que está neles sai no `ob_flush()` seguido de `flush()`, ou no
+fim da requisição. Sem `flush()`, nada muda: a resposta sai inteira, com
+`content-length`. Um `flush()` sem nada impresso não manda nada, e os
+cabeçalhos continuam valendo. O `flush()` chamado fora da Fiber da requisição
+(numa Fiber filha) não espera o cliente: o que foi impresso sai no próximo
+`flush()` da requisição ou no fim dela. No `Server::create()`, que responde pelo
+objeto `Response`, `flush()` continua sem efeito: use `stream()`, `sse()` ou
+`streamOutput()`.
+
 ## Cancelamento por desconexão
 
 Quando o cliente desconecta, o runtime lança `Pam\Http\RequestCancelled` no ponto
@@ -143,8 +181,7 @@ e valem para as requisições seguintes. É assim nos workers do FrankenPHP, do
 RoadRunner e do Octane (ADR 0055). Os frameworks contam com isso: o Symfony e o
 CodeIgniter montam o handler de sessão no primeiro request que usa a sessão, e
 ele faz `ini_set('session.save_path', ...)` uma vez só. Se o PAM voltasse esse
-valor ao do boot, cada worker passaria a gravar as sessões em outro diretório
-(#1495). Para um valor que só uma requisição deve ver, passe-o como argumento
+valor ao do boot, cada worker passaria a gravar as sessões em outro diretório. Para um valor que só uma requisição deve ver, passe-o como argumento
 (por exemplo, `number_format()` em vez de `ini_set('precision', ...)`).
 Para mudar uma configuração de vez, faça isso no script de bootstrap. Isso inclui
 `display_errors`, `error_reporting`, `ignore_user_abort()`, `gc_disable()` e
@@ -211,7 +248,12 @@ primeira requisição o que o PHP-FPM zeraria no fim dela:
 - o contexto padrão de `stream_context_set_default()` (ou alterado pelo
   `stream_context_get_default()`): um `verify_peer` desligado ou um proxy não
   valem para o `file_get_contents()` da requisição seguinte;
-- o callback de `header_register_callback()`;
+- o callback de `header_register_callback()`. Como no FPM, ele roda uma vez por
+  requisição, quando os cabeçalhos da resposta saem, e um `header()` dentro dele
+  entra na resposta. No PAM, eles saem depois do handler, ou antes do primeiro
+  chunk de uma resposta em stream (o primeiro `flush()` do handler nativo, por
+  exemplo). O que a requisição registrou vale só para ela, mesmo enquanto ela
+  espera e outras rodam; o que o bootstrap registrou roda em toda requisição;
 - os esquemas de stream que o worker já tinha (os do PHP, como `phar://` e
   `http://`, e os que o bootstrap ou uma requisição anterior registrou): se a
   requisição os removeu com `stream_wrapper_unregister()` ou os trocou, o

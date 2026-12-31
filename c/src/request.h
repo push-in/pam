@@ -92,6 +92,15 @@ typedef struct pamc_responder {
      * past the deadline (-1: none). *http_minor is 0 or 1 when a plain
      * HTTP/1 `504` can still be written to it, -1 otherwise. */
     int (*watchdog_socket)(void *transport, int *http_minor);
+    /* Optional: hands the request the streamed upload of its body (its
+     * files and their bookkeeping), which the transport then forgets.
+     * fastcgi_finish_request() answers while PHP still runs: the files PHP
+     * did not move are deleted when the request ends, as under FPM. */
+    struct pamc_upload *(*take_upload)(void *transport);
+    /* Optional: called right after a fastcgi_finish_request() response was
+     * handed over, before PHP takes the loop thread again: write what the
+     * transport would otherwise leave to the next loop turn. */
+    void (*flush)(void *transport);
 } pamc_responder;
 
 typedef struct pamc_request_input {
@@ -162,6 +171,9 @@ void pamc_request_dispatch(const pamc_request_input *input, const pamc_responder
 void pamc_request_drained(pamc_request *request);
 /* The client is gone: cancel the PHP Fiber, never call the responder again. */
 void pamc_request_abandon(pamc_request *request);
+/* A PHP call of an HTTP request is on the stack (fastcgi_finish_request()
+ * writes from it): code reached from the transport must not call PHP. */
+bool pamc_request_php_running(void);
 
 /*
  * Request slots (maxConcurrentRequests), shared by HTTP requests and
