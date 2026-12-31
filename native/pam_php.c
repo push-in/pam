@@ -741,6 +741,28 @@ static PHP_FUNCTION(pam_native_sapi_capture)
     RETURN_STR(smart_str_extract(&pam_sapi_captured));
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_forget_included_file, 0, 1, IS_VOID, 0)
+    ZEND_ARG_TYPE_INFO(0, path, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_forget_included_file(string $path): void
+ * Drops a runtime module from get_included_files() once the runtime's own
+ * autoloader (runtime/lazy.php) has required it, as pamc_runtime_load() does
+ * for the modules it requires at boot: tools that re-include the listed files
+ * (PHPUnit's process isolation) must not declare the runtime's classes twice.
+ */
+static PHP_FUNCTION(pam_native_forget_included_file)
+{
+    zend_string *path;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_PATH_STR(path)
+    ZEND_PARSE_PARAMETERS_END();
+
+    pam_php_forget_included_file(ZSTR_VAL(path));
+}
+
 static void pam_discard_sapi_capture(void)
 {
     pam_sapi_capturing = false;
@@ -920,6 +942,7 @@ static const zend_function_entry pam_sapi_functions[] = {
     PHP_FE(pam_native_utc_datetime, arginfo_pam_native_utc_datetime)
     PHP_FE(pam_native_ws_outbound, arginfo_pam_native_ws_outbound)
     PHP_FE(pam_native_sapi_capture, arginfo_pam_native_sapi_capture)
+    PHP_FE(pam_native_forget_included_file, arginfo_pam_native_forget_included_file)
     PHP_FE(pam_native_output_park, arginfo_pam_native_output_park)
     PHP_FE(pam_native_output_unpark, arginfo_pam_native_output_unpark)
     PHP_FE(pam_native_output_drop, arginfo_pam_native_output_drop)

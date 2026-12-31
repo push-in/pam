@@ -50,6 +50,9 @@ function pam_native_set_sid(string $value): string {}
 /** Returns what reached the SAPI writer since the last call; $capture sends the next writes to a buffer instead of stdout. */
 function pam_native_sapi_capture(bool $capture): string {}
 
+/** Drops a runtime module the runtime's autoloader required from get_included_files(). */
+function pam_native_forget_included_file(string $path): void {}
+
 /** Takes the output handlers above $level off the stack and keeps them under $key; returns how many, or -1. */
 function pam_native_output_park(string $key, int $level): int {}
 
