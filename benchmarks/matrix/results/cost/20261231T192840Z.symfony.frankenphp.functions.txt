@@ -1,0 +1,504 @@
+== symfony frankenphp /plaintext repeat 1 (window 4 of 5): 1259 requests
+Ir per request 498729 (1 processes, idle 2 a request taken out)
+  php          160643  32.2%
+  jit           74407  14.9%
+  libc              0   0.0%
+  server       263680  52.9%
+        35769 0x0000000065002150'2
+        17418 zend_hash_find
+        13827 0x000000000a055140
+         9868 zend_check_user_type_slow
+         8482 0x0000000005fa3ee0
+         8200 0x00000000079a6560
+         7995 _emalloc
+         7961 0x000000006506f490
+         7768 0x0000000065058cd3
+         7571 zend_hash_merge
+         7353 _efree
+         6920 zend_std_read_property
+         6542 0x0000000005fa5d60
+         6327 zend_std_write_property
+         6101 0x0000000007c1e940
+         5797 zend_array_dup
+         5761 0x00000000650527b0
+         5132 zend_hash_func
+         5092 zend_string_tolower_ex
+         4695 zend_gc_collect_cycles
+         4438 0x000000000a0555b0
+         4429 zend_array_destroy
+         4338 zend_is_callable_at_frame
+         4121 0x00000000079a0ce0
+         4032 0x0000000005fa54c0
+         3948 0x0000000005ffaf60
+         3866 0x000000000631f460
+         3830 zend_hash_update
+         3723 0x0000000005f93f60
+         3490 0x0000000007c15d10
+== symfony frankenphp /plaintext repeat 2 (window 5 of 5): 1237 requests
+Ir per request 493398 (1 processes, idle 2 a request taken out)
+  php          158285  32.1%
+  jit           74469  15.1%
+  libc              0   0.0%
+  server       260645  52.8%
+        35749 0x0000000065002150'2
+        17478 zend_hash_find
+        13821 0x000000000a055140
+         9869 zend_check_user_type_slow
+         8664 0x0000000005fa3ee0
+         8201 0x00000000079a6560
+         7990 _emalloc
+         7961 0x000000006506f490
+         7757 0x0000000065058cd3
+         7574 zend_hash_merge
+         7042 _efree
+         6939 zend_std_read_property
+         6658 0x0000000005fa5d60
+         6362 zend_std_write_property
+         6100 0x0000000007c1e940
+         5814 zend_array_dup
+         5761 0x00000000650527b0
+         5156 zend_hash_func
+         5104 zend_string_tolower_ex
+         4449 0x000000000a0555b0
+         4341 zend_is_callable_at_frame
+         4156 zend_array_destroy
+         4125 0x00000000079a0ce0
+         4100 0x0000000005fa54c0
+         4021 0x0000000005ffaf60
+         3867 0x000000000631f460
+         3841 zend_hash_update
+         3791 0x0000000005f93f60
+         3489 0x0000000007c15d10
+         3407 0x0000000007ae3170
+== symfony frankenphp /json repeat 1 (window 2 of 3): 1408 requests
+Ir per request 485165 (1 processes, idle 1 a request taken out)
+  php          158614  32.7%
+  jit           74138  15.3%
+  libc              0   0.0%
+  server       252415  52.0%
+        34241 0x0000000065002150'2
+        17558 zend_hash_find
+        12788 0x000000000a055140
+        10092 zend_check_user_type_slow
+         7950 0x000000006506f490
+         7840 _emalloc
+         7757 0x0000000065058cd3
+         7569 zend_hash_merge
+         7294 0x0000000005fa3ee0
+         7288 0x00000000079a6560
+         7140 zend_std_read_property
+         7102 _efree
+         6467 zend_std_write_property
+         6290 0x0000000007c1e940
+         5850 0x0000000005fa5d60
+         5805 zend_array_dup
+         5758 0x00000000650527b0
+         4813 zend_hash_func
+         4361 zend_array_destroy
+         4338 zend_is_callable_at_frame
+         4330 0x000000000a0555b0
+         4249 zend_string_tolower_ex
+         4199 zend_gc_collect_cycles
+         4121 0x00000000079a0ce0
+         3994 0x00000000650092c0
+         3895 zend_hash_update
+         3865 0x000000000631f460
+         3552 0x0000000007c15d10
+         3538 0x0000000005fa54c0
+         3494 0x0000000005ffaf60
+== symfony frankenphp /json repeat 2 (window 3 of 3): 1210 requests
+Ir per request 487714 (1 processes, idle 2 a request taken out)
+  php          156600  32.1%
+  jit           74188  15.2%
+  libc              0   0.0%
+  server       256928  52.7%
+        34293 0x0000000065002150'2
+        17542 zend_hash_find
+        12792 0x000000000a055140
+        10103 zend_check_user_type_slow
+         8630 0x0000000005fa3ee0
+         7961 0x000000006506f490
+         7845 _emalloc
+         7769 0x0000000065058cd3
+         7576 zend_hash_merge
+         7294 0x00000000079a6560
+         7138 zend_std_read_property
+         6879 _efree
+         6807 0x0000000005fa5d60
+         6454 zend_std_write_property
+         6299 0x0000000007c1e940
+         5804 zend_array_dup
+         5766 0x00000000650527b0
+         4803 zend_hash_func
+         4342 zend_is_callable_at_frame
+         4316 0x000000000a0555b0
+         4247 zend_string_tolower_ex
+         4170 zend_array_destroy
+         4161 0x0000000005fa54c0
+         4125 0x00000000079a0ce0
+         4079 0x0000000005ffaf60
+         3996 0x00000000650092c0
+         3895 zend_hash_update
+         3868 0x000000000631f460
+         3852 0x0000000005f93f60
+         3557 0x0000000007c15d10
+== symfony frankenphp /db repeat 1 (window 5 of 6): 1389 requests
+Ir per request 494973 (1 processes, idle 1 a request taken out)
+  php          159722  32.3%
+  jit           74489  15.0%
+  libc              0   0.0%
+  server       260764  52.7%
+        34547 0x0000000065002150'2
+        17391 zend_hash_find
+        12629 0x000000000a055140
+        10102 zend_check_user_type_slow
+         7962 0x000000006506f490
+         7904 _emalloc
+         7763 0x0000000065058cd3
+         7578 zend_hash_merge
+         7294 0x00000000079a6560
+         7282 _efree
+         7148 zend_std_read_property
+         6935 0x0000000005fa3ee0
+         6475 zend_std_write_property
+         6297 0x0000000007c1e940
+         5931 0x0000000005fa5d60
+         5814 zend_array_dup
+         5763 0x00000000650527b0
+         4772 zend_hash_func
+         4574 0x000000000a0555b0
+         4498 zend_array_destroy
+         4342 zend_is_callable_at_frame
+         4243 zend_gc_collect_cycles
+         4128 0x00000000079a0ce0
+         4080 zend_hash_update
+         3997 0x00000000650092c0
+         3915 zend_string_tolower_ex
+         3868 0x000000000631f460
+         3632 0x0000000005fa54c0
+         3555 0x0000000007c15d10
+         3474 0x0000000005ffaf60
+== symfony frankenphp /db repeat 2 (window 6 of 6): 1209 requests
+Ir per request 496099 (1 processes, idle 2 a request taken out)
+  php          158058  31.9%
+  jit           74353  15.0%
+  libc              0   0.0%
+  server       263690  53.2%
+        34516 0x0000000065002150'2
+        17328 zend_hash_find
+        12598 0x000000000a055140
+        10090 zend_check_user_type_slow
+         7948 0x000000006506f490
+         7890 _emalloc
+         7756 0x0000000065058cd3
+         7563 zend_hash_merge
+         7534 0x0000000005fa3ee0
+         7286 0x00000000079a6560
+         7127 zend_std_read_property
+         7032 _efree
+         6814 0x0000000005fa5d60
+         6446 zend_std_write_property
+         6290 0x0000000007c1e940
+         5794 zend_array_dup
+         5757 0x00000000650527b0
+         4750 zend_hash_func
+         4548 0x000000000a0555b0
+         4335 zend_is_callable_at_frame
+         4288 zend_array_destroy
+         4205 0x0000000005fa54c0
+         4118 0x00000000079a0ce0
+         4067 zend_hash_update
+         4002 zend_gc_collect_cycles
+         3993 0x00000000650092c0
+         3930 0x0000000005ffaf60
+         3901 zend_string_tolower_ex
+         3866 0x000000000631f460
+         3712 0x0000000005f93f60
+== symfony frankenphp /queries?n=20 repeat 1 (window 2 of 3): 566 requests
+Ir per request 744793 (1 processes, idle 4 a request taken out)
+  php          213525  28.7%
+  jit           83391  11.2%
+  libc              0   0.0%
+  server       447880  60.1%
+        35028 0x0000000065002150'2
+        17626 zend_hash_find
+        15300 0x000000000a055140
+        13912 _efree
+        11528 0x000000000a0555b0
+        10983 _emalloc
+        10359 pqParseInput3
+        10322 zend_check_user_type_slow
+         8662 zend_hash_update
+         8149 0x0000000007e9f2a0
+         8088 zend_array_destroy
+         7956 0x000000006506f490
+         7824 0x0000000005fa3ee0
+         7762 0x0000000065058cd3
+         7568 zend_hash_merge
+         7405 zend_std_write_property
+         7288 0x00000000079a6560
+         7277 0x0000000005fa5d60
+         7272 zend_std_read_property
+         7166 pqCheckOutBufferSpace
+         6980 zend_gc_collect_cycles
+         6907 0x00000000650527b0
+         6825 pqGetInt
+         6419 0x0000000007c1e940
+         6272 0x0000000007ea0bb0'2
+         6103 0x0000000007ea13c0'2
+         5987 zend_array_dup
+         5766 0x00000000650527b0'2
+         4886 zend_hash_func
+         4817 0x00000000084a47e0
+== symfony frankenphp /queries?n=20 repeat 2 (window 3 of 3): 682 requests
+Ir per request 758078 (1 processes, idle 3 a request taken out)
+  php          205387  27.1%
+  jit           83321  11.0%
+  libc              0   0.0%
+  server       469374  61.9%
+        35015 0x0000000065002150'2
+        17592 zend_hash_find
+        15272 0x000000000a055140
+        13007 0x0000000005fa3ee0
+        12909 _efree
+        12079 0x0000000005fa5d60
+        11503 0x000000000a0555b0
+        10916 _emalloc
+        10352 pqParseInput3
+        10316 zend_check_user_type_slow
+         8653 zend_hash_update
+         8144 0x0000000007e9f2a0
+         7951 0x000000006506f490
+         7762 0x0000000065058cd3
+         7563 zend_hash_merge
+         7465 0x0000000005fa54c0
+         7388 zend_std_write_property
+         7283 0x00000000079a6560
+         7280 zend_array_destroy
+         7261 zend_std_read_property
+         7161 pqCheckOutBufferSpace
+         6917 0x0000000005ffaf60
+         6903 0x00000000650527b0
+         6820 pqGetInt
+         6532 0x0000000005f93f60
+         6416 0x0000000007c1e940
+         6270 0x0000000007ea0bb0'2
+         6100 0x0000000007ea13c0'2
+         5977 zend_array_dup
+         5763 0x00000000650527b0'2
+== symfony frankenphp /fortunes repeat 1 (window 1 of 2): 978 requests
+Ir per request 701640 (1 processes, idle 2 a request taken out)
+  php          239520  34.1%
+  jit           98284  14.0%
+  libc              0   0.0%
+  server       363838  51.9%
+        40166 0x0000000065002150'2
+        21214 zend_hash_find
+        14748 0x000000000a055140
+        13771 0x00000000079a59d0
+        13034 zend_check_user_type_slow
+        10672 zend_call_function'2
+        10342 _emalloc
+        10335 _efree
+         9685 0x0000000005fa3ee0
+         9099 0x000000000a0555b0
+         8423 0x0000000005fa5d60
+         7961 0x000000006506f490
+         7776 zend_hash_merge
+         7763 0x0000000065058cd3
+         7292 0x00000000079a6560
+         7288 0x0000000007abea80
+         7233 zend_generator_resume
+         6950 php_pcre2_match
+         6937 zend_std_read_property
+         6764 zend_hash_update
+         6364 zend_array_dup
+         6354 zend_std_write_property
+         6255 zend_hash_find_known_hash
+         6224 0x0000000065098810
+         6101 0x0000000007c1e940
+         5761 0x00000000650527b0
+         5638 0x0000000007ad6b20
+         5383 0x0000000007d662c0
+         5343 0x0000000007a096a0
+         5176 0x0000000005fa54c0
+== symfony frankenphp /fortunes repeat 2 (window 2 of 2): 1252 requests
+Ir per request 688468 (1 processes, idle 2 a request taken out)
+  php          237706  34.5%
+  jit           98065  14.2%
+  libc              0   0.0%
+  server       352699  51.2%
+        40055 0x0000000065002150'2
+        21189 zend_hash_find
+        14723 0x000000000a055140
+        13737 0x00000000079a59d0
+        13002 zend_check_user_type_slow
+        10658 zend_call_function'2
+        10330 _emalloc
+        10130 _efree
+         9094 0x000000000a0555b0
+         7942 0x000000006506f490
+         7758 zend_hash_merge
+         7738 0x0000000065058cd3
+         7274 0x00000000079a6560
+         7269 0x0000000007abea80
+         7259 0x0000000005fa3ee0
+         7215 zend_generator_resume
+         6933 php_pcre2_match
+         6928 zend_std_read_property
+         6752 zend_hash_update
+         6580 0x0000000005fa5d60
+         6355 zend_array_dup
+         6354 zend_std_write_property
+         6251 zend_hash_find_known_hash
+         6209 0x0000000065098810
+         6085 0x0000000007c1e940
+         5747 0x00000000650527b0
+         5623 0x0000000007ad6b20
+         5370 0x0000000007d662c0
+         5330 0x0000000007a096a0
+         5124 zend_hash_func
+== symfony frankenphp /session repeat 1 (window 1 of 2): 851 requests
+Ir per request 738865 (1 processes, idle 2 a request taken out)
+  php          243582  33.0%
+  jit          103535  14.0%
+  libc              0   0.0%
+  server       391750  53.0%
+        35366 0x0000000065002150'2
+        27630 0x000000000a055140
+        23385 zend_hash_find
+        15556 _efree
+        14520 _emalloc
+        12820 zend_check_user_type_slow
+        11186 0x00000000079a6560
+        10652 0x0000000005fa3ee0
+        10209 0x000000000a0555b0
+         9681 0x0000000005fa5d60
+         9641 zend_std_write_property
+         8335 0x000000006506f490
+         8186 zend_std_read_property
+         7979 zend_hash_merge
+         7847 zend_hash_func
+         7790 0x0000000065058cd3
+         7121 zend_array_destroy
+         7021 0x0000000007c1e940
+         6785 zend_array_dup
+         6192 zend_hash_update
+         6035 0x0000000007d944f0
+         5995 0x0000000005fa54c0
+         5901 zend_string_tolower_ex
+         5781 0x0000000007c15d10
+         5778 0x00000000650527b0
+         5629 zend_is_callable_at_frame
+         5573 0x0000000005ffaf60
+         5264 0x0000000005f93f60
+         4537 0x000000000a055120
+         4182 0x00000000079a0ce0
+== symfony frankenphp /session repeat 2 (window 2 of 2): 975 requests
+Ir per request 726591 (1 processes, idle 2 a request taken out)
+  php          242081  33.3%
+  jit          103064  14.2%
+  libc              0   0.0%
+  server       381448  52.5%
+        35231 0x0000000065002150'2
+        27709 0x000000000a055140
+        23255 zend_hash_find
+        15479 _efree
+        14456 _emalloc
+        12766 zend_check_user_type_slow
+        11138 0x00000000079a6560
+        10257 0x000000000a0555b0
+         9719 0x0000000005fa3ee0
+         9588 zend_std_write_property
+         8449 0x0000000005fa5d60
+         8303 0x000000006506f490
+         8146 zend_std_read_property
+         7939 zend_hash_merge
+         7799 zend_hash_func
+         7747 0x0000000065058cd3
+         7085 zend_array_destroy
+         6993 0x0000000007c1e940
+         6752 zend_array_dup
+         6482 0x0000000007d944f0
+         6164 zend_hash_update
+         5868 zend_string_tolower_ex
+         5756 0x00000000650527b0
+         5756 0x0000000007c15d10
+         5606 zend_is_callable_at_frame
+         5215 0x0000000005fa54c0
+         4915 0x0000000005ffaf60
+         4706 0x000000000a055120
+         4641 0x0000000005f93f60
+         4164 0x00000000079a0ce0
+== symfony frankenphp /upload repeat 1 (window 1 of 2): 1177 requests
+Ir per request 1427808 (1 processes, idle 2 a request taken out)
+  php          180445  12.6%
+  jit           76755   5.4%
+  libc              0   0.0%
+  server      1170610  82.0%
+       755962 0x0000000007e2cfe0
+       105653 0x000000000a04dac0
+        29019 0x0000000065002150'2
+        17627 0x000000000a0555b0
+        17561 zend_hash_find
+        13433 0x000000000a055140
+        10337 zend_check_user_type_slow
+         8933 _emalloc
+         8771 0x0000000005fa3ee0
+         8724 0x000000006506f490
+         8651 _efree
+         8293 0x00000000079a6560
+         7769 0x0000000065058cd3
+         7574 zend_hash_merge
+         7411 zend_std_write_property
+         7280 zend_std_read_property
+         6999 0x0000000005fa5d60
+         6909 0x00000000650527b0
+         6428 0x0000000007c1e940
+         6068 PHP_SHA256Update
+         6014 zend_array_dup
+         5767 0x00000000650527b0'2
+         5403 zend_cpu_supports
+         5248 zend_hash_func
+         5231 zend_gc_collect_cycles
+         4877 zend_array_destroy
+         4689 zend_string_tolower_ex
+         4343 zend_is_callable_at_frame
+         4325 0x0000000005fa54c0
+         4213 0x00000000079a0ce0
+== symfony frankenphp /upload repeat 2 (window 2 of 2): 1216 requests
+Ir per request 1438370 (1 processes, idle 2 a request taken out)
+  php          177182  12.3%
+  jit           76615   5.3%
+  libc              0   0.0%
+  server      1184574  82.4%
+       753984 0x0000000007e2cfe0
+       105376 0x000000000a04dac0
+        28924 0x0000000065002150'2
+        18167 0x000000000a0555b0
+        17576 zend_hash_find
+        13420 0x000000000a055140
+        13039 0x0000000005fa3ee0
+        10309 zend_check_user_type_slow
+        10163 0x0000000005fa5d60
+         8902 _emalloc
+         8709 0x000000006506f490
+         8269 0x00000000079a6560
+         8169 _efree
+         7738 0x0000000065058cd3
+         7559 zend_hash_merge
+         7423 zend_std_write_property
+         7278 zend_std_read_property
+         6892 0x00000000650527b0
+         6410 0x0000000007c1e940
+         6226 0x0000000005fa54c0
+         6110 0x0000000005ffaf60
+         6052 PHP_SHA256Update
+         6018 zend_array_dup
+         5752 0x00000000650527b0'2
+         5744 0x0000000005f93f60
+         5389 zend_cpu_supports
+         5257 zend_hash_func
+         4690 zend_string_tolower_ex
+         4516 zend_array_destroy
+         4334 zend_is_callable_at_frame

@@ -1,0 +1,504 @@
+== symfony pam /plaintext repeat 1 (window 2 of 3): 1112 requests
+Ir per request 381531 (2 processes, idle 340 a request taken out)
+  php          256650  67.2%
+  jit           86568  22.7%
+  libc          12913   3.4%
+  server        25740   6.7%
+        11721 zend_hash_find
+        10547 0x0000000014a38500
+        10239 php_strtr_ex
+         8995 0x0000000014a6b580
+         8836 0x0000000014a1ed70
+         8662 _efree
+         8604 _emalloc
+         8056 zend_check_user_type_slow
+         7711 zend_hash_merge
+         7508 0x0000000014a11db0
+         7467 execute_ex'2
+         6882 zend_std_read_property
+         6703 zend_array_destroy
+         6512 0x0000000014a40a00
+         6437 zend_std_write_property
+         6363 0x0000000014a41150
+         5616 zend_gc_collect_cycles
+         5408 0x0000000014a898a0
+         5376 zend_hash_func
+         4802 zend_string_tolower_ex
+         4649 zflf_str_starts_with_2
+         4624 0x0000000014a5ff80
+         4535 zend_array_dup
+         4183 0x0000000014a3d6c0
+         4094 zend_is_callable_at_frame
+         3954 zend_string_equal_val
+         3934 zend_jit_assign_to_typed_prop
+         3785 __memcpy_avx_unaligned_erms
+         3418 0x0000000014a029e0
+         3158 zend_jit_fetch_obj_r_slow
+== symfony pam /plaintext repeat 2 (window 3 of 3): 1174 requests
+Ir per request 377946 (2 processes, idle 322 a request taken out)
+  php          252802  66.8%
+  jit           86493  22.9%
+  libc          12928   3.4%
+  server        26044   6.9%
+        11716 zend_hash_find
+        10543 0x0000000014a38500
+        10235 php_strtr_ex
+         8992 0x0000000014a6b580
+         8833 0x0000000014a1ed70
+         8603 _emalloc
+         8386 _efree
+         8053 zend_check_user_type_slow
+         7708 zend_hash_merge
+         7505 0x0000000014a11db0
+         7466 execute_ex'2
+         6880 zend_std_read_property
+         6509 0x0000000014a40a00
+         6435 zend_std_write_property
+         6360 0x0000000014a41150
+         6212 zend_array_destroy
+         5406 0x0000000014a898a0
+         5377 zend_hash_func
+         4800 zend_string_tolower_ex
+         4647 zflf_str_starts_with_2
+         4622 0x0000000014a5ff80
+         4534 zend_array_dup
+         4258 zend_gc_collect_cycles
+         4181 0x0000000014a3d6c0
+         4093 zend_is_callable_at_frame
+         3953 zend_string_equal_val
+         3933 zend_jit_assign_to_typed_prop
+         3786 __memcpy_avx_unaligned_erms
+         3417 0x0000000014a029e0
+         3156 zend_jit_fetch_obj_r_slow
+== symfony pam /json repeat 1 (window 1 of 2): 1252 requests
+Ir per request 376595 (2 processes, idle 301 a request taken out)
+  php          252561  67.0%
+  jit           86218  22.9%
+  libc          12591   3.3%
+  server        25526   6.8%
+        11838 zend_hash_find
+        10532 0x0000000014a38500
+         9096 php_strtr_ex
+         8988 0x0000000014a6b580
+         8851 0x0000000014a1ed70
+         8477 _emalloc
+         8462 _efree
+         8242 zend_check_user_type_slow
+         7705 zend_hash_merge
+         7502 0x0000000014a11db0
+         7332 execute_ex'2
+         7088 zend_std_read_property
+         6539 zend_std_write_property
+         6506 0x0000000014a40a00
+         6473 zend_array_destroy
+         6358 0x0000000014a41150
+         6068 0x0000000014a60f40
+         5403 0x0000000014a898a0
+         5036 zend_hash_func
+         4997 zend_gc_collect_cycles
+         4637 zflf_str_starts_with_2
+         4620 0x0000000014a5ff80
+         4532 zend_array_dup
+         4225 zend_string_tolower_ex
+         4091 zend_is_callable_at_frame
+         3992 zend_jit_assign_to_typed_prop
+         3709 __memcpy_avx_unaligned_erms
+         3685 zend_string_equal_val
+         3416 0x0000000014a029e0
+         3255 zend_jit_fetch_obj_r_slow
+== symfony pam /json repeat 2 (window 2 of 2): 1420 requests
+Ir per request 377029 (2 processes, idle 266 a request taken out)
+  php          253050  67.1%
+  jit           86162  22.8%
+  libc          12578   3.3%
+  server        25505   6.8%
+        11829 zend_hash_find
+        10525 0x0000000014a38500
+         9089 php_strtr_ex
+         8981 0x0000000014a6b580
+         8845 0x0000000014a1ed70
+         8518 _efree
+         8472 _emalloc
+         8236 zend_check_user_type_slow
+         7699 zend_hash_merge
+         7496 0x0000000014a11db0
+         7326 execute_ex'2
+         7083 zend_std_read_property
+         6574 zend_array_destroy
+         6534 zend_std_write_property
+         6501 0x0000000014a40a00
+         6353 0x0000000014a41150
+         6063 0x0000000014a60f40
+         5399 0x0000000014a898a0
+         5285 zend_gc_collect_cycles
+         5032 zend_hash_func
+         4634 zflf_str_starts_with_2
+         4617 0x0000000014a5ff80
+         4528 zend_array_dup
+         4222 zend_string_tolower_ex
+         4088 zend_is_callable_at_frame
+         3989 zend_jit_assign_to_typed_prop
+         3706 __memcpy_avx_unaligned_erms
+         3683 zend_string_equal_val
+         3413 0x0000000014a029e0
+         3252 zend_jit_fetch_obj_r_slow
+== symfony pam /db repeat 1 (window 1 of 2): 1258 requests
+Ir per request 384357 (2 processes, idle 298 a request taken out)
+  php          253505  65.9%
+  jit           86660  22.5%
+  libc          14326   3.7%
+  server        30163   7.8%
+        11657 zend_hash_find
+        10532 0x0000000014a38500
+         9095 php_strtr_ex
+         8988 0x0000000014a6b580
+         8851 0x0000000014a1ed70
+         8590 _efree
+         8521 _emalloc
+         8242 zend_check_user_type_slow
+         7705 zend_hash_merge
+         7501 0x0000000014a11db0
+         7332 execute_ex'2
+         7088 zend_std_read_property
+         6579 zend_array_destroy
+         6539 zend_std_write_property
+         6506 0x0000000014a40a00
+         6357 0x0000000014a41150
+         6067 0x0000000014a60f40
+         5401 0x0000000014a898a0
+         4986 zend_hash_func
+         4974 zend_gc_collect_cycles
+         4637 zflf_str_starts_with_2
+         4620 0x0000000014a5ff80
+         4532 zend_array_dup
+         4091 zend_is_callable_at_frame
+         4061 __memcpy_avx_unaligned_erms
+         3995 zend_string_tolower_ex
+         3992 zend_jit_assign_to_typed_prop
+         3725 zend_string_equal_val
+         3416 0x0000000014a029e0
+         3255 zend_jit_fetch_obj_r_slow
+== symfony pam /db repeat 2 (window 2 of 2): 1316 requests
+Ir per request 385927 (2 processes, idle 284 a request taken out)
+  php          253359  65.6%
+  jit           86636  22.4%
+  libc          14474   3.7%
+  server        31741   8.2%
+        11656 zend_hash_find
+        10536 0x0000000014a38500
+         9093 php_strtr_ex
+         8985 0x0000000014a6b580
+         8848 0x0000000014a1ed70
+         8550 _efree
+         8527 _emalloc
+         8240 zend_check_user_type_slow
+         7703 zend_hash_merge
+         7499 0x0000000014a11db0
+         7328 execute_ex'2
+         7086 zend_std_read_property
+         6537 zend_std_write_property
+         6504 0x0000000014a40a00
+         6499 zend_array_destroy
+         6356 0x0000000014a41150
+         6066 0x0000000014a60f40
+         5400 0x0000000014a898a0
+         4985 zend_hash_func
+         4755 zend_gc_collect_cycles
+         4636 zflf_str_starts_with_2
+         4619 0x0000000014a5ff80
+         4530 zend_array_dup
+         4090 zend_is_callable_at_frame
+         4070 __memcpy_avx_unaligned_erms
+         3995 zend_string_tolower_ex
+         3991 zend_jit_assign_to_typed_prop
+         3725 zend_string_equal_val
+         3415 0x0000000014a029e0
+         3254 zend_jit_fetch_obj_r_slow
+== symfony pam /queries?n=20 repeat 1 (window 2 of 3): 1025 requests
+Ir per request 595861 (2 processes, idle 364 a request taken out)
+  php          327228  54.9%
+  jit           99962  16.8%
+  libc          48262   8.1%
+  server       120773  20.3%
+        17536 0x0000000000023400
+        13602 _efree
+        12163 __memcpy_avx_unaligned_erms
+        11898 zend_hash_find
+        11092 _emalloc
+        10947 0x0000000014a38500
+         9422 zend_array_destroy
+         9135 execute_ex'2
+         9109 php_strtr_ex
+         8871 0x0000000014a1ed70
+         8797 0x0000000014a029e0
+         8749 0x0000000014a78a60
+         8431 zend_check_user_type_slow
+         7861 0x000000000001d6b0
+         7716 zend_hash_merge
+         7398 zend_std_write_property
+         7098 zend_std_read_property
+         6671 ____strtol_l_internal
+         6634 0x0000000014a40a00
+         6524 0x0000000014a40a00'2
+         6366 0x0000000014a41150
+         6329 php_json_escape_string
+         6086 zend_hash_update
+         6076 0x0000000014a60f40
+         5961 php_json_encode_zval'2
+         5563 0x00000000000216c0
+         5506 php_json_encode_array'2
+         5411 0x0000000014a898a0
+         5321 0x000000000001d910
+         5144 zend_hash_func
+== symfony pam /queries?n=20 repeat 2 (window 3 of 3): 763 requests
+Ir per request 597802 (2 processes, idle 491 a request taken out)
+  php          328443  54.9%
+  jit          100230  16.8%
+  libc          48436   8.1%
+  server       121184  20.3%
+        17582 0x0000000000023400
+        13644 _efree
+        12194 __memcpy_avx_unaligned_erms
+        11930 zend_hash_find
+        11122 _emalloc
+        10973 0x0000000014a38500
+         9456 zend_array_destroy
+         9160 execute_ex'2
+         9133 php_strtr_ex
+         8894 0x0000000014a1ed70
+         8821 0x0000000014a029e0
+         8772 0x0000000014a78a60
+         8454 zend_check_user_type_slow
+         7882 0x000000000001d6b0
+         7736 zend_hash_merge
+         7417 zend_std_write_property
+         7117 zend_std_read_property
+         6689 ____strtol_l_internal
+         6652 0x0000000014a40a00
+         6541 0x0000000014a40a00'2
+         6383 0x0000000014a41150
+         6346 php_json_escape_string
+         6102 zend_hash_update
+         6092 0x0000000014a60f40
+         5977 php_json_encode_zval'2
+         5578 0x00000000000216c0
+         5520 php_json_encode_array'2
+         5425 0x0000000014a898a0
+         5335 0x000000000001d910
+         5163 zend_hash_func
+== symfony pam /fortunes repeat 1 (window 2 of 3): 940 requests
+Ir per request 558328 (2 processes, idle 401 a request taken out)
+  php          374365  67.0%
+  jit          111551  20.0%
+  libc          20576   3.7%
+  server        52238   9.3%
+        15074 php_strtr_array_ex
+        14170 zend_hash_find
+        12056 execute_ex'2
+        10993 _efree
+        10618 _emalloc
+        10568 0x0000000014a38500
+        10507 zend_check_user_type_slow
+        10091 zend_call_function'2
+         9115 php_strtr_ex
+         9007 0x0000000014a6b580
+         8239 0x0000000014a1ed70
+         7908 zend_hash_merge
+         7517 0x0000000014a11db0
+         7464 __memcpy_avx_unaligned_erms
+         7324 0x0000000014a78a60
+         6891 zend_std_read_property
+         6585 zend_generator_resume
+         6520 0x0000000014a40a00
+         6501 pcre2_match_8
+         6447 zend_std_write_property
+         6371 0x0000000014a41150
+         6046 0x0000000000079950
+         5705 0x0000000014a97a80
+         5507 zend_array_destroy
+         5415 0x0000000014a898a0
+         5374 zend_hash_func
+         5196 zend_fe_fetch_object_helper_SPEC
+         5110 zend_array_dup
+         4974 zend_hash_find_known_hash
+         4772 zend_string_tolower_ex
+== symfony pam /fortunes repeat 2 (window 3 of 3): 986 requests
+Ir per request 560574 (2 processes, idle 379 a request taken out)
+  php          376736  67.2%
+  jit          111539  19.9%
+  libc          20542   3.7%
+  server        52137   9.3%
+        15068 php_strtr_array_ex
+        14164 zend_hash_find
+        12049 execute_ex'2
+        11213 _efree
+        10612 _emalloc
+        10564 0x0000000014a38500
+        10503 zend_check_user_type_slow
+        10087 zend_call_function'2
+         9111 php_strtr_ex
+         9004 0x0000000014a6b580
+         8235 0x0000000014a1ed70
+         7905 zend_hash_merge
+         7514 0x0000000014a11db0
+         7459 __memcpy_avx_unaligned_erms
+         7321 0x0000000014a78a60
+         6888 zend_std_read_property
+         6582 zend_generator_resume
+         6517 0x0000000014a40a00
+         6498 pcre2_match_8
+         6444 zend_std_write_property
+         6368 0x0000000014a41150
+         6044 0x0000000000079950
+         5703 0x0000000014a97a80
+         5547 zend_array_destroy
+         5413 0x0000000014a898a0
+         5372 zend_hash_func
+         5194 zend_fe_fetch_object_helper_SPEC
+         5108 zend_array_dup
+         4972 zend_hash_find_known_hash
+         4971 zend_gc_collect_cycles
+== symfony pam /session repeat 1 (window 2 of 3): 682 requests
+Ir per request 556989 (2 processes, idle 559 a request taken out)
+  php          377307  67.7%
+  jit          120565  21.6%
+  libc          20600   3.7%
+  server        39076   7.0%
+        16021 zend_hash_find
+        15306 _efree
+        14374 _emalloc
+        14004 php_strtr_ex
+        10737 execute_ex'2
+        10385 zend_check_user_type_slow
+        10257 0x0000000014a7c900
+        10240 0x0000000014a6b580
+         9730 0x0000000014a1ed70
+         9365 zend_std_write_property
+         9096 0x0000000014a43110
+         8531 zend_hash_func
+         8490 zend_std_read_property
+         8393 zend_array_destroy
+         8072 zend_hash_merge
+         7541 0x0000000014a11db0
+         6541 0x0000000014a40a00
+         6398 0x0000000014a41150
+         6215 zend_string_equal_val
+         6152 __memcpy_avx_unaligned_erms
+         6039 zend_jit_assign_to_typed_prop
+         5934 zend_string_tolower_ex
+         5644 0x0000000014a78a60
+         5541 zend_array_dup
+         5432 0x0000000014a898a0
+         5287 zend_is_callable_at_frame
+         4849 0x0000000014a8b370
+         4804 zflf_str_starts_with_2
+         4657 0x0000000014a5ff80
+         4175 0x0000000014a75c70
+== symfony pam /session repeat 2 (window 3 of 3): 928 requests
+Ir per request 552085 (2 processes, idle 409 a request taken out)
+  php          374803  67.8%
+  jit          120201  21.8%
+  libc          20075   3.6%
+  server        37415   6.8%
+        15959 zend_hash_find
+        15248 _efree
+        14318 _emalloc
+        13961 php_strtr_ex
+        10624 execute_ex'2
+        10352 zend_check_user_type_slow
+        10225 0x0000000014a7c900
+        10208 0x0000000014a6b580
+         9700 0x0000000014a1ed70
+         9336 zend_std_write_property
+         9068 0x0000000014a43110
+         8505 zend_hash_func
+         8464 zend_std_read_property
+         8367 zend_array_destroy
+         8047 zend_hash_merge
+         7518 0x0000000014a11db0
+         6521 0x0000000014a40a00
+         6379 0x0000000014a41150
+         6195 zend_string_equal_val
+         6116 __memcpy_avx_unaligned_erms
+         6020 zend_jit_assign_to_typed_prop
+         5916 zend_string_tolower_ex
+         5865 0x0000000014a78a60
+         5524 zend_array_dup
+         5415 0x0000000014a898a0
+         5271 zend_is_callable_at_frame
+         4834 0x0000000014a8b370
+         4789 zflf_str_starts_with_2
+         4643 0x0000000014a5ff80
+         4163 0x0000000014a75c70
+== symfony pam /upload repeat 1 (window 7 of 8): 1042 requests
+Ir per request 1212615 (2 processes, idle 356 a request taken out)
+  php          275341  22.7%
+  jit           91640   7.6%
+  libc          86460   7.1%
+  server       759529  62.6%
+       719552 SHA256_Transform_sse2
+        47482 __memcpy_avx_unaligned_erms
+        17190 __memcpy_chk_avx_unaligned_erms
+        14710 0x0000000014a0cde0
+        11928 zend_hash_find
+        11582 0x0000000014a5a270
+        10293 php_strtr_ex
+         9629 __memset_avx2_unaligned_erms
+         9508 SHA256Transform
+         9318 _efree
+         9050 _emalloc
+         8402 zend_check_user_type_slow
+         7708 0x0000000014a10320
+         7670 zend_hash_merge
+         7372 zend_std_write_property
+         7216 zend_std_read_property
+         6759 execute_ex'2
+         6373 0x0000000014a52e70
+         6096 0x0000000014a62930
+         5959 0x0000000014a2b770
+         5720 0x0000000014a34450
+         5561 zend_hash_func
+         5402 0x0000000014a577a0
+         5218 zend_array_destroy
+         5056 zend_gc_collect_cycles
+         4960 0x0000000014a0f5f0
+         4823 zflf_str_starts_with_2
+         4766 zend_string_tolower_ex
+         4717 zend_array_dup
+         4611 0x0000000014a575b0
+== symfony pam /upload repeat 2 (window 8 of 8): 1178 requests
+Ir per request 1213776 (2 processes, idle 314 a request taken out)
+  php          275217  22.7%
+  jit           91610   7.5%
+  libc          88066   7.3%
+  server       759197  62.5%
+       719842 SHA256_Transform_sse2
+        49279 __memcpy_avx_unaligned_erms
+        17167 __memcpy_chk_avx_unaligned_erms
+        14706 0x0000000014a0cde0
+        11920 zend_hash_find
+        11576 0x0000000014a5a270
+        10289 php_strtr_ex
+         9530 __memset_avx2_unaligned_erms
+         9512 SHA256Transform
+         9436 _efree
+         9042 _emalloc
+         8399 zend_check_user_type_slow
+         7704 0x0000000014a10320
+         7666 zend_hash_merge
+         7368 zend_std_write_property
+         7212 zend_std_read_property
+         6748 execute_ex'2
+         6370 0x0000000014a52e70
+         6094 0x0000000014a62930
+         5956 0x0000000014a2b770
+         5717 0x0000000014a34450
+         5588 zend_gc_collect_cycles
+         5566 zend_hash_func
+         5399 0x0000000014a577a0
+         5236 zend_array_destroy
+         4959 0x0000000014a0f5f0
+         4820 zflf_str_starts_with_2
+         4764 zend_string_tolower_ex
+         4715 zend_array_dup
+         4609 0x0000000014a575b0

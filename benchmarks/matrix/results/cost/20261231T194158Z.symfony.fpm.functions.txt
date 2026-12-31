@@ -1,0 +1,504 @@
+== symfony fpm /plaintext repeat 1 (window 1 of 2): 537 requests
+Ir per request 1782416 (4 processes, idle 17 a request taken out)
+  php         1461428  82.0%
+  jit           88043   4.9%
+  libc         109930   6.2%
+  server       123031   6.9%
+       260570 execute_ex'2
+        65923 __memset_avx2_unaligned_erms
+        55427 zend_hash_find
+        40206 zend_std_write_property
+        36115 _emalloc
+        33613 zend_std_read_property
+        33033 zend_accel_load_script
+        32953 zend_hash_func
+        29428 persistent_compile_file
+        29136 0x0000000011601790'2
+        26850 zend_array_dup
+        25539 _efree
+        21087 zend_hash_add
+        20856 zend_call_function'2
+        20172 zend_string_tolower_ex
+        19417 zend_std_get_method
+        17790 zend_lookup_class_ex'2
+        16010 zend_hash_del
+        15933 zend_hash_find_known_hash
+        15846 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        15665 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        13618 zend_mm_alloc_small_slow
+        12394 zend_init_func_execute_data
+        11862 0x0000000011601790
+        11225 __memcpy_avx_unaligned_erms
+        11079 zend_call_function
+        10958 __strlen_avx2
+        10944 object_init_ex
+        10874 zend_rebuild_symbol_table
+        10628 php_strtr_ex
+== symfony fpm /plaintext repeat 2 (window 2 of 2): 608 requests
+Ir per request 1779350 (4 processes, idle 15 a request taken out)
+  php         1458923  82.0%
+  jit           87892   4.9%
+  libc         109738   6.2%
+  server       122812   6.9%
+       260123 execute_ex'2
+        65810 __memset_avx2_unaligned_erms
+        55332 zend_hash_find
+        40137 zend_std_write_property
+        36053 _emalloc
+        33556 zend_std_read_property
+        32976 zend_accel_load_script
+        32896 zend_hash_func
+        29378 persistent_compile_file
+        29086 0x0000000011601790'2
+        26804 zend_array_dup
+        25495 _efree
+        21050 zend_hash_add
+        20820 zend_call_function'2
+        20138 zend_string_tolower_ex
+        19384 zend_std_get_method
+        17760 zend_lookup_class_ex'2
+        15983 zend_hash_del
+        15906 zend_hash_find_known_hash
+        15818 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        15638 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        13595 zend_mm_alloc_small_slow
+        12373 zend_init_func_execute_data
+        11842 0x0000000011601790
+        11205 __memcpy_avx_unaligned_erms
+        11060 zend_call_function
+        10939 __strlen_avx2
+        10925 object_init_ex
+        10855 zend_rebuild_symbol_table
+        10610 php_strtr_ex
+== symfony fpm /json repeat 1 (window 1 of 2): 456 requests
+Ir per request 1794294 (4 processes, idle 20 a request taken out)
+  php         1472016  82.0%
+  jit           88560   4.9%
+  libc         110443   6.2%
+  server       123295   6.9%
+       261214 execute_ex'2
+        66188 __memset_avx2_unaligned_erms
+        55952 zend_hash_find
+        40458 zend_std_write_property
+        36211 _emalloc
+        34071 zend_std_read_property
+        33309 zend_accel_load_script
+        32696 zend_hash_func
+        29635 persistent_compile_file
+        29410 0x0000000011601790'2
+        26920 zend_array_dup
+        25538 _efree
+        21241 zend_hash_add
+        21063 zend_call_function'2
+        19614 zend_string_tolower_ex
+        19556 zend_std_get_method
+        17936 zend_lookup_class_ex'2
+        16130 zend_hash_del
+        16126 zend_hash_find_known_hash
+        15973 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        15893 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        13418 zend_mm_alloc_small_slow
+        12485 zend_init_func_execute_data
+        11893 0x0000000011601790
+        11224 __memcpy_avx_unaligned_erms
+        11108 zend_call_function
+        11019 object_init_ex
+        11013 __strlen_avx2
+        10972 zend_rebuild_symbol_table
+        10583 zend_lookup_class_ex
+== symfony fpm /json repeat 2 (window 2 of 2): 533 requests
+Ir per request 1786640 (4 processes, idle 17 a request taken out)
+  php         1465635  82.0%
+  jit           88177   4.9%
+  libc         109968   6.2%
+  server       122876   6.9%
+       260081 execute_ex'2
+        65902 __memset_avx2_unaligned_erms
+        55709 zend_hash_find
+        40282 zend_std_write_property
+        36054 _emalloc
+        33924 zend_std_read_property
+        33165 zend_accel_load_script
+        32554 zend_hash_func
+        29506 persistent_compile_file
+        29283 0x0000000011601790'2
+        26803 zend_array_dup
+        25428 _efree
+        21149 zend_hash_add
+        20972 zend_call_function'2
+        19529 zend_string_tolower_ex
+        19471 zend_std_get_method
+        17858 zend_lookup_class_ex'2
+        16060 zend_hash_del
+        16056 zend_hash_find_known_hash
+        15904 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        15824 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        13360 zend_mm_alloc_small_slow
+        12431 zend_init_func_execute_data
+        11842 0x0000000011601790
+        11174 __memcpy_avx_unaligned_erms
+        11059 zend_call_function
+        10971 object_init_ex
+        10965 __strlen_avx2
+        10925 zend_rebuild_symbol_table
+        10538 zend_lookup_class_ex
+== symfony fpm /db repeat 1 (window 1 of 2): 501 requests
+Ir per request 1816245 (4 processes, idle 18 a request taken out)
+  php         1480612  81.5%
+  jit           88937   4.9%
+  libc         113603   6.3%
+  server       133111   7.3%
+       261776 execute_ex'2
+        66135 __memset_avx2_unaligned_erms
+        56048 zend_hash_find
+        40517 zend_std_write_property
+        37086 _emalloc
+        34019 zend_std_read_property
+        33258 zend_accel_load_script
+        33103 zend_hash_func
+        29589 persistent_compile_file
+        29365 0x0000000011601790'2
+        26878 zend_array_dup
+        26370 _efree
+        21208 zend_hash_add
+        21031 zend_call_function'2
+        19635 zend_string_tolower_ex
+        19566 zend_std_get_method
+        17908 zend_lookup_class_ex'2
+        16248 zend_hash_find_known_hash
+        16105 zend_hash_del
+        16103 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        15949 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        13398 zend_mm_alloc_small_slow
+        12466 zend_init_func_execute_data
+        11875 0x0000000011601790
+        11835 __memcpy_avx_unaligned_erms
+        11273 __strlen_avx2
+        11090 zend_call_function
+        11043 object_init_ex
+        10955 zend_rebuild_symbol_table
+        10688 zend_lookup_class_ex
+== symfony fpm /db repeat 2 (window 2 of 2): 424 requests
+Ir per request 1821376 (4 processes, idle 21 a request taken out)
+  php         1484839  81.5%
+  jit           89190   4.9%
+  libc         113930   6.3%
+  server       133438   7.3%
+       262524 execute_ex'2
+        66323 __memset_avx2_unaligned_erms
+        56208 zend_hash_find
+        40632 zend_std_write_property
+        37192 _emalloc
+        34116 zend_std_read_property
+        33353 zend_accel_load_script
+        33198 zend_hash_func
+        29674 persistent_compile_file
+        29448 0x0000000011601790'2
+        26955 zend_array_dup
+        26446 _efree
+        21269 zend_hash_add
+        21091 zend_call_function'2
+        19691 zend_string_tolower_ex
+        19621 zend_std_get_method
+        17960 zend_lookup_class_ex'2
+        16295 zend_hash_find_known_hash
+        16151 zend_hash_del
+        16149 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        15994 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        13436 zend_mm_alloc_small_slow
+        12502 zend_init_func_execute_data
+        11909 0x0000000011601790
+        11870 __memcpy_avx_unaligned_erms
+        11305 __strlen_avx2
+        11122 zend_call_function
+        11074 object_init_ex
+        10986 zend_rebuild_symbol_table
+        10718 zend_lookup_class_ex
+== symfony fpm /queries?n=20 repeat 1 (window 1 of 2): 369 requests
+Ir per request 2061649 (4 processes, idle 25 a request taken out)
+  php         1601805  77.7%
+  jit           94018   4.6%
+  libc         143081   6.9%
+  server       222769  10.8%
+       279059 execute_ex'2
+        66711 __memset_avx2_unaligned_erms
+        57548 zend_hash_find
+        41915 zend_std_write_property
+        40228 _emalloc
+        35345 zend_std_read_property
+        33851 zend_accel_load_script
+        33650 zend_hash_func
+        31677 _efree
+        30148 persistent_compile_file
+        29770 0x0000000011601790'2
+        27270 zend_array_dup
+        21597 zend_hash_add
+        21302 zend_call_function'2
+        20533 zend_string_tolower_ex
+        20243 zend_std_get_method
+        19693 __memcpy_avx_unaligned_erms
+        18275 zend_hash_find_known_hash
+        18245 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        18109 zend_lookup_class_ex'2
+        18050 0x0000000000023400
+        16421 zend_hash_del
+        16230 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        14496 zend_mm_alloc_small_slow
+        12987 __strlen_avx2
+        12772 zend_init_func_execute_data
+        12437 zend_array_destroy
+        12381 0x0000000011601790
+        11580 zend_call_function
+        11333 object_init_ex
+== symfony fpm /queries?n=20 repeat 2 (window 2 of 2): 316 requests
+Ir per request 2068961 (4 processes, idle 29 a request taken out)
+  php         1607501  77.7%
+  jit           94353   4.6%
+  libc         143596   6.9%
+  server       223540  10.8%
+       280052 execute_ex'2
+        66948 __memset_avx2_unaligned_erms
+        57753 zend_hash_find
+        42065 zend_std_write_property
+        40370 _emalloc
+        35471 zend_std_read_property
+        33972 zend_accel_load_script
+        33770 zend_hash_func
+        31789 _efree
+        30255 persistent_compile_file
+        29876 0x0000000011601790'2
+        27367 zend_array_dup
+        21674 zend_hash_add
+        21378 zend_call_function'2
+        20606 zend_string_tolower_ex
+        20315 zend_std_get_method
+        19766 __memcpy_avx_unaligned_erms
+        18340 zend_hash_find_known_hash
+        18310 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        18174 zend_lookup_class_ex'2
+        18114 0x0000000000023400
+        16480 zend_hash_del
+        16288 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        14547 zend_mm_alloc_small_slow
+        13033 __strlen_avx2
+        12817 zend_init_func_execute_data
+        12481 zend_array_destroy
+        12425 0x0000000011601790
+        11621 zend_call_function
+        11374 object_init_ex
+== symfony fpm /fortunes repeat 1 (window 1 of 2): 473 requests
+Ir per request 2106855 (4 processes, idle 19 a request taken out)
+  php         1729477  82.1%
+  jit           95731   4.5%
+  libc         122576   5.8%
+  server       159091   7.6%
+       331918 execute_ex'2
+        68003 __memset_avx2_unaligned_erms
+        61662 zend_hash_find
+        42517 zend_std_write_property
+        40167 _emalloc
+        38939 zend_std_read_property
+        36051 zend_hash_func
+        34311 zend_accel_load_script
+        30507 persistent_compile_file
+        29812 _efree
+        29433 0x0000000011601790'2
+        27705 zend_array_dup
+        22092 zend_string_tolower_ex
+        21798 zend_hash_add
+        21485 zend_std_get_method
+        21050 zend_call_function'2
+        20008 zend_hash_find_known_hash
+        19697 zend_call_function
+        19643 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        17925 zend_lookup_class_ex'2
+        16839 zend_hash_del
+        16298 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        15424 __memcpy_avx_unaligned_erms
+        15092 php_strtr_array_ex
+        14362 zend_init_func_execute_data
+        14314 zend_mm_alloc_small_slow
+        13040 0x0000000011601790
+        12635 zend_verify_recv_arg_type_helper_SPEC
+        11913 0x0000000011600330'2
+        11672 zend_lookup_class_ex
+== symfony fpm /fortunes repeat 2 (window 2 of 2): 399 requests
+Ir per request 2113425 (4 processes, idle 23 a request taken out)
+  php         1734811  82.1%
+  jit           96027   4.5%
+  libc         122970   5.8%
+  server       159639   7.6%
+       332942 execute_ex'2
+        68212 __memset_avx2_unaligned_erms
+        61852 zend_hash_find
+        42648 zend_std_write_property
+        40291 _emalloc
+        39059 zend_std_read_property
+        36162 zend_hash_func
+        34416 zend_accel_load_script
+        30602 persistent_compile_file
+        29904 _efree
+        29523 0x0000000011601790'2
+        27790 zend_array_dup
+        22161 zend_string_tolower_ex
+        21865 zend_hash_add
+        21552 zend_std_get_method
+        21115 zend_call_function'2
+        20069 zend_hash_find_known_hash
+        19757 zend_call_function
+        19703 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        17980 zend_lookup_class_ex'2
+        16891 zend_hash_del
+        16348 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        15474 __memcpy_avx_unaligned_erms
+        15139 php_strtr_array_ex
+        14406 zend_init_func_execute_data
+        14358 zend_mm_alloc_small_slow
+        13080 0x0000000011601790
+        12674 zend_verify_recv_arg_type_helper_SPEC
+        11950 0x0000000011600330'2
+        11708 zend_lookup_class_ex
+== symfony fpm /session repeat 1 (window 1 of 2): 425 requests
+Ir per request 2155477 (4 processes, idle 22 a request taken out)
+  php         1781921  82.7%
+  jit           99885   4.6%
+  libc         126420   5.9%
+  server       147273   6.8%
+       326051 execute_ex'2
+        68856 __memset_avx2_unaligned_erms
+        68591 zend_hash_find
+        48218 zend_std_write_property
+        44685 _emalloc
+        44325 zend_std_read_property
+        41224 zend_hash_func
+        37093 zend_accel_load_script
+        33746 0x0000000011601790'2
+        33410 _efree
+        33193 persistent_compile_file
+        28110 zend_array_dup
+        24988 zend_std_get_method
+        24339 zend_string_tolower_ex
+        24335 zend_hash_add
+        24146 zend_call_function'2
+        22076 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        20634 zend_lookup_class_ex'2
+        19400 zend_hash_find_known_hash
+        18253 zend_hash_del
+        17957 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        14394 php_strtr_ex
+        14307 zend_init_func_execute_data
+        14304 __memcpy_avx_unaligned_erms
+        14268 zend_mm_alloc_small_slow
+        13290 __strlen_avx2
+        13019 zend_call_function
+        12942 0x0000000011601790
+        12682 init_func_run_time_cache
+        12590 object_init_ex
+== symfony fpm /session repeat 2 (window 2 of 2): 538 requests
+Ir per request 2143404 (4 processes, idle 17 a request taken out)
+  php         1771813  82.7%
+  jit           99329   4.6%
+  libc         125865   5.9%
+  server       146414   6.8%
+       324192 execute_ex'2
+        68464 __memset_avx2_unaligned_erms
+        68200 zend_hash_find
+        47943 zend_std_write_property
+        44430 _emalloc
+        44072 zend_std_read_property
+        40989 zend_hash_func
+        36882 zend_accel_load_script
+        33554 0x0000000011601790'2
+        33220 _efree
+        33004 persistent_compile_file
+        27950 zend_array_dup
+        24846 zend_std_get_method
+        24200 zend_string_tolower_ex
+        24196 zend_hash_add
+        24008 zend_call_function'2
+        21950 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        20517 zend_lookup_class_ex'2
+        19290 zend_hash_find_known_hash
+        18149 zend_hash_del
+        17854 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        14312 php_strtr_ex
+        14225 zend_init_func_execute_data
+        14221 __memcpy_avx_unaligned_erms
+        14186 zend_mm_alloc_small_slow
+        13245 __strlen_avx2
+        12945 zend_call_function
+        12868 0x0000000011601790
+        12609 init_func_run_time_cache
+        12518 object_init_ex
+== symfony fpm /upload repeat 1 (window 1 of 2): 447 requests
+Ir per request 2640613 (4 processes, idle 20 a request taken out)
+  php         1516152  57.4%
+  jit           91025   3.4%
+  libc         158350   6.0%
+  server       875106  33.1%
+       730150 SHA256_Transform_sse2
+       267525 execute_ex'2
+        76569 __memset_avx2_unaligned_erms
+        56822 zend_hash_find
+        44120 __memcpy_avx_unaligned_erms
+        41638 zend_std_write_property
+        37622 _emalloc
+        35114 zend_std_read_property
+        33587 zend_accel_load_script
+        33334 zend_hash_func
+        29906 persistent_compile_file
+        29659 0x0000000011601790'2
+        27444 zend_array_dup
+        26906 _efree
+        21428 zend_hash_add
+        21223 zend_call_function'2
+        20168 zend_std_get_method
+        20115 zend_string_tolower_ex
+        18042 zend_lookup_class_ex'2
+        16292 zend_hash_find_known_hash
+        16287 zend_hash_del
+        16122 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        16078 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        13658 zend_mm_alloc_small_slow
+        12666 zend_init_func_execute_data
+        12096 0x0000000011601790
+        11384 zend_call_function
+        11339 __strlen_avx2
+        11251 object_init_ex
+        11046 zend_rebuild_symbol_table
+== symfony fpm /upload repeat 2 (window 2 of 2): 451 requests
+Ir per request 2640289 (4 processes, idle 20 a request taken out)
+  php         1515915  57.4%
+  jit           91012   3.4%
+  libc         158329   6.0%
+  server       875053  33.1%
+       730036 SHA256_Transform_sse2
+       267483 execute_ex'2
+        76557 __memset_avx2_unaligned_erms
+        56813 zend_hash_find
+        44112 __memcpy_avx_unaligned_erms
+        41632 zend_std_write_property
+        37617 _emalloc
+        35109 zend_std_read_property
+        33581 zend_accel_load_script
+        33329 zend_hash_func
+        29901 persistent_compile_file
+        29655 0x0000000011601790'2
+        27439 zend_array_dup
+        26902 _efree
+        21424 zend_hash_add
+        21220 zend_call_function'2
+        20164 zend_std_get_method
+        20112 zend_string_tolower_ex
+        18039 zend_lookup_class_ex'2
+        16290 zend_hash_find_known_hash
+        16285 zend_hash_del
+        16120 ZEND_INCLUDE_OR_EVAL_SPEC_CV_HANDLER
+        16075 ZEND_INIT_METHOD_CALL_SPEC_TMPVAR_CONST_HANDLER
+        13656 zend_mm_alloc_small_slow
+        12664 zend_init_func_execute_data
+        12094 0x0000000011601790
+        11382 zend_call_function
+        11337 __strlen_avx2
+        11249 object_init_ex
+        11044 zend_rebuild_symbol_table
