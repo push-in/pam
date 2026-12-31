@@ -2528,18 +2528,12 @@ namespace Pam\Internal {
             $temporaryUploads = [];
             $contentType = $headers['content-type'][0] ?? '';
             $normalizedContentType = strtolower($contentType);
+            // Only form bodies are parsed, as PHP parses them into $_POST. A JSON body
+            // is left to the application (Request::json(), a framework's body parser):
+            // decoding it here cost every JSON request a json_decode() it may never use
+            // (334 us for 16 KiB), and put fields in $_POST that no other server does.
             if (str_starts_with($normalizedContentType, 'application/x-www-form-urlencoded')) {
                 $parsedBody = self::parseUrlEncoded($body);
-            } elseif (str_starts_with($normalizedContentType, 'application/json') && $body !== '') {
-                // A body that is not JSON is the client's error, and the application
-                // answers it (Request::json() still throws). As in PSR-7, the parsed
-                // body is then null; the raw body stays available.
-                try {
-                    $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-                } catch (\JsonException) {
-                    $decoded = null;
-                }
-                $parsedBody = is_array($decoded) ? $decoded : null;
             } elseif ($multipart !== null) {
                 // The transport already streamed the body: files are on disk.
                 [$parsedBody, $files, $uploads, $temporaryUploads] = self::streamedMultipart($multipart);
