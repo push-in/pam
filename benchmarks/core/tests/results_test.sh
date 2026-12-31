@@ -92,20 +92,25 @@ done
 out=$(CLK_TCK=100 server_cpu 300 1000 10 4)
 [ "$out" = "300.0 0.07" ] || [ "$out" = "300.0 0.08" ] || fail "server_cpu: '$out'"
 [ "$(server_cpu 300 0 10 4 | cut -d' ' -f1)" = "0.0" ] || fail "server_cpu without requests: $(server_cpu 300 0 10 4)"
-# a process whose name has ")" and spaces, busy for 1.5 s of wall time, then asleep
+# a process whose name has ")" and spaces, busy for 1.5 s of wall time (in user
+# space and, with the redirection's open and close, in the kernel), then asleep
 cp "$(command -v bash)" "$work/x) 1 2 (y"
 # (the ":" keeps bash, and its name, from exec-ing sleep)
 # shellcheck disable=SC2016 # the child's variables
-"$work/x) 1 2 (y" -c 'end=$((${EPOCHREALTIME/./} + 1500000)); while [ ${EPOCHREALTIME/./} -lt $end ]; do :; done; sleep 5; :' &
+"$work/x) 1 2 (y" -c 'end=$((${EPOCHREALTIME/./} + 1500000)); while [ ${EPOCHREALTIME/./} -lt $end ]; do : </dev/null; done; sleep 5; :' &
 busy=$!
 sleep 2
 ticks=$(cpu_ticks "$busy")
-# the same count read by Python, which splits the name off at the last ")"
-want=$("$PYTHON" -I -c 'import glob, sys
-print(sum(sum(map(int, open(t).read().rpartition(")")[2].split()[11:13])) for t in glob.glob("/proc/%s/task/*/stat" % sys.argv[1])))' "$busy")
+# the same count read by Python, which splits the name off at the last ")",
+# and the stime part of it
+read -r want stime < <("$PYTHON" -I -c 'import glob, sys
+f = [open(t).read().rpartition(")")[2].split() for t in glob.glob("/proc/%s/task/*/stat" % sys.argv[1])]
+print(sum(int(x[11]) + int(x[12]) for x in f), sum(int(x[12]) for x in f))' "$busy")
 kill "$busy"
 wait "$busy" 2>/dev/null || true
 [ "$ticks" = "$want" ] || fail "cpu_ticks of a process with ')' in its name: $ticks ticks, /proc says $want"
+# (so that a count without stime cannot pass)
+[ "$stime" -gt 0 ] || fail "the busy process spent no system time ($want ticks): the stime half of cpu_ticks is untested"
 # (at least half of it on a busy machine, never more than the 2 s waited)
 [ "$ticks" -ge $((CLK_TCK * 3 / 4)) ] && [ "$ticks" -le $((CLK_TCK * 2)) ] || fail "cpu_ticks of a process busy 1.5 s: $ticks ticks at $CLK_TCK Hz"
 
