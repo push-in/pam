@@ -1,0 +1,2 @@
+# the Rust build and the 16 KiB file run.sh writes
+/.build/
