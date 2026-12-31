@@ -246,6 +246,10 @@ size_t pamc_request_live(void);
 bool pamc_request_engine_failed(void);
 /* PHP retired this worker after an unhandled exception: no new request runs. */
 bool pamc_request_retiring(void);
+/* After each PHP call (and from the loop's tick): the first time PHP retired
+ * the worker, tells the server (pamc_server_worker_retired()) and cancels the
+ * requests it still runs. */
+void pamc_request_notice_retire(void);
 
 /* ---- async native operations (ops.c) ---- */
 

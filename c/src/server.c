@@ -398,6 +398,20 @@ static void begin_drain(void)
     drain_deadline = pamc_now_ms() + cfg.request_timeout_ms + 1000;
 }
 
+/*
+ * PHP retired this worker (an unhandled exception under
+ * --recycle-worker-on-exception): it runs no more PHP. As for --max-requests,
+ * the master boots a replacement and drains this worker once it is ready;
+ * meanwhile the connections it accepts go to its siblings (a draining
+ * worker's balancing), so only a request on a connection it already has gets
+ * 503. With no sibling to take them, it answers them 503 too.
+ */
+void pamc_server_worker_retired(void)
+{
+    pamc_balance_withdraw();
+    pamc_cluster_request_replacement();
+}
+
 /* Asks this worker to drain and exit (used by --max-requests and reloads). */
 void pamc_server_request_drain(void)
 {
@@ -441,8 +455,8 @@ static void on_tick(pamc_timer *timer)
         stop_loop = 1;
         return;
     }
-    if ((signals_received == 1 || atomic_load(&drain_requested) || pamc_request_engine_failed() || pamc_request_retiring())
-        && drain_deadline == 0) {
+    pamc_request_notice_retire(); /* PHP retired it outside a request's call (a shutdown function) */
+    if ((signals_received == 1 || atomic_load(&drain_requested) || pamc_request_engine_failed()) && drain_deadline == 0) {
         begin_drain();
     }
     if (drain_deadline != 0

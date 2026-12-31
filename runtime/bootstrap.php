@@ -2453,8 +2453,9 @@ namespace Pam\Internal {
          * connection, a socket in a static property) may still hold the rest
          * of a reply, which the next request, of another user, would read as
          * its own. Under `pam start --recycle-worker-on-exception`
-         * (PAM_RECYCLE_WORKER_ON_EXCEPTION=1) the worker then finishes the
-         * requests it holds, takes no new one and is replaced. An exception the
+         * (PAM_RECYCLE_WORKER_ON_EXCEPTION=1) the worker then runs no more of
+         * them: the server cancels the requests it holds, refuses new ones
+         * and replaces it. An exception the
          * application turned into a response (its error page) never gets here.
          */
         private static function retireWorkerAfter(\Throwable $error): void

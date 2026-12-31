@@ -74,11 +74,17 @@ struct pamc_request {
     pamc_request *budget_next, *budget_prev; /* PARK_BUDGET: the FIFO */
     void (*on_end)(void *data);
     void *on_end_data;
+    /* ran PHP and not ended yet: the list a retired worker cancels */
+    bool in_php;
+    pamc_request *php_next, *php_prev;
 };
 
 static pamc_request_limits limits = {.timeout_ms = 30000, .max_response_bytes = 256u << 20, .max_response_chunk_bytes = 1u << 20,
                                      .max_concurrent_requests = 4096};
 static size_t live_requests;
+/* the requests that ran PHP and did not end (in_php) */
+static pamc_request *php_head;
+static bool retire_noticed; /* pamc_server_worker_retired() was called */
 /* maxConcurrentRequests: HTTP requests and WebSocket events holding a slot,
  * and the FIFO waiting for one */
 static size_t running_requests;
@@ -216,9 +222,10 @@ bool pamc_request_engine_failed(void)
  * exceptions (pam start --recycle-worker-on-exception): what the application
  * keeps across requests (a protocol client read halfway) may be left in the
  * middle of an exchange. Unlike after a bailout the request's finally blocks
- * ran, so the requests already running go on and finish; a new one gets 503
- * with Retry-After, the connections close after their responses and the
- * worker drains and is replaced.
+ * ran, so the engine can still run the cleanup of the requests it holds:
+ * they are cancelled (cancel_after_retire()), a new one gets 503 with
+ * Retry-After, the connections close after their responses and the worker
+ * is replaced (pamc_server_worker_retired()).
  */
 bool pamc_request_retiring(void)
 {
@@ -325,6 +332,14 @@ static void end_request(pamc_request *r, bool counted)
     /* the INI directives it changed go back to their boot values */
     pam_php_end_http(r->id, r->id_length);
     live_requests--;
+    if (r->in_php) {
+        r->in_php = false;
+        *(r->php_prev != NULL ? &r->php_prev->php_next : &php_head) = r->php_next;
+        if (r->php_next != NULL) {
+            r->php_next->php_prev = r->php_prev;
+        }
+        r->php_next = r->php_prev = NULL;
+    }
     pamc_control_execution_end(r->execution);
     if (r->running) {
         r->running = false;
@@ -418,6 +433,41 @@ static bool refuse_after_bailout(pamc_request *r)
 static bool refuse_new_request(pamc_request *r)
 {
     return refuse_after_bailout(r) || (pamc_request_retiring() && refuse_request(r, PAMC_RETIRED_MESSAGE));
+}
+
+/*
+ * The requests a retired worker still runs are suspended in PHP, waiting on
+ * what the application keeps across requests: resumed, one could read the
+ * rest of the exchange the unhandled exception left half done, another
+ * client's data. Each is cancelled (its catch and finally blocks run, with
+ * Pam\Http\RequestCancelled at the wait) and its client gets 503 with
+ * Retry-After. From the loop, never inside a PHP call (fail()).
+ */
+static void cancel_after_retire(void *data)
+{
+    (void) data;
+    for (bool again = true; again;) {
+        again = false;
+        for (pamc_request *r = php_head; r != NULL; r = r->php_next) {
+            if (!r->finished && r != php_request) {
+                fail(r, 503, PAMC_RETIRED_MESSAGE); /* ends r: it leaves the list */
+                again = true;
+                break;
+            }
+        }
+    }
+}
+
+void pamc_request_notice_retire(void)
+{
+    if (retire_noticed || !pamc_request_retiring()) {
+        return;
+    }
+    retire_noticed = true;
+    pamc_server_worker_retired();
+    if (php_head != NULL) {
+        (void) pamc_defer(cancel_after_retire, NULL); /* else each one fails when it resumes */
+    }
 }
 
 /*
@@ -656,6 +706,7 @@ static void call_forget_socket(void)
 static bool call_exit(void)
 {
     php_request = NULL;
+    pamc_request_notice_retire();
     if (queue_head != NULL && !queue_scheduled && running_requests < limits.max_concurrent_requests
         && pamc_defer(start_queued, NULL)) {
         /* a request that arrived while PHP sent a response early (send_response_now()) */
@@ -826,6 +877,11 @@ void pamc_request_resume_json(pamc_request *r, const char *result)
         return;
     }
     if (refuse_after_bailout(r)) {
+        return;
+    }
+    if (pamc_request_retiring()) {
+        /* what it waited for may be another request's half-read exchange */
+        fail(r, 503, PAMC_RETIRED_MESSAGE);
         return;
     }
     char *output = NULL;
@@ -2044,6 +2100,13 @@ static void start_request(pamc_request *r, const pamc_request_input *in, pamc_re
     };
     char *output = NULL;
     size_t output_length = 0;
+    r->in_php = true;
+    r->php_prev = NULL;
+    r->php_next = php_head;
+    if (php_head != NULL) {
+        php_head->php_prev = r;
+    }
+    php_head = r;
     call_enter(r);
     int status = pam_php_dispatch_http_native(in->method, in->method_length, in->target, in->target_length, encoded,
                                               encoded_length, in->body, in->body_length, &context, r->id, r->id_length,

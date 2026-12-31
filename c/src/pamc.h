@@ -135,6 +135,8 @@ int pamc_server_fail_listen(const pamc_server_config *config, int os_error);
 void pamc_server_announce(const pamc_server_config *config);
 /* Graceful drain of this worker (finish in-flight requests, then exit the loop). */
 void pamc_server_request_drain(void);
+/* PHP retired this worker: siblings take its connections while it is replaced. */
+void pamc_server_worker_retired(void);
 /* A connection closed: resumes accepting when maxConnections paused it. */
 void pamc_server_connection_closed(void);
 /* 0-based index of this worker (cluster.c sets it before serving). */
@@ -173,6 +175,8 @@ int pamc_cache_purge_main(int argc, char **argv) __attribute__((weak));
 int pamc_traffic_proxy_main(int argc, char **argv) __attribute__((weak));
 /* Called by the worker loop every tick: liveness for the master's watchdog. */
 void pamc_cluster_heartbeat(void);
+/* --max-requests reached or PHP retired the worker: replace it, make before break. */
+void pamc_cluster_request_replacement(void);
 #ifdef __APPLE__
 /* Darwin accept balancing (prefork.c): publishes this worker's open
  * connections and answers whether it should accept the next one. */
