@@ -52,8 +52,11 @@ per measurement) and `results/<stamp>.env` (binaries and their versions, the
    `opcache.validate_timestamps` or the effective OPcache/JIT state differ
    (`gate.php`). `pam start` workers run with the JIT on (`tracing`, 128M) and
    no timestamp checks. `conf/php.ini` (PHP-FPM) and the `php_ini` block of
-   `conf/Caddyfile` (FrankenPHP) give the other servers the same values. A
-   different PHP version does not refuse: the report prints each server's.
+   `conf/Caddyfile` (FrankenPHP) give the other servers the same values. The
+   reference is the `pam` worker; in a run without `pam` (one server alone,
+   such as `run.sh slim swoole`) it is the values of `conf/php.ini`, so a
+   server run on its own is held to the same settings. A different PHP version
+   does not refuse: the report prints each server's.
 4. **Answers:** every route is requested once on every server and checked
    (`check.php`, the TechEmpower rules for each test). A server that answers
    wrong stops the run before anything is timed, and servers of one framework
