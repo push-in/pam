@@ -45,6 +45,11 @@ bool pamc_hook_accept(int fd, const struct sockaddr *address, socklen_t address_
  * HTTP/2): they count against maxConnections and keep a drain waiting. */
 size_t pamc_hook_connections(void);
 
+/* Connections a module took over with an upgrade (WebSocket). They weigh in
+ * the balancing between workers like any open connection, but maxConnections
+ * and a drain leave them to the module (its own limit, its close at stop). */
+size_t pamc_hook_upgraded_connections(void);
+
 /* The worker starts draining (listener closed): send GOAWAY, close idle connections. */
 void pamc_hook_drain(void);
 
@@ -134,6 +139,8 @@ typedef struct pamc_module {
     void (*response_failed)(const pamc_request_input *input, int status, uint64_t duration_us);
     /* open connections served outside http1.c (counted for maxConnections and drain) */
     size_t (*connections)(void);
+    /* connections it took over with an upgrade (pamc_hook_upgraded_connections) */
+    size_t (*upgraded_connections)(void);
     /* the worker starts draining: GOAWAY, close idle connections */
     void (*drain)(void);
     /* PHP returned from an HTTP dispatch, resume or cancel (pamc_hook_after_php) */

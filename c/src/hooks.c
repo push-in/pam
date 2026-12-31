@@ -63,6 +63,13 @@ size_t pamc_hook_connections(void)
     return total;
 }
 
+size_t pamc_hook_upgraded_connections(void)
+{
+    size_t total = 0;
+    EACH(upgraded_connections) total += M->upgraded_connections();
+    return total;
+}
+
 void pamc_hook_drain(void)
 {
     EACH(drain) M->drain();

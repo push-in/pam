@@ -264,6 +264,13 @@ int pamc_server_lock_port(const pamc_server_config *config, int *lock_fd)
 }
 #endif
 
+/* What balancing weighs: every open connection, the ones upgraded to
+ * WebSocket too (a worker holding thousands of sockets is not idle). */
+static size_t balance_load(size_t open)
+{
+    return open + pamc_hook_upgraded_connections();
+}
+
 static void serve_accepted(int fd, const struct sockaddr *address, unsigned address_length)
 {
     int one = 1;
@@ -272,7 +279,7 @@ static void serve_accepted(int fd, const struct sockaddr *address, unsigned addr
         && !pamc_http1_accept(fd, address, (socklen_t) address_length, NULL, NULL, "http")) {
         close(fd);
     }
-    pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections());
+    pamc_balance_publish(balance_load(pamc_http1_connections() + pamc_hook_connections()));
 }
 
 /* A task worker keeps the connections it accepts and serves them once its
@@ -304,7 +311,7 @@ static void on_accept(pamc_watch *watch, uint32_t events)
         struct sockaddr_storage address;
         socklen_t address_length = sizeof address;
 #ifdef __APPLE__
-        if (!pamc_cluster_accept_turn((unsigned) open)) {
+        if (!pamc_cluster_accept_turn((unsigned) balance_load(open))) {
             /* a less loaded sibling takes it; look again shortly */
             pamc_watch_stop(watch);
             pamc_timer_start(&accept_timer, pamc_now_ms() + 2);
@@ -328,7 +335,7 @@ static void on_accept(pamc_watch *watch, uint32_t events)
 #ifdef __APPLE__
         pamc_cluster_accepted();
 #endif
-        pamc_balance_publish(open); /* the kept ones count before they are served */
+        pamc_balance_publish(balance_load(open)); /* the kept ones count before they are served */
         if (pamc_balance_place(fd)) {
             continue; /* a less loaded sibling serves it */
         }
@@ -343,7 +350,7 @@ static void on_accept(pamc_watch *watch, uint32_t events)
     }
     if (count > 0) {
         /* busy from now on: siblings (and a task worker's relay) see it */
-        pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections() + count);
+        pamc_balance_publish(balance_load(pamc_http1_connections() + pamc_hook_connections() + count));
     }
     for (size_t i = 0; i < count; i++) {
         serve_accepted(kept[i].fd, (struct sockaddr *) &kept[i].address, kept[i].address_length);
@@ -361,7 +368,7 @@ static void on_accept_timer(pamc_timer *timer)
 /* A connection ended: resume accepting when maxConnections paused it. */
 void pamc_server_connection_closed(void)
 {
-    pamc_balance_publish(pamc_http1_connections() + pamc_hook_connections());
+    pamc_balance_publish(balance_load(pamc_http1_connections() + pamc_hook_connections()));
     if (accept_paused && listen_fd >= 0
         && pamc_http1_connections() + pamc_hook_connections() < cfg.max_connections) {
         accept_paused = false;
@@ -433,7 +440,7 @@ static void on_tick(pamc_timer *timer)
 {
     pamc_cluster_heartbeat();
 #ifdef __APPLE__
-    (void) pamc_cluster_accept_turn((unsigned) (pamc_http1_connections() + pamc_hook_connections()));
+    (void) pamc_cluster_accept_turn((unsigned) balance_load(pamc_http1_connections() + pamc_hook_connections()));
 #endif
     trim_after_burst();
     pamc_server_connection_closed(); /* connections of the hook transports */

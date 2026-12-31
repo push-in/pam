@@ -2006,6 +2006,11 @@ void pamc_ws_worker_stopping(void)
     cfg.resume_secret = NULL;
 }
 
+size_t pamc_ws_connections(void)
+{
+    return connection_count;
+}
+
 pamc_ws_stats pamc_ws_get_stats(void)
 {
     return (pamc_ws_stats) {.connections = session_count, .messages = message_total, .backpressure = backpressure_total};

@@ -40,5 +40,7 @@ typedef struct pamc_ws_stats {
     uint64_t backpressure; /* messages dropped on a full send queue */
 } pamc_ws_stats;
 pamc_ws_stats pamc_ws_get_stats(void);
+/* Open WebSocket connections of this worker (each holds a websocketMaxConnections slot). */
+size_t pamc_ws_connections(void);
 
 #endif
