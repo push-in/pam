@@ -335,6 +335,13 @@ $app->post('/upload-block', static function (Request $request, Response $respons
 $app->get('/client-ip', static fn (Request $request, Response $response): Response => $response->json([
     'remoteAddress' => $_SERVER['REMOTE_ADDR'] ?? null,
 ]));
+$app->get('/telemetry-log', static function (Request $request, Response $response): Response {
+    \Pam\Observability\Telemetry::log('info', 'pam-test: telemetry {probe}', ['probe' => $request->getQuery('probe')]);
+    return $response->json([
+        'requestId' => $_SERVER['PAM_REQUEST_ID'] ?? null,
+        'traceparent' => $_SERVER['PAM_TRACEPARENT'] ?? null,
+    ]);
+});
 $app->get('/server-headers', static fn (Request $request, Response $response): Response => $response->json([
     'forwardedFor' => $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null,
     'custom' => $_SERVER['HTTP_X_CUSTOM_TRACE'] ?? null,
