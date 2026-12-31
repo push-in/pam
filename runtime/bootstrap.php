@@ -1636,7 +1636,10 @@ namespace Pam\Internal {
                 // Undefined, as PHP leaves it until session_start(): code
                 // that tests isset($_SESSION) (CodeIgniter 4 stores the
                 // previous URL in the session then) must not see a session
-                // in every request after the first one.
+                // in every request after the first one. Emptied first, so
+                // a reference to it kept across requests (&$_SESSION) does
+                // not keep this client's session data.
+                $_SESSION = [];
                 unset($GLOBALS['_SESSION']);
                 $_ENV = self::$workerEnv ?? $_ENV;
                 \Pam\Observability\Telemetry::endRequestBeforeContextClear();
@@ -1912,7 +1915,7 @@ namespace Pam\Internal {
                 session_id('');
             }
             self::replaceSid('');
-            $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = [];
+            $_GET = $_POST = $_COOKIE = $_FILES = $_REQUEST = $_SERVER = $_SESSION = [];
             unset($GLOBALS['_SESSION']);
             $_ENV = self::$workerEnv ?? $_ENV;
             self::resetNativeResponse();
