@@ -3,6 +3,7 @@ produced for one user to another, collapses anonymous misses, keeps stale
 copies on failed revalidations and purges every worker."""
 
 import os
+import socket
 import threading
 import time
 
@@ -385,6 +386,33 @@ def purges_by_tag_url_and_all_from_php(context):
     purges = server.metric("pam_http_response_cache_purges_total")
     ensure(purges >= 3, "pam_http_response_cache_purges_total=%d, expected >= 3" % purges)
 
+
+@test
+def a_hit_still_being_written_keeps_its_bytes_across_purges(context):
+    # A HIT sends the bytes of the cache entry itself (no copy): a client that
+    # reads slowly still gets the page it asked for when the entry is purged,
+    # and a new version stored, before the transport wrote it all.
+    server = Server(context, {"PAM_PC_COMPRESS": "0"})
+    target = "/big?%s&size=8000000" % PUBLIC
+    server.get(target)
+    first = server.get(target)
+    eq(first.cache(), "HIT", "second request")
+    slow = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    context.defer(slow.close)
+    slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)  # before connect: a small window
+    slow.settimeout(30)
+    slow.connect(("127.0.0.1", server.port))
+    slow.sendall(("GET %s HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n" % target).encode("latin-1"))
+    started = slow.recv(1024)
+    ensure(started.startswith(b"HTTP/1.1 200"), "slow HIT: %r" % started[:200])
+    time.sleep(0.2)  # most of the 8 MB waits in the transport's queue
+    ensure(server.get("/purge?all=1").json()["purged"] >= 1, "purge all")
+    for _ in range(3):
+        newer = server.get(target)  # a MISS stores a new version, then HITs
+    eq(newer.cache(), "HIT", "the new version")
+    ensure(newer.json()["calls"] != first.json()["calls"], "PHP built a new version after the purge")
+    raw = started + lib.read_to_end(slow)
+    eq(lib.Response(raw).body, first.body, "the slow client's body")
 
 @test
 def precompressed_variants_are_negotiated(context):
