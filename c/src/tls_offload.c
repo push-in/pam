@@ -85,6 +85,7 @@ struct relay {
     bool forwarded;       /* plaintext went to the worker during this pump */
     bool app_registered;  /* the worker's end is in the epoll set */
     bool dead;            /* closed; freed after the current epoll batch */
+    bool tcp_drained;     /* the last read of the client socket came back short */
     struct sockaddr_storage address;
     socklen_t address_length;
     relay *next; /* thread's list of relays (timeouts, stop) */
@@ -183,6 +184,7 @@ static int relay_bio_read(BIO *bio, char *buffer, int length)
     for (;;) {
         ssize_t got = recv(r->tcp, buffer, (size_t) length, 0);
         if (got >= 0) {
+            r->tcp_drained = (size_t) got < (size_t) length;
             return (int) got;
         }
         if (errno == EINTR) {
@@ -430,10 +432,17 @@ static bool drain_in(relay *r)
     return true;
 }
 
+/*
+ * The helpers' epoll is level-triggered: a socket read that came back short
+ * took everything there was, and epoll reports the socket again when more
+ * arrives. So a direction stops after a short read instead of reading again
+ * only to get EAGAIN (one system call less per request on each side).
+ */
 static void client_to_app(relay *r)
 {
+    bool drained = false;
     while (!r->client_eof && !r->failed) {
-        if (!drain_in(r)) {
+        if (!drain_in(r) || drained) {
             return;
         }
         size_t got = 0;
@@ -446,6 +455,7 @@ static void client_to_app(relay *r)
             r->in_offset = 0;
             r->in_length = got;
             r->forwarded = true;
+            drained = r->tcp_drained && !SSL_has_pending(r->ssl);
             continue;
         }
         int error = SSL_get_error(r->ssl, rc);
@@ -493,6 +503,9 @@ static bool app_to_client(relay *r)
             return took;
         }
         took = true;
+        if ((size_t) got < sizeof plain && r->app_registered) {
+            break; /* short read: epoll reports the rest (relay_pump reads an unregistered end to the end) */
+        }
     }
     if (r->app_eof && !r->shutdown_sent && !r->failed) {
         r->shutdown_sent = true;
