@@ -146,7 +146,7 @@ final class WebhookChannelTest extends TestCase
     #[RequiresPhpExtension('curl')]
     public function testInsidePamTheDefaultTransportIsTheRuntimeClientWhenItPins(): void
     {
-        // board #447: the runtime client connects to the checked addresses (connectTo) without
+        // The runtime client connects to the checked addresses (connectTo) without
         // blocking the worker, so it replaces curl. The runtime stubs of these tests are PAM's
         // current client; on a runtime that cannot pin, PamHttpClient hands pinned requests to curl.
         self::assertTrue(class_exists('Pam\Internal\Runtime', false));

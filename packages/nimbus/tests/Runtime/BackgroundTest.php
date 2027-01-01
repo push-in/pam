@@ -118,7 +118,7 @@ final class BackgroundTest extends TestCase
     /**
      * The tick is not a request: its jobs open container scopes of their own (as
      * ArcanoTenancy::run() does), which an enclosing request scope used to refuse with
-     * "A Nimbus container scope is already active" (push-in/pam-team#1097).
+     * "A Nimbus container scope is already active".
      */
     public function testATaskWorkerTickRunsOutsideTheRequestScope(): void
     {

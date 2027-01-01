@@ -21,8 +21,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Changing the second factors of a subject that has one needs a current factor
- * (push-in/pam-team#68): a TOTP code, a recovery code, or a step-up token from a
+ * Changing the second factors of a subject that has one needs a current factor: a TOTP code, a recovery code, or a step-up token from a
  * passkey assertion, single use, bound to the subject and the action, valid 5 minutes.
  */
 #[CoversClass(TwoFactorRoutes::class)]

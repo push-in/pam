@@ -76,6 +76,7 @@ jobs:
           - nimbus-integrity
           - nimbus-queue-dashboard
           - nimbus-mcp
+          - nimbus-search
         analyse: [true]
         include:
           # Code-less aliases and the meta-package: manifest, resolution and
@@ -233,6 +234,7 @@ jobs:
           - nimbus-integrity
           - nimbus-queue-dashboard
           - nimbus-mcp
+          - nimbus-search
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

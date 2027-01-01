@@ -18,7 +18,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Board #1108: the Scheduler never releases its minute claims, so a lock that remembered every
+ * The Scheduler never releases its minute claims, so a lock that remembered every
  * key it took grew for the whole life of a task worker (~16 MiB a day with 20 tasks). What a
  * lock keeps for release() now ends when the claim expires, and it is swept at most once a
  * minute: runDue() claims every due task in the same second, so a sweep per claim cost

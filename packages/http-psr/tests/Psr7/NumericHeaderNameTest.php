@@ -12,7 +12,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * "123" is a valid header name (a token), but PHP stores a decimal string
  * key as an int, so a header array built from such names, including the one
- * getHeaders() returns, holds int keys (board #674).
+ * getHeaders() returns, holds int keys.
  */
 final class NumericHeaderNameTest extends TestCase
 {

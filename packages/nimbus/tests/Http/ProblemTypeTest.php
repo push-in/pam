@@ -15,7 +15,7 @@ use PHPUnit\Framework\TestCase;
  * Every problem `type` points at its page on pamphp.com. The former type,
  * `/problems/<code>` on a .dev domain the project never registered, never
  * resolved: whoever registers that domain would control the page every
- * Nimbus error links to (push-in/pam-team#66).
+ * Nimbus error links to.
  */
 #[CoversClass(ProblemCode::class)]
 #[CoversClass(ProblemDetailsRenderer::class)]

@@ -17,7 +17,7 @@ final class RedisSchedulerLockTest extends TestCase
     private int $now = 1_800_000_000 - (1_800_000_000 % 86_400) + 3 * 3_600;
 
     /**
-     * Board #1108: the Scheduler never releases its minute claims; the lock keeps the RedisLock
+     * The Scheduler never releases its minute claims; the lock keeps the RedisLock
      * of a claim only until it expires, not for the whole life of the task worker.
      */
     public function testTheLockKeepsAboutAnHourOfClaimsPerTask(): void

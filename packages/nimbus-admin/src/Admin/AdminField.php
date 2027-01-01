@@ -73,6 +73,9 @@ final class AdminField
 
     public bool $filterable;
 
+    /** Whether the resource called filterable() itself (a field off the list filters only then). */
+    private bool $filterChosen = false;
+
     /** @var (\Closure(mixed, object): string)|null */
     public ?\Closure $format = null;
 
@@ -327,6 +330,7 @@ final class AdminField
         $this->onForm = false;
         $this->searchable = false;
         $this->filterable = false;
+        $this->filterChosen = false;
         return $this;
     }
 
@@ -345,7 +349,14 @@ final class AdminField
     public function filterable(bool $filterable = true): self
     {
         $this->filterable = $filterable;
+        $this->filterChosen = $filterable;
         return $this;
+    }
+
+    /** Whether filterable() was called on the field, rather than filterable being its type's default. */
+    public function filterChosen(): bool
+    {
+        return $this->filterChosen;
     }
 
     /** @param \Closure(mixed, object): string $format Text shown in the list for the value. */
