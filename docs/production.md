@@ -167,8 +167,11 @@ com milhares de clientes WebSocket não está ocioso), mas não contam no
 `maxConnections` nem seguram o dreno: o WebSocket tem o limite próprio
 (`websocketMaxConnections`). Um worker nunca recebe uma conexão repassada
 além do próprio `maxConnections`: cada um publica quantas ainda aceita, e o
-repasse reserva uma dessas vagas antes de o socket sair. O canal de repasse
-fica no diretório de runtime privado (0700) do master.
+repasse reserva uma dessas vagas antes de o socket sair; um repasse que não
+chega (o receptor estava no limite de descritores, `EMFILE`) devolve a vaga. O
+canal de repasse é um socket Unix abstrato (sem arquivo), que qualquer processo
+do mesmo network namespace alcança: o worker só aceita dele um descritor cujo
+remetente (`SO_PASSCRED`) tem o mesmo uid e é um worker irmão.
 
 - `PAM_PREFORK=0` volta a iniciar cada worker com `exec`, cada um com o próprio
   OPcache.

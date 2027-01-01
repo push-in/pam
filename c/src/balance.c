@@ -209,6 +209,11 @@ static void on_inbox(pamc_watch *watch, uint32_t events)
             }
         }
         if (fd < 0) {
+            /* a sibling reserved room here for it, and the kernel dropped the
+             * descriptor (this worker was at its RLIMIT_NOFILE: MSG_CTRUNC) */
+            if (trusted) {
+                release(&table[own_index]);
+            }
             continue;
         }
         struct sockaddr_storage address;
