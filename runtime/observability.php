@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 namespace Pam\Observability {
+    /** @internal Not used by the runtime; kept so code that names it still loads. */
     enum SpanStatus: int
     {
         case Unset = 1;

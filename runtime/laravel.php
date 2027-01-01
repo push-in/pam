@@ -179,6 +179,7 @@ namespace Pam\Laravel {
         }
     }
 
+    /** @internal Builds the Laravel request of {@see Application}. */
     final class RequestFactory
     {
         public static function fromPam(Request $request): LaravelRequest
@@ -277,6 +278,7 @@ namespace Pam\Laravel {
         }
     }
 
+    /** @internal Sends the Laravel response of {@see Application}. */
     final class ResponseFactory
     {
         private const OUTPUT_CHUNK_BYTES = 64 * 1024;
@@ -350,6 +352,7 @@ namespace Pam\Laravel {
 
     }
 
+    /** @internal The per-request container sandbox of {@see Application}. */
     final class Sandbox
     {
         /**

@@ -400,6 +400,7 @@ namespace Pam\Http {
 }
 
 namespace Pam\WS {
+    /** @internal What a queued WebSocket message is, for the engine. */
     enum OutboundMessageKind: int
     {
         case Event = 1;
@@ -408,6 +409,7 @@ namespace Pam\WS {
         case Close = 4;
     }
 
+    /** @internal Who a queued WebSocket message goes to, for the engine. */
     enum OutboundTarget: int
     {
         case Socket = 1;
