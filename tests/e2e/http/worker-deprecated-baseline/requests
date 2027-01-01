@@ -21,6 +21,16 @@ status 200
 body encoding: boot\nlast error: none\n
 header set-cookie: PHPSESSID=
 
+# After PAM put the boot value back, the script's own call still gets PHP's
+# deprecation: PAM sets the flag again once its own call is done.
+GET /set
+status 200
+body set: true\nscript deprecation: as PHP\n
+
+GET /after
+status 200
+body encoding: boot\nlast error: none\n
+
 LOG
 lacks is deprecated
 lacks Cannot modify header information
