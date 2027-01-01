@@ -1802,7 +1802,8 @@ void pamc_error_reply_build(int status, const char *message, pamc_error_reply *o
         if (status == 503
             && (strcmp(message, "worker request body budget exhausted") == 0
                 || strcmp(message, PAMC_ENGINE_TIMED_OUT_MESSAGE) == 0
-                || strcmp(message, PAMC_ENGINE_FAILED_MESSAGE) == 0)) {
+                || strcmp(message, PAMC_ENGINE_FAILED_MESSAGE) == 0
+                || strcmp(message, PAMC_ENGINE_RESTART_FAILED_MESSAGE) == 0)) {
             out->retry_after = "1";
         }
     }
