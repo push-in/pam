@@ -26,7 +26,9 @@
 # most instructions per request of every window. cost-report.php makes the
 # table out of any number of those CSVs.
 # shellcheck source-path=SCRIPTDIR
-set -euo pipefail
+set -Eeuo pipefail
+# set -e ends the run without a word: say where
+trap 'echo "cost.sh: line $LINENO: \"$BASH_COMMAND\" failed (exit $?)" >&2' ERR
 
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
@@ -110,7 +112,7 @@ row() { echo "$framework,$server,\"$1\",$2,$3,$4,$5,\"${6:-}\"" >>"$csv"; }
     echo "workers: 1; connections: $COST_CONNECTIONS; wrk threads: 1; window: ${COST_DURATION}s; warm-up: ${COST_WARMUP}s; repeats: $REPEATS; rss after: $RSS_REQUESTS requests a route"
     echo "modes: $COST_MODES; routes: $ROUTES; sessions for /session: $SESSIONS"
     echo "$server: $(server_version "$server")"
-    echo "wrk: $("$WRK_BIN" -v 2>&1 | head -1)"
+    echo "wrk: $({ "$WRK_BIN" -v 2>&1 || true; } | head -1)"
     [[ " $COST_MODES " == *" ir "* ]] && echo "valgrind: $("$VALGRIND_BIN" --version 2>&1)"
     [[ " $COST_MODES " == *" syscalls "* ]] && echo "strace: $("$STRACE_BIN" -V 2>&1 | head -1)"
 } >"$env_file"
@@ -144,9 +146,11 @@ load() {
 boot() {
     start_server "$server" "$app" "$port" || die "$server did not start (mode $1)"
     SERVER=$SERVER_PID
-    if [[ " $ROUTES " == *" /session "* ]] && [ ! -f "$WORK/na./session" ]; then
-        open_sessions "$server" "$port" 2>"$WORK/session.err" \
-            || { [ "$1" = rss ] && cp "$WORK/session.err" "$WORK/na./session"; }
+    if [[ " $ROUTES " == *" /session "* ]] && ! na /session \
+        && ! open_sessions "$server" "$port" 2>"$WORK/session.err"; then
+        # the route is left out of this mode and the ones after it, with the reason
+        { [ "$1" = rss ] || echo "under $1:"; cat "$WORK/session.err"; } >"$WORK/na./session"
+        [ "$1" = rss ] || echo "n/a $framework $server /session: $(na_reason /session)" >>"$env_file"
     fi
 }
 halt() {
@@ -164,6 +168,8 @@ cpu_ticks() {
     done | awk '{ t += $12 + $13 } END { print t + 0 }'
 }
 na() { [ -f "$WORK/na.$1" ]; }
+# the reason a route is n/a, on one line and without double quotes (the CSV quotes it)
+na_reason() { tr '\n"' ' \047' <"$WORK/na.$1" | sed 's/ *$//'; }
 mkdir -p "$WORK/na."
 
 for mode in $COST_MODES; do
@@ -183,7 +189,7 @@ for mode in $COST_MODES; do
                 fi
                 rm -f "$WORK/na.$route.tmp"
                 if na "$route"; then
-                    reason=$(tr '\n"' ' \047' <"$WORK/na.$route" | sed 's/ *$//')
+                    reason=$(na_reason "$route")
                     row "$route" na 0 0 "" "$reason"
                     echo "n/a $framework $server $route: $reason" >>"$env_file"
                     continue
@@ -243,7 +249,7 @@ for mode in $COST_MODES; do
             rm -f "${files[@]}"
             row "" idle_ir_per_s 1 0 "$idle"
             for route in $ROUTES; do
-                na "$route" && { row "$route" na 0 0 "" "see the rss mode"; continue; }
+                na "$route" && { row "$route" na 0 0 "" "$(na_reason "$route")"; continue; }
                 load "$COST_WARMUP" >/dev/null
                 # the JIT keeps compiling for a while (slower under valgrind): windows
                 # follow one another until the last REPEATS are within STEADY of their mean
@@ -296,7 +302,7 @@ for mode in $COST_MODES; do
             SERVER_WRAP=("$STRACE_BIN" -f -qq -ttt -o "$WORK/strace.fifo")
             boot syscalls
             for route in $ROUTES; do
-                na "$route" && { row "$route" na 0 0 "" "see the rss mode"; continue; }
+                na "$route" && { row "$route" na 0 0 "" "$(na_reason "$route")"; continue; }
                 load "$COST_WARMUP" >/dev/null
                 for repeat in $(seq 1 "$REPEATS"); do
                     t0=$(date +%s.%N)

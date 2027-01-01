@@ -27,13 +27,13 @@ make_upload_body() {
 # (a framework may set its CSRF cookie before the session one). Returns non-zero,
 # with the reason on stderr, when the server does not hand out new sessions.
 open_sessions() {
-    local server=$1 port=$2 file="$WORK/cookies.$1" _ cookie
+    local server=$1 port=$2 file="$WORK/cookies.$1" i headers cookie
     : >"$file"
-    for _ in $(seq 1 "$SESSIONS"); do
-        cookie=$(curl -s -D - -o /dev/null "http://127.0.0.1:$port/session" | tr -d '\r' \
-            | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | paste -sd ';' - | sed 's/;/; /g')
+    for i in $(seq 1 "$SESSIONS"); do
+        headers=$(curl -s -D - -o /dev/null "http://127.0.0.1:$port/session" | tr -d '\r' || true)
+        cookie=$(sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' <<<"$headers" | paste -sd ';' - | sed 's/;/; /g')
         if [ -z "$cookie" ]; then
-            note "$server answered /session without a session cookie"
+            note "$server answered /session without a session cookie (visit $i: ${headers%%$'\n'*})"
             return 1
         fi
         echo "$cookie" >>"$file"
