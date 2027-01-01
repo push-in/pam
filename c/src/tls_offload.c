@@ -118,6 +118,8 @@ static tls_thread *threads;
 static unsigned thread_count;
 static unsigned next_thread;
 static uint64_t handshake_timeout_ms;
+/* handshakes only: the worker loop takes the socket and its SSL after the handshake */
+static bool handshakes_only;
 /* in handshake, or handed off and not taken by the loop yet */
 static atomic_size_t pending_connections;
 
@@ -249,8 +251,10 @@ static void relay_free(relay *r)
         close(r->app);
         r->app = -1;
     }
-    close(r->tcp);
-    r->tcp = -1;
+    if (r->tcp >= 0) {
+        close(r->tcp); /* -1: handed over to the worker loop with its SSL */
+        r->tcp = -1;
+    }
     r->next = t->graveyard;
     t->graveyard = r;
 }
@@ -336,6 +340,72 @@ static void handshake_finished(relay *r)
         free(h);
         r->failed = true;
     }
+}
+
+/* handed to the worker loop once a handshake completed, in handshakes-only mode */
+typedef struct adoption {
+    int fd;
+    SSL *ssl;
+    char *queued; /* ciphertext the client socket did not take yet (session tickets) */
+    size_t queued_length;
+    struct sockaddr_storage address;
+    socklen_t address_length;
+} adoption;
+
+static void post_adoption(void *data)
+{
+    adoption *a = data;
+    atomic_fetch_sub(&pending_connections, 1);
+    pamc_tls_adopt(a->fd, a->ssl, a->queued, a->queued_length, (struct sockaddr *) &a->address, a->address_length);
+    free(a->queued);
+    free(a);
+}
+
+/* Handshakes-only mode: the worker loop takes the client socket and its SSL
+ * and runs the record layer itself (tls.c), with no socketpair in between.
+ * false leaves the connection to the relay (bytes past the handshake already
+ * read, no memory), which serves it as in the default mode. */
+static bool hand_over(relay *r)
+{
+    if (SSL_has_pending(r->ssl)) {
+        return false;
+    }
+    if (!flush_out(r)) {
+        relay_free(r);
+        return true;
+    }
+    adoption *a = malloc(sizeof *a);
+    if (a == NULL) {
+        return false;
+    }
+    if (epoll_ctl(r->thread->epoll_fd, EPOLL_CTL_DEL, r->tcp, NULL) != 0) {
+        free(a);
+        return false;
+    }
+    a->fd = r->tcp;
+    a->ssl = r->ssl;
+    a->queued = NULL;
+    a->queued_length = r->out_length - r->out_offset;
+    if (a->queued_length > 0) {
+        memmove(r->out, r->out + r->out_offset, a->queued_length);
+        a->queued = r->out;
+        r->out = NULL;
+        r->out_length = r->out_offset = r->out_capacity = 0;
+    }
+    memcpy(&a->address, &r->address, r->address_length);
+    a->address_length = r->address_length;
+    r->tcp = -1;
+    r->ssl = NULL;
+    r->handshaking = false; /* the count moves to the adoption */
+    if (!pamc_loop_post(post_adoption, a)) {
+        atomic_fetch_sub(&pending_connections, 1);
+        SSL_free(a->ssl);
+        close(a->fd);
+        free(a->queued);
+        free(a);
+    }
+    relay_free(r);
+    return true;
 }
 
 /* Decrypted data -> worker. false when the worker's end cannot take more now. */
@@ -464,6 +534,9 @@ static void relay_pump(relay *r)
             if (r->failed) {
                 relay_free(r);
             }
+            return;
+        }
+        if (handshakes_only && hand_over(r)) {
             return;
         }
         handshake_finished(r);
@@ -719,7 +792,7 @@ static void stop_threads(unsigned count)
     thread_count = 0;
 }
 
-bool pamc_tls_offload_start(struct ssl_ctx_st *ctx, unsigned count, uint64_t timeout_ms)
+bool pamc_tls_offload_start(struct ssl_ctx_st *ctx, unsigned count, uint64_t timeout_ms, bool handshakes)
 {
     if (count == 0 || threads != NULL) {
         return threads != NULL;
@@ -740,6 +813,7 @@ bool pamc_tls_offload_start(struct ssl_ctx_st *ctx, unsigned count, uint64_t tim
     }
     offload_ctx = ctx;
     handshake_timeout_ms = timeout_ms;
+    handshakes_only = handshakes;
     for (unsigned i = 0; i < count; i++) {
         tls_thread *t = &threads[i];
         pthread_mutex_init(&t->lock, NULL);

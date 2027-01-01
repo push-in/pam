@@ -70,6 +70,7 @@ static BIO_METHOD *bio_method;
 static pamc_server_config cfg;
 static size_t handshakes;
 static unsigned offload_threads = UINT_MAX; /* UINT_MAX: auto_threads() */
+static bool offload_handshakes_only; /* PAM_TLS_OFFLOAD=handshake */
 
 /* records produced by the SSL call in progress (single-threaded worker) */
 static char scratch[SCRATCH_SIZE];
@@ -456,9 +457,9 @@ static void handshake_fail(tls_conn *t)
     close(fd);
 }
 
-static void handshake_done(tls_conn *t)
+/* The handshake completed: the transport ALPN picked takes the connection. */
+static void serve(tls_conn *t)
 {
-    handshake_end(t);
     const unsigned char *protocol = NULL;
     unsigned int protocol_length = 0;
     SSL_get0_alpn_selected(t->ssl, &protocol, &protocol_length);
@@ -474,6 +475,41 @@ static void handshake_done(tls_conn *t)
         tls_destroy(t);
         close(fd);
     }
+}
+
+static void handshake_done(tls_conn *t)
+{
+    handshake_end(t);
+    serve(t);
+}
+
+void pamc_tls_adopt(int fd, SSL *ssl, const char *queued, size_t queued_length, const struct sockaddr *address,
+                    socklen_t address_length)
+{
+    tls_conn *t = calloc(1, sizeof *t);
+    BIO *bio = t != NULL ? BIO_new(bio_method) : NULL;
+    if (bio == NULL) {
+        free(t);
+        SSL_free(ssl);
+        close(fd);
+        return;
+    }
+    BIO_set_data(bio, t);
+    SSL_set_bio(ssl, bio, bio); /* frees the helper's BIO; one reference, owned by the SSL */
+    t->ssl = ssl;
+    t->fd = fd;
+    if (address_length > sizeof t->address) {
+        address_length = sizeof t->address;
+    }
+    memcpy(&t->address, address, address_length);
+    t->address_length = address_length;
+    if (!backlog_append(t, queued, queued_length)) {
+        t->fatal = true;
+        tls_destroy(t);
+        close(fd);
+        return;
+    }
+    serve(t);
 }
 
 static void handshake_step(tls_conn *t)
@@ -703,6 +739,9 @@ static void tls_configure(const char *config_json, size_t length, const pamc_ser
         unsigned long count = strtoul(threads, NULL, 10);
         offload_threads = count > 16 ? 16 : (unsigned) count;
     }
+    /* PAM_TLS_OFFLOAD=handshake: helpers run only the handshakes, records stay on the worker */
+    const char *offload = getenv("PAM_TLS_OFFLOAD");
+    offload_handshakes_only = offload != NULL && strcmp(offload, "handshake") == 0;
 }
 
 /*
@@ -730,7 +769,8 @@ static void tls_worker_started(unsigned worker_index)
     }
     if (ssl_ctx != NULL && offload_threads > 0
         && !pamc_tls_offload_start(ssl_ctx, offload_threads,
-                                   cfg.header_read_timeout_ms > 0 ? cfg.header_read_timeout_ms : 10000)) {
+                                   cfg.header_read_timeout_ms > 0 ? cfg.header_read_timeout_ms : 10000,
+                                   offload_handshakes_only)) {
         fprintf(stderr, "pam: TLS helper threads unavailable, TLS runs on the worker thread\n");
     }
 }
