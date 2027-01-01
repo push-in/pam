@@ -259,6 +259,12 @@ servers measured the same way, not with run.sh's numbers.
 `.env` the binaries, versions and the `/_runtime` answer, and
 `.functions.txt` the 30 functions with the most instructions per request of
 every window.
+`ir` also writes `.mem.txt`: the RSS and swap of the server's processes and
+the sandbox cgroup's `memory.current`, `memory.high` and `high` events after
+every window. valgrind grows with each trace the JIT compiles, and past
+`memory.high` the kernel throttles the tree in reclaim instead of killing it:
+a window then answers nothing (a `.stall.txt` shows the threads in
+`folio_wait_bit_common`, not in a syscall).
 
 ## Tests
 
