@@ -28,4 +28,10 @@ class Player
 
     #[BelongsTo(target: Lodge::class, innerKey: 'lodge_id')]
     public ?Lodge $lodge = null;
+
+    #[BelongsTo(target: Hive::class, innerKey: 'hive_id')]
+    public ?Hive $hive = null;
+
+    #[BelongsTo(target: Mask::class, innerKey: 'mask_id')]
+    public ?Mask $mask = null;
 }

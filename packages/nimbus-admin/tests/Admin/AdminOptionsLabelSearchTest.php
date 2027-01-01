@@ -20,7 +20,9 @@ use Nimbus\Testing\TestCase;
 use Nimbus\Tests\Admin\OptionsFx\Band;
 use Nimbus\Tests\Admin\OptionsFx\Club;
 use Nimbus\Tests\Admin\OptionsFx\Crew;
+use Nimbus\Tests\Admin\OptionsFx\Hive;
 use Nimbus\Tests\Admin\OptionsFx\Lodge;
+use Nimbus\Tests\Admin\OptionsFx\Mask;
 use Nimbus\Tests\Admin\OptionsFx\Player;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -91,6 +93,26 @@ final class AdminOptionsLabelSearchTest extends TestCase
         self::assertSame([], $this->labels('lodge', 'secret'));
     }
 
+    public function testAPrivateTitleColumnIsNotSearchedAsTheLabel(): void
+    {
+        $this->seedClubs([]);
+        $this->arcano()->database()->execute('INSERT INTO hives (name, title) VALUES (?, ?)', ['secret-77', 'Hive A']);
+
+        // title() cannot read the private name: the option shows the title, never the name.
+        self::assertSame(['Hive A'], $this->labels('hive', 'Hive'));
+        self::assertSame([], $this->labels('hive', 'secret-77'));
+    }
+
+    public function testAHookedTitleColumnStopsTheLabelSearch(): void
+    {
+        $this->seedClubs([]);
+        $this->arcano()->database()->execute('INSERT INTO masks (name) VALUES (?)', ['5511-9999-0042']);
+
+        // The column holds the whole value; title() shows only what the hook returns.
+        self::assertSame(['***42'], $this->labels('mask', ''));
+        self::assertSame([], $this->labels('mask', '5511'));
+    }
+
     protected function createApplication(): App
     {
         $app = new App(discoverPackages: false);
@@ -107,6 +129,8 @@ final class AdminOptionsLabelSearchTest extends TestCase
             ->resource(new OwnTitleCrewAdmin())
             ->resource(new VirtualNameBandAdmin())
             ->resource(new IssetLodgeAdmin())
+            ->resource(new PrivateNameHiveAdmin())
+            ->resource(new MaskedNameAdmin())
             ->resource(new PlayerAdmin());
         return $app;
     }
@@ -120,9 +144,11 @@ final class AdminOptionsLabelSearchTest extends TestCase
         $database = $this->arcano()->database();
         $database->execute('CREATE TABLE clubs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL)');
         $database->execute('CREATE TABLE crews (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL)');
-        $database->execute('CREATE TABLE players (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, club_id INTEGER NOT NULL, crew_id INTEGER NOT NULL, band_id INTEGER NOT NULL, lodge_id INTEGER NOT NULL)');
+        $database->execute('CREATE TABLE players (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, club_id INTEGER NOT NULL, crew_id INTEGER NOT NULL, band_id INTEGER NOT NULL, lodge_id INTEGER NOT NULL, hive_id INTEGER NOT NULL, mask_id INTEGER NOT NULL)');
         $database->execute('CREATE TABLE bands (id INTEGER PRIMARY KEY AUTOINCREMENT, first TEXT NOT NULL, email TEXT NOT NULL)');
         $database->execute('CREATE TABLE lodges (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL)');
+        $database->execute('CREATE TABLE hives (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, title TEXT NOT NULL)');
+        $database->execute('CREATE TABLE masks (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
         $database->begin();
         foreach (['clubs' => $clubs, 'crews' => $crews] as $table => $rows) {
             foreach ($rows as [$name, $email]) {
@@ -210,6 +236,36 @@ final class IssetLodgeAdmin extends AdminResource
     public function fields(array $fields): array
     {
         $fields['email']->onList(false);
+        return $fields;
+    }
+}
+
+/** Keeps the private name off its list. */
+final class PrivateNameHiveAdmin extends AdminResource
+{
+    public function __construct()
+    {
+        parent::__construct(Hive::class);
+    }
+
+    public function fields(array $fields): array
+    {
+        $fields['name']->onList(false);
+        return $fields;
+    }
+}
+
+/** Keeps the hooked name off its list, so only the label search could reach the column. */
+final class MaskedNameAdmin extends AdminResource
+{
+    public function __construct()
+    {
+        parent::__construct(Mask::class);
+    }
+
+    public function fields(array $fields): array
+    {
+        $fields['name']->onList(false);
         return $fields;
     }
 }
