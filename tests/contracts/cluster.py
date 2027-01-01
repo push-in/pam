@@ -256,6 +256,44 @@ def watchdog_replaces_a_worker_stuck_inside_php(context):
     raise AssertionError("watchdog did not replace the stuck worker (workers %r -> %r)" % (original, cluster.children()))
 
 
+@test
+def watchdog_replaces_a_worker_stuck_in_a_websocket_handler(context):
+    import base64
+    cluster = ClusterProcess(context, 1000, 1, request_timeout_ms=100)
+    original = cluster.children()
+    eq(len(original), 1, "workers %r" % original)
+    stream = socket.create_connection(("127.0.0.1", cluster.port), timeout=5)
+    context.defer(stream.close)
+    key = base64.b64encode(os.urandom(16)).decode()
+    stream.sendall((
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (cluster.port, key)
+    ).encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = stream.recv(4096)
+        ensure(chunk, "websocket upgrade closed: %r" % head)
+        head += chunk
+    ensure(head.startswith(b"HTTP/1.1 101"), "upgrade: %r" % head[:80])
+    # only the upgraded socket is left: an idle worker parks its tick and
+    # heartbeat, and the event must bring them back before PHP runs
+    time.sleep(0.3)
+    payload = b'{"event":"spin","data":{}}'
+    mask = os.urandom(4)
+    stream.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        current = cluster.children()
+        if len(current) == 1 and current.isdisjoint(original):
+            ok, response = cluster.request()
+            ensure(ok, "GET /ping from the new worker: %s" % short(response))
+            cluster.stop()
+            return
+        time.sleep(0.05)
+    raise AssertionError("watchdog did not replace the worker stuck in a WebSocket handler (workers %r -> %r)"
+                         % (original, cluster.children()))
+
+
 def context_switches(pid):
     """Voluntary and involuntary context switches of every thread of pid."""
     total = 0

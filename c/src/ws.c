@@ -640,6 +640,9 @@ static void dispatch_now(const char *socket_id, size_t id_length, int kind, cons
     if (pamc_request_engine_failed()) {
         return; /* the engine is unusable (push-in/pam-team#361, #338): the drain closes the socket */
     }
+    /* PHP runs: an idle worker's tick and heartbeat come back, so the master's
+     * watchdog sees a handler that keeps the thread */
+    pamc_server_activity();
     char id[sizeof ((ws_conn *) 0)->id];
     memcpy(id, socket_id, id_length);
     char *output = NULL;

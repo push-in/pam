@@ -575,6 +575,13 @@ $ws->on('connection', static function (Socket $socket) use ($ws): void {
         $socket->emitBinary(strtoupper($data));
     });
 
+    // CPU-bound for 10 s in an event handler: the watchdog must see it.
+    $socket->on('spin', static function (): void {
+        $end = hrtime(true) + 10_000_000_000;
+        while (hrtime(true) < $end) {
+        }
+    });
+
     // Leaves through exit() (push-in/pam-team#361): its finally never runs.
     $socket->on('exit_now', static function (): void {
         $GLOBALS['pam_test_in_flight'] = 'exit-in-websocket';
