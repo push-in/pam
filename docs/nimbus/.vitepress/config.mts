@@ -47,6 +47,7 @@ export default defineConfig({
           { text: 'Redis, cache e rate limit', link: '/redis' },
           { text: 'Multi-tenant', link: '/tenancy' },
           { text: 'Storage e URLs assinadas', link: '/storage' },
+          { text: 'Busca full-text', link: '/search' },
         ],
       },
       {

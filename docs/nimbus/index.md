@@ -34,6 +34,7 @@ Requisitos: PAM instalado (`curl -fsSL https://pamphp.com/install | sh`) e PHP 8
 - [Redis, cache de resposta, rate limit e idempotência](./redis.md)
 - [Multi-tenant](./tenancy.md)
 - [Storage e URLs assinadas](./storage.md)
+- [Busca full-text](./search.md) (`pushinbr/nimbus-search`): entidades indexadas depois do commit, Meilisearch ou o próprio banco, `Search::query()` com filtros e paginação.
 
 **Segurança**
 
