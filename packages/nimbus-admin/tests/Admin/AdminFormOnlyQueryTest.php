@@ -58,6 +58,48 @@ final class AdminFormOnlyQueryTest extends ArcanoTestCase
         self::assertSame(1, $this->client()->getJson('/admin/api/resources/filter-only-posts?filter[published]=1')->assertOk()->json('meta.total'));
     }
 
+    public function testSearchTellsNothingAboutAFieldShownNowhere(): void
+    {
+        $this->seedPosts(['secret-4821' => true]);
+        $this->actingAs(new FormOnlyQueryUser());
+
+        $totals = [];
+        foreach (['secret-48', 'secret-49', 'nothing'] as $search) {
+            $totals[$search] = $this->client()->getJson('/admin/api/resources/nowhere-posts?q=' . $search)->assertOk()->json('meta.total');
+        }
+        self::assertSame(['secret-48' => 1, 'secret-49' => 1, 'nothing' => 1], $totals);
+        // The boolean shown nowhere is filterable by default, but the resource did not ask for it.
+        $this->seedPosts(['off' => false]);
+        self::assertSame(2, $this->client()->getJson('/admin/api/resources/nowhere-posts?filter[published]=1')->assertOk()->json('meta.total'));
+        self::assertSame(2, $this->client()->getJson('/admin/api/resources/nowhere-posts?filter[published]=0')->assertOk()->json('meta.total'));
+    }
+
+    public function testTheFilterOfAFormOnlyBelongsToTellsNothingWithoutAHasMany(): void
+    {
+        $this->seedPosts(['one' => true], 'Ada');
+        $this->seedPosts(['two' => true], 'Bob');
+        $this->actingAs(new FormOnlyQueryUser());
+
+        $row = $this->client()->getJson('/admin/api/resources/posts')->assertOk()->json('data.0');
+        self::assertIsArray($row);
+        self::assertArrayNotHasKey('author', $row['values']);
+        $ids = array_keys($this->authorIds());
+        $totals = array_map(fn (int $id): mixed => $this->client()->getJson('/admin/api/resources/posts?filter[author]=' . $id)->assertOk()->json('meta.total'), $ids);
+        self::assertSame([2, 2], $totals);
+    }
+
+    public function testTheOptionsSearchFindsWhatTheOptionLabelShows(): void
+    {
+        $this->seedPosts(['one' => true], 'Ada');
+        $this->seedPosts(['two' => true], 'Bob');
+        $this->actingAs(new FormOnlyQueryUser());
+
+        $labels = fn (string $q): array => array_column((array) $this->client()->getJson('/admin/api/resources/posts/options/author?q=' . $q)->assertOk()->json('data'), 'label');
+        self::assertSame(['Ada'], $labels('Ad'));
+        self::assertSame(['Bob'], $labels('bo'));
+        self::assertSame([], $labels('zzz'));
+    }
+
     protected function createApplication(): App
     {
         $app = parent::createApplication();
@@ -69,16 +111,18 @@ final class AdminFormOnlyQueryTest extends ArcanoTestCase
             ->policy(Post::class, FormOnlyQueryPolicy::class);
         Admin::panel($app, '/admin', loginUrl: '/login')
             ->resource(new FormOnlyQueryPostAdmin())
-            ->resource(new FilterOnlyPostAdmin());
+            ->resource(new FilterOnlyPostAdmin())
+            ->resource(new NowherePostAdmin())
+            ->resource(new UnlistedNameAuthorAdmin());
         return $app;
     }
 
     /** @param array<string, bool> $posts title => published */
-    private function seedPosts(array $posts): void
+    private function seedPosts(array $posts, string $authorName = 'Ada'): void
     {
         $manager = $this->arcano()->entityManager();
         $author = new Author();
-        $author->name = 'Ada';
+        $author->name = $authorName;
         foreach ($posts as $title => $published) {
             $post = new Post();
             $post->title = $title;
@@ -87,6 +131,17 @@ final class AdminFormOnlyQueryTest extends ArcanoTestCase
             $manager->persist($post);
         }
         $manager->run();
+    }
+
+    /** @return array<int, string> id => name */
+    private function authorIds(): array
+    {
+        $ids = [];
+        foreach ($this->arcano()->select(Author::class)->orderBy('id')->fetchAll() as $author) {
+            self::assertInstanceOf(Author::class, $author);
+            $ids[(int) $author->id] = $author->name;
+        }
+        return $ids;
     }
 }
 
@@ -102,6 +157,7 @@ final class FormOnlyQueryPostAdmin extends AdminResource
     {
         $fields['title']->onList(false);
         $fields['published']->onList(false);
+        $fields['author']->onList(false);
         return $fields;
     }
 }
@@ -122,6 +178,42 @@ final class FilterOnlyPostAdmin extends AdminResource
     public function fields(array $fields): array
     {
         $fields['published']->onList(false)->onForm(false)->filterable();
+        return $fields;
+    }
+}
+
+/** Shows the title and the flag nowhere (not with hidden(), which also turns search and filter off). */
+final class NowherePostAdmin extends AdminResource
+{
+    public function __construct()
+    {
+        parent::__construct(Post::class);
+    }
+
+    public function slug(): string
+    {
+        return 'nowhere-posts';
+    }
+
+    public function fields(array $fields): array
+    {
+        $fields['title']->onList(false)->onForm(false);
+        $fields['published']->onList(false)->onForm(false);
+        return $fields;
+    }
+}
+
+/** Keeps the name off its own list: the option label of a post's author still shows it. */
+final class UnlistedNameAuthorAdmin extends AdminResource
+{
+    public function __construct()
+    {
+        parent::__construct(Author::class);
+    }
+
+    public function fields(array $fields): array
+    {
+        $fields['name']->onList(false);
         return $fields;
     }
 }

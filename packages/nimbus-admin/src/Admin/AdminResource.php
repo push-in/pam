@@ -34,6 +34,9 @@ use Pam\Http\Request;
  */
 class AdminResource
 {
+    /** The properties title() names a record by, the first one set. */
+    public const TITLES = ['name', 'title', 'label', 'email', 'slug'];
+
     /** @var class-string */
     protected string $entity;
 
@@ -98,7 +101,7 @@ class AdminResource
     /** How an entity is named in titles, flash messages and belongs-to selects. */
     public function title(object $entity): string
     {
-        foreach (['name', 'title', 'label', 'email', 'slug'] as $property) {
+        foreach (self::TITLES as $property) {
             if (isset($entity->{$property}) && is_scalar($entity->{$property}) && (string) $entity->{$property} !== '') {
                 return (string) $entity->{$property};
             }

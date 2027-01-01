@@ -72,7 +72,7 @@ final class AdminController
         $fields = [];
         foreach ($this->fields($slug, $resource) as $field) {
             $children = $field->type === 'hasMany' ? $this->children($resource, $field) : null;
-            if ($field->type === 'hasMany' ? $children === null : !$field->onList && !$field->onForm && !$field->filterable) {
+            if ($field->type === 'hasMany' ? $children === null : !$field->onList && !$field->onForm && !$this->filters($resource, $field)) {
                 continue; // a hidden field, or children the user may not list, are no business of the client
             }
             $file = in_array($field->type, self::FILES, true);
@@ -99,7 +99,7 @@ final class AdminController
                 'list' => $field->onList,
                 'form' => $field->onForm,
                 'sortable' => $field->sortable && $field->onList,
-                'filterable' => $field->filterable && self::queryable($field),
+                'filterable' => $this->filters($resource, $field),
                 'file' => $file ? ['accept' => $field->accept, 'maxBytes' => $field->maxBytes] : null,
             ];
         }
@@ -114,7 +114,7 @@ final class AdminController
             'singular' => $resource->singularLabel(),
             'primaryKey' => $metadata->primaryKey,
             'perPage' => self::perPage($resource->perPage()),
-            'searchable' => array_filter($this->fields($slug, $resource), static fn (AdminField $field): bool => $field->searchable && self::queryable($field)) !== [],
+            'searchable' => array_filter($this->fields($slug, $resource), self::searches(...)) !== [],
             'defaultSort' => ['field' => $sort !== '' ? $sort : $metadata->primaryKey, 'dir' => $direction],
             'fields' => $fields,
             'actions' => $actions,
@@ -141,7 +141,7 @@ final class AdminController
             }
         }
         $search = is_string($query['q'] ?? null) ? trim(mb_substr($query['q'], 0, 200)) : '';
-        $searchable = array_keys(array_filter($fields, static fn (AdminField $field): bool => $field->searchable && self::queryable($field)));
+        $searchable = array_keys(array_filter($fields, self::searches(...)));
         if ($search !== '' && $searchable !== []) {
             $this->search($select, $searchable, $search);
         }
@@ -150,7 +150,7 @@ final class AdminController
         $matchesNothing = false;
         foreach ($filters as $name => $value) {
             $field = $fields[(string) $name] ?? null;
-            if ($field === null || !$field->filterable || !self::queryable($field) || $value === '' || $value === null) {
+            if ($field === null || !$this->filters($resource, $field) || $value === '' || $value === null) {
                 continue;
             }
             if ($field->type === 'belongsTo') {
@@ -738,26 +738,35 @@ final class AdminController
         $metadata = $this->metadataOf($field->target);
         $options = [];
         $select = $this->relationSelect($request, $field);
+        $searchable = [];
+        $titled = [];
         if ($select !== null && $search !== '') {
-            $searchable = [];
             foreach ($this->fields($this->panel->slugFor($field->target) ?? "\0" . $field->target, $target) as $candidate) {
-                if ($candidate->searchable && self::queryable($candidate)) {
+                if (self::searches($candidate)) {
                     $searchable[] = $candidate->name;
+                } elseif (in_array($candidate->name, AdminResource::TITLES, true) && !in_array($candidate->type, ['password', 'hasMany', 'belongsTo'], true)) {
+                    $titled[] = $candidate->name; // off the list, but the option label may show it
                 }
             }
-            if ($searchable === []) {
+            if ($searchable === [] && $titled === []) {
                 $select = null;
             } else {
-                $this->search($select, $searchable, $search);
+                $this->search($select, [...$searchable, ...$titled], $search);
             }
         }
         if ($select !== null) {
             foreach ($select->orderBy($metadata->primaryKey)->limit(self::MAX_OPTIONS)->fetchAll() as $option) {
-                $options[$this->identifier($option, $metadata)] = $target->title($option);
+                $title = $target->title($option);
+                // A row matched on a column off the list only when its label shows the match:
+                // the label is all the select tells, so the search tells no more than it.
+                if ($titled !== [] && !self::contains($title, $search) && !$this->matches($option, $searchable, $search)) {
+                    continue;
+                }
+                $options[$this->identifier($option, $metadata)] = $title;
             }
         }
         $current = $entity === null ? null : $this->currentRelated($field, $entity);
-        if ($current !== null && ($search === '' || mb_stripos($target->title($current), $search) !== false)) {
+        if ($current !== null && ($search === '' || self::contains($target->title($current), $search))) {
             $options[$this->identifier($current, $metadata)] ??= $target->title($current);
         }
         return $options;
@@ -1019,15 +1028,63 @@ final class AdminController
     }
 
     /**
-     * Whether `q` and `filter` may go over the field. A field only the form shows is for who
-     * may update the record (item()): searching or filtering on it would tell a user with only
-     * viewAny its value, one guess at a time. A belongsTo field stays filterable (the children
-     * of a hasMany filter by it, within the target's query()), and so does a field shown
-     * nowhere, which only a filter the resource asked for uses.
+     * Whether `q` goes over the field: only a column the list shows. Any other field is for who
+     * may update the record (item()), or for nobody: a search on it would tell a user with only
+     * viewAny its value from meta.total, one guess at a time.
      */
-    private static function queryable(AdminField $field): bool
+    private static function searches(AdminField $field): bool
     {
-        return $field->onList || !$field->onForm || $field->type === 'belongsTo';
+        return $field->searchable && $field->onList;
+    }
+
+    /**
+     * Whether `filter` goes over the field. Off the list, for the reason of searches(), only
+     * when the resource asked for it with filterable(), or for a belongsTo a hasMany of its
+     * target lists the children by (that list already shows which rows point to each parent).
+     */
+    private function filters(AdminResource $resource, AdminField $field): bool
+    {
+        if (!$field->filterable) {
+            return false;
+        }
+        if ($field->onList || $field->filterChosen()) {
+            return true;
+        }
+        return $field->type === 'belongsTo' && $field->target !== null && $this->backsHasMany($resource, $field);
+    }
+
+    /** Whether a hasMany field of the target's resource lists this resource's rows by `field`. */
+    private function backsHasMany(AdminResource $resource, AdminField $field): bool
+    {
+        $target = (string) $field->target;
+        $child = $resource->entity();
+        $key = $this->metadata($resource)->innerKeys[$field->name] ?? null;
+        $relations = $this->metadataOf($target)->hasMany;
+        foreach ($this->fields($this->panel->slugFor($target) ?? "\0" . $target, $this->panel->resourceFor($target)) as $name => $candidate) {
+            $relation = $relations[$name] ?? null;
+            if ($candidate->type === 'hasMany' && $candidate->target === $child && $relation !== null
+                && $relation['target'] === $child && $key !== null && $relation['outerKey'] === $key) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @param list<string> $names */
+    private function matches(object $entity, array $names, string $search): bool
+    {
+        foreach ($names as $name) {
+            $value = self::read($entity, $name);
+            if ((is_scalar($value) || $value instanceof \Stringable) && self::contains((string) $value, $search)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function contains(string $text, string $search): bool
+    {
+        return mb_stripos($text, $search) !== false;
     }
 
     private static function perPage(int $perPage): int

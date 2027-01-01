@@ -1,10 +1,13 @@
 ### Security
 
-- `q` and `filter` no longer go over a field only the form shows (a field a resource takes off
-  the list with `onList(false)`). The list and the record already leave its value out for a user
-  who may not update the record, but a search or a filter on it told that user the value from
-  `meta.total`, one guess at a time (`?q=secret-48` matched, `?q=secret-49` did not). Such a
-  field is now left out of the search and its filter is ignored, and `GET /meta` describes it
-  as not filterable. A `belongsTo` field keeps its filter (the children of a `hasMany` use it,
-  within the target resource's `query()`), and so does a field shown nowhere that the resource
-  made `filterable()` on purpose. To search on a column again, show it on the list.
+- `q` only goes over the columns the list shows, and `filter` only over a list column, a field
+  the resource made `filterable()` itself, or a `belongsTo` a `hasMany` of its target lists the
+  children by. A field off the list (`onList(false)`, with or without `onForm(false)`) reaches
+  only the user who may update the record, or nobody: the list and the record leave its value
+  out for a user with `viewAny` alone, but a search or a filter on it told that user the value
+  from `meta.total`, one guess at a time (`?q=secret-48` matched, `?q=secret-49` did not;
+  `?filter[author]=2` counted the posts of that author). Such a field is now left out of the
+  search, its filter is ignored, and `GET /meta` describes it as not filterable. To search on a
+  column again, show it on the list.
+- The options search of a `belongsTo` still finds a target row by the name, title, label, email
+  or slug its option label shows, when the target's resource keeps that column off its list.
