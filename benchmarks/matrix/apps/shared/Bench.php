@@ -127,6 +127,8 @@ final class Bench
             'opcache.validate_timestamps' => (string) ini_get('opcache.validate_timestamps'),
             'opcache_enabled' => is_array($status) && ($status['opcache_enabled'] ?? false) === true,
             'jit_on' => is_array($status) && ($status['jit']['on'] ?? false) === true,
+            // grows while the JIT still compiles traces: the cost windows wait for it
+            'jit_buffer_free' => is_array($status) ? ($status['jit']['buffer_free'] ?? null) : null,
             'memory_limit' => (string) ini_get('memory_limit'),
             'extensions' => count(get_loaded_extensions()),
         ];
