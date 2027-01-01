@@ -270,7 +270,21 @@ for mode in $COST_MODES; do
                     read -r n bad < <(load "$COST_DURATION")
                     dump
                     t1=$(date +%s.%N)
-                    [ "$n" -gt 0 ] || die "$route: no request answered in window $i (${COST_DURATION}s, $bad errors); server log: $(tail -n 20 "$run/server.log" 2>/dev/null | tr '\n' ' '); valgrind: $(tail -n 3 "$run".cg/valgrind.*.log 2>/dev/null | tr '\n' ' ')"
+                    if [ "$n" -eq 0 ]; then
+                        # what the server ran in a window that answered nothing
+                        mapfile -t files <"$WORK/dumps"
+                        "$PYTHON" -I "$COST" ir 1 "$idle" "$t0" "$t1" "${files[@]}" >"$base.stall.txt" 3>&1 || true
+                        # and where each of its threads waits (no ptrace needed)
+                        for pid in $(session "$SERVER"); do
+                            for task in /proc/"$pid"/task/*; do
+                                echo "$pid/${task##*/} $(cut -d' ' -f3 "$task/stat" 2>/dev/null) wchan=$(cat "$task/wchan" 2>/dev/null) syscall=$(cut -d' ' -f1-3 "$task/syscall" 2>/dev/null) $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | cut -c1-80)"
+                            done
+                        done >>"$base.stall.txt"
+                        # a stall ends, a hang does not: one more request, two minutes to answer
+                        echo "after the window: $(curl -s -m 120 -o /dev/null -w '%{http_code} in %{time_total}s' "http://127.0.0.1:$port$route" 2>&1 || true)" >>"$base.stall.txt"
+                        trend=$(for w in $(seq 1 $((i - 1))); do awk '$1 == "ir_per_req" { printf "%s ", $2 }' "$WORK/ir.$w"; done)
+                    fi
+                    [ "$n" -gt 0 ] || die "$route: no request answered in window $i (Ir a request of the windows before: $trend; profile of this one in $base.stall.txt) (${COST_DURATION}s, $bad errors); server log: $(tail -n 20 "$run/server.log" 2>/dev/null | tr '\n' ' '); valgrind: $(tail -n 3 "$run".cg/valgrind.*.log 2>/dev/null | tr '\n' ' ')"
                     mapfile -t files <"$WORK/dumps"
                     "$PYTHON" -I "$COST" ir "$n" "$idle" "$t0" "$t1" "${files[@]}" 3>"$WORK/fn.$i" >"$WORK/ir.$i"
                     # a profile takes megabytes: what is kept of it is in fn.<i>
