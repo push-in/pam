@@ -11,7 +11,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Board #814: the `web` template turned package discovery off, so packages that declare
+ * The `web` template turned package discovery off, so packages that declare
  * `extra.pam.providers` (nimbus-permission, -2fa, -audit, -broadcasting) were never
  * registered. With discovery on, an application that also registers one of them by hand
  * must still get one provider, configured the way it asked.

@@ -13,7 +13,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * PAM's server streams a multipart/form-data body to disk and hands the request no raw body:
- * the fields are in $_POST (card push-in/pam-team#535). The test client keeps the raw body.
+ * the fields are in $_POST. The test client keeps the raw body.
  */
 final class FormDataTest extends TestCase
 {

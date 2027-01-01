@@ -203,7 +203,7 @@ final class ArcanoSchemaTest extends TestCase
         $migrations->generate();
     }
 
-    /** Board #1303: without `migrations:`, the error says which argument is missing. */
+    /** Without `migrations:`, the error says which argument is missing. */
     public function testWithoutAMigrationDirectoryTheErrorNamesTheMissingArgument(): void
     {
         $app = new App(discoverPackages: false);

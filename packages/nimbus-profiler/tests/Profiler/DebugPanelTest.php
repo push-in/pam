@@ -311,7 +311,7 @@ final class DebugPanelTest extends TestCase
     /**
      * PAM's server streams a multipart body to disk: the request has no raw body, and its
      * fields and files are this request's $_POST and $_FILES. They are recorded as a buffered
-     * multipart body is, masked, files as metadata (card push-in/pam-team#535).
+     * multipart body is, masked, files as metadata.
      */
     public function testAStreamedMultipartFormIsRecordedFromTheRuntimeFields(): void
     {

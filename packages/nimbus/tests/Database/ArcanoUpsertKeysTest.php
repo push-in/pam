@@ -20,7 +20,7 @@ use PHPUnit\Framework\TestCase;
  * firstOrCreate(), createOrFirst() and updateOrCreate() hand the keys of `$attributes` to
  * `Select::where()` as identifiers, and the query builder keeps a key that is not a plain name as
  * a raw expression. An app passing request data whole (`RequestData::all($request)`) let the
- * client pick the key and read any column bit by bit (board push-in/pam-team#1050).
+ * client pick the key and read any column bit by bit.
  */
 #[CoversClass(ArcanoManager::class)]
 final class ArcanoUpsertKeysTest extends TestCase

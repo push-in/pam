@@ -69,7 +69,7 @@ final class ContainerTest extends TestCase
         $second->resume();
     }
 
-    /** Board #814: the error names the class the container was building, not only `__construct()`. */
+    /** The error names the class the container was building, not only `__construct()`. */
     public function testAnUnresolvableParameterNamesItsClass(): void
     {
         try {
@@ -84,7 +84,7 @@ final class ContainerTest extends TestCase
         }
     }
 
-    /** Board #1303: a class can say how the application gets one, in place of the generic hint. */
+    /** A class can say how the application gets one, in place of the generic hint. */
     public function testAnUnresolvedAttributeReplacesTheGenericHint(): void
     {
         $this->expectExceptionMessage('Unable to resolve parameter $directory for ' . NeedsADirectory::class . '::__construct(): pass directory: to the provider.');

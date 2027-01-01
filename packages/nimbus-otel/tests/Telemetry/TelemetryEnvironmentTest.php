@@ -12,7 +12,7 @@ use OpenTelemetry\SDK\Trace\TracerProvider;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
-/** An OTLP endpoint without a working SDK sent nothing and said nothing (board #666). */
+/** An OTLP endpoint without a working SDK sent nothing and said nothing. */
 #[CoversClass(Telemetry::class)]
 final class TelemetryEnvironmentTest extends TestCase
 {

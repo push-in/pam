@@ -1,6 +1,6 @@
 ### Added
 
-- First release (push-in/pam-team#1381). `McpServer` serves a Model Context Protocol server on
+- First release. `McpServer` serves a Model Context Protocol server on
   the official `mcp/sdk` (^0.10): `mount()` adds the Streamable HTTP endpoint (GET, POST, DELETE)
   behind the container's `Authenticator` (401 before the SDK without a principal; CORS preflight
   without a token), and `mcp:stdio` (`pam bin/nimbus mcp:stdio`) serves the same tools over stdio.
