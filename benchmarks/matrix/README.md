@@ -243,6 +243,10 @@ code on the request path.
 `VALGRIND_EXTRA` adds valgrind options for every server (for instance
 `--fair-sched=yes`, to rule out valgrind's own thread lock when a window
 answers no request); the `.env` records them.
+`IR_BOOT_PER_ROUTE=1` boots a fresh server for every route in `ir`: under
+callgrind, Laravel on pam grows about 44 MB a request (valgrind's own memory;
+the same worker without valgrind grows as on FrankenPHP) and a whole cell
+outgrows a 3 GiB `memory.high`. The `.env` records it.
 Its binary has no symbols, so the Go side shows as addresses in
 `.functions.txt`.
 

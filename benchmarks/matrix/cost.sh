@@ -234,7 +234,12 @@ for mode in $COST_MODES; do
             [ ${#vg_extra[@]} -eq 0 ] || echo "ir: valgrind with ${vg_extra[*]}" >>"$env_file"
             [ ${#go[@]} -eq 0 ] || echo "ir: frankenphp under callgrind with ${go[*]:1}" >>"$env_file"
             [ ${#PAM_START_ARGS[@]} -eq 0 ] || echo "ir: pam start under callgrind with ${PAM_START_ARGS[*]}" >>"$env_file"
+            ir_start_args=("${PAM_START_ARGS[@]}")
             PAM_START_ARGS=()
+            # IR_BOOT_PER_ROUTE=1: a fresh server for every route, for a server whose
+            # tree under callgrind outgrows the sandbox's memory.high within a cell
+            # (Laravel on pam, ~44 MB a request); written to the .env
+            [ "${IR_BOOT_PER_ROUTE:-0}" = 1 ] && echo "ir: a server booted for every route (IR_BOOT_PER_ROUTE=1)" >>"$env_file"
             # every process of the server (the forked ones too) is reached through
             # this run's own vgdb prefix, never another valgrind of the machine; a
             # dump writes cg.<pid>.<k> for each, and the files a dump added are the
@@ -275,8 +280,17 @@ for mode in $COST_MODES; do
             rm -f "${files[@]}"
             row "" idle_ir_per_s 1 0 "$idle"
             memline "booted" >>"$base.mem.txt"
+            first=1
             for route in $ROUTES; do
                 na "$route" && { row "$route" na 0 0 "" "$(na_reason "$route")"; continue; }
+                if [ "${IR_BOOT_PER_ROUTE:-0}" = 1 ] && [ "$first" -eq 0 ]; then
+                    halt
+                    PAM_START_ARGS=("${ir_start_args[@]}")
+                    boot ir
+                    PAM_START_ARGS=()
+                    memline "$route booted" >>"$base.mem.txt"
+                fi
+                first=0
                 load "$COST_WARMUP" >/dev/null
                 # the JIT keeps compiling for a while (slower under valgrind): windows
                 # follow one another until the last REPEATS are within STEADY of their mean

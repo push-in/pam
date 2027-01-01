@@ -1,0 +1,504 @@
+== laravel frankenphp /plaintext repeat 1 (window 1 of 2): 394 requests
+Ir per request 1928613 (1 processes, idle 5 a request taken out)
+  php          740384  38.4%
+  jit          442923  23.0%
+  libc              0   0.0%
+  server       745311  38.6%
+       112905 0x000000006501a8f0'2
+        88429 zend_hash_find
+        51928 _efree
+        39718 _emalloc
+        36313 0x000000006501e760
+        32009 0x000000000a055140
+        31382 0x000000000a04ec30
+        30016 zend_hash_func
+        29820 0x000000006500ae50'2
+        29734 zend_string_tolower_ex
+        27744 zend_array_destroy
+        26207 0x000000000a0555b0
+        26163 zend_call_function'2
+        23356 zend_array_dup
+        21229 zend_hash_next_index_insert
+        18709 0x00000000650564d0'2
+        18489 zend_lookup_class_ex
+        18349 0x0000000007c201d0
+        17724 zend_std_read_property
+        15193 zend_fetch_class
+        14815 0x0000000007aefee0'2
+        14288 0x00000000650bc460
+        14275 _efree_56
+        14190 _emalloc_56
+        13842 zend_objects_store_del
+        13197 0x00000000650d3540
+        13180 0x000000006501da30'2
+        13137 0x0000000065033d90'2
+        12784 zend_std_write_property
+        12682 zend_is_identical
+== laravel frankenphp /plaintext repeat 2 (window 2 of 2): 388 requests
+Ir per request 1902857 (1 processes, idle 5 a request taken out)
+  php          730114  38.4%
+  jit          436752  23.0%
+  libc              0   0.0%
+  server       735996  38.7%
+       111359 0x000000006501a8f0'2
+        87202 zend_hash_find
+        51205 _efree
+        39173 _emalloc
+        35802 0x000000006501e760
+        31552 0x000000000a055140
+        30958 0x000000000a04ec30
+        29589 zend_hash_func
+        29401 0x000000006500ae50'2
+        29312 zend_string_tolower_ex
+        27354 zend_array_destroy
+        25860 0x000000000a0555b0
+        25818 zend_call_function'2
+        23041 zend_array_dup
+        20935 zend_hash_next_index_insert
+        18442 0x00000000650564d0'2
+        18232 zend_lookup_class_ex
+        18092 0x0000000007c201d0
+        17473 zend_std_read_property
+        14984 zend_fetch_class
+        14604 0x0000000007aefee0'2
+        14076 0x00000000650bc460
+        14075 _efree_56
+        13994 _emalloc_56
+        13652 zend_objects_store_del
+        13026 0x00000000650d3540
+        13005 0x000000006501da30'2
+        12954 0x0000000065033d90'2
+        12616 zend_std_write_property
+        12503 zend_is_identical
+== laravel frankenphp /json repeat 1 (window 3 of 4): 438 requests
+Ir per request 1897954 (1 processes, idle 5 a request taken out)
+  php          732729  38.6%
+  jit          448900  23.7%
+  libc              0   0.0%
+  server       716329  37.7%
+       111414 0x000000006501a8f0'2
+        89615 zend_hash_find
+        51181 _efree
+        38797 _emalloc
+        35735 0x000000006501e760
+        30757 0x000000000a055140
+        30559 0x000000000a04ec30
+        29342 0x000000006500ae50'2
+        28964 zend_string_tolower_ex
+        28889 zend_hash_func
+        27713 zend_array_destroy
+        25774 zend_call_function'2
+        25686 0x000000000a0555b0
+        23284 zend_array_dup
+        20839 zend_hash_next_index_insert
+        18962 0x0000000007c201d0
+        18389 0x00000000650564d0'2
+        18161 zend_lookup_class_ex
+        17714 zend_std_read_property
+        14562 0x0000000007aefee0'2
+        14511 zend_fetch_class
+        14274 _efree_56
+        14190 _emalloc_56
+        14036 0x00000000650bc460
+        13628 zend_objects_store_del
+        12986 0x00000000650d3540
+        12977 0x000000006501da30'2
+        12917 0x0000000065033d90'2
+        12698 zend_std_write_property
+        12594 zend_is_identical
+== laravel frankenphp /json repeat 2 (window 4 of 4): 464 requests
+Ir per request 1895912 (1 processes, idle 4 a request taken out)
+  php          732309  38.6%
+  jit          448642  23.7%
+  libc              0   0.0%
+  server       714964  37.7%
+       111301 0x000000006501a8f0'2
+        89568 zend_hash_find
+        51146 _efree
+        38780 _emalloc
+        35714 0x000000006501e760
+        30744 0x000000000a055140
+        30539 0x000000000a04ec30
+        29327 0x000000006500ae50'2
+        28953 zend_string_tolower_ex
+        28879 zend_hash_func
+        27696 zend_array_destroy
+        25746 zend_call_function'2
+        25678 0x000000000a0555b0
+        23271 zend_array_dup
+        20827 zend_hash_next_index_insert
+        18951 0x0000000007c201d0
+        18387 0x00000000650564d0'2
+        18148 zend_lookup_class_ex
+        17706 zend_std_read_property
+        14560 0x0000000007aefee0'2
+        14499 zend_fetch_class
+        14263 _efree_56
+        14182 _emalloc_56
+        14034 0x00000000650bc460
+        13615 zend_objects_store_del
+        12983 0x00000000650d3540
+        12966 0x000000006501da30'2
+        12916 0x0000000065033d90'2
+        12695 zend_std_write_property
+        12587 zend_is_identical
+== laravel frankenphp /db repeat 1 (window 1 of 2): 450 requests
+Ir per request 1877065 (1 processes, idle 4 a request taken out)
+  php          740111  39.4%
+  jit          452811  24.1%
+  libc              0   0.0%
+  server       684148  36.4%
+       112292 0x000000006501a8f0'2
+        90432 zend_hash_find
+        51746 _efree
+        39141 _emalloc
+        36041 0x000000006501e760
+        31220 0x000000000a055140
+        30717 0x000000000a04ec30
+        29588 0x000000006500ae50'2
+        29410 zend_string_tolower_ex
+        29139 zend_hash_func
+        28069 zend_array_destroy
+        26136 0x000000000a0555b0
+        25976 zend_call_function'2
+        23469 zend_array_dup
+        21067 zend_hash_next_index_insert
+        19120 0x0000000007c201d0
+        18551 0x00000000650564d0'2
+        18347 zend_lookup_class_ex
+        17862 zend_std_read_property
+        14690 0x0000000007aefee0'2
+        14631 zend_fetch_class
+        14480 _efree_56
+        14395 _emalloc_56
+        14160 0x00000000650bc460
+        13741 zend_objects_store_del
+        13106 0x00000000650d3540
+        13083 0x000000006501da30'2
+        13031 0x0000000065033d90'2
+        12814 zend_std_write_property
+        12699 zend_is_identical
+== laravel frankenphp /db repeat 2 (window 2 of 2): 472 requests
+Ir per request 1910292 (1 processes, idle 4 a request taken out)
+  php          735718  38.5%
+  jit          450177  23.6%
+  libc              0   0.0%
+  server       724401  37.9%
+       111764 0x000000006501a8f0'2
+        89901 zend_hash_find
+        51427 _efree
+        38909 _emalloc
+        35818 0x000000006501e760
+        31046 0x000000000a055140
+        30552 0x000000000a04ec30
+        29423 0x000000006500ae50'2
+        29249 zend_string_tolower_ex
+        28978 zend_hash_func
+        27888 zend_array_destroy
+        25977 0x000000000a0555b0
+        25836 zend_call_function'2
+        23336 zend_array_dup
+        20940 zend_hash_next_index_insert
+        19005 0x0000000007c201d0
+        18464 0x00000000650564d0'2
+        18246 zend_lookup_class_ex
+        17768 zend_std_read_property
+        14621 0x0000000007aefee0'2
+        14549 zend_fetch_class
+        14388 _efree_56
+        14307 _emalloc_56
+        14093 0x00000000650bc460
+        13658 zend_objects_store_del
+        13018 0x000000006501da30'2
+        13010 0x00000000650d3540
+        12970 0x0000000065033d90'2
+        12726 zend_std_write_property
+        12629 zend_is_identical
+== laravel frankenphp /queries?n=20 repeat 1 (window 2 of 3): 365 requests
+Ir per request 2221846 (1 processes, idle 6 a request taken out)
+  php          799506  36.0%
+  jit          452648  20.4%
+  libc              0   0.0%
+  server       969698  43.6%
+       108529 0x000000006501a8f0'2
+        90962 zend_hash_find
+        59135 _efree
+        43443 _emalloc
+        35804 0x000000006501e760
+        34071 0x000000000a0555b0
+        34052 0x000000000a055140
+        31533 zend_array_destroy
+        31253 0x000000000a04ec30
+        30591 0x000000006500ae50'2
+        29892 zend_hash_func
+        29293 zend_string_tolower_ex
+        25815 zend_call_function'2
+        23652 zend_array_dup
+        23069 zend_hash_next_index_insert
+        22163 0x0000000007b11c30
+        19119 0x0000000007c201d0
+        18448 0x00000000650564d0'2
+        18310 zend_lookup_class_ex
+        18086 zend_std_read_property
+        17089 _efree_56
+        17005 _emalloc_56
+        15413 zend_fetch_class
+        14609 0x0000000007aefee0'2
+        13924 zend_objects_store_del
+        13043 zend_is_identical
+        13008 0x000000006501da30'2
+        13005 0x00000000650d3540
+        12959 0x0000000065033d90'2
+        12919 0x000000000a0551a0
+== laravel frankenphp /queries?n=20 repeat 2 (window 3 of 3): 292 requests
+Ir per request 2240127 (1 processes, idle 7 a request taken out)
+  php          800591  35.7%
+  jit          453265  20.2%
+  libc              0   0.0%
+  server       986279  44.0%
+       108677 0x000000006501a8f0'2
+        91086 zend_hash_find
+        59214 _efree
+        43500 _emalloc
+        35853 0x000000006501e760
+        34115 0x000000000a0555b0
+        34098 0x000000000a055140
+        31576 zend_array_destroy
+        31283 0x000000000a04ec30
+        30632 0x000000006500ae50'2
+        29933 zend_hash_func
+        29333 zend_string_tolower_ex
+        25850 zend_call_function'2
+        23684 zend_array_dup
+        23100 zend_hash_next_index_insert
+        22193 0x0000000007b11c30
+        19145 0x0000000007c201d0
+        18473 0x00000000650564d0'2
+        18335 zend_lookup_class_ex
+        18110 zend_std_read_property
+        17112 _efree_56
+        17028 _emalloc_56
+        15434 zend_fetch_class
+        15277 0x0000000005fa3ee0
+        14629 0x0000000007aefee0'2
+        14108 0x0000000005fa5d60
+        13943 zend_objects_store_del
+        13061 zend_is_identical
+        13026 0x000000006501da30'2
+        13023 0x00000000650d3540
+== laravel frankenphp /fortunes repeat 1 (window 2 of 3): 255 requests
+Ir per request 2221703 (1 processes, idle 8 a request taken out)
+  php          873202  39.3%
+  jit          454935  20.5%
+  libc              0   0.0%
+  server       893574  40.2%
+       112674 0x000000006501a8f0'2
+        92675 zend_hash_find
+        77772 0x0000000007afe180'2
+        57299 _efree
+        44608 _emalloc
+        42988 0x000000006501e760
+        40630 php_escape_html_entities_ex
+        37826 0x000000000a055140
+        35958 zend_call_function'2
+        32577 0x000000000a0555b0
+        32354 zend_hash_func
+        32215 0x000000006500ae50'2
+        31981 0x000000000a04ec30
+        30919 zend_string_tolower_ex
+        30233 zend_array_destroy
+        28248 zend_array_dup
+        21914 zend_hash_next_index_insert
+        19091 0x0000000007c201d0
+        18742 zend_lookup_class_ex
+        18539 0x00000000650564d0'2
+        17554 zend_std_read_property
+        16695 zend_fetch_class
+        15897 0x0000000007b04470'2
+        15779 _efree_56
+        15699 _emalloc_56
+        14974 zend_objects_store_del
+        14887 0x0000000007afcbc0'2
+        14694 zend_hash_find_known_hash
+        14681 0x0000000007aefee0'2
+        14663 0x000000000796b4b0
+== laravel frankenphp /fortunes repeat 2 (window 3 of 3): 199 requests
+Ir per request 2230928 (1 processes, idle 10 a request taken out)
+  php          875606  39.2%
+  jit          456249  20.5%
+  libc              0   0.0%
+  server       899083  40.3%
+       113043 0x000000006501a8f0'2
+        92942 zend_hash_find
+        77944 0x0000000007afe180'2
+        57457 _efree
+        44733 _emalloc
+        43106 0x000000006501e760
+        40719 php_escape_html_entities_ex
+        37924 0x000000000a055140
+        36060 zend_call_function'2
+        32671 0x000000000a0555b0
+        32442 zend_hash_func
+        32307 0x000000006500ae50'2
+        32082 0x000000000a04ec30
+        31005 zend_string_tolower_ex
+        30316 zend_array_destroy
+        28330 zend_array_dup
+        21978 zend_hash_next_index_insert
+        19146 0x0000000007c201d0
+        18796 zend_lookup_class_ex
+        18593 0x00000000650564d0'2
+        17603 zend_std_read_property
+        16742 zend_fetch_class
+        15932 0x0000000007b04470'2
+        15822 _efree_56
+        15744 _emalloc_56
+        15016 zend_objects_store_del
+        14923 0x0000000007afcbc0'2
+        14732 zend_hash_find_known_hash
+        14724 0x0000000007aefee0'2
+        14695 0x000000000796b4b0
+== laravel frankenphp /session repeat 1 (window 5 of 6): 160 requests
+Ir per request 3373575 (1 processes, idle 13 a request taken out)
+  php         1246843  37.0%
+  jit          597252  17.7%
+  libc              0   0.0%
+  server      1529493  45.3%
+       118173 zend_hash_find
+       116987 0x000000000a055140
+       112930 0x000000006501a8f0'2
+        96109 _efree
+        80404 _emalloc
+        72005 0x000000000a0555b0
+        71393 0x0000000007e2cfe0
+        60826 zend_hash_func
+        53225 zend_string_tolower_ex
+        42480 0x000000000a04ec30
+        41909 zend_array_destroy
+        41144 0x000000000a055120
+        37182 0x0000000007d944f0
+        36763 0x0000000007aefee0'2
+        36130 0x000000006500ae50'2
+        36076 0x000000006501e760
+        34541 zend_call_function'2
+        32431 zendparse
+        29310 0x0000000065033d90'2
+        28980 0x00000000650564d0'2
+        27795 zend_hash_next_index_insert
+        27789 zend_array_dup
+        24413 0x0000000007992090
+        23579 zend_lookup_class_ex
+        23109 lex_scan
+        22481 0x0000000007c201d0
+        21690 0x0000000007a19b90
+        20863 _efree_56
+        20720 zend_std_read_property
+        20503 _emalloc_56
+== laravel frankenphp /session repeat 2 (window 6 of 6): 178 requests
+Ir per request 3418225 (1 processes, idle 12 a request taken out)
+  php         1253155  36.7%
+  jit          596580  17.5%
+  libc              0   0.0%
+  server      1568501  45.9%
+       128588 0x000000000a055140
+       117794 zend_hash_find
+       112608 0x000000006501a8f0'2
+        97271 _efree
+        81594 _emalloc
+        75459 0x000000000a0555b0
+        71106 0x0000000007e2cfe0
+        60702 zend_hash_func
+        53106 zend_string_tolower_ex
+        48604 0x0000000007d944f0
+        45745 0x000000000a055120
+        42309 0x000000000a04ec30
+        41742 zend_array_destroy
+        36717 0x0000000007aefee0'2
+        36060 0x000000006500ae50'2
+        35962 0x000000006501e760
+        34456 zend_call_function'2
+        32391 zendparse
+        29273 0x0000000065033d90'2
+        28944 0x00000000650564d0'2
+        27694 zend_hash_next_index_insert
+        27690 zend_array_dup
+        24315 0x0000000007992090
+        23519 zend_lookup_class_ex
+        23080 lex_scan
+        22405 0x0000000007c201d0
+        21552 0x0000000007a19b90
+        20782 _efree_56
+        20753 zend_objects_store_del
+        20663 zend_std_read_property
+== laravel frankenphp /upload repeat 1 (window 2 of 3): 58 requests
+Ir per request 22155649 (1 processes, idle 35 a request taken out)
+  php         6113701  27.6%
+  jit         2548408  11.5%
+  libc              0   0.0%
+  server     13493575  60.9%
+      3585577 0x0000000007b04360'2
+      2097931 0x0000000007b34870'2
+      1316972 0x0000000057658748
+      1033233 0x0000000007ea2760
+       945375 0x0000000007d706c0
+       765096 0x0000000007e2cfe0
+       734992 _emalloc
+       649549 0x000000000a0555b0
+       636619 0x000000006505b420'2
+       597138 _efree
+       592886 php_pcre_match_impl
+       507493 0x000000000a055140
+       504086 0x0000000007ea3590
+       433572 0x0000000007c0e960
+       432623 php_pcre2_jit_match
+       407167 zend_hash_func
+       386064 _erealloc
+       365922 php_pcre2_match
+       305320 zend_hash_find
+       293907 0x000000000a04ec30
+       273003 concat_function
+       237314 zend_is_identical
+       226094 0x00000000079aebb0
+       222437 pcre_get_compiled_regex_cache_ex
+       212813 0x00000000079a91c0
+       196961 0x0000000007c0e860
+       189409 0x00000000079a8f90
+       183250 0x00000000079af1a0
+       179625 0x0000000007d662c0
+       176557 zend_std_get_property_ptr_ptr
+== laravel frankenphp /upload repeat 2 (window 3 of 3): 60 requests
+Ir per request 22564062 (1 processes, idle 34 a request taken out)
+  php         6278338  27.8%
+  jit         2594922  11.5%
+  libc              0   0.0%
+  server     13690837  60.7%
+      3559454 0x0000000007b04360'2
+      2096746 0x0000000007b34870'2
+      1307403 0x0000000057658748
+      1032086 0x0000000007ea2760
+       938593 0x0000000007d706c0
+       764663 0x0000000007e2cfe0
+       741732 _emalloc
+       657476 0x000000000a0555b0
+       631862 0x000000006505b420'2
+       606296 _efree
+       588950 php_pcre_match_impl
+       513182 0x000000000a055140
+       503526 0x0000000007ea3590
+       430609 0x0000000007c0e960
+       429904 php_pcre2_jit_match
+       413179 zend_hash_func
+       384819 _erealloc
+       363327 php_pcre2_match
+       318319 zend_hash_find
+       296893 0x000000000a04ec30
+       272008 concat_function
+       237885 zend_is_identical
+       224528 0x00000000079aebb0
+       221150 pcre_get_compiled_regex_cache_ex
+       211392 0x00000000079a91c0
+       195645 0x0000000007c0e860
+       188101 0x00000000079a8f90
+       182074 0x00000000079af1a0
+       178383 0x0000000007d662c0
+       175873 zend_std_get_property_ptr_ptr
