@@ -1,0 +1,26 @@
+# PHP 8.6 deprecates mb_regex_encoding(). PAM calls it itself to read the
+# worker's boot value and to put that value back; those calls print nothing
+# (the first request keeps its headers and session cookie) and leave nothing
+# in error_get_last(). On PHP 8.5, or without mbregex, the same results hold.
+
+# The worker's first request (the harness's readiness probe) sent no output
+# before its headers.
+GET /first
+status 200
+body headers sent: false\nlast error: none\nsession: true\n
+header set-cookie: PHPSESSID=
+
+# The script's own call changes it and gets PHP's deprecation...
+GET /set
+status 200
+body set: true\nscript deprecation: as PHP\n
+
+# ...and the next request starts with the boot value and a clean last error.
+GET /after
+status 200
+body encoding: boot\nlast error: none\n
+header set-cookie: PHPSESSID=
+
+LOG
+lacks is deprecated
+lacks Cannot modify header information

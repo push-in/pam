@@ -14,6 +14,9 @@ use Pam\Http\Server;
 $port = (int) (getenv('PAM_PORT') ?: 3000);
 // Session files in the case's temporary copy, so that every run starts empty.
 ini_set('session.save_path', __DIR__);
+// The requests pick their session id; PHP 8.6 turns strict mode on by
+// default, which would replace an id the server did not create.
+ini_set('session.use_strict_mode', '0');
 
 $native = static function (): void {
     header('X-Direct: 1');
