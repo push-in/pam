@@ -738,31 +738,23 @@ final class AdminController
         $metadata = $this->metadataOf($field->target);
         $options = [];
         $select = $this->relationSelect($request, $field);
-        $searchable = [];
-        $titled = [];
         if ($select !== null && $search !== '') {
+            $searchable = [];
             foreach ($this->fields($this->panel->slugFor($field->target) ?? "\0" . $field->target, $target) as $candidate) {
                 if (self::searches($candidate)) {
                     $searchable[] = $candidate->name;
-                } elseif (in_array($candidate->name, AdminResource::TITLES, true) && !in_array($candidate->type, ['password', 'hasMany', 'belongsTo'], true)) {
-                    $titled[] = $candidate->name; // off the list, but the option label may show it
                 }
             }
-            if ($searchable === [] && $titled === []) {
+            $label = $this->labelSearch($target, $metadata);
+            if ($searchable === [] && $label === []) {
                 $select = null;
             } else {
-                $this->search($select, [...$searchable, ...$titled], $search);
+                $this->search($select, $searchable, $search, $label);
             }
         }
         if ($select !== null) {
             foreach ($select->orderBy($metadata->primaryKey)->limit(self::MAX_OPTIONS)->fetchAll() as $option) {
-                $title = $target->title($option);
-                // A row matched on a column off the list only when its label shows the match:
-                // the label is all the select tells, so the search tells no more than it.
-                if ($titled !== [] && !self::contains($title, $search) && !$this->matches($option, $searchable, $search)) {
-                    continue;
-                }
-                $options[$this->identifier($option, $metadata)] = $title;
+                $options[$this->identifier($option, $metadata)] = $target->title($option);
             }
         }
         $current = $entity === null ? null : $this->currentRelated($field, $entity);
@@ -797,8 +789,9 @@ final class AdminController
      * @template T of object
      * @param Select<T> $select
      * @param list<string> $columns
+     * @param list<string> $label The title columns, in the order title() reads them.
      */
-    private function search(Select $select, array $columns, string $search): void
+    private function search(Select $select, array $columns, string $search, array $label = []): void
     {
         $type = $this->arcano->database()->getType();
         $operator = $type === 'Postgres' ? 'ILIKE' : 'LIKE';
@@ -808,7 +801,45 @@ final class AdminController
             "? ESCAPE '!'",
             '%' . strtr($search, ['!' => '!!', '%' => '!%', '_' => '!_'] + ($type === 'SQLServer' ? ['[' => '!['] : [])) . '%',
         );
-        $select->where(['@or' => array_map(static fn (string $name): array => [$name => [$operator => $pattern]], $columns)]);
+        $conditions = array_map(static fn (string $name): array => [$name => [$operator => $pattern]], $columns);
+        // A label column matches only where the label shows it: every title column before it is
+        // empty. So the LIMIT counts only rows whose option tells the match, and a column off the
+        // list cannot decide which rows fill the 500 places.
+        foreach ($label as $i => $name) {
+            $condition = [[$name => [$operator => $pattern]]];
+            foreach (array_slice($label, 0, $i) as $before) {
+                $condition[] = ['@or' => [[$before => null], [$before => '']]];
+            }
+            $conditions[] = ['@and' => $condition];
+        }
+        $select->where(['@or' => $conditions]);
+    }
+
+    /**
+     * The target's text columns that AdminResource::title() reads, in its order: searching
+     * them the way title() picks the label searches the label. None when the resource writes
+     * its own title(), which SQL cannot follow; then the options search only the list columns.
+     *
+     * @return list<string>
+     */
+    private function labelSearch(AdminResource $target, EntityMetadata $metadata): array
+    {
+        if ((new \ReflectionMethod($target, 'title'))->getDeclaringClass()->getName() !== AdminResource::class) {
+            return [];
+        }
+        $label = [];
+        foreach (AdminResource::TITLES as $name) {
+            $field = $metadata->fields[$name] ?? null;
+            if ($field === null) {
+                continue;
+            }
+            if (!in_array($field->type, self::TEXTUAL, true) || $field->type === 'password') {
+                // title() would show this value, which the text search cannot follow: stop before it.
+                break;
+            }
+            $label[] = $name;
+        }
+        return $label;
     }
 
     /** The JSON value a form edits: ids for relations, `Y-m-d`/`Y-m-d\TH:i:s`/`H:i` for dates, enum values. */
@@ -1064,18 +1095,6 @@ final class AdminController
             $relation = $relations[$name] ?? null;
             if ($candidate->type === 'hasMany' && $candidate->target === $child && $relation !== null
                 && $relation['target'] === $child && $key !== null && $relation['outerKey'] === $key) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** @param list<string> $names */
-    private function matches(object $entity, array $names, string $search): bool
-    {
-        foreach ($names as $name) {
-            $value = self::read($entity, $name);
-            if ((is_scalar($value) || $value instanceof \Stringable) && self::contains((string) $value, $search)) {
                 return true;
             }
         }

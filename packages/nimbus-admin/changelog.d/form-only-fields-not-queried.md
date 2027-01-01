@@ -11,3 +11,6 @@
   column again, show it on the list.
 - The options search of a `belongsTo` still finds a target row by the name, title, label, email
   or slug its option label shows, when the target's resource keeps that column off its list.
+  Such a column matches only on the rows whose label shows it, in the database query, so rows
+  that match only on a hidden value no longer fill the 500 options. A target resource that
+  overrides `title()` is searched on its list columns only.

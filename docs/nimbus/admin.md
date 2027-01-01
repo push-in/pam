@@ -120,7 +120,7 @@ Com um arquivo, o corpo é `multipart/form-data` (o app Vue manda assim quando o
 
 `DELETE` responde 204. `POST .../bulk` recebe `{"action": "delete", "ids": ["3", "7"]}` (até 1.000 ids) e responde `{"message": "2 registros excluídos.", "count": 2}`; sem ids, 422.
 
-`GET .../options/category?q=coz` devolve `{"data": [{"value": "3", "label": "Cozinha"}]}`, no máximo 500, filtrando pelos campos `searchable` da lista do recurso alvo e pelo nome, título, label, e-mail ou slug que o rótulo mostra. Com `&record=12`, de um registro que o usuário pode editar, a lista também traz o registro para o qual ele já aponta (veja [Autorização](#autorizacao)).
+`GET .../options/category?q=coz` devolve `{"data": [{"value": "3", "label": "Cozinha"}]}`, no máximo 500, filtrando pelos campos `searchable` da lista do recurso alvo e pelo nome, título, label, e-mail ou slug que o rótulo mostra (só a coluna que o rótulo mostra; se o recurso alvo reescreve `title()`, só os campos da lista). Com `&record=12`, de um registro que o usuário pode editar, a lista também traz o registro para o qual ele já aponta (veja [Autorização](#autorizacao)).
 
 Toda escrita (POST, PUT, PATCH, DELETE) exige o token CSRF da sessão no header `X-CSRF-TOKEN` (o app Vue pega em `meta.csrf`); sem ele a resposta é 419.
 
