@@ -240,6 +240,9 @@ milliseconds (the GC, a tracing JIT compile) into tens of seconds without a
 worker heartbeat, and the master replaced the worker for the hard request
 deadline in the middle of Laravel's `/plaintext` windows. Neither option runs
 code on the request path.
+`VALGRIND_EXTRA` adds valgrind options for every server (for instance
+`--fair-sched=yes`, to rule out valgrind's own thread lock when a window
+answers no request); the `.env` records them.
 Its binary has no symbols, so the Go side shows as addresses in
 `.functions.txt`.
 

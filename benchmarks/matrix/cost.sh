@@ -223,10 +223,15 @@ for mode in $COST_MODES; do
             # timeout. Neither option runs any code on the request path.
             # shellcheck disable=SC2034 # read by start_server
             [ "$server" = pam ] && PAM_START_ARGS=(--watchdog-grace 600000 --startup-timeout 600000)
+            # VALGRIND_EXTRA: more valgrind options for every server (--fair-sched=yes
+            # to rule valgrind's unfair thread lock out of a stall); written to the .env.
+            read -r -a vg_extra <<<"${VALGRIND_EXTRA:-}"
             # shellcheck disable=SC2034 # read by start_server
             SERVER_WRAP=("${go[@]}" "$VALGRIND_BIN" --tool=callgrind --trace-children=yes --smc-check=all-non-file
+                "${vg_extra[@]}"
                 --vgdb-prefix="$run.cg/vgdb" --callgrind-out-file="$run.cg/cg.%p" --log-file="$run.cg/valgrind.%p.log")
             boot ir
+            [ ${#vg_extra[@]} -eq 0 ] || echo "ir: valgrind with ${vg_extra[*]}" >>"$env_file"
             [ ${#go[@]} -eq 0 ] || echo "ir: frankenphp under callgrind with ${go[*]:1}" >>"$env_file"
             [ ${#PAM_START_ARGS[@]} -eq 0 ] || echo "ir: pam start under callgrind with ${PAM_START_ARGS[*]}" >>"$env_file"
             PAM_START_ARGS=()
