@@ -597,6 +597,7 @@ typedef struct ws_waiting_event {
 } ws_waiting_event;
 
 static void dispatch_now(const char *id, size_t id_length, int kind, const char *payload, size_t length);
+static void server_close(ws_conn *c, unsigned code, const char *reason);
 
 static void run_waiting_event(pamc_slot_waiter *waiter)
 {
@@ -639,6 +640,17 @@ static void dispatch_now(const char *socket_id, size_t id_length, int kind, cons
 {
     if (pamc_request_engine_failed()) {
         return; /* the engine is unusable (push-in/pam-team#361, #338): the drain closes the socket */
+    }
+    if (pamc_request_retiring()) {
+        /* PHP retired this worker: the state an unhandled exception left
+         * (a half-read protocol client) must not answer this event. The
+         * socket of the event is told to reconnect, to a sibling or to the
+         * replacement; a Disconnect (its session already ended) is dropped. */
+        ws_conn *c = id_length > 0 ? map_find(socket_id, id_length) : NULL;
+        if (c != NULL) {
+            server_close(c, 1012, "service restart");
+        }
+        return;
     }
     char id[sizeof ((ws_conn *) 0)->id];
     memcpy(id, socket_id, id_length);
@@ -779,8 +791,6 @@ static const char *validate_command(const jnode *command)
     }
     return NULL;
 }
-
-static void server_close(ws_conn *c, unsigned code, const char *reason);
 
 static void apply_command(const jnode *command)
 {

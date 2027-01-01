@@ -8,7 +8,10 @@
   runs no more PHP: the failed request keeps its 500, the requests it was
   still running are cancelled (their `finally` blocks run) and get 503 with
   `Retry-After`, and so does a new request on a connection it already has,
-  which closes after the response. The master starts its replacement at once;
+  which closes after the response. A WebSocket event that reaches the worker
+  then runs no PHP either: its socket is closed with 1012 (Service Restart),
+  so the client reconnects to a sibling, and the `disconnect` handlers of the
+  sessions it still holds do not run. The master starts its replacement at once;
   meanwhile the connections the worker accepts go to its siblings, and it
   drains once the replacement is ready. One warning names the exception
   class. An exception the application turns into a response (a framework's
