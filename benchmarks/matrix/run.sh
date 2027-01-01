@@ -5,7 +5,7 @@
 #
 #   benchmarks/matrix/run.sh <framework|all> <server|all>
 #
-# Servers: pam, frankenphp, fpm (nginx + PHP-FPM). See README.md for the
+# Servers: pam, frankenphp, fpm (nginx + PHP-FPM), swoole. See README.md for the
 # environment (binaries, CPUs, rounds) and the contract of an app.
 #
 # All the servers of a framework run at once, each on its own port, idle while
@@ -151,6 +151,7 @@ measure() {
     ' <<<"$out"
 }
 
+not_timed=()
 for framework in "${frameworks[@]}"; do
     app="$MATRIX/apps/$framework"
     note "$framework: installing (composer.lock)"
@@ -177,8 +178,12 @@ for framework in "${frameworks[@]}"; do
                 || echo "excluded $framework $server: did not start" >>"$env_file"
         fi
     done
-    [ ${#PIDS[@]} -gt 0 ] || { note "$framework: no server started"; continue; }
-    "$PHP_BIN" "$MATRIX/gate.php" "${runtimes[@]}" 2>>"$env_file" || {
+    if [ ${#PIDS[@]} -eq 0 ]; then
+        note "$framework: no server started"
+        not_timed+=("$framework")
+        continue
+    fi
+    "$PHP_BIN" "$MATRIX/gate.php" --ini="$MATRIX/conf/php.ini" "${runtimes[@]}" 2>>"$env_file" || {
         tail -n 20 "$env_file" | grep '^gate:' >&2
         die "$framework: the gate refused the run (OPcache/JIT settings differ)"
     }
@@ -228,3 +233,6 @@ done
 
 note "results: $csv"
 "$PHP_BIN" "$MATRIX/report.php" "$csv"
+if [ ${#not_timed[@]} -gt 0 ]; then
+    die "no server started for: ${not_timed[*]} (see $env_file)"
+fi

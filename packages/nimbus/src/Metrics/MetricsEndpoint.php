@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nimbus\Metrics;
 
 use Nimbus\App;
+use Nimbus\Http\RequestData;
 use Nimbus\RouteRegistrar;
 use Pam\Http\Request;
 use Pam\Http\Response;
@@ -28,6 +29,10 @@ final readonly class MetricsEndpoint
     {
         if ($token !== null && strlen($token) < 16) {
             throw new \InvalidArgumentException('The metrics token needs at least 16 characters.');
+        }
+        // A bearer token has no whitespace (RFC 6750 section 2.1), so such a token could never match.
+        if ($token !== null && preg_match('/\s/', $token) === 1) {
+            throw new \InvalidArgumentException('The metrics token cannot contain whitespace.');
         }
     }
 
@@ -57,8 +62,9 @@ final readonly class MetricsEndpoint
     private function allowed(Request $request): bool
     {
         if ($this->token !== null) {
-            $given = $request->getHeader('authorization') ?? '';
-            return str_starts_with($given, 'Bearer ') && hash_equals($this->token, substr($given, 7));
+            // The scheme is case-insensitive (RFC 9110 section 11.1).
+            $given = RequestData::bearerToken($request);
+            return $given !== null && hash_equals($this->token, $given);
         }
         foreach (['x-forwarded-for', 'forwarded', 'x-real-ip'] as $header) {
             if ($request->getHeader($header) !== null) {

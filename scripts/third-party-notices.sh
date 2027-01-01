@@ -20,8 +20,10 @@
 #                 Lines starting with # and empty lines are ignored.
 #   --used        one "KIND NAME" per line, KIND being src (a source tarball
 #                 file name), deb (a .deb file name: package_version_arch.deb),
-#                 a (a static archive), so (a shared library file name) or dir
-#                 (a vendored directory, relative to --repo).
+#                 a (a static archive), so (a shared library file name), dir
+#                 (a vendored directory, relative to --repo) or redist
+#                 (TARBALL:PATH, a php-src path of --php-redist the build
+#                 compiled; written by scripts/php-bundled-third-party.sh).
 #   --sources     where the src tarballs are (for src: texts)
 #   --docroot     a root whose usr/share/doc/PACKAGE/copyright holds a doc:
 #                 text; repeat it to search several roots in order
@@ -32,11 +34,16 @@
 #                 (a library unpacked outside dpkg) says so instead of failing
 #   --static-lgpl FILE  components (name, tab, reason) allowed to be linked
 #                 into the archive statically under an LGPL license
+#   --php-redist FILE  the blocks of PHP's README.REDIST.BINS and the php-src
+#                 paths each covers (default: c/tools/php-redist-blocks.tsv).
+#                 When --used has redist items, a README.REDIST.BINS text keeps
+#                 only the blocks of compiled paths and the blocks the file
+#                 does not list; without redist items it stays whole.
 #   --noassertion FILE  components (name, tab, reason) whose SPDX field is
 #                 NOASSERTION (no single SPDX id fits the package's mix of
 #                 licenses) and whose copyright file was reviewed: no copyleft
 #
-# License gate (card #566): PAM is Apache-2.0, so a component the archive
+# License gate: PAM is Apache-2.0, so a component the archive
 # ships (an a, so, src or dir item; a deb alone is only a build input) must
 # have an SPDX alternative without GPL or AGPL, unless a known exception
 # (GCC's runtime library exception) lifts it. Every SPDX term must be on the
@@ -56,6 +63,7 @@ unknown_version_ok=
 static_lgpl=
 noassertion=
 repo=$(cd "$(dirname "$0")/.." && pwd)
+php_redist=$repo/c/tools/php-redist-blocks.tsv
 while [ "$#" -gt 0 ]; do
     case $1 in
         --components) components=$2 ;;
@@ -67,6 +75,7 @@ while [ "$#" -gt 0 ]; do
         --repo) repo=$2 ;;
         --static-lgpl) static_lgpl=$2 ;;
         --noassertion) noassertion=$2 ;;
+        --php-redist) php_redist=$2 ;;
         --unknown-version-ok)
             unknown_version_ok=1
             shift
@@ -100,11 +109,16 @@ done < "$components"
 # Every used item belongs to exactly one component.
 # Indexed by component number: bash 3.2 (macOS) has no associative arrays.
 claimed=() shipped=() linked_in=() seen_version=() seen_kind=()
-unclaimed=()
+unclaimed=() redist=()
 while read -r kind item rest || [ -n "${kind:-}" ]; do
     case ${kind:-} in '' | '#'*) continue ;; esac
     [ -n "${item:-}" ] && [ -z "${rest:-}" ] || fail "$used: malformed line: $kind ${item:-} ${rest:-}"
-    case $kind in src | deb | a | so | dir) ;; *) fail "$used: unknown kind $kind" ;; esac
+    case $kind in src | deb | a | so | dir) ;; redist)
+        # Not a component of its own: it narrows the PHP component's text.
+        case $item in *.tar.*:?*) redist+=("${item#*:}") ;; *) fail "$used: malformed redist item $item (TARBALL:PATH)" ;; esac
+        continue
+        ;;
+    *) fail "$used: unknown kind $kind" ;; esac
     owner=
     for index in "${!names[@]}"; do
         for pattern in ${matches[$index]}; do
@@ -363,7 +377,57 @@ license_text() {
     esac
 }
 
-trap 'rm -f -- "$out.tmp" "$out.text" "$out.why"' EXIT
+# README.REDIST.BINS on stdin, without the blocks (index line and text) of
+# the php-src code the build did not compile ($out.redist: one compiled path
+# per line). A block is a line "N. TITLE" of the index, then, in the text,
+# the line "N. TITLE" (or the start of TITLE, as "19. xxHash") that begins
+# it, in index order; numbered lists inside a block never match an index
+# title. A title --php-redist does not list stays.
+filter_redist() {
+    awk -F '\t' -v table="$php_redist" -v compiled="$out.redist" '
+        BEGIN {
+            while ((getline line < compiled) > 0) built[line] = 1
+            close(compiled)
+            while ((getline line < table) > 0) {
+                if (line == "" || substr(line, 1, 1) == "#") continue
+                tab = index(line, "\t")
+                if (tab == 0) continue
+                title = substr(line, 1, tab - 1)
+                known[title] = 1
+                n = split(substr(line, tab + 1), paths, " ")
+                for (i = 1; i <= n; i++) if (paths[i] in built) wanted[title] = 1
+            }
+            close(table)
+            index_part = 1
+            current = -1
+        }
+        function numbered(text) {
+            if (match(text, /^ ?[0-9]+\. /) == 0) return -1
+            heading = substr(text, RLENGTH + 1)
+            return substr(text, 1, RLENGTH - 2) + 0
+        }
+        index_part {
+            if ($0 == "") { index_part = 0; print; next }
+            number = numbered($0)
+            if (number < 0) { print; next }
+            titles[number] = heading
+            keep[number] = !(heading in known) || (heading in wanted)
+            if (keep[number]) print
+            next
+        }
+        {
+            number = numbered($0)
+            if (number > current && (number in titles) && heading != "" && index(titles[number], heading) == 1) current = number
+            if (current < 0 || keep[current]) print
+        }
+    '
+}
+
+trap 'rm -f -- "$out.tmp" "$out.text" "$out.why" "$out.redist"' EXIT
+if [ "${#redist[@]}" -gt 0 ]; then
+    [ -f "$php_redist" ] || fail "no README.REDIST.BINS block list at $php_redist"
+    printf '%s\n' "${redist[@]}" > "$out.redist"
+fi
 rule=$(printf '%.0s=' {1..78})
 {
     cat <<'HEADER'
@@ -433,7 +497,12 @@ HEADER
                 done
                 ;;
             esac
-            cat "$out.text"
+            case $found in
+                *README.REDIST.BINS | *README.REDIST.BINS@*)
+                    if [ "${#redist[@]}" -gt 0 ]; then filter_redist < "$out.text"; else cat "$out.text"; fi
+                    ;;
+                *) cat "$out.text" ;;
+            esac
             printf '\n'
         done
     done

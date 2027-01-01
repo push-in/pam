@@ -1,0 +1,19 @@
+# The reference servers of benchmarks/core: one binary each, built from the
+# pinned Cargo.lock (`cargo build --release --locked`). Benchmark code only:
+# nothing here is part of the pam binary or its runtime.
+[workspace]
+resolver = "2"
+members = ["axum", "actix", "may-minihttp"]
+
+[workspace.package]
+edition = "2021"
+publish = false
+license = "MIT"
+
+# the profile the TechEmpower Rust entries use; no target-cpu=native, as the
+# pam release is built for generic x86-64 too
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

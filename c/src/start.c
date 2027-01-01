@@ -70,6 +70,7 @@ typedef struct start_options {
     const char *admin_address;
     const char *state_file;
     const char *ingress_address;
+    const char *listen_address; /* --listen: PAM_HOST and PAM_PORT of the workers */
     unsigned pool_count;
     bool isolate_extensions;
     const char **extensions;
@@ -303,6 +304,30 @@ static bool admin_token_present(void)
     return pamc_admin_token_load(&present, option_error, sizeof option_error) && present;
 }
 
+/* --listen IP:port: the address of a server that listens without a port
+ * (pam_handle_requests(), Server::listen()), as PAM_HOST and PAM_PORT. */
+static bool export_listen_address(const char *address)
+{
+    char host[INET6_ADDRSTRLEN + 2];
+    const char *colon = strrchr(address, ':');
+    const char *start = address;
+    size_t length = (size_t) (colon - address);
+    if (address[0] == '[') {
+        start = address + 1;
+        length = (size_t) (strchr(address, ']') - start);
+    }
+    if (length >= sizeof host) {
+        return false;
+    }
+    memcpy(host, start, length);
+    host[length] = '\0';
+    const char *port = colon + 1;
+    while (*port == '0' && port[1] != '\0') {
+        port++;
+    }
+    return setenv("PAM_HOST", host, 1) == 0 && setenv("PAM_PORT", port, 1) == 0;
+}
+
 /* StartOptions::parse. `arguments` are the argv entries after `start`. */
 static bool parse_options(int argc, char **argv, start_options *options, const char **script_argument)
 {
@@ -379,6 +404,16 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
                 return option_fail("--state-file requires a path");
             }
             options->state_file = value;
+        } else if (strcmp(text, "--listen") == 0) {
+            index++;
+            bool loopback;
+            if (!parse_address(value, text, &loopback)) {
+                return false;
+            }
+            if (strtoul(strrchr(value, ':') + 1, NULL, 10) == 0) {
+                return option_fail("--listen requires a port between 1 and 65535");
+            }
+            options->listen_address = value;
         } else if (strcmp(text, "--ingress-address") == 0) {
             index++;
             bool loopback;
@@ -460,6 +495,12 @@ static bool parse_options(int argc, char **argv, start_options *options, const c
     char worker_count[16];
     snprintf(worker_count, sizeof worker_count, "%u", options->workers);
     setenv("PAM_WORKER_COUNT", worker_count, 1);
+    /* A worker of pam start: what a framework runtime checks before it hands
+     * its front controller to pam_handle_requests() (FRANKENPHP_WORKER). */
+    setenv("PAM_WORKER", "1", 1);
+    if (options->listen_address != NULL && !export_listen_address(options->listen_address)) {
+        return option_fail("out of memory");
+    }
     qsort(options->extensions, options->extension_count, sizeof(char *), compare_strings);
     unsigned unique = 0;
     for (unsigned i = 0; i < options->extension_count; i++) {
@@ -682,12 +723,13 @@ static bool reload_requested;
 static char fatal_error[512];
 /* The application failed while booting: PAM-E004 points to its own error. */
 static bool application_boot_failed;
-/* A worker exited with status 0 before readiness and the script is a
- * symfony/runtime front controller, which returns without serving (#1117). */
+/* A worker exited with status 0 before readiness and the project uses
+ * symfony/runtime: its runtime ran a runner that does not listen, such as
+ * SymfonyRuntime's HttpKernelRunner, which handles the CLI request and exits. */
 static bool autoload_runtime_returned;
 #define AUTOLOAD_RUNTIME_REMEDIATION                                                                                   \
-    "serve the application with pushinbr/pam-symfony-runtime (docs/compatibility.md, Symfony); a symfony/runtime "     \
-    "front controller returns without serving under pam start"
+    "serve the application with pushinbr/pam-symfony-runtime (docs/compatibility.md, Symfony): the runtime of the "   \
+    "front controller has to listen in the PAM worker"
 
 static struct {
     bool enabled;
@@ -1685,18 +1727,7 @@ static bool spawn_direct(worker *w, const pamc_worker_spec *spec, char *error, s
  * all recycle at the same moment (staggered_max_requests). */
 static uint64_t staggered_max_requests(unsigned id)
 {
-    if (opts.workers <= 1) {
-        return opts.max_requests;
-    }
-    uint64_t spread = opts.max_requests / 4;
-    uint64_t position = (uint64_t) ((id - 1) % opts.workers);
-    uint64_t product;
-    if (__builtin_mul_overflow(spread, position, &product)) {
-        product = UINT64_MAX;
-    }
-    uint64_t offset = product / (uint64_t) (opts.workers - 1);
-    uint64_t limit = opts.max_requests > offset ? opts.max_requests - offset : 0;
-    return limit > 0 ? limit : 1;
+    return pamc_cluster_stagger_requests(opts.max_requests, id, opts.workers);
 }
 
 static zygote **zygote_slot_for(uint64_t for_generation)
@@ -1940,9 +1971,8 @@ static bool wait_generation_ready(char *error, size_t size)
                 snprintf(error, size, "worker %u generation %llu exited before readiness with %s%s", w->id,
                          (unsigned long long) w->generation, status,
                          php_failed         ? "; the application failed while booting, see the error above"
-                         : runtime_returned ? "; the project has vendor/autoload_runtime.php: a symfony/runtime front "
-                                              "controller returns without serving when the Composer autoloader is "
-                                              "already loaded"
+                         : runtime_returned ? "; the project has vendor/autoload_runtime.php: the symfony/runtime "
+                                              "runner of the front controller returned without listening"
                                             : "");
                 application_boot_failed = application_boot_failed || php_failed;
                 autoload_runtime_returned = autoload_runtime_returned || runtime_returned;
@@ -2043,8 +2073,7 @@ static bool warming_for(pid_t pid)
  * only once its control plane record says Ready (the worker publishes it about
  * 10 ms after it reports ready on its channel). Promoting it earlier retired the
  * old worker before the new one was counted, and a snapshot taken in between
- * listed neither: /ready answered 503 until the next 100 ms publish
- * (pam-team#299). A replacement whose record never comes takes over after
+ * listed neither: /ready answered 503 until the next 100 ms publish. A replacement whose record never comes takes over after
  * REPLACEMENT_RECORD_WAIT_MS, as before. */
 #define REPLACEMENT_RECORD_WAIT_MS 1000u
 
@@ -2705,8 +2734,8 @@ int pamc_start_main(int argc, char **argv)
     /* PAM_COMPOSER_MODE gives CLI identity to Composer and to what its
      * scripts run with PHP_BINARY (`@php x.php` is this binary as PHP).
      * A server started from a Composer script serves HTTP: drop the marker
-     * before any worker boots, so the workers report the embed SAPI and the
-     * processes they start do not inherit it (#974). */
+     * before any worker boots, so the workers report the pam SAPI
+     * and the processes they start do not inherit it. */
     unsetenv("PAM_COMPOSER_MODE");
     const char *script_argument;
     if (!parse_options(argc, argv, &opts, &script_argument)) {

@@ -24,13 +24,34 @@ app_env() {
     return 0
 }
 
+# the php.ini of a server that runs the PHP CLI (Swoole), written to <run dir>:
+# conf/php.ini, OPcache on in the CLI as in any long-running PHP server, and the
+# shared extensions of $PHP_CLI_EXTENSIONS. It reaches PHP through PHPRC (with
+# no scan directory), not -c, so that the processes the server starts with its
+# own PHP_BINARY (Octane's swoole-server) read it too.
+php_cli_ini() {
+    local ext
+    {
+        cat "$MATRIX/conf/php.ini"
+        echo "opcache.enable_cli=1"
+        for ext in $PHP_CLI_EXTENSIONS; do echo "extension=$ext"; done
+    } >"$1/php.ini"
+}
+
 server_binary() {
     case $1 in
         pam) echo "$PAM_BIN" ;;
         frankenphp) echo "$FRANKENPHP_BIN" ;;
         fpm) echo "$PHP_FPM_BIN" ;;
+        swoole) echo "$SWOOLE_PHP_BIN" ;;
         *) return 1 ;;
     esac
+}
+
+swoole_version() {
+    local ext options=()
+    for ext in $PHP_CLI_EXTENSIONS; do options+=(-d "extension=$ext"); done
+    "$SWOOLE_PHP_BIN" -n "${options[@]}" -r 'echo phpversion("swoole");' 2>&1
 }
 
 server_version() {
@@ -38,6 +59,7 @@ server_version() {
         pam) "$PAM_BIN" --version 2>&1 | head -1 ;;
         frankenphp) "$FRANKENPHP_BIN" version 2>&1 | head -1 ;;
         fpm) echo "$("$PHP_FPM_BIN" -v 2>&1 | head -1); $("$NGINX_BIN" -v 2>&1 | head -1)" ;;
+        swoole) echo "Swoole $(swoole_version); $("$SWOOLE_PHP_BIN" -v 2>&1 | head -1)" ;;
     esac
 }
 
@@ -73,6 +95,13 @@ start_server() {
                 BENCH_DSN=$1 taskset -c "$2" "$3" --nodaemonize --fpm-config "$4/php-fpm.conf" -c "$5/conf/php.ini" "${@:8}" &
                 taskset -c "$2" "$6" -c "$4/nginx.conf" -p "$4" &
                 wait' _ "$BENCH_DSN" "$SERVER_CPUS" "$PHP_FPM_BIN" "$run" "$MATRIX" "$NGINX_BIN" _ "${extensions[@]}" >"$run/server.log" 2>&1
+            ;;
+        swoole)
+            [ -f "$app/swoole.php" ] || return 2
+            php_cli_ini "$run"
+            spawn env -C "$app" "${app_vars[@]}" PHPRC="$run" PHP_INI_SCAN_DIR= \
+                BENCH_DSN="$BENCH_DSN" BENCH_PORT="$port" BENCH_WORKERS="$WORKERS" \
+                taskset -c "$SERVER_CPUS" "$SWOOLE_PHP_BIN" swoole.php >"$run/server.log" 2>&1
             ;;
         *)
             return 1

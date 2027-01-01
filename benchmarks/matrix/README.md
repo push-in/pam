@@ -7,10 +7,12 @@ routes, the same PHP settings and the same database:
 benchmarks/matrix/run.sh <framework|all> <server|all>
 ```
 
-Servers: `pam` (`pam start`), `frankenphp` (worker mode) and `fpm` (nginx +
-PHP-FPM). Apps:
+Servers: `pam` (`pam start`), `frankenphp` (worker mode), `fpm` (nginx +
+PHP-FPM) and `swoole` (`Swoole\Http\Server`). Apps:
 
-- `slim`: Slim 4 through PSR-7/PSR-15, on every server;
+- `slim`: Slim 4 through PSR-7/PSR-15, on every server (on Swoole through a
+  PSR-15 bridge, see [Swoole](#swoole));
+- `laravel` also runs on Swoole, through Octane;
 - `nimbus`: the `pam init --template api` app. Nimbus runs on the PAM runtime
   only, so it has no entry for the other servers and they are skipped;
 - `symfony`, `laravel`, `leaf` and `codeigniter`: each framework's own app in
@@ -50,8 +52,11 @@ per measurement) and `results/<stamp>.env` (binaries and their versions, the
    `opcache.validate_timestamps` or the effective OPcache/JIT state differ
    (`gate.php`). `pam start` workers run with the JIT on (`tracing`, 128M) and
    no timestamp checks. `conf/php.ini` (PHP-FPM) and the `php_ini` block of
-   `conf/Caddyfile` (FrankenPHP) give the other servers the same values. A
-   different PHP version does not refuse: the report prints each server's.
+   `conf/Caddyfile` (FrankenPHP) give the other servers the same values. The
+   reference is the `pam` worker; in a run without `pam` (one server alone,
+   such as `run.sh slim swoole`) it is the values of `conf/php.ini`, so a
+   server run on its own is held to the same settings. A different PHP version
+   does not refuse: the report prints each server's.
 4. **Answers:** every route is requested once on every server and checked
    (`check.php`, the TechEmpower rules for each test). A server that answers
    wrong stops the run before anything is timed, and servers of one framework
@@ -98,8 +103,9 @@ back as a browser does (Laravel sets its CSRF cookie before the session one). `R
 | Variable | Default | |
 | --- | --- | --- |
 | `PAM_BIN` | `pam` | |
-| `FRANKENPHP_BIN`, `PHP_FPM_BIN`, `NGINX_BIN` | unset | unset = server skipped |
+| `FRANKENPHP_BIN`, `PHP_FPM_BIN`, `NGINX_BIN`, `SWOOLE_PHP_BIN` | unset | unset = server skipped |
 | `PHP_FPM_EXTENSIONS` | unset | shared extensions PHP-FPM loads (`-d extension=`) |
+| `PHP_CLI_EXTENSIONS` | `$PHP_FPM_EXTENSIONS` | shared extensions the Swoole server's PHP CLI loads |
 | `PG_BIN`, `PG_LIBRARY_PATH` | unset | PostgreSQL's `bin/`, and its libraries when they are not the system's |
 | `WRK_BIN`, `PHP_BIN`, `COMPOSER_BIN` | `wrk`, `$PAM_BIN`, `pam composer` | |
 | `WORKERS` | 4 | the same on every server |
@@ -133,7 +139,9 @@ benchmark or build runs at the same time.
   - `worker.php`: the FrankenPHP worker script (`conf/Caddyfile` sends every
     request to it);
   - `public/index.php`: the front controller nginx sends every request to
-    under PHP-FPM.
+    under PHP-FPM;
+  - `swoole.php`: the Swoole server script, listening on `BENCH_PORT` with
+    `BENCH_WORKERS` workers.
 - The seven routes above, plus `GET /_runtime` with `PamBench\Bench::runtime()`.
   The gate reads it.
 
@@ -143,6 +151,44 @@ that apps differ only in how their framework routes a request and builds a
 response. A framework's own template engine or session may replace
 `Bench::fortunesHtml()` or `Bench::visit()`, as long as `check.php` accepts the
 answer.
+
+## Swoole
+
+The `swoole` server runs the app's `swoole.php` on the PHP CLI `SWOOLE_PHP_BIN`
+with a php.ini of `conf/php.ini`, `opcache.enable_cli=1` (any long-running PHP
+server needs it; without it the gate refuses the run, as it should) and the
+`extension=` lines of `PHP_CLI_EXTENSIONS`. That php.ini comes through `PHPRC`,
+with no scan directory, so the PHP processes the server itself starts read it
+too.
+
+```bash
+export SWOOLE_PHP_BIN=/path/to/bin/php PHP_CLI_EXTENSIONS="pdo pdo_pgsql intl openssl swoole"
+benchmarks/matrix/run.sh slim swoole
+benchmarks/matrix/run.sh laravel swoole
+```
+
+- Swoole 6.3.3 from PECL, built as a shared extension of the same PHP as
+  PHP-FPM, so both run the same PHP version.
+- `slim`: `Swoole\Http\Server` in its default mode (`SWOOLE_BASE` since
+  Swoole 5) with `worker_num` = `WORKERS`; each worker builds the app once in
+  `workerStart`, as the other worker-mode servers do. `laravel`: whatever
+  Octane configures (its defaults: `SWOOLE_PROCESS`, `reactor_num` and
+  `worker_num` = `WORKERS`).
+- No coroutine hooks: PDO blocks the worker, as it does on every other server
+  of the matrix.
+- OpenSwoole (a 2021 fork of Swoole 4) is not in the matrix: Swoole 6 builds on
+  PHP 8.5 and is the more used of the two (Hyperf is built on it; Octane and
+  `runtime/swoole` support both).
+- `slim` runs on Swoole through a PSR-15 bridge, `laravel` through Octane's
+  own Swoole server ([its README](apps/laravel/README.md)). A framework app
+  gets a Swoole entry only through the framework's own Swoole integration
+  (Octane, `runtime/swoole`), never a hand-written bridge. Leaf and
+  CodeIgniter have none, Symfony's (`runtime/swoole`) is not in the matrix
+  yet, and Nimbus runs on PAM only.
+- `PHP_CLI_EXTENSIONS` must name `swoole.so` (a path, when it is not in the
+  extension directory) and every extension the app needs (`intl` and
+  `openssl` for Laravel), since the server's own child processes start from
+  `PHP_BINARY` with only that php.ini.
 
 ## Tests
 
@@ -164,8 +210,17 @@ advisory in any app's lock (2026-12-30).
 | `slim/psr7` | 1.9.0 (2026-12-19) | MIT | Slim's own PSR-7 implementation for FrankenPHP and PHP-FPM; no advisory |
 | `nikic/fast-route` | 1.4.0 | BSD-3-Clause | Slim's router |
 
+| `chubbyphp/chubbyphp-swoole-request-handler` | 1.6.8 (2026-10-23) | MIT | Swoole request to PSR-7 and back, for `swoole.php`; maintained by chubbyphp (31 stars, ~570 downloads/month), the maintained PSR-15 bridge for Swoole 6 (Swoole ships none, and OpenSwoole's `openswoole/core` needs ext-openswoole); no advisory |
+| `dflydev/fig-cookies` | v3.2.0 (2025-09-03) | MIT | dependency of the Swoole bridge (225 stars, ~264k downloads/month); no advisory |
+
 On PAM, the Slim app gets its PSR-7 objects from `pushinbr/pam-http-psr`, as
-the PSR frameworks recipe on pamphp.com shows.
+the PSR frameworks recipe on pamphp.com shows. `composer.json` declares
+`ext-swoole` in `config.platform`, so the one lock installs on every server and
+Composer's platform check does not ask PAM, FrankenPHP or PHP-FPM for it.
+
+Swoole itself (PECL `swoole` 6.3.3, 2026-12-25, Apache-2.0, the Swoole team;
+no open advisory for 6.3.3) is a PHP extension of the benchmark machine, not a
+package of any app.
 
 The framework apps, each the framework's own skeleton and the adapter PAM
 publishes for it:

@@ -1,0 +1,24 @@
+# Caddy on its own (the caddy server of run.sh): /plaintext is a `respond`,
+# /static/ the files of {$CORE_ROOT}/static with file_server. CORE_TLS_CONF is
+# conf/caddy-https.conf with SCHEME=https and conf/caddy-http.conf with http.
+# default_sni because the clients connect by IP, without SNI: without it Caddy
+# picks no policy and ignores `curves`.
+{
+	admin off
+	auto_https off
+	skip_install_trust
+	persist_config off
+	default_sni 127.0.0.1
+	log default {
+		output discard
+	}
+}
+
+{$CORE_SITE} {
+	import {$CORE_TLS_CONF}
+	respond /plaintext "Hello, World!" 200
+	handle /static/* {
+		root * {$CORE_ROOT}
+		file_server
+	}
+}

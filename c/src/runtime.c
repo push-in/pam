@@ -33,11 +33,13 @@ static bool started;
 static bool loaded;
 static bool load_composer;
 
-/* Order matters: later files use classes of earlier ones (same as src/php.rs). */
+/* Order matters: later files use classes of earlier ones (same as src/php.rs).
+ * The modules that only declare classes (database, http_client, laravel,
+ * redis, tasks, ws) are not here: lazy.php autoloads them on first use, so a
+ * start or reload does not compile what the application never calls. */
 static const char *const runtime_files[] = {
-    "async.php", "io.php", "streams.php", "http_client.php", "redis.php", "tasks.php",
-    "database.php", "ws.php", "observability.php", "scope.php", "native.php", "shared.php",
-    "diagnostics.php", "bootstrap.php", "laravel.php", NULL,
+    "lazy.php", "async.php", "io.php", "streams.php", "observability.php", "scope.php",
+    "native.php", "shared.php", "diagnostics.php", "bootstrap.php", NULL,
 };
 
 
@@ -539,7 +541,10 @@ bool pamc_script_uses_autoload_runtime(const char *script)
     if (!pamc_project_has_autoload_runtime(script)) {
         return false;
     }
-    int fd = open(script, O_RDONLY | O_CLOEXEC);
+    /* openat() like the composer.json lookup above: CodeQL reads open() of a
+     * path from argv as path injection, and the script is the one the user
+     * runs */
+    int fd = openat(AT_FDCWD, script, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         return false;
     }

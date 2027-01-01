@@ -4,6 +4,12 @@
  * Memory rules:
  *  - connections and 16 KiB read buffers are pooled; a connection goes back
  *    to the pool only after the current event batch (pamc_release_later);
+ *  - a keep-alive connection holds a read buffer and a request_scratch (the
+ *    head being written, the header views, the output queue) only while it
+ *    has a request to read or answer: once it waits for the next one with
+ *    nothing unread or unwritten, both go back to their pools (or to malloc
+ *    past the pool sizes), and the next read takes them again. 10k idle
+ *    keep-alives then cost 10k small connection structs;
  *  - while PHP holds a request, its method/target/headers/body point into the
  *    read buffer, so the buffer is never moved, compacted or grown until the
  *    request ends; reading pauses when it is full (TCP backpressure);
@@ -29,6 +35,10 @@
 #include "upload.h"
 
 #define READ_BUFFER_SIZE (16 * 1024)
+/* free read buffers (and request scratches) kept for reuse: enough for the
+ * requests in flight of a busy worker; past it they are freed
+ * (pamc_http1_take_freed_bytes) */
+#define READ_BUFFER_POOL 128
 #define MAX_REQUEST_HEADERS 256
 #define OUT_SLOTS 24
 #define KEEP_ALIVE_IDLE_MS 75000 /* a connection that never sent a request */
@@ -37,6 +47,19 @@
 #define HYPER_MAX_HEADERS 100
 #define HYPER_MAX_URI 65534
 #define HYPER_MAX_HEAD (8192 + 4096 * 100)
+
+/* What a connection needs only while it reads or answers a request (13 KiB):
+ * taken from a pool when a request starts, given back with the read buffer
+ * when the connection goes idle (memory rules above). */
+typedef struct request_scratch {
+    char head[4096];
+    struct iovec out[OUT_SLOTS];
+    char *owned[OUT_SLOTS];
+    char chunk_prefix[24];
+    pamc_header_view headers[MAX_REQUEST_HEADERS];
+    pamc_request_input input; /* views of the active request (valid until it ends) */
+    struct request_scratch *next_free;
+} request_scratch;
 
 typedef struct connection {
     pamc_watch watch;
@@ -47,20 +70,15 @@ typedef struct connection {
     const char *scheme;
     char *in;
     size_t in_capacity, in_length, in_offset;
-    /* output queue */
-    char head[4096];
-    struct iovec out[OUT_SLOTS];
+    request_scratch *s; /* NULL while idle */
+    /* output queue (in s) */
     int out_count;
-    char *owned[OUT_SLOTS];
     int owned_count;
-    char chunk_prefix[24];
     /* current request */
     pamc_request *active;
     size_t active_consumed;   /* bytes of `in` the active request occupies */
-    pamc_header_view headers[MAX_REQUEST_HEADERS];
     char *body_copy;          /* decoded chunked body, when chunked */
     pamc_upload *upload;      /* multipart body being streamed to disk (upload.c) */
-    pamc_request_input input; /* views of the active request (valid until it ends) */
     uint64_t started_us;
     bool keep_alive;
     bool head_only;
@@ -95,6 +113,9 @@ static connection *free_connections;
 static size_t free_connection_count;
 static char **free_buffers;
 static size_t free_buffer_count, free_buffer_capacity;
+static size_t freed_buffer_bytes; /* buffers and scratches freed past their pools since the last take */
+static request_scratch *free_scratches;
+static size_t free_scratch_count;
 static size_t open_connections;
 static bool draining;
 static char date_line[64];
@@ -139,8 +160,9 @@ static void buffer_give(char *buffer, size_t capacity)
     if (buffer == NULL) {
         return;
     }
-    if (capacity != READ_BUFFER_SIZE || free_buffer_count >= 1024) {
+    if (capacity != READ_BUFFER_SIZE || free_buffer_count >= READ_BUFFER_POOL) {
         free(buffer);
+        freed_buffer_bytes += capacity;
         return;
     }
     if (free_buffer_count == free_buffer_capacity) {
@@ -156,9 +178,49 @@ static void buffer_give(char *buffer, size_t capacity)
     free_buffers[free_buffer_count++] = buffer;
 }
 
+static bool scratch_attach(connection *c)
+{
+    if (c->s != NULL) {
+        return true;
+    }
+    request_scratch *s = free_scratches;
+    if (s != NULL) {
+        free_scratches = s->next_free;
+        free_scratch_count--;
+    } else {
+        s = malloc(sizeof *s);
+        if (s == NULL) {
+            return false;
+        }
+    }
+    c->s = s;
+    return true;
+}
+
+/* Only with nothing queued: the output queue and the request's views live in it. */
+static void scratch_detach(connection *c)
+{
+    request_scratch *s = c->s;
+    if (s == NULL) {
+        return;
+    }
+    c->s = NULL;
+    if (free_scratch_count >= READ_BUFFER_POOL) {
+        free(s);
+        freed_buffer_bytes += sizeof *s;
+        return;
+    }
+    s->next_free = free_scratches;
+    free_scratches = s;
+    free_scratch_count++;
+}
+
 static void release_connection(void *data)
 {
     connection *c = data;
+    /* with the connection, not at the close: a later event of the batch, or
+     * the request being abandoned, may still read the views in it */
+    scratch_detach(c);
     if (free_connection_count >= 1024) {
         free(c);
         return;
@@ -182,11 +244,24 @@ void pamc_http1_release_pools(void)
     free(free_buffers);
     free_buffers = NULL;
     free_buffer_capacity = 0;
+    while (free_scratches != NULL) {
+        request_scratch *next = free_scratches->next_free;
+        free(free_scratches);
+        free_scratches = next;
+    }
+    free_scratch_count = 0;
 }
 
 size_t pamc_http1_connections(void)
 {
     return open_connections;
+}
+
+size_t pamc_http1_take_freed_bytes(void)
+{
+    size_t freed = freed_buffer_bytes;
+    freed_buffer_bytes = 0;
+    return freed;
 }
 
 void pamc_http1_configure(const pamc_server_config *config)
@@ -320,10 +395,10 @@ static bool queue(connection *c, void *base, size_t length, char *owned)
         return false;
     }
     if (length > 0) {
-        c->out[c->out_count++] = (struct iovec) {base, length};
+        c->s->out[c->out_count++] = (struct iovec) {base, length};
     }
     if (owned != NULL) {
-        c->owned[c->owned_count++] = owned;
+        c->s->owned[c->owned_count++] = owned;
     }
     return true;
 }
@@ -342,7 +417,7 @@ static bool queue_head(connection *c, head_builder *b)
 static void release_output(connection *c)
 {
     for (int i = 0; i < c->owned_count; i++) {
-        free(c->owned[i]);
+        free(c->s->owned[i]);
     }
     c->owned_count = 0;
     c->out_count = 0;
@@ -350,7 +425,7 @@ static void release_output(connection *c)
 
 static void simple_response(connection *c, int status, const char *message, bool close_connection)
 {
-    head_builder b = {.data = c->head, .capacity = sizeof c->head};
+    head_builder b = {.data = c->s->head, .capacity = sizeof c->s->head};
     char line[160];
     size_t body_length = strlen(message) + 1;
     int n = snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: %zu\r\n",
@@ -375,7 +450,7 @@ static void simple_response(connection *c, int status, const char *message, bool
  * on_error): no body, and the connection closes. */
 static void protocol_error(connection *c, int status)
 {
-    head_builder b = {.data = c->head, .capacity = sizeof c->head};
+    head_builder b = {.data = c->s->head, .capacity = sizeof c->s->head};
     char line[160];
     int n = snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\nconnection: close\r\ncontent-length: 0\r\n", status,
                      reason_phrase(status));
@@ -406,12 +481,12 @@ static void reset_read_state(connection *c)
 static void set_input(connection *c, const char *method, size_t method_length, const char *target, size_t target_length,
                       size_t header_count, int minor)
 {
-    c->input = (pamc_request_input) {
+    c->s->input = (pamc_request_input) {
         .method = method,
         .method_length = method_length,
         .target = target,
         .target_length = target_length,
-        .headers = c->headers,
+        .headers = c->s->headers,
         .header_count = header_count,
         .protocol_version = minor == 0 ? "1.0" : "1.1",
         .scheme = c->scheme,
@@ -436,9 +511,9 @@ static void answer_error(connection *c, int status, const char *message, unsigne
         protocol_error(c, 503);
         return;
     }
-    c->input.answer_flags |= flags;
-    if (c->input.request_id[0] == '\0') {
-        pamc_request_identify(&c->input);
+    c->s->input.answer_flags |= flags;
+    if (c->s->input.request_id[0] == '\0') {
+        pamc_request_identify(&c->s->input);
     }
     pamc_header_view headers[2];
     size_t count = 0;
@@ -471,6 +546,24 @@ static void request_ended(connection *c)
     c->upload = NULL;
 }
 
+/* A connection waiting for its next request with nothing unread or unwritten
+ * gives its read buffer and its scratch back (memory rules above); the next
+ * read takes a buffer, the next parse a scratch. */
+static void release_idle_input(connection *c)
+{
+    if (c->in == NULL || c->closed || c->parsing || c->active != NULL || c->upload != NULL || c->out_count > 0
+        || c->read_paused || c->in_length != c->in_offset) {
+        return;
+    }
+    scratch_detach(c);
+    buffer_give(c->in, c->in_capacity);
+    c->in = NULL;
+    c->in_capacity = 0;
+    c->in_length = 0;
+    c->in_offset = 0;
+    c->head_scanned = 0;
+}
+
 /* After a response finished asynchronously, continue with the next request. */
 static void continue_connection(connection *c)
 {
@@ -483,6 +576,7 @@ static void continue_connection(connection *c)
             connection_readable(c);
         } else {
             connection_try_parse(c);
+            release_idle_input(c);
         }
     }
 }
@@ -528,9 +622,9 @@ static void responder_respond(void *transport, const pamc_response_head *head, c
     bool keep_alive = c->keep_alive && !draining;
     bool head_only = c->head_only;
     uint64_t duration_us = monotonic_us() - c->started_us;
-    pamc_hook_after_response(&c->input, head, parts, part_count, body_length, duration_us);
-    head = pamc_hook_response_head(&c->input, head, false, duration_us);
-    head_builder b = {.data = c->head, .capacity = sizeof c->head};
+    pamc_hook_after_response(&c->s->input, head, parts, part_count, body_length, duration_us);
+    head = pamc_hook_response_head(&c->s->input, head, false, duration_us);
+    head_builder b = {.data = c->s->head, .capacity = sizeof c->s->head};
     append_status_line(&b, c->minor, head->status);
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
@@ -618,8 +712,8 @@ static bool responder_stream_start(void *transport, const pamc_response_head *he
 {
     connection *c = transport;
     bool keep_alive = c->keep_alive && !draining;
-    head = pamc_hook_response_head(&c->input, head, true, monotonic_us() - c->started_us);
-    head_builder b = {.data = c->head, .capacity = sizeof c->head};
+    head = pamc_hook_response_head(&c->s->input, head, true, monotonic_us() - c->started_us);
+    head_builder b = {.data = c->s->head, .capacity = sizeof c->s->head};
     append_status_line(&b, c->minor, head->status);
     for (size_t i = 0; i < head->header_count; i++) {
         const pamc_header_view *h = &head->headers[i];
@@ -662,8 +756,8 @@ static bool responder_stream_data(void *transport, char *owned, size_t length)
             free(owned); /* the transport owns the chunk even when it refuses it */
             return false;
         }
-        int n = snprintf(c->chunk_prefix, sizeof c->chunk_prefix, "%zx\r\n", length);
-        if (!queue(c, c->chunk_prefix, (size_t) n, NULL) || !queue(c, owned, length, owned) || !queue(c, "\r\n", 2, NULL)) {
+        int n = snprintf(c->s->chunk_prefix, sizeof c->s->chunk_prefix, "%zx\r\n", length);
+        if (!queue(c, c->s->chunk_prefix, (size_t) n, NULL) || !queue(c, owned, length, owned) || !queue(c, "\r\n", 2, NULL)) {
             return false;
         }
     } else if (!queue(c, owned, length, owned)) {
@@ -696,7 +790,7 @@ static void responder_fail(void *transport, int status, const char *message)
     bool streamed = c->streaming;
     if (status == 0 || streamed) {
         if (status != 0) {
-            pamc_hook_response_failed(&c->input, status, monotonic_us() - c->started_us);
+            pamc_hook_response_failed(&c->s->input, status, monotonic_us() - c->started_us);
         }
         request_ended(c);
         connection_close(c); /* the head is out: the only honest end is an abort */
@@ -706,12 +800,20 @@ static void responder_fail(void *transport, int status, const char *message)
     answer_error(c, status, message, 0);
 }
 
+static pamc_upload *responder_take_upload(void *transport)
+{
+    connection *c = transport;
+    pamc_upload *upload = c->upload;
+    c->upload = NULL;
+    return upload;
+}
+
 static int responder_watchdog_socket(void *transport, int *http_minor)
 {
     connection *c = transport;
     /* a 504 only fits a plain connection with nothing of a response out */
     bool clean = c->io == &plain_io && !c->streaming && c->out_count == 0;
-    *http_minor = clean ? (c->input.protocol_version != NULL && strcmp(c->input.protocol_version, "1.0") == 0 ? 0 : 1) : -1;
+    *http_minor = clean ? (c->s->input.protocol_version != NULL && strcmp(c->s->input.protocol_version, "1.0") == 0 ? 0 : 1) : -1;
     return c->fd;
 }
 
@@ -722,6 +824,7 @@ static const pamc_responder responder = {
     .stream_end = responder_stream_end,
     .fail = responder_fail,
     .watchdog_socket = responder_watchdog_socket,
+    .take_upload = responder_take_upload,
 };
 
 /* ---- writing ---- */
@@ -745,7 +848,7 @@ static bool connection_flush(connection *c)
         return false;
     }
     while (c->out_count > 0) {
-        ssize_t written = c->io->writev(c->io_ctx, c->fd, c->out, c->out_count > 64 ? 64 : c->out_count);
+        ssize_t written = c->io->writev(c->io_ctx, c->fd, c->s->out, c->out_count > 64 ? 64 : c->out_count);
         if (written < 0) {
             if (errno == EINTR) {
                 continue;
@@ -765,16 +868,16 @@ static bool connection_flush(connection *c)
         }
         size_t left = (size_t) written;
         int first = 0;
-        while (first < c->out_count && left >= c->out[first].iov_len) {
-            left -= c->out[first].iov_len;
+        while (first < c->out_count && left >= c->s->out[first].iov_len) {
+            left -= c->s->out[first].iov_len;
             first++;
         }
         if (first < c->out_count) {
-            c->out[first].iov_base = (char *) c->out[first].iov_base + left;
-            c->out[first].iov_len -= left;
+            c->s->out[first].iov_base = (char *) c->s->out[first].iov_base + left;
+            c->s->out[first].iov_len -= left;
         }
         if (first > 0) {
-            memmove(c->out, c->out + first, (size_t) (c->out_count - first) * sizeof(struct iovec));
+            memmove(c->s->out, c->s->out + first, (size_t) (c->out_count - first) * sizeof(struct iovec));
             c->out_count -= first;
         }
     }
@@ -817,9 +920,9 @@ static void on_timer(pamc_timer *timer)
         /* an idle upload: 408 like src/upload.rs */
         pamc_upload *upload = c->upload;
         c->upload = NULL;
-        c->input = *pamc_upload_input(upload);
-        c->input.answer_flags = 0;
-        c->input.request_id[0] = '\0';
+        c->s->input = *pamc_upload_input(upload);
+        c->s->input.answer_flags = 0;
+        c->s->input.request_id[0] = '\0';
         c->in_offset = c->in_length;
         c->active_consumed = 0;
         c->close_after_write = true;
@@ -910,6 +1013,14 @@ static void connection_readable_events(connection *c, uint32_t events_hint)
             if (c->closed) {
                 return;
             }
+            if (c->in == NULL) {
+                c->in = buffer_take();
+                if (c->in == NULL) {
+                    connection_close(c);
+                    return;
+                }
+                c->in_capacity = READ_BUFFER_SIZE;
+            }
             if (c->active == NULL && c->in_offset > 0) {
                 /* compact (safe: nothing points into the buffer) */
                 size_t remaining = c->in_length - c->in_offset;
@@ -997,6 +1108,7 @@ static void connection_readable_events(connection *c, uint32_t events_hint)
             break; /* no room was made (the parser answered): do not spin */
         }
     }
+    release_idle_input(c);
     update_interest(c);
 }
 
@@ -1287,9 +1399,9 @@ static bool connection_upload_step(connection *c)
         snprintf(text, sizeof text, "%s", message);
         pamc_upload *upload = c->upload;
         c->upload = NULL;
-        c->input = *pamc_upload_input(upload);
-        c->input.answer_flags = 0;
-        c->input.request_id[0] = '\0';
+        c->s->input = *pamc_upload_input(upload);
+        c->s->input.answer_flags = 0;
+        c->s->input.request_id[0] = '\0';
         c->active_consumed = 0;
         c->close_after_write = true;
         answer_error(c, status, text, 0);
@@ -1301,7 +1413,7 @@ static bool connection_upload_step(connection *c)
         c->keep_alive = false; /* part of an oversized body is still unread */
         c->close_after_write = true;
     }
-    c->input = *pamc_upload_input(c->upload);
+    c->s->input = *pamc_upload_input(c->upload);
     c->active_consumed = 0;
     c->body_copy = NULL;
     c->streaming = false;
@@ -1309,10 +1421,10 @@ static bool connection_upload_step(connection *c)
     c->discard_body = false;
     c->waiting_drain = false;
     c->started_us = monotonic_us();
-    if (pamc_hook_before_dispatch(&c->input, &responder, c)) {
+    if (pamc_hook_before_dispatch(&c->s->input, &responder, c)) {
         return true;
     }
-    pamc_request_dispatch(&c->input, &responder, c, &c->active);
+    pamc_request_dispatch(&c->s->input, &responder, c, &c->active);
     if (c->active == NULL && c->upload != NULL) {
         request_ended(c); /* allocation failure before any callback */
     }
@@ -1325,6 +1437,10 @@ static bool connection_upload_step(connection *c)
 static void connection_try_parse(connection *c)
 {
     if (c->parsing) {
+        return;
+    }
+    if (c->s == NULL && (c->in_length > c->in_offset || c->upload != NULL) && !scratch_attach(c)) {
+        connection_close(c);
         return;
     }
     c->parsing = true;
@@ -1342,8 +1458,8 @@ static void connection_try_parse(connection *c)
         while (c->in_length - c->in_offset >= 2 && c->in[c->in_offset] == '\r' && c->in[c->in_offset + 1] == '\n') {
             c->in_offset += 2;
         }
-        char *start = c->in + c->in_offset;
         size_t available = c->in_length - c->in_offset;
+        char *start = available > 0 ? c->in + c->in_offset : NULL;
         if (available == 0) {
             c->header_deadline = 0;
             c->body_deadline = 0;
@@ -1476,7 +1592,7 @@ static void connection_try_parse(connection *c)
             if (!http1_field_value_ok(value, (size_t) (value_end - value))) {
                 bad = true;
             }
-            pamc_header_view *h = &c->headers[header_count++];
+            pamc_header_view *h = &c->s->headers[header_count++];
             *h = (pamc_header_view) {p, name_length, value, (size_t) (value_end - value)};
             if (name_length == 14 && memcmp(p, "content-length", 14) == 0 && !has_te) {
                 char *digits_end = NULL;
@@ -1525,7 +1641,7 @@ static void connection_try_parse(connection *c)
         }
         bool saw_length = false;
         for (size_t i = 0; i < header_count && has_te && !saw_length; i++) {
-            saw_length = c->headers[i].name_length == 14 && memcmp(c->headers[i].name, "content-length", 14) == 0;
+            saw_length = c->s->headers[i].name_length == 14 && memcmp(c->s->headers[i].name, "content-length", 14) == 0;
         }
         if (saw_length) {
             keep_alive = false; /* Content-Length beside Transfer-Encoding: hyper closes afterwards */
@@ -1537,7 +1653,7 @@ static void connection_try_parse(connection *c)
         set_input(c, start, method_length, target, target_length, header_count, minor);
         c->keep_alive = keep_alive;
         c->head_only = method_length == 4 && memcmp(start, "HEAD", 4) == 0;
-        if (header_count > cfg.max_headers || rust_header_bytes(c->headers, header_count) > cfg.max_header_bytes) {
+        if (header_count > cfg.max_headers || rust_header_bytes(c->s->headers, header_count) > cfg.max_header_bytes) {
             /* src/server.rs answers this before reading the body */
             size_t whole = chunked ? 0 : head_length + content_length;
             bool skip = !chunked && whole <= available;
@@ -1551,7 +1667,7 @@ static void connection_try_parse(connection *c)
         {
             /* multipart uploads stream to temporary files (upload.c), bounded by post_max_size */
             pamc_request_input head = {.method = start, .method_length = method_length, .target = target,
-                                       .target_length = (size_t) (space2 - target), .headers = c->headers,
+                                       .target_length = (size_t) (space2 - target), .headers = c->s->headers,
                                        .header_count = header_count, .protocol_version = minor == 0 ? "1.0" : "1.1",
                                        .scheme = c->scheme, .remote_address = c->remote, .remote_port = c->remote_port};
             if (pamc_upload_applies(&head)) {
@@ -1680,10 +1796,10 @@ static void connection_try_parse(connection *c)
         c->waiting_drain = false;
         bool upgrade = false;
         for (size_t i = 0; i < header_count && !upgrade; i++) {
-            if (c->headers[i].name_length == 7 && memcmp(c->headers[i].name, "upgrade", 7) == 0) {
+            if (c->s->headers[i].name_length == 7 && memcmp(c->s->headers[i].name, "upgrade", 7) == 0) {
                 for (size_t j = 0; j < header_count; j++) {
-                    if (c->headers[j].name_length == 10 && memcmp(c->headers[j].name, "connection", 10) == 0
-                        && (memmem(c->headers[j].value, c->headers[j].value_length, "pgrade", 6) != NULL)) {
+                    if (c->s->headers[j].name_length == 10 && memcmp(c->s->headers[j].name, "connection", 10) == 0
+                        && (memmem(c->s->headers[j].value, c->s->headers[j].value_length, "pgrade", 6) != NULL)) {
                         upgrade = true;
                     }
                 }
@@ -1694,7 +1810,7 @@ static void connection_try_parse(connection *c)
             .method_length = method_length,
             .target = target,
             .target_length = target_length,
-            .headers = c->headers,
+            .headers = c->s->headers,
             .header_count = header_count,
             .body = body,
             .body_length = body_length,
@@ -1703,13 +1819,13 @@ static void connection_try_parse(connection *c)
             .remote_address = c->remote,
             .remote_port = c->remote_port,
         };
-        c->input = input;
+        c->s->input = input;
         if (upgrade && minor == 1 && !chunked && content_length == 0) {
             pamc_upgrade up = {
                 .fd = c->fd,
                 .io = c->io,
                 .io_ctx = c->io_ctx,
-                .request = &c->input,
+                .request = &c->s->input,
                 .leftover = c->in + c->in_offset + consumed,
                 .leftover_length = c->in_length - c->in_offset - consumed,
             };
@@ -1718,11 +1834,11 @@ static void connection_try_parse(connection *c)
                 break;
             }
         }
-        if (pamc_hook_before_dispatch(&c->input, &responder, c)) {
+        if (pamc_hook_before_dispatch(&c->s->input, &responder, c)) {
             continue; /* answered without PHP */
         }
         /* c->active is set before PHP runs; a callback that ends the request clears it */
-        pamc_request_dispatch(&c->input, &responder, c, &c->active);
+        pamc_request_dispatch(&c->s->input, &responder, c, &c->active);
         if (c->active == NULL && c->active_consumed > 0) {
             request_ended(c); /* allocation failure before any callback */
         }
@@ -1751,18 +1867,12 @@ bool pamc_http1_accept(int fd, const struct sockaddr *address, socklen_t address
             return false;
         }
     }
-    memset(c, 0, offsetof(connection, head));
-    memset(&c->out_count, 0, sizeof *c - offsetof(connection, out_count));
+    memset(c, 0, sizeof *c);
     c->fd = fd;
     c->io = io != NULL ? io : &plain_io;
     c->io_ctx = io_ctx;
     c->scheme = scheme != NULL ? scheme : "http";
-    c->in = buffer_take();
-    c->in_capacity = READ_BUFFER_SIZE;
-    if (c->in == NULL) {
-        release_connection(c);
-        return false;
-    }
+    /* c->in stays NULL: the first read takes a buffer (connection_readable_events) */
     if (address->sa_family == AF_INET) {
         const struct sockaddr_in *in = (const struct sockaddr_in *) address;
         inet_ntop(AF_INET, &in->sin_addr, c->remote, sizeof c->remote);

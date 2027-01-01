@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build libcurl and the OpenLDAP client libraries from pinned sources, on
-# OpenSSL, for the static x86_64 engine of `pam` (ADR 0027; card #571).
+# OpenSSL, for the static x86_64 engine of `pam` (ADR 0027).
 #
 #   c/tools/build-curl-ldap.sh fetch            download and check the sources only
 #   c/tools/build-curl-ldap.sh static <prefix>  libcurl.a, libssh2.a, libpsl.a,
@@ -115,7 +115,7 @@ fetch "$libssh2_pool/libssh2_$LIBSSH2_VERSION.orig.tar.gz" "$LIBSSH2_SHA256" \
 fetch "$libssh2_pool/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz" "$LIBSSH2_DEBIAN_SHA256" \
     "$libssh2_launchpad/libssh2_$LIBSSH2_VERSION-$LIBSSH2_UBUNTU.debian.tar.xz"
 fetch "https://github.com/rockdaboot/libpsl/releases/download/$LIBPSL_VERSION/libpsl-$LIBPSL_VERSION.tar.gz" "$LIBPSL_SHA256"
-# OpenLDAP's site went down during a build (push-in/pam-team#1063): the
+# OpenLDAP's site went down during a build: the
 # fallback is a mirror from openldap.org's own list, same file and hash.
 fetch "https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-$OPENLDAP_VERSION.tgz" "$OPENLDAP_SHA256" \
     "https://mirror.eu.oneandone.net/software/openldap/openldap-release/openldap-$OPENLDAP_VERSION.tgz"

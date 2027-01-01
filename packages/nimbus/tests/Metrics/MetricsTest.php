@@ -13,6 +13,7 @@ use Nimbus\Runtime\SharedTables;
 use Pam\Http\Request;
 use Pam\Http\Response;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 #[CoversClass(MetricsRegistry::class)]
@@ -127,5 +128,50 @@ final class MetricsTest extends TestCase
         self::assertSame(404, $anonymous->export()['status']);
         self::assertSame(404, $wrong->export()['status']);
         self::assertSame(200, $right->export()['status']);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function tokensWithWhitespace(): iterable
+    {
+        yield 'inner space' => ['my metrics token 2026'];
+        yield 'trailing newline' => ["a-long-metrics-token\n"];
+        yield 'leading tab' => ["\ta-long-metrics-token"];
+    }
+
+    #[DataProvider('tokensWithWhitespace')]
+    public function testRefusesTokensWithWhitespace(string $token): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('The metrics token cannot contain whitespace.');
+
+        new MetricsEndpoint(new MetricsRegistry(), $token);
+    }
+
+    /** @return iterable<string, array{string, int}> */
+    public static function authorizationHeaders(): iterable
+    {
+        yield 'lower-case scheme' => ['bearer a-long-metrics-token', 200];
+        yield 'upper-case scheme' => ['BEARER a-long-metrics-token', 200];
+        yield 'two spaces' => ['Bearer  a-long-metrics-token', 200];
+        yield 'trailing space' => ['Bearer a-long-metrics-token ', 200];
+        yield 'basic scheme' => ['Basic a-long-metrics-token', 404];
+        yield 'empty token' => ['Bearer ', 404];
+        yield 'no space' => ['Bearera-long-metrics-token', 404];
+        yield 'token prefix' => ['Bearer a-long-metrics-tok', 404];
+        yield 'token and more' => ['Bearer a-long-metrics-token x', 404];
+    }
+
+    #[DataProvider('authorizationHeaders')]
+    public function testTokenSchemeIsCaseInsensitive(string $authorization, int $status): void
+    {
+        $endpoint = new MetricsEndpoint(new MetricsRegistry(), 'a-long-metrics-token');
+        $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
+
+        $response = $endpoint->handle(
+            new Request('GET', '/metrics/app', [], ['authorization' => [$authorization]], ''),
+            new Response(),
+        );
+
+        self::assertSame($status, $response->export()['status']);
     }
 }

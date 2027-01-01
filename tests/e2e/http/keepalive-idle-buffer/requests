@@ -1,0 +1,3 @@
+# Requests on keep-alive connections that go idle between them (the read
+# buffer is given back while idle and taken again by the next read).
+SCRIPT idle.py

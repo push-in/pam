@@ -158,6 +158,26 @@ static void test_limits(void)
     CHECK(strstr(json(u), "\"tmpName\":\"\",\"error\":2,\"size\":0}") != NULL);
     CHECK(temporary_files() == 0);
     pamc_upload_end(u);
+    /* PHP reads MAX_FILE_SIZE with strcasecmp() and strtoll() */
+    static const struct {
+        const char *name, *value;
+        int error;
+    } form_max[] = {{"MAX_FILE_SIZE", "10x", 2}, {"MAX_FILE_SIZE", " \t+10", 2}, {"MAX_FILE_SIZE", "-1", 2},
+                    {"max_file_size", "10", 2},  {"MAX_FILE_SIZE", "x10", 0},     {"MAX_FILE_SIZE", "0", 0},
+                    {"MAX_FILE_SIZE", "99999999999999999999999", 0}};
+    for (size_t i = 0; i < sizeof form_max / sizeof *form_max; i++) {
+        n = snprintf(big, sizeof big,
+                     "--B\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                     "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\n%0500d\r\n--B--\r\n",
+                     form_max[i].name, form_max[i].value, 0);
+        u = begin("multipart/form-data; boundary=B", true, (uint64_t) n, false);
+        CHECK(feed(u, big, (size_t) n, 64) == PAMC_UPLOAD_DONE);
+        char expected[64];
+        snprintf(expected, sizeof expected, "\"error\":%d,\"size\":%d}", form_max[i].error, form_max[i].error ? 0 : 500);
+        CHECK(strstr(json(u), expected) != NULL);
+        pamc_upload_end(u);
+        CHECK(temporary_files() == 0);
+    }
     n = snprintf(big, sizeof big,
                  "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\n%02000d\r\n--B--\r\n", 0);
     u = begin("multipart/form-data; boundary=B", true, (uint64_t) n, false);
@@ -320,6 +340,68 @@ static void test_sweep(void)
     CHECK(temporary_files() == 0);
 }
 
+/* PHP's rfc1867 handler skips a file part whose name has brackets that do
+ * not balance, or anything but "[" after a "]", and then every later file
+ * part; text parts still go to treat_data. A name that only PHP's
+ * php_register_variable_ex() drops ("[a]") is still stored and counted. */
+static void test_malformed_file_names(size_t step)
+{
+    static const char *const malformed[] = {"a[b]c[d]", "a[b", "a[[b]]", "a[b][", "a]", "x[y]z"};
+    for (size_t i = 0; i < sizeof malformed / sizeof *malformed; i++) {
+        char body[1024];
+        snprintf(body, sizeof body,
+                 "--B\r\nContent-Disposition: form-data; name=\"ok[x]\"; filename=\"ok\"\r\n\r\nkept\r\n"
+                 "--B\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"bad\"\r\n\r\nskipped\r\n"
+                 "--B\r\nContent-Disposition: form-data; name=\"t[x]\"\r\n\r\nvalue\r\n"
+                 "--B\r\nContent-Disposition: form-data; name=\"later\"; filename=\"later\"\r\n\r\nskipped\r\n"
+                 "--B\r\nContent-Disposition: form-data; name=\"none\"; filename=\"\"\r\n\r\n\r\n--B--\r\n",
+                 malformed[i]);
+        pamc_upload *u = begin("multipart/form-data; boundary=B", true, strlen(body), false);
+        CHECK(feed(u, body, strlen(body), step) == PAMC_UPLOAD_DONE);
+        const char *text = json(u);
+        CHECK(strstr(text, "\"field\":\"ok[x]\"") != NULL);
+        CHECK(strstr(text, "\"name\":\"bad\"") == NULL);
+        CHECK(strstr(text, "\"field\":\"later\"") == NULL);
+        CHECK(strstr(text, "\"field\":\"none\"") == NULL);
+        CHECK(strstr(text, "=value\"") != NULL);
+        CHECK(temporary_files() == 1);
+        pamc_upload_end(u);
+        CHECK(temporary_files() == 0);
+    }
+
+    const char *body = "--B\r\nContent-Disposition: form-data; name=\"[a]\"; filename=\"a\"\r\n\r\nstored\r\n"
+                       "--B\r\nContent-Disposition: form-data; name=\"b[c][]\"; filename=\"b\"\r\n\r\nstored\r\n--B--\r\n";
+    pamc_upload *u = begin("multipart/form-data; boundary=B", true, strlen(body), false);
+    CHECK(feed(u, body, strlen(body), step) == PAMC_UPLOAD_DONE);
+    CHECK(strstr(json(u), "\"field\":\"[a]\"") != NULL);
+    CHECK(strstr(json(u), "\"field\":\"b[c][]\"") != NULL);
+    CHECK(temporary_files() == 2);
+    pamc_upload_end(u);
+    CHECK(temporary_files() == 0);
+}
+
+static void test_part_media_types(size_t step)
+{
+    /* PHP's rfc1867 keeps the part's Content-Type up to the first ';' and drops only its leading spaces */
+    const char *body = "--B\r\nContent-Disposition: form-data; name=\"p\"; filename=\"p\"\r\n"
+                       "Content-Type: text/plain; charset=utf-8\r\n\r\nx\r\n"
+                       "--B\r\nContent-Disposition: form-data; name=\"s\"; filename=\"s\"\r\n"
+                       "Content-Type:   image/png  \r\n\r\nx\r\n"
+                       "--B\r\nContent-Disposition: form-data; name=\"e\"; filename=\"e\"\r\n"
+                       "Content-Type:\r\n\r\nx\r\n"
+                       "--B\r\nContent-Disposition: form-data; name=\"c\"; filename=\"c\"\r\n"
+                       "Content-Type:;a=b\r\n\r\nx\r\n--B--\r\n";
+    pamc_upload *u = begin("multipart/form-data; boundary=B", true, strlen(body), false);
+    CHECK(feed(u, body, strlen(body), step) == PAMC_UPLOAD_DONE);
+    const char *text = json(u);
+    CHECK(strstr(text, "\"field\":\"p\",\"name\":\"p\",\"fullPath\":\"p\",\"type\":\"text/plain\",") != NULL);
+    CHECK(strstr(text, "\"field\":\"s\",\"name\":\"s\",\"fullPath\":\"s\",\"type\":\"image/png  \",") != NULL);
+    CHECK(strstr(text, "\"field\":\"e\",\"name\":\"e\",\"fullPath\":\"e\",\"type\":\"\",") != NULL);
+    CHECK(strstr(text, "\"field\":\"c\",\"name\":\"c\",\"fullPath\":\"c\",\"type\":\"\",") != NULL);
+    pamc_upload_end(u);
+    CHECK(temporary_files() == 0);
+}
+
 int main(void)
 {
     snprintf(directory, sizeof directory, "%s/pamc-upload-test-XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
@@ -333,6 +415,10 @@ int main(void)
     test_fields_and_files(13);
     test_fields_and_files(4096);
     test_limits();
+    test_malformed_file_names(1);
+    test_malformed_file_names(4096);
+    test_part_media_types(1);
+    test_part_media_types(4096);
     test_chunked_and_eof();
     test_moved_file_is_kept();
     test_sweep();

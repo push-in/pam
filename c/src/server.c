@@ -71,6 +71,7 @@ int pamc_server_config_parse(const char *json, size_t length, pamc_server_config
     config->max_response_chunk_bytes = pamc_json_u64(json, length, "maxResponseChunkBytes", &value) ? value : 1024u * 1024u;
     config->max_concurrent_requests = pamc_json_u64(json, length, "maxConcurrentRequests", &value) && value > 0 ? value : 4096;
     config->max_inflight_body_bytes = pamc_json_u64(json, length, "maxInflightBodyBytes", &value) ? value : 0;
+    config->max_requests = pamc_json_u64(json, length, "maxRequests", &value) ? value : 0;
     const char *inflight = getenv("PAM_MAX_INFLIGHT_BODY_BYTES");
     if (inflight != NULL && *inflight != '\0') {
         config->max_inflight_body_bytes = (size_t) strtoull(inflight, NULL, 10);
@@ -407,11 +408,16 @@ void pamc_server_request_drain(void)
  * After a connection burst ends (10k idle keep-alives, a slowloris wave),
  * the freed connection structs and read buffers sit in the middle of the
  * heap and glibc keeps them resident. Once the open count fell 1024 below
- * its high-water mark, hand the free pages back (checked once a second).
+ * its high-water mark, or 4 MiB of the read buffers and request scratches of
+ * idle keep-alives were freed (the connections stay open), hand the free pages back (checked once
+ * a second).
  */
+#define TRIM_FREED_BYTES (4u << 20)
+
 static void trim_after_burst(void)
 {
     static size_t high_water;
+    static size_t freed;
     static unsigned ticks;
     size_t open = pamc_http1_connections();
     if (open > high_water) {
@@ -421,9 +427,11 @@ static void trim_after_burst(void)
         return;
     }
     ticks = 0;
-    if (high_water >= open + 1024) {
+    freed += pamc_http1_take_freed_bytes();
+    if (high_water >= open + 1024 || freed >= TRIM_FREED_BYTES) {
         malloc_trim(0);
         high_water = open;
+        freed = 0;
     }
 }
 

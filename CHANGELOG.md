@@ -1,5 +1,159 @@
 # Changelog
 
+## 2.2.46 - 2026-12-31
+
+- **Security:** like the PHP CLI, `pam` no longer looks for `php.ini`, `php-embed.ini` or
+  `php-cli.ini` in the current directory. With `PHPRC` set to a directory (or empty), running
+  `pam -r`, `pam composer` or a script inside an untrusted checkout loaded the checkout's ini
+  file and its `auto_prepend_file`. The default `PHPRC` (the installation's `etc/php.ini`) was
+  not affected. If you relied on a `php.ini` next to your project, pass it with `-c` or `PHPRC`.
+- **Fixed:** a multipart file field whose name PHP refuses to repair
+  (brackets that do not balance, or anything but `[` after a `]`, as in
+  `a[b]c[d]`, `a[b`, `a[[b]]` or `a[b][`) reached `$_FILES` and the PSR
+  uploaded files under a rewritten name. Like PHP, the upload and every later
+  file part of the body are now skipped, and the transport no longer stores
+  them; text fields are unchanged. A file field whose name starts with `[`
+  (`[a]`) is no longer registered, and, like a field nested deeper than
+  `max_input_nesting_level`, it still counts against `max_file_uploads`.
+- **Added:** `Pam\WS\RoomEmitter::except(string ...$socketIds)` leaves the named
+  sockets out of a room emit, on this worker and, through the Redis Streams or
+  NATS adapter, on the other workers and nodes:
+  `$ws->to('orders.7')->except($socket->id)->emit('order.status', $data)`. It
+  returns a new emitter, so the one it was called on still reaches every socket.
+  A worker on an older runtime that reads the event from the adapter ignores the
+  exclusion, and its sockets in the room get the event.
+- The `THIRD-PARTY-NOTICES` of the PHP builds from source (the Android and iOS
+  runtimes and the static desktop build) keeps only the blocks of PHP's
+  `README.REDIST.BINS` for code the build compiled. The Android runtime no
+  longer lists PHP's bundled PCRE2 10.44 (it links the separately listed
+  PCRE2), libgd, libmagic, libmbfl, libbcmath or the mbstring Unicode tables,
+  which it does not contain. A block the list in
+  `c/tools/php-redist-blocks.tsv` does not name, and a distribution's PHP,
+  keep the whole text.
+- **Fixed:** `$_FILES` and the PSR uploaded files now use the base name PHP
+  registers for a multipart file field, as `$_POST` already did: leading
+  spaces are dropped and `.` and spaces become `_`, so `name="user.avatar"`
+  is `$_FILES['user_avatar']`. A file input left empty (`filename=""`) has an
+  empty `type`, as does an upload that failed (other than a partial one). In
+  a `PUT`, `PATCH` or HTTP/2 body, an empty input is registered with
+  `UPLOAD_ERR_NO_FILE` instead of as an empty upload, and a file part without
+  `Content-Type` has an empty `type` instead of `application/octet-stream`.
+- **Fixed:** a multipart body sent by `PUT`, `PATCH` or HTTP/2 now applies
+  `upload_max_filesize` (`UPLOAD_ERR_INI_SIZE`) and the `MAX_FILE_SIZE` field
+  (`UPLOAD_ERR_FORM_SIZE`), as a `POST` already did: a file over the limit is
+  not written and has no `tmp_name`, `type` or size. `MAX_FILE_SIZE` is read
+  the way PHP reads it in every method: its name in any case, and its leading
+  digits (`"2x"` is 2; a negative value refuses any file with data).
+- **Fixed:** the `type` of an uploaded file in `$_FILES` and the PSR-7
+  `getClientMediaType()` keep the part's `Content-Type` up to the first `;`,
+  as PHP does: `text/plain; charset=utf-8` is `text/plain`. Only the leading
+  spaces of the value are dropped.
+- **Fixed:** the C core builds against the PHP 8.6 Embed SDK. PHP 8.6 keeps the
+  `header_register_callback()` callback as a counted call cache
+  (`SG(send_header_fcc)`) instead of `SG(callback_func)` and `SG(fci_cache)`,
+  so `native/pam_php.c` no longer compiled. A worker still puts the callback it
+  booted with back after each request that registered one, and releases the
+  request's own, on PHP 8.2 to 8.6.
+- **Fixed:** in a worker, the `header_register_callback()` callback now runs, as
+  under PHP-FPM: once per request, after the handler and before the response
+  headers are read (before the first chunk of a streamed response), so a
+  `header()` or `header_remove()` inside it applies to the response. It used to
+  be kept and dropped without ever running, while the function returned `true`.
+  The callback a request registers is only that request's, even while it waits
+  and other requests run; the one the bootstrap registered runs for every
+  request; what the callback throws fails the request with 500.
+- **Fixed:** a streamed response (`streamOutput()`, `stream()`, `sse()`) now
+  sends what the handler set with `header()`, `setcookie()` and
+  `http_response_code()`, with its first chunk, by the same rule as a buffered
+  response. They were dropped without an error, so a native session cookie, a
+  CORS or cache header from middleware, or a 201 status never reached the
+  client. As under PHP-FPM after the first flush, `headers_sent()` is `true`
+  from then on, and a later `header()` does not reach the client.
+- **Added:** `flush()` in a native handler (`Pam\Http\Server::createNative()`,
+  the path of frameworks that read the superglobals and answer with `echo` and
+  `header()`) now sends what the request printed as a response chunk, as under
+  PHP-FPM: the headers set with `header()`, `setcookie()` and
+  `http_response_code()` leave with the first one, and the response is chunked
+  (HTTP/1.1) or sent in data frames (HTTP/2) instead of buffered whole. Symfony's
+  `StreamedResponse` and `EventStreamResponse` reach the client in parts. Before,
+  `flush()` did nothing and the first byte came at the end of the handler. A
+  response without `flush()` is unchanged, and `flush()` leaves the
+  application's own output buffers alone. Once the headers are out, `header()`,
+  `setcookie()` and `http_response_code()` warn "headers already sent" and change
+  nothing, as under PHP-FPM; this applies to `streamOutput()`, `stream()` and
+  `sse()` too.
+- **Changed:** a `pam start` worker now reports its own SAPI name: `PHP_SAPI`
+  and `php_sapi_name()` are `pam` instead of `embed`, as FrankenPHP's workers
+  report `frankenphp`. Frameworks treat `embed` like the CLI. Symfony's
+  `EventStreamResponse` (and `Response::send()` without
+  `fastcgi_finish_request()`) skipped `flush()` there, so its events reached the
+  client together at the end. They now leave one by one, and the rest of Symfony
+  takes the web path it takes under PHP-FPM and FrankenPHP: the HTML error
+  renderer, VarDumper's HTML output, and `container.runtime_mode` `web=1`. OPcache
+  and the JIT behave as before, since PHP gives neither name special handling.
+  Scripts (`pam script.php`, `pam -r`), including the ones a worker starts, keep
+  `embed`. Composer, Artisan and `pam start artisan` keep `cli`. Code that checks
+  `PHP_SAPI === 'embed'` to detect a PAM server should accept `pam` too. Update
+  the PAM packages with this release: `pushinbr/pam-symfony-runtime` 0.1.0
+  does not recognise a `pam` worker and exits before it listens (use 0.1.1 or
+  later), and `pushinbr/pam-octane` up to 1.4.1 and `pushinbr/pam-laravel` up
+  to 0.1.52 fall back to slower or warning paths (use 1.4.2 and 0.1.53 or
+  later). `pam server.php` stays `embed`, so a Symfony `EventStreamResponse`
+  streams under `pam start` only.
+- **Added:** `fastcgi_finish_request()` in the native handler
+  (`Pam\Http\Server::createNative()`), with PHP-FPM semantics: the output
+  buffers, `header()` and `http_response_code()` go to the client as a complete
+  response (HTTP/1.1, HTTP/2 and HTTP/3, also after a stream started), and the
+  handler runs on with its `maxConcurrentRequests` slot, its timeout, its body
+  and its uploads. A plain response goes out during the call and the handler
+  goes on at once, without suspending; ending a stream that already started is a
+  wait, like a `Pam\Async` one, so a request that is ready in the same worker
+  may run before the handler goes on. Later output is dropped. Symfony's
+  `Response::send()` calls it, so `kernel.terminate` listeners no longer add to
+  the response time. It returns `false` outside a native handler's request.
+- **Performance:** a request sent as `application/json` is no longer decoded
+  by the runtime before the application runs. Every such request paid a
+  `json_decode()` of its whole body, whether or not anything read it: 334 µs
+  for a 16 KiB body on PHP 8.5, which made a 16 KiB JSON POST about 4× slower
+  than the same body sent as `text/plain` (about 7,400 against 32,000 req/s on
+  4 workers). **Changes for users:** `$_POST` and PSR-7's `getParsedBody()`
+  are now empty for a JSON body, as they are under PHP-FPM, FrankenPHP,
+  RoadRunner and Swoole, and as the docs already said; before, they held the
+  decoded object. Read JSON with
+  `json_decode(file_get_contents('php://input'), true)`, `Request::json()`,
+  Nimbus' `FormData`/`Input` (unchanged), or the framework's own body parsing
+  (Laravel's `$request->input()`, Slim's `addBodyParsingMiddleware()`,
+  Mezzio's `BodyParamsMiddleware`).
+  URL-encoded and multipart bodies are parsed into `$_POST` as before.
+- **Fixed:** the Composer package release no longer stops at the split check
+  for `pushinbr/nimbus-skeleton` and `pushinbr/nimbus-admin`. The list of files
+  a package split may contain now accepts `NOTICE` (the Apache-2.0 notice that
+  ships with `nimbus-admin`) and `AGENTS.md`/`CLAUDE.md` (the agent guides that
+  `pam init --template api` copies from the skeleton). Since v2.2.42 the publish
+  step of both packages was skipped, so Packagist stayed on
+  `nimbus-skeleton` v0.5.2.
+- **Added:** `pam_handle_requests(callable $handler, array $options = [])`, a
+  small public API for framework runtimes (the counterpart of FrankenPHP's
+  worker function). The entrypoint registers a native handler once
+  (superglobals in, `header()`/`echo` out) and may then return or `exit()`:
+  the worker keeps serving. Each worker serves one request at a time, as
+  PHP-FPM and FrankenPHP do, even while the handler waits on PAM. The
+  `maxRequests` option recycles a `pam start` worker gracefully, as
+  `--max-requests` does. `pam start` sets `PAM_WORKER=1` for its workers and
+  their post-boot zygote, and the new `pam start --listen IP:PORT` gives the
+  address to a server that listens without a port (`PAM_HOST` and `PAM_PORT`,
+  127.0.0.1:3000 by default). `Pam\Http\Server::listen()` now takes an
+  optional port; a port given in code still wins.
+- `pam new --help` and `pam help new` show the `pam init` page, which now lists `pam new` as
+  its alias, instead of a generic page without the directory argument or the options.
+- **Fixed:** `pam start` no longer preloads the Composer autoload in workers whose
+  script is a symfony/runtime front controller (the project has
+  `vendor/autoload_runtime.php` and the first 8 KiB of the script name it), as
+  `pam <script>` already did. `vendor/autoload_runtime.php` used to return
+  without running anything, so `public/index.php` could not be served by a
+  runtime that listens in the worker. `PAM-E004` now says that the runner of the
+  front controller returned without listening.
+
 ## 2.2.45 - 2026-12-30
 
 2.2.44 was tagged but never released: its build stopped on the libcurl pin
@@ -24,7 +178,7 @@ from 2.2.43 as usual (`pam self-update`).
   files they checked. Before, `attest` attested every `dist/*.tar.gz` of the
   `pam-*` artifacts against the `.sha256` shipped inside them. The publish job
   refuses an `install.sh` other than the attested one, and pull requests
-  rehearse the archive check in `platform-validation.yml` (board #1361).
+  rehearse the archive check in `platform-validation.yml`.
 - **Security:** a multipart file field whose name nests deeper than
   `max_input_nesting_level` is dropped from `$_FILES` and the PSR-7 uploaded
   files, together with what its base name held, as PHP does; building them no
@@ -192,7 +346,7 @@ from 2.2.43 as usual (`pam self-update`).
   long-lived services set them once, in the first request that uses them
   (Symfony's `NativeFileSessionHandler` and CodeIgniter's session set
   `session.save_path` and `session.name`), and every later request of the
-  worker needs them (board #1210, #1495, ADR 0055; docs/async-runtime.md).
+  worker needs them (ADR 0055; docs/async-runtime.md).
 - **Fixed:** on a busy macOS machine, `pam start --workers N` no longer fails now
   and then with PAM-E004 ("the PHP zygote has 2 threads"): the zygote's thread
   check takes the number of libdispatch workers from the kernel instead of
@@ -305,7 +459,7 @@ from 2.2.43 as usual (`pam self-update`).
   application when the autoloader is already loaded, so the command printed nothing and exited
   with 0. `pam start` with such a front controller still preloads, and the worker that exits
   with 0 before it is ready is now reported as PAM-E004 with the cause and the
-  `pushinbr/pam-symfony-runtime` fix (push-in/pam-team#1117).
+  `pushinbr/pam-symfony-runtime` fix.
 - Build: the Linux builds take the timezonedb extension (still 2026.6, the same sources) from
   its repository, `php/pecl-datetime-timezonedb`, at the commit of its release tag, pinned by
   SHA-256, instead of from pecl.php.net, which the "Sunset PECL" RFC would make read-only in
@@ -753,7 +907,7 @@ from 2.2.43 as usual (`pam self-update`).
   its stdin. The exception now names the cause: `Unable to write to stream:
   Connection refused`.
 - **Fixed:** `pam init --template web` turns Composer package discovery on (`new App()`), as the `api`
-  template and the Nimbus skeleton do (push-in/pam-team#814). With it off, the providers that
+  template and the Nimbus skeleton do. With it off, the providers that
   nimbus-permission, nimbus-2fa, nimbus-audit and nimbus-broadcasting declare in
   `extra.pam.providers` never registered, and their README "Start here" failed with
   `Unable to resolve parameter $database`.

@@ -294,7 +294,7 @@ from, and `pam doctor --json` reports it as `composer` (`source`, `path`,
 Composer runs with the PHP CLI identity (`PHP_SAPI` is `cli`), and so does
 what its scripts start with `PHP_BINARY`: `@php` commands and `pam <script>`,
 as under the PHP CLI. A server that a script starts with `pam start` (for
-example `"dev": "pam start"`) serves HTTP: its workers report the `embed`
+example `"dev": "pam start"`) serves HTTP: its workers report the `pam`
 SAPI, as when you run `pam start` yourself.
 
 Composer bin proxies run
@@ -371,6 +371,9 @@ exist is fine. `PAM_OPCACHE_FILE_CACHE=0` turns the file cache off.
 pam init my-api --template api   # JSON API (the default)
 pam init my-app --template web   # server-rendered pages with login
 ```
+
+`pam new` is an alias of `pam init`, with the same arguments and options, for
+anyone used to `laravel new` or `symfony new`.
 
 The web starter is a Nimbus application with sessions (files in
 `storage/sessions`), CSRF on every form, `resources/views/**/*.nim.php` views

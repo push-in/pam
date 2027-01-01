@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,7 @@
 #include "jsondom.h"
 #include "log_line.h"
 #include "request.h"
+#include "upload.h"
 #include "control.h"
 #include "decimal.h"
 #include "hooks.h"
@@ -45,10 +47,18 @@ struct pamc_request {
     int parked_count;
     bool streaming;
     bool finished;
+    /* fastcgi_finish_request(): the response is out and the transport
+     * forgotten; PHP runs on, holding its slot, until the dispatch ends */
+    bool detached;
+    char *owned_body;         /* detached: the body, copied off the transport */
+    pamc_upload *upload;      /* detached: the streamed upload's files */
     size_t streamed_bytes;
     void *ops;                /* ops.c state */
     int refs;                 /* deferred calls that still point here */
     bool drain_scheduled;
+    /* abandoned or failed inside a PHP call: cancelled after it (end_after_call()) */
+    bool end_scheduled;
+    bool end_disconnect;      /* ... because the client left */
     uint64_t execution;       /* control plane: this PHP execution's token */
     bool running;             /* holds one of the worker's request slots */
     /* waiting for a slot (PARK_QUEUED): a private copy of the input */
@@ -72,6 +82,8 @@ static size_t live_requests;
 static size_t running_requests;
 static pamc_slot_waiter *queue_head, *queue_tail;
 static bool queue_scheduled;
+/* The request whose PHP call (dispatch or resume) is on the stack. */
+static pamc_request *php_request;
 /* maxInflightBodyBytes: body KiB PHP holds and the requests waiting for it */
 static size_t budget_total, budget_used;
 static pamc_request *budget_head, *budget_tail;
@@ -86,6 +98,7 @@ static void set_prefix(void);
 static bool engine_failed;
 static const char *engine_failed_message = PAMC_ENGINE_FAILED_MESSAGE;
 static pid_t process_id; /* cached: getpid() was a syscall per request */
+static int send_response_now(const char *id, size_t id_length, const char *encoded, size_t length);
 
 void pamc_request_configure(const pamc_request_limits *configured)
 {
@@ -96,6 +109,7 @@ void pamc_request_configure(const pamc_request_limits *configured)
     budget_total = limits.max_inflight_body_bytes == 0 ? 0 : (limits.max_inflight_body_bytes + 1023) / 1024;
     process_id = getpid(); /* configured in each worker after fork */
     set_prefix();
+    pam_php_set_response_end_handler(send_response_now);
 }
 
 /* Request ids are `<worker>-<pid>-<sequence>` like src/server.rs: the stable
@@ -218,6 +232,7 @@ static void unpark(pamc_request *r)
 static void release_request(void *data)
 {
     pamc_request *r = data;
+    free(r->owned_body);
     free(r->queued_strings);
     free(r);
 }
@@ -243,7 +258,9 @@ static void leave_queue(pamc_slot_waiter *waiter)
 
 bool pamc_request_slot_try(void)
 {
-    if (running_requests >= limits.max_concurrent_requests || queue_head != NULL) {
+    /* PHP is on the stack (a response it sent early let the transport parse
+     * the next request): that request waits for the call to return */
+    if (php_request != NULL || running_requests >= limits.max_concurrent_requests || queue_head != NULL) {
         return false;
     }
     running_requests++;
@@ -286,7 +303,10 @@ static void end_request(pamc_request *r, bool counted)
     }
     unpark(r);
     budget_release(r);
-    /* the INI directives it changed go back to their boot values (#1210) */
+    /* a detached request's upload: the files PHP did not move go now */
+    pamc_upload_end(r->upload);
+    r->upload = NULL;
+    /* the INI directives it changed go back to their boot values */
     pam_php_end_http(r->id, r->id_length);
     live_requests--;
     pamc_control_execution_end(r->execution);
@@ -314,12 +334,22 @@ static void finish(pamc_request *r)
     end_request(r, true);
 }
 
+static bool defer_end(pamc_request *r, bool disconnect);
+
 static void fail(pamc_request *r, int status, const char *message)
 {
     bool cancel = !r->finished && r->park != PARK_QUEUED && r->park != PARK_BUDGET && r->park != PARK_HELD
                   && !engine_unusable();
     void *transport = r->transport;
     bool streaming = r->streaming;
+    if (cancel && php_request != NULL) {
+        /* inside a PHP call: the cancellation runs after it (defer_end()) */
+        defer_end(r, false);
+        if (transport != NULL) {
+            r->responder->fail(transport, streaming ? 0 : status, message);
+        }
+        return;
+    }
     if (cancel) {
         pam_php_cancel_http(r->id, r->id_length);
         pamc_hook_after_php();
@@ -342,7 +372,7 @@ static void check_engine(void)
  * engine (an open transaction, a template's sections, a login, globals). No
  * other request runs PHP on it, nor does the cleanup of one that ends: the
  * worker drains, and a client gets 503 with Retry-After and retries on the
- * replacement (push-in/pam-team#361). The flag comes from every PHP entry:
+ * replacement. The flag comes from every PHP entry:
  * an HTTP dispatch or resume, a cancellation, a WebSocket event (ws.c), and
  * from a call whose code the watchdog's interrupt reached (call_exit()). */
 static bool engine_unusable(void)
@@ -567,6 +597,7 @@ static bool watchdog_running;
 
 static void call_enter(pamc_request *r)
 {
+    php_request = r;
     if (!watchdog_running) {
         return;
     }
@@ -584,9 +615,28 @@ static void call_enter(pamc_request *r)
     pthread_mutex_unlock(&call_lock);
 }
 
+/* The call's request gave its transport away (fastcgi_finish_request()):
+ * the socket now carries what comes next on the connection, so the
+ * watchdog must not answer on it. */
+static void call_forget_socket(void)
+{
+    if (!watchdog_running) {
+        return;
+    }
+    pthread_mutex_lock(&call_lock);
+    call.fd = -1;
+    pthread_mutex_unlock(&call_lock);
+}
+
 /* Whether the watchdog answered this call with its 504 and interrupted PHP. */
 static bool call_exit(void)
 {
+    php_request = NULL;
+    if (queue_head != NULL && !queue_scheduled && running_requests < limits.max_concurrent_requests
+        && pamc_defer(start_queued, NULL)) {
+        /* a request that arrived while PHP sent a response early (send_response_now()) */
+        queue_scheduled = true;
+    }
     if (!watchdog_running) {
         return false;
     }
@@ -607,8 +657,7 @@ static bool call_exit(void)
      * cut short. Nothing tells what that skipped (a rollback, a logout, a
      * framework's reset), even when the application caught the exception
      * and answered: the engine runs no more PHP, as after a bailout, and the
-     * requests the worker holds get 503 with Retry-After (ADR 0019,
-     * push-in/pam-team#338). A deadline that passed while PHP sat in a
+     * requests the worker holds get 503 with Retry-After (ADR 0019). A deadline that passed while PHP sat in a
      * native call it then left without an interrupt check skipped nothing. */
     if (taken && !engine_failed) {
         engine_failed = true;
@@ -739,6 +788,7 @@ void pamc_request_start_watchdog(void)
 /* ---- parking ---- */
 
 static void handle_output(pamc_request *r, char *payload, size_t length);
+static void resume_detached(pamc_request *r);
 
 void pamc_request_resume_json(pamc_request *r, const char *result)
 {
@@ -902,6 +952,69 @@ void pamc_request_drained(pamc_request *r)
     }
 }
 
+/* Cancels a request PHP runs (its finally blocks, destructors, the reset of
+ * the superglobals) and ends it. Never inside a PHP call: see defer_end(). */
+static void cancel_and_finish(pamc_request *r, bool disconnect)
+{
+    if (r->park != PARK_QUEUED && r->park != PARK_BUDGET && !engine_unusable()) {
+        pam_php_cancel_http(r->id, r->id_length);
+        pamc_hook_after_php();
+        if (disconnect) {
+            disconnect_cancellations++;
+        }
+        check_engine();
+    }
+    finish(r);
+}
+
+static void end_after_call(void *data)
+{
+    pamc_request *r = data;
+    r->refs--;
+    r->end_scheduled = false;
+    if (r->finished) {
+        if (r->refs == 0) {
+            pamc_release_later(release_request, r);
+        }
+        return;
+    }
+    cancel_and_finish(r, r->end_disconnect);
+}
+
+/*
+ * A request that loses its transport while a PHP call runs: the call wrote
+ * a response from PHP's stack (fastcgi_finish_request(), send_response_now())
+ * and the write closed a connection, which abandons the other requests on
+ * it (an HTTP/2 or HTTP/3 stream). Cancelling one now would run its PHP
+ * nested in the call: its cleanup under the call's INI and output capture,
+ * the reset of the superglobals the call still uses, and a nested
+ * zend_first_try that drops the call's bailout address (a later fatal error
+ * kills the worker). It loses its transport now and is cancelled from the
+ * loop, after the call. Should the loop not take the task (no memory), it
+ * runs on without a transport until it ends or its deadline fails it.
+ */
+static bool defer_end(pamc_request *r, bool disconnect)
+{
+    r->transport = NULL;
+    r->end_disconnect = r->end_disconnect || disconnect;
+    if (r->end_scheduled) {
+        return true;
+    }
+    r->refs++;
+    r->end_scheduled = true;
+    if (!pamc_defer(end_after_call, r)) {
+        r->refs--;
+        r->end_scheduled = false;
+        return false;
+    }
+    return true;
+}
+
+bool pamc_request_php_running(void)
+{
+    return php_request != NULL;
+}
+
 void pamc_request_abandon(pamc_request *r)
 {
     if (r == NULL || r->finished) {
@@ -912,13 +1025,11 @@ void pamc_request_abandon(pamc_request *r)
         end_request(r, false); /* PHP never saw it */
         return;
     }
-    if (r->park != PARK_QUEUED && r->park != PARK_BUDGET && !engine_unusable()) {
-        pam_php_cancel_http(r->id, r->id_length);
-        pamc_hook_after_php();
-        disconnect_cancellations++;
-        check_engine();
+    if (php_request != NULL && r->park != PARK_QUEUED && r->park != PARK_BUDGET) {
+        defer_end(r, true);
+        return;
     }
-    finish(r);
+    cancel_and_finish(r, true);
 }
 
 uint64_t pamc_request_disconnect_cancellations(void)
@@ -1161,6 +1272,11 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
         return;
     }
     int64_t state = jnode_int(jobj_get(doc.root, "state"), 0);
+    if (state == 1 && r->detached) {
+        jdoc_free(&doc);
+        finish(r);
+        return;
+    }
     if (state == 1) {
         const jnode *response = jobj_get(doc.root, "response");
         grow_buffer body = {0};
@@ -1228,6 +1344,11 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
         break;
     }
     case 8:
+        if (r->detached) {
+            /* the runtime drops chunks after fastcgi_finish_request() */
+            resume_detached(r);
+            break;
+        }
         handle_chunk(r, operation);
         break;
     case 3: case 4: case 5: case 6: case 7: {
@@ -1251,61 +1372,204 @@ static void handle_json(pamc_request *r, char *payload, size_t length)
     jdoc_free(&doc);
 }
 
-static void handle_output(pamc_request *r, char *payload, size_t length)
+/*
+ * fastcgi_finish_request(): the request keeps PHP running (and its slot, its
+ * body budget, its deadline) but no longer has a transport, which reuses
+ * the connection's buffers for what comes next on it. What PHP may still
+ * read is copied off it first: the body (php://input, on every resume) and
+ * the streamed upload (the files in $_FILES, deleted at end_request()).
+ */
+static bool detach(pamc_request *r)
 {
-    if (length >= 5 && memcmp(payload, "\x89PAM\x01", 5) == 0) {
-        if (r->streaming) {
-            size_t joined_length = 0;
-            char *joined = join_binary_body(payload, length, &joined_length);
-            free(payload);
-            if (joined == NULL) {
-                fail(r, 500, "invalid response from PHP");
-                return;
-            }
-            grow_buffer data = {.data = joined, .length = joined_length, .capacity = joined_length};
-            send_stream_data(r, &data);
-            if (!r->finished) {
-                end_stream(r);
-            }
-            return;
+    if (r->body_length > 0 && r->owned_body == NULL) {
+        char *copy = malloc(r->body_length);
+        if (copy == NULL) {
+            return false;
         }
-        decoded_response *decoded = malloc(sizeof *decoded);
-        if (decoded == NULL || !decode_binary(payload, length, decoded)) {
+        memcpy(copy, r->body, r->body_length);
+        r->owned_body = copy;
+        r->body = copy;
+    }
+    if (r->transport != NULL && r->responder->take_upload != NULL) {
+        r->upload = r->responder->take_upload(r->transport);
+    }
+    r->detached = true;
+    r->transport = NULL;
+    return true;
+}
+
+/* The response of a detached request is out: PHP continues outside the
+ * transport's write path, as after a drained chunk. */
+static void resume_detached(pamc_request *r)
+{
+    r->park = PARK_DRAIN;
+    arm_timer(r, UINT64_MAX); /* the deadline still bounds the request */
+    pamc_request_drained(r);
+}
+
+/* Hands a decoded response to the transport, which owns `payload` (or the
+ * joined body) from here on; `decoded` is freed. `flush`: write it out now
+ * (fastcgi_finish_request(): PHP keeps the loop thread afterwards). */
+static void respond_decoded(pamc_request *r, void *transport, decoded_response *decoded, char *payload, size_t length,
+                            bool flush)
+{
+    if (decoded->parts_overflow) {
+        size_t joined_length = 0;
+        char *joined = join_binary_body(payload, length, &joined_length);
+        if (joined == NULL) {
             free(decoded);
             free(payload);
+            r->responder->fail(transport, 500, "server is out of memory");
+            return;
+        }
+        /* header views still point into payload: keep it until respond() returns */
+        struct iovec part = {joined, joined_length};
+        r->responder->respond(transport, &decoded->head, &part, joined_length > 0 ? 1 : 0, joined_length, joined);
+        free(payload);
+    } else {
+        r->responder->respond(transport, &decoded->head, decoded->parts, decoded->part_count, decoded->body_length, payload);
+    }
+    free(decoded);
+    if (flush && r->responder->flush != NULL) {
+        r->responder->flush(transport);
+    }
+}
+
+/* A complete response from PHP ("\x89PAM\x01", or "\x89PAM\x03" for
+ * fastcgi_finish_request(), `detaching`): sent, then the request ends or,
+ * detaching, goes on without its transport. */
+static void deliver(pamc_request *r, char *payload, size_t length, bool detaching)
+{
+    if (r->detached) {
+        /* the client has its response: what PHP produced later is dropped */
+        free(payload);
+        if (detaching) {
+            resume_detached(r);
+        } else {
+            finish(r);
+        }
+        return;
+    }
+    if (r->streaming) {
+        size_t joined_length = 0;
+        char *joined = join_binary_body(payload, length, &joined_length);
+        free(payload);
+        if (joined == NULL) {
             fail(r, 500, "invalid response from PHP");
             return;
         }
-        if (decoded->body_length > limits.max_response_bytes) {
-            free(decoded);
-            free(payload);
-            fail(r, 500, "response exceeds the configured size limit");
+        grow_buffer data = {.data = joined, .length = joined_length, .capacity = joined_length};
+        send_stream_data(r, &data);
+        if (r->finished) {
+            return;
+        }
+        if (!detaching) {
+            end_stream(r);
             return;
         }
         void *transport = r->transport;
-        finish(r);
-        if (transport == NULL) {
-            free(decoded);
-            free(payload);
+        if (!detach(r)) {
+            fail(r, 500, "server is out of memory");
             return;
         }
-        if (decoded->parts_overflow) {
-            size_t joined_length = 0;
-            char *joined = join_binary_body(payload, length, &joined_length);
-            if (joined == NULL) {
-                free(decoded);
-                free(payload);
-                r->responder->fail(transport, 500, "server is out of memory");
-                return;
-            }
-            /* header views still point into payload: keep it until respond() returns */
-            struct iovec part = {joined, joined_length};
-            r->responder->respond(transport, &decoded->head, &part, joined_length > 0 ? 1 : 0, joined_length, joined);
-            free(payload);
-        } else {
-            r->responder->respond(transport, &decoded->head, decoded->parts, decoded->part_count, decoded->body_length, payload);
+        r->responder->stream_end(transport);
+        if (r->responder->flush != NULL) {
+            r->responder->flush(transport);
         }
+        resume_detached(r);
+        return;
+    }
+    decoded_response *decoded = malloc(sizeof *decoded);
+    if (decoded == NULL || !decode_binary(payload, length, decoded)) {
         free(decoded);
+        free(payload);
+        fail(r, 500, "invalid response from PHP");
+        return;
+    }
+    if (decoded->body_length > limits.max_response_bytes) {
+        free(decoded);
+        free(payload);
+        fail(r, 500, "response exceeds the configured size limit");
+        return;
+    }
+    void *transport = r->transport;
+    if (detaching) {
+        if (!detach(r)) {
+            free(decoded);
+            free(payload);
+            fail(r, 500, "server is out of memory");
+            return;
+        }
+    } else {
+        finish(r);
+    }
+    if (transport == NULL) {
+        free(decoded);
+        free(payload);
+        return;
+    }
+    respond_decoded(r, transport, decoded, payload, length, detaching);
+    if (detaching) {
+        resume_detached(r);
+    }
+}
+
+/*
+ * fastcgi_finish_request() in a native handler, from PHP (the runtime's
+ * pam_native_response_end()): the response goes out now and PHP keeps
+ * running in the same call, as under PHP-FPM, instead of suspending its
+ * Fiber for deliver() and resuming one loop turn later. What PHP returns
+ * afterwards is dropped, as for a detached request. `id`: the request's
+ * dispatch id, which must be the request of the running call, so PHP code
+ * of another request (a callback an event loop runs in this call) never
+ * answers on this transport. `encoded`: the response, as after
+ * "\x89PAM\x01". Returns 0, with nothing sent, when the id is another
+ * request's, or the request already streams, has no transport, or the
+ * response does not decode or exceeds the size limit: the runtime then
+ * suspends as before, and deliver() answers with the error.
+ */
+static int send_response_now(const char *id, size_t id_length, const char *encoded, size_t length)
+{
+    pamc_request *r = php_request;
+    if (r == NULL || id_length != r->id_length || memcmp(id, r->id, id_length) != 0) {
+        return 0;
+    }
+    if (r->finished || r->detached || r->streaming || r->transport == NULL || length > SIZE_MAX - 5) {
+        return 0;
+    }
+    char *payload = malloc(length + 5);
+    decoded_response *decoded = malloc(sizeof *decoded);
+    if (payload == NULL || decoded == NULL) {
+        free(payload);
+        free(decoded);
+        return 0;
+    }
+    memcpy(payload, "\x89PAM\x01", 5);
+    memcpy(payload + 5, encoded, length);
+    if (!decode_binary(payload, length + 5, decoded) || decoded->body_length > limits.max_response_bytes) {
+        free(decoded);
+        free(payload);
+        return 0;
+    }
+    void *transport = r->transport;
+    if (!detach(r)) {
+        free(decoded);
+        free(payload);
+        return 0;
+    }
+    call_forget_socket();
+    respond_decoded(r, transport, decoded, payload, length + 5, true);
+    return 1;
+}
+
+static void handle_output(pamc_request *r, char *payload, size_t length)
+{
+    if (length >= 5 && memcmp(payload, "\x89PAM\x01", 5) == 0) {
+        deliver(r, payload, length, false);
+        return;
+    }
+    if (length >= 5 && memcmp(payload, "\x89PAM\x03", 5) == 0) {
+        deliver(r, payload, length, true);
         return;
     }
     if (length == 18 && memcmp(payload, "\x89PAM\x02", 5) == 0) {

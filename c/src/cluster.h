@@ -119,6 +119,10 @@ void pamc_direct_worker_main(const pamc_boot_plan *plan, const pamc_worker_spec 
     __attribute__((noreturn));
 
 /* Shared helpers (prefork.c). */
+/* A recycle limit lowered by up to 25% for worker `id` of `workers`, so
+ * balanced workers do not all recycle at the same moment. */
+uint64_t pamc_cluster_stagger_requests(uint64_t limit, uint64_t id, uint64_t workers);
+
 uint64_t pamc_cluster_monotonic_ms(void);
 uint64_t pamc_cluster_epoch_ms(void);
 /* Sends one SEQPACKET message with an optional descriptor; 0 on success. */

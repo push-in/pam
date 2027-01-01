@@ -23,6 +23,18 @@ GET /flush-all?mode=keep
 status 200
 body kept-body
 
+# A printed body is plain text unless header() set a content type, and the
+# output of every step before a wait is part of it.
+GET /typed
+status 200
+body one;two
+header content-type: text/plain; charset=utf-8
+
+GET /typed?type=application/json&ms=20
+status 200
+body one;two
+header content-type: application/json
+
 # Discarding every buffer drops what was written before, not what follows.
 GET /clean-all
 status 200

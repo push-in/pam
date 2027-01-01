@@ -10,7 +10,8 @@ declare(strict_types=1);
  * the memory of each server's process tree over the same rounds: the median
  * PSS, and the median of the part the kernel cannot drop (anon: heaps and
  * OPcache), which is the one compared. The PHP version of each server comes
- * from the run's .env.
+ * from the run's .env. Every server whose name starts with "pam" (pam, and
+ * pam-cache in benchmarks/core) gets the ratio columns.
  *
  *   php report.php <results/<stamp>.csv>
  */
@@ -59,8 +60,10 @@ foreach ($cells as $framework => $routes) {
         $servers += array_fill_keys(array_keys($byServer), true);
     }
     $servers = array_keys($servers);
-    usort($servers, static fn (string $a, string $b): int => ($b === 'pam') <=> ($a === 'pam') ?: strcmp($a, $b));
-    $others = array_values(array_filter($servers, static fn (string $s): bool => $s !== 'pam'));
+    $isPam = static fn (string $s): bool => $s === 'pam' || str_starts_with($s, 'pam-');
+    usort($servers, static fn (string $a, string $b): int => $isPam($b) <=> $isPam($a) ?: strcmp($a, $b));
+    $pams = array_values(array_filter($servers, $isPam));
+    $others = array_values(array_filter($servers, static fn (string $s): bool => !$isPam($s)));
 
     echo "\n### {$framework}\n\n";
     if (isset($php[$framework])) {
@@ -72,9 +75,9 @@ foreach ($cells as $framework => $routes) {
         $head[] = "{$server} req/s";
         $head[] = "{$server} p99 ms";
     }
-    if (in_array('pam', $servers, true)) {
+    foreach ($pams as $pam) {
         foreach ($others as $other) {
-            $head[] = "pam ÷ {$other}";
+            $head[] = "{$pam} ÷ {$other}";
         }
     }
     echo '| ', implode(' | ', $head), " |\n|", str_repeat(' --- |', count($head)), "\n";
@@ -85,11 +88,16 @@ foreach ($cells as $framework => $routes) {
             $rounds = $byServer[$server] ?? [];
             $rps[$server] = median(array_map(static fn (array $r): float => (float) $r['rps'], $rounds));
             $line[] = $rounds === [] ? '-' : number_format($rps[$server], 0, '.', ',');
-            $line[] = $rounds === [] ? '-' : number_format(median(array_map(static fn (array $r): float => (float) $r['p99_ms'], $rounds)), 2);
+            // a round without a percentile (empty, or the 0 of an older CSV) is left out of the median
+            $p99 = array_values(array_filter(
+                array_map(static fn (array $r): float => (float) $r['p99_ms'], $rounds),
+                static fn (float $ms): bool => $ms > 0,
+            ));
+            $line[] = $p99 === [] ? '-' : number_format(median($p99), 2);
         }
-        if (in_array('pam', $servers, true)) {
+        foreach ($pams as $pam) {
             foreach ($others as $other) {
-                $line[] = ($rps['pam'] ?? 0) > 0 && ($rps[$other] ?? 0) > 0 ? sprintf('%.2f×', $rps['pam'] / $rps[$other]) : '-';
+                $line[] = ($rps[$pam] ?? 0) > 0 && ($rps[$other] ?? 0) > 0 ? sprintf('%.2f×', $rps[$pam] / $rps[$other]) : '-';
             }
         }
         echo '| ', implode(' | ', $line), " |\n";
@@ -123,9 +131,11 @@ foreach ($cells as $framework => $routes) {
     }
     echo "\n";
     $ratios = [];
-    foreach ($others as $other) {
-        if (($anon['pam'] ?? 0) > 0 && $anon[$other] > 0) {
-            $ratios[] = sprintf('pam ÷ %s %.2f×', $other, $anon['pam'] / $anon[$other]);
+    foreach ($pams as $pam) {
+        foreach ($others as $other) {
+            if ($anon[$pam] > 0 && $anon[$other] > 0) {
+                $ratios[] = sprintf('%s ÷ %s %.2f×', $pam, $other, $anon[$pam] / $anon[$other]);
+            }
         }
     }
     if ($ratios !== []) {

@@ -92,7 +92,7 @@ class SymfonyProcess:
     """`pam server.php` in production mode, kernel booted at start (or on the
     first request with boot="lazy")."""
 
-    def __init__(self, boot="eager", runtime_mode=None):
+    def __init__(self, boot="eager", runtime_mode=None, script="server.php", start=False):
         self.port = free_port()
         self.var = tempfile.TemporaryDirectory(prefix="pam-symfony-")
         env = {key: value for key, value in os.environ.items() if key != "APP_RUNTIME_MODE"}
@@ -107,8 +107,10 @@ class SymfonyProcess:
         if runtime_mode is not None:
             env["APP_RUNTIME_MODE"] = runtime_mode
         self.log = tempfile.TemporaryFile()
+        # start=True: a pam start worker (the `pam` SAPI) instead of a script.
+        command = [pam_bin(), "start", script, "--workers", "1"] if start else [pam_bin(), script]
         self.process = subprocess.Popen(
-            [pam_bin(), "server.php"],
+            command,
             cwd=symfony_root(),
             env=env,
             stdin=subprocess.DEVNULL,
@@ -205,8 +207,70 @@ def leaves_scripts_and_their_children_in_cli_mode():
             check(seen == [False, None, None, ""], f"{command[1:]} saw APP_RUNTIME_MODE: {seen}")
 
 
+def sends_the_response_before_kernel_terminate():
+    # native.php: Response::send() calls fastcgi_finish_request(), so the
+    # 300 ms kernel.terminate listener of /terminate-work runs after the client
+    # has the response; the next request waits for it (one worker).
+    with SymfonyProcess(script="native.php") as pam:
+        request(pam.port, "/mode")  # warm the route cache
+        started = time.monotonic()
+        response = request(pam.port, "/terminate-work")
+        answered = time.monotonic() - started
+        check(response.startswith("HTTP/1.1 201"), response[:300])
+        check(header(response, "x-smoke") == "terminate", response[:300])
+        check(body(response) == "sent", response[:300])
+        check(answered < 0.15, f"the response waited for kernel.terminate: {answered:.3f}s")
+        counted = json.loads(body(request(pam.port, "/terminated")))
+        waited = time.monotonic() - started
+        check(counted == {"terminated": 1}, f"kernel.terminate did not run: {counted}")
+        check(waited >= 0.29, f"the next request did not wait for kernel.terminate: {waited:.3f}s")
+        print(f"  /terminate-work answered in {answered * 1000:.1f} ms; next request at {waited * 1000:.0f} ms", flush=True)
+
+
+def event_arrivals(port, path):
+    """Seconds from the request to each `data:` line of a text/event-stream."""
+    arrivals = []
+    started = time.monotonic()
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as stream:
+        stream.settimeout(10)
+        stream.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+        received = b""
+        while True:
+            chunk = stream.recv(65536)
+            if not chunk:
+                break
+            at = time.monotonic() - started
+            received += chunk
+            arrivals += [at] * (chunk.count(b"\ndata: ") + chunk.startswith(b"data: "))
+    return received.decode("utf-8", "replace"), arrivals
+
+
+def streams_server_sent_events_from_a_pam_start_worker():
+    # A pam start worker reports the `pam` SAPI, so EventStreamResponse flushes
+    # each event (under `embed` it skips flush() and the 3 events left together
+    # after 600 ms); a buffered Response and fastcgi_finish_request() as before.
+    with SymfonyProcess(script="native.php", start=True) as pam:
+        check(mode(pam.port)["web"] is True, f"runtime mode: {mode(pam.port)}")
+        response, arrivals = event_arrivals(pam.port, "/events")
+        check(response.startswith("HTTP/1.1 200"), response[:300])
+        check((header(response, "content-type") or "").startswith("text/event-stream"), response[:300])
+        check(body(response).count("data: tick ") == 3, response[:600])
+        check(len(arrivals) == 3, f"events seen: {arrivals} in {response[:600]!r}")
+        check(arrivals[0] < 0.15, f"the first event waited for the others: {arrivals}")
+        gaps = [later - earlier for earlier, later in zip(arrivals, arrivals[1:])]
+        check(all(gap >= 0.25 for gap in gaps), f"the events did not leave one by one: {arrivals}")
+        started = time.monotonic()
+        response = request(pam.port, "/terminate-work")
+        answered = time.monotonic() - started
+        check(response.startswith("HTTP/1.1 201") and body(response) == "sent", response[:300])
+        check(answered < 0.15, f"the response waited for kernel.terminate: {answered:.3f}s")
+        print("  /events at " + ", ".join(f"{at * 1000:.0f}" for at in arrivals) + " ms", flush=True)
+
+
 SCENARIOS = [
     serves_requests_as_a_web_worker,
+    sends_the_response_before_kernel_terminate,
+    streams_server_sent_events_from_a_pam_start_worker,
     keeps_the_runtime_mode_the_application_sets,
     leaves_scripts_and_their_children_in_cli_mode,
 ]

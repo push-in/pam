@@ -5,6 +5,7 @@
 #include <ext/random/php_random.h>
 #endif
 #include <Zend/zend_smart_str.h>
+#include <Zend/zend_closures.h>
 #include <ext/standard/url.h>
 #include <ext/standard/file.h>
 #include <ext/date/php_date.h>
@@ -267,14 +268,20 @@ static PHP_FUNCTION(pam_native_stream_fd)
  * header('HTTP/1.1 200 OK'), as Symfony's Response::send() does), and PHP 8.5
  * warns when http_response_code() runs after one.
  */
+static void pam_header_callback_reset(void);
+
 static void pam_reset_sapi_response(int status_code)
 {
+    /* First: sapi_header_op() refuses, with a warning, once the headers are
+     * sent, and pam_native_mark_headers_sent() cleared no_headers. The worker
+     * never sends headers through the SAPI. */
+    SG(headers_sent) = 0;
+    SG(request_info).no_headers = 1;
     sapi_header_op(SAPI_HEADER_DELETE_ALL, NULL);
     if (SG(sapi_headers).http_status_line != NULL) {
         efree(SG(sapi_headers).http_status_line);
         SG(sapi_headers).http_status_line = NULL;
     }
-    SG(headers_sent) = 0;
     SG(sapi_headers).http_response_code = status_code;
     SG(sapi_headers).send_default_content_type = 0;
     /* Output that reached the SAPI in an earlier request (an application
@@ -288,6 +295,7 @@ static void pam_reset_sapi_response(int status_code)
         OG(output_start_filename) = NULL;
     }
     OG(output_start_lineno) = 0;
+    pam_header_callback_reset();
 }
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(
@@ -314,6 +322,27 @@ static PHP_FUNCTION(pam_native_reset_response)
         RETURN_THROWS();
     }
     pam_reset_sapi_response((int) status_code);
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_mark_headers_sent, 0, 0, IS_VOID, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_mark_headers_sent(): void
+ * What sapi_send_headers() leaves behind: headers_sent() is true, and
+ * header_register_callback(), session_start() and the session ini settings
+ * act as under PHP-FPM after the headers left. The runtime calls it once the
+ * first chunk of a streamed response is out. It also clears no_headers, so a
+ * later header(), setcookie() or http_response_code() warns "headers already
+ * sent" and changes nothing, as under PHP-FPM.
+ * pam_reset_sapi_response() puts both back.
+ */
+static PHP_FUNCTION(pam_native_mark_headers_sent)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    SG(headers_sent) = 1;
+    SG(request_info).no_headers = 0;
 }
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_set_sid, 0, 1, IS_STRING, 0)
@@ -497,6 +526,41 @@ static volatile pam_cache_purge_handler pam_cache_purge_callback = NULL;
 void pam_php_set_cache_purge_handler(pam_cache_purge_handler handler)
 {
     pam_cache_purge_callback = handler;
+}
+
+static pam_response_end_handler pam_response_end_callback = NULL;
+
+void pam_php_set_response_end_handler(pam_response_end_handler handler)
+{
+    pam_response_end_callback = handler;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_response_end, 0, 2, _IS_BOOL, 0)
+    ZEND_ARG_TYPE_INFO(0, request_id, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, encoded, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_response_end(string $requestId, string $encoded): bool
+ * fastcgi_finish_request() of a native HTTP handler: sends the encoded
+ * response of request $requestId, when its PHP call is the one running now,
+ * and the request goes on without its transport. False when it is not, or
+ * when the server did not send it (see pam_response_end_handler).
+ */
+static PHP_FUNCTION(pam_native_response_end)
+{
+    zend_string *request_id;
+    zend_string *encoded;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_STR(request_id)
+        Z_PARAM_STR(encoded)
+    ZEND_PARSE_PARAMETERS_END();
+
+    RETURN_BOOL(pam_response_end_callback != NULL
+                && pam_response_end_callback(ZSTR_VAL(request_id), ZSTR_LEN(request_id), ZSTR_VAL(encoded),
+                                             ZSTR_LEN(encoded))
+                       != 0);
 }
 
 static volatile int pam_worker_draining = 0;
@@ -741,10 +805,130 @@ static PHP_FUNCTION(pam_native_sapi_capture)
     RETURN_STR(smart_str_extract(&pam_sapi_captured));
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_forget_included_file, 0, 1, IS_VOID, 0)
+    ZEND_ARG_TYPE_INFO(0, path, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_forget_included_file(string $path): void
+ * Drops a runtime module from get_included_files() once the runtime's own
+ * autoloader (runtime/lazy.php) has required it, as pamc_runtime_load() does
+ * for the modules it requires at boot: tools that re-include the listed files
+ * (PHPUnit's process isolation) must not declare the runtime's classes twice.
+ */
+static PHP_FUNCTION(pam_native_forget_included_file)
+{
+    zend_string *path;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_PATH_STR(path)
+    ZEND_PARSE_PARAMETERS_END();
+
+    pam_php_forget_included_file(ZSTR_VAL(path));
+}
+
+/* flush() during a step of a native HTTP handler: see pam_native_flush_handler(). */
+static zval pam_flush_handler;
+static zend_long pam_flush_capture_level = -1;
+static bool pam_flush_implicit = false;
+static void (*pam_embed_flush)(void *server_context) = NULL;
+
+/* The name ob_list_handlers() gives the runtime's capture buffer (Runtime::CAPTURE_HANDLER). */
+#define PAM_CAPTURE_HANDLER_NAME "Pam\\Internal\\Runtime::captureOutput"
+
+static void pam_clear_flush_handler(void)
+{
+    pam_flush_capture_level = -1;
+    if (Z_TYPE(pam_flush_handler) == IS_UNDEF) {
+        return;
+    }
+    zval handler;
+    ZVAL_COPY_VALUE(&handler, &pam_flush_handler);
+    ZVAL_UNDEF(&pam_flush_handler);
+    if (SG(sapi_started)) {
+        php_output_set_implicit_flush(pam_flush_implicit);
+    }
+    zval_ptr_dtor(&handler);
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_flush_handler, 0, 2, IS_VOID, 0)
+    ZEND_ARG_OBJ_INFO(0, handler, Closure, 1)
+    ZEND_ARG_TYPE_INFO(0, capture_level, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
+/*
+ * pam_native_flush_handler(?Closure $handler, int $captureLevel): void
+ * What flush() does during the HTTP dispatch step in progress: while the
+ * SAPI output is captured (pam_native_sapi_capture()), flush() calls
+ * $handler with what reached the SAPI and what the capture buffer at
+ * $captureLevel holds, in that order, and empties both. That is the output
+ * PHP-FPM would have handed to the web server; the application's own
+ * buffers above stay, as flush() leaves them there too. The runtime turns it
+ * into a response chunk. Implicit flushing (the CLI's
+ * implicit_flush=1) is off until the handler is cleared, so only an explicit
+ * flush(), or ob_implicit_flush() in the request, sends a chunk. Null clears
+ * the handler and puts implicit flushing back.
+ */
+static PHP_FUNCTION(pam_native_flush_handler)
+{
+    zval *handler = NULL;
+    zend_long capture_level;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_OBJECT_OF_CLASS_OR_NULL(handler, zend_ce_closure)
+        Z_PARAM_LONG(capture_level)
+    ZEND_PARSE_PARAMETERS_END();
+
+    pam_clear_flush_handler();
+    if (handler == NULL) {
+        return;
+    }
+    ZVAL_COPY(&pam_flush_handler, handler);
+    pam_flush_capture_level = capture_level;
+    pam_flush_implicit = (OG(flags) & PHP_OUTPUT_IMPLICITFLUSH) != 0;
+    php_output_set_implicit_flush(0);
+}
+
+static void pam_sapi_flush(void *server_context)
+{
+    /* Not from inside an output handler, where PHP refuses output calls. */
+    if (!pam_sapi_capturing || Z_TYPE(pam_flush_handler) != IS_OBJECT || OG(running) != NULL) {
+        if (pam_embed_flush != NULL) {
+            pam_embed_flush(server_context);
+        }
+        return;
+    }
+
+    smart_str output = pam_sapi_captured;
+    pam_sapi_captured.s = NULL;
+    pam_sapi_captured.a = 0;
+    int count = zend_stack_count(&OG(handlers));
+    if (pam_flush_capture_level >= 0 && pam_flush_capture_level < count) {
+        php_output_handler *capture =
+            ((php_output_handler **) zend_stack_base(&OG(handlers)))[pam_flush_capture_level];
+        if (zend_string_equals_literal(capture->name, PAM_CAPTURE_HANDLER_NAME) && capture->buffer.used > 0) {
+            smart_str_appendl(&output, capture->buffer.data, capture->buffer.used);
+            capture->buffer.used = 0;
+        }
+    }
+
+    zval handler, argument, result;
+    /* The handler may suspend the request Fiber (client backpressure), and the
+     * dispatch clears pam_flush_handler before the Fiber resumes. */
+    ZVAL_COPY(&handler, &pam_flush_handler);
+    ZVAL_STR(&argument, output.s != NULL ? smart_str_extract(&output) : ZSTR_EMPTY_ALLOC());
+    ZVAL_UNDEF(&result);
+    call_user_function(NULL, NULL, &handler, &result, 1, &argument);
+    zval_ptr_dtor(&result);
+    zval_ptr_dtor(&argument);
+    zval_ptr_dtor(&handler);
+}
+
 static void pam_discard_sapi_capture(void)
 {
     pam_sapi_capturing = false;
     smart_str_free(&pam_sapi_captured);
+    pam_clear_flush_handler();
 }
 
 typedef struct {
@@ -890,6 +1074,22 @@ static void pam_discard_parked_output(void)
     pam_parked_output = NULL;
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_send_header_callback, 0, 0, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_header_callback_park, 0, 1, _IS_BOOL, 0)
+    ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pam_native_header_callback_unpark, 0, 1, IS_VOID, 0)
+    ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+/* With the header callback's state, further down. */
+static PHP_FUNCTION(pam_native_send_header_callback);
+static PHP_FUNCTION(pam_native_header_callback_park);
+static PHP_FUNCTION(pam_native_header_callback_unpark);
+
 #include "pam_shared_php.inc"
 #include "pam_pg_php.inc"
 
@@ -900,7 +1100,7 @@ static void pam_discard_parked_output(void)
  * call sites cache the function. A request Fiber that is still suspended
  * there (one the runtime gave up cancelling) unwinds through the runtime's
  * cleanup, which calls pam_native_set_sid(); unregistered before
- * php_embed_shutdown(), that call ran a freed function (SIGSEGV, #977).
+ * php_embed_shutdown(), that call ran a freed function (SIGSEGV).
  * They are the SAPI's additional functions, registered by module startup
  * and released by zend_shutdown() with the rest of the function table.
  * Registered after the request had started, the executor's shutdown
@@ -914,15 +1114,22 @@ static const zend_function_entry pam_sapi_functions[] = {
     PHP_FE(pam_native_fiber_stack_reuses, arginfo_pam_native_fiber_stack_reuses)
     PHP_FE(pam_native_stream_fd, arginfo_pam_native_stream_fd)
     PHP_FE(pam_native_reset_response, arginfo_pam_native_reset_response)
+    PHP_FE(pam_native_mark_headers_sent, arginfo_pam_native_mark_headers_sent)
     PHP_FE(pam_native_set_sid, arginfo_pam_native_set_sid)
     PHP_FE(pam_native_parse_str, arginfo_pam_native_parse_str)
     PHP_FE(pam_native_encode_http_response, arginfo_pam_native_encode_http_response)
     PHP_FE(pam_native_utc_datetime, arginfo_pam_native_utc_datetime)
     PHP_FE(pam_native_ws_outbound, arginfo_pam_native_ws_outbound)
     PHP_FE(pam_native_sapi_capture, arginfo_pam_native_sapi_capture)
+    PHP_FE(pam_native_forget_included_file, arginfo_pam_native_forget_included_file)
+    PHP_FE(pam_native_response_end, arginfo_pam_native_response_end)
+    PHP_FE(pam_native_flush_handler, arginfo_pam_native_flush_handler)
     PHP_FE(pam_native_output_park, arginfo_pam_native_output_park)
     PHP_FE(pam_native_output_unpark, arginfo_pam_native_output_unpark)
     PHP_FE(pam_native_output_drop, arginfo_pam_native_output_drop)
+    PHP_FE(pam_native_send_header_callback, arginfo_pam_native_send_header_callback)
+    PHP_FE(pam_native_header_callback_park, arginfo_pam_native_header_callback_park)
+    PHP_FE(pam_native_header_callback_unpark, arginfo_pam_native_header_callback_unpark)
     /* Shared tables and task workers (an Octane WorkerStopping listener or a
      * table's destructor calls them during shutdown), and pgsql's. */
     PAM_SHARED_FUNCTION_ENTRIES
@@ -1036,7 +1243,7 @@ void pam_php_set_default_extension_dir(const char *directory)
  * fprintf(stderr, "%s\n") goes out in pieces on an unbuffered stderr (128
  * bytes with glibc), and the workers of `pam start` share that stderr: lines
  * written at the same time interleaved, and a log collector lost the JSON
- * records (push-in/pam-team#233). A line up to PIPE_BUF (4096 bytes with its
+ * records. A line up to PIPE_BUF (4096 bytes with its
  * newline) is atomic on a pipe (systemd, Docker); on a file, every write is. */
 static void pam_write_stderr(const char *data, size_t length)
 {
@@ -1077,7 +1284,7 @@ static void pam_log_message(const char *message, int syslog_type)
  * php_cli.c's sapi_cli_ub_write: a write to stdout that fails (a closed pipe,
  * `| head -c1`, fclose(STDOUT)) sets the exit status to 255 before aborting
  * the script. The embed SAPI aborted with status 0 (a script exited 0, `-r`
- * 70) and, with ignore_user_abort, retried the failed write forever (#842).
+ * 70) and, with ignore_user_abort, retried the failed write forever.
  */
 static size_t pam_cli_ub_write(const char *str, size_t str_length)
 {
@@ -1152,15 +1359,21 @@ static int pam_embed_init(int argc, char **argv)
     php_embed_module.ini_entries = pam_ini_entries;
     php_embed_module.ini_defaults = pam_ini_defaults;
     php_embed_module.ub_write = pam_cli_ub_write;
+    pam_embed_flush = php_embed_module.flush;
+    php_embed_module.flush = pam_sapi_flush;
 #ifndef PHP_WIN32
     php_embed_module.log_message = pam_log_message;
 #endif
+    /* Like the PHP CLI, never look for php.ini in the current directory.
+     * The embed SAPI does by default: with PHPRC set to a directory (or
+     * empty), `pam` run inside an untrusted checkout would load its
+     * php-embed.ini / php-cli.ini / php.ini and run its auto_prepend_file. */
+    php_embed_module.php_ini_ignore_cwd = 1;
     /* `pam -n`: like the PHP CLI, skip php.ini discovery (the compiled-in
      * prefix path, PHPRC and the scan directory) while keeping -d entries. */
     const char *ignore_ini = getenv("PAM_INI_IGNORE");
     if (ignore_ini != NULL && ignore_ini[0] == '1' && ignore_ini[1] == '\0') {
         php_embed_module.php_ini_ignore = 1;
-        php_embed_module.php_ini_ignore_cwd = 1;
     }
     if (argv != NULL && argc > 0) {
         php_embed_module.executable_location = argv[0];
@@ -1257,7 +1470,7 @@ static zend_function *pam_runtime_function(const char *method)
 /* STDIN, STDOUT and STDERR as registered at startup. Outside the CLI SAPI,
  * php://stdout is a dup() of fd 1 (ext/standard/php_fopen_wrapper.c), so
  * fclose(STDOUT) closed only the copy: fd 1 stayed open and a reader of the
- * pipe saw EOF when the process exited (push-in/pam-team#418). */
+ * pipe saw EOF when the process exited. */
 static php_stream *pam_stdio_streams[3];
 static bool pam_stdio_closes_descriptors;
 static zif_handler pam_original_fclose;
@@ -1310,8 +1523,7 @@ static void pam_wrap_fclose(void)
 }
 
 /*
- * mbstring state that is neither a directive nor reset by a later call
- * (push-in/pam-team#1223): PHP-FPM gets it back from ext/mbstring's request
+ * mbstring state that is neither a directive nor reset by a later call: PHP-FPM gets it back from ext/mbstring's request
  * shutdown. The setters are wrapped, so that only a PHP call that changes one
  * pays for its restore; the wrappers are in place before any script is
  * compiled, so the JIT never calls the originals directly.
@@ -1381,7 +1593,7 @@ static void pam_wrap_mb_setters(void)
 
 /*
  * Process state PHP-FPM gets back when a request ends, and that no directive
- * holds (push-in/pam-team#1241): the engine's error and exception handlers,
+ * holds: the engine's error and exception handlers,
  * the last error, the umask and environment ext/standard's request shutdown
  * puts back, the response headers of the last outgoing HTTP request it drops,
  * the working directory, the mt_srand()/srand() seed ext/random forgets at
@@ -1395,7 +1607,7 @@ enum {
     PAM_PROC_ERROR_HANDLER,
     PAM_PROC_EXCEPTION_HANDLER,
     PAM_PROC_LAST_ERROR, /* no wrapper: every error sets it */
-    PAM_PROC_LAST_HTTP_HEADERS, /* no wrapper: every http:// open sets it (#1295) */
+    PAM_PROC_LAST_HTTP_HEADERS, /* no wrapper: every http:// open sets it */
     PAM_PROC_UMASK,
     PAM_PROC_CWD,
     PAM_PROC_PUTENV,
@@ -1403,7 +1615,7 @@ enum {
     PAM_PROC_LIBXML,
     PAM_PROC_STREAM_CONTEXT,
     PAM_PROC_HEADER_CALLBACK,
-    PAM_PROC_STREAM_WRAPPERS, /* #1242 */
+    PAM_PROC_STREAM_WRAPPERS,
     PAM_PROC_SIGNALS,
     PAM_PROC_SHUTDOWN_FUNCTIONS, /* not a state: the request's functions run when it ends (ADR 0050) */
     PAM_PROC_STATES
@@ -1876,13 +2088,20 @@ int pam_php_init(int argc, char **argv)
      * Embed does not normally expose PHP_BINARY and identifies as a web SAPI.
      * Composer deliberately rejects PHAR execution in that mode, while Laravel
      * package providers use CLI identity to register Artisan commands. Pam opts
-     * into CLI identity only for explicit CLI processes; HTTP applications
-     * continue to report the truthful `embed` SAPI.
+     * into CLI identity only for explicit CLI processes. A pam start worker
+     * (PAM_WORKER=1) is a web server SAPI of its own, `pam`, as FrankenPHP is
+     * `frankenphp`: frameworks treat `embed` like `cli` and never flush() a
+     * streamed response there (Symfony's EventStreamResponse). Scripts
+     * keep the `embed` SAPI.
      */
     php_embed_module.executable_location = argc > 0 ? argv[0] : NULL;
+    const char *worker = getenv("PAM_WORKER");
     if (getenv("PAM_COMPOSER_MODE") != NULL || getenv("PAM_CLI_MODE") != NULL) {
         php_embed_module.name = "cli";
         php_embed_module.pretty_name = "Pam CLI";
+    } else if (worker != NULL && strcmp(worker, "1") == 0) {
+        php_embed_module.name = "pam";
+        php_embed_module.pretty_name = "PAM";
     } else {
         php_embed_module.name = "embed";
         php_embed_module.pretty_name = "PHP Embedded Library";
@@ -2376,7 +2595,7 @@ int pam_php_engine_bailed_out(void)
 }
 
 /*
- * The time limit a request sets ends with it (push-in/pam-team#1210, #1495).
+ * The time limit a request sets ends with it.
  *
  * Under FPM, php_request_shutdown() restores every directive the script
  * changed. Here every logical request runs inside the one PHP request the
@@ -2433,7 +2652,7 @@ static uint32_t pam_ini_before_capacity = 0;
 #define PAM_INI_KEY(entry) ((zend_ulong) (uintptr_t) (entry))
 
 /*
- * Request state that is not a directive (push-in/pam-team#1219). At the end
+ * Request state that is not a directive. At the end
  * of an FPM request, ext/date forgets the zone date_default_timezone_set()
  * chose, ext/standard puts back the locale setlocale() changed, and
  * ext/mbstring the encoding mb_internal_encoding() chose. Here they are
@@ -2445,8 +2664,8 @@ enum {
     PAM_STATE_TIMEZONE = 1,
     PAM_STATE_LOCALE,
     PAM_STATE_MB_ENCODING,
-    PAM_STATE_MB_SETTERS, /* PAM_STATE_MB_SETTERS + PAM_MB_DETECT_ORDER and the 3 after it (#1223) */
-    PAM_STATE_PROC = PAM_STATE_MB_SETTERS + PAM_MB_SETTERS, /* PAM_STATE_PROC + PAM_PROC_* (#1241) */
+    PAM_STATE_MB_SETTERS, /* PAM_STATE_MB_SETTERS + PAM_MB_DETECT_ORDER and the 3 after it */
+    PAM_STATE_PROC = PAM_STATE_MB_SETTERS + PAM_MB_SETTERS, /* PAM_STATE_PROC + PAM_PROC_* */
     PAM_STATE_END = PAM_STATE_PROC + PAM_PROC_STATES /* keys below are states, keys from here on are entries */
 };
 
@@ -2469,7 +2688,7 @@ static zend_string *pam_mb_before = NULL;
 static zend_string *pam_mb_known = NULL;
 static uint64_t pam_mb_known_entries = 0;
 
-/* The process state of #1241 at the worker's first request (see pam_proc_functions). */
+/* The process state at the worker's first request (see pam_proc_functions). */
 typedef struct pam_handlers_baseline {
     zval handler;
     zval *stack;         /* the handlers set_*_handler() pushed, bottom first */
@@ -2519,8 +2738,14 @@ typedef struct {
 static pam_libxml_globals *pam_libxml_globals_ptr = NULL;
 static zval pam_libxml_context_baseline; /* IS_UNDEF: none at boot */
 static zval pam_stream_context_baseline; /* the default context's options at boot; IS_UNDEF: none */
+/* header_register_callback() at boot, as a callable (IS_UNDEF: none). PHP 8.6 keeps the callback as a
+ * counted zend_fcall_info_cache (SG(send_header_fcc)); one that goes through __call() owns its trampoline,
+ * so the worker holds the callable and resolves a cache of its own on each restore instead of sharing it. */
 static zval pam_header_callback_baseline;
-/* #1242: the per-request copy of the wrapper table the worker keeps (NULL: the global one), */
+static bool pam_header_callback_captured = false; /* the baseline above was taken (the worker's first request) */
+/* Header callbacks of suspended HTTP requests: see pam_native_header_callback_park(). */
+static HashTable *pam_parked_header_callbacks = NULL;
+/* The per-request copy of the wrapper table the worker keeps (NULL: the global one), */
 static HashTable *pam_stream_wrappers_baseline = NULL;
 /* the resources of the user wrappers it has, each with a reference of its own: wrapper pointer => resource
  * (&pam_stream_wrapper_unheld: a user wrapper without one) */
@@ -2693,8 +2918,7 @@ static void pam_stream_wrappers_hold(HashTable *table)
  * request registered in its place, at the end of any request that changed
  * the table: the request's unregister may have freed it, and by its address
  * alone the worker cannot tell it from a new wrapper at the same place. Its
- * scheme is gone for the later requests rather than a dangling pointer
- * (push-in/pam-team#1300).
+ * scheme is gone for the later requests rather than a dangling pointer.
  *
  * stream_filter_register() needs nothing of this: it only adds names, never
  * replaces one (user_filters.c and filter.c add, and refuse a name taken).
@@ -2928,7 +3152,16 @@ static void pam_proc_capture_baseline(void)
         ZVAL_UNDEF(&pam_stream_context_baseline);
     }
 
+#if PHP_VERSION_ID >= 80600
+    if (ZEND_FCC_INITIALIZED(SG(send_header_fcc))) {
+        zend_get_callable_zval_from_fcc(&SG(send_header_fcc), &pam_header_callback_baseline);
+    } else {
+        ZVAL_UNDEF(&pam_header_callback_baseline);
+    }
+#else
     ZVAL_COPY(&pam_header_callback_baseline, &SG(callback_func));
+#endif
+    pam_header_callback_captured = true;
 
     pam_stream_wrappers_baseline = pam_proc_table_copy(FG(stream_wrappers));
     pam_stream_factory_type = zend_fetch_list_dtor_id("stream factory");
@@ -2988,6 +3221,12 @@ static void pam_proc_discard(void)
     for (size_t index = 0; index < sizeof values / sizeof values[0]; index++) {
         zval_ptr_dtor(values[index]);
         ZVAL_UNDEF(values[index]);
+    }
+    pam_header_callback_captured = false;
+    if (pam_parked_header_callbacks != NULL) {
+        zend_hash_destroy(pam_parked_header_callbacks);
+        FREE_HASHTABLE(pam_parked_header_callbacks);
+        pam_parked_header_callbacks = NULL;
     }
     pam_last_error_forget();
     pam_proc_set_calls = 0;
@@ -3097,6 +3336,199 @@ static bool pam_libxml_restore(void)
     return restored;
 }
 
+/*
+ * The SAPI's header callback, the one header_register_callback() keeps until
+ * sapi_send_headers() calls it. PHP 8.6 keeps it as a counted
+ * zend_fcall_info_cache, earlier versions as the callable itself.
+ */
+static bool pam_header_callback_present(void)
+{
+#if PHP_VERSION_ID >= 80600
+    return ZEND_FCC_INITIALIZED(SG(send_header_fcc));
+#else
+    return !Z_ISUNDEF(SG(callback_func));
+#endif
+}
+
+/* Replaces the header callback with `callable` (IS_UNDEF: none), as header_register_callback() does. */
+static void pam_header_callback_set(zval *callable)
+{
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache previous = SG(send_header_fcc);
+    SG(send_header_fcc) = empty_fcall_info_cache;
+    zend_fcall_info fci;
+    zend_fcall_info_cache fcc;
+    /* what header_register_callback() does with its argument; the trampoline stays EG()'s until the dup */
+    if (!Z_ISUNDEF_P(callable) && zend_fcall_info_init(callable, 0, &fci, &fcc, NULL, NULL) == SUCCESS) {
+        zend_fcc_dup(&SG(send_header_fcc), &fcc);
+    }
+    if (ZEND_FCC_INITIALIZED(previous)) {
+        zend_fcc_dtor(&previous);
+    }
+#else
+    zval previous;
+    ZVAL_COPY_VALUE(&previous, &SG(callback_func));
+    ZVAL_COPY(&SG(callback_func), callable);
+    SG(fci_cache) = empty_fcall_info_cache;
+    zval_ptr_dtor(&previous);
+#endif
+}
+
+/*
+ * Each logical HTTP request starts, and every step of it resumes, with the
+ * worker's callback, the one registered before its first request: under
+ * PHP-FPM, each request registers its own and loses it at the end. A request
+ * that is suspended keeps its own parked meanwhile. Before the baseline is
+ * taken, the callback registered at boot is left as it is.
+ */
+static void pam_header_callback_reset(void)
+{
+    if (!pam_header_callback_captured || (!pam_header_callback_present() && Z_ISUNDEF(pam_header_callback_baseline))) {
+        return;
+    }
+    pam_header_callback_set(&pam_header_callback_baseline);
+}
+
+/*
+ * pam_native_send_header_callback(): bool
+ * What sapi_send_headers() does with the callback before the headers leave:
+ * takes it out, so that it runs once, and calls it. The worker never sends
+ * headers through the SAPI (no_headers), so the runtime calls this before it
+ * reads the response's headers and before the first chunk of a streamed
+ * response. A header() inside the callback reaches the response, and what it
+ * throws goes to the caller. False when there was none.
+ */
+static PHP_FUNCTION(pam_native_send_header_callback)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    if (!pam_header_callback_present()) {
+        RETURN_FALSE;
+    }
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache fcc = SG(send_header_fcc);
+    SG(send_header_fcc) = empty_fcall_info_cache;
+    zend_call_known_fcc(&fcc, NULL, 0, NULL, NULL);
+    zend_fcc_dtor(&fcc);
+#else
+    zval callback;
+    ZVAL_COPY_VALUE(&callback, &SG(callback_func));
+    ZVAL_UNDEF(&SG(callback_func));
+    /* sapi_run_header_callback(), which is static */
+    zend_fcall_info fci;
+    char *callback_error = NULL;
+    zval retval;
+    if (zend_fcall_info_init(&callback, 0, &fci, &SG(fci_cache), NULL, &callback_error) == SUCCESS) {
+        fci.retval = &retval;
+        if (zend_call_function(&fci, &SG(fci_cache)) == SUCCESS) {
+            zval_ptr_dtor(&retval);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Could not call the sapi_header_callback");
+        }
+    } else {
+        php_error_docref(NULL, E_WARNING, "Could not call the sapi_header_callback");
+    }
+    if (callback_error != NULL) {
+        efree(callback_error);
+    }
+    SG(fci_cache) = empty_fcall_info_cache;
+    zval_ptr_dtor(&callback);
+#endif
+    RETURN_TRUE;
+}
+
+static void pam_parked_header_callback_dtor(zval *entry)
+{
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache *fcc = Z_PTR_P(entry);
+    if (ZEND_FCC_INITIALIZED(*fcc)) {
+        zend_fcc_dtor(fcc);
+    }
+    efree(fcc);
+#else
+    zval_ptr_dtor(entry);
+#endif
+}
+
+/*
+ * pam_native_header_callback_park(string $key): bool
+ * Takes the header callback of a request that suspends out of the SAPI and
+ * keeps it under $key, as the runtime keeps its headers, so that the requests
+ * that run meanwhile neither call nor replace it. Kept as it is, not as a
+ * callable: on 8.6 it was resolved in the scope that registered it. False
+ * when it had none.
+ */
+static PHP_FUNCTION(pam_native_header_callback_park)
+{
+    zend_string *key;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(key)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (!pam_header_callback_present()) {
+        RETURN_FALSE;
+    }
+    if (pam_parked_header_callbacks == NULL) {
+        ALLOC_HASHTABLE(pam_parked_header_callbacks);
+        zend_hash_init(pam_parked_header_callbacks, 8, NULL, pam_parked_header_callback_dtor, 0);
+    }
+    zval parked;
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache *fcc = emalloc(sizeof *fcc);
+    *fcc = SG(send_header_fcc);
+    SG(send_header_fcc) = empty_fcall_info_cache;
+    ZVAL_PTR(&parked, fcc);
+#else
+    ZVAL_COPY_VALUE(&parked, &SG(callback_func));
+    ZVAL_UNDEF(&SG(callback_func));
+    SG(fci_cache) = empty_fcall_info_cache;
+#endif
+    zend_hash_update(pam_parked_header_callbacks, key, &parked);
+    RETURN_TRUE;
+}
+
+/*
+ * pam_native_header_callback_unpark(string $key): void
+ * The callback parked under $key becomes the SAPI's again, replacing the
+ * current one; none when nothing is parked there.
+ */
+static PHP_FUNCTION(pam_native_header_callback_unpark)
+{
+    zend_string *key;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(key)
+    ZEND_PARSE_PARAMETERS_END();
+
+    zval *parked = pam_parked_header_callbacks != NULL ? zend_hash_find(pam_parked_header_callbacks, key) : NULL;
+#if PHP_VERSION_ID >= 80600
+    zend_fcall_info_cache previous = SG(send_header_fcc);
+    SG(send_header_fcc) = empty_fcall_info_cache;
+    if (parked != NULL) {
+        zend_fcall_info_cache *fcc = Z_PTR_P(parked);
+        SG(send_header_fcc) = *fcc;
+        *fcc = empty_fcall_info_cache;
+    }
+    if (ZEND_FCC_INITIALIZED(previous)) {
+        zend_fcc_dtor(&previous);
+    }
+#else
+    zval previous;
+    ZVAL_COPY_VALUE(&previous, &SG(callback_func));
+    ZVAL_UNDEF(&SG(callback_func));
+    SG(fci_cache) = empty_fcall_info_cache;
+    if (parked != NULL) {
+        ZVAL_COPY_VALUE(&SG(callback_func), parked);
+        ZVAL_UNDEF(parked);
+    }
+    zval_ptr_dtor(&previous);
+#endif
+    if (parked != NULL) {
+        zend_hash_del(pam_parked_header_callbacks, key);
+    }
+}
+
 /* What the request shutdown of PHP-FPM would undo, back to the value at the worker's first request. */
 static bool pam_proc_restore(int state)
 {
@@ -3183,14 +3615,9 @@ static bool pam_proc_restore(int state)
             case PAM_PROC_SIGNALS:
                 restored = pam_signals_restore();
                 break;
-            case PAM_PROC_HEADER_CALLBACK: {
-                zval previous;
-                ZVAL_COPY_VALUE(&previous, &SG(callback_func));
-                ZVAL_COPY(&SG(callback_func), &pam_header_callback_baseline);
-                SG(fci_cache) = empty_fcall_info_cache;
-                zval_ptr_dtor(&previous);
+            case PAM_PROC_HEADER_CALLBACK:
+                pam_header_callback_set(&pam_header_callback_baseline);
                 break;
-            }
         }
     } zend_catch {
         restored = false;
@@ -3731,7 +4158,7 @@ void pam_php_end_http(const char *request_id, size_t request_id_length)
     }
     /*
      * The states no function marks: an error a released handler's destructor
-     * raised, or an http:// call it made (#1295), would stay for the next
+     * raised, or an http:// call it made, would stay for the next
      * request. Restored unless a running request changed it too.
      */
     bool restore_last_error = PG(last_error_message) != last_error;
@@ -4365,7 +4792,7 @@ int pam_php_cancel_http(const char *request_id, size_t request_id_length)
         status = FAILURE;
         /* the cancelled request's cleanup (a finally, a catch, a destructor)
          * bailed out: the engine is as unusable as after an HTTP dispatch's
-         * bailout (push-in/pam-team#361) */
+         * bailout */
         pam_engine_bailed_out = true;
     } zend_end_try();
     pam_ini_call_end(request_id, request_id_length);
@@ -4403,7 +4830,7 @@ int pam_php_dispatch_ws(
     } zend_catch {
         status = FAILURE;
         /* a WebSocket handler that bailed out leaves the engine as an HTTP
-         * one does: the worker drains and runs no more PHP (push-in/pam-team#361) */
+         * one does: the worker drains and runs no more PHP */
         pam_engine_bailed_out = true;
     } zend_end_try();
 

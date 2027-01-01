@@ -1,0 +1,2 @@
+# fastcgi_finish_request() over TLS: HTTP/1.1, HTTP/2 and HTTP/3.
+SCRIPT finish.sh
