@@ -408,11 +408,16 @@ void pamc_server_request_drain(void)
  * After a connection burst ends (10k idle keep-alives, a slowloris wave),
  * the freed connection structs and read buffers sit in the middle of the
  * heap and glibc keeps them resident. Once the open count fell 1024 below
- * its high-water mark, hand the free pages back (checked once a second).
+ * its high-water mark, or 4 MiB of the read buffers and request scratches of
+ * idle keep-alives were freed (the connections stay open), hand the free pages back (checked once
+ * a second).
  */
+#define TRIM_FREED_BYTES (4u << 20)
+
 static void trim_after_burst(void)
 {
     static size_t high_water;
+    static size_t freed;
     static unsigned ticks;
     size_t open = pamc_http1_connections();
     if (open > high_water) {
@@ -422,9 +427,11 @@ static void trim_after_burst(void)
         return;
     }
     ticks = 0;
-    if (high_water >= open + 1024) {
+    freed += pamc_http1_take_freed_bytes();
+    if (high_water >= open + 1024 || freed >= TRIM_FREED_BYTES) {
         malloc_trim(0);
         high_water = open;
+        freed = 0;
     }
 }
 
