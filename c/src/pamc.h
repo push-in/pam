@@ -192,10 +192,16 @@ struct sockaddr;
 typedef void (*pamc_balance_adopt_cb)(int fd, const struct sockaddr *address, unsigned address_length);
 /* Joins the sibling table (cluster workers only); `adopt` serves a received connection. */
 bool pamc_balance_start(pamc_balance_adopt_cb adopt);
-/* This worker's open connections changed. */
-void pamc_balance_publish(size_t open);
+/* This worker's load changed: its open connections (WebSocket ones too) and
+ * how many more maxConnections lets it take (0: siblings hand it none). */
+void pamc_balance_publish(size_t load, size_t room);
+/* The load a worker at maxConnections publishes (macOS accept turns skip it). */
+#define PAMC_BALANCE_FULL 0x7fffffffu
 /* Hands an accepted connection to a less loaded sibling: true when it left (fd closed). */
 bool pamc_balance_place(int fd);
+/* Connections siblings handed to this worker that it did not adopt yet
+ * (they count against its maxConnections before they arrive). */
+size_t pamc_balance_incoming(void);
 /* Task workers: while this one runs a task, connections queued on `listen_fd`
  * go to an idle sibling (a relay thread; the loop's thread stays the owner). */
 void pamc_balance_relay(int listen_fd);

@@ -264,11 +264,25 @@ int pamc_server_lock_port(const pamc_server_config *config, int *lock_fd)
 }
 #endif
 
+/* How many more connections maxConnections lets this worker take. */
+static size_t balance_room(size_t open)
+{
+    return accept_paused || open >= cfg.max_connections ? 0 : cfg.max_connections - open;
+}
+
 /* What balancing weighs: every open connection, the ones upgraded to
- * WebSocket too (a worker holding thousands of sockets is not idle). */
+ * WebSocket too (a worker holding thousands of sockets is not idle). A
+ * worker at maxConnections weighs PAMC_BALANCE_FULL instead, so macOS accept
+ * turns do not leave new connections to it however few it holds; on Linux
+ * its room of 0 keeps siblings from handing it any. */
 static size_t balance_load(size_t open)
 {
-    return open + pamc_hook_upgraded_connections();
+    return balance_room(open) == 0 ? PAMC_BALANCE_FULL : open + pamc_hook_upgraded_connections();
+}
+
+static void balance_publish(size_t open)
+{
+    pamc_balance_publish(balance_load(open), balance_room(open));
 }
 
 static void serve_accepted(int fd, const struct sockaddr *address, unsigned address_length)
@@ -279,7 +293,7 @@ static void serve_accepted(int fd, const struct sockaddr *address, unsigned addr
         && !pamc_http1_accept(fd, address, (socklen_t) address_length, NULL, NULL, "http")) {
         close(fd);
     }
-    pamc_balance_publish(balance_load(pamc_http1_connections() + pamc_hook_connections()));
+    balance_publish(pamc_http1_connections() + pamc_hook_connections());
 }
 
 /* A task worker keeps the connections it accepts and serves them once its
@@ -300,12 +314,13 @@ static void on_accept(pamc_watch *watch, uint32_t events)
     size_t count = 0;
     for (int accepted = 0; accepted < 256; accepted++) {
         size_t open = pamc_http1_connections() + pamc_hook_connections() + count;
-        if (open >= cfg.max_connections) {
+        if (open + pamc_balance_incoming() >= cfg.max_connections) {
             /* past the limit connections wait in the kernel queue (or reach a
              * sibling) instead of running this worker out of descriptors;
              * pamc_server_connection_closed() resumes accepting */
             pamc_watch_stop(watch);
             accept_paused = true;
+            balance_publish(open);
             break;
         }
         struct sockaddr_storage address;
@@ -335,7 +350,7 @@ static void on_accept(pamc_watch *watch, uint32_t events)
 #ifdef __APPLE__
         pamc_cluster_accepted();
 #endif
-        pamc_balance_publish(balance_load(open)); /* the kept ones count before they are served */
+        balance_publish(open); /* the kept ones count before they are served */
         if (pamc_balance_place(fd)) {
             continue; /* a less loaded sibling serves it */
         }
@@ -350,7 +365,7 @@ static void on_accept(pamc_watch *watch, uint32_t events)
     }
     if (count > 0) {
         /* busy from now on: siblings (and a task worker's relay) see it */
-        pamc_balance_publish(balance_load(pamc_http1_connections() + pamc_hook_connections() + count));
+        balance_publish(pamc_http1_connections() + pamc_hook_connections() + count);
     }
     for (size_t i = 0; i < count; i++) {
         serve_accepted(kept[i].fd, (struct sockaddr *) &kept[i].address, kept[i].address_length);
@@ -368,7 +383,6 @@ static void on_accept_timer(pamc_timer *timer)
 /* A connection ended: resume accepting when maxConnections paused it. */
 void pamc_server_connection_closed(void)
 {
-    pamc_balance_publish(balance_load(pamc_http1_connections() + pamc_hook_connections()));
     if (accept_paused && listen_fd >= 0
         && pamc_http1_connections() + pamc_hook_connections() < cfg.max_connections) {
         accept_paused = false;
@@ -376,6 +390,7 @@ void pamc_server_connection_closed(void)
             pamc_watch_set(&listen_watch, PAMC_READ);
         }
     }
+    balance_publish(pamc_http1_connections() + pamc_hook_connections());
 }
 
 static void on_signal(int number)
@@ -525,8 +540,11 @@ int pamc_server_serve(const pamc_server_config *config, int inherited_fd)
     pamc_timer_init(&accept_timer, on_accept_timer, NULL);
     pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
     task_worker = getenv("PAM_TASK_WORKER") != NULL;
-    if (pamc_balance_start(serve_accepted) && task_worker) {
-        pamc_balance_relay(listen_fd);
+    if (pamc_balance_start(serve_accepted)) {
+        balance_publish(0); /* its room under maxConnections */
+        if (task_worker) {
+            pamc_balance_relay(listen_fd);
+        }
     }
     pamc_cluster_report_ready();
     pamc_hook_worker_started(pamc_worker_index);

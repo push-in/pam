@@ -43,6 +43,8 @@ typedef struct pamc_worker_slot {
     _Atomic uint32_t pid;          /* owner; 0 = not balancing */
     _Atomic uint32_t accepting;    /* takes handed-off connections */
     _Atomic uint32_t connections;  /* open connections, plus those in flight to it */
+    _Atomic uint32_t room;         /* connections it still takes under maxConnections (written by the owner) */
+    _Atomic uint32_t incoming;     /* connections handed to it and not adopted yet */
     _Atomic uint32_t group;        /* worker pool: only siblings of one pool trade */
 #ifdef __APPLE__
     _Atomic uint64_t last_accept_us; /* Darwin accept turns: equals take turns, oldest first */

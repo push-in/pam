@@ -15,10 +15,14 @@
  * kernel-verified sender (SCM_CREDENTIALS) is a sibling and the descriptor is
  * a connected TCP stream socket.
  *
- * Accounting: the sender adds one to the receiver's count before the
- * descriptor is in flight (so concurrent accepts elsewhere do not pick the
- * same sibling); every worker publishes its own open count whenever it
- * changes. A draining worker stops taking connections (siblings skip it) and
+ * Accounting: the sender adds one to the receiver's count and to the ones in
+ * flight to it (`incoming`) before the descriptor is in flight, so
+ * concurrent accepts elsewhere do not pick the same sibling; every worker
+ * publishes its own open count (WebSocket connections too) whenever it
+ * changes, and how many more maxConnections lets it take (`room`). A sibling
+ * gets a connection only while the ones in flight to it are fewer than its
+ * room, and takes each off `incoming` once its room counts it, so no
+ * hand-off puts it past maxConnections. A draining worker stops taking connections (siblings skip it) and
  * hands the connections it still accepts to a sibling that keeps serving.
  * PAM_BALANCE=0 disables balancing.
  */
@@ -98,6 +102,18 @@ static uint32_t pool_group(void)
     return hash | 1u;
 }
 
+/* A connection handed to `slot` left the flight (adopted, refused or never
+ * sent). Release: a sibling that sees it also sees the room that counts it. */
+static void landed(pamc_worker_slot *slot)
+{
+    uint32_t count = atomic_load_explicit(&slot->incoming, memory_order_relaxed);
+    while (count > 0
+           && !atomic_compare_exchange_weak_explicit(&slot->incoming, &count, count - 1, memory_order_release,
+                                                     memory_order_relaxed)) {
+    }
+}
+
+/* A hand-off to `slot` did not happen after all: undo reserve(). */
 static void release(pamc_worker_slot *slot)
 {
     uint32_t count = atomic_load_explicit(&slot->connections, memory_order_relaxed);
@@ -105,6 +121,26 @@ static void release(pamc_worker_slot *slot)
            && !atomic_compare_exchange_weak_explicit(&slot->connections, &count, count - 1, memory_order_relaxed,
                                                      memory_order_relaxed)) {
     }
+    landed(slot);
+}
+
+/* Counts a hand-off to `slot` before the descriptor is in flight: false when
+ * the ones already in flight fill its room under maxConnections. */
+static bool reserve(pamc_worker_slot *slot)
+{
+    uint32_t count = atomic_load_explicit(&slot->incoming, memory_order_acquire);
+    for (;;) {
+        /* read after `incoming` (acquire): the room counts every landed() seen */
+        if (count >= atomic_load_explicit(&slot->room, memory_order_relaxed)) {
+            return false;
+        }
+        if (atomic_compare_exchange_weak_explicit(&slot->incoming, &count, count + 1, memory_order_acquire,
+                                                  memory_order_acquire)) {
+            break;
+        }
+    }
+    atomic_fetch_add_explicit(&slot->connections, 1, memory_order_relaxed);
+    return true;
 }
 
 static bool is_sibling(uint32_t pid)
@@ -186,6 +222,7 @@ static void on_inbox(pamc_watch *watch, uint32_t events)
             continue;
         }
         adopt(fd, (struct sockaddr *) &address, (unsigned) address_length);
+        landed(&table[own_index]); /* after adopt() published the room it took */
     }
 }
 
@@ -228,6 +265,8 @@ bool pamc_balance_start(pamc_balance_adopt_cb callback)
     }
     adopt = callback;
     atomic_store_explicit(&own->connections, 0, memory_order_relaxed);
+    atomic_store_explicit(&own->room, 0, memory_order_relaxed); /* until the server publishes it */
+    atomic_store_explicit(&own->incoming, 0, memory_order_relaxed);
     atomic_store_explicit(&own->generation, own_generation, memory_order_relaxed);
     atomic_store_explicit(&own->group, own_group, memory_order_relaxed);
     atomic_store_explicit(&own->pid, pid, memory_order_release);
@@ -237,9 +276,11 @@ bool pamc_balance_start(pamc_balance_adopt_cb callback)
     return true;
 }
 
-void pamc_balance_publish(size_t open)
+void pamc_balance_publish(size_t open, size_t room)
 {
     if (table != NULL) {
+        atomic_store_explicit(&table[own_index].room, room > UINT32_MAX ? UINT32_MAX : (uint32_t) room,
+                              memory_order_relaxed);
         atomic_store_explicit(&table[own_index].connections, (uint32_t) open, memory_order_relaxed);
         if (relay.running && open > 0) {
             pthread_mutex_lock(&relay.lock);
@@ -266,7 +307,9 @@ bool pamc_balance_place(int fd)
         }
         uint32_t pid = atomic_load_explicit(&slot->pid, memory_order_acquire);
         uint32_t load = atomic_load_explicit(&slot->connections, memory_order_relaxed);
-        if (pid != 0 && load < best_load) {
+        if (pid != 0 && load < best_load
+            && atomic_load_explicit(&slot->incoming, memory_order_relaxed)
+                   < atomic_load_explicit(&slot->room, memory_order_relaxed)) {
             best = i;
             best_load = load;
             best_pid = pid;
@@ -276,7 +319,9 @@ bool pamc_balance_place(int fd)
         return false;
     }
     pamc_worker_slot *sibling = &table[best];
-    atomic_fetch_add_explicit(&sibling->connections, 1, memory_order_relaxed);
+    if (!reserve(sibling)) {
+        return false; /* it reached maxConnections meanwhile: served here */
+    }
     struct sockaddr_un address;
     socklen_t length = inbox_address(&address, best, best_pid);
     char byte = 0;
@@ -307,6 +352,11 @@ bool pamc_balance_place(int fd)
     }
     close(fd);
     return true;
+}
+
+size_t pamc_balance_incoming(void)
+{
+    return table != NULL ? atomic_load_explicit(&table[own_index].incoming, memory_order_relaxed) : 0;
 }
 
 static bool idle_sibling(void)
@@ -486,7 +536,8 @@ bool pamc_balance_start(pamc_balance_adopt_cb callback)
     (void) callback;
     return false; /* Darwin workers share one listener */
 }
-void pamc_balance_publish(size_t open) { (void) open; }
+void pamc_balance_publish(size_t open, size_t room) { (void) open; (void) room; }
+size_t pamc_balance_incoming(void) { return 0; }
 bool pamc_balance_place(int fd)
 {
     (void) fd;
