@@ -39,7 +39,7 @@ REFUSED = "not available in the C core"
 
 class ClusterProcess:
     def __init__(self, context, max_requests, workers, request_timeout_ms=None, failed_generation=None,
-                 environment=None, extra=None, pass_fds=(), script=None):
+                 environment=None, extra=None, pass_fds=(), script=None, admin=True):
         require_vendor()
         self.context = context
         self.workers = workers
@@ -58,6 +58,12 @@ class ClusterProcess:
             env["PAM_TEST_FAIL_GENERATION"] = str(failed_generation)
         env.update(environment or {})
         base = [lib.BIN, "start", script or fixture("server.php")] + arguments
+        if not admin:
+            self.admin = False
+            self.proc = Proc(base, env=env, log_name="cluster", pass_fds=pass_fds)
+            context.defer(self.proc.cleanup)
+            self.wait_for_workers(workers)
+            return
         self.proc = Proc(base + ["--admin-address", "127.0.0.1:%d" % self.admin_port], env=env, log_name="cluster",
                          pass_fds=pass_fds)
         context.defer(self.proc.cleanup)
@@ -265,20 +271,25 @@ def context_switches(pid):
 
 
 @test
-def an_idle_worker_sleeps_until_a_connection_or_a_signal(context):
+def an_idle_cluster_sleeps_until_a_connection_or_a_signal(context):
     if not sys.platform.startswith("linux"):
         raise lib.Skip("macOS keeps the 50 ms tick for its accept balancing")
-    cluster = ClusterProcess(context, 1000, 1)
+    # without the admin plane, whose health snapshot the master refreshes
+    # every 100 ms
+    cluster = ClusterProcess(context, 1000, 1, admin=False)
     (worker,) = cluster.children()
     ok, response = cluster.request()
     ensure(ok, "GET /ping: %s" % short(response))
     time.sleep(0.3)  # the connection closed: the next tick parks
-    before = context_switches(worker)
+    master = cluster.proc.pid
+    before = context_switches(worker), context_switches(master)
     time.sleep(2)
-    woken = context_switches(worker) - before
-    # the tick woke it 40 times in 2 s; the request watchdog thread sleeps
-    # for the request timeout (30 s)
-    ensure(woken <= 2, "an idle worker woke up %d times in 2 s" % woken)
+    woken = context_switches(worker) - before[0], context_switches(master) - before[1]
+    # the worker's tick woke it 40 times in 2 s and the master's poll 20
+    # times; the request watchdog thread sleeps for the request timeout, and
+    # the master for the watchdog deadline (30 s and more)
+    ensure(woken[0] <= 2, "an idle worker woke up %d times in 2 s" % woken[0])
+    ensure(woken[1] <= 2, "the master of an idle cluster woke up %d times in 2 s" % woken[1])
     ok, response = cluster.request()
     ensure(ok, "GET /ping after the idle period: %s" % short(response))
     # SIGTERM to the parked worker: it drains and exits at once, not at its
