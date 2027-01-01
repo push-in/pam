@@ -233,6 +233,13 @@ asynchronous preemption, and because valgrind runs one thread at a time, the
 Go scheduler's spinning threads fill the window (hundreds of millions of
 instructions a request). Both settings only take instructions away from
 FrankenPHP's count. The `rss` and `syscalls` modes run it as `run.sh` does.
+
+pam runs under callgrind with `--watchdog-grace 600000 --startup-timeout
+600000` (the `.env` says so). valgrind turns a pause of a few hundred
+milliseconds (the GC, a tracing JIT compile) into tens of seconds without a
+worker heartbeat, and the master replaced the worker for the hard request
+deadline in the middle of Laravel's `/plaintext` windows. Neither option runs
+code on the request path.
 Its binary has no symbols, so the Go side shows as addresses in
 `.functions.txt`.
 

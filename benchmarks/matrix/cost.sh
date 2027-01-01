@@ -216,11 +216,20 @@ for mode in $COST_MODES; do
             # instructions away from FrankenPHP's count.
             go=()
             [ "$server" = frankenphp ] && go=(env GOMAXPROCS=1 GODEBUG=asyncpreemptoff=1)
+            # pam under callgrind: a pause of a few hundred milliseconds (the GC, a
+            # tracing JIT compile) becomes tens of seconds without a worker heartbeat,
+            # and the master replaces the worker for the hard request deadline; the
+            # replacement, booting the framework under valgrind, misses the startup
+            # timeout. Neither option runs any code on the request path.
+            # shellcheck disable=SC2034 # read by start_server
+            [ "$server" = pam ] && PAM_START_ARGS=(--watchdog-grace 600000 --startup-timeout 600000)
             # shellcheck disable=SC2034 # read by start_server
             SERVER_WRAP=("${go[@]}" "$VALGRIND_BIN" --tool=callgrind --trace-children=yes --smc-check=all-non-file
                 --vgdb-prefix="$run.cg/vgdb" --callgrind-out-file="$run.cg/cg.%p" --log-file="$run.cg/valgrind.%p.log")
             boot ir
             [ ${#go[@]} -eq 0 ] || echo "ir: frankenphp under callgrind with ${go[*]:1}" >>"$env_file"
+            [ ${#PAM_START_ARGS[@]} -eq 0 ] || echo "ir: pam start under callgrind with ${PAM_START_ARGS[*]}" >>"$env_file"
+            PAM_START_ARGS=()
             # every process of the server (the forked ones too) is reached through
             # this run's own vgdb prefix, never another valgrind of the machine; a
             # dump writes cg.<pid>.<k> for each, and the files a dump added are the
@@ -261,7 +270,7 @@ for mode in $COST_MODES; do
                     read -r n bad < <(load "$COST_DURATION")
                     dump
                     t1=$(date +%s.%N)
-                    [ "$n" -gt 0 ] || die "$route: no request answered in window $i (${COST_DURATION}s, $bad errors): $(tail -n 3 "$run".cg/valgrind.*.log 2>/dev/null | tr '\n' ' ')"
+                    [ "$n" -gt 0 ] || die "$route: no request answered in window $i (${COST_DURATION}s, $bad errors); server log: $(tail -n 20 "$run/server.log" 2>/dev/null | tr '\n' ' '); valgrind: $(tail -n 3 "$run".cg/valgrind.*.log 2>/dev/null | tr '\n' ' ')"
                     mapfile -t files <"$WORK/dumps"
                     "$PYTHON" -I "$COST" ir "$n" "$idle" "$t0" "$t1" "${files[@]}" 3>"$WORK/fn.$i" >"$WORK/ir.$i"
                     # a profile takes megabytes: what is kept of it is in fn.<i>

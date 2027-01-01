@@ -67,6 +67,9 @@ server_version() {
     esac
 }
 
+# extra `pam start` options (cost.sh's callgrind mode), none by default
+PAM_START_ARGS=()
+
 start_server() {
     local server=$1 app=$2 port=$3 run="$WORK/run/$1"
     rm -rf "$run"
@@ -78,7 +81,7 @@ start_server() {
         pam)
             [ -f "$app/pam.php" ] || return 2
             spawn env -C "$app" "${app_vars[@]}" PAM_PORT="$port" PAM_HOST=127.0.0.1 BENCH_DSN="$BENCH_DSN" \
-                "${SERVER_WRAP[@]}" taskset -c "$SERVER_CPUS" "$PAM_BIN" start pam.php --workers "$WORKERS" >"$run/server.log" 2>&1
+                "${SERVER_WRAP[@]}" taskset -c "$SERVER_CPUS" "$PAM_BIN" start pam.php --workers "$WORKERS" "${PAM_START_ARGS[@]}" >"$run/server.log" 2>&1
             ;;
         frankenphp)
             [ -f "$app/worker.php" ] || return 2

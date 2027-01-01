@@ -142,7 +142,8 @@ stop_tree() {
 session() {
     local stat
     for stat in /proc/[0-9]*/stat; do
-        sed 's/^\([0-9]*\) .*) [A-Za-z] [0-9]* [0-9]* \([0-9]*\) .*/\1 \2/' "$stat" 2>/dev/null
+        # a process that exits between the glob and the read is not in the session
+        sed 's/^\([0-9]*\) .*) [A-Za-z] [0-9]* [0-9]* \([0-9]*\) .*/\1 \2/' "$stat" 2>/dev/null || true
     done | awk -v sid="$1" '$2 == sid { print $1 }'
 }
 
