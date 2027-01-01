@@ -344,6 +344,50 @@ def main_script_is_the_first_included_file_after_composer_preload(context):
     eq(text(stdout).strip(), '["phpunit"]', "pam test . --phpunit")
 
 
+RUNTIME_LAZY_PROBE = r"""<?php
+$map = (new ReflectionClassConstant(Pam\Internal\LazyRuntime::class, 'MODULES'))->getValue();
+$declared = static fn (string $name): bool => class_exists($name, false) || interface_exists($name, false);
+$report = ['declaredAtBoot' => array_values(array_filter(array_keys($map), $declared))];
+$before = array_merge(get_declared_classes(), get_declared_interfaces());
+// Autoload is case-insensitive, as class names are.
+$report['upperCase'] = class_exists('\\PAM\\REDIS\\CLIENT');
+foreach (array_unique($map) as $class => $module) {
+    $declared($class) || class_exists($class) || interface_exists($class);
+}
+$new = array_diff(array_merge(get_declared_classes(), get_declared_interfaces()), $before);
+$report['notInMap'] = array_values(array_filter(
+    $new,
+    static fn (string $name): bool => str_starts_with($name, 'Pam\\') && !isset($map[strtolower($name)]),
+));
+$report['missing'] = array_values(array_filter(array_keys($map), static fn (string $name): bool => !$declared($name)));
+$report['wrongModule'] = array_values(array_filter(
+    array_keys($map),
+    static fn (string $name): bool => basename((new ReflectionClass($name))->getFileName()) !== $map[$name],
+));
+$report['included'] = array_values(array_intersect(array_map('basename', get_included_files()), $map));
+echo json_encode($report), "\n";
+"""
+
+
+@test
+def runtime_class_modules_load_on_first_use_and_stay_out_of_included_files(context):
+    # The runtime modules that only declare classes are required by the
+    # runtime's autoloader on first use, not at boot; every class they declare
+    # is in its map, and get_included_files() never lists them, as for the
+    # modules required at boot (tools re-include the listed files).
+    script = temporary_path("runtime-lazy.php")
+    with open(script, "w") as handle:
+        handle.write(RUNTIME_LAZY_PROBE)
+    context.defer(lambda: remove(script))
+    code, stdout, stderr = run_pam([script], timeout=30)
+    eq(code, 0, "exit status: %r" % text(stderr))
+    eq(
+        json.loads(text(stdout)),
+        {"declaredAtBoot": [], "upperCase": True, "notInMap": [], "missing": [], "wrongModule": [], "included": []},
+        "lazy runtime report",
+    )
+
+
 def _planted_autoload_tree(context, name):
     """root/{composer.json,vendor/autoload.php} and root/scratch/test.php,
     all ours and in our own group, written by nobody else (0755/0644)."""

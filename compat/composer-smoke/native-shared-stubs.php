@@ -53,6 +53,9 @@ function pam_native_set_sid(string $value): string {}
 /** Returns what reached the SAPI writer since the last call; $capture sends the next writes to a buffer instead of stdout. */
 function pam_native_sapi_capture(bool $capture): string {}
 
+/** Drops a runtime module the runtime's autoloader required from get_included_files(). */
+function pam_native_forget_included_file(string $path): void {}
+
 /** fastcgi_finish_request() of a native handler: sends the encoded response of the request running now; false when nothing was sent. */
 function pam_native_response_end(string $requestId, string $encoded): bool {}
 

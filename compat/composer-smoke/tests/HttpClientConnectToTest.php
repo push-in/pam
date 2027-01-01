@@ -252,7 +252,7 @@ final class HttpClientConnectToTest extends TestCase
     {
         $client = <<<'PHP'
             // Under the pam binary (PHP_BINARY in `pam test`) the runtime is already loaded.
-            if (!class_exists('Pam\\Http\\Client', false)) {
+            if (!class_exists('Pam\\Http\\Client')) {
                 require $argv[1] . '/runtime/async.php';
                 require $argv[1] . '/runtime/http_client.php';
             }

@@ -33,11 +33,13 @@ static bool started;
 static bool loaded;
 static bool load_composer;
 
-/* Order matters: later files use classes of earlier ones (same as src/php.rs). */
+/* Order matters: later files use classes of earlier ones (same as src/php.rs).
+ * The modules that only declare classes (database, http_client, laravel,
+ * redis, tasks, ws) are not here: lazy.php autoloads them on first use, so a
+ * start or reload does not compile what the application never calls. */
 static const char *const runtime_files[] = {
-    "async.php", "io.php", "streams.php", "http_client.php", "redis.php", "tasks.php",
-    "database.php", "ws.php", "observability.php", "scope.php", "native.php", "shared.php",
-    "diagnostics.php", "bootstrap.php", "laravel.php", NULL,
+    "lazy.php", "async.php", "io.php", "streams.php", "observability.php", "scope.php",
+    "native.php", "shared.php", "diagnostics.php", "bootstrap.php", NULL,
 };
 
 
