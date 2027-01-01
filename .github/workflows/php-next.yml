@@ -61,8 +61,10 @@ jobs:
           for test_script in c/cli/tests/*-test.php; do
             ./c/build/bin/pam "${test_script}"
           done
+      # Third-party packages of the lock cap PHP below the preview series
+      # until they tag a release for it; only that cap is ignored here.
       - name: Install locked Composer dependencies
-        run: composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist
+        run: composer install --working-dir=compat/composer-smoke --no-interaction --prefer-dist --ignore-platform-req=php+
       - name: HTTP/3 test client
         run: echo "CURL_H3=$(.github/scripts/build-curl-h3.sh "${RUNNER_TEMP}/curl-h3")" >> "${GITHUB_ENV}"
       - name: End-to-end conformance suite
