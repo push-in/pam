@@ -210,6 +210,21 @@ libc and the rest (`profile/cgself.py`) and lists the functions that cost the
 most. It needs valgrind (`VALGRIND_BIN`) and strace, and a `run.sh` run before
 it, which builds the Rust servers and the 16 KiB file.
 
+### TLS modes
+
+`profile/tls-modes.sh` compares PAM's TLS modes on the same CPUs (3 by
+default): one worker with helper threads that run the handshakes and the
+record crypto (`relay`, the default), one worker with helpers that run only
+the handshakes (`handshake`, `PAM_TLS_OFFLOAD=handshake`), and one worker per
+CPU without helpers (`inline`). It interleaves the modes over `ROUNDS` rounds
+of `SCHEME=https run.sh`, prints the medians and, unless `SYSCALLS=0`, the
+system calls per keep-alive request of each mode:
+
+```bash
+benchmarks/core/profile/tls-modes.sh                  # pam-cache, all three modes
+SERVER=pam benchmarks/core/profile/tls-modes.sh relay handshake
+```
+
 ## Evaluated packages
 
 These crates are only built for this benchmark. Nothing from `servers/` goes
