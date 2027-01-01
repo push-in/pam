@@ -261,6 +261,7 @@ for mode in $COST_MODES; do
                     read -r n bad < <(load "$COST_DURATION")
                     dump
                     t1=$(date +%s.%N)
+                    [ "$n" -gt 0 ] || die "$route: no request answered in window $i (${COST_DURATION}s, $bad errors): $(tail -n 3 "$run".cg/valgrind.*.log 2>/dev/null | tr '\n' ' ')"
                     mapfile -t files <"$WORK/dumps"
                     "$PYTHON" -I "$COST" ir "$n" "$idle" "$t0" "$t1" "${files[@]}" 3>"$WORK/fn.$i" >"$WORK/ir.$i"
                     # a profile takes megabytes: what is kept of it is in fn.<i>
