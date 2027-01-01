@@ -499,6 +499,7 @@ static void on_tick(pamc_timer *timer)
         /* an idle loop is not stuck: the master's watchdog skips it */
         pamc_cluster_heartbeat_idle();
         tick_parked = true;
+        pamc_hook_idle(true);
         return;
     }
     pamc_timer_start(timer, pamc_now_ms() + 50);
@@ -511,6 +512,7 @@ void pamc_server_activity(void)
         tick_parked = false;
         pamc_cluster_heartbeat();
         pamc_timer_start(&tick_timer, pamc_now_ms() + 50);
+        pamc_hook_idle(false);
     }
 }
 
@@ -523,7 +525,7 @@ static void on_wake(pamc_watch *watch, uint32_t events)
     }
     if (tick_parked) {
         tick_parked = false;
-        pamc_timer_stop(&tick_timer);
+        pamc_hook_idle(false);
         on_tick(&tick_timer); /* the signal or the drain, at once */
     }
 }

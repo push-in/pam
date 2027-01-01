@@ -147,6 +147,22 @@ void edge_metrics_start(void)
     lag_running = true;
 }
 
+/* An idle worker's loop has no lag to sample: the probe stops with it, and
+ * the gauge reads 0 until the next busy period's first sample. */
+void edge_metrics_idle(bool idle)
+{
+    if (!lag_running) {
+        return;
+    }
+    if (idle) {
+        pamc_timer_stop(&lag_timer);
+        edge_stats.lag_us = 0;
+    } else if (!pamc_timer_armed(&lag_timer)) {
+        lag_expected_us = edge_monotonic_us() + LAG_PERIOD_MS * 1000u;
+        pamc_timer_start(&lag_timer, pamc_now_ms() + LAG_PERIOD_MS);
+    }
+}
+
 void edge_metrics_stop(void)
 {
     if (lag_running) {

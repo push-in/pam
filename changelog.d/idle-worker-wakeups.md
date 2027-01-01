@@ -5,4 +5,5 @@
   wakes it at once. The master waits for its next supervision deadline
   instead of polling every 100 ms, except while workers boot, recycle or
   restart and when `--admin-address` is set. macOS workers keep the tick,
-  which their accept balancing reads.
+  which their accept balancing reads. The event loop lag probe stops with
+  the tick, so `pam_event_loop_lag_seconds` reads 0 while a worker is idle.

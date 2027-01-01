@@ -1246,5 +1246,6 @@ static const pamc_module edge_module = {
     .after_response = edge_after_response,
     .response_head = edge_response_head,
     .response_failed = edge_response_failed,
+    .idle = edge_metrics_idle,
 };
 PAMC_MODULE(edge_module)
