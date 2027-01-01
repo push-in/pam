@@ -99,7 +99,7 @@ final class AdminController
                 'list' => $field->onList,
                 'form' => $field->onForm,
                 'sortable' => $field->sortable && $field->onList,
-                'filterable' => $field->filterable,
+                'filterable' => $field->filterable && self::queryable($field),
                 'file' => $file ? ['accept' => $field->accept, 'maxBytes' => $field->maxBytes] : null,
             ];
         }
@@ -114,7 +114,7 @@ final class AdminController
             'singular' => $resource->singularLabel(),
             'primaryKey' => $metadata->primaryKey,
             'perPage' => self::perPage($resource->perPage()),
-            'searchable' => array_filter($this->fields($slug, $resource), static fn (AdminField $field): bool => $field->searchable) !== [],
+            'searchable' => array_filter($this->fields($slug, $resource), static fn (AdminField $field): bool => $field->searchable && self::queryable($field)) !== [],
             'defaultSort' => ['field' => $sort !== '' ? $sort : $metadata->primaryKey, 'dir' => $direction],
             'fields' => $fields,
             'actions' => $actions,
@@ -141,7 +141,7 @@ final class AdminController
             }
         }
         $search = is_string($query['q'] ?? null) ? trim(mb_substr($query['q'], 0, 200)) : '';
-        $searchable = array_keys(array_filter($fields, static fn (AdminField $field): bool => $field->searchable));
+        $searchable = array_keys(array_filter($fields, static fn (AdminField $field): bool => $field->searchable && self::queryable($field)));
         if ($search !== '' && $searchable !== []) {
             $this->search($select, $searchable, $search);
         }
@@ -150,7 +150,7 @@ final class AdminController
         $matchesNothing = false;
         foreach ($filters as $name => $value) {
             $field = $fields[(string) $name] ?? null;
-            if ($field === null || !$field->filterable || $value === '' || $value === null) {
+            if ($field === null || !$field->filterable || !self::queryable($field) || $value === '' || $value === null) {
                 continue;
             }
             if ($field->type === 'belongsTo') {
@@ -741,7 +741,7 @@ final class AdminController
         if ($select !== null && $search !== '') {
             $searchable = [];
             foreach ($this->fields($this->panel->slugFor($field->target) ?? "\0" . $field->target, $target) as $candidate) {
-                if ($candidate->searchable) {
+                if ($candidate->searchable && self::queryable($candidate)) {
                     $searchable[] = $candidate->name;
                 }
             }
@@ -1016,6 +1016,18 @@ final class AdminController
         return $constructor === null || $constructor->getNumberOfRequiredParameters() === 0
             ? $reflection->newInstance()
             : $reflection->newInstanceWithoutConstructor();
+    }
+
+    /**
+     * Whether `q` and `filter` may go over the field. A field only the form shows is for who
+     * may update the record (item()): searching or filtering on it would tell a user with only
+     * viewAny its value, one guess at a time. A belongsTo field stays filterable (the children
+     * of a hasMany filter by it, within the target's query()), and so does a field shown
+     * nowhere, which only a filter the resource asked for uses.
+     */
+    private static function queryable(AdminField $field): bool
+    {
+        return $field->onList || !$field->onForm || $field->type === 'belongsTo';
     }
 
     private static function perPage(int $perPage): int
