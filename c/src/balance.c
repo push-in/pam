@@ -471,7 +471,11 @@ void pamc_balance_stop(void)
     close(inbox);
     close(outbox);
     inbox = outbox = -1;
-    atomic_store_explicit(&table[own_index].pid, 0, memory_order_release);
+    /* The slot keeps this worker's PID until the master reuses it for a new
+     * worker: a connection handed off just before the exit may still wait in
+     * a busy sibling's inbox, and the sibling only serves it while the sender
+     * is a sibling of the table (it closed it, a reset, when the PID was
+     * cleared here). `accepting` is 0, so no sibling picks this one. */
     table = NULL;
 }
 
