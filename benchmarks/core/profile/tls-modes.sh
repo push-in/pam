@@ -11,7 +11,8 @@
 #   benchmarks/core/profile/tls-modes.sh [mode...]     default: all three
 #
 # ROUNDS (3) rounds, the modes interleaved in an order that rotates from round
-# to round, each a `run.sh pam-cache` over https with one round of its own
+# to round, each a `run.sh $SERVER` over https (pam-cache by default; pam runs
+# every request through PHP) with one round of its own
 # (keep-alive sets, then HANDSHAKES). The CSVs land in
 # CORE_RESULTS/tls-modes/<stamp>/<mode>.<round>.csv and the script prints the
 # median of every column the report compares. Then, unless SYSCALLS=0, the
@@ -25,6 +26,8 @@ CORE=$(dirname "$PROFILE")
 SERVER_CPUS=${SERVER_CPUS:-0-2}
 ROUNDS=${ROUNDS:-3}
 SYSCALLS=${SYSCALLS:-1}
+SERVER=${SERVER:-pam-cache}
+case $SERVER in pam | pam-cache) ;; *) echo "tls-modes: SERVER is pam or pam-cache" >&2; exit 2 ;; esac
 results=${CORE_RESULTS:-$CORE/results}/tls-modes/$(date -u +%Y%m%dT%H%M%SZ)
 modes=("$@")
 [ ${#modes[@]} -gt 0 ] || modes=(relay handshake inline)
@@ -51,14 +54,14 @@ for round in $(seq 1 "$ROUNDS"); do
         mkdir -p "$out"
         echo "tls-modes: round $round, $mode" >&2
         env "${ENV[@]}" SCHEME=https SERVER_CPUS="$SERVER_CPUS" HANDSHAKE_SERVER_CPUS="${HANDSHAKE_SERVER_CPUS:-$SERVER_CPUS}" \
-            ROUNDS=1 CORE_RESULTS="$out" "$CORE/run.sh" pam-cache >"$out/run.log" 2>&1 ||
+            ROUNDS=1 CORE_RESULTS="$out" "$CORE/run.sh" "$SERVER" >"$out/run.log" 2>&1 ||
             { echo "tls-modes: run.sh failed, see $out/run.log" >&2; exit 1; }
         csvs=("$out"/*.csv)
         cp "${csvs[-1]}" "$results/$mode.$round.csv"
     done
 done
 
-echo "# $results ($ROUNDS rounds, server CPUs $SERVER_CPUS)"
+echo "# $results ($SERVER, $ROUNDS rounds, server CPUs $SERVER_CPUS)"
 python3 -I - "$results" "${modes[@]}" <<'PYEOF'
 import csv, statistics, sys, glob, os
 root, modes = sys.argv[1], sys.argv[2:]
@@ -85,6 +88,6 @@ if [ "$SYSCALLS" = 1 ]; then
         mode_env "$mode"
         [ "$mode" = inline ] && ENV=(PAM_TLS_THREADS=0 PAM_TLS_OFFLOAD=)
         printf '%s: ' "$mode"
-        env "${ENV[@]}" SCHEME=https "$PROFILE/cost.sh" syscalls pam-cache /plaintext 2>&1 | grep -E 'total|not a result' | head -1
+        env "${ENV[@]}" SCHEME=https "$PROFILE/cost.sh" syscalls "$SERVER" /plaintext 2>&1 | grep -E 'total|not a result' | head -1
     done
 fi

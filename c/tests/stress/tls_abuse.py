@@ -234,6 +234,64 @@ def pipeline(args):
     s.close()
 
 
+class _Received:
+    """A socket-like view of bytes already received (Responses reads it)."""
+
+    def __init__(self, data):
+        self.data = bytes(data)
+
+    def recv(self, size):
+        chunk, self.data = self.data[:size], self.data[size:]
+        return chunk
+
+
+def request_with_finished(args):
+    """The client's Finished and two pipelined requests in one TCP write
+    (TLS 1.3). The server reads the requests together with the Finished
+    (read-ahead), so they are inside the SSL when its handshake ends: both
+    must be answered, also when a helper thread that ran the handshake hands
+    the connection to the worker (PAM_TLS_OFFLOAD=handshake)."""
+    ctx = context(["http/1.1"])
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    for _ in range(50):
+        raw = socket.create_connection((HOST, args.port), timeout=10)
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        tls = ctx.wrap_bio(incoming, outgoing, server_hostname="localhost")
+        while True:
+            try:
+                tls.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                raw.sendall(outgoing.read())
+                chunk = raw.recv(65536)
+                if not chunk:
+                    raise EOFError("closed in the handshake")
+                incoming.write(chunk)
+        # the Finished is still in `outgoing`: the requests go out with it
+        tls.write(b"GET /text HTTP/1.1\r\nHost: x\r\n\r\nGET /json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        raw.sendall(outgoing.read())
+        plain = bytearray()
+        closed = False
+        while not closed:
+            chunk = raw.recv(65536)
+            if not chunk:
+                break
+            incoming.write(chunk)
+            try:
+                while True:
+                    plain += tls.read(65536)
+            except ssl.SSLWantReadError:
+                pass
+            except ssl.SSLZeroReturnError:
+                closed = True
+        raw.close()
+        responses = Responses(_Received(plain))
+        first = responses.read()
+        second = responses.read()
+        assert first == (200, b"hello world"), first
+        assert second[0] == 200 and b'"ok":true' in second[1], second
+
+
 def finish(sock):
     """Clean close (close_notify both ways): OpenSSL drops the session of a
     connection freed without one."""
@@ -307,6 +365,7 @@ SCENARIOS = {
     "slow-reader": slow_reader,
     "upload": upload,
     "pipeline": pipeline,
+    "request-with-finished": request_with_finished,
     "resumption": resumption,
     "close-notify": close_notify,
     "half-close": half_close,

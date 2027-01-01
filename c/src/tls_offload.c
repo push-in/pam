@@ -363,13 +363,12 @@ static void post_adoption(void *data)
 
 /* Handshakes-only mode: the worker loop takes the client socket and its SSL
  * and runs the record layer itself (tls.c), with no socketpair in between.
- * false leaves the connection to the relay (bytes past the handshake already
- * read, no memory), which serves it as in the default mode. */
+ * Records read ahead with the client's Finished (often its first request)
+ * stay in the SSL and move with it: the transports read them as soon as they
+ * take the connection, as after a handshake on the worker. false leaves the
+ * connection to the relay (no memory), which serves it as in the default mode. */
 static bool hand_over(relay *r)
 {
-    if (SSL_has_pending(r->ssl)) {
-        return false;
-    }
     if (!flush_out(r)) {
         relay_free(r);
         return true;

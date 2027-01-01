@@ -13,7 +13,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -su
     -keyout "$STRESS_TLS_DIR/key.pem" -out "$STRESS_TLS_DIR/cert.pem" >/dev/null 2>&1 || { echo "FAIL tls-abuse: openssl req"; exit 1; }
 scenarios=("$@")
 [ ${#scenarios[@]} -gt 0 ] || scenarios=(plain-http garbage slow-handshake abort-handshake reset-mid-response slow-reader
-    upload pipeline resumption close-notify half-close idle-keepalive)
+    upload pipeline request-with-finished resumption close-notify half-close idle-keepalive)
 failed=0
 for mode in 0 2 2:handshake; do
     threads=${mode%%:*}
