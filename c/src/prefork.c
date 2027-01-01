@@ -34,6 +34,7 @@
 #include "cluster.h"
 #include "control.h"
 #include "hooks.h"
+#include "log_line.h"
 #include "request.h"
 
 #define WORKER_OOM_SCORE_BONUS 300
@@ -48,6 +49,14 @@ static uint64_t max_requests; /* 0 = unlimited */
 static bool max_requests_known;
 static uint64_t served_requests;
 static bool recycle_requested;
+/* maxRequests of the application (pam_handle_requests()), staggered: PHP
+ * starts its request again in this process (restart_in_place()) */
+static uint64_t app_max_requests;
+static uint64_t app_served_requests;
+/* the server configuration the worker serves, which a restart must give again */
+static char *serving_config_json;
+static size_t serving_config_length;
+static const char *serving_script;
 
 /* ---- zygote state ------------------------------------------------------- */
 
@@ -340,8 +349,15 @@ void pamc_cluster_heartbeat(void)
  * drains this worker). Without a master (PAM_MAX_REQUESTS on a plain server)
  * the worker drains itself.
  */
+static void ask_recycle(void);
+static int restart_in_place(void);
+
 static void cluster_request_finished(void)
 {
+    if (app_max_requests > 0 && !recycle_requested && ++app_served_requests >= app_max_requests) {
+        app_served_requests = 0;
+        pamc_request_restart_when_idle(restart_in_place);
+    }
     if (!max_requests_known) {
         max_requests_known = true;
         const char *value = getenv("PAM_MAX_REQUESTS");
@@ -355,6 +371,12 @@ static void cluster_request_finished(void)
     if (++served_requests < max_requests) {
         return;
     }
+    ask_recycle();
+}
+
+/* A replacement from the master, make-before-break; without a master, drain. */
+static void ask_recycle(void)
+{
     recycle_requested = true;
     if (master_channel >= 0) {
         pamc_worker_message message = {.type = PAMC_W_RECYCLE};
@@ -372,6 +394,52 @@ static const pamc_module cluster_module = {
 };
 
 PAMC_MODULE(cluster_module)
+
+/*
+ * The application's maxRequests: the worker's PHP request ends and a new one
+ * runs the entrypoint again, in this process, with the listener and the
+ * connections kept (FrankenPHP runs a worker script again on its thread).
+ * Forking a replacement costs the copy-on-write of the zygote's memory and the
+ * teardown of the old process. Runs with no request in PHP. When the new
+ * request cannot be started, or the entrypoint does not give the same server
+ * configuration again, no request runs PHP on this worker any more: the
+ * requests it holds get 503 with Retry-After, it asks for a replacement and
+ * drains.
+ */
+static int restart_in_place(void)
+{
+    struct timespec begin, end;
+    clock_gettime(CLOCK_MONOTONIC, &begin);
+    int status = pamc_runtime_reload();
+    if (status == 0) {
+        status = pamc_runtime_execute(serving_script);
+    }
+    size_t length = 0;
+    char *json = status == 0 && !pamc_request_engine_failed() ? pamc_runtime_server_config(&length) : NULL;
+    bool same = json != NULL && length == serving_config_length && memcmp(json, serving_config_json, length) == 0;
+    if (json != NULL) {
+        pam_php_string_free(json);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    unsigned long long micros = (unsigned long long) ((end.tv_sec - begin.tv_sec) * 1000000LL + (end.tv_nsec - begin.tv_nsec) / 1000);
+    if (!same) {
+        pamc_log_field fields[] = {PAMC_LOG_NUMBER("status", (unsigned) status), PAMC_LOG_NUMBER("duration_us", micros)};
+        pamc_log_line("warning", "worker_restart_failed", fields, 2,
+                      json == NULL ? "the entrypoint did not start the same server again: replacing the worker"
+                                   : "the entrypoint gave another server configuration: replacing the worker");
+        /* the new PHP request does not serve what the listener takes (no
+         * handler, or another one): it runs no request, as after a bailout */
+        if (!pamc_request_engine_failed()) {
+            ask_recycle();
+            pamc_request_engine_unusable();
+        }
+        return -1;
+    }
+    if (getenv("PAM_PREFORK_DEBUG") != NULL) {
+        fprintf(stderr, "pam: worker restarted PHP in place in %llu us\n", micros);
+    }
+    return 0;
+}
 
 /* ---- fork hygiene --------------------------------------------------------- */
 
@@ -1181,8 +1249,23 @@ static void worker_run(const pamc_worker_spec *spec, int channel, bool booted, b
      * and --max-requests recycles this worker, staggered the same way. */
     if (config.max_requests > 0) {
         uint64_t own = pamc_cluster_stagger_requests(config.max_requests, spec->id, pamc_worker_count);
-        if (max_requests == 0 || own < max_requests) {
-            max_requests = own;
+        const char *in_place = getenv("PAM_RESTART_IN_PLACE");
+        if (spec->task || (in_place != NULL && strcmp(in_place, "0") == 0)) {
+            if (max_requests == 0 || own < max_requests) {
+                max_requests = own;
+            }
+        } else if (max_requests == 0 || own < max_requests) {
+            /* --max-requests, when lower, replaces the process before */
+            app_max_requests = own;
+            serving_script = boot_plan->script;
+            serving_config_json = malloc(length);
+            if (serving_config_json != NULL) {
+                memcpy(serving_config_json, json, length);
+                serving_config_length = length;
+            } else {
+                app_max_requests = 0;
+                max_requests = own;
+            }
         }
     }
     pamc_control_worker_listen(spec, &config);

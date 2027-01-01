@@ -191,6 +191,13 @@ typedef struct pamc_slot_waiter {
 bool pamc_request_slot_try(void);
 void pamc_request_slot_wait(pamc_slot_waiter *waiter);
 void pamc_request_slot_release(void);
+/* Runs `restart` once no request is in PHP (deferred, outside any callback);
+ * requests that arrive meanwhile wait for a slot and start after it. */
+void pamc_request_restart_when_idle(int (*restart)(void));
+/* No request runs PHP on this worker any more (its PHP did not start its
+ * server again): those it holds get 503 with Retry-After and it drains, as
+ * after a bailout. */
+void pamc_request_engine_unusable(void);
 
 /* Starts the thread that answers 504 for a request whose PHP code blocks
  * the worker past its deadline, then makes the worker drain (server mode). */

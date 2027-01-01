@@ -4852,6 +4852,58 @@ void pam_php_after_fork(void)
     }
 }
 
+/*
+ * Ends the worker's PHP request and starts a new one in the same process, as
+ * FrankenPHP runs a worker script again on its thread: what the application
+ * left in memory (statics, objects, open connections in them) goes with the
+ * old request; the module, its INI and OPcache stay. The caller then loads
+ * the runtime and runs the entrypoint again (pamc_runtime_reload()). The
+ * teardown is pam_php_shutdown()'s up to the request shutdown; the per-worker
+ * baselines (INI, locale, handlers, cwd, env...) are dropped with it and taken
+ * again at the first request of the new one. The internal-function wrappers
+ * (fclose, mbstring setters, proc functions, DateTime::format) belong to the
+ * module and stay installed.
+ */
+int pam_php_restart(void)
+{
+    if (!pam_initialized || pam_engine_bailed_out) {
+        return PAM_INITIALIZATION_FAILURE;
+    }
+    if (SG(sapi_started)) {
+        pam_reset_sapi_response(200);
+    }
+    pam_remove_interrupt();
+    pam_discard_sapi_capture();
+    pam_discard_parked_output();
+    pam_clear_flush_handler();
+    pam_ini_discard();
+    memset(pam_stdio_streams, 0, sizeof pam_stdio_streams);
+    pam_stdio_closes_descriptors = false;
+    bool clean = true;
+    zend_try {
+        php_request_shutdown(NULL);
+    } zend_catch {
+        clean = false;
+    } zend_end_try();
+    /* After it: a destructor may still queue WebSocket commands. */
+    pam_discard_ws_outbound();
+    pam_reset_runtime_cache();
+    if (!clean || php_request_startup() == FAILURE) {
+        pam_engine_bailed_out = true;
+        return PAM_INITIALIZATION_FAILURE;
+    }
+    /* as pam_embed_init() after its php_request_startup() */
+    SG(headers_sent) = 1;
+    SG(request_info).no_headers = 1;
+    php_register_variable("PHP_SELF", "-", NULL);
+    if (pam_register_file_handles() == FAILURE) {
+        pam_engine_bailed_out = true;
+        return PAM_INITIALIZATION_FAILURE;
+    }
+    pam_install_interrupt();
+    return PAM_SUCCESS;
+}
+
 void pam_php_shutdown(void)
 {
     if (!pam_initialized) {

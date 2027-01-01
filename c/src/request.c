@@ -28,6 +28,7 @@
 /* What a request gets from a worker whose engine bailed out (refuse_after_bailout). */
 #define PAMC_ENGINE_FAILED_MESSAGE "worker is restarting after a fatal error"
 #define PAMC_ENGINE_TIMED_OUT_MESSAGE "worker is restarting after a request timeout"
+#define PAMC_ENGINE_RESTART_FAILED_MESSAGE "worker is restarting after its PHP could not start again"
 
 typedef enum park_kind {
     PARK_NONE = 0, PARK_TIMER, PARK_STREAM, PARK_DRAIN, PARK_OPERATION, PARK_QUEUED, PARK_BUDGET, PARK_HELD
@@ -84,6 +85,10 @@ static pamc_slot_waiter *queue_head, *queue_tail;
 static bool queue_scheduled;
 /* The request whose PHP call (dispatch or resume) is on the stack. */
 static pamc_request *php_request;
+/* pamc_request_restart_when_idle(): no request starts in PHP until it ran */
+static int (*restart_pending)(void);
+static bool restart_scheduled;
+static void run_restart(void *data);
 /* maxInflightBodyBytes: body KiB PHP holds and the requests waiting for it */
 static size_t budget_total, budget_used;
 static pamc_request *budget_head, *budget_tail;
@@ -209,6 +214,14 @@ bool pamc_request_engine_failed(void)
     return engine_unusable();
 }
 
+void pamc_request_engine_unusable(void)
+{
+    if (!engine_failed) {
+        engine_failed = true;
+        engine_failed_message = PAMC_ENGINE_RESTART_FAILED_MESSAGE;
+    }
+}
+
 void **pamc_request_ops_slot(pamc_request *request)
 {
     return &request->ops;
@@ -260,11 +273,43 @@ bool pamc_request_slot_try(void)
 {
     /* PHP is on the stack (a response it sent early let the transport parse
      * the next request): that request waits for the call to return */
-    if (php_request != NULL || running_requests >= limits.max_concurrent_requests || queue_head != NULL) {
+    if (php_request != NULL || running_requests >= limits.max_concurrent_requests || queue_head != NULL
+        || restart_pending != NULL) {
         return false;
     }
     running_requests++;
     return true;
+}
+
+/* Runs `restart` once no request is in PHP, outside any transport callback
+ * (never from PHP itself); the requests that arrive meanwhile wait for a slot
+ * and start after it. */
+void pamc_request_restart_when_idle(int (*restart)(void))
+{
+    restart_pending = restart;
+    if (running_requests == 0 && php_request == NULL && !restart_scheduled && pamc_defer(run_restart, NULL)) {
+        restart_scheduled = true;
+    }
+}
+
+static void run_restart(void *data)
+{
+    (void) data;
+    restart_scheduled = false;
+    if (restart_pending == NULL) {
+        return;
+    }
+    /* every request in PHP holds a slot (a parked one too); the queued ones
+     * are live but wait for the restart */
+    if (running_requests != 0 || php_request != NULL) {
+        return; /* end_request() schedules it again */
+    }
+    int (*restart)(void) = restart_pending;
+    restart_pending = NULL;
+    (void) restart();
+    if (queue_head != NULL && !queue_scheduled && pamc_defer(start_queued, NULL)) {
+        queue_scheduled = true;
+    }
 }
 
 void pamc_request_slot_wait(pamc_slot_waiter *waiter)
@@ -283,6 +328,9 @@ void pamc_request_slot_wait(pamc_slot_waiter *waiter)
 void pamc_request_slot_release(void)
 {
     running_requests--;
+    if (restart_pending != NULL) {
+        return; /* the queue starts after the restart */
+    }
     if (queue_head != NULL && !queue_scheduled && pamc_defer(start_queued, NULL)) {
         queue_scheduled = true;
     }
@@ -316,6 +364,10 @@ static void end_request(pamc_request *r, bool counted)
     }
     if (counted) {
         pamc_hook_request_finished();
+    }
+    if (restart_pending != NULL && running_requests == 0 && php_request == NULL && !restart_scheduled
+        && pamc_defer(run_restart, NULL)) {
+        restart_scheduled = true;
     }
     if (r->refs == 0) {
         /* parked watches may still have events in the current batch */
@@ -1833,7 +1885,7 @@ static void start_queued(void *data)
     (void) data;
     queue_scheduled = false;
     pamc_clock_update();
-    while (queue_head != NULL && running_requests < limits.max_concurrent_requests) {
+    while (queue_head != NULL && running_requests < limits.max_concurrent_requests && restart_pending == NULL) {
         pamc_slot_waiter *waiter = queue_head;
         queue_head = waiter->next;
         if (queue_head == NULL) {

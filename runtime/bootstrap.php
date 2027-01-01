@@ -3889,8 +3889,9 @@ namespace {
          * `PAM_PORT`, 127.0.0.1:3000 by default), and `PAM_WORKER=1` tells the
          * application it runs in such a worker.
          *
-         * Options: `maxRequests` (int, 0 = no own limit) recycles a `pam start`
-         * worker after that many requests, gracefully, as `--max-requests`.
+         * Options: `maxRequests` (int, 0 = no own limit): after that many
+         * requests a `pam start` worker starts its PHP request over in the same
+         * process and runs the entrypoint again, as FrankenPHP does.
          *
          * @param callable(\Pam\Http\Response):mixed $handler
          * @param array{maxRequests?: int} $options

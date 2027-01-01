@@ -25,6 +25,7 @@
 #include "owner_trust.h"
 
 void pam_php_shutdown(void);
+int pam_php_restart(void);
 
 static char **native_argv;
 /* where Composer autoload is looked up from: the script, or for -r "<cwd>/Command line code" */
@@ -705,6 +706,8 @@ int pamc_runtime_start_engine(const pamc_runtime_options *options)
 
 uint64_t pamc_runtime_composer_ready_ms;
 
+static int load_runtime(void);
+
 int pamc_runtime_load(void)
 {
     if (!started || loaded) {
@@ -715,6 +718,29 @@ int pamc_runtime_load(void)
      * "files" included: a cluster or the post-boot zygote closes before
      * forking the sockets and pipes it opens (pamc_fork_disconnect_sockets). */
     pamc_fork_snapshot_boot();
+    return load_runtime();
+}
+
+/*
+ * A new PHP request for the same worker (pam_php_restart()), with Composer's
+ * autoload and the runtime loaded again; the caller runs the entrypoint. The
+ * boot snapshot of pamc_runtime_load() is not taken again: it is the boot's,
+ * and the worker's listener and connections are open now.
+ */
+int pamc_runtime_reload(void)
+{
+    if (!started || !loaded) {
+        return PAMC_EX_SOFTWARE;
+    }
+    int status = pam_php_restart();
+    if (status != 0) {
+        return status;
+    }
+    return load_runtime();
+}
+
+static int load_runtime(void)
+{
     int status;
     if (load_composer) {
         char autoload[PATH_MAX];

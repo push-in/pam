@@ -56,6 +56,9 @@ int pamc_runtime_start(const pamc_runtime_options *options);
  * forks from here), then Composer autoload and the PAM runtime prelude. */
 int pamc_runtime_start_engine(const pamc_runtime_options *options);
 int pamc_runtime_load(void);
+/* The worker's PHP request again (pam_handle_requests() maxRequests): a new
+ * request, Composer autoload and the runtime; then run the script again. */
+int pamc_runtime_reload(void);
 /* A script that bootstraps itself like under php-cli, so the project's
  * Composer autoload must not be preloaded before it: its real
  * path is inside the vendor-dir whose autoload.php would be preloaded

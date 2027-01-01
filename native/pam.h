@@ -25,6 +25,8 @@ int pam_php_eval(const char *source, size_t source_length, const char *source_na
 /* php-cli -r: uncaught exceptions and parse errors are reported, status EG(exit_status) (255). */
 int pam_php_eval_main(const char *source, size_t source_length, const char *source_name);
 int pam_php_execute_file(const char *filename, int primary);
+/* A new PHP request in the same process: the old one's memory goes, the module stays (pam_handle_requests() maxRequests). */
+int pam_php_restart(void);
 /* php-cli -v ('v'), -m ('m'), -i ('i') and --ini ('I') on the started engine. */
 int pam_php_cli_info(char mode);
 /* php-cli -l over files (none: stdin); 0, 1 (unreadable file) or 255 (syntax error). */

@@ -49,13 +49,22 @@ function pam_handle_requests(callable $handler, array $options = []): void
   and falls back to `127.0.0.1:3000`. `--listen` overrides both variables for
   the workers, so code that reads `PAM_PORT` itself agrees with it. An invalid
   `PAM_PORT` throws `\InvalidArgumentException`.
-- **Options.** `maxRequests` (int, default `0` = no limit of its own) recycles
-  a `pam start` worker after that many requests. The old worker keeps
-  serving until its replacement is ready (it may answer a few more requests
-  meanwhile), so no request is lost. The lower of
-  `maxRequests` and `--max-requests` wins, staggered per worker as
-  `--max-requests` is. Any other key, or a value that is not an int of `0` or
-  more, throws `\ValueError`.
+- **Options.** `maxRequests` (int, default `0` = no limit of its own) starts
+  the worker's PHP over after that many requests, as FrankenPHP runs its
+  worker script again: the PHP request of the worker ends (statics, objects,
+  the connections they hold and every directive the application changed go
+  with it), a new one starts in the same process, and the entrypoint runs
+  again. The listener and the open connections stay; requests that arrive
+  meanwhile wait and are served after it, so none is lost. It costs about
+  0.3 ms plus the entrypoint's own boot, against the fork and copy-on-write
+  of a new process. The limit is staggered per worker as `--max-requests` is.
+  `--max-requests`, when lower, replaces the worker process instead (the old
+  one serves until its replacement is ready). If the entrypoint fails or does
+  not call `pam_handle_requests()` with the same options again, no request
+  runs on that PHP: the worker answers the requests it holds with 503 and
+  `Retry-After`, as after a fatal error, and is replaced.
+  `PAM_RESTART_IN_PLACE=0` makes `maxRequests` replace the process too. Any other key, or a value that is not an int of `0` or more, throws
+  `\ValueError`.
 - **Detection.** `pam start` sets `PAM_WORKER=1` in the environment of its
   workers and of the post-boot zygote, before the entrypoint runs. A runtime
   checks `getenv('PAM_WORKER') === '1'` (as `symfony/runtime` checks
